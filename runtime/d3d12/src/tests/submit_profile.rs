@@ -1,4 +1,4 @@
-use super::{Profile, Stage};
+use super::{Profile, Stage, Step};
 
 const SECOND: u64 = 1_000_000_000;
 
@@ -39,4 +39,28 @@ fn window_reports_each_queue_stage_and_restarts() {
             "submit profile 6.0s copy: lists=0 fence=1x/0.250ms/max0.250ms",
         ]
     );
+}
+
+#[test]
+fn placement_steps_report_per_batch_maxima_on_lines_of_their_own() {
+    use super::Tally;
+    let profile = Profile::default();
+    assert_eq!(profile.take_window(SECOND), None);
+    for (mips, bytes) in [(3, 3 << 20), (1, 8 << 20)] {
+        let mut tally = Tally::on();
+        tally.count(Step::Read, mips, bytes);
+        tally.count(Step::Gather, 10, 0);
+        assert_eq!(tally.units(Step::Read), (mips, bytes));
+        profile.record_tally(&tally);
+    }
+    let lines = profile.take_window(7 * SECOND).expect("window");
+    assert_eq!(
+        lines,
+        [
+            "submit profile 6.0s placement gather: 2x/0.000ms/max0.000ms units=20 0.0MiB/max0.0MiB",
+            "submit profile 6.0s placement read: 2x/0.000ms/max0.000ms units=4 11.0MiB/max8.0MiB",
+        ]
+    );
+    let off = Tally::default();
+    assert!(off.begin().is_none(), "a tally made while profiling is off times nothing");
 }

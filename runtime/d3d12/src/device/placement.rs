@@ -20,6 +20,7 @@ pub(crate) use readback_stats::Source as WriteSource;
 use digest::Digest;
 
 use super::Device;
+use crate::submit_profile::{Step, Tally};
 use core::{ffi::c_void, ops::Range};
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
@@ -377,17 +378,24 @@ impl Texture {
         changes: &mut Vec<upload::Change>,
         scratch: &mut Vec<u8>,
         spares: &mut upload::ByteSpares,
+        tally: &mut Tally,
     ) -> Result<()> {
         let mut contents = lock(&self.contents);
         // Mips without memory are left for the mapping that gives them some.
         // Only single-slice chains leave any out, so the index is the level.
         let held = self.residency.first() as usize;
         for (level, mip) in self.mips.iter().enumerate().skip(held) {
-            let Some(bytes) = self.read_mip(mip, scratch)? else {
+            let begin = tally.begin();
+            let size = mip.source.end - mip.source.start;
+            let read = self.read_mip(mip, scratch)?;
+            tally.add(begin, Step::Read, 1, if read.is_some() { size } else { 0 });
+            let Some(bytes) = read else {
                 contents.previous[level] = None;
                 continue;
             };
+            let begin = tally.begin();
             let digest = Digest::of(bytes);
+            tally.add(begin, Step::Digest, 1, bytes.len() as u64);
             if contents.previous[level] != Some(digest) {
                 // Only a changed mip is copied out of the scratch buffer.
                 let mut owned = spares.take(bytes.len())?;
@@ -480,10 +488,20 @@ impl PlacementMemory {
         self.flush_textures(textures)
     }
 
-    fn flush_textures(&self, mut textures: Vec<Arc<Texture>>) -> Result<()> {
+    fn flush_textures(&self, textures: Vec<Arc<Texture>>) -> Result<()> {
         let Some(device) = self.device.get() else {
             return Ok(());
         };
+        let mut tally = Tally::new();
+        let begin = tally.begin();
+        let count = textures.len() as u64;
+        let result = self.flush_locked(device, textures, &mut tally);
+        tally.add(begin, Step::Flush, count, 0);
+        tally.finish();
+        result
+    }
+
+    fn flush_locked(&self, device: &ID3D12Device, mut textures: Vec<Arc<Texture>>, tally: &mut Tally) -> Result<()> {
         let mut slot = lock(&self.submissions);
         HRESULT(self.failed.load(Ordering::Acquire)).ok()?;
         let submissions = match slot.as_mut() {
@@ -503,7 +521,7 @@ impl PlacementMemory {
             })
         });
         submissions.transfer.back(device, &self.images, &textures)?;
-        submissions.transfer.refresh(device, &textures)
+        submissions.transfer.refresh(device, &textures, tally)
     }
 }
 
@@ -662,11 +680,13 @@ pub(crate) unsafe fn submit(
     heaps: &[Range<usize>],
     read_heaps: &[Range<usize>],
     holds: Option<held::Waits>,
+    tally: &mut Tally,
     execute: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let device = unsafe { &*device.cast::<Device>() };
     let placements = &device.state.placements;
     placements.memory.ledger.report(&device.native, &placements.memory.images);
+    let begin = tally.begin();
     let first = writes.len();
     placements.views.gather(heaps, read_heaps, textures, writes);
     for texture in &writes[first..] {
@@ -680,9 +700,12 @@ pub(crate) unsafe fn submit(
     // A batch with label waits is tracked even without textures, since this
     // queue's later work sits behind it.
     if textures.is_empty() && holds.is_none() {
+        tally.add(begin, Step::Gather, 0, 0);
         return execute();
     }
     unique(textures);
+    let considered = textures.iter().map(|t| t.size).sum();
+    tally.add(begin, Step::Gather, textures.len() as u64, considered);
     // Distinct images over the same guest memory cannot be ordered inside one
     // submission. Each is refreshed from guest memory and the writer publishes
     // afterwards, so a pass that really reads data another pass wrote in this
@@ -709,6 +732,7 @@ pub(crate) unsafe fn submit(
         }),
     };
     let reader = access.reader(&device.native)?;
+    let begin = tally.begin();
     submission
         .writes
         .retain(|w| unsafe { w.published.GetCompletedValue() } < w.tick);
@@ -717,6 +741,7 @@ pub(crate) unsafe fn submit(
         .try_reserve(textures.len())
         .map_err(|_| E_OUTOFMEMORY)?;
     let mut publication_waits = Vec::new();
+    let mut waits_issued = 0;
     for texture in textures.iter() {
         let mut pending = false;
         for write in submission
@@ -748,23 +773,29 @@ pub(crate) unsafe fn submit(
         }
     }
 
+    tally.add(begin, Step::Pending, refresh.len() as u64, refresh.iter().map(|t| t.size).sum());
+    let begin = tally.begin();
     for (fence, value) in publication_waits {
+        waits_issued += 1;
         unsafe { queue.Wait(&fence, value)? };
         crate::commands::queue_trace::waited(queue, "wait for an earlier texture publication", &fence, value);
     }
+    tally.add(begin, Step::Waits, 0, 0);
     let transfer = &mut submission.transfer;
     // Every image this batch reads, writes or copies gets its memory first.
     for texture in writes.iter() {
         texture.residency.need_whole();
     }
     transfer.back(&device.native, &placements.memory.images, textures)?;
-    transfer.refresh(&device.native, &refresh)?;
+    transfer.refresh(&device.native, &refresh, tally)?;
+    let begin = tally.begin();
     let required = textures
         .iter()
         .map(|t| lock(&t.contents).uploaded)
         .max()
         .unwrap_or(0);
     if unsafe { transfer.fence.GetCompletedValue() } < required {
+        waits_issued += 1;
         unsafe { queue.Wait(&transfer.fence, required)? };
         crate::commands::queue_trace::waited(queue, "wait for texture uploads", &transfer.fence, required);
     }
@@ -780,9 +811,11 @@ pub(crate) unsafe fn submit(
         }
     }
     for (fence, value) in reader_waits {
+        waits_issued += 1;
         unsafe { queue.Wait(&fence, value)? };
         crate::commands::queue_trace::waited(queue, "wait for another queue's texture reads", &fence, value);
     }
+    tally.add(begin, Step::Waits, waits_issued, 0);
     let tick = transfer.tick()?;
     let publication = if writes.is_empty() {
         None
@@ -791,9 +824,11 @@ pub(crate) unsafe fn submit(
             .writes
             .try_reserve(writes.len())
             .map_err(|_| E_OUTOFMEMORY)?;
+        let begin = tally.begin();
         let worker = access.worker(&device.native, &placements.memory.failed)?;
         let readback =
             writeback::Readback::record(&device.native, unsafe { queue.GetDesc() }.Type, writes, &worker.spares)?;
+        tally.add(begin, Step::Readback, writes.len() as u64, writes.iter().map(|t| t.size).sum());
         Some((worker, readback))
     };
     if let Some(waits) = &holds {

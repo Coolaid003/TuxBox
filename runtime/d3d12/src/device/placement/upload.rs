@@ -2,6 +2,7 @@
 use super::budget::Meter;
 use super::residency::Held;
 use super::{Digest, Texture, committed, lock};
+use crate::submit_profile::{Step, Tally};
 use core::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{collections::VecDeque, sync::Arc};
@@ -182,6 +183,7 @@ impl Transfer {
         &mut self,
         device: &ID3D12Device,
         textures: &[Arc<Texture>],
+        tally: &mut Tally,
     ) -> Result<()> {
         if let Some(error) = self.failed {
             return Err(error.into());
@@ -191,20 +193,20 @@ impl Transfer {
         let mut bytes = 0;
         for texture in textures {
             let found = changes.len();
-            texture.changed(&mut changes, &mut self.scratch, &mut self.spares)?;
+            texture.changed(&mut changes, &mut self.scratch, &mut self.spares, tally)?;
             bytes += changes[found..].iter().map(|change: &Change| change.bytes.len()).sum::<usize>();
             // All of a texture's mips stay in one upload.
             if bytes >= BATCH_BYTES {
-                self.upload(device, &mut changes)?;
+                self.upload(device, &mut changes, tally)?;
                 bytes = 0;
             }
         }
-        self.upload(device, &mut changes)?;
+        self.upload(device, &mut changes, tally)?;
         self.changes = changes;
         Ok(())
     }
 
-    fn upload(&mut self, device: &ID3D12Device, changes: &mut Vec<Change>) -> Result<()> {
+    fn upload(&mut self, device: &ID3D12Device, changes: &mut Vec<Change>, tally: &mut Tally) -> Result<()> {
         let completed = unsafe { self.fence.GetCompletedValue() };
         while self
             .pending
@@ -218,6 +220,15 @@ impl Transfer {
         if changes.is_empty() {
             return Ok(());
         }
+        let begin = tally.begin();
+        let uploaded = changes.iter().map(|c| c.texture.mips[c.level].bytes).sum();
+        let result = self.submit_upload(device, changes, tally);
+        tally.add(begin, Step::Upload, 0, uploaded);
+        result
+    }
+
+    fn submit_upload(&mut self, device: &ID3D12Device, changes: &mut Vec<Change>, tally: &mut Tally) -> Result<()> {
+        tally.count(Step::Upload, changes.len() as u64, 0);
         if crate::diagnostics::display::trace_views() {
             for change in changes.iter() {
                 let desc = change.texture.desc;
@@ -231,7 +242,7 @@ impl Transfer {
                 }
             }
         }
-        let upload = self.record(device, changes)?;
+        let upload = self.record(device, changes, tally)?;
         let mut reader_waits = std::mem::take(&mut self.reader_waits);
         reader_waits.clear();
         for mips in changes.chunk_by(|a, b| Arc::ptr_eq(&a.texture, &b.texture)) {
@@ -359,7 +370,7 @@ impl Drop for Transfer {
 }
 
 impl Transfer {
-    fn record(&mut self, device: &ID3D12Device, changes: &[Change]) -> Result<Upload> {
+    fn record(&mut self, device: &ID3D12Device, changes: &[Change], tally: &mut Tally) -> Result<Upload> {
         let alignment = u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
         let mut total = 0u64;
         let offsets = &mut self.offsets;
@@ -393,7 +404,9 @@ impl Transfer {
             .iter()
             .zip(self.offsets.iter().copied())
             .try_for_each(|(change, offset)| {
+                let begin = tally.begin();
                 change.detile(&mut output[offset as usize..])?;
+                tally.add(begin, Step::Detile, 1, change.bytes.len() as u64);
                 let texture = &change.texture;
                 let mut footprint = texture.mips[change.level].footprint;
                 footprint.Offset = offset;

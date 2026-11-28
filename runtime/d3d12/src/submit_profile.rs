@@ -27,6 +27,116 @@ pub(crate) enum Stage {
     Fence,
 }
 
+/// Sub-steps of the placement stage, summed over every queue.
+#[derive(Clone, Copy)]
+pub(crate) enum Step {
+    /// Collecting the placed textures viewed in the batch's heaps. Units are
+    /// distinct textures, bytes their guest sizes.
+    Gather,
+    /// Checking each texture against unpublished writes. Units are the
+    /// textures left to refresh from guest memory.
+    Pending,
+    /// Copying each refreshed mip out of guest memory. Units are mips.
+    Read,
+    /// Digesting those copies. Units are mips.
+    Digest,
+    /// Recording, waiting for and submitting uploads of changed mips. Units
+    /// are changed mips, bytes their footprint sizes.
+    Upload,
+    /// The detiling inside `Upload`. Bytes are guest bytes detiled.
+    Detile,
+    /// Queue waits for publications, uploads and other queues' reads. Units
+    /// are waits issued.
+    Waits,
+    /// Recording the readback of textures the batch writes. Units are textures.
+    Readback,
+    /// A title CPU cache flush refreshing every placed texture. Units are textures.
+    Flush,
+}
+
+const STEPS: usize = 9;
+const STEP_NAMES: [&str; STEPS] =
+    ["gather", "pending", "read", "digest", "upload", "detile", "waits", "readback", "flush"];
+
+impl Step {
+    #[cfg(test)]
+    pub(crate) fn name(self) -> &'static str {
+        STEP_NAMES[self as usize]
+    }
+}
+
+/// One batch's placement sub-steps, recorded together so that each step's
+/// maximum is per batch.
+#[derive(Default)]
+pub(crate) struct Tally {
+    on: bool,
+    /// Nanoseconds, units and bytes.
+    steps: [(u64, u64, u64); STEPS],
+}
+
+impl Tally {
+    pub(crate) fn new() -> Self {
+        Self { on: enabled(), ..Self::default() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn on() -> Self {
+        Self { on: true, ..Self::default() }
+    }
+
+    /// A start time for `add`, or `None` while profiling is off.
+    pub(crate) fn begin(&self) -> Option<u64> {
+        self.on.then(now)
+    }
+
+    pub(crate) fn add(&mut self, begin: Option<u64>, step: Step, units: u64, bytes: u64) {
+        if let Some(begin) = begin {
+            let cell = &mut self.steps[step as usize];
+            cell.0 += now().saturating_sub(begin);
+            cell.1 += units;
+            cell.2 += bytes;
+        }
+    }
+
+    /// Adds units and bytes without time.
+    pub(crate) fn count(&mut self, step: Step, units: u64, bytes: u64) {
+        if self.on {
+            let cell = &mut self.steps[step as usize];
+            cell.1 += units;
+            cell.2 += bytes;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn units(&self, step: Step) -> (u64, u64) {
+        let cell = self.steps[step as usize];
+        (cell.1, cell.2)
+    }
+
+    /// Nanoseconds and units of one step.
+    #[cfg(test)]
+    pub(crate) fn time(&self, step: Step) -> (u64, u64) {
+        let cell = self.steps[step as usize];
+        (cell.0, cell.1)
+    }
+
+    pub(crate) fn finish(self) {
+        if self.on {
+            PROFILE.record_tally(&self);
+        }
+    }
+}
+
+#[derive(Default)]
+struct StepCell {
+    batches: AtomicU64,
+    total: AtomicU64,
+    max: AtomicU64,
+    units: AtomicU64,
+    bytes: AtomicU64,
+    max_bytes: AtomicU64,
+}
+
 const STAGES: usize = 8;
 const NAMES: [&str; STAGES] = [
     "batch",
@@ -53,6 +163,7 @@ struct Cell {
 pub(crate) struct Profile {
     cells: [[Cell; STAGES]; 4],
     lists: [AtomicU64; 4],
+    steps: [StepCell; STEPS],
     last_end: [AtomicU64; 4],
     window_start: AtomicU64,
 }
@@ -63,6 +174,20 @@ impl Profile {
         cell.count.fetch_add(1, Ordering::Relaxed);
         cell.total.fetch_add(ns, Ordering::Relaxed);
         cell.max.fetch_max(ns, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_tally(&self, tally: &Tally) {
+        for (cell, &(ns, units, bytes)) in self.steps.iter().zip(&tally.steps) {
+            if ns == 0 && units == 0 && bytes == 0 {
+                continue;
+            }
+            cell.batches.fetch_add(1, Ordering::Relaxed);
+            cell.total.fetch_add(ns, Ordering::Relaxed);
+            cell.max.fetch_max(ns, Ordering::Relaxed);
+            cell.units.fetch_add(units, Ordering::Relaxed);
+            cell.bytes.fetch_add(bytes, Ordering::Relaxed);
+            cell.max_bytes.fetch_max(bytes, Ordering::Relaxed);
+        }
     }
 
     /// Notes a batch arriving at `now`, and the gap since the last one ended.
@@ -133,6 +258,22 @@ impl Profile {
                 }
             }
             lines.push(line);
+        }
+        // Placement steps get a line each, which keeps every line short.
+        for (cell, name) in self.steps.iter().zip(STEP_NAMES) {
+            let batches = cell.batches.swap(0, Ordering::Relaxed);
+            let (total, max) = (cell.total.swap(0, Ordering::Relaxed), cell.max.swap(0, Ordering::Relaxed));
+            let (units, bytes) = (cell.units.swap(0, Ordering::Relaxed), cell.bytes.swap(0, Ordering::Relaxed));
+            let max_bytes = cell.max_bytes.swap(0, Ordering::Relaxed);
+            if batches != 0 {
+                lines.push(format!(
+                    "submit profile {window:.1}s placement {name}: {batches}x/{:.3}ms/max{:.3}ms units={units} {:.1}MiB/max{:.1}MiB",
+                    total as f64 * 1e-6,
+                    max as f64 * 1e-6,
+                    bytes as f64 / 1048576.0,
+                    max_bytes as f64 / 1048576.0
+                ));
+            }
         }
         Some(lines)
     }

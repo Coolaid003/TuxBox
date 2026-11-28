@@ -224,7 +224,8 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                 .then(|| placement::held::Waits::new(splits.len().into()));
             let waits = holds.clone();
             let placement = start();
-            unsafe {
+            let mut tally = crate::submit_profile::Tally::new();
+            let result = unsafe {
                 placement::submit(
                     parent(&queue.parent),
                     &queue.native,
@@ -234,6 +235,7 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                     &shader_views,
                     &read_views.borrow(),
                     holds,
+                    &mut tally,
                     || {
                         placement.stop(kind, Stage::Placement);
                         let pending_waits = memory_wait::PendingWaits::new(waits, splits.len());
@@ -311,8 +313,9 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                         Ok(())
                     },
                 )
-            }
-            .map_err(|error| error.code())
+            };
+            tally.finish();
+            result.map_err(|error| error.code())
         },
     );
     if let Err(error) = result {
