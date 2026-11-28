@@ -405,6 +405,52 @@ fn a_refresh_that_waited_behind_a_scan_does_not_scan_again() {
 }
 
 #[test]
+fn only_the_first_cache_flush_after_a_submission_scans() {
+    let Some(mut watched) = Watched::new(&chain(), 2) else { return };
+    watched.settle();
+    let texture = watched.0.textures[0].clone();
+    let at = texture.address + texture.mips[0].source.start;
+    let scans = || SCANS.load(Ordering::Acquire);
+    let flush = |watched: &mut Watched, arrival| {
+        let mut tally = Tally::on();
+        watched.0.transfer.refresh(&watched.0.device, &watched.0.textures, arrival, &mut tally).unwrap();
+        tally
+    };
+    // The title writes a texture and flushes: the flush uploads it.
+    let before = scans();
+    watched.title_writes(at);
+    assert_eq!(flush(&mut watched, tracking::arrival_of_flush()).units(Step::Upload).0, 1);
+    assert_eq!(scans() - before, 1);
+    // It writes and flushes again, with no submission in between. That flush
+    // asks the OS nothing, and still checks what is already marked.
+    watched.title_writes(at + 8);
+    let second = flush(&mut watched, tracking::arrival_of_flush());
+    assert_eq!(scans() - before, 1, "no second scan");
+    assert_eq!((second.counted(Count::Noted).0, second.units(Step::Upload).0), (1, 1), "the texture was due a check anyway");
+    // A write to a texture that was resting is left for the next submission.
+    let other = watched.0.textures[1].clone();
+    watched.title_writes(other.address + other.mips[0].source.start);
+    assert_eq!(flush(&mut watched, tracking::arrival_of_flush()).units(Step::Upload).0, 0);
+    assert_eq!(scans() - before, 1);
+    // The next submission scans, and uploads what the flush left.
+    assert_eq!(watched.0.refresh().units(Step::Upload).0, 1);
+    assert_eq!(scans() - before, 2);
+    // After it, a flush scans again.
+    watched.0.refresh();
+    watched.title_writes(at);
+    assert_eq!(flush(&mut watched, tracking::arrival_of_flush()).units(Step::Upload).0, 1);
+    assert_eq!(scans() - before, 4);
+    // Unmap notes its texture, which needs no scan to be checked.
+    watched.0.refresh();
+    watched.0.refresh();
+    let before = scans();
+    unsafe { *watched.0.host_byte(at) ^= 1 };
+    texture.note_written();
+    let tally = flush(&mut watched, tracking::Arrival::Noted);
+    assert_eq!((scans() - before, tally.units(Step::Upload).0), (0, 1));
+}
+
+#[test]
 fn a_note_by_a_known_writer_checks_every_texture_over_the_memory() {
     let Some(mut watched) = Watched::new(&chain(), 3) else { return };
     // A second layout over the first texture's memory.

@@ -88,17 +88,57 @@ fn exports() -> Option<Exports> {
 static SCANNED: AtomicU64 = AtomicU64::new(0);
 static SCANNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// What a refresh notes as it arrives, before it waits for its turn.
-pub(super) fn arrival() -> u64 {
-    SCANNED.load(Ordering::Acquire)
+/// How many submissions have refreshed, and the count at the last scan made
+/// for a title's cache flush.
+static SUBMITTED: AtomicU64 = AtomicU64::new(0);
+static FLUSH_SCANNED: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Why a refresh runs, with the scan count as it arrived, before it waited
+/// for its turn.
+#[derive(Clone, Copy)]
+pub(super) enum Arrival {
+    /// A submission, which must see every write the title made before it.
+    Submit(u64),
+    /// The title flushed its CPU cache. The refresh takes upload work off the
+    /// next submission, which checks everything again whatever happens here.
+    Flush(u64),
+    /// Only textures that were noted written are refreshed.
+    Noted,
+}
+
+pub(super) fn arrival() -> Arrival {
+    Arrival::Submit(SCANNED.load(Ordering::Acquire))
+}
+
+pub(super) fn arrival_of_flush() -> Arrival {
+    Arrival::Flush(SCANNED.load(Ordering::Acquire))
 }
 
 /// `scan` for a refresh that arrived at `arrival`. A scan that began after the
 /// refresh arrived has seen every write the title made before submitting it,
 /// so a refresh that waited behind another queue's does not scan again.
 /// `Some(0)` then.
-pub(super) fn scan_since(arrival: u64) -> Option<u32> {
+///
+/// A title can flush its cache hundreds of times between two submissions,
+/// and a scan asks the OS about every watched allocation. Only the first
+/// flush after a submission scans. What the others leave unseen, the next
+/// submission's scan finds, and uploads itself.
+pub(super) fn scan_since(arrival: Arrival) -> Option<u32> {
     let exports = exports()?;
+    let arrival = match arrival {
+        Arrival::Submit(arrival) => {
+            SUBMITTED.fetch_add(1, Ordering::AcqRel);
+            arrival
+        }
+        Arrival::Flush(arrival) => {
+            let submitted = SUBMITTED.load(Ordering::Acquire);
+            if FLUSH_SCANNED.swap(submitted, Ordering::AcqRel) == submitted {
+                return Some(0);
+            }
+            arrival
+        }
+        Arrival::Noted => return Some(0),
+    };
     let _turn = SCANNING.lock().unwrap_or_else(|e| e.into_inner());
     if SCANNED.load(Ordering::Acquire) != arrival {
         return Some(0);

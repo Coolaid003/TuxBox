@@ -183,7 +183,7 @@ impl Transfer {
         &mut self,
         device: &ID3D12Device,
         textures: &[Arc<Texture>],
-        arrival: u64,
+        arrival: super::tracking::Arrival,
         tally: &mut Tally,
     ) -> Result<()> {
         if let Some(error) = self.failed {

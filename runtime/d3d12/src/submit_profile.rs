@@ -59,11 +59,15 @@ pub(crate) enum Step {
     /// Asking XMem which watched textures the OS saw written. Units are the
     /// host memory runs scanned.
     Scan,
+    /// Noting the batch as a reader of every texture it views, after the host
+    /// submit. Units are textures.
+    Readers,
 }
 
-const STEPS: usize = 11;
-const STEP_NAMES: [&str; STEPS] =
-    ["gather", "pending", "resolve", "read", "digest", "upload", "detile", "waits", "readback", "flush", "scan"];
+const STEPS: usize = 12;
+const STEP_NAMES: [&str; STEPS] = [
+    "gather", "pending", "resolve", "read", "digest", "upload", "detile", "waits", "readback", "flush", "scan", "readers",
+];
 
 /// What the placement refresh met, as a count and bytes, summed per window.
 #[derive(Clone, Copy)]
