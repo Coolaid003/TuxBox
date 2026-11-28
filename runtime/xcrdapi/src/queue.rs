@@ -252,8 +252,28 @@ impl Read {
                         &mut ov,
                     )
                 };
-                let result = if success == 0 {
-                    Err(HRESULT::from_win32(unsafe { GetLastError() }.0))
+                let mut failure = if success == 0 { unsafe { GetLastError() }.0 } else { 0 };
+                if failure == ERROR_NOACCESS.0 && target == self.dest as *mut u8 {
+                    // The destination is closed to the operating system: a
+                    // provider keeps a texture's pages that way while the GPU
+                    // holds its contents. A store opens them, so read into a
+                    // buffer and copy.
+                    let mut staged = Vec::new();
+                    if staged.try_reserve_exact(self.size).is_ok() {
+                        ov = Overlapped { offset: *offset, ..Default::default() };
+                        let read = unsafe {
+                            ReadFile(file.file.as_raw_handle(), staged.as_mut_ptr(), self.size as u32, &mut got, &mut ov)
+                        };
+                        failure = if read == 0 { unsafe { GetLastError() }.0 } else { 0 };
+                        if read != 0 {
+                            // SAFETY: ReadFile initialized `got` bytes, and the
+                            // destination holds `self.size`.
+                            unsafe { core::ptr::copy_nonoverlapping(staged.as_ptr(), target, (got as usize).min(self.size)) };
+                        }
+                    }
+                }
+                let result = if failure != 0 {
+                    Err(HRESULT::from_win32(failure))
                 } else if got as usize != self.size {
                     Err(HRESULT::from_win32(ERROR_HANDLE_EOF.0))
                 } else {

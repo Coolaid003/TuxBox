@@ -453,6 +453,61 @@ static void run(int argc, wchar_t **argv) {
             "release pages");
   }
   {
+    // A file read straight into memory that is closed to the operating
+    // system. The D3D12 provider has XMem keep a texture's pages that way
+    // while the GPU holds its contents; a store opens them, a ReadFile does
+    // not. The stand-in provider here opens the pages when XMem asks.
+    HMODULE xmem = GetModuleHandleW(L"xmem.dll");
+    using Allocate = BOOL(WINAPI *)(UINT64, SIZE_T *, UINT64 *);
+    using Map = void *(WINAPI *)(void *, SIZE_T, const UINT64 *);
+    using Free = BOOL(WINAPI *)(SIZE_T, const UINT64 *);
+    using Reserve = void *(WINAPI *)(void *, SIZE_T, UINT64, UINT64, UINT64);
+    using Guard = UINT(WINAPI *)(UINT64, UINT64, UINT64, const void **);
+    using Open = void(WINAPI *)(UINT64);
+    using SetCallback = void(WINAPI *)(void(WINAPI *)(UINT64, UINT));
+    auto allocate = reinterpret_cast<Allocate>(
+        GetProcAddress(xmem, "XMemAllocatePhysicalPages"));
+    auto map = reinterpret_cast<Map>(GetProcAddress(xmem, "XMemMapPhysicalPages"));
+    auto release = reinterpret_cast<Free>(GetProcAddress(xmem, "XMemFreePhysicalPages"));
+    auto reserve = reinterpret_cast<Reserve>(GetProcAddress(xmem, "XMemVirtualAlloc"));
+    auto guard = reinterpret_cast<Guard>(
+        GetProcAddress(xmem, "TuxBoxGuardPhysicalRange"));
+    auto set = reinterpret_cast<SetCallback>(
+        GetProcAddress(xmem, "TuxBoxSetGuardCallback"));
+    static Open open;
+    static LONG opened;
+    open = reinterpret_cast<Open>(GetProcAddress(xmem, "TuxBoxOpenGuard"));
+    require(allocate && map && release && reserve && guard && set && open,
+            "xmem guard exports");
+    UINT64 token;
+    SIZE_T pages = 1;
+    require(allocate(0x20400000, &pages, &token) && pages == 1, "allocate a page");
+    auto *view = static_cast<unsigned char *>(
+        reserve(nullptr, 1 << 16, 0x20402000, 0x23, 0x2404));
+    require(view && map(view, 1, &token) == view, "map a page");
+    std::memset(view, 0xa5, 1 << 16);
+    set([](UINT64 cookie, UINT) {
+      InterlockedIncrement(&opened);
+      open(cookie);
+    });
+    const void *cell = nullptr;
+    require(guard(reinterpret_cast<UINT64>(view), 1 << 16, 77, &cell) == 0 && cell,
+            "close the page");
+    ComPtr<XFile> again;
+    check(f->OpenFile(file, IID_PPV_ARGS(&again)), "open file again");
+    Request g{0, view + 0x100, 0, 16, again.Get(), 0, 16, 0, 0, nullptr};
+    q->EnqueueRequest(&g);
+    q->EnqueueStatus(status.Get(), 2);
+    q->Submit();
+    check(wait_status(status.Get(), 2), "file read into closed memory");
+    require(opened == 1 && view[0xff] == 0xa5 && view[0x110] == 0xa5 &&
+                std::equal(view + 0x100, view + 0x110, expected.begin()),
+            "closed memory bytes");
+    set(nullptr);
+    again->Close();
+    require(release(1, &token) && VirtualFree(view, 0, MEM_RELEASE), "release the page");
+  }
+  {
     // A request the title cancels while it is already running completes
     // without counting as a failure. 64 MiB of stored deflate blocks with a
     // wrong Adler-32 keep the inflate busy long enough to cancel it.
