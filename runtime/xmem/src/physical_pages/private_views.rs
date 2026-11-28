@@ -157,6 +157,7 @@ impl Pool {
         if !was_gpu {
             page.cpu_views -= 1;
         }
+        self.touch(token);
     }
 
     pub(super) fn detach_private_slot(
@@ -204,8 +205,14 @@ impl Pool {
         for (sub_lo, sub_hi, buf, mut masked) in snapshots {
             let sub_len = sub_hi - sub_lo;
             shared_pages::isolate_range(sub_lo, sub_len, &shared_pages::region(sub_lo)?)?;
-            shared_pages::map_private_range(sub_lo, sub_len)?;
+            let watched = shared_pages::map_private_range_protect(sub_lo, sub_len, PAGE_READWRITE, super::tracking::enabled())?;
             unsafe { ptr::copy_nonoverlapping(buf.as_ptr(), sub_lo as *mut u8, sub_len) };
+            // The pages are in a new allocation, whose write watch starts over.
+            for va in (sub_lo..sub_hi).step_by(PAGE) {
+                if let Some(&token) = self.mappings.get(&va) {
+                    self.touch(token);
+                }
+            }
             protect_runs(&mut masked, PAGE_NOACCESS)?;
             let count = sub_len / PAGE;
             self.private_views.insert(
@@ -214,6 +221,7 @@ impl Pool {
                     end: sub_hi,
                     mapped: count,
                     deferred: 0,
+                    watched,
                 },
             );
             restored_pages += count;
@@ -247,6 +255,7 @@ impl Pool {
                 page.backing = PageBacking::PrivateView(fault_page);
                 page.backing_is_cpu = is_cpu;
                 page.saved = Vec::new();
+                self.touch(token);
                 return Ok(Vec::new());
             }
             PageBacking::PrivateArena { arena, .. } => self.arena_has_hold(arena.base()),
@@ -293,11 +302,13 @@ impl Pool {
         page.saved = Vec::new();
         page.backing = PageBacking::SharedSection;
         page.backing_is_cpu = false;
+        self.touch(token);
         Ok(if was_held_arena { all_vas } else { Vec::new() })
     }
 
     fn apply_slot_role(&mut self, at: usize, token: u64, role: SlotRole) {
         self.mappings.insert(at, token);
+        self.mapped_at(at, token);
         match role {
             SlotRole::GpuAlias => {
                 self.gpu_aliases.insert(at);
@@ -401,16 +412,19 @@ impl Pool {
         if let Err(e) = shared_pages::isolate_page(at, &info) {
             return if existing.is_some() { Err(e) } else { Ok(false) };
         }
-        if let Err(e) = shared_pages::map_private_range_protect(at, PAGE, protect) {
-            if existing.is_some() {
+        let watched = match shared_pages::map_private_range_protect(at, PAGE, protect, super::tracking::enabled()) {
+            Ok(watched) => watched,
+            Err(e) => {
+                if existing.is_some() {
+                    return Err(e);
+                }
+                if extent == PAGE {
+                    return Ok(false);
+                }
+                shared_pages::coalesce(base, extent)?;
                 return Err(e);
             }
-            if extent == PAGE {
-                return Ok(false);
-            }
-            shared_pages::coalesce(base, extent)?;
-            return Err(e);
-        }
+        };
         if !matches!(role, SlotRole::SecondaryAlias)
             && let Err(e) = self.populate_page_bytes(token, at as *mut u8, false)
         {
@@ -435,6 +449,7 @@ impl Pool {
                 end: at + PAGE,
                 mapped: 1,
                 deferred: 0,
+                watched,
             },
         );
         self.apertures.entry(base).or_insert((extent, 0)).1 += 1;
@@ -588,15 +603,18 @@ impl Pool {
         if shared_pages::isolate_range(start, bytes, &info).is_err() {
             return Ok(false);
         }
-        if let Err(e) = shared_pages::map_private_range_protect(start, bytes, base_protect) {
-            if self.aperture(start).is_none() && start == base && bytes == extent {
-                return Ok(false);
+        let watched = match shared_pages::map_private_range_protect(start, bytes, base_protect, super::tracking::enabled()) {
+            Ok(watched) => watched,
+            Err(e) => {
+                if self.aperture(start).is_none() && start == base && bytes == extent {
+                    return Ok(false);
+                }
+                if self.aperture(start).is_none() {
+                    shared_pages::coalesce(base, extent)?;
+                }
+                return Err(e);
             }
-            if self.aperture(start).is_none() {
-                shared_pages::coalesce(base, extent)?;
-            }
-            return Err(e);
-        }
+        };
         if !all_secondary {
             for (i, &token) in tokens.iter().enumerate() {
                 if matches!(roles[i], SlotRole::SecondaryAlias) {
@@ -626,6 +644,7 @@ impl Pool {
                 end,
                 mapped: tokens.len(),
                 deferred: 0,
+                watched,
             },
         );
         self.apertures.entry(base).or_insert((extent, 0)).1 += tokens.len();

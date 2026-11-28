@@ -298,6 +298,7 @@ impl Read {
             unsafe {
                 core::ptr::copy_nonoverlapping(output.as_ptr(), self.dest as *mut u8, output.len())
             };
+            note_write(self.dest, output.len());
         } else if let Some((tokens, offset)) = &self.pages {
             if self.is_cancelled() {
                 return Ok(());
@@ -306,6 +307,9 @@ impl Read {
             return write_pages(&tokens, *offset, &plain).map_err(|hr| {
                 self.failure("pages", hr, &format!("{} bytes, array {:#x}, tokens at run {}", plain.len(), self.dest, diag::tokens(&tokens)))
             });
+        } else {
+            // The file was read, or the memory copied, straight to the destination.
+            note_write(self.dest, self.size);
         }
         Ok(())
     }
@@ -721,6 +725,26 @@ impl IQueue2_Impl for Queue_Impl {
 pub(crate) fn debug(text: &str) {
     let line = std::ffi::CString::new(format!("{text}\n")).unwrap_or_default();
     unsafe { windows::Win32::System::Diagnostics::Debug::OutputDebugStringA(windows::core::PCSTR(line.as_ptr().cast())) };
+}
+
+/// Tells XMem that a request wrote `bytes` at `address`, so that a placed
+/// texture over XMem pages there is checked at its next use. XMem's write
+/// watch sees these stores itself wherever it tracks the pages; this says so
+/// for every destination. Other memory is not XMem's to track.
+fn note_write(address: usize, bytes: usize) {
+    type Note = unsafe extern "system" fn(u64, u64);
+    static NOTE: std::sync::OnceLock<Option<Note>> = std::sync::OnceLock::new();
+    let note = NOTE.get_or_init(|| unsafe {
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        let module = GetModuleHandleW(windows::core::w!("xmem.dll")).ok()?;
+        let proc = GetProcAddress(module, windows::core::s!("TuxBoxNotePhysicalWrite"))?;
+        Some(core::mem::transmute::<_, Note>(proc))
+    });
+    if let Some(note) = note
+        && bytes != 0
+    {
+        unsafe { note(address as u64, bytes as u64) };
+    }
 }
 
 /// Write a decoded payload into physical pages through xmem's
