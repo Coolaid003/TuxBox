@@ -255,9 +255,11 @@ impl Instances {
         let mut latest = lock(&self.latest);
         let device = unsafe { guest(owner) };
         let table = {
-            let mut maps = lock(&device.state.blas.mappings);
+            let registry = &device.state.blas;
+            let mut maps = lock(&registry.mappings);
             if maps.table.is_none() {
-                maps.table = Some(Table::new(&device.native, &maps.snapshot())?);
+                let snapshot = maps.snapshot();
+                maps.table = Some(Table::new(&device.native, &snapshot, &registry.unbacked_ranges())?);
             }
             maps.table.as_ref().unwrap().clone()
         };
@@ -296,10 +298,11 @@ pub(super) struct Table {
 }
 
 impl Table {
-    fn new(device: &ID3D12Device, mappings: &[(u64, u64)]) -> Result<Self> {
+    fn new(device: &ID3D12Device, mappings: &[(u64, u64)], unbacked: &[(u64, u64)]) -> Result<Self> {
         let size = mappings
             .len()
-            .checked_add(1)
+            .checked_add(unbacked.len())
+            .and_then(|n| n.checked_add(1))
             .and_then(|n| n.checked_mul(16))
             .and_then(|v| u32::try_from(v).ok())
             .ok_or(E_INVALIDARG)?;
@@ -309,8 +312,8 @@ impl Table {
             table.Map(0, Some(&D3D12_RANGE::default()), Some(&mut data))?;
             let words = data.cast::<u64>();
             words.write(mappings.len() as u64);
-            words.add(1).write(0);
-            for (i, &(source, target)) in mappings.iter().enumerate() {
+            words.add(1).write(unbacked.len() as u64);
+            for (i, &(source, target)) in mappings.iter().chain(unbacked).enumerate() {
                 words.add(2 + i * 2).write(source);
                 words.add(3 + i * 2).write(target);
             }

@@ -133,6 +133,9 @@ impl Drop for Registration {
                 }
             }
         }
+        if self.buffer.kind == Kind::Structure {
+            lock(&self.buffer.mappings).dirty();
+        }
     }
 }
 
@@ -184,11 +187,34 @@ impl Buffers {
             .entry((kind, start))
             .or_default()
             .push(buffer.clone());
+        if kind == Kind::Structure {
+            // The fixup table leaves this range out of the unbacked ones.
+            lock(&self.mappings).dirty();
+        }
         Some(Registration {
             buffer,
             index: Arc::downgrade(&self.index),
             geometry: Arc::downgrade(&self.geometry),
         })
+    }
+
+    /// Title memory that holds structures only through private storage: the
+    /// guest-memory pools, less any registered structure resource inside one.
+    /// An instance naming an address there that no mapping covers would make
+    /// the host traverse raw title memory. Sorted [start, end) ranges.
+    fn unbacked_ranges(&self) -> Vec<(u64, u64)> {
+        let pools: Vec<_> = lock(&self.guest_pools)
+            .values()
+            .map(|pool| (pool.start, pool.start.saturating_add(pool.bytes)))
+            .collect();
+        let registered: Vec<_> = lock(&self.index)
+            .iter()
+            .filter(|((kind, _), _)| *kind == Kind::Structure)
+            .flat_map(|(_, group)| group)
+            .filter(|buf| buf.native.is_some())
+            .map(|buf| (buf.start, buf.start.saturating_add(buf.bytes)))
+            .collect();
+        subtract(pools, &registered)
     }
 
     fn find(&self, address: u64, kind: Kind) -> Result<Arc<Buffer>> {
@@ -210,6 +236,28 @@ impl Buffers {
         }
         Ok(result)
     }
+}
+
+/// `pools` less `registered`, sorted and merged.
+fn subtract(mut pools: Vec<(u64, u64)>, registered: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    pools.sort_unstable();
+    let mut ranges: Vec<(u64, u64)> = Vec::with_capacity(pools.len());
+    for (start, end) in pools {
+        match ranges.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => ranges.push((start, end)),
+        }
+    }
+    for &(cut_start, cut_end) in registered {
+        ranges = ranges
+            .into_iter()
+            .flat_map(|(start, end)| {
+                [(start, end.min(cut_start)), (start.max(cut_end), end)]
+            })
+            .filter(|(start, end)| start < end)
+            .collect();
+    }
+    ranges
 }
 
 /// # Safety
@@ -296,6 +344,21 @@ pub(crate) unsafe fn has_relocations(owner: &IUnknown) -> bool {
 /// while the original guest AS resource is alive.
 pub(crate) unsafe fn relocated(owner: &IUnknown) -> Arc<[(u64, u64)]> {
     lock(&unsafe { guest(owner) }.state.blas.mappings).snapshot()
+}
+
+/// Whether an instance naming `address` would make the host traverse title
+/// memory that holds no structure: it lies in a guest-memory pool and no
+/// mapping covers it.
+///
+/// # Safety
+/// The owner must identify the controlling guest device.
+pub(crate) unsafe fn unbacked(owner: &IUnknown, address: u64, relocated: &[(u64, u64)]) -> bool {
+    relocated.binary_search_by_key(&address, |&(guest, _)| guest).is_err()
+        && unsafe { guest(owner) }
+            .state
+            .blas
+            .find(address, Kind::Structure)
+            .is_ok_and(|pool| pool.native.is_none())
 }
 
 /// Return the address visible to commands at this point in submission order.
@@ -882,3 +945,7 @@ pub(crate) unsafe fn default_instances(
         buffer.bytes - (address - buffer.start),
     ))
 }
+
+#[cfg(test)]
+#[path = "../tests/device/blas/unbacked_ranges.rs"]
+mod tests;

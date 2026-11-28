@@ -130,6 +130,11 @@ impl Instances {
             let address = u64::from_le_bytes((*field).try_into().unwrap());
             if let Ok(index) = relocated.binary_search_by_key(&address, |&(guest, _)| guest) {
                 field.copy_from_slice(&relocated[index].1.to_le_bytes());
+            } else if unsafe { blas::unbacked(owner, address, &relocated) } {
+                // No structure is published there, and the host would
+                // traverse raw title memory. A null structure makes the
+                // instance inactive.
+                field.copy_from_slice(&0u64.to_le_bytes());
             }
         }
         let mut dest = core::ptr::null_mut();

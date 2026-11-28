@@ -95,6 +95,8 @@ impl Buffers {
         index.entry((Kind::Structure, start)).or_default().push(pool.clone());
         drop(index);
         drop(pools);
+        // The fixup table's unbacked ranges now include this allocation.
+        lock(&self.mappings).dirty();
         note_pool(start, bytes);
         Ok(pool)
     }
