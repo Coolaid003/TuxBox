@@ -316,3 +316,7 @@ pub(super) fn coalesce(base: usize, bytes: usize) -> Result<(), u32> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "tests/write_watch_probe.rs"]
+mod write_watch_probe;

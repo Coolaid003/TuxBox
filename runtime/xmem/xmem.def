@@ -38,6 +38,7 @@ EXPORTS
     XMemVirtualQuery @36
     TuxBoxAcquirePhysicalBacking PRIVATE
     TuxBoxAcquirePhysicalBackingRuns PRIVATE
+    TuxBoxClassifyPhysicalRange PRIVATE
     TuxBoxCopyPageMappings PRIVATE
     TuxBoxIsPhysicalBacked PRIVATE
     TuxBoxPhysicalPageBytes PRIVATE

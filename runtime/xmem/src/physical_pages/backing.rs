@@ -614,6 +614,55 @@ pub unsafe extern "system" fn is_physical_backed(address: u64, bytes: u64) -> i3
     i32::from((addr..end).step_by(PAGE).all(|va| pool.mappings.contains_key(&va)))
 }
 
+/// Bytes of `address..address+bytes` by backing, in the order of
+/// [`CLASSIFY_KINDS`]: pages with a private CPU view, a private arena, a shared
+/// section or no backing yet, pages XMem does not map there, and how many of the
+/// backed pages are under a hold (a host import or a transient read).
+pub const CLASSIFY_KINDS: usize = 6;
+
+/// Read-only classification of a guest range for profiling. Fails with
+/// `ERROR_NOT_FOUND` when no page of the range is XMem's.
+///
+/// # Safety
+/// `output` must be a writable array of [`CLASSIFY_KINDS`] `u64`s.
+#[unsafe(export_name = "TuxBoxClassifyPhysicalRange")]
+pub unsafe extern "system" fn classify_physical_range(address: u64, bytes: u64, output: *mut [u64; CLASSIFY_KINDS]) -> i32 {
+    let (Ok(addr), Ok(len)) = (usize::try_from(address), usize::try_from(bytes)) else {
+        return failure(ERROR_INVALID_PARAMETER);
+    };
+    if output.is_null() || len == 0 {
+        return failure(ERROR_INVALID_PARAMETER);
+    }
+    let start = addr & !(PAGE - 1);
+    let Some(end) = addr.checked_add(len).and_then(|end| end.checked_next_multiple_of(PAGE)) else {
+        return failure(ERROR_INVALID_PARAMETER);
+    };
+    let mut kinds = [0u64; CLASSIFY_KINDS];
+    let pool = super::POOL.lock().unwrap_or_else(|e| e.into_inner());
+    for va in (start..end).step_by(PAGE) {
+        let Some(page) = pool.mappings.get(&va).and_then(|token| pool.pages.get(token)) else {
+            kinds[4] += PAGE as u64;
+            continue;
+        };
+        let (kind, held) = match &page.backing {
+            PageBacking::PrivateView(view) => (0, pool.view_holds.contains_key(view)),
+            PageBacking::PrivateArena { arena, .. } => (1, pool.arena_has_hold(arena.base())),
+            PageBacking::SharedSection => (2, pool.view_holds.contains_key(&va)),
+            PageBacking::Unbacked => (3, false),
+        };
+        kinds[kind] += PAGE as u64;
+        if held {
+            kinds[5] += PAGE as u64;
+        }
+    }
+    drop(pool);
+    if kinds[4] == (end - start) as u64 {
+        return failure(ERROR_NOT_FOUND);
+    }
+    unsafe { output.write_unaligned(kinds) };
+    1
+}
+
 /// Register or clear the callback notified when lazy section promotion retires
 /// a held `PrivateArena` backing at one or more guest virtual addresses.
 #[unsafe(export_name = "TuxBoxSetBackingInvalidationCallback")]
