@@ -246,13 +246,8 @@ fn translate(
         desc.ScratchAccelerationStructureData = unsafe { private.GetGPUVirtualAddress() };
         note_unbuilt_update(desc.DestAccelerationStructureData);
     } else {
-        desc.ScratchAccelerationStructureData = guest_addresses::native(
-            state,
-            owner,
-            desc.ScratchAccelerationStructureData,
-            scratch,
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-        )?;
+        desc.ScratchAccelerationStructureData =
+            guest_addresses::scratch(state, owner, desc.ScratchAccelerationStructureData, scratch)?;
     }
     if desc.Inputs.Type != D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL {
         let geometry = guest_addresses::geometry(state, owner, &desc.Inputs)?;
