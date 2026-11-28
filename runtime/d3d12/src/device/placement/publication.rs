@@ -101,7 +101,7 @@ impl QueueAccess {
                         remember(Err(E_FAIL.into()));
                     } else {
                         let bytes = job.readback.bytes();
-                        let result = crate::submit_profile::publication(bytes, || job.readback.complete());
+                        let result = crate::submit_profile::publication(bytes, || job.readback.complete(&job.ready, job.tick));
                         job.readback.recycle();
                         if result.is_ok() {
                             static FIRST_PUBLICATION: std::sync::Once = std::sync::Once::new();

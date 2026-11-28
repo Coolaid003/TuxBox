@@ -62,11 +62,14 @@ pub(crate) enum Step {
     /// Noting the batch as a reader of every texture it views, after the host
     /// submit. Units are textures.
     Readers,
+    /// Deciding which written textures stay on the GPU, and closing their
+    /// pages. Units are the textures left owned.
+    Own,
 }
 
-const STEPS: usize = 12;
+const STEPS: usize = 13;
 const STEP_NAMES: [&str; STEPS] = [
-    "gather", "pending", "resolve", "read", "digest", "upload", "detile", "waits", "readback", "flush", "scan", "readers",
+    "gather", "pending", "resolve", "read", "digest", "upload", "detile", "waits", "readback", "flush", "scan", "readers", "own",
 ];
 
 /// What the placement refresh met, as a count and bytes, summed per window.
@@ -550,8 +553,13 @@ pub(crate) fn batch_end(queue: i32, timer: Timer) {
     let end = now();
     PROFILE.record(queue, Stage::Batch, end.saturating_sub(begin));
     PROFILE.batch_end(queue, end);
-    for line in PROFILE.take_window(end).into_iter().flatten() {
+    let Some(lines) = PROFILE.take_window(end) else { return };
+    for line in lines {
         crate::diagnostics::log(&line);
+    }
+    // Ownership counts itself, on whichever thread looked at a texture.
+    for line in crate::device::placement::ownership::window_lines() {
+        crate::diagnostics::log(&format!("submit profile placement {line}"));
     }
 }
 

@@ -178,8 +178,29 @@ impl Readback {
         self.size as u64
     }
 
-    /// Called after the native fence covering every footprint has completed.
-    pub(super) fn complete(&self) -> Result<()> {
+    /// Called after the native fence covering every footprint has completed:
+    /// `reader` reached `tick`, which ends the batch this was recorded with.
+    pub(super) fn complete(&self, reader: &ID3D12Fence, tick: u64) -> Result<()> {
+        use super::ownership::Route;
+        self.publish(|texture, publish| {
+            // Held while the texture is stored, so that its pages cannot be
+            // closed under the store.
+            let mut own = lock(&texture.own);
+            match own.eager_route(reader, tick) {
+                Route::Plain => publish(false),
+                Route::Keep => Ok(()),
+            }
+        })
+    }
+
+    /// `complete` for the one texture of a copy made to bring its title
+    /// memory up to date, whose `own` the caller holds. `guarded` stores
+    /// through the texture's guard, for pages that are closed.
+    pub(super) fn complete_held(&self, guarded: bool) -> Result<()> {
+        self.publish(|_, publish| publish(guarded))
+    }
+
+    fn publish(&self, mut each: impl FnMut(&Arc<Texture>, &mut dyn FnMut(bool) -> Result<()>) -> Result<()>) -> Result<()> {
         let mut mapped = core::ptr::null_mut();
         let range = D3D12_RANGE {
             Begin: 0,
@@ -189,74 +210,114 @@ impl Readback {
         // SAFETY: this is a completed GPU readback. The mapping covers this
         // allocation, remains live for the loop and is only accessed for reads.
         let data = unsafe { core::slice::from_raw_parts(mapped.cast::<u8>(), self.size) };
-        let mut tiled = Vec::new();
-        let mut valid = Vec::new();
-        let mut guest = Vec::new();
-        let stats = super::readback_stats::enabled();
+        let mut work = Work::default();
         let result = self.textures.iter().try_for_each(|(texture, offsets)| {
-            let mut state = lock(&texture.contents);
-            for (level, &offset) in offsets.iter().enumerate() {
-                let mip = &texture.mips[level];
-                let size = (mip.source.end - mip.source.start) as usize;
-                let element = mip.element_bytes as usize;
-                let address = (texture.address + mip.source.start) as usize;
-                let mut region = query_region(address)?;
-                // There are no guest bytes to publish if a single unmapped
-                // region covers this mip. Recheck on every publication, since
-                // the guest can commit backing after creating the texture.
-                if region.0 - address >= size && !mapped_region(&region.1) {
-                    state.previous[level] = None;
-                    if stats {
-                        let key = Arc::as_ptr(texture).addr();
-                        super::readback_stats::published(key, size as u64, super::readback_stats::Outcome::Unmapped);
-                    }
-                    continue;
-                }
-                tiled.clear();
-                tiled.try_reserve_exact(size).map_err(|_| E_OUTOFMEMORY)?;
-                tiled.resize(size, 0u8);
-                let elements = size.div_ceil(element);
-                let dense = u64::from(mip.elements)
-                    * u64::from(mip.rows)
-                    * u64::from(mip.footprint.Footprint.Depth)
-                    * u64::from(mip.element_bytes)
-                    == size as u64;
-                if !dense {
-                    valid.clear();
-                    let words = elements.div_ceil(64);
-                    valid.try_reserve_exact(words).map_err(|_| E_OUTOFMEMORY)?;
-                    valid.resize(words, 0u64);
-                }
-                let linear = data
-                    .get(offset as usize..(offset + mip.bytes) as usize)
-                    .ok_or(E_INVALIDARG)?;
-                texture.layout_runs(level, |target, source| {
-                    tiled
-                        .get_mut(target.clone())
-                        .ok_or(E_INVALIDARG)?
-                        .copy_from_slice(linear.get(source).ok_or(E_INVALIDARG)?);
-                    if !dense {
-                        mark_valid(&mut valid, target.start / element..target.end / element);
-                    }
-                    Ok(())
-                })?;
-                let valid = (!dense).then(|| (&valid[..], element));
-                let (baseline, outcome) =
-                    publish_mip(address, &tiled, valid, &mut region, state.previous[level], &mut guest)?;
-                state.previous[level] = baseline;
-                if stats {
-                    super::readback_stats::published(Arc::as_ptr(texture).addr(), size as u64, outcome);
-                }
-            }
-            // These writes did not come from the title. The next use of any
-            // texture over this memory checks it against the digest kept here.
-            texture.note_written();
-            Ok(())
+            each(texture, &mut |guarded| publish_texture(texture, offsets, data, guarded, &mut work))
         });
         // SAFETY: no CPU writes were made to the GPU readback allocation.
         unsafe { self.parts.buffer.Unmap(0, Some(&D3D12_RANGE::default())) };
         result
     }
+}
+
+/// Buffers a publication reuses from mip to mip.
+#[derive(Default)]
+struct Work {
+    tiled: Vec<u8>,
+    valid: Vec<u64>,
+    guest: Vec<u8>,
+    runs: Vec<[u64; 2]>,
+}
+
+/// Stores one texture's mips, read back into `data` at `offsets`, in title
+/// memory. `guarded` stores through the texture's XMem guard, whose pages are
+/// closed to everything else.
+fn publish_texture(texture: &Arc<Texture>, offsets: &[u64], data: &[u8], guarded: bool, work: &mut Work) -> Result<()> {
+    let Work { tiled, valid, guest, runs } = work;
+    let stats = super::readback_stats::enabled();
+    let mut state = lock(&texture.contents);
+    for (level, &offset) in offsets.iter().enumerate() {
+        let mip = &texture.mips[level];
+        let size = (mip.source.end - mip.source.start) as usize;
+        let element = mip.element_bytes as usize;
+        let address = (texture.address + mip.source.start) as usize;
+        let mut region = if guarded { None } else { Some(query_region(address)?) };
+        // There are no guest bytes to publish if a single unmapped
+        // region covers this mip. Recheck on every publication, since
+        // the guest can commit backing after creating the texture.
+        if let Some(region) = &region
+            && region.0 - address >= size
+            && !mapped_region(&region.1)
+        {
+            state.previous[level] = None;
+            if stats {
+                let key = Arc::as_ptr(texture).addr();
+                super::readback_stats::published(key, size as u64, super::readback_stats::Outcome::Unmapped);
+            }
+            continue;
+        }
+        tiled.clear();
+        tiled.try_reserve_exact(size).map_err(|_| E_OUTOFMEMORY)?;
+        tiled.resize(size, 0u8);
+        let elements = size.div_ceil(element);
+        let dense = u64::from(mip.elements)
+            * u64::from(mip.rows)
+            * u64::from(mip.footprint.Footprint.Depth)
+            * u64::from(mip.element_bytes)
+            == size as u64;
+        if !dense {
+            valid.clear();
+            let words = elements.div_ceil(64);
+            valid.try_reserve_exact(words).map_err(|_| E_OUTOFMEMORY)?;
+            valid.resize(words, 0u64);
+        }
+        let linear = data
+            .get(offset as usize..(offset + mip.bytes) as usize)
+            .ok_or(E_INVALIDARG)?;
+        texture.layout_runs(level, |target, source| {
+            tiled
+                .get_mut(target.clone())
+                .ok_or(E_INVALIDARG)?
+                .copy_from_slice(linear.get(source).ok_or(E_INVALIDARG)?);
+            if !dense {
+                mark_valid(valid, target.start / element..target.end / element);
+            }
+            Ok(())
+        })?;
+        let Some(region) = &mut region else {
+            // XMem stores the texels and fills the rest of `tiled` from the
+            // memory, so `tiled` ends as the mip's bytes in title memory.
+            runs.clear();
+            if !dense {
+                let mut first = next_bit(valid, 0, elements, true);
+                while first < elements {
+                    let end = next_bit(valid, first, elements, false);
+                    runs.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
+                    runs.push([(first * element) as u64, ((end - first) * element) as u64]);
+                    first = next_bit(valid, end, elements, true);
+                }
+            }
+            let stored = texture.store_guarded(address as u64, tiled, (!dense).then_some(&runs[..]));
+            state.previous[level] = stored.then(|| Digest::of(tiled));
+            continue;
+        };
+        let valid = (!dense).then(|| (&valid[..], element));
+        let (baseline, outcome) = publish_mip(address, tiled, valid, region, state.previous[level], guest)?;
+        state.previous[level] = baseline;
+        if stats {
+            super::readback_stats::published(Arc::as_ptr(texture).addr(), size as u64, outcome);
+        }
+    }
+    if guarded {
+        // XMem's own lock may be held by this thread, so it is not told. The
+        // stores were CPU stores, which its write watch sees.
+        texture.noted.store(true, std::sync::atomic::Ordering::Release);
+    } else {
+        // These writes did not come from the title. The next use of any
+        // texture over this memory checks it against the digest kept here.
+        texture.note_written();
+    }
+    Ok(())
 }
 
 /// Write one detiled mip to title memory at `address` and return the new

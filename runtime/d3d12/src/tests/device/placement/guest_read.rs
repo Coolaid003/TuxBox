@@ -188,7 +188,7 @@ fn desc(width: u32, format: DXGI_FORMAT, layout: i32, mips: u16) -> D3D12_RESOUR
 struct Setup {
     _serial: std::sync::MutexGuard<'static, ()>,
     device: ID3D12Device,
-    _images: Arc<Images>,
+    images: Arc<Images>,
     transfer: Transfer,
     textures: Vec<Arc<Texture>>,
     guest: *mut core::ffi::c_void,
@@ -227,7 +227,7 @@ impl Setup {
         let bytes = unsafe { std::slice::from_raw_parts_mut(host.cast::<u8>(), ((pages + 1) * PAGE) as usize) };
         bytes.iter_mut().enumerate().for_each(|(i, b)| *b = (i as u8).wrapping_mul(31) ^ (i >> 13) as u8);
         let transfer = Transfer::new(&device).unwrap();
-        Some(Self { _serial: serial, device, _images: images, transfer, textures, guest, host })
+        Some(Self { _serial: serial, device, images, transfer, textures, guest, host })
     }
 
     fn refresh(&mut self) -> Tally {
@@ -567,6 +567,9 @@ fn unchanged_refresh_cost_xmem() {
         unsafe { VirtualFree(aperture, 0, MEM_RELEASE).unwrap() };
     }
 }
+
+#[path = "ownership.rs"]
+mod ownership;
 
 #[path = "readers.rs"]
 mod readers;

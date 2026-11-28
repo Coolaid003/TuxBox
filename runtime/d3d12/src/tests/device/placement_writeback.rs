@@ -212,7 +212,7 @@ fn a_finished_readback_lends_its_buffer_and_list_to_the_next() {
             queue.Signal(&fence, tick).unwrap();
             fence.SetEventOnCompletion(tick, windows::Win32::Foundation::HANDLE::default()).unwrap();
         }
-        readback.complete().unwrap();
+        readback.complete_held(false).unwrap();
         readback.recycle();
     }
     assert_eq!(buffers, [buffers[0]; 3], "each readback after the first takes the finished one's buffer");

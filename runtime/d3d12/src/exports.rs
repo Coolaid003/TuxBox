@@ -129,6 +129,26 @@ mod microcode;
 #[path = "profiling.rs"]
 pub(crate) mod profiling;
 
+/// TuxBox extension for tests and diagnostics: how placed textures the GPU
+/// wrote were handled since the process started. Writes up to `count` values
+/// of `placement::ownership::Tally`, in its order, and returns 1 when textures
+/// can be left on the GPU on this host, and 0 when every written texture is
+/// copied back to title memory after its batch.
+///
+/// # Safety
+/// `output` must be writable for `count` values.
+#[unsafe(export_name = "TuxBoxPlacementOwnership")]
+pub unsafe extern "system" fn placement_ownership(output: *mut u64, count: u32) -> i32 {
+    let (enabled, tallies) = crate::device::placement::ownership::tallies();
+    if !output.is_null() {
+        for (index, value) in tallies.iter().take(count as usize).enumerate() {
+            // SAFETY: the caller's array holds `count` values.
+            unsafe { output.add(index).write_unaligned(*value) };
+        }
+    }
+    enabled.into()
+}
+
 /// Publish CPU writes to live guest-backed textures on their device copy queues.
 #[unsafe(export_name = "D3DFlushEntireCpuCache")]
 pub extern "system" fn flush_entire_cpu_cache() {

@@ -9,6 +9,7 @@ mod guarded_digest;
 mod guest_read;
 mod mips;
 mod overlap;
+pub(crate) mod ownership;
 mod pending;
 mod publication;
 mod readback_stats;
@@ -148,7 +149,7 @@ struct Alias {
 }
 
 #[derive(Default)]
-struct Images(Mutex<BTreeMap<u64, Vec<Alias>>>);
+struct Images(Mutex<BTreeMap<u64, Vec<Alias>>>, ownership::Shared);
 
 pub(crate) struct Texture {
     pub(super) native: ID3D12Resource,
@@ -175,6 +176,18 @@ pub(crate) struct Texture {
     noted: AtomicBool,
     /// `gpu_writes`' counter when the last check began.
     gpu_seen: AtomicU64,
+    /// Whether the GPU owns the texture's contents, and what orders the
+    /// closing and opening of its pages (`ownership`).
+    own: Mutex<ownership::Own>,
+    /// Set while the pages are closed, so that a look costs no lock.
+    owned: AtomicBool,
+    /// The title looks at the memory too often for the texture to be owned.
+    struck: AtomicBool,
+    /// Whether no other placed texture shares a page with this one, with the
+    /// generation of `Images` it was worked out for.
+    alone: AtomicU64,
+    /// Names the texture to XMem's guard.
+    cookie: u64,
 }
 
 impl Drop for Texture {
@@ -183,6 +196,7 @@ impl Drop for Texture {
         let Some(images) = self.images.upgrade() else {
             return;
         };
+        images.1.changed(self);
         if let Entry::Occupied(mut entry) = lock(&images.0).entry(self.address) {
             entry
                 .get_mut()
@@ -404,6 +418,11 @@ impl Texture {
             watch: OnceLock::new(),
             noted: AtomicBool::new(true),
             gpu_seen: AtomicU64::new(0),
+            own: Default::default(),
+            owned: AtomicBool::new(false),
+            struck: AtomicBool::new(false),
+            alone: AtomicU64::new(0),
+            cookie: ownership::cookie(),
         }))
     }
 }
@@ -517,6 +536,8 @@ impl PlacementMemory {
             let unpublished = pending::Overlaps::new(submissions.writes.iter().map(|write| &write.range));
             textures.retain(|texture| unpublished.of(&texture.range()).next().is_none());
         }
+        // No CPU write can have reached a texture the GPU owns.
+        textures.retain(|texture| !texture.settle());
         submissions.transfer.back(device, &self.images, &textures)?;
         submissions.transfer.refresh(device, &textures, arrival, tally)
     }
@@ -582,6 +603,7 @@ impl Placements {
             desc: *desc,
             texture: Arc::downgrade(&texture),
         });
+        self.memory.images.1.changed(&texture);
         Ok(texture)
     }
 }
@@ -639,12 +661,17 @@ pub(crate) mod held {
             .push((reader.as_raw().addr(), tick, waits.clone()));
     }
 
-    /// Whether `reader` reaching `value` needs a label wait to be released.
-    pub(super) fn blocked(reader: &ID3D12Fence, value: u64) -> bool {
+    /// `blocked`, without the report.
+    pub(super) fn behind(reader: &ID3D12Fence, value: u64) -> bool {
         let key = reader.as_raw().addr();
         let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
         held.retain(|(_, _, waits)| waits.load(Ordering::Acquire) != 0);
-        let blocked = held.iter().any(|(fence, tick, _)| *fence == key && value >= *tick);
+        held.iter().any(|(fence, tick, _)| *fence == key && value >= *tick)
+    }
+
+    /// Whether `reader` reaching `value` needs a label wait to be released.
+    pub(super) fn blocked(reader: &ID3D12Fence, value: u64) -> bool {
+        let blocked = behind(reader, value);
         if blocked {
             static COUNT: AtomicUsize = AtomicUsize::new(0);
             let count = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
@@ -778,6 +805,7 @@ pub(crate) unsafe fn submit(
         }
     }
 
+    ownership::sweep();
     let arrival = tracking::arrival();
     let mut slot = lock(&placements.memory.submissions);
     HRESULT(placements.memory.failed.load(Ordering::Acquire)).ok()?;
@@ -801,6 +829,11 @@ pub(crate) unsafe fn submit(
     let mut waits_issued = 0;
     let unpublished = pending::Overlaps::new(submission.writes.iter().map(|write| &write.range));
     for texture in textures.iter() {
+        // The GPU holds an owned texture's contents: its title memory is
+        // stale, closed to the CPU, and not to be read.
+        if texture.settle() {
+            continue;
+        }
         let mut pending = false;
         let range = texture.range();
         for write in unpublished.of(&range).map(|index| &submission.writes[index]) {
@@ -857,18 +890,41 @@ pub(crate) unsafe fn submit(
     }
     tally.add(begin, Step::Waits, waits_issued, 0);
     let tick = transfer.tick()?;
-    let publication = if writes.is_empty() {
+    // Written textures stay on the GPU where they can, and the rest are
+    // copied back when the batch is done. A batch with a label wait, or
+    // behind one, may not run until the title acts, and nothing may wait for
+    // it on the title's behalf. Its copy is recorded as before, and dropped
+    // for a texture that is still owned when the batch is done.
+    let begin = tally.begin();
+    let waited = holds.is_some() || held::behind(reader, tick);
+    let (mut owned, mut eager) = (Vec::new(), Vec::new());
+    owned.try_reserve(writes.len()).map_err(|_| E_OUTOFMEMORY)?;
+    eager.try_reserve(writes.len()).map_err(|_| E_OUTOFMEMORY)?;
+    for texture in writes.iter() {
+        let own = ownership::enabled() && texture.own(&placements.memory.images);
+        if own && waited {
+            ownership::count(ownership::Tally::Held, 1);
+        }
+        if own && !waited { &mut owned } else { &mut eager }.push(texture.clone());
+    }
+    let copied = |textures: &[Arc<Texture>]| textures.iter().flat_map(|t| &t.mips).map(|mip| mip.bytes).sum::<u64>();
+    ownership::count(ownership::Tally::Owned, owned.len() as u64);
+    ownership::count(ownership::Tally::OwnedBytes, copied(&owned));
+    ownership::count(ownership::Tally::Eager, eager.len() as u64);
+    ownership::count(ownership::Tally::EagerBytes, copied(&eager));
+    tally.add(begin, Step::Own, owned.len() as u64, owned.iter().map(|t| t.size).sum());
+    let publication = if eager.is_empty() {
         None
     } else {
         submission
             .writes
-            .try_reserve(writes.len())
+            .try_reserve(eager.len())
             .map_err(|_| E_OUTOFMEMORY)?;
         let begin = tally.begin();
         let worker = access.worker(&device.native, &placements.memory.failed)?;
         let readback =
-            writeback::Readback::record(&device.native, unsafe { queue.GetDesc() }.Type, writes, &worker.spares)?;
-        tally.add(begin, Step::Readback, writes.len() as u64, writes.iter().map(|t| t.size).sum());
+            writeback::Readback::record(&device.native, unsafe { queue.GetDesc() }.Type, &eager, &worker.spares)?;
+        tally.add(begin, Step::Readback, eager.len() as u64, eager.iter().map(|t| t.size).sum());
         Some((worker, readback))
     };
     if let Some(waits) = &holds {
@@ -893,6 +949,9 @@ pub(crate) unsafe fn submit(
         }
         return Err(error);
     }
+    for texture in &owned {
+        texture.written(reader, tick);
+    }
     if let Some((worker, readback)) = publication {
         if let Err(error) = worker.enqueue(readback, reader, tick) {
             transfer.failed = Some(error.code());
@@ -905,7 +964,7 @@ pub(crate) unsafe fn submit(
             return Err(error);
         }
         crate::commands::queue_trace::waited(queue, "wait for this batch's texture publication", &worker.published, tick);
-        for texture in writes.iter() {
+        for texture in eager.iter() {
             submission.writes.push(PendingWrite {
                 texture: Arc::downgrade(texture),
                 range: texture.range(),
