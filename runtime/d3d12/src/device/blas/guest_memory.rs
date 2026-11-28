@@ -157,6 +157,7 @@ pub(super) fn target(
                     evicted.push((address, old));
                 }
                 note_storage(width as i64);
+                note_range("placed", address, &resource);
                 resource
             }
         };
@@ -174,7 +175,8 @@ pub(super) fn target(
     };
     if !evicted.is_empty() {
         let mut geometry = lock(&registry.geometry);
-        for (_, old) in &evicted {
+        for (guest, old) in &evicted {
+            note_range("taken from", *guest, old);
             geometry.forget(pool, unsafe { old.GetGPUVirtualAddress() });
             note_storage(-(unsafe { old.GetDesc() }.Width as i64));
         }
@@ -189,6 +191,19 @@ pub(super) fn target(
         })
         .collect();
     Ok((resource, native, released))
+}
+
+/// With TUXBOX_TRACE_RAYTRACING=1, the host range of each structure's storage,
+/// to match against a GPU page fault. Storage taken from a structure stays
+/// alive until the lists that use it complete.
+fn note_range(event: &str, guest: u64, storage: &ID3D12Resource) {
+    static TRACE: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("TUXBOX_TRACE_RAYTRACING").as_deref() == Ok("1"));
+    if *TRACE {
+        let start = unsafe { storage.GetGPUVirtualAddress() };
+        let end = start + unsafe { storage.GetDesc() }.Width;
+        crate::diagnostics::log(&format!("AS storage {start:#x}..{end:#x} {event} {guest:#x}"));
+    }
 }
 
 /// Total private storage held for guest-memory structures, logged as it grows.

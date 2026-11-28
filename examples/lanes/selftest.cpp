@@ -2833,6 +2833,31 @@ void ray_tracing_guest_memory(ID3D12Device* device) {
                       int(found[0].instance), int(found[1].instance));
         throw std::runtime_error(message);
     }
+
+    // An update in place where the host holds no structure any more: it must
+    // not read its own new storage. Built in full, the triangle is found.
+    earlier.reopen();
+    compute_fixture::transition(first_list, hits.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    build.DestAccelerationStructureData = build.SourceAccelerationStructureData = base + bottom_offset;
+    build.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
+                         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+    builder.entry<Builder::Build>(3)(builder.object, first_list, &build, 0, nullptr);
+    unordered_barrier(first_list);
+    builder.entry<Builder::Build>(3)(builder.object, first_list, &scene, 0, nullptr);
+    unordered_barrier(first_list);
+    query.trace(first_list, scene_storage->GetGPUVirtualAddress(), hits->GetGPUVirtualAddress(),
+                probe_buffer->GetGPUVirtualAddress(), 2);
+    compute_fixture::transition(first_list, hits.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                D3D12_RESOURCE_STATE_COPY_SOURCE);
+    first_list->CopyBufferRegion(hits_readback.Get(), 0, hits.Get(), 0, sizeof(RayQuery::Hit) * 2);
+    earlier.submit();
+    earlier.finish("an update of a structure without storage");
+    check(hits_readback->Map(0, &hit_range, &hit_data), "map the updated scene's ray results");
+    std::memcpy(found, hit_data, sizeof(found));
+    hits_readback->Unmap(0, &empty);
+    if (found[0].instance != 0 || std::fabs(found[0].distance - 5.f) > 1e-3f || found[1].instance != ~0u)
+        throw std::runtime_error("a scene over an update of a structure without storage missed its triangle");
 }
 
 // The console's quantized positions: a 32-byte header just before the first
