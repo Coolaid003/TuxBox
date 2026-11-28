@@ -15,10 +15,17 @@
 //! write that lands during the read then sets one of them again, and the next
 //! refresh reads the texture once more.
 //!
+//! A texture over pages that are under a host import is a case of its own.
+//! The GPU writes such pages with no CPU store. Where the host's imports
+//! leave the OS write watch alone (`host_profile::quiet_imports` probes it),
+//! XMem goes on watching the CPU side and marks the watch `Held`; whether the
+//! GPU wrote the texture is then asked of `gpu_writes`, the provider's own
+//! record. Elsewhere such a texture is checked every time.
+//!
 //! `TUXBOX_PLACEMENT_WATCH=0` turns this off, in XMem too, and every viewed
 //! texture is digested as before.
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::core::{s, w};
 
@@ -27,6 +34,7 @@ type Rearm = unsafe extern "system" fn(u64) -> u32;
 type Scan = unsafe extern "system" fn() -> u32;
 type Note = unsafe extern "system" fn(u64, u64);
 type Unwatch = unsafe extern "system" fn(u64);
+type WatchHeld = unsafe extern "system" fn(i32);
 
 /// XMem's write-tracking exports.
 #[derive(Clone, Copy)]
@@ -36,6 +44,8 @@ pub(in super::super) struct Exports {
     pub(in super::super) scan: Scan,
     pub(in super::super) note: Note,
     pub(in super::super) unwatch: Unwatch,
+    /// `TuxBoxWatchHeldPages`, which an older XMem lacks.
+    pub(in super::super) watch_held: Option<WatchHeld>,
 }
 
 fn lookup() -> Option<Exports> {
@@ -52,6 +62,8 @@ fn lookup() -> Option<Exports> {
             scan: core::mem::transmute::<Symbol, Scan>(GetProcAddress(module, s!("TuxBoxScanPhysicalWrites"))?),
             note: core::mem::transmute::<Symbol, Note>(GetProcAddress(module, s!("TuxBoxNotePhysicalWrite"))?),
             unwatch: core::mem::transmute::<Symbol, Unwatch>(GetProcAddress(module, s!("TuxBoxUnwatchPhysicalRange"))?),
+            watch_held: GetProcAddress(module, s!("TuxBoxWatchHeldPages"))
+                .map(|symbol| core::mem::transmute::<Symbol, WatchHeld>(symbol)),
         })
     }
 }
@@ -70,13 +82,42 @@ fn exports() -> Option<Exports> {
     *EXPORTS.get_or_init(lookup)
 }
 
-/// Collects the writes the OS saw since the last scan into every watch's
-/// cell, and returns how many runs of host memory that took. `None` when
-/// there is no write tracking, and so nothing may be skipped.
-pub(super) fn scan() -> Option<u32> {
+/// How many scans have begun. A scan runs under `SCANNING`.
+static SCANNED: AtomicU64 = AtomicU64::new(0);
+static SCANNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// What a refresh notes as it arrives, before it waits for its turn.
+pub(super) fn arrival() -> u64 {
+    SCANNED.load(Ordering::Acquire)
+}
+
+/// `scan` for a refresh that arrived at `arrival`. A scan that began after the
+/// refresh arrived has seen every write the title made before submitting it,
+/// so a refresh that waited behind another queue's does not scan again.
+/// `Some(0)` then.
+pub(super) fn scan_since(arrival: u64) -> Option<u32> {
     let exports = exports()?;
+    let _turn = SCANNING.lock().unwrap_or_else(|e| e.into_inner());
+    if SCANNED.load(Ordering::Acquire) != arrival {
+        return Some(0);
+    }
+    SCANNED.fetch_add(1, Ordering::AcqRel);
     // SAFETY: the export takes no arguments.
     Some(unsafe { (exports.scan)() })
+}
+
+/// Tells XMem whether this host's imports leave the OS write watch alone, so
+/// that pages under an import hold can keep their CPU write watch.
+/// `quiet` is only asked where XMem tracks writes, and XMem is only told when
+/// the answer is new.
+pub(in super::super) fn watch_held_pages(quiet: impl FnOnce() -> bool) {
+    static TOLD: AtomicU32 = AtomicU32::new(0);
+    let Some(watch_held) = exports().and_then(|exports| exports.watch_held) else { return };
+    let quiet = quiet();
+    if TOLD.swap(1 + u32::from(quiet), Ordering::AcqRel) != 1 + u32::from(quiet) {
+        // SAFETY: the export takes a flag.
+        unsafe { watch_held(quiet.into()) };
+    }
 }
 
 /// Tells every watch over `address..address + bytes` that the range was
@@ -101,11 +142,25 @@ pub(super) struct Watch {
 unsafe impl Send for Watch {}
 unsafe impl Sync for Watch {}
 
+/// What a watch's cell says, as of the last scan.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum State {
+    /// No write can have reached the range since the last rearm.
+    Clean,
+    /// No CPU write reached it, but a page is under a host import, which the
+    /// GPU can write.
+    Held,
+    /// A write may have reached it, or XMem cannot track it.
+    Check,
+}
+
 /// Why XMem does not track a range, as `TuxBoxRearmPhysicalWatch` returns it.
 pub(super) const UNMAPPED: u32 = 1;
 pub(super) const SECTION: u32 = 2;
 pub(super) const HELD: u32 = 3;
 pub(super) const UNBACKED: u32 = 5;
+/// Tracked for CPU writes, with a page under a host import.
+pub(super) const HELD_WATCHED: u32 = 6;
 
 impl Watch {
     pub(super) fn new(address: u64, bytes: u64) -> Option<Self> {
@@ -116,11 +171,13 @@ impl Watch {
         (id != 0 && !cell.is_null()).then_some(Self { id, cell, unwatch: exports.unwatch, rearm: exports.rearm })
     }
 
-    /// Whether no write can have reached the range since the last rearm, as of
-    /// the last scan.
-    pub(super) fn clean(&self) -> bool {
+    pub(super) fn state(&self) -> State {
         // SAFETY: the cell lives until this watch is dropped.
-        unsafe { &*self.cell }.load(Ordering::Acquire) == 0
+        match unsafe { &*self.cell }.load(Ordering::Acquire) {
+            0 => State::Clean,
+            4 => State::Held,
+            _ => State::Check,
+        }
     }
 
     /// Clears the written mark. Zero when the range is tracked, or why not.

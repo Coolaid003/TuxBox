@@ -170,6 +170,21 @@ pub(in super::super) fn import_buffer_with_heap(
     device: &Device, address: u64, desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES,
     source: &'static str,
 ) -> windows::core::Result<(ID3D12Resource, Arc<ImportedHeap>)> {
+    // XMem stops watching imported pages for CPU writes unless told that
+    // this host's imports leave the write watch alone. Say so before the
+    // import takes its hold.
+    super::super::placement::held_pages_watchable(|| super::super::host_profile::quiet_imports(device));
+    let import = import_buffer(device, address, desc, state, source)?;
+    // The GPU can write this memory with no CPU store for a write watch to
+    // see, so a placed texture over these bytes goes by the provider's records.
+    super::super::placement::gpu_writes::writable(address..address.saturating_add(desc.Width), &import.1);
+    Ok(import)
+}
+
+fn import_buffer(
+    device: &Device, address: u64, desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES,
+    source: &'static str,
+) -> windows::core::Result<(ID3D12Resource, Arc<ImportedHeap>)> {
     use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
 
     let granularity = u64::from(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);

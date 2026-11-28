@@ -232,7 +232,7 @@ impl Setup {
 
     fn refresh(&mut self) -> Tally {
         let mut tally = Tally::on();
-        self.transfer.refresh(&self.device, &self.textures, &mut tally).unwrap();
+        self.transfer.refresh(&self.device, &self.textures, crate::device::placement::tracking::arrival(), &mut tally).unwrap();
         tally
     }
 
@@ -417,7 +417,7 @@ fn memory_outside_xmem_is_read_at_its_address() {
     let mut transfer = Transfer::new(&setup.device).unwrap();
     let mut refresh = || {
         let mut tally = Tally::on();
-        transfer.refresh(&setup.device, std::slice::from_ref(&texture), &mut tally).unwrap();
+        transfer.refresh(&setup.device, std::slice::from_ref(&texture), crate::device::placement::tracking::arrival(), &mut tally).unwrap();
         tally
     };
     let mips = texture.mips.len() as u64;
@@ -448,8 +448,8 @@ fn report(name: &str, device: &ID3D12Device, transfer: &mut Transfer, textures: 
         .flat_map(|texture| texture.mips.iter().map(|mip| (mip.source.end - mip.source.start) as f64))
         .sum::<f64>() / 1048576.0;
     let mips: usize = textures.iter().map(|texture| texture.mips.len()).sum();
-    transfer.refresh(device, textures, &mut Tally::on()).unwrap();
-    transfer.refresh(device, textures, &mut Tally::on()).unwrap();
+    transfer.refresh(device, textures, crate::device::placement::tracking::arrival(), &mut Tally::on()).unwrap();
+    transfer.refresh(device, textures, crate::device::placement::tracking::arrival(), &mut Tally::on()).unwrap();
     let watched = textures[0].watch.get().is_some_and(Option::is_some);
     const ROUNDS: u32 = 5;
     let line = |what: &str, elapsed: f64| {
@@ -468,7 +468,7 @@ fn report(name: &str, device: &ID3D12Device, transfer: &mut Transfer, textures: 
                 texture.noted.store(true, Ordering::Release);
             }
             let start = Instant::now();
-            transfer.refresh(device, textures, &mut Tally::default()).unwrap();
+            transfer.refresh(device, textures, crate::device::placement::tracking::arrival(), &mut Tally::default()).unwrap();
             elapsed += start.elapsed().as_secs_f64() * 1e3;
         }
         // Nothing was uploaded, and the in-place read did not fault.
@@ -476,7 +476,7 @@ fn report(name: &str, device: &ID3D12Device, transfer: &mut Transfer, textures: 
             texture.noted.store(true, Ordering::Release);
         }
         let mut tally = Tally::on();
-        transfer.refresh(device, textures, &mut tally).unwrap();
+        transfer.refresh(device, textures, crate::device::placement::tracking::arrival(), &mut tally).unwrap();
         assert_eq!(tally.units(Step::Upload).0, 0);
         assert_eq!(tally.counted(Count::InPlace).0, mips as u64);
         line(if old { "old way" } else { "in place" }, elapsed);
@@ -488,11 +488,11 @@ fn report(name: &str, device: &ID3D12Device, transfer: &mut Transfer, textures: 
         let mut elapsed = 0.0;
         for _ in 0..ROUNDS {
             let start = Instant::now();
-            transfer.refresh(device, textures, &mut Tally::default()).unwrap();
+            transfer.refresh(device, textures, crate::device::placement::tracking::arrival(), &mut Tally::default()).unwrap();
             elapsed += start.elapsed().as_secs_f64() * 1e3;
         }
         let mut tally = Tally::on();
-        transfer.refresh(device, textures, &mut tally).unwrap();
+        transfer.refresh(device, textures, crate::device::placement::tracking::arrival(), &mut tally).unwrap();
         assert_eq!(tally.units(Step::Digest), (0, 0));
         assert_eq!(tally.counted(Count::Unwritten).0, textures.len() as u64);
         line("watched", elapsed);

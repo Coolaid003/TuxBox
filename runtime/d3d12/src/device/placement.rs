@@ -3,6 +3,7 @@ mod addresses;
 mod budget;
 mod descriptors;
 mod digest;
+pub(crate) mod gpu_writes;
 mod guarded_copy;
 mod guarded_digest;
 mod guest_read;
@@ -33,6 +34,13 @@ use tuxbox_xg_layout::{Desc, Plane};
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::{HRESULT, Result};
+
+/// Passes on whether this device's imports leave the OS write watch alone
+/// (`host_profile::quiet_imports`), which decides whether a placed texture
+/// over imported pages can be left unchecked.
+pub(super) fn held_pages_watchable(quiet: impl FnOnce() -> bool) {
+    tracking::watch_held_pages(quiet);
+}
 
 pub(crate) fn supported_state(state: D3D12_RESOURCE_STATES, flags: D3D12_RESOURCE_FLAGS) -> bool {
     let allowed = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
@@ -149,6 +157,8 @@ pub(crate) struct Texture {
     /// The texture must be checked whatever its watch says: the provider wrote
     /// its memory, or its last check did not find every mip as uploaded.
     noted: AtomicBool,
+    /// `gpu_writes`' counter when the last check began.
+    gpu_seen: AtomicU64,
 }
 
 impl Drop for Texture {
@@ -375,6 +385,7 @@ impl Texture {
             profiled: AtomicU64::new(0),
             watch: OnceLock::new(),
             noted: AtomicBool::new(true),
+            gpu_seen: AtomicU64::new(0),
         }))
     }
 }
@@ -470,6 +481,7 @@ impl PlacementMemory {
     }
 
     fn flush_locked(&self, device: &ID3D12Device, mut textures: Vec<Arc<Texture>>, tally: &mut Tally) -> Result<()> {
+        let arrival = tracking::arrival();
         let mut slot = lock(&self.submissions);
         HRESULT(self.failed.load(Ordering::Acquire)).ok()?;
         let submissions = match slot.as_mut() {
@@ -489,7 +501,7 @@ impl PlacementMemory {
             })
         });
         submissions.transfer.back(device, &self.images, &textures)?;
-        submissions.transfer.refresh(device, &textures, tally)
+        submissions.transfer.refresh(device, &textures, arrival, tally)
     }
 }
 
@@ -701,6 +713,7 @@ pub(crate) unsafe fn submit(
         }
     }
 
+    let arrival = tracking::arrival();
     let mut slot = lock(&placements.memory.submissions);
     HRESULT(placements.memory.failed.load(Ordering::Acquire)).ok()?;
     let submission = match slot.as_mut() {
@@ -766,7 +779,7 @@ pub(crate) unsafe fn submit(
         texture.residency.need_whole();
     }
     transfer.back(&device.native, &placements.memory.images, textures)?;
-    transfer.refresh(&device.native, &refresh, tally)?;
+    transfer.refresh(&device.native, &refresh, arrival, tally)?;
     let begin = tally.begin();
     let required = textures
         .iter()

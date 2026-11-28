@@ -15,7 +15,7 @@
 //! until a read of all of it succeeds again.
 use super::super::heap::backing::{self, GuestRuns, Unread};
 use super::digest::{Digest, Hasher};
-use super::{Mip, Texture, guarded_copy, lock, tracking, upload};
+use super::{Mip, Texture, gpu_writes, guarded_copy, lock, tracking, upload};
 use crate::submit_profile::{Count, Step, Tally};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -99,31 +99,58 @@ impl Texture {
     /// Whether this texture's check can be skipped: XMem tracks every page of
     /// it and saw no write since the last check, and nobody noted one. Ask
     /// after `tracking::scan`.
-    pub(super) fn unwritten(&self, tally: &mut Tally) -> bool {
-        let watch = self.watch.get_or_init(|| {
-            let span = self.mip_span()?;
-            tracking::Watch::new(self.address + span.start, span.end - span.start)
-        });
-        let unwritten = watch.as_ref().is_some_and(tracking::Watch::clean) && !self.noted.load(Ordering::Acquire);
-        if unwritten && tally.is_on() {
-            tally.note(Count::Unwritten, 1, self.mip_bytes());
+    ///
+    /// `gpu` is `gpu_writes::begin()` for this refresh. A texture over pages
+    /// under a host import, whose CPU side XMem still watches, is unwritten
+    /// when the provider recorded no GPU write to its bytes either.
+    pub(super) fn unwritten(&self, gpu: u64, tally: &mut Tally) -> bool {
+        let Some(span) = self.mip_span() else { return false };
+        let watch = self.watch.get_or_init(|| tracking::Watch::new(self.address + span.start, span.end - span.start));
+        let Some(watch) = watch else { return false };
+        if self.noted.load(Ordering::Acquire) {
+            return false;
         }
-        unwritten
+        let count = match watch.state() {
+            tracking::State::Clean => Count::Unwritten,
+            tracking::State::Held => {
+                let range = self.address + span.start..self.address + span.end;
+                if gpu_writes::written_since(&range, self.gpu_seen.load(Ordering::Acquire)) {
+                    return false;
+                }
+                // Nothing up to `gpu` touched it: no need to look that far back again.
+                self.gpu_seen.store(gpu, Ordering::Release);
+                Count::HeldUnwritten
+            }
+            tracking::State::Check => return false,
+        };
+        if tally.is_on() {
+            tally.note(count, 1, self.mip_bytes());
+        }
+        true
     }
 
     /// Arms the write watch and clears the note, which must come before the
     /// first read of the texture's bytes: a write that lands during the check
     /// then sets one of them again, and the next refresh checks once more.
     /// Clearing them afterwards would lose that write.
-    fn begin_check(&self, tally: &mut Tally) -> Check<'_> {
+    /// The same goes for `gpu`, this refresh's `gpu_writes::begin()`: a GPU
+    /// write that completes during the check is counted after it.
+    fn begin_check(&self, gpu: u64, tally: &mut Tally) -> Check<'_> {
         let noted = self.noted.swap(false, Ordering::AcqRel);
+        self.gpu_seen.store(gpu, Ordering::Release);
         if let Some(Some(watch)) = self.watch.get() {
+            let held = watch.state() == tracking::State::Held;
             let count = match watch.rearm() {
-                0 if noted => Count::Noted,
-                0 => Count::Written,
+                0 | tracking::HELD_WATCHED if noted => Count::Noted,
+                // Still held and the CPU side was quiet, so the GPU wrote it.
+                tracking::HELD_WATCHED if held => Count::GpuWritten,
+                0 | tracking::HELD_WATCHED => Count::Written,
                 tracking::HELD => Count::WatchHeld,
                 tracking::SECTION => Count::WatchSection,
-                tracking::UNMAPPED => Count::WatchUnmapped,
+                tracking::UNMAPPED => {
+                    self.report_untracked();
+                    Count::WatchUnmapped
+                }
                 tracking::UNBACKED => Count::WatchUnbacked,
                 _ => Count::Unwatched,
             };
@@ -132,6 +159,34 @@ impl Texture {
             }
         }
         Check { noted: &self.noted, settled: false }
+    }
+
+    /// Logs, for the first few allocations, where a texture lies that XMem
+    /// neither maps nor allocated: it is read and digested before every batch.
+    fn report_untracked(&self) {
+        use std::sync::atomic::AtomicUsize;
+        use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+        static BASES: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+        static REPORTED: AtomicUsize = AtomicUsize::new(0);
+        if REPORTED.load(Ordering::Relaxed) >= 16 || !crate::submit_profile::enabled() {
+            return;
+        }
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: `info` is a writable output of the size passed.
+        if unsafe { VirtualQuery(Some(self.address as *const _), &mut info, size_of_val(&info)) } == 0 {
+            return;
+        }
+        let mut bases = BASES.lock().unwrap_or_else(|e| e.into_inner());
+        if bases.contains(&info.AllocationBase.addr()) {
+            return;
+        }
+        bases.push(info.AllocationBase.addr());
+        REPORTED.fetch_add(1, Ordering::Relaxed);
+        crate::diagnostics::log(&format!(
+            "placed texture at {:#x} ({} bytes) is in memory XMem does not track: allocation {:#x}, region {:#x} bytes, state {:#x}, type {:#x}, protect {:#x}, allocated as {:#x}",
+            self.address, self.size, info.AllocationBase.addr(), info.RegionSize, info.State.0, info.Type.0,
+            info.Protect.0, info.AllocationProtect.0,
+        ));
     }
 
     /// Guest offsets the mips cover.
@@ -189,13 +244,14 @@ impl Texture {
         changes: &mut Vec<upload::Change>,
         scratch: &mut Scratch,
         spares: &mut upload::ByteSpares,
+        gpu: u64,
         tally: &mut Tally,
     ) -> Result<()> {
         let mut contents = lock(&self.contents);
         if tally.is_on() {
             self.note_profile(tally);
         }
-        let mut check = self.begin_check(tally);
+        let mut check = self.begin_check(gpu, tally);
         let found = changes.len();
         let begin = tally.begin();
         let span = self.mip_span();

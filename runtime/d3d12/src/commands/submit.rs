@@ -292,6 +292,9 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                                     (rf.fence.clone(), val)
                                 }
                             };
+                            // Any record at all: see `gpu_writes` for why
+                            // the ranges alone do not bound the writes.
+                            placement::gpu_writes::submitted(batch_writes.parts().0, true, &fence, value);
                             memory_wait::label_writes_submitted(label_writes.take(), &queue.native, &fence, value);
                             memory_wait::record_in_flight_writes(device_key, fence, value, batch_writes);
                         }

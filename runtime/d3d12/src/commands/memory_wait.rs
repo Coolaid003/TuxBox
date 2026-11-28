@@ -143,6 +143,12 @@ impl WrittenRanges {
         !self.all && self.ranges.is_empty()
     }
 
+    /// The ranges recorded, and whether a write to memory nobody resolved
+    /// was recorded too.
+    pub(super) fn parts(&self) -> (&[Range<u64>], bool) {
+        (&self.ranges, self.all)
+    }
+
     pub(super) fn record_unknown(&mut self) {
         self.all = true;
         self.ranges.clear();

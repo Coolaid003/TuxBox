@@ -1,5 +1,6 @@
 //! Refreshes with a write watch: a fake XMem whose scan reports the writes a
 //! test says the OS saw, and the real one where `TUXBOX_TEST_XMEM` names it.
+use super::super::super::gpu_writes;
 use super::super::super::tracking::{self, Exports};
 use super::{ACQUIRED, PAGE, Setup, chain, color_plane, desc, hardware_device};
 use crate::device::heap::backing::TEST_SERIAL;
@@ -14,6 +15,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 
 const WRITTEN: u32 = 1;
 const UNTRACKED: u32 = 2;
+const HELD: u32 = 4;
 
 struct Range {
     id: u64,
@@ -58,7 +60,7 @@ unsafe extern "system" fn fake_rearm(id: u64) -> u32 {
     let reason = {
         let ranges = RANGES.lock().unwrap();
         let range = ranges.iter().find(|range| range.id == id).expect("a live watch");
-        range.cell.store(if range.reason == 0 { 0 } else { UNTRACKED }, Ordering::Release);
+        range.cell.store(match range.reason { 0 => 0, tracking::HELD_WATCHED => HELD, _ => UNTRACKED }, Ordering::Release);
         range.reason
     };
     if let Some(during) = IN_REARM.lock().unwrap().take() {
@@ -92,7 +94,8 @@ impl Watched {
         RANGES.lock().unwrap().clear();
         SEEN.lock().unwrap().clear();
         *tracking::TEST_EXPORTS.lock().unwrap() =
-            Some(Exports { watch: fake_watch, rearm: fake_rearm, scan: fake_scan, note: fake_note, unwatch: fake_unwatch });
+            Some(Exports { watch: fake_watch, rearm: fake_rearm, scan: fake_scan, note: fake_note, unwatch: fake_unwatch, watch_held: None });
+        super::super::super::gpu_writes::reset();
         Some(Self(setup))
     }
 
@@ -106,7 +109,7 @@ impl Watched {
         let mut ranges = RANGES.lock().unwrap();
         let range = ranges.iter_mut().find(|range| range.start <= texture.address && texture.address < range.end).unwrap();
         range.reason = reason;
-        range.cell.fetch_or(UNTRACKED, Ordering::AcqRel);
+        range.cell.fetch_or(WRITTEN, Ordering::AcqRel);
     }
 
     /// Two refreshes: the first uploads everything, the second finds it all
@@ -282,6 +285,91 @@ fn a_texture_with_an_unmapped_mip_rests_until_its_pages_arrive() {
 }
 
 #[test]
+fn a_held_texture_rests_until_the_cpu_or_the_gpu_writes_it() {
+    let Some(mut watched) = Watched::new(&chain(), 4) else { return };
+    watched.settle();
+    let mips = watched.0.textures[0].mips.len() as u64;
+    let (first, second) = (watched.0.textures[0].clone(), watched.0.textures[1].clone());
+    // Two textures over pages under a host import whose CPU side XMem watches.
+    watched.untracked(&first, tracking::HELD_WATCHED);
+    watched.untracked(&second, tracking::HELD_WATCHED);
+    assert_eq!(watched.0.refresh().units(Step::Digest).0, 2 * mips, "the hold marks them once");
+    for _ in 0..3 {
+        let tally = watched.0.refresh();
+        assert_eq!(tally.counted(Count::HeldUnwritten).0, 2);
+        assert_eq!(tally.counted(Count::Unwritten).0, 2);
+        assert_eq!(tally.units(Step::Digest), (0, 0), "nothing wrote them");
+    }
+    // The title writes one.
+    watched.title_writes(first.address + first.mips[0].source.start);
+    let tally = watched.0.refresh();
+    assert_eq!((tally.counted(Count::Written).0, tally.units(Step::Upload).0), (1, 1));
+    watched.0.refresh();
+    assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2);
+    // A batch copies into a buffer over the second texture's first mip. Until
+    // its fence completes the texture is checked on every refresh.
+    let at = second.address + second.mips[0].source.start;
+    gpu_writes::submitted_for_test(&[at + 16..at + 32], false);
+    for _ in 0..2 {
+        let tally = watched.0.refresh();
+        assert_eq!(tally.counted(Count::GpuWritten).0, 1, "in flight");
+        assert_eq!(tally.counted(Count::HeldUnwritten).0, 1, "the other held texture rests");
+        assert_eq!(tally.units(Step::Upload).0, 0);
+    }
+    // The GPU gets to it after those checks. The refresh that sees the batch
+    // done checks once more, and uploads.
+    unsafe { *watched.0.host_byte(at + 20) ^= 0x08 };
+    gpu_writes::finish();
+    let tally = watched.0.refresh();
+    assert_eq!((tally.counted(Count::GpuWritten).0, tally.units(Step::Upload).0), (1, 1));
+    watched.0.refresh();
+    assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2, "then it rests");
+    // A write beside the texture, on the same 64 KiB page, is not its own.
+    let end = second.address + second.mips.iter().map(|mip| mip.source.end).max().unwrap();
+    gpu_writes::submitted_for_test(&[end..end + 4096, second.address.saturating_sub(64)..second.address + second.mips.iter().map(|mip| mip.source.start).min().unwrap()], false);
+    assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2);
+    gpu_writes::finish();
+    assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2);
+    // A batch whose records do not bound its writes may have written any
+    // imported buffer. One lies over the first texture.
+    let begin = first.address + first.mips.iter().map(|mip| mip.source.start).min().unwrap();
+    gpu_writes::writable_for_test(begin..begin + 256);
+    assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2, "no batch has drawn yet");
+    gpu_writes::submitted_for_test(&[], true);
+    let tally = watched.0.refresh();
+    assert_eq!((tally.counted(Count::GpuWritten).0, tally.counted(Count::HeldUnwritten).0), (1, 1));
+    gpu_writes::finish();
+    assert_eq!(watched.0.refresh().counted(Count::GpuWritten).0, 1);
+    assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2);
+    // A texture that was not looked at while more batches finished than are
+    // remembered is taken as written.
+    for _ in 0..80 {
+        gpu_writes::submitted_for_test(&[1..2], false);
+        gpu_writes::finish();
+        gpu_writes::begin();
+    }
+    assert_eq!(watched.0.refresh().counted(Count::GpuWritten).0, 2);
+    assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2);
+    gpu_writes::reset();
+}
+
+#[test]
+fn a_refresh_that_waited_behind_a_scan_does_not_scan_again() {
+    let Some(mut watched) = Watched::new(&chain(), 1) else { return };
+    watched.settle();
+    // Two queues submit together. Both arrive before either scans.
+    let (first, second) = (tracking::arrival(), tracking::arrival());
+    let scans = SCANS.load(Ordering::Acquire);
+    assert_eq!(tracking::scan_since(first), Some(1));
+    // The second waited for the first, whose scan began after it arrived.
+    assert_eq!(tracking::scan_since(second), Some(0));
+    assert_eq!(SCANS.load(Ordering::Acquire) - scans, 1);
+    // One that arrives later scans for itself.
+    assert_eq!(tracking::scan_since(tracking::arrival()), Some(1));
+    assert_eq!(SCANS.load(Ordering::Acquire) - scans, 2);
+}
+
+#[test]
 fn a_note_by_a_known_writer_checks_every_texture_over_the_memory() {
     let Some(mut watched) = Watched::new(&chain(), 3) else { return };
     // A second layout over the first texture's memory.
@@ -365,7 +453,7 @@ fn watched_refresh_with_xmem() {
     let mut transfer = Transfer::new(&device).unwrap();
     let mut refresh = || {
         let mut tally = Tally::on();
-        transfer.refresh(&device, &textures, &mut tally).unwrap();
+        transfer.refresh(&device, &textures, crate::device::placement::tracking::arrival(), &mut tally).unwrap();
         tally
     };
     assert_eq!(refresh().units(Step::Upload).0, count * mips);
@@ -445,6 +533,67 @@ fn watched_refresh_with_xmem() {
     unsafe { release(hold) };
     assert_eq!(refresh().units(Step::Digest).0, 2 * mips, "the check after the release");
     assert_eq!(refresh().counted(Count::Unwritten).0, count);
+    // Where this adapter's imports leave the write watch alone, XMem keeps
+    // watching the CPU side of imported pages, and the two textures rest
+    // until the title or a recorded GPU write reaches them.
+    let quiet = crate::device::host_profile::probe_quiet_imports(&device);
+    println!("imports leave the write watch alone: {quiet}");
+    gpu_writes::reset();
+    tracking::watch_held_pages(|| quiet);
+    assert_eq!(unsafe { acquire(held.address & !(PAGE - 1), 2 * stride, &mut runs, &mut run_count, &mut hold) }, 1);
+    refresh();
+    refresh();
+    for _ in 0..3 {
+        let tally = refresh();
+        if quiet {
+            assert_eq!(tally.counted(Count::HeldUnwritten).0, 2);
+            assert_eq!(tally.counted(Count::Unwritten).0, count - 2);
+            assert_eq!(tally.units(Step::Digest), (0, 0));
+        } else {
+            assert_eq!(tally.counted(Count::WatchHeld).0, 2);
+            assert_eq!(tally.units(Step::Digest).0, 2 * mips);
+        }
+    }
+    if quiet {
+        let at = (held.address + held.mips[0].source.start - aperture as u64) as usize;
+        memory[at] ^= 0x04;
+        let tally = refresh();
+        assert_eq!((tally.counted(Count::Written).0, tally.units(Step::Upload).0), (1, 1), "a CPU write to a held texture");
+        refresh();
+        assert_eq!(refresh().counted(Count::HeldUnwritten).0, 2);
+        gpu_writes::submitted_for_test(&[aperture as u64 + at as u64..aperture as u64 + at as u64 + 8], false);
+        assert_eq!(refresh().counted(Count::GpuWritten).0, 1);
+        gpu_writes::finish();
+        assert_eq!(refresh().counted(Count::GpuWritten).0, 1);
+        assert_eq!(refresh().counted(Count::HeldUnwritten).0, 2);
+    }
+    unsafe { release(hold) };
+    refresh();
+    assert_eq!(refresh().counted(Count::Unwritten).0, count);
+    gpu_writes::reset();
+    // A texture in the committed graphics memory XMem allocates outright:
+    // not physical pages, so it is read at its address, yet watched too.
+    let plain = unsafe { virtual_alloc(core::ptr::null_mut(), (stride + PAGE) as usize, 0x2000_3000, 0x283, 0x2404) };
+    assert!(!plain.is_null());
+    let direct = Texture::new(&device, &images, (plain as u64).next_multiple_of(PAGE.max(plane.alignment)), &desc, None).unwrap();
+    let mut refresh_direct = || {
+        let mut tally = Tally::on();
+        transfer.refresh(&device, std::slice::from_ref(&direct), tracking::arrival(), &mut tally).unwrap();
+        tally
+    };
+    let first = refresh_direct();
+    assert_eq!((first.counted(Count::NotXmem).0, first.units(Step::Upload).0), (mips, mips));
+    refresh_direct();
+    for _ in 0..3 {
+        let tally = refresh_direct();
+        assert_eq!(tally.counted(Count::Unwritten).0, 1, "tracked at its own address");
+        assert_eq!(tally.units(Step::Read), (0, 0));
+    }
+    unsafe { *(direct.address as *mut u8).add(direct.mips[0].source.start as usize + 3) ^= 0x80 };
+    let tally = refresh_direct();
+    assert_eq!((tally.counted(Count::Written).0, tally.units(Step::Upload).0), (1, 1));
+    drop(direct);
+    unsafe { VirtualFree(plain, 0, MEM_RELEASE).unwrap() };
     drop(textures);
     assert_eq!(unsafe { map(aperture, pages, core::ptr::null()) }, aperture);
     assert_eq!(unsafe { free(pages, tokens.as_ptr()) }, 1);

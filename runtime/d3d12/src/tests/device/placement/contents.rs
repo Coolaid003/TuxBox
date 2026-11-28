@@ -179,10 +179,10 @@ fn placement_step_cost() {
             guest.iter_mut().enumerate().for_each(|(i, b)| *b = (i as u8).wrapping_mul(31).wrapping_add(round));
             transfer.back(&device, &images, std::slice::from_ref(&texture)).unwrap();
             let mut tally = Tally::on();
-            transfer.refresh(&device, std::slice::from_ref(&texture), &mut tally).unwrap();
+            transfer.refresh(&device, std::slice::from_ref(&texture), crate::device::placement::tracking::arrival(), &mut tally).unwrap();
             report("changed", &tally, &[Step::Read, Step::Digest, Step::Upload, Step::Detile]);
             let mut tally = Tally::on();
-            transfer.refresh(&device, std::slice::from_ref(&texture), &mut tally).unwrap();
+            transfer.refresh(&device, std::slice::from_ref(&texture), crate::device::placement::tracking::arrival(), &mut tally).unwrap();
             report("unchanged", &tally, &[Step::Read, Step::Digest, Step::Upload]);
         }
         drop(texture);

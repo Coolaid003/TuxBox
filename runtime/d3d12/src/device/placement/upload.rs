@@ -183,6 +183,7 @@ impl Transfer {
         &mut self,
         device: &ID3D12Device,
         textures: &[Arc<Texture>],
+        arrival: u64,
         tally: &mut Tally,
     ) -> Result<()> {
         if let Some(error) = self.failed {
@@ -192,16 +193,19 @@ impl Transfer {
         changes.clear();
         let mut bytes = 0;
         // One question to XMem per refresh: which watched textures did the OS
-        // see written? The answer lands in each texture's watch.
+        // see written? The answer lands in each texture's watch. `arrival` is
+        // `tracking::arrival()` from before this refresh waited for its turn.
         let begin = tally.begin();
-        let scanned = if textures.is_empty() { None } else { super::tracking::scan() };
+        let scanned = if textures.is_empty() { None } else { super::tracking::scan_since(arrival) };
         tally.add(begin, Step::Scan, scanned.unwrap_or(0).into(), 0);
+        // What the GPU wrote is asked as of here.
+        let gpu = super::gpu_writes::begin();
         for texture in textures {
-            if scanned.is_some() && texture.unwritten(tally) {
+            if scanned.is_some() && texture.unwritten(gpu, tally) {
                 continue;
             }
             let found = changes.len();
-            texture.changed(&mut changes, &mut self.scratch, &mut self.spares, tally)?;
+            texture.changed(&mut changes, &mut self.scratch, &mut self.spares, gpu, tally)?;
             bytes += changes[found..].iter().map(|change: &Change| change.bytes.len()).sum::<usize>();
             // All of a texture's mips stay in one upload.
             if bytes >= BATCH_BYTES {

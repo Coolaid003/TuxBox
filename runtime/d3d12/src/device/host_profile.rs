@@ -7,6 +7,7 @@
 //! `wave=32-64;section-import=substituted;mesh=none`, or `cpu-view-heap=262144`
 //! to refuse larger CPU-only view heaps as a driver may.
 mod section_probe;
+mod watch_probe;
 
 use super::Device;
 use std::sync::OnceLock;
@@ -118,6 +119,7 @@ pub(crate) struct Probes {
     section: OnceLock<SectionImport>,
     mesh: OnceLock<bool>,
     rays: OnceLock<bool>,
+    quiet_imports: OnceLock<bool>,
     reported: OnceLock<()>,
 }
 
@@ -188,6 +190,26 @@ pub(super) fn section_import(device: &Device) -> SectionImport {
     *device.state.host.section.get_or_init(|| {
         overrides().section_import.unwrap_or_else(|| section_probe::run(&device.native))
     })
+}
+
+/// Whether an import of game memory leaves the OS write watch on it alone, so
+/// that the watch goes on reporting CPU writes and nothing else. The first
+/// caller waits for the probe, which runs one small GPU copy.
+pub(super) fn quiet_imports(device: &Device) -> bool {
+    *device.state.host.quiet_imports.get_or_init(|| {
+        let quiet = watch_probe::run(&device.native);
+        crate::diagnostics::log(&format!(
+            "host imports {} the write watch on game memory",
+            if quiet { "leave" } else { "disturb" }
+        ));
+        quiet
+    })
+}
+
+/// The probe behind `quiet_imports`, for a test with a bare device.
+#[cfg(test)]
+pub(crate) fn probe_quiet_imports(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device) -> bool {
+    watch_probe::run(device)
 }
 
 /// Whether imports of game memory need a copy the GPU can read. A probe that

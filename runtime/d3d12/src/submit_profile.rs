@@ -124,9 +124,15 @@ pub(crate) enum Count {
     WatchUnbacked,
     /// ... or a page is in memory the OS does not watch.
     Unwatched,
+    /// Textures left unchecked over pages under a host import: no CPU write
+    /// reached them and the provider recorded no GPU write to them.
+    HeldUnwritten,
+    /// Textures checked because the provider recorded a GPU write to their
+    /// bytes through a host import.
+    GpuWritten,
 }
 
-const COUNTS: usize = 26;
+const COUNTS: usize = 28;
 const COUNT_LINES: [(&str, &[(Count, &str)]); 4] = [
     ("reads", &[
         (Count::InPlace, "in-place"), (Count::NotXmem, "not-xmem"), (Count::Refused, "refused"),
@@ -143,7 +149,7 @@ const COUNT_LINES: [(&str, &[(Count, &str)]); 4] = [
     ("watch", &[
         (Count::Unwritten, "unwritten"), (Count::Written, "written"), (Count::Noted, "noted"), (Count::WatchHeld, "held"),
         (Count::WatchSection, "section"), (Count::WatchUnmapped, "unmapped"), (Count::WatchUnbacked, "unbacked"),
-        (Count::Unwatched, "unwatched"),
+        (Count::Unwatched, "unwatched"), (Count::HeldUnwritten, "held-unwritten"), (Count::GpuWritten, "gpu-written"),
     ]),
 ];
 
