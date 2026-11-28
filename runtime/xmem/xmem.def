@@ -41,13 +41,18 @@ EXPORTS
     TuxBoxAcquirePhysicalBackingRuns PRIVATE
     TuxBoxClassifyPhysicalRange PRIVATE
     TuxBoxCopyPageMappings PRIVATE
+    TuxBoxGuardPhysicalRange PRIVATE
+    TuxBoxGuardedPages PRIVATE
     TuxBoxIsPhysicalBacked PRIVATE
     TuxBoxNotePhysicalWrite PRIVATE
+    TuxBoxOpenGuard PRIVATE
     TuxBoxPhysicalPageBytes PRIVATE
     TuxBoxRearmPhysicalWatch PRIVATE
     TuxBoxReleasePhysicalBacking PRIVATE
     TuxBoxScanPhysicalWrites PRIVATE
     TuxBoxSetBackingInvalidationCallback PRIVATE
+    TuxBoxSetGuardCallback PRIVATE
+    TuxBoxStoreGuardedBytes PRIVATE
     TuxBoxUnwatchPhysicalRange PRIVATE
     TuxBoxValidatePinnedPageMappings PRIVATE
     TuxBoxWatchHeldPages PRIVATE

@@ -595,9 +595,19 @@ pub unsafe extern "system" fn acquire_physical_backing(
         return failure(ERROR_INVALID_PARAMETER);
     };
     let mut pool = super::POOL.lock().unwrap_or_else(|e| e.into_inner());
-    let (runs, record) = match pool.resolve_backings(addr, len) {
-        Ok(ok) => ok,
-        Err(error) => return failure(error),
+    let (runs, record) = loop {
+        let resolved = match pool.resolve_backings(addr, len) {
+            Ok(ok) => ok,
+            Err(error) => return failure(error),
+        };
+        // The caller is about to read these pages, or have the GPU read them.
+        let guards = super::guards::over(&resolved.0);
+        if guards.is_empty() {
+            break resolved;
+        }
+        drop(pool);
+        super::guards::publish(&guards, super::guards::ACQUIRE);
+        pool = super::POOL.lock().unwrap_or_else(|e| e.into_inner());
     };
     if runs.len() != 1 {
         return failure(ERROR_NOT_SUPPORTED);
@@ -712,10 +722,20 @@ unsafe fn acquire_runs(
         return failure(ERROR_INVALID_PARAMETER);
     };
     let mut pool = super::POOL.lock().unwrap_or_else(|e| e.into_inner());
-    let resolved = if import { pool.resolve_backings(addr, len) } else { pool.resolve_mapped_backings(addr, len) };
-    let (resolved, mut record) = match resolved {
-        Ok(ok) => ok,
-        Err(error) => return failure(error),
+    let (resolved, mut record) = loop {
+        let resolved = if import { pool.resolve_backings(addr, len) } else { pool.resolve_mapped_backings(addr, len) };
+        let resolved = match resolved {
+            Ok(ok) => ok,
+            Err(error) => return failure(error),
+        };
+        // As in `acquire_physical_backing`.
+        let guards = super::guards::over(&resolved.0);
+        if guards.is_empty() {
+            break resolved;
+        }
+        drop(pool);
+        super::guards::publish(&guards, super::guards::ACQUIRE);
+        pool = super::POOL.lock().unwrap_or_else(|e| e.into_inner());
     };
     record.import = import;
     let needed = match u32::try_from(resolved.len()) {

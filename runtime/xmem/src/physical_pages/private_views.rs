@@ -24,7 +24,7 @@ enum SlotRole {
 
 static VEH_INIT: Once = Once::new();
 
-fn ensure_secondary_alias_veh() {
+pub(super) fn ensure_secondary_alias_veh() {
     VEH_INIT.call_once(|| {
         unsafe { AddVectoredExceptionHandler(1, Some(secondary_alias_veh)) };
     });
@@ -43,6 +43,10 @@ unsafe extern "system" fn secondary_alias_veh(info: *mut EXCEPTION_POINTERS) -> 
         return 0;
     }
     let fault_page = rec.ExceptionInformation[1] & !(PAGE - 1);
+    // A guarded page is brought up to date by the provider, with no lock held.
+    if let Some(outcome) = super::guards::fault(fault_page) {
+        return outcome;
+    }
     let result = {
         let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
         if !pool.secondary_aliases.contains(&fault_page) {

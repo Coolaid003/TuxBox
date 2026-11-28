@@ -20,6 +20,7 @@ const PAGE: usize = shared_pages::PAGE;
 const FLAGS: u64 = 0x2040_0000;
 mod backing;
 mod copy_mappings;
+mod guards;
 mod private_views;
 pub(crate) mod tracking;
 use backing::{DeferredKind, HoldRecord, PageBacking};

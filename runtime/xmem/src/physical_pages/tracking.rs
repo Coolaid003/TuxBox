@@ -243,6 +243,7 @@ impl Pool {
     /// Rule 3 for one token. Every change of a token's backing, of a mapping
     /// to it, or of the import holds on its memory calls this.
     pub(super) fn touch(&mut self, token: u64) {
+        super::guards::touched(self, token);
         if !self.tracking.watched.is_empty() {
             self.tracking.touch(token);
         }
