@@ -80,7 +80,7 @@ pub(crate) fn read_title_bytes(address: u64, out: &mut [u8]) -> bool {
 }
 pub(crate) use views::{
     LinearResource, clear_buffer_alias, command_buffer_address, command_buffer_address_flags, is_constant_buffer,
-    linear_resource, snapshot_cbv_mirrors,
+    linear_resource, root_view_address, snapshot_cbv_mirrors,
 };
 
 type Device = Proxy<ID3D12Device, dxgi::DxgiDevice>;
