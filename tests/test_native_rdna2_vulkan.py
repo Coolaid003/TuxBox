@@ -15,28 +15,16 @@ import sys
 import unittest
 
 from tools.native_rdna2 import ieee_float as ieee
+from tools.native_rdna2.rdna2_float import ARITY, FUSED, RULES, rdna2
 from tools.native_rdna2.vulkan_float import MODES, TABLE
 from tools.check_basic_alu_gpu import PACKED, matches, mix_f32, mix_to_half, results
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ROOT / "evidence/native-rdna2-vulkan-float.json"
 
-# Which widths lose their denormals in each mode, as (f32, f16). RADV keeps f16
-# denormals unless told otherwise, and flushes f32 ones unless told to keep them.
-FLUSHES = {"default": (True, False), "denorm-preserve": (False, False), "denorm-flush": (True, True),
-           "rte": (True, False), "signed-zero-inf-nan": (True, False)}
-# What the card does where IEEE-754 leaves a choice open or where the card departs from it.
-RULES = {
-    "flush": "Denormals of a width the mode flushes read as zeros of their sign, and a result that is "
-             "tiny after rounding becomes a zero of its sign",
-    "nan-kept": "A NaN source comes back as it is, signaling NaNs unquieted, except through an f16 conversion",
-    "invalid-negative": "An invalid operation gives the negative quiet NaN, 0xffc00000 or 0xfe00",
-    "invalid-first": "0 * inf in a multiply-add is invalid even when the addend is a NaN",
-    "sub-negates": "v_sub_f32 negates its second source and adds, so a NaN there changes sign",
-}
-FUSED = ("v_fmac_f32", "v_fma_f32", "v_fma_mix_f32", "v_fma_mixlo_f16", "v_pk_fmac_f16")
-ARITY = {**dict.fromkeys(FUSED, 3),
-         **dict.fromkeys(("v_mul_f32", "v_add_f32", "v_sub_f32", "v_min_f32", "v_max_f32"), 2)}
+# The MODE value each Vulkan float mode reproduces on the card, as the ROCm
+# receipt shows (tests/test_native_rdna2_float.py).
+MODE_OF = {"default": 0xc0, "denorm-preserve": 0xf0, "denorm-flush": 0x00, "rte": 0xc0, "signed-zero-inf-nan": 0xc0}
 
 # Results each rule is needed for, by mode, on the recorded inputs. The rte
 # and signed-zero-inf-nan modes gave the default mode's bits for every instruction.
@@ -61,52 +49,20 @@ def lanes(receipt, name):
     return [(lane, {mode: out[i] for mode, out in modes.items()}) for i, lane in enumerate(inputs)]
 
 
-def zero_times_infinity(x, y, fmt, flush):
-    if flush:
-        x, y = ieee.flushed(x, fmt), ieee.flushed(y, fmt)
-    sign, infinity, _ = ieee.fields(fmt)
-    x, y = x & ~sign, y & ~sign
-    return (x == 0 and y == infinity) or (x == infinity and y == 0)
-
-
-def nan_result(out, sources, fmt, result, flush, fused, rules):
-    """The result as the card writes it where the model gives a NaN or the
-    operation is invalid. `sources` are in `fmt`, the result in `result`."""
-    late = fused and "invalid-first" in rules and zero_times_infinity(*sources[:2], fmt, flush)
-    if not late and not ieee.is_nan(out, result):
-        return out
-    nans = [x for x in sources if ieee.is_nan(x, fmt)]
-    if nans and not late:
-        # A conversion to f16 quiets the NaN, as the model does.
-        return nans[0] if "nan-kept" in rules and result == fmt else out
-    return ieee.default_nan(result) | (ieee.fields(result)[0] if "invalid-negative" in rules else 0)
-
-
 def card(name, mode, lane, rules=tuple(RULES)):
-    """The card's output words, as IEEE-754 and the chosen RULES give them."""
-    a, b, c = lane
-    flush32, flush16 = FLUSHES[mode] if "flush" in rules else (False, False)
-    if name == "v_sub_f32" and "sub-negates" in rules:
-        name, b = "v_add_f32", b ^ 0x80000000
-    out = ieee.model(name, a, b, c, flush32, flush16)
-    if name.startswith("v_cvt_"):
-        return out
-    fused = name in FUSED
-    if name == "v_pk_fmac_f16":
-        low, high = (nan_result(out[0] >> shift & 0xffff, [v >> shift & 0xffff for v in lane], ieee.F16, ieee.F16,
-                                flush16, fused, rules) for shift in (0, 16))
-        return [low | high << 16]
-    # The mix source is an f16 widened to f32, so the f16 flush applies to it first.
-    half = ieee.flushed(a & 0xffff, ieee.F16) if flush16 else a & 0xffff
-    sources = [ieee.widen(half), b, c] if name == "v_fma_mix_f32" else [a, b, c][:ARITY.get(name, 1)]
-    result = ieee.F16 if name == "v_fma_mixlo_f16" else ieee.F32
-    out[0] = nan_result(out[0], sources, ieee.F32, result, flush32, fused, rules)
-    return out
+    """The card's output words in Vulkan float mode `mode`, as IEEE-754 and the chosen RULES give them."""
+    out = [rdna2(name, *lane, MODE_OF[mode], rules)]
+    return out + [lane[2]] if name == "v_fma_f32" else out
+
+
+def strict(name, lane):
+    out = [ieee.model(name, *lane)]
+    return out + [lane[2]] if name == "v_fma_f32" else out
 
 
 def responsible(name, mode, lane, got):
     """The rules without which the card's result would not be predicted."""
-    if card(name, mode, lane, ()) == got:
+    if strict(name, lane) == got:
         return ()
     return tuple(rule for rule in RULES if card(name, mode, lane, tuple(r for r in RULES if r != rule)) != got)
 
@@ -119,7 +75,7 @@ def disagreements(receipt):
             for mode, got in outputs.items():
                 rules = responsible(name, mode, lane, got)
                 if rules:
-                    entry = found.setdefault((name, mode, rules), [0, (lane, got, ieee.model(name, *lane))])
+                    entry = found.setdefault((name, mode, rules), [0, (lane, got, strict(name, lane))])
                     entry[0] += 1
     return found
 
