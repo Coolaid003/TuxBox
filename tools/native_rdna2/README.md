@@ -27,3 +27,11 @@ python tools/native_rdna2/check_half.py --work build/native-rdna2-half --output 
 ```
 
 [Example receipt](../../evidence/native-rdna2-half.json)
+
+`vulkan_float.py` takes another route, which needs no ROCm: GLSL compute shaders compiled by the card's Vulkan driver (RADV), run by the headless runner `vulkan.c`, for the float arithmetic family under each SPIR-V float mode. It refuses to record unless the driver's disassembly holds the instruction, and saves the raw output words, which `tests/test_native_rdna2_vulkan.py` compares with an exact IEEE-754 model and with the models of `tools/check_basic_alu_gpu.py`, with no GPU:
+
+```
+python tools/native_rdna2/vulkan_float.py verify
+```
+
+[What it found](../../docs/CONSOLE_REFERENCE.md) · [Receipt](../../evidence/native-rdna2-vulkan-float.json)
