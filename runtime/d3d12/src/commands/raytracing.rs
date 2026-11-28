@@ -3,7 +3,7 @@ use super::{List, Recording, recording};
 use crate::device::blas;
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER};
 use windows::Win32::Graphics::Direct3D12::*;
-use windows::core::{IUnknown, Result};
+use windows::core::{IUnknown, Interface, Result};
 
 // Replay geometry publications in GPU command order. Upload-backed BLAS
 // vertices, indices, transforms and cooked payloads can all change after Close.
@@ -237,7 +237,19 @@ fn record(
                 .try_reserve(1)
                 .map_err(|_| E_OUTOFMEMORY)?;
             unsafe {
-                host.CopyRaytracingAccelerationStructure(dst, src, mode);
+                let label = crate::diagnostics::gpu_trace::enabled().then(|| {
+                    std::sync::Arc::<str>::from(format!(
+                        "mode={} guest_src={source:#x} native_src={src:#x} guest_dst={destination:#x} native_dst={dst:#x}",
+                        mode.0
+                    ))
+                });
+                crate::diagnostics::gpu_trace::around(
+                    &host,
+                    host.as_raw().addr(),
+                    "copy_as",
+                    label.as_ref(),
+                    || host.CopyRaytracingAccelerationStructure(dst, src, mode),
+                );
                 blas::copy_geometry(owner, destination, dst, src);
             }
             state.scene_commands.push(SceneCommand::Copy {
@@ -262,11 +274,26 @@ fn record(
             // guest suballocation or its dedicated backing. The guest allocator
             // retains both resources until all executions using it have completed.
             unsafe {
-                host.CopyRaytracingAccelerationStructure(
-                    result.destination_address,
-                    result.source.GetGPUVirtualAddress(),
-                    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT,
-                )
+                let source_va = result.source.GetGPUVirtualAddress();
+                let label = crate::diagnostics::gpu_trace::enabled().then(|| {
+                    std::sync::Arc::<str>::from(format!(
+                        "guest_dst={destination:#x} native_dst={:#x} src={source_va:#x}",
+                        result.destination_address
+                    ))
+                });
+                crate::diagnostics::gpu_trace::around(
+                    &host,
+                    host.as_raw().addr(),
+                    "copy_as_deserialize",
+                    label.as_ref(),
+                    || {
+                        host.CopyRaytracingAccelerationStructure(
+                            result.destination_address,
+                            source_va,
+                            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT,
+                        )
+                    },
+                );
             };
         }
         _ => return Err(E_NOTIMPL.into()),
@@ -380,7 +407,20 @@ pub(super) unsafe extern "system" fn postbuild(
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
         )?;
         state.record_write(desc.DestBuffer, u64::from(count).saturating_mul(8));
-        unsafe { host.EmitRaytracingAccelerationStructurePostbuildInfo(&output, &patched) };
+        let label = crate::diagnostics::gpu_trace::enabled().then(|| {
+            std::sync::Arc::<str>::from(format!(
+                "count={count} dst={:#x} first_src={:#x}",
+                output.DestBuffer,
+                patched.first().copied().unwrap_or(0)
+            ))
+        });
+        crate::diagnostics::gpu_trace::around(
+            &host,
+            host.as_raw().addr(),
+            "postbuild_as",
+            label.as_ref(),
+            || unsafe { host.EmitRaytracingAccelerationStructurePostbuildInfo(&output, &patched) },
+        );
         Ok(())
     })();
     if let Err(error) = result {

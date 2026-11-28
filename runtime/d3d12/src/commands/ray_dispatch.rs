@@ -4,6 +4,7 @@ use super::{List, parent, recording};
 use core::ffi::c_void;
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL};
 use windows::Win32::Graphics::Direct3D12::*;
+use windows::core::Interface;
 
 pub(super) unsafe extern "system" fn pipeline(list: &List, object: *mut c_void) {
     let mut state = recording(list);
@@ -67,7 +68,20 @@ pub(super) unsafe extern "system" fn dispatch(list: &List, desc: *const D3D12_DI
     }
     state.sample_heap();
     state.record_unknown_write();
-    unsafe {
-        host.DispatchRays(desc);
-    }
+    let label = crate::diagnostics::gpu_trace::enabled().then(|| {
+        std::sync::Arc::<str>::from(format!(
+            "{}x{}x{} raygen={:#x}",
+            desc.Width,
+            desc.Height,
+            desc.Depth,
+            desc.RayGenerationShaderRecord.StartAddress
+        ))
+    });
+    crate::diagnostics::gpu_trace::around(
+        &host,
+        host.as_raw().addr(),
+        "dispatch_rays",
+        label.as_ref(),
+        || unsafe { host.DispatchRays(desc) },
+    );
 }
