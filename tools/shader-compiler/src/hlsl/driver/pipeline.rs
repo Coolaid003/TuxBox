@@ -77,6 +77,32 @@ pub fn translate_for_wave32_host(ex: &ShaderExtract) -> Result<Translated, Strin
     })
 }
 
+thread_local!(static ASSUME_HEAP_STRIDES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Whether this translation is only read for its pixel interpolation and may
+/// assume the root carries the heap stride table (see [`pixel_input_interp`]).
+pub(in crate::hlsl) fn assume_heap_strides() -> bool {
+    ASSUME_HEAP_STRIDES.with(std::cell::Cell::get)
+}
+
+/// The interpolation modes a pixel shader gives its inputs, for linking the stage
+/// that feeds it. A pixel heap buffer read needs the runtime's stride table, which
+/// the runtime adds to the pixel's root only after this refusal. That does not
+/// change how the pixel interpolates, so a pixel refused for it is analysed again
+/// as if the table were present, and the refusal does not also cost the producer.
+pub fn pixel_input_interp(ex: &ShaderExtract) -> Result<InputInterp, String> {
+    match translate(ex) {
+        Ok(translated) => Ok(translated.ps_input_interp),
+        Err(first) if first.contains("needs the console descriptor stride") => {
+            ASSUME_HEAP_STRIDES.with(|c| c.set(true));
+            let retry = translate(ex);
+            ASSUME_HEAP_STRIDES.with(|c| c.set(false));
+            retry.map(|t| t.ps_input_interp).map_err(|_| first)
+        }
+        Err(first) => Err(first),
+    }
+}
+
 /// [`translate`] for the last stage before the rasteriser (VS or GS), given the
 /// [`Translated::ps_input_interp`] of the pixel shader it feeds: the outputs that pixel
 /// shader reads get the same interpolation modifiers, so both stages pack their signatures
