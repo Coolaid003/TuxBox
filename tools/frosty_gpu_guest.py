@@ -62,5 +62,17 @@ def run_gpu_guest(source, name, trial, work, proton, prefix_source, provider, co
             command.extend(["--", "xvfb-run", "-a", "timeout", "-k", "2s", f"{timeout}s", str(files / "bin/wine"), str(exe)])
             result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=timeout + 10)
     raw = trial / "result.txt"
-    observed = dict(line.split("=", 1) for line in raw.read_text().splitlines()) if raw.exists() else {}
-    return exe, result.returncode, observed
+    return exe, result.returncode, read_receipt(raw.read_text()) if raw.exists() else {}
+
+
+def read_receipt(text):
+    """The guest's `key=value` lines.
+
+    A guest killed before fclose (the timeout, or a lost X connection) leaves
+    the file cut at a C runtime buffer boundary, often inside a line. Only
+    newline-terminated lines are fields; the caller sees the exit status.
+    """
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines.pop()
+    return dict(line.rstrip("\r\n").split("=", 1) for line in lines)
