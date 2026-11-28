@@ -2571,6 +2571,51 @@ void ray_tracing_builder(ID3D12Device* device) {
     if (!original || copied != original) throw std::runtime_error("the acceleration structure was not copied");
 }
 
+// The inline ray query of tools/reference/blas/query.hlsl: each probe's ray
+// reports the instance, geometry and primitive it hits, and the distance.
+struct RayQuery {
+    struct Probe {
+        float origin[3], minimum, direction[3], maximum;
+        UINT flags;
+    };
+    static_assert(sizeof(Probe) == 36);
+    struct Hit {
+        UINT instance, geometry, primitive;
+        float distance;
+    };
+    ComPtr<ID3D12RootSignature> root;
+    ComPtr<ID3D12PipelineState> pipeline;
+
+    explicit RayQuery(ID3D12Device* device) {
+        D3D12_ROOT_PARAMETER params[3]{};
+        params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        params[2].Descriptor.ShaderRegister = 1;
+        D3D12_ROOT_SIGNATURE_DESC signature{3, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+        ComPtr<ID3DBlob> serialized;
+        check(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, nullptr),
+              "serialize ray query root signature");
+        check(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
+                                          IID_PPV_ARGS(&root)), "create ray query root signature");
+        D3D12_COMPUTE_PIPELINE_STATE_DESC shader{};
+        shader.pRootSignature = root.Get();
+        shader.CS = {ray_query_dxil, sizeof(ray_query_dxil)};
+        check(method<CreateComputePipeline>(device, device_create_compute)(device, &shader, 0, nullptr,
+                                                                           IID_PPV_ARGS(&pipeline)),
+              "create ray query pipeline");
+    }
+
+    void trace(ID3D12GraphicsCommandList* list, UINT64 scene, UINT64 results, UINT64 probes, UINT rays) const {
+        method<SetRoot>(list, slot_compute_root)(list, root.Get());
+        list->SetPipelineState(pipeline.Get());
+        method<SetUav>(list, slot_root_srv)(list, 0, scene);
+        method<SetUav>(list, slot_root_uav)(list, 1, results);
+        method<SetUav>(list, slot_root_srv)(list, 2, probes);
+        list->Dispatch(rays, 1, 1);
+    }
+};
+
 // A console title can build into memory it allocated itself, with no resource
 // naming the range. Here one allocation holds the vertices, the instance
 // record, the scratch, a bottom-level structure and a scene that uses it. Size
@@ -2687,7 +2732,8 @@ void ray_tracing_guest_memory(ID3D12Device* device) {
 
     // A title can record work on a structure, then record a build over it
     // before submitting that work. The earlier list still copies the structure
-    // it recorded, and its queue goes on.
+    // it recorded, a scene it builds over it still finds the triangle, and its
+    // queue goes on.
     auto second = gpu_buffer(bottom_size.ResultDataMaxSizeInBytes,
                              D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
     auto later_reports = gpu_buffer(16, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -2706,6 +2752,27 @@ void ray_tracing_guest_memory(ID3D12Device* device) {
     compute_fixture::transition(first_list, later_reports.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                                 D3D12_RESOURCE_STATE_COPY_SOURCE);
     first_list->CopyBufferRegion(later_readback.Get(), 0, later_reports.Get(), 0, 8);
+    RayQuery query(device);
+    auto scene_storage = gpu_buffer(top_size.ResultDataMaxSizeInBytes,
+                                    D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+    auto scene_scratch = gpu_buffer(top_size.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    scene.DestAccelerationStructureData = scene_storage->GetGPUVirtualAddress();
+    scene.ScratchAccelerationStructureData = scene_scratch->GetGPUVirtualAddress();
+    builder.entry<Builder::Build>(3)(builder.object, first_list, &scene, 0, nullptr);
+    unordered_barrier(first_list);
+    // One ray down onto the triangle, one beside it.
+    const RayQuery::Probe probes[2]{{{0.25f, 0.25f, 5.f}, 0.f, {0.f, 0.f, -1.f}, 100.f, 0},
+                                    {{2.f, 2.f, 5.f}, 0.f, {0.f, 0.f, -1.f}, 100.f, 0}};
+    auto probe_buffer = buffer(device, D3D12_HEAP_TYPE_UPLOAD, sizeof(probes), D3D12_RESOURCE_STATE_GENERIC_READ);
+    compute_fixture::upload(probe_buffer.Get(), probes, sizeof(probes));
+    auto hits = gpu_buffer(sizeof(RayQuery::Hit) * 2, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    auto hits_readback = buffer(device, D3D12_HEAP_TYPE_READBACK, sizeof(RayQuery::Hit) * 2,
+                                D3D12_RESOURCE_STATE_COPY_DEST);
+    query.trace(first_list, scene_storage->GetGPUVirtualAddress(), hits->GetGPUVirtualAddress(),
+                probe_buffer->GetGPUVirtualAddress(), 2);
+    compute_fixture::transition(first_list, hits.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                D3D12_RESOURCE_STATE_COPY_SOURCE);
+    first_list->CopyBufferRegion(hits_readback.Get(), 0, hits.Get(), 0, sizeof(RayQuery::Hit) * 2);
     // 256 bytes before the structure, so building it releases the structure.
     build.DestAccelerationStructureData = base + bottom_offset - D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT;
     builder.entry<Builder::Build>(3)(builder.object, unsubmitted.list.Get(), &build, 0, nullptr);
@@ -2719,6 +2786,21 @@ void ray_tracing_guest_memory(ID3D12Device* device) {
     const UINT64 kept = mapped[0];
     later_readback->Unmap(0, &empty);
     if (kept != original) throw std::runtime_error("the replaced structure was not copied" + sizes);
+    RayQuery::Hit found[2]{};
+    const D3D12_RANGE hit_range{0, sizeof(found)};
+    void* hit_data{};
+    check(hits_readback->Map(0, &hit_range, &hit_data), "map the scene's ray results");
+    std::memcpy(found, hit_data, sizeof(found));
+    hits_readback->Unmap(0, &empty);
+    if (found[0].instance != 0 || found[0].primitive != 0 || std::fabs(found[0].distance - 5.f) > 1e-3f ||
+        found[1].instance != ~0u) {
+        char message[160];
+        std::snprintf(message, sizeof(message),
+                      "a scene over the replaced structure: the ray found instance %d primitive %d at %.3f, "
+                      "the miss found instance %d",
+                      int(found[0].instance), int(found[0].primitive), found[0].distance, int(found[1].instance));
+        throw std::runtime_error(message);
+    }
 }
 
 // The console's quantized positions: a 32-byte header just before the first
@@ -2883,15 +2965,8 @@ void ray_tracing_rehydrate(ID3D12Device* device) {
     auto scene = gpu_buffer(top_size.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
     auto scratch = gpu_buffer(top_size.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
-    struct Probe {
-        float origin[3], minimum, direction[3], maximum;
-        UINT flags;
-    };
-    static_assert(sizeof(Probe) == 36);
-    struct Hit {
-        UINT instance, geometry, primitive;
-        float distance;
-    };
+    using Probe = RayQuery::Probe;
+    using Hit = RayQuery::Hit;
     // Rays down the z axis from z = 5 and what each must report.
     const struct {
         float x, y;
@@ -2912,25 +2987,7 @@ void ray_tracing_rehydrate(ID3D12Device* device) {
     auto results = gpu_buffer(result_bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, result_bytes, D3D12_RESOURCE_STATE_COPY_DEST);
 
-    D3D12_ROOT_PARAMETER params[3]{};
-    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    params[2].Descriptor.ShaderRegister = 1;
-    D3D12_ROOT_SIGNATURE_DESC signature{3, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
-    ComPtr<ID3DBlob> serialized;
-    check(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, nullptr),
-          "serialize ray query root signature");
-    ComPtr<ID3D12RootSignature> root;
-    check(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
-                                      IID_PPV_ARGS(&root)), "create ray query root signature");
-    D3D12_COMPUTE_PIPELINE_STATE_DESC shader{};
-    shader.pRootSignature = root.Get();
-    shader.CS = {ray_query_dxil, sizeof(ray_query_dxil)};
-    ComPtr<ID3D12PipelineState> pipeline;
-    check(method<CreateComputePipeline>(device, device_create_compute)(device, &shader, 0, nullptr,
-                                                                       IID_PPV_ARGS(&pipeline)),
-          "create ray query pipeline");
+    RayQuery query(device);
 
     Memory label(65536);
     auto* list = direct.list.Get();
@@ -2961,12 +3018,8 @@ void ray_tracing_rehydrate(ID3D12Device* device) {
     build.ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress();
     builder.entry<Builder::Build>(3)(builder.object, list, &build, 0, nullptr);
     unordered_barrier(list);
-    method<SetRoot>(list, slot_compute_root)(list, root.Get());
-    list->SetPipelineState(pipeline.Get());
-    method<SetUav>(list, slot_root_srv)(list, 0, scene->GetGPUVirtualAddress());
-    method<SetUav>(list, slot_root_uav)(list, 1, results->GetGPUVirtualAddress());
-    method<SetUav>(list, slot_root_srv)(list, 2, probe_buffer->GetGPUVirtualAddress());
-    list->Dispatch(rays, 1, 1);
+    query.trace(list, scene->GetGPUVirtualAddress(), results->GetGPUVirtualAddress(),
+                probe_buffer->GetGPUVirtualAddress(), rays);
     compute_fixture::transition(list, results.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                                 D3D12_RESOURCE_STATE_COPY_SOURCE);
     list->CopyBufferRegion(readback.Get(), 0, results.Get(), 0, result_bytes);
