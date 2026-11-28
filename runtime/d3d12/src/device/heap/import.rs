@@ -176,8 +176,17 @@ pub(in super::super) fn import_buffer_with_heap(
     super::super::placement::held_pages_watchable(|| super::super::host_profile::quiet_imports(device));
     let import = import_buffer(device, address, desc, state, source)?;
     // The GPU can write this memory with no CPU store for a write watch to
-    // see, so a placed texture over these bytes goes by the provider's records.
-    super::super::placement::gpu_writes::writable(address..address.saturating_add(desc.Width), &import.1);
+    // see, so a placed texture over these bytes goes by the provider's
+    // records. How far they reach depends on who asked: only a buffer placed
+    // with a layout has a proxy that names its guest range in a copy.
+    use super::super::placement::gpu_writes::{Reach, writable};
+    let unordered = desc.Flags.0 & super::super::format::HOST_FLAGS & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 != 0;
+    let reach = match source {
+        "place_virtual_layout" | "view" if unordered => Reach::Unordered,
+        "place_virtual_layout" | "view" => Reach::Named,
+        _ => Reach::Unnamed,
+    };
+    writable(address..address.saturating_add(desc.Width), reach, &import.1);
     Ok(import)
 }
 

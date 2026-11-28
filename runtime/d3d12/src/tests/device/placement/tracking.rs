@@ -330,17 +330,30 @@ fn a_held_texture_rests_until_the_cpu_or_the_gpu_writes_it() {
     assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2);
     gpu_writes::finish();
     assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2);
-    // A batch whose records do not bound its writes may have written any
-    // imported buffer. One lies over the first texture.
-    let begin = first.address + first.mips.iter().map(|mip| mip.source.start).min().unwrap();
-    gpu_writes::writable_for_test(begin..begin + 256);
-    assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2, "no batch has drawn yet");
+    // Imported buffers lie over both textures. One allows unordered access
+    // and names its range in copies: only a batch with a draw or a dispatch
+    // can write it unseen. The other is one whose copies name no guest range:
+    // any batch with a write record can.
+    let start = |texture: &Texture| texture.address + texture.mips.iter().map(|mip| mip.source.start).min().unwrap();
+    gpu_writes::writable_for_test(start(&first)..start(&first) + 256, gpu_writes::Reach::Unordered);
+    assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2, "no batch has written yet");
+    gpu_writes::submitted_for_test(&[1..2], false);
+    assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2, "a copy elsewhere reaches neither");
+    gpu_writes::finish();
     gpu_writes::submitted_for_test(&[], true);
     let tally = watched.0.refresh();
-    assert_eq!((tally.counted(Count::GpuWritten).0, tally.counted(Count::HeldUnwritten).0), (1, 1));
+    assert_eq!((tally.counted(Count::GpuWritten).0, tally.counted(Count::HeldUnwritten).0), (1, 1), "a draw");
     gpu_writes::finish();
     assert_eq!(watched.0.refresh().counted(Count::GpuWritten).0, 1);
     assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2);
+    gpu_writes::writable_for_test(start(&second)..start(&second) + 256, gpu_writes::Reach::Unnamed);
+    gpu_writes::submitted_for_test(&[1..2], false);
+    let tally = watched.0.refresh();
+    assert_eq!((tally.counted(Count::GpuWritten).0, tally.counted(Count::HeldUnwritten).0), (1, 1), "any copy");
+    gpu_writes::finish();
+    assert_eq!(watched.0.refresh().counted(Count::GpuWritten).0, 1);
+    assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2);
+    gpu_writes::reset();
     // A texture that was not looked at while more batches finished than are
     // remembered is taken as written.
     for _ in 0..80 {
@@ -351,6 +364,29 @@ fn a_held_texture_rests_until_the_cpu_or_the_gpu_writes_it() {
     assert_eq!(watched.0.refresh().counted(Count::GpuWritten).0, 2);
     assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2);
     gpu_writes::reset();
+}
+
+#[test]
+fn a_submission_orders_textures_while_one_is_being_published() {
+    let Some(setup) = Setup::new(&chain(), 3) else { return };
+    let device = setup.device.clone();
+    let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
+    // The publication worker holds a texture's contents for as long as it
+    // takes to write the texture back, which can be a second.
+    let publishing = lock(&setup.textures[1].contents);
+    let (done, finished) = std::sync::mpsc::channel();
+    let textures = setup.textures.clone();
+    let submit = std::thread::spawn(move || {
+        // What a submission asks of every texture it views.
+        let latest = crate::device::placement::latest_upload(&textures);
+        crate::device::placement::note_readers(&textures, &fence, 1);
+        done.send(latest).unwrap();
+    });
+    let waited = finished.recv_timeout(std::time::Duration::from_secs(5));
+    drop(publishing);
+    submit.join().unwrap();
+    assert_eq!(waited, Ok(0), "the submission did not wait for the publication");
+    assert_eq!(lock(&setup.textures[1].order).readers.len(), 1);
 }
 
 #[test]
