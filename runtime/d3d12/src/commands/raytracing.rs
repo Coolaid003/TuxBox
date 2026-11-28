@@ -35,6 +35,12 @@ pub(super) enum SceneCommand {
         capacity: Option<u64>,
     },
     Check(super::compute_bindings::SceneCheck),
+    /// A structure in title memory that a build or copy in this list writes
+    /// over, withdrawn when the list is submitted.
+    Release {
+        guest: u64,
+        native: u64,
+    },
 }
 
 impl SceneCommand {
@@ -93,6 +99,7 @@ impl SceneCommand {
                     blas::copy_geometry(owner, *guest, *native, *source_native);
                     blas::publish_destination(owner, *guest, *native, bytes);
                 }
+                Self::Release { guest, native } => blas::publish_release(owner, *guest, *native),
                 Self::Check(check) => check.validate(list).inspect_err(|_| {
                     static FIRST: std::sync::Once = std::sync::Once::new();
                     crate::diagnostics::log_once(&FIRST, || {
@@ -144,6 +151,9 @@ fn validate_source(owner: &IUnknown, guest: u64, recorded: u64) -> Result<Source
     });
     match state {
         Some(Source::Replaced) => {
+            // The rest of this list, and lists submitted before the one that
+            // replaced the storage, mean the structure this storage holds.
+            unsafe { blas::publish_recorded(owner, guest, recorded) };
             static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if count <= 8 || count.is_power_of_two() {
@@ -161,6 +171,21 @@ fn validate_source(owner: &IUnknown, guest: u64, recorded: u64) -> Result<Source
         }
     }
     Ok(state.unwrap_or(Source::Current))
+}
+
+/// Keep storage the recording took from older structures in title memory
+/// alive until the list completes, and withdraw those structures in
+/// submission order: lists recorded earlier and submitted later still use it.
+pub(super) fn release(recording: &mut Recording, released: Vec<blas::Released>) -> Result<()> {
+    recording
+        .scene_commands
+        .try_reserve(released.len())
+        .map_err(|_| E_OUTOFMEMORY)?;
+    for blas::Released { guest, native, storage } in released {
+        retain(recording, &[&storage])?;
+        recording.scene_commands.push(SceneCommand::Release { guest, native });
+    }
+    Ok(())
 }
 
 pub(super) fn retain(recording: &Recording, resources: &[&ID3D12Resource]) -> Result<()> {
@@ -208,8 +233,9 @@ fn record(
                 return Err(E_INVALIDARG.into());
             }
             let (src, dst, capacity) = if let Some(backing) = source_as {
-                let (dst, va) = unsafe { blas::copy_dest(owner, destination, &backing) }?;
+                let (dst, va, released) = unsafe { blas::copy_dest(owner, destination, &backing) }?;
                 retain(state, &[&backing, &dst])?;
+                release(state, released)?;
                 (
                     unsafe { backing.GetGPUVirtualAddress() },
                     va,
@@ -253,8 +279,9 @@ fn record(
                 .scene_commands
                 .try_reserve(1)
                 .map_err(|_| E_OUTOFMEMORY)?;
-            let result = unsafe { blas::deserialize(owner, source, destination) }?;
+            let mut result = unsafe { blas::deserialize(owner, source, destination) }?;
             retain(state, &[&result.source, &result.destination])?;
+            release(state, std::mem::take(&mut result.released))?;
             state
                 .scene_commands
                 .push(SceneCommand::Cooked(result.input));

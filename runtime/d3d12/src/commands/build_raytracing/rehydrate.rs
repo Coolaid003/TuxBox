@@ -271,8 +271,9 @@ pub unsafe extern "system" fn rehydrate(
         }
         // SAFETY: `owner` is the list's controlling guest device.
         let placed = unsafe { blas::replacement_destination(owner, guest, plan.extent, plan.result) }
-            .and_then(|(storage, native)| {
+            .and_then(|(storage, native, released)| {
                 retain(&state, &[&storage])?;
+                super::super::raytracing::release(&mut state, released)?;
                 Ok(native)
             });
         let native = match placed {

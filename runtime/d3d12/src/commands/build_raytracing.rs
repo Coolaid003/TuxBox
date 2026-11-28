@@ -188,11 +188,12 @@ fn translate(
     let relocated = unsafe {
         blas::build_destination(owner, desc.DestAccelerationStructureData, info.ResultDataMaxSizeInBytes)
     }?;
-    if let Some(target) = relocated {
+    if let Some((target, released)) = relocated {
         if info.ResultDataMaxSizeInBytes > unsafe { target.GetDesc() }.Width {
             return Err(E_NOTIMPL.into());
         }
         retain(state, &[&target])?;
+        super::raytracing::release(state, released)?;
         desc.DestAccelerationStructureData = unsafe { target.GetGPUVirtualAddress() };
     }
     desc.ScratchAccelerationStructureData = guest_addresses::native(
