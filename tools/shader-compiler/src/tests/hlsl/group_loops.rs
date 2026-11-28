@@ -19,7 +19,7 @@ fn a_hoisted_vote_is_false_where_the_guard_skips() {
 /// llvm-mc for gfx1030 wave64. Its guest waves run the loop at word 37 once
 /// and nine times; the loop leaves by `s_andn2_b64` and the `s_cbranch_scc1`
 /// that is instruction 27.
-const LOOP_67: [u32; 113] = [
+pub(crate) const LOOP_67: [u32; 113] = [
     0xd7650000, 0x000100c1, 0x7e000505, 0x9381ff03, 0x00040018, 0xd7660000, 0x000200c1,
     0x900a8700, 0xd7460001, 0x04010c01, 0xbe9403ff, 0x00000043, 0x7e2802ff, 0x80000000,
     0x7e3602ff, 0x04210440, 0x7d840280, 0x02283714, 0x7d8402ff, 0x00000042, 0xd5010015,
@@ -42,7 +42,7 @@ const ANDN2: usize = 40; // s_andn2_b64 s[44:45], s[44:45], vcc
 
 /// A 128-vertex mesh program with a position output and an empty root signature,
 /// in the FSSM image examples/lanes/raster_fixture.py builds.
-fn mesh(words: &[u32]) -> ShaderExtract {
+pub(crate) fn mesh(words: &[u32]) -> ShaderExtract {
     let mut image = vec![0u8; 0x280];
     image[..8].copy_from_slice(&6u64.to_le_bytes());
     for n in 0..12 {
