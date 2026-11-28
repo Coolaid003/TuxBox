@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from check_packed_integer_gpu import assemble, digest, instrument, translate, INIT, STRIDE, GROUPS  # noqa: E402
 from check_half_exact_gpu import EDGE_F16, encode_half, f32_value, half_value  # noqa: E402
 from frosty_gpu_guest import run_gpu_guest  # noqa: E402
+from native_rdna2.vulkan_float import EDGE_F32 as NATIVE_EDGE_F32, SPECIAL_F32 as NATIVE_TRIPLES_F32  # noqa: E402
 from native_rdna2.rdna2_float import rdna2  # noqa: E402
 from native_rdna2 import ieee_float  # noqa: E402
 
@@ -785,9 +786,16 @@ FLOATS.update(LEGACY)
 FLOAT_EDGE = [0x00000000, 0x80000000, 0x3f800000, 0xbf800000, 0x3f000000, 0xbf000000, 0x3fc00000,
               0xc0200000, 0x4b000000, 0x4effffff, 0x4f000000, 0xcf000000, 0x4f800000, 0x7f7fffff,
               0xff7fffff, 0x7f800000, 0xff800000, 0x7fc00000, 0x00800000, 0x3effffff]
-# The DX9 multiply-adds get a shader of their own, and these triples after the edges.
+# The edge values of the native RDNA 2 float reference (docs/CONSOLE_REFERENCE.md) and a few
+# more, where not above: f32 denormals of both signs, the smallest normals and their neighbors,
+# signaling and negative NaNs with payloads, and ties. Its chosen triples follow the
+# edges: products whose fused and separate sums differ, and results tiny after rounding.
+FLOAT_EDGE += [x for x in NATIVE_EDGE_F32 + [0x80000001, 0x007fffff, 0x00800001, 0x807ffffe, 0x7fa12345]
+               if x not in FLOAT_EDGE]
+FLOAT_TRIPLES = list(NATIVE_TRIPLES_F32)
+# The DX9 multiply-adds get a shader of their own, and these triples before the shared ones.
 # Infinity times a denormal, which they read as zero: the card gives the addend, a
-# plain product NaN. The other float models do not flush denormal sources.
+# plain product NaN.
 DX9 = {"v_mad_legacy_f32", "v_mac_legacy_f32"}
 DX9_TRIPLES = [(0x7f800000, 0x00400000, 0x3f800001)]
 
@@ -1357,11 +1365,13 @@ def main():
                 for lane in range(GROUPS):
                     index = turn * GROUPS + lane
                     edges = FLOAT_EDGE if is_float(chunk[0]) else EDGE
+                    # The chosen triples follow the edges, the DX9 multiply-adds' own first.
+                    triples = [*(DX9_TRIPLES if chunk[0] in DX9 else ()), *FLOAT_TRIPLES] if is_float(chunk[0]) else []
                     # Edge values first, rotated so each source sees each of them.
                     if index < len(edges):
                         values = [edges[(index + 7 * j) % len(edges)] for j in range(3)]
-                    elif chunk[0] in DX9 and index - len(edges) < len(DX9_TRIPLES):
-                        values = list(DX9_TRIPLES[index - len(edges)])
+                    elif index - len(edges) < len(triples):
+                        values = list(triples[index - len(edges)])
                     elif is_half(chunk[0]):
                         # Edge halves in both halves of the word, or any bits.
                         values = [rng.choice(EDGE_F16) * 0x10001 if rng.random() < 0.3 else rng.getrandbits(32)

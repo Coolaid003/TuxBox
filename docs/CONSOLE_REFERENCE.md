@@ -121,7 +121,7 @@ Their gfx1030 encodings are those of RDNA 1's `v_mac_legacy_f32` (VOP2 opcode 6)
 
 ## The ALU check's models
 
-The [ALU check](../tools/check_basic_alu_gpu.py) runs its programs under MODE `0xc0`, since they never write MODE, and expects the words [`rdna2_float.py`](../tools/native_rdna2/rdna2_float.py) gives under it for every instruction the native routes ran: the f32 add, subtract, multiply, min, max, roundings, conversions to integer and multiply-adds, `v_mul_legacy_f32`, and the MIX forms without CLAMP. `v_subrev_f32`, `v_fmaak_f32` and the MIX source selections are derived from them. The tests require these models to give every recorded MODE `0xc0` word exactly.
+The [ALU check](../tools/check_basic_alu_gpu.py) runs its programs under MODE `0xc0`, since they never write MODE, and expects the words [`rdna2_float.py`](../tools/native_rdna2/rdna2_float.py) gives under it for every instruction the native routes ran: the f32 add, subtract, multiply, min, max, roundings, conversions to integer and multiply-adds, `v_mul_legacy_f32`, and the MIX forms without CLAMP. `v_subrev_f32`, `v_fmaak_f32` and the MIX source selections are derived from them. The tests require these models to give every recorded MODE `0xc0` word exactly. Its f32 edge values include this reference's, and its chosen triples follow them in each shader.
 
 A translated result may differ from the reference only in a named way, which the receipt counts under `tolerated`:
 
