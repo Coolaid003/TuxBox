@@ -114,7 +114,8 @@ impl<'a> Emitter<'a> {
             self.tmp += 1;
             let tex = self.bind_heap(view, src);
             let (ty, cast) = if uint { ("uint4", "") } else { ("float4", "asuint") };
-            self.line(&format!("{ty} t{t} = {tex}.Load(int{}({}));", c.len(), c.join(", ")));
+            // A lane outside EXEC reads nothing: its coordinates can hold any value.
+            self.line(&format!("{ty} t{t} = ({ty})0; if (exec_lo & 1u) t{t} = {tex}.Load(int{}({}));", c.len(), c.join(", ")));
             if d16 {
                 let chans: Vec<String> = (0..4).filter(|ch| (ins.aux.mask >> ch) & 1 != 0).map(|ch| format!("t{t}.{}", XYZW[ch])).collect();
                 return self.write_d16(vd, &chans);
@@ -325,7 +326,7 @@ impl<'a> Emitter<'a> {
                     Some(_) => "uint4",
                     None => "float4",
                 };
-                self.line(&format!("{ety} t{t} = {e};"));
+                self.line(&format!("{ety} t{t} = ({ety})0; if (exec_lo & 1u) t{t} = {e};"));
                 let chans: Vec<String> = (0..4).filter(|ch| (ins.aux.mask >> ch) & 1 != 0).map(|ch| format!("t{t}.{}", XYZW[ch])).collect();
                 if d16 {
                     return self.write_d16(vd, &chans);

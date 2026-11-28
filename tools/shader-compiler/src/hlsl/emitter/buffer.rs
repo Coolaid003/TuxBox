@@ -646,7 +646,7 @@ impl<'a> Emitter<'a> {
                     Some(_) => "uint4",
                     None => "float4",
                 };
-                self.line(&format!("{ety} t{t} = {nm}[{index}];"));
+                self.line(&format!("{ety} t{t} = ({ety})0; if (exec_lo & 1u) t{t} = {nm}[{index}];"));
                 if ins.mnemonic.contains("_d16_") {
                     // D16 returns each channel as 16 bits, two to a register.
                     let channels: Vec<String> = (0..n).map(|k| format!("t{t}.{}", XYZW[k as usize])).collect();
@@ -753,7 +753,9 @@ impl<'a> Emitter<'a> {
                 self.line(&format!("if (exec_lo & 1u) {{ uint old{t}, seen{t} = 0u; [allow_uav_condition] do {{ old{t} = seen{t}; uint v = (old{t} & ~({mask}u << shift{t})) | (({value} & {mask}u) << shift{t}); InterlockedCompareExchange({word}, old{t}, v, seen{t}); }} while (seen{t} != old{t}); }}"));
                 return Ok(());
             }
-            let field = format!("(({word} >> shift{t}) & {mask}u)");
+            // As for every load below: a lane outside EXEC reads nothing.
+            self.line(&format!("uint word{t} = 0u; if (exec_lo & 1u) word{t} = {word};"));
+            let field = format!("((word{t} >> shift{t}) & {mask}u)");
             let value = if ins.mnemonic.starts_with("buffer_load_s") {
                 format!("asuint(asint({field} << {0}) >> {0})", 32-bits)
             } else { field };
@@ -769,8 +771,10 @@ impl<'a> Emitter<'a> {
                 self.line(&format!("if (exec_lo & 1u) {} = {};", elem(k), r(&o)?));
             }
         } else {
+            // A lane outside EXEC reads nothing: its index and offset registers can
+            // hold any value, as for raw loads.
             for k in 0..n {
-                self.line(&format!("uint t{t}_{k} = {};", elem(k)));
+                self.line(&format!("uint t{t}_{k} = 0u; if (exec_lo & 1u) t{t}_{k} = {};", elem(k)));
             }
             for k in 0..n {
                 self.wv(&Opnd::Vgpr(vd + k as u8), &format!("t{t}_{k}"))?;
