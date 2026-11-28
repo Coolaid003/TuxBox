@@ -21,7 +21,7 @@ const FLAGS: u64 = 0x2040_0000;
 mod backing;
 mod copy_mappings;
 mod private_views;
-mod tracking;
+pub(crate) mod tracking;
 use backing::{DeferredKind, HoldRecord, PageBacking};
 
 struct Page {

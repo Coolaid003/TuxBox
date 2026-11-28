@@ -52,6 +52,28 @@
 //!    arrives at an address a range waits on. The next rearm resolves the
 //!    range again.
 //!
+//! # Pages under a host import
+//!
+//! The GPU writes imported memory with no CPU store, so by default a page
+//! under an import hold is not tracked. Whether its CPU side can still be
+//! watched depends on the host. On some, importing pins the pages once and the
+//! OS goes on reporting CPU stores and nothing else. On others every
+//! submission touches every imported page for writing, so each scan would
+//! report them all, and each reset would make the next submission fault on
+//! each page. The provider probes which it is and says so through
+//! `TuxBoxWatchHeldPages`. Where the CPU side is watched, a range with a held
+//! page carries [`HELD`] in its cell instead of [`UNTRACKED`]: no CPU write
+//! reached it, and whether the GPU wrote it is for the provider to say, which
+//! records its own GPU writes.
+//!
+//! # Memory XMem allocated outright
+//!
+//! Some title allocations are plain committed memory that XMem allocates
+//! itself rather than physical pages it maps. Those are allocated with a
+//! write watch too and tracked at their own address. The title frees them
+//! without telling XMem, so a rearm checks that the region is still the one
+//! XMem made, and a scan that the OS refuses marks its ranges written.
+//!
 //! A rearm clears the mark before the caller reads. A store that lands while
 //! the caller reads is therefore not lost: it is after the last reset of its
 //! page, so the next scan reports it and the range is read again.
@@ -68,12 +90,30 @@ pub const WRITTEN: u32 = 1;
 /// Cell bit: a page of the range cannot be tracked, so check it every time.
 pub const UNTRACKED: u32 = 2;
 
+/// Cell bit: no CPU write reached the range, but a page of it is under a host
+/// import, which the GPU can write. Only set where `TuxBoxWatchHeldPages`
+/// allowed it, and never together with [`UNTRACKED`].
+pub const HELD: u32 = 4;
+
 /// Why a rearmed range is not tracked. Zero is tracked.
 pub const REASON_UNMAPPED: u32 = 1;
 pub const REASON_SECTION: u32 = 2;
 pub const REASON_HELD: u32 = 3;
 pub const REASON_UNWATCHED: u32 = 4;
 pub const REASON_UNBACKED: u32 = 5;
+/// Not a refusal: the range is tracked for CPU writes, with a page under a
+/// host import. Its cell carries [`HELD`].
+pub const REASON_HELD_WATCHED: u32 = 6;
+
+/// The stand-in token of a page of memory XMem allocated outright, which has
+/// no physical page token. Real tokens count up from one.
+fn plain_token(at: usize) -> u64 {
+    !((at / PAGE) as u64)
+}
+
+fn plain_page(token: u64) -> Option<usize> {
+    (token > u64::MAX / 2).then(|| (!token) as usize * PAGE)
+}
 
 const WRITE_WATCH_FLAG_RESET: u32 = 1;
 /// Written host pages taken per `GetWriteWatch` call.
@@ -130,6 +170,11 @@ pub(super) struct Tracking {
     /// Import holds by the host view page or arena base they pin.
     pub(super) import_views: HashMap<usize, usize>,
     pub(super) import_arenas: HashMap<usize, usize>,
+    /// Whether pages under an import hold keep their CPU write watch. Unset
+    /// until the provider says; a single no is final.
+    held_watch: Option<bool>,
+    /// Plain memory XMem allocated with a write watch of its own: base to end.
+    own: BTreeMap<usize, usize>,
     #[cfg(test)]
     pub(super) scan_buffer: usize,
     #[cfg(test)]
@@ -237,27 +282,54 @@ impl Pool {
 
     /// Where a token's bytes live when the OS watches them and only CPU
     /// stores can change them.
-    fn watch_target(&self, token: u64) -> Result<usize, u32> {
+    /// The region XMem allocated around `at`, if it is still that allocation
+    /// and still watched.
+    fn own_region(&self, at: usize) -> Option<(usize, usize)> {
+        use windows_sys::Win32::System::Memory::MEM_COMMIT;
+        let (&base, &end) = self.tracking.own.range(..=at).next_back()?;
+        if at >= end || at + PAGE > end {
+            return None;
+        }
+        let info = super::shared_pages::region(at).ok()?;
+        if info.State != MEM_COMMIT || info.AllocationBase.addr() != base || info.BaseAddress.addr() + info.RegionSize < at + PAGE {
+            return None;
+        }
+        let (mut address, mut count, mut granularity) = (0usize, 1usize, 0u32);
+        // SAFETY: the outputs are locals for one address. With no reset flag
+        // the query changes nothing, and fails on unwatched memory.
+        let watched = unsafe { GetWriteWatch(0, at as *const c_void, 4096, (&raw mut address).cast(), &mut count, &mut granularity) } == 0;
+        watched.then_some((base, end))
+    }
+
+    /// Where a token's bytes live when the OS watches them, and whether a host
+    /// import lets the GPU write them too.
+    fn watch_target(&self, token: u64) -> Result<(usize, bool), u32> {
+        if let Some(at) = plain_page(token) {
+            return self.own_region(at).map(|_| (at, false)).ok_or(REASON_UNMAPPED);
+        }
+        let held_watch = self.tracking.held_watch == Some(true);
         let page = self.pages.get(&token).ok_or(REASON_UNMAPPED)?;
         match &page.backing {
             // A page committed inside the title's own reservation.
             PageBacking::PrivateView(_) if page.mapped => Err(REASON_UNWATCHED),
             PageBacking::PrivateView(view) => {
+                let held = self.tracking.import_views.contains_key(view);
                 if !self.private_span(*view).is_some_and(|(_, span)| span.watched) {
                     Err(REASON_UNWATCHED)
-                } else if self.tracking.import_views.contains_key(view) {
+                } else if held && !held_watch {
                     Err(REASON_HELD)
                 } else {
-                    Ok(*view)
+                    Ok((*view, held))
                 }
             }
             PageBacking::PrivateArena { arena, offset } => {
+                let held = self.tracking.import_arenas.contains_key(&arena.base());
                 if !arena.watched() {
                     Err(REASON_UNWATCHED)
-                } else if self.tracking.import_arenas.contains_key(&arena.base()) {
+                } else if held && !held_watch {
                     Err(REASON_HELD)
                 } else {
-                    Ok(arena.base() + *offset)
+                    Ok((arena.base() + *offset, held))
                 }
             }
             PageBacking::SharedSection => Err(REASON_SECTION),
@@ -301,8 +373,15 @@ impl Pool {
             handle.cell.fetch_or(UNTRACKED, Ordering::AcqRel);
             return Some(REASON_UNWATCHED);
         }
-        tokens.extend((0..pages).map(|i| self.mappings.get(&(start + i * PAGE)).copied().unwrap_or(0)));
-        let mut reason = 0;
+        tokens.extend((0..pages).map(|i| {
+            let at = start + i * PAGE;
+            match self.mappings.get(&at) {
+                Some(&token) => token,
+                None if !self.tracking.own.is_empty() && self.own_region(at).is_some() => plain_token(at),
+                None => 0,
+            }
+        }));
+        let (mut reason, mut held) = (0, false);
         if tokens != old {
             old.retain(|token| !tokens.contains(token));
             self.tracking.detach(id, &old);
@@ -331,8 +410,9 @@ impl Pool {
             }
             let listed = watched.target;
             match target {
-                Ok(host) if listed == Some(host) => {}
-                Ok(host) => {
+                Ok((host, gpu)) if listed == Some(host) => held |= gpu,
+                Ok((host, gpu)) => {
+                    held |= gpu;
                     tracking.drop_target(token);
                     tracking.drop_target_at(host, token);
                     if let Some(watched) = tracking.watched.get_mut(&token) {
@@ -358,7 +438,12 @@ impl Pool {
         handle.waiting = waiting;
         // A scan or a touch that marked the range ran before this, under the
         // same lock, so the store cannot clear a mark the caller has not seen.
-        handle.cell.store(if reason == 0 { 0 } else { UNTRACKED }, Ordering::Release);
+        let (cell, reason) = match (reason, held) {
+            (0, false) => (0, 0),
+            (0, true) => (HELD, REASON_HELD_WATCHED),
+            (reason, _) => (UNTRACKED, reason),
+        };
+        handle.cell.store(cell, Ordering::Release);
         Some(reason)
     }
 
@@ -377,7 +462,7 @@ impl Pool {
                         Some((_, span)) => span.end,
                         None => match self.pages.get(&token).map(|page| &page.backing) {
                             Some(PageBacking::PrivateArena { arena, .. }) => arena.base() + arena.bytes(),
-                            _ => host + PAGE,
+                            _ => self.tracking.own.range(..=host).next_back().map_or(host + PAGE, |(_, &end)| end.max(host + PAGE)),
                         },
                     };
                     runs.push(Run { start: host, bytes: PAGE, first: run_tokens.len() });
@@ -488,6 +573,64 @@ impl Tracking {
             if let Some(watched) = self.watched.get_mut(&other) {
                 watched.target = None;
             }
+        }
+    }
+}
+
+/// Notes a plain allocation XMem made for the title at `base`. Whatever XMem
+/// recorded there before is gone; `watched` records the new one as allocated
+/// with a write watch for this module.
+pub(crate) fn allocated(base: usize, bytes: usize, watched: bool) {
+    let Some(end) = base.checked_add(bytes) else { return };
+    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let tracking = &mut pool.tracking;
+    if tracking.own.is_empty() && !watched {
+        return;
+    }
+    let stale: Vec<usize> = tracking.own.range(..end).filter(|&(_, &last)| last > base).map(|(&first, _)| first).collect();
+    for first in stale {
+        tracking.own.remove(&first);
+    }
+    if watched {
+        tracking.own.insert(base, end);
+    }
+}
+
+/// Whether `at` lies in memory XMem allocated with a write watch of its own,
+/// which the title did not ask to have watched and must not query or reset.
+pub(crate) fn provider_watched(at: usize) -> bool {
+    let pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    pool.tracking.own.range(..=at).next_back().is_some_and(|(_, &end)| at < end)
+}
+
+/// `MEM_WRITE_WATCH` when XMem's own plain allocations should carry it.
+pub(crate) fn plain_watch_flag() -> u32 {
+    super::shared_pages::watch_flag(enabled())
+}
+
+/// The OS refused a write watch on a plain allocation.
+pub(crate) fn plain_watch_refused() {
+    super::shared_pages::watch_refused();
+}
+
+/// Says whether pages under a host import keep their CPU write watch: nonzero
+/// when the host's imports leave the OS write watch alone, so that it reports
+/// CPU stores and nothing else. Until this says yes, and for good once it says
+/// no, such pages are untracked.
+#[unsafe(export_name = "TuxBoxWatchHeldPages")]
+pub extern "system" fn watch_held_pages(quiet: i32) {
+    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let tracking = &mut pool.tracking;
+    let allowed = quiet != 0 && tracking.held_watch != Some(false);
+    if tracking.held_watch == Some(allowed) {
+        return;
+    }
+    tracking.held_watch = Some(allowed);
+    if !allowed {
+        // Held pages leave the scan list at their ranges' next rearm.
+        let held: Vec<u64> = tracking.watched.keys().copied().collect();
+        for token in held {
+            tracking.touch(token);
         }
     }
 }

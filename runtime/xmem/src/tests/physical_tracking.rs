@@ -517,6 +517,102 @@ fn a_scan_with_a_full_buffer_still_reports_every_written_page() {
     pages.free(true);
 }
 
+#[test]
+fn held_pages_keep_their_cpu_watch_where_the_host_allows_it() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(POOL.lock().unwrap().tracking.held_watch, None, "this test alone decides it");
+    let pages = Pages::new(3);
+    let held = Watch::new(pages.address(), PAGE as u64);
+    let free = Watch::new(pages.address() + 2 * PAGE as u64, PAGE as u64);
+    assert_eq!((held.rearm(), free.rearm()), (0, 0));
+    let import = acquire(false, pages.address(), 2 * PAGE as u64);
+    assert_eq!(held.rearm(), REASON_HELD, "untracked until the provider has probed the host");
+    assert_eq!(held.cell(), UNTRACKED);
+    // The host's imports leave the write watch alone.
+    watch_held_pages(1);
+    assert_eq!(held.rearm(), REASON_HELD_WATCHED);
+    assert_eq!(held.cell(), HELD, "no CPU write; the GPU's are the provider's to know");
+    for _ in 0..3 {
+        scan_physical_writes();
+        assert_eq!((held.cell(), free.cell()), (HELD, 0));
+    }
+    pages.write(100);
+    scan_physical_writes();
+    assert_eq!(held.cell(), HELD | WRITTEN, "a CPU write to a held page");
+    assert_eq!(held.rearm(), REASON_HELD_WATCHED);
+    assert_eq!(held.cell(), HELD);
+    note_physical_write(pages.address() + 5, 1);
+    assert_eq!(held.cell(), HELD | WRITTEN);
+    held.rearm();
+    // A range that comes under a hold says so at once.
+    let later = acquire(false, pages.address() + 2 * PAGE as u64, PAGE as u64);
+    assert_ne!(free.cell(), 0);
+    assert_eq!(free.rearm(), REASON_HELD_WATCHED);
+    release_physical_backing(later);
+    release_physical_backing(import);
+    assert_eq!((held.rearm(), free.rearm()), (0, 0));
+    assert_eq!((held.cell(), free.cell()), (0, 0));
+    // Another device whose imports are not quiet ends it for good.
+    let import = acquire(false, pages.address(), PAGE as u64);
+    assert_eq!(held.rearm(), REASON_HELD_WATCHED);
+    watch_held_pages(0);
+    assert_ne!(held.cell() & WRITTEN, 0, "the range is told at once");
+    assert_eq!(held.rearm(), REASON_HELD);
+    watch_held_pages(1);
+    assert_eq!(held.rearm(), REASON_HELD);
+    release_physical_backing(import);
+    drop((held, free));
+    pages.free(true);
+}
+
+#[test]
+fn plain_memory_xmem_allocates_itself_is_tracked_until_the_title_frees_it() {
+    use crate::virtual_memory::{get_write_watch, reset_write_watch};
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // The committed graphics range a title places textures in directly.
+    let base = unsafe { virtual_alloc(ptr::null_mut(), 4 * PAGE, 0x2000_3000, 0x283, 0x2404) }.cast::<u8>();
+    assert!(!base.is_null());
+    let watch = Watch::new(base as u64 + PAGE as u64, 2 * PAGE as u64);
+    assert_eq!(watch.rearm(), 0, "tracked at its own address");
+    for _ in 0..3 {
+        assert!(!watch.check());
+    }
+    unsafe { base.add(PAGE).write_volatile(1) };
+    assert!(watch.check(), "first byte");
+    unsafe { base.add(3 * PAGE - 1).write_volatile(1) };
+    assert!(watch.check(), "last byte");
+    unsafe { base.add(3 * PAGE).write_volatile(1) };
+    unsafe { base.write_volatile(1) };
+    assert!(!watch.check(), "the pages around it are not its own");
+    // The title did not ask for this watch, so it cannot read or reset it.
+    let (mut address, mut count, mut granularity) = (ptr::null_mut(), 1usize, 0u32);
+    assert_eq!(unsafe { get_write_watch(1, base.cast(), 4 * PAGE, &mut address, &mut count, &mut granularity) }, 87);
+    assert_eq!(unsafe { reset_write_watch(base.cast(), 4 * PAGE) }, 87);
+    // The title frees it with VirtualFree, which XMem does not see.
+    assert_ne!(unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) }, 0);
+    assert!(watch.check(), "the OS refuses the scan, so the range is checked");
+    assert_eq!(watch.rearm(), REASON_UNMAPPED);
+    // Other memory at the same address is not XMem's to track.
+    let again = unsafe { VirtualAlloc(base.cast(), 4 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+    if again == base.cast() {
+        assert_eq!(watch.rearm(), REASON_UNMAPPED);
+        assert!(watch.check() && watch.check());
+        unsafe { VirtualFree(again, 0, MEM_RELEASE) };
+    } else if !again.is_null() {
+        unsafe { VirtualFree(again, 0, MEM_RELEASE) };
+    }
+    // A new allocation through XMem at that address replaces the record.
+    let plain = unsafe { virtual_alloc(base.cast(), 4 * PAGE, MEM_RESERVE | MEM_COMMIT, 1, PAGE_READWRITE) };
+    if plain == base.cast() {
+        assert!(!provider_watched(base as usize));
+        assert_eq!(watch.rearm(), REASON_UNMAPPED);
+    }
+    if !plain.is_null() {
+        unsafe { VirtualFree(plain, 0, MEM_RELEASE) };
+    }
+    drop(watch);
+}
+
 /// What a batch pays for tracked memory nobody wrote. Run with `--ignored --nocapture`.
 #[test]
 #[ignore]

@@ -50,5 +50,6 @@ EXPORTS
     TuxBoxSetBackingInvalidationCallback PRIVATE
     TuxBoxUnwatchPhysicalRange PRIVATE
     TuxBoxValidatePinnedPageMappings PRIVATE
+    TuxBoxWatchHeldPages PRIVATE
     TuxBoxWatchPhysicalRange PRIVATE
     TuxBoxWritePhysicalPages PRIVATE

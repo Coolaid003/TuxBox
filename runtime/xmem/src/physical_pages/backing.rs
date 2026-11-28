@@ -113,7 +113,7 @@ pub(super) enum DeferredKind {
 pub(super) struct HoldRecord {
     pub(super) arenas: Vec<Arc<PrivateArena>>,
     pub(super) pinned_views: Vec<usize>,
-    /// The pages resolved, until the hold is committed.
+    /// The pages resolved. Kept for an import, whose release they hear of.
     pub(super) tokens: Vec<u64>,
     /// A host import may live as long as this hold, so the GPU can write the
     /// memory with no CPU store. False for a short read or write by a caller
@@ -324,7 +324,9 @@ impl Pool {
     }
 
     pub(super) fn commit_hold(&mut self, mut record: HoldRecord) -> Result<u64, u32> {
-        let tokens = std::mem::take(&mut record.tokens);
+        if !record.import {
+            record.tokens = Vec::new();
+        }
         if record.import {
             let tracking = &mut self.tracking;
             tracking
@@ -342,8 +344,8 @@ impl Pool {
                 *tracking.import_arenas.entry(arena.base()).or_insert(0) += 1;
             }
             // The GPU can now write these pages without a CPU store.
-            for token in tokens {
-                self.touch(token);
+            for index in 0..record.tokens.len() {
+                self.touch(record.tokens[index]);
             }
         }
         self.next_hold += 1;
@@ -371,8 +373,11 @@ impl Pool {
     pub(super) fn release_hold(&mut self, id: u64) -> Option<Vec<Arc<PrivateArena>>> {
         let record = self.holds.remove(&id)?;
         if record.import {
-            // A watch over these pages says untracked until its next rearm,
-            // which finds them free of the import and tracks them again.
+            // A watch over these pages is checked once more, and its rearm
+            // finds them free of the import.
+            for token in &record.tokens {
+                self.touch(*token);
+            }
             let tracking = &mut self.tracking;
             for va in &record.pinned_views {
                 if let Some(count) = tracking.import_views.get_mut(va) {
