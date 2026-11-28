@@ -648,11 +648,17 @@ impl<'a> Emitter<'a> {
                             words.and_then(|w| sampler_heap::inline_sampler(self.ex, w, ins.op & 8 != 0))
                                 .or_else(|| self.static_sampler())
                         } else { self.static_sampler() } {
-                            if self.binding_spaces.insert((3, slot), space).is_some_and(|old| old != space) {
+                            // One register number used again in another space (the app's s6 in
+                            // space 1 and a recovered private s6 in space 32765) gets a name of its
+                            // own, as table_binding does; declarations map it back (register_of).
+                            let free = (0..16).map(|n| slot + n * SPACE_ALIAS)
+                                .find(|name| self.binding_spaces.get(&(3, *name)).is_none_or(|&used| used == space));
+                            let Some(name) = free.filter(|_| slot < SPACE_ALIAS) else {
                                 return Err(format!("static sampler s{slot} overlaps another space"));
-                            }
-                            self.table_samplers.insert(slot);
-                            samp_res.push((0, Res::Samp(slot)));
+                            };
+                            self.binding_spaces.insert((3, name), space);
+                            self.table_samplers.insert(name);
+                            samp_res.push((0, Res::Samp(name)));
                         } else {
                             let words: Vec<_> = (0..4).map(|n| match sym.get(&(ss + n)) { Some(Sym::InlineWord(w)) => format!("{w:#x}"), other => format!("{other:?}") }).collect();
                             return Err(format!("mimg at {:#x}: s{ss} not a sampler descriptor ({:?}) words [{}]", ins.offset, sym.get(&ss), words.join(", ")));

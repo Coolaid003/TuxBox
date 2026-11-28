@@ -401,6 +401,32 @@ fn a_literal_sampler_takes_the_private_static_the_runtime_appends() {
 }
 
 #[test]
+fn a_static_sampler_register_used_in_two_spaces_gets_a_second_name() {
+    // One heap texture sampled twice: first with sampler words built from
+    // literals (the runtime's private copy at s21, space 32765), then with the
+    // app's static sampler, which the root also numbers s21, in space 1.
+    let mut words = SAMPLE[..4].to_vec();
+    words.extend([0xb0140092, 0xbe9503ff, 0x00c00000, 0xbe9603ff, 0x18500000, 0xbe970380]);
+    words.extend(&SAMPLE[6..8]); // v7 = image_sample(v[4:5], s[4:11], s[20:23])
+    words.extend([0xf0800108, 0x00c10804]); // v8 = image_sample(v[4:5], s[4:11], s[24:27])
+    words.push(0xbf810000);
+    let mut ex = pixel(&words);
+    // The program declares only the app's sampler, so s[24:27] resolves to it.
+    ex.resources.push(PsvResource { res_type: 1, space: 1, lower: 21, upper: 21 });
+    let point = [0, 3, 3, 3, 0, 1, 1, 0, 0, 12.0_f32.to_bits(), 21, 1, 0];
+    let mut linear = point;
+    (linear[0], linear[10], linear[11], linear[12]) = (0x15, 21, 32765, 5);
+    ex.root_sig = Some(crate::meta::RootSig {
+        version: 2, flags: 0x400, params: vec![], num_static_samplers: 2, static_samplers: vec![point, linear],
+    });
+    let out = super::super::translate(&ex).unwrap();
+    assert!(out.hlsl.contains("SamplerState samp21 : register(s21, space32765);"), "{}", out.hlsl);
+    // The second space gets the next name, declared at the register it came from.
+    let alias = 21 + (1 << 16);
+    assert!(out.hlsl.contains(&format!("SamplerState samp{alias} : register(s21, space1);")), "{}", out.hlsl);
+}
+
+#[test]
 fn a_missing_literal_sampler_binds_the_private_register() {
     // A compute program whose literal sampler state the root does not hold.
     // The runtime appends the state after every sampler register the root
