@@ -2278,6 +2278,378 @@ void texture_publication(ID3D12Device* device) {
         if (memory.watched()[at] != 0xa5) throw std::runtime_error("title memory past the texture changed");
 }
 
+// What the provider did with textures the GPU wrote, since the process
+// started (`TuxBoxPlacementOwnership`).
+struct Ownership {
+    enum { owned, owned_bytes, eager, eager_bytes, faulted, acquired, settled, published_bytes, published_ns,
+           refused, shared, struck, held, kept, raced, timed_out, count };
+    bool enabled{};
+    UINT64 value[count]{};
+    static Ownership now() {
+        using Report = int (WINAPI*)(UINT64*, UINT);
+        const auto report = reinterpret_cast<Report>(
+            GetProcAddress(GetModuleHandleW(L"d3d12_xs.dll"), "TuxBoxPlacementOwnership"));
+        if (!report) throw std::runtime_error("the provider does not report texture ownership");
+        Ownership result;
+        result.enabled = report(result.value, count) != 0;
+        return result;
+    }
+    // How far a counter moved since `before`.
+    UINT64 since(const Ownership& before, int which) const { return value[which] - before.value[which]; }
+    UINT64 published(const Ownership& before) const {
+        return since(before, faulted) + since(before, acquired) + since(before, settled);
+    }
+};
+
+void expect_count(UINT64 found, UINT64 wanted, const char* what) {
+    if (found != wanted) {
+        char message[200];
+        std::snprintf(message, sizeof(message), "%s: expected %llu, found %llu", what,
+                      static_cast<unsigned long long>(wanted), static_cast<unsigned long long>(found));
+        throw std::runtime_error(message);
+    }
+}
+
+// Physical pages mapped at one address, as a title maps the memory it places
+// its render targets in.
+struct TitlePages {
+    static constexpr SIZE_T page = 65536;
+    std::vector<UINT64> tokens;
+    BYTE* base;
+    explicit TitlePages(SIZE_T pages) : tokens(pages) {
+        SIZE_T count = pages;
+        if (!XMemAllocatePhysicalPages(0x20400000, &count, tokens.data()) || count != pages)
+            throw std::runtime_error("allocate physical pages");
+        base = view();
+    }
+    // The pages are freed while mapped, which unmaps them without reading them.
+    ~TitlePages() {
+        XMemFreePhysicalPages(tokens.size(), tokens.data());
+        VirtualFree(base, 0, MEM_RELEASE);
+    }
+    TitlePages(const TitlePages&) = delete;
+    TitlePages& operator=(const TitlePages&) = delete;
+    // Another CPU view of the same pages.
+    BYTE* view() const {
+        auto* at = static_cast<BYTE*>(XMemVirtualAlloc(nullptr, tokens.size() * page, 0x20402000, 0x23, 0x2404));
+        if (!at || XMemMapPhysicalPages(at, tokens.size(), tokens.data()) != at)
+            throw std::runtime_error("map physical pages");
+        return at;
+    }
+    bool closed(size_t offset = 0) const {
+        MEMORY_BASIC_INFORMATION info{};
+        if (!VirtualQuery(base + offset, &info, sizeof(info))) throw std::runtime_error("query title memory");
+        return info.Protect == PAGE_NOACCESS;
+    }
+};
+
+// A word the GPU writes to texel (x, y) in pass `pass`.
+constexpr UINT gpu_word(UINT pass, UINT x, UINT y) { return 0x40000000u | pass << 20 | y << 10 | x; }
+
+// A guest texture of 4-byte texels over a title's physical pages. Each title
+// word first names its own place, so one read of the texture shows where the
+// console keeps each texel.
+struct PlacedTexture {
+    static constexpr UINT width = 64, height = 64, pitch = 256;
+    static constexpr size_t words = 4 * TitlePages::page / 4;
+    BYTE* base;
+    ComPtr<ID3D12Resource> texture;
+    std::vector<size_t> home;
+    std::vector<bool> texel;
+    std::vector<ComPtr<ID3D12Resource>> uploads;
+    D3D12_TEXTURE_COPY_LOCATION image{};
+    DXGI_FORMAT format;
+    static UINT marker(size_t word) { return 0x80000000u | static_cast<UINT>(word); }
+
+    // Over four pages at `base`. With `fresh` the title's words are written
+    // and read through the texture to learn each texel's place; without, the
+    // texture is a second description of memory `like` already describes.
+    PlacedTexture(ID3D12Device* device, BYTE* base, DXGI_FORMAT format, const PlacedTexture* like = nullptr,
+                  D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE)
+        : base(base), home(size_t(width) * height), texel(words, false), format(format) {
+        if (!like)
+            for (size_t word = 0; word < words; ++word) guest()[word] = marker(word);
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = width;
+        desc.Height = height;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels = 1;
+        desc.SampleDesc.Count = 1;
+        desc.Format = format;
+        desc.Layout = static_cast<D3D12_TEXTURE_LAYOUT>(0x105);
+        desc.Flags = flags;
+        check(method<Place>(device, device_place)(device, reinterpret_cast<UINT64>(base), &desc,
+                                                  D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&texture)),
+              "place guest texture");
+        image.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        image.pResource = texture.Get();
+        if (like) {
+            home = like->home;
+            texel = like->texel;
+            return;
+        }
+        Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+        const auto seen = read(device, direct);
+        for (UINT y = 0; y < height; ++y)
+            for (UINT x = 0; x < width; ++x) {
+                const UINT value = seen[size_t(y) * width + x];
+                const size_t word = value & 0x7fffffffu;
+                if (!(value & 0x80000000u) || word >= words || texel[word])
+                    throw std::runtime_error("the texture did not read each texel from its own guest word");
+                texel[word] = true;
+                home[size_t(y) * width + x] = word;
+            }
+    }
+    UINT* guest() const { return reinterpret_cast<UINT*>(base); }
+    volatile UINT& at(UINT x, UINT y) const { return guest()[home[size_t(y) * width + x]]; }
+
+    D3D12_TEXTURE_COPY_LOCATION rows(ID3D12Resource* buffer) const {
+        D3D12_TEXTURE_COPY_LOCATION linear{};
+        linear.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        linear.pResource = buffer;
+        linear.PlacedFootprint.Footprint = {format, width, height, 1, pitch};
+        return linear;
+    }
+
+    // The GPU copies pass `pass` into the texture, or into `box` of it, and finishes.
+    void write(ID3D12Device* device, Queue& queue, UINT pass, const D3D12_BOX* box = nullptr) {
+        record(device, queue, pass, box);
+        queue.submit();
+        queue.finish("the GPU writing the guest texture");
+        queue.reopen();
+    }
+
+    // Records that copy in the queue's open list.
+    void record(ID3D12Device* device, Queue& queue, UINT pass, const D3D12_BOX* box = nullptr) {
+        std::vector<BYTE> bytes(size_t(pitch) * height);
+        for (UINT y = 0; y < height; ++y)
+            for (UINT x = 0; x < width; ++x) {
+                const UINT value = gpu_word(pass, x, y);
+                std::memcpy(bytes.data() + size_t(y) * pitch + size_t(x) * 4, &value, 4);
+            }
+        uploads.push_back(buffer(device, D3D12_HEAP_TYPE_UPLOAD, bytes.size(), D3D12_RESOURCE_STATE_GENERIC_READ));
+        compute_fixture::upload(uploads.back().Get(), bytes.data(), bytes.size());
+        const auto linear = rows(uploads.back().Get());
+        method<frame_abi::Copy>(queue.list.Get(), slot_copy_texture)(
+            queue.list.Get(), &image, box ? box->left : 0, box ? box->top : 0, 0, &linear, box, 0);
+    }
+
+    // The GPU image, through a copy to a buffer, in a batch of its own.
+    std::vector<UINT> read(ID3D12Device* device, Queue& queue) const {
+        const UINT64 bytes = UINT64(pitch) * height;
+        auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, bytes, D3D12_RESOURCE_STATE_COPY_DEST);
+        const auto linear = rows(readback.Get());
+        method<frame_abi::Copy>(queue.list.Get(), slot_copy_texture)(
+            queue.list.Get(), &linear, 0, 0, 0, &image, nullptr, 0);
+        queue.submit();
+        queue.finish("reading the guest texture");
+        queue.reopen();
+        std::vector<UINT> texels(size_t(width) * height);
+        D3D12_RANGE range{0, SIZE_T(bytes)}, empty{};
+        void* mapped{};
+        check(readback->Map(0, &range, &mapped), "map texture readback");
+        for (UINT y = 0; y < height; ++y)
+            std::memcpy(texels.data() + size_t(y) * width, static_cast<const BYTE*>(mapped) + size_t(y) * pitch,
+                        size_t(width) * 4);
+        readback->Unmap(0, &empty);
+        return texels;
+    }
+
+    // What the GPU holds, and what the title reads from its memory, texel by
+    // texel; and every title word that holds no texel still names its place.
+    template<class Expected>
+    void expect_image(ID3D12Device* device, Queue& queue, Expected expected, const char* what) const {
+        compare(read(device, queue), expected, what, "the GPU holds");
+    }
+    template<class Expected>
+    void expect_memory(Expected expected, const char* what, const BYTE* through = nullptr) const {
+        const auto* words_at = reinterpret_cast<const volatile UINT*>(through ? through : base);
+        std::vector<UINT> seen(size_t(width) * height);
+        for (UINT y = 0; y < height; ++y)
+            for (UINT x = 0; x < width; ++x) seen[size_t(y) * width + x] = words_at[home[size_t(y) * width + x]];
+        compare(seen, expected, what, "title memory holds");
+        for (size_t word = 0; word < words; ++word)
+            if (!texel[word] && words_at[word] != marker(word)) {
+                char message[200];
+                std::snprintf(message, sizeof(message), "%s: title memory at word %zu, which holds no texel, changed to %#x",
+                              what, word, static_cast<UINT>(words_at[word]));
+                throw std::runtime_error(message);
+            }
+    }
+    template<class Expected>
+    void compare(const std::vector<UINT>& seen, Expected expected, const char* what, const char* where) const {
+        for (UINT y = 0; y < height; ++y)
+            for (UINT x = 0; x < width; ++x)
+                if (const UINT found = seen[size_t(y) * width + x], wanted = expected(x, y); found != wanted) {
+                    char message[240];
+                    std::snprintf(message, sizeof(message), "%s: at texel (%u, %u) %s %#x, not %#x", what, x, y, where,
+                                  found, wanted);
+                    throw std::runtime_error(message);
+                }
+    }
+};
+
+// The GPU writes a guest texture three times and the title never looks at its
+// memory. Nothing is copied back: the memory keeps the title's words, closed
+// to the CPU, and a later batch still reads the last texels.
+void gpu_owned_idle(ID3D12Device* device) {
+    TitlePages pages(4);
+    PlacedTexture placed(device, pages.base, DXGI_FORMAT_R32_UINT);
+    Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    const auto before = Ownership::now();
+    for (UINT pass = 1; pass <= 3; ++pass) placed.write(device, direct, pass);
+    const auto pass3 = [](UINT x, UINT y) { return gpu_word(3, x, y); };
+    placed.expect_image(device, direct, pass3, "after three writes nothing looked at");
+    const auto after = Ownership::now();
+    if (!after.enabled) {
+        // Every write is copied back when its batch is done.
+        expect_count(after.since(before, Ownership::eager), 3, "textures copied back after their batch");
+        placed.expect_memory(pass3, "with GPU ownership off");
+        return;
+    }
+    expect_count(after.since(before, Ownership::owned), 3, "writes left on the GPU");
+    expect_count(after.since(before, Ownership::eager_bytes), 0, "bytes read back after a batch");
+    expect_count(after.published(before), 0, "textures brought up to date with nothing looking");
+    expect_count(after.since(before, Ownership::published_bytes), 0, "bytes read back with nothing looking");
+    if (!pages.closed())
+        throw std::runtime_error("the memory of a texture the GPU owns is open to the CPU");
+}
+
+// The title reads a texture's memory after the GPU wrote it, and finds the
+// GPU's texels, with the padding between them untouched. One read brings the
+// whole texture up to date; the next write leaves it on the GPU again. The
+// same for a texture a compute program may write, whose image is read back on
+// a copy queue like any other.
+void gpu_owned_read(ID3D12Device* device) {
+    Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    for (const auto flags : {D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS}) {
+        TitlePages pages(4);
+        PlacedTexture placed(device, pages.base, DXGI_FORMAT_R8G8B8A8_UNORM, nullptr, flags);
+        for (UINT pass = 1; pass <= 2; ++pass) {
+            placed.write(device, direct, pass);
+            const auto before = Ownership::now();
+            const auto written = [pass](UINT x, UINT y) { return gpu_word(pass, x, y); };
+            placed.expect_memory(written, "the first CPU read after a GPU write");
+            const auto after = Ownership::now();
+            if (after.enabled) {
+                expect_count(after.since(before, Ownership::faulted), 1, "CPU reads that brought the texture up to date");
+                expect_count(after.since(before, Ownership::published_bytes),
+                             UINT64(PlacedTexture::pitch) * PlacedTexture::height, "bytes read back for the CPU read");
+                if (pages.closed()) throw std::runtime_error("the texture's memory stayed closed after the title read it");
+            }
+            placed.expect_image(device, direct, written, "after the title read the memory");
+            placed.expect_memory(written, "a second CPU read");
+            expect_count(Ownership::now().published(after), 0,
+                         "textures brought up to date again with no GPU write between");
+        }
+    }
+}
+
+// The title writes texels of a texture the GPU wrote. The next batch sees the
+// GPU's texels with the title's among them, and so does the title's memory.
+void gpu_owned_write(ID3D12Device* device) {
+    TitlePages pages(4);
+    PlacedTexture placed(device, pages.base, DXGI_FORMAT_R32_UINT);
+    Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    placed.write(device, direct, 1);
+    constexpr UINT first = 0x11111111u, second = 0x22222222u;
+    placed.at(5, 7) = first;
+    const auto one = [](UINT x, UINT y) { return x == 5 && y == 7 ? first : gpu_word(1, x, y); };
+    placed.expect_image(device, direct, one, "after the title wrote one texel of a texture the GPU wrote");
+    placed.expect_memory(one, "after the title wrote one texel");
+    // The GPU writes a box clear of that texel, and the title another texel
+    // outside the box.
+    const D3D12_BOX box{16, 16, 0, 32, 32, 1};
+    placed.write(device, direct, 2, &box);
+    if (Ownership::now().enabled && !pages.closed())
+        throw std::runtime_error("the texture's memory stayed open after the GPU wrote it again");
+    placed.at(40, 50) = second;
+    const auto both = [&](UINT x, UINT y) {
+        if (x == 5 && y == 7) return first;
+        if (x == 40 && y == 50) return second;
+        const bool inside = x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+        return gpu_word(inside ? 2 : 1, x, y);
+    };
+    placed.expect_image(device, direct, both, "after the GPU wrote a box and the title a texel outside it");
+    placed.expect_memory(both, "after the GPU wrote a box and the title a texel");
+}
+
+// Other ways to the same bytes. A second description of the memory, placed
+// after the GPU wrote the first, reads the GPU's texels. So does a second CPU
+// view of the pages. Each then keeps the texture copied back after its
+// batches, so both stay current.
+void gpu_owned_alias(ID3D12Device* device) {
+    Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    {
+        TitlePages pages(4);
+        PlacedTexture placed(device, pages.base, DXGI_FORMAT_R32_UINT);
+        placed.write(device, direct, 1);
+        const auto before = Ownership::now();
+        PlacedTexture other(device, pages.base, DXGI_FORMAT_R32_FLOAT, &placed);
+        other.expect_image(device, direct, [](UINT x, UINT y) { return gpu_word(1, x, y); },
+                           "a second description of memory the GPU wrote through the first");
+        const auto between = Ownership::now();
+        if (between.enabled && between.published(before) != 1)
+            throw std::runtime_error("placing a second description did not bring the first texture's memory up to date once");
+        placed.write(device, direct, 2);
+        other.expect_image(device, direct, [](UINT x, UINT y) { return gpu_word(2, x, y); },
+                           "the second description after another write through the first");
+        if (between.enabled && Ownership::now().since(between, Ownership::shared) == 0)
+            throw std::runtime_error("a texture with a second description was left on the GPU");
+        placed.expect_memory([](UINT x, UINT y) { return gpu_word(2, x, y); }, "with two descriptions");
+    }
+    TitlePages pages(4);
+    PlacedTexture placed(device, pages.base, DXGI_FORMAT_R32_UINT);
+    const BYTE* second = pages.view();
+    placed.write(device, direct, 1);
+    placed.expect_memory([](UINT x, UINT y) { return gpu_word(1, x, y); }, "a second CPU view of the pages", second);
+    placed.expect_memory([](UINT x, UINT y) { return gpu_word(1, x, y); }, "the first view after the second was read");
+    placed.write(device, direct, 2);
+    placed.expect_memory([](UINT x, UINT y) { return gpu_word(2, x, y); }, "the second view after another write", second);
+    placed.expect_image(device, direct, [](UINT x, UINT y) { return gpu_word(2, x, y); }, "with two CPU views");
+}
+
+// A write that waits for a label. While it waits, the title reads the
+// texture's memory and finds what the GPU wrote before, without waiting for
+// the held write itself; once the label is written the memory holds the new
+// texels. A held write nothing looks at leaves the texture on the GPU, and a
+// read after it finds its texels.
+void gpu_owned_held(ID3D12Device* device) {
+    TitlePages pages(4);
+    PlacedTexture placed(device, pages.base, DXGI_FORMAT_R32_UINT);
+    Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    Queue compute(device, D3D12_COMMAND_LIST_TYPE_COMPUTE);
+    Memory label(65536);
+    placed.write(device, direct, 1);
+    const auto pass = [](UINT number) { return [number](UINT x, UINT y) { return gpu_word(number, x, y); }; };
+    for (UINT round = 0; round < 2; ++round) {
+        const UINT number = 2 + round;
+        const auto before = Ownership::now();
+        direct.wait64(label.address(), number);
+        placed.record(device, direct, number);
+        direct.submit();
+        // The first held write is looked at while it waits, the second is not.
+        if (round == 0) placed.expect_memory(pass(1), "a CPU read while a later write waits for a label");
+        compute.write64(label.address(), number);
+        compute.submit();
+        compute.finish("compute queue releasing the held texture write");
+        direct.finish("the held write of the guest texture");
+        compute.reopen();
+        direct.reopen();
+        const auto after = Ownership::now();
+        if (after.enabled && round == 1) {
+            expect_count(after.since(before, Ownership::kept), 1, "copies dropped for a texture nothing looked at");
+            expect_count(after.published(before), 0, "textures brought up to date with nothing looking");
+            if (!pages.closed()) throw std::runtime_error("a held write nothing looked at opened the texture's memory");
+        }
+        placed.expect_memory(pass(number), "title memory after the held write ran");
+        placed.expect_image(device, direct, pass(number), "after the held write ran");
+        // Left on the GPU again for the next round.
+        placed.write(device, direct, number);
+    }
+}
+
 // CopyMemoryToMemoryX reads a guest texture back into title memory, as linear
 // rows at the copyable footprint's pitch.
 void texture_readback(ID3D12Device* device) {
@@ -4586,6 +4958,11 @@ constexpr Scenario scenarios[] = {
     {L"dispatch-wait", dispatch_wait},
     {L"texture-readback", texture_readback},
     {L"texture-publication", texture_publication},
+    {L"gpu-owned-idle", gpu_owned_idle},
+    {L"gpu-owned-read", gpu_owned_read},
+    {L"gpu-owned-write", gpu_owned_write},
+    {L"gpu-owned-alias", gpu_owned_alias},
+    {L"gpu-owned-held", gpu_owned_held},
     {L"ray-tracing-builder", ray_tracing_builder},
     {L"ray-tracing-guest-memory", ray_tracing_guest_memory},
     {L"ray-tracing-index-range", ray_tracing_index_range},
@@ -4670,6 +5047,8 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"indirect-dispatch", L"gpu-indirect-dispatch", L"gpu-indirect-order",
                                              L"mesh-signature", L"mesh-signature-none",
                                              L"dispatch-wait", L"texture-readback", L"texture-publication",
+                                             L"gpu-owned-idle", L"gpu-owned-read", L"gpu-owned-write", L"gpu-owned-alias",
+                                             L"gpu-owned-held",
                                              L"ray-tracing-builder", L"ray-tracing-guest-memory", L"ray-tracing-index-range", L"ray-tracing-rehydrate",
                                              L"thread-dimensions", L"descriptor-reclaim", L"unwritten-descriptors",
                                              L"xbox-shader", L"wave64-shader", L"mixed-lane",
