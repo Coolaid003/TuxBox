@@ -1128,6 +1128,8 @@ Flat 0xc flat_load_dword | global/flat load in a shader that never takes its PC
 Flat 0xd flat_load_dwordx2 | global/flat load in a shader that never takes its PC
 Flat 0xe flat_load_dwordx4 | global/flat load in a shader that never takes its PC
 Flat 0xf flat_load_dwordx3 | global/flat load in a shader that never takes its PC
+Flat 0x16 global_load_dword_addtid | unsupported encoding
+Flat 0x17 global_store_dword_addtid | unsupported encoding
 Flat 0x18 flat_store_byte | unsupported encoding
 Flat 0x19 flat_store_byte_d16_hi | unsupported encoding
 Flat 0x1a flat_store_short | unsupported encoding
@@ -1146,6 +1148,7 @@ Flat 0x30 flat_atomic_swap | unsupported encoding
 Flat 0x31 flat_atomic_cmpswap | unsupported encoding
 Flat 0x32 flat_atomic_add | unsupported encoding
 Flat 0x33 flat_atomic_sub | unsupported encoding
+Flat 0x34 global_atomic_csub | unsupported encoding
 Flat 0x35 flat_atomic_smin | unsupported encoding
 Flat 0x36 flat_atomic_umin | unsupported encoding
 Flat 0x37 flat_atomic_smax | unsupported encoding
