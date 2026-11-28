@@ -4,6 +4,8 @@ mod budget;
 mod descriptors;
 mod digest;
 mod guarded_copy;
+mod guarded_digest;
+mod guest_read;
 mod mips;
 mod overlap;
 mod publication;
@@ -21,6 +23,7 @@ use digest::Digest;
 
 use super::Device;
 use crate::submit_profile::{Step, Tally};
+use std::sync::atomic::AtomicU64;
 use core::{ffi::c_void, ops::Range};
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
@@ -110,6 +113,9 @@ struct Contents {
     previous: Vec<Option<Digest>>,
     uploaded: u64,
     readers: Vec<(ID3D12Fence, u64)>,
+    /// Reading this texture where it lies faulted, so it is read the old way
+    /// until a read of every mip succeeds.
+    faulted: bool,
 }
 
 struct Alias {
@@ -134,6 +140,8 @@ pub(crate) struct Texture {
     /// Why batches since the last readback counted this texture as written,
     /// kept only for `TUXBOX_LOG`.
     sources: AtomicU8,
+    /// The profile window in which this texture's backing was last counted.
+    profiled: AtomicU64,
 }
 
 impl Drop for Texture {
@@ -357,58 +365,8 @@ impl Texture {
             contents,
             images: Arc::downgrade(images),
             sources: AtomicU8::new(0),
+            profiled: AtomicU64::new(0),
         }))
-    }
-
-    /// Reads a mip into the front of `scratch`. The scratch buffer only
-    /// grows, so the bytes an earlier read left in it are read over rather
-    /// than zeroed again for every texture checked.
-    fn read_mip<'a>(&self, mip: &Mip, scratch: &'a mut Vec<u8>) -> Result<Option<&'a [u8]>> {
-        let size = (mip.source.end - mip.source.start) as usize;
-        if scratch.len() < size {
-            scratch.try_reserve_exact(size - scratch.len()).map_err(|_| E_OUTOFMEMORY)?;
-            scratch.resize(size, 0);
-        }
-        let bytes = &mut scratch[..size];
-        Ok(super::heap::backing::read_guest_bytes(self.address + mip.source.start, bytes).then_some(&*bytes))
-    }
-
-    fn changed(
-        self: &Arc<Self>,
-        changes: &mut Vec<upload::Change>,
-        scratch: &mut Vec<u8>,
-        spares: &mut upload::ByteSpares,
-        tally: &mut Tally,
-    ) -> Result<()> {
-        let mut contents = lock(&self.contents);
-        // Mips without memory are left for the mapping that gives them some.
-        // Only single-slice chains leave any out, so the index is the level.
-        let held = self.residency.first() as usize;
-        for (level, mip) in self.mips.iter().enumerate().skip(held) {
-            let begin = tally.begin();
-            let size = mip.source.end - mip.source.start;
-            let read = self.read_mip(mip, scratch)?;
-            tally.add(begin, Step::Read, 1, if read.is_some() { size } else { 0 });
-            let Some(bytes) = read else {
-                contents.previous[level] = None;
-                continue;
-            };
-            let begin = tally.begin();
-            let digest = Digest::of(bytes);
-            tally.add(begin, Step::Digest, 1, bytes.len() as u64);
-            if contents.previous[level] != Some(digest) {
-                // Only a changed mip is copied out of the scratch buffer.
-                let mut owned = spares.take(bytes.len())?;
-                owned.extend_from_slice(bytes);
-                changes.push(upload::Change {
-                    texture: self.clone(),
-                    level,
-                    bytes: owned,
-                    digest,
-                });
-            }
-        }
-        Ok(())
     }
 }
 
@@ -463,6 +421,7 @@ struct PlacementMemory {
 static FLUSH_DEVICES: Mutex<Vec<Weak<PlacementMemory>>> = Mutex::new(Vec::new());
 
 pub(crate) fn flush_cpu_writes() {
+    crate::submit_profile::flush_call();
     unsafe { windows::Win32::System::Threading::FlushProcessWriteBuffers() };
     let live: Vec<_> = {
         let mut registry = lock(&FLUSH_DEVICES);

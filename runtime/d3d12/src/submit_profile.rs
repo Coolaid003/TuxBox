@@ -36,9 +36,13 @@ pub(crate) enum Step {
     /// Checking each texture against unpublished writes. Units are the
     /// textures left to refresh from guest memory.
     Pending,
-    /// Copying each refreshed mip out of guest memory. Units are mips.
+    /// Resolving each refreshed texture's guest pages with one XMem call.
+    /// Units are textures.
+    Resolve,
+    /// Copying mips out of guest memory: changed mips, and every mip of a
+    /// texture that cannot be digested where it lies. Units are mips.
     Read,
-    /// Digesting those copies. Units are mips.
+    /// Digesting mips, in guest memory or in their copies. Units are mips.
     Digest,
     /// Recording, waiting for and submitting uploads of changed mips. Units
     /// are changed mips, bytes their footprint sizes.
@@ -54,9 +58,68 @@ pub(crate) enum Step {
     Flush,
 }
 
-const STEPS: usize = 9;
+const STEPS: usize = 10;
 const STEP_NAMES: [&str; STEPS] =
-    ["gather", "pending", "read", "digest", "upload", "detile", "waits", "readback", "flush"];
+    ["gather", "pending", "resolve", "read", "digest", "upload", "detile", "waits", "readback", "flush"];
+
+/// What the placement refresh met, as a count and bytes, summed per window.
+#[derive(Clone, Copy)]
+pub(crate) enum Count {
+    /// Mips digested where the title's memory holds them.
+    InPlace,
+    /// Mips read the old way because their texture is not in XMem memory.
+    NotXmem,
+    /// ... because XMem refused the texture's range (a page is not mapped).
+    Refused,
+    /// ... because reading in place faulted, now or on an earlier check, or
+    /// the fault handler is missing.
+    Faulted,
+    /// Refreshed textures and their plane sizes.
+    Plane,
+    /// Their mips and the bytes those cover.
+    Mips,
+    /// Mips that could not be read: a page XMem does not map.
+    UnreadUnmapped,
+    /// ... XMem refused the range for another reason.
+    UnreadRefused,
+    /// ... a page is `PAGE_NOACCESS` or a guard page.
+    UnreadNoAccess,
+    /// ... a page is reserved or free.
+    UnreadUncommitted,
+    /// ... anything else.
+    UnreadOther,
+    /// Refreshed textures by the XMem backing of their pages, classified once
+    /// per window: private CPU views,
+    Private,
+    /// private arenas (pages with only GPU aliases),
+    Arena,
+    /// shared sections (pages promoted for a second CPU view),
+    Section,
+    /// no backing yet,
+    Unbacked,
+    /// not mapped,
+    Unmapped,
+    /// pages under a hold (a host import, or another thread's read),
+    Held,
+    /// and textures not in XMem memory.
+    Foreign,
+}
+
+const COUNTS: usize = 18;
+const COUNT_LINES: [(&str, &[(Count, &str)]); 3] = [
+    ("reads", &[
+        (Count::InPlace, "in-place"), (Count::NotXmem, "not-xmem"), (Count::Refused, "refused"),
+        (Count::Faulted, "faulted"), (Count::Plane, "planes"), (Count::Mips, "mips"),
+    ]),
+    ("unread", &[
+        (Count::UnreadUnmapped, "unmapped"), (Count::UnreadRefused, "refused"), (Count::UnreadNoAccess, "noaccess"),
+        (Count::UnreadUncommitted, "uncommitted"), (Count::UnreadOther, "other"),
+    ]),
+    ("backing", &[
+        (Count::Private, "private"), (Count::Arena, "arena"), (Count::Section, "section"), (Count::Unbacked, "unbacked"),
+        (Count::Unmapped, "unmapped"), (Count::Held, "held"), (Count::Foreign, "not-xmem"),
+    ]),
+];
 
 impl Step {
     #[cfg(test)]
@@ -72,6 +135,7 @@ pub(crate) struct Tally {
     on: bool,
     /// Nanoseconds, units and bytes.
     steps: [(u64, u64, u64); STEPS],
+    counts: [(u64, u64); COUNTS],
 }
 
 impl Tally {
@@ -82,6 +146,24 @@ impl Tally {
     #[cfg(test)]
     pub(crate) fn on() -> Self {
         Self { on: true, ..Self::default() }
+    }
+
+    pub(crate) fn is_on(&self) -> bool {
+        self.on
+    }
+
+    /// Adds to a counter of what the refresh met.
+    pub(crate) fn note(&mut self, count: Count, units: u64, bytes: u64) {
+        if self.on {
+            let cell = &mut self.counts[count as usize];
+            cell.0 += units;
+            cell.1 += bytes;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn counted(&self, count: Count) -> (u64, u64) {
+        self.counts[count as usize]
     }
 
     /// A start time for `add`, or `None` while profiling is off.
@@ -164,6 +246,10 @@ pub(crate) struct Profile {
     cells: [[Cell; STAGES]; 4],
     lists: [AtomicU64; 4],
     steps: [StepCell; STEPS],
+    counts: [(AtomicU64, AtomicU64); COUNTS],
+    publications: Cell,
+    published_bytes: AtomicU64,
+    flushes: std::sync::Mutex<Vec<(u32, String, u64)>>,
     last_end: [AtomicU64; 4],
     window_start: AtomicU64,
 }
@@ -187,6 +273,12 @@ impl Profile {
             cell.units.fetch_add(units, Ordering::Relaxed);
             cell.bytes.fetch_add(bytes, Ordering::Relaxed);
             cell.max_bytes.fetch_max(bytes, Ordering::Relaxed);
+        }
+        for (cell, &(units, bytes)) in self.counts.iter().zip(&tally.counts) {
+            if units != 0 || bytes != 0 {
+                cell.0.fetch_add(units, Ordering::Relaxed);
+                cell.1.fetch_add(bytes, Ordering::Relaxed);
+            }
         }
     }
 
@@ -275,7 +367,59 @@ impl Profile {
                 ));
             }
         }
+        for (name, counts) in COUNT_LINES {
+            let taken: Vec<_> = counts
+                .iter()
+                .map(|&(count, label)| {
+                    let cell = &self.counts[count as usize];
+                    (label, cell.0.swap(0, Ordering::Relaxed), cell.1.swap(0, Ordering::Relaxed))
+                })
+                .collect();
+            if taken.iter().any(|&(_, units, bytes)| units != 0 || bytes != 0) {
+                let mut line = format!("submit profile {window:.1}s placement {name}:");
+                for (label, units, bytes) in taken {
+                    let _ = write!(line, " {label}={units}/{:.1}MiB", bytes as f64 / 1048576.0);
+                }
+                lines.push(line);
+            }
+        }
+        let published = self.publications.count.swap(0, Ordering::Relaxed);
+        if published != 0 {
+            lines.push(format!(
+                "submit profile {window:.1}s placement publication: {published}x/{:.3}ms/max{:.3}ms {:.1}MiB",
+                self.publications.total.swap(0, Ordering::Relaxed) as f64 * 1e-6,
+                self.publications.max.swap(0, Ordering::Relaxed) as f64 * 1e-6,
+                self.published_bytes.swap(0, Ordering::Relaxed) as f64 / 1048576.0,
+            ));
+        }
+        let flushes = std::mem::take(&mut *self.flushes.lock().unwrap_or_else(|e| e.into_inner()));
+        if !flushes.is_empty() {
+            let mut line = format!("submit profile {window:.1}s placement flush callers:");
+            for (thread, name, calls) in flushes {
+                let _ = write!(line, " {thread:#x}");
+                if !name.is_empty() {
+                    let _ = write!(line, "({name})");
+                }
+                let _ = write!(line, "={calls}");
+            }
+            lines.push(line);
+        }
         Some(lines)
+    }
+
+    fn flush_call(&self, thread: u32, name: impl FnOnce() -> String) {
+        let mut flushes = self.flushes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = flushes.iter_mut().find(|entry| entry.0 == thread) {
+            entry.2 += 1;
+        } else if flushes.len() < 16 {
+            flushes.push((thread, name(), 1));
+        } else {
+            // Past 16 threads, the rest share one entry.
+            match flushes.iter_mut().find(|entry| entry.0 == 0) {
+                Some(entry) => entry.2 += 1,
+                None => flushes.push((0, "others".into(), 1)),
+            }
+        }
     }
 }
 
@@ -286,6 +430,45 @@ pub(crate) fn enabled() -> bool {
     static ENABLED: LazyLock<bool> =
         LazyLock::new(|| std::env::var_os("TUXBOX_SUBMIT_PROFILE").is_some_and(|v| v == "1"));
     *ENABLED
+}
+
+/// Which profile window is open, so that per-texture work is done once per window.
+pub(crate) fn window() -> u64 {
+    PROFILE.window_start.load(Ordering::Relaxed)
+}
+
+/// Notes a `D3DFlushEntireCpuCache` call by the calling thread.
+pub(crate) fn flush_call() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, GetThreadDescription};
+    let thread = unsafe { GetCurrentThreadId() };
+    PROFILE.flush_call(thread, || {
+        let name = unsafe { GetThreadDescription(GetCurrentThread()) };
+        name.ok()
+            .map(|name| {
+                let text = unsafe { name.to_string() }.unwrap_or_default();
+                unsafe { windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(name.0.cast()))) };
+                text
+            })
+            .unwrap_or_default()
+    });
+}
+
+/// Times one publication of GPU-written textures back to title memory.
+pub(crate) fn publication<T>(bytes: u64, work: impl FnOnce() -> T) -> T {
+    if !enabled() {
+        return work();
+    }
+    let begin = now();
+    let result = work();
+    let ns = now().saturating_sub(begin);
+    PROFILE.publications.count.fetch_add(1, Ordering::Relaxed);
+    PROFILE.publications.total.fetch_add(ns, Ordering::Relaxed);
+    PROFILE.publications.max.fetch_max(ns, Ordering::Relaxed);
+    PROFILE.published_bytes.fetch_add(bytes, Ordering::Relaxed);
+    result
 }
 
 fn now() -> u64 {

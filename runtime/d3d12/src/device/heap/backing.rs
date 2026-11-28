@@ -44,9 +44,9 @@ const INLINE_RUNS: usize = 16;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct BackingRun {
-    pub(super) address: u64,
-    pub(super) bytes: u64,
+pub(in super::super) struct BackingRun {
+    pub(in super::super) address: u64,
+    pub(in super::super) bytes: u64,
 }
 
 type Acquire = unsafe extern "system" fn(u64, u64, *mut u64, *mut u64) -> i32;
@@ -54,26 +54,32 @@ type AcquireRuns =
     unsafe extern "system" fn(u64, u64, *mut BackingRun, *mut u32, *mut u64) -> i32;
 type Release = unsafe extern "system" fn(u64);
 type IsBacked = unsafe extern "system" fn(u64, u64) -> i32;
+type Classify = unsafe extern "system" fn(u64, u64, *mut [u64; CLASSIFY_KINDS]) -> i32;
+
+/// Kinds `TuxBoxClassifyPhysicalRange` reports, in its order: private CPU
+/// view, private arena, shared section, unbacked, not mapped, held.
+pub(in super::super) const CLASSIFY_KINDS: usize = 6;
 type SetInvalidationCallback =
     unsafe extern "system" fn(Option<unsafe extern "system" fn(u64, u64)>);
 
 #[derive(Clone, Copy)]
-pub(super) struct Exports {
+pub(in super::super) struct Exports {
     acquire: Acquire,
     acquire_runs: Option<AcquireRuns>,
     release: Release,
     is_backed: Option<IsBacked>,
+    classify: Option<Classify>,
 }
 
 impl Exports {
     #[cfg(test)]
-    pub(super) fn new(acquire: Acquire, release: Release) -> Self {
-        Self { acquire, acquire_runs: None, release, is_backed: None }
+    pub(in super::super) fn new(acquire: Acquire, release: Release) -> Self {
+        Self { acquire, acquire_runs: None, release, is_backed: None, classify: None }
     }
 
     #[cfg(test)]
-    pub(super) fn with_runs(acquire: Acquire, acquire_runs: AcquireRuns, release: Release) -> Self {
-        Self { acquire, acquire_runs: Some(acquire_runs), release, is_backed: None }
+    pub(in super::super) fn with_runs(acquire: Acquire, acquire_runs: AcquireRuns, release: Release) -> Self {
+        Self { acquire, acquire_runs: Some(acquire_runs), release, is_backed: None, classify: None }
     }
 }
 
@@ -89,6 +95,9 @@ fn lookup() -> Option<Exports> {
         let is_backed = GetProcAddress(module, s!("TuxBoxIsPhysicalBacked")).map(
             |symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, IsBacked>(symbol),
         );
+        let classify = GetProcAddress(module, s!("TuxBoxClassifyPhysicalRange")).map(
+            |symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, Classify>(symbol),
+        );
         if let Some(register) = GetProcAddress(module, s!("TuxBoxSetBackingInvalidationCallback")) {
             let set_cb: SetInvalidationCallback = core::mem::transmute::<
                 unsafe extern "system" fn() -> isize,
@@ -101,12 +110,17 @@ fn lookup() -> Option<Exports> {
             acquire_runs,
             release: core::mem::transmute::<unsafe extern "system" fn() -> isize, Release>(release),
             is_backed,
+            classify,
         })
     }
 }
 
+/// Tests that install `TEST_EXPORTS` hold this, since the exports are process-wide.
 #[cfg(test)]
-pub(super) static TEST_EXPORTS: std::sync::Mutex<Option<Exports>> = std::sync::Mutex::new(None);
+pub(in super::super) static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(in super::super) static TEST_EXPORTS: std::sync::Mutex<Option<Exports>> = std::sync::Mutex::new(None);
 
 fn exports() -> Option<Exports> {
     #[cfg(test)]
@@ -273,44 +287,73 @@ fn acquired_runs(base: u64, size: u64) -> Result<Option<(Vec<BackingRun>, Hold)>
     }
 }
 
+/// A guest range resolved once to the XMem host runs that hold its bytes. The
+/// runs stay mapped to the same memory while this lives.
+pub(in super::super) struct GuestRuns {
+    start: u64,
+    end: u64,
+    runs: Vec<BackingRun>,
+    _hold: Hold,
+}
+
+impl GuestRuns {
+    /// Visits the host pieces of `address..address + bytes`, which must lie in
+    /// the resolved range, in guest order: `f(host, offset, len)`, with
+    /// `offset` relative to `address`. Stops at the first error.
+    pub(in super::super) fn visit<E>(
+        &self,
+        address: u64,
+        bytes: usize,
+        mut f: impl FnMut(u64, usize, usize) -> core::result::Result<(), E>,
+    ) -> Option<core::result::Result<(), E>> {
+        let end = address.checked_add(bytes as u64)?;
+        if address < self.start || end > self.end {
+            return None;
+        }
+        let mut guest_cursor = self.start;
+        for run in &self.runs {
+            let guest_next = guest_cursor.checked_add(run.bytes)?;
+            let copy_lo = guest_cursor.max(address);
+            let copy_hi = guest_next.min(end);
+            if copy_lo < copy_hi {
+                let len = (copy_hi - copy_lo) as usize;
+                let offset = (copy_lo - address) as usize;
+                if let Err(error) = f(run.address + (copy_lo - guest_cursor), offset, len) {
+                    return Some(Err(error));
+                }
+            }
+            if guest_next >= end {
+                break;
+            }
+            guest_cursor = guest_next;
+        }
+        Some(Ok(()))
+    }
+}
+
+/// Resolve the 64 KiB pages around `address..address + bytes` with one XMem
+/// call. `Ok(None)` when they are not XMem's; an error when XMem refuses them,
+/// for example because one of them is not mapped.
+pub(in super::super) fn guest_runs(address: u64, bytes: usize) -> Result<Option<GuestRuns>> {
+    let end = address.checked_add(bytes as u64).ok_or(E_INVALIDARG)?;
+    let start = address & !0xffff;
+    let end = end.checked_next_multiple_of(65536).ok_or(E_INVALIDARG)?;
+    Ok(acquired_runs(start, end - start)?.map(|(runs, hold)| GuestRuns { start, end, runs, _hold: hold }))
+}
+
 fn visit_xmem_runs(
     address: u64,
     bytes: usize,
-    mut f: impl FnMut(u64, usize, usize) -> Result<()>,
+    f: impl FnMut(u64, usize, usize) -> Result<()>,
 ) -> Option<Result<()>> {
     if bytes == 0 {
         return Some(Ok(()));
     }
-    let Some(end) = address.checked_add(bytes as u64) else {
-        return Some(Err(E_INVALIDARG.into()));
-    };
-    let page_start = address & !0xffff;
-    let Some(page_end) = end.checked_next_multiple_of(65536) else {
-        return Some(Err(E_INVALIDARG.into()));
-    };
-    let (runs, _hold) = match acquired_runs(page_start, page_end - page_start) {
-        Ok(Some(ok)) => ok,
-        Ok(None) => return None,
-        Err(error) => return Some(Err(error)),
-    };
-    let mut guest_cursor = page_start;
-    for run in runs {
-        let Some(guest_next) = guest_cursor.checked_add(run.bytes) else {
-            return Some(Err(E_INVALIDARG.into()));
-        };
-        let copy_lo = guest_cursor.max(address);
-        let copy_hi = guest_next.min(end);
-        if copy_lo < copy_hi {
-            let len = (copy_hi - copy_lo) as usize;
-            let buf_off = (copy_lo - address) as usize;
-            let host_addr = run.address + (copy_lo - guest_cursor);
-            if let Err(err) = f(host_addr, buf_off, len) {
-                return Some(Err(err));
-            }
-        }
-        guest_cursor = guest_next;
+    match guest_runs(address, bytes) {
+        Ok(Some(runs)) => Some(runs.visit(address, bytes, f).unwrap_or_else(|| Err(E_INVALIDARG.into()))),
+        Ok(None) => None,
+        Err(error) => Some(Err(error)),
     }
-    Some(Ok(()))
 }
 
 pub(in super::super) fn is_backed_range(start: u64, end: u64) -> bool {
@@ -330,44 +373,69 @@ pub(in super::super) fn is_backed_range(start: u64, end: u64) -> bool {
     matches!(acquired_runs(page_start, page_end - page_start), Ok(Some(_)))
 }
 
+/// Why guest bytes could not be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum Unread {
+    /// XMem refused the range, with this error: `ERROR_INVALID_ADDRESS` when
+    /// a page of it is not mapped.
+    Xmem(HRESULT),
+    /// The read failed at this host address.
+    At(u64),
+}
+
+fn read_host(host: u64, dst: &mut [u8]) -> core::result::Result<(), Unread> {
+    let mut got = 0usize;
+    let read = unsafe {
+        ReadProcessMemory(GetCurrentProcess(), host as *const _, dst.as_mut_ptr().cast(), dst.len(), Some(&mut got))
+    };
+    if read.is_err() || got != dst.len() {
+        return Err(Unread::At(host));
+    }
+    Ok(())
+}
+
 pub(in super::super) fn try_read_xmem_bytes(address: u64, dst: &mut [u8]) -> Option<bool> {
-    visit_xmem_runs(address, dst.len(), |host_addr, buf_off, len| {
-        let mut got = 0usize;
-        unsafe {
-            ReadProcessMemory(
-                GetCurrentProcess(),
-                host_addr as *const _,
-                dst[buf_off..buf_off + len].as_mut_ptr().cast(),
-                len,
-                Some(&mut got),
-            )
-        }?;
-        if got != len {
-            return Err(E_FAIL.into());
-        }
-        Ok(())
-    })
-    .map(|res| res.is_ok())
+    try_read_xmem(address, dst).map(|res| res.is_ok())
+}
+
+fn try_read_xmem(address: u64, dst: &mut [u8]) -> Option<core::result::Result<(), Unread>> {
+    if dst.is_empty() {
+        return Some(Ok(()));
+    }
+    let runs = match guest_runs(address, dst.len()) {
+        Ok(Some(runs)) => runs,
+        Ok(None) => return None,
+        Err(error) => return Some(Err(Unread::Xmem(error.code()))),
+    };
+    Some(
+        runs.visit(address, dst.len(), |host, offset, len| read_host(host, &mut dst[offset..offset + len]))
+            .unwrap_or(Err(Unread::Xmem(E_INVALIDARG))),
+    )
+}
+
+/// Reads guest bytes through their XMem backing, or at `address` when XMem
+/// does not own it, and says why a read failed.
+pub(in super::super) fn read_guest(address: u64, dst: &mut [u8]) -> core::result::Result<(), Unread> {
+    if let Some(result) = try_read_xmem(address, dst) {
+        return result;
+    }
+    if dst.is_empty() {
+        return Ok(());
+    }
+    read_host(address, dst)
 }
 
 pub(in super::super) fn read_guest_bytes(address: u64, dst: &mut [u8]) -> bool {
-    if let Some(ok) = try_read_xmem_bytes(address, dst) {
-        return ok;
-    }
-    if dst.is_empty() {
-        return true;
-    }
-    let mut got = 0usize;
-    let res = unsafe {
-        ReadProcessMemory(
-            GetCurrentProcess(),
-            address as *const _,
-            dst.as_mut_ptr().cast(),
-            dst.len(),
-            Some(&mut got),
-        )
-    };
-    res.is_ok() && got == dst.len()
+    read_guest(address, dst).is_ok()
+}
+
+/// Bytes of the range by XMem backing, in the order of [`CLASSIFY_KINDS`].
+/// `None` when the range is not XMem's or XMem cannot say.
+pub(in super::super) fn classify_range(address: u64, bytes: u64) -> Option<[u64; CLASSIFY_KINDS]> {
+    let classify = exports()?.classify?;
+    let mut kinds = [0; CLASSIFY_KINDS];
+    // SAFETY: `kinds` is a writable array of the size the export writes.
+    (unsafe { classify(address, bytes, &mut kinds) } != 0).then_some(kinds)
 }
 
 fn write_host_slice(host_addr: u64, slice: &[u8]) -> Result<()> {

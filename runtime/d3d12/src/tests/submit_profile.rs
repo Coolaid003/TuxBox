@@ -64,3 +64,37 @@ fn placement_steps_report_per_batch_maxima_on_lines_of_their_own() {
     let off = Tally::default();
     assert!(off.begin().is_none(), "a tally made while profiling is off times nothing");
 }
+
+#[test]
+fn placement_counters_flush_callers_and_publications_get_lines() {
+    use super::{Count, Tally};
+    let profile = Profile::default();
+    assert_eq!(profile.take_window(SECOND), None);
+    let mut tally = Tally::on();
+    tally.note(Count::InPlace, 3, 3 << 20);
+    tally.note(Count::UnreadNoAccess, 1, 1 << 20);
+    tally.note(Count::Private, 2, 4 << 20);
+    tally.note(Count::Held, 1, 1 << 20);
+    assert_eq!(tally.counted(Count::InPlace), (3, 3 << 20));
+    profile.record_tally(&tally);
+    let mut off = Tally::default();
+    off.note(Count::InPlace, 5, 5);
+    profile.record_tally(&off);
+    profile.flush_call(7, || "loader".into());
+    profile.flush_call(7, || unreachable!("named once"));
+    profile.flush_call(9, String::new);
+    profile.publications.count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    profile.publications.total.fetch_add(2_000_000, std::sync::atomic::Ordering::Relaxed);
+    let lines = profile.take_window(7 * SECOND).expect("window");
+    assert_eq!(
+        lines,
+        [
+            "submit profile 6.0s placement reads: in-place=3/3.0MiB not-xmem=0/0.0MiB refused=0/0.0MiB faulted=0/0.0MiB planes=0/0.0MiB mips=0/0.0MiB",
+            "submit profile 6.0s placement unread: unmapped=0/0.0MiB refused=0/0.0MiB noaccess=1/1.0MiB uncommitted=0/0.0MiB other=0/0.0MiB",
+            "submit profile 6.0s placement backing: private=2/4.0MiB arena=0/0.0MiB section=0/0.0MiB unbacked=0/0.0MiB unmapped=0/0.0MiB held=1/1.0MiB not-xmem=0/0.0MiB",
+            "submit profile 6.0s placement publication: 1x/2.000ms/max0.000ms 0.0MiB",
+            "submit profile 6.0s placement flush callers: 0x7(loader)=2 0x9=1",
+        ]
+    );
+    assert_eq!(profile.take_window(13 * SECOND).expect("next window"), Vec::<String>::new(), "counters restart");
+}

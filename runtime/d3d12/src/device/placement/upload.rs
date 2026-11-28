@@ -131,7 +131,7 @@ pub(super) struct Transfer {
     pub(super) failed: Option<HRESULT>,
     pending: VecDeque<(u64, Pending)>,
     idle: Vec<Upload>,
-    scratch: Vec<u8>,
+    scratch: super::guest_read::Scratch,
     /// The adapter's memory, asked before images are backed.
     pub(super) meter: Option<Meter>,
     // Kept between submissions so a steady stream of changes does not allocate.
@@ -156,7 +156,7 @@ impl Transfer {
             failed: None,
             pending: VecDeque::new(),
             idle: Vec::new(),
-            scratch: Vec::new(),
+            scratch: Default::default(),
             meter: None,
             changes: Vec::new(),
             spares: ByteSpares::default(),

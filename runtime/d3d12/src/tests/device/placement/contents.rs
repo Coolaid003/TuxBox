@@ -1,4 +1,5 @@
 use super::Digest;
+use super::digest::Hasher;
 
 #[test]
 fn a_change_to_any_one_byte_is_noticed() {
@@ -32,6 +33,67 @@ fn zeros_of_different_lengths_differ() {
     for (i, digest) in digests.iter().enumerate() {
         assert!(!digests[i + 1..].contains(digest), "length {}", i + 1);
     }
+}
+
+#[test]
+fn a_digest_built_from_pieces_equals_the_whole() {
+    let bytes: Vec<u8> = (0..4096 + 77).map(|i| (i * 131 % 251) as u8).collect();
+    for length in [0, 1, 31, 32, 33, 95, 96, 4096, bytes.len()] {
+        let whole = Digest::of(&bytes[..length]);
+        for step in [1, 3, 7, 32, 33, 100, 1000] {
+            let mut hasher = Hasher::new();
+            bytes[..length].chunks(step).for_each(|piece| hasher.update(piece));
+            assert_eq!(hasher.finish(), whole, "length {length} in pieces of {step}");
+        }
+        // Uneven pieces, including empty ones.
+        let mut hasher = Hasher::new();
+        let mut at = 0;
+        for (i, size) in [0, 5, 0, 27, 64, 1, 300].iter().cycle().enumerate() {
+            if at >= length || i > 10_000 {
+                break;
+            }
+            let end = (at + size).min(length);
+            hasher.update(&bytes[at..end]);
+            at = end;
+        }
+        assert_eq!(hasher.finish(), whole, "length {length} in uneven pieces");
+    }
+}
+
+#[test]
+fn a_guarded_digest_of_guest_memory_equals_the_digest_of_a_copy() {
+    use windows::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READWRITE, VirtualAlloc,
+        VirtualFree, VirtualProtect,
+    };
+    assert!(super::guarded_copy::available());
+    const PAGE: usize = 4096;
+    let base = unsafe { VirtualAlloc(None, 3 * PAGE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) }.cast::<u8>();
+    assert!(!base.is_null());
+    let memory = unsafe { std::slice::from_raw_parts_mut(base, 3 * PAGE) };
+    memory.iter_mut().enumerate().for_each(|(i, b)| *b = (i * 7 + i / 251) as u8);
+    for (start, length) in [(0, 0), (0, 1), (3, 29), (5, 64), (31, 33), (0, 3 * PAGE), (17, 2 * PAGE + 100)] {
+        for split in [0, 1, 32, 45] {
+            let split = split.min(length);
+            let mut hasher = Hasher::new();
+            unsafe {
+                assert!(hasher.update_guest(base.add(start), split));
+                assert!(hasher.update_guest(base.add(start + split), length - split));
+            }
+            assert_eq!(hasher.finish(), Digest::of(&memory[start..start + length]), "{start}+{length} split at {split}");
+        }
+    }
+    // A page the title protects after any check fails the digest; the thread goes on.
+    let mut old = PAGE_PROTECTION_FLAGS::default();
+    unsafe { VirtualProtect(base.add(PAGE).cast(), PAGE, PAGE_NOACCESS, &mut old).unwrap() };
+    for (start, length) in [(0, 2 * PAGE), (PAGE - 8, 16), (PAGE + 5, 3), (PAGE - 64, 64 + 31)] {
+        let mut hasher = Hasher::new();
+        assert!(!unsafe { hasher.update_guest(base.add(start), length) }, "{start}+{length}");
+    }
+    let mut hasher = Hasher::new();
+    assert!(unsafe { hasher.update_guest(base, PAGE) });
+    assert_eq!(hasher.finish(), Digest::of(&memory[..PAGE]));
+    unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE).unwrap() };
 }
 
 fn hardware_device() -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Device> {
