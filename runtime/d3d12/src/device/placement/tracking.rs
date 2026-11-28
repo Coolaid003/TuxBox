@@ -88,6 +88,21 @@ fn exports() -> Option<Exports> {
 static SCANNED: AtomicU64 = AtomicU64::new(0);
 static SCANNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(test)]
+thread_local! {
+    /// A test's choice of `TUXBOX_PLACEMENT_LAZY_FLUSH`, for its thread.
+    pub(in super::super) static TEST_LAZY_FLUSH: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+fn lazy_flush() -> bool {
+    #[cfg(test)]
+    if TEST_LAZY_FLUSH.get() {
+        return true;
+    }
+    static LAZY: OnceLock<bool> = OnceLock::new();
+    *LAZY.get_or_init(|| std::env::var("TUXBOX_PLACEMENT_LAZY_FLUSH").as_deref() == Ok("1"))
+}
+
 /// How many submissions have refreshed, and the count at the last scan made
 /// for a title's cache flush.
 static SUBMITTED: AtomicU64 = AtomicU64::new(0);
@@ -120,9 +135,12 @@ pub(super) fn arrival_of_flush() -> Arrival {
 /// `Some(0)` then.
 ///
 /// A title can flush its cache hundreds of times between two submissions,
-/// and a scan asks the OS about every watched allocation. Only the first
-/// flush after a submission scans. What the others leave unseen, the next
-/// submission's scan finds, and uploads itself.
+/// and a scan asks the OS about every watched allocation. With
+/// `TUXBOX_PLACEMENT_LAZY_FLUSH=1` only the first flush after a submission
+/// scans. What the others leave unseen, the next submission's scan finds, and
+/// uploads itself. That is later than the flush asked for: a batch already
+/// submitted, and held behind a label wait, can run after the flush and
+/// before that upload. So it is off unless asked for.
 pub(super) fn scan_since(arrival: Arrival) -> Option<u32> {
     let exports = exports()?;
     let arrival = match arrival {
@@ -132,7 +150,7 @@ pub(super) fn scan_since(arrival: Arrival) -> Option<u32> {
         }
         Arrival::Flush(arrival) => {
             let submitted = SUBMITTED.load(Ordering::Acquire);
-            if FLUSH_SCANNED.swap(submitted, Ordering::AcqRel) == submitted {
+            if lazy_flush() && FLUSH_SCANNED.swap(submitted, Ordering::AcqRel) == submitted {
                 return Some(0);
             }
             arrival

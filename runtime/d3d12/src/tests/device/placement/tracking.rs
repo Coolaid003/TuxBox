@@ -405,7 +405,7 @@ fn a_refresh_that_waited_behind_a_scan_does_not_scan_again() {
 }
 
 #[test]
-fn only_the_first_cache_flush_after_a_submission_scans() {
+fn every_cache_flush_scans_unless_lazy_flushes_are_asked_for() {
     let Some(mut watched) = Watched::new(&chain(), 2) else { return };
     watched.settle();
     let texture = watched.0.textures[0].clone();
@@ -416,6 +416,25 @@ fn only_the_first_cache_flush_after_a_submission_scans() {
         watched.0.transfer.refresh(&watched.0.device, &watched.0.textures, arrival, &mut tally).unwrap();
         tally
     };
+    // As the title asks: each flush sees what was written before it.
+    let before = scans();
+    for step in 0..3 {
+        let other = watched.0.textures[step % 2].clone();
+        watched.title_writes(other.address + other.mips[0].source.start + step as u64);
+        assert_eq!(flush(&mut watched, tracking::arrival_of_flush()).units(Step::Upload).0, 1, "flush {step}");
+    }
+    assert_eq!(scans() - before, 3);
+    watched.0.refresh();
+    watched.0.refresh();
+    // With TUXBOX_PLACEMENT_LAZY_FLUSH=1, only the first flush after a submission scans.
+    struct Lazy;
+    impl Drop for Lazy {
+        fn drop(&mut self) {
+            tracking::TEST_LAZY_FLUSH.set(false);
+        }
+    }
+    let _lazy = Lazy;
+    tracking::TEST_LAZY_FLUSH.set(true);
     // The title writes a texture and flushes: the flush uploads it.
     let before = scans();
     watched.title_writes(at);
