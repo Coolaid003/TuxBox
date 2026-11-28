@@ -67,6 +67,7 @@ fn paired_once(ex: &ShaderExtract) -> Result<Translated, String> {
         return Err("paired wave64: implicit derivatives".into());
     }
     let mut hlsl = em.finish(false, &[], None)?;
+    { let d = super::bvh_node::declarations(&hlsl); hlsl.insert_str(0, &d); }
     hlsl.insert_str(0, &format!("// entry-live registers (read before written): {}\n", live_in.join(" ")));
     Ok(Translated {
         hlsl,

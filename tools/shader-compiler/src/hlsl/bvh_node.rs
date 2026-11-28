@@ -74,6 +74,9 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn) -> Result<(), S
     };
     let t = em.tmp;
     em.tmp += 1;
+    // Its own scope: the paired wave64 form emits an instruction once per
+    // half, and a second declaration of `t` in one scope would not compile.
+    em.line("{");
     em.line(&format!(
         "uint4 t{t} = tb_bvh_intersect({buffer}, {}, {}, {}, {node}, asfloat({}), asfloat(uint3({}, {}, {})), asfloat(uint3({}, {}, {})), asfloat(uint3({}, {}, {})));",
         words[0], words[1], words[3], rest[0], rest[1], rest[2], rest[3], rest[4], rest[5], rest[6], rest[7], rest[8], rest[9]
@@ -84,6 +87,7 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn) -> Result<(), S
     for k in 0..4u8 {
         em.wv(&Opnd::Vgpr(dst + k), &format!("t{t}.{}", ["x", "y", "z", "w"][k as usize]))?;
     }
+    em.line("}");
     Ok(())
 }
 
