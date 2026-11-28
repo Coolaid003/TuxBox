@@ -23,6 +23,7 @@ pub(crate) use guarded_copy::recover as recover_guarded_copy;
 pub(crate) use publication::QueueAccess;
 pub(crate) use readback_stats::Source as WriteSource;
 use digest::Digest;
+use waits::Timeline;
 
 use super::Device;
 use crate::submit_profile::{Step, Tally};
@@ -679,10 +680,10 @@ fn note_readers(textures: &[Arc<Texture>], reader: &ID3D12Fence, tick: u64) {
     for texture in textures {
         let mut order = lock(&texture.order);
         order.readers.retain(|(fence, value)| {
-            if fence == reader {
+            if fence.same(reader) {
                 return false;
             }
-            let completed = match reached.iter().find(|(known, _)| known == fence) {
+            let completed = match reached.iter().find(|(known, _)| known.same(fence)) {
                 Some((_, completed)) => *completed,
                 None => {
                     let completed = unsafe { fence.GetCompletedValue() };
@@ -694,6 +695,23 @@ fn note_readers(textures: &[Arc<Texture>], reader: &ID3D12Fence, tick: u64) {
         });
         order.readers.push((reader.clone(), tick));
     }
+}
+
+/// What a batch of the queue with fence `reader` waits for before it writes
+/// `writes`: the other queues' reads of them that are still to finish.
+fn other_readers(writes: &[Arc<Texture>], reader: &ID3D12Fence) -> Vec<(ID3D12Fence, u64)> {
+    let mut reader_waits = Vec::new();
+    for texture in writes {
+        for (fence, value) in &lock(&texture.order).readers {
+            if !fence.same(reader)
+                && unsafe { fence.GetCompletedValue() } < *value
+                && !held::blocked(fence, *value)
+            {
+                waits::include(&mut reader_waits, fence, *value);
+            }
+        }
+    }
+    reader_waits
 }
 
 fn unique(textures: &mut Vec<Arc<Texture>>) {
@@ -827,18 +845,7 @@ pub(crate) unsafe fn submit(
         unsafe { queue.Wait(&transfer.fence, required)? };
         crate::commands::queue_trace::waited(queue, "wait for texture uploads", &transfer.fence, required);
     }
-    let mut reader_waits = Vec::new();
-    for texture in writes.iter() {
-        for (fence, value) in &lock(&texture.order).readers {
-            if fence != reader
-                && unsafe { fence.GetCompletedValue() } < *value
-                && !held::blocked(fence, *value)
-            {
-                waits::include(&mut reader_waits, fence, *value);
-            }
-        }
-    }
-    for (fence, value) in reader_waits {
+    for (fence, value) in other_readers(writes, reader) {
         waits_issued += 1;
         unsafe { queue.Wait(&fence, value)? };
         crate::commands::queue_trace::waited(queue, "wait for another queue's texture reads", &fence, value);

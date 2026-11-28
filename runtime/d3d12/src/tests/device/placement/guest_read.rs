@@ -568,5 +568,8 @@ fn unchanged_refresh_cost_xmem() {
     }
 }
 
+#[path = "readers.rs"]
+mod readers;
+
 #[path = "tracking.rs"]
 mod watched;
