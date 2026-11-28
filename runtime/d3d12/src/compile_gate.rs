@@ -14,6 +14,15 @@ use std::sync::{Condvar, LazyLock, Mutex};
 const LARGE_BYTES: usize = 512 << 10;
 const DEFAULT_SLOTS: usize = 4;
 
+/// `TUXBOX_LARGE_COMPILE_BYTES`: the size from which a compile is large. A
+/// test lowers it so a program that compiles in a second takes the large path.
+static LARGE_SIZE: LazyLock<usize> =
+    LazyLock::new(|| parse_size(std::env::var("TUXBOX_LARGE_COMPILE_BYTES").ok().as_deref()));
+
+fn parse_size(value: Option<&str>) -> usize {
+    value.and_then(|text| text.trim().parse().ok()).unwrap_or(LARGE_BYTES)
+}
+
 /// `TUXBOX_LARGE_COMPILES`: how many large compiles may run at once. `0`
 /// removes the limit.
 static LARGE: LazyLock<Gate> = LazyLock::new(|| {
@@ -62,7 +71,7 @@ impl Drop for Slot<'_> {
 }
 
 pub(crate) fn is_large(bytes: usize) -> bool {
-    bytes >= LARGE_BYTES
+    bytes >= *LARGE_SIZE
 }
 
 /// Hold the returned value across the pipeline creation call. Small shaders get

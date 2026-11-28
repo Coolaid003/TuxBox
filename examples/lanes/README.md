@@ -191,7 +191,7 @@ It runs on the Proton backend and removes only this program's cache entries from
 
 A large translated compute program's driver compile can outlast the pipeline deadline (`TUXBOX_PIPELINE_DEADLINE`, 20 seconds by default). The title then gets an empty stand-in so it can keep loading, and the compile carries on. When it finishes, the next bind uses the real pipeline. Dispatches recorded before then are skipped.
 
-The `late-pipeline` scenario runs a hand-written console program (`shader_fixture.py`; not taken from any game) in which each of 64 threads runs its index through a 60,000-step chain of dependent integer operations and stores the result. The chain makes the DXIL larger than the size at which compiles are deferred. `verify` sets a 10 ms deadline, so the program gets a stand-in, and the scenario dispatches until every thread's word holds the expected value. It fails if the stand-in is never replaced within two minutes, or if a word holds anything else.
+The `late-pipeline` scenario runs a hand-written console program (`shader_fixture.py`; not taken from any game) in which each of 64 threads runs its index through an 8,000-step chain of dependent integer operations and stores the result. `verify` lowers the size at which compiles are deferred (`TUXBOX_LARGE_COMPILE_BYTES`) to every translated program, and sets a 10 ms deadline. The driver compiles the chain for much longer than that, so the program gets a stand-in, and the scenario dispatches until every thread's word holds the expected value. It fails if the stand-in is never replaced within two minutes, or if a word holds anything else.
 
 ```sh
 python tuxbox.py verify --only lanes-late-pipeline --output build/lanes-late-pipeline.json

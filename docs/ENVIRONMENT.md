@@ -52,6 +52,7 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_SHADER_PREP_UI` | on for ProjectScarlett | `1` shows a desktop progress window |
 | `TUXBOX_SCARLETT_SEED_PACK` | off | `1` prepares every shader in `shaders.rpf` |
 | `TUXBOX_LARGE_COMPILES` | `4` | Large compute pipelines compiling at once; `0` removes the limit |
+| `TUXBOX_LARGE_COMPILE_BYTES` | `524288` | Translated compute DXIL size from which a compile is large: it takes one of those slots and gets the pipeline deadline. Tests lower it |
 | `TUXBOX_TRACE_PIPELINE_REQUESTS` | `0` | With diagnostic logging enabled, also log start and completion of short slot-62 compute pipeline attempts, including the selected shader cache request key and byte size |
 | `TUXBOX_PIPELINE_DEADLINE` | `20` | Seconds, whole or fractional, before a large compile gets an empty stand-in, which the finished compile later replaces; `0` waits |
 | `TUXBOX_RESIDENT_PIPELINES` | `4096` | Graphics pipeline streams kept resident. Later ones are compiled, so the driver caches them, then released and rebuilt at their first bind, which saves host memory. `all` keeps every one |
