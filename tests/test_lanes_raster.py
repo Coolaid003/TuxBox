@@ -176,9 +176,11 @@ class RasterGateTests(unittest.TestCase):
             calls = {}
             mesh_cso = sources / f"{mesh_key}.cso"
 
-            def check(name, binary, arguments, match, log_check=None, **_):
-                calls[name] = {"arguments": arguments, "stale": [path.exists() for path in stale],
-                               "problem": log_check, "mesh": mesh_cso.exists()}
+            def check(name, binary, arguments, match, log_check=None, around=None, **_):
+                # The guest runs with the settings in force when it was queued.
+                with around(SimpleNamespace(env=dict(env))):
+                    calls[name] = {"arguments": arguments, "stale": [path.exists() for path in stale],
+                                   "problem": log_check, "mesh": mesh_cso.exists()}
                 return {}
 
             with mock.patch("project_tuxbox.runtime_shaders.shader_session", session), \
