@@ -257,6 +257,27 @@ fn native_scc_guard_translates_with_any_source() {
 }
 
 #[test]
+fn half_float_sum_rounds_each_butterfly_step_to_half_precision() {
+    for width in [32, 64] {
+        let (mut shader, mut words, end) = fixture::shader(width);
+        words.truncate(end);
+        // VOP2 v_add_f16 (opcode 0x32) in place of v_add_nc_u32; the zero
+        // selected for inactive lanes is +0.0 in half precision too.
+        for word in &mut words {
+            if *word >> 24 == 0x4a { *word = 0x6400_0000 | (*word & 0xff_ffff); }
+        }
+        words.push(0xbf81_0000);
+        shader.isa = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        shader.isa_data = shader.isa.clone();
+        shader.isa_preamble = [0, 128, 1, 1];
+        let translated = super::super::translate(&shader).unwrap();
+        assert_eq!(translated.required_wave_size, Some(width));
+        assert!(translated.hlsl.lines().any(|line| line.contains("tb_f16_rne(f16tof32(WaveReadLaneAt(v2, ")
+            && line.contains(") & 0xffffu) + f16tof32(v2 & 0xffffu))")), "{}", translated.hlsl);
+    }
+}
+
+#[test]
 fn bitwise_and_float_sum_reductions_use_shared_memory_only_for_a_single_wave64() {
     for (opcode, neutral, combine) in [
         (0x36, 0xc1, ") & v2;"), (0x38, 0x80, ") | v2;"),
