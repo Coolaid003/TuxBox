@@ -117,13 +117,15 @@ impl Stream {
                     let frames = decoder
                         .decode_interleaved(compressed, &mut self.pcm)
                         .map_err(|_| BAD_PACKET)?;
+                    let output_frames = frames - skipped;
                     Ok((
                         skipped * self.channels,
-                        (frames - skipped) * self.channels * 4,
+                        output_frames * self.channels * 4,
+                        output_frames as u32,
                     ))
                 })();
                 match decoded {
-                    Ok((first_sample, bytes)) => {
+                    Ok((first_sample, bytes, output_frames)) => {
                         // Decode into stream-owned PCM so overlapping guest regions are safe.
                         unsafe {
                             ptr::copy_nonoverlapping(
@@ -132,13 +134,17 @@ impl Stream {
                                 bytes,
                             )
                         };
+                        completion.bytes[48..52].copy_from_slice(&output_frames.to_le_bytes());
                         completion.bytes[52..56].copy_from_slice(&(bytes as u32).to_le_bytes());
                         completion.bytes[56..64].copy_from_slice(&output.to_le_bytes());
-                        completion.bytes[64..68]
+                        completion.bytes[68..72]
                             .copy_from_slice(&(packet_bytes as u32).to_le_bytes());
                         completion.bytes[72..80].copy_from_slice(&packet.to_le_bytes());
                     }
-                    Err(status) => completion.result = status,
+                    Err(status) => {
+                        completion.result = status;
+                        completion.bytes[44..48].copy_from_slice(&status.to_le_bytes());
+                    }
                 }
             }
             _ => return Err(INVALID),
@@ -147,3 +153,7 @@ impl Stream {
         Ok(completion)
     }
 }
+
+#[cfg(test)]
+#[path = "tests/commands.rs"]
+mod tests;
