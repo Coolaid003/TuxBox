@@ -518,6 +518,46 @@ fn a_scan_with_a_full_buffer_still_reports_every_written_page() {
 }
 
 #[test]
+fn watched_pages_of_one_allocation_are_scanned_as_one_run_across_small_gaps() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // 40 pages in one mapping: textures on pages 0, 2 and 7, then one on
+    // page 30, with an unmapped page among those nobody watches.
+    let pages = Pages::new(40);
+    let page = |index: usize| pages.address() + (index * PAGE) as u64;
+    let hole = unsafe { pages.cpu.add(4 * PAGE) }.cast();
+    assert_eq!(unsafe { map(hole, 1, ptr::null()) }, hole);
+    let watches: Vec<_> = [0usize, 2, 7, 30].iter().map(|&index| Watch::new(page(index), PAGE as u64)).collect();
+    assert!(watches.iter().all(|watch| watch.rearm() == 0));
+    let own_runs = || {
+        scan_physical_writes();
+        let pool = POOL.lock().unwrap();
+        let inside = |run: &&Run| run.start >= pages.cpu as usize && run.start < pages.cpu as usize + 40 * PAGE;
+        pool.tracking.runs.iter().filter(inside).map(|run| ((run.start - pages.cpu as usize) / PAGE, run.bytes / PAGE)).collect::<Vec<_>>()
+    };
+    assert_eq!(own_runs(), [(0, 8), (30, 1)], "one call for the near pages, one for the far one");
+    assert!(watches.iter().all(|watch| watch.cell() == 0));
+    // Writes to the pages between are reported to nobody.
+    for index in [1, 3, 5, 6, 8, 29] {
+        pages.write(index * PAGE + 9);
+    }
+    scan_physical_writes();
+    assert!(watches.iter().all(|watch| watch.cell() == 0));
+    // Each watched page still hears of its own writes, and only those.
+    for (at, index) in [0usize, 2, 7, 30].into_iter().enumerate() {
+        pages.write(index * PAGE + PAGE - 1);
+        scan_physical_writes();
+        for (other, watch) in watches.iter().enumerate() {
+            assert_eq!(watch.cell(), if other == at { WRITTEN } else { 0 }, "write to page {index}");
+        }
+        assert!(watches[at].look());
+    }
+    assert!(watches.iter().all(|watch| !watch.check()));
+    drop(watches);
+    assert_eq!(unsafe { map(hole, 1, &pages.tokens[4]) }, hole);
+    pages.free(true);
+}
+
+#[test]
 fn held_pages_keep_their_cpu_watch_where_the_host_allows_it() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     assert_eq!(POOL.lock().unwrap().tracking.held_watch, None, "this test alone decides it");

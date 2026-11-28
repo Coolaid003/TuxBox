@@ -116,6 +116,11 @@ fn plain_page(token: u64) -> Option<usize> {
 }
 
 const WRITE_WATCH_FLAG_RESET: u32 = 1;
+/// Listed pages of one allocation this many pages apart or closer are scanned
+/// as one run, with the pages between them. Each run is a call to the OS,
+/// and a batch can have twelve thousand. What the OS reports for the pages
+/// between is dropped: no range depends on them.
+const BRIDGE: usize = 8 * PAGE;
 /// Written host pages taken per `GetWriteWatch` call.
 const SCAN_BUFFER: usize = 4096;
 
@@ -456,7 +461,11 @@ impl Pool {
         let mut limit = 0;
         for (&host, &token) in &self.tracking.targets {
             match runs.last_mut() {
-                Some(run) if run.start + run.bytes == host && host < limit => run.bytes += PAGE,
+                Some(run) if host < limit && host - (run.start + run.bytes) <= BRIDGE => {
+                    // Token zero stands for a page nobody watches.
+                    run_tokens.resize(run_tokens.len() + (host - (run.start + run.bytes)) / PAGE, 0);
+                    run.bytes = host + PAGE - run.start;
+                }
                 _ => {
                     limit = match self.private_span(host) {
                         Some((_, span)) => span.end,
