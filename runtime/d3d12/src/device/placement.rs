@@ -120,11 +120,20 @@ struct Contents {
     // Each mip's guest bytes as last uploaded or published. `None` until then,
     // so a first upload of zeros is still observed.
     previous: Vec<Option<Digest>>,
-    uploaded: u64,
-    readers: Vec<(ID3D12Fence, u64)>,
     /// Reading this texture where it lies faulted, so it is read the old way
     /// until a read of every mip succeeds.
     faulted: bool,
+}
+
+/// What orders a texture's uploads against the queues that read it. Kept
+/// apart from `Contents`: the publication worker holds a texture's contents
+/// for as long as it takes to write the texture back to title memory, a
+/// second for a large batch, and every submission looks at the order of every
+/// texture it views.
+#[derive(Default)]
+struct Order {
+    uploaded: u64,
+    readers: Vec<(ID3D12Fence, u64)>,
 }
 
 struct Alias {
@@ -145,6 +154,7 @@ pub(crate) struct Texture {
     mips: Vec<Mip>,
     addresses: Box<[addresses::Slot]>,
     contents: Mutex<Contents>,
+    order: Mutex<Order>,
     images: Weak<Images>,
     /// Why batches since the last readback counted this texture as written,
     /// kept only for `TUXBOX_LOG`.
@@ -380,6 +390,7 @@ impl Texture {
             addresses: mips.iter().map(|_| addresses::Slot::new()).collect(),
             mips,
             contents,
+            order: Default::default(),
             images: Arc::downgrade(images),
             sources: AtomicU8::new(0),
             profiled: AtomicU64::new(0),
@@ -654,6 +665,20 @@ fn overlaps(a: &Range<u64>, b: &Range<u64>) -> bool {
     a.start < b.end && b.start < a.end
 }
 
+/// The latest upload any of `textures` waits for.
+fn latest_upload(textures: &[Arc<Texture>]) -> u64 {
+    textures.iter().map(|texture| lock(&texture.order).uploaded).max().unwrap_or(0)
+}
+
+/// Notes that `reader` reads `textures` until it reaches `tick`.
+fn note_readers(textures: &[Arc<Texture>], reader: &ID3D12Fence, tick: u64) {
+    for texture in textures {
+        let mut order = lock(&texture.order);
+        order.readers.retain(|(f, v)| f != reader && unsafe { f.GetCompletedValue() } < *v);
+        order.readers.push((reader.clone(), tick));
+    }
+}
+
 fn unique(textures: &mut Vec<Arc<Texture>>) {
     textures.sort_unstable_by_key(Arc::as_ptr);
     textures.dedup_by(|a, b| Arc::ptr_eq(a, b));
@@ -781,11 +806,7 @@ pub(crate) unsafe fn submit(
     transfer.back(&device.native, &placements.memory.images, textures)?;
     transfer.refresh(&device.native, &refresh, arrival, tally)?;
     let begin = tally.begin();
-    let required = textures
-        .iter()
-        .map(|t| lock(&t.contents).uploaded)
-        .max()
-        .unwrap_or(0);
+    let required = latest_upload(textures);
     if unsafe { transfer.fence.GetCompletedValue() } < required {
         waits_issued += 1;
         unsafe { queue.Wait(&transfer.fence, required)? };
@@ -793,7 +814,7 @@ pub(crate) unsafe fn submit(
     }
     let mut reader_waits = Vec::new();
     for texture in writes.iter() {
-        for (fence, value) in &lock(&texture.contents).readers {
+        for (fence, value) in &lock(&texture.order).readers {
             if fence != reader
                 && unsafe { fence.GetCompletedValue() } < *value
                 && !held::blocked(fence, *value)
@@ -867,13 +888,7 @@ pub(crate) unsafe fn submit(
             });
         }
     }
-    for texture in textures {
-        let mut state = lock(&texture.contents);
-        state
-            .readers
-            .retain(|(f, v)| f != reader && unsafe { f.GetCompletedValue() } < *v);
-        state.readers.push((reader.clone(), tick));
-    }
+    note_readers(textures, reader, tick);
     Ok(())
 }
 

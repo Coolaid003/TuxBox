@@ -260,8 +260,8 @@ impl Transfer {
         for mips in changes.chunk_by(|a, b| Arc::ptr_eq(&a.texture, &b.texture)) {
             // A guest may use a different queue on each submission. Order
             // replacement writes after every outstanding reader of this texture.
-            let contents = lock(&mips[0].texture.contents);
-            for (fence, value) in &contents.readers {
+            let order = lock(&mips[0].texture.order);
+            for (fence, value) in &order.readers {
                 if unsafe { fence.GetCompletedValue() } < *value
                     && !super::held::blocked(fence, *value)
                 {
@@ -285,12 +285,11 @@ impl Transfer {
             return Err(error);
         }
         for change in changes.drain(..) {
-            {
-                let mut state = lock(&change.texture.contents);
-                state.previous[change.level] = Some(change.digest);
-                state.uploaded = tick;
-                state.readers.clear();
-            }
+            lock(&change.texture.contents).previous[change.level] = Some(change.digest);
+            let mut order = lock(&change.texture.order);
+            order.uploaded = tick;
+            order.readers.clear();
+            drop(order);
             self.spares.put(change.bytes);
         }
         Ok(())

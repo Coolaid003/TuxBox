@@ -433,8 +433,8 @@ impl super::upload::Transfer {
             return Err(error);
         }
         for texture in mapped {
-            let mut contents = lock(&texture.contents);
-            contents.uploaded = contents.uploaded.max(tick);
+            let mut order = lock(&texture.order);
+            order.uploaded = order.uploaded.max(tick);
         }
         result
     }
