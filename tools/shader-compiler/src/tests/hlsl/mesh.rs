@@ -49,6 +49,46 @@ fn only_uniform_values_can_bypass_a_wave_broadcast() {
     assert!(validate(&[0xd8380100, 0x00020100]).is_err());
 }
 
+/// A loop that picks one index register value per pass, in the form the Scarlett
+/// compiler emits for a dynamically indexed register array: the lanes that hold
+/// the first lane's index run the pass, then leave EXEC through `exec ^= saved`.
+const XOR_WATERFALL: [u32; 7] = [
+    0x7e04_0543, // v_readfirstlane_b32 s2, v67
+    0x7d84_8602, // v_cmp_eq_u32 vcc, s2, v67
+    0xbeea_246a, // s_and_saveexec_b64 vcc, vcc
+    0xbefc_0302, // s_mov_b32 m0, s2
+    0x7e80_8711, // v_movrels_b32 v64, v17
+    0x89fe_6a7e, // s_xor_b64 exec, exec, vcc
+    0xbf89_fff9, // s_cbranch_execnz to the v_readfirstlane_b32
+];
+
+#[test]
+fn a_pass_closed_by_xor_of_the_saved_exec_reads_each_lane_s_own_index() {
+    let reads = |words: &[u32]| {
+        let bytes = words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
+        let body = disassemble(&bytes);
+        let own = waterfall_reads(&body);
+        (own.clone(), validate_lane_ops(&body, &own, true, false))
+    };
+    assert_eq!(reads(&XOR_WATERFALL), (BTreeSet::from([0]), Ok(())));
+    // The pass must run only the lanes whose index equals the first lane's.
+    let mut other = XOR_WATERFALL;
+    other[1] = 0x7d84_8802; // v_cmp_eq_u32 vcc, s2, v68
+    let mut below = XOR_WATERFALL;
+    below[1] = 0x7d82_8602; // v_cmp_lt_u32 vcc, s2, v67
+    // The close must flip back the EXEC this pass saved.
+    let mut elsewhere = XOR_WATERFALL;
+    elsewhere[5] = 0x89fe_007e; // s_xor_b64 exec, exec, s[0:1]
+    let mut clobbered = XOR_WATERFALL.to_vec();
+    clobbered.insert(5, 0xbeea_0400); // s_mov_b64 vcc, s[0:1]
+    clobbered[7] = 0xbf89_fff8;
+    for words in [&other[..], &below[..], &elsewhere[..], &clobbered[..]] {
+        let (own, result) = reads(words);
+        assert!(own.is_empty(), "{words:08x?}");
+        assert!(result.is_err_and(|e| e.contains("v_readfirstlane_b32 at 0x0 inside a loop")), "{words:08x?}");
+    }
+}
+
 #[test]
 fn a_scalar_add_reads_the_number_a_multiply_left_in_vcc() {
     let validate = |words: &[u32]| {
