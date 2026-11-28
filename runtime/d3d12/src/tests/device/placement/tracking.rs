@@ -93,8 +93,7 @@ impl Watched {
         let setup = Setup::new(desc, count)?;
         RANGES.lock().unwrap().clear();
         SEEN.lock().unwrap().clear();
-        *tracking::TEST_EXPORTS.lock().unwrap() =
-            Some(Exports { watch: fake_watch, rearm: fake_rearm, scan: fake_scan, note: fake_note, unwatch: fake_unwatch, watch_held: None });
+        tracking::TEST_EXPORTS.set(Some(Exports { watch: fake_watch, rearm: fake_rearm, scan: fake_scan, note: fake_note, unwatch: fake_unwatch, watch_held: None }));
         super::super::super::gpu_writes::reset();
         Some(Self(setup))
     }
@@ -126,7 +125,7 @@ impl Watched {
 impl Drop for Watched {
     fn drop(&mut self) {
         self.0.textures.clear();
-        *tracking::TEST_EXPORTS.lock().unwrap() = None;
+        tracking::TEST_EXPORTS.set(None);
         *IN_REARM.lock().unwrap() = None;
     }
 }

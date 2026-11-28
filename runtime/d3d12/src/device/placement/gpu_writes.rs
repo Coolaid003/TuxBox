@@ -89,7 +89,23 @@ struct Writes {
     stale: bool,
 }
 
+#[cfg(not(test))]
 static WRITES: Mutex<Option<Writes>> = Mutex::new(None);
+
+// Each test thread has a record of its own: tests that submit real batches
+// run beside the ones that stage writes here.
+#[cfg(test)]
+thread_local! {
+    static WRITES: Mutex<Option<Writes>> = const { Mutex::new(None) };
+}
+
+/// Runs `f` on the record.
+fn with<R>(f: impl FnOnce(&mut Option<Writes>) -> R) -> R {
+    #[cfg(not(test))]
+    return f(&mut WRITES.lock().unwrap_or_else(|e| e.into_inner()));
+    #[cfg(test)]
+    WRITES.with(|writes| f(&mut writes.lock().unwrap_or_else(|e| e.into_inner())))
+}
 
 fn overlaps(a: &Range<u64>, b: &Range<u64>) -> bool {
     a.start < b.end && b.start < a.end
@@ -133,102 +149,109 @@ impl Writes {
 /// Notes an imported buffer at `range`, which the GPU can write for as long
 /// as `import` lives.
 pub(in super::super) fn writable(range: Range<u64>, reach: Reach, import: &Arc<ImportedHeap>) {
-    let mut writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let writes = writes.get_or_insert_default();
-    if writes.writable.len() >= 4096 && !writes.stale {
-        // Drop the imports that have gone before the list grows further.
-        writes.merge();
-    }
-    writes.writable.push((range, reach, Arc::downgrade(import)));
-    writes.stale = true;
+    with(|writes| {
+        let writes = writes.get_or_insert_default();
+        if writes.writable.len() >= 4096 && !writes.stale {
+            // Drop the imports that have gone before the list grows further.
+            writes.merge();
+        }
+        writes.writable.push((range, reach, Arc::downgrade(import)));
+        writes.stale = true;
+    })
 }
 
 /// Notes a submitted batch with write records: the `ranges` they name, which
 /// are incomplete when `lost`, and whether one was `unknown`. The writes are
 /// done when `fence` reaches `value`.
 pub(crate) fn submitted(ranges: &[Range<u64>], lost: bool, unknown: bool, fence: &ID3D12Fence, value: u64) {
-    let mut writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let writes = writes.get_or_insert_default();
-    writes.in_flight.push(Batch { ranges: ranges.to_vec(), unknown, lost, fence: Some((fence.clone(), value)), done: 0 });
+    with(|writes| {
+        let writes = writes.get_or_insert_default();
+        writes.in_flight.push(Batch { ranges: ranges.to_vec(), unknown, lost, fence: Some((fence.clone(), value)), done: 0 });
+    })
 }
 
 /// Starts a refresh: batches whose fence has completed are finished from here
 /// on. Returns the counter for `Seen`.
 pub(super) fn begin() -> u64 {
-    let mut writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(writes) = writes.as_mut() else { return 0 };
-    if writes.stale {
-        writes.merge();
-    }
-    let mut index = 0;
-    while index < writes.in_flight.len() {
-        let batch = &writes.in_flight[index];
-        let done = match &batch.fence {
-            // A lost device reports `u64::MAX`.
-            // SAFETY: the fence is a live COM object.
-            Some((fence, value)) => (unsafe { fence.GetCompletedValue() }) >= *value,
-            // A test's batch, until the test ends it.
-            None => batch.done != u64::MAX,
-        };
-        if !done {
-            index += 1;
-            continue;
+    with(|writes| {
+        let Some(writes) = writes.as_mut() else { return 0 };
+        if writes.stale {
+            writes.merge();
         }
-        let mut batch = writes.in_flight.swap_remove(index);
-        writes.counter += 1;
-        batch.done = writes.counter;
-        batch.fence = None;
-        writes.finished.push_back(batch);
-        if writes.finished.len() > FINISHED
-            && let Some(old) = writes.finished.pop_front()
-        {
-            writes.forgotten = old.done;
+        let mut index = 0;
+        while index < writes.in_flight.len() {
+            let batch = &writes.in_flight[index];
+            let done = match &batch.fence {
+                // A lost device reports `u64::MAX`.
+                // SAFETY: the fence is a live COM object.
+                Some((fence, value)) => (unsafe { fence.GetCompletedValue() }) >= *value,
+                // A test's batch, until the test ends it.
+                None => batch.done != u64::MAX,
+            };
+            if !done {
+                index += 1;
+                continue;
+            }
+            let mut batch = writes.in_flight.swap_remove(index);
+            writes.counter += 1;
+            batch.done = writes.counter;
+            batch.fence = None;
+            writes.finished.push_back(batch);
+            if writes.finished.len() > FINISHED
+                && let Some(old) = writes.finished.pop_front()
+            {
+                writes.forgotten = old.done;
+            }
         }
-    }
-    writes.counter
+        writes.counter
+    })
 }
 
 /// Whether the GPU may have written `range` since a check that began at
 /// counter `seen`, or may yet: a batch in flight, or one that finished later.
 pub(super) fn written_since(range: &Range<u64>, seen: u64) -> bool {
-    let writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(writes) = writes.as_ref() else { return false };
-    seen < writes.forgotten
-        || writes.in_flight.iter().any(|batch| writes.wrote(batch, range))
-        || writes.finished.iter().rev().take_while(|batch| batch.done > seen).any(|batch| writes.wrote(batch, range))
+    with(|writes| {
+        let Some(writes) = writes.as_ref() else { return false };
+        seen < writes.forgotten
+            || writes.in_flight.iter().any(|batch| writes.wrote(batch, range))
+            || writes.finished.iter().rev().take_while(|batch| batch.done > seen).any(|batch| writes.wrote(batch, range))
+    })
 }
 
 #[cfg(test)]
 pub(super) fn reset() {
-    *WRITES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    with(|writes| *writes = None);
 }
 
 /// A batch in flight with no fence to wait for, which `finish` ends.
 #[cfg(test)]
 pub(super) fn submitted_for_test(ranges: &[Range<u64>], unknown: bool) {
-    let mut writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let writes = writes.get_or_insert_default();
-    writes.in_flight.push(Batch { ranges: ranges.to_vec(), unknown, lost: false, fence: None, done: u64::MAX });
+    with(|writes| {
+        let writes = writes.get_or_insert_default();
+        writes.in_flight.push(Batch { ranges: ranges.to_vec(), unknown, lost: false, fence: None, done: u64::MAX });
+    })
 }
 
 /// The test batches are done at the next `begin`.
 #[cfg(test)]
 pub(super) fn finish() {
-    let mut writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    for batch in &mut writes.get_or_insert_default().in_flight {
-        batch.done = 0;
-    }
+    with(|writes| {
+        for batch in &mut writes.get_or_insert_default().in_flight {
+            batch.done = 0;
+        }
+    })
 }
 
 #[cfg(test)]
 pub(super) fn writable_for_test(range: Range<u64>, reach: Reach) {
-    let mut writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let writes = writes.get_or_insert_default();
-    let list = match reach {
-        Reach::Unnamed => &mut writes.unnamed,
-        Reach::Unordered => &mut writes.unordered,
-        Reach::Named => &mut writes.named,
-    };
-    list.push(range);
-    list.sort_unstable_by_key(|range| range.start);
+    with(|writes| {
+        let writes = writes.get_or_insert_default();
+        let list = match reach {
+            Reach::Unnamed => &mut writes.unnamed,
+            Reach::Unordered => &mut writes.unordered,
+            Reach::Named => &mut writes.named,
+        };
+        list.push(range);
+        list.sort_unstable_by_key(|range| range.start);
+    })
 }

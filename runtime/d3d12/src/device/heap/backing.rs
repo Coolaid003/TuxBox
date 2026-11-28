@@ -127,16 +127,20 @@ fn lookup() -> Option<Exports> {
     }
 }
 
-/// Tests that install `TEST_EXPORTS` hold this, since the exports are process-wide.
+/// Tests that share the fake XMem's state, which is process-wide, hold this.
 #[cfg(test)]
 pub(in super::super) static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
-pub(in super::super) static TEST_EXPORTS: std::sync::Mutex<Option<Exports>> = std::sync::Mutex::new(None);
+thread_local! {
+    /// A fake XMem for the calling test's thread only: tests on other threads
+    /// run GPU work whose imports must not meet it.
+    pub(in super::super) static TEST_EXPORTS: core::cell::Cell<Option<Exports>> = const { core::cell::Cell::new(None) };
+}
 
 fn exports() -> Option<Exports> {
     #[cfg(test)]
-    if let Some(exports) = *TEST_EXPORTS.lock().unwrap_or_else(|e| e.into_inner()) {
+    if let Some(exports) = TEST_EXPORTS.get() {
         return Some(exports);
     }
     // The title links XMem, so it is loaded before the first device exists.

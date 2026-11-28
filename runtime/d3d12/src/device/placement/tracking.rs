@@ -68,13 +68,15 @@ fn lookup() -> Option<Exports> {
     }
 }
 
-/// Tests that install these also hold `heap::backing::TEST_SERIAL`.
 #[cfg(test)]
-pub(in super::super) static TEST_EXPORTS: std::sync::Mutex<Option<Exports>> = std::sync::Mutex::new(None);
+thread_local! {
+    /// A fake for the calling test's thread only, as `heap::backing::TEST_EXPORTS`.
+    pub(in super::super) static TEST_EXPORTS: core::cell::Cell<Option<Exports>> = const { core::cell::Cell::new(None) };
+}
 
 fn exports() -> Option<Exports> {
     #[cfg(test)]
-    if let Some(exports) = *TEST_EXPORTS.lock().unwrap_or_else(|e| e.into_inner()) {
+    if let Some(exports) = TEST_EXPORTS.get() {
         return Some(exports);
     }
     // The title links XMem, so it is loaded before the first device exists.

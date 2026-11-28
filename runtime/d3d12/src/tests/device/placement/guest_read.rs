@@ -219,7 +219,7 @@ impl Setup {
         FAIL_WITH.store(0, Ordering::Release);
         HOLE.store(0, Ordering::Release);
         HOLE_END.store(0, Ordering::Release);
-        *TEST_EXPORTS.lock().unwrap() = Some(Exports::with_runs(fake_acquire, fake_acquire_runs, fake_release));
+        TEST_EXPORTS.set(Some(Exports::with_runs(fake_acquire, fake_acquire_runs, fake_release)));
         let images = Arc::new(Images::default());
         let textures = (0..count)
             .map(|i| Texture::new(&device, &images, first + i * stride, desc, None).unwrap())
@@ -239,7 +239,7 @@ impl Setup {
     /// Has the fake XMem offer `TuxBoxAcquirePhysicalAccess`, and unmaps the
     /// pages that lie wholly inside mip `level` of `texture`.
     fn unmap_mip(&self, texture: &Texture, level: usize) {
-        *TEST_EXPORTS.lock().unwrap() = Some(Exports::with_access(fake_acquire, fake_acquire_runs, fake_access, fake_release));
+        TEST_EXPORTS.set(Some(Exports::with_access(fake_acquire, fake_acquire_runs, fake_access, fake_release)));
         let mip = &texture.mips[level];
         let start = (texture.address + mip.source.start).next_multiple_of(PAGE);
         let end = (texture.address + mip.source.end) & !(PAGE - 1);
@@ -257,7 +257,7 @@ impl Setup {
 
 impl Drop for Setup {
     fn drop(&mut self) {
-        *TEST_EXPORTS.lock().unwrap() = None;
+        TEST_EXPORTS.set(None);
         FAIL_WITH.store(0, Ordering::Release);
         self.textures.clear();
         unsafe {

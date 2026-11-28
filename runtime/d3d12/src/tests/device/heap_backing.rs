@@ -105,21 +105,20 @@ impl FakeXmem {
 
     fn install(map: &[(u64, u64)]) -> Self {
         let guard = Self::reset_state(map, &[]);
-        *TEST_EXPORTS.lock().unwrap() = Some(Exports::new(fake_acquire, fake_release));
+        TEST_EXPORTS.set(Some(Exports::new(fake_acquire, fake_release)));
         Self(guard)
     }
 
     fn install_runs(runs: &[(u64, Vec<BackingRun>)]) -> Self {
         let guard = Self::reset_state(&[], runs);
-        *TEST_EXPORTS.lock().unwrap() =
-            Some(Exports::with_runs(fake_acquire, fake_acquire_runs, fake_release));
+        TEST_EXPORTS.set(Some(Exports::with_runs(fake_acquire, fake_acquire_runs, fake_release)));
         Self(guard)
     }
 }
 
 impl Drop for FakeXmem {
     fn drop(&mut self) {
-        *TEST_EXPORTS.lock().unwrap() = None;
+        TEST_EXPORTS.set(None);
         MAP.lock().unwrap().clear();
         RUNS_MAP.lock().unwrap().clear();
     }
@@ -787,7 +786,7 @@ fn try_write_xmem_bytes_skips_unmapped_xmem_pages_without_failing() {
         unsafe { SetLastError(ERROR_INVALID_ADDRESS) };
         0
     }
-    *TEST_EXPORTS.lock().unwrap() = Some(Exports::new(partial_acquire, fake_release));
+    TEST_EXPORTS.set(Some(Exports::new(partial_acquire, fake_release)));
 
     let mut payload = vec![0x11u8; (2 * PAGE) as usize];
     payload[PAGE as usize..].fill(0x22);
