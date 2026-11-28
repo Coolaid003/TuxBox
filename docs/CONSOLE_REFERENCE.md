@@ -16,7 +16,7 @@ Both use the same inputs: 28 f32 edge values against each other (signed zeros, d
 
 **The two routes agree on every recorded bit.** For each of the seventeen instructions both ran, the Vulkan default mode gave exactly the words of MODE `0xc0`, denormals preserved those of `0xf0`, and `DenormFlushToZero` those of `0x00`. `RoundingModeRTE` and `SignedZeroInfNanPreserve` changed nothing. Three runs of each route reproduced every bit.
 
-Neither route is the console. One card, one driver (RADV, Mesa 26.3.1) and one ROCm build were measured. The console's compiler picks its own operand forms and neighbors, its starting MODE is [an open question](#the-float-mode-question), and its instruction set is not exactly gfx1030's (see [the DX9 forms](#the-dx9-multiply-forms)). The same card and driver also run the translated shaders under Proton, so agreement between the native and translated sides of one card is two routes through one driver.
+Neither route is the console. One card, one driver (RADV, Mesa 26.3.1) and one ROCm build were measured. The console's compiler picks its own operand forms and neighbors, its starting MODE is [read from the title's data, not measured](#the-starting-mode), and its instruction set is not exactly gfx1030's (see [the DX9 forms](#the-dx9-multiply-forms)). The same card and driver also run the translated shaders under Proton, so agreement between the native and translated sides of one card is two routes through one driver.
 
 ## Regenerating
 
@@ -126,6 +126,8 @@ The check's float edge values (`FLOAT_EDGE`) hold no f32 denormal and its random
 
 The ALU check draws its lanes inside `main()` from one generator shared by every dispatch, so the lanes depend on which instructions the translator accepts and on their order. It can't replay these lanes as it stands; that needs the lane generator split out, or a mode that reads lanes from a receipt.
 
-## The float mode question
+## The starting MODE
 
-The translator starts every program with MODE = `0xc0` ([`output.rs`](../tools/shader-compiler/src/hlsl/emitter/output.rs), where it declares `tb_fp_mode`). On this card that is exactly RADV's default compute mode. Nothing in the repository measures the console's starting MODE. The ROCm receipt holds the results under every combination of the bits that matter, so either answer can be checked against it.
+The translator starts every program with MODE = `0xc0` ([`output.rs`](../tools/shader-compiler/src/hlsl/emitter/output.rs), where it declares `tb_fp_mode`). That value comes from the title: every ProjectScarlett stage descriptor sampled holds `0xc0` at offset 0x44 ([#333](https://github.com/brcly/TuxBox/issues/333), and the note at the top of [`check_float_forms_gpu.py`](../tools/check_float_forms_gpu.py)). It covers MODE[7:0], the rounding and denormal fields. Nothing shows what the console sets in bits 8 and 9, DX10 clamp and IEEE.
+
+On this card `0xc0` is exactly RADV's default compute mode. The ROCm receipt holds the results under every combination of the bits that matter, bit 9 included, so a later answer for those bits can be checked against it.
