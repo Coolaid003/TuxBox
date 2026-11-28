@@ -2801,6 +2801,38 @@ void ray_tracing_guest_memory(ID3D12Device* device) {
                       int(found[0].instance), int(found[0].primitive), found[0].distance, int(found[1].instance));
         throw std::runtime_error(message);
     }
+
+    // A scene recorded before the build over the structure is submitted, and
+    // submitted after it ran. Title memory there holds no structure the host
+    // can traverse, so the instance must be inactive and both rays miss.
+    earlier.reopen();
+    compute_fixture::transition(first_list, hits.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    builder.entry<Builder::Build>(3)(builder.object, first_list, &scene, 0, nullptr);
+    unordered_barrier(first_list);
+    query.trace(first_list, scene_storage->GetGPUVirtualAddress(), hits->GetGPUVirtualAddress(),
+                probe_buffer->GetGPUVirtualAddress(), 2);
+    compute_fixture::transition(first_list, hits.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                D3D12_RESOURCE_STATE_COPY_SOURCE);
+    first_list->CopyBufferRegion(hits_readback.Get(), 0, hits.Get(), 0, sizeof(RayQuery::Hit) * 2);
+    unsubmitted.write64(label.address(), 24);
+    unsubmitted.submit();
+    unsubmitted.finish("a build over a structure in title memory");
+    expect_value(label, 0, 24, "write after the build over the structure");
+    earlier.write64(label.address(), 25);
+    earlier.submit();
+    earlier.finish("a scene over a structure that was built over before it ran");
+    expect_value(label, 0, 25, "write after the scene over the withdrawn structure");
+    check(hits_readback->Map(0, &hit_range, &hit_data), "map the withdrawn scene's ray results");
+    std::memcpy(found, hit_data, sizeof(found));
+    hits_readback->Unmap(0, &empty);
+    if (found[0].instance != ~0u || found[1].instance != ~0u) {
+        char message[160];
+        std::snprintf(message, sizeof(message),
+                      "a scene over a withdrawn structure: the rays found instances %d and %d, not none",
+                      int(found[0].instance), int(found[1].instance));
+        throw std::runtime_error(message);
+    }
 }
 
 // The console's quantized positions: a 32-byte header just before the first
@@ -3044,6 +3076,51 @@ void ray_tracing_rehydrate(ID3D12Device* device) {
                           i, int(expected.instance), int(expected.geometry), int(expected.primitive),
                           expected.distance, int(found[i].instance), int(found[i].geometry),
                           int(found[i].primitive), found[i].distance);
+            throw std::runtime_error(message);
+        }
+    }
+
+    // A scene recorded on one queue, then a structure rehydrated over the
+    // first one on another, submitted and run before the scene. The first
+    // structure's instance must be inactive; the neighbour still reports.
+    direct.reopen();
+    compute_fixture::transition(list, results.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    builder.entry<Builder::Build>(3)(builder.object, list, &build, 0, nullptr);
+    unordered_barrier(list);
+    query.trace(list, scene->GetGPUVirtualAddress(), results->GetGPUVirtualAddress(),
+                probe_buffer->GetGPUVirtualAddress(), rays);
+    compute_fixture::transition(list, results.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->CopyBufferRegion(readback.Get(), 0, results.Get(), 0, result_bytes);
+    // Four nodes from 256 bytes before the first structure reach into it.
+    constexpr size_t over_at = structure_at - 256;
+    const UINT over_header[4]{0x81020006u, 4, 0, 1};
+    std::memcpy(memory.base + over_at, over_header, sizeof(over_header));
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC over = rehydrate[1];
+    over.DestAccelerationStructureData = over.SourceAccelerationStructureData = memory.address(over_at);
+    const UINT64 over_view = reinterpret_cast<UINT64>(memory.base + over_at);
+    Queue other(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    check(builder.entry<Rehydrate>(8)(builder.object, other.list.Get(), 1, &over, &over_view),
+          "rehydrate a structure over the first");
+    other.write64(label.address(), 24);
+    other.submit();
+    other.finish("a structure rehydrated over the first");
+    expect_value(label, 0, 24, "write after the structure rehydrated over the first");
+    direct.write64(label.address(), 25);
+    direct.submit();
+    direct.finish("a scene over a structure rehydrated over");
+    expect_value(label, 0, 25, "write after the scene over a structure rehydrated over");
+    check(readback->Map(0, &range, &mapped), "map ray results after the rehydration over");
+    std::memcpy(found, mapped, result_bytes);
+    readback->Unmap(0, &empty);
+    for (UINT i = 0; i < rays; ++i) {
+        const UINT expected = i == 3 ? cases[i].hit.instance : ~0u;
+        if (found[i].instance != expected) {
+            char message[160];
+            std::snprintf(message, sizeof(message),
+                          "after a rehydration over the first structure, ray %u found instance %d, expected %d", i,
+                          int(found[i].instance), int(expected));
             throw std::runtime_error(message);
         }
     }
