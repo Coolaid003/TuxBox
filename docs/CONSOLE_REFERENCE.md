@@ -1,64 +1,80 @@
 # Console reference
 
-Roadmap task [T5](ROADMAP.md#stage-a-know-what-is-correct): run the console's instructions natively on an RDNA 2 desktop card and compare. The first family recorded is float arithmetic.
+Roadmap task [T5](ROADMAP.md#stage-a-know-what-is-correct): run the console's instructions natively on an RDNA 2 desktop card and compare. The first family recorded is float arithmetic, by two routes on one RX 6700 XT (Navi 22, gfx1031).
 
-## What it is, and what it is not
+## Two routes
 
-[`tools/native_rdna2/vulkan_float.py`](../tools/native_rdna2/vulkan_float.py) compiles one small GLSL compute shader per instruction, runs it through the card's Vulkan driver with [a headless runner](../tools/native_rdna2/vulkan.c) and saves the raw words the card wrote. It reads the driver's disassembly (`RADV_DEBUG=shaders`) and refuses to record unless the instruction it is after is there, so each result comes from that instruction on RDNA 2 hardware.
+| | ROCm route (primary) | Vulkan route (second witness) |
+| --- | --- | --- |
+| Tool | [`check_float.py`](../tools/native_rdna2/check_float.py), [`float.hip`](../tools/native_rdna2/float.hip) | [`vulkan_float.py`](../tools/native_rdna2/vulkan_float.py), [`vulkan.c`](../tools/native_rdna2/vulkan.c) |
+| Instruction | Written by hand in inline assembly, so the exact form runs | Chosen by Mesa's ACO compiler from GLSL; the tool refuses to record unless the driver's disassembly holds it |
+| Float mode | Set with `s_setreg_b32`: all 1,024 MODE[9:0] values | The five SPIR-V float modes a Vulkan shader can ask for |
+| Receipt | [`native-rdna2-float.json`](../evidence/native-rdna2-float.json) | [`native-rdna2-vulkan-float.json`](../evidence/native-rdna2-vulkan-float.json) |
+| Test, no GPU | [`test_native_rdna2_float.py`](../tests/test_native_rdna2_float.py) | [`test_native_rdna2_vulkan.py`](../tests/test_native_rdna2_vulkan.py) |
 
-It is not the console:
+Both use the same inputs: 28 f32 edge values against each other (signed zeros, denormals, the smallest and largest normals, infinities, quiet and signaling NaNs with payloads, ties and integer limits), 36 chosen triples where a fused multiply-add differs from a separate one or a result is tiny, then a seeded random block. The f16 instructions get the edge values of `check_half_exact_gpu.py` in both halves.
 
-- **The driver picks the instructions.** These are the forms Mesa's ACO compiler emits from GLSL, such as `v_fmac_f32_e32 v4, v2, v3`. A console shader may use the same instruction with other modifiers, operand kinds or neighbors.
-- **The driver sets the float mode.** The SPIR-V execution modes below are all a Vulkan shader can ask for. The console's starting MODE register is [an open question](#the-float-mode-question).
-- **One card, one driver.** The receipt is from an RX 6700 XT (Navi 22) on RADV in Mesa 26.3.1, in 64-lane waves.
-- **The same card and driver run the translated shaders** when the [translator checks](../tools/check_translator_gpu.py) run on it under Proton. Native and translated results that agree are two routes through one driver agreeing, not proof of what a console computes.
+**The two routes agree on every recorded bit.** For each of the seventeen instructions both ran, the Vulkan default mode gave exactly the words of MODE `0xc0`, denormals preserved those of `0xf0`, and `DenormFlushToZero` those of `0x00`. `RoundingModeRTE` and `SignedZeroInfNanPreserve` changed nothing. Three runs of each route reproduced every bit.
 
-[`check_model.py`](../tools/native_rdna2/README.md) and its siblings go further for the instructions they cover: they set MODE themselves with `s_setreg_b32` through ROCm, under all 1,024 values.
+Neither route is the console. One card, one driver (RADV, Mesa 26.3.1) and one ROCm build were measured. The console's compiler picks its own operand forms and neighbors, its starting MODE is [an open question](#the-float-mode-question), and its instruction set is not exactly gfx1030's (see [the DX9 forms](#the-dx9-multiply-forms)). The same card and driver also run the translated shaders under Proton, so agreement between the native and translated sides of one card is two routes through one driver.
 
 ## Regenerating
 
-It needs Linux, an RDNA 2 card on RADV, `glslc`, `spirv-dis`, `spirv-as`, a C compiler and the Vulkan headers. A missing tool or card is reported as `SKIP` and nothing is written.
-
 ```sh
-python tools/native_rdna2/vulkan_float.py verify            # run again and compare bit for bit
-python tools/native_rdna2/vulkan_float.py record --replace  # rewrite the receipt
-python -m unittest tests.test_native_rdna2_vulkan           # compare with the models; no GPU
-python -m tests.test_native_rdna2_vulkan --table            # the table below
+python tools/native_rdna2/check_float.py --work build/native-rdna2-float --output build/native-rdna2-float.json
+python tools/native_rdna2/vulkan_float.py verify            # or: record --replace
+python -m unittest tests.test_native_rdna2_float tests.test_native_rdna2_vulkan
+python -m tests.test_native_rdna2_vulkan --table            # the rule table below
 ```
 
-The card is chosen by its PCI device ID, which must be in Navi 21 to 24 (`0x73a0`-`0x73ff`, `0x7420`-`0x743f`) or one of five RDNA 2 APUs. `--not-rdna2` records another card, and the receipt says so. `--device N` picks a Vulkan device and `--only NAME` one instruction.
-
-The [receipt](../evidence/native-rdna2-vulkan-float.json) holds the card, driver and version, the Vulkan float controls the driver offers, the wave size `gl_SubgroupSize` reported, and for each instruction and mode its GLSL, the float instructions in the compiled program, the target's disassembly line and the output words. A mode whose words equal an earlier mode's says so instead of repeating them. The inputs are fixed: 28 f32 edge values against each other (signed zeros, denormals, the smallest and largest normals, infinities, quiet and signaling NaNs with payloads, ties and integer limits), 36 chosen triples where a fused multiply-add differs from a separate one or a result is tiny, then a seeded random block. The f16 instructions get the edge values of `check_half_exact_gpu.py` in both halves. Three runs of `verify` reproduced every recorded bit.
+The ROCm route needs ROCm under `/opt/rocm`. On an RDNA 2 card other than gfx1030 it sets `HSA_OVERRIDE_GFX_VERSION=10.3.0` for its runs and records that ([README](../tools/native_rdna2/README.md)). The Vulkan route needs `glslc`, `spirv-dis`, `spirv-as`, a C compiler, the Vulkan headers and RADV. It records only on a card whose PCI device ID is in Navi 21 to 24 or one of five RDNA 2 APUs, unless `--not-rdna2` marks the receipt otherwise. It reports a missing tool or card as `SKIP`.
 
 ## Instructions
 
-All seventeen the task named came out of ACO from plain GLSL, in every mode: `v_fmac_f32` (`fma`), `v_fma_f32` (`fma` with the addend used again, so it can't be overwritten), `v_fma_mix_f32` (`fma` of a widened f16), `v_fma_mixlo_f16` (`fma` rounded to f16), `v_pk_fmac_f16` (`fma` of `f16vec2`), `v_mul_f32`, `v_add_f32`, `v_sub_f32`, `v_min_f32`, `v_max_f32`, `v_rndne_f32` (`roundEven`), `v_trunc_f32`, `v_floor_f32`, `v_ceil_f32`, `v_cvt_f32_i32`, `v_cvt_i32_f32` and `v_cvt_u32_f32`.
+Recorded by both routes: `v_add_f32`, `v_sub_f32`, `v_mul_f32`, `v_fmac_f32`, `v_fma_f32`, `v_min_f32`, `v_max_f32`, `v_rndne_f32`, `v_trunc_f32`, `v_floor_f32`, `v_ceil_f32`, `v_cvt_f32_i32`, `v_cvt_i32_f32`, `v_cvt_u32_f32`, `v_fma_mix_f32` (S0 an f16), `v_fma_mixlo_f16` and `v_pk_fmac_f16`. ACO emits each of them from plain GLSL.
 
-## Float modes
+ROCm route only: `v_mul_legacy_f32`, `v_fmac_legacy_f32` and `v_fma_legacy_f32`. The gfx1030 assembler refuses `v_mac_f32`, `v_mad_f32`, `v_madak_f32`, `v_madmk_f32`, `v_mac_legacy_f32` and `v_mad_legacy_f32`, which are RDNA 1 instructions, so they were not run.
 
-| Mode | Execution modes added | What changed |
+## MODE bits that matter
+
+A bit matters if setting it changes any result. DX10 clamp (bit 8) changed nothing, since no instruction here clamps.
+
+| Instructions | Bits | Meaning |
 | --- | --- | --- |
-| `default` | none | f32 denormals flushed, f16 denormals kept |
-| `denorm-preserve` | `DenormPreserve` 32 and 16 | f32 denormals kept |
-| `denorm-flush` | `DenormFlushToZero` 32 and 16 | f16 denormals flushed too; f32 results as `default` |
-| `rte` | `RoundingModeRTE` 32 and 16 | nothing |
-| `signed-zero-inf-nan` | `SignedZeroInfNanPreserve` 32 and 16 | nothing |
+| add, sub, mul, fmac, fma, `v_mul_legacy_f32` | `0x233` | f32 rounding (1:0), f32 denormal sources kept (4), f32 denormal results kept (5), IEEE (9) |
+| min, max, floor, ceil | `0x210` | f32 denormal sources kept, IEEE |
+| rndne, trunc | `0x200` | IEEE only: a denormal rounds to a zero either way |
+| `v_cvt_f32_i32` | `0x003` | f32 rounding |
+| `v_cvt_i32_f32`, `v_cvt_u32_f32` | none | |
+| `v_fma_mix_f32` | `0x273` | as fma, and f16 denormal sources kept (6) |
+| `v_fma_mixlo_f16` | `0x09c` | f16 rounding (3:2), f32 denormal sources kept, f16 denormal results kept (7). Not IEEE: it always quiets |
+| `v_pk_fmac_f16` | `0x2cc` | f16 rounding, f16 denormal sources and results kept, IEEE |
+| `v_fmac_legacy_f32`, `v_fma_legacy_f32` | `0x203` | f32 rounding and IEEE. They flush every denormal whatever MODE says |
 
-## What matched and what did not
+The rounding field is nearest even, toward +∞, toward −∞, toward zero. Toward zero, an overflow stops at the largest finite value. Toward −∞, an exact zero sum is −0. The flush judges tininess after rounding, in the field's direction.
 
-[The test](../tests/test_native_rdna2_vulkan.py) compares every result with an exact IEEE-754 model, [`ieee_float.py`](../tools/native_rdna2/ieee_float.py): fractions rounded once, to nearest even, denormals kept. Where IEEE-754 leaves a choice open the model makes one, and states it: the first NaN source quieted, the positive quiet NaN for an invalid operation, IEEE 754-2019 `minimumNumber` and `maximumNumber`, and saturating float to integer conversion with NaN as 0.
+MODE `0xc0`, the translator's starting value, therefore means: nearest even, f32 denormals flushed in and out, f16 denormals kept, IEEE off. It reproduces RADV's default compute mode exactly, for every instruction both routes ran.
 
-Every result that disagrees is explained by five rules, and the test requires exactly these rules and the number of results each accounts for:
+## What IEEE (bit 9) changes
+
+- A NaN result is quieted, sign and payload kept. With IEEE off, a NaN source comes back as it is, signaling NaNs included.
+- `v_min_f32` and `v_max_f32` return a signaling NaN source, quieted, instead of the other operand. A quiet NaN is still ignored, and −0 is still below +0.
+- Invalid operations give `0xffc00000` either way, and `v_fma_mixlo_f16` quiets either way.
+- Signed zeros, rounding and denormals do not depend on it.
+
+## What matched IEEE-754 and what did not
+
+[`ieee_float.py`](../tools/native_rdna2/ieee_float.py) is an exact IEEE-754 model: fractions rounded once, denormals kept. Where IEEE-754 leaves a choice open it makes one and states it: the first NaN source quieted, the positive quiet NaN for an invalid operation, IEEE 754-2019 `minimumNumber` and `maximumNumber`, and saturating float to integer conversion with NaN as 0. [`rdna2_float.py`](../tools/native_rdna2/rdna2_float.py) adds MODE and five rules, and reproduces every result under every combination of the bits that matter: 329,728 comparisons, no mismatch. The tests recompute the hash of each combination's results from the model and require exactly these rules:
 
 | Rule | What the card does |
 | --- | --- |
-| flush | In a mode that flushes a width, its denormal sources read as zeros of their sign, and a result that is tiny after rounding (below the smallest normal once rounded with an unbounded exponent) becomes a zero of its sign |
-| nan-kept | A NaN source comes back as it is: signaling NaNs are not quieted. `v_fma_mixlo_f16` does quiet the NaN it converts to f16 |
+| flush | Where MODE flushes a width, its denormal sources read as zeros of their sign, and a result that is tiny after rounding (below the smallest normal once rounded with an unbounded exponent) becomes a zero of its sign |
+| nan-kept | With IEEE off, a NaN source comes back as it is: signaling NaNs are not quieted. `v_fma_mixlo_f16` quiets the NaN it converts to f16 |
 | invalid-negative | An invalid operation such as 0 × ∞ or ∞ − ∞ gives the negative quiet NaN, `0xffc00000`, or `0xfe00` in f16 |
 | invalid-first | 0 × ∞ in a multiply-add gives that NaN even when the addend is a NaN |
 | sub-negates | `v_sub_f32` negates its second source, NaN included, and adds |
 
-Results each rule explains, in the default mode and with denormals preserved (default / preserve), out of 1,024 lanes for f32 sources and 768 for f16:
+Results each rule explains under MODE `0xc0` and `0xf0` (the Vulkan default and denormals preserved), out of 1,024 lanes for f32 sources and 768 for f16:
 
 | Instruction | flush | nan-kept | invalid-negative | invalid-first | sub-negates |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -88,22 +104,28 @@ One result can need more than one rule. Examples, as sources, then the card's re
 - invalid-first: `v_fma_f32` −0 × −∞ + `0x7fc00000` gives `0xffc00000`, not the addend.
 - sub-negates: `v_sub_f32` 0 − `0x7fc00000` gives `0xffc00000`; 0 − `0x7f800001` gives `0xff800001`.
 
-Everything else matched the model bit for bit: every rounding of a finite result, every zero sign, the three conversions on all inputs, the f16 forms, and `v_min_f32` and `v_max_f32`, which ignore a NaN of either kind and order −0 below +0. The NaN results agree with MODE.IEEE clear, the setting the translator assumes; the driver's MODE value is not printed, so this is an inference.
+Everything else matched bit for bit: every rounding of a finite result in each direction, every zero sign, the three conversions on all inputs, the f16 forms, and `v_min_f32` and `v_max_f32`, which order −0 below +0.
+
+## The DX9 multiply forms
+
+`v_mul_legacy_f32` gives +0 when either source is a zero, whatever the other is, infinity and NaN included; it follows MODE otherwise. `v_fmac_legacy_f32` and `v_fma_legacy_f32` treat such a product as +0 too, round once, and flush every denormal whatever MODE says.
+
+Their gfx1030 encodings are those of RDNA 1's `v_mac_legacy_f32` (VOP2 opcode 6) and `v_mad_legacy_f32` (VOP3 opcode 0x140), which is how the translator's decoder names them. On this card those bits round once. The ALU check models them as rounding twice and accepts either; the 70 lanes where the two differ all gave the fused result. Whether the console's hardware fuses them is not known: recorded shaders also use `v_mad_f32` and `v_madak_f32`, which gfx1030 lacks, so its instruction set is not gfx1030's.
 
 ## The ALU check's models
 
-The [ALU check](../tools/check_basic_alu_gpu.py) judges the translated side with models of its own. On these results they reject 250 results in the default mode and none with denormals preserved. The test requires each rejection to be one the flush rule explains:
+The [ALU check](../tools/check_basic_alu_gpu.py) judges the translated side with its own models. Under MODE `0xc0` they reject 250 results of the instructions both routes share, and 207 of the DX9 forms; with denormals preserved they reject none of the shared ones. The tests require each rejection to be one of these:
 
-- `Float` lets a denormal *result* be flushed, but its models compute from the denormal *sources*. A mode that flushes sources gives `v_ceil_f32(0x00000001)` = +0, where the model wants 1.0. `v_floor_f32`, `v_mul_f32`, `v_add_f32`, `v_sub_f32` and the multiply-adds behave alike with a denormal f32 source.
+- `Float` lets a denormal *result* be flushed, but the models compute from the denormal *sources*. A mode that flushes sources gives `v_ceil_f32(0x00000001)` = +0, where the model wants 1.0. `v_floor_f32`, `v_mul_f32`, `v_add_f32`, `v_sub_f32`, the multiply-adds and `v_mul_legacy_f32` behave alike with a denormal f32 source.
 - `Float` lets a result flush only if IEEE-754 rounds it to a denormal, so it rejects the tie above that the card flushes.
-- The check's float edge values (`FLOAT_EDGE`) hold no f32 denormal and its random values lie between 2^-30 and 2^30, so it never feeds a denormal to these instructions and can't see either point.
+- `Float.matches` takes any NaN for an expected NaN and then ignores its `also` list. `separate` puts the twice-rounded result first, so for 2^127 × 2^127 − ∞ it wants the NaN of ∞ − ∞ and rejects the card's fused −∞, though the fused result is in `also`.
 
-They also accept more than the card does: any NaN for a NaN, either zero from `v_min_f32` and `v_max_f32`, and a multiply-add rounded twice (`multiply_add`), which the translator relies on because it writes `v_fma_f32` as HLSL `mad`.
+The check's float edge values (`FLOAT_EDGE`) hold no f32 denormal and its random values lie between 2^-30 and 2^30, so it never feeds a denormal to these instructions and can't see the first two points. The models also accept more than the card does: any NaN for a NaN, either zero from `v_min_f32` and `v_max_f32`, and a multiply-add rounded twice (`multiply_add`), which the translator relies on because it writes `v_fma_f32` as HLSL `mad`.
 
 ## Replaying the inputs on the translated side
 
-The ALU check draws its lanes inside `main()` from one generator shared by every dispatch, so the lanes depend on which instructions the translator accepts and on their order. It can't replay this receipt's lanes as it stands; that needs the lane generator split out, or a mode that reads lanes from the receipt.
+The ALU check draws its lanes inside `main()` from one generator shared by every dispatch, so the lanes depend on which instructions the translator accepts and on their order. It can't replay these lanes as it stands; that needs the lane generator split out, or a mode that reads lanes from a receipt.
 
 ## The float mode question
 
-The translator starts every program with MODE = `0xc0` ([`output.rs`](../tools/shader-compiler/src/hlsl/emitter/output.rs), where it declares `tb_fp_mode`): round to nearest even, f32 denormals flushed, f16 and f64 denormals kept, IEEE and DX10 clamp off. RADV's default compute mode matches that for f32 and f16 denormals, and the NaN results agree with IEEE off. Nothing in the repository measures the console's starting MODE. Both the default and denormal-preserving results are recorded, so either answer can be checked against them.
+The translator starts every program with MODE = `0xc0` ([`output.rs`](../tools/shader-compiler/src/hlsl/emitter/output.rs), where it declares `tb_fp_mode`). On this card that is exactly RADV's default compute mode. Nothing in the repository measures the console's starting MODE. The ROCm receipt holds the results under every combination of the bits that matter, so either answer can be checked against it.
