@@ -125,7 +125,7 @@ All are off by default. Capture variables write the game's data to disk, so don'
 
 ## Build and test tools
 
-`TUXBOX_XSHADER` selects the shader compiler for launcher preparation and `DXC` selects the DirectX Shader Compiler. `TUXBOX_XSHADER_COVERAGE` names a file to which the compiler appends the instructions of every program it emits; the [shader harness](SHADER_HARNESS.md) sets it for its GPU checks. `TUXBOX_BLESS_PROFILES`, `TUXBOX_ORACLE_*`, `TUXBOX_TEST_*` and the probe and replay variables in `tools/` belong to individual checks. `TUXBOX_PROVIDER`, `TUXBOX_SHADER_SESSION` and `TUXBOX_WINE_*` are internal; don't set them.
+`TUXBOX_XSHADER` selects the shader compiler for launcher preparation and `DXC` selects the DirectX Shader Compiler. A launch never builds the translator: it uses this binary when set, otherwise the one `bin/run-build.sh` built, and refuses with a message when there is none. `python build.py all` and `bin/run-build.sh` compile it from the sources. `TUXBOX_XSHADER_COVERAGE` names a file to which the compiler appends the instructions of every program it emits; the [shader harness](SHADER_HARNESS.md) sets it for its GPU checks. `TUXBOX_BLESS_PROFILES`, `TUXBOX_ORACLE_*`, `TUXBOX_TEST_*` and the probe and replay variables in `tools/` belong to individual checks. `TUXBOX_PROVIDER`, `TUXBOX_SHADER_SESSION` and `TUXBOX_WINE_*` are internal; don't set them.
 
 
 Cold shader requests that translate to identical HLSL and the same target
