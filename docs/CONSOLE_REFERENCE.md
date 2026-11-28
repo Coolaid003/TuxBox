@@ -117,21 +117,26 @@ Everything else matched bit for bit: every rounding of a finite result in each d
 
 `v_mul_legacy_f32` gives +0 when either source is a zero, whatever the other is, infinity and NaN included; it follows MODE otherwise. `v_fmac_legacy_f32` and `v_fma_legacy_f32` treat such a product as +0 too, round once, and flush every denormal whatever MODE says.
 
-Their gfx1030 encodings are those of RDNA 1's `v_mac_legacy_f32` (VOP2 opcode 6) and `v_mad_legacy_f32` (VOP3 opcode 0x140), which is how the translator's decoder names them. On this card those bits round once. The ALU check models them as rounding twice and accepts either; the 70 lanes where the two differ all gave the fused result. Whether the console's hardware fuses them is not known: recorded shaders also use `v_mad_f32` and `v_madak_f32`, which gfx1030 lacks, so its instruction set is not gfx1030's.
+Their gfx1030 encodings are those of RDNA 1's `v_mac_legacy_f32` (VOP2 opcode 6) and `v_mad_legacy_f32` (VOP3 opcode 0x140), which is how the translator's decoder names them. On this card those bits round once: the 70 lanes where once and twice differ all gave the fused result. The ALU check expects that and tolerates rounding twice. Whether the console's hardware fuses them is not known: recorded shaders also use `v_mad_f32` and `v_madak_f32`, which gfx1030 lacks, so its instruction set is not gfx1030's.
 
 ## The ALU check's models
 
-The [ALU check](../tools/check_basic_alu_gpu.py) judges the translated side with its own models. Under MODE `0xc0` they reject 250 results of the instructions both routes share, and 207 of the DX9 forms; with denormals preserved they reject none of the shared ones. The tests require each rejection to be one of these:
+The [ALU check](../tools/check_basic_alu_gpu.py) runs its programs under MODE `0xc0`, since they never write MODE, and expects the words [`rdna2_float.py`](../tools/native_rdna2/rdna2_float.py) gives under it for every instruction the native routes ran: the f32 add, subtract, multiply, min, max, roundings, conversions to integer and multiply-adds, `v_mul_legacy_f32`, and the MIX forms without CLAMP. `v_subrev_f32`, `v_fmaak_f32` and the MIX source selections are derived from them. The tests require these models to give every recorded MODE `0xc0` word exactly.
 
-- `Float` lets a denormal *result* be flushed, but the models compute from the denormal *sources*. A mode that flushes sources gives `v_ceil_f32(0x00000001)` = +0, where the model wants 1.0. `v_floor_f32`, `v_mul_f32`, `v_add_f32`, `v_sub_f32`, the multiply-adds and `v_mul_legacy_f32` behave alike with a denormal f32 source.
-- `Float` lets a result flush only if IEEE-754 rounds it to a denormal, so it rejects the tie above that the card flushes.
-- `Float.matches` takes any NaN for an expected NaN and then ignores its `also` list. `separate` puts the twice-rounded result first, so for 2^127 × 2^127 − ∞ it wants the NaN of ∞ − ∞ and rejects the card's fused −∞, though the fused result is in `also`.
+A translated result may differ from the reference only in a named way, which the receipt counts under `tolerated`:
 
-The check's float edge values (`FLOAT_EDGE`) hold no f32 denormal and its random values lie between 2^-30 and 2^30, so it never feeds a denormal to these instructions and can't see the first two points. The models also accept more than the card does: any NaN for a NaN, either zero from `v_min_f32` and `v_max_f32`, and a multiply-add rounded twice (`multiply_add`), which the translator relies on because it writes `v_fma_f32` as HLSL `mad`.
+| Name | Where | Why |
+| --- | --- | --- |
+| another NaN source | Any result the reference gives as a NaN | SPIR-V leaves which NaN operand comes back to the driver, and a compiler may swap the operands of a commutative operation. The RX 6700 XT gave `0x7fc00000 + 0xffc12345` = `0xffc12345` |
+| console rounding unknown | `v_mad_f32`, `v_mac_f32`, `v_madak_f32`, `v_madmk_f32`, `v_mad_legacy_f32`, `v_mac_legacy_f32` | RDNA 1 rounds these twice and this card's legacy encodings round once; [the console's](#the-dx9-multiply-forms) is not known |
+| unmeasured: a denormal source read as it is | Instructions the native routes did not run, such as `v_rcp_f32`, `v_med3_f32` and `v_cubesc_f32` | Their models take f32 sources flushed, as MODE says, or kept, until a native run decides |
 
-## Replaying the inputs on the translated side
+No other slack is left for these instructions: no other NaN, no zero of the other sign from `v_min_f32` and `v_max_f32`, no unfused `v_fma_f32`.
 
-The ALU check draws its lanes inside `main()` from one generator shared by every dispatch, so the lanes depend on which instructions the translator accepts and on their order. It can't replay these lanes as it stands; that needs the lane generator split out, or a mode that reads lanes from a receipt.
+Held to this, the translated side on the RX 6700 XT (RADV, Mesa 26.3.1) shows two translator faults. The check models each exactly and counts it under `tolerated` as a translator fault:
+
+- `v_fma_f32` rounded twice on 8 of 128 lanes. The translator writes the fused forms as HLSL `mad` ([`vector.rs`](../tools/shader-compiler/src/hlsl/emitter/vector.rs)), which DXC emits as `FMad` and dxil-spirv as `Fma` without `NoContraction`, so the driver may round the product first. It did where a `v_mul_f32` of the same sources shared the shader; `v_fmac_f32` in another shader was fused on every lane.
+- `v_mac_legacy_f32` is written as `v_mac_f32`'s `a * b + c`, without the DX9 rule, so ∞ × 0 + 1 gives `0xffc00000` and 0 × 1 + −0 gives −0, where the card gives 1 and +0. `v_mad_legacy_f32` keeps the rule.
 
 ## CLAMP and OMOD
 

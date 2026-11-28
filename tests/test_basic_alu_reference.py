@@ -1,7 +1,7 @@
 import unittest
 
-from tools.check_basic_alu_gpu import (COMPARES, FLOAT_COMPARES, FLOATS, OPERATIONS, SCALAR, Float,
-                                       chunks_of, count, fused, is_float, matches, results)
+from tools.check_basic_alu_gpu import (COMPARES, FLOAT_COMPARES, FLOATS, NAN_SOURCE, OPERATIONS, ROUNDED_ONCE, SCALAR,
+                                       Float, chunks_of, count, fused, is_float, matches, results)
 
 
 class AluReferenceTests(unittest.TestCase):
@@ -31,6 +31,26 @@ class AluReferenceTests(unittest.TestCase):
         self.assertTrue(Float(0x00000000, any_zero=True).matches(0x80000000))
         self.assertTrue(Float(0x3f800000, ulps=1).matches(0x3f800001))
         self.assertFalse(matches(0x3f800001, Float(0x3f800000)))
+
+    def test_floats_follow_the_native_reference_under_mode_0c0(self):
+        one, quiet = 0x3f800000, 0x7fc00000
+        # Denormal sources read as zeros, and -0 is below +0.
+        self.assertEqual(results("v_ceil_f32", [0x00000001, 0, 0])[0].bits, 0)
+        self.assertEqual(results("v_add_f32", [0x00000001, 0, 0])[0].bits, 0)
+        self.assertFalse(results("v_min_f32", [0, 0x80000000, 0])[0].matches(0))
+        # A signaling NaN comes back unquieted; another NaN source passes, by name.
+        self.assertEqual(results("v_add_f32", [0x7f800001, one, 0])[0].bits, 0x7f800001)
+        nan = results("v_add_f32", [quiet, 0xffc12345, 0])[0]
+        self.assertEqual((nan.bits, nan.reason(0xffc12345), nan.matches(0x7fc00001)), (quiet, NAN_SOURCE, False))
+        # One rounding: 2^127 * 2^127 - inf is -inf, not the NaN of inf - inf.
+        self.assertEqual(results("v_fma_f32", [0x7f000000, 0x7f000000, 0xff800000])[0].bits, 0xff800000)
+        # RDNA 1's v_mad_f32 rounds twice; the console's may round once.
+        mad = results("v_mad_f32", [0x3f800001, 0x3f800001, 0xbf800002])[0]
+        self.assertEqual((mad.bits, mad.reason(0x28800000)), (0, ROUNDED_ONCE))
+        # A model of an instruction the reference didn't run may see a denormal flushed or kept.
+        self.assertTrue(results("v_rcp_f32", [0x00400000, 0, 0])[0].matches(0x7f800000))
+        # A NaN expectation takes the alternatives it lists.
+        self.assertTrue(Float(quiet, also=(0xff800000,)).matches(0xff800000))
 
     def test_unordered_comparisons(self):
         quiet = 0x7fc00000

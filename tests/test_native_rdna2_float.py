@@ -17,7 +17,7 @@ from tools.native_rdna2 import ieee_float as ieee
 from tools.native_rdna2.check_float import OPS, START
 from tools.native_rdna2.rdna2_float import RULES, rdna2
 from tools.native_rdna2.vulkan_float import input_sets
-from tools.check_basic_alu_gpu import PACKED, matches, mix_f32, mix_to_half, results
+from tools.check_basic_alu_gpu import PACKED, ROUNDED_TWICE, Native, matches, mix_f32, mix_to_half, results
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ROOT / "evidence/native-rdna2-float.json"
@@ -39,13 +39,6 @@ VULKAN_MODES = {"default": 0xc0, "denorm-preserve": 0xf0, "denorm-flush": 0x00, 
                 "signed-zero-inf-nan": 0xc0}
 # Results under MODE 0xc0 each rule is needed for, beyond the exact IEEE-754 model.
 EXPECTED = {"flush": 592, "invalid-first": 43, "invalid-negative": 131, "nan-kept": 1329, "sub-negates": 97}
-# Results under MODE 0xc0 that check_basic_alu_gpu.py's models reject. The flush rule explains each,
-# except two: the fused 2^127 * 2^127 - inf is -inf, and `separate` expects the unfused NaN first.
-# Float.matches takes any NaN for a NaN but then ignores its `also`, where the fused result is.
-ALU_CHECK_REJECTS = {"v_add_f32": 20, "v_sub_f32": 20, "v_mul_f32": 70, "v_fmac_f32": 21, "v_fma_f32": 21,
-                     "v_floor_f32": 28, "v_ceil_f32": 57, "v_fma_mix_f32": 6, "v_fma_mixlo_f16": 7,
-                     "v_mul_legacy_f32": 119, "v_fmac_legacy_f32": 9, "v_fma_legacy_f32": 9}
-NAN_FIRST = {(name, (0x7f000000, 0x7f000000, 0xff800000)) for name in ("v_fmac_legacy_f32", "v_fma_legacy_f32")}
 # Opcodes the gfx1030 assembler names differently: the console's v_mac_legacy_f32 and
 # v_mad_legacy_f32 encodings are gfx1030's v_fmac_legacy_f32 and v_fma_legacy_f32.
 ALU_CHECK_NAMES = {"v_fmac_legacy_f32": "v_mac_legacy_f32", "v_fma_legacy_f32": "v_mad_legacy_f32"}
@@ -119,28 +112,27 @@ class NativeRdna2FloatTests(unittest.TestCase):
         self.assertEqual(dict(counts), EXPECTED)
 
     def test_alu_check_models_under_mode_0c0(self):
-        rejected = Counter()
+        # The ALU check's programs run under MODE 0xc0, and its models expect the card's
+        # words exactly, without the tolerances it allows a host.
+        rejected, tolerated = Counter(), Counter()
         for name, words in self.start.items():
             for lane, got in zip(SETS[OPS[name]], words):
-                if not matches(got, repo_model(name, lane)):
-                    rejected[name] += 1
-                    if (name, lane) in NAN_FIRST:
-                        continue
-                    # Each other rejection is a result the flush rule changes.
-                    without = tuple(r for r in RULES if r != "flush")
-                    self.assertNotEqual(rdna2(name, *lane, START, without), got, (name, lane))
-        self.assertEqual(dict(rejected), ALU_CHECK_REJECTS)
+                want = repo_model(name, lane)
+                rejected[name] += not matches(got, want)
+                tolerated[name] += bool(isinstance(want, Native) and want.reason(got))
+        self.assertEqual(+rejected, Counter())
+        self.assertEqual(+tolerated, Counter())
 
     def test_legacy_multiply_adds_round_once(self):
-        # The ALU check models these encodings as an RDNA 1 multiply-add, rounded twice.
+        # The ALU check expects these encodings to round once, as here, and tolerates
+        # RDNA 1's rounding twice, which the console may keep.
         for name in ALU_CHECK_NAMES:
-            fused, twice = Counter(), 0
+            twice = Counter()
             for lane, got in zip(SETS["f32"], self.start[name]):
                 want = repo_model(name, lane)
-                if want.also and want.bits != want.also[0]:
-                    fused[got == want.also[0]] += 1
-                    twice += got == want.bits
-            self.assertEqual((dict(fused), twice), ({True: 70}, 0), name)
+                self.assertEqual(got, want.bits, (name, lane))
+                twice.update(reason for reason, _ in want.tolerances)
+            self.assertEqual(twice[ROUNDED_TWICE], 70, name)
 
     def test_mode_fields_by_hand(self):
         one, tiny, snan = 0x3f800000, 0x00000001, 0x7f800001

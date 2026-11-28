@@ -17,7 +17,7 @@ import unittest
 from tools.native_rdna2 import ieee_float as ieee
 from tools.native_rdna2.rdna2_float import ARITY, FUSED, RULES, rdna2
 from tools.native_rdna2.vulkan_float import MODES, TABLE
-from tools.check_basic_alu_gpu import PACKED, matches, mix_f32, mix_to_half, results
+from tools.check_basic_alu_gpu import PACKED, Native, matches, mix_f32, mix_to_half, results
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ROOT / "evidence/native-rdna2-vulkan-float.json"
@@ -33,8 +33,9 @@ EXPECTED = {
     "denorm-preserve": {"invalid-first": 7, "invalid-negative": 77, "nan-kept": 1341, "sub-negates": 97},
     "denorm-flush": {"flush": 905, "invalid-first": 56, "invalid-negative": 191, "nan-kept": 1323, "sub-negates": 97},
 }
-# Results check_basic_alu_gpu.py's models reject, by mode. The flush rule explains each.
-ALU_CHECK_REJECTS = {"default": 250, "denorm-flush": 552, "rte": 250, "signed-zero-inf-nan": 250}
+# Results check_basic_alu_gpu.py's models reject, by mode. They follow MODE 0xc0, which is the
+# default mode, so they reject only the results the other two modes' denormal handling changes.
+ALU_CHECK_REJECTS = {"denorm-preserve": 592, "denorm-flush": 309}
 
 
 def lanes(receipt, name):
@@ -91,10 +92,15 @@ def repo_model(name, lane):
     return results(name, list(lane))[0]
 
 
+def accepted(got, want):
+    """Whether the ALU check's model gives the card's word itself, without the tolerances it allows a host."""
+    return got == want.bits if isinstance(want, Native) else matches(got, want)
+
+
 def rejections(receipt):
     """(instruction, mode, lane, card's words) that the ALU check's models reject."""
     return [(name, mode, lane, got) for name in TABLE for lane, outputs in lanes(receipt, name)
-            for mode, got in outputs.items() if not matches(got[0], repo_model(name, lane))]
+            for mode, got in outputs.items() if not accepted(got[0], repo_model(name, lane))]
 
 
 class NativeRdna2VulkanTests(unittest.TestCase):
@@ -128,8 +134,9 @@ class NativeRdna2VulkanTests(unittest.TestCase):
     def test_alu_check_models_reject_only_flushed_denormals(self):
         rejected = rejections(self.receipt)
         self.assertEqual(dict(Counter(mode for _, mode, _, _ in rejected)), ALU_CHECK_REJECTS)
+        # Each is a result where that mode's denormal handling departs from the default's.
         unexplained = [(name, mode, lane) for name, mode, lane, got in rejected
-                       if "flush" not in responsible(name, mode, lane, got)]
+                       if card(name, "default", lane)[0] == got[0]]
         self.assertEqual(unexplained, [])
 
     def test_rules_by_hand(self):
