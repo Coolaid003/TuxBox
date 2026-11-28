@@ -227,6 +227,9 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
     let probe = radiance_probe::identify(ex);
     let probe_trace = probe.is_some() || scarlett_walk.is_some();
     if let Some(probe) = probe { radiance_probe::prepare(probe, &mut insns); }
+    // Other BVH64 walks are lowered by their structure; recognised programs
+    // above keep their own lowering.
+    let rays = if probe_trace { ray_query::Prepared::default() } else { ray_query::prepare(ex, &mut insns) };
     // Slot 80 explicitly selects a wave width. Only opt in straight-line
     // loads, stores and lane-local arithmetic with ordinary operands.
     let portable_compute_group = (ex.stage == Stage::Compute && insns.iter().all(|ins| {
@@ -376,6 +379,9 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
         }
     } }
     let mut em = Emitter::new(ex, insns);
+    em.ray_queries = rays.queries;
+    em.ray_query_captures = rays.captures;
+    em.ray_query_attrs = rays.attrs;
     if let Some(mode) = election {
         if compute_group(ex).into_iter().product::<u32>() <= 32 || em.insns.iter().any(|i| matches!(i.mnemonic.as_str(), "tb_first_exec_lane" | "s_ff1_i32_b64") && i.src == [Opnd::ExecLo]) {
             em.exec_snapshots = exec_snapshot::analyze(&em.insns, mode);
@@ -749,7 +755,7 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
             hlsl.insert_str(0, &page_waves::declarations(compute_group(ex), branchless));
         }
     }
-    if scarlett_walk.is_some() { let d = scarlett_rays::declarations(&hlsl); hlsl.insert_str(0, &d); }
+    if scarlett_walk.is_some() || !em.ray_queries.is_empty() { let d = scarlett_rays::declarations(&hlsl); hlsl.insert_str(0, &d); }
     if let Some(probe) = probe {
         hlsl.insert_str(0, radiance_probe::DECLARATIONS);
         if matches!(probe, radiance_probe::Probe::ReflectionFar | radiance_probe::Probe::Reflection | radiance_probe::Probe::ScreenGather | radiance_probe::Probe::ScreenGatherFar) { hlsl.insert_str(0, "#define TB_SCREEN_GATHER 1\n"); }
@@ -783,7 +789,7 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
         "cs_6_6"
     } else if em.uses_heap_sampler || em.resource_heap_base.is_some() || em.pixel_heap || em.straight_pixel_quad.is_some() {
         "ps_6_6"
-    } else if probe_trace || em.mask_ballots.is_some() {
+    } else if probe_trace || em.mask_ballots.is_some() || !em.ray_queries.is_empty() {
         "cs_6_5"
     } else if is_ps && !em.uav.is_empty() {
         "ps_5_1"

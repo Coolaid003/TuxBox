@@ -97,6 +97,23 @@ impl<'a> Emitter<'a> {
                         written.insert(d);
                     }
                 }
+                Enc::Sop2 if ins.mnemonic == "s_and_b32" && self.ray_query_captures.contains_key(&ins.offset) => {
+                    // The masked address of a scene descriptor a native query replaced.
+                    for (scene, query) in self.ray_query_captures[&ins.offset].clone() {
+                        let candidates = self.desc_candidates(sym.get(&(scene as u16))).ok_or_else(|| {
+                            format!("ray query at {query:#x}: s{scene} is not a scene descriptor ({:?})", sym.get(&(scene as u16)))
+                        })?;
+                        let [(table, offset)] = candidates[..] else {
+                            return Err(format!("ray query at {query:#x}: the scene is one of several descriptors"));
+                        };
+                        let index = ray_query::resolve_scene(self, table, offset, query)?;
+                        self.ray_query_scenes.insert(query, index);
+                    }
+                    if let Some(d) = ins.dst.first().and_then(sg) {
+                        sym.remove(&d);
+                        written.insert(d);
+                    }
+                }
                 Enc::Sop2 if matches!(ins.mnemonic.as_str(), "s_xor_b32" | "s_or_b32" | "s_and_b32")
                     && ins.src.len() == 2 && ins.src.iter().any(|o| matches!(o, Opnd::ConstInt(_) | Opnd::Literal(_)))
                     && ins.src.iter().any(|o| matches!(sg(o).and_then(|s| sym.get(&s)), Some(Sym::HeapOffset | Sym::HeapSamplerOffset))) =>

@@ -44,6 +44,12 @@ impl<'a> Emitter<'a> {
         if m == scarlett_rays::MNEMONIC {
             return scarlett_rays::emit(self, ins);
         }
+        if m == ray_query::MNEMONIC {
+            return ray_query::emit(self, ins);
+        }
+        if m == ray_query::ATTR_MNEMONIC {
+            return ray_query::emit_attr(self, ins);
+        }
         if m == "tb_radiance_query" {
             radiance_probe::emit(self, ins);
             return Ok(());
