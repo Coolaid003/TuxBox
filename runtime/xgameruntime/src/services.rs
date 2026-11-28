@@ -46,9 +46,32 @@ struct Operation {
     status: i32,
     size: usize,
     payload: Payload,
+    run_only: bool,
 }
 
 static OPERATIONS: LazyLock<Mutex<HashMap<usize, Operation>>> = LazyLock::new(Default::default);
+static COMPLETED_RUN_KEYS: LazyLock<Mutex<std::collections::VecDeque<usize>>> = LazyLock::new(Default::default);
+const MAX_COMPLETED_RUN_KEYS: usize = 4096;
+
+fn record_completed_run(key: usize) {
+    let mut q = COMPLETED_RUN_KEYS.lock().unwrap_or_else(|e| e.into_inner());
+    q.push_back(key);
+    let mut evicted = Vec::new();
+    while q.len() > MAX_COMPLETED_RUN_KEYS {
+        if let Some(old) = q.pop_front() {
+            evicted.push(old);
+        }
+    }
+    drop(q);
+    if !evicted.is_empty() {
+        let mut ops = OPERATIONS.lock().unwrap_or_else(|e| e.into_inner());
+        for old in evicted {
+            if ops.get(&old).is_some_and(|o| o.run_only && o.status != E_PENDING) {
+                ops.remove(&old);
+            }
+        }
+    }
+}
 
 type Completion = unsafe extern "system" fn(*mut c_void);
 
@@ -66,10 +89,16 @@ pub(super) unsafe fn complete(block: *mut c_void, status: i32, size: usize, payl
     if block.is_null() {
         return INVALID;
     }
-    OPERATIONS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(block as usize, Operation { status, size, payload });
+    let key = block as usize;
+    let run_only = {
+        let mut ops = OPERATIONS.lock().unwrap_or_else(|e| e.into_inner());
+        let was_run_only = ops.get(&key).is_some_and(|o| o.run_only);
+        ops.insert(key, Operation { status, size, payload, run_only: was_run_only });
+        was_run_only
+    };
+    if run_only {
+        record_completed_run(key);
+    }
     // SAFETY: a nonnull XAsyncBlock begins with its queue handle.
     let queue = unsafe { block.cast::<usize>().read() };
     if unsafe { queue::submit_completion(queue, block, deliver) } != OK {
@@ -87,6 +116,11 @@ pub(super) unsafe extern "system" fn async_run(_: &Object, block: *mut c_void, w
         return INVALID;
     }
     type Work = unsafe extern "system" fn(*mut c_void) -> i32;
+    unsafe fn drop_run_record(ptr: usize) {
+        if ptr != 0 {
+            unsafe { drop(Box::from_raw(ptr as *mut (usize, usize))) };
+        }
+    }
     unsafe extern "system" fn run(record: *mut c_void, _canceled: bool) {
         // SAFETY: allocated below and consumed exactly once.
         let record = unsafe { Box::from_raw(record.cast::<(usize, usize)>()) };
@@ -96,10 +130,12 @@ pub(super) unsafe extern "system" fn async_run(_: &Object, block: *mut c_void, w
         unsafe { complete(block, status, 0, Payload::Empty) };
     }
     OPERATIONS.lock().unwrap_or_else(|e| e.into_inner())
-        .insert(block as usize, Operation { status: E_PENDING, size: 0, payload: Payload::Empty });
+        .insert(block as usize, Operation { status: E_PENDING, size: 0, payload: Payload::Empty, run_only: true });
     let queue = unsafe { block.cast::<usize>().read() };
     let record = Box::into_raw(Box::new((block as usize, work as usize)));
-    let status = unsafe { queue::submit_port(queue, 0, record.cast(), run, std::time::Duration::ZERO) };
+    let status = unsafe {
+        queue::submit_port(queue, 0, record.cast(), run, std::time::Duration::ZERO, Some(drop_run_record))
+    };
     if status != OK {
         unsafe { drop(Box::from_raw(record)) };
         OPERATIONS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(block as usize));
@@ -136,14 +172,23 @@ pub(super) unsafe extern "system" fn async_result_size(_: &Object, block: *mut c
 }
 
 /// XAsyncCancel (threading slot 5). Every operation here completes at once.
-pub(super) extern "system" fn async_cancel(_: &Object, _block: *mut c_void) {}
+pub(super) extern "system" fn async_cancel(_: &Object, block: *mut c_void) {
+    if !block.is_null() {
+        OPERATIONS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(block as usize));
+        super::save::cancel(block);
+    }
+}
 
 pub(super) fn take(block: *mut c_void) -> Result<Payload, i32> {
     let mut operations = OPERATIONS.lock().unwrap_or_else(|e| e.into_inner());
     match operations.get(&(block as usize)) {
         None => Err(INVALID),
         Some(operation) if operation.status == E_PENDING => Err(E_PENDING),
-        Some(operation) if operation.status < 0 => Err(operation.status),
+        Some(operation) if operation.status < 0 => {
+            let status = operation.status;
+            operations.remove(&(block as usize));
+            Err(status)
+        }
         Some(_) => Ok(operations.remove(&(block as usize)).map(|o| o.payload).ok_or(INVALID)?),
     }
 }
@@ -319,17 +364,35 @@ pub(super) unsafe extern "system" fn package_create_monitor(
 }
 /// XPackageCloseInstallationMonitorHandle.
 pub(super) extern "system" fn package_close_monitor(_: &Object, _monitor: *const u8) { super::report(format_args!("called package_close_monitor")); }
-/// XPackageGetInstallationProgress: { installedBytes, totalBytes: u64;
+#[repr(C)]
+struct PackageInstallationProgress {
+    total_bytes: u64,
+    installed_bytes: u64,
+    launch_bytes: u64,
+    launchable: bool,
+    completed: bool,
+}
+const _: () = assert!(
+    size_of::<PackageInstallationProgress>() == 32
+        && core::mem::offset_of!(PackageInstallationProgress, launch_bytes) == 16
+        && core::mem::offset_of!(PackageInstallationProgress, launchable) == 24
+        && core::mem::offset_of!(PackageInstallationProgress, completed) == 25
+);
+
+/// XPackageGetInstallationProgress: { totalBytes, installedBytes, launchBytes: u64;
 /// launchable, completed: bool }.
 pub(super) unsafe extern "system" fn package_progress(_: &Object, _monitor: *const u8, out: *mut u8) {
     super::report(format_args!("called package_progress"));
     if out.is_null() { return; }
     unsafe {
-        out.write_bytes(0, 24);
-        out.cast::<u64>().write_unaligned(1);
-        out.add(8).cast::<u64>().write_unaligned(1);
-        out.add(16).write(1);
-        out.add(17).write(1);
+        out.write_bytes(0, size_of::<PackageInstallationProgress>());
+        out.cast::<PackageInstallationProgress>().write_unaligned(PackageInstallationProgress {
+            total_bytes: 1,
+            installed_bytes: 1,
+            launch_bytes: 1,
+            launchable: true,
+            completed: true,
+        });
     }
 }
 /// XPackageRegisterInstallationProgressChanged(monitor, context, callback, token):
@@ -348,12 +411,25 @@ pub(super) unsafe extern "system" fn package_register_progress(
         unsafe { callback(record.1 as *mut c_void, record.2 as *const u8) };
         super::report(format_args!("installation progress callback returned"));
     }
+    unsafe fn drop_progress_record(ptr: usize) {
+        if ptr != 0 {
+            unsafe { drop(Box::from_raw(ptr as *mut (usize, usize, usize))) };
+        }
+    }
     unsafe { token.write(next_token()) };
     let record = Box::into_raw(Box::new((callback as usize, context as usize, monitor as usize)));
     // Deliver after the title has recorded this registration's token.
     let queue = MONITOR_QUEUE.load(std::sync::atomic::Ordering::Relaxed);
     super::report(format_args!("installation progress queued on queue {queue:#x}"));
-    if unsafe { queue::submit_completion_after(queue, record.cast(), notify, std::time::Duration::from_millis(100)) } != OK {
+    if unsafe {
+        queue::submit_completion_after(
+            queue,
+            record.cast(),
+            notify,
+            std::time::Duration::from_millis(100),
+            Some(drop_progress_record),
+        )
+    } != OK {
         unsafe { drop(Box::from_raw(record)) };
     }
     OK
@@ -370,16 +446,24 @@ pub(super) extern "system" fn package_enumerate(
     OK
 }
 
+fn gamertag_bytes(component: u32) -> Option<&'static [u8]> {
+    match component {
+        0 | 1 | 3 => Some(b"TuxBox\0"),
+        2 => Some(b"\0"),
+        _ => None,
+    }
+}
+
 /// XUserGetGamertag(user, component, size, buffer, used) on interface cef4fac0.
 pub(super) unsafe extern "system" fn user_gamertag(
-    _: &Object, user: *mut c_void, _component: u32, size: usize, buffer: *mut u8, used: *mut usize,
+    _: &Object, user: *mut c_void, component: u32, size: usize, buffer: *mut u8, used: *mut usize,
 ) -> i32 {
-    const NAME: &[u8] = b"TuxBox\0";
     if !is_user(user) { return INVALID; }
-    if !used.is_null() { unsafe { used.write(NAME.len()) } };
+    let Some(name) = gamertag_bytes(component) else { return INVALID; };
+    if !used.is_null() { unsafe { used.write(name.len()) } };
     if buffer.is_null() { return POINTER; }
-    if size < NAME.len() { return INSUFFICIENT_BUFFER; }
-    unsafe { core::ptr::copy_nonoverlapping(NAME.as_ptr(), buffer, NAME.len()) };
+    if size < name.len() { return INSUFFICIENT_BUFFER; }
+    unsafe { core::ptr::copy_nonoverlapping(name.as_ptr(), buffer, name.len()) };
     OK
 }
 
@@ -430,6 +514,22 @@ fn storage_path() -> String {
     path
 }
 
+#[repr(C)]
+struct PersistentLocalStorageSpaceInfo {
+    available_free_bytes: u64,
+    total_free_bytes: u64,
+    used_bytes: u64,
+    total_bytes: u64,
+}
+const _: () = assert!(size_of::<PersistentLocalStorageSpaceInfo>() == 32);
+
+/// XPersistentLocalStorageGetPathSize(size*).
+pub(super) unsafe extern "system" fn storage_get_path_size(_: &Object, out: *mut usize) -> i32 {
+    if out.is_null() { return POINTER; }
+    unsafe { out.write(storage_path().len() + 1) };
+    OK
+}
+
 /// XPersistentLocalStorageGetPath(size, buffer, used).
 pub(super) unsafe extern "system" fn storage_get_path(_: &Object, size: usize, buffer: *mut u8, used: *mut usize) -> i32 {
     let path = storage_path();
@@ -442,6 +542,21 @@ pub(super) unsafe extern "system" fn storage_get_path(_: &Object, size: usize, b
         buffer.add(path.len()).write(0);
     }
     super::report(format_args!("persistent local storage at {path}"));
+    OK
+}
+
+/// XPersistentLocalStorageGetSpaceInfo(spaceInfo*).
+pub(super) unsafe extern "system" fn storage_get_space_info(_: &Object, out: *mut u8) -> i32 {
+    if out.is_null() { return POINTER; }
+    const TOTAL: u64 = 1 << 30;
+    unsafe {
+        out.cast::<PersistentLocalStorageSpaceInfo>().write_unaligned(PersistentLocalStorageSpaceInfo {
+            available_free_bytes: TOTAL,
+            total_free_bytes: TOTAL,
+            used_bytes: 0,
+            total_bytes: TOTAL,
+        });
+    }
     OK
 }
 
@@ -466,9 +581,15 @@ pub(super) unsafe extern "system" fn network_register(
     if !token.is_null() { unsafe { token.write(next_token()) } };
     OK
 }
+pub(super) extern "system" fn network_unregister(_: &Object, _token: u64, _wait: bool) -> bool {
+    true
+}
 
 /// XDisplayTryEnableHdrMode: XDisplayHdrModeResult::Disabled (2).
-pub(super) extern "system" fn display_try_hdr(_: &Object, _preference: u32, _info: *mut c_void) -> u32 {
+pub(super) unsafe extern "system" fn display_try_hdr(_: &Object, _preference: u32, info: *mut c_void) -> u32 {
+    if !info.is_null() {
+        unsafe { info.cast::<u8>().write_bytes(0, 12) };
+    }
     2
 }
 
@@ -515,3 +636,7 @@ pub(super) unsafe extern "system" fn save_initialize_result(_: &Object, block: *
     }
 }
 pub(super) extern "system" fn save_close_provider(_: &Object, _provider: *const u8) {}
+
+#[cfg(test)]
+#[path = "tests/services.rs"]
+mod tests;
