@@ -113,6 +113,53 @@ fn full_interpolant_after_an_unused_input_keeps_its_exported_slot() {
 }
 
 #[test]
+fn hardware_parameter_table_places_split_half_elements() {
+    // As in ProjectScarlett's PS_MirrorPedTextured programs: TEXCOORD8, declared after
+    // TEXCOORD3, takes the last channel of the first half-float parameter, and the hardware
+    // keeps an unread float4 and the clip distance. No layout of whole registers explains it.
+    let mut ex = pixel_wave_test_extract();
+    let sig = |name: &str, sysval, comp_type, register, mask, rw_mask| crate::meta::SigElement {
+        name: name.into(), index: 0, sysval, comp_type, register, mask, rw_mask,
+    };
+    ex.input_sig = vec![
+        sig("TEXCOORD0", 0, 6, 0, 0x3, 0x3), sig("TEXCOORD8", 0, 6, 0, 0xc, 0),
+        sig("TEXCOORD1", 0, 6, 1, 0xf, 0x8), sig("TEXCOORD2", 0, 3, 2, 0xf, 0),
+        sig("TEXCOORD3", 0, 6, 3, 0x7, 0x7), sig("SV_ClipDistance", 2, 3, 4, 0xf, 0),
+    ];
+    ex.output_sig = vec![sig("SV_Target", 64, 1, 0, 1, 1)];
+    ex.half_inputs = vec![(0, 0x3), (1, 0xf), (3, 0x7), (0, 0xc)];
+    ex.fssm = vec![0; 0x23c];
+    ex.fssm[..8].copy_from_slice(b"FSSM\x01\x01\0\0");
+    ex.fssm[0x238] = 4;
+    // Kind, first register, parameter, last byte 0x1a for half floats.
+    for (n, record) in [[6, 0, 3, 0, 0, 0, 0, 0x1a], [6, 2, 15, 1, 0, 0, 1, 2], [6, 3, 3, 2, 0, 3, 2, 0x1a], [7, 4, 15, 3, 0, 0, 3, 2]]
+        .into_iter().enumerate()
+    {
+        ex.fssm[0x138 + n * 8..0x140 + n * 8].copy_from_slice(&record);
+    }
+    let words = [
+        0xd742_0010u32, 0x0002_0180, // v_interp_p1ll_f16 v16, v0, attr0.z high
+        0xd742_0011, 0x0002_0002, // v_interp_p1ll_f16 v17, v0, attr2.x
+        0xf800_0801, 0, // exp mrt0 v0, off, off, off done
+        0xbf81_0000, // s_endpgm
+    ];
+    ex.isa = words.into_iter().flat_map(u32::to_le_bytes).collect();
+    let insns = crate::rdna2::disassemble(&ex.isa);
+    let layout = params::inputs(&ex, &insns);
+    assert_eq!(layout.len(), 4);
+    // attr0.z high is TEXCOORD1.w, the component the program declares it reads, not TEXCOORD1.y.
+    assert_eq!(layout[0].component(2, true), Some((1, 3)));
+    assert_eq!(layout[0].component(3, false), Some((0, 2)));
+    assert_eq!(layout[1], params::Param::Full(2));
+    assert_eq!(layout[2].component(0, false), Some((3, 0)));
+    assert_eq!(layout[3], params::Param::Full(4));
+    let hlsl = super::translate(&ex).map(|out| out.hlsl).unwrap();
+    for read in ["v16 = asuint(i.i2.w);", "v17 = asuint(i.i4.x);"] {
+        assert!(hlsl.contains(read), "{read}: {hlsl}");
+    }
+}
+
+#[test]
 fn vector_add_sub_can_discard_the_carry_destination() {
     use super::float64::tests::translate;
 
@@ -467,6 +514,7 @@ fn pixel_heap_base_accepts_rooted_resource_heap_without_heap_map() {
         psv_threads: None,
         flat_inputs: Vec::new(),
         flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
         isa_preamble: [0, 64, 1, 1],
         has_input_sig: false,
         has_output_sig: false,
@@ -504,6 +552,7 @@ fn pixel_wave_test_extract() -> ShaderExtract {
         psv_threads: None,
         flat_inputs: Vec::new(),
         flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
         isa_preamble: [0, 64, 1, 1],
         has_input_sig: false,
         has_output_sig: false,
@@ -577,6 +626,7 @@ fn dpp16_quad_exchange_in_loop_allowed_only_for_pixel_wave_quad_ops() {
         psv_threads: None,
         flat_inputs: Vec::new(),
         flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
         isa_preamble: [0, 64, 1, 1],
         has_input_sig: false,
         has_output_sig: false,

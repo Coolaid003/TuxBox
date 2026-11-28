@@ -109,7 +109,7 @@ mod hair_visibility_indirect;
 mod packed_root;
 mod mesh_bindings;
 mod params;
-pub(crate) use params::flat_registers;
+pub(crate) use params::{flat_registers, half_inputs};
 use params::Param;
 mod light_grid;
 mod lone_lane;

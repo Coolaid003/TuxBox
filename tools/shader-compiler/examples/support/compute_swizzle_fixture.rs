@@ -69,7 +69,7 @@ pub fn shader_loop_exit_guard(offset: u32) -> ShaderExtract {
 
 fn build(words: Vec<u32>, preamble: [u32; 4]) -> ShaderExtract {
     let isa: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(),
+    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
         stage: Stage::Compute,
         shader_model: (6, 0),
         required_features: None,

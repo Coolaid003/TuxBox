@@ -21,6 +21,7 @@ fn extract(entry: &str, isa: Vec<u8>, resources: Vec<PsvResource>) -> ShaderExtr
         psv_threads: Some([32, 1, 1]),
         flat_inputs: Vec::new(),
         flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
         isa_preamble: [0, 32, 1, 1],
         has_input_sig: false,
         has_output_sig: false,

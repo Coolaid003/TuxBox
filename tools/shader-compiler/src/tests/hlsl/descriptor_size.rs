@@ -18,7 +18,7 @@ const IMAGE: [u32; 2] = [0xf0000f08, 0x00020004]; // image_load v[0:3], v[4:5], 
 /// A rooted compute program with no parameters yet.
 fn extract(words: &[u32]) -> ShaderExtract {
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(),
+    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
         stage: Stage::Compute, shader_model: (6, 0), required_features: None,
         bitcode_stripped: true, fspx_config: None, ps09_pixel_inputs: None,
         fssm: Vec::new(), entry: Some("main".into()), isa_data: isa.clone(),

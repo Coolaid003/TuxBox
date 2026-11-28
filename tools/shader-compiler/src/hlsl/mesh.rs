@@ -1099,6 +1099,7 @@ pub(super) fn heap_extract(rows: &[[u32; 5]], flags: u32, isa: &[u8]) -> crate::
         psv_threads: None,
         flat_inputs: Vec::new(),
         flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
         input_sig: Vec::new(),
         output_sig: Vec::new(),
         primitive_sig: Vec::new(),

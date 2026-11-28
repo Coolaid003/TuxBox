@@ -19,6 +19,7 @@ fn shader(group: [u32; 3], words: &[u32]) -> ShaderExtract {
         psv_threads: Some(group),
         flat_inputs: Vec::new(),
         flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
         isa_preamble: [0, group[0], group[1], group[2]],
         has_input_sig: false,
         has_output_sig: false,

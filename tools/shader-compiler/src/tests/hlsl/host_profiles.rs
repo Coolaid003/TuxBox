@@ -13,7 +13,7 @@ const RECORD: &str = include_str!("host_profiles.txt");
 fn program(threads: u32, words: &[u32]) -> ShaderExtract {
     let isa: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     ShaderExtract {
-        flat_inputs: Vec::new(), flat_outputs: Vec::new(), stage: Stage::Compute, shader_model: (6, 0),
+        flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(), stage: Stage::Compute, shader_model: (6, 0),
         required_features: None, bitcode_stripped: true, fspx_config: None, ps09_pixel_inputs: None,
         fssm: Vec::new(), entry: Some("main".into()), isa_data: isa.clone(), isa, isa_offset_in_fssm: 0,
         psv_threads: None, isa_preamble: [0, threads, 1, 1], has_input_sig: false, has_output_sig: false,

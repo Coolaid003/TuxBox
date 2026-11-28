@@ -22,7 +22,7 @@ pub(super) fn fssm_rows(rows: &[[u32; 5]]) -> Vec<u8> {
 }
 
 pub(super) fn heap_extract(isa: &[u8]) -> ShaderExtract {
-    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(),
+    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
         stage: Stage::Compute,
         shader_model: (6, 6),
         required_features: Some(1 << 25),
