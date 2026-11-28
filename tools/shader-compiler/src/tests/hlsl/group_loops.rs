@@ -127,3 +127,16 @@ fn a_mesh_loop_without_a_rendezvous_keeps_each_lane_s_own_exit() {
     // Leaving early skips no barrier, so the loop has the iteration guard.
     assert!(hlsl.contains("} while (tb_c27 && ++tb_guard < 65536u);"), "{hlsl}");
 }
+
+#[test]
+fn a_mesh_loop_around_a_min_waterfall_reads_each_lane_s_own_index() {
+    // The waterfall loop after the launch sequence, before any branch of loop-67.
+    let mut words = LOOP_67[..10].to_vec();
+    words.extend(crate::hlsl::mesh_min_waterfall::tests::WATERFALL);
+    words.extend(&LOOP_67[10..]);
+    let hlsl = translate(&mesh(&words)).unwrap().hlsl;
+    // s52 is this lane's own current index, and the lane leaves at the end of its list.
+    assert!(hlsl.contains("s52 = v40;"), "{hlsl}");
+    assert!(hlsl.contains("scc = (s52 == 0xffffffffu) ? 1u : 0u;"), "{hlsl}");
+    assert!(!hlsl.contains("tb_page_read(tb_wave_tid, v40"), "{hlsl}");
+}
