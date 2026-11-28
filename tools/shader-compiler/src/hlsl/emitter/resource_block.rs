@@ -80,6 +80,36 @@ impl<'a> Emitter<'a> {
                 continue;
               }
             }
+            // A word of one of several title scenes, joined from paths that load
+            // different ones, is a word of the joined scene for the address steps.
+            let scene_words: Vec<(u16, Sym)> = ins.src.iter().filter_map(sg).filter_map(|k| match sym.get(&k).copied() {
+                Some(multi @ Sym::Multi { set, k: word @ (0 | 1) }) => {
+                    let members = self.multi_sets.get(set as usize)?.clone();
+                    members.iter().all(|&(table, off)| matches!(self.table_binding_space(table, off, 32),
+                        Ok((Some(0), register, space)) if super::super::scarlett_rays::scene_index(self.ex, space, register).is_some()))
+                        .then(|| {
+                            let any = descriptor_address::ANY;
+                            sym.insert(k, Sym::Address(if word == 0 { descriptor_address::Part::Low(any) } else { descriptor_address::Part::Word1(any) }));
+                            (k, multi)
+                        })
+                }
+                _ => None,
+            }).collect();
+            let stepped = descriptor_address::step(insns, block_start, idx, sym, written);
+            for (k, multi) in scene_words {
+                if matches!(sym.get(&k), Some(Sym::Address(_))) && !ins.dst.iter().filter_map(sg).any(|d| d == k) {
+                    sym.insert(k, multi);
+                }
+            }
+            match stepped {
+                descriptor_address::Step::Address => continue,
+                descriptor_address::Step::Data(desc) => {
+                    self.pointer_data.insert(idx, desc);
+                }
+                descriptor_address::Step::Other => {
+                    self.pointer_data.remove(&idx);
+                }
+            }
             match ins.enc {
                 Enc::Sop1 | Enc::Sop2
                     if self.mesh_bindings.is_some()
@@ -316,6 +346,37 @@ impl<'a> Emitter<'a> {
                     for k in 0..n {
                         sym.remove(&(d + k as u16));
                         written.insert(d + k as u16);
+                    }
+                }
+                Enc::Smem if ins.op <= 4
+                    && ins.src.first().and_then(sg).and_then(|b| descriptor_address::pointer(sym, b)).is_some() =>
+                {
+                    let n = 1u32 << ins.op;
+                    let b = ins.src.first().and_then(sg).ok_or("s_load: bad base")?;
+                    let d = ins.dst.first().and_then(sg).ok_or("s_load: bad dst")?;
+                    let desc = descriptor_address::pointer(sym, b).ok_or("s_load: bad base")?;
+                    let buffer = self.pointer_buffer(desc)?;
+                    self.res.insert(idx, vec![buffer]);
+                    self.pointer_loads.insert(idx, desc);
+                    // What a scene holds may be addresses in the same view.
+                    for k in 0..n as u16 {
+                        sym.insert(d + k, Sym::Address(descriptor_address::Part::Loaded(desc)));
+                        written.insert(d + k);
+                    }
+                }
+                Enc::Flat if ins.mnemonic.starts_with("flat_load_dword")
+                    && matches!(ins.src.first(), Some(Opnd::Vgpr(v)) if descriptor_address::pointer(sym, 2000 + *v as u16).is_some()) =>
+                {
+                    let Some(Opnd::Vgpr(v)) = ins.src.first() else { unreachable!() };
+                    let desc = descriptor_address::pointer(sym, 2000 + *v as u16).ok_or("flat load: bad address")?;
+                    let buffer = self.pointer_buffer(desc)?;
+                    self.res.insert(idx, vec![buffer]);
+                    self.pointer_loads.insert(idx, desc);
+                    let words = match ins.mnemonic.as_str() { "flat_load_dword" => 1, "flat_load_dwordx2" => 2, "flat_load_dwordx3" => 3, _ => 4 };
+                    if let Some(Opnd::Vgpr(v)) = ins.dst.first() {
+                        for k in 0..words {
+                            sym.insert(2000 + *v as u16 + k, Sym::Address(descriptor_address::Part::Loaded(desc)));
+                        }
                     }
                 }
                 Enc::Smem if ins.op <= 4 => {
@@ -564,10 +625,22 @@ impl<'a> Emitter<'a> {
                     }
                 }
                 Enc::Mimg if matches!(ins.op, 230 | 231) => {
-                    return Err(format!(
-                        "raw BVH node intersection requires traversal translation at {:#x}",
-                        ins.offset
-                    ));
+                    // A console node test reads the scene view its resource's base
+                    // came from (`bvh_node`).
+                    let rsrc = ins.src.last().and_then(sg).ok_or("bvh: bad resource")?;
+                    let node = (ins.op == 231).then(|| ins.src.first()).flatten().and_then(|o| match o {
+                        Opnd::Vgpr(v) => Some(2000 + *v as u16), _ => None });
+                    let desc = descriptor_address::view(sym, rsrc, node).ok_or_else(|| format!(
+                        "raw BVH node intersection at {:#x}: resource base s{rsrc} is not a scene address ({:?})",
+                        ins.offset, sym.get(&rsrc)))?;
+                    let buffer = self.pointer_buffer(desc)?;
+                    self.res.insert(idx, vec![buffer]);
+                    self.pointer_loads.insert(idx, desc);
+                    if let Some(Opnd::Vgpr(v)) = ins.dst.first() {
+                        for k in 0..4 {
+                            sym.insert(2000 + *v as u16 + k, Sym::Address(descriptor_address::Part::Loaded(desc)));
+                        }
+                    }
                 }
                 Enc::Mimg => {
                     let n = ins.src.len();

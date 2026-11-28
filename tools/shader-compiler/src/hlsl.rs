@@ -139,6 +139,9 @@ mod descriptor_broadcast;
 mod heap_offsets;
 mod heap_origins;
 mod operand_fields;
+mod bvh_node;
+mod descriptor_address;
+mod lane_slots;
 mod descriptor_size;
 use sampler_heap::DirectSampler;
 mod reflection_probe;
@@ -216,6 +219,10 @@ enum Sym {
     Code,
     /// See `descriptor_size`. Kept under `descriptor_size::KEY` + the register.
     Size(descriptor_size::SizePart),
+    /// See `descriptor_address`: a table descriptor's base address, or part of it.
+    Address(descriptor_address::Part),
+    /// The same on some paths into a block only (see the join in `resolve_resources`).
+    MaybeAddress(descriptor_address::Part),
 }
 
 /// An image op whose texture and/or sampler register holds one of several descriptors.
@@ -402,6 +409,17 @@ struct Emitter<'a> {
     /// them (see `descriptor_broadcast`).
     descriptor_copies: BTreeSet<usize>,
     descriptor_reads: BTreeSet<usize>,
+    /// Loads through a buffer's own address, by instruction, with the
+    /// descriptor whose buffer they read (`descriptor_address`).
+    pointer_loads: BTreeMap<usize, u32>,
+    /// Instructions that read such an address as data, with its descriptor.
+    pointer_data: BTreeMap<usize, u32>,
+    /// The resource each descriptor read through its own address resolved to.
+    pointer_views: BTreeMap<u32, Res>,
+    /// The program reads the console-format buffer (`bvh_node::HEAP`).
+    bvh_heap: bool,
+    /// Lane-private group-memory slots, computed when first asked (`lane_slots`).
+    lane_slot_facts: std::cell::OnceCell<Vec<Option<std::collections::HashMap<u8, lane_slots::Lane>>>>,
     /// First-lane reads whose result indexes a descriptor heap. With no active lane
     /// the console reads lane 0 and then touches nothing; here the result still
     /// indexes the heap, so it must not be whatever lane 0 holds.
@@ -426,6 +444,10 @@ struct Emitter<'a> {
     /// Entry WQM proven to dominate converged nonheap pixel axis swaps.
     straight_pixel_quad: Option<usize>,
     dispatched: bool,
+    /// Mixed-lane Wave32 with whole-wave dispatch proven (`wave_loops::uniform_dispatch`):
+    /// the host wave is the guest's and every branch is a decision of the whole wave,
+    /// so its lanes stay converged in loops and in the block dispatcher.
+    whole_wave_dispatch: bool,
     /// The reduction being emitted adds.
     pixel_sum: bool,
     flat_attrs: BTreeSet<usize>,
@@ -517,6 +539,8 @@ const OP_ROW_XOR_MOVE: u32 = 0x7fe2;
 const OP_ROW_SHARE_MOVE: u32 = 0x7fe3;
 const OP_ROW_ROR_MOVE: u32 = 0x7fe4;
 const OP_ROW_SHIFT_MOVE: u32 = 0x7fe5;
+/// `v_mov_b32` with a DPP8 source: each lane reads lane `sel[lane % 8]` of its octet.
+const OP_DPP8_MOVE: u32 = 0x7fe6;
 
 use crate::rdna2::{wide_bit_result, writes_scalar};
 

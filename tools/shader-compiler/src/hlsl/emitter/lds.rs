@@ -209,7 +209,8 @@ impl<'a> Emitter<'a> {
                     return Err("global data store exchange unsupported".into());
                 }
                 if m == "ds_wrxchg_rtn_b32" && self.insns.iter().any(|op|
-                    op.enc == Enc::Sopp && Self::branch_cond(op.op).is_some()) {
+                    op.enc == Enc::Sopp && Self::branch_cond(op.op).is_some())
+                    && !super::super::lane_slots::private(self.lane_slots(), &self.insns, idx) {
                     return Err("LDS exchange with unverified branch convergence".into());
                 }
                 let operation = m.replace("_rtn", "");

@@ -1507,8 +1507,8 @@ Most used first. Each needs a check before it can be trusted.
 | `image_sample_d_cl_o_g16` | 0xb3 | Unproven: mimg: s8 not an image descriptor (None) | — | — |
 | `image_sample_c_d_o_g16` | 0xba | Unproven: mimg: s8 not an image descriptor (None) | — | — |
 | `image_sample_c_d_cl_o_g16` | 0xbb | Unproven: mimg: s8 not an image descriptor (None) | — | — |
-| `image_bvh_intersect_ray` | 0xe6 | Unproven: raw BVH node intersection requires traversal translation | — | — |
-| `image_bvh64_intersect_ray` | 0xe7 | Unproven: raw BVH node intersection requires traversal translation | — | — |
+| `image_bvh_intersect_ray` | 0xe6 | Unproven: raw BVH node intersection: resource base s8 is not a scene address (None) | — | — |
+| `image_bvh64_intersect_ray` | 0xe7 | Unproven: raw BVH node intersection: resource base s8 is not a scene address (None) | — | — |
 | `image_sample_cd_g16` | 0xe8 | Unproven: mimg: s8 not an image descriptor (None) | — | — |
 | `image_sample_cd_cl_g16` | 0xe9 | Unproven: mimg: s8 not an image descriptor (None) | — | — |
 | `image_sample_c_cd_g16` | 0xea | Unproven: mimg: s8 not an image descriptor (None) | — | — |

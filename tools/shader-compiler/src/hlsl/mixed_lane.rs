@@ -122,9 +122,21 @@ pub(super) fn prepare(ex: &ShaderExtract, insns: &mut [Insn]) -> Result<bool, St
         }
     }
     // Only the storage `v_writelane_b32` fills is read through scalar storage. Other lane
-    // reads, such as a wave reduction's last, stay for the full-mask emitter.
+    // reads with a constant lane, such as a wave reduction's last, stay for the
+    // full-mask emitter. One with a scalar lane reads the host lane it names: the
+    // host wave is the guest's, every invocation runs each instruction, and the
+    // scalar is wave-uniform once whole-wave dispatch is proven.
     for op in insns.iter_mut() {
         match op.mnemonic.as_str() {
+            "v_readlane_b32" if matches!(op.src.as_slice(), [Opnd::Vgpr(v), Opnd::Sgpr(_), ..] if !written.contains(v)) => {
+                let Opnd::Vgpr(dst) = op.dst[0] else {
+                    unreachable!()
+                };
+                op.dst[0] = Opnd::Sgpr(dst);
+                op.enc = Enc::Sop1;
+                op.mnemonic = ray_resolve::READ_LANE.into();
+                op.src.truncate(2);
+            }
             "v_readlane_b32" if matches!(op.src.first(), Some(Opnd::Vgpr(v)) if written.contains(v)) => {
                 let Opnd::Vgpr(dst) = op.dst[0] else {
                     unreachable!()

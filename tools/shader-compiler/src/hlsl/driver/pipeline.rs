@@ -137,6 +137,16 @@ fn translate_outputs_per_lane(ex: &ShaderExtract, feeds_ps: Option<&InputInterp>
 
 fn translate_outputs_before_key_counts(ex: &ShaderExtract, feeds_ps: Option<&InputInterp>, output_order: &[String],
     stencil_target: Option<u32>) -> Result<Translated, String> {
+    let first = translate_outputs_before_wave_sums(ex, feeds_ps, output_order, stencil_target);
+    if first.is_ok() || ex.stage != Stage::Compute || stencil_target.is_some() {
+        return first;
+    }
+    // Whole-wave 64-bit sums (`wave_sum64`) only for a program refused every other way.
+    with_wave_sums(|| translate_outputs_before_wave_sums(ex, feeds_ps, output_order, stencil_target)).or(first)
+}
+
+fn translate_outputs_before_wave_sums(ex: &ShaderExtract, feeds_ps: Option<&InputInterp>, output_order: &[String],
+    stencil_target: Option<u32>) -> Result<Translated, String> {
     let mut lane_read_failed = false;
     let first = translate_outputs_once_impl(ex, feeds_ps, output_order, stencil_target, &mut lane_read_failed);
     // Interleaved loops go through the block dispatcher, where only a program whose
@@ -551,6 +561,7 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
     if mixed_lane_wave32 && !wave_loops::uniform_dispatch(&em) {
         return Err("mixed lane Wave32 requires proven whole-wave scalar dispatch".into());
     }
+    em.whole_wave_dispatch = mixed_lane_wave32;
     if lockstep::for_lane_reads() {
         if required_wave_size != Some(32) || em.compute_swizzle || em.indexed_lane {
             return Err("whole-wave lane reads conflict with another wave lowering".into());
@@ -750,6 +761,7 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
         }
     }
     if scarlett_walk.is_some() { let d = scarlett_rays::declarations(&hlsl); hlsl.insert_str(0, &d); }
+    { let d = super::bvh_node::declarations(&hlsl); hlsl.insert_str(0, &d); }
     if let Some(probe) = probe {
         hlsl.insert_str(0, radiance_probe::DECLARATIONS);
         if matches!(probe, radiance_probe::Probe::ReflectionFar | radiance_probe::Probe::Reflection | radiance_probe::Probe::ScreenGather | radiance_probe::Probe::ScreenGatherFar) { hlsl.insert_str(0, "#define TB_SCREEN_GATHER 1\n"); }

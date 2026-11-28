@@ -108,7 +108,8 @@ impl<'a> Emitter<'a> {
         }
         states[0] = Some((entry, BTreeSet::new()));
         let mut work = vec![0usize];
-        let mut budget = 20_000usize;
+        // Visits grow with the program: the largest walks have thousands of blocks.
+        let mut budget = 20_000usize.max(ranges.len().saturating_mul(32));
         while let Some(b) = work.pop() {
             if budget == 0 {
                 return Err("descriptor dataflow did not converge".into());
@@ -152,6 +153,14 @@ impl<'a> Emitter<'a> {
                                 _ if k >= descriptor_size::KEY => {
                                     osym.insert(k, Sym::Size(descriptor_size::SizePart::Lost));
                                 }
+                                Some(Sym::Address(p) | Sym::MaybeAddress(p))
+                                    if matches!(a, Sym::Address(q) | Sym::MaybeAddress(q) if q.join(p).is_some()) =>
+                                {
+                                    let (Sym::Address(q) | Sym::MaybeAddress(q)) = a else { unreachable!() };
+                                    let joined = q.join(p).expect("checked");
+                                    // Equal certain addresses matched above; any other pair is possible only.
+                                    osym.insert(k, Sym::MaybeAddress(joined));
+                                }
                                 Some(b) => match self.join_desc(a, b) {
                                     Some(j) => {
                                         osym.insert(k, j);
@@ -162,7 +171,10 @@ impl<'a> Emitter<'a> {
                                 },
                                 // Known on one path only. A descriptor stays (see below);
                                 // anything else is dropped.
-                                None if matches!(a, Sym::Desc { .. } | Sym::Multi { .. } | Sym::Table(_)) => {}
+                                None if matches!(a, Sym::Desc { .. } | Sym::Multi { .. } | Sym::Table(_) | Sym::MaybeAddress(_)) => {}
+                                None if let Sym::Address(part) = a => {
+                                    osym.insert(k, Sym::MaybeAddress(part));
+                                }
                                 None => {
                                     osym.remove(&k);
                                 }
@@ -176,6 +188,11 @@ impl<'a> Emitter<'a> {
                         // path the result is unused. A later use as a descriptor would be
                         // invalid anyway if the register held something else.
                         for (k, v) in sym.iter() {
+                            // A scene address on one path only stays too: walks reload their
+                            // bases inside blocks skipped only when no lane is active.
+                            if let (Sym::Address(part) | Sym::MaybeAddress(part), false) = (*v, osym.contains_key(k)) {
+                                osym.insert(*k, Sym::MaybeAddress(part));
+                            }
                             if matches!(v, Sym::Desc { .. } | Sym::Multi { .. } | Sym::Table(_)) && !osym.contains_key(k) {
                                 osym.insert(*k, *v);
                             }
@@ -214,13 +231,64 @@ impl<'a> Emitter<'a> {
         self.dsel_runtime.clear();
         self.dsel_moves.clear();
         self.raw_byte_index.clear();
+        self.pointer_loads.clear();
+        self.pointer_data.clear();
         // Recording pass with the converged entry states.
         for (b, r) in ranges.iter().enumerate() {
             if let Some((mut sym, mut written)) = states[b].clone() {
                 self.res_block(&program, &mut sym, &mut written, r.clone(), track_heap_origin).map_err(|e| first_err.clone().unwrap_or(e))?;
             }
         }
+        // An address the translation gives a zero base is only right as an address.
+        if let Some((&at, _)) = self.pointer_data.iter().find(|(_, desc)| self.pointer_loads.values().any(|d| d == *desc)) {
+            return Err(format!("buffer address used as data at {:#x}", self.insns[at].offset));
+        }
         Ok(())
+    }
+
+    /// The resource a load through the base address of the descriptor `desc`
+    /// (`table << 24 | offset`) reads (`descriptor_address`).
+    pub(in crate::hlsl) fn pointer_buffer(&mut self, desc: u32) -> Result<Res, String> {
+        // Addresses from different scenes met at a join: all scenes share the
+        // console-format buffer, so the load reads it whichever it was.
+        if desc == descriptor_address::ANY {
+            return Ok(Res::Raw(descriptor_address::ANY, false));
+        }
+        if let Some(res) = self.pointer_views.get(&desc) {
+            return Ok(*res);
+        }
+        let res = self.pointer_buffer_of(desc)?;
+        self.pointer_views.insert(desc, res);
+        Ok(res)
+    }
+
+    fn pointer_buffer_of(&mut self, desc: u32) -> Result<Res, String> {
+        let (table, off) = ((desc >> 24) as u8, desc & 0xff_ffff);
+        // A title acceleration structure: its console-format copy lies in the
+        // runtime's buffer, at the offset the runtime gives for its scene index.
+        if let Ok((Some(0), register, space)) = self.table_binding_space(table, off, 32) {
+            if let Some(index) = super::super::scarlett_rays::scene_index(self.ex, space, register) {
+                return Ok(Res::Raw(super::super::bvh_node::SCENE | index as u32, false));
+            }
+        }
+        let (kind, slot) = self.table_binding(table, off, 32)?;
+        match kind {
+            Some(k @ (0 | 1)) => {
+                if let Some(raw) = self.raw_binding(slot, k == 1) {
+                    return Ok(raw);
+                }
+                let key = (k == 1, slot);
+                let e = self.sbuf.entry(key).or_insert(0);
+                *e = (*e).max(4);
+                self.sbuf_flat.insert(key);
+                Ok(Res::Buf(slot, k == 1))
+            }
+            Some(2) => {
+                self.cb_size.insert(slot, 4096 * 4);
+                Ok(Res::Cb(slot))
+            }
+            _ => Err(format!("load through the address of an unmapped descriptor at s{table} + {off:#x}")),
+        }
     }
 
     /// Shaders may read only one field of a padded instance or view record.

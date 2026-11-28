@@ -32,6 +32,16 @@ impl<'a> Emitter<'a> {
                 self.ws(&dst, &format!("tb_heap_index({byte_offset} >> 5)"))?;
                 return Ok(());
             }
+            if self.pointer_loads.contains_key(&idx) {
+                let base = sreg_num(&d.ok_or("no dst")?).ok_or("bad dst")?;
+                let soff = ins.raw.get(1).copied().unwrap_or(0) >> 25;
+                let dynamic = if soff != 0x7d { format!(" + {}", ssrc_name(soff)?) } else { String::new() };
+                if soff < 106 {
+                    self.regs.insert(ssrc_name(soff)?);
+                }
+                let address = format!("{} + {:#x}u{dynamic}", r(&s[0])?, ins.aux.imm as i32 as u32);
+                return self.pointer_words(idx, &address, 1 << ins.op, |k| sreg_opnd(base + k as u8), true);
+            }
             if let Some(Res::HeapSamplerLoad(offset)) = self.res.get(&idx).and_then(|v| v.first()).copied() {
                 let value = ssrc_name(u32::from(offset))?;
                 self.regs.insert(value.clone());
@@ -82,6 +92,27 @@ impl<'a> Emitter<'a> {
                 return Ok(());
             }
             self.line("// (descriptor fetch from root table — resolved statically)");
+            // A descriptor whose buffer is read through its own address gives that
+            // address a zero base (`descriptor_address`).
+            if let Some(&(dst, id)) = self.dsel_loads.get(&idx) {
+                if self.pointer_loads.values().any(|desc| *desc == id) {
+                    // A title scene's view holds the scene's offset in the
+                    // console-format buffer (`bvh_node`); any other buffer starts
+                    // at the view.
+                    let base = match self.pointer_views.get(&id) {
+                        Some(Res::Raw(slot, false)) if slot & super::super::bvh_node::SCENE != 0 => {
+                            self.bvh_heap = true;
+                            [super::super::bvh_node::scene_base(*slot), "0u".to_string()]
+                        }
+                        _ => ["0u".to_string(), "0u".to_string()],
+                    };
+                    for (k, value) in base.iter().enumerate() {
+                        let word = sreg_opnd((dst + k as u16) as u8);
+                        self.touch(&word);
+                        self.ws(&word, value)?;
+                    }
+                }
+            }
             self.emit_texture_size(idx)?;
             self.emit_buffer_count(idx)?;
             return Ok(());
@@ -185,6 +216,45 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
+    /// `n` words read from the buffer of a load through a buffer's own address
+    /// (`descriptor_address`), at the byte offset `address` computes.
+    fn pointer_words(&mut self, idx: usize, address: &str, n: u32, dst: impl Fn(u32) -> Opnd, scalar: bool) -> Result<(), String> {
+        let t = self.tmp;
+        self.tmp += 1;
+        self.line(&format!("uint t{t} = ({address}) & ~3u;"));
+        let words: Vec<String> = match self.res.get(&idx).and_then(|v| v.first()).copied() {
+            // Read-only raw views are title scenes: the address is an offset in
+            // the console-format buffer.
+            Some(Res::Raw(_, false)) => {
+                self.bvh_heap = true;
+                (0..n).map(|k| format!("{}.Load(t{t} + {}u)", super::super::bvh_node::HEAP, 4 * k)).collect()
+            }
+            Some(Res::Raw(slot, true)) => (0..n).map(|k| format!("raw_ubuf{slot}.Load(t{t} + {}u)", 4 * k)).collect(),
+            Some(Res::Buf(slot, is_uav)) => {
+                let nm = if is_uav { "ubuf" } else { "sbuf" };
+                (0..n).map(|k| format!("tb_sbw_{nm}{slot}(t{t} + {}u)", 4 * k)).collect()
+            }
+            Some(Res::Cb(slot)) => (0..n)
+                .map(|k| format!("cb{slot}[((t{t} >> 2) + {k}u) >> 2 & 4095u][((t{t} >> 2) + {k}u) & 3u]"))
+                .collect(),
+            other => return Err(format!("load through a buffer address resolved to {other:?}")),
+        };
+        // Read every word before writing: the address may be a destination.
+        for (k, word) in words.iter().enumerate() {
+            self.line(&format!("uint t{t}_{k} = {word};"));
+        }
+        for k in 0..n {
+            let target = dst(k);
+            if scalar {
+                self.touch(&target);
+                self.ws(&target, &format!("t{t}_{k}"))?;
+            } else {
+                self.wv(&target, &format!("t{t}_{k}"))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Loads through a flat address.
     pub(in crate::hlsl) fn emit_flat(&mut self, idx: usize, ins: &Insn) -> Result<(), String> {
         let m = ins.mnemonic.as_str();
@@ -204,6 +274,20 @@ impl<'a> Emitter<'a> {
                 let addr = r(&s[0])?;
                 self.line(&format!("uint t{t} = {addr} - {}u;", self.ex.isa.len()));
                 self.wv(&d.ok_or("bad halfword destination")?, &format!("(tb_code[t{t} >> 2] >> ((t{t} & 2u) * 8u)) & 0xffffu"))
+            }
+            Enc::Flat if m.starts_with("flat_load_dword") && self.pointer_loads.contains_key(&idx) => {
+                let n: u32 = match m {
+                    "flat_load_dword" => 1,
+                    "flat_load_dwordx2" => 2,
+                    "flat_load_dwordx3" => 3,
+                    _ => 4,
+                };
+                let vd = match d {
+                    Some(Opnd::Vgpr(v)) => v,
+                    _ => return Err("bad vdst".into()),
+                };
+                let address = format!("{} + {:#x}u", r(&s[0])?, ins.aux.imm as i32 as u32);
+                self.pointer_words(idx, &address, n, |k| Opnd::Vgpr(vd + k as u8), false)
             }
             Enc::Flat if m.starts_with("flat_load_dword") => {
                 // Per-lane load through a 64-bit address. Shaders use this for lookups in

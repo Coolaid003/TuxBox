@@ -6,6 +6,8 @@ mod reductions;
 mod lanes;
 mod election;
 mod key_counts;
+mod wave_sum64;
+pub(in crate::hlsl) use wave_sum64::*;
 pub(in crate::hlsl) use quad::*;
 pub(in crate::hlsl) use reductions::*;
 pub(in crate::hlsl) use lanes::*;

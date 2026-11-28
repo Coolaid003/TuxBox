@@ -241,7 +241,7 @@ pub(super) fn prepare(walk: Walk, ops: &mut Vec<Insn>) {
 
 /// Index of a title acceleration structure in the runtime's private scene
 /// space: the title's structures ordered by (space, register).
-fn scene_index(ex: &ShaderExtract, space: u32, register: u32) -> Option<usize> {
+pub(super) fn scene_index(ex: &ShaderExtract, space: u32, register: u32) -> Option<usize> {
     let mut titles: Vec<(u32, u32)> =
         ex.resources.iter().filter(|r| r.res_type == 4 && r.lower == r.upper).map(|r| (r.space, r.lower)).collect();
     titles.sort_unstable();

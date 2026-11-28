@@ -482,6 +482,21 @@ pub(in crate::hlsl) fn lower_local_pc_transfers(insns: &mut [Insn]) -> Result<()
         entries.insert(target);
         local.push((i, target, 3));
     }
+    // Jumps back from an island past the program's end subtract instead:
+    // S_SUB_U32 lo, S_SUBB_U32 hi with 0 (`rdna2::pc_relative_jump`).
+    for (i, seq) in insns.windows(4).enumerate() {
+        if seq[1].mnemonic != "s_sub_u32" {
+            continue;
+        }
+        let Some(displacement) = tuxbox_dxbc::rdna2::pc_relative_jump(seq) else { continue };
+        let target = seq[0].offset as i64 + 4 + displacement;
+        let entered = seq[1..].iter().any(|x| entries.contains(&(x.offset as i64)));
+        if entered || !insns.iter().any(|x| x.offset as i64 == target) {
+            continue;
+        }
+        entries.insert(target);
+        local.push((i, target, 3));
+    }
     for (i, target, last) in local {
         if (i + 1..=i + last).any(|j| entries.contains(&(insns[j].offset as i64))) {
             return Err("branch enters a local PC-transfer sequence after GETPC".into());

@@ -172,13 +172,25 @@ pub fn rootless(shader: &[u8], stage: u32) -> Option<Vec<[u32; 13]>> {
     Some(literal_sites(&fssm::decode(program).ok()?.isa, if stage == 0 { 5 } else { 0 })?.descriptors)
 }
 
+/// The instruction an `s_setpc_b64` at `i` jumps to when the instructions
+/// before it compute the target from the PC (`rdna2::pc_relative_jump`).
+fn local_jump(ops: &[rdna2::Insn], i: usize) -> Option<usize> {
+    let target = [4, 3].into_iter().filter(|&k| k <= i + 1).find_map(|k| {
+        let seq = &ops[i + 1 - k..=i];
+        (seq[0].offset as i64).checked_add(4)?.checked_add(rdna2::pc_relative_jump(seq)?)
+    })?;
+    ops.binary_search_by_key(&usize::try_from(target).ok()?, |op| op.offset).ok()
+}
+
 fn classify(isa: &[u8], visibility: u32, partial: bool) -> Option<InlineSamplers> {
     use std::collections::{BTreeMap, BTreeSet};
     let ops = rdna2::disassemble(isa);
-    if ops.len() > 32768 || !matches!(visibility, 0 | 5) {
+    if ops.len() > 65536 || !matches!(visibility, 0 | 5) {
         return None;
     }
-    let jump = |op: &rdna2::Insn| matches!(op.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64");
+    // A local jump whose target the code computes from its own PC is a branch.
+    let local: BTreeMap<usize, usize> = (0..ops.len()).filter_map(|i| Some((i, local_jump(&ops, i)?))).collect();
+    let jump = |i: usize| matches!(ops[i].mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64") && !local.contains_key(&i);
     let mut successors = vec![[None; 2]; ops.len()];
     for (i, op) in ops.iter().enumerate() {
         let name = op.mnemonic.as_str();
@@ -188,9 +200,13 @@ fn classify(isa: &[u8], visibility: u32, partial: bool) -> Option<InlineSamplers
         {
             return None;
         }
+        if let Some(&target) = local.get(&i) {
+            successors[i][0] = Some(target);
+            continue;
+        }
         // The target is unknown. Nothing flows on to the next instruction, and an
         // instruction that only such a jump can reach starts with unknown registers.
-        if jump(op) {
+        if jump(i) {
             continue;
         }
         if name.contains("branch") {
@@ -215,7 +231,7 @@ fn classify(isa: &[u8], visibility: u32, partial: bool) -> Option<InlineSamplers
     let mut reachable = vec![false; ops.len()];
     let mut work = vec![0];
     let mut entries = BTreeSet::new();
-    if ops.iter().any(jump) {
+    if (0..ops.len()).any(jump) {
         // Jump targets are code that follows an unconditional transfer.
         let mut open = false;
         for (i, op) in ops.iter().enumerate() {
@@ -223,7 +239,7 @@ fn classify(isa: &[u8], visibility: u32, partial: bool) -> Option<InlineSamplers
                 entries.insert(i);
                 open = false;
             }
-            open |= jump(op) || matches!(op.mnemonic.as_str(), "s_branch" | "s_endpgm");
+            open |= jump(i) || local.contains_key(&i) || matches!(op.mnemonic.as_str(), "s_branch" | "s_endpgm");
         }
         work.extend(&entries);
     }
@@ -493,10 +509,14 @@ fn private_base(root: &crate::rootsig::RootSig) -> Option<u32> {
 }
 
 fn unmatched_states(isa: &[u8], visibility: u32, statics: &[[u32; 13]], first: u32) -> Option<Vec<[u32; 13]>> {
-    // A root with no static samplers is recovered whole by `pixel` and `private`,
-    // and one with private samplers was built here already.
-    // At most 128 distinct literal states each take a register from `first`.
-    if statics.is_empty() || statics.iter().any(|s| s[11] == 32765) || first.checked_add(128).is_none() {
+    // A root with no static samplers is recovered whole by `pixel` and `private`
+    // when every sampler is a literal; one that also reads samplers from a table
+    // takes its literal states here. One with private samplers was built here
+    // already. At most 128 distinct literal states each take a register from `first`.
+    if (statics.is_empty() && sites(isa, visibility).is_some())
+        || statics.iter().any(|s| s[11] == 32765)
+        || first.checked_add(128).is_none()
+    {
         return None;
     }
     let visible = |s: &&[u32; 13]| s[12] == 0 || s[12] == visibility;

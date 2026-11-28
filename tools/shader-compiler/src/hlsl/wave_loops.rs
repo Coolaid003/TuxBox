@@ -280,7 +280,7 @@ fn full_mask_program(em: &Emitter<'_>) -> bool {
         && em.vote_uses.is_empty()
         && !em.insns.iter().any(|op| {
             (op.mnemonic.starts_with("tb_")
-                && !matches!(op.mnemonic.as_str(), ray_resolve::READ_LANE | super::mixed_lane::WRITE_LANE))
+                && !matches!(op.mnemonic.as_str(), ray_resolve::READ_LANE | super::mixed_lane::WRITE_LANE | "tb_wave_sum_u64"))
                 // Group memory writes only vector registers, so it leaves scalars and masks
                 // whole; `lds_order` orders a wave's exchanges through it. Lane exchanges
                 // through it and the global data share are not part of this proof.
@@ -307,7 +307,8 @@ pub(super) fn uniform_dispatch(em: &Emitter<'_>) -> bool {
     if wave_sum::reduction_regions(code, 32).any(|(_, region)| !region_is_intact(&flow, &region)) {
         return false;
     }
-    let effects: Vec<_> = code.iter().map(Effect::new).collect();
+    let wave32 = !super::lane_slots::wave64(code);
+    let effects: Vec<_> = code.iter().map(if wave32 { Effect::new_wave32 } else { Effect::new }).collect();
     (0..code.len()).all(|i| !flow.reachable[i] || scalar::scalar_step(em, &flow, &effects, i))
 }
 

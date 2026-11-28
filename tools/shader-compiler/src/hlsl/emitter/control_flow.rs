@@ -78,7 +78,7 @@ impl<'a> Emitter<'a> {
                 if !(disjoint || nested) {
                     // Interleaved loops cannot be expressed as nested do/while: fall back
                     // to the general block dispatcher.
-                    if self.insns.iter().any(is_quad_exchange) && !self.pixel_wave {
+                    if self.insns.iter().any(is_quad_exchange) && !self.pixel_wave && !self.whole_wave_dispatch {
                         return Err("DPP quad exchange with interleaved loops".into());
                     }
                     return self.emit_body_dispatch(is_ps, 0);
@@ -246,82 +246,14 @@ impl<'a> Emitter<'a> {
                 return Ok(());
             }
             if is_quad_exchange(ins) {
-                if self.loop_depth != 0 && (!self.pixel_wave || is_row_move(ins)) {
+                if self.loop_depth != 0 && !self.whole_wave_dispatch && (!self.pixel_wave || is_row_move(ins)) {
                     return Err("DPP16 exchange inside backward control flow".into());
                 }
                 if open {
                     self.end_guard(&mut open);
                     cur.clear();
                 }
-                if self.pixel_wave && !is_row_move(ins) {
-                    self.emit_pixel_quad_exchange(i, ins)?;
-                } else if self.straight_pixel_quad.is_some() {
-                    // Prefix analysis proves converged FI=1 axis moves with full row/bank masks.
-                    let source = r(&ins.src[0])?;
-                    let axis = if ins.aux.imm == 0xb1 { "X" } else { "Y" };
-                    self.line(&format!("uint q{i} = QuadReadAcross{axis}({source});"));
-                } else {
-                    let source = r(&ins.src[0])?;
-                    if ins.op == OP_DPP_BINARY {
-                        // All host lanes participate before the guest destination guards.
-                        let perm = ins.aux.imm;
-                        self.line(&format!("uint q{i}lane = WaveGetLaneIndex();"));
-                        let dpp8 = group_extrema::is_dpp8(ins);
-                        let lane = if dpp8 {
-                            format!("(q{i}lane & ~7u) | (({perm}u >> (3u * (q{i}lane & 7u))) & 7u)")
-                        } else if perm == 0x140 {
-                            format!("q{i}lane ^ 15u")
-                        } else if (0x121..=0x12f).contains(&perm) {
-                            format!("(q{i}lane & ~15u) | ((q{i}lane - {}u) & 15u)", perm & 15)
-                        } else { format!("(q{i}lane & ~3u) | (({perm}u >> (2u * (q{i}lane & 3u))) & 3u)") };
-                        if dpp8 || ins.raw[1] & (1 << 18) != 0 {
-                            self.line(&format!("uint q{i} = WaveReadLaneAt({source}, {lane});"));
-                        } else if ins.raw[1] & (1 << 19) != 0 {
-                            self.line(&format!("uint q{i} = WaveReadLaneAt((exec_lo & 1u) != 0u ? {source} : 0u, {lane});"));
-                        } else {
-                            self.line(&format!("uint2 q{i}pair = WaveReadLaneAt(uint2({source}, exec_lo & 1u), {lane});"));
-                            self.line(&format!("uint q{i} = q{i}pair.x;"));
-                            self.line(&format!("bool q{i}active = q{i}pair.y != 0u;"));
-                        }
-                    } else {
-                        let selector = ins.aux.imm;
-                        let lane = match ins.op {
-                            OP_QUAD_MOVE => {
-                                self.line(&format!("uint q{i}lane = WaveGetLaneIndex();"));
-                                format!("(q{i}lane & ~3u) | (({selector}u >> (2u * (q{i}lane & 3u))) & 3u)")
-                            }
-                            OP_ROW_SHARE_MOVE => format!("(WaveGetLaneIndex() & ~15u) | {selector}u"),
-                            OP_ROW_ROR_MOVE => format!("(WaveGetLaneIndex() & ~15u) | ((WaveGetLaneIndex() - {selector}u) & 15u)"),
-                            OP_ROW_SHIFT_MOVE => {
-                                let sign = if selector < 0 { "-" } else { "+" };
-                                self.line(&format!("uint q{i}offset = (WaveGetLaneIndex() & 15u) {sign} {}u;", selector.abs()));
-                                // Keep the wave read in range even for lanes that will discard its value.
-                                format!("(WaveGetLaneIndex() & ~15u) | (q{i}offset & 15u)")
-                            }
-                            _ => format!("WaveGetLaneIndex() ^ {selector}u"),
-                        };
-                        let fetch_inactive = ins.raw[1] & (1 << 18) != 0;
-                        let bound_ctrl = ins.raw[1] & (1 << 19) != 0;
-                        let lane = if is_row_move(ins) || !fetch_inactive {
-                            self.line(&format!("uint q{i}src = {lane};"));
-                            format!("q{i}src")
-                        } else { lane };
-                        if fetch_inactive {
-                            self.line(&format!("uint q{i} = WaveReadLaneAt({source}, {lane});"));
-                        } else if bound_ctrl {
-                            self.line(&format!("uint q{i} = WaveReadLaneAt((exec_lo & 1u) != 0u ? {source} : 0u, {lane});"));
-                        } else {
-                            // An inactive source suppresses the write to this lane's destination.
-                            let dst = r(&ins.dst[0])?;
-                            self.line(&format!("uint2 q{i}pair = WaveReadLaneAt(uint2({source}, exec_lo & 1u), {lane});"));
-                            self.line(&format!("uint q{i} = q{i}pair.y != 0u ? q{i}pair.x : {dst};"));
-                        }
-                        if ins.op == OP_ROW_SHIFT_MOVE {
-                            let fallback = if bound_ctrl { "0u".to_string() } else { r(&ins.dst[0])? };
-                            self.line(&format!("if (q{i}offset >= 16u) q{i} = {fallback};"));
-                        }
-                    }
-                }
+                self.emit_exchange_read(i, ins)?;
             }
             if restored_waits.contains(&i) {
                 self.end_guard(&mut open);
@@ -503,6 +435,90 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
+    /// The value a lane exchange reads, `q{i}`, for the instruction's own
+    /// emission (`emit_quad_exchange`) to write. Emitted before the
+    /// instruction's EXEC guard, so every host lane takes part.
+    pub(in crate::hlsl) fn emit_exchange_read(&mut self, i: usize, ins: &Insn) -> Result<(), String> {
+        if self.pixel_wave && !is_row_move(ins) {
+            self.emit_pixel_quad_exchange(i, ins)?;
+        } else if self.straight_pixel_quad.is_some() {
+            // Prefix analysis proves converged FI=1 axis moves with full row/bank masks.
+            let source = r(&ins.src[0])?;
+            let axis = if ins.aux.imm == 0xb1 { "X" } else { "Y" };
+            self.line(&format!("uint q{i} = QuadReadAcross{axis}({source});"));
+        } else {
+            let source = r(&ins.src[0])?;
+            if ins.op == OP_DPP_BINARY {
+                // All host lanes participate before the guest destination guards.
+                let perm = ins.aux.imm;
+                self.line(&format!("uint q{i}lane = WaveGetLaneIndex();"));
+                let dpp8 = group_extrema::is_dpp8(ins);
+                let lane = if dpp8 {
+                    format!("(q{i}lane & ~7u) | (({perm}u >> (3u * (q{i}lane & 7u))) & 7u)")
+                } else if perm == 0x140 {
+                    format!("q{i}lane ^ 15u")
+                } else if (0x121..=0x12f).contains(&perm) {
+                    format!("(q{i}lane & ~15u) | ((q{i}lane - {}u) & 15u)", perm & 15)
+                } else { format!("(q{i}lane & ~3u) | (({perm}u >> (2u * (q{i}lane & 3u))) & 3u)") };
+                if dpp8 || ins.raw[1] & (1 << 18) != 0 {
+                    self.line(&format!("uint q{i} = WaveReadLaneAt({source}, {lane});"));
+                } else if ins.raw[1] & (1 << 19) != 0 {
+                    self.line(&format!("uint q{i} = WaveReadLaneAt((exec_lo & 1u) != 0u ? {source} : 0u, {lane});"));
+                } else {
+                    self.line(&format!("uint2 q{i}pair = WaveReadLaneAt(uint2({source}, exec_lo & 1u), {lane});"));
+                    self.line(&format!("uint q{i} = q{i}pair.x;"));
+                    self.line(&format!("bool q{i}active = q{i}pair.y != 0u;"));
+                }
+            } else {
+                let selector = ins.aux.imm;
+                let lane = match ins.op {
+                    OP_QUAD_MOVE => {
+                        self.line(&format!("uint q{i}lane = WaveGetLaneIndex();"));
+                        format!("(q{i}lane & ~3u) | (({selector}u >> (2u * (q{i}lane & 3u))) & 3u)")
+                    }
+                    OP_DPP8_MOVE => {
+                        self.line(&format!("uint q{i}lane = WaveGetLaneIndex();"));
+                        format!("(q{i}lane & ~7u) | (({selector}u >> (3u * (q{i}lane & 7u))) & 7u)")
+                    }
+                    OP_ROW_SHARE_MOVE => format!("(WaveGetLaneIndex() & ~15u) | {selector}u"),
+                    OP_ROW_ROR_MOVE => format!("(WaveGetLaneIndex() & ~15u) | ((WaveGetLaneIndex() - {selector}u) & 15u)"),
+                    OP_ROW_SHIFT_MOVE => {
+                        let sign = if selector < 0 { "-" } else { "+" };
+                        self.line(&format!("uint q{i}offset = (WaveGetLaneIndex() & 15u) {sign} {}u;", selector.abs()));
+                        // Keep the wave read in range even for lanes that will discard its value.
+                        format!("(WaveGetLaneIndex() & ~15u) | (q{i}offset & 15u)")
+                    }
+                    _ => format!("WaveGetLaneIndex() ^ {selector}u"),
+                };
+                // DPP8 has no bound control: its source code carries FI, and
+                // with FI clear a lane whose source is inactive reads zero
+                // (RDNA2 ISA, DPP8 FI field; not checked on hardware here).
+                let dpp8 = ins.op == OP_DPP8_MOVE;
+                let fetch_inactive = if dpp8 { ins.raw[0] & 0x1ff == 234 } else { ins.raw[1] & (1 << 18) != 0 };
+                let bound_ctrl = dpp8 || ins.raw[1] & (1 << 19) != 0;
+                let lane = if is_row_move(ins) || !fetch_inactive {
+                    self.line(&format!("uint q{i}src = {lane};"));
+                    format!("q{i}src")
+                } else { lane };
+                if fetch_inactive {
+                    self.line(&format!("uint q{i} = WaveReadLaneAt({source}, {lane});"));
+                } else if bound_ctrl {
+                    self.line(&format!("uint q{i} = WaveReadLaneAt((exec_lo & 1u) != 0u ? {source} : 0u, {lane});"));
+                } else {
+                    // An inactive source suppresses the write to this lane's destination.
+                    let dst = r(&ins.dst[0])?;
+                    self.line(&format!("uint2 q{i}pair = WaveReadLaneAt(uint2({source}, exec_lo & 1u), {lane});"));
+                    self.line(&format!("uint q{i} = q{i}pair.y != 0u ? q{i}pair.x : {dst};"));
+                }
+                if ins.op == OP_ROW_SHIFT_MOVE {
+                    let fallback = if bound_ctrl { "0u".to_string() } else { r(&ins.dst[0])? };
+                    self.line(&format!("if (q{i}offset >= 16u) q{i} = {fallback};"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::hlsl) fn emit_body_dispatch(&mut self, is_ps: bool, entry: usize) -> Result<(), String> {
         // Per-invocation dispatch cannot guarantee whole-wave arrival at a vote.
         if !self.reduction_execz_guards.is_empty() {
@@ -594,6 +610,9 @@ impl<'a> Emitter<'a> {
                 }
                 if is_quad_exchange(ins) && self.pixel_wave && !is_row_move(ins) {
                     self.emit_pixel_quad_exchange(i, ins)?;
+                } else if is_quad_exchange(ins) && self.whole_wave_dispatch {
+                    // The wave runs each block together (`whole_wave_dispatch`).
+                    self.emit_exchange_read(i, ins)?;
                 }
                 let is_ctl = ins.enc == Enc::Sopp && (Self::branch_cond(ins.op).is_some() || ins.op == 1);
                 if !is_ctl || ins.mnemonic == "s_swappc_b64" {
