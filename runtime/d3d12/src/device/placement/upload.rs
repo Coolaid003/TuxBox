@@ -191,7 +191,15 @@ impl Transfer {
         let mut changes = std::mem::take(&mut self.changes);
         changes.clear();
         let mut bytes = 0;
+        // One question to XMem per refresh: which watched textures did the OS
+        // see written? The answer lands in each texture's watch.
+        let begin = tally.begin();
+        let scanned = if textures.is_empty() { None } else { super::tracking::scan() };
+        tally.add(begin, Step::Scan, scanned.unwrap_or(0).into(), 0);
         for texture in textures {
+            if scanned.is_some() && texture.unwritten(tally) {
+                continue;
+            }
             let found = changes.len();
             texture.changed(&mut changes, &mut self.scratch, &mut self.spares, tally)?;
             bytes += changes[found..].iter().map(|change: &Change| change.bytes.len()).sum::<usize>();

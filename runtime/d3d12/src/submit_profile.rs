@@ -56,11 +56,14 @@ pub(crate) enum Step {
     Readback,
     /// A title CPU cache flush refreshing every placed texture. Units are textures.
     Flush,
+    /// Asking XMem which watched textures the OS saw written. Units are the
+    /// host memory runs scanned.
+    Scan,
 }
 
-const STEPS: usize = 10;
+const STEPS: usize = 11;
 const STEP_NAMES: [&str; STEPS] =
-    ["gather", "pending", "resolve", "read", "digest", "upload", "detile", "waits", "readback", "flush"];
+    ["gather", "pending", "resolve", "read", "digest", "upload", "detile", "waits", "readback", "flush", "scan"];
 
 /// What the placement refresh met, as a count and bytes, summed per window.
 #[derive(Clone, Copy)]
@@ -103,10 +106,28 @@ pub(crate) enum Count {
     Held,
     /// and textures not in XMem memory.
     Foreign,
+    /// Textures left unchecked, because XMem tracks their pages and nothing
+    /// wrote them.
+    Unwritten,
+    /// Textures checked because a write reached a page of theirs, or their
+    /// pages were remapped,
+    Written,
+    /// ... the provider wrote them or their last check did not settle,
+    Noted,
+    /// ... a page is under a host import, which the GPU can write,
+    WatchHeld,
+    /// ... a page is section-backed, with more than one writable view,
+    WatchSection,
+    /// ... a page is not mapped by XMem,
+    WatchUnmapped,
+    /// ... a page has no backing yet,
+    WatchUnbacked,
+    /// ... or a page is in memory the OS does not watch.
+    Unwatched,
 }
 
-const COUNTS: usize = 18;
-const COUNT_LINES: [(&str, &[(Count, &str)]); 3] = [
+const COUNTS: usize = 26;
+const COUNT_LINES: [(&str, &[(Count, &str)]); 4] = [
     ("reads", &[
         (Count::InPlace, "in-place"), (Count::NotXmem, "not-xmem"), (Count::Refused, "refused"),
         (Count::Faulted, "faulted"), (Count::Plane, "planes"), (Count::Mips, "mips"),
@@ -118,6 +139,11 @@ const COUNT_LINES: [(&str, &[(Count, &str)]); 3] = [
     ("backing", &[
         (Count::Private, "private"), (Count::Arena, "arena"), (Count::Section, "section"), (Count::Unbacked, "unbacked"),
         (Count::Unmapped, "unmapped"), (Count::Held, "held"), (Count::Foreign, "not-xmem"),
+    ]),
+    ("watch", &[
+        (Count::Unwritten, "unwritten"), (Count::Written, "written"), (Count::Noted, "noted"), (Count::WatchHeld, "held"),
+        (Count::WatchSection, "section"), (Count::WatchUnmapped, "unmapped"), (Count::WatchUnbacked, "unbacked"),
+        (Count::Unwatched, "unwatched"),
     ]),
 ];
 

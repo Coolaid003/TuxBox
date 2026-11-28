@@ -416,6 +416,8 @@ impl super::upload::Transfer {
         let result = wanted.into_iter().try_for_each(|(texture, first)| {
             let flags = texture.desc.Flags;
             if texture.residency.map(device, &self.queue, &texture.native, flags, first, &mut room)? {
+                // Newly mapped mips hold nothing yet, whatever the write watch says.
+                texture.noted.store(true, Ordering::Release);
                 mapped.push(texture);
             }
             Ok(())

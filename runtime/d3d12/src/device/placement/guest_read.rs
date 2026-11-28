@@ -15,7 +15,7 @@
 //! until a read of all of it succeeds again.
 use super::super::heap::backing::{self, GuestRuns, Unread};
 use super::digest::{Digest, Hasher};
-use super::{Mip, Texture, guarded_copy, lock, upload};
+use super::{Mip, Texture, guarded_copy, lock, tracking, upload};
 use crate::submit_profile::{Count, Step, Tally};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -76,7 +76,64 @@ fn unread_count(unread: Unread) -> Count {
     }
 }
 
+/// A check that has not yet found every mip as it was uploaded. Dropped that
+/// way, the texture is checked again at its next use whatever its watch says.
+struct Check<'a> {
+    noted: &'a std::sync::atomic::AtomicBool,
+    settled: bool,
+}
+
+impl Drop for Check<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.noted.store(true, Ordering::Release);
+        }
+    }
+}
+
 impl Texture {
+    fn mip_bytes(&self) -> u64 {
+        self.mips.iter().map(|mip| mip.source.end - mip.source.start).sum()
+    }
+
+    /// Whether this texture's check can be skipped: XMem tracks every page of
+    /// it and saw no write since the last check, and nobody noted one. Ask
+    /// after `tracking::scan`.
+    pub(super) fn unwritten(&self, tally: &mut Tally) -> bool {
+        let watch = self.watch.get_or_init(|| {
+            let span = self.mip_span()?;
+            tracking::Watch::new(self.address + span.start, span.end - span.start)
+        });
+        let unwritten = watch.as_ref().is_some_and(tracking::Watch::clean) && !self.noted.load(Ordering::Acquire);
+        if unwritten && tally.is_on() {
+            tally.note(Count::Unwritten, 1, self.mip_bytes());
+        }
+        unwritten
+    }
+
+    /// Arms the write watch and clears the note, which must come before the
+    /// first read of the texture's bytes: a write that lands during the check
+    /// then sets one of them again, and the next refresh checks once more.
+    /// Clearing them afterwards would lose that write.
+    fn begin_check(&self, tally: &mut Tally) -> Check<'_> {
+        let noted = self.noted.swap(false, Ordering::AcqRel);
+        if let Some(Some(watch)) = self.watch.get() {
+            let count = match watch.rearm() {
+                0 if noted => Count::Noted,
+                0 => Count::Written,
+                tracking::HELD => Count::WatchHeld,
+                tracking::SECTION => Count::WatchSection,
+                tracking::UNMAPPED => Count::WatchUnmapped,
+                tracking::UNBACKED => Count::WatchUnbacked,
+                _ => Count::Unwatched,
+            };
+            if tally.is_on() {
+                tally.note(count, 1, self.mip_bytes());
+            }
+        }
+        Check { noted: &self.noted, settled: false }
+    }
+
     /// Guest offsets the mips cover.
     fn mip_span(&self) -> Option<core::ops::Range<u64>> {
         let start = self.mips.iter().map(|mip| mip.source.start).min()?;
@@ -138,11 +195,13 @@ impl Texture {
         if tally.is_on() {
             self.note_profile(tally);
         }
+        let mut check = self.begin_check(tally);
+        let found = changes.len();
         let begin = tally.begin();
         let span = self.mip_span();
         let resolved = match span {
             Some(span) if !contents.faulted && guarded_copy::available() => {
-                Some(backing::guest_runs(self.address + span.start, (span.end - span.start) as usize))
+                Some(backing::guest_runs_mapped(self.address + span.start, (span.end - span.start) as usize))
             }
             _ => None,
         };
@@ -161,6 +220,15 @@ impl Texture {
             let address = self.address + mip.source.start;
             let size = (mip.source.end - mip.source.start) as usize;
             if let Some(runs) = &runs {
+                if !runs.mapped(address, size) {
+                    // The title has mapped no page for part of this mip, as it
+                    // leaves the large mips of a streamed texture. There is
+                    // nothing to read or upload, and XMem marks the texture's
+                    // watch when a page arrives, so the check can still settle.
+                    tally.note(Count::UnreadUnmapped, 1, size as u64);
+                    contents.previous[level] = None;
+                    continue;
+                }
                 let begin = tally.begin();
                 let digest = digest_runs(runs, address, size);
                 tally.add(begin, Step::Digest, 1, size as u64);
@@ -211,6 +279,10 @@ impl Texture {
         if runs.is_none() && all_read {
             contents.faulted = false;
         }
+        // Only a check that read every mip and found each as it was uploaded
+        // lets the watch speak for the texture. One that queued an upload is
+        // repeated at the next use, which then finds what was uploaded.
+        check.settled = all_read && changes.len() == found;
         Ok(())
     }
 }

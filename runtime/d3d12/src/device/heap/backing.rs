@@ -69,17 +69,26 @@ pub(in super::super) struct Exports {
     release: Release,
     is_backed: Option<IsBacked>,
     classify: Option<Classify>,
+    /// `TuxBoxAcquirePhysicalAccess`: runs under a hold that XMem does not
+    /// take for a host import, for the provider's own short reads and writes.
+    access: Option<AcquireRuns>,
 }
 
 impl Exports {
     #[cfg(test)]
     pub(in super::super) fn new(acquire: Acquire, release: Release) -> Self {
-        Self { acquire, acquire_runs: None, release, is_backed: None, classify: None }
+        Self { acquire, acquire_runs: None, release, is_backed: None, classify: None, access: None }
+    }
+
+    /// With `TuxBoxAcquirePhysicalAccess` too.
+    #[cfg(test)]
+    pub(in super::super) fn with_access(acquire: Acquire, acquire_runs: AcquireRuns, access: AcquireRuns, release: Release) -> Self {
+        Self { access: Some(access), ..Self::with_runs(acquire, acquire_runs, release) }
     }
 
     #[cfg(test)]
     pub(in super::super) fn with_runs(acquire: Acquire, acquire_runs: AcquireRuns, release: Release) -> Self {
-        Self { acquire, acquire_runs: Some(acquire_runs), release, is_backed: None, classify: None }
+        Self { acquire, acquire_runs: Some(acquire_runs), release, is_backed: None, classify: None, access: None }
     }
 }
 
@@ -111,6 +120,9 @@ fn lookup() -> Option<Exports> {
             release: core::mem::transmute::<unsafe extern "system" fn() -> isize, Release>(release),
             is_backed,
             classify,
+            access: GetProcAddress(module, s!("TuxBoxAcquirePhysicalAccess")).map(
+                |symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, AcquireRuns>(symbol),
+            ),
         })
     }
 }
@@ -169,11 +181,14 @@ fn log_redirect(base: u64, address: u64) {
     }
 }
 
+/// `holes` allows runs at address zero, which `TuxBoxAcquirePhysicalAccess`
+/// returns for the stretches of a range where nothing is mapped.
 fn acquire_runs_list(
     acquire_runs: AcquireRuns,
     release: Release,
     base: u64,
     size: u64,
+    holes: bool,
 ) -> Result<Option<AcquiredBacking>> {
     let mut inline = [BackingRun { address: 0, bytes: 0 }; INLINE_RUNS];
     let mut overflow = Vec::new();
@@ -214,7 +229,7 @@ fn acquire_runs_list(
     let slice = &slice[..used];
     let mut total = 0u64;
     for run in slice {
-        if run.address == 0
+        if (run.address == 0 && !holes)
             || !run.address.is_multiple_of(65536)
             || run.bytes == 0
             || !run.bytes.is_multiple_of(65536)
@@ -263,7 +278,7 @@ pub(super) fn acquire_backing(base: u64, size: u64) -> Result<AcquiredBacking> {
     if error == ERROR_NOT_SUPPORTED
         && let Some(acquire_runs) = exports.acquire_runs
     {
-        return acquire_runs_list(acquire_runs, exports.release, base, size).map(|found| found.unwrap_or_else(identity));
+        return acquire_runs_list(acquire_runs, exports.release, base, size, false).map(|found| found.unwrap_or_else(identity));
     }
     Err(HRESULT::from_win32(error.0).into())
 }
@@ -297,6 +312,18 @@ pub(in super::super) struct GuestRuns {
 }
 
 impl GuestRuns {
+    /// Whether every page of `address..address + bytes`, which must lie in the
+    /// resolved range, is mapped.
+    pub(in super::super) fn mapped(&self, address: u64, bytes: usize) -> bool {
+        let end = address.saturating_add(bytes as u64);
+        let mut cursor = self.start;
+        self.runs.iter().all(|run| {
+            let (from, to) = (cursor, cursor.saturating_add(run.bytes));
+            cursor = to;
+            run.address != 0 || to <= address || end <= from
+        })
+    }
+
     /// Visits the host pieces of `address..address + bytes`, which must lie in
     /// the resolved range, in guest order: `f(host, offset, len)`, with
     /// `offset` relative to `address`. Stops at the first error.
@@ -316,6 +343,10 @@ impl GuestRuns {
             let copy_lo = guest_cursor.max(address);
             let copy_hi = guest_next.min(end);
             if copy_lo < copy_hi {
+                if run.address == 0 {
+                    // Nothing is mapped here; see `mapped`.
+                    return None;
+                }
                 let len = (copy_hi - copy_lo) as usize;
                 let offset = (copy_lo - address) as usize;
                 if let Err(error) = f(run.address + (copy_lo - guest_cursor), offset, len) {
@@ -335,10 +366,33 @@ impl GuestRuns {
 /// call. `Ok(None)` when they are not XMem's; an error when XMem refuses them,
 /// for example because one of them is not mapped.
 pub(in super::super) fn guest_runs(address: u64, bytes: usize) -> Result<Option<GuestRuns>> {
+    match guest_runs_mapped(address, bytes)? {
+        Some(runs) if runs.runs.iter().any(|run| run.address == 0) => Err(HRESULT::from_win32(ERROR_INVALID_ADDRESS.0).into()),
+        runs => Ok(runs),
+    }
+}
+
+/// `guest_runs` that accepts unmapped pages, where XMem can say which they
+/// are, as long as one page is mapped. Ask `GuestRuns::mapped` before visiting
+/// a part of the range.
+pub(in super::super) fn guest_runs_mapped(address: u64, bytes: usize) -> Result<Option<GuestRuns>> {
     let end = address.checked_add(bytes as u64).ok_or(E_INVALIDARG)?;
     let start = address & !0xffff;
     let end = end.checked_next_multiple_of(65536).ok_or(E_INVALIDARG)?;
-    Ok(acquired_runs(start, end - start)?.map(|(runs, hold)| GuestRuns { start, end, runs, _hold: hold }))
+    // The caller reads or writes these runs itself and lets go at once. Say
+    // so where XMem can hear it: a hold for a host import ends write tracking
+    // of the pages, since the GPU can write them.
+    let runs = match exports().and_then(|exports| Some((exports.access?, exports.release))) {
+        Some((access, release)) => match acquire_runs_list(access, release, start, end - start, true)? {
+            Some(AcquiredBacking::Contiguous(Backing { address, hold: Some(hold) })) => {
+                Some((vec![BackingRun { address, bytes: end - start }], hold))
+            }
+            Some(AcquiredBacking::Scattered { runs, hold }) => Some((runs, hold)),
+            _ => None,
+        },
+        None => acquired_runs(start, end - start)?,
+    };
+    Ok(runs.map(|(runs, hold)| GuestRuns { start, end, runs, _hold: hold }))
 }
 
 fn visit_xmem_runs(

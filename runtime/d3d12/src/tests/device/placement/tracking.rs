@@ -1,0 +1,452 @@
+//! Refreshes with a write watch: a fake XMem whose scan reports the writes a
+//! test says the OS saw, and the real one where `TUXBOX_TEST_XMEM` names it.
+use super::super::super::tracking::{self, Exports};
+use super::{ACQUIRED, PAGE, Setup, chain, color_plane, desc, hardware_device};
+use crate::device::heap::backing::TEST_SERIAL;
+use crate::device::placement::Images;
+use crate::device::placement::upload::Transfer;
+use crate::device::placement::{Texture, lock};
+use crate::submit_profile::{Count, Step, Tally};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+
+const WRITTEN: u32 = 1;
+const UNTRACKED: u32 = 2;
+
+struct Range {
+    id: u64,
+    start: u64,
+    end: u64,
+    cell: Box<AtomicU32>,
+    /// What a rearm answers: zero for tracked.
+    reason: u32,
+}
+
+static RANGES: Mutex<Vec<Range>> = Mutex::new(Vec::new());
+static NEXT: AtomicU64 = AtomicU64::new(0);
+static SCANS: AtomicU64 = AtomicU64::new(0);
+static REARMS: AtomicU64 = AtomicU64::new(0);
+/// Guest addresses the OS saw written since the last scan.
+static SEEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+/// Runs inside the next rearm, after the mark is cleared.
+static IN_REARM: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+fn mark(start: u64, end: u64) {
+    for range in RANGES.lock().unwrap().iter().filter(|range| range.start < end && start < range.end) {
+        range.cell.fetch_or(WRITTEN, Ordering::AcqRel);
+    }
+}
+
+unsafe extern "system" fn fake_watch(address: u64, bytes: u64, cell: *mut *const AtomicU32) -> u64 {
+    let id = NEXT.fetch_add(1, Ordering::AcqRel) + 1;
+    let range = Range {
+        id,
+        start: address & !(PAGE - 1),
+        end: (address + bytes).next_multiple_of(PAGE),
+        cell: Box::new(AtomicU32::new(WRITTEN | UNTRACKED)),
+        reason: 0,
+    };
+    unsafe { cell.write(&*range.cell) };
+    RANGES.lock().unwrap().push(range);
+    id
+}
+
+unsafe extern "system" fn fake_rearm(id: u64) -> u32 {
+    REARMS.fetch_add(1, Ordering::AcqRel);
+    let reason = {
+        let ranges = RANGES.lock().unwrap();
+        let range = ranges.iter().find(|range| range.id == id).expect("a live watch");
+        range.cell.store(if range.reason == 0 { 0 } else { UNTRACKED }, Ordering::Release);
+        range.reason
+    };
+    if let Some(during) = IN_REARM.lock().unwrap().take() {
+        during();
+    }
+    reason
+}
+
+unsafe extern "system" fn fake_scan() -> u32 {
+    SCANS.fetch_add(1, Ordering::AcqRel);
+    for address in SEEN.lock().unwrap().drain(..) {
+        mark(address, address + 1);
+    }
+    1
+}
+
+unsafe extern "system" fn fake_note(address: u64, bytes: u64) {
+    mark(address, address + bytes);
+}
+
+unsafe extern "system" fn fake_unwatch(id: u64) {
+    RANGES.lock().unwrap().retain(|range| range.id != id);
+}
+
+/// A `Setup` whose textures XMem watches.
+struct Watched(Setup);
+
+impl Watched {
+    fn new(desc: &D3D12_RESOURCE_DESC, count: u64) -> Option<Self> {
+        let setup = Setup::new(desc, count)?;
+        RANGES.lock().unwrap().clear();
+        SEEN.lock().unwrap().clear();
+        *tracking::TEST_EXPORTS.lock().unwrap() =
+            Some(Exports { watch: fake_watch, rearm: fake_rearm, scan: fake_scan, note: fake_note, unwatch: fake_unwatch });
+        Some(Self(setup))
+    }
+
+    /// A store by the title, which the OS reports at the next scan.
+    fn title_writes(&self, address: u64) {
+        unsafe { *self.0.host_byte(address) ^= 0x20 };
+        SEEN.lock().unwrap().push(address);
+    }
+
+    fn untracked(&self, texture: &Texture, reason: u32) {
+        let mut ranges = RANGES.lock().unwrap();
+        let range = ranges.iter_mut().find(|range| range.start <= texture.address && texture.address < range.end).unwrap();
+        range.reason = reason;
+        range.cell.fetch_or(UNTRACKED, Ordering::AcqRel);
+    }
+
+    /// Two refreshes: the first uploads everything, the second finds it all
+    /// as uploaded, after which the watches speak for the textures.
+    fn settle(&mut self) {
+        let mips: u64 = self.0.textures.iter().map(|texture| texture.mips.len() as u64).sum();
+        assert_eq!(self.0.refresh().units(Step::Upload).0, mips);
+        let second = self.0.refresh();
+        assert_eq!(second.units(Step::Upload).0, 0);
+        assert_eq!(second.units(Step::Digest).0, mips, "an uploaded texture is checked once more");
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.0.textures.clear();
+        *tracking::TEST_EXPORTS.lock().unwrap() = None;
+        *IN_REARM.lock().unwrap() = None;
+    }
+}
+
+#[test]
+fn unwritten_watched_textures_are_not_digested() {
+    let Some(mut watched) = Watched::new(&chain(), 6) else { return };
+    watched.settle();
+    let count = watched.0.textures.len() as u64;
+    let bytes: u64 = watched.0.textures.iter().map(|texture| texture.mip_bytes()).sum();
+    for _ in 0..5 {
+        let acquired = ACQUIRED.load(Ordering::Acquire);
+        let (scans, rearms) = (SCANS.load(Ordering::Acquire), REARMS.load(Ordering::Acquire));
+        let tally = watched.0.refresh();
+        assert_eq!(tally.units(Step::Digest), (0, 0), "nothing is digested");
+        assert_eq!(tally.units(Step::Read), (0, 0));
+        assert_eq!(tally.units(Step::Resolve), (0, 0));
+        assert_eq!(tally.units(Step::Upload), (0, 0));
+        assert_eq!(tally.counted(Count::Unwritten), (count, bytes));
+        assert_eq!(ACQUIRED.load(Ordering::Acquire), acquired, "no XMem lookup");
+        assert_eq!(SCANS.load(Ordering::Acquire) - scans, 1, "one scan per refresh");
+        assert_eq!(REARMS.load(Ordering::Acquire), rearms);
+    }
+}
+
+#[test]
+fn a_title_write_to_any_mip_is_uploaded_at_the_next_refresh() {
+    let Some(mut watched) = Watched::new(&chain(), 3) else { return };
+    watched.settle();
+    let texture = watched.0.textures[1].clone();
+    let mips = texture.mips.len() as u64;
+    for (level, mip) in texture.mips.iter().enumerate() {
+        let start = texture.address + mip.source.start;
+        let end = texture.address + mip.source.end;
+        let near_page = (start + 1).next_multiple_of(PAGE).min(end) - 1;
+        for at in [start, end - 1, near_page] {
+            watched.title_writes(at);
+            let tally = watched.0.refresh();
+            assert_eq!(tally.units(Step::Upload).0, 1, "mip {level} byte {:#x}", at - texture.address);
+            assert_eq!(tally.counted(Count::Written).0, 1, "only the written texture is checked");
+            assert_eq!(tally.counted(Count::Unwritten).0, 2);
+            // The upload is checked once more, then the texture rests.
+            let again = watched.0.refresh();
+            assert_eq!(again.units(Step::Upload).0, 0);
+            assert_eq!(again.units(Step::Digest).0, mips);
+            assert_eq!(again.counted(Count::Noted).0, 1);
+            assert_eq!(watched.0.refresh().units(Step::Digest).0, 0);
+        }
+    }
+}
+
+#[test]
+fn the_watch_is_rearmed_before_the_texture_is_read() {
+    let Some(mut watched) = Watched::new(&chain(), 1) else { return };
+    watched.settle();
+    let texture = watched.0.textures[0].clone();
+    let first = texture.address + texture.mips[0].source.start;
+    // The OS saw a write. While the refresh rearms, the title writes again:
+    // XMem marks the range once more, and since the bytes are read after the
+    // rearm, this refresh already uploads the second write.
+    watched.title_writes(first);
+    let late = watched.0.host_byte(first + 64) as usize;
+    *IN_REARM.lock().unwrap() = Some(Box::new(move || {
+        unsafe { *(late as *mut u8) ^= 0x40 };
+        mark(first, first + 1);
+    }));
+    let before = unsafe { *(late as *const u8) };
+    let tally = watched.0.refresh();
+    assert_ne!(unsafe { *(late as *const u8) }, before, "the write landed during the refresh");
+    assert_eq!(tally.units(Step::Upload).0, 1);
+    let uploaded = lock(&texture.contents).previous[0];
+    // The mark it left makes the next refresh look again, and nothing differs.
+    let again = watched.0.refresh();
+    assert_eq!(again.counted(Count::Unwritten).0, 0);
+    assert_eq!(again.units(Step::Upload).0, 0);
+    assert_eq!(lock(&texture.contents).previous[0], uploaded, "the late write was in the upload");
+    assert_eq!(watched.0.refresh().counted(Count::Unwritten).0, 1);
+
+    // The same for a note by the provider itself. The OS reports a write that
+    // changed nothing, so this check settles; the note that lands after the
+    // check began must still be there for the next refresh.
+    let noted = Arc::downgrade(&texture);
+    SEEN.lock().unwrap().push(first);
+    *IN_REARM.lock().unwrap() = Some(Box::new(move || noted.upgrade().unwrap().noted.store(true, Ordering::Release)));
+    let settled = watched.0.refresh();
+    assert_eq!((settled.counted(Count::Written).0, settled.units(Step::Upload).0), (1, 0));
+    assert_eq!(watched.0.refresh().counted(Count::Noted).0, 1, "the note was kept");
+    assert_eq!(watched.0.refresh().counted(Count::Unwritten).0, 1);
+}
+
+#[test]
+fn textures_xmem_cannot_track_are_checked_every_time() {
+    let Some(mut watched) = Watched::new(&chain(), 4) else { return };
+    watched.settle();
+    let mips = watched.0.textures[0].mips.len() as u64;
+    let (held, section) = (watched.0.textures[0].clone(), watched.0.textures[2].clone());
+    watched.untracked(&held, tracking::HELD);
+    watched.untracked(&section, tracking::SECTION);
+    for _ in 0..3 {
+        let tally = watched.0.refresh();
+        assert_eq!(tally.counted(Count::WatchHeld).0, 1);
+        assert_eq!(tally.counted(Count::WatchSection).0, 1);
+        assert_eq!(tally.counted(Count::Unwritten).0, 2);
+        assert_eq!(tally.units(Step::Digest).0, 2 * mips);
+        assert_eq!(tally.units(Step::Upload).0, 0);
+    }
+    // A GPU write through an import leaves no CPU store for the OS to report.
+    let at = held.address + held.mips[0].source.start + 5;
+    unsafe { *watched.0.host_byte(at) ^= 1 };
+    assert_eq!(watched.0.refresh().units(Step::Upload).0, 1);
+}
+
+#[test]
+fn a_texture_that_could_not_be_read_is_checked_until_it_can_be() {
+    let Some(mut watched) = Watched::new(&chain(), 2) else { return };
+    watched.settle();
+    let texture = watched.0.textures[1].clone();
+    let mips = texture.mips.len() as u64;
+    // XMem refuses the range once, as when the title has unmapped a page.
+    SEEN.lock().unwrap().push(texture.address + texture.mips[0].source.start);
+    super::FAIL_WITH.store(windows::Win32::Foundation::ERROR_INVALID_ADDRESS.0, Ordering::Release);
+    let unread = watched.0.refresh();
+    assert_eq!(unread.counted(Count::UnreadUnmapped).0, mips);
+    assert_eq!(unread.counted(Count::Unwritten).0, 1);
+    super::FAIL_WITH.store(0, Ordering::Release);
+    // No write is reported now, yet the texture is read again and uploaded.
+    let tally = watched.0.refresh();
+    assert_eq!(tally.counted(Count::Noted).0, 1);
+    assert_eq!(tally.units(Step::Upload).0, mips);
+}
+
+#[test]
+fn a_texture_with_an_unmapped_mip_rests_until_its_pages_arrive() {
+    let Some(mut watched) = Watched::new(&chain(), 2) else { return };
+    let texture = watched.0.textures[0].clone();
+    let largest = (0..texture.mips.len()).max_by_key(|&level| texture.mips[level].source.end - texture.mips[level].source.start).unwrap();
+    watched.0.unmap_mip(&texture, largest);
+    assert_ne!(watched.0.refresh().units(Step::Upload).0, 0);
+    let second = watched.0.refresh();
+    assert_ne!(second.counted(Count::UnreadUnmapped).0, 0);
+    assert_eq!(second.units(Step::Upload).0, 0);
+    // XMem tracks the mapped pages and waits on the others, so nothing is
+    // digested while the mip stays away.
+    for _ in 0..3 {
+        let tally = watched.0.refresh();
+        assert_eq!(tally.counted(Count::Unwritten).0, 2);
+        assert_eq!(tally.units(Step::Digest), (0, 0));
+    }
+    // XMem marks the watch when a mapping arrives.
+    let arrived = super::HOLE.load(Ordering::Acquire);
+    super::HOLE_END.store(arrived, Ordering::Release);
+    mark(arrived, arrived + 1);
+    let tally = watched.0.refresh();
+    assert_eq!(tally.counted(Count::Written).0, 1);
+    assert_ne!(tally.units(Step::Upload).0, 0, "the mip uploads");
+}
+
+#[test]
+fn a_note_by_a_known_writer_checks_every_texture_over_the_memory() {
+    let Some(mut watched) = Watched::new(&chain(), 3) else { return };
+    // A second layout over the first texture's memory.
+    let first = watched.0.textures[0].clone();
+    let images = Arc::new(Images::default());
+    let alias = Texture::new(&watched.0.device, &images, first.address, &desc(512, DXGI_FORMAT_BC1_UNORM, 0x105, 1), None).unwrap();
+    watched.0.textures.push(alias.clone());
+    watched.settle();
+    assert_eq!(watched.0.refresh().counted(Count::Unwritten).0, 4);
+    // Unmap and publication write the memory and then note it. The OS is not
+    // asked: the fake reports no write.
+    // A byte of each layout's first mip, which need not start together.
+    let (ours, theirs) = (first.address + first.mips[0].source.start, alias.address + alias.mips[0].source.start);
+    unsafe { *watched.0.host_byte(ours) ^= 2 };
+    if !alias.mips[0].source.contains(&(ours - alias.address)) {
+        unsafe { *watched.0.host_byte(theirs) ^= 2 };
+    }
+    first.note_written();
+    let tally = watched.0.refresh();
+    assert_eq!(tally.counted(Count::Noted).0, 1, "the texture itself");
+    assert_eq!(tally.counted(Count::Written).0, 1, "and the other layout over its pages");
+    assert_eq!(tally.counted(Count::Unwritten).0, 2);
+    assert!(tally.units(Step::Upload).0 >= 2, "both layouts upload");
+}
+
+type VirtualAllocFn = unsafe extern "system" fn(*mut core::ffi::c_void, usize, u32, u64, u32) -> *mut core::ffi::c_void;
+type AllocateFn = unsafe extern "system" fn(u64, *mut usize, *mut u64) -> i32;
+type MapFn = unsafe extern "system" fn(*mut core::ffi::c_void, usize, *const u64) -> *mut core::ffi::c_void;
+type FreeFn = unsafe extern "system" fn(usize, *const u64) -> i32;
+type AcquireFn = unsafe extern "system" fn(u64, u64, *mut [u64; 2], *mut u32, *mut u64) -> i32;
+type ReleaseFn = unsafe extern "system" fn(u64);
+
+/// The real XMem with write tracking: set `TUXBOX_TEST_XMEM` to a built
+/// `xmem.dll` and run this test alone, since the provider looks XMem up once.
+/// Textures in a CPU aperture of XMem pages, written the ways a title writes
+/// them.
+#[test]
+#[ignore]
+fn watched_refresh_with_xmem() {
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+    use windows::core::{HSTRING, s};
+    let Some(path) = std::env::var_os("TUXBOX_TEST_XMEM") else {
+        println!("TUXBOX_TEST_XMEM is not set");
+        return;
+    };
+    let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(device) = hardware_device() else {
+        println!("no hardware adapter");
+        return;
+    };
+    let module = unsafe { LoadLibraryW(&HSTRING::from(path.as_os_str())) }.expect("load xmem.dll");
+    let (virtual_alloc, allocate, map, free, acquire, release): (VirtualAllocFn, AllocateFn, MapFn, FreeFn, AcquireFn, ReleaseFn) = unsafe {
+        (
+            core::mem::transmute(GetProcAddress(module, s!("XMemVirtualAlloc")).unwrap()),
+            core::mem::transmute(GetProcAddress(module, s!("XMemAllocatePhysicalPages")).unwrap()),
+            core::mem::transmute(GetProcAddress(module, s!("XMemMapPhysicalPages")).unwrap()),
+            core::mem::transmute(GetProcAddress(module, s!("XMemFreePhysicalPages")).unwrap()),
+            core::mem::transmute(GetProcAddress(module, s!("TuxBoxAcquirePhysicalBackingRuns")).unwrap()),
+            core::mem::transmute(GetProcAddress(module, s!("TuxBoxReleasePhysicalBacking")).unwrap()),
+        )
+    };
+    let desc = chain();
+    let count = 16u64;
+    let plane = color_plane(&desc).unwrap();
+    let stride = plane.size.next_multiple_of(PAGE.max(plane.alignment));
+    let pages = (stride * count / PAGE) as usize;
+    let aperture = unsafe { virtual_alloc(core::ptr::null_mut(), pages * PAGE as usize, 0x2040_2000, 0x23, 0x2404) };
+    assert!(!aperture.is_null());
+    let mut tokens = vec![0u64; pages];
+    let mut allocated = pages;
+    assert_eq!(unsafe { allocate(0x2040_0000, &mut allocated, tokens.as_mut_ptr()) }, 1);
+    assert_eq!(unsafe { map(aperture, pages, tokens.as_ptr()) }, aperture);
+    let memory = unsafe { std::slice::from_raw_parts_mut(aperture.cast::<u8>(), pages * PAGE as usize) };
+    memory.iter_mut().enumerate().for_each(|(i, b)| *b = (i as u8).wrapping_mul(31) ^ (i >> 13) as u8);
+    let images = Arc::new(Images::default());
+    let textures: Vec<_> = (0..count)
+        .map(|i| Texture::new(&device, &images, aperture as u64 + i * stride, &desc, None).unwrap())
+        .collect();
+    let mips = textures[0].mips.len() as u64;
+    let mut transfer = Transfer::new(&device).unwrap();
+    let mut refresh = || {
+        let mut tally = Tally::on();
+        transfer.refresh(&device, &textures, &mut tally).unwrap();
+        tally
+    };
+    assert_eq!(refresh().units(Step::Upload).0, count * mips);
+    assert_eq!(refresh().units(Step::Digest).0, count * mips);
+    assert!(textures[0].watch.get().is_some_and(Option::is_some), "XMem gives a watch; is TUXBOX_PLACEMENT_WATCH=0?");
+    for _ in 0..3 {
+        let tally = refresh();
+        assert_eq!(tally.counted(Count::Unwritten).0, count, "every texture is tracked and unwritten");
+        assert_eq!(tally.units(Step::Digest), (0, 0));
+        assert_eq!(tally.units(Step::Resolve), (0, 0));
+    }
+    // CPU stores: the first and last byte of a mip chain, and both sides of a page boundary.
+    let texture = &textures[5];
+    let start = (texture.address + texture.mips[0].source.start - aperture as u64) as usize;
+    let end = (texture.address + texture.mips.iter().map(|mip| mip.source.end).max().unwrap() - aperture as u64) as usize;
+    let boundary = (start + 1).next_multiple_of(PAGE as usize);
+    for at in [start, end - 1, boundary - 1, boundary] {
+        memory[at] ^= 0x10;
+        let tally = refresh();
+        assert_eq!(tally.units(Step::Upload).0, 1, "store at {at:#x}");
+        assert_eq!(tally.counted(Count::Unwritten).0, count - 1, "only the written texture is checked");
+        assert_eq!(refresh().units(Step::Upload).0, 0);
+        assert_eq!(refresh().counted(Count::Unwritten).0, count);
+    }
+    // A file read straight into a texture.
+    {
+        use std::io::Read;
+        let name = std::env::temp_dir().join("tuxbox-watched-refresh.bin");
+        std::fs::write(&name, vec![0xa7u8; 4096]).unwrap();
+        let target = (textures[9].address + textures[9].mips[0].source.start - aperture as u64) as usize;
+        std::fs::File::open(&name).unwrap().read_exact(&mut memory[target..target + 4096]).unwrap();
+        std::fs::remove_file(&name).unwrap();
+        assert_eq!(memory[target + 4095], 0xa7);
+    }
+    let tally = refresh();
+    assert_eq!(tally.units(Step::Upload).0, 1, "ReadFile into a texture");
+    refresh();
+    assert_eq!(refresh().counted(Count::Unwritten).0, count);
+    // The title unmaps the pages inside a texture's largest mip, as for a
+    // streamed texture: the rest is read in place once, then the texture
+    // rests until the pages come back.
+    let partial = &textures[12];
+    let largest = partial.mips.iter().max_by_key(|mip| mip.source.end - mip.source.start).unwrap();
+    let from = ((partial.address + largest.source.start).next_multiple_of(PAGE) - aperture as u64) as usize;
+    let to = (((partial.address + largest.source.end) & !(PAGE - 1)) - aperture as u64) as usize;
+    let hole = unsafe { aperture.add(from) };
+    let hole_pages = (to - from) / PAGE as usize;
+    let first_token = from / PAGE as usize;
+    assert_eq!(unsafe { map(hole, hole_pages, core::ptr::null()) }, hole);
+    let tally = refresh();
+    assert_eq!(tally.counted(Count::Written).0, 1, "the unmap marks the texture");
+    assert_eq!(tally.counted(Count::Refused), (0, 0));
+    assert_ne!(tally.counted(Count::InPlace).0, 0);
+    assert_ne!(tally.counted(Count::UnreadUnmapped).0, 0);
+    for _ in 0..3 {
+        let tally = refresh();
+        assert_eq!(tally.counted(Count::Unwritten).0, count, "a partly mapped texture rests");
+        assert_eq!(tally.units(Step::Digest), (0, 0));
+    }
+    assert_eq!(unsafe { map(hole, hole_pages, tokens[first_token..].as_ptr()) }, hole);
+    let tally = refresh();
+    assert_eq!(tally.counted(Count::Written).0, 1, "the mapping marks the texture");
+    assert_ne!(tally.units(Step::Upload).0, 0, "and its mip uploads again");
+    refresh();
+    assert_eq!(refresh().counted(Count::Unwritten).0, count);
+    // A host import of two textures' pages: they are checked every time,
+    // so a write that leaves no CPU store is still found.
+    let held = &textures[2];
+    let (mut runs, mut run_count, mut hold) = ([0u64; 2], 1u32, 0u64);
+    assert_eq!(unsafe { acquire(held.address & !(PAGE - 1), 2 * stride, &mut runs, &mut run_count, &mut hold) }, 1);
+    for _ in 0..3 {
+        let tally = refresh();
+        assert_eq!(tally.counted(Count::WatchHeld).0, 2);
+        assert_eq!(tally.counted(Count::Unwritten).0, count - 2);
+        assert_eq!(tally.units(Step::Digest).0, 2 * mips);
+    }
+    unsafe { release(hold) };
+    assert_eq!(refresh().units(Step::Digest).0, 2 * mips, "the check after the release");
+    assert_eq!(refresh().counted(Count::Unwritten).0, count);
+    drop(textures);
+    assert_eq!(unsafe { map(aperture, pages, core::ptr::null()) }, aperture);
+    assert_eq!(unsafe { free(pages, tokens.as_ptr()) }, 1);
+    unsafe { VirtualFree(aperture, 0, MEM_RELEASE).unwrap() };
+}

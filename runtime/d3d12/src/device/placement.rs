@@ -12,6 +12,7 @@ mod publication;
 mod readback_stats;
 mod residency;
 mod spares;
+mod tracking;
 mod upload;
 mod waits;
 mod writeback;
@@ -26,7 +27,7 @@ use crate::submit_profile::{Step, Tally};
 use std::sync::atomic::AtomicU64;
 use core::{ffi::c_void, ops::Range};
 use std::collections::{BTreeMap, btree_map::Entry};
-use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use tuxbox_xg_layout::{Desc, Plane};
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER};
@@ -142,6 +143,12 @@ pub(crate) struct Texture {
     sources: AtomicU8,
     /// The profile window in which this texture's backing was last counted.
     profiled: AtomicU64,
+    /// XMem's write watch on the mips, made at the first refresh. `None`
+    /// inside when XMem has none to give.
+    watch: OnceLock<Option<tracking::Watch>>,
+    /// The texture must be checked whatever its watch says: the provider wrote
+    /// its memory, or its last check did not find every mip as uploaded.
+    noted: AtomicBool,
 }
 
 impl Drop for Texture {
@@ -366,6 +373,8 @@ impl Texture {
             images: Arc::downgrade(images),
             sources: AtomicU8::new(0),
             profiled: AtomicU64::new(0),
+            watch: OnceLock::new(),
+            noted: AtomicBool::new(true),
         }))
     }
 }
@@ -486,6 +495,9 @@ impl PlacementMemory {
 
 impl Placements {
     pub(super) fn finish_cpu_write(&self, texture: &Arc<Texture>) -> Result<()> {
+        // The title wrote through the pointer Map gave it. Other layouts over
+        // the same memory hear of it too.
+        texture.note_written();
         self.memory.flush_textures(vec![texture.clone()])
     }
 
@@ -564,6 +576,14 @@ impl Texture {
     fn range(&self) -> Range<u64> {
         // The entire range was checked during construction.
         self.address..self.address + self.size
+    }
+
+    /// A known writer wrote this texture's guest memory. Call it after the
+    /// write: every texture over that memory is then checked at its next use,
+    /// whatever its write watch saw.
+    fn note_written(&self) {
+        self.noted.store(true, Ordering::Release);
+        tracking::note(self.address, self.size);
     }
 }
 

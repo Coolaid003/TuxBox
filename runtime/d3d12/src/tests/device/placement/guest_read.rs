@@ -23,6 +23,13 @@ static HOST: AtomicU64 = AtomicU64::new(0);
 static PAGES: AtomicU64 = AtomicU64::new(0);
 static SPLIT: AtomicU64 = AtomicU64::new(0);
 static FAIL_WITH: AtomicU32 = AtomicU32::new(0);
+/// Guest pages `HOLE..HOLE_END` have nothing mapped.
+static HOLE: AtomicU64 = AtomicU64::new(0);
+static HOLE_END: AtomicU64 = AtomicU64::new(0);
+
+fn in_hole(page: u64) -> bool {
+    (HOLE.load(Ordering::Acquire)..HOLE_END.load(Ordering::Acquire)).contains(&page)
+}
 static ACQUIRED: AtomicU64 = AtomicU64::new(0);
 static RELEASED: AtomicU64 = AtomicU64::new(0);
 
@@ -31,7 +38,7 @@ fn fake_runs(address: u64, bytes: u64) -> Result<Vec<BackingRun>, WIN32_ERROR> {
     if fail != 0 {
         return Err(WIN32_ERROR(fail));
     }
-    let (guest, host) = (GUEST.load(Ordering::Acquire), HOST.load(Ordering::Acquire));
+    let guest = GUEST.load(Ordering::Acquire);
     let end = guest + PAGES.load(Ordering::Acquire) * PAGE;
     if address + bytes <= guest || address >= end {
         return Err(ERROR_NOT_FOUND);
@@ -39,16 +46,59 @@ fn fake_runs(address: u64, bytes: u64) -> Result<Vec<BackingRun>, WIN32_ERROR> {
     if address < guest || address + bytes > end {
         return Err(ERROR_INVALID_ADDRESS);
     }
+    if (address..address + bytes).step_by(PAGE as usize).any(in_hole) {
+        return Err(ERROR_INVALID_ADDRESS);
+    }
+    Ok(fake_access_runs(address, bytes))
+}
+
+/// The runs of a range inside the fake's pages, with address zero over the hole.
+fn fake_access_runs(address: u64, bytes: u64) -> Vec<BackingRun> {
+    let (guest, host) = (GUEST.load(Ordering::Acquire), HOST.load(Ordering::Acquire));
     let split = guest + SPLIT.load(Ordering::Acquire) * PAGE;
     let mut runs: Vec<BackingRun> = Vec::new();
     for page in (address..address + bytes).step_by(PAGE as usize) {
-        let at = host + (page - guest) + if page >= split { PAGE } else { 0 };
+        let at = if in_hole(page) { 0 } else { host + (page - guest) + if page >= split { PAGE } else { 0 } };
         match runs.last_mut() {
-            Some(last) if last.address + last.bytes == at => last.bytes += PAGE,
+            Some(last) if at == 0 && last.address == 0 => last.bytes += PAGE,
+            Some(last) if at != 0 && last.address != 0 && last.address + last.bytes == at => last.bytes += PAGE,
             _ => runs.push(BackingRun { address: at, bytes: PAGE }),
         }
     }
-    Ok(runs)
+    runs
+}
+
+/// `TuxBoxAcquirePhysicalAccess`: as `fake_acquire_runs`, but a hole is a run at address zero.
+unsafe extern "system" fn fake_access(address: u64, bytes: u64, output: *mut BackingRun, count: *mut u32, hold: *mut u64) -> i32 {
+    let hole = (HOLE.load(Ordering::Acquire), HOLE_END.load(Ordering::Acquire));
+    let runs = if hole.0 == hole.1 { fake_runs(address, bytes) } else {
+        HOLE_END.store(hole.0, Ordering::Release);
+        let checked = fake_runs(address, bytes);
+        HOLE_END.store(hole.1, Ordering::Release);
+        checked.map(|_| fake_access_runs(address, bytes))
+    };
+    let runs = match runs {
+        Ok(runs) if runs.iter().any(|run| run.address != 0) => runs,
+        Ok(_) => {
+            unsafe { SetLastError(ERROR_INVALID_ADDRESS) };
+            return 0;
+        }
+        Err(error) => {
+            unsafe { SetLastError(error) };
+            return 0;
+        }
+    };
+    let capacity = unsafe { count.read() } as usize;
+    unsafe { count.write(runs.len() as u32) };
+    if capacity < runs.len() {
+        unsafe { SetLastError(ERROR_MORE_DATA) };
+        return 0;
+    }
+    for (i, run) in runs.iter().enumerate() {
+        unsafe { output.add(i).write(*run) };
+    }
+    unsafe { hold.write(ACQUIRED.fetch_add(1, Ordering::AcqRel) + 1) };
+    1
 }
 
 unsafe extern "system" fn fake_acquire(address: u64, bytes: u64, backing: *mut u64, hold: *mut u64) -> i32 {
@@ -167,6 +217,8 @@ impl Setup {
         PAGES.store(pages, Ordering::Release);
         SPLIT.store(pages / 2 + 1, Ordering::Release);
         FAIL_WITH.store(0, Ordering::Release);
+        HOLE.store(0, Ordering::Release);
+        HOLE_END.store(0, Ordering::Release);
         *TEST_EXPORTS.lock().unwrap() = Some(Exports::with_runs(fake_acquire, fake_acquire_runs, fake_release));
         let images = Arc::new(Images::default());
         let textures = (0..count)
@@ -182,6 +234,18 @@ impl Setup {
         let mut tally = Tally::on();
         self.transfer.refresh(&self.device, &self.textures, &mut tally).unwrap();
         tally
+    }
+
+    /// Has the fake XMem offer `TuxBoxAcquirePhysicalAccess`, and unmaps the
+    /// pages that lie wholly inside mip `level` of `texture`.
+    fn unmap_mip(&self, texture: &Texture, level: usize) {
+        *TEST_EXPORTS.lock().unwrap() = Some(Exports::with_access(fake_acquire, fake_acquire_runs, fake_access, fake_release));
+        let mip = &texture.mips[level];
+        let start = (texture.address + mip.source.start).next_multiple_of(PAGE);
+        let end = (texture.address + mip.source.end) & !(PAGE - 1);
+        assert!(start < end);
+        HOLE.store(start, Ordering::Release);
+        HOLE_END.store(end, Ordering::Release);
     }
 
     /// The host byte that holds guest `address`.
@@ -314,6 +378,34 @@ fn a_range_xmem_refuses_is_read_the_old_way() {
 }
 
 #[test]
+fn a_texture_with_an_unmapped_mip_is_still_read_in_place() {
+    // A streamed texture whose largest mip the title has not mapped.
+    let Some(mut setup) = Setup::new(&chain(), 2) else { return };
+    let texture = setup.textures[1].clone();
+    let mips = texture.mips.len() as u64;
+    let largest = (0..texture.mips.len()).max_by_key(|&level| texture.mips[level].source.end - texture.mips[level].source.start).unwrap();
+    setup.unmap_mip(&texture, largest);
+    // Mips that share a page with the hole cannot be read either.
+    let unmapped = texture.mips.iter()
+        .filter(|mip| (texture.address + mip.source.start..texture.address + mip.source.end).step_by(4096).any(|at| in_hole(at & !(PAGE - 1))))
+        .count() as u64;
+    assert!((1..mips).contains(&unmapped));
+    assert_eq!(setup.refresh().units(Step::Upload).0, 2 * mips - unmapped);
+    let acquired = ACQUIRED.load(Ordering::Acquire);
+    let again = setup.refresh();
+    assert_eq!(again.counted(Count::Refused), (0, 0), "XMem resolves the mapped pages");
+    assert_eq!(again.counted(Count::InPlace).0, 2 * mips - unmapped);
+    assert_eq!(again.counted(Count::UnreadUnmapped).0, unmapped);
+    assert_eq!(again.units(Step::Read), (0, 0), "and nothing is copied to find that out");
+    assert_eq!(ACQUIRED.load(Ordering::Acquire) - acquired, 2, "one XMem call per texture");
+    assert_eq!(again.units(Step::Upload), (0, 0));
+    // The pages arrive: the mip uploads.
+    HOLE_END.store(HOLE.load(Ordering::Acquire), Ordering::Release);
+    assert_eq!(setup.refresh().units(Step::Upload).0, unmapped);
+    assert_eq!(setup.refresh().units(Step::Upload).0, 0);
+}
+
+#[test]
 fn memory_outside_xmem_is_read_at_its_address() {
     let Some(setup) = Setup::new(&chain(), 1) else { return };
     // A texture in ordinary memory, which the fake says is not XMem's.
@@ -348,36 +440,62 @@ fn cases() -> [(&'static str, D3D12_RESOURCE_DESC, u64); 3] {
 }
 
 /// Times unchanged refreshes of `textures`, the old way and in place, with
-/// profiling off as in a game run.
+/// profiling off as in a game run. Where XMem watches the textures for writes,
+/// those two are forced by noting every texture written, and a third line
+/// times the refresh as it then runs: a scan and one look per texture.
 fn report(name: &str, device: &ID3D12Device, transfer: &mut Transfer, textures: &[Arc<Texture>]) {
     let mib = textures.iter()
         .flat_map(|texture| texture.mips.iter().map(|mip| (mip.source.end - mip.source.start) as f64))
         .sum::<f64>() / 1048576.0;
     let mips: usize = textures.iter().map(|texture| texture.mips.len()).sum();
     transfer.refresh(device, textures, &mut Tally::on()).unwrap();
+    transfer.refresh(device, textures, &mut Tally::on()).unwrap();
+    let watched = textures[0].watch.get().is_some_and(Option::is_some);
+    const ROUNDS: u32 = 5;
+    let line = |what: &str, elapsed: f64| {
+        let ms = elapsed / f64::from(ROUNDS);
+        println!(
+            "{name} ({mib:.1} MiB, {mips} mips) unchanged, {what}: {ms:.3} ms, {:.5} ms/MiB, {:.3} us/texture",
+            ms / mib,
+            ms * 1e3 / textures.len() as f64,
+        );
+    };
     for old in [true, false, true, false] {
-        const ROUNDS: u32 = 5;
         let mut elapsed = 0.0;
         for _ in 0..ROUNDS {
             for texture in textures {
                 super::lock(&texture.contents).faulted = old;
+                texture.noted.store(true, Ordering::Release);
             }
             let start = Instant::now();
             transfer.refresh(device, textures, &mut Tally::default()).unwrap();
             elapsed += start.elapsed().as_secs_f64() * 1e3;
         }
         // Nothing was uploaded, and the in-place read did not fault.
+        for texture in textures {
+            texture.noted.store(true, Ordering::Release);
+        }
         let mut tally = Tally::on();
         transfer.refresh(device, textures, &mut tally).unwrap();
         assert_eq!(tally.units(Step::Upload).0, 0);
         assert_eq!(tally.counted(Count::InPlace).0, mips as u64);
-        let ms = elapsed / f64::from(ROUNDS);
-        println!(
-            "{name} ({mib:.1} MiB, {mips} mips) unchanged, {}: {ms:.3} ms, {:.4} ms/MiB, {:.2} us/texture",
-            if old { "old way" } else { "in place" },
-            ms / mib,
-            ms * 1e3 / textures.len() as f64,
-        );
+        line(if old { "old way" } else { "in place" }, elapsed);
+    }
+    if !watched {
+        return;
+    }
+    for _ in 0..2 {
+        let mut elapsed = 0.0;
+        for _ in 0..ROUNDS {
+            let start = Instant::now();
+            transfer.refresh(device, textures, &mut Tally::default()).unwrap();
+            elapsed += start.elapsed().as_secs_f64() * 1e3;
+        }
+        let mut tally = Tally::on();
+        transfer.refresh(device, textures, &mut tally).unwrap();
+        assert_eq!(tally.units(Step::Digest), (0, 0));
+        assert_eq!(tally.counted(Count::Unwritten).0, textures.len() as u64);
+        line("watched", elapsed);
     }
 }
 
@@ -449,3 +567,6 @@ fn unchanged_refresh_cost_xmem() {
         unsafe { VirtualFree(aperture, 0, MEM_RELEASE).unwrap() };
     }
 }
+
+#[path = "tracking.rs"]
+mod watched;
