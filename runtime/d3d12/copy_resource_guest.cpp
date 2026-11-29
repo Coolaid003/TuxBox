@@ -22,7 +22,7 @@ struct TiledBacking {
     void* address = VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_READWRITE);
     ~TiledBacking() { if (address) VirtualFree(address, 0, MEM_RELEASE); }
 };
-constexpr std::array<UINT, 18> releaseProfile{0x20004, 0, ~0u, 0, 0, 0, ~0u, ~0u, 0, 1};
+constexpr std::array<UINT, 20> releaseProfile{0x20004, 0, ~0u, 0, 0, 0, ~0u, ~0u, 0, 1};
 
 struct Layout {
     std::array<D3D12_PLACED_SUBRESOURCE_FOOTPRINT, subresources> tiles{};

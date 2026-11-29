@@ -124,8 +124,8 @@ std::string run(const wchar_t* requested, bool) {
         }
     }
     // The retail title passes a null adapter. The default run uses that path.
-    std::array<UINT, 18> params{
-        0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0};
+    std::array<UINT, 20> params{
+        0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     ComPtr<ID3D12Device> direct, standard;
     check(D3D12XboxCreateDevice(adapter.Get(), params.data(), IID_PPV_ARGS(&direct)), "0x20004 factory");
     using Deserialize = HRESULT (WINAPI *)(ID3D12Device*, const void*, REFIID, void**);

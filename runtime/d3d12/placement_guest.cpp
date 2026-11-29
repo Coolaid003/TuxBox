@@ -5,8 +5,8 @@
 
 namespace {
 using namespace frame_abi;
-constexpr std::array<UINT, 18> release_profile{
-    0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0};
+constexpr std::array<UINT, 20> release_profile{
+    0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 constexpr UINT page_bytes = 65536, backing_bytes = 5 * page_bytes;
 constexpr auto initial = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 using Place = HRESULT (WINAPI*)(ID3D12Device*, UINT64, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES,

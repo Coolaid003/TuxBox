@@ -29,7 +29,7 @@ using PlaceUav = void(WINAPI*)(ID3D12Device*,const D3D12_RESOURCE_DESC*,const Ad
 constexpr UINT start=432, stride=20, records=2, bytes=stride*records, size=0x10000, guard=0x5a5a5a5au;
 std::string run(const wchar_t* requested,bool) {
     DXGI_ADAPTER_DESC1 selected{};
-    constexpr std::array<UINT,18> creation{0x20004,0,UINT_MAX,0,0,0,UINT_MAX,UINT_MAX,0,1,0,0,0,0,0,0,0,0};
+    constexpr std::array<UINT,20> creation{0x20004,0,UINT_MAX,0,0,0,UINT_MAX,UINT_MAX,0,1,0,0,0,0,0,0,0,0,0,0};
     auto device=create_device(requested,selected,creation.data());
     D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_UAV,1,0,0,0};
     D3D12_ROOT_PARAMETER param{};

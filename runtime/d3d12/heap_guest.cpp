@@ -5,8 +5,8 @@
 
 namespace {
 using namespace frame_abi;
-constexpr std::array<UINT, 18> release_profile{
-    0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0};
+constexpr std::array<UINT, 20> release_profile{
+    0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 constexpr UINT64 alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
 constexpr size_t words = 128;
 
