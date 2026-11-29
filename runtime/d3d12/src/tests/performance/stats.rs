@@ -76,12 +76,24 @@ fn lines_show_the_host_and_tuxbox_numbers() {
         "Shaders 3 | building 2 | empty 195",
         "Compiling 1 +24 | 158f5f4c 45s",
     ]);
-    // The panel holds about 38 columns: the largest counts still fit.
+    // Every supported locale must fit inside the performance panel's column budget.
     let busy = Work { compiling: 32, queued: 9_999, longest: Some((u32::MAX, 99_999)), ..work };
-    let last = super::lines(&frames(&[20_000; 60]), &host, &busy)[LINES - 1].clone();
-    assert!(last.len() <= 38, "{} columns: {last}", last.len());
+    let max_cols = crate::present::overlay::layout::PERF_COLUMNS as usize;
+    for locale in crate::present::overlay::Locale::ALL {
+        for line in lines_for(&frames(&[20_000; 60]), &host, &busy, locale) {
+            assert!(
+                line.chars().count() <= max_cols,
+                "{locale:?} exceeds {max_cols} columns ({} cols): {line}",
+                line.chars().count()
+            );
+        }
+    }
     let idle = Work { compiling: 0, queued: 0, longest: None, ..busy };
     assert_eq!(super::lines(&frames(&[20_000; 60]), &host, &idle)[LINES - 1], "Compiling none");
+    assert_eq!(
+        lines_for(&frames(&[20_000; 60]), &host, &idle, crate::present::overlay::Locale::Es)[LINES - 1],
+        "Compilando ninguno"
+    );
 }
 
 #[test]

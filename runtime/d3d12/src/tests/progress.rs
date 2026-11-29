@@ -108,7 +108,11 @@ fn lines_describe_the_counts() {
     assert_eq!(text[3], "pipelines 5,120 | failed 32 | empty 1,024");
     assert_eq!(lines(&Snapshot::default())[0], "TuxBox  |  idle");
     let of_pack = Snapshot { total: 25_889, shaders: ShaderCounts { cached: 18_818, ..ShaderCounts::default() }, ..Snapshot::default() };
-    assert_eq!(lines(&of_pack)[1], "18,818 of 25,889 shaders compiled  (0 new)");
+    assert_eq!(lines(&of_pack)[1], "18,818 / 25,889 shaders (0 new)");
+    let es = lines_for(&of_pack, crate::present::overlay::Locale::Es);
+    assert_eq!(es[0], "TuxBox  |  inactivo");
+    assert_eq!(es[1], "18,818 / 25,889 shaders (0 nuevos)");
+    assert_eq!(es[4], "sin compilaciones pendientes");
 }
 
 #[test]
@@ -126,10 +130,28 @@ fn lines_fit_the_panel_with_large_counts() {
         queued: 9_999,
         longest: Some((0xffff_ffff, 99_999)),
     };
-    // 14 px fixed-pitch text across a 380 px panel holds about 49 columns.
-    for line in lines(&busy) {
-        assert!(line.len() <= 49, "{} columns: {line}", line.len());
+    let max_cols = crate::present::overlay::layout::PROGRESS_COLUMNS as usize;
+    for locale in crate::present::overlay::Locale::ALL {
+        for line in lines_for(&busy, locale) {
+            assert!(
+                line.chars().count() <= max_cols,
+                "{locale:?} exceeds {max_cols} columns ({} cols): {line}",
+                line.chars().count()
+            );
+        }
     }
+}
+
+#[test]
+fn locale_parses_english_and_spanish_values() {
+    use crate::present::overlay::Locale;
+    assert_eq!(Locale::parse(None), Locale::En);
+    assert_eq!(Locale::parse(Some("")), Locale::En);
+    assert_eq!(Locale::parse(Some("en")), Locale::En);
+    assert_eq!(Locale::parse(Some("es")), Locale::Es);
+    assert_eq!(Locale::parse(Some("es-ES")), Locale::Es);
+    assert_eq!(Locale::parse(Some("ES_MX.UTF-8")), Locale::Es);
+    assert_eq!(Locale::parse(Some("fr")), Locale::En);
 }
 
 #[test]

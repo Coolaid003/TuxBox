@@ -346,57 +346,77 @@ pub(crate) fn grouped(n: u32) -> String {
     out
 }
 
-/// The panel's lines of text.
+/// The panel's lines of text in English.
+#[cfg(test)]
 pub(crate) fn lines(snapshot: &Snapshot) -> [String; 5] {
+    lines_for(snapshot, crate::present::overlay::Locale::En)
+}
+
+/// The panel's lines of text in `locale`.
+pub(crate) fn lines_for(snapshot: &Snapshot, locale: crate::present::overlay::Locale) -> [String; 5] {
+    let l = locale.labels();
     let mut state = Vec::new();
     if snapshot.in_flight > 0 {
-        state.push(format!("translating {}", grouped(snapshot.in_flight)));
+        state.push(format!("{} {}", l.translating, grouped(snapshot.in_flight)));
     }
     if snapshot.building > 0 {
-        state.push(format!("building {}", grouped(snapshot.building)));
+        state.push(format!("{} {}", l.building, grouped(snapshot.building)));
     }
     if state.is_empty() {
-        state.push("idle".to_string());
+        state.push(l.idle.to_string());
     }
     let shaders = snapshot.shaders;
-    let mut problems = format!("{} unsupported", grouped(shaders.unsupported));
+    let mut problems = format!("{} {}", grouped(shaders.unsupported), l.unsupported);
     if shaders.timed_out > 0 {
-        problems.push_str(&format!("  |  {} timed out", grouped(shaders.timed_out)));
+        problems.push_str(&format!("  |  {} {}", grouped(shaders.timed_out), l.timed_out));
     }
-    let of = match snapshot.total {
-        0 => String::new(),
-        total => format!(" of {}", grouped(total)),
+    let compiled = shaders.compiled();
+    let shader_line = match snapshot.total {
+        0 => format!(
+            "{} {}  ({} {})",
+            grouped(compiled),
+            l.shaders_compiled,
+            grouped(shaders.translated),
+            l.new_suffix,
+        ),
+        total => format!(
+            "{} / {} shaders ({} {})",
+            grouped(compiled),
+            grouped(total),
+            grouped(shaders.translated),
+            l.new_suffix,
+        ),
     };
     [
         format!("TuxBox  |  {}", state.join(", ")),
-        format!(
-            "{}{of} shaders compiled  ({} new)",
-            grouped(shaders.compiled()),
-            grouped(shaders.translated)
-        ),
+        shader_line,
         problems,
         format!(
-            "pipelines {} | failed {} | empty {}",
+            "{} {} | {} {} | {} {}",
+            l.pipelines,
             grouped(snapshot.built),
+            l.failed,
             grouped(snapshot.failed),
-            grouped(snapshot.stand_ins)
+            l.empty,
+            grouped(snapshot.stand_ins),
         ),
-        compiles(snapshot).unwrap_or_else(|| "no pipeline compiles pending".to_string()),
+        compiles_for(snapshot, locale).unwrap_or_else(|| l.no_compiles_pending.to_string()),
     ]
 }
 
 /// "compiling 1 + 24 queued | CS 158f5f4c 45s", or `None` with nothing pending.
-pub(crate) fn compiles(snapshot: &Snapshot) -> Option<String> {
+pub(crate) fn compiles_for(snapshot: &Snapshot, locale: crate::present::overlay::Locale) -> Option<String> {
     if snapshot.compiling == 0 && snapshot.queued == 0 {
         return None;
     }
-    let mut text = format!("compiling {}", grouped(snapshot.compiling));
+    let l = locale.labels();
+    let mut text = format!("{} {}", l.compiling, grouped(snapshot.compiling));
     if snapshot.queued > 0 {
-        text.push_str(&format!(" + {} queued", grouped(snapshot.queued)));
+        text.push_str(&format!(" + {} {}", grouped(snapshot.queued), l.queued));
     }
     if let Some((program, seconds)) = snapshot.longest {
         match program {
-            0 => text.push_str(&format!(" | longest {seconds}s")),
+            0 => text.push_str(&format!(" | {} {seconds}s", l.longest)),
             program => text.push_str(&format!(" | CS {program:08x} {seconds}s")),
         }
     }

@@ -2,7 +2,7 @@
 
 mod async_present;
 mod compose;
-mod overlay;
+pub(crate) mod overlay;
 mod splash;
 mod window;
 use async_present::PresentThread;

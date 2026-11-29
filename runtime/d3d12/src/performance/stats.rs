@@ -117,12 +117,13 @@ pub(crate) struct Work {
     pub(crate) longest: Option<(u32, u32)>,
 }
 
-/// "Compiling 1 +24 | 158f5f4c 45s": short enough for the panel's 38 columns.
-fn compiling(work: &Work) -> String {
+/// "Compiling 1 +24 | 158f5f4c 45s": short enough for the performance panel width.
+fn compiling(work: &Work, locale: crate::present::overlay::Locale) -> String {
+    let l = locale.labels();
     if work.compiling == 0 && work.queued == 0 {
-        return "Compiling none".to_string();
+        return format!("{} {}", l.perf_compiling, l.perf_none);
     }
-    let mut text = format!("Compiling {}", work.compiling);
+    let mut text = format!("{} {}", l.perf_compiling, work.compiling);
     if work.queued > 0 {
         text.push_str(&format!(" +{}", crate::progress::grouped(work.queued)));
     }
@@ -147,14 +148,21 @@ fn number(value: Option<f32>, digits: usize) -> String {
 
 pub(crate) const LINES: usize = 10;
 
-/// The panel's lines of text.
+/// The panel's lines of text in English.
+#[cfg(test)]
 pub(crate) fn lines(frames: &Frames, host: &Host, work: &Work) -> [String; LINES] {
+    lines_for(frames, host, work, crate::present::overlay::Locale::En)
+}
+
+/// The panel's lines of text in `locale`.
+pub(crate) fn lines_for(frames: &Frames, host: &Host, work: &Work, locale: crate::present::overlay::Locale) -> [String; LINES] {
+    let l = locale.labels();
     let times = frames.times();
     let game = match (host.game_resident, host.game_committed) {
         (Some(resident), Some(committed)) => {
-            format!("Game {:.1} GB  committed {:.1} GB", gib(resident), gib(committed))
+            format!("{} {:.1} GB  {} {:.1} GB", l.perf_game, gib(resident), l.perf_committed, gib(committed))
         }
-        _ => "Game memory -".to_string(),
+        _ => format!("{} -", l.perf_game_memory),
     };
     let pair = |name: &str, value: Option<(u64, u64)>| match value {
         Some((used, total)) => format!("{name} {:.1} / {:.1} GB", gib(used), gib(total)),
@@ -162,8 +170,8 @@ pub(crate) fn lines(frames: &Frames, host: &Host, work: &Work) -> [String; LINES
     };
     [
         format!("FPS {}   1% low {}", number(frames.fps(), 1), number(frames.low(), 1)),
-        format!("Frame {} ms   longest {} ms", number(times.map(|t| t.0), 1), number(times.map(|t| t.1), 1)),
-        format!("CPU {}%   game {}%", number(host.cpu_system, 0), number(host.cpu_game, 0)),
+        format!("{} {} ms   {} {} ms", l.perf_frame, number(times.map(|t| t.0), 1), l.perf_longest, number(times.map(|t| t.1), 1)),
+        format!("CPU {}%   {} {}%", number(host.cpu_system, 0), l.perf_game.to_ascii_lowercase(), number(host.cpu_game, 0)),
         format!(
             "GPU {}%  {} C  {} MHz  {} W",
             number(host.gpu.load, 0),
@@ -176,10 +184,10 @@ pub(crate) fn lines(frames: &Frames, host: &Host, work: &Work) -> [String; LINES
         pair("Swap", host.swap),
         pair("VRAM", host.video),
         format!(
-            "Shaders {} | building {} | empty {}",
-            work.translating, work.building, work.empty_pipelines
+            "{} {} | {} {} | {} {}",
+            l.perf_shaders, work.translating, l.building, work.building, l.empty, work.empty_pipelines
         ),
-        compiling(work),
+        compiling(work, locale),
     ]
 }
 
