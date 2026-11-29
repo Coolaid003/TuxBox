@@ -1,19 +1,13 @@
-//! Retail XCRDAPI entry points that the 26100 runtime DLLs import.
+//! XCRD storage entry points, exported beside the DirectStorage factory.
 //!
-//! `xgameruntime.dll` imports 20 `XCrd*` functions for XVD mount, device and
-//! streaming-region bookkeeping, and `xmem.dll` imports
-//! `DStorageGetMappedControlPage`. A Windows loader resolves an import table
-//! before `DllMain`, so a missing name stops the DLL from loading even when
-//! the title never calls it.
-//!
-//! The signatures below are inferred from the registers set at each import's
-//! call sites in the 26100 `xgameruntime.dll`, not from header declarations:
-//! no `XCrd*` prototype ships in the console reference. `XCrdCloseAdapter` and
-//! `XCrdFreeDevicePathBuffer` are also pinned by their demangled names in
-//! `xgameruntime.pdb` (`long XCrdCloseAdapter(void*)` and
-//! `long XCrdFreeDevicePathBuffer(void*)`). The call-site addresses and the
-//! observed argument shapes are recorded in
-//! `evidence/providers/xcrdapi-exports.json`.
+//! The provider declares the mount, device and streaming-region bookkeeping a
+//! consumer resolves from its import table, together with the mapped-control-
+//! page lookup the memory provider resolves. A loader resolves that table
+//! before `DllMain` runs, so a missing name stops the consumer from loading
+//! even when the title never calls it. The names, ordinals and prototypes are
+//! this provider's own declarations: `xcrdapi.def` for the linker,
+//! `tests/fixtures/xcrdapi-surface.json` for the exported set, and
+//! `evidence/providers/xcrdapi-exports.json` for the argument shapes.
 //!
 //! TuxBox does not mount XVDs, enumerate storage devices or serve XCRD
 //! streaming regions. Each function therefore returns the failure its caller
@@ -39,13 +33,12 @@ unsafe fn clear_count(out: *mut u32) {
     }
 }
 
-/// The mapped control page whose DWORD at offset 0x40c `xmem.dll` reads while
-/// answering `XMemVirtualQuery`.
+/// The mapped control page the memory provider reads while answering
+/// `XMemVirtualQuery`.
 ///
 /// TuxBox has no XCRD control page. The output is cleared and the call fails
-/// with `E_NOTIMPL`; the 26100 xmem then takes its failure branch and never
-/// reads the page. That branch is inferred from its call site, not from a
-/// header.
+/// with `E_NOTIMPL`; the memory provider treats that as an absent page and
+/// reads no field of it.
 ///
 /// # Safety
 /// `page` must be null or point to a writable pointer.
@@ -79,7 +72,7 @@ pub unsafe extern "system" fn XCrdUnmount(
     E_NOTIMPL
 }
 
-/// Unmounts by package path. The retail caller ignores the result.
+/// Unmounts by package path. Callers treat the result as advisory.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn XCrdUnmountByPath(
     _adapter: *mut c_void,
@@ -225,11 +218,11 @@ pub unsafe extern "system" fn XCrdHasInternalDeviceId(_device_id: u32, _reserved
     0
 }
 
-/// Parses a package path into an XCRD path record (`out` has no size
-/// argument at the only call site).
+/// Parses a package path into an XCRD path record. The call carries no size
+/// argument.
 ///
 /// # Safety
-/// `out` must be null or point to the record the header would describe.
+/// `out` must be null or point to the writable record this provider documents.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn XCrdParsePath(_path: *const u16, _out: *mut c_void) -> HRESULT {
     E_NOTIMPL
@@ -238,7 +231,7 @@ pub unsafe extern "system" fn XCrdParsePath(_path: *const u16, _out: *mut c_void
 /// Queries a streaming-region information record for a path into `out`.
 ///
 /// # Safety
-/// `out` must be null or point to the record the header would describe.
+/// `out` must be null or point to the writable record this provider documents.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn XCrdStreamingQueryInformationByPath(
     _out: *mut c_void,

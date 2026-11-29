@@ -64,8 +64,9 @@ pub struct QueueInfo {
 }
 
 // Only the file source and linear destination fields are interpreted. The
-// second destination word is reserved for a physical-page offset. `name` is
-// the optional debug label the 26100 header places after the cancellation tag.
+// second destination word is reserved for a physical-page offset. `name` is an
+// optional debug label that follows the cancellation tag; the provider never
+// reads it.
 #[repr(C)]
 pub struct Request {
     pub options: u64,
@@ -116,7 +117,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Request, name) == 64);
 };
 
-// 26100 splits the factory into X (base), X1 (GetStats) and X2 (CreateQueue1).
+// The factory identity is split in two extensions: the first adds the queue
+// statistics, the second adds `CreateQueue1` with the options word.
 #[interface("c74c2a5b-1e43-46a5-a224-9116358e1118")]
 pub unsafe trait IFactory1: IFactory {
     fn GetStats(&self, stats: *mut StorageStats);
@@ -132,7 +134,8 @@ pub unsafe trait IFactory2: IFactory1 {
     ) -> HRESULT;
 }
 
-// 26100 splits the queue the same way: X1 adds EnqueueSetEvent, X2 adds Query1.
+// The queue identity is split the same way: the first extension adds
+// `EnqueueSetEvent`, the second adds `Query1` with the options word.
 #[interface("3c02cb0c-c050-4195-99a1-a1ce94ba33c5")]
 pub unsafe trait IQueue1: IQueue {
     fn EnqueueSetEvent(&self, event: *mut c_void);
