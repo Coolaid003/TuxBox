@@ -53,6 +53,7 @@ CHECKS = {
     "byte-sad": assembled("check_byte_sad_gpu"),
     "half-exact": assembled("check_half_exact_gpu"),
     "f64": assembled("check_f64_exact_gpu"),
+    "rdna2-gaps": assembled("check_rdna2_gaps_gpu"),
     "swizzle": Check("check_compute_swizzle", emitter="compute_swizzle"),
     "swizzle-loop": Check("check_compute_swizzle_loop", emitter="compute_swizzle_loop"),
     "derivative-lanes": Check("check_derivative_lanes_gpu", emitter="derivative_lanes", dxc=True),
