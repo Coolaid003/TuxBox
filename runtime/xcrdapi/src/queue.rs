@@ -314,6 +314,27 @@ impl Read {
                     self.failure("pages", hr, &format!("{} bytes, array {:#x}, tokens at run {}", output.len(), self.dest, diag::tokens(&tokens)))
                 });
             }
+            // The title's own memory, written with a plain store. Memory the
+            // title has not committed, or has released, would fault the whole
+            // process there; an undecoded read into it fails in ReadFile.
+            match unwritable(self.dest, output.len()) {
+                Some((false, gap)) => {
+                    return Err(self.failure(
+                        "destination",
+                        HRESULT::from_win32(ERROR_NOACCESS.0),
+                        &format!("{} bytes at {:#x}: {gap}", output.len(), self.dest),
+                    ));
+                }
+                // Committed but protected: whoever closed the pages may open
+                // them on the store, so say what was seen and go on.
+                Some((true, gap)) => {
+                    static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    if SEEN.fetch_add(1, Ordering::Relaxed) < 16 {
+                        debug(&format!("TuxBox xcrdapi: storing {} bytes at {:#x} although {gap}", output.len(), self.dest));
+                    }
+                }
+                None => {}
+            }
             unsafe {
                 core::ptr::copy_nonoverlapping(output.as_ptr(), self.dest as *mut u8, output.len())
             };
@@ -750,6 +771,46 @@ pub(crate) fn debug(text: &str) {
 /// texture over XMem pages there is checked at its next use. XMem's write
 /// watch sees these stores itself wherever it tracks the pages; this says so
 /// for every destination. Other memory is not XMem's to track.
+/// The first part of `[address, address + bytes)` that is not committed and
+/// writable, described for the log, with whether it is committed. None when a
+/// store can write the whole range.
+fn unwritable(address: usize, bytes: usize) -> Option<(bool, String)> {
+    use windows::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, VirtualQuery};
+    let Some(end) = address.checked_add(bytes) else {
+        return Some((false, "the range wraps".to_owned()));
+    };
+    let mut at = address;
+    while at < end {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        let got = unsafe {
+            VirtualQuery(Some(at as *const c_void), &mut info, size_of::<MEMORY_BASIC_INFORMATION>())
+        };
+        if got == 0 {
+            return Some((false, format!("no memory information at {at:#x}")));
+        }
+        let region_end = (info.BaseAddress as usize).saturating_add(info.RegionSize);
+        let committed = info.State == MEM_COMMIT;
+        // PAGE_READWRITE, PAGE_WRITECOPY and their executable forms.
+        let writable = committed
+            && info.Protect.0 & PAGE_GUARD.0 == 0
+            && matches!(info.Protect.0 & 0xff, 0x04 | 0x08 | 0x40 | 0x80);
+        if !writable || region_end <= at {
+            return Some((
+                committed && region_end > at,
+                format!(
+                    "{:#x} bytes from offset {:#x} are not writable (state {:#x}, protection {:#x})",
+                    region_end.min(end).saturating_sub(at),
+                    at - address,
+                    info.State.0,
+                    info.Protect.0
+                ),
+            ));
+        }
+        at = region_end;
+    }
+    None
+}
+
 fn note_write(address: usize, bytes: usize) {
     type Note = unsafe extern "system" fn(u64, u64);
     static NOTE: std::sync::OnceLock<Option<Note>> = std::sync::OnceLock::new();
