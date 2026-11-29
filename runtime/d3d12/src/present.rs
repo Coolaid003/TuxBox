@@ -1,9 +1,11 @@
 //! Present one RGBA8 or RGB10A2 guest texture through a double-buffered DXGI swap chain.
 
+mod async_present;
 mod compose;
 mod overlay;
 mod splash;
 mod window;
+use async_present::PresentThread;
 use compose::Composer;
 pub(crate) use compose::MAX_LAYERS;
 use crate::performance::Monitor;
@@ -136,6 +138,9 @@ impl Frame {
 }
 
 struct SwapChain {
+    /// `TUXBOX_ASYNC_PRESENT=1` only. Declared first, so it finishes its
+    /// present and releases its chain reference before the rest is dropped.
+    worker: Option<PresentThread>,
     chain: IDXGISwapChain3,
     fence: ID3D12Fence,
     frames: [Frame; 2],
@@ -183,8 +188,10 @@ impl SwapChain {
             };
             let factory: IDXGIFactory2 = CreateDXGIFactory1()?;
             let base = factory.CreateSwapChainForHwnd(queue, window.hwnd(), &params, None, None)?;
+            let chain: IDXGISwapChain3 = base.cast()?;
             Ok(Self {
-                chain: base.cast()?,
+                worker: async_present::enabled().then(|| PresentThread::for_chain(&chain)).transpose()?,
+                chain,
                 fence: device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?,
                 frames: [Frame::new(device)?, Frame::new(device)?],
                 device: device.clone(),
@@ -228,6 +235,11 @@ impl SwapChain {
             }
             // The maximum fence value reports device removal and must stay reserved.
             let next_value = self.next.checked_add(1).ok_or(E_FAIL)?;
+            // The previous frame's present has to return before the chain is
+            // asked for its next buffer. Its failure ends this frame.
+            if let Some(worker) = &self.worker {
+                worker.wait()?;
+            }
             let index = self.chain.GetCurrentBackBufferIndex();
             let frame = self
                 .frames
@@ -269,6 +281,10 @@ impl SwapChain {
                 sample.report("present");
             }
             self.next = next_value;
+            if let Some(worker) = &self.worker {
+                worker.submit();
+                return Ok(S_OK);
+            }
             // Return DXGI status codes such as DXGI_STATUS_OCCLUDED to the guest.
             Ok(self.chain.Present(1, DXGI_PRESENT(0)))
         }
