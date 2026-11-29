@@ -261,8 +261,10 @@ class GuestWatch(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             guest = root / "stage-baseline.exe"
-            shutil.copyfile(os.path.realpath(sys.executable), guest)
-            guest.chmod(0o755)
+            # A renamed copy of the interpreter is not runnable (it looks for its own
+            # stdlib next to itself), so link one instead: the kernel still reports
+            # the link's name as the command name.
+            os.symlink(os.path.realpath(sys.executable), guest)
             results = root / "results.txt"
             # The guest starts a pipeline and dies; the rest of "Wine" lingers for a minute.
             script = (f"echo 'begin a.dxbc 0 1' >> {results}; {guest} -I -S -c 'import time; time.sleep(0.5)'; sleep 60")
