@@ -138,6 +138,31 @@ def compile_pair(item, config, tools):
     return result
 
 
+# The paths `compile_dxil` takes, fastest first (see its `route`).
+COMPILE_PATHS = ("fast", "without-inlining", "default", "O0")
+
+
+def compile_path(result):
+    """Where in `COMPILE_PATHS` a compile ended, or None when it wasn't compiled here."""
+    final = (result.get("route") or [""])[-1]
+    return COMPILE_PATHS.index(final) if final in COMPILE_PATHS else None
+
+
+def slower_paths(rows):
+    """Programs that both builds compile, where the candidate needed a slower path: the fast
+    flags failed (a crash, a rejection, a timeout) and DXC got there another way."""
+    slower = []
+    for row in rows:
+        before, after = row.get("before"), row["after"]
+        if not before or before.get("status") != "compiled" or after.get("status") != "compiled":
+            continue
+        old, new = compile_path(before), compile_path(after)
+        if old is not None and new is not None and new > old:
+            slower.append({"request": row["request"], "host": row["host"],
+                           "before": before["route"], "after": after["route"]})
+    return slower
+
+
 def run_compiles(comparison, builds, config, limit, jobs):
     dxc = Path(config["dxc"])
     tools = {side: (build, dxc, dxc.with_name("dxv")) for side, build in builds.items()}
@@ -150,7 +175,7 @@ def run_compiles(comparison, builds, config, limit, jobs):
     both = [row for row in rows if "before" in row
             and row["before"]["status"] == row["after"]["status"] == "compiled"]
     return {"compiled": sum(row["after"]["status"] == "compiled" for row in rows), "selected": len(rows),
-            "broken": broken,
+            "broken": broken, "slower": slower_paths(rows),
             "seconds_before": round(sum(row["before"]["seconds"] for row in both), 1),
             "seconds_after": round(sum(row["after"]["seconds"] for row in both), 1),
             "timed_pairs": len(both)}
@@ -262,6 +287,11 @@ def render(report):
         c = report["compile"]
         lines += ["## DXC and DXV", "", f"{c['compiled']} of {c['selected']} changed or recovered programs compiled; "
                   f"{len(c['broken'])} broke."]
+        slower = c.get("slower", [])
+        if slower:
+            lines += ["", f"{len(slower)} compiled only on a slower path than before (the runtime's fast flags "
+                      "failed and DXC got there another way):", ""]
+            lines += [f"- `{row['request'][:16]}` ({row['host']}): {' → '.join(row['after'])}" for row in slower[:10]]
         if c["timed_pairs"]:
             lines.append(f"Compile time over {c['timed_pairs']} pairs run under parallel load (indicative only): "
                          f"{c['seconds_before']} s before, {c['seconds_after']} s after.")
@@ -438,6 +468,8 @@ def full_run(args, config):
     compiled = report["compile"] = run_compiles(comparison, builds, config, args.compile_limit, args.jobs)
     if compiled["broken"]:
         problems.append(f"{len(compiled['broken'])} programs no longer compile through DXC and DXV")
+    if compiled.get("slower"):
+        problems.append(f"{len(compiled['slower'])} programs compile only on a slower DXC path than before")
     if args.no_gpu:
         report["gpu"] = []
         if not args.allow_no_gpu:

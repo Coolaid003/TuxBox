@@ -256,13 +256,38 @@ def validated_dxil(dxv, output, stage):
     return data
 
 
-def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage, *, persistent=None, optimise_for=None):
+def failure_reason(error):
+    """A short reason for a failed compile attempt, for a route."""
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "timed out"
+    if isinstance(error, ToolFailure):
+        return f"{error.tool} failed ({error.returncode})"
+    return str(error)[:80]
+
+
+def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage, *, persistent=None, optimise_for=None,
+                 route=None):
     """Compile HLSL for the requested stage and return fully validated DXIL bytes.
 
     `optimise_for` gives a program that many seconds at its ordinary flags and
     raises where it would otherwise settle for -O0 (see `slow_shaders`).
+
+    `route`, a list, receives each attempt: "fast" (the first flags tried),
+    "without-inlining", "default" or "O0" for the one that produced the DXIL,
+    after "<attempt>: <reason>" for each that failed. A failed fast attempt
+    still yields DXIL, slower, so the route shows what the DXIL alone does not.
     """
     entry = [] if target == "lib_6_3" else ["-E", "main"]
+    route = [] if route is None else route
+
+    def attempt(label, compile_once, *args):
+        try:
+            data = compile_once(*args)
+        except (subprocess.TimeoutExpired, ValueError) as error:
+            route.append(f"{label}: {failure_reason(error)}")
+            raise
+        route.append(label)
+        return data
 
     def unoptimised(timeout):
         try:
@@ -319,28 +344,28 @@ def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage, *, persi
         if dispatched:
             raise ValueError("a block-dispatched program is compiled at -O0")
         faster = () if target == "lib_6_3" else inlining_flags(dxc)
-        return optimised(("-disable-lifetime-markers", *faster), optimise_for)
+        return attempt("fast", optimised, ("-disable-lifetime-markers", *faster), optimise_for)
     if target != "cs_6_6":
         # A timeout without the markers has its own marker: older slow markers
         # came from compiles that kept them, so they don't rule this one out.
         timed_out = f"{target}.unmarked"
         if store and not dispatched and store.is_slow(request, timed_out):
-            return unoptimised(o0_timeout(hlsl))
+            return attempt("O0", unoptimised, o0_timeout(hlsl))
         try:
             faster = () if target == "lib_6_3" else inlining_flags(dxc)
-            return optimised(("-disable-lifetime-markers", *faster), 15)
+            return attempt("fast", optimised, ("-disable-lifetime-markers", *faster), 15)
         except subprocess.TimeoutExpired:
             if store and not dispatched:
                 store.mark_slow(request, target)
                 store.mark_slow(request, timed_out)
             output.unlink(missing_ok=True)
-            return unoptimised(o0_timeout(hlsl))
+            return attempt("O0", unoptimised, o0_timeout(hlsl))
         except ValueError:
             output.unlink(missing_ok=True)
     # A dispatched program whose candidate failed, or a request that timed out
     # before, goes straight to -O0 rather than spending the cap again.
     if dispatched or (store and not optimise_for and store.is_slow(request, target)):
-        return unoptimised(o0_timeout(hlsl))
+        return attempt("O0", unoptimised, o0_timeout(hlsl))
     # See `COMPUTE_FLAGS`. -O0 remains the fallback: the largest programs still
     # compile that way when the optimiser fails or runs out of time.
     if target == "cs_6_6":
@@ -348,7 +373,8 @@ def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage, *, persi
         # Output that fails with the experimental option is compiled without it.
         for extra in (faster, ()) if faster else ((),):
             try:
-                return optimised((*COMPUTE_FLAGS, *extra), optimise_for or COMPUTE_TIMEOUT)
+                label = "without-inlining" if faster and extra == () else "fast"
+                return attempt(label, optimised, (*COMPUTE_FLAGS, *extra), optimise_for or COMPUTE_TIMEOUT)
             except subprocess.TimeoutExpired:
                 if optimise_for:
                     raise
@@ -361,14 +387,14 @@ def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage, *, persi
                     raise
                 output.unlink(missing_ok=True)
         output.unlink(missing_ok=True)
-        return unoptimised(o0_timeout(hlsl))
+        return attempt("O0", unoptimised, o0_timeout(hlsl))
     try:
-        return optimised((), 15)
+        return attempt("default", optimised, (), 15)
     except subprocess.TimeoutExpired:
         if store:
             store.mark_slow(request, target)
         output.unlink(missing_ok=True)
-    return unoptimised(o0_timeout(hlsl))
+    return attempt("O0", unoptimised, o0_timeout(hlsl))
 
 
 def stride_table_retry(xshader, cooked, flags, hlsl, profile):
@@ -408,7 +434,7 @@ def _write_session_reply(output, reply, data):
 
 
 def compile_request(source, key, tools, cache, session, *, remember=None, persistent=None, optimise_for=None,
-                    expected_target=None):
+                    expected_target=None, route=None):
     linked = source.suffix == ".link"
     xshader, dxc, dxv = tools
     with TemporaryDirectory(dir=cache) as tmp:
@@ -554,6 +580,8 @@ def compile_request(source, key, tools, cache, session, *, remember=None, persis
                 return None
 
             data = reuse_content()
+            if data is not None and route is not None:
+                route.append("stored")
             if data is None:
                 # The exact-source lock above cannot deduplicate different
                 # requests (or translator builds) that emit identical HLSL.
@@ -566,7 +594,7 @@ def compile_request(source, key, tools, cache, session, *, remember=None, persis
                     data = reuse_content() if store else None
                     if data is None:
                         data = compile_dxil(dxc, dxv, target, hlsl, output, store, key, target_stage,
-                                            persistent=persistent, optimise_for=optimise_for)
+                                            persistent=persistent, optimise_for=optimise_for, route=route)
                         if store:
                             store.save(content, data)
             stamp = work / "sha256"
@@ -851,7 +879,8 @@ def _serve_requests(session, stop, report, xshader, wait, archive, jobs=1, *, pe
         options = {"remember": remember} if record_requests else {}
         if persistent is not None:
             options["persistent"] = persistent
-        return compile_request(source, key, bound_tools, bound_cache, session, **options)
+        route = []
+        return compile_request(source, key, bound_tools, bound_cache, session, route=route, **options), route
 
     def complete(source, key, future=None, error=None):
         nonlocal refused, cached_refusals
@@ -859,8 +888,13 @@ def _serve_requests(session, stop, report, xshader, wait, archive, jobs=1, *, pe
         try:
             if error is not None:
                 raise error
-            if future.result():
+            compiled, route = future.result()
+            if compiled:
                 report(f"Compiled Xbox shader {key}")
+                if any(":" in step for step in route):
+                    # The fast flags failed and DXC got there another way: slower,
+                    # and a sign of HLSL the compiler mishandles.
+                    report(f"Xbox shader {key} compiled on a slower path: {' -> '.join(route)}")
         except ShaderRefused as exc:
             failed = True
             if exc.cached:

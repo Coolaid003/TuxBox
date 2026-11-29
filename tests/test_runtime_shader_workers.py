@@ -96,7 +96,7 @@ class RuntimeShaderWorkers(unittest.TestCase):
         counts = Counter()
         lock = Lock()
 
-        def compile_one(source, key, tools, cache, session, remember=None):
+        def compile_one(source, key, tools, cache, session, remember=None, route=None):
             with lock:
                 counts[key] += 1
             if source == slow:
@@ -123,7 +123,7 @@ class RuntimeShaderWorkers(unittest.TestCase):
         running = Event()
         started = []
 
-        def compile_one(source, key, tools, cache, session, remember=None):
+        def compile_one(source, key, tools, cache, session, remember=None, route=None):
             if source == slow:
                 running.set()
                 if not self.release.wait(5):
@@ -146,7 +146,7 @@ class RuntimeShaderWorkers(unittest.TestCase):
         started = []
         lock = Lock()
 
-        def compile_one(source, key, tools, cache, session, remember=None):
+        def compile_one(source, key, tools, cache, session, remember=None, route=None):
             with lock:
                 started.append(source)
             if not self.release.wait(5):
@@ -168,7 +168,7 @@ class RuntimeShaderWorkers(unittest.TestCase):
         invalid.touch()
         archived = []
 
-        def compile_one(source, key, tools, cache, session, remember=None):
+        def compile_one(source, key, tools, cache, session, remember=None, route=None):
             # The callback may run on several threads at once.
             remember(source, (source,))
             if source == refused:

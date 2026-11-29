@@ -105,7 +105,8 @@ class CompareScarlett(unittest.TestCase):
         with patch("project_tuxbox.runtime_shaders.run_tool", side_effect=run) as invoke:
             for _ in range(2):
                 actual = compile_one(source, tools)
-                self.assertEqual(actual, {"status": "compiled", "dxil_sha256": hashlib.sha256(result).hexdigest()})
+                self.assertEqual(actual, {"status": "compiled", "dxil_sha256": hashlib.sha256(result).hexdigest(),
+                                          "route": ["fast"]})
             self.assertEqual(invoke.call_count, 6)
             source.write_bytes(b"wrong digest")
             self.assertEqual(compile_one(source, tools)["status"], "failed")

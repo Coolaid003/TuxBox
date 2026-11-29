@@ -27,10 +27,11 @@ from project_tuxbox.scarlett_report import refusal_bucket, failure_bucket
 def compile_one(source, tools, *, aggregate_only=False):
     with TemporaryDirectory(prefix="tuxbox-compare-") as temp:
         cache = Path(temp)
+        route = []
         try:
-            if not compile_request(source, source.stem, tools, cache, None):
+            if not compile_request(source, source.stem, tools, cache, None, route=route):
                 raise ValueError("unexpected hit in a fresh cache")
-            return {"status": "compiled", "dxil_sha256": digest(cache / (source.stem + ".cso"))}
+            return {"status": "compiled", "dxil_sha256": digest(cache / (source.stem + ".cso")), "route": route}
         except ShaderRefused as exc:
             return {"status": "refused", "bucket": refusal_bucket(exc)} if aggregate_only else {"status": "refused", **refusal_detail(str(exc))}
         except (OSError, ValueError, ToolFailure, subprocess.SubprocessError) as exc:

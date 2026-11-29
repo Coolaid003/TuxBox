@@ -515,6 +515,26 @@ class RuntimeShaderLinks(unittest.TestCase):
             self.assertEqual(inlining_flags("dxc"), ())
         inlining_flags.cache_clear()
 
+    def test_the_route_records_a_fallback_the_dxil_alone_does_not_show(self):
+        """A DXC crash with the fast flags still yields DXIL through the next attempt. The route
+        says so, so a change that pushes programs onto the slower path can be caught."""
+        hlsl, output = self.cache / "shader.hlsl", self.cache / "out.cso"
+        hlsl.write_bytes(b"small program")
+        for target, stage, fallback in (("ps_6_6", 0, "default"), ("cs_6_6", 5, "without-inlining")):
+            for crash in (False, True):
+                with self.subTest(target=target, crash=crash):
+                    def run(args, *, timeout):
+                        if args[0] == "dxc":
+                            if crash and "-fnew-inlining-behavior" in args:
+                                raise ToolFailure("dxc", -11, "")
+                            output.write_bytes(portable_program(stage, b"ok"))
+                    route = []
+                    with patch("project_tuxbox.runtime_shaders.run_tool", side_effect=run), \
+                            patch("project_tuxbox.runtime_shaders.inlining_flags",
+                                  return_value=("-fnew-inlining-behavior",)):
+                        compile_dxil("dxc", "dxv", target, hlsl, output, None, "request", stage, route=route)
+                    self.assertEqual(route, ["fast: dxc failed (-11)", fallback] if crash else ["fast"])
+
     def test_new_inlining_applies_to_every_target_but_libraries(self):
         hlsl, output = self.cache / "shader.hlsl", self.cache / "out.cso"
         hlsl.write_bytes(b"small program")
@@ -770,7 +790,7 @@ class RuntimeShaderLinks(unittest.TestCase):
             key = hashlib.sha256(data).hexdigest()
             (self.requests / (key + ".dxbc")).write_bytes(data)
 
-        def compile_one(source, key, tools, cache, session):
+        def compile_one(source, key, tools, cache, session, route=None):
             calls.append((subprocess.check_output([tools[0]]).strip(), cache.name))
             if len(calls) == 1:
                 replacement.replace(release)

@@ -150,3 +150,24 @@ class Report(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CompilePaths(unittest.TestCase):
+    def row(self, before, after, name="a"):
+        compiled = lambda route: {"status": "compiled", "route": route}
+        return {"request": name, "host": "wave64", "before": compiled(before), "after": compiled(after)}
+
+    def test_a_fast_flag_failure_that_still_compiles_is_named(self):
+        # The DXIL alone looks fine: only the route shows the crash and the slower retry.
+        rows = [self.row(["fast"], ["fast: dxc failed (-11)", "without-inlining"], "crashed"),
+                self.row(["fast"], ["fast"], "same"),
+                self.row(["fast: timed out", "O0"], ["fast"], "faster"),
+                self.row(["stored"], ["default"], "unknown before")]
+        slower = harness.slower_paths(rows)
+        self.assertEqual([row["request"] for row in slower], ["crashed"])
+        self.assertEqual(slower[0]["after"], ["fast: dxc failed (-11)", "without-inlining"])
+
+    def test_a_program_that_no_longer_compiles_is_not_counted_twice(self):
+        row = self.row(["fast"], ["fast"])
+        row["after"] = {"status": "failed", "reason": "dxc"}
+        self.assertEqual(harness.slower_paths([row]), [])
