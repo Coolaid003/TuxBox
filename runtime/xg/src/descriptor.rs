@@ -185,6 +185,10 @@ pub(super) unsafe extern "system" fn get(this: &Computer, plane: u32, out: *mut 
         Image::Packed(_) => return E_INVALIDARG,
         Image::Typed(format) => {
             let (width, height, mut swizzle) = this.plane.image_extent();
+            // A 4 KiB UAV view reports the X variant of the swizzle mode.
+            if this.flags & 0x4 != 0 && swizzle == 5 {
+                swizzle = 21;
+            }
             let last = this.plane.mip_count() - 1;
             let (hw_format, channels) = if let Some(depth) = this.depth_stencil {
                 if plane == depth.depth_index() {
@@ -202,7 +206,10 @@ pub(super) unsafe extern "system" fn get(this: &Computer, plane: u32, out: *mut 
             } else if plane == 0 {
                 // The single-mip color target descriptor chooses a typed
                 // render view for typeless formats and a stored alpha for BGRX.
-                let view_format = if last == 0 && swizzle == 27 && this.flags & 0x4 == 0 {
+                // The 0x100000 flag keeps a BGRX resource on its X format; the
+                // other single-mip 64 KiB targets use the typed view.
+                let keep_x = this.flags & 0x0010_0000 != 0 && matches!(format, 88 | 90 | 92 | 93);
+                let view_format = if last == 0 && swizzle == 27 && this.flags & 0x4 == 0 && !keep_x {
                     match format {
                         1 | 9 | 15 | 23 | 27 | 33 | 53 | 60 => format + 1,
                         39 => 41,
