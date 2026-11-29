@@ -7,7 +7,26 @@
 //! single scope falls back to a bounded per-scope topological guard, and any
 //! irreducible CFG returns `Ok(false)` so the caller keeps the dispatcher.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+thread_local! {
+    static OFF: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Run `translate` with structured emission off, for a program whose
+/// structured form is larger than the compiler budget allows.
+pub fn without<T>(translate: impl FnOnce() -> T) -> T {
+    OFF.with(|off| off.set(true));
+    let result = translate();
+    OFF.with(|off| off.set(false));
+    result
+}
+
+/// Whether `without` turned structured emission off for this thread.
+pub(super) fn disabled() -> bool {
+    OFF.with(Cell::get)
+}
 
 use super::{Emitter, Enc, branch_pc, is_quad_exchange, is_row_move};
 

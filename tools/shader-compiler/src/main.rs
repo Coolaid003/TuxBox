@@ -310,13 +310,24 @@ fn run() -> Result<(), Error> {
     let mut shader = tuxbox_xshader::extract_with_root(&source_bytes, root_bytes.as_deref())?;
     // A root ending with the runtime's group base is a split dispatch's variant.
     let group_base = tuxbox_xshader::group_base::take(&mut shader);
-    let (hlsl, model) = translate(
+    let translate_shader = || translate(
         &shader,
         consumer.as_deref(),
         pixel_order.as_deref(),
         stencil_target,
         wave32_host,
-    )?;
+    );
+    let (mut hlsl, mut model) = translate_shader()?;
+    // Structured control flow clones short tails, which can grow a program
+    // that is already near the budget past it. The block dispatcher form of
+    // the same program is then the one to keep.
+    if hlsl.len() > MAX_HLSL_BYTES {
+        if let Ok((flat, flat_model)) = tuxbox_xshader::hlsl::structured_cfg::without(translate_shader) {
+            if flat.len() < hlsl.len() {
+                (hlsl, model) = (flat, flat_model);
+            }
+        }
+    }
     let hlsl = if group_base {
         tuxbox_xshader::group_base::offset(&hlsl).map_err(Error::Unsupported)?
     } else {

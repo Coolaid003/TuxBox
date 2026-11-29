@@ -393,7 +393,8 @@ impl<'a> Emitter<'a> {
         restored_waits: &BTreeSet<usize>,
         allow_quad_exchange: bool,
     ) -> bool {
-        !self.single_wave32
+        !crate::hlsl::structured_cfg::disabled()
+            && !self.single_wave32
             && !self.paired
             && !self.portable_wave64
             && self.lockstep.is_none()

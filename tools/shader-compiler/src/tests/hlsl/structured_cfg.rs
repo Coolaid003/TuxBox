@@ -232,4 +232,11 @@ fn translates_branching_compute_program_with_structured_cfg() {
     assert!(out.hlsl.contains("[loop] for (uint tb_g"), "{}", out.hlsl);
     assert!(!out.hlsl.contains("tb_skip"), "{}", out.hlsl);
     assert!(!out.hlsl.contains("tb_pc"), "{}", out.hlsl);
+    // A program whose structured form is over the compiler budget is translated
+    // again without it (`xshader`'s main): the earlier form, and nothing else changes.
+    let flat = super::without(|| translate(&ex)).expect("translation without structured CFG");
+    assert!(!flat.hlsl.contains("[loop] for (uint tb_g"), "{}", flat.hlsl);
+    assert!(flat.hlsl.contains("tb_skip"), "{}", flat.hlsl);
+    let again = translate(&ex).expect("structured CFG after the retry");
+    assert_eq!(again.hlsl, out.hlsl, "the switch is only on inside `without`");
 }
