@@ -6,7 +6,6 @@ use super::super::{FLAGS, allocate, free, map, write_pages};
 use super::*;
 use crate::virtual_memory::virtual_alloc;
 use core::ptr;
-use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
@@ -20,7 +19,6 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 // The scan is process-wide, and one test changes its buffer size.
-static SERIAL: Mutex<()> = Mutex::new(());
 
 /// Physical pages mapped one after another in a CPU aperture.
 struct Pages {
@@ -123,7 +121,7 @@ impl Drop for Watch {
 
 #[test]
 fn unwritten_ranges_stay_clean_and_a_write_to_any_page_marks_its_ranges() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = crate::physical_pages::backing_mode(false);
     let pages = Pages::new(8);
     let base = pages.address();
     // Small textures sharing the first page, one over pages 1 to 4 that starts
@@ -179,7 +177,7 @@ fn unwritten_ranges_stay_clean_and_a_write_to_any_page_marks_its_ranges() {
 
 #[test]
 fn kernel_writes_into_a_range_mark_it() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = crate::physical_pages::backing_mode(false);
     let pages = Pages::new(2);
     let watch = Watch::new(pages.address(), 2 * PAGE as u64);
     assert_eq!(watch.rearm(), 0);
@@ -217,7 +215,7 @@ fn kernel_writes_into_a_range_mark_it() {
 
 #[test]
 fn a_write_during_the_check_is_seen_by_the_next_one() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = crate::physical_pages::backing_mode(false);
     let pages = Pages::new(1);
     let watch = Watch::new(pages.address(), PAGE as u64);
     assert_eq!(watch.rearm(), 0);
@@ -307,7 +305,7 @@ fn acquire_at(access: bool, address: u64, bytes: u64) -> (u64, *mut u8) {
 
 #[test]
 fn pages_under_an_import_hold_are_untracked_until_it_is_released() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = crate::physical_pages::backing_mode(false);
     let pages = Pages::new(4);
     let held = Watch::new(pages.address() + PAGE as u64, PAGE as u64);
     let other = Watch::new(pages.address() + 3 * PAGE as u64, PAGE as u64);
@@ -344,7 +342,7 @@ fn pages_under_an_import_hold_are_untracked_until_it_is_released() {
 
 #[test]
 fn section_backed_and_foreign_pages_are_untracked_and_unmapped_ones_wait() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = crate::physical_pages::backing_mode(false);
     let pages = Pages::new(2);
     let watch = Watch::new(pages.address(), 2 * PAGE as u64);
     assert_eq!(watch.rearm(), 0);
@@ -434,7 +432,7 @@ fn section_backed_and_foreign_pages_are_untracked_and_unmapped_ones_wait() {
 
 #[test]
 fn gpu_only_pages_are_tracked_in_their_arena_and_page_writes_mark_them() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = crate::physical_pages::backing_mode(false);
     let pages = Pages::new(2);
     // A GPU alias of both pages, then no CPU view: the bytes have no home yet.
     let gpu = aperture(2);
@@ -494,7 +492,7 @@ fn gpu_only_pages_are_tracked_in_their_arena_and_page_writes_mark_them() {
 
 #[test]
 fn a_scan_with_a_full_buffer_still_reports_every_written_page() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = crate::physical_pages::backing_mode(false);
     let pages = Pages::new(6);
     let watches: Vec<_> = (0..6).map(|i| Watch::new(pages.address() + (i * PAGE) as u64, PAGE as u64)).collect();
     assert!(watches.iter().all(|watch| watch.rearm() == 0));
@@ -519,7 +517,7 @@ fn a_scan_with_a_full_buffer_still_reports_every_written_page() {
 
 #[test]
 fn watched_pages_of_one_allocation_are_scanned_as_one_run_across_small_gaps() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = crate::physical_pages::backing_mode(false);
     // 40 pages in one mapping: textures on pages 0, 2 and 7, then one on
     // page 30, with an unmapped page among those nobody watches.
     let pages = Pages::new(40);
@@ -559,7 +557,7 @@ fn watched_pages_of_one_allocation_are_scanned_as_one_run_across_small_gaps() {
 
 #[test]
 fn held_pages_keep_their_cpu_watch_where_the_host_allows_it() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = crate::physical_pages::backing_mode(false);
     assert_eq!(POOL.lock().unwrap().tracking.held_watch, None, "this test alone decides it");
     let pages = Pages::new(3);
     let held = Watch::new(pages.address(), PAGE as u64);
@@ -608,7 +606,7 @@ fn held_pages_keep_their_cpu_watch_where_the_host_allows_it() {
 #[test]
 fn plain_memory_xmem_allocates_itself_is_tracked_until_the_title_frees_it() {
     use crate::virtual_memory::{get_write_watch, reset_write_watch};
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = crate::physical_pages::backing_mode(false);
     // The committed graphics range a title places textures in directly.
     let base = unsafe { virtual_alloc(ptr::null_mut(), 4 * PAGE, 0x2000_3000, 0x283, 0x2404) }.cast::<u8>();
     assert!(!base.is_null());
@@ -657,7 +655,7 @@ fn plain_memory_xmem_allocates_itself_is_tracked_until_the_title_frees_it() {
 #[test]
 #[ignore]
 fn scan_cost() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = crate::physical_pages::backing_mode(false);
     // 1 GiB in 64 MiB mappings, with 16,384 textures of one page each.
     const MAPPINGS: usize = 16;
     const EACH: usize = 1024;

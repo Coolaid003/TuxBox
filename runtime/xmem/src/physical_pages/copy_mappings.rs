@@ -1,5 +1,6 @@
 //! Queue-ordered aliases of a registered, section-backed 64 KiB page pool.
 use super::{PAGE, POOL, PageBacking, Pool, shared_pages};
+use super::backing::DeferredKind;
 use std::{collections::HashMap, ops::Range, slice};
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_ADDRESS, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, ERROR_NOT_SUPPORTED,
@@ -74,10 +75,28 @@ impl Pool {
                 self.unmap_shared_page(at)?;
             }
         }
+        // The view an unmapped page kept for a host import's hold still
+        // shows that page here. The queue drained its GPU work before this
+        // remap and retires the overlapping imports after it, so release the
+        // view now; a section cannot map over it.
+        if token.is_some()
+            && super::sections_only()
+            && matches!(self.deferred_unmaps.get(&at), Some(DeferredKind::SectionPlaceholder))
+            && let Some((base, extent)) = self.aperture(at)
+            && shared_pages::unmap(at).is_ok()
+        {
+            self.deferred_unmaps.remove(&at);
+            self.release_aperture_pages(base, extent, 1);
+        }
         if let Some(token) = token {
             let map = |pool: &mut Pool, token| {
                 let done = if matches!(pool.pages[&token].backing, PageBacking::SharedSection) {
+                    // A section maps only over a plain reservation. A GPU alias
+                    // slot that held private memory before is none, and an
+                    // import of the alias resolves the token's backing anyway,
+                    // so it takes a private copy like any other GPU alias.
                     pool.map_shared_page(at, token)?
+                        || (super::sections_only() && pool.map_private_page(at, token, true)?)
                 } else {
                     pool.map_private_page(at, token, true)?
                 };
