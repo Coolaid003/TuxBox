@@ -72,11 +72,11 @@ impl<'a> Emitter<'a> {
         self.wv(&d, &format!("t{t}value"))
     }
 
-    /// Read a lane from the other half of the wave.
-    pub(in crate::hlsl) fn emit_permlanex16(&mut self, s: &[Opnd], d: Opnd, ins: &Insn) -> Result<(), String> {
+    /// Read a lane within this half (`swap_row == false`) or the other half of the wave.
+    pub(in crate::hlsl) fn emit_permlane16(&mut self, s: &[Opnd], d: Opnd, ins: &Insn, swap_row: bool) -> Result<(), String> {
         let flags = (ins.raw[0] >> 11) & 0xf;
         if flags != 0 || ins.aux.mask != 0 || ins.aux.imm != 0 || ins.aux.imm2 != 0 {
-            return Err("permlanex16 modifiers unsupported".into());
+            return Err("permlane16 modifiers unsupported".into());
         }
         let (value, lo, hi) = (r(&s[0])?, r(&s[1])?, r(&s[2])?);
         if self.pixel_wave { return self.wv(&d, if self.pixel_sum { "0u" } else { &value }); }
@@ -89,13 +89,15 @@ impl<'a> Emitter<'a> {
             let t = self.tmp;
             self.tmp += 1;
             let id = wave_sum::portable_lane_id(compute_group(self.ex));
-            self.line(&format!("uint t{t} = tb_reduction_read({id}, {value}, ({id} & ~15u) ^ 16u);"));
+            let row = if swap_row { format!("({id} & ~15u) ^ 16u") } else { format!("{id} & ~15u") };
+            self.line(&format!("uint t{t} = tb_reduction_read({id}, {value}, {row});"));
             return self.wv(&d, &format!("t{t}"));
         }
         let t = self.tmp;
         self.tmp += 1;
+        let row_xor = if swap_row { " ^ 16u" } else { "" };
         self.line(&format!("uint t{t}lane = WaveGetLaneIndex(); uint t{t}sel = (t{t}lane & 8u) ? {hi} : {lo};"));
-        self.line(&format!("uint t{t}src = ((t{t}lane & ~15u) ^ 16u) | ((t{t}sel >> (4u * (t{t}lane & 7u))) & 15u);"));
+        self.line(&format!("uint t{t}src = ((t{t}lane & ~15u){row_xor}) | ((t{t}sel >> (4u * (t{t}lane & 7u))) & 15u);"));
         self.line(&format!("uint t{t}value = WaveReadLaneAt({value}, t{t}src);"));
         // FI=0, BOUND_CTRL=0: an inactive source preserves the destination.
         self.line(&format!("uint4 t{t}active = WaveActiveBallot((exec_lo & 1u) != 0u);"));

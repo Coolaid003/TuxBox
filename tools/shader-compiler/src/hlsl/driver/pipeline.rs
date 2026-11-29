@@ -346,7 +346,7 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
         }
         Some(32)
     } else { required_wave_size };
-    let uses_bpermute = insns.iter().any(|ins| ins.mnemonic == "ds_bpermute_b32");
+    let uses_bpermute = insns.iter().any(|ins| matches!(ins.mnemonic.as_str(), "ds_bpermute_b32" | "ds_permute_b32"));
     if uses_bpermute && insns.iter().any(|ins| ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some()) {
         return Err("backward permute with scalar branches needs verified convergent control flow".into());
     }
@@ -441,7 +441,8 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
     if matches!(ex.stage, Stage::Vertex | Stage::Geometry) {
         em.out_interp = feeds_ps.cloned().unwrap_or_default();
     }
-    em.vreg_array = em.insns.iter().any(|i| i.mnemonic.starts_with("v_movrel"));
+    em.vreg_array = em.insns.iter().any(|i| i.mnemonic.starts_with("v_movrel") || i.mnemonic == "v_swaprel_b32");
+    em.sreg_array = em.insns.iter().any(|i| i.mnemonic.starts_with("s_movrel"));
     for count in 0..em.insns.len() {
         if em.insns[count].mnemonic != COUNT_LANES { continue; }
         let mask = em.insns[count].src[0];
@@ -840,7 +841,10 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
         profile,
         needs_barycentrics: !em.pulled_attrs.is_empty(),
         packed_dot_product: fspx_wave.is_some(),
-        typed_int64_atomics: !em.wide_visibility_uavs.is_empty() || em.packed.as_ref().is_some_and(|p| !p.wide_images.is_empty()),
+        typed_int64_atomics: !em.wide_visibility_uavs.is_empty()
+            || em.uses_lds64
+            || em.uses_int64_atomics
+            || em.packed.as_ref().is_some_and(|p| !p.wide_images.is_empty()),
         required_wave_size: if em.portable_wave64 { None } else { required_wave_size },
         portable_compute_group: portable_compute_group.or((light_grid || em.portable_wave64).then(|| compute_group(ex))),
         ps_input_interp: std::mem::take(&mut em.ps_in_interp),

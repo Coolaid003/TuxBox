@@ -18,6 +18,7 @@ impl<'a> Emitter<'a> {
             return Err("GDS is unsupported".into());
         }
         match ins.enc {
+            Enc::Ds if m == "ds_nop" => Ok(()),
             Enc::Ds
                 if !self.is_gs
                     && !self.is_cs
@@ -75,7 +76,8 @@ impl<'a> Emitter<'a> {
             Enc::Ds if self.is_gs && matches!(m, "ds_read_b32" | "ds_read2_b32" | "ds_write_b32" | "ds_write2_b32") => {
                 self.emit_gs_lds(ins)
             }
-            Enc::Ds if self.group_lds() && matches!(m, "ds_read_b64" | "ds_read2_b64" | "ds_read2st64_b64" | "ds_write_b128" | "ds_write_b64" | "ds_write2_b64") => {
+            Enc::Ds if self.group_lds() && lds64::is_lds64_atomic(m) => self.emit_ds64(ins),
+            Enc::Ds if self.group_lds() && matches!(m, "ds_read_b64" | "ds_read_b96" | "ds_read_b128" | "ds_read2_b64" | "ds_read2st64_b64" | "ds_write_b64" | "ds_write_b96" | "ds_write_b128" | "ds_write2_b64" | "ds_write2st64_b64") => {
                 self.uses_lds = true;
                 let t = self.tmp;
                 self.tmp += 1;
@@ -83,9 +85,13 @@ impl<'a> Emitter<'a> {
                 self.line(&format!("uint t{t}addr = {};", r(&s[0])?));
                 let offset = ins.aux.imm as u32;
                 let read = m.starts_with("ds_read");
-                let paired = matches!(m, "ds_read2_b64" | "ds_read2st64_b64" | "ds_write2_b64");
-                let stride = if m == "ds_read2st64_b64" { 512 } else { 8 };
-                let count = if matches!(m, "ds_read_b64" | "ds_write_b64") { 2 } else { 4 };
+                let paired = matches!(m, "ds_read2_b64" | "ds_read2st64_b64" | "ds_write2_b64" | "ds_write2st64_b64");
+                let stride = if m.contains("st64") { 512 } else { 8 };
+                let count = match m {
+                    "ds_read_b64" | "ds_write_b64" => 2,
+                    "ds_read_b96" | "ds_write_b96" => 3,
+                    _ => 4,
+                };
                 for word in 0..count {
                     let (base, k) = if read {
                         (ins.dst[0], word)
@@ -163,98 +169,177 @@ impl<'a> Emitter<'a> {
                     }
                 }
             }
-            Enc::Ds if self.group_lds() && matches!(m, "ds_write_b16" | "ds_write_b16_d16_hi" | "ds_write_b8" | "ds_read_u16" | "ds_read_i16" | "ds_read_u8" | "ds_read_i8" | "ds_read_u16_d16" | "ds_read_u16_d16_hi") => {
+            Enc::Ds if self.group_lds() && matches!(m, "ds_write_b16" | "ds_write_b16_d16_hi" | "ds_write_b8" | "ds_write_b8_d16_hi" | "ds_read_u16" | "ds_read_i16" | "ds_read_u8" | "ds_read_i8" | "ds_read_u16_d16" | "ds_read_u16_d16_hi" | "ds_read_u8_d16" | "ds_read_u8_d16_hi" | "ds_read_i8_d16" | "ds_read_i8_d16_hi") => {
                 // Sub-word accesses to group-shared memory: tb_lds is addressed in dwords, so
                 // read-modify-write the containing dword.
                 self.uses_lds = true;
                 let off = ins.aux.imm as u32 & 0xffff;
-                let bits = if m.contains("16") { 16u32 } else { 8 };
+                let bits = if m.contains("_b16") || m.contains("_u16") || m.contains("_i16") { 16u32 } else { 8 };
                 let mask = (1u32 << bits) - 1;
                 let t = self.tmp;
                 self.tmp += 1;
                 self.line(&format!("uint t{t}a = ({}) + {off:#x}u; uint t{t}s = (t{t}a & 3u) * 8u;", r(&s[0])?));
-                let word = format!("tb_lds[min(t{t}a >> 2, TB_LDS_WORDS - 1u)]");
                 if m.starts_with("ds_write") {
                     let mut data = r(&s[1])?;
-                    if m == "ds_write_b16_d16_hi" {
-                        if ins.raw[0] & (1 << 17) != 0 {
-                            return Err("unsupported global data store halfword write".into());
-                        }
+                    if m.ends_with("_d16_hi") {
                         data = format!("({data} >> 16)");
                     }
                     // Adjacent lanes can target different halves of the same word.
                     // A plain read-modify-write would lose one lane's update.
-                    self.line(&format!("if ((exec_lo & 1u) && (t{t}a >> 2) < TB_LDS_WORDS) {{ uint t{t}old; InterlockedOr({word}, 0u, t{t}old);"));
-                    self.line(&format!("uint t{t}seen; [allow_uav_condition] do {{ t{t}seen = t{t}old;"));
-                    self.line(&format!("uint t{t}new = (t{t}seen & ~({mask:#x}u << t{t}s)) | ((({data}) & {mask:#x}u) << t{t}s);"));
-                    self.line(&format!("InterlockedCompareExchange({word}, t{t}seen, t{t}new, t{t}old); }} while (t{t}old != t{t}seen); }}"));
+                    if self.uses_lds64 {
+                        let idx_expr = format!("(t{t}a >> 2)");
+                        let next_expr = format!("((old32 & ~({mask:#x}u << t{t}s)) | ((({data}) & {mask:#x}u) << t{t}s))");
+                        self.emit_lds32_cas(&idx_expr, &next_expr, None)?;
+                    } else {
+                        let word = format!("tb_lds[min(t{t}a >> 2, TB_LDS_WORDS - 1u)]");
+                        self.line(&format!("if ((exec_lo & 1u) && (t{t}a >> 2) < TB_LDS_WORDS) {{ uint t{t}old; InterlockedOr({word}, 0u, t{t}old);"));
+                        self.line(&format!("uint t{t}seen; [allow_uav_condition] do {{ t{t}seen = t{t}old;"));
+                        self.line(&format!("uint t{t}new = (t{t}seen & ~({mask:#x}u << t{t}s)) | ((({data}) & {mask:#x}u) << t{t}s);"));
+                        self.line(&format!("InterlockedCompareExchange({word}, t{t}seen, t{t}new, t{t}old); }} while (t{t}old != t{t}seen); }}"));
+                    }
                     return Ok(());
                 }
                 let v = format!("((tb_lds_load(t{t}a) >> t{t}s) & {mask:#x}u)");
                 let dst = d.ok_or("no dst")?;
+                if m.contains("_d16") {
+                    self.touch(&dst);
+                }
                 let e = match m {
-                    "ds_read_u16_d16" => format!("(({} & 0xffff0000u) | {v})", r(&dst)?),
-                    "ds_read_u16_d16_hi" => format!("(({} & 0xffffu) | ({v} << 16))", r(&dst)?),
+                    "ds_read_u16_d16" | "ds_read_u8_d16" => format!("(({} & 0xffff0000u) | {v})", r(&dst)?),
+                    "ds_read_u16_d16_hi" | "ds_read_u8_d16_hi" => format!("(({} & 0xffffu) | ({v} << 16))", r(&dst)?),
+                    "ds_read_i8_d16" => format!("(({} & 0xffff0000u) | (asuint(asint({v} << 24) >> 24) & 0xffffu))", r(&dst)?),
+                    "ds_read_i8_d16_hi" => format!("(({} & 0xffffu) | ((asuint(asint({v} << 24) >> 24) & 0xffffu) << 16))", r(&dst)?),
                     _ if m.contains("_i") => format!("asuint(asint({v} << {}) >> {})", 32 - bits, 32 - bits),
                     _ => v,
                 };
                 return self.wv(&dst, &e);
             }
+            Enc::Ds if self.group_lds() && matches!(m, "ds_read_addtid_b32" | "ds_write_addtid_b32") => {
+                self.uses_lds = true;
+                let off = ins.aux.imm as u32 & 0xffff;
+                let t = self.tmp;
+                self.tmp += 1;
+                self.line(&format!("uint t{t}a = (m0 & 0xffffu) + {off:#x}u + WaveGetLaneIndex() * 4u;"));
+                if m == "ds_read_addtid_b32" {
+                    let t_val = self.tmp;
+                    self.tmp += 1;
+                    self.line(&format!("uint t{t_val} = tb_lds_load(t{t}a);"));
+                    return self.wv(&d.ok_or("no dst")?, &format!("t{t_val}"));
+                }
+                self.touch(&s[1]);
+                self.line(&format!("if (exec_lo & 1u) tb_lds_store(t{t}a, {});", r(&s[1])?));
+                Ok(())
+            }
+            Enc::Ds if self.group_lds() && matches!(m, "ds_append" | "ds_consume") => {
+                self.uses_lds = true;
+                let off = ins.aux.imm as u32 & 0xffff;
+                let t = self.tmp;
+                self.tmp += 1;
+                self.line(&format!("uint t{t}c = WaveActiveCountBits((exec_lo & 1u) != 0u); uint t{t}i = ((m0 & 0xffffu) + {off:#x}u) >> 2; uint t{t} = 0u;"));
+                let delta = if m == "ds_append" { format!("t{t}c") } else { format!("(0u - t{t}c)") };
+                if self.uses_lds64 {
+                    self.line(&format!(
+                        "if (t{t}i < TB_LDS_WORDS && WaveIsFirstLane()) {{ uint t{t}q = t{t}i >> 1; uint64_t t{t}sh = (uint64_t)((t{t}i & 1u) * 32u); uint64_t t{t}mk = (uint64_t)0xffffffffu << t{t}sh; uint64_t t{t}o, t{t}s; InterlockedOr(tb_lds64[t{t}q], 0ULL, t{t}o); [allow_uav_condition] do {{ t{t}s = t{t}o; uint old32 = ((t{t}i & 1u) != 0u) ? uint(t{t}s >> 32) : uint(t{t}s); uint next32 = old32 + {delta}; InterlockedCompareExchange(tb_lds64[t{t}q], t{t}s, (t{t}s & ~t{t}mk) | ((uint64_t)next32 << t{t}sh), t{t}o); }} while (t{t}o != t{t}s); t{t} = uint((t{t}s >> t{t}sh) & 0xffffffffULL); }}"
+                    ));
+                } else {
+                    self.line(&format!("if (t{t}i < TB_LDS_WORDS && WaveIsFirstLane()) InterlockedAdd(tb_lds[t{t}i], {delta}, t{t});"));
+                }
+                self.line(&format!("t{t} = WaveReadLaneFirst(t{t});"));
+                self.wv(&d.ok_or("no dst")?, &format!("t{t}"))
+            }
+            Enc::Ds if self.group_lds() && matches!(m, "ds_wrxchg2_rtn_b32" | "ds_wrxchg2st64_rtn_b32") => {
+                self.uses_lds = true;
+                let off = ins.aux.imm as u32;
+                let stride = if m.contains("st64") { 256u32 } else { 4 };
+                let (off0, off1) = ((off & 0xff) * stride, ((off >> 8) & 0xff) * stride);
+                let (addr, d0, d1) = (r(&s[0])?, r(&s[1])?, r(&s[2])?);
+                let Opnd::Vgpr(vd) = d.ok_or("no dst")? else { return Err("bad vdst".into()) };
+                let t = self.tmp;
+                self.tmp += 1;
+                self.line(&format!("uint t{t}a = {addr}; uint t{t}d0 = {d0}; uint t{t}d1 = {d1}; uint t{t}r0 = 0u; uint t{t}r1 = 0u;"));
+                self.emit_lds32_cas(&format!("((t{t}a + {off0:#x}u) >> 2)"), &format!("t{t}d0"), Some(&format!("t{t}r0")))?;
+                self.emit_lds32_cas(&format!("((t{t}a + {off1:#x}u) >> 2)"), &format!("t{t}d1"), Some(&format!("t{t}r1")))?;
+                self.wv(&Opnd::Vgpr(vd), &format!("t{t}r0"))?;
+                self.wv(&Opnd::Vgpr(vd.checked_add(1).ok_or("LDS VGPR pair overflows")?), &format!("t{t}r1"))
+            }
             Enc::Ds
-                if self.is_cs
-                    && (m == "ds_wrxchg_rtn_b32" || matches!(
+                if self.group_lds()
+                    && (matches!(m, "ds_wrxchg_rtn_b32" | "ds_wrap_rtn_b32") || matches!(
                         m.replace("_rtn", "").as_str(),
-                        "ds_add_u32" | "ds_min_i32" | "ds_max_i32" | "ds_min_u32" | "ds_max_u32" | "ds_and_b32"
-                            | "ds_or_b32" | "ds_xor_b32"
+                        "ds_add_u32" | "ds_sub_u32" | "ds_rsub_u32" | "ds_inc_u32" | "ds_dec_u32"
+                            | "ds_min_i32" | "ds_max_i32" | "ds_min_u32" | "ds_max_u32"
+                            | "ds_and_b32" | "ds_or_b32" | "ds_xor_b32" | "ds_mskor_b32"
+                            | "ds_cmpst_b32" | "ds_cmpst_f32"
+                            | "ds_add_f32" | "ds_min_f32" | "ds_max_f32"
                     )) =>
             {
                 // Atomic read-modify-write on group-shared memory (the `_rtn` forms also
                 // return the old value) → the matching HLSL Interlocked* intrinsic.
                 self.uses_lds = true;
-                if m == "ds_wrxchg_rtn_b32" && ins.raw[0] & (1 << 17) != 0 {
-                    return Err("global data store exchange unsupported".into());
-                }
                 if m == "ds_wrxchg_rtn_b32" && self.insns.iter().any(|op|
                     op.enc == Enc::Sopp && Self::branch_cond(op.op).is_some())
                     && !super::super::lane_slots::private(self.lane_slots(), &self.insns, idx) {
                     return Err("LDS exchange with unverified branch convergence".into());
                 }
                 let operation = m.replace("_rtn", "");
-                // `tb_lds` holds unsigned words, so HLSL's minimum and maximum on it compare
-                // unsigned. The signed forms compare and exchange until no lane intervened.
-                let signed = match operation.as_str() {
-                    "ds_min_i32" => Some("min"),
-                    "ds_max_i32" => Some("max"),
-                    _ => None,
-                };
-                let func = match operation.as_str() {
-                    "ds_add_u32" => "InterlockedAdd",
-                    "ds_min_u32" => "InterlockedMin",
-                    "ds_max_u32" => "InterlockedMax",
-                    "ds_and_b32" => "InterlockedAnd",
-                    "ds_or_b32" => "InterlockedOr",
-                    "ds_wrxchg_b32" => "InterlockedExchange",
-                    _ => "InterlockedXor",
-                };
                 let off = ins.aux.imm as u32 & 0xffff;
                 let addr = r(&s[0])?;
+                let data = r(&s[1])?;
+                let two_data = matches!(operation.as_str(), "ds_mskor_b32" | "ds_cmpst_b32" | "ds_cmpst_f32" | "ds_wrap_b32");
+                let data1 = if two_data { Some(r(&s[2])?) } else { None };
                 let t = self.tmp;
                 self.tmp += 1;
-                let data = r(&s[1])?;
-                let update = match signed {
-                    None => format!("{func}(tb_lds[t{t}i], {data}, t{t});"),
-                    Some(pick) => format!(
-                        "InterlockedOr(tb_lds[t{t}i], 0u, t{t}); uint t{t}seen; [allow_uav_condition] do {{ t{t}seen = t{t}; \
-                         InterlockedCompareExchange(tb_lds[t{t}i], t{t}seen, asuint({pick}(asint(t{t}seen), asint({data}))), t{t}); }} while (t{t} != t{t}seen);"
-                    ),
-                };
-                self.line(&format!(
-                    "uint t{t} = 0u; uint t{t}i = ({addr} + {off:#x}u) >> 2; if ((exec_lo & 1u) && t{t}i < TB_LDS_WORDS) {{ {update} }}"
-                ));
+                if !self.uses_lds64 {
+                    let update = match operation.as_str() {
+                        "ds_add_u32" => format!("InterlockedAdd(tb_lds[t{t}i], {data}, t{t});"),
+                        "ds_sub_u32" => format!("InterlockedAdd(tb_lds[t{t}i], (0u - {data}), t{t});"),
+                        "ds_min_u32" => format!("InterlockedMin(tb_lds[t{t}i], {data}, t{t});"),
+                        "ds_max_u32" => format!("InterlockedMax(tb_lds[t{t}i], {data}, t{t});"),
+                        "ds_and_b32" => format!("InterlockedAnd(tb_lds[t{t}i], {data}, t{t});"),
+                        "ds_or_b32" => format!("InterlockedOr(tb_lds[t{t}i], {data}, t{t});"),
+                        "ds_xor_b32" => format!("InterlockedXor(tb_lds[t{t}i], {data}, t{t});"),
+                        "ds_wrxchg_b32" => format!("InterlockedExchange(tb_lds[t{t}i], {data}, t{t});"),
+                        "ds_cmpst_b32" => format!("InterlockedCompareExchange(tb_lds[t{t}i], {data}, {}, t{t});", data1.as_deref().unwrap()),
+                        other => {
+                            let next = lds32_cas_next(other, &format!("t{t}seen"), &data, data1.as_deref())?;
+                            format!(
+                                "InterlockedOr(tb_lds[t{t}i], 0u, t{t}); uint t{t}seen; [allow_uav_condition] do {{ t{t}seen = t{t}; InterlockedCompareExchange(tb_lds[t{t}i], t{t}seen, {next}, t{t}); }} while (t{t} != t{t}seen);"
+                            )
+                        }
+                    };
+                    self.line(&format!("uint t{t} = 0u; uint t{t}i = ({addr} + {off:#x}u) >> 2; if ((exec_lo & 1u) && t{t}i < TB_LDS_WORDS) {{ {update} }}"));
+                } else {
+                    self.line(&format!("uint t{t} = 0u; uint t{t}i = ({addr} + {off:#x}u) >> 2;"));
+                    let next = match operation.as_str() {
+                        "ds_add_u32" => format!("(old32 + {data})"),
+                        "ds_sub_u32" => format!("(old32 - {data})"),
+                        "ds_min_u32" => format!("min(old32, {data})"),
+                        "ds_max_u32" => format!("max(old32, {data})"),
+                        "ds_and_b32" => format!("(old32 & {data})"),
+                        "ds_or_b32" => format!("(old32 | {data})"),
+                        "ds_xor_b32" => format!("(old32 ^ {data})"),
+                        "ds_wrxchg_b32" => data.clone(),
+                        "ds_cmpst_b32" => format!("(old32 == {data} ? {} : old32)", data1.as_deref().unwrap()),
+                        other => lds32_cas_next(other, "old32", &data, data1.as_deref())?,
+                    };
+                    self.emit_lds32_cas(&format!("t{t}i"), &next, Some(&format!("t{t}")))?;
+                }
                 if m.contains("_rtn") {
                     self.wv(&d.ok_or("no dst")?, &format!("t{t}"))?;
                 }
                 Ok(())
+            }
+            Enc::Ds if m == "ds_permute_b32" => {
+                if self.required_wave_size != Some(32) || ins.raw[0] & (1 << 17) != 0 {
+                    return Err("forward permute requires a verified wave32 compute layout".into());
+                }
+                let t = self.tmp;
+                self.tmp += 1;
+                let (addr, data) = (r(&s[0])?, r(&s[1])?);
+                let off = ins.aux.imm as u32 & 0xffff;
+                self.line(&format!("uint t{t}me = WaveGetLaneIndex(); uint t{t}dst = (({addr} + {off:#x}u) >> 2) & 31u; bool t{t}on = (exec_lo & 1u) != 0u; uint t{t}val = {data}; uint t{t} = 0u;"));
+                self.line(&format!("[unroll] for (uint t{t}k = 0u; t{t}k < 32u; ++t{t}k) {{ if (WaveReadLaneAt(t{t}on, t{t}k) && WaveReadLaneAt(t{t}dst, t{t}k) == t{t}me) t{t} = WaveReadLaneAt(t{t}val, t{t}k); }}"));
+                self.wv(&d.ok_or("no permute destination")?, &format!("t{t}"))
             }
             Enc::Ds if m == "ds_bpermute_b32" => {
                 if self.required_wave_size != Some(32) || ins.raw[0] & 0x3ff00 != 0 {
@@ -328,4 +413,40 @@ impl<'a> Emitter<'a> {
             _ => Err("unsupported encoding".into()),
         }
     }
+
+    fn emit_lds32_cas(&mut self, idx_expr: &str, next_expr: &str, rtn_var: Option<&str>) -> Result<(), String> {
+        let t = self.tmp;
+        self.tmp += 1;
+        let fallback = format!("t{t}old");
+        let out = rtn_var.unwrap_or(&fallback);
+        if !self.uses_lds64 {
+            let decl = if rtn_var.is_none() { format!("uint {out} = 0u; ") } else { String::new() };
+            self.line(&format!(
+                "{decl}uint t{t}i = {idx_expr}; if ((exec_lo & 1u) && t{t}i < TB_LDS_WORDS) {{ InterlockedOr(tb_lds[t{t}i], 0u, {out}); uint old32; [allow_uav_condition] do {{ old32 = {out}; InterlockedCompareExchange(tb_lds[t{t}i], old32, {next_expr}, {out}); }} while ({out} != old32); }}"
+            ));
+        } else {
+            let save = rtn_var.map_or(String::new(), |v| format!(" {v} = old32;"));
+            self.line(&format!(
+                "uint t{t}i = {idx_expr}; if ((exec_lo & 1u) && t{t}i < TB_LDS_WORDS) {{ uint t{t}q = t{t}i >> 1; uint64_t t{t}sh = (uint64_t)((t{t}i & 1u) * 32u); uint64_t t{t}mk = (uint64_t)0xffffffffu << t{t}sh; uint64_t t{t}o, t{t}s; InterlockedOr(tb_lds64[t{t}q], 0ULL, t{t}o); uint old32; [allow_uav_condition] do {{ t{t}s = t{t}o; old32 = ((t{t}i & 1u) != 0u) ? uint(t{t}s >> 32) : uint(t{t}s); uint64_t t{t}n = (t{t}s & ~t{t}mk) | ((uint64_t)({next_expr}) << t{t}sh); InterlockedCompareExchange(tb_lds64[t{t}q], t{t}s, t{t}n, t{t}o); }} while (t{t}o != t{t}s);{save} }}"
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn lds32_cas_next(op: &str, old: &str, data: &str, data1: Option<&str>) -> Result<String, String> {
+    Ok(match op {
+        "ds_rsub_u32" => format!("({data} - {old})"),
+        "ds_inc_u32" => format!("({old} >= {data} ? 0u : ({old} + 1u))"),
+        "ds_dec_u32" => format!("(({old} == 0u || {old} > {data}) ? {data} : ({old} - 1u))"),
+        "ds_min_i32" => format!("asuint(min(asint({old}), asint({data})))"),
+        "ds_max_i32" => format!("asuint(max(asint({old}), asint({data})))"),
+        "ds_mskor_b32" => format!("(({old} & ~{data}) | {})", data1.ok_or("missing ds_mskor DATA1")?),
+        "ds_cmpst_f32" => format!("(asfloat({old}) == asfloat({data}) ? {} : {old})", data1.ok_or("missing ds_cmpst DATA1")?),
+        "ds_add_f32" => format!("asuint(asfloat({old}) + asfloat({data}))"),
+        "ds_min_f32" => format!("asuint(tb_min(asfloat({old}), asfloat({data})))"),
+        "ds_max_f32" => format!("asuint(tb_max(asfloat({old}), asfloat({data})))"),
+        "ds_wrap_b32" => format!("({old} >= {data} ? ({old} - {data}) : ({old} + {}))", data1.ok_or("missing ds_wrap DATA1")?),
+        other => return Err(format!("unsupported 32-bit LDS op {other}")),
+    })
 }

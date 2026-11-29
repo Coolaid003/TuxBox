@@ -12,23 +12,23 @@ Every instruction the decoder names, from [AMD's machine-readable instruction se
 
 - 1,088 instructions in 1,401 encodings.
 - 372 are used by the recorded shaders; a GPU check runs 372 of those.
-- 209 encodings have no translation, and 186 are unproven: alone they need a bound resource or a stage, and no recorded shader uses them.
+- 29 encodings have no translation, and 241 are unproven: alone they need a bound resource or a stage, and no recorded shader uses them.
 
 | Family | Encodings | Translates | Seen translating | Nothing to emit | Unproven | Not translated | Used | Used without a GPU check |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | [Scalar, two operands (SOP2)](#scalar-two-operands-sop2) | 51 | 51 | 0 | 0 | 0 | 0 | 29 | 0 |
-| [Scalar with a constant (SOPK)](#scalar-with-a-constant-sopk) | 27 | 19 | 0 | 5 | 0 | 3 | 11 | 0 |
-| [Scalar, one operand (SOP1)](#scalar-one-operand-sop1) | 65 | 44 | 0 | 2 | 13 | 6 | 24 | 0 |
+| [Scalar with a constant (SOPK)](#scalar-with-a-constant-sopk) | 27 | 19 | 0 | 5 | 3 | 0 | 11 | 0 |
+| [Scalar, one operand (SOP1)](#scalar-one-operand-sop1) | 65 | 49 | 0 | 2 | 13 | 1 | 24 | 0 |
 | [Scalar compare (SOPC)](#scalar-compare-sopc) | 18 | 16 | 0 | 0 | 2 | 0 | 12 | 0 |
-| [Program control (SOPP)](#program-control-sopp) | 37 | 11 | 0 | 6 | 1 | 19 | 12 | 0 |
-| [Scalar memory (SMEM)](#scalar-memory-smem) | 20 | 0 | 5 | 5 | 0 | 10 | 9 | 0 |
-| [Vector, two operands (VOP2)](#vector-two-operands-vop2) | 50 | 49 | 0 | 0 | 0 | 1 | 38 | 0 |
-| [Vector, one operand (VOP1)](#vector-one-operand-vop1) | 81 | 72 | 0 | 1 | 0 | 8 | 41 | 0 |
+| [Program control (SOPP)](#program-control-sopp) | 37 | 13 | 0 | 9 | 1 | 14 | 12 | 0 |
+| [Scalar memory (SMEM)](#scalar-memory-smem) | 20 | 3 | 5 | 5 | 0 | 7 | 9 | 0 |
+| [Vector, two operands (VOP2)](#vector-two-operands-vop2) | 50 | 50 | 0 | 0 | 0 | 0 | 38 | 0 |
+| [Vector, one operand (VOP1)](#vector-one-operand-vop1) | 81 | 78 | 0 | 3 | 0 | 0 | 41 | 0 |
 | [Vector compare (VOPC)](#vector-compare-vopc) | 190 | 190 | 0 | 0 | 0 | 0 | 61 | 0 |
-| [Vector, three operands (VOP3 and VOP3P)](#vector-three-operands-vop3-and-vop3p) | 457 | 421 | 7 | 1 | 1 | 27 | 199 | 0 |
+| [Vector, three operands (VOP3 and VOP3P)](#vector-three-operands-vop3-and-vop3p) | 457 | 446 | 7 | 3 | 1 | 0 | 199 | 0 |
 | [Interpolation (VINTRP)](#interpolation-vintrp) | 3 | 0 | 3 | 0 | 0 | 0 | 3 | 0 |
-| [Group memory (DS)](#group-memory-ds) | 123 | 40 | 0 | 0 | 0 | 83 | 17 | 0 |
-| [Flat, global and scratch memory (FLAT)](#flat-global-and-scratch-memory-flat) | 57 | 0 | 5 | 0 | 0 | 52 | 5 | 0 |
+| [Group memory (DS)](#group-memory-ds) | 123 | 115 | 0 | 1 | 0 | 7 | 17 | 0 |
+| [Flat, global and scratch memory (FLAT)](#flat-global-and-scratch-memory-flat) | 57 | 0 | 5 | 0 | 52 | 0 | 5 | 0 |
 | [Untyped buffers (MUBUF)](#untyped-buffers-mubuf) | 75 | 2 | 25 | 0 | 48 | 0 | 25 | 0 |
 | [Typed buffers (MTBUF)](#typed-buffers-mtbuf) | 16 | 0 | 4 | 0 | 12 | 0 | 4 | 0 |
 | [Images (MIMG)](#images-mimg) | 130 | 0 | 21 | 0 | 109 | 0 | 21 | 0 |
@@ -121,13 +121,13 @@ Most used first. Each needs a check before it can be trusted.
 | `s_getreg_b32` | 0x12 | Yes | — | — |
 | `s_setreg_b32` | 0x13 | Yes | — | — |
 | `s_setreg_imm32_b32` | 0x15 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 28,190 |
-| `s_call_b64` | 0x16 | **No** | — | — |
+| `s_call_b64` | 0x16 | Unproven: s_call_b64 targets outside the decoded instructions | — | — |
 | `s_waitcnt_vscnt` | 0x17 | Nothing to emit | AMD 1002:13c0, NVIDIA 10de:2705 | 184 |
 | `s_waitcnt_vmcnt` | 0x18 | Nothing to emit | — | — |
 | `s_waitcnt_expcnt` | 0x19 | Nothing to emit | — | — |
 | `s_waitcnt_lgkmcnt` | 0x1a | Nothing to emit | — | — |
-| `s_subvector_loop_begin` | 0x1b | **No** | — | — |
-| `s_subvector_loop_end` | 0x1c | **No** | — | — |
+| `s_subvector_loop_begin` | 0x1b | Unproven: s_subvector_loop_begin targets outside the decoded instructions | — | — |
+| `s_subvector_loop_end` | 0x1c | Unproven: s_subvector_loop_end targets outside the decoded instructions | — | — |
 
 ## Scalar, one operand (SOP1)
 
@@ -175,10 +175,10 @@ Most used first. Each needs a check before it can be trusted.
 | `s_xnor_saveexec_b64` | 0x2b | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `s_quadmask_b32` | 0x2c | Unproven: s_quadmask_b32 needs proven ordinary scalar operands (not a wave mask) | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `s_quadmask_b64` | 0x2d | Unproven: s_quadmask_b64 needs proven ordinary scalar operands (not a wave mask) | AMD 1002:13c0, NVIDIA 10de:2705 | — |
-| `s_movrels_b32` | 0x2e | **No** | — | — |
-| `s_movrels_b64` | 0x2f | **No** | — | — |
-| `s_movreld_b32` | 0x30 | **No** | — | — |
-| `s_movreld_b64` | 0x31 | **No** | — | — |
+| `s_movrels_b32` | 0x2e | Yes | — | — |
+| `s_movrels_b64` | 0x2f | Yes | — | — |
+| `s_movreld_b32` | 0x30 | Yes | — | — |
+| `s_movreld_b64` | 0x31 | Yes | — | — |
 | `s_abs_i32` | 0x34 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 34 |
 | `s_andn1_saveexec_b64` | 0x37 | Yes | — | — |
 | `s_orn1_saveexec_b64` | 0x38 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
@@ -197,7 +197,7 @@ Most used first. Each needs a check before it can be trusted.
 | `s_orn1_saveexec_b32` | 0x45 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `s_andn1_wrexec_b32` | 0x46 | Yes | — | — |
 | `s_andn2_wrexec_b32` | 0x47 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 6,768 |
-| `s_movrelsd_2_b32` | 0x49 | **No** | — | — |
+| `s_movrelsd_2_b32` | 0x49 | Yes | — | — |
 
 ## Scalar compare (SOPC)
 
@@ -240,12 +240,12 @@ Most used first. Each needs a check before it can be trusted.
 | `s_setkill` | 0xb | **No** | — | — |
 | `s_waitcnt` | 0xc | Nothing to emit | AMD 1002:13c0, NVIDIA 10de:2705 | 44,225 |
 | `s_sethalt` | 0xd | **No** | — | — |
-| `s_sleep` | 0xe | **No** | — | — |
-| `s_setprio` | 0xf | **No** | — | — |
+| `s_sleep` | 0xe | Nothing to emit | — | — |
+| `s_setprio` | 0xf | Nothing to emit | — | — |
 | `s_sendmsg` | 0x10 | Unproven: s_sendmsg outside a geometry shader | — | — |
 | `s_sendmsghalt` | 0x11 | **No** | — | — |
 | `s_trap` | 0x12 | **No** | — | — |
-| `s_icache_inv` | 0x13 | **No** | — | — |
+| `s_icache_inv` | 0x13 | Nothing to emit | — | — |
 | `s_incperflevel` | 0x14 | **No** | — | — |
 | `s_decperflevel` | 0x15 | **No** | — | — |
 | `s_ttracedata` | 0x16 | **No** | — | — |
@@ -254,11 +254,11 @@ Most used first. Each needs a check before it can be trusted.
 | `s_cbranch_cdbgsys_or_user` | 0x19 | **No** | — | — |
 | `s_cbranch_cdbgsys_and_user` | 0x1a | **No** | — | — |
 | `s_endpgm_saved` | 0x1b | **No** | — | — |
-| `s_endpgm_ordered_ps_done` | 0x1e | **No** | — | — |
+| `s_endpgm_ordered_ps_done` | 0x1e | Yes | — | — |
 | `s_code_end` | 0x1f | Nothing to emit | — | — |
 | `s_inst_prefetch` | 0x20 | Nothing to emit | AMD 1002:13c0, NVIDIA 10de:2705 | 44,487 |
 | `s_clause` | 0x21 | Nothing to emit | — | — |
-| `s_wait_idle` | 0x22 | **No** | — | — |
+| `s_wait_idle` | 0x22 | Yes | — | — |
 | `s_waitcnt_depctr` | 0x23 | Nothing to emit | — | — |
 | `s_round_mode` | 0x24 | Yes | — | — |
 | `s_denorm_mode` | 0x25 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
@@ -281,20 +281,20 @@ Most used first. Each needs a check before it can be trusted.
 | `s_buffer_load_dwordx4` | 0xa | Yes, in recorded shaders | AMD 1002:13c0, NVIDIA 10de:2705 | 38,632 |
 | `s_buffer_load_dwordx8` | 0xb | Yes, in recorded shaders | AMD 1002:13c0, NVIDIA 10de:2705 | 25,358 |
 | `s_buffer_load_dwordx16` | 0xc | Yes, in recorded shaders | AMD 1002:13c0, NVIDIA 10de:2705 | 25,092 |
-| `s_gl1_inv` | 0x1f | **No** | — | — |
-| `s_dcache_inv` | 0x20 | **No** | — | — |
+| `s_gl1_inv` | 0x1f | Yes | — | — |
+| `s_dcache_inv` | 0x20 | Yes | — | — |
 | `s_memtime` | 0x24 | **No** | — | — |
 | `s_memrealtime` | 0x25 | **No** | — | — |
 | `s_atc_probe` | 0x26 | **No** | — | — |
 | `s_atc_probe_buffer` | 0x27 | **No** | — | — |
-| `s_get_waveid_in_workgroup` | 0x2a | **No** | — | — |
+| `s_get_waveid_in_workgroup` | 0x2a | Yes | — | — |
 
 ## Vector, two operands (VOP2)
 
 | Instruction | Opcode | Translator | GPU check | Recorded shaders |
 | --- | --- | --- | --- | ---: |
 | `v_cndmask_b32` | 0x1 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 38,819 |
-| `v_dot2c_f32_f16` | 0x2 | **No** | — | — |
+| `v_dot2c_f32_f16` | 0x2 | Yes | — | — |
 | `v_add_f32` | 0x3 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 39,881 |
 | `v_sub_f32` | 0x4 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 36,231 |
 | `v_subrev_f32` | 0x5 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 23,722 |
@@ -374,7 +374,7 @@ Most used first. Each needs a check before it can be trusted.
 | `v_ceil_f64` | 0x18 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_rndne_f64` | 0x19 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_floor_f64` | 0x1a | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
-| `v_pipeflush` | 0x1b | **No** | — | — |
+| `v_pipeflush` | 0x1b | Nothing to emit | — | — |
 | `v_fract_f32` | 0x20 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 21,368 |
 | `v_trunc_f32` | 0x21 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 27,069 |
 | `v_ceil_f32` | 0x22 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 5,541 |
@@ -385,10 +385,10 @@ Most used first. Each needs a check before it can be trusted.
 | `v_rcp_f32` | 0x2a | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 31,124 |
 | `v_rcp_iflag_f32` | 0x2b | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 16,547 |
 | `v_rsq_f32` | 0x2e | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 29,630 |
-| `v_rcp_f64` | 0x2f | **No** | — | — |
-| `v_rsq_f64` | 0x31 | **No** | — | — |
+| `v_rcp_f64` | 0x2f | Yes | — | — |
+| `v_rsq_f64` | 0x31 | Yes | — | — |
 | `v_sqrt_f32` | 0x33 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 26,727 |
-| `v_sqrt_f64` | 0x34 | **No** | — | — |
+| `v_sqrt_f64` | 0x34 | Yes | — | — |
 | `v_sin_f32` | 0x35 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 21,688 |
 | `v_cos_f32` | 0x36 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 22,517 |
 | `v_not_b32` | 0x37 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 222 |
@@ -401,11 +401,11 @@ Most used first. Each needs a check before it can be trusted.
 | `v_fract_f64` | 0x3e | Yes | — | — |
 | `v_frexp_exp_i32_f32` | 0x3f | Yes | — | — |
 | `v_frexp_mant_f32` | 0x40 | Yes | — | — |
-| `v_clrexcp` | 0x41 | **No** | — | — |
+| `v_clrexcp` | 0x41 | Nothing to emit | — | — |
 | `v_movreld_b32` | 0x42 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 42 |
 | `v_movrels_b32` | 0x43 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 126 |
 | `v_movrelsd_b32` | 0x44 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
-| `v_movrelsd_2_b32` | 0x48 | **No** | — | — |
+| `v_movrelsd_2_b32` | 0x48 | Yes | — | — |
 | `v_cvt_f16_u16` | 0x50 | Yes | — | — |
 | `v_cvt_f16_i16` | 0x51 | Yes | — | — |
 | `v_cvt_u16_f16` | 0x52 | Yes | — | — |
@@ -413,7 +413,7 @@ Most used first. Each needs a check before it can be trusted.
 | `v_rcp_f16` | 0x54 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 90 |
 | `v_sqrt_f16` | 0x55 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 8 |
 | `v_rsq_f16` | 0x56 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 202 |
-| `v_log_f16` | 0x57 | **No** | — | — |
+| `v_log_f16` | 0x57 | Yes | — | — |
 | `v_exp_f16` | 0x58 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 12 |
 | `v_frexp_mant_f16` | 0x59 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_frexp_exp_i16_f16` | 0x5a | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
@@ -428,7 +428,7 @@ Most used first. Each needs a check before it can be trusted.
 | `v_cvt_norm_i16_f16` | 0x63 | Yes | — | — |
 | `v_cvt_norm_u16_f16` | 0x64 | Yes | — | — |
 | `v_swap_b32` | 0x65 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 74 |
-| `v_swaprel_b32` | 0x68 | **No** | — | — |
+| `v_swaprel_b32` | 0x68 | Yes | — | — |
 
 ## Vector compare (VOPC)
 
@@ -872,7 +872,7 @@ Most used first. Each needs a check before it can be trusted.
 | `v_bfe_i32` | 0x149 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 40 |
 | `v_bfi_b32` | 0x14a | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 6,308 |
 | `v_fma_f32` | 0x14b | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 38,628 |
-| `v_fma_f64` | 0x14c | **No** | — | — |
+| `v_fma_f64` | 0x14c | Yes | — | — |
 | `v_lerp_u8` | 0x14d | Yes | — | — |
 | `v_alignbit_b32` | 0x14e | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 6,311 |
 | `v_alignbyte_b32` | 0x14f | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 18 |
@@ -891,27 +891,27 @@ Most used first. Each needs a check before it can be trusted.
 | `v_sad_u16` | 0x15c | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_sad_u32` | 0x15d | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_cvt_pk_u8_f32` | 0x15e | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 686 |
-| `v_div_fixup_f32` | 0x15f | **No** | — | — |
-| `v_div_fixup_f64` | 0x160 | **No** | — | — |
-| `v_add_f64` | 0x164 | **No** | — | — |
-| `v_mul_f64` | 0x165 | **No** | — | — |
+| `v_div_fixup_f32` | 0x15f | Yes | — | — |
+| `v_div_fixup_f64` | 0x160 | Yes | — | — |
+| `v_add_f64` | 0x164 | Yes | — | — |
+| `v_mul_f64` | 0x165 | Yes | — | — |
 | `v_min_f64` | 0x166 | Yes | — | — |
 | `v_max_f64` | 0x167 | Yes | — | — |
 | `v_ldexp_f64` | 0x168 | Yes | — | — |
 | `v_mul_lo_u32` | 0x169 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 20,002 |
 | `v_mul_hi_u32` | 0x16a | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 13,331 |
 | `v_mul_hi_i32` | 0x16c | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 160 |
-| `v_div_scale_f32` | 0x16d | **No** | — | — |
-| `v_div_scale_f64` | 0x16e | **No** | — | — |
-| `v_div_fmas_f32` | 0x16f | **No** | — | — |
-| `v_div_fmas_f64` | 0x170 | **No** | — | — |
+| `v_div_scale_f32` | 0x16d | Yes | — | — |
+| `v_div_scale_f64` | 0x16e | Yes | — | — |
+| `v_div_fmas_f32` | 0x16f | Yes | — | — |
+| `v_div_fmas_f64` | 0x170 | Yes | — | — |
 | `v_msad_u8` | 0x171 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_qsad_pk_u16_u8` | 0x172 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_mqsad_pk_u16_u8` | 0x173 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
-| `v_trig_preop_f64` | 0x174 | **No** | — | — |
+| `v_trig_preop_f64` | 0x174 | Yes | — | — |
 | `v_mqsad_u32_u8` | 0x175 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_mad_u64_u32` | 0x176 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
-| `v_mad_i64_i32` | 0x177 | **No** | AMD 1002:13c0, NVIDIA 10de:2705 | — |
+| `v_mad_i64_i32` | 0x177 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_xor3_b32` | 0x178 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_nop` | 0x180 | Nothing to emit | AMD 1002:13c0, NVIDIA 10de:2705 | 44,487 |
 | `v_mov_b32` | 0x181 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 42,272 |
@@ -939,7 +939,7 @@ Most used first. Each needs a check before it can be trusted.
 | `v_ceil_f64` | 0x198 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_rndne_f64` | 0x199 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_floor_f64` | 0x19a | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
-| `v_pipeflush` | 0x19b | **No** | — | — |
+| `v_pipeflush` | 0x19b | Nothing to emit | — | — |
 | `v_fract_f32` | 0x1a0 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 21,368 |
 | `v_trunc_f32` | 0x1a1 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 27,069 |
 | `v_ceil_f32` | 0x1a2 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 5,541 |
@@ -950,10 +950,10 @@ Most used first. Each needs a check before it can be trusted.
 | `v_rcp_f32` | 0x1aa | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 31,124 |
 | `v_rcp_iflag_f32` | 0x1ab | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 16,547 |
 | `v_rsq_f32` | 0x1ae | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 29,630 |
-| `v_rcp_f64` | 0x1af | **No** | — | — |
-| `v_rsq_f64` | 0x1b1 | **No** | — | — |
+| `v_rcp_f64` | 0x1af | Yes | — | — |
+| `v_rsq_f64` | 0x1b1 | Yes | — | — |
 | `v_sqrt_f32` | 0x1b3 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 26,727 |
-| `v_sqrt_f64` | 0x1b4 | **No** | — | — |
+| `v_sqrt_f64` | 0x1b4 | Yes | — | — |
 | `v_sin_f32` | 0x1b5 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 21,688 |
 | `v_cos_f32` | 0x1b6 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 22,517 |
 | `v_not_b32` | 0x1b7 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 222 |
@@ -966,11 +966,11 @@ Most used first. Each needs a check before it can be trusted.
 | `v_fract_f64` | 0x1be | Yes | — | — |
 | `v_frexp_exp_i32_f32` | 0x1bf | Yes | — | — |
 | `v_frexp_mant_f32` | 0x1c0 | Yes | — | — |
-| `v_clrexcp` | 0x1c1 | **No** | — | — |
+| `v_clrexcp` | 0x1c1 | Nothing to emit | — | — |
 | `v_movreld_b32` | 0x1c2 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 42 |
 | `v_movrels_b32` | 0x1c3 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 126 |
 | `v_movrelsd_b32` | 0x1c4 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
-| `v_movrelsd_2_b32` | 0x1c8 | **No** | — | — |
+| `v_movrelsd_2_b32` | 0x1c8 | Yes | — | — |
 | `v_cvt_f16_u16` | 0x1d0 | Yes | — | — |
 | `v_cvt_f16_i16` | 0x1d1 | Yes | — | — |
 | `v_cvt_u16_f16` | 0x1d2 | Yes | — | — |
@@ -978,7 +978,7 @@ Most used first. Each needs a check before it can be trusted.
 | `v_rcp_f16` | 0x1d4 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 90 |
 | `v_sqrt_f16` | 0x1d5 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 8 |
 | `v_rsq_f16` | 0x1d6 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 202 |
-| `v_log_f16` | 0x1d7 | **No** | — | — |
+| `v_log_f16` | 0x1d7 | Yes | — | — |
 | `v_exp_f16` | 0x1d8 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 12 |
 | `v_frexp_mant_f16` | 0x1d9 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_frexp_exp_i16_f16` | 0x1da | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
@@ -1035,7 +1035,7 @@ Most used first. Each needs a check before it can be trusted.
 | `v_med3_u16` | 0x359 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_interp_p2_f16` | 0x35a | Yes, in recorded shaders | AMD 1002:13c0, NVIDIA 10de:2705 | 5,461 |
 | `v_mad_i16` | 0x35e | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
-| `v_div_fixup_f16` | 0x35f | **No** | — | — |
+| `v_div_fixup_f16` | 0x35f | Yes | — | — |
 | `v_readlane_b32` | 0x360 | Yes, in recorded shaders | AMD 1002:13c0, NVIDIA 10de:2705 | 6,305 |
 | `v_writelane_b32` | 0x361 | Yes, in recorded shaders | AMD 1002:13c0, NVIDIA 10de:2705 | 86 |
 | `v_ldexp_f32` | 0x362 | Yes | — | — |
@@ -1054,7 +1054,7 @@ Most used first. Each needs a check before it can be trusted.
 | `v_mad_u32_u16` | 0x373 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_mad_i32_i16` | 0x375 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_sub_nc_i32` | 0x376 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
-| `v_permlane16_b32` | 0x377 | **No** | AMD 1002:13c0, NVIDIA 10de:2705 | — |
+| `v_permlane16_b32` | 0x377 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_permlanex16_b32` | 0x378 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 6,254 |
 | `v_add_nc_i32` | 0x37f | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_pk_mad_i16` | 0x400 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
@@ -1076,13 +1076,13 @@ Most used first. Each needs a check before it can be trusted.
 | `v_pk_mul_f16` | 0x410 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 138 |
 | `v_pk_min_f16` | 0x411 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 10 |
 | `v_pk_max_f16` | 0x412 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 14 |
-| `v_dot2_f32_f16` | 0x413 | **No** | — | — |
-| `v_dot2_i32_i16` | 0x414 | **No** | — | — |
-| `v_dot2_u32_u16` | 0x415 | **No** | — | — |
-| `v_dot4_i32_i8` | 0x416 | **No** | — | — |
-| `v_dot4_u32_u8` | 0x417 | **No** | — | — |
-| `v_dot8_i32_i4` | 0x418 | **No** | — | — |
-| `v_dot8_u32_u4` | 0x419 | **No** | — | — |
+| `v_dot2_f32_f16` | 0x413 | Yes | — | — |
+| `v_dot2_i32_i16` | 0x414 | Yes | — | — |
+| `v_dot2_u32_u16` | 0x415 | Yes | — | — |
+| `v_dot4_i32_i8` | 0x416 | Yes | — | — |
+| `v_dot4_u32_u8` | 0x417 | Yes | — | — |
+| `v_dot8_i32_i4` | 0x418 | Yes | — | — |
+| `v_dot8_u32_u4` | 0x419 | Yes | — | — |
 | `v_fma_mix_f32` | 0x420 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 19,646 |
 | `v_fma_mixlo_f16` | 0x421 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 8,396 |
 | `v_fma_mixhi_f16` | 0x422 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 1,946 |
@@ -1100,10 +1100,10 @@ Most used first. Each needs a check before it can be trusted.
 | Instruction | Opcode | Translator | GPU check | Recorded shaders |
 | --- | --- | --- | --- | ---: |
 | `ds_add_u32` | 0x0 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 270 |
-| `ds_sub_u32` | 0x1 | **No** | — | — |
-| `ds_rsub_u32` | 0x2 | **No** | — | — |
-| `ds_inc_u32` | 0x3 | **No** | — | — |
-| `ds_dec_u32` | 0x4 | **No** | — | — |
+| `ds_sub_u32` | 0x1 | Yes | — | — |
+| `ds_rsub_u32` | 0x2 | Yes | — | — |
+| `ds_inc_u32` | 0x3 | Yes | — | — |
+| `ds_dec_u32` | 0x4 | Yes | — | — |
 | `ds_min_i32` | 0x5 | Yes | — | — |
 | `ds_max_i32` | 0x6 | Yes | — | — |
 | `ds_min_u32` | 0x7 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 134 |
@@ -1111,16 +1111,16 @@ Most used first. Each needs a check before it can be trusted.
 | `ds_and_b32` | 0x9 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 4 |
 | `ds_or_b32` | 0xa | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 148 |
 | `ds_xor_b32` | 0xb | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
-| `ds_mskor_b32` | 0xc | **No** | — | — |
+| `ds_mskor_b32` | 0xc | Yes | — | — |
 | `ds_write_b32` | 0xd | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 982 |
 | `ds_write2_b32` | 0xe | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 1,030 |
 | `ds_write2st64_b32` | 0xf | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 268 |
-| `ds_cmpst_b32` | 0x10 | **No** | — | — |
-| `ds_cmpst_f32` | 0x11 | **No** | — | — |
-| `ds_min_f32` | 0x12 | **No** | — | — |
-| `ds_max_f32` | 0x13 | **No** | — | — |
-| `ds_nop` | 0x14 | **No** | — | — |
-| `ds_add_f32` | 0x15 | **No** | — | — |
+| `ds_cmpst_b32` | 0x10 | Yes | — | — |
+| `ds_cmpst_f32` | 0x11 | Yes | — | — |
+| `ds_min_f32` | 0x12 | Yes | — | — |
+| `ds_max_f32` | 0x13 | Yes | — | — |
+| `ds_nop` | 0x14 | Nothing to emit | — | — |
+| `ds_add_f32` | 0x15 | Yes | — | — |
 | `ds_gws_sema_release_all` | 0x18 | **No** | — | — |
 | `ds_gws_init` | 0x19 | **No** | — | — |
 | `ds_gws_sema_v` | 0x1a | **No** | — | — |
@@ -1130,10 +1130,10 @@ Most used first. Each needs a check before it can be trusted.
 | `ds_write_b8` | 0x1e | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `ds_write_b16` | 0x1f | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 34 |
 | `ds_add_rtn_u32` | 0x20 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 158 |
-| `ds_sub_rtn_u32` | 0x21 | **No** | — | — |
-| `ds_rsub_rtn_u32` | 0x22 | **No** | — | — |
-| `ds_inc_rtn_u32` | 0x23 | **No** | — | — |
-| `ds_dec_rtn_u32` | 0x24 | **No** | — | — |
+| `ds_sub_rtn_u32` | 0x21 | Yes | — | — |
+| `ds_rsub_rtn_u32` | 0x22 | Yes | — | — |
+| `ds_inc_rtn_u32` | 0x23 | Yes | — | — |
+| `ds_dec_rtn_u32` | 0x24 | Yes | — | — |
 | `ds_min_rtn_i32` | 0x25 | Yes | — | — |
 | `ds_max_rtn_i32` | 0x26 | Yes | — | — |
 | `ds_min_rtn_u32` | 0x27 | Yes | — | — |
@@ -1141,15 +1141,15 @@ Most used first. Each needs a check before it can be trusted.
 | `ds_and_rtn_b32` | 0x29 | Yes | — | — |
 | `ds_or_rtn_b32` | 0x2a | Yes | — | — |
 | `ds_xor_rtn_b32` | 0x2b | Yes | — | — |
-| `ds_mskor_rtn_b32` | 0x2c | **No** | — | — |
+| `ds_mskor_rtn_b32` | 0x2c | Yes | — | — |
 | `ds_wrxchg_rtn_b32` | 0x2d | Yes | — | — |
-| `ds_wrxchg2_rtn_b32` | 0x2e | **No** | — | — |
-| `ds_wrxchg2st64_rtn_b32` | 0x2f | **No** | — | — |
-| `ds_cmpst_rtn_b32` | 0x30 | **No** | — | — |
-| `ds_cmpst_rtn_f32` | 0x31 | **No** | — | — |
-| `ds_min_rtn_f32` | 0x32 | **No** | — | — |
-| `ds_max_rtn_f32` | 0x33 | **No** | — | — |
-| `ds_wrap_rtn_b32` | 0x34 | **No** | — | — |
+| `ds_wrxchg2_rtn_b32` | 0x2e | Yes | — | — |
+| `ds_wrxchg2st64_rtn_b32` | 0x2f | Yes | — | — |
+| `ds_cmpst_rtn_b32` | 0x30 | Yes | — | — |
+| `ds_cmpst_rtn_f32` | 0x31 | Yes | — | — |
+| `ds_min_rtn_f32` | 0x32 | Yes | — | — |
+| `ds_max_rtn_f32` | 0x33 | Yes | — | — |
+| `ds_wrap_rtn_b32` | 0x34 | Yes | — | — |
 | `ds_swizzle_b32` | 0x35 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 8,549 |
 | `ds_read_b32` | 0x36 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 1,172 |
 | `ds_read2_b32` | 0x37 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 1,006 |
@@ -1158,132 +1158,132 @@ Most used first. Each needs a check before it can be trusted.
 | `ds_read_u8` | 0x3a | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `ds_read_i16` | 0x3b | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `ds_read_u16` | 0x3c | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 32 |
-| `ds_consume` | 0x3d | **No** | — | — |
-| `ds_append` | 0x3e | **No** | — | — |
+| `ds_consume` | 0x3d | Yes | — | — |
+| `ds_append` | 0x3e | Yes | — | — |
 | `ds_ordered_count` | 0x3f | **No** | — | — |
-| `ds_add_u64` | 0x40 | **No** | — | — |
-| `ds_sub_u64` | 0x41 | **No** | — | — |
-| `ds_rsub_u64` | 0x42 | **No** | — | — |
-| `ds_inc_u64` | 0x43 | **No** | — | — |
-| `ds_dec_u64` | 0x44 | **No** | — | — |
-| `ds_min_i64` | 0x45 | **No** | — | — |
-| `ds_max_i64` | 0x46 | **No** | — | — |
-| `ds_min_u64` | 0x47 | **No** | — | — |
-| `ds_max_u64` | 0x48 | **No** | — | — |
-| `ds_and_b64` | 0x49 | **No** | — | — |
-| `ds_or_b64` | 0x4a | **No** | — | — |
-| `ds_xor_b64` | 0x4b | **No** | — | — |
-| `ds_mskor_b64` | 0x4c | **No** | — | — |
+| `ds_add_u64` | 0x40 | Yes | — | — |
+| `ds_sub_u64` | 0x41 | Yes | — | — |
+| `ds_rsub_u64` | 0x42 | Yes | — | — |
+| `ds_inc_u64` | 0x43 | Yes | — | — |
+| `ds_dec_u64` | 0x44 | Yes | — | — |
+| `ds_min_i64` | 0x45 | Yes | — | — |
+| `ds_max_i64` | 0x46 | Yes | — | — |
+| `ds_min_u64` | 0x47 | Yes | — | — |
+| `ds_max_u64` | 0x48 | Yes | — | — |
+| `ds_and_b64` | 0x49 | Yes | — | — |
+| `ds_or_b64` | 0x4a | Yes | — | — |
+| `ds_xor_b64` | 0x4b | Yes | — | — |
+| `ds_mskor_b64` | 0x4c | Yes | — | — |
 | `ds_write_b64` | 0x4d | Yes | — | — |
 | `ds_write2_b64` | 0x4e | Yes | — | — |
-| `ds_write2st64_b64` | 0x4f | **No** | — | — |
-| `ds_cmpst_b64` | 0x50 | **No** | — | — |
-| `ds_cmpst_f64` | 0x51 | **No** | — | — |
-| `ds_min_f64` | 0x52 | **No** | — | — |
-| `ds_max_f64` | 0x53 | **No** | — | — |
-| `ds_add_rtn_f32` | 0x55 | **No** | — | — |
-| `ds_add_rtn_u64` | 0x60 | **No** | — | — |
-| `ds_sub_rtn_u64` | 0x61 | **No** | — | — |
-| `ds_rsub_rtn_u64` | 0x62 | **No** | — | — |
-| `ds_inc_rtn_u64` | 0x63 | **No** | — | — |
-| `ds_dec_rtn_u64` | 0x64 | **No** | — | — |
-| `ds_min_rtn_i64` | 0x65 | **No** | — | — |
-| `ds_max_rtn_i64` | 0x66 | **No** | — | — |
-| `ds_min_rtn_u64` | 0x67 | **No** | — | — |
-| `ds_max_rtn_u64` | 0x68 | **No** | — | — |
-| `ds_and_rtn_b64` | 0x69 | **No** | — | — |
-| `ds_or_rtn_b64` | 0x6a | **No** | — | — |
-| `ds_xor_rtn_b64` | 0x6b | **No** | — | — |
-| `ds_mskor_rtn_b64` | 0x6c | **No** | — | — |
-| `ds_wrxchg_rtn_b64` | 0x6d | **No** | — | — |
-| `ds_wrxchg2_rtn_b64` | 0x6e | **No** | — | — |
-| `ds_wrxchg2st64_rtn_b64` | 0x6f | **No** | — | — |
-| `ds_cmpst_rtn_b64` | 0x70 | **No** | — | — |
-| `ds_cmpst_rtn_f64` | 0x71 | **No** | — | — |
-| `ds_min_rtn_f64` | 0x72 | **No** | — | — |
-| `ds_max_rtn_f64` | 0x73 | **No** | — | — |
+| `ds_write2st64_b64` | 0x4f | Yes | — | — |
+| `ds_cmpst_b64` | 0x50 | Yes | — | — |
+| `ds_cmpst_f64` | 0x51 | Yes | — | — |
+| `ds_min_f64` | 0x52 | Yes | — | — |
+| `ds_max_f64` | 0x53 | Yes | — | — |
+| `ds_add_rtn_f32` | 0x55 | Yes | — | — |
+| `ds_add_rtn_u64` | 0x60 | Yes | — | — |
+| `ds_sub_rtn_u64` | 0x61 | Yes | — | — |
+| `ds_rsub_rtn_u64` | 0x62 | Yes | — | — |
+| `ds_inc_rtn_u64` | 0x63 | Yes | — | — |
+| `ds_dec_rtn_u64` | 0x64 | Yes | — | — |
+| `ds_min_rtn_i64` | 0x65 | Yes | — | — |
+| `ds_max_rtn_i64` | 0x66 | Yes | — | — |
+| `ds_min_rtn_u64` | 0x67 | Yes | — | — |
+| `ds_max_rtn_u64` | 0x68 | Yes | — | — |
+| `ds_and_rtn_b64` | 0x69 | Yes | — | — |
+| `ds_or_rtn_b64` | 0x6a | Yes | — | — |
+| `ds_xor_rtn_b64` | 0x6b | Yes | — | — |
+| `ds_mskor_rtn_b64` | 0x6c | Yes | — | — |
+| `ds_wrxchg_rtn_b64` | 0x6d | Yes | — | — |
+| `ds_wrxchg2_rtn_b64` | 0x6e | Yes | — | — |
+| `ds_wrxchg2st64_rtn_b64` | 0x6f | Yes | — | — |
+| `ds_cmpst_rtn_b64` | 0x70 | Yes | — | — |
+| `ds_cmpst_rtn_f64` | 0x71 | Yes | — | — |
+| `ds_min_rtn_f64` | 0x72 | Yes | — | — |
+| `ds_max_rtn_f64` | 0x73 | Yes | — | — |
 | `ds_read_b64` | 0x76 | Yes | — | — |
 | `ds_read2_b64` | 0x77 | Yes | — | — |
 | `ds_read2st64_b64` | 0x78 | Yes | — | — |
-| `ds_condxchg32_rtn_b64` | 0x7e | **No** | — | — |
-| `ds_write_b8_d16_hi` | 0xa0 | **No** | — | — |
+| `ds_condxchg32_rtn_b64` | 0x7e | Yes | — | — |
+| `ds_write_b8_d16_hi` | 0xa0 | Yes | — | — |
 | `ds_write_b16_d16_hi` | 0xa1 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 4 |
-| `ds_read_u8_d16` | 0xa2 | **No** | — | — |
-| `ds_read_u8_d16_hi` | 0xa3 | **No** | — | — |
-| `ds_read_i8_d16` | 0xa4 | **No** | — | — |
-| `ds_read_i8_d16_hi` | 0xa5 | **No** | — | — |
+| `ds_read_u8_d16` | 0xa2 | Yes | — | — |
+| `ds_read_u8_d16_hi` | 0xa3 | Yes | — | — |
+| `ds_read_i8_d16` | 0xa4 | Yes | — | — |
+| `ds_read_i8_d16_hi` | 0xa5 | Yes | — | — |
 | `ds_read_u16_d16` | 0xa6 | Yes | — | — |
 | `ds_read_u16_d16_hi` | 0xa7 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 4 |
-| `ds_write_addtid_b32` | 0xb0 | **No** | — | — |
-| `ds_read_addtid_b32` | 0xb1 | **No** | — | — |
-| `ds_permute_b32` | 0xb2 | **No** | — | — |
+| `ds_write_addtid_b32` | 0xb0 | Yes | — | — |
+| `ds_read_addtid_b32` | 0xb1 | Yes | — | — |
+| `ds_permute_b32` | 0xb2 | Yes | — | — |
 | `ds_bpermute_b32` | 0xb3 | Yes | — | — |
-| `ds_write_b96` | 0xde | **No** | — | — |
+| `ds_write_b96` | 0xde | Yes | — | — |
 | `ds_write_b128` | 0xdf | Yes | — | — |
-| `ds_read_b96` | 0xfe | **No** | — | — |
-| `ds_read_b128` | 0xff | **No** | — | — |
+| `ds_read_b96` | 0xfe | Yes | — | — |
+| `ds_read_b128` | 0xff | Yes | — | — |
 
 ## Flat, global and scratch memory (FLAT)
 
 | Instruction | Opcode | Translator | GPU check | Recorded shaders |
 | --- | --- | --- | --- | ---: |
-| `flat_load_ubyte` | 0x8 | **No** | — | — |
-| `flat_load_sbyte` | 0x9 | **No** | — | — |
+| `flat_load_ubyte` | 0x8 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_load_sbyte` | 0x9 | Unproven: flat/global memory access has no proven buffer address | — | — |
 | `flat_load_ushort` | 0xa | Yes, in recorded shaders | AMD 1002:13c0, NVIDIA 10de:2705 | 4 |
-| `flat_load_sshort` | 0xb | **No** | — | — |
+| `flat_load_sshort` | 0xb | Unproven: flat/global memory access has no proven buffer address | — | — |
 | `flat_load_dword` | 0xc | Yes, in recorded shaders | AMD 1002:13c0, NVIDIA 10de:2705 | 500 |
 | `flat_load_dwordx2` | 0xd | Yes, in recorded shaders | AMD 1002:13c0, NVIDIA 10de:2705 | 537 |
 | `flat_load_dwordx4` | 0xe | Yes, in recorded shaders | AMD 1002:13c0, NVIDIA 10de:2705 | 21 |
 | `flat_load_dwordx3` | 0xf | Yes, in recorded shaders | AMD 1002:13c0, NVIDIA 10de:2705 | 26 |
-| `global_load_dword_addtid` | 0x16 | **No** | — | — |
-| `global_store_dword_addtid` | 0x17 | **No** | — | — |
-| `flat_store_byte` | 0x18 | **No** | — | — |
-| `flat_store_byte_d16_hi` | 0x19 | **No** | — | — |
-| `flat_store_short` | 0x1a | **No** | — | — |
-| `flat_store_short_d16_hi` | 0x1b | **No** | — | — |
-| `flat_store_dword` | 0x1c | **No** | — | — |
-| `flat_store_dwordx2` | 0x1d | **No** | — | — |
-| `flat_store_dwordx4` | 0x1e | **No** | — | — |
-| `flat_store_dwordx3` | 0x1f | **No** | — | — |
-| `flat_load_ubyte_d16` | 0x20 | **No** | — | — |
-| `flat_load_ubyte_d16_hi` | 0x21 | **No** | — | — |
-| `flat_load_sbyte_d16` | 0x22 | **No** | — | — |
-| `flat_load_sbyte_d16_hi` | 0x23 | **No** | — | — |
-| `flat_load_short_d16` | 0x24 | **No** | — | — |
-| `flat_load_short_d16_hi` | 0x25 | **No** | — | — |
-| `flat_atomic_swap` | 0x30 | **No** | — | — |
-| `flat_atomic_cmpswap` | 0x31 | **No** | — | — |
-| `flat_atomic_add` | 0x32 | **No** | — | — |
-| `flat_atomic_sub` | 0x33 | **No** | — | — |
-| `global_atomic_csub` | 0x34 | **No** | — | — |
-| `flat_atomic_smin` | 0x35 | **No** | — | — |
-| `flat_atomic_umin` | 0x36 | **No** | — | — |
-| `flat_atomic_smax` | 0x37 | **No** | — | — |
-| `flat_atomic_umax` | 0x38 | **No** | — | — |
-| `flat_atomic_and` | 0x39 | **No** | — | — |
-| `flat_atomic_or` | 0x3a | **No** | — | — |
-| `flat_atomic_xor` | 0x3b | **No** | — | — |
-| `flat_atomic_inc` | 0x3c | **No** | — | — |
-| `flat_atomic_dec` | 0x3d | **No** | — | — |
-| `flat_atomic_fcmpswap` | 0x3e | **No** | — | — |
-| `flat_atomic_fmin` | 0x3f | **No** | — | — |
-| `flat_atomic_fmax` | 0x40 | **No** | — | — |
-| `flat_atomic_swap_x2` | 0x50 | **No** | — | — |
-| `flat_atomic_cmpswap_x2` | 0x51 | **No** | — | — |
-| `flat_atomic_add_x2` | 0x52 | **No** | — | — |
-| `flat_atomic_sub_x2` | 0x53 | **No** | — | — |
-| `flat_atomic_smin_x2` | 0x55 | **No** | — | — |
-| `flat_atomic_umin_x2` | 0x56 | **No** | — | — |
-| `flat_atomic_smax_x2` | 0x57 | **No** | — | — |
-| `flat_atomic_umax_x2` | 0x58 | **No** | — | — |
-| `flat_atomic_and_x2` | 0x59 | **No** | — | — |
-| `flat_atomic_or_x2` | 0x5a | **No** | — | — |
-| `flat_atomic_xor_x2` | 0x5b | **No** | — | — |
-| `flat_atomic_inc_x2` | 0x5c | **No** | — | — |
-| `flat_atomic_dec_x2` | 0x5d | **No** | — | — |
-| `flat_atomic_fcmpswap_x2` | 0x5e | **No** | — | — |
-| `flat_atomic_fmin_x2` | 0x5f | **No** | — | — |
-| `flat_atomic_fmax_x2` | 0x60 | **No** | — | — |
+| `global_load_dword_addtid` | 0x16 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `global_store_dword_addtid` | 0x17 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_store_byte` | 0x18 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_store_byte_d16_hi` | 0x19 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_store_short` | 0x1a | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_store_short_d16_hi` | 0x1b | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_store_dword` | 0x1c | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_store_dwordx2` | 0x1d | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_store_dwordx4` | 0x1e | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_store_dwordx3` | 0x1f | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_load_ubyte_d16` | 0x20 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_load_ubyte_d16_hi` | 0x21 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_load_sbyte_d16` | 0x22 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_load_sbyte_d16_hi` | 0x23 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_load_short_d16` | 0x24 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_load_short_d16_hi` | 0x25 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_swap` | 0x30 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_cmpswap` | 0x31 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_add` | 0x32 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_sub` | 0x33 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `global_atomic_csub` | 0x34 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_smin` | 0x35 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_umin` | 0x36 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_smax` | 0x37 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_umax` | 0x38 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_and` | 0x39 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_or` | 0x3a | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_xor` | 0x3b | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_inc` | 0x3c | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_dec` | 0x3d | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_fcmpswap` | 0x3e | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_fmin` | 0x3f | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_fmax` | 0x40 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_swap_x2` | 0x50 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_cmpswap_x2` | 0x51 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_add_x2` | 0x52 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_sub_x2` | 0x53 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_smin_x2` | 0x55 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_umin_x2` | 0x56 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_smax_x2` | 0x57 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_umax_x2` | 0x58 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_and_x2` | 0x59 | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_or_x2` | 0x5a | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_xor_x2` | 0x5b | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_inc_x2` | 0x5c | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_dec_x2` | 0x5d | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_fcmpswap_x2` | 0x5e | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_fmin_x2` | 0x5f | Unproven: flat/global memory access has no proven buffer address | — | — |
+| `flat_atomic_fmax_x2` | 0x60 | Unproven: flat/global memory access has no proven buffer address | — | — |
 
 ## Untyped buffers (MUBUF)
 

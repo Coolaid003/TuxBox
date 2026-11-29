@@ -117,6 +117,21 @@ impl<'a> Emitter<'a> {
             self.emit_buffer_count(idx)?;
             return Ok(());
         }
+        if matches!(ins.mnemonic.as_str(), "s_gl1_inv" | "s_dcache_inv") {
+            if self.is_cs {
+                self.line("DeviceMemoryBarrier();");
+            }
+            return Ok(());
+        }
+        if ins.mnemonic == "s_get_waveid_in_workgroup" {
+            if !self.is_cs {
+                return Err("s_get_waveid_in_workgroup outside a compute shader".into());
+            }
+            let [tx, ty_, _] = compute_group(self.ex);
+            let dst = d.ok_or("no dst")?;
+            self.touch(&dst);
+            return self.ws(&dst, &format!("(((gtid.z * {ty_}u + gtid.y) * {tx}u + gtid.x) / WaveGetLaneCount())"));
+        }
         if !(8..=12).contains(&ins.op) {
             return Err("unsupported scalar memory instruction".into());
         }
@@ -250,7 +265,7 @@ impl<'a> Emitter<'a> {
 
     /// `n` words read from the buffer of a load through a buffer's own address
     /// (`descriptor_address`), at the byte offset `address` computes.
-    fn pointer_words(&mut self, idx: usize, address: &str, n: u32, dst: impl Fn(u32) -> Opnd, scalar: bool) -> Result<(), String> {
+    pub(in crate::hlsl) fn pointer_words(&mut self, idx: usize, address: &str, n: u32, dst: impl Fn(u32) -> Opnd, scalar: bool) -> Result<(), String> {
         let t = self.tmp;
         self.tmp += 1;
         self.line(&format!("uint t{t} = ({address}) & ~3u;"));
@@ -297,6 +312,12 @@ impl<'a> Emitter<'a> {
             return Err("FLAT LDS (load to LDS) unsupported".into());
         }
         match ins.enc {
+            Enc::Flat if self.pointer_loads.contains_key(&idx) && flat_ext::is_flat_mem(m) => {
+                if ins.aux.mask == 1 {
+                    return Err("scratch-memory access unsupported".into());
+                }
+                self.emit_proven_flat(idx, ins)
+            }
             Enc::Flat if m == "flat_load_ushort" => {
                 code_table::halfword(&self.insns, idx, self.ex.isa.len(), self.ex.isa_data.len())
                     .ok_or("halfword load does not address a proven PC-relative table")?;
@@ -357,6 +378,12 @@ impl<'a> Emitter<'a> {
                     self.wv(&Opnd::Vgpr(vd + k), &format!("t{t}_{k}"))?;
                 }
                 Ok(())
+            }
+            Enc::Flat if flat_ext::is_flat_mem(m) => {
+                if ins.aux.mask == 1 {
+                    return Err("scratch-memory access unsupported".into());
+                }
+                Err("flat/global memory access has no proven buffer address".into())
             }
             _ => Err("unsupported encoding".into()),
         }

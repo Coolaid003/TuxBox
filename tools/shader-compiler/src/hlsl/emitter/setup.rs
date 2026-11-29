@@ -19,6 +19,7 @@ impl<'a> Emitter<'a> {
                 && matches!(ins.dst.as_slice(), [Opnd::Sgpr(n)] if n & 1 != 0)
         });
         let ps_attrs = params::inputs(ex, &insns);
+        let uses_lds64 = insns.iter().any(|i| emitter::lds64::is_lds64_atomic(&i.mnemonic));
         Emitter {
             lds_tile: lds_tile::LdsTile::recognize(ex, &insns),
             packed: None,
@@ -109,8 +110,11 @@ impl<'a> Emitter<'a> {
             is_cs: ex.stage == Stage::Compute,
             is_gs: ex.stage == Stage::Geometry,
             uses_lds: false,
+            uses_lds64,
+            uses_int64_atomics: false,
             uses_code: false,
             vreg_array: false,
+            sreg_array: false,
             multi_sets: Vec::new(),
             uav_uint: BTreeSet::new(),
             wide_visibility_uavs: BTreeSet::new(),

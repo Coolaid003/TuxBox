@@ -124,7 +124,7 @@ impl<'a> Emitter<'a> {
             self.line(&format!("if (WaveGetLaneIndex() >= 16u) v{tmp} = WaveReadLaneAt(t{t}_scan, 15u);"));
             return self.ws(&d, &format!("t{t}_scan"));
         }
-        if m == "v_nop" {
+        if matches!(m.as_str(), "v_nop" | "v_pipeflush" | "v_clrexcp") {
             return Ok(());
         }
         if matches!(m.as_str(), "v_interp_p1ll_f16" | "v_interp_p1lv_f16" | "v_interp_p2_f16") {
@@ -260,12 +260,13 @@ impl<'a> Emitter<'a> {
         if ins.aux.sdwa.is_none() && (unary_op.is_some() || half_int_src) {
             return self.emit_half_unary(m.clone(), s, d, ins, unary_op, &modified_half_bits);
         }
-        if ins.aux.sdwa.is_none() && matches!(m.as_str(), "v_rcp_f16" | "v_sqrt_f16" | "v_rsq_f16" | "v_exp_f16") {
+        if ins.aux.sdwa.is_none() && matches!(m.as_str(), "v_rcp_f16" | "v_sqrt_f16" | "v_rsq_f16" | "v_exp_f16" | "v_log_f16") {
             let a = h16(&s[0])?;
             let e = match m.as_str() {
                 "v_rcp_f16" => format!("1.0 / {a}"),
                 "v_sqrt_f16" => format!("sqrt({a})"),
                 "v_rsq_f16" => format!("rsqrt({a})"),
+                "v_log_f16" => format!("log2({a})"),
                 _ => format!("exp2({a})"),
             };
             // The compact reciprocal updates the low half. The FSPX shader first
@@ -312,8 +313,19 @@ impl<'a> Emitter<'a> {
         if m == "v_fma_f16" {
             return self.emit_fma_f16(s, d, ins, &h16, &hres);
         }
-        if matches!(m.as_str(), "v_dot4_i32_i8" | "v_dot4c_i32_i8") {
-            return self.emit_dot4(s, d, ins);
+        if matches!(
+            m.as_str(),
+            "v_dot2c_f32_f16"
+                | "v_dot2_f32_f16"
+                | "v_dot2_i32_i16"
+                | "v_dot2_u32_u16"
+                | "v_dot4_i32_i8"
+                | "v_dot4c_i32_i8"
+                | "v_dot4_u32_u8"
+                | "v_dot8_i32_i4"
+                | "v_dot8_u32_u4"
+        ) {
+            return self.emit_dot(&m, s, d, ins);
         }
         if int16::new_half(ins) && self.ex.stage != Stage::Compute {
             return Err("unverified ordinary 16-bit integer shader stage".into());
@@ -321,7 +333,7 @@ impl<'a> Emitter<'a> {
         if let Some(result) = int16::expression(ins)? {
             return self.wv(&d, &result);
         }
-        if self.lower_f64(ins)? || self.lower_quad_sad(ins)? || self.lower_half_exact(ins)? {
+        if self.lower_f64(ins)? || self.lower_f64_arith(ins)? || self.lower_quad_sad(ins)? || self.lower_half_exact(ins)? {
             return Ok(());
         }
         if int32::handles(ins) && self.ex.stage != Stage::Compute {
@@ -401,22 +413,34 @@ impl<'a> Emitter<'a> {
             return self.wv(&d, &format!(
                 "(t{t}w == 0u ? 0u : ((t{t}o + t{t}w >= 32u) ? asuint(asint({a}) >> t{t}o) : asuint(asint(({a}) << (32u - t{t}o - t{t}w)) >> (32u - t{t}w))))"));
         }
-        if matches!(m.as_str(), "v_movrels_b32" | "v_movreld_b32" | "v_movrelsd_b32") {
+        if matches!(
+            m.as_str(),
+            "v_movrels_b32" | "v_movreld_b32" | "v_movrelsd_b32" | "v_movrelsd_2_b32" | "v_swaprel_b32"
+        ) {
             // Register-relative moves: the source and/or destination VGPR number is offset by
-            // M0 at run time (local arrays kept in registers). Lowered to a chain over every
-            // VGPR the program uses.
+            // M0 at run time (local arrays kept in registers). Lowered to an index into `tb_v`.
             let (Opnd::Vgpr(dn), Opnd::Vgpr(sn)) = (d, s[0]) else {
                 return Err("register-relative move with a non-VGPR operand".into());
             };
             if !self.vreg_array {
                 return Err("register-relative move outside VGPR-array mode".into());
             }
+            let (src_idx, dst_idx) = match m.as_str() {
+                "v_movrels_b32" => (format!("({sn}u + (m0 & 0x3ffu)) & 255u"), format!("{dn}")),
+                "v_movreld_b32" => (format!("{sn}"), format!("({dn}u + (m0 & 0x3ffu)) & 255u")),
+                "v_movrelsd_b32" => (format!("({sn}u + (m0 & 0x3ffu)) & 255u"), format!("({dn}u + (m0 & 0x3ffu)) & 255u")),
+                _ => (format!("({sn}u + (m0 & 0x3ffu)) & 255u"), format!("({dn}u + ((m0 >> 16) & 0x3ffu)) & 255u")),
+            };
             let t = self.tmp;
             self.tmp += 1;
-            let src = if m == "v_movreld_b32" { format!("tb_v[{sn}]") } else { format!("tb_v[({sn}u + m0) & 255u]") };
-            self.line(&format!("uint t{t} = {src};"));
-            let dst = if m == "v_movrels_b32" { format!("tb_v[{dn}]") } else { format!("tb_v[({dn}u + m0) & 255u]") };
-            self.line(&format!("if (exec_lo & 1u) {dst} = t{t};"));
+            if m == "v_swaprel_b32" {
+                self.line(&format!(
+                    "if (exec_lo & 1u) {{ uint t{t} = tb_v[{dst_idx}]; tb_v[{dst_idx}] = tb_v[{src_idx}]; tb_v[{src_idx}] = t{t}; }}"
+                ));
+                return Ok(());
+            }
+            self.line(&format!("uint t{t} = tb_v[{src_idx}];"));
+            self.line(&format!("if (exec_lo & 1u) tb_v[{dst_idx}] = t{t};"));
             return Ok(());
         }
         if matches!(m.as_str(), "v_fma_mix_f32" | "v_fma_mixlo_f16" | "v_fma_mixhi_f16") {
@@ -512,8 +536,8 @@ impl<'a> Emitter<'a> {
             self.line(&format!("if (exec_lo & 1u) {{ uint t{t} = {x}; {x} = {y}; {y} = t{t}; }}"));
             return Ok(());
         }
-        if m == "v_permlanex16_b32" {
-            return self.emit_permlanex16(s, d, ins);
+        if matches!(m.as_str(), "v_permlane16_b32" | "v_permlanex16_b32") {
+            return self.emit_permlane16(s, d, ins, m == "v_permlanex16_b32");
         }
         if m == "v_readfirstlane_b32" {
             return self.emit_readfirstlane(s, d);

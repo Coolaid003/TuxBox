@@ -415,7 +415,8 @@ pub(super) fn step(
     let promoted = ins.enc == Enc::Vop3
         && (vop3_op < 0x140 || (0x180..0x200).contains(&vop3_op) || (!three(&ins.mnemonic) && ins.src.last() == Some(&Opnd::Sgpr(0))));
     let operands: &[Opnd] = match ins.enc {
-        Enc::Flat => ins.src.get(1..).unwrap_or(&[]),
+        Enc::Flat if ins.mnemonic.contains("_load_") => &[],
+        Enc::Flat => ins.src.get(1..2).unwrap_or(&[]),
         Enc::Smem => ins.src.get(1..).unwrap_or(&[]),
         Enc::Mimg => &[],
         _ if matches!(ins.mnemonic.as_str(), "v_nop" | "s_nop") => &[],

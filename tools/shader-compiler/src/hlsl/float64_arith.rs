@@ -1,0 +1,371 @@
+//! Pure `uint2` soft-FP64 arithmetic: add, mul, fma, rcp, sqrt, rsq.
+//! All operations use integer bit manipulation (`uint2` and `uint4`) so SM 6.0
+//! targets without hardware double-precision compile and run identically.
+use super::{Emitter, Enc, Insn, Opnd};
+
+pub(super) const HELPERS: &str = r#"
+uint tb_u128_lead(uint4 x) {
+    if (x.w != 0u) return 96u + firstbithigh(x.w);
+    if (x.z != 0u) return 64u + firstbithigh(x.z);
+    if (x.y != 0u) return 32u + firstbithigh(x.y);
+    return firstbithigh(x.x);
+}
+uint4 tb_u128_shl(uint4 v, uint s) {
+    if (s == 0u) return v;
+    if (s >= 128u) return uint4(0u, 0u, 0u, 0u);
+    if (s >= 96u) return uint4(0u, 0u, 0u, v.x << (s - 96u));
+    if (s >= 64u) {
+        uint k = s - 64u;
+        return uint4(0u, 0u, v.x << k, k == 0u ? v.y : ((v.y << k) | (v.x >> (32u - k))));
+    }
+    if (s >= 32u) {
+        uint k = s - 32u;
+        if (k == 0u) return uint4(0u, v.x, v.y, v.z);
+        return uint4(0u, v.x << k, (v.y << k) | (v.x >> (32u - k)), (v.z << k) | (v.y >> (32u - k)));
+    }
+    return uint4(
+        v.x << s,
+        (v.y << s) | (v.x >> (32u - s)),
+        (v.z << s) | (v.y >> (32u - s)),
+        (v.w << s) | (v.z >> (32u - s))
+    );
+}
+uint4 tb_u128_shr_sticky(uint4 v, uint s) {
+    if (s == 0u) return v;
+    if (s >= 128u) return ((v.x | v.y | v.z | v.w) != 0u) ? uint4(1u, 0u, 0u, 0u) : uint4(0u, 0u, 0u, 0u);
+    uint4 r4 = uint4(0u, 0u, 0u, 0u);
+    uint st = 0u;
+    if (s >= 96u) {
+        uint k = s - 96u;
+        st = v.x | v.y | v.z | (k == 0u ? 0u : (v.w & ((1u << k) - 1u)));
+        r4 = uint4(v.w >> k, 0u, 0u, 0u);
+    } else if (s >= 64u) {
+        uint k = s - 64u;
+        st = v.x | v.y | (k == 0u ? 0u : (v.z & ((1u << k) - 1u)));
+        r4 = k == 0u
+            ? uint4(v.z, v.w, 0u, 0u)
+            : uint4((v.z >> k) | (v.w << (32u - k)), v.w >> k, 0u, 0u);
+    } else if (s >= 32u) {
+        uint k = s - 32u;
+        st = v.x | (k == 0u ? 0u : (v.y & ((1u << k) - 1u)));
+        r4 = k == 0u
+            ? uint4(v.y, v.z, v.w, 0u)
+            : uint4((v.y >> k) | (v.z << (32u - k)), (v.z >> k) | (v.w << (32u - k)), v.w >> k, 0u);
+    } else {
+        st = v.x & ((1u << s) - 1u);
+        r4 = uint4((v.x >> s) | (v.y << (32u - s)), (v.y >> s) | (v.z << (32u - s)), (v.z >> s) | (v.w << (32u - s)), v.w >> s);
+    }
+    if (st != 0u) r4.x |= 1u;
+    return r4;
+}
+bool tb_u128_lt(uint4 a, uint4 b) {
+    if (a.w != b.w) return a.w < b.w;
+    if (a.z != b.z) return a.z < b.z;
+    if (a.y != b.y) return a.y < b.y;
+    return a.x < b.x;
+}
+uint4 tb_u128_add(uint4 a, uint4 b) {
+    uint x = a.x + b.x, cx = x < a.x ? 1u : 0u;
+    uint y0 = a.y + b.y, y = y0 + cx, cy = (y0 < a.y || y < y0) ? 1u : 0u;
+    uint z0 = a.z + b.z, z = z0 + cy, cz = (z0 < a.z || z < z0) ? 1u : 0u;
+    return uint4(x, y, z, a.w + b.w + cz);
+}
+uint4 tb_u128_sub(uint4 a, uint4 b) {
+    uint x = a.x - b.x, bx = a.x < b.x ? 1u : 0u;
+    uint t1 = a.y - b.y, y = t1 - bx, by = (a.y < b.y || t1 < bx) ? 1u : 0u;
+    uint t2 = a.z - b.z, z = t2 - by, bz = (a.z < b.z || t2 < by) ? 1u : 0u;
+    return uint4(x, y, z, a.w - b.w - bz);
+}
+uint4 tb_u64_mul128(uint2 a, uint2 b) {
+    uint p00l = a.x * b.x, p00h = tb_mulhi_u32(a.x, b.x);
+    uint p01l = a.x * b.y, p01h = tb_mulhi_u32(a.x, b.y);
+    uint p10l = a.y * b.x, p10h = tb_mulhi_u32(a.y, b.x);
+    uint p11l = a.y * b.y, p11h = tb_mulhi_u32(a.y, b.y);
+    uint t1 = p00h + p01l, c1 = t1 < p00h ? 1u : 0u;
+    uint w1 = t1 + p10l; c1 += w1 < t1 ? 1u : 0u;
+    uint t2 = p01h + c1, c2 = t2 < p01h ? 1u : 0u;
+    uint u2 = t2 + p10h; c2 += u2 < t2 ? 1u : 0u;
+    uint w2 = u2 + p11l; c2 += w2 < u2 ? 1u : 0u;
+    return uint4(p00l, w1, w2, p11h + c2);
+}
+uint2 tb_f64_norm128(uint sign, int exp, uint4 m, uint mode) {
+    uint rmode = (mode >> 2) & 3u;
+    if ((m.x | m.y | m.z | m.w) == 0u) return uint2(0u, rmode == 2u ? 0x80000000u : 0u);
+    uint lead = tb_u128_lead(m);
+    int E = exp + int(lead) - 124;
+    if (lead < 116u) m = tb_u128_shl(m, 116u - lead);
+    else if (lead > 116u) m = tb_u128_shr_sticky(m, lead - 116u);
+    if (E < -1022) {
+        if ((mode & 0x80u) == 0u) {
+            bool upZero = (rmode == 1u && sign == 0u) || (rmode == 2u && sign != 0u);
+            return uint2(upZero ? 1u : 0u, sign);
+        }
+        uint sub = uint(-1022 - E);
+        m = sub > 56u ? uint4(1u, 0u, 0u, 0u) : tb_u128_shr_sticky(m, sub);
+        E = -1022;
+    }
+    uint2 top = uint2(m.z, m.w);
+    bool g = (m.y >> 31) != 0u;
+    bool st = ((m.y & 0x7fffffffu) | m.x) != 0u;
+    bool up = false;
+    if (rmode == 0u) up = g && (st || (top.x & 1u) != 0u);
+    else if (rmode == 1u) up = (sign == 0u) && (g || st);
+    else if (rmode == 2u) up = (sign != 0u) && (g || st);
+    if (up) {
+        top = uint2(top.x + 1u, top.y + (top.x == 0xffffffffu ? 1u : 0u));
+        if ((top.y & 0x200000u) != 0u) {
+            top = tb_u64_shr(top, 1u);
+            E += 1;
+        }
+    }
+    if (E > 1023) return tb_overflow_inf(rmode, sign != 0u) ? uint2(0u, sign | 0x7ff00000u) : uint2(0xffffffffu, sign | 0x7fefffffu);
+    if (E == -1022 && (top.y & 0x100000u) == 0u) return uint2(top.x, sign | top.y);
+    return uint2(top.x, sign | (uint(E + 1023) << 20) | (top.y & 0xfffffu));
+}
+void tb_f64_unpack(uint2 x, uint mode, out uint sign, out int exp, out uint2 sig, out bool isNaN, out bool isInf, out bool isZero) {
+    sign = x.y & 0x80000000u;
+    uint e = (x.y >> 20) & 0x7ffu;
+    uint2 f = uint2(x.x, x.y & 0xfffffu);
+    isNaN = e == 0x7ffu && (f.x | f.y) != 0u;
+    isInf = e == 0x7ffu && (f.x | f.y) == 0u;
+    isZero = (e == 0u && ((f.x | f.y) == 0u || (mode & 0x40u) == 0u));
+    if (isNaN || isInf || isZero) { exp = 0; sig = uint2(0u, 0u); return; }
+    if (e == 0u) {
+        uint p = tb_u64_lead(f);
+        sig = tb_u64_shl(f, 52u - p);
+        exp = int(p) - 1074;
+    } else {
+        sig = uint2(f.x, f.y | 0x100000u);
+        exp = int(e) - 1023;
+    }
+}
+uint2 tb_f64_qnan(uint2 x, uint mode) { return (mode & 0x200u) != 0u ? uint2(x.x, x.y | 0x80000u) : x; }
+uint2 tb_f64_add_sub_128(uint sa, int ea, uint4 ma, uint sc, int ec, uint4 mc, uint mode) {
+    int maxE = max(ea, ec);
+    if (ea < maxE) ma = tb_u128_shr_sticky(ma, uint(maxE - ea));
+    if (ec < maxE) mc = tb_u128_shr_sticky(mc, uint(maxE - ec));
+    if (sa == sc) return tb_f64_norm128(sa, maxE, tb_u128_add(ma, mc), mode);
+    if (tb_u128_lt(ma, mc)) return tb_f64_norm128(sc, maxE, tb_u128_sub(mc, ma), mode);
+    if (tb_u128_lt(mc, ma)) return tb_f64_norm128(sa, maxE, tb_u128_sub(ma, mc), mode);
+    return uint2(0u, ((mode >> 2) & 3u) == 2u ? 0x80000000u : 0u);
+}
+uint2 tb_f64_add(uint2 a, uint2 b, uint mode) {
+    uint sa, sb; int ea, eb; uint2 sigA, sigB; bool na, nb, ia, ib, za, zb;
+    tb_f64_unpack(a, mode, sa, ea, sigA, na, ia, za);
+    tb_f64_unpack(b, mode, sb, eb, sigB, nb, ib, zb);
+    if (na) return tb_f64_qnan(a, mode);
+    if (nb) return tb_f64_qnan(b, mode);
+    if (ia && ib) return sa == sb ? a : uint2(0u, 0xfff80000u);
+    if (ia) return a;
+    if (ib) return b;
+    if (za && zb) return uint2(0u, (sa == sb ? sa : (((mode >> 2) & 3u) == 2u ? 0x80000000u : 0u)));
+    if (za) return b;
+    if (zb) return a;
+    return tb_f64_add_sub_128(sa, ea, tb_u128_shl(uint4(sigA.x, sigA.y, 0u, 0u), 72u),
+                               sb, eb, tb_u128_shl(uint4(sigB.x, sigB.y, 0u, 0u), 72u), mode);
+}
+uint2 tb_f64_mul(uint2 a, uint2 b, uint mode) {
+    uint sa, sb; int ea, eb; uint2 sigA, sigB; bool na, nb, ia, ib, za, zb;
+    tb_f64_unpack(a, mode, sa, ea, sigA, na, ia, za);
+    tb_f64_unpack(b, mode, sb, eb, sigB, nb, ib, zb);
+    uint sign = sa ^ sb;
+    if (na) return tb_f64_qnan(a, mode);
+    if (nb) return tb_f64_qnan(b, mode);
+    if ((ia && zb) || (za && ib)) return uint2(0u, 0xfff80000u);
+    if (ia || ib) return uint2(0u, sign | 0x7ff00000u);
+    if (za || zb) return uint2(0u, sign);
+    return tb_f64_norm128(sign, ea + eb, tb_u128_shl(tb_u64_mul128(sigA, sigB), 20u), mode);
+}
+uint2 tb_f64_fma(uint2 a, uint2 b, uint2 c, uint mode) {
+    uint sa, sb, sc; int ea, eb, ec; uint2 sigA, sigB, sigC; bool na, nb, nc, ia, ib, ic, za, zb, zc;
+    tb_f64_unpack(a, mode, sa, ea, sigA, na, ia, za);
+    tb_f64_unpack(b, mode, sb, eb, sigB, nb, ib, zb);
+    tb_f64_unpack(c, mode, sc, ec, sigC, nc, ic, zc);
+    uint sp = sa ^ sb;
+    if (na) return tb_f64_qnan(a, mode);
+    if (nb) return tb_f64_qnan(b, mode);
+    if (nc) return tb_f64_qnan(c, mode);
+    if ((ia && zb) || (za && ib)) return uint2(0u, 0xfff80000u);
+    bool ip = ia || ib;
+    if (ip && ic) return sp == sc ? uint2(0u, sp | 0x7ff00000u) : uint2(0u, 0xfff80000u);
+    if (ip) return uint2(0u, sp | 0x7ff00000u);
+    if (ic) return c;
+    if ((za || zb) && zc) return uint2(0u, (sp == sc ? sp : (((mode >> 2) & 3u) == 2u ? 0x80000000u : 0u)));
+    if (za || zb) return c;
+    uint4 prod = tb_u128_shl(tb_u64_mul128(sigA, sigB), 20u);
+    if (zc) return tb_f64_norm128(sp, ea + eb, prod, mode);
+    uint4 addend = tb_u128_shl(uint4(sigC.x, sigC.y, 0u, 0u), 72u);
+    return tb_f64_add_sub_128(sp, ea + eb, prod, sc, ec, addend, mode);
+}
+uint2 tb_f64_rcp(uint2 x, uint mode) {
+    uint sign; int ex; uint2 sig; bool nx, ix, zx;
+    tb_f64_unpack(x, mode, sign, ex, sig, nx, ix, zx);
+    if (nx) return tb_f64_qnan(x, mode);
+    if (ix) return uint2(0u, sign);
+    if (zx) return uint2(0u, sign | 0x7ff00000u);
+    uint2 num = uint2(0u, 0x100000u);
+    int outE = -ex;
+    if (tb_u64_less(num, sig)) { num = tb_u64_shl(num, 1u); outE -= 1; }
+    uint2 q = uint2(0u, 0u);
+    for (uint i = 0u; i < 54u; ++i) {
+        q = tb_u64_shl(q, 1u);
+        if (!tb_u64_less(num, sig)) { num = tb_u64_sub(num, sig); q.x |= 1u; }
+        num = tb_u64_shl(num, 1u);
+    }
+    uint4 mag = tb_u128_shl(uint4(q.x, q.y, 0u, 0u), 71u);
+    if ((num.x | num.y) != 0u) mag.x |= 1u;
+    return tb_f64_norm128(sign, outE, mag, mode);
+}
+uint2 tb_f64_sqrt_bits(uint2 x, uint mode) {
+    uint sign; int ex; uint2 sig; bool nx, ix, zx;
+    tb_f64_unpack(x, mode, sign, ex, sig, nx, ix, zx);
+    if (nx) return tb_f64_qnan(x, mode);
+    if (zx) return uint2(0u, sign);
+    if (sign != 0u) return uint2(0u, 0xfff80000u);
+    if (ix) return x;
+    if ((ex & 1) != 0) { sig = tb_u64_shl(sig, 1u); ex -= 1; }
+    int outE = ex >> 1;
+    // Scale 53/54-bit sig to pair of 54-bit iterations: place bit 52 at pair bit 106 -> shift 54.
+    // Feed 2 bits per iteration for 54 iterations (bits 107..0).
+    uint2 rem = uint2(0u, 0u), root = uint2(0u, 0u);
+    for (uint i = 0u; i < 54u; ++i) {
+        uint top2 = 0u;
+        if (i < 27u) {
+            uint sh = 52u - i * 2u;
+            top2 = tb_u64_shr(sig, sh).x & 3u;
+        }
+        rem = tb_u64_shl(rem, 2u);
+        rem.x |= top2;
+        uint2 test = tb_u64_shl(root, 2u);
+        test.x |= 1u;
+        root = tb_u64_shl(root, 1u);
+        if (!tb_u64_less(rem, test)) {
+            rem = tb_u64_sub(rem, test);
+            root.x |= 1u;
+        }
+    }
+    uint4 mag = tb_u128_shl(uint4(root.x, root.y, 0u, 0u), 71u);
+    if ((rem.x | rem.y) != 0u) mag.x |= 1u;
+    return tb_f64_norm128(0u, outE, mag, mode);
+}
+uint2 tb_f64_rsq(uint2 x, uint mode) {
+    uint sign; int ex; uint2 sig; bool nx, ix, zx;
+    tb_f64_unpack(x, mode, sign, ex, sig, nx, ix, zx);
+    if (nx) return tb_f64_qnan(x, mode);
+    if (zx) return uint2(0u, sign | 0x7ff00000u);
+    if (sign != 0u) return uint2(0u, 0xfff80000u);
+    if (ix) return uint2(0u, 0u);
+    return tb_f64_rcp(tb_f64_sqrt_bits(x, mode), mode);
+}
+uint2 tb_f64_mod(uint2 x, bool doClamp, uint omod) {
+    if (omod != 0u) {
+        uint e = (x.y >> 20) & 0x7ffu;
+        if (e != 0x7ffu && ((x.y & 0x7fffffffu) | x.x) != 0u) {
+            int k = omod == 1u ? 1 : (omod == 2u ? 2 : -1);
+            x = tb_f64_ldexp(x, k, 0xc0u);
+        }
+    }
+    if (doClamp) {
+        uint e = (x.y >> 20) & 0x7ffu;
+        bool nan = e == 0x7ffu && ((x.y & 0xfffffu) | x.x) != 0u;
+        if (nan || (x.y & 0x80000000u) != 0u) return uint2(0u, 0u);
+        if (e >= 1023u) return uint2(0u, 0x3ff00000u);
+    }
+    return x;
+}
+"#;
+
+pub(in crate::hlsl) fn handles(m: &str) -> bool {
+    matches!(
+        m,
+        "v_add_f64" | "v_mul_f64" | "v_fma_f64" | "v_rcp_f64" | "v_sqrt_f64" | "v_rsq_f64"
+    )
+}
+
+pub(in crate::hlsl) fn pair_sources(m: &str) -> usize {
+    match m {
+        "v_rcp_f64" | "v_sqrt_f64" | "v_rsq_f64" => 1,
+        "v_add_f64" | "v_mul_f64" => 2,
+        "v_fma_f64" => 3,
+        _ => 0,
+    }
+}
+
+pub(in crate::hlsl) fn pair_result(m: &str) -> bool {
+    handles(m)
+}
+
+/// Read an `f64` operand (`uint2`) and apply optional VOP3 `abs` and `neg`.
+pub(super) fn read_f64_src(em: &mut Emitter<'_>, op: &Opnd, abs: bool, neg: bool) -> Result<String, String> {
+    if let Opnd::Vgpr(v) = *op {
+        if v == u8::MAX {
+            return Err("VGPR pair overflows".into());
+        }
+    }
+    let (lo, hi) = em.compare_pair(op, "f64")?;
+    let mut hi_e = hi;
+    if abs {
+        hi_e = format!("({hi_e} & 0x7fffffffu)");
+    }
+    if neg {
+        hi_e = format!("({hi_e} ^ 0x80000000u)");
+    }
+    Ok(format!("uint2({lo}, {hi_e})"))
+}
+
+/// Write a `uint2` expression into `dst` (low) and `dst + 1` (high).
+pub(super) fn write_f64_dst(em: &mut Emitter<'_>, dst: u8, expr: &str) -> Result<(), String> {
+    let high = dst.checked_add(1).ok_or("VGPR pair overflows")?;
+    let t = em.tmp;
+    em.tmp += 1;
+    em.line(&format!("uint2 t{t}f64 = {expr};"));
+    em.wv(&Opnd::Vgpr(dst), &format!("t{t}f64.x"))?;
+    let hi_op = Opnd::Vgpr(high);
+    em.touch(&hi_op);
+    em.wv(&hi_op, &format!("t{t}f64.y"))
+}
+
+impl Emitter<'_> {
+    pub(super) fn lower_f64_arith(&mut self, ins: &Insn) -> Result<bool, String> {
+        if super::float64_div::handles(&ins.mnemonic) {
+            return self.lower_f64_div(ins);
+        }
+        let m = ins.mnemonic.as_str();
+        if !handles(m) {
+            return Ok(false);
+        }
+        if !matches!(ins.enc, Enc::Vop1 | Enc::Vop3) || ins.aux.sdwa.is_some() {
+            return Err("unsupported f64 arithmetic encoding".into());
+        }
+        let Some(Opnd::Vgpr(dst)) = ins.dst.first().copied() else {
+            return Err("unsupported f64 destination".into());
+        };
+        let arity = pair_sources(m);
+        let (abs_mask, neg_mask, clamp, omod) = if ins.enc == Enc::Vop3 {
+            (ins.aux.mask & 7, (ins.aux.mask >> 3) & 7, ins.aux.imm != 0, ins.aux.imm2 as u32)
+        } else {
+            (0, 0, false, 0)
+        };
+        let mut args = Vec::with_capacity(arity);
+        for i in 0..arity {
+            let op = ins.src.get(i).ok_or("missing f64 operand")?;
+            args.push(read_f64_src(self, op, (abs_mask >> i) & 1 != 0, (neg_mask >> i) & 1 != 0)?);
+        }
+        let mode = if self.regs.contains("tb_fp_mode") { "tb_fp_mode" } else { "0xc0u" };
+        let core = match m {
+            "v_add_f64" => format!("tb_f64_add({}, {}, {mode})", args[0], args[1]),
+            "v_mul_f64" => format!("tb_f64_mul({}, {}, {mode})", args[0], args[1]),
+            "v_fma_f64" => format!("tb_f64_fma({}, {}, {}, {mode})", args[0], args[1], args[2]),
+            "v_rcp_f64" => format!("tb_f64_rcp({}, {mode})", args[0]),
+            "v_sqrt_f64" => format!("tb_f64_sqrt_bits({}, {mode})", args[0]),
+            _ => format!("tb_f64_rsq({}, {mode})", args[0]),
+        };
+        let expr = if clamp || omod != 0 {
+            format!("tb_f64_mod({core}, {}, {omod}u)", if clamp { "true" } else { "false" })
+        } else {
+            core
+        };
+        write_f64_dst(self, dst, &expr)?;
+        Ok(true)
+    }
+}

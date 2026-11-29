@@ -138,7 +138,8 @@ pub(super) fn translate(
     em.reflected_lds_words = lds.then_some(info.shared_bytes / 4);
     em.compute_swizzle = swizzles;
     // An index waterfall moves through a local array kept in registers (`v_movrels_b32`).
-    em.vreg_array = em.insns.iter().any(|i| i.mnemonic.starts_with("v_movrel"));
+    em.vreg_array = em.insns.iter().any(|i| i.mnemonic.starts_with("v_movrel") || i.mnemonic == "v_swaprel_b32");
+    em.sreg_array = em.insns.iter().any(|i| i.mnemonic.starts_with("s_movrel"));
     em.chosen_samplers = chosen_samplers;
     for op in em.insns.iter().flat_map(|ins| ins.dst.iter().chain(&ins.src)) {
         if let Opnd::Temp(n @ super::LANE_TEMP_BASE..) = op {

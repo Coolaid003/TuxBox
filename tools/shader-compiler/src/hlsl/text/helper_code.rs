@@ -136,3 +136,62 @@ pub(in crate::hlsl) const OMOD: &str = r#"float tb_omod(float x, int k) {
     return asfloat((b & 0x807fffffu) | (uint(n) << 23));
 }
 "#;
+
+/// Dot-product helpers emitted only when a shader uses `v_dot*` instructions.
+pub(in crate::hlsl) const DOT_HELPERS: &str = r#"uint tb_dot2_f16(uint a, uint b, uint acc) {
+    return asuint(f16tof32(a & 0xffffu) * f16tof32(b & 0xffffu) + f16tof32(a >> 16) * f16tof32(b >> 16) + asfloat(acc));
+}
+uint tb_dot2_i16(uint a, uint b, uint acc, bool sat) {
+    int p0 = (asint(a << 16) >> 16) * (asint(b << 16) >> 16);
+    int p1 = (asint(a) >> 16) * (asint(b) >> 16);
+    uint s0 = asuint(p0) + asuint(p1);
+    int hi = (p0 >> 31) + (p1 >> 31) + int(s0 < asuint(p0));
+    uint s1 = s0 + acc;
+    hi += (asint(acc) >> 31) + int(s1 < s0);
+    if (sat && hi != (asint(s1) >> 31)) return hi < 0 ? 0x80000000u : 0x7fffffffu;
+    return s1;
+}
+uint tb_dot2_u16(uint a, uint b, uint acc, bool sat) {
+    uint p0 = (a & 0xffffu) * (b & 0xffffu), p1 = (a >> 16) * (b >> 16);
+    uint s0 = p0 + p1, s1 = s0 + acc;
+    return (sat && (s0 < p0 || s1 < s0)) ? 0xffffffffu : s1;
+}
+uint tb_dot4_i8_sat(uint a, uint b, uint acc) {
+    int d = 0;
+    [unroll] for (uint i = 0; i < 4; ++i) {
+        d += (asint(a << 24) >> 24) * (asint(b << 24) >> 24);
+        a >>= 8; b >>= 8;
+    }
+    uint s = asuint(d) + acc;
+    int hi = (d >> 31) + (asint(acc) >> 31) + int(s < acc);
+    return hi != (asint(s) >> 31) ? (hi < 0 ? 0x80000000u : 0x7fffffffu) : s;
+}
+uint tb_dot4_u8(uint a, uint b, uint acc, bool sat) {
+    uint d = 0u;
+    [unroll] for (uint i = 0; i < 4; ++i) {
+        d += (a & 0xffu) * (b & 0xffu);
+        a >>= 8; b >>= 8;
+    }
+    uint s = d + acc;
+    return (sat && s < acc) ? 0xffffffffu : s;
+}
+uint tb_dot8_i4(uint a, uint b, uint acc, bool sat) {
+    int d = 0;
+    [unroll] for (uint i = 0; i < 8; ++i) {
+        d += (asint(a << 28) >> 28) * (asint(b << 28) >> 28);
+        a >>= 4; b >>= 4;
+    }
+    uint s = asuint(d) + acc;
+    int hi = (d >> 31) + (asint(acc) >> 31) + int(s < acc);
+    return (sat && hi != (asint(s) >> 31)) ? (hi < 0 ? 0x80000000u : 0x7fffffffu) : s;
+}
+uint tb_dot8_u4(uint a, uint b, uint acc, bool sat) {
+    uint d = 0u;
+    [unroll] for (uint i = 0; i < 8; ++i) {
+        d += (a & 15u) * (b & 15u);
+        a >>= 4; b >>= 4;
+    }
+    uint s = d + acc;
+    return (sat && s < acc) ? 0xffffffffu : s;
+}
+"#;

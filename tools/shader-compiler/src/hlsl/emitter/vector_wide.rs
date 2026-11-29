@@ -88,7 +88,8 @@ impl<'a> Emitter<'a> {
             c.aux.imm = 1; // Saturate the full result before packing the destination.
         }
         // Reuse VOP3 floating modifiers after source selection and before destination packing.
-        let half_alu = half_binary || half_int_result || unary_op.is_some() || matches!(m.as_str(), "v_rcp_f16" | "v_exp_f16" | "v_cvt_f32_f16");
+        let half_alu = half_binary || half_int_result || unary_op.is_some()
+            || matches!(m.as_str(), "v_rcp_f16" | "v_sqrt_f16" | "v_rsq_f16" | "v_exp_f16" | "v_log_f16" | "v_cvt_f32_f16");
         let float_alu = half_alu || matches!(m.as_str(),
             "v_add_f32" | "v_sub_f32" | "v_subrev_f32" | "v_mul_f32" | "v_mul_legacy_f32"
             | "v_min_f32" | "v_max_f32" | "v_fract_f32" | "v_trunc_f32" | "v_ceil_f32"
@@ -189,15 +190,11 @@ impl<'a> Emitter<'a> {
         let high = Opnd::Vgpr(low.checked_add(1).ok_or("VGPR pair overflows")?);
         // LLVM writes the carry to the null register when it is unused.
         let cout = match (ins.raw[0] >> 8) & 127 {
-            n @ 0..=104 if !signed => Opnd::Sgpr(n as u8),
-            106 if !signed => Opnd::VccLo,
+            n @ 0..=104 => Opnd::Sgpr(n as u8),
+            106 => Opnd::VccLo,
             125 => Opnd::Null,
             _ => return Err("unsupported multiply-add carry destination".into()),
         };
-        if signed && (self.ex.stage != Stage::Compute
-            || !ins.src[..3].iter().all(|s| matches!(s, Opnd::Vgpr(_)))) {
-            return Err("unverified signed 64-bit multiply-add source or stage".into());
-        }
         if ins.raw[0] & 0x8000 != 0 || ins.raw[1] >> 27 != 0 {
             return Err("unsupported multiply-add modifiers".into());
         }
@@ -206,9 +203,14 @@ impl<'a> Emitter<'a> {
         self.tmp += 1;
         // The low product word is the same for signed and unsigned inputs;
         // the signed high word comes from the signed 32x32 product.
-        let mulhi = if signed { "tb_mulhi_i32" } else { "tb_mulhi_u32" };
-        self.line(&format!("uint t{t}lo = {a} * {b} + {c}; uint t{t}sum = {mulhi}({a}, {b}) + {ch};"));
-        self.line(&format!("uint t{t}hi = t{t}sum + uint(t{t}lo < {c}); uint t{t}co = uint(t{t}sum < {ch} || t{t}hi < t{t}sum);"));
+        if signed {
+            self.line(&format!("uint t{t}phi = tb_mulhi_i32({a}, {b}); uint t{t}lo = {a} * {b} + {c};"));
+            self.line(&format!("uint t{t}hi = t{t}phi + {ch} + uint(t{t}lo < {c});"));
+            self.line(&format!("uint t{t}co = (((t{t}phi ^ t{t}hi) & ({ch} ^ t{t}hi)) >> 31);"));
+        } else {
+            self.line(&format!("uint t{t}lo = {a} * {b} + {c}; uint t{t}sum = tb_mulhi_u32({a}, {b}) + {ch};"));
+            self.line(&format!("uint t{t}hi = t{t}sum + uint(t{t}lo < {c}); uint t{t}co = uint(t{t}sum < {ch} || t{t}hi < t{t}sum);"));
+        }
         self.wv(&d, &format!("t{t}lo"))?;
         self.touch(&high);
         self.wv(&high, &format!("t{t}hi"))?;
@@ -223,33 +225,75 @@ impl<'a> Emitter<'a> {
         return self.ws(&hi(&cout), "0u");
     }
 
-    /// Dot product of four signed bytes.
-    pub(in crate::hlsl) fn emit_dot4(&mut self, s: &[Opnd], d: Opnd, ins: &Insn) -> Result<(), String> {
+    /// Packed 2x f16/i16/u16, 4x i8/u8, and 8x i4/u4 dot products with accumulate.
+    pub(in crate::hlsl) fn emit_dot(&mut self, m: &str, s: &[Opnd], d: Opnd, ins: &Insn) -> Result<(), String> {
+        if m == "v_dot2c_f32_f16" {
+            if ins.enc != Enc::Vop2 || ins.aux.sdwa.is_some() {
+                return Err("unsupported float16 dot product encoding".into());
+            }
+            self.touch(&d);
+            return self.wv(&d, &format!("tb_dot2_f16({}, {}, {})", r(&s[0])?, r(&s[1])?, r(&d)?));
+        }
         let compact = ins.enc == Enc::Vop2 && ins.aux.sdwa.is_none();
-        let mut rhs = r(&s[1])?;
-        let acc = if compact {
-            &d
-        } else if ins.op == 0x416 {
-            // OP_SEL and OP_SEL_HI choose source 1's half for each dot
-            // pair. These three combinations were observed in FSPX.
-            rhs = match (ins.raw[0] & 0xff00, ins.raw[1] >> 27) {
-                (0x4000, 3) => rhs,
-                (0x5000, 1) => format!("(({rhs} >> 16u) | ({rhs} << 16u))"),
-                (0x4000, 1) => format!("(({rhs} & 65535u) * 0x10001u)"),
-                _ => return Err("unsupported signed byte dot product modifiers".into()),
+        let (w0, w1) = (ins.raw[0], ins.raw.get(1).copied().unwrap_or(0));
+        let clamp = !compact && (w0 & 0x8000 != 0);
+        let opsel = if compact { 0 } else { (w0 >> 11) & 7 };
+        let opsel_hi = if compact { 3 } else { ((w1 >> 27) & 3) | (((w0 >> 14) & 1) << 2) };
+        let neg_lo = if compact { 0 } else { (w1 >> 29) & 7 };
+        let neg_hi = if compact { 0 } else { (w0 >> 8) & 7 };
+        if m == "v_dot2_f32_f16" {
+            let half = |expr: &str, hi: u32, neg: u32| -> String {
+                let h = if hi != 0 { format!("f16tof32(({expr}) >> 16)") } else { format!("f16tof32(({expr}) & 0xffffu)") };
+                if neg != 0 { format!("(-{h})") } else { h }
             };
-            &s[2]
-        } else {
-            return Err("unsupported signed byte dot product encoding".into());
+            let (a, b, c) = (r(&s[0])?, r(&s[1])?, r(&s[2])?);
+            let value = if neg_lo == 0 && neg_hi == 0 && !clamp && (opsel & 3) == 0 && (opsel_hi & 3) == 3 {
+                format!("tb_dot2_f16({a}, {b}, {c})")
+            } else {
+                let a0 = half(&a, opsel & 1, neg_lo & 1);
+                let a1 = half(&a, opsel_hi & 1, neg_hi & 1);
+                let b0 = half(&b, (opsel >> 1) & 1, (neg_lo >> 1) & 1);
+                let b1 = half(&b, (opsel_hi >> 1) & 1, (neg_hi >> 1) & 1);
+                let c_e = if (neg_lo >> 2) & 1 != 0 { format!("(-asfloat({c}))") } else { format!("asfloat({c})") };
+                let sum = format!("{a0} * {b0} + {a1} * {b1} + {c_e}");
+                format!("asuint({})", if clamp { format!("saturate({sum})") } else { sum })
+            };
+            return self.wv(&d, &value);
+        }
+        if neg_lo != 0 || neg_hi != 0 {
+            return Err("unsupported integer dot product modifiers".into());
+        }
+        let select_halves = |expr: String, i: usize| -> String {
+            match ((opsel >> i) & 1, (opsel_hi >> i) & 1) {
+                (0, 1) => expr,
+                (1, 0) => format!("(({expr} >> 16u) | ({expr} << 16u))"),
+                (0, 0) => format!("(({expr} & 65535u) * 0x10001u)"),
+                _ => format!("(({expr} >> 16u) * 0x10001u)"),
+            }
         };
-        let lhs = r(&s[0])?;
-        let acc = r(acc)?;
-        let value = if self.fspx_wave.is_some() {
-            format!("asuint(dot4add_i8packed({lhs}, {rhs}, asint({acc})))")
-        } else {
-            format!("tb_dot4_i8({lhs}, {rhs}, {acc})")
+        let lhs = select_halves(r(&s[0])?, 0);
+        let rhs = select_halves(r(&s[1])?, 1);
+        let acc = r(if compact { &d } else { &s[2] })?;
+        if compact {
+            self.touch(&d);
+        }
+        let value = match m {
+            "v_dot4_i32_i8" | "v_dot4c_i32_i8" => {
+                if clamp {
+                    format!("tb_dot4_i8_sat({lhs}, {rhs}, {acc})")
+                } else if self.fspx_wave.is_some() {
+                    format!("asuint(dot4add_i8packed({lhs}, {rhs}, asint({acc})))")
+                } else {
+                    format!("tb_dot4_i8({lhs}, {rhs}, {acc})")
+                }
+            }
+            "v_dot2_i32_i16" => format!("tb_dot2_i16({lhs}, {rhs}, {acc}, {clamp})"),
+            "v_dot2_u32_u16" => format!("tb_dot2_u16({lhs}, {rhs}, {acc}, {clamp})"),
+            "v_dot4_u32_u8" => format!("tb_dot4_u8({lhs}, {rhs}, {acc}, {clamp})"),
+            "v_dot8_i32_i4" => format!("tb_dot8_i4({lhs}, {rhs}, {acc}, {clamp})"),
+            _ => format!("tb_dot8_u4({lhs}, {rhs}, {acc}, {clamp})"),
         };
-        return self.wv(&d, &value);
+        self.wv(&d, &value)
     }
 }
 

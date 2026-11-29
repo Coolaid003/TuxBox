@@ -5,7 +5,7 @@ impl<'a> Emitter<'a> {
     /// Number of dwords moved by a MUBUF dword load/store mnemonic.
     pub(in crate::hlsl) fn mubuf_dwords(m: &str) -> Option<u32> {
         Some(match m.rsplit('_').next()? {
-            "dword" | "byte" | "short" | "ubyte" | "sbyte" | "ushort" | "sshort" => 1,
+            "dword" | "byte" | "short" | "ubyte" | "sbyte" | "ushort" | "sshort" | "d16" | "hi" => 1,
             "dwordx2" => 2,
             "dwordx3" => 3,
             "dwordx4" => 4,
@@ -97,6 +97,9 @@ impl<'a> Emitter<'a> {
     }
 
     pub(in crate::hlsl) fn emit_mtbuf(&mut self, idx: usize, ins: &Insn) -> Result<(), String> {
+        if ins.op >= 4 {
+            return self.emit_mtbuf_ext(idx, ins);
+        }
         let buffer = match self.res.get(&idx).and_then(|r| r.first()).copied() {
             Some(Res::Raw(slot, false)) => format!("raw_sbuf{slot}"),
             Some(Res::HeapRaw(src)) => self.bind_heap(HeapView::Raw, src),
@@ -213,6 +216,12 @@ impl<'a> Emitter<'a> {
         }
         let buf = self.bind_heap(HeapView::Typed, src);
         self.line(&format!("float4 t{t} = 0; if (exec_lo & 1u) t{t} = {buf}.Load({index});"));
+        if ins.mnemonic == "buffer_load_format_d16_hi_x" {
+            let v0 = Opnd::Vgpr(vd);
+            self.touch(&v0);
+            let cur = r(&v0)?;
+            return self.wv(&v0, &format!("(({cur} & 0xffffu) | (tb_f16_rne(t{t}.x) << 16))"));
+        }
         if ins.mnemonic.contains("_d16_") {
             // D16 returns each channel as an f16, two to a register.
             let values: Vec<String> = (0..channels).map(|k| format!("t{t}.{}", XYZW[k as usize])).collect();
@@ -255,6 +264,13 @@ impl<'a> Emitter<'a> {
             return Err("unsupported write to raw buffer".into());
         }
         let Opnd::Vgpr(base) = ins.dst[0] else { return Err("raw buffer needs VGPR data".into()); };
+        if matches!(
+            ins.mnemonic.rsplit('_').next(),
+            Some("byte" | "short" | "ubyte" | "sbyte" | "ushort" | "sshort" | "d16" | "hi")
+        ) {
+            let address = self.raw_address(ins)?;
+            return self.emit_subword_raw(&buffer, is_uav, &ins.mnemonic, &address, ins.dst[0]);
+        }
         let width = match ins.mnemonic.rsplit('_').next() {
             Some("dword" | "x") => 1, Some("dwordx2") => 2, Some("dwordx3") => 3, Some("dwordx4") => 4,
             _ => return Err(format!("unsupported raw buffer transfer {}", ins.mnemonic)),
@@ -501,6 +517,13 @@ impl<'a> Emitter<'a> {
                 }
                 _ => return Err("unresolved atomic target".into()),
             };
+            if ins.mnemonic.ends_with("_x2") {
+                let Some(Res::Raw(slot, true)) = resolved else {
+                    return Err("64-bit buffer atomic requires a raw UAV buffer".into());
+                };
+                let addr = self.raw_address(ins)?;
+                return self.emit_atomic64_raw(&ins.mnemonic, &format!("raw_ubuf{slot}."), &addr, ins.dst[0], None, glc);
+            }
             let vdata = ins.dst[0];
             let val = r(&vdata)?;
             let t = self.tmp;
@@ -513,15 +536,28 @@ impl<'a> Emitter<'a> {
                     self.touch(&compare);
                     self.line(&format!("{receiver}InterlockedCompareExchange({target}, {}, {val}, t{t});", r(&compare)?));
                 }
-                "buffer_atomic_inc" | "buffer_atomic_dec" | "buffer_atomic_smin" | "buffer_atomic_smax" => {
-                    // The UAV is declared uint. Perform signed comparisons and bounded
-                    // increment/decrement against the value actually replaced by CAS.
+                "buffer_atomic_fcmpswap" => {
+                    let Opnd::Vgpr(v) = vdata else { return Err("expected atomic VGPR pair".into()) };
+                    let compare = Opnd::Vgpr(v.checked_add(1).ok_or("atomic register pair overflow")?);
+                    self.touch(&compare);
+                    let cmp = r(&compare)?;
+                    self.line(&format!(
+                        "uint old{t}; {receiver}InterlockedOr({target}, 0u, t{t}); [allow_uav_condition] do {{ old{t} = t{t}; uint nxt{t} = (asfloat(old{t}) == asfloat({cmp})) ? {val} : old{t}; {receiver}InterlockedCompareExchange({target}, old{t}, nxt{t}, t{t}); }} while (t{t} != old{t});"
+                    ));
+                }
+                "buffer_atomic_inc" | "buffer_atomic_dec" | "buffer_atomic_smin" | "buffer_atomic_smax"
+                | "buffer_atomic_csub" | "buffer_atomic_fmin" | "buffer_atomic_fmax" => {
+                    // The UAV is declared uint. Perform signed/float/saturating comparisons
+                    // against the value actually replaced by CAS.
                     let old = format!("old{t}");
                     let next = match ins.mnemonic.as_str() {
                         "buffer_atomic_inc" => format!("{old} >= {val} ? 0u : {old} + 1u"),
                         "buffer_atomic_dec" => format!("({old} == 0u || {old} > {val}) ? {val} : {old} - 1u"),
+                        "buffer_atomic_csub" => format!("({old} < {val} ? 0u : ({old} - {val}))"),
                         "buffer_atomic_smin" => format!("asuint(min(asint({old}), asint({val})))"),
-                        _ => format!("asuint(max(asint({old}), asint({val})))"),
+                        "buffer_atomic_smax" => format!("asuint(max(asint({old}), asint({val})))"),
+                        "buffer_atomic_fmin" => format!("asuint(tb_min(asfloat({old}), asfloat({val})))"),
+                        _ => format!("asuint(tb_max(asfloat({old}), asfloat({val})))"),
                     };
                     self.line(&format!("uint {old}; [allow_uav_condition] do {{ {old} = t{t}; {receiver}InterlockedCompareExchange({target}, {old}, {next}, t{t}); }} while (t{t} != {old});"));
                 }
@@ -546,7 +582,7 @@ impl<'a> Emitter<'a> {
             }
             return Ok(());
         }
-        if ins.mnemonic == "buffer_store_format_d16_xyzw" {
+        if ins.mnemonic.starts_with("buffer_store_format_d16_") {
             let Some(Res::TBuf(slot, true)) = self.res.get(&idx).and_then(|v| v.first()).copied() else {
                 return Err("D16 store needs a typed UAV".into());
             };
@@ -555,10 +591,30 @@ impl<'a> Emitter<'a> {
             }
             let index = if ins.aux.mask & 2 != 0 { r(&ins.src[0])? } else { "0u".to_string() };
             let Opnd::Vgpr(vd) = ins.dst[0] else { return Err("invalid D16 data VGPR".into()) };
-            let next = Opnd::Vgpr(vd.checked_add(1).ok_or("D16 VGPR pair overflows")?);
-            self.touch(&next);
-            let (lo, hi) = (r(&ins.dst[0])?, r(&next)?);
-            let fields = format!("uint4({lo} & 65535u, {lo} >> 16, {hi} & 65535u, {hi} >> 16)");
+            self.touch(&ins.dst[0]);
+            let lo = r(&ins.dst[0])?;
+            let fields = if ins.mnemonic == "buffer_store_format_d16_hi_x" {
+                format!("uint4({lo} >> 16, 0u, 0u, 0u)")
+            } else {
+                let n = match ins.mnemonic.rsplit('_').next() {
+                    Some("x") => 1usize,
+                    Some("xy") => 2,
+                    Some("xyz") => 3,
+                    _ => 4,
+                };
+                let mut ch = [format!("{lo} & 65535u"), format!("{lo} >> 16"), "0u".to_string(), "0u".to_string()];
+                if n > 2 {
+                    let next = Opnd::Vgpr(vd.checked_add(1).ok_or("D16 VGPR pair overflows")?);
+                    self.touch(&next);
+                    let hi = r(&next)?;
+                    ch[2] = format!("{hi} & 65535u");
+                    ch[3] = format!("{hi} >> 16");
+                }
+                for item in ch.iter_mut().skip(n) {
+                    *item = "0u".to_string();
+                }
+                format!("uint4({})", ch.join(", "))
+            };
             let value = match self.tbuf_ty.get(&(true, slot)) {
                 Some(2) => format!("(asint({fields} << 16) >> 16)"),
                 Some(_) => fields,
@@ -659,7 +715,20 @@ impl<'a> Emitter<'a> {
                     None => "float4",
                 };
                 self.line(&format!("{ety} t{t} = ({ety})0; if (exec_lo & 1u) t{t} = {nm}[{index}];"));
-                if ins.mnemonic.contains("_d16_") {
+                if ins.mnemonic == "buffer_load_format_d16_hi_x" {
+                    let v0 = Opnd::Vgpr(vd);
+                    self.touch(&v0);
+                    let cur = r(&v0)?;
+                    let hi16 = if ety == "float4" { format!("tb_f16_rne(t{t}.x)") } else { format!("((uint)t{t}.x & 0xffffu)") };
+                    return self.wv(&v0, &format!("(({cur} & 0xffffu) | ({hi16} << 16))"));
+                }
+                if ins.mnemonic == "buffer_load_format_d16_hi_x" {
+            let v0 = Opnd::Vgpr(vd);
+            self.touch(&v0);
+            let cur = r(&v0)?;
+            return self.wv(&v0, &format!("(({cur} & 0xffffu) | (tb_f16_rne(t{t}.x) << 16))"));
+        }
+        if ins.mnemonic.contains("_d16_") {
                     // D16 returns each channel as 16 bits, two to a register.
                     let channels: Vec<String> = (0..n).map(|k| format!("t{t}.{}", XYZW[k as usize])).collect();
                     if ety == "float4" {
@@ -746,8 +815,11 @@ impl<'a> Emitter<'a> {
             Some(_) => format!("{nm}[{index} + (t{t}w + {k}u) / {nwords}u].w[(t{t}w + {k}u) % {nwords}u]"),
         };
         let subword = match ins.mnemonic.as_str() {
-            "buffer_load_ubyte" | "buffer_load_sbyte" | "buffer_store_byte" => Some(8),
-            "buffer_load_ushort" | "buffer_load_sshort" | "buffer_store_short" => Some(16),
+            "buffer_load_ubyte" | "buffer_load_sbyte" | "buffer_store_byte"
+            | "buffer_store_byte_d16_hi" | "buffer_load_ubyte_d16" | "buffer_load_ubyte_d16_hi"
+            | "buffer_load_sbyte_d16" | "buffer_load_sbyte_d16_hi" => Some(8),
+            "buffer_load_ushort" | "buffer_load_sshort" | "buffer_store_short"
+            | "buffer_store_short_d16_hi" | "buffer_load_short_d16" | "buffer_load_short_d16_hi" => Some(16),
             _ => None,
         };
         if let Some(bits) = subword {
@@ -761,16 +833,28 @@ impl<'a> Emitter<'a> {
             if ins.mnemonic.starts_with("buffer_store") {
                 if !is_uav { return Err("subword store requires a UAV".into()); }
                 self.touch(&data);
-                let value = r(&data)?;
+                let raw_val = r(&data)?;
+                let value = if ins.mnemonic.ends_with("_d16_hi") { format!("({raw_val} >> 16)") } else { raw_val };
                 self.line(&format!("if (exec_lo & 1u) {{ uint old{t}, seen{t} = 0u; [allow_uav_condition] do {{ old{t} = seen{t}; uint v = (old{t} & ~({mask}u << shift{t})) | (({value} & {mask}u) << shift{t}); InterlockedCompareExchange({word}, old{t}, v, seen{t}); }} while (seen{t} != old{t}); }}"));
                 return Ok(());
             }
             // As for every load below: a lane outside EXEC reads nothing.
             self.line(&format!("uint word{t} = 0u; if (exec_lo & 1u) word{t} = {word};"));
             let field = format!("((word{t} >> shift{t}) & {mask}u)");
-            let value = if ins.mnemonic.starts_with("buffer_load_s") {
-                format!("asuint(asint({field} << {0}) >> {0})", 32-bits)
+            let value = if ins.mnemonic.starts_with("buffer_load_sbyte") || ins.mnemonic.starts_with("buffer_load_sshort") {
+                format!("asuint(asint({field} << {0}) >> {0})", 32 - bits)
             } else { field };
+            if ins.mnemonic.contains("_d16") {
+                self.touch(&data);
+                let cur = r(&data)?;
+                let f16 = format!("({value} & 0xffffu)");
+                let expr = if ins.mnemonic.ends_with("_d16_hi") {
+                    format!("(({cur} & 0xffffu) | ({f16} << 16))")
+                } else {
+                    format!("(({cur} & 0xffff0000u) | {f16})")
+                };
+                return self.wv(&data, &expr);
+            }
             return self.wv(&data, &value);
         }
         if ins.mnemonic.starts_with("buffer_store") {

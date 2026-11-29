@@ -45,10 +45,21 @@ impl<'a> Emitter<'a> {
         // Texel-addressed ops (no sampler): image_load / image_store, on SRVs or UAVs.
         let atomic = match ins.mnemonic.as_str() {
             "image_atomic_add" => Some("InterlockedAdd"),
+            "image_atomic_sub" => Some("sub"),
             "image_atomic_umin" => Some("InterlockedMin"),
             "image_atomic_umax" => Some("InterlockedMax"),
+            "image_atomic_and" => Some("InterlockedAnd"),
             "image_atomic_or" => Some("InterlockedOr"),
+            "image_atomic_xor" => Some("InterlockedXor"),
+            "image_atomic_swap" => Some("InterlockedExchange"),
             "image_atomic_cmpswap" => Some("InterlockedCompareExchange"),
+            "image_atomic_smin" => Some("smin"),
+            "image_atomic_smax" => Some("smax"),
+            "image_atomic_inc" => Some("inc"),
+            "image_atomic_dec" => Some("dec"),
+            "image_atomic_fcmpswap" => Some("fcmpswap"),
+            "image_atomic_fmin" => Some("fmin"),
+            "image_atomic_fmax" => Some("fmax"),
             _ => None,
         };
         let heap_load = match rs.first().copied() {
@@ -237,7 +248,7 @@ impl<'a> Emitter<'a> {
             if let Some(func) = atomic {
                 // Image atomics → Interlocked* on a RWTexture<uint> texel; vdata carries the
                 // operand in and the previous value out.
-                if ins.mnemonic == "image_atomic_cmpswap" {
+                if matches!(ins.mnemonic.as_str(), "image_atomic_cmpswap" | "image_atomic_fcmpswap") {
                     // 32-bit CMPSWAP (RDNA2 ISA, image atomics): DMASK 0x3 selects DATA[0], the
                     // value stored, and DATA[1], the value compared. GLC returns the texel's
                     // previous value in DATA[0]. DMASK 0xf is the 64-bit form. A
@@ -246,16 +257,16 @@ impl<'a> Emitter<'a> {
                         return Err("image atomic on a non-UAV table".into());
                     }
                     if !as_uint {
-                        return Err("image_atomic_cmpswap on a UAV not typed uint".into());
+                        return Err(format!("{} on a UAV not typed uint", ins.mnemonic));
                     }
                     if ins.aux.mask == 0xf {
-                        return Err("64-bit image_atomic_cmpswap (DMASK 0xf) unsupported".into());
+                        return Err(format!("64-bit {} (DMASK 0xf) unsupported", ins.mnemonic));
                     }
                     if ins.aux.mask != 3 {
-                        return Err(format!("image_atomic_cmpswap DMASK {:#x} unsupported", ins.aux.mask));
+                        return Err(format!("{} DMASK {:#x} unsupported", ins.mnemonic, ins.aux.mask));
                     }
                     if dim == 6 {
-                        return Err("image_atomic_cmpswap on a multisampled image unsupported".into());
+                        return Err(format!("{} on a multisampled image unsupported", ins.mnemonic));
                     }
                     let src = Opnd::Vgpr(vd);
                     let cmp = Opnd::Vgpr(vd.checked_add(1).ok_or("atomic register pair overflow")?);
@@ -264,7 +275,14 @@ impl<'a> Emitter<'a> {
                     let t = self.tmp;
                     self.tmp += 1;
                     self.line(&format!("uint t{t} = 0u;"));
-                    self.line(&format!("if (exec_lo & 1u) {func}(uav{slot}[uint{ncoord}({})], {}, {}, t{t});", c.join(", "), r(&cmp)?, r(&src)?));
+                    if ins.mnemonic == "image_atomic_cmpswap" {
+                        self.line(&format!("if (exec_lo & 1u) {func}(uav{slot}[uint{ncoord}({})], {}, {}, t{t});", c.join(", "), r(&cmp)?, r(&src)?));
+                    } else {
+                        self.line(&format!(
+                            "if (exec_lo & 1u) {{ uint t{t}o; InterlockedOr(uav{slot}[uint{ncoord}({})], 0u, t{t}); [allow_uav_condition] do {{ t{t}o = t{t}; uint t{t}n = (asfloat(t{t}o) == asfloat({})) ? {} : t{t}o; InterlockedCompareExchange(uav{slot}[uint{ncoord}({})], t{t}o, t{t}n, t{t}); }} while (t{t} != t{t}o); }}",
+                            c.join(", "), r(&cmp)?, r(&src)?, c.join(", ")
+                        ));
+                    }
                     if ins.raw[0] & (1 << 13) != 0 {
                         self.wv(&src, &format!("t{t}"))?;
                     }
@@ -291,7 +309,26 @@ impl<'a> Emitter<'a> {
                 let t = self.tmp;
                 self.tmp += 1;
                 self.line(&format!("uint t{t} = 0u;"));
-                self.line(&format!("if (exec_lo & 1u) {func}(uav{slot}[uint{ncoord}({})], {}, t{t});", c.join(", "), r(&o)?));
+                let coord = format!("uav{slot}[uint{ncoord}({})]", c.join(", "));
+                let val = r(&o)?;
+                match func {
+                    "sub" => self.line(&format!("if (exec_lo & 1u) InterlockedAdd({coord}, (0u - {val}), t{t});")),
+                    "smin" | "smax" | "inc" | "dec" | "fmin" | "fmax" => {
+                        let old = format!("t{t}o");
+                        let next = match func {
+                            "smin" => format!("asuint(min(asint({old}), asint({val})))"),
+                            "smax" => format!("asuint(max(asint({old}), asint({val})))"),
+                            "inc" => format!("({old} >= {val} ? 0u : ({old} + 1u))"),
+                            "dec" => format!("(({old} == 0u || {old} > {val}) ? {val} : ({old} - 1u))"),
+                            "fmin" => format!("asuint(tb_min(asfloat({old}), asfloat({val})))"),
+                            _ => format!("asuint(tb_max(asfloat({old}), asfloat({val})))"),
+                        };
+                        self.line(&format!(
+                            "if (exec_lo & 1u) {{ uint {old}; InterlockedOr({coord}, 0u, t{t}); [allow_uav_condition] do {{ {old} = t{t}; InterlockedCompareExchange({coord}, {old}, {next}, t{t}); }} while (t{t} != {old}); }}"
+                        ));
+                    }
+                    _ => self.line(&format!("if (exec_lo & 1u) {func}({coord}, {val}, t{t});")),
+                }
                 if ins.raw[0] & (1 << 13) != 0 { // GLC requests the old value in VDATA.
                     self.wv(&o, &format!("t{t}"))?;
                 }

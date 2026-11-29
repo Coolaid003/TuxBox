@@ -132,15 +132,17 @@ fn sums_of_absolute_differences_accumulate_into_source_2() {
 }
 
 #[test]
-fn signed_64_bit_multiply_add_needs_a_null_carry() {
+fn signed_64_bit_multiply_add_models_null_and_vcc_carry() {
     use crate::hlsl::float64::tests::translate;
     use crate::Stage;
     // v_mad_i64_i32 v[10:11], null, v4, v5, v[8:9]
     let hlsl = translate(Stage::Compute, &[0xd577_7d0a, 0x0422_0b04]).unwrap();
-    assert!(hlsl.contains("tb_mulhi_i32(v4, v5) + v9"), "{hlsl}");
+    assert!(hlsl.contains("tb_mulhi_i32(v4, v5)") && hlsl.contains("v9 + uint("), "{hlsl}");
     assert!(hlsl.contains("v10 = t") && hlsl.contains("v11 = t"), "{hlsl}");
-    // A real carry destination (vcc_lo) is not modelled for the signed form.
-    assert!(translate(Stage::Compute, &[0xd577_6a0a, 0x0422_0b04]).is_err());
+    // Signed carry-out into vcc_lo records signed overflow via MSB sign comparison.
+    let hlsl = translate(Stage::Compute, &[0xd577_6a0a, 0x0422_0b04]).unwrap();
+    assert!(hlsl.contains("vcc_lo ="), "{hlsl}");
+    assert!(hlsl.contains(">> 31"), "{hlsl}");
     // The unsigned form now also accepts the null carry LLVM emits.
     let hlsl = translate(Stage::Compute, &[0xd576_7d0a, 0x0422_0b04]).unwrap();
     assert!(hlsl.contains("tb_mulhi_u32(v4, v5) + v9"), "{hlsl}");

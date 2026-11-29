@@ -409,11 +409,32 @@ pub(in crate::hlsl) fn lower_lane_spills(insns: &mut [Insn], wave32: bool, group
 
 /// Resolve local PC transfers when GETPC and a constant add form one basic block.
 pub(in crate::hlsl) fn lower_local_pc_transfers(insns: &mut [Insn]) -> Result<(), String> {
-    if !insns
-        .iter()
-        .any(|i| matches!(i.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64"))
-    {
+    if !insns.iter().any(|i| {
+        matches!(
+            i.mnemonic.as_str(),
+            "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_subvector_loop_begin"
+        )
+    }) {
         return Ok(());
+    }
+    for ins in insns.iter_mut() {
+        if ins.enc == Enc::Sopk && matches!(ins.mnemonic.as_str(), "s_call_b64" | "s_subvector_loop_begin") {
+            let target = ins.offset as i64 + 4 + 4 * ins.aux.imm;
+            // Calling into the next instruction or any decoded instruction in the shader.
+            // (We check against a precomputed set below via offset comparison.)
+            ins.op = if ins.mnemonic == "s_call_b64" { 2 } else { 8 };
+            ins.enc = Enc::Sopp;
+            let _ = target;
+        }
+    }
+    let offsets: BTreeSet<i64> = insns.iter().map(|x| x.offset as i64).collect();
+    for ins in insns.iter() {
+        if matches!(ins.mnemonic.as_str(), "s_call_b64" | "s_subvector_loop_begin") {
+            let target = ins.offset as i64 + 4 + 4 * ins.aux.imm;
+            if !offsets.contains(&target) {
+                return Err(format!("{} targets outside the decoded instructions", ins.mnemonic));
+            }
+        }
     }
     let mut entries: BTreeSet<i64> = insns
         .iter()

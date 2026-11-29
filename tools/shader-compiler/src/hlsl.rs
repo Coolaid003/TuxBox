@@ -37,6 +37,8 @@ mod mubuf_offsets;
 mod scalar_values;
 mod code_offset;
 mod scalar_bits;
+mod float64_arith;
+mod float64_div;
 #[cfg(test)]
 #[path = "tests/hlsl/instruction_inventory.rs"]
 mod instruction_inventory;
@@ -343,10 +345,16 @@ struct Emitter<'a> {
     is_gs: bool,
     /// Compute shader uses LDS (groupshared memory).
     uses_lds: bool,
+    /// Shader uses 64-bit LDS atomics (`tb_lds64`).
+    uses_lds64: bool,
+    /// Shader uses 64-bit buffer/flat atomics (`SM 6.6`).
+    uses_int64_atomics: bool,
     /// Shader reads constant tables embedded in its code section.
     uses_code: bool,
     /// The program uses register-relative moves: VGPRs live in the `tb_v` array.
     vreg_array: bool,
+    /// The program uses scalar register-relative moves: SGPRs live in `tb_s`.
+    sreg_array: bool,
     /// Interned candidate lists `(table, offset)` for `Sym::Multi`.
     multi_sets: Vec<Vec<(u8, u32)>>,
     /// Image ops whose texture and/or sampler is one of several descriptors.
@@ -619,3 +627,19 @@ mod reduction_execz_regression;
 #[cfg(test)]
 #[path = "tests/hlsl/host_profiles.rs"]
 mod host_profile_tests;
+
+#[cfg(test)]
+#[path = "tests/hlsl/rdna2_alu_gaps.rs"]
+mod rdna2_alu_gap_tests;
+
+#[cfg(test)]
+#[path = "tests/hlsl/rdna2_lds_gaps.rs"]
+mod rdna2_lds_gap_tests;
+
+#[cfg(test)]
+#[path = "tests/hlsl/float64_arith.rs"]
+mod float64_arith_tests;
+
+#[cfg(test)]
+#[path = "tests/hlsl/rdna2_mem_gaps.rs"]
+mod rdna2_mem_gap_tests;

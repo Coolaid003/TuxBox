@@ -69,13 +69,13 @@ Sopk 0x10 s_mulk_i32 | yes
 Sopk 0x12 s_getreg_b32 | yes
 Sopk 0x13 s_setreg_b32 | yes
 Sopk 0x15 s_setreg_imm32_b32 | yes
-Sopk 0x16 s_call_b64 | unsupported SOPK
+Sopk 0x16 s_call_b64 | s_call_b64 targets outside the decoded instructions
 Sopk 0x17 s_waitcnt_vscnt | nothing
 Sopk 0x18 s_waitcnt_vmcnt | nothing
 Sopk 0x19 s_waitcnt_expcnt | nothing
 Sopk 0x1a s_waitcnt_lgkmcnt | nothing
-Sopk 0x1b s_subvector_loop_begin | unsupported SOPK
-Sopk 0x1c s_subvector_loop_end | unsupported SOPK
+Sopk 0x1b s_subvector_loop_begin | s_subvector_loop_begin targets outside the decoded instructions
+Sopk 0x1c s_subvector_loop_end | s_subvector_loop_end targets outside the decoded instructions
 Sop1 0x3 s_mov_b32 | yes
 Sop1 0x4 s_mov_b64 | yes
 Sop1 0x5 s_cmov_b32 | yes
@@ -118,10 +118,10 @@ Sop1 0x2a s_nor_saveexec_b64 | yes
 Sop1 0x2b s_xnor_saveexec_b64 | yes
 Sop1 0x2c s_quadmask_b32 | s_quadmask_b32 needs proven ordinary scalar operands (not a wave mask)
 Sop1 0x2d s_quadmask_b64 | s_quadmask_b64 needs proven ordinary scalar operands (not a wave mask)
-Sop1 0x2e s_movrels_b32 | unsupported SOP1
-Sop1 0x2f s_movrels_b64 | unsupported SOP1
-Sop1 0x30 s_movreld_b32 | unsupported SOP1
-Sop1 0x31 s_movreld_b64 | unsupported SOP1
+Sop1 0x2e s_movrels_b32 | yes
+Sop1 0x2f s_movrels_b64 | yes
+Sop1 0x30 s_movreld_b32 | yes
+Sop1 0x31 s_movreld_b64 | yes
 Sop1 0x34 s_abs_i32 | yes
 Sop1 0x37 s_andn1_saveexec_b64 | yes
 Sop1 0x38 s_orn1_saveexec_b64 | yes
@@ -140,7 +140,7 @@ Sop1 0x44 s_andn1_saveexec_b32 | yes
 Sop1 0x45 s_orn1_saveexec_b32 | yes
 Sop1 0x46 s_andn1_wrexec_b32 | yes
 Sop1 0x47 s_andn2_wrexec_b32 | yes
-Sop1 0x49 s_movrelsd_2_b32 | unsupported SOP1
+Sop1 0x49 s_movrelsd_2_b32 | yes
 Sopc 0x0 s_cmp_eq_i32 | yes
 Sopc 0x1 s_cmp_lg_i32 | yes
 Sopc 0x2 s_cmp_gt_i32 | yes
@@ -173,12 +173,12 @@ Sopp 0xa s_barrier | yes
 Sopp 0xb s_setkill | unsupported SOPP
 Sopp 0xc s_waitcnt | nothing
 Sopp 0xd s_sethalt | unsupported SOPP
-Sopp 0xe s_sleep | unsupported SOPP
-Sopp 0xf s_setprio | unsupported SOPP
+Sopp 0xe s_sleep | nothing
+Sopp 0xf s_setprio | nothing
 Sopp 0x10 s_sendmsg | s_sendmsg outside a geometry shader
 Sopp 0x11 s_sendmsghalt | unsupported SOPP
 Sopp 0x12 s_trap | unsupported SOPP
-Sopp 0x13 s_icache_inv | unsupported SOPP
+Sopp 0x13 s_icache_inv | nothing
 Sopp 0x14 s_incperflevel | unsupported SOPP
 Sopp 0x15 s_decperflevel | unsupported SOPP
 Sopp 0x16 s_ttracedata | unsupported SOPP
@@ -187,11 +187,11 @@ Sopp 0x18 s_cbranch_cdbguser | unsupported SOPP
 Sopp 0x19 s_cbranch_cdbgsys_or_user | unsupported SOPP
 Sopp 0x1a s_cbranch_cdbgsys_and_user | unsupported SOPP
 Sopp 0x1b s_endpgm_saved | unsupported SOPP
-Sopp 0x1e s_endpgm_ordered_ps_done | unsupported SOPP
+Sopp 0x1e s_endpgm_ordered_ps_done | yes
 Sopp 0x1f s_code_end | nothing
 Sopp 0x20 s_inst_prefetch | nothing
 Sopp 0x21 s_clause | nothing
-Sopp 0x22 s_wait_idle | unsupported SOPP
+Sopp 0x22 s_wait_idle | yes
 Sopp 0x23 s_waitcnt_depctr | nothing
 Sopp 0x24 s_round_mode | yes
 Sopp 0x25 s_denorm_mode | yes
@@ -209,15 +209,15 @@ Smem 0x9 s_buffer_load_dwordx2 | s_buffer_load: base s0 is not a buffer descript
 Smem 0xa s_buffer_load_dwordx4 | s_buffer_load: base s0 is not a buffer descriptor (None)
 Smem 0xb s_buffer_load_dwordx8 | s_buffer_load: base s0 is not a buffer descriptor (None)
 Smem 0xc s_buffer_load_dwordx16 | s_buffer_load: base s0 is not a buffer descriptor (None)
-Smem 0x1f s_gl1_inv | unsupported scalar memory instruction
-Smem 0x20 s_dcache_inv | unsupported scalar memory instruction
+Smem 0x1f s_gl1_inv | yes
+Smem 0x20 s_dcache_inv | yes
 Smem 0x24 s_memtime | unsupported scalar memory instruction
 Smem 0x25 s_memrealtime | unsupported scalar memory instruction
 Smem 0x26 s_atc_probe | unsupported scalar memory instruction
 Smem 0x27 s_atc_probe_buffer | unsupported scalar memory instruction
-Smem 0x2a s_get_waveid_in_workgroup | unsupported scalar memory instruction
+Smem 0x2a s_get_waveid_in_workgroup | yes
 Vop2 0x1 v_cndmask_b32 | yes
-Vop2 0x2 v_dot2c_f32_f16 | unsupported vector op
+Vop2 0x2 v_dot2c_f32_f16 | yes
 Vop2 0x3 v_add_f32 | yes
 Vop2 0x4 v_sub_f32 | yes
 Vop2 0x5 v_subrev_f32 | yes
@@ -292,7 +292,7 @@ Vop1 0x17 v_trunc_f64 | yes
 Vop1 0x18 v_ceil_f64 | yes
 Vop1 0x19 v_rndne_f64 | yes
 Vop1 0x1a v_floor_f64 | yes
-Vop1 0x1b v_pipeflush | unsupported vector op
+Vop1 0x1b v_pipeflush | nothing
 Vop1 0x20 v_fract_f32 | yes
 Vop1 0x21 v_trunc_f32 | yes
 Vop1 0x22 v_ceil_f32 | yes
@@ -303,10 +303,10 @@ Vop1 0x27 v_log_f32 | yes
 Vop1 0x2a v_rcp_f32 | yes
 Vop1 0x2b v_rcp_iflag_f32 | yes
 Vop1 0x2e v_rsq_f32 | yes
-Vop1 0x2f v_rcp_f64 | unsupported vector op
-Vop1 0x31 v_rsq_f64 | unsupported vector op
+Vop1 0x2f v_rcp_f64 | yes
+Vop1 0x31 v_rsq_f64 | yes
 Vop1 0x33 v_sqrt_f32 | yes
-Vop1 0x34 v_sqrt_f64 | unsupported vector op
+Vop1 0x34 v_sqrt_f64 | yes
 Vop1 0x35 v_sin_f32 | yes
 Vop1 0x36 v_cos_f32 | yes
 Vop1 0x37 v_not_b32 | yes
@@ -319,11 +319,11 @@ Vop1 0x3d v_frexp_mant_f64 | yes
 Vop1 0x3e v_fract_f64 | yes
 Vop1 0x3f v_frexp_exp_i32_f32 | yes
 Vop1 0x40 v_frexp_mant_f32 | yes
-Vop1 0x41 v_clrexcp | unsupported vector op
+Vop1 0x41 v_clrexcp | nothing
 Vop1 0x42 v_movreld_b32 | yes
 Vop1 0x43 v_movrels_b32 | yes
 Vop1 0x44 v_movrelsd_b32 | yes
-Vop1 0x48 v_movrelsd_2_b32 | unsupported vector op
+Vop1 0x48 v_movrelsd_2_b32 | yes
 Vop1 0x50 v_cvt_f16_u16 | yes
 Vop1 0x51 v_cvt_f16_i16 | yes
 Vop1 0x52 v_cvt_u16_f16 | yes
@@ -331,7 +331,7 @@ Vop1 0x53 v_cvt_i16_f16 | yes
 Vop1 0x54 v_rcp_f16 | yes
 Vop1 0x55 v_sqrt_f16 | yes
 Vop1 0x56 v_rsq_f16 | yes
-Vop1 0x57 v_log_f16 | unsupported vector op
+Vop1 0x57 v_log_f16 | yes
 Vop1 0x58 v_exp_f16 | yes
 Vop1 0x59 v_frexp_mant_f16 | yes
 Vop1 0x5a v_frexp_exp_i16_f16 | yes
@@ -346,7 +346,7 @@ Vop1 0x62 v_sat_pk_u8_i16 | yes
 Vop1 0x63 v_cvt_norm_i16_f16 | yes
 Vop1 0x64 v_cvt_norm_u16_f16 | yes
 Vop1 0x65 v_swap_b32 | yes
-Vop1 0x68 v_swaprel_b32 | unsupported vector op
+Vop1 0x68 v_swaprel_b32 | yes
 Vopc 0x0 v_cmp_f_f32 | yes
 Vopc 0x1 v_cmp_lt_f32 | yes
 Vopc 0x2 v_cmp_eq_f32 | yes
@@ -780,7 +780,7 @@ Vop3 0x148 v_bfe_u32 | yes
 Vop3 0x149 v_bfe_i32 | yes
 Vop3 0x14a v_bfi_b32 | yes
 Vop3 0x14b v_fma_f32 | yes
-Vop3 0x14c v_fma_f64 | unsupported vector op
+Vop3 0x14c v_fma_f64 | yes
 Vop3 0x14d v_lerp_u8 | yes
 Vop3 0x14e v_alignbit_b32 | yes
 Vop3 0x14f v_alignbyte_b32 | yes
@@ -799,27 +799,27 @@ Vop3 0x15b v_sad_hi_u8 | yes
 Vop3 0x15c v_sad_u16 | yes
 Vop3 0x15d v_sad_u32 | yes
 Vop3 0x15e v_cvt_pk_u8_f32 | yes
-Vop3 0x15f v_div_fixup_f32 | unsupported vector op
-Vop3 0x160 v_div_fixup_f64 | unsupported vector op
-Vop3 0x164 v_add_f64 | unsupported vector op
-Vop3 0x165 v_mul_f64 | unsupported vector op
+Vop3 0x15f v_div_fixup_f32 | yes
+Vop3 0x160 v_div_fixup_f64 | yes
+Vop3 0x164 v_add_f64 | yes
+Vop3 0x165 v_mul_f64 | yes
 Vop3 0x166 v_min_f64 | yes
 Vop3 0x167 v_max_f64 | yes
 Vop3 0x168 v_ldexp_f64 | yes
 Vop3 0x169 v_mul_lo_u32 | yes
 Vop3 0x16a v_mul_hi_u32 | yes
 Vop3 0x16c v_mul_hi_i32 | yes
-Vop3 0x16d v_div_scale_f32 | unsupported vector op
-Vop3 0x16e v_div_scale_f64 | unsupported vector op
-Vop3 0x16f v_div_fmas_f32 | unsupported vector op
-Vop3 0x170 v_div_fmas_f64 | unsupported vector op
+Vop3 0x16d v_div_scale_f32 | yes
+Vop3 0x16e v_div_scale_f64 | yes
+Vop3 0x16f v_div_fmas_f32 | yes
+Vop3 0x170 v_div_fmas_f64 | yes
 Vop3 0x171 v_msad_u8 | yes
 Vop3 0x172 v_qsad_pk_u16_u8 | yes
 Vop3 0x173 v_mqsad_pk_u16_u8 | yes
-Vop3 0x174 v_trig_preop_f64 | unsupported vector op
+Vop3 0x174 v_trig_preop_f64 | yes
 Vop3 0x175 v_mqsad_u32_u8 | yes
 Vop3 0x176 v_mad_u64_u32 | yes
-Vop3 0x177 v_mad_i64_i32 | unsupported multiply-add carry destination
+Vop3 0x177 v_mad_i64_i32 | yes
 Vop3 0x178 v_xor3_b32 | yes
 Vop3 0x180 v_nop | nothing
 Vop3 0x181 v_mov_b32 | yes
@@ -847,7 +847,7 @@ Vop3 0x197 v_trunc_f64 | yes
 Vop3 0x198 v_ceil_f64 | yes
 Vop3 0x199 v_rndne_f64 | yes
 Vop3 0x19a v_floor_f64 | yes
-Vop3 0x19b v_pipeflush | unsupported vector op
+Vop3 0x19b v_pipeflush | nothing
 Vop3 0x1a0 v_fract_f32 | yes
 Vop3 0x1a1 v_trunc_f32 | yes
 Vop3 0x1a2 v_ceil_f32 | yes
@@ -858,10 +858,10 @@ Vop3 0x1a7 v_log_f32 | yes
 Vop3 0x1aa v_rcp_f32 | yes
 Vop3 0x1ab v_rcp_iflag_f32 | yes
 Vop3 0x1ae v_rsq_f32 | yes
-Vop3 0x1af v_rcp_f64 | unsupported vector op
-Vop3 0x1b1 v_rsq_f64 | unsupported vector op
+Vop3 0x1af v_rcp_f64 | yes
+Vop3 0x1b1 v_rsq_f64 | yes
 Vop3 0x1b3 v_sqrt_f32 | yes
-Vop3 0x1b4 v_sqrt_f64 | unsupported vector op
+Vop3 0x1b4 v_sqrt_f64 | yes
 Vop3 0x1b5 v_sin_f32 | yes
 Vop3 0x1b6 v_cos_f32 | yes
 Vop3 0x1b7 v_not_b32 | yes
@@ -874,11 +874,11 @@ Vop3 0x1bd v_frexp_mant_f64 | yes
 Vop3 0x1be v_fract_f64 | yes
 Vop3 0x1bf v_frexp_exp_i32_f32 | yes
 Vop3 0x1c0 v_frexp_mant_f32 | yes
-Vop3 0x1c1 v_clrexcp | unsupported vector op
+Vop3 0x1c1 v_clrexcp | nothing
 Vop3 0x1c2 v_movreld_b32 | yes
 Vop3 0x1c3 v_movrels_b32 | yes
 Vop3 0x1c4 v_movrelsd_b32 | yes
-Vop3 0x1c8 v_movrelsd_2_b32 | unsupported vector op
+Vop3 0x1c8 v_movrelsd_2_b32 | yes
 Vop3 0x1d0 v_cvt_f16_u16 | yes
 Vop3 0x1d1 v_cvt_f16_i16 | yes
 Vop3 0x1d2 v_cvt_u16_f16 | yes
@@ -886,7 +886,7 @@ Vop3 0x1d3 v_cvt_i16_f16 | yes
 Vop3 0x1d4 v_rcp_f16 | yes
 Vop3 0x1d5 v_sqrt_f16 | yes
 Vop3 0x1d6 v_rsq_f16 | yes
-Vop3 0x1d7 v_log_f16 | unsupported vector op
+Vop3 0x1d7 v_log_f16 | yes
 Vop3 0x1d8 v_exp_f16 | yes
 Vop3 0x1d9 v_frexp_mant_f16 | yes
 Vop3 0x1da v_frexp_exp_i16_f16 | yes
@@ -943,7 +943,7 @@ Vop3 0x358 v_med3_i16 | yes
 Vop3 0x359 v_med3_u16 | yes
 Vop3 0x35a v_interp_p2_f16 | v_interp outside a pixel shader
 Vop3 0x35e v_mad_i16 | yes
-Vop3 0x35f v_div_fixup_f16 | unsupported vector op
+Vop3 0x35f v_div_fixup_f16 | yes
 Vop3 0x360 v_readlane_b32 | v_readlane_b32: unsupported lane selector Some(Vgpr(2))
 Vop3 0x361 v_writelane_b32 | lane op: non-constant lane operand Some(Vgpr(2))
 Vop3 0x362 v_ldexp_f32 | yes
@@ -962,7 +962,7 @@ Vop3 0x372 v_or3_b32 | yes
 Vop3 0x373 v_mad_u32_u16 | yes
 Vop3 0x375 v_mad_i32_i16 | yes
 Vop3 0x376 v_sub_nc_i32 | yes
-Vop3 0x377 v_permlane16_b32 | unsupported vector op
+Vop3 0x377 v_permlane16_b32 | yes
 Vop3 0x378 v_permlanex16_b32 | yes
 Vop3 0x37f v_add_nc_i32 | yes
 Vop3 0x400 v_pk_mad_i16 | yes
@@ -984,13 +984,13 @@ Vop3 0x40f v_pk_add_f16 | yes
 Vop3 0x410 v_pk_mul_f16 | yes
 Vop3 0x411 v_pk_min_f16 | yes
 Vop3 0x412 v_pk_max_f16 | yes
-Vop3 0x413 v_dot2_f32_f16 | unsupported vector op
-Vop3 0x414 v_dot2_i32_i16 | unsupported vector op
-Vop3 0x415 v_dot2_u32_u16 | unsupported vector op
-Vop3 0x416 v_dot4_i32_i8 | unsupported signed byte dot product modifiers
-Vop3 0x417 v_dot4_u32_u8 | unsupported vector op
-Vop3 0x418 v_dot8_i32_i4 | unsupported vector op
-Vop3 0x419 v_dot8_u32_u4 | unsupported vector op
+Vop3 0x413 v_dot2_f32_f16 | yes
+Vop3 0x414 v_dot2_i32_i16 | yes
+Vop3 0x415 v_dot2_u32_u16 | yes
+Vop3 0x416 v_dot4_i32_i8 | yes
+Vop3 0x417 v_dot4_u32_u8 | yes
+Vop3 0x418 v_dot8_i32_i4 | yes
+Vop3 0x419 v_dot8_u32_u4 | yes
 Vop3 0x420 v_fma_mix_f32 | yes
 Vop3 0x421 v_fma_mixlo_f16 | yes
 Vop3 0x422 v_fma_mixhi_f16 | yes
@@ -998,10 +998,10 @@ Vinterp 0x0 v_interp_p1_f32 | v_interp outside a pixel shader
 Vinterp 0x1 v_interp_p2_f32 | v_interp outside a pixel shader
 Vinterp 0x2 v_interp_mov_f32 | v_interp outside a pixel shader
 Ds 0x0 ds_add_u32 | yes
-Ds 0x1 ds_sub_u32 | unsupported encoding
-Ds 0x2 ds_rsub_u32 | unsupported encoding
-Ds 0x3 ds_inc_u32 | unsupported encoding
-Ds 0x4 ds_dec_u32 | unsupported encoding
+Ds 0x1 ds_sub_u32 | yes
+Ds 0x2 ds_rsub_u32 | yes
+Ds 0x3 ds_inc_u32 | yes
+Ds 0x4 ds_dec_u32 | yes
 Ds 0x5 ds_min_i32 | yes
 Ds 0x6 ds_max_i32 | yes
 Ds 0x7 ds_min_u32 | yes
@@ -1009,16 +1009,16 @@ Ds 0x8 ds_max_u32 | yes
 Ds 0x9 ds_and_b32 | yes
 Ds 0xa ds_or_b32 | yes
 Ds 0xb ds_xor_b32 | yes
-Ds 0xc ds_mskor_b32 | unsupported encoding
+Ds 0xc ds_mskor_b32 | yes
 Ds 0xd ds_write_b32 | yes
 Ds 0xe ds_write2_b32 | yes
 Ds 0xf ds_write2st64_b32 | yes
-Ds 0x10 ds_cmpst_b32 | unsupported encoding
-Ds 0x11 ds_cmpst_f32 | unsupported encoding
-Ds 0x12 ds_min_f32 | unsupported encoding
-Ds 0x13 ds_max_f32 | unsupported encoding
-Ds 0x14 ds_nop | unsupported encoding
-Ds 0x15 ds_add_f32 | unsupported encoding
+Ds 0x10 ds_cmpst_b32 | yes
+Ds 0x11 ds_cmpst_f32 | yes
+Ds 0x12 ds_min_f32 | yes
+Ds 0x13 ds_max_f32 | yes
+Ds 0x14 ds_nop | nothing
+Ds 0x15 ds_add_f32 | yes
 Ds 0x18 ds_gws_sema_release_all | unsupported encoding
 Ds 0x19 ds_gws_init | unsupported encoding
 Ds 0x1a ds_gws_sema_v | unsupported encoding
@@ -1028,10 +1028,10 @@ Ds 0x1d ds_gws_barrier | unsupported encoding
 Ds 0x1e ds_write_b8 | yes
 Ds 0x1f ds_write_b16 | yes
 Ds 0x20 ds_add_rtn_u32 | yes
-Ds 0x21 ds_sub_rtn_u32 | unsupported encoding
-Ds 0x22 ds_rsub_rtn_u32 | unsupported encoding
-Ds 0x23 ds_inc_rtn_u32 | unsupported encoding
-Ds 0x24 ds_dec_rtn_u32 | unsupported encoding
+Ds 0x21 ds_sub_rtn_u32 | yes
+Ds 0x22 ds_rsub_rtn_u32 | yes
+Ds 0x23 ds_inc_rtn_u32 | yes
+Ds 0x24 ds_dec_rtn_u32 | yes
 Ds 0x25 ds_min_rtn_i32 | yes
 Ds 0x26 ds_max_rtn_i32 | yes
 Ds 0x27 ds_min_rtn_u32 | yes
@@ -1039,15 +1039,15 @@ Ds 0x28 ds_max_rtn_u32 | yes
 Ds 0x29 ds_and_rtn_b32 | yes
 Ds 0x2a ds_or_rtn_b32 | yes
 Ds 0x2b ds_xor_rtn_b32 | yes
-Ds 0x2c ds_mskor_rtn_b32 | unsupported encoding
+Ds 0x2c ds_mskor_rtn_b32 | yes
 Ds 0x2d ds_wrxchg_rtn_b32 | yes
-Ds 0x2e ds_wrxchg2_rtn_b32 | unsupported encoding
-Ds 0x2f ds_wrxchg2st64_rtn_b32 | unsupported encoding
-Ds 0x30 ds_cmpst_rtn_b32 | unsupported encoding
-Ds 0x31 ds_cmpst_rtn_f32 | unsupported encoding
-Ds 0x32 ds_min_rtn_f32 | unsupported encoding
-Ds 0x33 ds_max_rtn_f32 | unsupported encoding
-Ds 0x34 ds_wrap_rtn_b32 | unsupported encoding
+Ds 0x2e ds_wrxchg2_rtn_b32 | yes
+Ds 0x2f ds_wrxchg2st64_rtn_b32 | yes
+Ds 0x30 ds_cmpst_rtn_b32 | yes
+Ds 0x31 ds_cmpst_rtn_f32 | yes
+Ds 0x32 ds_min_rtn_f32 | yes
+Ds 0x33 ds_max_rtn_f32 | yes
+Ds 0x34 ds_wrap_rtn_b32 | yes
 Ds 0x35 ds_swizzle_b32 | yes
 Ds 0x36 ds_read_b32 | yes
 Ds 0x37 ds_read2_b32 | yes
@@ -1056,127 +1056,127 @@ Ds 0x39 ds_read_i8 | yes
 Ds 0x3a ds_read_u8 | yes
 Ds 0x3b ds_read_i16 | yes
 Ds 0x3c ds_read_u16 | yes
-Ds 0x3d ds_consume | unsupported encoding
-Ds 0x3e ds_append | unsupported encoding
+Ds 0x3d ds_consume | yes
+Ds 0x3e ds_append | yes
 Ds 0x3f ds_ordered_count | unsupported encoding
-Ds 0x40 ds_add_u64 | unsupported encoding
-Ds 0x41 ds_sub_u64 | unsupported encoding
-Ds 0x42 ds_rsub_u64 | unsupported encoding
-Ds 0x43 ds_inc_u64 | unsupported encoding
-Ds 0x44 ds_dec_u64 | unsupported encoding
-Ds 0x45 ds_min_i64 | unsupported encoding
-Ds 0x46 ds_max_i64 | unsupported encoding
-Ds 0x47 ds_min_u64 | unsupported encoding
-Ds 0x48 ds_max_u64 | unsupported encoding
-Ds 0x49 ds_and_b64 | unsupported encoding
-Ds 0x4a ds_or_b64 | unsupported encoding
-Ds 0x4b ds_xor_b64 | unsupported encoding
-Ds 0x4c ds_mskor_b64 | unsupported encoding
+Ds 0x40 ds_add_u64 | yes
+Ds 0x41 ds_sub_u64 | yes
+Ds 0x42 ds_rsub_u64 | yes
+Ds 0x43 ds_inc_u64 | yes
+Ds 0x44 ds_dec_u64 | yes
+Ds 0x45 ds_min_i64 | yes
+Ds 0x46 ds_max_i64 | yes
+Ds 0x47 ds_min_u64 | yes
+Ds 0x48 ds_max_u64 | yes
+Ds 0x49 ds_and_b64 | yes
+Ds 0x4a ds_or_b64 | yes
+Ds 0x4b ds_xor_b64 | yes
+Ds 0x4c ds_mskor_b64 | yes
 Ds 0x4d ds_write_b64 | yes
 Ds 0x4e ds_write2_b64 | yes
-Ds 0x4f ds_write2st64_b64 | unsupported encoding
-Ds 0x50 ds_cmpst_b64 | unsupported encoding
-Ds 0x51 ds_cmpst_f64 | unsupported encoding
-Ds 0x52 ds_min_f64 | unsupported encoding
-Ds 0x53 ds_max_f64 | unsupported encoding
-Ds 0x55 ds_add_rtn_f32 | unsupported encoding
-Ds 0x60 ds_add_rtn_u64 | unsupported encoding
-Ds 0x61 ds_sub_rtn_u64 | unsupported encoding
-Ds 0x62 ds_rsub_rtn_u64 | unsupported encoding
-Ds 0x63 ds_inc_rtn_u64 | unsupported encoding
-Ds 0x64 ds_dec_rtn_u64 | unsupported encoding
-Ds 0x65 ds_min_rtn_i64 | unsupported encoding
-Ds 0x66 ds_max_rtn_i64 | unsupported encoding
-Ds 0x67 ds_min_rtn_u64 | unsupported encoding
-Ds 0x68 ds_max_rtn_u64 | unsupported encoding
-Ds 0x69 ds_and_rtn_b64 | unsupported encoding
-Ds 0x6a ds_or_rtn_b64 | unsupported encoding
-Ds 0x6b ds_xor_rtn_b64 | unsupported encoding
-Ds 0x6c ds_mskor_rtn_b64 | unsupported encoding
-Ds 0x6d ds_wrxchg_rtn_b64 | unsupported encoding
-Ds 0x6e ds_wrxchg2_rtn_b64 | unsupported encoding
-Ds 0x6f ds_wrxchg2st64_rtn_b64 | unsupported encoding
-Ds 0x70 ds_cmpst_rtn_b64 | unsupported encoding
-Ds 0x71 ds_cmpst_rtn_f64 | unsupported encoding
-Ds 0x72 ds_min_rtn_f64 | unsupported encoding
-Ds 0x73 ds_max_rtn_f64 | unsupported encoding
+Ds 0x4f ds_write2st64_b64 | yes
+Ds 0x50 ds_cmpst_b64 | yes
+Ds 0x51 ds_cmpst_f64 | yes
+Ds 0x52 ds_min_f64 | yes
+Ds 0x53 ds_max_f64 | yes
+Ds 0x55 ds_add_rtn_f32 | yes
+Ds 0x60 ds_add_rtn_u64 | yes
+Ds 0x61 ds_sub_rtn_u64 | yes
+Ds 0x62 ds_rsub_rtn_u64 | yes
+Ds 0x63 ds_inc_rtn_u64 | yes
+Ds 0x64 ds_dec_rtn_u64 | yes
+Ds 0x65 ds_min_rtn_i64 | yes
+Ds 0x66 ds_max_rtn_i64 | yes
+Ds 0x67 ds_min_rtn_u64 | yes
+Ds 0x68 ds_max_rtn_u64 | yes
+Ds 0x69 ds_and_rtn_b64 | yes
+Ds 0x6a ds_or_rtn_b64 | yes
+Ds 0x6b ds_xor_rtn_b64 | yes
+Ds 0x6c ds_mskor_rtn_b64 | yes
+Ds 0x6d ds_wrxchg_rtn_b64 | yes
+Ds 0x6e ds_wrxchg2_rtn_b64 | yes
+Ds 0x6f ds_wrxchg2st64_rtn_b64 | yes
+Ds 0x70 ds_cmpst_rtn_b64 | yes
+Ds 0x71 ds_cmpst_rtn_f64 | yes
+Ds 0x72 ds_min_rtn_f64 | yes
+Ds 0x73 ds_max_rtn_f64 | yes
 Ds 0x76 ds_read_b64 | yes
 Ds 0x77 ds_read2_b64 | yes
 Ds 0x78 ds_read2st64_b64 | yes
-Ds 0x7e ds_condxchg32_rtn_b64 | unsupported encoding
-Ds 0xa0 ds_write_b8_d16_hi | unsupported encoding
+Ds 0x7e ds_condxchg32_rtn_b64 | yes
+Ds 0xa0 ds_write_b8_d16_hi | yes
 Ds 0xa1 ds_write_b16_d16_hi | yes
-Ds 0xa2 ds_read_u8_d16 | unsupported encoding
-Ds 0xa3 ds_read_u8_d16_hi | unsupported encoding
-Ds 0xa4 ds_read_i8_d16 | unsupported encoding
-Ds 0xa5 ds_read_i8_d16_hi | unsupported encoding
+Ds 0xa2 ds_read_u8_d16 | yes
+Ds 0xa3 ds_read_u8_d16_hi | yes
+Ds 0xa4 ds_read_i8_d16 | yes
+Ds 0xa5 ds_read_i8_d16_hi | yes
 Ds 0xa6 ds_read_u16_d16 | yes
 Ds 0xa7 ds_read_u16_d16_hi | yes
-Ds 0xb0 ds_write_addtid_b32 | unsupported encoding
-Ds 0xb1 ds_read_addtid_b32 | unsupported encoding
-Ds 0xb2 ds_permute_b32 | unsupported encoding
+Ds 0xb0 ds_write_addtid_b32 | yes
+Ds 0xb1 ds_read_addtid_b32 | yes
+Ds 0xb2 ds_permute_b32 | yes
 Ds 0xb3 ds_bpermute_b32 | yes
-Ds 0xde ds_write_b96 | unsupported encoding
+Ds 0xde ds_write_b96 | yes
 Ds 0xdf ds_write_b128 | yes
-Ds 0xfe ds_read_b96 | unsupported encoding
-Ds 0xff ds_read_b128 | unsupported encoding
-Flat 0x8 flat_load_ubyte | unsupported encoding
-Flat 0x9 flat_load_sbyte | unsupported encoding
+Ds 0xfe ds_read_b96 | yes
+Ds 0xff ds_read_b128 | yes
+Flat 0x8 flat_load_ubyte | flat/global memory access has no proven buffer address
+Flat 0x9 flat_load_sbyte | flat/global memory access has no proven buffer address
 Flat 0xa flat_load_ushort | halfword load does not address a proven PC-relative table
-Flat 0xb flat_load_sshort | unsupported encoding
+Flat 0xb flat_load_sshort | flat/global memory access has no proven buffer address
 Flat 0xc flat_load_dword | global/flat load in a shader that never takes its PC
 Flat 0xd flat_load_dwordx2 | global/flat load in a shader that never takes its PC
 Flat 0xe flat_load_dwordx4 | global/flat load in a shader that never takes its PC
 Flat 0xf flat_load_dwordx3 | global/flat load in a shader that never takes its PC
-Flat 0x16 global_load_dword_addtid | unsupported encoding
-Flat 0x17 global_store_dword_addtid | unsupported encoding
-Flat 0x18 flat_store_byte | unsupported encoding
-Flat 0x19 flat_store_byte_d16_hi | unsupported encoding
-Flat 0x1a flat_store_short | unsupported encoding
-Flat 0x1b flat_store_short_d16_hi | unsupported encoding
-Flat 0x1c flat_store_dword | unsupported encoding
-Flat 0x1d flat_store_dwordx2 | unsupported encoding
-Flat 0x1e flat_store_dwordx4 | unsupported encoding
-Flat 0x1f flat_store_dwordx3 | unsupported encoding
-Flat 0x20 flat_load_ubyte_d16 | unsupported encoding
-Flat 0x21 flat_load_ubyte_d16_hi | unsupported encoding
-Flat 0x22 flat_load_sbyte_d16 | unsupported encoding
-Flat 0x23 flat_load_sbyte_d16_hi | unsupported encoding
-Flat 0x24 flat_load_short_d16 | unsupported encoding
-Flat 0x25 flat_load_short_d16_hi | unsupported encoding
-Flat 0x30 flat_atomic_swap | unsupported encoding
-Flat 0x31 flat_atomic_cmpswap | unsupported encoding
-Flat 0x32 flat_atomic_add | unsupported encoding
-Flat 0x33 flat_atomic_sub | unsupported encoding
-Flat 0x34 global_atomic_csub | unsupported encoding
-Flat 0x35 flat_atomic_smin | unsupported encoding
-Flat 0x36 flat_atomic_umin | unsupported encoding
-Flat 0x37 flat_atomic_smax | unsupported encoding
-Flat 0x38 flat_atomic_umax | unsupported encoding
-Flat 0x39 flat_atomic_and | unsupported encoding
-Flat 0x3a flat_atomic_or | unsupported encoding
-Flat 0x3b flat_atomic_xor | unsupported encoding
-Flat 0x3c flat_atomic_inc | unsupported encoding
-Flat 0x3d flat_atomic_dec | unsupported encoding
-Flat 0x3e flat_atomic_fcmpswap | unsupported encoding
-Flat 0x3f flat_atomic_fmin | unsupported encoding
-Flat 0x40 flat_atomic_fmax | unsupported encoding
-Flat 0x50 flat_atomic_swap_x2 | unsupported encoding
-Flat 0x51 flat_atomic_cmpswap_x2 | unsupported encoding
-Flat 0x52 flat_atomic_add_x2 | unsupported encoding
-Flat 0x53 flat_atomic_sub_x2 | unsupported encoding
-Flat 0x55 flat_atomic_smin_x2 | unsupported encoding
-Flat 0x56 flat_atomic_umin_x2 | unsupported encoding
-Flat 0x57 flat_atomic_smax_x2 | unsupported encoding
-Flat 0x58 flat_atomic_umax_x2 | unsupported encoding
-Flat 0x59 flat_atomic_and_x2 | unsupported encoding
-Flat 0x5a flat_atomic_or_x2 | unsupported encoding
-Flat 0x5b flat_atomic_xor_x2 | unsupported encoding
-Flat 0x5c flat_atomic_inc_x2 | unsupported encoding
-Flat 0x5d flat_atomic_dec_x2 | unsupported encoding
-Flat 0x5e flat_atomic_fcmpswap_x2 | unsupported encoding
-Flat 0x5f flat_atomic_fmin_x2 | unsupported encoding
-Flat 0x60 flat_atomic_fmax_x2 | unsupported encoding
+Flat 0x16 global_load_dword_addtid | flat/global memory access has no proven buffer address
+Flat 0x17 global_store_dword_addtid | flat/global memory access has no proven buffer address
+Flat 0x18 flat_store_byte | flat/global memory access has no proven buffer address
+Flat 0x19 flat_store_byte_d16_hi | flat/global memory access has no proven buffer address
+Flat 0x1a flat_store_short | flat/global memory access has no proven buffer address
+Flat 0x1b flat_store_short_d16_hi | flat/global memory access has no proven buffer address
+Flat 0x1c flat_store_dword | flat/global memory access has no proven buffer address
+Flat 0x1d flat_store_dwordx2 | flat/global memory access has no proven buffer address
+Flat 0x1e flat_store_dwordx4 | flat/global memory access has no proven buffer address
+Flat 0x1f flat_store_dwordx3 | flat/global memory access has no proven buffer address
+Flat 0x20 flat_load_ubyte_d16 | flat/global memory access has no proven buffer address
+Flat 0x21 flat_load_ubyte_d16_hi | flat/global memory access has no proven buffer address
+Flat 0x22 flat_load_sbyte_d16 | flat/global memory access has no proven buffer address
+Flat 0x23 flat_load_sbyte_d16_hi | flat/global memory access has no proven buffer address
+Flat 0x24 flat_load_short_d16 | flat/global memory access has no proven buffer address
+Flat 0x25 flat_load_short_d16_hi | flat/global memory access has no proven buffer address
+Flat 0x30 flat_atomic_swap | flat/global memory access has no proven buffer address
+Flat 0x31 flat_atomic_cmpswap | flat/global memory access has no proven buffer address
+Flat 0x32 flat_atomic_add | flat/global memory access has no proven buffer address
+Flat 0x33 flat_atomic_sub | flat/global memory access has no proven buffer address
+Flat 0x34 global_atomic_csub | flat/global memory access has no proven buffer address
+Flat 0x35 flat_atomic_smin | flat/global memory access has no proven buffer address
+Flat 0x36 flat_atomic_umin | flat/global memory access has no proven buffer address
+Flat 0x37 flat_atomic_smax | flat/global memory access has no proven buffer address
+Flat 0x38 flat_atomic_umax | flat/global memory access has no proven buffer address
+Flat 0x39 flat_atomic_and | flat/global memory access has no proven buffer address
+Flat 0x3a flat_atomic_or | flat/global memory access has no proven buffer address
+Flat 0x3b flat_atomic_xor | flat/global memory access has no proven buffer address
+Flat 0x3c flat_atomic_inc | flat/global memory access has no proven buffer address
+Flat 0x3d flat_atomic_dec | flat/global memory access has no proven buffer address
+Flat 0x3e flat_atomic_fcmpswap | flat/global memory access has no proven buffer address
+Flat 0x3f flat_atomic_fmin | flat/global memory access has no proven buffer address
+Flat 0x40 flat_atomic_fmax | flat/global memory access has no proven buffer address
+Flat 0x50 flat_atomic_swap_x2 | flat/global memory access has no proven buffer address
+Flat 0x51 flat_atomic_cmpswap_x2 | flat/global memory access has no proven buffer address
+Flat 0x52 flat_atomic_add_x2 | flat/global memory access has no proven buffer address
+Flat 0x53 flat_atomic_sub_x2 | flat/global memory access has no proven buffer address
+Flat 0x55 flat_atomic_smin_x2 | flat/global memory access has no proven buffer address
+Flat 0x56 flat_atomic_umin_x2 | flat/global memory access has no proven buffer address
+Flat 0x57 flat_atomic_smax_x2 | flat/global memory access has no proven buffer address
+Flat 0x58 flat_atomic_umax_x2 | flat/global memory access has no proven buffer address
+Flat 0x59 flat_atomic_and_x2 | flat/global memory access has no proven buffer address
+Flat 0x5a flat_atomic_or_x2 | flat/global memory access has no proven buffer address
+Flat 0x5b flat_atomic_xor_x2 | flat/global memory access has no proven buffer address
+Flat 0x5c flat_atomic_inc_x2 | flat/global memory access has no proven buffer address
+Flat 0x5d flat_atomic_dec_x2 | flat/global memory access has no proven buffer address
+Flat 0x5e flat_atomic_fcmpswap_x2 | flat/global memory access has no proven buffer address
+Flat 0x5f flat_atomic_fmin_x2 | flat/global memory access has no proven buffer address
+Flat 0x60 flat_atomic_fmax_x2 | flat/global memory access has no proven buffer address
 Mubuf 0x0 buffer_load_format_x | mubuf: s8 not a buffer descriptor (None)
 Mubuf 0x1 buffer_load_format_xy | mubuf: s8 not a buffer descriptor (None)
 Mubuf 0x2 buffer_load_format_xyz | mubuf: s8 not a buffer descriptor (None)
