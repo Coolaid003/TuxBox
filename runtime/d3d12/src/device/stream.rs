@@ -599,6 +599,16 @@ pub(super) unsafe fn create(
             .copied()
             .unwrap_or_default()
     };
+    if fields[7].is_some()
+        && let Some(table) = pipeline.raster_table.as_mut().and_then(std::sync::Arc::get_mut)
+    {
+        let pixel = pixel_bytecode();
+        if !pixel.pShaderBytecode.is_null() && pixel.BytecodeLength != 0 && pixel.BytecodeLength <= 64 << 20 {
+            // The selected/redirected stage remains live through PSO creation.
+            let bytes = unsafe { slice::from_raw_parts(pixel.pShaderBytecode.cast::<u8>(), pixel.BytecodeLength) };
+            super::mesh_table::refine_pixel_tables(table, bytes);
+        }
+    }
     let rectangle_geometry;
     if rectangles {
         if fields[2..].iter().any(Option::is_some) || stream_output {

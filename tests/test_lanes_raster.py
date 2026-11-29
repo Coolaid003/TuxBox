@@ -37,6 +37,34 @@ def rows(program, offset_field, count_field):
 
 
 class RasterFixtureTests(unittest.TestCase):
+    def test_mesh_gap_scenarios_are_registered_and_exported(self):
+        source = (Path(__file__).resolve().parents[1] / "examples/lanes/selftest.cpp").read_text()
+        registered = source.split("constexpr Scenario scenarios[] = {", 1)[1].split("};", 1)[0]
+        exported = source.split("const wchar_t* const selftest_scenarios[] = {", 1)[1].split("};", 1)[0]
+        for scenario in ("mesh-descriptor-empty", "mesh-descriptor-sparse"):
+            self.assertIn(f'L"{scenario}"', registered)
+            self.assertIn(f'L"{scenario}"', exported)
+
+    def test_mesh_gap_program_rewrites_only_one_declared_slot(self):
+        program = fssm(parts(raster_fixture.mesh(table=True))[b"DXIL"])
+        self.assertEqual(rows(program, 0xe8, 0xf8), [[0, 0, 1, 501, 0x200], [3, 0, 1, 20, 0x101]])
+        self.assertEqual(rows(program, 0xf0, 0xfc), [[2, 0, 501, 0, 0x20004], [0x300, 0, 20, 1, 0x10104]])
+        self.assertNotEqual(raster_fixture.mesh(), raster_fixture.mesh(table=True))
+
+    def test_sparse_mirror_uses_final_metadata_not_uncorroborated_guest_registers(self):
+        found = parts(raster_fixture.descriptor_gap_pixel())
+        program = fssm(found[b"DXIL"])
+        self.assertEqual(rows(program, 0xe8, 0xf8), [])
+        self.assertEqual(rows(program, 0xf0, 0xfc), [[0x300, 16, 3, 1, 0x10904]])
+        psv = found[b"PSV0"]
+        self.assertEqual(struct.unpack_from("<6I", psv, 4 + struct.unpack_from("<I", psv, 0)[0]),
+                         (1, 16, 4, 2, 3, 3))
+        for name, code in (("mesh_descriptor_gap_mesh", raster_fixture.mesh(table=True)),
+                           ("mesh_descriptor_gap_pixel", raster_fixture.descriptor_gap_pixel())):
+            text = raster_fixture.header(raster_fixture.vertex(), raster_fixture.pixel())
+            values = re.search(rf"{name}\[\] = \{{([0-9,]+)\}};", text).group(1)
+            self.assertEqual(bytes(int(value) for value in values.split(",")), code)
+
     def test_programs_are_rootless_and_name_their_descriptor(self):
         for data, stage in ((raster_fixture.vertex(), 1), (raster_fixture.pixel(), 0)):
             self.assertEqual(struct.unpack_from("<I", data, 24)[0], len(data))
@@ -207,7 +235,8 @@ class RasterGateTests(unittest.TestCase):
     def test_reflected_draw_passes_and_cleans_its_entries(self):
         seen, _ = self.run_gate(self.TRACE, ["a" * 64, "b" * 64])
         self.assertEqual(seen["calls"], ["lanes-raster-tables", "lanes-raster-table-constants", "lanes-lane-spill-interp", "lanes-raster-samplers", "lanes-mesh-samplers", "lanes-mesh-sampler-single",
-                                         "lanes-mesh-sampler-rootless", "lanes-raster-heap-stride",
+                                         "lanes-mesh-sampler-rootless", "lanes-mesh-descriptor-empty",
+                                         "lanes-mesh-descriptor-sparse", "lanes-raster-heap-stride",
                                          "lanes-raster-sampler-waterfall"])
         self.assertEqual(seen["arguments"][:2], ["--selftest", "raster-tables"])
         self.assertEqual(seen["stale"], [False, False])
@@ -262,7 +291,8 @@ class RasterGateTests(unittest.TestCase):
         self.assertIsNone(seen["problem"])
         self.assertFalse(seen["mesh"])
         self.assertEqual(seen["calls"], ["lanes-raster-tables", "lanes-raster-table-constants", "lanes-lane-spill-interp", "lanes-raster-samplers", "lanes-mesh-samplers", "lanes-mesh-sampler-single",
-                                         "lanes-mesh-sampler-rootless", "lanes-raster-heap-stride",
+                                         "lanes-mesh-sampler-rootless", "lanes-mesh-descriptor-empty",
+                                         "lanes-mesh-descriptor-sparse", "lanes-raster-heap-stride",
                                          "lanes-raster-sampler-waterfall"])
         self.assertEqual(seen["left"], ["title.cso"])
         self.assertIn("mesh pipeline", self.run_gate(trace(1), [], "mesh-samplers")[0]["problem"])
@@ -283,6 +313,22 @@ class RasterGateTests(unittest.TestCase):
                                                 "mesh-sampler-rootless")[0]["problem"])
         self.assertIn("without its root", self.run_gate(mesh_trace, [rootless[4]],
                                                         "mesh-sampler-rootless")[0]["problem"])
+
+    def test_mesh_mirror_cases_require_both_loaded_translations_and_their_exact_spans(self):
+        mesh, pixel = "a" * 64, "b" * 64
+        for scenario, slots in (("mesh-descriptor-empty", 1), ("mesh-descriptor-sparse", 4)):
+            output = ("created Xbox mesh pipeline\n"
+                      f"created raster pipeline with {slots} reflected FSSM descriptor slots\n"
+                      f"prepared mesh shader loaded, source SHA-256 {mesh}\n"
+                      f"prepared pixel shader loaded, source SHA-256 {pixel}\n")
+            seen, _ = self.run_gate(output, [mesh, pixel], scenario)
+            self.assertIsNone(seen["problem"])
+            self.assertEqual(seen["arguments"][:2], ["--selftest", scenario])
+            self.assertIn("missing worker receipt", self.run_gate(output, [mesh], scenario)[0]["problem"])
+            self.assertIn("stand-in", self.run_gate(output + "substituted null raster stream pipeline\n",
+                                                    [mesh, pixel], scenario)[0]["problem"])
+            self.assertIn("did not create", self.run_gate(output.replace(f"with {slots}", "with 10"),
+                                                          [mesh, pixel], scenario)[0]["problem"])
 
     def test_heap_stride_draw_pages_the_heap_and_needs_the_table(self):
         bound = "bound paged resource descriptor stride table at graphics root slot 1\n"
@@ -308,6 +354,8 @@ class RasterGateTests(unittest.TestCase):
         self.assertNotIn("raster-tables", LANES_SCENARIOS)
         self.assertNotIn("raster-samplers", LANES_SCENARIOS)
         self.assertNotIn("mesh-samplers", LANES_SCENARIOS)
+        self.assertNotIn("mesh-descriptor-empty", LANES_SCENARIOS)
+        self.assertNotIn("mesh-descriptor-sparse", LANES_SCENARIOS)
         self.assertNotIn("raster-heap-stride", LANES_SCENARIOS)
         self.assertNotIn("raster-sampler-waterfall", LANES_SCENARIOS)
         self.assertIn("lanes-raster-tables", BASE_SUITES)
