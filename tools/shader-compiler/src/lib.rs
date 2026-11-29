@@ -15,6 +15,7 @@
 mod compute_hlsl;
 mod constant_pixel;
 pub mod group_base;
+pub(crate) mod loop_guard;
 use tuxbox_dxbc::fssm;
 #[cfg(feature = "legacy-hlsl")]
 pub mod hlsl;

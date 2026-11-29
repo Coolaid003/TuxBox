@@ -68,7 +68,7 @@ ProbeHit traceProbe(float3 origin, float3 direction, float nearT, float farT
 #else
         query.TraceRayInline(probeScene, RAY_FLAG_NONE, 0x01u, ray);
 #endif
-#ifdef TB_SCREEN_GATHER
+#if defined(TB_SCREEN_GATHER) || defined(TB_LOOP_CAP)
         uint visits = 0u;
 #endif
         while (query.Proceed()) {
@@ -82,6 +82,10 @@ ProbeHit traceProbe(float3 origin, float3 direction, float nearT, float farT
                 hit.incomplete = true;
                 break;
             }
+#elif defined(TB_LOOP_CAP)
+            // A stale or corrupt structure can keep yielding candidates. Abort()
+            // ends traversal with whatever is committed (see loop_guard.rs).
+            if (++visits >= TB_LOOP_CAP) query.Abort();
 #endif
         }
         if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {

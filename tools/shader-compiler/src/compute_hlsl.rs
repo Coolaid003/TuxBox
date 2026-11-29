@@ -277,7 +277,8 @@ pub(super) fn hlsl(shader: &ShaderExtract) -> Option<String> {
         return Some(format!("[numthreads({x}, {y}, {z})]\nvoid main() {{}}\n"));
     }
     if card_direct_shadow(shader) {
-        return Some(include_str!("compute_hlsl/card_direct_shadow.hlsl").to_owned());
+        let cap = crate::loop_guard::define(crate::Stage::Compute);
+        return Some(cap + include_str!("compute_hlsl/card_direct_shadow.hlsl"));
     }
     if let Some(source) = lumen_update_tiles::translate(shader) {
         return Some(source);

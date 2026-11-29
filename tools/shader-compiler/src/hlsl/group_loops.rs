@@ -56,8 +56,9 @@ pub(super) fn close(em: &mut Emitter<'_>, back: usize, again: &str) {
     em.line(&format!(
         "if (tb_live{back} && !({again})) {{ tb_live{back} = false; tb_rest{back} = tb_skip; tb_skip = {SKIP_ALL}u; }}"
     ));
+    let cap = crate::loop_guard::cap(em.ex.stage);
     // The vote and the count are the same in every thread, so all of them leave together.
-    em.line(&format!("}} while (tb_group_any(tb_live{back}) && ++tb_round{back} < 65536u);"));
+    em.line(&format!("}} while (tb_group_any(tb_live{back}) && ++tb_round{back} < {cap}u);"));
     em.line(&format!("if (!tb_live{back}) tb_skip = tb_rest{back};"));
     em.group_votes = true;
 }

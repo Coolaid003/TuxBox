@@ -20,6 +20,9 @@ bool shadowSegment(float3 origin, float3 direction, float nearT, float farT, uin
     RayDesc ray = {origin, 0.0, direction, farT};
     RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
     query.TraceRayInline(scene, RAY_FLAG_NONE, mask, ray);
+#ifdef TB_LOOP_CAP
+    uint visits = 0u;
+#endif
     while (query.Proceed()) {
         if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
             float distance = query.CandidateTriangleRayT();
@@ -28,6 +31,10 @@ bool shadowSegment(float3 origin, float3 direction, float nearT, float farT, uin
                 query.Abort();
             }
         }
+#ifdef TB_LOOP_CAP
+        // A stale or corrupt structure can keep yielding candidates (loop_guard.rs).
+        if (++visits >= TB_LOOP_CAP) query.Abort();
+#endif
     }
     return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
