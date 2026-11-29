@@ -123,3 +123,61 @@ fn a_name_ignores_the_addresses_its_stream_holds() {
         "a changed shader must get its own record"
     );
 }
+
+/// A record folder of a known size, with a known age.
+fn written(directory: &std::path::Path, name: &str, bytes: usize, age: u64) -> std::path::PathBuf {
+    let folder = directory.join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("recipe.txt"), vec![b'x'; bytes]).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(folder.join("recipe.txt"))
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(age)),
+        )
+        .unwrap();
+    folder
+}
+
+#[test]
+fn a_folder_over_its_budget_keeps_the_newest_records() {
+    let temp = std::env::temp_dir().join(format!("pso-trim-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(&temp).unwrap();
+    let oldest = written(&temp, "oldest", 400, 1_000);
+    let middle = written(&temp, "middle", 400, 2_000);
+    let newest = written(&temp, "newest", 400, 3_000);
+    // 900 of the 1,200 bytes are kept: the two newest records.
+    super::trim_to(&temp, 1_000);
+    assert!(!oldest.exists(), "the oldest record goes first");
+    assert!(middle.exists() && newest.exists(), "the newest records stay");
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn a_folder_under_its_budget_keeps_every_record() {
+    let temp = std::env::temp_dir().join(format!("pso-keep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(&temp).unwrap();
+    let folder = written(&temp, "only", 100, 1_000);
+    super::trim_to(&temp, 1_000);
+    assert!(folder.exists());
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn the_root_signature_cache_is_not_a_record() {
+    let temp = std::env::temp_dir().join(format!("pso-roots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(&temp).unwrap();
+    let roots = temp.join("roots");
+    std::fs::create_dir_all(&roots).unwrap();
+    std::fs::write(roots.join("one.bin"), vec![b'r'; 4_000]).unwrap();
+    written(&temp, "record", 100, 1_000);
+    // The roots folder is shared by records and outlives any one of them.
+    super::trim_to(&temp, 100);
+    assert!(roots.join("one.bin").is_file(), "the root cache was trimmed away");
+    let _ = std::fs::remove_dir_all(&temp);
+}

@@ -17,20 +17,29 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_INPUT_LAYOUT_DESC, D3D12_PIPELINE_STATE_STREAM_DESC, D3D12_SHADER_BYTECODE, D3D12_STREAM_OUTPUT_DESC,
 };
 
-/// Pipelines kept per run. A title can create tens of thousands; the recorded
-/// set only needs to cover the ones a launch waits for.
-const LIMIT: usize = 512;
+/// Pipelines recorded per run, per kind. A title can create thousands, and the
+/// ones that cost a launch time are spread over the whole run rather than
+/// clustered where it starts, so a budget low enough to matter would drop most
+/// of them. Measured on one ProjectScarlett run: 2,335 pipelines created, of
+/// which 674 distinct compute programs took more than a second to compile, for
+/// 172 minutes of driver time in total.
+const LIMIT: usize = 4096;
 const STAGES: [&str; 8] = ["VS", "PS", "DS", "HS", "GS", "CS", "AS", "MS"];
 
-/// Records kept on disk across runs. A record is only useful until the
-/// translator changes, and never useful after, so the folder is trimmed to the
-/// newest ones rather than growing for the life of a prefix.
-const KEPT_ON_DISK: usize = 256;
+/// Bytes of records kept on disk, and written in one run. A record is only
+/// useful until the translator changes and never useful after, so the folder is
+/// trimmed to the newest rather than growing for the life of a prefix. It is a
+/// byte budget because one record of a large compute program can be a hundred
+/// times the size of a small one (15 KiB median, 1.6 MiB seen), so a count
+/// would evict either far too much or far too little.
+const KEPT_BYTES: u64 = 256 << 20;
+/// Records written in one run, counted in bytes for the same reason.
+static WRITTEN: AtomicU64 = AtomicU64::new(0);
 
 /// Where records go: the folder named by `TUXBOX_RECORD_PSOS`, the guest's temp
 /// directory by default, or nowhere when it is `0`.
@@ -51,19 +60,48 @@ fn directory() -> Option<PathBuf> {
 /// Keep the newest records and the root-signature cache; drop the rest. Runs
 /// once per process, before the first record is written.
 fn trim(directory: &Path) {
+    trim_to(directory, KEPT_BYTES);
+}
+
+fn trim_to(directory: &Path, budget: u64) {
     let Ok(entries) = std::fs::read_dir(directory) else { return };
-    let mut records: Vec<(std::time::SystemTime, PathBuf)> = entries
+    let mut records: Vec<(std::time::SystemTime, PathBuf, u64)> = entries
         .flatten()
         .filter(|entry| entry.file_name() != "roots")
         .filter_map(|entry| {
             let modified = entry.metadata().ok()?.modified().ok()?;
-            entry.file_type().ok()?.is_dir().then(|| (modified, entry.path()))
+            entry.file_type().ok()?.is_dir().then(|| (modified, entry.path(), 0))
         })
+        .map(|(modified, path, _)| (modified, path.clone(), size(&path)))
         .collect();
     records.sort_by(|a, b| b.0.cmp(&a.0));
-    for (_, path) in records.into_iter().skip(KEPT_ON_DISK) {
-        let _ = std::fs::remove_dir_all(path);
+    let mut kept = 0u64;
+    for (_, path, bytes) in records {
+        kept += bytes;
+        if kept > budget {
+            let _ = std::fs::remove_dir_all(path);
+        }
     }
+}
+
+/// Bytes of files directly inside `folder`, which is what a record holds.
+fn size(folder: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(folder) else { return 0 };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.metadata().ok()?.is_file().then_some(entry.metadata().ok()?.len()))
+        .sum()
+}
+
+/// Count a written record against the run's byte budget.
+fn charge(folder: &Path) {
+    WRITTEN.fetch_add(size(folder), Ordering::Relaxed);
+}
+
+/// Whether this process may still write records: under the count limit for its
+/// kind and under the byte budget for the run.
+fn may_record(recorded: usize) -> bool {
+    recorded < LIMIT && WRITTEN.load(Ordering::Relaxed) < KEPT_BYTES
 }
 
 /// The parts of a graphics stream that hold addresses a replay cannot reuse.
@@ -85,7 +123,7 @@ pub(super) fn capture(
 ) {
     let Some(directory) = directory() else { return };
     static RECORDED: AtomicUsize = AtomicUsize::new(0);
-    if RECORDED.load(Ordering::Relaxed) >= LIMIT {
+    if !may_record(RECORDED.load(Ordering::Relaxed)) {
         return;
     }
     let base = desc.pPipelineStateSubobjectStream as usize;
@@ -162,6 +200,7 @@ pub(super) fn capture(
         let _ = std::fs::remove_dir_all(&folder);
         return;
     }
+    charge(&folder);
     RECORDED.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -286,7 +325,7 @@ pub(super) fn capture_compute_guest(
 ) {
     let Some(directory) = directory() else { return };
     static RECORDED: AtomicUsize = AtomicUsize::new(0);
-    if RECORDED.load(Ordering::Relaxed) >= LIMIT {
+    if !may_record(RECORDED.load(Ordering::Relaxed)) {
         return;
     }
     let mut joined = guest.to_vec();
@@ -326,6 +365,7 @@ pub(super) fn capture_compute_guest(
         let _ = std::fs::remove_dir_all(&folder);
         return;
     }
+    charge(&folder);
     RECORDED.fetch_add(1, Ordering::Relaxed);
 }
 
