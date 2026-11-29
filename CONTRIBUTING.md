@@ -4,6 +4,18 @@ TuxBox is licensed under the Apache License 2.0. A contribution in a pull reques
 
 Open pull requests against `main`. [Source layout](docs/SOURCE_LAYOUT.md) explains where code goes. If you use an AI coding agent, point it at [AGENTS.md](AGENTS.md).
 
+## Before you open a pull request
+
+Many people contribute at once, and every PR is reviewed by hand. These keep that manageable:
+
+- **Say what you're working on first.** Comment on the [tracking issue](https://github.com/brcly/TuxBox/issues/533) or on the issue your work belongs to, so two people don't build the same piece.
+- **One change per pull request.** Unrelated changes in one PR wait for the slowest of them to be ready.
+- **Agree large changes in an issue first**: anything over a few hundred lines, and anything that changes the translated HLSL of many programs, since every cached shader then recompiles.
+- **Keep a few pull requests open at a time** until they're reviewed, rather than opening many at once.
+- **Say whether the game ran with your change**, on which card, and what you saw. Passing checks isn't the same as the game working; say so if you couldn't run it.
+
+The current focus is listed in the tracking issue. Pull requests outside it are labelled `later`: they aren't rejected, but they're reviewed after the ones inside it.
+
 ## Prepare a checkout
 
 Use Python 3.10 or newer and Rust 1.95 or newer. CI uses Python 3.10 and 3.12 and Rust 1.95.0. From the repository root, install the Python dependency and the Windows target used by the D3D12 typecheck:
