@@ -1,5 +1,5 @@
 //! Xbox file-to-memory DirectStorage using Windows file handles, RFC 1950
-//! streams and BCPack (BC1, BC3, BC4, BC5, BC7).
+//! streams and BCPack (BC1, BC3, BC4, BC5, BC6H, BC7).
 #![allow(non_snake_case)]
 mod abi;
 mod decode;
@@ -20,7 +20,9 @@ use std::sync::{
     atomic::{AtomicI32, Ordering},
 };
 use windows::Win32::Foundation::*;
-use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+use windows::Win32::Storage::FileSystem::{
+    FILE_FLAG_OVERLAPPED, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+};
 use windows_core::{GUID, HRESULT, IUnknown, Interface, implement};
 
 const E_PENDING: HRESULT = HRESULT(0x8000000a_u32 as i32);
@@ -33,24 +35,32 @@ struct StorageFile {
 }
 
 struct FileBacking {
+    id: u64,
     state: Mutex<FileState>,
     idle: Condvar,
 }
 struct FileState {
     handle: Option<Arc<File>>,
+    overlapped: Option<Arc<File>>,
     requests: usize,
 }
 struct FileRead {
     file: Arc<File>,
+    overlapped: bool,
     backing: Arc<FileBacking>,
 }
 impl FileBacking {
     fn capture(self: &Arc<Self>) -> Result<FileRead, HRESULT> {
         let mut state = lock(&self.state);
-        let file = state.handle.clone().ok_or(E_HANDLE)?;
+        let (file, overlapped) = match (&state.overlapped, &state.handle) {
+            (Some(ov), _) => (Arc::clone(ov), true),
+            (None, Some(sync)) => (Arc::clone(sync), false),
+            (None, None) => return Err(E_HANDLE),
+        };
         state.requests += 1;
         Ok(FileRead {
             file,
+            overlapped,
             backing: Arc::clone(self),
         })
     }
@@ -75,6 +85,10 @@ unsafe impl Sync for IFactory2 {}
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn is_queue_iid(id: &GUID) -> bool {
+    *id == IQueue2::IID || *id == IQueue1::IID || *id == IQueue::IID || *id == IUnknown::IID
 }
 
 unsafe fn output<I: Interface>(iid: *const GUID, out: *mut *mut c_void) -> Result<(), HRESULT> {
@@ -112,12 +126,16 @@ impl IFactory_Impl for Factory_Impl {
         iid: *const GUID,
         out: *mut *mut c_void,
     ) -> HRESULT {
-        if let Err(hr) = unsafe { output::<IQueue>(iid, out) } {
-            return hr;
+        if out.is_null() {
+            return E_POINTER;
         }
-        let Some(desc) = (unsafe { desc.as_ref() }) else {
+        unsafe { out.write(core::ptr::null_mut()) };
+        let (Some(id), Some(desc)) = (unsafe { (iid.as_ref(), desc.as_ref()) }) else {
             return E_POINTER;
         };
+        if !is_queue_iid(id) {
+            return E_NOINTERFACE;
+        }
         match unsafe { queue::create(desc, false) } {
             Ok(queue) => unsafe { queue.query(iid, out) },
             Err(hr) => hr,
@@ -138,22 +156,35 @@ impl IFactory_Impl for Factory_Impl {
         // The caller supplies a NUL-terminated Windows path for the duration of OpenFile.
         let wide = windows::core::PCWSTR(path);
         let path = OsString::from_wide(unsafe { wide.as_wide() });
-        match OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ.0)
-            .open(path)
-        {
+        let share = (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0;
+        match OpenOptions::new().read(true).share_mode(share).open(&path) {
             Ok(file) => {
+                // Open a companion FILE_FLAG_OVERLAPPED handle so parallel storage
+                // workers do not serialize inside kernel ReadFile.
+                let overlapped = OpenOptions::new()
+                    .read(true)
+                    .share_mode(share)
+                    .custom_flags(FILE_FLAG_OVERLAPPED.0)
+                    .open(&path)
+                    .ok()
+                    .map(Arc::new);
                 {
                     let mut s = storage_stats();
                     s.files += 1;
                     s.peak_files = s.peak_files.max(s.files);
                     s.total_files = s.total_files.saturating_add(1);
                 }
+                let file_id = {
+                    static NEXT_FILE_ID: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(1);
+                    NEXT_FILE_ID.fetch_add(1, Ordering::Relaxed)
+                };
                 let object: IFile = StorageFile {
                     backing: Arc::new(FileBacking {
+                        id: file_id,
                         state: Mutex::new(FileState {
                             handle: Some(Arc::new(file)),
+                            overlapped,
                             requests: 0,
                         }),
                         idle: Condvar::new(),
@@ -216,11 +247,13 @@ impl IFile_Impl for StorageFile_Impl {
     unsafe fn Close(&self) {
         let mut state = lock(&self.backing.state);
         state.handle.take();
+        state.overlapped.take();
         let _idle = self
             .backing
             .idle
             .wait_while(state, |state| state.requests != 0)
             .unwrap_or_else(|e| e.into_inner());
+        decode::purge_zlib_cache(self.backing.id);
     }
     unsafe fn GetHandle(&self) -> *mut c_void {
         lock(&self.backing.state)
@@ -252,10 +285,11 @@ fn storage_stats() -> std::sync::MutexGuard<'static, StorageStats> {
 }
 impl Drop for FileBacking {
     fn drop(&mut self) {
+        decode::purge_zlib_cache(self.id);
         storage_stats().files -= 1;
     }
 }
-impl IFactory2_Impl for Factory_Impl {
+impl IFactory1_Impl for Factory_Impl {
     unsafe fn GetStats(&self, stats: *mut StorageStats) {
         if !stats.is_null() {
             unsafe {
@@ -263,6 +297,8 @@ impl IFactory2_Impl for Factory_Impl {
             }
         }
     }
+}
+impl IFactory2_Impl for Factory_Impl {
     unsafe fn CreateQueue1(
         &self,
         desc: *const QueueDesc1,
@@ -278,7 +314,7 @@ impl IFactory2_Impl for Factory_Impl {
         let (Some(id), Some(desc)) = (unsafe { (iid.as_ref(), desc.as_ref()) }) else {
             return E_POINTER;
         };
-        if *id != IQueue2::IID && *id != IQueue::IID && *id != IUnknown::IID {
+        if !is_queue_iid(id) {
             return E_NOINTERFACE;
         }
         if desc.options > 1 {

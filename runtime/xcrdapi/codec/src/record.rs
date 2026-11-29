@@ -29,17 +29,19 @@ pub enum Format {
     Bc3,
     Bc4,
     Bc5,
+    Bc6h,
     Bc7,
 }
 
 impl Format {
-    /// From `DSTORAGE_BCPACK_MODE`; BC2 and BC6H are not decoded.
+    /// From `DSTORAGE_BCPACK_MODE`; BC2 is not decoded.
     pub fn from_mode(mode: u64) -> Option<Format> {
         Some(match mode {
             1 => Format::Bc1,
             3 => Format::Bc3,
             4 => Format::Bc4,
             5 => Format::Bc5,
+            6 => Format::Bc6h,
             7 => Format::Bc7,
             _ => return None,
         })
@@ -59,6 +61,7 @@ impl Format {
             Format::Bc3 => &[4, 4, 8, 6, 6, 6, 6, 5, 6, 5, 8, 8],
             Format::Bc4 => &[8, 8, 8, 8, 6, 6, 6, 6, 6, 6, 6, 6],
             Format::Bc5 => &[4, 4, 8, 8, 6, 6, 6, 6, 6, 6, 6, 6],
+            Format::Bc6h => &[4, 4, 8, 8, 8, 5, 5, 5, 6, 6, 6, 8, 8, 8, 8, 5],
             Format::Bc7 => &[4, 4, 8, 8, 8, 8, 8, 7, 7, 5, 6, 8, 8, 8, 8, 5],
         }
     }
@@ -145,6 +148,7 @@ pub fn decode(format: Format, data: &[u8], out: &mut [u8]) -> Result<Report, Err
     Ok(match format {
         Format::Bc1 => crate::bc1::assemble(&symbols, out),
         Format::Bc3 | Format::Bc4 | Format::Bc5 => crate::bcn::assemble(format, &symbols, out),
+        Format::Bc6h => crate::bc6h::assemble(&symbols, out)?,
         Format::Bc7 => crate::bc7::assemble(&symbols, out),
     })
 }

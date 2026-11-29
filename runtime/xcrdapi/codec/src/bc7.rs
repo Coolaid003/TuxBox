@@ -58,7 +58,7 @@ pub const INDEX_BITS: [[u8; 2]; 8] = [
 ];
 pub const PARTITION_BITS: [u8; 8] = [4, 6, 6, 6, 0, 0, 0, 6];
 /// Anchor of the second subset in two-subset partitions (BC7 specification).
-const ANCHOR_2: [u8; 64] = [
+pub(crate) const ANCHOR_2: [u8; 64] = [
     15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 2, 8, 2, 2, 8, 8, 15, 2, 8,
     2, 2, 8, 8, 2, 2, 15, 15, 6, 8, 2, 8, 15, 15, 2, 8, 2, 2, 2, 15, 15, 6, 6, 2, 6, 8, 15, 15, 2,
     2, 15, 15, 15, 15, 15, 2, 2, 15,
