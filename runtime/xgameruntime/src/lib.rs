@@ -93,7 +93,19 @@ unsafe extern "system" fn QueryApiImpl(
             unsafe { out.write(ptr::from_ref(object).cast_mut().cast()) };
             return OK;
         }
-        report(format_args!("unsupported API class {} (interface {})", guid_text(class), guid_text(iid)));
+        if let Some((_, name)) = probe::CLASSES.iter().find(|(c, _)| same(c, class)) {
+            report(format_args!(
+                "unsupported API class {name} ({}) (interface {})",
+                guid_text(class),
+                guid_text(iid)
+            ));
+        } else {
+            report(format_args!(
+                "unsupported API class {} (interface {})",
+                guid_text(class),
+                guid_text(iid)
+            ));
+        }
         return NO_INTERFACE;
     }
     unsafe { query(&THREAD_OBJECT, iid, out) }

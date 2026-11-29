@@ -8,8 +8,10 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
-const INSUFFICIENT_BUFFER: i32 = 0x8007007au32 as i32;
+const INVALID_CONTAINER_NAME: i32 = 0x80830001u32 as i32;
 const WRITE_FAULT: i32 = 0x8007001du32 as i32;
+const UPDATE_TOO_BIG: i32 = 0x80830005u32 as i32;
+const PROVIDED_BUFFER_TOO_SMALL: i32 = 0x80830007u32 as i32;
 const BLOB_NOT_FOUND: i32 = 0x80830008u32 as i32;
 const QUOTA: i64 = 256 << 20;
 
@@ -145,7 +147,7 @@ pub(super) unsafe extern "system" fn status_result(_: &Object, block: *mut c_voi
 pub(super) unsafe extern "system" fn create_container(_: &Object, _p: *const u8, name: *const c_char, out: *mut usize) -> i32 {
     let name = unsafe { text(name) };
     if out.is_null() { return POINTER; }
-    if name.is_empty() || name.len() > 256 { return INVALID; }
+    if name.is_empty() || name.len() > 256 { return INVALID_CONTAINER_NAME; }
     report(format_args!("save: create container {name:?}"));
     let h = handle();
     lock(&CONTAINERS).insert(h, Container { name });
@@ -200,7 +202,7 @@ fn needed(blobs: &Blobs) -> usize {
 }
 /// Lay out the records first, then blob data, then the names they point at.
 unsafe fn place(blobs: &Blobs, size: usize, out: *mut Blob) -> i32 {
-    if size < needed(blobs) { return INSUFFICIENT_BUFFER; }
+    if size < needed(blobs) { return PROVIDED_BUFFER_TOO_SMALL; }
     if blobs.is_empty() { return OK; }
     if out.is_null() { return POINTER; }
     unsafe {
@@ -231,13 +233,32 @@ pub(super) unsafe extern "system" fn read(_: &Object, container: usize, names: *
         Err(e) => e,
     }
 }
+pub(super) fn cancel(block: *mut c_void) {
+    lock(&READS).remove(&(block as usize));
+}
+
 /// XGameSaveReadBlobDataAsync(container, names, count, async).
 pub(super) unsafe extern "system" fn read_async(_: &Object, container: usize, names: *const *const c_char, count: u32, block: *mut c_void) -> i32 {
+    if block.is_null() {
+        return INVALID;
+    }
     match unsafe { load(container, names, count) } {
         Ok(blobs) => {
             let size = needed(&blobs);
-            lock(&READS).insert(block as usize, blobs);
-            unsafe { complete(block, OK, size, Payload::Empty) }
+            {
+                let mut reads = lock(&READS);
+                if reads.len() >= 64 && !reads.contains_key(&(block as usize)) {
+                    if let Some(&victim) = reads.keys().next() {
+                        reads.remove(&victim);
+                    }
+                }
+                reads.insert(block as usize, blobs);
+            }
+            let hr = unsafe { complete(block, OK, size, Payload::Empty) };
+            if hr != OK {
+                lock(&READS).remove(&(block as usize));
+            }
+            hr
         }
         Err(e) => unsafe { complete(block, e, 0, Payload::Empty) },
     }
@@ -273,7 +294,8 @@ pub(super) extern "system" fn close_update(_: &Object, update: usize) {
 pub(super) unsafe extern "system" fn blob_write(_: &Object, update: usize, name: *const c_char, data: *const u8, size: usize) -> i32 {
     let name = unsafe { text(name) };
     report(format_args!("save: stage write {name:?} {size} bytes"));
-    if name.is_empty() || size > QUOTA as usize || (data.is_null() && size != 0) { return INVALID; }
+    if name.is_empty() || (data.is_null() && size != 0) { return INVALID; }
+    if size > QUOTA as usize { return UPDATE_TOO_BIG; }
     let data = if size == 0 { Vec::new() } else { unsafe { core::slice::from_raw_parts(data, size) }.to_vec() };
     match lock(&UPDATES).get_mut(&update) {
         Some(u) => { u.changes.push((name, Some(data))); OK }
@@ -306,3 +328,7 @@ pub(super) unsafe extern "system" fn submit_async(_: &Object, update: usize, blo
     let result = commit(update);
     unsafe { complete(block, result, 0, Payload::Empty) }
 }
+
+#[cfg(test)]
+#[path = "tests/save.rs"]
+mod tests;
