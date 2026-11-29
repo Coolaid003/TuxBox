@@ -153,6 +153,37 @@ pub fn gamepad(port: usize) -> Option<Pad> {
     })
 }
 
+// GameInputRumbleParams. XInput has no trigger motors, so those two are ignored.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Rumble {
+    pub low_frequency: f32,
+    pub high_frequency: f32,
+    pub left_trigger: f32,
+    pub right_trigger: f32,
+}
+
+// The low-frequency motor is XInput's left one. No parameters stop both motors.
+pub fn vibration(params: Option<&Rumble>) -> XINPUT_VIBRATION {
+    let motor = |v: f32| {
+        if v.is_finite() {
+            (v.clamp(0.0, 1.0) * 65535.0).round() as u16
+        } else {
+            0
+        }
+    };
+    params.map_or_else(XINPUT_VIBRATION::default, |p| XINPUT_VIBRATION {
+        wLeftMotorSpeed: motor(p.low_frequency),
+        wRightMotorSpeed: motor(p.high_frequency),
+    })
+}
+
+pub fn set_rumble(port: usize, params: Option<&Rumble>) {
+    let vibration = vibration(params);
+    // SAFETY: The caller passes a port from 0 through 3 and the state is a valid XINPUT_VIBRATION.
+    unsafe { XInputSetState(port as u32, &vibration) };
+}
+
 #[derive(Default)]
 pub struct DesktopPad {
     // The pointer stays at this position while right-button mouse look is active.
@@ -204,3 +235,7 @@ impl DesktopPad {
         pad
     }
 }
+
+#[cfg(test)]
+#[path = "tests/sample.rs"]
+mod tests;
