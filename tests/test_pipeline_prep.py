@@ -425,3 +425,38 @@ class WarmingTheTitlesCache(unittest.TestCase):
                  patch.object(prep, "_current_translations", return_value=(records, 0, 0, 0, 0)):
                 receipt = prep.warm_recorded_pipelines(Host(), records)
             self.assertTrue(receipt.startswith("d3d12-pso-replay PASS"), receipt)
+
+
+class PipelineHelper(unittest.TestCase):
+    """The build makes the helper; preparation only copies it under a name."""
+
+    def test_the_built_helper_is_copied_under_the_titles_name(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            built = root / "build/pipeline-prep"
+            built.mkdir(parents=True)
+            (built / "pipeline-prep.exe").write_bytes(b"helper")
+            (built / "source").write_text(prep.helper_digest() + "\n", encoding="ascii")
+            with patch.object(prep, "HELPER_BUILD", built):
+                output = prep.helper_binary(root / "work", "AnyTitle.exe", "abc")
+            self.assertEqual(output.name, "AnyTitle.exe")
+            self.assertEqual(output.read_bytes(), b"helper")
+
+    def test_a_missing_helper_names_the_build(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            with patch.object(prep, "HELPER_BUILD", root / "missing"):
+                with self.assertRaises(ValueError) as error:
+                    prep.helper_binary(root / "work", "AnyTitle.exe", "abc")
+            self.assertIn("build.py all", str(error.exception))
+
+    def test_a_helper_built_from_other_sources_is_refused(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            built = root / "build/pipeline-prep"
+            built.mkdir(parents=True)
+            (built / "pipeline-prep.exe").write_bytes(b"helper")
+            (built / "source").write_text("0" * 64 + "\n", encoding="ascii")
+            with patch.object(prep, "HELPER_BUILD", built):
+                with self.assertRaises(ValueError):
+                    prep.helper_binary(root / "work", "AnyTitle.exe", "abc")

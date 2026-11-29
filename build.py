@@ -413,6 +413,16 @@ def main():
             layer = OUTPUT / "frosty-cbv-layer"
             subprocess.run([str(ROOT / "tools/build_frosty_cbv_layer.sh"), str(layer)], check=True)
             print("layer:", layer)
+            # Frosty's pipeline helper. Its name is chosen per title (vkd3d keys a
+            # cache directory by the executable's basename), so the build makes
+            # one binary and preparation copies it under the name it needs.
+            from project_tuxbox.pipeline_prep import HELPER_SOURCES, helper_digest
+            helper = OUTPUT / "pipeline-prep"
+            helper.mkdir(parents=True, exist_ok=True)
+            worker = tools.rust_library("tuxbox-pipeline-prep", target_dir=OUTPUT / "cargo")
+            tools.link(helper / "pipeline-prep.exe", worker, "/entry:wmainCRTStartup", "d3d12.lib", *RUST_STD_LIBS)
+            (helper / "source").write_text(helper_digest() + "\n", encoding="ascii")
+            print("pipeline helper:", helper / "pipeline-prep.exe")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Build failed: {error}\n")
     return 0

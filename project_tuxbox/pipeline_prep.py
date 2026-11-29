@@ -16,6 +16,15 @@ from .shader_prep import ROOT, SOURCE_CACHE
 
 
 HELPER = ROOT / "tools/pipeline-prep"
+# What the build reads to decide the helper is current, and where it leaves it.
+HELPER_SOURCES = (ROOT / "Cargo.toml", ROOT / "Cargo.lock", ROOT / ".cargo/config.toml")
+HELPER_BUILD = ROOT / "build/pipeline-prep"
+
+
+def helper_digest():
+    """A digest of everything the pipeline helper is built from."""
+    inputs = [*HELPER_SOURCES, HELPER / "Cargo.toml", *sorted((HELPER / "src").rglob("*.rs"))]
+    return hashlib.sha256("".join(digest(path) for path in inputs).encode("ascii")).hexdigest()
 COMPUTE_PIPELINES = {("global", 379), ("global", 2227), ("global", 3333), ("global", 2696), ("global", 856),
                      ("material", 37635), ("material", 15458)}
 # These pipeline keys occur in the title's v1.0 cache on the TuxBox provider.
@@ -89,19 +98,29 @@ def still_cached(current, recorded):
 
 
 def helper_binary(work, filename, source_id):
-    from build import RUST_STD_LIBS, Toolchain
+    """The pipeline helper under the name vkd3d keys a cache directory by.
 
-    # vkd3d keys custom cache directories by the Windows executable basename.
+    The build produces one binary; a title needs it under its own executable's
+    name, so it is copied rather than linked here. Linking would put cargo and
+    the Windows linker on a player's machine for preparation to work.
+    """
+    built = HELPER_BUILD / "pipeline-prep.exe"
+    recorded = HELPER_BUILD / "source"
+    try:
+        current = recorded.read_text(encoding="ascii").strip() == helper_digest()
+    except OSError:
+        current = False
+    if not built.is_file() or not current:
+        raise ValueError("the pipeline helper is not built for these sources: run bin/run-build.sh "
+                         "(python build.py all builds it)")
     # The separate helper directory keeps the retail image untouched.
     output = work / source_id / filename
     if not output.is_file():
-        output.parent.mkdir(exist_ok=True)
+        output.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=work) as temp:
-            stage = Path(temp)
-            tools = Toolchain()
-            worker = tools.rust_library("tuxbox-pipeline-prep", target_dir=work / "cargo")
-            tools.link(stage / filename, worker, "/entry:wmainCRTStartup", "d3d12.lib", *RUST_STD_LIBS)
-            os.replace(stage / filename, output)
+            staging = Path(temp) / filename
+            shutil.copyfile(built, staging)
+            os.replace(staging, output)
     return output
 
 
