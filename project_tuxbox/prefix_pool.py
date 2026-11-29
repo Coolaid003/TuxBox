@@ -18,6 +18,45 @@ def moved(env, old, new):
     return {key: value.replace(old, new) for key, value in env.items()}
 
 
+def in_turn(tasks):
+    """One `(host, function)` task calling each of `tasks` in order, in the prefix it is given.
+
+    For checks that need what the one before them left in the prefix. Its
+    result is the list of theirs.
+    """
+    first = tasks[0][0]
+
+    def run(runner):
+        results = []
+        for host, function in tasks:
+            own = copy.copy(host)
+            own.env = moved(host.env, first.env["WINEPREFIX"], runner.env["WINEPREFIX"])
+            results.append(function(own))
+        return results
+    return first, run
+
+
+class Batch:
+    """Tasks waiting to run side by side. A task queued after another runs in turn after it."""
+
+    def __init__(self):
+        self.groups, self.group = [], {}
+
+    def add(self, key, task, after=None):
+        """Queue `task` under `key`, alone or after the task queued under `after`."""
+        group = self.group.get(after) if after is not None else None
+        if group is None:
+            group = []
+            self.groups.append(group)
+        group.append(task)
+        self.group[key] = group
+
+    def run(self, pool):
+        """Run the batch in `pool` and empty it. Each group's results come as a list, in order."""
+        groups, self.groups, self.group = self.groups, [], {}
+        return pool.run(in_turn(group) for group in groups) if groups else []
+
+
 class PrefixPool:
     def __init__(self, directory, jobs):
         self.directory, self.jobs, self.free = Path(directory), jobs, None

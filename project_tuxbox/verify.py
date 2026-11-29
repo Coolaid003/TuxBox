@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 
 from .jobs import check_jobs
-from .prefix_pool import PrefixPool
+from .prefix_pool import Batch, PrefixPool
 from .inspect import digest, export_table, image, launch_target
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,6 +71,33 @@ class LanesShader:
         compile_request(request, self.key, compiler_tools(), self.sources, None)
 
 
+def forget_programs(sources, keys):
+    """Remove these programs' entries from a shader cache, which may hold a title's too."""
+    for key in keys:
+        for path in [*sources.glob(f"{key}.*"), *sources.parent.glob(f"runtime/*/{key}.*")]:
+            path.unlink()
+
+
+@contextmanager
+def worker_session(runner, messages, keys):
+    """The shader worker for one guest, in the prefix `runner` runs it in.
+
+    `keys()` names the programs whose entries go before the guest starts and
+    after it ends, so the worker translates them afresh and leaves the cache as
+    it found it.
+    """
+    from .runtime_shaders import shader_session
+    from .shader_prep import SOURCE_CACHE
+
+    sources = Path(runner.env["WINEPREFIX"]) / SOURCE_CACHE
+    forget_programs(sources, keys())
+    try:
+        with shader_session(sources.parent, runner.env, messages.append):
+            yield
+    finally:
+        forget_programs(sources, keys())
+
+
 def lanes_shader_cache(host, check, gpu_args, pci, memory_symbols, work):
     """Load the Lanes console shader from a prepared cache, then from the runtime worker.
 
@@ -80,8 +107,7 @@ def lanes_shader_cache(host, check, gpu_args, pci, memory_symbols, work):
     """
     from .runtime_shaders import shader_session
 
-    lanes = LanesShader(host)
-    key, root, forget = lanes.key, lanes.root, lanes.forget
+    key = LanesShader(host).key
 
     saved = {name: host.env.get(name) for name in ("TUXBOX_LOG", "WINEDEBUG", "TUXBOX_SHADER_SESSION")}
     host.env.update(TUXBOX_LOG="1", WINEDEBUG="-all,+debugstr")
@@ -91,25 +117,47 @@ def lanes_shader_cache(host, check, gpu_args, pci, memory_symbols, work):
     def expect_loaded(output):
         return None if loaded in output else "the provider did not load the translated shader"
 
-    def launch(name, log_check):
+    def launch(name, log_check, around, after=None):
         return check(name, "lanes/lanes.exe", ["--selftest", "xbox-shader", *gpu_args, "--report"],
                      rf"lanes-selftest PASS pci={pci} scenario=xbox-shader passed=1",
                      providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
                                 "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
-                     config="lanes/MicrosoftGame.config", device_factory="xbox", log_check=log_check)
+                     config="lanes/MicrosoftGame.config", device_factory="xbox", log_check=log_check,
+                     around=around, after=after)
+
+    @contextmanager
+    def prepared(runner):
+        lanes = LanesShader(runner)
+        lanes.prepare(work)
+        try:
+            yield
+        finally:
+            lanes.forget()
+
+    @contextmanager
+    def worker(runner, messages, first):
+        # The first launch compiles into a cache without the shader; the
+        # second, in the same prefix, reuses what it left.
+        lanes = LanesShader(runner)
+        if first:
+            lanes.forget()
+        try:
+            with shader_session(lanes.root, runner.env, messages.append):
+                yield
+        finally:
+            if not first:
+                lanes.forget()
 
     try:
-        lanes.prepare(work)
-        launch("lanes-shader-cache-prepared", expect_loaded)
+        launch("lanes-shader-cache-prepared", expect_loaded, prepared)
 
-        forget()
+        row = None
         for name, compiles in (("lanes-shader-cache-compiled", 1), ("lanes-shader-cache-reused", 0)):
             messages = []
-            with shader_session(root, host.env, messages.append):
-                launch(name, lambda output, messages=messages, compiles=compiles: expect_loaded(output) or (
-                    None if sum(f"Compiled Xbox shader {key}" in line for line in messages) == compiles
-                    else f"expected {compiles} worker compiles, saw: {messages}"))
-        forget()
+            row = launch(name, lambda output, messages=messages, compiles=compiles: expect_loaded(output) or (
+                None if sum(f"Compiled Xbox shader {key}" in line for line in messages) == compiles
+                else f"expected {compiles} worker compiles, saw: {messages}"),
+                lambda runner, messages=messages, first=row is None: worker(runner, messages, first), after=row)
     finally:
         for name, value in saved.items():
             if value is None:
@@ -126,9 +174,9 @@ def lanes_wave_shader(host, check, gpu_args, pci, memory_symbols):
     Both must write the console's results.
     """
     from examples.lanes.shader_fixture import wave_shader
-    from .runtime_shaders import shader_session
 
     lanes = LanesShader(host, wave_shader())
+    keys = {lanes.key, f"{lanes.key}_w32"}
     saved = {name: host.env.get(name) for name in
              ("TUXBOX_LOG", "WINEDEBUG", "TUXBOX_SHADER_SESSION", "TUXBOX_HOST_PROFILE")}
     host.env.update(TUXBOX_LOG="1", WINEDEBUG="-all,+debugstr")
@@ -136,22 +184,20 @@ def lanes_wave_shader(host, check, gpu_args, pci, memory_symbols):
     narrow = f"narrow-wave compute shader loaded, source SHA-256 {lanes.key}"
     try:
         for name, profile in (("lanes-wave-shader-narrow", "wave=32"), ("lanes-wave-shader-host", None)):
-            lanes.forget()
             if profile:
                 host.env["TUXBOX_HOST_PROFILE"] = profile
             else:
                 host.env.pop("TUXBOX_HOST_PROFILE", None)
             messages = []
-            with shader_session(lanes.root, host.env, messages.append):
-                check(name, "lanes/lanes.exe", ["--selftest", "wave64-shader", *gpu_args, "--report"],
-                      rf"lanes-selftest PASS pci={pci} scenario=wave64-shader passed=1",
-                      providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
-                                 "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
-                      config="lanes/MicrosoftGame.config", device_factory="xbox",
-                      log_check=lambda output, forced=profile is not None, messages=messages:
-                          None if not forced or narrow in output
-                          else f"the provider did not load the 32-lane translation, worker said: {messages}")
-        lanes.forget()
+            check(name, "lanes/lanes.exe", ["--selftest", "wave64-shader", *gpu_args, "--report"],
+                  rf"lanes-selftest PASS pci={pci} scenario=wave64-shader passed=1",
+                  providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
+                             "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
+                  config="lanes/MicrosoftGame.config", device_factory="xbox",
+                  log_check=lambda output, forced=profile is not None, messages=messages:
+                      None if not forced or narrow in output
+                      else f"the provider did not load the 32-lane translation, worker said: {messages}",
+                  around=lambda runner, messages=messages: worker_session(runner, messages, lambda: keys))
     finally:
         for name, value in saved.items():
             if value is None:
@@ -162,7 +208,6 @@ def lanes_wave_shader(host, check, gpu_args, pci, memory_symbols):
 
 def lanes_live_wave_shaders(host, check, gpu_args, pci, memory_symbols):
     """Translate Wave32 programs live and verify the provider loads each result."""
-    from .runtime_shaders import shader_session
     from examples.lanes.shader_fixture import lane_shader
     from examples.lanes.wave_alloc_fixture import shader as wave_alloc_shader
 
@@ -177,18 +222,15 @@ def lanes_live_wave_shaders(host, check, gpu_args, pci, memory_symbols):
     try:
         for scenario, data in (("wave-alloc", wave_alloc_shader()), ("mixed-lane", lane_shader())):
             shader = LanesShader(host, data)
-            shader.forget()
-            try:
-                with shader_session(shader.root, host.env, lambda line: None):
-                    check(f"lanes-shader-cache-{scenario}", "lanes/lanes.exe",
-                          ["--selftest", scenario, *gpu_args, "--report"],
-                          rf"lanes-selftest PASS pci={pci} scenario={scenario} passed=1",
-                          providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
-                                     "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
-                          config="lanes/MicrosoftGame.config", device_factory="xbox",
-                          log_check=lambda output, key=shader.key: expect_loaded(output, key))
-            finally:
-                shader.forget()
+            keys = {shader.key, f"{shader.key}_w32"}
+            check(f"lanes-shader-cache-{scenario}", "lanes/lanes.exe",
+                  ["--selftest", scenario, *gpu_args, "--report"],
+                  rf"lanes-selftest PASS pci={pci} scenario={scenario} passed=1",
+                  providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
+                             "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
+                  config="lanes/MicrosoftGame.config", device_factory="xbox",
+                  log_check=lambda output, key=shader.key: expect_loaded(output, key),
+                  around=lambda runner, keys=keys: worker_session(runner, [], lambda: keys))
     finally:
         for name, value in saved.items():
             if value is None:
@@ -454,21 +496,12 @@ def lanes_compute_root(host, check, gpu_args, pci, memory_symbols):
     the root does not declare.
     """
     from examples.lanes.shader_fixture import root_shader
-    from .runtime_shaders import shader_session
-    from .shader_prep import SOURCE_CACHE
 
-    sources = Path(host.env["WINEPREFIX"]) / SOURCE_CACHE
     rootless = {hashlib.sha256(root_shader(offset)).hexdigest() for offset in (0x40, 0xA0)}
     messages = []
 
     def requested(prefix):
         return {match[1] for line in messages if (match := re.match(prefix + r"([0-9a-f]{64})\b", line))}
-
-    def forget(keys):
-        # Only these programs' entries; a prefix may hold a title cache.
-        for key in keys:
-            for path in [*sources.glob(f"{key}.*"), *sources.parent.glob(f"runtime/*/{key}.*")]:
-                path.unlink()
 
     def expect_root_translations(output):
         compiled, refused = requested("Compiled Xbox shader "), requested("Xbox shader ")
@@ -492,15 +525,14 @@ def lanes_compute_root(host, check, gpu_args, pci, memory_symbols):
     host.env.update(TUXBOX_LOG="1", WINEDEBUG="-all,+debugstr", TUXBOX_NULL_PIPELINES="1")
     host.env.pop("TUXBOX_SHADER_SESSION", None)
     try:
-        forget(rootless)
-        with shader_session(sources.parent, host.env, messages.append):
-            check("lanes-compute-root", "lanes/lanes.exe", ["--selftest", "compute-root", *gpu_args, "--report"],
-                  rf"lanes-selftest PASS pci={pci} scenario=compute-root passed=1",
-                  providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
-                             "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
-                  config="lanes/MicrosoftGame.config", device_factory="xbox", log_check=expect_root_translations)
+        check("lanes-compute-root", "lanes/lanes.exe", ["--selftest", "compute-root", *gpu_args, "--report"],
+              rf"lanes-selftest PASS pci={pci} scenario=compute-root passed=1",
+              providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
+                         "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
+              config="lanes/MicrosoftGame.config", device_factory="xbox", log_check=expect_root_translations,
+              around=lambda runner: worker_session(runner, messages, lambda: rootless | requested(
+                  "Compiled Xbox shader ") | requested("Xbox shader ")))
     finally:
-        forget(rootless | requested("Compiled Xbox shader ") | requested("Xbox shader "))
         for name, value in saved.items():
             if value is None:
                 host.env.pop(name, None)
@@ -518,10 +550,7 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
     from functools import partial
     from examples.lanes.shader_fixture import (bindless_compute_shader, bindless_sampler_shader,
                                                bindless_table_store_shader, bindless_texture_store_shader)
-    from .runtime_shaders import shader_session
-    from .shader_prep import SOURCE_CACHE
 
-    sources = Path(host.env["WINEPREFIX"]) / SOURCE_CACHE
     names = ("TUXBOX_LOG", "WINEDEBUG", "TUXBOX_SHADER_SESSION",
              "TUXBOX_DESCRIPTOR_HEAP_LIMIT", "TUXBOX_NULL_PIPELINES")
     saved = {name: host.env.get(name) for name in names}
@@ -541,13 +570,9 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
             host.env.update(TUXBOX_LOG="1", WINEDEBUG="-all,+debugstr",
                             TUXBOX_DESCRIPTOR_HEAP_LIMIT=limit, TUXBOX_NULL_PIPELINES="0")
             host.env.pop("TUXBOX_SHADER_SESSION", None)
-            def keys():
+            def keys(messages=messages):
                 return {m[1] for line in messages if (m := re.match(r"Compiled Xbox shader ([0-9a-f]{64})", line))}
-            def clean(entries):
-                for key in entries:
-                    for path in [*sources.glob(f"{key}.*"), *sources.parent.glob(f"runtime/*/{key}.*")]:
-                        path.unlink()
-            def receipt(output):
+            def receipt(output, keys=keys, original=original):
                 compiled = keys()
                 loaded = set(re.findall(r"prepared compute shader loaded, source SHA-256 ([0-9a-f]{64})", output))
                 if original in compiled or not compiled or loaded != compiled:
@@ -559,17 +584,14 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
                 if "substituted null " in output:
                     return "bindless compute used a stand-in"
                 return None
-            try:
-                clean({original})
-                with shader_session(sources.parent, host.env, messages.append):
-                    check(f"lanes-{scenario}-{kind}", "lanes/lanes.exe",
-                          ["--selftest", scenario, *gpu_args, "--report"],
-                          rf"lanes-selftest PASS pci={pci} scenario={scenario} passed=1",
-                          providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
-                                     "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
-                          config="lanes/MicrosoftGame.config", device_factory="xbox", log_check=receipt)
-            finally:
-                clean({original} | keys())
+            check(f"lanes-{scenario}-{kind}", "lanes/lanes.exe",
+                  ["--selftest", scenario, *gpu_args, "--report"],
+                  rf"lanes-selftest PASS pci={pci} scenario={scenario} passed=1",
+                  providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
+                             "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
+                  config="lanes/MicrosoftGame.config", device_factory="xbox", log_check=receipt,
+                  around=lambda runner, messages=messages, keys=keys, original=original:
+                      worker_session(runner, messages, lambda: {original} | keys()))
     finally:
         for name, value in saved.items():
             if value is None:
@@ -585,21 +607,12 @@ def lanes_large_dispatch(host, check, gpu_args, pci, memory_symbols):
     the game runs, against its root with the group base appended.
     """
     from examples.lanes.shader_fixture import group_shader
-    from .runtime_shaders import shader_session
-    from .shader_prep import SOURCE_CACHE
 
-    sources = Path(host.env["WINEPREFIX"]) / SOURCE_CACHE
     original = hashlib.sha256(group_shader()).hexdigest()
     messages = []
 
     def compiled():
         return {m[1] for line in messages if (m := re.match(r"Compiled Xbox shader ([0-9a-f]{64})", line))}
-
-    def forget(keys):
-        # Only this program's entries; a prefix may hold a title cache.
-        for key in keys:
-            for path in [*sources.glob(f"{key}.*"), *sources.parent.glob(f"runtime/*/{key}.*")]:
-                path.unlink()
 
     def receipt(output):
         if not compiled():
@@ -617,15 +630,13 @@ def lanes_large_dispatch(host, check, gpu_args, pci, memory_symbols):
     host.env.update(TUXBOX_LOG="1", WINEDEBUG="-all,+debugstr", TUXBOX_NULL_PIPELINES="0")
     host.env.pop("TUXBOX_SHADER_SESSION", None)
     try:
-        forget({original})
-        with shader_session(sources.parent, host.env, messages.append):
-            check("lanes-large-dispatch", "lanes/lanes.exe", ["--selftest", "large-dispatch", *gpu_args, "--report"],
-                  rf"lanes-selftest PASS pci={pci} scenario=large-dispatch passed=1",
-                  providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
-                             "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
-                  config="lanes/MicrosoftGame.config", device_factory="xbox", log_check=receipt)
+        check("lanes-large-dispatch", "lanes/lanes.exe", ["--selftest", "large-dispatch", *gpu_args, "--report"],
+              rf"lanes-selftest PASS pci={pci} scenario=large-dispatch passed=1",
+              providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
+                         "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
+              config="lanes/MicrosoftGame.config", device_factory="xbox", log_check=receipt,
+              around=lambda runner: worker_session(runner, messages, lambda: {original} | compiled()))
     finally:
-        forget({original} | compiled())
         for name, value in saved.items():
             if value is None:
                 host.env.pop(name, None)
@@ -640,21 +651,12 @@ def lanes_late_pipeline(host, check, gpu_args, pci, memory_symbols):
     scenario dispatches until the finished compile replaces the stand-in.
     """
     from examples.lanes.shader_fixture import late_shader
-    from .runtime_shaders import shader_session
-    from .shader_prep import SOURCE_CACHE
 
-    sources = Path(host.env["WINEPREFIX"]) / SOURCE_CACHE
     original = hashlib.sha256(late_shader()[0]).hexdigest()
     messages = []
 
     def compiled():
         return {m[1] for line in messages if (m := re.match(r"Compiled Xbox shader ([0-9a-f]{64})", line))}
-
-    def forget(keys):
-        # Only this program's entries; a prefix may hold a title cache.
-        for key in keys:
-            for path in [*sources.glob(f"{key}.*"), *sources.parent.glob(f"runtime/*/{key}.*")]:
-                path.unlink()
 
     def receipt(output):
         if not compiled():
@@ -675,16 +677,14 @@ def lanes_late_pipeline(host, check, gpu_args, pci, memory_symbols):
     host.env.pop("TUXBOX_SHADER_SESSION", None)
     host.env.pop("TUXBOX_NULL_PIPELINES", None)
     try:
-        forget({original})
-        with shader_session(sources.parent, host.env, messages.append):
-            check("lanes-late-pipeline", "lanes/lanes.exe", ["--selftest", "late-pipeline", *gpu_args, "--report"],
-                  rf"lanes-selftest PASS pci={pci} scenario=late-pipeline passed=1",
-                  providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
-                             "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
-                  config="lanes/MicrosoftGame.config", device_factory="xbox", log_check=receipt,
-                  timeout=240)  # the translation, then up to two minutes for the deferred compile
+        check("lanes-late-pipeline", "lanes/lanes.exe", ["--selftest", "late-pipeline", *gpu_args, "--report"],
+              rf"lanes-selftest PASS pci={pci} scenario=late-pipeline passed=1",
+              providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
+                         "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
+              config="lanes/MicrosoftGame.config", device_factory="xbox", log_check=receipt,
+              around=lambda runner: worker_session(runner, messages, lambda: {original} | compiled()),
+              timeout=240)  # the translation, then up to two minutes for the deferred compile
     finally:
-        forget({original} | compiled())
         for name, value in saved.items():
             if value is None:
                 host.env.pop(name, None)
@@ -716,10 +716,7 @@ def lanes_compute_heap_stride(host, check, gpu_args, pci, memory_symbols):
     no translation against the title's root (which does not carry the table).
     """
     from examples.lanes.shader_fixture import heap_stride_compute_shader
-    from .runtime_shaders import shader_session
-    from .shader_prep import SOURCE_CACHE
 
-    sources = Path(host.env["WINEPREFIX"]) / SOURCE_CACHE
     key = hashlib.sha256(heap_stride_compute_shader()).hexdigest()
     messages = []
 
@@ -729,12 +726,6 @@ def lanes_compute_heap_stride(host, check, gpu_args, pci, memory_symbols):
 
     def refused():
         return {match[1] for line in messages if (match := re.match(r"Xbox shader ([0-9a-f]{64}):", line))}
-
-    def forget(keys):
-        # Only this program's entries; a prefix may hold a title cache.
-        for k in keys:
-            for path in [*sources.glob(f"{k}.*"), *sources.parent.glob(f"runtime/*/{k}.*")]:
-                path.unlink()
 
     def expect_strides(output):
         if "substituted null compute pipeline" in output:
@@ -754,17 +745,15 @@ def lanes_compute_heap_stride(host, check, gpu_args, pci, memory_symbols):
                     TUXBOX_NULL_PIPELINES="0", TUXBOX_DESCRIPTOR_HEAP_LIMIT="64")
     host.env.pop("TUXBOX_SHADER_SESSION", None)
     try:
-        forget({key})
-        with shader_session(sources.parent, host.env, messages.append):
-            check("lanes-compute-heap-stride", "lanes/lanes.exe",
-                  ["--selftest", "compute-heap-stride", *gpu_args, "--report"],
-                  rf"lanes-selftest PASS pci={pci} scenario=compute-heap-stride passed=1",
-                  providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
-                             "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
-                  config="lanes/MicrosoftGame.config", device_factory="xbox",
-                  log_check=expect_strides)
+        check("lanes-compute-heap-stride", "lanes/lanes.exe",
+              ["--selftest", "compute-heap-stride", *gpu_args, "--report"],
+              rf"lanes-selftest PASS pci={pci} scenario=compute-heap-stride passed=1",
+              providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
+                         "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
+              config="lanes/MicrosoftGame.config", device_factory="xbox",
+              log_check=expect_strides,
+              around=lambda runner: worker_session(runner, messages, lambda: {key} | compiled() | refused()))
     finally:
-        forget({key} | compiled() | refused())
         for name, value in saved.items():
             if value is None:
                 host.env.pop(name, None)
@@ -775,21 +764,11 @@ def lanes_compute_heap_stride(host, check, gpu_args, pci, memory_symbols):
 def lanes_reflected_compute_root(host, check, gpu_args, pci, memory_symbols, scenario, program, *, slots,
                                  heap_limit=None):
     """Run a scenario whose program must be translated against a root the provider reflects."""
-    from .runtime_shaders import shader_session
-    from .shader_prep import SOURCE_CACHE
-
-    sources = Path(host.env["WINEPREFIX"]) / SOURCE_CACHE
     rootless = {hashlib.sha256(program).hexdigest()}
     messages = []
 
     def requested(prefix):
         return {match[1] for line in messages if (match := re.match(prefix + r"([0-9a-f]{64})\b", line))}
-
-    def forget(keys):
-        # Only these programs' entries; a prefix may hold a title cache.
-        for key in keys:
-            for path in [*sources.glob(f"{key}.*"), *sources.parent.glob(f"runtime/*/{key}.*")]:
-                path.unlink()
 
     def expect_root_translations(output):
         compiled, refused = requested("Compiled Xbox shader "), requested("Xbox shader ")
@@ -810,15 +789,14 @@ def lanes_reflected_compute_root(host, check, gpu_args, pci, memory_symbols, sce
         host.env["TUXBOX_DESCRIPTOR_HEAP_LIMIT"] = heap_limit
     host.env.pop("TUXBOX_SHADER_SESSION", None)
     try:
-        forget(rootless)
-        with shader_session(sources.parent, host.env, messages.append):
-            check(f"lanes-{scenario}", "lanes/lanes.exe", ["--selftest", scenario, *gpu_args, "--report"],
-                  rf"lanes-selftest PASS pci={pci} scenario={scenario} passed=1",
-                  providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
-                             "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
-                  config="lanes/MicrosoftGame.config", device_factory="xbox", log_check=expect_root_translations)
+        check(f"lanes-{scenario}", "lanes/lanes.exe", ["--selftest", scenario, *gpu_args, "--report"],
+              rf"lanes-selftest PASS pci={pci} scenario={scenario} passed=1",
+              providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
+                         "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
+              config="lanes/MicrosoftGame.config", device_factory="xbox", log_check=expect_root_translations,
+              around=lambda runner: worker_session(runner, messages, lambda: rootless | requested(
+                  "Compiled Xbox shader ") | requested("Xbox shader ")))
     finally:
-        forget(rootless | requested("Compiled Xbox shader ") | requested("Xbox shader "))
         for name, value in saved.items():
             if value is None:
                 host.env.pop(name, None)
@@ -869,31 +847,22 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     """
     from examples.lanes.raster_fixture import (heap_stride_pixel, heap_stride_vertex, mesh, mesh_sampler_pixel, pixel,
                                                rootless_sampler_pixel, sampler_pixel, sampler_waterfall_vertex, vertex)
+    from functools import partial
     from examples.lanes.spill_fixture import pixel as spill_pixel
-    from .runtime_shaders import shader_session
-    from .shader_prep import SOURCE_CACHE
 
-    sources = Path(host.env["WINEPREFIX"]) / SOURCE_CACHE
     rootless = {hashlib.sha256(data).hexdigest()
                 for data in (vertex(), pixel(), sampler_pixel(), mesh_sampler_pixel(), rootless_sampler_pixel(),
                              spill_pixel(), heap_stride_vertex(), heap_stride_pixel(), sampler_waterfall_vertex())}
     mesh_key = hashlib.sha256(mesh()).hexdigest()
-    messages = []
 
-    def compiled():
+    def compiled(messages):
         return {line.removeprefix("Compiled Xbox shader ") for line in messages
                 if line.startswith("Compiled Xbox shader ")}
 
-    def refused():
+    def refused(messages):
         return {match[1] for line in messages if (match := re.match(r"Xbox shader ([0-9a-f]{64}):", line))}
 
-    def forget(keys):
-        # Only these programs' entries; a prefix may hold a title cache.
-        for key in keys:
-            for path in [*sources.glob(f"{key}.*"), *sources.parent.glob(f"runtime/*/{key}.*")]:
-                path.unlink()
-
-    def expect_reflected(slots, mesh_pipeline=False):
+    def expect_reflected(messages, slots, mesh_pipeline=False):
         def problem(output):
             if "substituted null " in output:
                 return "the provider substituted a stand-in pipeline"
@@ -905,33 +874,33 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
                 return "the provider did not reflect the two-table root"
             if f"created raster pipeline with {slots} reflected FSSM descriptor slots" not in output:
                 return "the provider did not create the pipeline under the reflected root"
-            if compiled() & (rootless | {mesh_key}):
+            if compiled(messages) & (rootless | {mesh_key}):
                 return f"the worker translated a program without its root: {messages}"
             if mesh_pipeline:
                 # A draw alone could pass with a prebuilt desktop mesh shader.
                 # Require the exact loaded binaries to have been requested from
                 # the Xbox shader worker during this scenario.
-                problem = missing_mesh_worker_receipt(output, compiled())
+                problem = missing_mesh_worker_receipt(output, compiled(messages))
                 if problem:
                     return f"{problem}; {messages}"
             return None
         return problem
 
-    def expect_translated(output):
+    def expect_translated(messages, output):
         # An empty root needs no reflection: only the translation is in question.
         if "substituted null " in output:
             return f"the provider substituted a stand-in pipeline: {messages}"
-        if not compiled():
+        if not compiled(messages):
             return f"the worker translated nothing: {messages}"
         return None
 
-    def expect_strides(output):
-        problem = expect_translated(output)
+    def expect_strides(messages, output):
+        problem = expect_translated(messages, output)
         if problem:
             return problem
         if "bound paged resource descriptor stride table at graphics root slot" not in output:
             return "the draw did not bind the paged stride table"
-        if compiled() & rootless:
+        if compiled(messages) & rootless:
             return f"the worker translated a program without its root: {messages}"
         return None
 
@@ -951,20 +920,18 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
             if scenario == "raster-heap-stride":
                 # The stride table exists only for a paged heap.
                 host.env["TUXBOX_DESCRIPTOR_HEAP_LIMIT"] = "64"
-            forget(rootless | {mesh_key})
-            messages.clear()
-            with shader_session(sources.parent, host.env, messages.append):
-                check(f"lanes-{scenario}", "lanes/lanes.exe", ["--selftest", scenario, *gpu_args, "--report"],
-                      rf"lanes-selftest PASS pci={pci} scenario={scenario} passed=1",
-                      providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
-                                 "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
-                      config="lanes/MicrosoftGame.config", device_factory="xbox",
-                      log_check=expect_strides if scenario == "raster-heap-stride"
-                      else expect_translated if slots is None
-                      else expect_reflected(slots, scenario.startswith("mesh-")))
-            forget(compiled() | refused())
+            messages = []
+            check(f"lanes-{scenario}", "lanes/lanes.exe", ["--selftest", scenario, *gpu_args, "--report"],
+                  rf"lanes-selftest PASS pci={pci} scenario={scenario} passed=1",
+                  providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
+                             "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
+                  config="lanes/MicrosoftGame.config", device_factory="xbox",
+                  log_check=partial(expect_strides, messages) if scenario == "raster-heap-stride"
+                  else partial(expect_translated, messages) if slots is None
+                  else expect_reflected(messages, slots, scenario.startswith("mesh-")),
+                  around=lambda runner, messages=messages: worker_session(
+                      runner, messages, lambda: rootless | {mesh_key} | compiled(messages) | refused(messages)))
     finally:
-        forget(rootless | compiled() | refused() | {mesh_key})
         for name, value in saved.items():
             if value is None:
                 host.env.pop(name, None)
@@ -986,11 +953,11 @@ def verify(host, output, adapter, selected=None, samples=1):
     with tempfile.TemporaryDirectory(prefix="guest-check-", dir=BUILD) as tmp:
         work = Path(tmp)
         # Gates that neither share a cache nor measure time or the screen run
-        # side by side, each worker in a copy of the prefix. Proton only: the
-        # other backends were not measured.
+        # side by side, each worker in a copy of the prefix with a shader cache
+        # of its own. Proton only: the other backends were not measured.
         parallel = host.backend == "proton" and check_jobs() > 1
         prefixes = PrefixPool(work, check_jobs())
-        waiting, side_by_side = [], [parallel]
+        waiting, side_by_side = Batch(), [parallel]
 
         def stage(relative, folder):
             src = BUILD / relative
@@ -1003,7 +970,13 @@ def verify(host, output, adapter, selected=None, samples=1):
             return dest
 
         def check(name, binary, arguments, match, expected_code=0, providers=None, config=None, device_factory=None,
-                  dependencies=(), log_check=None, timeout=None):
+                  dependencies=(), log_check=None, timeout=None, around=None, after=None):
+            """Run a guest gate and return its row.
+
+            `around(runner)` is the context the guest runs in, entered when it
+            runs, such as its shader worker. `after` is the row of a gate whose
+            prefix this one must run in, after it.
+            """
             row = {"gate": name, "passed": False}
             cases.append(row)
             folder = work / str(len(cases))
@@ -1059,22 +1032,25 @@ def verify(host, output, adapter, selected=None, samples=1):
                 shown.append(f"{'PASS' if row['passed'] else 'FAIL'}  {name}")
                 return "\n".join(shown)
 
+            def launch(runner, timeout):
+                with around(runner) if around else nullcontext():
+                    return attempt(runner, timeout)
+
             if side_by_side[0]:
                 # The settings are those in force now; the guest runs later.
                 snapshot = copy.copy(host)
                 snapshot.env = dict(host.env)
                 # Guests starting together take longer to come up.
-                waiting.append((snapshot, lambda runner: attempt(runner, timeout or 30)))
+                waiting.add(id(row), (snapshot, lambda runner: launch(runner, timeout or 30)),
+                            after=None if after is None else id(after))
             else:
-                print(attempt(host, timeout or 15), flush=True)
+                print(launch(host, timeout or 15), flush=True)
             return row
 
         def run_together(enable=False):
             """Run the gates waiting to run side by side; `enable` collects more."""
-            if waiting:
-                for shown in prefixes.run(waiting):
-                    print(shown, flush=True)
-                waiting.clear()
+            for shown in waiting.run(prefixes):
+                print("\n".join(shown), flush=True)
             side_by_side[0] = enable and parallel
 
         def unsampled(name, reason):
@@ -1387,6 +1363,8 @@ def verify(host, output, adapter, selected=None, samples=1):
             finally:
                 if shader:
                     shader.forget()
+        # Each gate below opens its shader worker in the prefix its guest runs in.
+        run_together(enable=True)
         if "lanes-shader-cache" in selected and host.backend == "proton":
             lanes_shader_cache(host, check, gpu_args, pci, memory_symbols, work)
             lanes_wave_shader(host, check, gpu_args, pci, memory_symbols)
@@ -1407,6 +1385,7 @@ def verify(host, output, adapter, selected=None, samples=1):
             lanes_late_pipeline(host, check, gpu_args, pci, memory_symbols)
         if "lanes-compute-heap-stride" in selected and host.backend == "proton":
             lanes_compute_heap_stride(host, check, gpu_args, pci, memory_symbols)
+        run_together()
         if "cpu-benchmark" in selected:
             readings = []
             for _ in range(samples):

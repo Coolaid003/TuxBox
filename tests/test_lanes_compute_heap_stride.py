@@ -90,10 +90,12 @@ class ComputeHeapStrideGateTests(unittest.TestCase):
                     (runtime / f"{k}.unsupported").write_bytes(b"")
                     report(f"Xbox shader {k}: xshader failed (65): {reason}")
 
-            def check(name, binary, arguments, match, log_check=None, **_):
-                seen["name"], seen["arguments"] = name, arguments
-                seen["stale"] = [path.exists() for path in stale]
-                seen["problem"] = log_check
+            def check(name, binary, arguments, match, log_check=None, around=None, **_):
+                # The guest runs with the settings in force when it was queued.
+                with around(SimpleNamespace(env=dict(env))):
+                    seen["name"], seen["arguments"] = name, arguments
+                    seen["stale"] = [path.exists() for path in stale]
+                    seen["problem"] = log_check
                 return {}
 
             with mock.patch("project_tuxbox.runtime_shaders.shader_session", session):
