@@ -77,6 +77,7 @@ pub struct Request {
     pub size: u32,
     pub intermediate_size: u32,
     pub tag: u64,
+    pub name: *const i8,
 }
 
 // The request variant is the largest member of the Xbox error record union.
@@ -104,11 +105,16 @@ const _: () = {
     assert!(core::mem::offset_of!(Request, destination_size) == 24);
     assert!(core::mem::offset_of!(Request, source) == 32);
     assert!(core::mem::offset_of!(Request, tag) == 56);
+    assert!(size_of::<Request>() == 72);
 };
 
-#[interface("62959d11-d45f-4884-a0a3-f7862ea243ae")]
-pub unsafe trait IFactory2: IFactory {
+#[interface("c74c2a5b-1e43-46a5-a224-9116358e1118")]
+pub unsafe trait IFactory1: IFactory {
     fn GetStats(&self, stats: *mut StorageStats);
+}
+
+#[interface("62959d11-d45f-4884-a0a3-f7862ea243ae")]
+pub unsafe trait IFactory2: IFactory1 {
     fn CreateQueue1(
         &self,
         desc: *const QueueDesc1,
@@ -118,8 +124,12 @@ pub unsafe trait IFactory2: IFactory {
 }
 
 #[interface("3c02cb0c-c050-4195-99a1-a1ce94ba33c5")]
-pub unsafe trait IQueue2: IQueue {
+pub unsafe trait IQueue1: IQueue {
     fn EnqueueSetEvent(&self, event: *mut c_void);
+}
+
+#[interface("3af5c948-6297-426c-bffc-8f18959fb87b")]
+pub unsafe trait IQueue2: IQueue1 {
     fn Query1(&self, info: *mut QueueInfo1);
 }
 
