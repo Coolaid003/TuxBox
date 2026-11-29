@@ -9,13 +9,16 @@ import subprocess
 
 # Deliberately fixed labels, never interpolated compiler stderr.
 REFUSALS = (
-    ("wave_divergent", r"wave reduction at 0x[0-9a-f]+ may execute in divergent control flow"),
-    ("wave_prologue", r"wave reduction at 0x[0-9a-f]+: unrecognized DPP reduction prologue"),
-    ("wave_saveexec", r"wave reduction at 0x[0-9a-f]+: prologue does not start with s_nand_saveexec_b64 sX, 0"),
-    ("exec_election", r"unverified EXEC election at 0x[0-9a-f]+: lane is not compared for equality"),
+    # The prologue check names the offset; a total lowered by wave_alloc.rs does not.
+    # `refusal_impact` masks offsets to `0x_` before bucketing, so accept both.
+    ("wave_divergent", r"wave reduction (?:at 0x[0-9a-f_]+ may execute|in divergent control flow)"),
+    ("wave_prologue", r"wave reduction at 0x[0-9a-f_]+: unrecognized DPP reduction prologue"),
+    ("wave_shuffle", r"wave reduction at 0x[0-9a-f_]+: unrecognized DPP reduction shuffle"),
+    ("wave_saveexec", r"wave reduction at 0x[0-9a-f_]+: prologue does not start with s_nand_saveexec_b64 sX, 0"),
+    ("exec_election", r"unverified EXEC election at 0x[0-9a-f_]+: lane is not compared for equality"),
     ("compute_swizzle", r"unsupported compute DS swizzle encoding"),
-    ("readlane_uninitialized", r"v_readlane at 0x[0-9a-f]+: v\d+ lane \d+ read before any v_writelane"),
-    ("scalar_dynamic_offset", r"s_load at 0x[0-9a-f]+: dynamic soffset unsupported"),
+    ("readlane_uninitialized", r"v_readlane at 0x[0-9a-f_]+: v\d+ lane \d+ read before any v_writelane"),
+    ("scalar_dynamic_offset", r"s_load at 0x[0-9a-f_]+: dynamic soffset unsupported"),
     ("wave_other", r"wave reduction\b"),
     ("exec_other", r"unverified EXEC\b"),
     ("scalar_buffer", r"s_buffer_load\b"),
@@ -26,8 +29,8 @@ REFUSALS = (
     ("mubuf", r"MUBUF\b"),
     # Additional fixed labels for former other_refusal cases; existing
     # primary buckets stay stable for comparisons with earlier receipts.
-    ("scalar_code_table_offset", r"s_load at 0x[0-9a-f]+: code-table read with dynamic soffset unsupported"),
-    ("mesh_launch", r"(?:unsupported mesh launch or output configuration|unsupported mesh launch register|missing mesh PSV runtime information)"),
+    ("scalar_code_table_offset", r"s_load at 0x[0-9a-f_]+: code-table read with dynamic soffset unsupported"),
+    ("mesh_launch", r"(?:unsupported mesh launch or output configuration|unsupported mesh launch register|unrecognized mesh launch group or wave/lane register calculation|missing mesh PSV runtime information)"),
     ("mesh_root_layout", r"(?:mesh root signature missing|unrecognized mesh SRV/CBV root-table layout|unverified mesh descriptor|unverified mesh root SRV|mesh root SRV missing)"),
     ("mesh_signature", r"(?:mesh stage requires a full position|unsupported mesh (?:clip-distance|output) signature|mesh primitive attribute exports do not match)"),
     ("mesh_export", r"(?:unsupported (?:packed or masked mesh export|mesh triangle index encoding|mesh primitive attribute export)|missing mesh position export|truncated mesh export sequence|invalid branch in mesh exports)"),
@@ -35,7 +38,7 @@ REFUSALS = (
     ("lds_exchange", r"(?:LDS exchange with unverified branch convergence|single-wave LDS exchange inside a loop|guest LDS and exchange exceed the group shared budget|shared exchange requires the native guest LDS allocation)"),
     ("compute_swizzle_other", r"(?:compute swizzle (?:requires complete blocks|following an early exit|inside a loop)|unsupported compute swizzle mode|backward permute requires a verified wave32 compute layout)"),
     ("wave_width", r"(?:conflicting wave widths for ballot and reduction|wave operation requires complete \d+-lane compute waves|resolve Wave32 requires a compatible wave reduction)"),
-    ("lane_spill", r"(?:lane op at 0x[0-9a-f]+: non-constant lane operand|is used both as a lane spill area and as a vector|v_readlane at 0x[0-9a-f]+: unexpected destination)"),
+    ("lane_spill", r"(?:lane op at 0x[0-9a-f_]+: non-constant lane operand|is used both as a lane spill area and as a vector|v_readlane at 0x[0-9a-f_]+: unexpected destination)"),
     ("heap_atomic", r"atomic through a heap descriptor unsupported"),
     # Heap-indexed IDXEN access, retried with the stride table appended.
     ("heap_stride", r"raw buffer IDXEN needs the console descriptor stride"),

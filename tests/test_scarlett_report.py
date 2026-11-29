@@ -12,14 +12,21 @@ class ScarlettReport(unittest.TestCase):
     def test_live_log_categories(self):
         cases = {
             "wave reduction at 0x35c may execute in divergent control flow": "wave_divergent",
+            "wave reduction in divergent control flow": "wave_divergent",
+            # The ranking tool groups offsets before bucketing.
+            "wave reduction at 0x_ may execute in divergent control flow": "wave_divergent",
+            "wave reduction at 0x_: unrecognized DPP reduction shuffle": "wave_shuffle",
             "unverified EXEC election at 0x58: lane is not compared for equality": "exec_election",
             "wave reduction at 0x1774c: unrecognized DPP reduction prologue": "wave_prologue",
+            "wave reduction at 0x1c: unrecognized DPP reduction shuffle": "wave_shuffle",
             "wave reduction at 0x120: prologue does not start with s_nand_saveexec_b64 sX, 0": "wave_saveexec",
             "unsupported compute DS swizzle encoding": "compute_swizzle",
             "v_readlane at 0x20: v2 lane 32 read before any v_writelane": "readlane_uninitialized",
             "s_load at 0xec: dynamic soffset unsupported": "scalar_dynamic_offset",
             "mimg at 0x2d4: s12 not a sampler descriptor (Some(InlineWord(12470))) words [0x30b6, 0x0, 0x0, 0x0]": "sampler",
             "raw buffer IDXEN needs the console descriptor stride [buffer_load_dword @ 0x40c]": "heap_stride",
+            "unrecognized mesh launch group or wave/lane register calculation": "mesh_launch",
+            "wave operation requires complete 32-lane compute waves": "wave_width",
         }
         for reason, expected in cases.items():
             with self.subTest(reason=reason):

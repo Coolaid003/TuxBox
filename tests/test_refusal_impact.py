@@ -66,6 +66,29 @@ class RefusalImpact(unittest.TestCase):
             self.assertIn("mesh_root_layout", expected)
             self.assertIn("mesh_launch", expected)
 
+    def test_divergent_reductions_and_mesh_launch_rank_in_their_buckets(self):
+        # Both wordings of the divergent-reduction refusal belong to one cause,
+        # and the mesh launch calculation is its own cause rather than
+        # other_refusal.
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_cache(
+                root,
+                "5\tstand-in\tslot62\tPS.refused=wave reduction in divergent control flow\n"
+                "4\tstand-in\tslot62\tPS.refused=wave reduction at 0x35c may execute in divergent control flow\n"
+                "3\tstand-in\tslot62\tMS.refused=unrecognized mesh launch group or wave/lane register calculation\n",
+                {},
+            )
+            output = StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(main([str(root)]), 0)
+            text = output.getvalue()
+            counts = {bucket: line.split()[0] for line in text.splitlines()
+                      for bucket in ("wave_divergent", "mesh_launch") if f" {bucket} " in line}
+            self.assertEqual(counts, {"wave_divergent": "9", "mesh_launch": "3"})
+            self.assertIn("wave reduction in divergent control flow", text)
+            self.assertNotIn("wave_other", text)
+
     def test_non_refusal_reasons_are_excluded_from_actionable(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
