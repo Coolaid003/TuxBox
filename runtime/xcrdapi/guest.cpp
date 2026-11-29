@@ -110,7 +110,7 @@ static_assert(sizeof(Request) == 72 && offsetof(Request, capacity) == 24 &&
               offsetof(Request, offset) == 40 && offsetof(Request, tag) == 56 &&
               offsetof(Request, name) == 64);
 
-// Every XCrd* entry point the GDK 26100 runtime binaries import, plus the
+// Every XCrd* entry point the 26100 runtime binaries import, plus the
 // mapped-control-page lookup xmem.dll imports. The loader needs them all
 // before DllMain runs; this checks the built provider, not the .def.
 // ponytail: the list repeats xcrdapi.def and the test fixture. The

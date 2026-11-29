@@ -1,4 +1,4 @@
-"""XCRDAPI must export every symbol the GDK 26100 retail binaries import from it.
+"""XCRDAPI must export every symbol the 26100 retail binaries import from it.
 
 `xgameruntime.dll` imports 20 `XCrd*` entry points and `xmem.dll` imports
 `DStorageGetMappedControlPage`. A Windows loader resolves the whole import
@@ -6,11 +6,11 @@ table before `DllMain`, so one missing name stops either DLL from loading at
 all. The expected names are pinned in `fixtures/xcrdapi-26100-imports.json`
 together with the SHA-256 of the retail binaries they were read from.
 
-Set `TUXBOX_GDK_26100` to a GDK 261000 installation to re-read the retail
-binaries and check the pinned hashes and import counts against them. Without it,
-and a Windows compiler for the layout translation unit, those live checks skip
-and the pinned interface facts are what is enforced. The GDK files themselves
-stay out of the repository: only hashes, counts and IIDs are recorded.
+Set `XGDK_ROOT` to a local console reference to re-read the retail binaries
+and check the pinned hashes and import counts against them. Without it, and a
+Windows compiler for the layout translation unit, those live checks skip and the
+pinned interface facts are what is enforced. The reference material itself stays
+out of the repository: only hashes, counts and IIDs are recorded.
 """
 import hashlib
 import json
@@ -29,9 +29,9 @@ LAYOUT = ROOT / "runtime/xcrdapi/layout_check.cpp"
 FIXTURE = ROOT / "tests/fixtures/xcrdapi-26100-imports.json"
 BUILT = ROOT / "build/xcrdapi/xcrdapi.dll"
 
-# The GDK 26100 runtime surface TuxBox implements. These are interface names,
-# not a dump of a retail binary: the full import lists are read from a local
-# GDK installation when TUXBOX_GDK_26100 is set.
+# The 26100 runtime surface TuxBox implements. These are interface names, not a
+# dump of a retail binary: the full import lists are read from a local console
+# reference when XGDK_ROOT is set.
 REQUIRED = {
     "DStorageGetFactory",
     "DStorageGetMappedControlPage",
@@ -105,10 +105,10 @@ def read_export_table(executable, binary):
     return {m.group(1) for m in re.finditer(r"^\s*Name: (.+)$", output, re.MULTILINE)}
 
 
-def gdk_26100():
-    root = os.environ.get("TUXBOX_GDK_26100")
+def reference_root():
+    root = os.environ.get("XGDK_ROOT")
     if not root:
-        raise unittest.SkipTest("set TUXBOX_GDK_26100 to a GDK 261000 directory to check the 26100 headers")
+        raise unittest.SkipTest("set XGDK_ROOT to a local console reference to check the 26100 layout")
     return Path(root)
 
 
@@ -119,7 +119,7 @@ class XcrdapiRetailImportTests(unittest.TestCase):
         self.assertEqual(missing, [], f"XCRDAPI.dll does not export {missing}")
 
     def test_fixture_still_matches_the_retail_binaries(self):
-        root = gdk_26100()
+        root = reference_root()
         executable = require_llvm()
         for entry in fixture_imports()["binaries"]:
             binary = root / entry["path"]
@@ -157,7 +157,7 @@ class XcrdapiInterfaceTests(unittest.TestCase):
                              f"{trait} does not carry the 26100 {interface} IID {iid}")
 
     def test_fixture_iids_match_the_26100_header(self):
-        header = gdk_26100() / "xbox/include/gen9/dstorage_xs.h"
+        header = reference_root() / "xbox/include/gen9/dstorage_xs.h"
         declared = dict(re.findall(r'DECLARE_INTERFACE_IID_\((\w+), \w+, "([0-9a-f-]+)"\)',
                                    header.read_text(encoding="utf-8")))
         for interface, iid in fixture_imports()["interfaces"].items():
@@ -166,7 +166,7 @@ class XcrdapiInterfaceTests(unittest.TestCase):
             self.assertEqual(declared.get(interface), iid, f"{interface} differs from the 26100 header")
 
     def test_request_layout_compiles_against_the_26100_header(self):
-        root = gdk_26100()
+        root = reference_root()
         try:
             import build
             tools = build.Toolchain()

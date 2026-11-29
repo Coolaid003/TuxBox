@@ -1,5 +1,5 @@
 {
-  "scope": "XCRDAPI export surface for the GDK 26100 runtime DLLs, and the DirectStorage X1/X2 interfaces and 72-byte DSTORAGE_REQUEST.",
+  "scope": "XCRDAPI export surface for the 26100 runtime DLLs, and the DirectStorage X1/X2 interfaces and 72-byte DSTORAGE_REQUEST.",
   "source": "runtime/xcrdapi",
   "host_kernel": "7.3.3-200.fc44.x86_64",
   "provider_sha256": "b37a690a74ed6c40ea4aca5d16554d6daaaebddcaeb047ae4a98c5d7295d5ce2",
@@ -30,13 +30,13 @@
   },
   "retail_import_sources": [
     {
-      "binary": "GDK 26100 GXDK/gameKit/symbols/xgameruntime.dll",
+      "binary": "26100 GXDK/gameKit/symbols/xgameruntime.dll",
       "sha256": "200fdae818df7835f623c6cb08bfd3c49fd4ce281b64a50a51d9408d8f0e4274",
       "module": "XCRDAPI.dll",
       "symbols": 20
     },
     {
-      "binary": "GDK 26100 GXDK/gameKit/symbols/xmem.dll",
+      "binary": "26100 GXDK/gameKit/symbols/xmem.dll",
       "sha256": "4933df1b9e37a68e95b581384a9aaa9b4c2a7eabf808934f9b7f18d1c10e8efc",
       "module": "XCRDAPI.dll",
       "symbols": 1
@@ -49,12 +49,12 @@
     "IDStorageQueueX2": "3af5c948-6297-426c-bffc-8f18959fb87b"
   },
   "request_layout": {
-    "source": "GDK 26100 xbox/include/gen9/dstorage_xs.h DSTORAGE_REQUEST",
+    "source": "26100 xbox/include/gen9/dstorage_xs.h DSTORAGE_REQUEST",
     "size": 72,
     "name_offset": 64
   },
   "signature_evidence": {
-    "method": "Read from the retail binaries' call sites: the arguments and result handling at each import call. The GDK binaries stay out of this repository.",
+    "method": "Read from the retail binaries' call sites: the arguments and result handling at each import call. The reference binaries stay out of this repository.",
     "calls": [
       {
         "symbol": "XCrdUnmount",
@@ -164,13 +164,13 @@
     ]
   },
   "checks": [
-    "python -m unittest tests.test_xcrdapi_abi: the export table covers all 21 GDK 26100 imports, the fixture matches the pinned retail binaries and their import tables, the four IIDs match the 26100 header, and layout_check.cpp compiles against that header",
+    "python -m unittest tests.test_xcrdapi_abi: the export table covers all 21 26100 imports, the fixture matches the pinned retail binaries and their import tables, the four IIDs match the 26100 header, and layout_check.cpp compiles against that header",
     "python build.py xcrdapi and python build.py xmem",
     "python tuxbox.py verify --only xcrdapi --backend wine: factory and queue answer the X1/X2 IIDs, CreateQueue and CreateQueue1 accept the X2 IID, Query1 reports the queue, GetProcAddress finds all 21 exports, and the existing read/decode suite still passes (receipt xcrd=21)",
     "python tuxbox.py check --no-gpu: all code checks passed"
   ],
   "undetermined": [
-    "No XCrd* prototype ships in the GDK. The exported signatures are the register shapes at the 26100 xgameruntime.dll call sites; XCrdCloseAdapter and XCrdFreeDevicePathBuffer are also pinned by demangled PDB names as long(void*).",
+    "No XCrd* prototype ships in the console reference. The exported signatures are the register shapes at the 26100 xgameruntime.dll call sites; XCrdCloseAdapter and XCrdFreeDevicePathBuffer are also pinned by demangled PDB names as long(void*).",
     "XCrdIsInternalStorageDevice and XCrdHasInternalDeviceId are tested as booleans (testl/jne, testl/cmovne), not HRESULTs. TuxBox exposes no XCRD device, so both return FALSE.",
     "XCrdBuildPath, XCrdMount, XCrdMountContentType, XCrdQueryDevicePath and XCrdParsePath return E_NOTIMPL and clear their output pointer; callers take their existing logged failure path.",
     "XCrdQueryXvdInformation, XCrdQueryCrdInformation, XCrdQueryWriteStats and the four XCrdStreaming* queries return E_NOTIMPL. Their output record layouts are not described by any shipped header and are left untouched.",

@@ -1,4 +1,4 @@
-//! Retail XCRDAPI entry points that the GDK 26100 runtime DLLs import.
+//! Retail XCRDAPI entry points that the 26100 runtime DLLs import.
 //!
 //! `xgameruntime.dll` imports 20 `XCrd*` functions for XVD mount, device and
 //! streaming-region bookkeeping, and `xmem.dll` imports
@@ -8,7 +8,7 @@
 //!
 //! The signatures below are inferred from the registers set at each import's
 //! call sites in the 26100 `xgameruntime.dll`, not from header declarations:
-//! no `XCrd*` prototype ships in the GDK. `XCrdCloseAdapter` and
+//! no `XCrd*` prototype ships in the console reference. `XCrdCloseAdapter` and
 //! `XCrdFreeDevicePathBuffer` are also pinned by their demangled names in
 //! `xgameruntime.pdb` (`long XCrdCloseAdapter(void*)` and
 //! `long XCrdFreeDevicePathBuffer(void*)`). The call-site addresses and the

@@ -1,8 +1,8 @@
-// Compile-time check of the Windows ABI against the GDK 26100 header.
+// Compile-time check of the Windows ABI against the 26100 header.
 //
-// Build with the GDK 26100 include directories:
+// Build with the 26100 include directories:
 //   clang-cl --target=x86_64-pc-windows-msvc /c /std:c++17 \
-//     -imsvc<gdk>/xbox/include/gen9 -imsvc<gdk>/xbox/include ... layout_check.cpp
+//     -imsvc<root>/xbox/include/gen9 -imsvc<root>/xbox/include ... layout_check.cpp
 //
 // The same values are asserted in `src/abi.rs`; this file proves that the
 // numbers there are the ones the 26100 header lays out, not a local guess.
