@@ -78,6 +78,9 @@ fn lookup(handle: Handle) -> Option<Arc<Queue>> {
     lock(&HANDLES).queues.get(&handle).cloned()
 }
 
+/// # Safety
+///
+/// `out` must be null or writable for one `Handle`.
 unsafe fn publish(out: *mut Handle, queue: Arc<Queue>) -> i32 {
     if out.is_null() {
         return POINTER;
@@ -88,6 +91,7 @@ unsafe fn publish(out: *mut Handle, queue: Arc<Queue>) -> i32 {
     };
     registry.last = id;
     registry.queues.insert(id, queue);
+    // SAFETY: `out` was checked non-null and is writable for one `Handle` (`# Safety`).
     unsafe {
         out.write(id);
     }
@@ -157,6 +161,8 @@ impl Queue {
             Run::Job(mut job, canceled) => {
                 // Ownership transfers to `job.callback`; do not run `cleanup` on drop.
                 job.cleanup = None;
+                // SAFETY: whoever submitted the job promised `callback` may be called once with `context` on
+                // a queue thread (`submit_delayed` and `submit_port`), and a dequeued job runs once.
                 unsafe {
                     (job.callback)(job.context as *mut c_void, canceled);
                 }
@@ -165,6 +171,8 @@ impl Queue {
                 self.settle(&mut s);
             }
             Run::Final(cb, ctx) => {
+                // SAFETY: `terminate`'s caller promised `cb` may be called once with `ctx` on a queue thread,
+                // and the final callback runs once (`Ending::FinalCallback`).
                 unsafe {
                     cb(ctx as *mut c_void);
                 }
@@ -232,6 +240,9 @@ impl Queue {
     }
 }
 
+/// # Safety
+///
+/// The slot contract (`services` module docs).
 pub(super) unsafe extern "system" fn create(
     _: &Object,
     work: u32,
@@ -241,14 +252,19 @@ pub(super) unsafe extern "system" fn create(
     if out.is_null() {
         return POINTER;
     }
+    // SAFETY: `out` was checked non-null and is writable for one `Handle` (the slot contract).
     unsafe {
         out.write(0);
     }
     if work > IMMEDIATE || completion > IMMEDIATE {
         return INVALID;
     }
+    // SAFETY: `out` is non-null and writable (the slot contract), as `publish` requires.
     unsafe { publish(out, Queue::new([work, completion])) }
 }
+/// # Safety
+///
+/// The slot contract (`services` module docs).
 pub(super) unsafe extern "system" fn duplicate(
     _: &Object,
     handle: Handle,
@@ -257,15 +273,21 @@ pub(super) unsafe extern "system" fn duplicate(
     if out.is_null() {
         return POINTER;
     }
+    // SAFETY: `out` was checked non-null and is writable for one `Handle` (the slot contract).
     unsafe {
         out.write(0);
     }
     let Some(q) = lookup(handle) else {
         return INVALID;
     };
+    // SAFETY: `out` is non-null and writable (the slot contract), as `publish` requires.
     unsafe { publish(out, q) }
 }
+/// # Safety
+///
+/// The slot contract (`services` module docs).
 pub(super) unsafe extern "system" fn process_queue(_: &Object, out: *mut Handle) -> bool {
+    // SAFETY: `out` is null or writable for one `Handle` (the slot contract), as `publish` requires.
     unsafe { publish(out, Arc::clone(&PROCESS_QUEUE)) == OK }
 }
 pub(super) extern "system" fn close(_: &Object, handle: Handle) {
@@ -287,16 +309,26 @@ pub(super) extern "system" fn dispatch(
         (timeout != INFINITE).then(|| Instant::now() + Duration::from_millis(timeout.into()));
     q.drive(port as usize, deadline, false)
 }
-pub(super) extern "system" fn submit(
+/// # Safety
+///
+/// The slot contract (`services` module docs): `callback` must be safe to call once with `context` on a queue
+/// thread until the queue ends.
+pub(super) unsafe extern "system" fn submit(
     this: &Object,
     handle: Handle,
     port: u32,
     context: *mut c_void,
     callback: Option<Callback>,
 ) -> i32 {
-    submit_delayed(this, handle, port, 0, context, callback)
+    // SAFETY: the caller's promise for `callback` and `context` (`# Safety`) is the one
+    // `submit_delayed` needs.
+    unsafe { submit_delayed(this, handle, port, 0, context, callback) }
 }
-pub(super) extern "system" fn submit_delayed(
+/// # Safety
+///
+/// The slot contract (`services` module docs): `callback` must be safe to call once with `context` on a queue
+/// thread until the queue ends.
+pub(super) unsafe extern "system" fn submit_delayed(
     _: &Object,
     handle: Handle,
     port: u32,
@@ -336,7 +368,11 @@ pub(super) extern "system" fn submit_delayed(
     }
     OK
 }
-pub(super) extern "system" fn terminate(
+/// # Safety
+///
+/// The slot contract (`services` module docs): `callback` must be safe to call once with `context` on a queue
+/// thread until the queue ends.
+pub(super) unsafe extern "system" fn terminate(
     _: &Object,
     handle: Handle,
     wait: bool,
@@ -369,11 +405,20 @@ pub(super) extern "system" fn terminate(
 
 /// Run `callback(context, false)` on the completion port of a queue handle,
 /// or of the process queue for a null handle (XAsyncBlock semantics).
+///
+/// # Safety
+///
+/// As `submit_port`, without a `cleanup`.
 pub(super) unsafe fn submit_completion(handle: Handle, context: *mut c_void, callback: Callback) -> i32 {
+    // SAFETY: the caller's promise for `callback` and `context` (`# Safety`) is the one `submit_port` needs.
     unsafe { submit_port(handle, 1, context, callback, Duration::ZERO, None) }
 }
 
 /// As `submit_completion`, due after `delay`.
+///
+/// # Safety
+///
+/// As `submit_port`.
 pub(super) unsafe fn submit_completion_after(
     handle: Handle,
     context: *mut c_void,
@@ -381,10 +426,17 @@ pub(super) unsafe fn submit_completion_after(
     delay: Duration,
     cleanup: Option<unsafe fn(usize)>,
 ) -> i32 {
+    // SAFETY: the caller's promise for `callback`, `context` and `cleanup` (`# Safety`) is the one
+    // `submit_port` needs.
     unsafe { submit_port(handle, 1, context, callback, delay, cleanup) }
 }
 
 /// Queue `callback(context, false)` on port 0 (work) or 1 (completion).
+///
+/// # Safety
+///
+/// `callback` must be safe to call once with `context` on a queue thread until the queue ends. If the job is
+/// dropped unrun, `cleanup`, when given, is called with `context` instead and must be safe to call then.
 pub(super) unsafe fn submit_port(
     handle: Handle,
     port: usize,
@@ -425,6 +477,10 @@ static PORTS: LazyLock<Mutex<HashMap<usize, (Weak<Queue>, u32)>>> = LazyLock::ne
 static NEXT_PORT_ID: AtomicUsize = AtomicUsize::new(0x5000_0000);
 
 /// XTaskQueueGetPort (threading slot 14).
+///
+/// # Safety
+///
+/// The slot contract (`services` module docs).
 pub(super) unsafe extern "system" fn get_port(_: &Object, handle: Handle, port: u32, out: *mut usize) -> i32 {
     if out.is_null() {
         return POINTER;
@@ -435,15 +491,21 @@ pub(super) unsafe extern "system" fn get_port(_: &Object, handle: Handle, port: 
     ports.retain(|_, (weak, _)| weak.strong_count() > 0);
     let id = NEXT_PORT_ID.fetch_add(2, Ordering::Relaxed) + port as usize;
     ports.insert(id, (Arc::downgrade(&q), port));
+    // SAFETY: `out` was checked non-null and is writable for one `usize` (the slot contract).
     unsafe { out.write(id) };
     OK
 }
 
 /// XTaskQueueCreateComposite (threading slot 13).
+///
+/// # Safety
+///
+/// The slot contract (`services` module docs).
 pub(super) unsafe extern "system" fn create_composite(_: &Object, work: usize, completion: usize, out: *mut Handle) -> i32 {
     if out.is_null() {
         return POINTER;
     }
+    // SAFETY: `out` was checked non-null and is writable for one `Handle` (the slot contract).
     unsafe { out.write(0) };
     let mut ports = lock(&PORTS);
     ports.retain(|_, (weak, _)| weak.strong_count() > 0);
@@ -457,5 +519,6 @@ pub(super) unsafe extern "system" fn create_composite(_: &Object, work: usize, c
         super::report(format_args!("composite queue from ports of two queues uses the work queue for both"));
     }
     drop(ports);
+    // SAFETY: `out` is non-null and writable (the slot contract), as `publish` requires.
     unsafe { publish(out, work_queue) }
 }

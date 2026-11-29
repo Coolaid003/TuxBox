@@ -35,6 +35,8 @@ fn mount(letter: u8, path: &str, replace: bool) -> io::Result<()> {
     // replace it, only attach on a confirmed missing device and leave existing
     // drive-directory aliases alone.
     if !replace {
+        // SAFETY: `device` is a NUL-terminated name and `name` a local buffer of the length passed;
+        // `GetLastError` only reads this thread's error code.
         unsafe {
             if QueryDosDeviceW(device.as_ptr(), name.as_mut_ptr(), name.len() as u32) != 0
                 || GetLastError() != ERROR_FILE_NOT_FOUND
@@ -68,6 +70,8 @@ fn mount(letter: u8, path: &str, replace: bool) -> io::Result<()> {
     const IOCTL_MOUNTMGR_DEFINE_UNIX_DRIVE: u32 = 0x006d_c080;
     // The input contains its terminating NUL and every offset is relative to its header.
     let mut returned = 0;
+    // SAFETY: the input is `drive`, whose first `drive.size` bytes are the header and the NUL-terminated path
+    // (`path.len() < 4096`, so they fit); there is no output buffer, and `returned` is a local.
     let ok = unsafe {
         DeviceIoControl(
             manager.as_raw_handle(),
@@ -88,8 +92,10 @@ fn mount(letter: u8, path: &str, replace: bool) -> io::Result<()> {
 }
 
 pub(super) fn attach() {
+    // SAFETY: a NUL-terminated literal; the handle is only checked and passed back to `GetProcAddress`.
     let ntdll = unsafe { GetModuleHandleW(w!("ntdll.dll")) };
     if ntdll.is_null()
+        // SAFETY: `ntdll` is a loaded module (non-null here), and the name is a NUL-terminated literal.
         || unsafe { GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()) }.is_none()
     {
         return;
@@ -106,6 +112,7 @@ pub(super) fn attach() {
         };
         if let Err(error) = mount(letter, &path, replace) {
             let message = format!("TuxBox xgameruntime: could not attach {}: ({error})\n\0", char::from(letter));
+            // SAFETY: `message` ends in a NUL (formatted above) and outlives the call.
             unsafe { OutputDebugStringA(message.as_ptr()) };
         }
     }

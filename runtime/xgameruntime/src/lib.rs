@@ -1,5 +1,13 @@
 //! Xbox Game Runtime entry points used by the statically linked console wrappers.
 //! The queue vtable is mapped in evidence/matrix-awakens/runtime-wrappers.csv.
+//!
+//! # Calling contract
+//!
+//! The wrappers call the exports with the arguments the GDK documents, and the
+//! methods of every class table under the slot contract in the `services`
+//! module docs.
+// Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 mod analytics;
 mod probe;
 mod queue;
@@ -42,6 +50,7 @@ extern "system" fn InitializeApiImplEx(_build: u32, _revision: u32, _flags: u64)
     static STORAGE: std::sync::Once = std::sync::Once::new();
     STORAGE.call_once(title_temp::attach);
     if INITIALIZATIONS.fetch_add(1, Ordering::AcqRel) == 0 {
+        // SAFETY: a NUL-terminated literal that outlives the call.
         unsafe { OutputDebugStringA(c"TuxBox xgameruntime: initialized\n".as_ptr().cast()) };
     }
     OK
@@ -52,14 +61,22 @@ extern "system" fn UninitializeApiImpl() {
     let _ = INITIALIZATIONS.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
 }
 
+/// # Safety
+///
+/// `message` must be null or a NUL-terminated string.
 #[unsafe(no_mangle)]
 unsafe extern "system" fn XErrorReport(_error: i32, message: *const c_char) {
     if !message.is_null() {
-        // The runtime's error message is a borrowed, NUL-terminated ANSI string.
+        // SAFETY: the runtime's error message is a borrowed, NUL-terminated ANSI
+        // string (`# Safety`), non-null here.
         unsafe { OutputDebugStringA(message.cast()) };
     }
 }
 
+/// # Safety
+///
+/// `class` and `iid` must each be null or point to a GUID, and `out` must be null or writable for one
+/// pointer.
 #[unsafe(no_mangle)]
 unsafe extern "system" fn QueryApiImpl(
     class: *const GUID,
@@ -69,9 +86,11 @@ unsafe extern "system" fn QueryApiImpl(
     if out.is_null() {
         return POINTER;
     }
+    // SAFETY: `out` was checked non-null and is writable for one pointer (`# Safety`).
     unsafe {
         out.write(ptr::null_mut());
     }
+    // SAFETY: `class` and `iid` are each null or a GUID (`# Safety`), and `as_ref` maps null to `None`.
     let (Some(class), Some(iid)) = (unsafe { class.as_ref() }, unsafe { iid.as_ref() }) else {
         return INVALID;
     };
@@ -79,6 +98,8 @@ unsafe extern "system" fn QueryApiImpl(
         return NOT_INITIALIZED;
     }
     if same(class, &SYSTEM) {
+        // SAFETY: `iid` is a GUID reference, and `out` non-null and writable (`# Safety`), as `query`'s slot
+        // contract asks.
         return unsafe { query(&SYSTEM_OBJECT, iid, out) };
     }
     if !same(class, &THREADING) {
@@ -90,7 +111,10 @@ unsafe extern "system" fn QueryApiImpl(
             // report() dedups, so each served class is logged once.
             report(format_args!("serving {} (interface {})", probe::CLASSES[index].1, guid_text(iid)));
             let object = &probe::OBJECTS[index];
+            // SAFETY: every probe object is a `ProbeObject`, which shares `Object`'s `repr(C)` layout with a
+            // wider table (`probe::SLOTS` >= 32 slots), and lives as long as the DLL.
             add_ref(unsafe { &*ptr::from_ref(object).cast::<Object>() });
+            // SAFETY: `out` was checked non-null and is writable for one pointer (`# Safety`).
             unsafe { out.write(ptr::from_ref(object).cast_mut().cast()) };
             return OK;
         }
@@ -109,6 +133,8 @@ unsafe extern "system" fn QueryApiImpl(
         }
         return NO_INTERFACE;
     }
+    // SAFETY: `iid` is a GUID reference, and `out` non-null and writable (`# Safety`), as `query`'s slot
+    // contract asks.
     unsafe { query(&THREAD_OBJECT, iid, out) }
 }
 
@@ -116,6 +142,7 @@ unsafe extern "system" fn QueryApiImpl(
 #[repr(transparent)]
 #[derive(Clone, Copy)]
 struct Slot(*const ());
+// SAFETY: a `Slot` is an immutable function address; sharing one across threads only lets them read it.
 unsafe impl Sync for Slot {}
 macro_rules! slot {
     ($func:path) => {
@@ -130,11 +157,15 @@ struct ProbeObject {
     references: AtomicU32,
 }
 
+/// # Safety
+///
+/// The slot contract (`services` module docs).
 unsafe extern "system" fn query_probe(this: &Object, _iid: *const GUID, out: *mut *mut c_void) -> i32 {
     if out.is_null() {
         return POINTER;
     }
     add_ref(this);
+    // SAFETY: `out` was checked non-null and is writable for one pointer (the slot contract).
     unsafe { out.write(ptr::from_ref(this).cast_mut().cast()) };
     OK
 }
@@ -145,13 +176,18 @@ struct Object {
     references: AtomicU32,
 }
 
+/// # Safety
+///
+/// The slot contract (`services` module docs).
 unsafe extern "system" fn query(this: &Object, iid: *const GUID, out: *mut *mut c_void) -> i32 {
     if out.is_null() {
         return POINTER;
     }
+    // SAFETY: `out` was checked non-null and is writable for one pointer (the slot contract).
     unsafe {
         out.write(ptr::null_mut());
     }
+    // SAFETY: `iid` is null or a GUID (the slot contract), and `as_ref` maps null to `None`.
     let Some(iid) = (unsafe { iid.as_ref() }) else {
         return INVALID;
     };
@@ -164,6 +200,7 @@ unsafe extern "system" fn query(this: &Object, iid: *const GUID, out: *mut *mut 
         return NO_INTERFACE;
     }
     add_ref(this);
+    // SAFETY: `out` was checked non-null and is writable for one pointer (the slot contract).
     unsafe {
         out.write(ptr::from_ref(this).cast_mut().cast());
     }
@@ -213,6 +250,7 @@ fn report(text: std::fmt::Arguments<'_>) {
     seen.push(line.clone());
     drop(seen);
     let message = format!("{line}\n\0");
+    // SAFETY: `message` ends in a NUL (formatted above) and outlives the call.
     unsafe { OutputDebugStringA(message.as_ptr()) };
 }
 extern "system" fn idle_thread(_: &Object) {} // No guest thread is designated time-sensitive.
@@ -244,6 +282,9 @@ static THREAD_OBJECT: Object = Object {
 };
 
 // XSystemGetXboxLiveSandboxId on a host without a provisioned Xbox Live sandbox.
+/// # Safety
+///
+/// The slot contract (`services` module docs).
 unsafe extern "system" fn sandbox_id(
     _: &Object,
     size: usize,
@@ -258,11 +299,15 @@ unsafe extern "system" fn sandbox_id(
     if buffer.is_null() {
         return INVALID;
     }
+    // SAFETY: `buffer` is non-null and holds `size >= CAPACITY` writable bytes (the slot contract); `ID` is a
+    // shorter static the title's buffer cannot overlap.
     unsafe {
         ptr::write_bytes(buffer, 0, CAPACITY);
         ptr::copy_nonoverlapping(ID.as_ptr(), buffer, ID.len());
     }
     if !used.is_null() {
+        // SAFETY: `used` is non-null and writable (the slot contract); the GDK does not promise alignment,
+        // hence the unaligned write.
         unsafe {
             used.write_unaligned(ID.len());
         }

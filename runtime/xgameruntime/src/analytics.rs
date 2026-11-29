@@ -53,17 +53,27 @@ const _: () = assert!(size_of::<Version>() == 8 && size_of::<Info>() == 144);
 /// Slot 3: `XSystemAnalyticsInfo XSystemGetAnalyticsInfo()`. A struct this
 /// large comes back through the hidden return pointer, which the callee also
 /// returns, so fill it and hand it back.
+///
+/// # Safety
+///
+/// The slot contract (`services` module docs).
 pub(super) unsafe extern "system" fn info(_: &Object, out: *mut Info) -> *mut Info {
     if out.is_null() {
         // The wrapper always passes a buffer; a null one still gets a record.
         return ptr::from_ref(&ZERO).cast_mut();
     }
+    // SAFETY: `out` was checked non-null and is the wrapper's return buffer for one `Info` (the slot
+    // contract).
     unsafe { out.write(record()) };
     out
 }
 
 /// The class IID is its only interface IID, so QueryInterface answers that and
 /// IUnknown and refuses the rest.
+///
+/// # Safety
+///
+/// The slot contract (`services` module docs).
 pub(super) unsafe extern "system" fn query(
     this: &Object,
     iid: *const GUID,
@@ -72,7 +82,9 @@ pub(super) unsafe extern "system" fn query(
     if out.is_null() {
         return POINTER;
     }
+    // SAFETY: `out` was checked non-null and is writable for one pointer (the slot contract).
     unsafe { out.write(ptr::null_mut()) };
+    // SAFETY: `iid` is null or a GUID (the slot contract), and `as_ref` maps null to `None`.
     let Some(iid) = (unsafe { iid.as_ref() }) else {
         return INVALID;
     };
@@ -80,6 +92,7 @@ pub(super) unsafe extern "system" fn query(
         return NO_INTERFACE;
     }
     add_ref(this);
+    // SAFETY: `out` was checked non-null and is writable for one pointer (the slot contract).
     unsafe { out.write(ptr::from_ref(this).cast_mut().cast()) };
     OK
 }
@@ -103,6 +116,7 @@ fn os_version() -> Version {
         dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
         ..Default::default()
     };
+    // SAFETY: `os` is a local `OSVERSIONINFOW` with its size field set, as `RtlGetVersion` requires.
     if unsafe { RtlGetVersion(&mut os) } < 0 {
         return Version::ZERO;
     }

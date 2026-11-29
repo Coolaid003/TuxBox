@@ -38,13 +38,18 @@ pub(super) fn enabled() -> bool {
 fn caller_rva() -> usize {
     use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    // SAFETY: a null name asks for the process image; the handle is only used as an address.
     let image = unsafe { GetModuleHandleW(core::ptr::null()) } as usize;
     let mut frames = [core::ptr::null_mut(); 8];
+    // SAFETY: `frames` holds the 8 entries the call may write, and the hash output is optional (null).
     let count = unsafe { RtlCaptureStackBackTrace(0, 8, frames.as_mut_ptr(), core::ptr::null_mut()) } as usize;
     frames[..count].iter().map(|&p| p as usize)
         .find(|&p| p >= image && p - image < 0x2000_0000).map_or(0, |p| p - image)
 }
 
+/// # Safety
+///
+/// None beyond the slot contract (`services` module docs): it only logs its arguments as integers.
 unsafe extern "system" fn method<const K: usize, const N: usize>(
     _this: &Object, a: usize, b: usize, c: usize, d: usize, e: usize,
 ) -> i32 {

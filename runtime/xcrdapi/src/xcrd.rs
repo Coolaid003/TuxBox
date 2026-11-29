@@ -20,6 +20,7 @@ use windows_core::HRESULT;
 
 /// Clears an optional output pointer so a failed call cannot hand back a
 /// stale handle or buffer.
+///
 /// # Safety
 ///
 /// `out` must be null or writable.
@@ -31,6 +32,7 @@ unsafe fn clear<T>(out: *mut *mut T) {
 }
 
 /// Clears an optional output count.
+///
 /// # Safety
 ///
 /// `out` must be null or writable.

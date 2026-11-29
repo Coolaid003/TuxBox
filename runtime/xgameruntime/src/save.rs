@@ -1,6 +1,12 @@
 //! XGameSave containers, updates and blobs (class 704c3f58), in documented order.
 //! ProjectScarlett creates, writes, commits, enumerates and reads containers through
 //! this table. Quota, delete and the remaining slots follow the header unobserved.
+//!
+//! # Calling contract
+//!
+//! The `unsafe extern "system"` handlers here are slots too, so they follow the
+//! slot contract in the `services` module docs; their SAFETY comments call it
+//! "the slot contract".
 use super::services::{Payload, complete, is_user, save_root, storage_path, take};
 use super::{INVALID, OK, Object, POINTER, report, save_store as store};
 use std::collections::HashMap;
@@ -44,7 +50,11 @@ fn handle() -> usize {
 fn root() -> PathBuf {
     save_root().into()
 }
+/// # Safety
+///
+/// `p` must be null or point to a NUL-terminated string.
 unsafe fn text(p: *const c_char) -> String {
+    // SAFETY: `p` is non-null here and NUL-terminated (`# Safety`).
     if p.is_null() { String::new() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() }
 }
 fn cstring(s: &str) -> CString {
@@ -75,8 +85,12 @@ const _: () = assert!(size_of::<ContainerInfo>() == 48 && size_of::<BlobInfo>() 
 type ContainerCallback = unsafe extern "system" fn(*const ContainerInfo, *mut c_void) -> bool;
 type BlobCallback = unsafe extern "system" fn(*const BlobInfo, *mut c_void) -> bool;
 
+/// # Safety
+///
+/// `callback` must be null or a function of the `ContainerCallback` signature that accepts `context`.
 unsafe fn each_container(found: Vec<store::Container>, context: *mut c_void, callback: *mut c_void) -> i32 {
     if callback.is_null() { return POINTER; }
+    // SAFETY: `callback` is non-null (checked above) and, per `# Safety`, a function of this signature.
     let callback: ContainerCallback = unsafe { core::mem::transmute(callback) };
     for c in found {
         let (name, display) = (cstring(&c.name), cstring(&c.display));
@@ -84,45 +98,81 @@ unsafe fn each_container(found: Vec<store::Container>, context: *mut c_void, cal
             name: name.as_ptr(), display: display.as_ptr(), blobs: c.blobs.len() as u32,
             size: c.blobs.iter().map(|b| u64::from(b.1)).sum(), modified: c.modified, needs_sync: false,
         };
+        // SAFETY: the title's callback (above), given a record whose strings outlive the call and the context
+        // it passed.
         if !unsafe { callback(&info, context) } { break; }
     }
     OK
 }
 
 /// XGameSaveGetContainerInfo(provider, name, context, callback).
+///
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn container_info(_: &Object, _p: *const u8, name: *const c_char, context: *mut c_void, callback: *mut c_void) -> i32 {
+    // SAFETY: `name` is null or a NUL-terminated string (the slot contract).
     let name = unsafe { text(name) };
     let found = store::container(&root(), &name);
     report(format_args!("save: container info {name:?}: {}", found.as_ref().map_or("none saved".into(), |c| format!("{} blobs", c.blobs.len()))));
+    // SAFETY: `callback` is null or the title's container callback (the slot contract), as `each_container`
+    // requires.
     unsafe { each_container(found.into_iter().collect(), context, callback) }
 }
 /// XGameSaveEnumerateContainerInfo(provider, context, callback).
+///
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn enumerate(_: &Object, _p: *const u8, context: *mut c_void, callback: *mut c_void) -> i32 {
     let found = store::containers(&root());
     report(format_args!("save: enumerate containers: {}", found.len()));
+    // SAFETY: `callback` is null or the title's container callback (the slot contract), as `each_container`
+    // requires.
     unsafe { each_container(found, context, callback) }
 }
 /// XGameSaveEnumerateContainerInfoByName(provider, prefix, context, callback).
+///
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn enumerate_by_name(_: &Object, _p: *const u8, prefix: *const c_char, context: *mut c_void, callback: *mut c_void) -> i32 {
+    // SAFETY: `prefix` is null or a NUL-terminated string (the slot contract).
     let prefix = unsafe { text(prefix) };
     let found: Vec<_> = store::containers(&root()).into_iter().filter(|c| c.name.starts_with(&prefix)).collect();
     report(format_args!("save: enumerate containers {prefix:?}: {}", found.len()));
+    // SAFETY: `callback` is null or the title's container callback (the slot contract), as `each_container`
+    // requires.
     unsafe { each_container(found, context, callback) }
 }
 /// XGameSaveGetRemainingQuota(provider, bytes*).
+///
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn quota(_: &Object, _p: *const u8, out: *mut i64) -> i32 {
     report(format_args!("save: remaining quota"));
     if out.is_null() { return POINTER; }
+    // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(QUOTA as i64) };
     OK
 }
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn quota_async(_: &Object, _p: *const u8, block: *mut c_void) -> i32 {
     report(format_args!("save: remaining quota (async)"));
+    // SAFETY: `block` is the title's XAsyncBlock, alive until it completes (the slot contract), as `complete`
+    // requires.
     unsafe { complete(block, OK, 8, Payload::Empty) }
 }
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn quota_result(_: &Object, block: *mut c_void, out: *mut i64) -> i32 {
     if out.is_null() { return POINTER; }
     match take(block) {
+        // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
         Ok(_) => { unsafe { out.write(QUOTA as i64) }; OK }
         Err(e) => e,
     }
@@ -134,27 +184,47 @@ fn status(result: std::io::Result<()>, what: std::fmt::Arguments<'_>) -> i32 {
         Err(e) => { report(format_args!("save: {what}: failed: {e}")); WRITE_FAULT }
     }
 }
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn delete(_: &Object, _p: *const u8, name: *const c_char) -> i32 {
+    // SAFETY: `name` is null or a NUL-terminated string (the slot contract).
     let name = unsafe { text(name) };
     status(store::delete(&root(), &name), format_args!("delete container {name:?}"))
 }
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn delete_async(o: &Object, p: *const u8, name: *const c_char, block: *mut c_void) -> i32 {
+    // SAFETY: the arguments are this slot's own, so `delete`'s slot contract holds.
     let result = unsafe { delete(o, p, name) };
+    // SAFETY: `block` is the title's XAsyncBlock, alive until it completes (the slot contract), as `complete`
+    // requires.
     unsafe { complete(block, result, 0, Payload::Empty) }
 }
 /// Results of async operations that return only a status.
+///
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn status_result(_: &Object, block: *mut c_void) -> i32 {
     take(block).map_or_else(|e| e, |_| OK)
 }
 
 /// XGameSaveCreateContainer(provider, name, container*).
+///
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn create_container(_: &Object, _p: *const u8, name: *const c_char, out: *mut usize) -> i32 {
+    // SAFETY: `name` is null or a NUL-terminated string (the slot contract).
     let name = unsafe { text(name) };
     if out.is_null() { return POINTER; }
     if name.is_empty() || name.len() > 256 { return INVALID_CONTAINER_NAME; }
     report(format_args!("save: create container {name:?}"));
     let h = handle();
     lock(&CONTAINERS).insert(h, Container { name });
+    // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(h) };
     OK
 }
@@ -165,32 +235,54 @@ fn container_name(container: usize) -> Option<String> {
     lock(&CONTAINERS).get(&container).map(|c| c.name.clone())
 }
 
+/// # Safety
+///
+/// `callback` must be null or a function of the `BlobCallback` signature that accepts `context`.
 unsafe fn each_blob(container: usize, prefix: &str, context: *mut c_void, callback: *mut c_void) -> i32 {
     if callback.is_null() { return POINTER; }
     let Some(name) = container_name(container) else { return INVALID };
     let blobs = store::container(&root(), &name).map_or(Vec::new(), |c| c.blobs);
     report(format_args!("save: enumerate blobs of {name:?} {prefix:?}: {blobs:?}"));
+    // SAFETY: `callback` is non-null (checked above) and, per `# Safety`, a function of this signature.
     let callback: BlobCallback = unsafe { core::mem::transmute(callback) };
     for (blob, size) in blobs.iter().filter(|b| b.0.starts_with(prefix)) {
         let blob = cstring(blob);
+        // SAFETY: the title's callback (above), given a record whose name outlives the call and the context
+        // it passed.
         if !unsafe { callback(&BlobInfo { name: blob.as_ptr(), size: *size }, context) } { break; }
     }
     OK
 }
 /// XGameSaveEnumerateBlobInfo(container, context, callback).
+///
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn blobs(_: &Object, container: usize, context: *mut c_void, callback: *mut c_void) -> i32 {
+    // SAFETY: `callback` is null or the title's blob callback (the slot contract), as `each_blob` requires.
     unsafe { each_blob(container, "", context, callback) }
 }
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn blobs_by_name(_: &Object, container: usize, prefix: *const c_char, context: *mut c_void, callback: *mut c_void) -> i32 {
+    // SAFETY: `prefix` is null or NUL-terminated, and `callback` null or the title's blob callback (the slot
+    // contract).
     unsafe { each_blob(container, &text(prefix), context, callback) }
 }
 
 /// Null names select every blob in the container.
+///
+/// # Safety
+///
+/// `names` must be null or point to `count` readable pointers, each null or a NUL-terminated string.
 unsafe fn load(container: usize, names: *const *const c_char, count: u32) -> Result<Blobs, i32> {
     let name = container_name(container).ok_or(INVALID)?;
     let wanted: Vec<String> = if names.is_null() {
         store::container(&root(), &name).map_or(Vec::new(), |c| c.blobs.into_iter().map(|b| b.0).collect())
     } else {
+        // SAFETY: `names` is non-null here, so per `# Safety` it holds `count` pointers, each null or NUL-
+        // terminated.
         (0..count as usize).map(|i| unsafe { text(*names.add(i)) }).collect()
     };
     let loaded: Result<Blobs, i32> = wanted.into_iter()
@@ -205,10 +297,18 @@ fn needed(blobs: &Blobs) -> usize {
     blobs.iter().map(|(n, d)| size_of::<Blob>() + n.len() + 1 + d.len()).sum()
 }
 /// Lay out the records first, then blob data, then the names they point at.
+///
+/// # Safety
+///
+/// `out` must be null or aligned for `Blob` and valid for writes of `size` bytes that no other reference
+/// uses.
 unsafe fn place(blobs: &Blobs, size: usize, out: *mut Blob) -> i32 {
     if size < needed(blobs) { return PROVIDED_BUFFER_TOO_SMALL; }
     if blobs.is_empty() { return OK; }
     if out.is_null() { return POINTER; }
+    // SAFETY: `out` is non-null, aligned and writable for `size` bytes (`# Safety`), and `size >=
+    // needed(blobs)`: the `blobs.len()` records come first, then every blob's data, then every name with its
+    // NUL, so each write stays inside. The sources are owned vectors, not the caller's buffer.
     unsafe {
         let mut at = out.add(blobs.len()).cast::<u8>();
         for (i, (_, data)) in blobs.iter().enumerate() {
@@ -226,11 +326,19 @@ unsafe fn place(blobs: &Blobs, size: usize, out: *mut Blob) -> i32 {
     OK
 }
 /// XGameSaveReadBlobData(container, names, count*, size, blobs).
+///
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn read(_: &Object, container: usize, names: *const *const c_char, count: *mut u32, size: usize, out: *mut Blob) -> i32 {
     if count.is_null() { return POINTER; }
+    // SAFETY: `count` was checked non-null; `names` is null or `*count` name pointers (the slot contract).
     match unsafe { load(container, names, *count) } {
         Ok(blobs) => {
+            // SAFETY: `out` is null or the caller's `size` writable bytes for the records (the slot
+            // contract); `place` checks for null.
             let result = unsafe { place(&blobs, size, out) };
+            // SAFETY: `count` was checked non-null and is the caller's writable output (the slot contract).
             if result == OK { unsafe { count.write(blobs.len() as u32) } }
             result
         }
@@ -243,10 +351,15 @@ pub(super) fn cancel(block: *mut c_void) {
 }
 
 /// XGameSaveReadBlobDataAsync(container, names, count, async).
+///
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn read_async(_: &Object, container: usize, names: *const *const c_char, count: u32, block: *mut c_void) -> i32 {
     if block.is_null() {
         return INVALID;
     }
+    // SAFETY: `names` is null or `count` name pointers (the slot contract).
     match unsafe { load(container, names, count) } {
         Ok(blobs) => {
             let size = needed(&blobs);
@@ -258,21 +371,32 @@ pub(super) unsafe extern "system" fn read_async(_: &Object, container: usize, na
                     }
                 reads.insert(block as usize, blobs);
             }
+            // SAFETY: `block` is the title's XAsyncBlock, alive until it completes (the slot contract), as
+            // `complete` requires.
             let hr = unsafe { complete(block, OK, size, Payload::Empty) };
             if hr != OK {
                 lock(&READS).remove(&(block as usize));
             }
             hr
         }
+        // SAFETY: `block` is the title's XAsyncBlock, alive until it completes (the slot contract), as
+        // `complete` requires.
         Err(e) => unsafe { complete(block, e, 0, Payload::Empty) },
     }
 }
 /// XGameSaveReadBlobDataResult(async, size, blobs, count*).
+///
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn read_result(_: &Object, block: *mut c_void, size: usize, out: *mut Blob, count: *mut u32) -> i32 {
     let mut reads = lock(&READS);
     let Some(blobs) = reads.get(&(block as usize)) else { return take(block).map_or_else(|e| e, |_| INVALID) };
+    // SAFETY: `out` is null or the caller's `size` writable bytes for the records (the slot contract);
+    // `place` checks for null.
     let result = unsafe { place(blobs, size, out) };
     if result == OK {
+        // SAFETY: `count` is non-null here and writable (the slot contract).
         if !count.is_null() { unsafe { count.write(blobs.len() as u32) } }
         reads.remove(&(block as usize));
         let _ = take(block);
@@ -281,13 +405,19 @@ pub(super) unsafe extern "system" fn read_result(_: &Object, block: *mut c_void,
 }
 
 /// XGameSaveCreateUpdate(container, displayName, update*).
+///
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn create_update(_: &Object, container: usize, display: *const c_char, out: *mut usize) -> i32 {
     if out.is_null() { return POINTER; }
     let Some(container) = container_name(container) else { return INVALID };
+    // SAFETY: `display` is null or a NUL-terminated string (the slot contract).
     let display = unsafe { text(display) };
     report(format_args!("save: create update for {container:?} display {display:?}"));
     let h = handle();
     lock(&UPDATES).insert(h, Update { container, display, changes: Vec::new() });
+    // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(h) };
     OK
 }
@@ -295,18 +425,29 @@ pub(super) extern "system" fn close_update(_: &Object, update: usize) {
     lock(&UPDATES).remove(&update);
 }
 /// XGameSaveSubmitBlobWrite(update, name, data, size).
+///
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn blob_write(_: &Object, update: usize, name: *const c_char, data: *const u8, size: usize) -> i32 {
+    // SAFETY: `name` is null or a NUL-terminated string (the slot contract).
     let name = unsafe { text(name) };
     report(format_args!("save: stage write {name:?} {size} bytes"));
     if name.is_empty() || (data.is_null() && size != 0) { return INVALID; }
     if size > QUOTA as usize { return UPDATE_TOO_BIG; }
+    // SAFETY: `data` is non-null with a non-zero `size` (checked above) and holds `size` readable bytes (the
+    // slot contract); `size` is at most the quota.
     let data = if size == 0 { Vec::new() } else { unsafe { core::slice::from_raw_parts(data, size) }.to_vec() };
     match lock(&UPDATES).get_mut(&update) {
         Some(u) => { u.changes.push((name, Some(data))); OK }
         None => INVALID,
     }
 }
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn blob_delete(_: &Object, update: usize, name: *const c_char) -> i32 {
+    // SAFETY: `name` is null or a NUL-terminated string (the slot contract).
     let name = unsafe { text(name) };
     report(format_args!("save: stage delete {name:?}"));
     match lock(&UPDATES).get_mut(&update) {
@@ -328,8 +469,13 @@ fn commit(update: usize) -> i32 {
 pub(super) extern "system" fn submit(_: &Object, update: usize) -> i32 {
     commit(update)
 }
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn submit_async(_: &Object, update: usize, block: *mut c_void) -> i32 {
     let result = commit(update);
+    // SAFETY: `block` is the title's XAsyncBlock, alive until it completes (the slot contract), as `complete`
+    // requires.
     unsafe { complete(block, result, 0, Payload::Empty) }
 }
 
@@ -406,16 +552,23 @@ fn bytes_in_tree(path: &std::path::Path, depth: usize) -> u64 {
 }
 
 /// XGameSaveFilesGetFolderWithUiAsync(user, configurationId, async).
+///
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn files_folder_async(
     _: &Object, user: *mut c_void, configuration: *const c_char, block: *mut c_void,
 ) -> i32 {
     if block.is_null() || !is_user(user) { return INVALID; }
     let choice = use_system(SYSTEM_FILES);
     if choice != OK { return choice; }
+    // SAFETY: `configuration` is null or a NUL-terminated string (the slot contract).
     let folder = cstring(&files_folder(&unsafe { text(configuration) }));
     let size = folder.as_bytes_with_nul().len();
     let key = block as usize;
     lock(&FOLDERS).insert(key, folder);
+    // SAFETY: `block` is the title's XAsyncBlock, alive until it completes (the slot contract), as `complete`
+    // requires.
     let status = unsafe { complete(block, OK, size, Payload::Empty) };
     if status != OK { lock(&FOLDERS).remove(&key); }
     report(format_args!("save: folder {size} bytes"));
@@ -423,6 +576,10 @@ pub(super) unsafe extern "system" fn files_folder_async(
 }
 
 /// XGameSaveFilesGetFolderWithUiResult(async, folderSize, folderResult).
+///
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn files_folder_result(
     _: &Object, block: *mut c_void, size: usize, out: *mut u8,
 ) -> i32 {
@@ -434,20 +591,28 @@ pub(super) unsafe extern "system" fn files_folder_result(
     // A short buffer leaves the result in place so the title can ask again.
     if size < needed { return PROVIDED_BUFFER_TOO_SMALL; }
     let Some(folder) = lock(&FOLDERS).remove(&key) else { return INVALID };
+    // SAFETY: `out` is non-null and writable for `size` bytes (the slot contract), and `size >= needed`, the
+    // length of `folder` with its NUL.
     unsafe { core::ptr::copy_nonoverlapping(folder.as_ptr().cast::<u8>(), out, needed) };
     let _ = take(block);
     OK
 }
 
 /// XGameSaveFilesGetRemainingQuota(user, configurationId, remainingQuota*).
+///
+/// # Safety
+///
+/// The slot contract (module docs).
 pub(super) unsafe extern "system" fn files_quota(
     _: &Object, user: *mut c_void, configuration: *const c_char, out: *mut i64,
 ) -> i32 {
     if out.is_null() { return POINTER; }
     if !is_user(user) { return INVALID; }
+    // SAFETY: `configuration` is null or a NUL-terminated string (the slot contract).
     let used = bytes_in(std::path::Path::new(&files_folder(&unsafe { text(configuration) })));
     let remaining = QUOTA.saturating_sub(used);
     report(format_args!("save: folder quota asked"));
+    // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(remaining as i64) };
     OK
 }
