@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::Graphics::Direct3D12::*;
-use windows::core::{IUnknown, Result};
+use windows::core::{HRESULT, IUnknown, Result};
 
 #[derive(Default)]
 pub(super) struct Bindings {
@@ -143,6 +143,54 @@ pub(super) enum Argument {
     Constants(BTreeMap<u32, u32>),
 }
 
+/// Why a reflected table's replay was refused, with the check that decided it:
+/// the skip log names the failed check instead of a bare code. Every table
+/// check keeps `E_INVALIDARG`, so only the log gains the reason.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TableRefusal {
+    reason: &'static str,
+    code: HRESULT,
+}
+
+impl TableRefusal {
+    fn check(reason: &'static str) -> Self {
+        Self { reason, code: E_INVALIDARG }
+    }
+
+    pub(super) fn reason(self) -> &'static str {
+        self.reason
+    }
+
+    pub(super) fn code(self) -> HRESULT {
+        self.code
+    }
+}
+
+// A heap or paging error keeps its own code; the reason says where it surfaced.
+impl From<windows::core::Error> for TableRefusal {
+    fn from(error: windows::core::Error) -> Self {
+        Self { reason: "the heap or the paging arena refused the table", code: error.code() }
+    }
+}
+
+/// The guest descriptor table bound at `slot`, or why the root cannot supply
+/// it: the slot still holds another argument, or nothing was bound there.
+fn bound_table<'a, const COMPUTE: bool>(
+    compute_args: &'a BTreeMap<u32, Argument>,
+    graphics_tables: &'a BTreeMap<u32, DescriptorTable>,
+    slot: u32,
+) -> std::result::Result<&'a DescriptorTable, TableRefusal> {
+    if COMPUTE {
+        match compute_args.get(&slot) {
+            Some(Argument::Table(table)) => Ok(table),
+            Some(_) => Err(TableRefusal::check("root signature has no descriptor table")),
+            None => Err(TableRefusal::check("slot was never bound")),
+        }
+    } else {
+        graphics_tables.get(&slot).ok_or_else(|| TableRefusal::check("slot was never bound"))
+    }
+}
+
 impl From<Resolved<'_>> for Pipeline {
     fn from((native, state): Resolved<'_>) -> Self {
         Self::Regular(
@@ -171,7 +219,7 @@ impl ViewSets<'_> {
     /// heap when it has the index map or indexes directly, and its `tables`.
     /// `written` holds the views it can store images through, when all are
     /// known; `bitmap` says its translation records the heap slots it stores
-    /// through. A table is `None` when it lies outside the heap.
+    /// through. A `tables` entry names the check that refused it, when it does.
     fn include(
         &mut self,
         heap: std::ops::Range<usize>,
@@ -179,8 +227,8 @@ impl ViewSets<'_> {
         direct: bool,
         bitmap: bool,
         written: Option<Vec<std::ops::Range<usize>>>,
-        tables: impl Iterator<Item = Option<std::ops::Range<usize>>>,
-    ) -> Result<()> {
+        tables: impl Iterator<Item = std::result::Result<std::ops::Range<usize>, TableRefusal>>,
+    ) -> std::result::Result<(), TableRefusal> {
         let whole_heap = if written.is_some() || bitmap { &mut *self.heap_reads } else { &mut *self.reads };
         // Global indices originate in shader data. Any resident SRV can
         // sample placed textures and needs the usual pre-submit upload.
@@ -189,13 +237,13 @@ impl ViewSets<'_> {
         }
         if !indexed {
             for range in tables {
-                super::descriptors::include_range(self.reads, range.ok_or(E_INVALIDARG)?);
+                super::descriptors::include_range(self.reads, range?);
             }
         } else if bitmap && written.is_none() {
             // The bitmap has no bit for a store through a table descriptor, so
             // the program's own table views still count as written.
             for range in tables {
-                super::descriptors::include_range(self.reads, range.unwrap_or_else(|| heap.clone()));
+                super::descriptors::include_range(self.reads, range.unwrap_or_else(|_| heap.clone()));
             }
         }
         for range in written.into_iter().flatten() {
@@ -438,35 +486,32 @@ impl Bindings {
         resources: &crate::device::MediaResources,
         scene: Option<(&SceneRoot, &[u64], Option<[u64; 2]>)>,
         dispatch: impl FnOnce(),
-    ) -> Result<()> {
+    ) -> std::result::Result<(), TableRefusal> {
         let layout = if COMPUTE { &self.layout } else { &self.graphics_layout };
         if !layout.as_ref().is_some_and(|l| l.matches(&table.original)) {
-            return Err(E_INVALIDARG.into());
+            return Err(TableRefusal::check("the pipeline's layout does not match the table's root signature"));
         }
         let mut storage = [None; 64]; // no root signature can consume more than 64 DWORDs
-        let bases = storage.get_mut(..table.lengths.len()).ok_or(E_INVALIDARG)?;
+        let bases = storage
+            .get_mut(..table.lengths.len())
+            .ok_or_else(|| TableRefusal::check("the reflected table needs more than 64 root slots"))?;
         for (index, &length) in table.lengths.iter().enumerate().filter(|(_, len)| **len != 0) {
             let slot = table
                 .mirrors
                 .iter()
                 .find(|(host, _)| *host as usize == index)
                 .map_or(u32::try_from(index).expect("a root parameter index"), |&(_, guest)| guest);
-            let bound = if COMPUTE {
-                let Some(Argument::Table(table)) = self.compute_args.get(&slot) else {
-                    return Err(E_INVALIDARG.into());
-                };
-                table
-            } else {
-                self.graphics_tables.get(&slot).ok_or(E_INVALIDARG)?
-            };
+            let bound = bound_table::<COMPUTE>(&self.compute_args, &self.graphics_tables, slot)?;
             bases[index] = Some(match arena.filter(|a| a.contains(bound.logical.ptr)) {
                 Some(arena) => {
                     arena.gpu_table(bound.logical.ptr, length, table.materialization_ranges(index), leases)?
                 }
-                None => bound.native.ok_or(E_INVALIDARG)?,
+                None => {
+                    bound.native.ok_or_else(|| TableRefusal::check("the bound table has no native descriptor base"))?
+                }
             });
         }
-        let heap = heap.ok_or(E_INVALIDARG)?;
+        let heap = heap.ok_or_else(|| TableRefusal::check("no resource heap is bound"))?;
         // A program that picks views from the whole heap can write any
         // writable texture in it, unless every image store it has goes
         // through a known table descriptor. Then the rest of the heap is only
@@ -481,7 +526,14 @@ impl Bindings {
             None => None,
         };
         // The program's own table views, where its tables are in this heap.
-        let tables = table.accessed_views.iter().map(|(slot, range)| heap.table((*bases.get(*slot)?)?.ptr, range));
+        let tables = table.accessed_views.iter().map(|(slot, range)| {
+            let base = bases
+                .get(*slot)
+                .copied()
+                .flatten()
+                .ok_or_else(|| TableRefusal::check("the accessed view's table slot was never materialized"))?;
+            heap.table(base.ptr, range).ok_or_else(|| TableRefusal::check("the accessed view lies outside the heap"))
+        });
         ViewSets { reads, heap_reads }.include(
             heap.cpu.clone(),
             table.index_map.is_some(),
@@ -496,7 +548,13 @@ impl Bindings {
         };
         // Only paged heaps keep strides; a program that needs them cannot run on another.
         let strides = match table.heap_strides {
-            Some(slot) => Some((slot, heap.stride_table(arena.ok_or(E_INVALIDARG)?, resources)?)),
+            Some(slot) => Some((
+                slot,
+                heap.stride_table(
+                    arena.ok_or_else(|| TableRefusal::check("strided table on an unpaged heap"))?,
+                    resources,
+                )?,
+            )),
             None => None,
         };
         // SAFETY: `list` is open and the root signatures are live; the other calls take values only, which is

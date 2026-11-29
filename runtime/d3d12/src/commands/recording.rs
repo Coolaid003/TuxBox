@@ -477,6 +477,12 @@ impl Recording {
         }
     }
 
+    // A reflected table the bindings could not replay: the skip log names the
+    // check that refused it, not just `E_INVALIDARG`.
+    fn refused_table(&mut self, what: &str, refusal: compute_bindings::TableRefusal) {
+        self.table_refusal(&format!("{what}: {}", refusal.reason()), refusal.code());
+    }
+
     pub(super) fn consume_tables<const COMPUTE: bool>(&mut self, what: &str) -> bool {
         if self.descriptor_arena.is_some()
             && let Some(gap) = self.bindings.paged_layout_gap::<COMPUTE>()
@@ -553,7 +559,7 @@ impl Recording {
                 scene,
                 dispatch,
             ) {
-                self.table_refusal("compute dispatch with a reflected table", error.code());
+                self.refused_table("compute dispatch with a reflected table", error);
             } else if let Some((root, vas, _)) = scene {
                 crate::diagnostics::log_once(&root.program.first_dispatch, || {
                     format!(
@@ -732,7 +738,7 @@ impl Recording {
                 None,
                 draw,
             ) {
-                self.table_refusal("draw with a reflected table", error.code());
+                self.refused_table("draw with a reflected table", error);
             } else {
                 trace(self);
             }

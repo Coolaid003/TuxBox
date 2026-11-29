@@ -73,7 +73,7 @@ fn view_sets(
     bitmap: bool,
     written: Option<Vec<std::ops::Range<usize>>>,
     table: Option<std::ops::Range<usize>>,
-) -> Result<(Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>)> {
+) -> std::result::Result<(Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>), TableRefusal> {
     let (mut reads, mut heap_reads) = (Vec::new(), Vec::new());
     ViewSets { reads: &mut reads, heap_reads: &mut heap_reads }.include(
         0..100,
@@ -81,7 +81,7 @@ fn view_sets(
         direct,
         bitmap,
         written,
-        std::iter::once(table),
+        std::iter::once(table.ok_or_else(|| TableRefusal::check("the accessed view lies outside the heap"))),
     )?;
     Ok((reads, heap_reads))
 }
@@ -114,4 +114,30 @@ fn an_untraced_program_without_a_bitmap_may_write_the_whole_heap() {
 fn a_table_outside_the_heap_is_refused_without_the_index_map_and_never_missed_with_it() {
     assert!(view_sets(false, true, true, None, None).is_err());
     assert_eq!(view_sets(true, true, true, None, None).unwrap().0, [0..100]);
+}
+
+#[test]
+fn a_refused_reflected_table_names_the_check_that_failed() {
+    let mut bindings = Bindings::default();
+    bindings.table::<true>(1, None, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: 0x1000_0060 });
+    bindings.table::<false>(0, None, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: 0x1000_0040 });
+    bindings.buffer::<true>(2, BufferView::Srv(0x2000_0000));
+    let refused = |slot| bound_table::<true>(&bindings.compute_args, &bindings.graphics_tables, slot).err().unwrap();
+
+    assert!(bound_table::<true>(&bindings.compute_args, &bindings.graphics_tables, 1).is_ok());
+    assert!(bound_table::<false>(&bindings.compute_args, &bindings.graphics_tables, 0).is_ok());
+
+    // A slot the guest never bound, one it bound with a root descriptor, and
+    // the graphics map's own missing slot keep separate reasons, so the skip
+    // log still says which check refused the draw.
+    let unbound = refused(3);
+    let not_a_table = refused(2);
+    let graphics_unbound = bound_table::<false>(&bindings.compute_args, &bindings.graphics_tables, 3).err().unwrap();
+    assert_eq!(unbound.reason(), "slot was never bound");
+    assert_eq!(graphics_unbound.reason(), "slot was never bound");
+    assert_eq!(not_a_table.reason(), "root signature has no descriptor table");
+    assert_ne!(unbound.reason(), not_a_table.reason());
+    for refusal in [unbound, not_a_table, graphics_unbound] {
+        assert_eq!(refusal.code(), E_INVALIDARG);
+    }
 }
