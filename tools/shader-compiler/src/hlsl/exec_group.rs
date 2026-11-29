@@ -195,7 +195,7 @@ fn is_decl_type(token: &str) -> bool {
     )
 }
 
-fn is_any_decl_head(token: &str) -> bool {
+pub(super) fn is_any_decl_head(token: &str) -> bool {
     is_decl_type(token) || matches!(token, "double" | "float16_t")
 }
 
@@ -437,7 +437,7 @@ fn has_valid_dots(expr: &str) -> bool {
     true
 }
 
-fn is_pure_expr(expr: &str) -> bool {
+pub(super) fn is_pure_expr(expr: &str) -> bool {
     let expr = expr.trim();
     if expr.is_empty()
         || expr.contains(['[', ']', ';', '{', '}', '\\', '#', '"', '\''])

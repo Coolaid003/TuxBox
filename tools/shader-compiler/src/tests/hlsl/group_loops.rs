@@ -100,7 +100,7 @@ fn a_mesh_loop_that_votes_over_its_wave_iterates_as_a_group() {
     // The loop's exit vote is taken outside the guest branch guard, and a thread
     // the guard skips votes false, as when it did not call.
     assert!(hlsl.contains("uint2 mask_scc27 = tb_page_ballot(tb_wave_tid, (tb_skip < 4294967295u) && (s44 & 1u) != 0u);"), "{hlsl}");
-    assert!(hlsl.contains("scc = any(mask_scc27);"));
+    assert!(hlsl.contains("scc = select(tb_g2, uint(any(mask_scc27)), scc);"), "{hlsl}");
     // Every thread stays in the loop until no thread of the group wants another
     // iteration, with a count that is the same in all of them.
     assert!(hlsl.contains("} while (tb_group_any(tb_live27) && ++tb_round27 < 65536u);"));

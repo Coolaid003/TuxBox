@@ -86,6 +86,7 @@ mod micropoly;
 mod mesh;
 mod mesh_exports;
 mod mesh_min_waterfall;
+mod mesh_skips;
 mod exec_group;
 mod exec_snapshot;
 mod hair_cluster;

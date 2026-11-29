@@ -22,7 +22,8 @@ from tools.frosty_gpu_guest import run_gpu_guest
 SRC = ROOT / "tools/reference/mesh"
 COUNTS = (3, 67, 128, 0, 129)
 CASES = tuple(f"{name}-{count}" for count in COUNTS for name in ("plain", "swizzle")) + ("bad-index", "half-3", "half-67", "half-128",
-                                                                                         "loop-3", "loop-67", "loop-128", "lds-128", "own-3")
+                                                                                         "loop-3", "loop-67", "loop-128", "lds-128", "own-3",
+                                                                         "skip-16", "skip-64", "skip-112")
 
 # The two 64-lane waves of a group run a loop over remaining lanes 1 and 9
 # times. Its exit votes over the wave, and on a 32-lane host that vote meets
@@ -45,8 +46,24 @@ s_cselect_b32 s49, 0, 2.0
 v_add_f32 v21, s49, v21
 s_cmp_eq_u32 s20, 0"""
 
+# No lane votes to skip the block that sets s46 to the wave's first lane, so
+# no lane may keep the -1 from before it. The value is used after two more
+# exchanges, with `live` chained vector values held across them. A wrong one
+# moves the triangle off the grid. The products keep the values from being
+# cheap to make again.
+def skipped(live):
+    first, last = 100, 99 + live
+    hold = [f"v_mad_u32_u24 v{n}, v{n - 1 if n > first else 1}, v1, {n - 64}" for n in range(first, last + 1)]
+    use = [f"v_xor_b32 v99, v99, v{n}" for n in range(first, last + 1)]
+    return "\n".join(["s_mov_b32 s46, -1", "v_mov_b32 v99, v1", *hold,
+        "v_cmp_lt_u32 vcc, 0x3ff, v1", "s_cbranch_vccnz 1", "v_readfirstlane_b32 s46, v1",
+        "v_readfirstlane_b32 s47, v21", "v_readfirstlane_b32 s48, v22",
+        "v_cmp_lt_u32 vcc, 0x3ff, v1", "s_cbranch_vccnz 2", "s_lshl_b32 s47, s1, 6", "s_sub_u32 s46, s46, s47",
+        *use, "v_and_b32 v99, 0, v99", "s_cmp_eq_u32 s46, 0", "s_cselect_b32 s49, 0, 2.0",
+        "v_add_f32 v21, s49, v21", "v_add_f32 v21, v99, v21", "s_cmp_eq_u32 s20, 0"])
 
-def program(count, swizzle=False, bad_index=False, half=False, loop=False, lds=False, own=False):
+
+def program(count, swizzle=False, bad_index=False, half=False, loop=False, lds=False, own=False, skip=None):
     first = {67: 64, 128: 125}.get(count, 0)
     src = (SRC / "translated_shared_count.s").read_text()
     src = "\n".join(line for line in src.splitlines() if not line.startswith("//"))
@@ -74,6 +91,8 @@ def program(count, swizzle=False, bad_index=False, half=False, loop=False, lds=F
         src = src.replace("exp pos0 v21,v22,v23,v24 done", "exp pos0 v7,v22,v23,v24 done")
     if loop:
         src = src.replace("s_cmp_eq_u32 s20, 0", LOOP)
+    if skip is not None:
+        src = src.replace("s_cmp_eq_u32 s20, 0", skipped(skip))
     if lds:
         # Lane 0 reads what lane 64 wrote. The two lanes are different waves of
         # the 128-wide group, so a missing barrier leaves the triangle degenerate.
@@ -166,11 +185,12 @@ def main():
         trial = Path(tmp)
         for case in CASES:
             bad = case == "bad-index"
-            count = 3 if bad else int(case.split("-")[1])
+            skip = int(case.split("-")[1]) if case.startswith("skip") else None
+            count = 3 if bad or skip is not None else int(case.split("-")[1])
             source = trial / (case + ".dxbc")
             lds = case.startswith("lds")
             source.write_bytes(shader(assemble(a.llvm_mc, program(count, case.startswith("swizzle"), bad, case.startswith("half"),
-                                                                  case.startswith("loop"), lds, case.startswith("own"))),
+                                                                  case.startswith("loop"), lds, case.startswith("own"), skip)),
                                       512 if lds else 0))
             hlsl = trial / (case + ".hlsl")
             profile = trial / (case + ".profile")

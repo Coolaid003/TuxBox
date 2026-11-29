@@ -301,7 +301,9 @@ pub(super) fn translate(
     }
     h.push_str(&em.heap_handle_decls());
     em.heap_sampler_locals(&mut h);
-    h.push_str(&super::exec_group::select_writes(&em.body));
+    let code = super::exec_group::select_writes(&em.body);
+    // The votes put group barriers between a skip and what it selects.
+    h.push_str(&if wave_control { super::mesh_skips::select(&code) } else { code });
     h.push_str("    return result;\n}\n");
     h.push_str(
         r#"
