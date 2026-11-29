@@ -20,11 +20,25 @@ fn a_compute_recipe_carries_the_shader_and_its_root() {
         "compute\nnode_mask 1\nflags 0\nshader cs.bin 4096\nroot ../roots/abc.bin\n",
     )
     .unwrap();
-    let Recipe::Compute { node_mask, flags, shader, root } = recipe else { panic!("not compute") };
+    let Recipe::Compute { node_mask, flags, shader, guest, root } = recipe else { panic!("not compute") };
     assert_eq!(node_mask, 1);
     assert_eq!(flags, 0);
     assert_eq!(shader, Stage { name: "CS".into(), offset: 0, file: "cs.bin".into(), len: 4096 });
     assert_eq!(root.as_deref(), Some("../roots/abc.bin"));
+    assert_eq!(guest, None);
+}
+
+#[test]
+fn a_recorded_compute_recipe_keeps_the_titles_own_bytecode() {
+    let recipe = parse(
+        "compute\nnode_mask 0\nflags 0\nshader cs.bin 64\nguest guest.bin 96\n",
+    )
+    .unwrap();
+    let Recipe::Compute { guest, .. } = recipe else { panic!("not compute") };
+    assert_eq!(
+        guest,
+        Some(Stage { name: "CS".into(), offset: 0, file: "guest.bin".into(), len: 96 })
+    );
 }
 
 #[test]

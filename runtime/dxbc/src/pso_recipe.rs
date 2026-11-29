@@ -45,6 +45,11 @@ pub enum Recipe {
         node_mask: u32,
         flags: i32,
         shader: Stage,
+        /// The title's own bytecode, when the record kept it. Preparation
+        /// translates this with the current translator, so a record outlives a
+        /// translator rebuild; `shader` is what that translator emitted when the
+        /// record was written.
+        guest: Option<Stage>,
         /// The root signature's serialized bytes, when the run created it.
         root: Option<String>,
     },
@@ -61,6 +66,7 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
         let mut node_mask = None;
         let mut flags = None;
         let mut shader = None;
+        let mut guest = None;
         let mut root = None;
         for line in lines {
             let mut parts = line.split_whitespace();
@@ -72,6 +78,11 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
                     let len = number(parts.next(), "shader length")? as usize;
                     shader = Some(Stage { name: "CS".into(), offset: 0, file, len });
                 }
+                Some("guest") => {
+                    let file = parts.next().ok_or("guest needs a file")?.to_owned();
+                    let len = number(parts.next(), "guest length")? as usize;
+                    guest = Some(Stage { name: "CS".into(), offset: 0, file, len });
+                }
                 Some("root") => root = Some(parts.next().ok_or("root needs a file")?.to_owned()),
                 Some(other) => return Err(format!("unknown compute field {other}")),
                 None => {}
@@ -81,6 +92,7 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
             node_mask: node_mask.ok_or("compute recipe without node_mask")?,
             flags: flags.ok_or("compute recipe without flags")?,
             shader: shader.ok_or("compute recipe without a shader")?,
+            guest,
             root,
         });
     }

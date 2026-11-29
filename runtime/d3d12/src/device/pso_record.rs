@@ -173,11 +173,14 @@ fn root_digest(native: Option<&windows::Win32::Graphics::Direct3D12::ID3D12RootS
         .map(|(_, digest)| digest.clone())
 }
 
-/// Record one compute pipeline: its translated shader and, when this run
-/// created it, the root signature's serialized bytes.
-pub(super) fn capture_compute(
-    shader: &[u8],
-    root: Option<&windows::Win32::Graphics::Direct3D12::ID3D12RootSignature>,
+/// Record one compute pipeline as the title asked for it: its own bytecode and
+/// the root signature the title supplied. Neither changes when the translator
+/// does, so a replay compiled by a later build still matches the cache a launch
+/// looks up. Preparation translates these with whatever translator is current.
+pub(super) fn capture_compute_guest(
+    guest: &[u8],
+    translated: &[u8],
+    root: Option<&[u8]>,
     node_mask: u32,
     flags: i32,
 ) {
@@ -186,9 +189,10 @@ pub(super) fn capture_compute(
     if RECORDED.load(Ordering::Relaxed) >= LIMIT {
         return;
     }
-    let roots = root_digest(root);
-    let mut joined = shader.to_vec();
-    joined.extend_from_slice(roots.as_deref().unwrap_or("none").as_bytes());
+    let mut joined = guest.to_vec();
+    if let Some(root) = root {
+        joined.extend_from_slice(root);
+    }
     let Some(digest) = super::shader_cache::source_digest(&joined) else { return };
     let folder = directory.join(&digest[..16]);
     if folder.join("recipe.txt").is_file() {
@@ -198,13 +202,16 @@ pub(super) fn capture_compute(
         return;
     }
     let written = (|| -> std::io::Result<()> {
-        std::fs::write(folder.join("cs.bin"), shader)?;
+        std::fs::write(folder.join("guest.bin"), guest)?;
+        std::fs::write(folder.join("cs.bin"), translated)?;
         let mut recipe = String::new();
         recipe.push_str("compute\n");
         recipe.push_str(&format!("node_mask {node_mask}\nflags {flags}\n"));
-        recipe.push_str(&format!("shader cs.bin {}\n", shader.len()));
-        if let Some(roots) = &roots {
-            recipe.push_str(&format!("root ../roots/{roots}.bin\n"));
+        recipe.push_str(&format!("shader cs.bin {}\n", translated.len()));
+        recipe.push_str(&format!("guest guest.bin {}\n", guest.len()));
+        if let Some(root) = root {
+            std::fs::write(folder.join("root.bin"), root)?;
+            recipe.push_str(&format!("root root.bin {}\n", root.len()));
         }
         let mut handle = std::fs::File::create(folder.join("recipe.txt"))?;
         handle.write_all(recipe.as_bytes())
