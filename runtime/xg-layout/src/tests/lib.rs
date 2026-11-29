@@ -149,6 +149,93 @@ fn tail_offset_elements_name_the_image_in_the_tail() {
 }
 
 #[test]
+fn packed_64k_tail_keeps_the_bank_marker_and_element_offsets() {
+    // Measured from the supplied Xbox XG library: a 128x64 R8 chain with three
+    // mips packs every level into the shared 64 KiB tail. A packed level keeps
+    // the image's bank marker, and the version-4 bank rotation swaps the X and
+    // Y contribution of the upper bits.
+    let plane = Plane::compute_64k_mips(&Desc {
+        layout: 0,
+        flags: 0x100001,
+        ..desc(61, 128, 64, 1, 3, 0)
+    })
+    .expect("64 KiB mip chain");
+    assert_eq!((plane.size, plane.alignment), (65536, 65536));
+    assert_eq!((plane.unpacked_mip_count(), plane.tail_mips), (0, 3));
+    let expected = [(32768u64, 32768u64, 0x80u32), (8192, 16384, 0x40000), (2048, 8192, 0x40)];
+    for (level, (size, offset, padding)) in expected.into_iter().enumerate() {
+        let mip = plane.mips[level];
+        assert_eq!((mip.size, mip.offset, mip.padding[0]), (size, offset, padding), "level {level}");
+        assert_eq!((mip.swizzle, mip.packed_tail, mip.alignment), (3, 1, 256), "level {level}");
+        assert_eq!((mip.reserved[1], mip.reserved[3]), (0x8000, 0x8000), "level {level}");
+    }
+    // (level, x, y), then the offset the console reports for versions 3 and 4.
+    let offsets: [(u32, u64, u32, u64, u64); 15] = [
+        (0, 0, 0, 16640, 16384),
+        (0, 1, 0, 16641, 16385),
+        (0, 0, 1, 16656, 16400),
+        (0, 16, 0, 17152, 16896),
+        (0, 0, 16, 16896, 17152),
+        (0, 64, 32, 20736, 21760),
+        (0, 127, 63, 22783, 22783),
+        (1, 0, 0, 33024, 32768),
+        (1, 16, 0, 33536, 33280),
+        (1, 0, 16, 33280, 33536),
+        (1, 63, 31, 35071, 36351),
+        (2, 0, 0, 5120, 4352),
+        (2, 16, 0, 5632, 4864),
+        (2, 16, 8, 5760, 4992),
+        (2, 31, 15, 5887, 5119),
+    ];
+    let mut version_four = plane;
+    version_four.select_version_four();
+    for (level, x, y, three, four) in offsets {
+        let context = format!("level {level} ({x},{y})");
+        assert_eq!(
+            plane.element_offset_for_hardware(0, level, x, y, false),
+            Some(three),
+            "{context}"
+        );
+        assert_eq!(
+            version_four.element_offset_for_hardware(0, level, x, y, true),
+            Some(four),
+            "{context}"
+        );
+        // The stored marker alone selects the version-4 equation for tables.
+        assert_eq!(
+            version_four.element_offset_for_hardware(0, level, x, y, false),
+            Some(four),
+            "{context}"
+        );
+        assert_eq!(version_four.mips[level as usize].reserved[1], 0xe000, "level {level}");
+    }
+    // Whole-chain hashes over every element offset in level, row, column order.
+    let hash = |plane: &Plane, four: bool| {
+        let mut hash = 14695981039346656037u64;
+        for (level, (width, height)) in [(128u64, 64u32), (64, 32), (32, 16)].into_iter().enumerate() {
+            for y in 0..height {
+                for x in 0..width {
+                    let offset = plane
+                        .element_offset_for_hardware(0, level as u32, x, y, four)
+                        .expect("visible element");
+                    for byte in offset.to_le_bytes() {
+                        hash = (hash ^ u64::from(byte)).wrapping_mul(1099511628211);
+                    }
+                }
+            }
+        }
+        hash
+    };
+    assert_eq!(hash(&plane, false), 0x9295b50551fbeb25);
+    assert_eq!(hash(&version_four, true), 0x4828a7087247c625);
+    // The ABI reports the whole plane as the 64 KiB Z swizzle.
+    let abi = plane.into_abi();
+    for level in 0..abi.mip_count() as usize {
+        assert_eq!(abi.mips[level].swizzle, 27, "level {level}");
+    }
+}
+
+#[test]
 fn swizzle_pattern_matches_the_console() {
     // Measured from the supplied Xbox XG library. The equation index is the
     // console's table index for the swizzle mode and element size; block

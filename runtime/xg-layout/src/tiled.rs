@@ -109,7 +109,9 @@ impl Plane {
             if tail {
                 mip.padding[0] = tail_offset_64k(idx as u32, tw, th);
             }
-            if !tail && swizzle == 27 {
+            // The bank mask and bank stride describe the tile rotation of the
+            // image, which a level keeps when it moves into the shared tail.
+            if swizzle == 27 {
                 mip.reserved[1] = 0x8000;
                 mip.reserved[3] = 0x8000;
             }

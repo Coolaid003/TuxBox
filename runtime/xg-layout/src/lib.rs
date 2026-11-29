@@ -325,10 +325,11 @@ impl Plane {
 
     /// Set the bank mask and bank stride for the version-4 Scarlett profile.
     /// The layout ABI exposes both fields and address queries use them to
-    /// select the matching XOR equation.
+    /// select the matching XOR equation. A 64 KiB mip tail stores its own
+    /// marker (3) rather than the ABI's swizzle 27, and keeps the same banks.
     pub fn select_version_four(&mut self) {
         for mip in &mut self.mips {
-            if mip.swizzle == 27 {
+            if matches!(mip.swizzle, 3 | 27) {
                 mip.reserved[1] = 0xe000;
                 mip.reserved[3] = 0x2000;
             }
