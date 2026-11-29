@@ -51,6 +51,86 @@ fn unproven_long_jumps_stay_indirect() {
     }
 }
 
+fn borrowed_jump(at: usize, low: Opnd, high: i64, len: usize) -> Vec<Insn> {
+    let mut ops = long_jump(at, low, high, len);
+    ops[at + 1].mnemonic = "s_sub_u32".into();
+    ops[at + 2].mnemonic = "s_subb_u32".into();
+    ops
+}
+
+#[test]
+fn local_pc_subtraction_propagates_the_borrow() {
+    for low in [Opnd::Literal(0x24), Opnd::ConstInt(0x24)] {
+        // GETPC at 0x20 returns 0x24; subtracting 0x24 lands on dword 0.
+        let mut ops = borrowed_jump(8, low, 0, 14);
+        let arithmetic = format!("{:?}", &ops[8..11]);
+        lower_local_pc_transfers(&mut ops).unwrap();
+        assert_eq!(branch_target(&ops[11]), Some(0));
+        assert_eq!(format!("{:?}", &ops[8..11]), arithmetic);
+    }
+    // Subtracting -0x20 advances from 0x4 to 0x24, including high-word borrow.
+    let mut ops = borrowed_jump(0, Opnd::Literal(0xffff_ffe0), -1, 12);
+    lower_local_pc_transfers(&mut ops).unwrap();
+    assert_eq!(branch_target(&ops[3]), Some(0x24));
+}
+
+#[test]
+fn local_pc_subtraction_decodes_a_two_dword_literal() {
+    let mut words = vec![0xbf80_0000u32; 8];
+    words.extend_from_slice(&[
+        0xbe82_1f00,             // s_getpc_b64 s[2:3] at 0x20, returning 0x24
+        0x8082_ff02, 0x20,       // s_sub_u32 s2, s2, 0x20 (literal)
+        0x8283_8003,             // s_subb_u32 s3, s3, 0
+        0xbe80_2002,             // s_setpc_b64 s[2:3] at 0x30
+    ]);
+    let mut ops = disassemble(&words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
+    assert_eq!(ops[9].mnemonic, "s_sub_u32");
+    assert_eq!(ops[9].dwords, 2);
+    assert_eq!(ops[10].mnemonic, "s_subb_u32");
+    let arithmetic = format!("{:?}", &ops[8..11]);
+    lower_local_pc_transfers(&mut ops).unwrap();
+    assert_eq!(branch_target(&ops[11]), Some(4));
+    assert_eq!(format!("{:?}", &ops[8..11]), arithmetic);
+}
+
+#[test]
+fn local_pc_subtraction_requires_a_complete_register_pair() {
+    let original = borrowed_jump(8, Opnd::Literal(0x24), 0, 14);
+    for variant in 0..8 {
+        let mut ops = original.clone();
+        match variant {
+            0 => ops[9].src[1] = Opnd::Sgpr(4),
+            1 => ops[9].dst[0] = Opnd::Sgpr(2),
+            2 => ops[9].src[0] = Opnd::Sgpr(2),
+            3 => ops[10].dst[0] = Opnd::Sgpr(3),
+            4 => ops[10].src[0] = Opnd::Sgpr(3),
+            5 => ops[11].src[0] = Opnd::Sgpr(2),
+            6 => ops[10].mnemonic = "s_addc_u32".into(),
+            7 => ops[10].src[1] = Opnd::ConstInt(1),
+            _ => unreachable!(),
+        }
+        lower_local_pc_transfers(&mut ops).unwrap();
+        assert_eq!(ops[11].enc, Enc::Sop1, "variant {variant}");
+    }
+}
+
+#[test]
+fn local_pc_subtraction_rejects_interior_entries_and_nonlocal_targets() {
+    for interior in 9..=11 {
+        let mut ops = borrowed_jump(8, Opnd::Literal(0x24), 0, 14);
+        ops[0].mnemonic = "s_branch".into();
+        ops[0].op = 2;
+        ops[0].aux.imm = interior as i64 - 1;
+        lower_local_pc_transfers(&mut ops).unwrap();
+        assert_eq!(ops[11].enc, Enc::Sop1, "entry at {interior}");
+    }
+    for low in [0x23, 0x28, 0x400] {
+        let mut ops = borrowed_jump(8, Opnd::Literal(low), 0, 14);
+        lower_local_pc_transfers(&mut ops).unwrap();
+        assert_eq!(ops[11].enc, Enc::Sop1, "offset {low:#x}");
+    }
+}
+
 /// The waterfall loop of a ProjectScarlett wave64 compute program: each lane
 /// reads v5 at the lane its v8 names.
 fn waterfall_words(after: &[u32]) -> Vec<Insn> {
