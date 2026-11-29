@@ -146,11 +146,10 @@ impl<'a> Emitter<'a> {
         }
         self.clear_size(ins, sym);
         if let (Some(part), Some(Opnd::Sgpr(register))) = (result, ins.dst.first()) {
-            if let SizePart::WidthLow(id) | SizePart::WidthHigh(id) | SizePart::HeightLessOne(id) | SizePart::Level(id) = part {
-                if ins.mnemonic != "s_mov_b32" {
+            if let SizePart::WidthLow(id) | SizePart::WidthHigh(id) | SizePart::HeightLessOne(id) | SizePart::Level(id) = part
+                && ins.mnemonic != "s_mov_b32" {
                     self.size_reads.insert(id);
                 }
-            }
             sym.insert(KEY + u16::from(*register), Sym::Size(part));
         }
         Ok(())

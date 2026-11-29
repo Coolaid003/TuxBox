@@ -175,22 +175,20 @@ fn is(ins: &Insn, m: &str, dst: &[Opnd], src: &[Opnd]) -> bool {
 fn cndmask_at(insns: &[Insn], a: usize, saved: u8) -> Option<(usize, Opnd)> {
     let mut c = a + 1;
     // Skip an optional s_waitcnt between the saveexec and the cndmask.
-    if let Some(ins) = insns.get(c) {
-        if ins.mnemonic == "s_waitcnt" {
+    if let Some(ins) = insns.get(c)
+        && ins.mnemonic == "s_waitcnt" {
             c += 1;
         }
-    }
     // Optional s_and_b32 that intersects the saved EXEC with another scalar mask.
     let mut mask = Opnd::Sgpr(saved);
-    if let Some(and) = insns.get(c) {
-        if and.mnemonic == "s_and_b32" && and.dst.len() == 1 && and.src.len() == 2
+    if let Some(and) = insns.get(c)
+        && and.mnemonic == "s_and_b32" && and.dst.len() == 1 && and.src.len() == 2
             && and.src.contains(&Opnd::Sgpr(saved))
         {
             let Opnd::Sgpr(m) = and.dst[0] else { return None };
             mask = Opnd::Sgpr(m);
             c += 1;
         }
-    }
     let cnd = insns.get(c)?;
     if cnd.mnemonic != "v_cndmask_b32" {
         return None;

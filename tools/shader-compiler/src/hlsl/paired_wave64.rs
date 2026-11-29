@@ -707,24 +707,20 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn, is_ps: bool, br
             _ => None,
         }
     } else { None };
-    if let Some(words) = scalar.as_ref().and_then(mask_words) {
-        if !written.contains(&words) {
+    if let Some(words) = scalar.as_ref().and_then(mask_words)
+        && !written.contains(&words) {
             written.push(words);
         }
-    }
-    if let Some(words) = implied.as_ref().and_then(mask_words) {
-        if !written.contains(&words) {
+    if let Some(words) = implied.as_ref().and_then(mask_words)
+        && !written.contains(&words) {
             written.push(words);
         }
-    }
     let mut read: Vec<[String; 2]> = vec![["vcc_lo".into(), "vcc_hi".into()], ["exec_lo".into(), "exec_hi".into()]];
-    if m.starts_with("v_cndmask") || m.contains("_co_ci_") {
-        if let Some(words) = ins.src.get(2).and_then(mask_words) {
-            if !read.contains(&words) {
+    if (m.starts_with("v_cndmask") || m.contains("_co_ci_"))
+        && let Some(words) = ins.src.get(2).and_then(mask_words)
+            && !read.contains(&words) {
                 read.push(words);
             }
-        }
-    }
     // Every scalar the code assigns must be a mask this instruction is known to write.
     for (word, after) in identifiers(&code) {
         let scalar = word == "vcc_lo" || word == "vcc_hi" || word == "exec_lo" || word == "exec_hi"

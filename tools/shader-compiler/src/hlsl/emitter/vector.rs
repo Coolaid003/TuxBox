@@ -213,8 +213,8 @@ impl<'a> Emitter<'a> {
                 Opnd::ConstF32(value) => f(&Opnd::ConstF32(inline_half_value(*value)))?,
                 _ => format!("f16tof32(({}) & 0xffffu)", r(o)?),
             };
-            if ins.enc == Enc::Vop3 {
-                if let Some(i) = s.iter().position(|x| std::ptr::eq(x, o)) {
+            if ins.enc == Enc::Vop3
+                && let Some(i) = s.iter().position(|x| std::ptr::eq(x, o)) {
                     if (ins.aux.mask >> i) & 1 != 0 {
                         e = format!("abs({e})");
                     }
@@ -222,7 +222,6 @@ impl<'a> Emitter<'a> {
                         e = format!("(-{e})");
                     }
                 }
-            }
             Ok(e)
         };
         let hres = |e| format!("tb_f16_rne({})", Self::float_result(ins, e));

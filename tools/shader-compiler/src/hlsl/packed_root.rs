@@ -178,9 +178,8 @@ impl PackedRoot {
         if ex.stage == Stage::Pixel {
             return ps09_depth::bindings(ex, root, insns);
         }
-        if ex.stage == Stage::Compute {
-            if let Some(plan) = ps09_raster::bindings(ex, root, insns)? { return Ok(Some(plan)); }
-        }
+        if ex.stage == Stage::Compute
+            && let Some(plan) = ps09_raster::bindings(ex, root, insns)? { return Ok(Some(plan)); }
         // This executable layout is corroborated by PSV thread dimensions and the
         // compiler prologue which keeps the low eight bits of the argument pointer’s high word.
         let mut prologue = insns
@@ -277,19 +276,17 @@ impl PackedRoot {
                 // The common HLSL emitter visits unreachable blocks too.
                 return Err("unreachable block in packed compute shader".into());
             }
-            if !plan.copy_backedges.is_empty() && ins.mnemonic == "s_cmp_eq_u32" {
-                if let Some(end) = plan.copy_tail_mask(idx, insns, &args, &mut state, &joins)? {
+            if !plan.copy_backedges.is_empty() && ins.mnemonic == "s_cmp_eq_u32"
+                && let Some(end) = plan.copy_tail_mask(idx, insns, &args, &mut state, &joins)? {
                     resume = end + 1;
                     continue;
                 }
-            }
-            if ins.mnemonic == "s_branch" && scan.is_none() {
-                if let Some(end) = plan.copy_loop(idx, insns, &args, &mut state, &joins)? {
+            if ins.mnemonic == "s_branch" && scan.is_none()
+                && let Some(end) = plan.copy_loop(idx, insns, &args, &mut state, &joins)? {
                     resume = end + 1;
                     branched = true;
                     continue;
                 }
-            }
             if ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some() {
                 branched = true;
                 let target = ins.offset as i64 + 4 + 4 * ins.aux.imm;
@@ -394,12 +391,11 @@ impl PackedRoot {
             state[d..d + 2].copy_from_slice(&[Word::SavedExecLo, Word::SavedExecHi]);
             return Ok(true);
         }
-        if width == 64 && m == "v_cmp_ne_u32" && matches!(s[..], [Opnd::Vgpr(_), Opnd::Vgpr(_), Opnd::Sgpr(0)]) {
-            if let Some(d) = dst.filter(|d| d % 2 == 0 && *d < 105) {
+        if width == 64 && m == "v_cmp_ne_u32" && matches!(s[..], [Opnd::Vgpr(_), Opnd::Vgpr(_), Opnd::Sgpr(0)])
+            && let Some(d) = dst.filter(|d| d % 2 == 0 && *d < 105) {
                 state[d..d + 2].copy_from_slice(&[Word::PredicateLo, Word::PredicateHi]);
                 return Ok(true);
             }
-        }
         let wide = width == 64;
         let select = if wide { "s_cselect_b64" } else { "s_cselect_b32" };
         let and = if wide { "s_and_b64" } else { "s_and_b32" };
@@ -476,17 +472,13 @@ impl PackedRoot {
                 };
                 if m == "s_buffer_load_dword" && ins.raw[0] & 0xffff_e000 == 0xf420_0000
                     && ins.raw[1] & 0xffe0_0003 == 0xfa00_0000 && ins.aux.imm >= 0
-                {
-                    if let Some([Word::AddressLo(lo), Word::AddressHi(hi, _), Word::Immediate(u32::MAX), Word::Immediate(0x1101_4fac)]) =
+                    && let Some([Word::AddressLo(lo), Word::AddressHi(hi, _), Word::Immediate(u32::MAX), Word::Immediate(0x1101_4fac)]) =
                         state.get(*base as usize..*base as usize + 4)
-                    {
-                        if lo == hi && !lo.uav {
+                        && lo == hi && !lo.uav {
                             self.raw_scalar.insert(idx, (*lo, ins.aux.imm as u32, 1));
                             state[dst.ok_or("bad scalar load destination")?] = Word::Data;
                             return Ok(());
                         }
-                    }
-                }
                 if ins.op > 4
                     || state.get(*base as usize..*base as usize + 2) != Some(&[Word::PointerLo, Word::PointerHi])
                     || ins.raw.get(1).ok_or("truncated scalar load")? >> 25 != 0x7d
@@ -547,11 +539,10 @@ impl PackedRoot {
             Enc::Mtbuf | Enc::Flat | Enc::Mimg => return Err("unsupported packed resource access"),
             _ => {}
         }
-        if let Some(width) = self.scan_width {
-            if self.scan_operand(idx, ins, width, dst, state)? {
+        if let Some(width) = self.scan_width
+            && self.scan_operand(idx, ins, width, dst, state)? {
                 return Ok(());
             }
-        }
         if m == "s_and_saveexec_b64" && s == &[Opnd::VccLo] {
             let d = dst
                 .filter(|d| d % 2 == 0 && *d < 105)

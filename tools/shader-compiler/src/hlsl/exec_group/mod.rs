@@ -142,11 +142,10 @@ fn is_scalar_value_ident(token: &str) -> bool {
         "swizzle",
         "readlane",
     ] {
-        if let Some(tail) = token.strip_prefix(prefix) {
-            if !tail.is_empty() && tail.bytes().all(|c| c.is_ascii_digit()) {
+        if let Some(tail) = token.strip_prefix(prefix)
+            && !tail.is_empty() && tail.bytes().all(|c| c.is_ascii_digit()) {
                 return true;
             }
-        }
     }
     if let Some(tail) = token.strip_prefix("tb_bit") {
         let base = tail

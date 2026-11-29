@@ -190,11 +190,10 @@ pub(super) fn at_reads(
     }
     let mut result = BTreeMap::new();
     for (ins, state) in insns.iter().zip(input) {
-        if let Some(reg) = register_at(ins) {
-            if let Some(v) = state.and_then(|s| s.get(&reg).copied()) {
+        if let Some(reg) = register_at(ins)
+            && let Some(v) = state.and_then(|s| s.get(&reg).copied()) {
                 result.insert((ins.offset, reg), v.upper());
             }
-        }
     }
     result
 }

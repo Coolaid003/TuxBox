@@ -384,13 +384,12 @@ impl Replay {
             }
         }
         // An image or global write fills a range the decoder does not size.
-        if matches!(ins.enc, Enc::Mimg | Enc::Flat) {
-            if let Some(Opnd::Vgpr(base)) = ins.dst.first() {
+        if matches!(ins.enc, Enc::Mimg | Enc::Flat)
+            && let Some(Opnd::Vgpr(base)) = ins.dst.first() {
                 for n in *base..=base.saturating_add(3) {
                     self.store(Reg::V(n), None);
                 }
             }
-        }
     }
 }
 

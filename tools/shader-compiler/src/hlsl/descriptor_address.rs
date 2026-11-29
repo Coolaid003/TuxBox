@@ -367,16 +367,13 @@ pub(super) fn step(
     // register holds an address or null.
     // More generally, any vector write in the first arm of an if/else on EXEC
     // leaves the other arm's lanes holding the old value.
-    if (ins.mnemonic == "v_mov_b32" && constant(ins.src.first()) == Some(0))
-        || (computed.is_none() && first_arm(insns, idx))
-    {
-        if let (Some(Opnd::Vgpr(_)), Some(d)) = (ins.dst.first(), destination(ins)) {
-            if let Some(Sym::Address(p) | Sym::MaybeAddress(p)) = sym.get(&d).copied() {
+    if ((ins.mnemonic == "v_mov_b32" && constant(ins.src.first()) == Some(0))
+        || (computed.is_none() && first_arm(insns, idx)))
+        && let (Some(Opnd::Vgpr(_)), Some(d)) = (ins.dst.first(), destination(ins))
+            && let Some(Sym::Address(p) | Sym::MaybeAddress(p)) = sym.get(&d).copied() {
                 sym.insert(d, Sym::MaybeAddress(p));
                 return Step::Address;
             }
-        }
-    }
     for d in destinations(ins) {
         if !reads.contains(&d) && matches!(sym.get(&d), Some(Sym::Address(_) | Sym::MaybeAddress(_))) {
             sym.remove(&d);

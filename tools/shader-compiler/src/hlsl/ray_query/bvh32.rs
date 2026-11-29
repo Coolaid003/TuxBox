@@ -50,11 +50,10 @@ pub(super) fn extract_instance_mask(body: &[Insn], tlas_rel: usize, blas_rel: us
                 }
                 "s_cmp_lt_i32" if matches!(src, [Opnd::Sgpr(h), Opnd::ConstInt(0)] if *h == hdr0) => return Some(Opnd::Literal(0x80)),
                 "s_lshr_b32" => {
-                    if let ([Opnd::Sgpr(h), Opnd::ConstInt(bit)], Some(dst)) = (src, ins.dst.first().and_then(sg)) {
-                        if *h == hdr0 && (24..=31).contains(bit) {
+                    if let ([Opnd::Sgpr(h), Opnd::ConstInt(bit)], Some(dst)) = (src, ins.dst.first().and_then(sg))
+                        && *h == hdr0 && (24..=31).contains(bit) {
                             one_bit = Some((dst, 1u32 << (bit - 24)));
                         }
-                    }
                 }
                 "s_and_b32" => match src {
                     // A literal mask in bits 31:24.
@@ -67,11 +66,10 @@ pub(super) fn extract_instance_mask(body: &[Insn], tlas_rel: usize, blas_rel: us
                     }
                     // A dynamic mask shifted into place by `s_lshl_b32 tmp, m, 24`.
                     [Opnd::Sgpr(a), Opnd::Sgpr(b)] => {
-                        if let Some((tmp, m)) = shifted_mask {
-                            if (*a == hdr0 && *b == tmp) || (*a == tmp && *b == hdr0) {
+                        if let Some((tmp, m)) = shifted_mask
+                            && ((*a == hdr0 && *b == tmp) || (*a == tmp && *b == hdr0)) {
                                 return Some(Opnd::Sgpr(m));
                             }
-                        }
                     }
                     _ => {}
                 },

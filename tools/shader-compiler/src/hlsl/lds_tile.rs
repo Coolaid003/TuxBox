@@ -35,19 +35,18 @@ impl LdsTile {
         // The packed-output variant exchanges adjacent results immediately
         // before selecting the even lanes. All preceding skips must rejoin.
         let pair_move = pos(&[0x7e1402fa, 0xff0cb109]);
-        if let Some(i) = pair_move {
-            if insns.get(i + 1)?.raw != [0xbefe03ff, 0x55555555]
+        if let Some(i) = pair_move
+            && (insns.get(i + 1)?.raw != [0xbefe03ff, 0x55555555]
                 || insns.get(i + 2)?.raw != [0xbeff03ff, 0x55555555]
                 || insns[..i].iter().any(|b| {
                     b.enc == Enc::Sopp
                         && Emitter::branch_cond(b.op).is_some()
                         && (b.aux.imm < 0
                             || b.offset as i64 + 4 + b.aux.imm * 4 > insns[i].offset as i64)
-                })
+                }))
             {
                 return None;
             }
-        }
         Some(Self {
             count_lo,
             count_hi,

@@ -109,9 +109,9 @@ pub(in crate::hlsl) fn predicate(body: &str) -> String {
                 i = j + 1;
                 continue;
             }
-        } else if let Some(LineKind::Guarded { indent, guard, stmt, expr }) = parse_guarded(line) {
-            if speculable(expr) {
-                if let Some((dest, _)) = stmt.split_once(" = ") {
+        } else if let Some(LineKind::Guarded { indent, guard, stmt, expr }) = parse_guarded(line)
+            && speculable(expr)
+                && let Some((dest, _)) = stmt.split_once(" = ") {
                     write!(
                         out,
                         "{indent}{dest} = select(({}) != 0u, (uint)({expr}), {dest});",
@@ -124,8 +124,6 @@ pub(in crate::hlsl) fn predicate(body: &str) -> String {
                     i += 1;
                     continue;
                 }
-            }
-        }
 
         push_line(&mut out, line, i + 1 < lines.len());
         i += 1;

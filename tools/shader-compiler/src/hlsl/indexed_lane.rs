@@ -137,7 +137,7 @@ fn build_cfg(insns: &[Insn], first_read_offset: usize) -> Result<CfgInfo, String
     }
     let continues: Vec<(usize, usize)> = back
         .iter()
-        .filter(|(&b, &l)| heads[&l] != b)
+        .filter(|&(&b, &l)| heads[&l] != b)
         .map(|(&b, &l)| (b, heads[&l]))
         .collect();
     for (b, closing) in continues {
@@ -406,13 +406,12 @@ fn analyze_uniformity_pass(
                             out.sgpr[r as usize] = false;
                         }
                     }
-                    if m == "v_readlane_b32" {
-                        if let Some(Opnd::Vgpr(d @ 0..=105) | Opnd::Sgpr(d @ 0..=105)) =
+                    if m == "v_readlane_b32"
+                        && let Some(Opnd::Vgpr(d @ 0..=105) | Opnd::Sgpr(d @ 0..=105)) =
                             ins.dst.first()
                         {
                             out.sgpr[*d as usize] = false;
                         }
-                    }
                 }
             }
         }
@@ -570,20 +569,16 @@ fn analyze_exec_full(insns: &[Insn], cfg: &CfgInfo, wave64: bool) -> Vec<bool> {
             && ins.src.first() == Some(&Opnd::ExecLo))
             || m.contains("saveexec");
         if saves_exec && width_matches && incoming.full {
-            if let [Opnd::Sgpr(dst @ 0..=105)] = ins.dst.as_slice() {
-                if !is_pair || *dst < 105 {
+            if let [Opnd::Sgpr(dst @ 0..=105)] = ins.dst.as_slice()
+                && (!is_pair || *dst < 105) {
                     out.saved_full.insert((*dst, is_pair));
                 }
-            }
-        } else if matches!(m, "s_mov_b32" | "s_mov_b64") {
-            if let ([Opnd::Sgpr(dst @ 0..=105)], [Opnd::Sgpr(src)]) =
+        } else if matches!(m, "s_mov_b32" | "s_mov_b64")
+            && let ([Opnd::Sgpr(dst @ 0..=105)], [Opnd::Sgpr(src)]) =
                 (ins.dst.as_slice(), ins.src.as_slice())
-            {
-                if incoming.saved_full.contains(&(*src, is_pair)) && (!is_pair || *dst < 105) {
+                && incoming.saved_full.contains(&(*src, is_pair)) && (!is_pair || *dst < 105) {
                     out.saved_full.insert((*dst, is_pair));
                 }
-            }
-        }
         // Update whether every lane in the wave is active in EXEC.
         let sets_all = width_matches
             && ((matches!(m, "s_mov_b32" | "s_mov_b64")

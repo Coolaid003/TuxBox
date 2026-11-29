@@ -90,13 +90,12 @@ pub(super) fn packed_uint(load: &Insn, tail: &[Insn], targets: &BTreeSet<usize>)
     // A conditional branch's fall-through path can supply the corroborating
     // use. Stop at every branch target, unconditional transfer and SGPR write.
     for ins in next {
-        if ins.mnemonic == "s_bfe_u32" && ins.src.first() == Some(&Opnd::Sgpr(scalar)) {
-            if let Some(field) = ins.src.get(1).and_then(bits) {
+        if ins.mnemonic == "s_bfe_u32" && ins.src.first() == Some(&Opnd::Sgpr(scalar))
+            && let Some(field) = ins.src.get(1).and_then(bits) {
                 let offset = field & 31;
                 let width = (field >> 16) & 127;
                 return width > 0 && offset > 0 && offset + width <= 23;
             }
-        }
         let mask = ins.mnemonic == "s_and_b32"
             && ins.src.first() == Some(&Opnd::Sgpr(scalar))
             && ins

@@ -64,7 +64,7 @@ impl<'a> Emitter<'a> {
             *e = (*e).max(b);
         }
         let continues: Vec<(usize, usize)> =
-            back.iter().filter(|(&b, &l)| heads[&l] != b).map(|(&b, &l)| (b, heads[&l])).collect();
+            back.iter().filter(|&(&b, &l)| heads[&l] != b).map(|(&b, &l)| (b, heads[&l])).collect();
         for (b, closing) in continues {
             back.remove(&b);
             target.insert(b, closing);

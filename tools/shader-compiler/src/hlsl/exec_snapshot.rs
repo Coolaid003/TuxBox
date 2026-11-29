@@ -157,11 +157,10 @@ pub(super) fn analyze(code: &[Insn], mode: ElectionLowering) -> Snapshots {
             "v_cndmask_b32" if ins.enc == Enc::Vop3 && ins.aux.sdwa.is_none() => ins.src.get(2),
             _ => None,
         };
-        if let Some(Opnd::Sgpr(lo)) = predicate {
-            if let (Some(&low), Some(&high)) = (words.get(lo), words.get(&(lo + 1))) {
+        if let Some(Opnd::Sgpr(lo)) = predicate
+            && let (Some(&low), Some(&high)) = (words.get(lo), words.get(&(lo + 1))) {
                 plan_lane_mask(&mut plan, i, mode, *lo, [low, high]);
             }
-        }
         let pair = ins.mnemonic.ends_with("_u64") || ins.mnemonic.ends_with("_i64");
         for src in ins.src.iter().take(numeric_sources(ins)) {
             let Opnd::Sgpr(first) = *src else { continue };

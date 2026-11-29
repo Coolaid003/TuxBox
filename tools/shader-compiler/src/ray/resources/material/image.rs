@@ -15,14 +15,12 @@ pub(super) fn packed_load(ins: &Insn, following: &[u8]) -> bool {
     let mut fields = 0;
     for next in instructions(following).take(32) {
         if let [value, Opnd::ConstInt(shift @ (10 | 20)), Opnd::ConstInt(10)] = next.src.as_slice()
-        {
-            if value == source && next.mnemonic == "v_bfe_u32" {
+            && value == source && next.mnemonic == "v_bfe_u32" {
                 fields |= if *shift == 10 { 1 } else { 2 };
                 if fields == 3 {
                     return true;
                 }
             }
-        }
         if next.dst.contains(source) {
             break;
         }

@@ -101,8 +101,8 @@ impl<'a> Emitter<'a> {
             self.line("// (descriptor fetch from root table — resolved statically)");
             // A descriptor whose buffer is read through its own address gives that
             // address a zero base (`descriptor_address`).
-            if let Some(&(dst, id)) = self.dsel_loads.get(&idx) {
-                if self.pointer_loads.values().any(|desc| *desc == id) {
+            if let Some(&(dst, id)) = self.dsel_loads.get(&idx)
+                && self.pointer_loads.values().any(|desc| *desc == id) {
                     // A title scene's view holds the scene's offset in the
                     // console-format buffer (`bvh_node`); any other buffer starts
                     // at the view.
@@ -119,7 +119,6 @@ impl<'a> Emitter<'a> {
                         self.ws(&word, value)?;
                     }
                 }
-            }
             self.emit_texture_size(idx)?;
             self.emit_buffer_count(idx)?;
             return Ok(());

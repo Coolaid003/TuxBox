@@ -36,9 +36,8 @@ impl<'a> Emitter<'a> {
             self.line(&format!("// {:#06x} {m}", ins.offset));
         }
         self.cur_idx = idx;
-        if let Some(&site) = self.exec_snapshots.sites.get(&idx) {
-            if site.emit(self, idx, ins)? { return Ok(()); }
-        }
+        if let Some(&site) = self.exec_snapshots.sites.get(&idx)
+            && site.emit(self, idx, ins)? { return Ok(()); }
         if m == "tb_reflection_far_query" {
             reflection_far::emit(self, ins);
             return Ok(());
@@ -67,9 +66,8 @@ impl<'a> Emitter<'a> {
             // Publish writes and finish reads before the next guest LDS access.
             self.line("GroupMemoryBarrierWithGroupSync();");
         }
-        if let Some(width) = self.fspx_wave {
-            if fspx_wave::emit(self, idx, ins, width)? { return Ok(()); }
-        }
+        if let Some(width) = self.fspx_wave
+            && fspx_wave::emit(self, idx, ins, width)? { return Ok(()); }
         if self.wave_cull {
             wave_cull::prepare_insn(self, idx, ins)?;
             if wave_cull::emit(self, idx, ins, br)? { return Ok(()); }
@@ -163,9 +161,8 @@ impl<'a> Emitter<'a> {
         }
         if instance_cull::emit(self, ins)? { return Ok(()); }
         if ps09_classify::emit(self, ins) { return Ok(()); }
-        if let Some(tile) = self.lds_tile {
-            if tile.emit(self, idx)? { return Ok(()); }
-        }
+        if let Some(tile) = self.lds_tile
+            && tile.emit(self, idx)? { return Ok(()); }
         if let Some(&id) = self.epilog_pack.get(&idx) {
             // Export epilogue: keep the unpacked operands (see `find_export_epilogs`).
             for (k, sfx) in ["a", "b"].iter().enumerate() {
@@ -209,8 +206,8 @@ impl<'a> Emitter<'a> {
                 self.line(&format!("tb_dsel{d} = tb_dsel{s};"));
             }
         }
-        if ins.enc == Enc::Mimg {
-            if let Some(sel) = self.msel.get(&idx).cloned() {
+        if ins.enc == Enc::Mimg
+            && let Some(sel) = self.msel.get(&idx).cloned() {
                 // One guarded copy of the op per (texture, sampler) candidate pair.
                 self.regs.insert(format!("tb_dsel{}", sel.tex_reg));
                 self.regs.insert(format!("tb_dsel{}", sel.samp_reg));
@@ -240,7 +237,6 @@ impl<'a> Emitter<'a> {
                 }
                 return Ok(());
             }
-        }
         if scalar_bits::emit(self, idx, ins)? { return Ok(()); }
         match ins.enc {
             Enc::Sopp => self.emit_sopp(idx, ins, br),

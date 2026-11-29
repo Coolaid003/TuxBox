@@ -2,8 +2,7 @@ use super::*;
 
 fn decode(words: &[u32]) -> Insn {
     let code: Vec<_> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    let instruction = instructions(&code).next().unwrap();
-    instruction
+    instructions(&code).next().unwrap()
 }
 
 #[test]

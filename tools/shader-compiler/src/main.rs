@@ -341,15 +341,14 @@ fn run() -> Result<(), Error> {
     // Structured control flow clones short tails, which can grow a program
     // that is already near the budget past it. The block dispatcher form of
     // the same program is then the one to keep.
-    if hlsl.len() > MAX_HLSL_BYTES {
-        if let Ok((flat, flat_model)) = tuxbox_xshader::hlsl::structured_cfg::without(translate_shader) {
+    if hlsl.len() > MAX_HLSL_BYTES
+        && let Ok((flat, flat_model)) = tuxbox_xshader::hlsl::structured_cfg::without(translate_shader) {
             let flat_guesses = tuxbox_xshader::hlsl::take_stride_report();
             if flat.len() < hlsl.len() {
                 (hlsl, model) = (flat, flat_model);
                 guesses = flat_guesses;
             }
         }
-    }
     if let Some(path) = &stride_report {
         fs::write(path, format_stride_report(&guesses)).map_err(|e| format!("{}: {e}", path.display()))?;
     }

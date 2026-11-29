@@ -80,11 +80,10 @@ impl ScopeGraph {
             } else if target == graph.exit {
                 return ScopeNode::Exit(graph.exit);
             }
-            if let Some(child) = forest.direct_child_loop(target, loop_id) {
-                if forest.loops[child].header == target {
+            if let Some(child) = forest.direct_child_loop(target, loop_id)
+                && forest.loops[child].header == target {
                     return ScopeNode::Loop(child);
                 }
-            }
             ScopeNode::Block(target)
         };
 
@@ -222,11 +221,10 @@ impl ScopeGraph {
         if self.nodes[pdom].is_code() {
             return Some(pdom);
         }
-        if let Some(main) = self.main_post_dom.immediate(local) {
-            if self.nodes[main].is_code() {
+        if let Some(main) = self.main_post_dom.immediate(local)
+            && self.nodes[main].is_code() {
                 return Some(main);
             }
-        }
         if pdom == self.sink {
             None
         } else {
@@ -448,11 +446,10 @@ impl<'a> RegionEmitter<'a> {
         if flow.stop == scope.sink || join == Some(flow.stop) {
             return join;
         }
-        if let Some(j) = join {
-            if scope.reaches(j, flow.stop) {
+        if let Some(j) = join
+            && scope.reaches(j, flow.stop) {
                 return Some(j);
             }
-        }
         if scope.succs[local]
             .iter()
             .any(|&t| scope.reaches(t, flow.stop))

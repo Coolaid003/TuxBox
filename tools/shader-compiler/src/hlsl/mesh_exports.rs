@@ -457,11 +457,10 @@ pub(super) fn recognize(
         }
         let mut export = seq.next("exp")?.clone();
         for source in &mut export.src {
-            if let V(n) = source {
-                if let Some(value) = moved.get(n) {
+            if let V(n) = source
+                && let Some(value) = moved.get(n) {
                     *source = *value;
                 }
-            }
         }
         // A register the sequence itself overwrites holds no output: the value is undefined.
         for source in &mut export.src {

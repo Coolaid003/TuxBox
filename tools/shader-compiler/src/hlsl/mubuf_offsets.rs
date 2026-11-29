@@ -54,11 +54,9 @@ pub(super) fn proven_zero(insns: &[Insn]) -> BTreeSet<(usize, u8)> {
         for ins in insns {
             if let ("s_mov_b32", [Opnd::Sgpr(dst @ 0..=105)], [Opnd::Sgpr(src @ 0..=105)]) =
                 (ins.mnemonic.as_str(), ins.dst.as_slice(), ins.src.as_slice())
-            {
-                if used & (1u128 << dst) != 0 {
+                && used & (1u128 << dst) != 0 {
                     used |= 1u128 << src;
                 }
-            }
         }
         if used == before { break; }
     }
@@ -103,11 +101,9 @@ pub(super) fn proven_zero(insns: &[Insn]) -> BTreeSet<(usize, u8)> {
         // and overlapping definitions must not use the outgoing lattice state).
         if let ("s_mov_b32", [Opnd::Sgpr(dst @ 0..=105)], [Opnd::Sgpr(src @ 0..=105)]) =
             (ins.mnemonic.as_str(), ins.dst.as_slice(), ins.src.as_slice())
-        {
-            if incoming_zero & (1u128 << src) != 0 {
+            && incoming_zero & (1u128 << src) != 0 {
                 zero |= used & (1u128 << dst);
             }
-        }
 
         let mut merge = |next: usize| {
             let Some(slot) = input.get_mut(next) else {
@@ -135,11 +131,10 @@ pub(super) fn proven_zero(insns: &[Insn]) -> BTreeSet<(usize, u8)> {
     }
     let mut offsets = BTreeSet::new();
     for (ins, zero) in insns.iter().zip(input) {
-        if let Some(reg) = offset_register(ins) {
-            if zero.unwrap_or(0) & (1u128 << reg) != 0 {
+        if let Some(reg) = offset_register(ins)
+            && zero.unwrap_or(0) & (1u128 << reg) != 0 {
                 offsets.insert((ins.offset, reg));
             }
-        }
     }
     offsets
 }

@@ -163,11 +163,10 @@ pub(super) fn branch_condition(em: &Emitter<'_>, i: &Insn, fallback: &str) -> St
 // The PC and all scalar branch decisions are identical for the 64 invocations,
 // so the group can rendezvous inside the branches and loops actually taken.
 pub(super) fn prepare_insn(em: &mut Emitter<'_>, idx: usize, i: &Insn) -> Result<(), String> {
-    if !em.hoist_wave_exchanges && i.mnemonic != "s_cbranch_execz" {
-        if let Some(code) = super::page_waves::rendezvous(idx, i)? {
+    if !em.hoist_wave_exchanges && i.mnemonic != "s_cbranch_execz"
+        && let Some(code) = super::page_waves::rendezvous(idx, i)? {
             em.line(&code);
         }
-    }
     if em.hoisted_votes.contains(&idx) {
         em.line(&format!("scc = any(mask_scc{idx});"));
     } else if let Some(mask) = mask_branch(em, idx, i) {

@@ -251,11 +251,10 @@ impl<'a> Emitter<'a> {
             }
         }
         for (to, from) in links {
-            if votes.get(&to).map(|v| v.iter().all(|&x| x == 0)).unwrap_or(true) {
-                if let Some(&t) = ty.get(&from) {
+            if votes.get(&to).map(|v| v.iter().all(|&x| x == 0)).unwrap_or(true)
+                && let Some(&t) = ty.get(&from) {
                     ty.insert(to, t);
                 }
-            }
         }
         // Typed loads through the heap, per instruction: a vertex program fetches its index
         // buffer this way. Every path must agree.
@@ -411,11 +410,10 @@ impl<'a> Emitter<'a> {
         for ins in &self.insns {
             if ins.enc == Enc::Sopp && Self::branch_cond(ins.op).is_some() {
                 let t = ins.offset as i64 + 4 + ins.aux.imm * 4;
-                if t >= 0 {
-                    if let Some(&ti) = off2idx.get(&(t as usize)) {
+                if t >= 0
+                    && let Some(&ti) = off2idx.get(&(t as usize)) {
                         targets.insert(ti);
                     }
-                }
             }
         }
         let mut next_id = 0usize;

@@ -225,8 +225,8 @@ pub(in crate::hlsl) fn translate_outputs_once(ex: &ShaderExtract, feeds_ps: Opti
 
 fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp>, output_order: &[String],
     stencil_target: Option<u32>, lane_read_failed: &mut bool) -> Result<Translated, String> {
-    if stencil_target.is_none() {
-        if let Some(hlsl) = crate::independent_hlsl(ex) {
+    if stencil_target.is_none()
+        && let Some(hlsl) = crate::independent_hlsl(ex) {
             let compute = ex.stage == Stage::Compute;
             return Ok(Translated {
                 hlsl, entry: "main", profile: if crate::requires_inline_ray_query(ex) { "cs_6_5" } else if compute { "cs_5_0" } else { "ps_5_0" },
@@ -235,7 +235,6 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
                 ps_input_interp: InputInterp::default(),
             });
         }
-    }
     if ex.stage == Stage::Mesh {
         return mesh::translate(ex, feeds_ps, output_order);
     }
@@ -418,11 +417,10 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
     em.ray_queries = rays.queries;
     em.ray_query_captures = rays.captures;
     em.ray_query_attrs = rays.attrs;
-    if let Some(mode) = election {
-        if compute_group(ex).into_iter().product::<u32>() <= 32 || em.insns.iter().any(|i| matches!(i.mnemonic.as_str(), "tb_first_exec_lane" | "s_ff1_i32_b64") && i.src == [Opnd::ExecLo]) {
+    if let Some(mode) = election
+        && (compute_group(ex).into_iter().product::<u32>() <= 32 || em.insns.iter().any(|i| matches!(i.mnemonic.as_str(), "tb_first_exec_lane" | "s_ff1_i32_b64") && i.src == [Opnd::ExecLo])) {
             em.exec_snapshots = exec_snapshot::analyze(&em.insns, mode);
         }
-    }
     let shared_mask = em.exec_snapshots.sites.values().any(|site| matches!(site, exec_snapshot::Site::Capture(ElectionLowering::Shared64)));
     em.page_waves = page_waves;
     em.wave_cull = wave_cull;
@@ -460,11 +458,10 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
     // Lane-spill slots beyond the tracked range are function-scope temporaries.
     for ins in &em.insns {
         for o in ins.dst.iter().chain(ins.src.iter()) {
-            if let Opnd::Temp(n) = o {
-                if *n >= LANE_TEMP_BASE {
+            if let Opnd::Temp(n) = o
+                && *n >= LANE_TEMP_BASE {
                     em.regs.insert(format!("tb_s{n}"));
                 }
-            }
         }
     }
     if !em.resolve_packed(scan.as_ref())? {

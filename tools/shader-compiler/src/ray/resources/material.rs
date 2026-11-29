@@ -637,14 +637,13 @@ pub(super) fn analyze(
     let mut arms = BTreeMap::new();
     let mut falls_through = true;
     for op in &ops {
-        if !falls_through {
-            if let Some(source) = incoming.get(&op.offset) {
+        if !falls_through
+            && let Some(source) = incoming.get(&op.offset) {
                 if let Some(source) = source.filter(|&source| source < op.offset) {
                     arms.insert(source, op.offset);
                 }
                 falls_through = true;
             }
-        }
         // Alignment nops between an unconditional transfer and the actual
         // forward target do not introduce a predecessor.
         if op.mnemonic != "s_nop" {
@@ -687,14 +686,12 @@ pub(super) fn analyze(
             if let [Opnd::Sgpr(saved)] = ins.dst.as_slice() {
                 saved_exec.insert(*saved, std::rc::Rc::new(regs.clone()));
             }
-        } else if ins.mnemonic == "s_andn2_b32" && ins.dst == [Opnd::ExecLo] {
-            if let [Opnd::Sgpr(saved), Opnd::ExecLo] = ins.src.as_slice() {
-                if let Some(entry) = saved_exec.get(saved) {
+        } else if ins.mnemonic == "s_andn2_b32" && ins.dst == [Opnd::ExecLo]
+            && let [Opnd::Sgpr(saved), Opnd::ExecLo] = ins.src.as_slice()
+                && let Some(entry) = saved_exec.get(saved) {
                     regs.words[128..].copy_from_slice(&entry.words[128..]);
                     regs.code_address[128..].copy_from_slice(&entry.code_address[128..]);
                 }
-            }
-        }
         layout.instruction(&ins, &mut regs).ok_or_else(|| {
             format!(
                 "unresolved material resource {} at {:#x}",

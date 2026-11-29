@@ -38,11 +38,10 @@ pub(super) fn payload_words(state: &State<'_>) -> Option<usize> {
             let copied = op.mnemonic == "v_mov_b32"
                 && matches!(op.src.as_slice(), [Opnd::Vgpr(r)] if distance_registers.contains(r));
             distance_registers.retain(|&r| !continuation::writes(&op, r));
-            if copied {
-                if let [Opnd::Vgpr(reg)] = op.dst.as_slice() {
+            if copied
+                && let [Opnd::Vgpr(reg)] = op.dst.as_slice() {
                     distance_registers.push(*reg);
                 }
-            }
         }
 
         if !continuation::scratch(&op) || op.aux.mask != 1 {

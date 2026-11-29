@@ -305,19 +305,16 @@ pub(in crate::hlsl) fn lower_lane_spills(insns: &mut [Insn], wave32: bool, group
             continue;
         }
         let at = ins.offset;
-        if wave32 && ins.op == READLANE {
-            if let ([Opnd::Vgpr(d) | Opnd::Sgpr(d)], [Opnd::Vgpr(v), lane, ..]) =
+        if wave32 && ins.op == READLANE
+            && let ([Opnd::Vgpr(d) | Opnd::Sgpr(d)], [Opnd::Vgpr(v), lane, ..]) =
                 (ins.dst.as_slice(), ins.src.as_slice())
-            {
-                if !written_vregs.contains(v) {
+                && !written_vregs.contains(v) {
                     ins.dst = vec![Opnd::Sgpr(*d)];
                     ins.src = vec![Opnd::Vgpr(*v), *lane];
                     ins.enc = Enc::Sop1;
                     ins.mnemonic = ray_resolve::READ_LANE.into();
                     continue;
                 }
-            }
-        }
         // A uniform Sgpr lane operand is only expressible through the whole-wave
         // group read; anything else stays refused. Spill areas (vregs written
         // by v_writelane) are still slotted per constant lane, so they remain
@@ -397,11 +394,10 @@ pub(in crate::hlsl) fn lower_lane_spills(insns: &mut [Insn], wave32: bool, group
             continue; // the two header words at the start of every program decode as v_nop
         }
         for o in ins.dst.iter().chain(ins.src.iter()) {
-            if let Opnd::Vgpr(v) = o {
-                if spill_vregs.contains(v) {
+            if let Opnd::Vgpr(v) = o
+                && spill_vregs.contains(v) {
                     return Err(format!("v{v} is used both as a lane spill area and as a vector at {:#x}", ins.offset));
                 }
-            }
         }
     }
     Ok(())

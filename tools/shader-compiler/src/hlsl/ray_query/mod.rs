@@ -127,19 +127,16 @@ pub(super) fn extract_instance_mask(body: &[Insn], bvh_rel: usize) -> Option<Opn
         .find(|&i| body[i].mnemonic == "v_cmpx_eq_u32" && body[i].src.first() == Some(&Opnd::ConstInt(6)))?;
     let mut shifted_mask_sgpr: Option<(u8, u8)> = None;
     for ins in &body[inst_branch + 1..body.len().min(inst_branch + 16)] {
-        if ins.mnemonic == "s_lshl_b32" && matches!(ins.src.as_slice(), [Opnd::Sgpr(_), Opnd::ConstInt(24)]) {
-            if let (Some(dst), Some(src)) = (ins.dst.first().and_then(sg), ins.src.first().and_then(sg)) {
+        if ins.mnemonic == "s_lshl_b32" && matches!(ins.src.as_slice(), [Opnd::Sgpr(_), Opnd::ConstInt(24)])
+            && let (Some(dst), Some(src)) = (ins.dst.first().and_then(sg), ins.src.first().and_then(sg)) {
                 shifted_mask_sgpr = Some((dst, src));
             }
-        }
         // One mask bit: `v_lshrrev_b32 dst, bit, hdr0`.
-        if ins.mnemonic == "v_lshrrev_b32" {
-            if let [Opnd::ConstInt(bit), Opnd::Vgpr(v)] = ins.src.as_slice() {
-                if *v == hdr0 && (24..=31).contains(bit) {
+        if ins.mnemonic == "v_lshrrev_b32"
+            && let [Opnd::ConstInt(bit), Opnd::Vgpr(v)] = ins.src.as_slice()
+                && *v == hdr0 && (24..=31).contains(bit) {
                     return Some(Opnd::Literal(1u32 << (bit - 24)));
                 }
-            }
-        }
         // The top two bits or any bit: `v_cmp_lt_u32 _, 0x3fffffff | 0x00ffffff, hdr0`.
         if ins.mnemonic == "v_cmp_lt_u32" {
             match ins.src.as_slice() {
@@ -285,8 +282,8 @@ pub(super) fn extract_hit_info(body: &[Insn], bvh_rel: usize, bvh_dst: u8, tmax:
             if let Some(dst) = ins.dst.first().and_then(vg) {
                 front_face = Some(dst);
             }
-        } else if ins.mnemonic == "v_mov_b32" {
-            if let (Some(dst), Some(src)) = (ins.dst.first().and_then(vg), ins.src.first().and_then(vg)) {
+        } else if ins.mnemonic == "v_mov_b32"
+            && let (Some(dst), Some(src)) = (ins.dst.first().and_then(vg), ins.src.first().and_then(vg)) {
                 if dst == tmax && src == t_reg {
                     updated_tmax = true;
                 } else if dst != tmax
@@ -298,7 +295,6 @@ pub(super) fn extract_hit_info(body: &[Insn], bvh_rel: usize, bvh_dst: u8, tmax:
                     nodes.push(dst);
                 }
             }
-        }
     }
     if !updated_tmax || nodes.is_empty() {
         return None;

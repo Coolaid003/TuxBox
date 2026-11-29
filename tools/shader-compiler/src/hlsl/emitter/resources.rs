@@ -266,11 +266,10 @@ impl<'a> Emitter<'a> {
         let (table, off) = ((desc >> 24) as u8, desc & 0xff_ffff);
         // A title acceleration structure: its console-format copy lies in the
         // runtime's buffer, at the offset the runtime gives for its scene index.
-        if let Ok((Some(0), register, space)) = self.table_binding_space(table, off, 32) {
-            if let Some(index) = super::super::scarlett_rays::scene_index(self.ex, space, register) {
+        if let Ok((Some(0), register, space)) = self.table_binding_space(table, off, 32)
+            && let Some(index) = super::super::scarlett_rays::scene_index(self.ex, space, register) {
                 return Ok(Res::Raw(super::super::bvh_node::SCENE | index as u32, false));
             }
-        }
         let (kind, slot) = self.table_binding(table, off, 32)?;
         match kind {
             Some(k @ (0 | 1)) => {

@@ -60,11 +60,10 @@ impl Exec {
             saved: self.saved & !effect.scalar_writes,
         };
         let save = m.ends_with("_saveexec_b32") || m == "s_mov_b32" && op.src == [Opnd::ExecLo];
-        if self.nonempty && save {
-            if let [Opnd::Sgpr(reg @ 0..=105)] = op.dst[..] {
+        if self.nonempty && save
+            && let [Opnd::Sgpr(reg @ 0..=105)] = op.dst[..] {
                 out.saved |= 1 << reg;
             }
-        }
         if writes_exec(op) {
             let src = op.src.first().copied();
             let nonzero = src.and_then(literal).is_some_and(|v| v != 0);

@@ -52,11 +52,10 @@ pub(super) fn constants(ex: &ShaderExtract) -> Option<(u8, DirectSampler)> {
     else {
         return None;
     };
-    if ex.stage == Stage::Compute {
-        if let Some(count) = renamed_constants(ex, index as u32, start, num32, register) {
+    if ex.stage == Stage::Compute
+        && let Some(count) = renamed_constants(ex, index as u32, start, num32, register) {
             return Some((start, DirectSampler { register, space, count, component: 0 }));
         }
-    }
     if !(1..=4).contains(&num32)
         || !records(&ex.fssm)?.any(|[class, offset, reg, _, location]| {
             class == 2

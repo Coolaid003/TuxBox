@@ -227,11 +227,10 @@ pub(super) fn prepare(ex: &ShaderExtract, insns: &mut [Insn]) -> Result<Option<S
         if idx > last {
             continue;
         }
-        if let Some(Opnd::Sgpr(n)) = saved {
-            if i.dst.iter().any(|o| *o == Opnd::Sgpr(n) || *o == Opnd::Sgpr(n + 1)) {
+        if let Some(Opnd::Sgpr(n)) = saved
+            && i.dst.iter().any(|o| *o == Opnd::Sgpr(n) || *o == Opnd::Sgpr(n + 1)) {
                 return Err("wave scan clobbers saved EXEC".into());
             }
-        }
         if i.mnemonic == "s_mov_b64" && i.dst == [Opnd::ExecLo] && saved.is_some() && i.src.first() == saved.as_ref() {
             saved = None;
         } else if i.mnemonic == "s_and_saveexec_b64" || (i.mnemonic == "s_mov_b64" && i.src == [Opnd::ExecLo]) {

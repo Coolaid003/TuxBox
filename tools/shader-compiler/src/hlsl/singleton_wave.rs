@@ -165,13 +165,11 @@ fn only_lane_zero(code: &[Insn]) -> bool {
                 saved &= !(1u128 << r);
             }
         }
-        if i.mnemonic == "s_and_saveexec_b64"
-            || (i.mnemonic == "s_mov_b64" && i.src == [Opnd::ExecLo])
-        {
-            if let [Opnd::Sgpr(r)] = i.dst[..] {
+        if (i.mnemonic == "s_and_saveexec_b64"
+            || (i.mnemonic == "s_mov_b64" && i.src == [Opnd::ExecLo]))
+            && let [Opnd::Sgpr(r)] = i.dst[..] {
                 saved |= 1u128 << r;
             }
-        }
         let mut merge = |next: usize| {
             let Some(slot) = inputs.get_mut(next) else {
                 return;

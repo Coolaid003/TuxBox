@@ -129,18 +129,16 @@ impl<'a> Emitter<'a> {
             return Ok((None, index, 0));
         };
         // Existing FSSM single-range layouts may address beyond the declared range.
-        if let [range] = ranges {
-            if range.base_register == 0 && range.space == 0 && matches!(range.offset_in_table, 0 | u32::MAX) {
+        if let [range] = ranges
+            && range.base_register == 0 && range.space == 0 && matches!(range.offset_in_table, 0 | u32::MAX) {
                 // The runtime can append a reflected descriptor beyond a finite 1.1
                 // table. Use that binding before extrapolating the single range.
-                if index >= range.num && stride == 32 && self.ex.root_sig.as_ref().is_some_and(|r| r.version == 2) {
-                    if let Some((kind, register, space)) = self.uncovered_fssm_descriptor(sgpr, offset) {
+                if index >= range.num && stride == 32 && self.ex.root_sig.as_ref().is_some_and(|r| r.version == 2)
+                    && let Some((kind, register, space)) = self.uncovered_fssm_descriptor(sgpr, offset) {
                         return Ok((Some(kind), register, space));
                     }
-                }
                 return Ok((Some(range.range_type), index, 0));
             }
-        }
         let mut next = 0u64;
         for range in ranges {
             let base = if range.offset_in_table == u32::MAX { next } else { u64::from(range.offset_in_table) };
@@ -165,11 +163,10 @@ impl<'a> Emitter<'a> {
             // Raster roots can omit console table slots entirely (PS_Composite reads s9 +
             // 0x540 past a 7-range table). Name the register the FSSM row and PSV agree on;
             // the runtime builds the host table from the same rows.
-            if self.ex.stage != Stage::Compute {
-                if let Some(found) = self.fssm_descriptor(sgpr, offset, stride) {
+            if self.ex.stage != Stage::Compute
+                && let Some(found) = self.fssm_descriptor(sgpr, offset, stride) {
                     return Ok(found);
                 }
-            }
         }
         Err(format!("unmapped descriptor at s{sgpr} + {offset:#x}"))
     }

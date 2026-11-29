@@ -90,14 +90,13 @@ impl<'a> Emitter<'a> {
                     }
                 }
             }
-            if idx >= block_start + 3 && ins.mnemonic == "s_or_b32" {
-              if let Some((base, slot)) = self.direct_raw_descriptor(&insns[idx-3..=idx], written) {
+            if idx >= block_start + 3 && ins.mnemonic == "s_or_b32"
+              && let Some((base, slot)) = self.direct_raw_descriptor(&insns[idx-3..=idx], written) {
                 sym.insert(base, Sym::DirectRaw(slot));
                 sym.remove(&(base + 1));
                 written.insert(base + 1);
                 continue;
               }
-            }
             // Address tracking below rewrites this mask's destination. The query
             // still needs the descriptor the source held before that.
             let query_symbols = self.ray_query_captures.contains_key(&ins.offset).then(|| sym.clone());
@@ -254,11 +253,10 @@ impl<'a> Emitter<'a> {
                             }
                         }
                         written.insert(d);
-                        if let Some(s) = ins.src.first().and_then(sg) {
-                            if matches!(sym.get(&d), Some(Sym::Desc { k: 0, .. }) | Some(Sym::Multi { k: 0, .. })) {
+                        if let Some(s) = ins.src.first().and_then(sg)
+                            && matches!(sym.get(&d), Some(Sym::Desc { k: 0, .. }) | Some(Sym::Multi { k: 0, .. })) {
                                 self.dsel_moves.insert(idx, (d, s));
                             }
-                        }
                     }
                 }
                 Enc::Sop1 if ins.mnemonic == "s_mov_b64" => {
@@ -580,13 +578,12 @@ impl<'a> Emitter<'a> {
                     // A V# built inline from a root descriptor's GPU address (FSSM class 0x100
                     // row at that user SGPR, e.g. VS_LinearDepth's s[11:12]) reads the raw SRV
                     // that PSV declares at the row's register.
-                    if let Some(Sym::Table(t)) = sym.get(&b).copied() {
-                        if let Some(raw) = self.root_raw_srv(t) {
+                    if let Some(Sym::Table(t)) = sym.get(&b).copied()
+                        && let Some(raw) = self.root_raw_srv(t) {
                             self.res.insert(idx, vec![raw]);
                             for k in d..d+n as u16 { sym.remove(&k); written.insert(k); }
                             continue;
                         }
-                    }
                     // CBV descriptors sit on a 32-byte stride (cb1 is loaded from table offset
                     // 0x20 in MainOnePassPointLightPS).
                     let cands = self.desc_candidates(sym.get(&b)).ok_or_else(|| {
@@ -676,13 +673,12 @@ impl<'a> Emitter<'a> {
                         self.res.insert(idx, vec![Res::HeapRaw(rs)]);
                         continue;
                     }
-                    if let Some(Sym::Table(t)) = sym.get(&rs).copied() {
-                        if let Some(raw) = self.root_raw_srv(t) {
+                    if let Some(Sym::Table(t)) = sym.get(&rs).copied()
+                        && let Some(raw) = self.root_raw_srv(t) {
                             self.raw_byte_index.insert(ins.offset);
                             self.res.insert(idx, vec![raw]);
                             continue;
                         }
-                    }
                     let cands = self.desc_candidates(sym.get(&rs)).ok_or_else(|| {
                         format!("mubuf at {:#x}: s{rs} not a buffer descriptor ({:?})", ins.offset, sym.get(&rs))
                     })?;
@@ -762,11 +758,10 @@ impl<'a> Emitter<'a> {
                                 self.uav_uint.insert(tslot);
                             }
                             let map = if is_uav { &mut self.uav } else { &mut self.tex };
-                            if let Some(prev) = map.insert(tslot, dim) {
-                                if prev != dim {
+                            if let Some(prev) = map.insert(tslot, dim)
+                                && prev != dim {
                                     return Err(format!("image slot {tslot} used with two dimensions"));
                                 }
-                            }
                             tex_res.push((((*ttable as u32) << 24) | off, if is_uav { Res::Uav(tslot, dim) } else { Res::Tex(tslot, dim) }));
                         }
                     }

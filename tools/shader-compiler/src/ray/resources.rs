@@ -538,15 +538,14 @@ impl Bindings {
             };
             return material::analyze(state, span, false);
         }
-        if let [span] = entries {
-            if super::lighting::matches(state) {
+        if let [span] = entries
+            && super::lighting::matches(state) {
                 let (declarations, instructions) = super::lighting::bindings(state, span)?;
                 return Ok(Self {
                     declarations,
                     instructions,
                 });
             }
-        }
         let mut instructions = BTreeMap::new();
         let mut usage = Usage {
             family: match state.name.rsplit_once('_').map(|(name, _)| name) {
@@ -660,17 +659,16 @@ impl Bindings {
                 // Scene and hair light-channel textures are integer views. The
                 // shader masks their red component directly with the light's
                 // channel bits (b0 byte 40), before testing the intersection.
-                if matches!(ins.mnemonic.as_str(), "v_and_b32" | "v_and_b32_e32") {
-                    if let [a, b, ..] = ins.src.as_slice() {
-                        if usage.family == Family::Reflection {
-                            if let (Opnd::Literal(0x7fff), Some(Origin::ImageRed(index))) =
+                if matches!(ins.mnemonic.as_str(), "v_and_b32" | "v_and_b32_e32")
+                    && let [a, b, ..] = ins.src.as_slice() {
+                        if usage.family == Family::Reflection
+                            && let (Opnd::Literal(0x7fff), Some(Origin::ImageRed(index))) =
                                 (a, regs.address(b))
                             {
                                 // The low 15 bits carry a positive half-float
                                 // trace distance and the high bit is a flag.
                                 usage.uint_textures.insert(index);
                             }
-                        }
                         match (regs.address(a), regs.address(b)) {
                             (Some(Origin::ConstantWord(0x28)), Some(Origin::ImageRed(i)))
                             | (Some(Origin::ImageRed(i)), Some(Origin::ConstantWord(0x28))) => {
@@ -679,17 +677,13 @@ impl Bindings {
                             _ => (),
                         }
                     }
-                }
                 // StructuredImportanceSampledRayInfosForTracing packs two
                 // six-bit coordinates and a four-bit level into a UINT texel.
                 if matches!(usage.family, Family::ScreenProbe { .. }) && ins.mnemonic == "v_bfe_u32"
-                {
-                    if let [source, Opnd::ConstInt(12), Opnd::ConstInt(4)] = ins.src.as_slice() {
-                        if let Some(Origin::ImageRed(index)) = regs.address(source) {
+                    && let [source, Opnd::ConstInt(12), Opnd::ConstInt(4)] = ins.src.as_slice()
+                        && let Some(Origin::ImageRed(index)) = regs.address(source) {
                             usage.uint_textures.insert(index);
                         }
-                    }
-                }
                 let addr = if matches!(ins.enc, Enc::Smem | Enc::Mimg | Enc::Flat)
                     || (ins.enc == Enc::Mubuf && !super::continuation::scratch(ins))
                 {

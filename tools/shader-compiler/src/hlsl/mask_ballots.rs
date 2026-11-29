@@ -103,9 +103,8 @@ fn predecessors(insns: &[Insn]) -> Vec<Vec<usize>> {
     for (i, ins) in insns.iter().enumerate() {
         let sopp = ins.enc == Enc::Sopp;
         if i + 1 < insns.len() && !(sopp && matches!(ins.op, 1 | 2)) { from[i + 1].push(i); }
-        if sopp && Emitter::branch_cond(ins.op).is_some() {
-            if let Some(&t) = at.get(&(ins.offset as i64 + 4 + 4 * ins.aux.imm)) { from[t].push(i); }
-        }
+        if sopp && Emitter::branch_cond(ins.op).is_some()
+            && let Some(&t) = at.get(&(ins.offset as i64 + 4 + 4 * ins.aux.imm)) { from[t].push(i); }
     }
     from
 }

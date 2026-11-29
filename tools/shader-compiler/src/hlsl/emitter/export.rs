@@ -122,12 +122,10 @@ impl<'a> Emitter<'a> {
             // D3D registers, not the component used by the hardware export.
             if target == 13 && self.ex.stage == Stage::Vertex && !compr && en & 4 != 0
                 && osig.iter().all(|e| matches!(e.sysval, 0 | 1 | 4))
-            {
-                if let Some(ei) = osig.iter().position(|e| e.sysval == 4 && e.comp_type == 1) {
+                && let Some(ei) = osig.iter().position(|e| e.sysval == 4 && e.comp_type == 1) {
                     self.line(&format!("if (exec_lo & 1u) o.o{ei} = {} & 0x7ffu;", r(&ins.src[2])?));
                     return Ok(());
                 }
-            }
             if target != 12 {
                 return Err(format!("position export {target} unsupported"));
             }

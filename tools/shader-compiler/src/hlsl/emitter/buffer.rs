@@ -473,11 +473,10 @@ impl<'a> Emitter<'a> {
             }
             return self.heap_raw_transfer(ins, src);
         }
-        if let Some(Res::Raw(slot, is_uav)) = resolved {
-            if !ins.mnemonic.contains("_atomic_") {
+        if let Some(Res::Raw(slot, is_uav)) = resolved
+            && !ins.mnemonic.contains("_atomic_") {
                 return self.raw_transfer(ins, slot, is_uav);
             }
-        }
         if ins.mnemonic.contains("_atomic_") {
             // Buffer atomics → HLSL Interlocked* on the UAV element. With GLC set the
             // pre-operation value is returned in vdata.
@@ -621,8 +620,8 @@ impl<'a> Emitter<'a> {
             self.line(&format!("if (exec_lo & 1u) utb{slot}[{index}] = {value};"));
             return Ok(());
         }
-        if let Some(Res::TBuf(slot, true)) = self.res.get(&idx).and_then(|v| v.first()).copied() {
-            if self.tbuf_uint.contains(&slot) {
+        if let Some(Res::TBuf(slot, true)) = self.res.get(&idx).and_then(|v| v.first()).copied()
+            && self.tbuf_uint.contains(&slot) {
                 // uint-typed UAV (see atomics): single-component raw loads/stores.
                 let (offen, idxen) = (ins.aux.mask & 1 != 0, ins.aux.mask & 2 != 0);
                 // A buffer used with atomics has a single 32-bit channel (D3D requires
@@ -657,7 +656,6 @@ impl<'a> Emitter<'a> {
                 }
                 return Ok(());
             }
-        }
         if let Some(Res::TBuf(slot, is_uav)) = self.res.get(&idx).and_then(|v| v.first()).copied() {
             // Typed buffer. The element type is declared float4: the view format is not
             // visible in the shader, so integer-format buffers are a known gap (TECHNICAL_DEBT).

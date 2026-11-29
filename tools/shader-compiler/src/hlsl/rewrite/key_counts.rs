@@ -474,9 +474,8 @@ fn reads(op: &Insn) -> (u128, Vec<u8>) {
     if op.enc == Enc::Sopk && m != "s_movk_i32" || m.starts_with("s_cmov") || m.starts_with("s_bitset") {
         op.dst.iter().filter_map(|d| sgpr(Some(d))).for_each(|r| scalars |= 0b11 << r);
     }
-    if op.enc == Enc::Smem {
-        if let Some(r) = op.raw.get(1).map(|w| w >> 25).filter(|r| *r <= 105) { scalars |= 1 << r; }
-    }
+    if op.enc == Enc::Smem
+        && let Some(r) = op.raw.get(1).map(|w| w >> 25).filter(|r| *r <= 105) { scalars |= 1 << r; }
     if op.enc == Enc::Sopp && matches!(op.op, 4 | 5) || ["s_cselect", "s_cmov", "s_addc", "s_subb"].iter().any(|p| m.starts_with(p)) {
         scalars |= 1 << SCC;
     }
