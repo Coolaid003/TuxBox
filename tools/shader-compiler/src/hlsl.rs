@@ -37,6 +37,8 @@ mod mubuf_offsets;
 mod scalar_values;
 mod code_offset;
 mod scalar_bits;
+mod float64_arith;
+mod float64_div;
 #[cfg(test)]
 #[path = "tests/hlsl/instruction_inventory.rs"]
 mod instruction_inventory;
@@ -584,3 +586,7 @@ mod rdna2_alu_gap_tests;
 #[cfg(test)]
 #[path = "tests/hlsl/rdna2_lds_gaps.rs"]
 mod rdna2_lds_gap_tests;
+
+#[cfg(test)]
+#[path = "tests/hlsl/float64_arith.rs"]
+mod float64_arith_tests;

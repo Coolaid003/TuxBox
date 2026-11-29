@@ -44,8 +44,16 @@ uint tb_quad_extrema(uint a, uint b, bool maximum, uint mode) {
         if self.insns.iter().any(|i| i.mnemonic.starts_with("v_cmp") && (i.mnemonic.ends_with("_f64") || i.mnemonic.ends_with("_f32") || i.mnemonic.ends_with("_f16"))) {
             h.push_str(compare::FLOAT_HELPERS);
         }
-        if self.insns.iter().any(|i| float64::handles(&i.mnemonic)) {
+        let needs_f64_arith = self.insns.iter().any(|i| float64_arith::handles(&i.mnemonic));
+        let needs_f64_div = self.insns.iter().any(|i| float64_div::handles(&i.mnemonic));
+        if self.insns.iter().any(|i| float64::handles(&i.mnemonic)) || needs_f64_arith || needs_f64_div {
             h.push_str(float64::HELPERS);
+        }
+        if needs_f64_arith || needs_f64_div {
+            h.push_str(float64_arith::HELPERS);
+        }
+        if needs_f64_div {
+            h.push_str(float64_div::HELPERS);
         }
         if self.insns.iter().any(|i| i.mnemonic.starts_with("v_dot")) {
             h.push_str(DOT_HELPERS);

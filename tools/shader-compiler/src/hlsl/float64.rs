@@ -258,7 +258,7 @@ uint tb_f32_frexp_mant(uint a, uint mode) {
 "#;
 
 /// Number of leading sources that are f64 register pairs.
-fn pair_sources(m: &str) -> usize {
+fn base_pair_sources(m: &str) -> usize {
     match m {
         "v_trunc_f64" | "v_floor_f64" | "v_ceil_f64" | "v_rndne_f64" | "v_cvt_i32_f64" | "v_cvt_u32_f64"
         | "v_cvt_f32_f64" | "v_frexp_exp_i32_f64" | "v_frexp_mant_f64" | "v_fract_f64" | "v_ldexp_f64" => 1,
@@ -267,10 +267,22 @@ fn pair_sources(m: &str) -> usize {
     }
 }
 
-/// Forms whose result is an f64 register pair.
-pub(super) fn pair_result(m: &str) -> bool {
+fn pair_sources(m: &str) -> usize {
+    base_pair_sources(m)
+        .max(super::float64_arith::pair_sources(m))
+        .max(super::float64_div::pair_sources(m))
+}
+
+fn base_pair_result(m: &str) -> bool {
     matches!(m, "v_trunc_f64" | "v_floor_f64" | "v_ceil_f64" | "v_rndne_f64" | "v_cvt_f64_i32" | "v_cvt_f64_u32"
         | "v_cvt_f64_f32" | "v_min_f64" | "v_max_f64" | "v_frexp_mant_f64" | "v_fract_f64" | "v_ldexp_f64")
+}
+
+/// Forms whose result is an f64 register pair.
+pub(super) fn pair_result(m: &str) -> bool {
+    base_pair_result(m)
+        || super::float64_arith::pair_result(m)
+        || super::float64_div::pair_result(m)
 }
 
 /// The f32 forms implemented here, with one 32-bit source.
@@ -279,7 +291,7 @@ fn single(m: &str) -> bool {
 }
 
 pub(super) fn handles(m: &str) -> bool {
-    pair_sources(m) > 0 || pair_result(m) || single(m)
+    base_pair_sources(m) > 0 || base_pair_result(m) || single(m)
 }
 
 /// High registers of the pair sources, for the live-in analysis.

@@ -326,6 +326,20 @@ fn is_pure_tb_helper(token: &str) -> bool {
             | "tb_dot4_u8"
             | "tb_dot8_i4"
             | "tb_dot8_u4"
+            | "tb_f64_add"
+            | "tb_f64_mul"
+            | "tb_f64_fma"
+            | "tb_f64_rcp"
+            | "tb_f64_sqrt_bits"
+            | "tb_f64_rsq"
+            | "tb_f64_mod"
+            | "tb_f32_scale"
+            | "tb_div_fixup_f16"
+            | "tb_div_fixup_f32"
+            | "tb_div_fixup_f64"
+            | "tb_div_fmas_f32"
+            | "tb_div_fmas_f64"
+            | "tb_trig_preop_f64"
     )
 }
 
