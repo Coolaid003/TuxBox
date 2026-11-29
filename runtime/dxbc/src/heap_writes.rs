@@ -1,0 +1,42 @@
+//! The heap slots a translated program stored images through.
+//!
+//! A program that picks its image store's view from the resource heap at run
+//! time can write any texture with a view there; nothing in the program says
+//! which. When the root the runtime translates it against ends with a root
+//! UAV at `u0, space32766`, the translation sets one bit per guest heap slot
+//! it stores through in that buffer. The runtime then publishes only the
+//! textures at those slots instead of every writable texture in the heap.
+//!
+//! Bit 0 means a store whose slot the translation could not name: the
+//! runtime must treat every writable view as written. Slot `n` is bit `n + 1`.
+
+/// Register and space of the bitmap.
+pub const REGISTER: u32 = 0;
+pub const SPACE: u32 = 32766;
+/// Bits in the bitmap: the unknown bit and one per slot below `SLOTS`. A
+/// store through a higher slot sets the unknown bit, so a root UAV, which has
+/// no bounds, is never written past this size.
+pub const BITS: u32 = 1 << 20;
+pub const SLOTS: u32 = BITS - 1;
+/// Bytes the runtime gives the bitmap.
+pub const BYTES: u64 = BITS as u64 / 8;
+
+/// What a bitmap records: whether a slot was unknown, and the slots stored
+/// through, in ascending order.
+pub fn decode(words: &[u32]) -> (bool, Vec<u32>) {
+    let unknown = words.first().is_some_and(|word| word & 1 != 0);
+    let mut slots = Vec::new();
+    for (index, &word) in words.iter().enumerate() {
+        let mut bits = if index == 0 { word & !1 } else { word };
+        while bits != 0 {
+            let bit = index as u32 * 32 + bits.trailing_zeros();
+            slots.push(bit - 1);
+            bits &= bits - 1;
+        }
+    }
+    (unknown, slots)
+}
+
+#[cfg(test)]
+#[path = "tests/heap_writes.rs"]
+mod tests;

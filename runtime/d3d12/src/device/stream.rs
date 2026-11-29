@@ -321,6 +321,15 @@ pub(super) unsafe fn create(
         pipeline.raster_table = Some(extended);
         rooted[1] = Some(variant);
     }
+    // A mesh pipeline's pixel stage that kept its root-less translation does not
+    // write the heap write bitmap its table appends. Its draws count the whole
+    // heap as written instead, as before the bitmap.
+    if original[0].is_none()
+        && rooted[1].is_none()
+        && let Some(table) = pipeline.raster_table.as_mut().and_then(std::sync::Arc::get_mut)
+    {
+        table.heap_writes = None;
+    }
     if let Some(root) = guest_root && original[0].is_some() && original[1].is_some()
         && (root_record.is_none() || original[2..].iter().any(Option::is_some))
     {

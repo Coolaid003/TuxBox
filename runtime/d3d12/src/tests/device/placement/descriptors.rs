@@ -94,6 +94,21 @@ fn written_copied_and_overwritten_descriptors_follow_the_heap() {
 }
 
 #[test]
+fn the_writable_views_of_a_heap_come_with_their_handles() {
+    let map = DescriptorMap::<PlacedView<u32>>::default();
+    let [a, b, c] = [1, 2, 3].map(Arc::new);
+    map.set(slot(3), Some(&a), true);
+    map.set(slot(5), Some(&b), false);
+    map.set(slot(7), Some(&c), true);
+    map.set(slot(20), Some(&a), true);
+    let mut found = Vec::new();
+    // Ranges repeat when several lists name the heap; each view comes once.
+    map.writable(&[heap(16), heap(16)], &mut found);
+    let found: Vec<(usize, u32)> = found.iter().map(|(handle, t)| (*handle, **t)).collect();
+    assert_eq!(found, [(slot(3), 1), (slot(7), 3)]);
+}
+
+#[test]
 fn a_writable_view_in_what_is_only_read_is_doubted() {
     let views = DescriptorMap::<PlacedView<u32>>::default();
     let textures: Vec<_> = (0..4u32).map(Arc::new).collect();

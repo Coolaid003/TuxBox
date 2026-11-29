@@ -109,6 +109,17 @@ impl Arena {
     /// another index. Root tables resolve such records each time they are
     /// bound. Resolve a mapped index's record the same way before work that
     /// can read it runs.
+    /// Where a program that indexes this heap with guest index `logical`
+    /// finds the view: its resident slot when the arena keeps an index map
+    /// (`None` if it has none), the index itself otherwise, as `tb_heap_index`.
+    pub(crate) fn resident_slot(&self, logical: u32) -> Option<u32> {
+        let tables = self.tables.lock().unwrap_or_else(|e| e.into_inner());
+        match tables.direct.resident.as_ref() {
+            Some(resident) => resident.slots.get(logical as usize).copied().filter(|&slot| slot != u32::MAX),
+            None => Some(logical),
+        }
+    }
+
     pub(crate) fn refresh_index_map(&self) -> Refresh {
         let mut refresh = Refresh::default();
         if !self.inline {

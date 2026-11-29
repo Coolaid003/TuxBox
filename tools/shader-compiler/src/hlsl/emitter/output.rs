@@ -246,6 +246,15 @@ uint tb_fmac_half(uint a, uint b, uint c) {
             // Without TuxBox's index map the guest heap index is the host heap index.
             h.push_str("struct TBHeapConstants { uint4 data[4096]; };\nuint tb_heap_index(uint i) { return i; }\n");
         }
+        if self.heap_writes_used {
+            use tuxbox_dxbc::heap_writes::{REGISTER, SLOTS, SPACE};
+            // Bit 0: a slot the translation could not name; slot n is bit n + 1.
+            // A load first keeps a slot every pixel stores through to a few atomics.
+            let _ = writeln!(h, "RWByteAddressBuffer tb_heap_writes : register(u{REGISTER}, space{SPACE});\n\
+                void tb_note_heap_write(uint slot) {{ uint bit = slot < {SLOTS}u ? slot + 1u : 0u; \
+                uint at = (bit >> 5) * 4u, mask = 1u << (bit & 31u); \
+                if ((tb_heap_writes.Load(at) & mask) == 0u) tb_heap_writes.InterlockedOr(at, mask); }}");
+        }
         if self.heap_strides_used {
             // One buffer stride per guest heap slot, kept by the runtime.
             h.push_str("ByteAddressBuffer tb_heap_strides : register(t1, space32766);\n");

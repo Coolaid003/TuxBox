@@ -20,6 +20,7 @@ mod raster;
 pub mod ray;
 pub mod rootsig;
 pub mod group_base;
+pub mod heap_writes;
 mod signature;
 
 pub use container::{Chunk, Dxbc};

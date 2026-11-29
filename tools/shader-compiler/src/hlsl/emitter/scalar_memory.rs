@@ -14,6 +14,13 @@ impl<'a> Emitter<'a> {
                 self.touch(&dst);
                 let byte_offset = if ins.aux.imm == 0 { value }
                     else { format!("({value} + {:#x}u)", ins.aux.imm as u32) };
+                // An image descriptor's guest slot, kept beside the host index the
+                // map gives it, for the heap write bitmap. Read before the
+                // destination, which may be the offset register.
+                if let (true, 3, Opnd::Sgpr(base)) = (self.heap_writes, ins.op, dst) {
+                    self.heap_slot_regs.insert(u16::from(base));
+                    self.line(&format!("tb_gslot_{base} = {byte_offset} >> 5;"));
+                }
                 // Word 1 of a buffer V# holds its stride in bits 16..29. With the
                 // runtime's stride table it carries the slot's stride the same way,
                 // so an IDXEN access can scale its index (`raw_address`). The slot

@@ -229,28 +229,6 @@ pub(super) fn reflected(
                 pDescriptorRanges: ranges.as_ptr(),
             })
         };
-        // The root the pixel program is translated against: the title's, with
-        // those tables as the program reads them.
-        let pixel_root = if pixel_storage.is_empty() && samplers.is_empty() {
-            None
-        } else {
-            let mut for_pixel = originals.clone();
-            for (guest, _) in &pixel_storage {
-                if let Some(table) = pixel_table(*guest) {
-                    for_pixel[*guest].Anonymous.DescriptorTable = table;
-                }
-            }
-            let mut pixel_desc = desc;
-            pixel_desc.Anonymous.Desc_1_1.NumParameters = for_pixel.len() as u32;
-            pixel_desc.Anonymous.Desc_1_1.pParameters = for_pixel.as_ptr();
-            let mut blob = None;
-            D3D12SerializeVersionedRootSignature(&pixel_desc, &mut blob, None)?;
-            let blob = blob.ok_or(E_POINTER)?;
-            Some(RootSource::new(std::slice::from_raw_parts(
-                blob.GetBufferPointer().cast(),
-                blob.GetBufferSize(),
-            )))
-        };
         // A table only the pixel program reads differently stays as the title
         // declares it, for the mesh stage: the pixel stage has its own copy.
         for (guest, _) in &pixel_storage {
@@ -271,6 +249,40 @@ pub(super) fn reflected(
             mirrors.push((params.len() as u32, guest as u32));
             params.push(copy);
         }
+        // A pixel program whose image stores no table slot accounts for records
+        // the heap slots it stores through, if the root has room for the bitmap.
+        // Its translation reads the pixel root, so that root carries it too.
+        let untraced = pixel.is_some_and(|pixel| tuxbox_dxbc::image_writes::table_image_writes(pixel).is_none());
+        let heap_writes = (untraced && super::compute_table::native_dword_cost(&params).saturating_add(2) <= 64)
+            .then_some(params.len() as u32);
+        if heap_writes.is_some() {
+            params.push(super::compute_table::heap_writes_parameter(D3D12_SHADER_VISIBILITY_PIXEL));
+        }
+        // The root the pixel program is translated against: the title's, with
+        // those tables as the program reads them.
+        let pixel_root = if pixel_storage.is_empty() && samplers.is_empty() && heap_writes.is_none() {
+            None
+        } else {
+            let mut for_pixel = originals.clone();
+            for (guest, _) in &pixel_storage {
+                if let Some(table) = pixel_table(*guest) {
+                    for_pixel[*guest].Anonymous.DescriptorTable = table;
+                }
+            }
+            if heap_writes.is_some() {
+                for_pixel.push(super::compute_table::heap_writes_parameter(D3D12_SHADER_VISIBILITY_PIXEL));
+            }
+            let mut pixel_desc = desc;
+            pixel_desc.Anonymous.Desc_1_1.NumParameters = for_pixel.len() as u32;
+            pixel_desc.Anonymous.Desc_1_1.pParameters = for_pixel.as_ptr();
+            let mut blob = None;
+            D3D12SerializeVersionedRootSignature(&pixel_desc, &mut blob, None)?;
+            let blob = blob.ok_or(E_POINTER)?;
+            Some(RootSource::new(std::slice::from_raw_parts(
+                blob.GetBufferPointer().cast(),
+                blob.GetBufferSize(),
+            )))
+        };
         if lengths.len() < params.len() {
             lengths.resize(params.len(), 0);
         }
@@ -290,6 +302,7 @@ pub(super) fn reflected(
             index_map: None,
             mirrors,
             heap_strides: None,
+            heap_writes,
             pixel_root,
         })))
     }

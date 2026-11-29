@@ -93,7 +93,7 @@ impl Parts {
     }
 }
 
-fn readback_buffer(device: &ID3D12Device, size: u64) -> Result<ID3D12Resource> {
+pub(super) fn readback_buffer(device: &ID3D12Device, size: u64) -> Result<ID3D12Resource> {
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
         Width: size,
@@ -117,7 +117,7 @@ fn readback_buffer(device: &ID3D12Device, size: u64) -> Result<ID3D12Resource> {
     )
 }
 
-fn recording(
+pub(super) fn recording(
     device: &ID3D12Device, kind: D3D12_COMMAND_LIST_TYPE,
 ) -> Result<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)> {
     // SAFETY: the new allocator and command list belong to this device.
@@ -127,7 +127,7 @@ fn recording(
 }
 
 /// Reopen a spare for recording. Its last copy has completed on the GPU.
-fn reopen(
+pub(super) fn reopen(
     (allocator, list): (ID3D12CommandAllocator, ID3D12GraphicsCommandList),
 ) -> Option<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)> {
     unsafe { allocator.Reset() }.ok()?;

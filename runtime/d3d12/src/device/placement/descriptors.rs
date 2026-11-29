@@ -185,6 +185,16 @@ impl<T> DescriptorMap<PlacedView<T>> {
         self.store(handle, texture.map(|t| PlacedView { texture: Arc::downgrade(t), writable }));
     }
 
+    /// The writable views in `ranges`, by handle in ascending order: the
+    /// textures a batch's heap write bitmaps can name (`heap_writes`).
+    pub(crate) fn writable(&self, ranges: &[Range<usize>], out: &mut Vec<(usize, Arc<T>)>) {
+        let views = lock(&self.0);
+        for heap in &coalesce(ranges) {
+            out.extend(views.range(heap.clone()).filter(|(_, view)| view.writable)
+                .filter_map(|(&handle, view)| Some((handle, view.texture.upgrade()?))));
+        }
+    }
+
     /// The placed textures viewed in the participating heaps of a batch.
     /// A writable view in `sampled` is a write. Every view in `read` is a
     /// read: the batch cannot write through those ranges.
