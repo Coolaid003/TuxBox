@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <vector>
 
 extern "C" {
 __declspec(dllimport) HRESULT WINAPI InitializeApiImpl(UINT, UINT);
@@ -52,6 +53,47 @@ struct Observation {
     LONG ran{}, canceled{}, ended{};
     HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     ~Observation() { CloseHandle(event); }
+};
+
+// A file beside the executable that exists only for one check. A previous copy
+// is restored, and a new one removed, even when a CHECK returns early.
+struct BesideExe {
+    char path[MAX_PATH]{};
+    bool existed{};
+    std::vector<unsigned char> previous;
+    explicit BesideExe(const char* name) {
+        const DWORD length = GetModuleFileNameA(nullptr, path, MAX_PATH);
+        char* separator = length > 0 && length < MAX_PATH ? std::strrchr(path, '\\') : nullptr;
+        if (!separator) { path[0] = 0; return; }
+        const size_t room = MAX_PATH - static_cast<size_t>(separator + 1 - path);
+        std::snprintf(separator + 1, room, "%s", name);
+        HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return;
+        existed = true;
+        unsigned char chunk[4096];
+        DWORD read = 0;
+        while (ReadFile(file, chunk, sizeof(chunk), &read, nullptr) && read > 0)
+            previous.insert(previous.end(), chunk, chunk + read);
+        CloseHandle(file);
+    }
+    bool write(const char* content, size_t size) const {
+        HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return false;
+        DWORD written = 0;
+        const BOOL ok = WriteFile(file, content, static_cast<DWORD>(size), &written, nullptr);
+        CloseHandle(file);
+        return ok && written == size;
+    }
+    ~BesideExe() {
+        if (path[0] == 0) return;
+        if (!existed) { DeleteFileA(path); return; }
+        HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return;
+        DWORD written = 0;
+        if (!previous.empty()) WriteFile(file, previous.data(), static_cast<DWORD>(previous.size()), &written, nullptr);
+        CloseHandle(file);
+    }
 };
 static void WINAPI run(void* context, bool canceled) {
     auto& o = *static_cast<Observation*>(context);
@@ -207,12 +249,14 @@ int main(int argc, char** argv) {
     method<Ref>(package, 2)(package);
     method<Ref>(users, 2)(users);
 
-    // GDK 26100 classes with only local answers: XGameRuntimeFeature,
-    // XAccessibility and XStore. Their class and interface GUIDs are the ones
-    // the 26100 wrappers pass to QueryApiImpl.
+    // The 26100 classes answered only from local state: XGameRuntimeFeature,
+    // XAccessibility and XStore. XStore's class and interface, and the feature
+    // class, are recorded in evidence/matrix-awakens/runtime-wrappers.csv.
+    // XAccessibility has no row there, so its class and interface are the GUIDs
+    // its 26100 wrappers pass.
     static const GUID feature_class{0x8836fe87, 0xedb9, 0x4fe3, {0x8d, 0xad, 0x05, 0xf0, 0xd2, 0xcd, 0x5b, 0x40}};
     static const GUID store_class{0x0dd112ac, 0x7c24, 0x448c, {0xb9, 0x2b, 0x39, 0x60, 0xfb, 0x5b, 0xd3, 0x0c}};
-    static const GUID store_iid{0xb09d803c, 0x2414, 0x4a05, {0x82, 0xc6, 0x66, 0xdf, 0xdc, 0x9e, 0x9a, 0x44}};
+    static const GUID store_iid{0xde3dbdd4, 0x0b37, 0x4bdb, {0xa1, 0x0e, 0xac, 0xf3, 0xa3, 0x54, 0xd0, 0x6a}};
     static const GUID accessibility_class{0x3e241977, 0x6237, 0x41e9, {0x85, 0x59, 0x10, 0x2c, 0x2d, 0x99, 0x83, 0xf1}};
     static const GUID accessibility_iid{0xd722b373, 0x8c4d, 0x4692, {0x9e, 0x51, 0xd6, 0xad, 0x9b, 0x37, 0xaa, 0x7d}};
 
@@ -285,38 +329,35 @@ int main(int argc, char** argv) {
     std::memset(&license, 0x5a, sizeof(license));
     CHECK(SUCCEEDED(method<QueryGameLicenseAsync>(store, 28)(store, storeContext, &store_block)));
     CHECK(SUCCEEDED(method<QueryGameLicenseResult>(store, 29)(store, &store_block, &license)));
-    CHECK(license.isActive && license.isDiscLicense);
+    CHECK(license.isActive && !license.isDiscLicense);
     CHECK(!license.isTrialOwnedByThisUser && !license.isTrial);
     CHECK(license.trialTimeRemainingInSeconds == 0 && license.expirationDate == 0);
     CHECK(license.skuStoreId[0] == 0 && license.skuStoreId[17] == 0 && license.trialUniqueId[63] == 0);
     method<CloseStoreContext>(store, 4)(store, storeContext);
 
     // XStoreQueryPackageIdentifier: only a configured Store ID has a package,
-    // and the buffer must hold 33 characters.
+    // and the buffer must hold 33 characters. A call that fails leaves the
+    // caller's buffer untouched.
     const auto storePackageIdentifier = method<QueryStorePackageIdentifier>(store, 65);
     char identifier[33];
     std::memset(identifier, 0x5a, sizeof(identifier));
     CHECK(storePackageIdentifier(store, "9NL3WWNZLZZN", sizeof(identifier), identifier) == E_INVALIDARG);
-    char configPath[MAX_PATH]{};
-    CHECK(GetModuleFileNameA(nullptr, configPath, MAX_PATH) > 0);
-    char* separator = std::strrchr(configPath, '\\');
-    CHECK(separator != nullptr);
-    std::memcpy(separator + 1, "MicrosoftGame.Config", sizeof("MicrosoftGame.Config"));
+    CHECK(identifier[0] == 0x5a && identifier[32] == 0x5a);
     const char config[] =
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n"
         "<Game><Identity Name=\"TuxBox.Test\" Publisher=\"CN=TuxBox\"/>\r\n"
         "<StoreId>9NL3WWNZLZZN</StoreId></Game>\r\n";
-    HANDLE file = CreateFileA(configPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    CHECK(file != INVALID_HANDLE_VALUE);
-    DWORD written = 0;
-    const BOOL wrote = WriteFile(file, config, sizeof(config) - 1, &written, nullptr);
-    CloseHandle(file);
-    CHECK(wrote && written == sizeof(config) - 1);
+    BesideExe configFile("MicrosoftGame.Config");
+    CHECK(configFile.path[0] != 0);
+    CHECK(configFile.write(config, sizeof(config) - 1));
     CHECK(SUCCEEDED(storePackageIdentifier(store, "9NL3WWNZLZZN", sizeof(identifier), identifier)));
     CHECK(std::strcmp(identifier, "TuxBox.Test") == 0);
+    std::memset(identifier, 0x5a, sizeof(identifier));
     CHECK(storePackageIdentifier(store, "9NG8RK1F3HCC", sizeof(identifier), identifier) == E_INVALIDARG);
+    CHECK(identifier[0] == 0x5a && identifier[32] == 0x5a);
+    std::memset(identifier, 0x5a, sizeof(identifier));
     CHECK(storePackageIdentifier(store, "9NL3WWNZLZZN", 32, identifier) == E_INVALIDARG);
-    DeleteFileA(configPath);
+    CHECK(identifier[0] == 0x5a && identifier[31] == 0x5a);
     // Products and purchases stay unimplemented: an unimplemented slot answers
     // E_NOTIMPL and leaves the caller's structures alone.
     using QueryProductsAsync = HRESULT(WINAPI*)(void*, void*, uint32_t, uint32_t, Block*);

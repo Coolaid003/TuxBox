@@ -808,8 +808,9 @@ pub(super) extern "system" fn save_close_provider(_: &Object, _provider: *const 
 
 // ---------------------------------------------------------------------------
 // XStore (class 0dd112ac). Offline there is no store backend, so only calls
-// with a local answer are served: a context, the licence of the package this
-// process runs from, and the identity of a package the configuration names.
+// with a local answer are served, at the slots of XStoreCreateContext (3),
+// XStoreCloseContextHandle (4), XStoreQueryGameLicenseAsync (28),
+// XStoreQueryGameLicenseResult (29) and XStoreQueryPackageIdentifier (65).
 // Products, purchases, entitlements and add-ons have no local source and stay
 // on the probe, which names the slot the title asks for.
 
@@ -820,7 +821,9 @@ fn store_context() -> *mut c_void {
 }
 
 /// XStoreCreateContext(user, context*). A store handle is the address of the
-/// static context; `user` may be null, as on the console before sign-in.
+/// static context. `user` is optional for PC titles and ignored here, so a null
+/// handle and this runtime's local user both work; a foreign handle is refused
+/// rather than dereferenced.
 pub(super) unsafe extern "system" fn store_create_context(
     _: &Object, user: *mut c_void, out: *mut *mut c_void,
 ) -> i32 {
@@ -856,15 +859,15 @@ const _: () = assert!(
         && core::mem::offset_of!(StoreGameLicense, expiration_date) == 96
 );
 
-/// The licence of the package this process runs from: active, from the local
-/// install (a disc-style licence), never a trial, and without a purchase, SKU
-/// or expiry claim. A title that reads it learns "owned", not "bought".
+/// The licence of the package this process runs from: active, never a trial,
+/// and without a SKU, purchase or expiry claim. A disc licence cannot be told
+/// apart from a digital one offline, so isDiscLicense stays false.
 fn local_game_license() -> StoreGameLicense {
     StoreGameLicense {
         sku_store_id: [0; 18],
         is_active: true,
         is_trial_owned_by_this_user: false,
-        is_disc_license: true,
+        is_disc_license: false,
         is_trial: false,
         trial_time_remaining_in_seconds: 0,
         trial_unique_id: [0; 64],
@@ -903,7 +906,9 @@ fn store_id_in(config: &str) -> Option<&str> {
 
 /// The package identifier when `requested` names the package this process runs
 /// from. Only that package is installed here, so any other Store ID (DLC, or
-/// another title) has no package to name, which the GDK reports as E_INVALIDARG.
+/// another title) has no package to name, which the 26100 ABI reports as
+/// E_INVALIDARG. Matching without case is TuxBox's choice, not a documented
+/// platform rule.
 fn package_identifier_for(requested: &str, config: &str) -> Option<String> {
     let store_id = store_id_in(config)?;
     store_id.eq_ignore_ascii_case(requested).then(|| package_name_in(config))
@@ -933,11 +938,15 @@ pub(super) unsafe extern "system" fn store_package_identifier(
 }
 
 // ---------------------------------------------------------------------------
-// XAccessibility (class 3e241977): closed captions and high contrast. Speech
-// is a console feature with no host backing here and stays on the probe.
+// XAccessibility (class 3e241977): closed captions and high contrast, at the
+// slots of XClosedCaptionGetProperties (3), XClosedCaptionSetEnabled (4) and
+// XHighContrastGetMode (5). Speech is a console feature with no host backing
+// here and stays on the probe, so the log still names the slot a title asks
+// for; the first is XSpeechToTextSetPositionHint (6).
 
 /// XClosedCaptionProperties (XAccessibility.h): three XColor (a 4-byte
-/// {A,R,G,B} union), two uint32 enums, the scale, then Enabled. 28 bytes.
+/// {A,R,G,B} union whose uint32 value is little-endian, so A is the low byte),
+/// two uint32 enums, the scale, then Enabled. 28 bytes.
 #[repr(C)]
 struct ClosedCaptionProperties {
     background_color: u32,
@@ -958,16 +967,21 @@ const _: () = assert!(
         && core::mem::offset_of!(ClosedCaptionProperties, enabled) == 24
 );
 
-const CAPTION_BACKGROUND: u32 = 0xFF00_0000; // opaque black, {A,R,G,B}
+const CAPTION_BACKGROUND: u32 = 0x0000_00FF; // {A,R,G,B}: A=0xff, R=G=B=0, opaque black
 const CAPTION_FONT: u32 = 0xFFFF_FFFF; // opaque white
 
 /// The title's own flag (XClosedCaptionSetEnabled). TuxBox supplies no host
 /// caption service, so it starts off and never claims a caption device.
 static CAPTIONS_ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// XClosedCaptionGetProperties(properties*). The header documents an error
-/// when captions are off; TuxBox answers the off state instead, so a title can
-/// see "off" rather than "no accessibility class" and later read its own flag.
+/// XClosedCaptionGetProperties(properties*). The 26100 contract requires an
+/// error while captions are off; TuxBox answers S_OK with Enabled false so a
+/// title can see the class and its own flag.
+///
+/// ponytail: TuxBox draws no caption overlay and reads no host caption
+/// settings, so there is no separate "enabled" state to return. The ceiling is
+/// a title that believes captions are on whenever this call succeeds; the fix
+/// is a host caption service that is already on when a title asks.
 pub(super) unsafe extern "system" fn captions_get_properties(_: &Object, out: *mut u8) -> i32 {
     if out.is_null() { return POINTER; }
     unsafe {
@@ -999,10 +1013,13 @@ pub(super) unsafe extern "system" fn high_contrast_mode(_: &Object, out: *mut u3
 // ---------------------------------------------------------------------------
 // XGameRuntimeFeature (class 8836fe87)
 
-/// XGameRuntimeIsFeatureAvailable(feature). True only for the areas whose
-/// class answers a title here. XStore is false: its context and local licence
-/// work, but products, purchases and entitlements do not exist offline, and a
-/// title must not enter a store flow on that answer.
+/// XGameRuntimeIsFeatureAvailable(feature). True for the 26100 feature values
+/// whose area this runtime serves: XAccessibility (0), XAsync (2), XDisplay
+/// (4), XGame (5), XGameSave (7), XNetworking (10), XPackage (11),
+/// XPersistentLocalStorage (12), XSystem (15), XTaskQueue (16), XThread (17)
+/// and XUser (18). XStore (14) is false: its context and local licence work,
+/// but products, purchases and entitlements do not exist offline, and a title
+/// must not enter a store flow on that answer.
 pub(super) extern "system" fn game_runtime_feature_available(_: &Object, feature: u32) -> bool {
     matches!(feature, 0 | 2 | 4 | 5 | 7 | 10 | 11 | 12 | 15 | 16 | 17 | 18)
 }

@@ -36,10 +36,10 @@ fn store_context_and_game_license_are_local_and_honest() {
     let mut buf = [0xAAu8; size_of::<StoreGameLicense>()];
     assert_eq!(unsafe { store_game_license_result(&super::super::SYSTEM_OBJECT, block, buf.as_mut_ptr()) }, OK);
     let license = unsafe { buf.as_ptr().cast::<StoreGameLicense>().read_unaligned() };
-    // The running package is licensed to this user, from the local/disc
-    // install; no purchase, trial or expiry is claimed.
+    // The running package is active and never a trial; no SKU, disc licence,
+    // purchase or expiry is claimed because none of those is known offline.
     assert!(license.is_active);
-    assert!(license.is_disc_license);
+    assert!(!license.is_disc_license);
     assert!(!license.is_trial_owned_by_this_user);
     assert!(!license.is_trial);
     assert_eq!(license.trial_time_remaining_in_seconds, 0);
@@ -53,7 +53,8 @@ fn store_package_identifier_names_only_the_installed_package() {
     let config = r#"<Identity Name="TuxBox.Test"/>
         <StoreId>9NL3WWNZLZZN</StoreId>"#;
     assert_eq!(package_identifier_for("9NL3WWNZLZZN", config).as_deref(), Some("TuxBox.Test"));
-    // Store IDs are case-insensitive, as in the package identity.
+    // TuxBox matches Store IDs without case; the platform contract does not say
+    // whether the comparison is case-sensitive.
     assert_eq!(package_identifier_for("9nl3wwnzlzzn", config).as_deref(), Some("TuxBox.Test"));
     // A DLC or another title's Store ID has no installed package.
     assert_eq!(package_identifier_for("9NG8RK1F3HCC", config), None);
@@ -77,6 +78,10 @@ fn closed_captions_are_28_bytes_and_follow_set_enabled() {
     assert_eq!(properties.font_scale, 1.0);
     assert_eq!(properties.font_edge_attribute, 0);
     assert_eq!(properties.font_style, 0);
+    // {A,R,G,B} at 0, 4 and 8 bytes: opaque black, opaque white, opaque black.
+    assert_eq!(properties.background_color, 0x0000_00FF);
+    assert_eq!(properties.font_color, 0xFFFF_FFFF);
+    assert_eq!(properties.window_color, 0x0000_00FF);
     // Only the 28-byte struct is written.
     assert_eq!(&buf[size_of::<ClosedCaptionProperties>()..], &[0xAAu8; 4]);
 
