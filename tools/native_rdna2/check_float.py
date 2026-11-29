@@ -54,17 +54,18 @@ def words(raw, n):
     return list(struct.unpack(f"<{2 * n}I", raw))[::2]
 
 
-def native(host, code, work, op, lanes, env):
-    """Run one kernel over `lanes` under every MODE value: the device name,
-    the input records and the raw results of each MODE value. The kernels
-    read S0 from f, S1 from c and S2 from the low word of b."""
+def native(host, code, work, op, lanes, env, modes=ALL_MODES):
+    """Run one kernel over `lanes` under each of `modes`, by default every MODE
+    value: the device name, the input records, the raw results and those of
+    each mode, in order. The kernels read S0 from f, S1 from c and S2 from the
+    low word of b."""
     records = work / f"{op}.in"
     records.write_bytes(b"".join(struct.pack("<QQII", 0, s2, s1, s0) for s0, s1, s2 in lanes))
     results = work / f"{op}.bin"
-    run = subprocess.run([host, code, records, results, op] + [str(m) for m in ALL_MODES],
+    run = subprocess.run([host, code, records, results, op] + [str(m) for m in modes],
                          check=True, capture_output=True, text=True, env=env)
     raw, n = results.read_bytes(), len(lanes)
-    return run.stdout.strip(), records.read_bytes(), raw, [raw[8 * n * m:8 * n * (m + 1)] for m in ALL_MODES]
+    return run.stdout.strip(), records.read_bytes(), raw, [raw[8 * n * k:8 * n * (k + 1)] for k in range(len(modes))]
 
 
 def mode_bits(per_mode):
