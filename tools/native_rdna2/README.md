@@ -61,3 +61,11 @@ python tools/native_rdna2/vulkan_float.py verify
 ```
 
 [Receipt](../../evidence/native-rdna2-vulkan-float.json). It is a second, independent witness for the same family: the instructions as the driver's own compiler emits them, under the float modes a Vulkan shader can ask for.
+
+`vulkan_approx.py` does the same for the approximate instructions, over `check_approx.py`'s inputs and sweeps, and keeps the instructions the driver put between the shader's load and its store: a multiply by 1/(2π) before a sine or cosine, and under `DenormPreserve` a scaling of denormal sources around `v_rcp_f32`, `v_rsq_f32`, `v_sqrt_f32` and `v_log_f32`. The receipt keeps a hash of each run's words and the words of the f32 forms; `tests/test_native_rdna2_vulkan_approx.py` sets the hashes against those of the ROCm receipt and models the sequences, with no GPU. `--words DIR` also saves every run's raw words, to compare two cards, and `--not-rdna2` records on a card of another generation. A full run took 14 seconds on an RX 6700 XT:
+
+```
+python tools/native_rdna2/vulkan_approx.py verify
+```
+
+[Receipt](../../evidence/native-rdna2-vulkan-approx.json)
