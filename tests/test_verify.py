@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+import os
 import unittest
 from unittest import mock
 
@@ -7,8 +8,8 @@ import struct
 import tempfile
 
 from project_tuxbox.verify import (
-    _xwayland, guid_receipt, lanes_imports, missing_provider_imports, private_x_server, screen_capture_problem,
-    splash_skip_reason, xauthority_entry)
+    _xwayland, guid_receipt, lanes_imports, missing_provider_imports, newest, private_x_server,
+    screen_capture_problem, splash_skip_reason, stale_build, verify, xauthority_entry)
 
 
 class SplashSkipTests(unittest.TestCase):
@@ -194,3 +195,46 @@ class MeshWorkerReceiptTests(unittest.TestCase):
         self.assertIn("mesh", missing_mesh_worker_receipt(log.splitlines()[1], {mesh, pixel}))
         self.assertIn("mesh", missing_mesh_worker_receipt(log.replace(mesh, mesh+"f"), {mesh, pixel}))
         self.assertIn("pixel", missing_mesh_worker_receipt(log + f"prepared pixel shader loaded, source SHA-256 {other}\n", {mesh, pixel}))
+
+
+class BuiltSuiteTests(unittest.TestCase):
+    """A provider the sources outdate must stop verify, not pass on the old build."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.tree = Path(self.directory.name)
+        for folder in ("build/xg-provider", "runtime/xg"):
+            (self.tree / folder).mkdir(parents=True)
+        self.binary = self.tree / "build/xg-provider/xg_xs.dll"
+        self.binary.write_bytes(b"")
+        self.source = self.tree / "runtime/xg/guest.cpp"
+        self.source.write_text("")
+        self.build_script = self.tree / "build.py"
+        self.build_script.write_text("")
+        for name, value in (("ROOT", self.tree), ("BUILD", self.tree / "build")):
+            patch = mock.patch(f"project_tuxbox.verify.{name}", value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def changed(self, path, seconds):
+        """Give `path` a modification time `seconds` from the staged binary's."""
+        stamp = self.binary.stat().st_mtime_ns + seconds * 1_000_000_000
+        os.utime(path, ns=(stamp, stamp))
+
+    def test_a_binary_newer_than_its_sources_passes(self):
+        for path in (self.source, self.build_script):
+            self.changed(path, -60)
+        self.assertEqual(newest([self.tree / "runtime/xg"]), (self.source, self.source.stat().st_mtime_ns))
+        self.assertIsNone(stale_build("xg-provider"))
+
+    def test_a_source_newer_than_the_binary_stops_the_suite(self):
+        self.changed(self.build_script, -60)
+        self.changed(self.source, 60)
+        with self.assertRaises(ValueError) as raised:
+            verify(None, None, None, selected=("xg-provider",))
+        message = str(raised.exception)
+        self.assertIn("xg-provider", message)
+        self.assertIn(str(self.binary), message)
+        self.assertIn(str(self.source), message)
+        self.assertIn("python build.py xg", message)

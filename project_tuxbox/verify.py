@@ -30,6 +30,20 @@ BASE_SUITES = ("cpu", "xmem", "xapu", "xgameruntime", "xcrdapi", "graphics", "gr
                "d3d12-guids", "d3d12-signatures", "xg-provider")
 OPTIONAL_PROVIDERS = {"dxc-utils": "dxc-utils/dxcompiler.dll", "xg": "xg/xg_xs.dll"}
 SUITES = (*BASE_SUITES, "d3d12-mesh", *OPTIONAL_PROVIDERS)
+# Suites that stage binaries `build.py` produces: the target that rebuilds them,
+# the files it writes and the sources it compiles. An incremental check builds
+# none of this, so verify refuses a binary that its sources outdate rather than
+# gating either an old provider or an old guest. `runtime/xg` holds that crate
+# and the guests it links, so its folder speaks for both.
+BUILT_SUITES = {
+    "xg-provider": ("xg",
+                    ("xg-provider/xg_xs.dll", "xg-provider/xg-dcc.exe", "xg-provider/xg-library.exe",
+                     "xg-provider/xg-texture.exe"),
+                    ("runtime/xg", "runtime/xg-layout", "build.py", "Cargo.lock")),
+    "dxc-utils": ("dxc-utils",
+                  ("dxc-utils/dxcompiler_xs.dll", "dxc-utils/dxc-utils.exe", "dxc-utils/xdxr-link.exe"),
+                  ("runtime/dxc", "build.py", "Cargo.lock")),
+}
 # The scenarios of `lanes.exe --selftest`, one gate each.
 LANES_SCENARIOS = ("labels", "cross-queue", "cross-queue-late", "compute-frame", "skipped-command", "copy-memory", "shared-texture",
                    "indirect-dispatch", "gpu-indirect-dispatch", "gpu-indirect-order", "mesh-signature",
@@ -951,12 +965,49 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
                 host.env[name] = value
 
 
+def newest(paths):
+    """The newest file under `paths`, with its modification time in nanoseconds."""
+    found = None
+    for path in paths:
+        files = [path] if path.is_file() else [candidate for candidate in path.rglob("*") if candidate.is_file()]
+        for candidate in files:
+            changed = candidate.stat().st_mtime_ns
+            if found is None or changed > found[1]:
+                found = (candidate, changed)
+    if found is None:
+        raise ValueError(f"No source files under {', '.join(str(path) for path in paths)}")
+    return found
+
+
+def stale(binary, inputs):
+    """The newest input `binary` predates, or None when it is missing or current."""
+    newest_input, changed = newest(inputs)
+    if not binary.is_file():
+        return None  # stage() reports the missing fixture.
+    return newest_input if binary.stat().st_mtime_ns < changed else None
+
+
+def stale_build(suite):
+    """Why the binaries `suite` stages predate their sources, or None."""
+    target, binaries, inputs = BUILT_SUITES[suite]
+    for relative in binaries:
+        binary = BUILD / relative
+        newer = stale(binary, [ROOT / path for path in inputs])
+        if newer is not None:
+            return (f"the {suite} suite is not built for these sources: {binary} is older than {newer}; "
+                    f"run python build.py {target}")
+    return None
+
+
 def verify(host, output, adapter, selected=None, samples=1):
     if adapter and not re.fullmatch(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{4}", adapter):
         raise ValueError("Adapter must be a PCI vendor:device pair in hexadecimal")
     if not selected:
         selected = (*BASE_SUITES, *(suite for suite, provider in OPTIONAL_PROVIDERS.items()
                                    if (BUILD / provider).is_file()))
+    for suite in BUILT_SUITES:
+        if suite in selected and (problem := stale_build(suite)):
+            raise ValueError(problem)
     cases = []
     builds = {}
     present_display = None
