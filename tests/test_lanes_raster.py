@@ -37,6 +37,14 @@ def rows(program, offset_field, count_field):
 
 
 class RasterFixtureTests(unittest.TestCase):
+    def test_mesh_gap_scenarios_are_registered_and_exported(self):
+        source = (Path(__file__).resolve().parents[1] / "examples/lanes/selftest.cpp").read_text()
+        registered = source.split("constexpr Scenario scenarios[] = {", 1)[1].split("};", 1)[0]
+        exported = source.split("const wchar_t* const selftest_scenarios[] = {", 1)[1].split("};", 1)[0]
+        for scenario in ("mesh-descriptor-empty", "mesh-descriptor-sparse"):
+            self.assertIn(f'L"{scenario}"', registered)
+            self.assertIn(f'L"{scenario}"', exported)
+
     def test_mesh_gap_program_rewrites_only_one_declared_slot(self):
         program = fssm(parts(raster_fixture.mesh(table=True))[b"DXIL"])
         self.assertEqual(rows(program, 0xe8, 0xf8), [[0, 0, 1, 501, 0x200], [3, 0, 1, 20, 0x101]])
