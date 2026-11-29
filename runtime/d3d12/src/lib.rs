@@ -56,7 +56,7 @@ const PROFILE_20002: [u32; 16] = [
     0,
     0,
 ];
-// DWORDs in the 0x20004 create-device record. D3D12 SDK 2.4 (GDK 26100)
+// DWORDs in the 0x20004 create-device record. D3D12 SDK 2.4 (the 26100 layout)
 // appends `AmplificationShaderIndirectArgsBufferSize` and
 // `AmplificationShaderPayloadBufferSize` at offsets 72 and 76 to the 72-byte
 // SDK 2.0 record. GTA6 1.0.2.1 zeroes both.

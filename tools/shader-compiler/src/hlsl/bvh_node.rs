@@ -2,7 +2,7 @@
 //!
 //! A console walk asks the texture unit to test one node of its acceleration
 //! structure: four boxes of a box node, or one triangle of a triangle node
-//! (GDK "Ray tracing hardware design": inputs are the node pointer, the ray
+//! (documented design: inputs are the node pointer, the ray
 //! extent, origin, direction and inverse direction; bits 2..0 of the pointer
 //! select the test and bits 31..3 a 64-byte node from the base in the
 //! resource's word 0). The runtime keeps console-format copies of the title's

@@ -75,7 +75,7 @@ def graphics_profile(executable, host, selected, *, menu=False):
         host.env = dict(env, WINEPREFIX=str(clone), UMU_RUNTIME_UPDATE="0")
         host.command = [bwrap, "--dev-bind", "/", "/", "--unshare-net", "--", *command]
         try:
-            # The title's GDK reads ConsoleMode from this key to select the console model.
+            # The title reads ConsoleMode from this key to select the console model.
             result = host.run(clone / registry_tool,
                               ["add", CONSOLE_MODE_KEY, "/v", "ConsoleMode", "/t", "REG_DWORD", "/d", "96", "/f"],
                               timeout=40, capture=True)

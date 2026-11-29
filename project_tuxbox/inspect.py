@@ -1,4 +1,4 @@
-"""Read package binaries, PE imports and GDK launch declarations without loading guest code."""
+"""Read package binaries, PE imports and launch declarations without loading guest code."""
 from collections import Counter
 from contextlib import closing
 from hashlib import sha256
