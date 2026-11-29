@@ -7,6 +7,9 @@ use windows::Win32::Foundation::{E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINT
 use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
 use windows::core::{GUID, HRESULT, Interface};
 
+mod pso_cache;
+pub(super) use pso_cache::purge_device;
+
 // In the packaged mesh builder at RVA 0x57577d0, Xbox AS and MS are one
 // lower than the corresponding desktop subobject tags.
 const AMPLIFICATION_X: i32 = 23;
@@ -563,7 +566,7 @@ pub(super) unsafe fn create(
         {
             return Err(E_INVALIDARG.into());
         }
-        let field = root_record.unwrap_or_else(|| {
+        let field = *root_record.get_or_insert_with(|| {
             // A compute stream may rely solely on its embedded root. The spare
             // subobject storage reserved above also fits a root signature pointer.
             let (offset, bytes) = subobject::<*mut c_void>();
@@ -651,6 +654,42 @@ pub(super) unsafe fn create(
     let compute_code = original[5]
         .and_then(|(_, translated)| translated.map(|index| &stages[index]))
         .filter(|code| crate::compile_gate::is_large(code.len()));
+    let root_source = if pipeline.scene_root.is_some() {
+        None
+    } else if let Some(table) = &pipeline.raster_table {
+        Some(&table.layout)
+    } else {
+        guest_root
+    };
+    let root_digest = root_source.map(|root| {
+        let payload = root.payload();
+        (pso_cache::fnv1a_64(payload), payload.len())
+    });
+    let input_layout_offset = graphics_layout.map(|(_, offset)| offset);
+    let mut dedup_key = if compute_code.is_none() && !stream_output && seen & (1 << 22) == 0 {
+        unsafe {
+            pso_cache::build_stream_pso_key(
+                host,
+                output,
+                size,
+                root_record,
+                root_digest,
+                input_layout_offset,
+                &fields,
+                geometry_record,
+            )
+        }
+    } else {
+        None
+    };
+    if let Some(key) = &dedup_key {
+        let cached = pso_cache::lookup_stream_pso(key);
+        pso_cache::STREAM_PSO_LOOKUPS[usize::from(cached.is_none())]
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some(cached) = cached {
+            return Ok(cached);
+        }
+    }
     let initial = if let Some(code) = compute_code {
         let signature = match (&pipeline.scene_root, root_record) {
             (Some(root), _) => Some(root.native.clone()),
@@ -684,31 +723,51 @@ pub(super) unsafe fn create(
             }
         }
     } else {
-        // When concurrent threads submit PSO variants sharing a large stage,
-        // serialize on that stage's digest so the first compile warms the
-        // driver's cache before peers enter CreatePipelineState.
-        let stage_lock = largest_heavy_stage_lock(&stages);
-        let _stage_guard = stage_lock.as_ref().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
-        // SAFETY: the stream storage, translated shaders, and guest-owned inputs
-        // all stay alive throughout this synchronous call on the desktop Device2.
-        // The title's bytecode per stage, where the runtime kept it: a stage
-        // this pass generated (a mesh program, the screen-rectangle geometry)
-        // has none, and keeps the bytes the stream now holds.
-        let guest = original.map(|stage| stage.map(|(code, _)| code));
-        // Mesh and amplification stages hold the program this runtime generated,
-        // not the title's, so a record keeps those bytes as they are.
-        let guest = [guest[0], guest[1], guest[2], guest[3], guest[4], guest[5], None, None];
-        let rooted = [rooted[0].is_some(), rooted[1].is_some()];
-        super::pso_record::capture(&native_desc, &fields, super::pso_record::Graphics {
-            root: graphics_root,
-            layout: graphics_layout,
-            stream_output: graphics_output,
-            guest,
-            rooted,
-        });
-        crate::big_stack::run_logged(&label, || unsafe { host.CreatePipelineState(&native_desc) })
+        let flight = dedup_key.as_ref().map(pso_cache::join_stream_flight);
+        if let Some(pso_cache::FlightRole::Follower(Some(native))) = &flight {
+            dedup_key = None;
+            Ok(native.clone())
+        } else {
+            // When concurrent threads submit PSO variants sharing a large stage,
+            // serialize on that stage's digest so the first compile warms the
+            // driver's cache before peers enter CreatePipelineState.
+            let stage_lock = largest_heavy_stage_lock(&stages);
+            let _stage_guard = stage_lock.as_ref().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
+            // SAFETY: the stream storage, translated shaders, and guest-owned inputs
+            // all stay alive throughout this synchronous call on the desktop Device2.
+            // The title's bytecode per stage, where the runtime kept it: a stage
+            // this pass generated (a mesh program, the screen-rectangle geometry)
+            // has none, and keeps the bytes the stream now holds.
+            let guest = original.map(|stage| stage.map(|(code, _)| code));
+            // Mesh and amplification stages hold the program this runtime generated,
+            // not the title's, so a record keeps those bytes as they are.
+            let guest = [guest[0], guest[1], guest[2], guest[3], guest[4], guest[5], None, None];
+            let rooted = [rooted[0].is_some(), rooted[1].is_some()];
+            super::pso_record::capture(&native_desc, &fields, super::pso_record::Graphics {
+                root: graphics_root,
+                layout: graphics_layout,
+                stream_output: graphics_output,
+                guest,
+                rooted,
+            });
+            let result = crate::big_stack::run_logged(&label, || unsafe { host.CreatePipelineState(&native_desc) });
+            if let Some(pso_cache::FlightRole::Leader(lead)) = flight {
+                // Publish before waking waiters. Move the original key into the cache
+                // and keep it on failure for the linked retry.
+                if let Ok(native) = &result
+                    && let Some(key) = dedup_key.take()
+                {
+                    pso_cache::store_stream_pso(key, native);
+                }
+                lead.finish(result.as_ref().ok());
+            }
+            result
+        }
     };
     let Err(error) = &initial else {
+        if let (Some(key), Ok(native)) = (dedup_key, &initial) {
+            pso_cache::store_stream_pso(key, native);
+        }
         if rectangles {
             static FIRST_RECTANGLE: std::sync::Once = std::sync::Once::new();
             crate::diagnostics::log_once(&FIRST_RECTANGLE, || {
@@ -812,7 +871,12 @@ pub(super) unsafe fn create(
             }
             Err(error) => crate::diagnostics::pipeline_stages(&hashes, error.code().0, true),
         }
-        if retry.is_ok() { return retry; }
+        if let Ok(native) = &retry {
+            if let Some(key) = dedup_key {
+                pso_cache::store_stream_pso(key, native);
+            }
+            return retry;
+        }
         capture_failed_stages(&original, guest_root);
         return unsafe { null_pipeline(host, &native_desc, &fields, stream_output, geometry_record, pipeline, &hashes) }.unwrap_or(retry);
     }
@@ -844,6 +908,9 @@ pub(super) unsafe fn create(
                         let n = MESH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if n < 8 || n.is_power_of_two() {
                             crate::diagnostics::log(&format!("linked slot 86 MS for PS={pixel} (#{})", n + 1));
+                        }
+                        if let (Some(key), Ok(native)) = (dedup_key, &retry) {
+                            pso_cache::store_stream_pso(key, native);
                         }
                         return retry;
                     }

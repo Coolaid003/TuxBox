@@ -427,6 +427,9 @@ unsafe extern "system" fn release_device(this: *mut Device) -> u32 {
         if let Some((callback, context)) = hook {
             callback(this.cast(), core::ptr::with_exposed_provenance_mut(context));
         }
+        if let Some(host) = (*this).state.pipeline_device.as_ref() {
+            stream::purge_device(host.as_raw() as usize);
+        }
     }) }
 }
 
