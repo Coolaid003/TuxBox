@@ -13,6 +13,7 @@ fn window_reports_each_queue_stage_and_restarts() {
     profile.batch_start(2, 3, SECOND);
     profile.record(2, Stage::Lock, 4_000_000);
     profile.record(2, Stage::Lock, 1_000_000);
+    profile.record(2, Stage::Mirror, 158_000_000);
     profile.record(2, Stage::Commit, 5_500_000_000);
     profile.batch_end(2, 2 * SECOND);
     profile.batch_start(2, 1, 3 * SECOND);
@@ -21,7 +22,7 @@ fn window_reports_each_queue_stage_and_restarts() {
     assert_eq!(
         line,
         [
-            "submit profile 5.0s compute: lists=4 lock=2x/5.000ms/max4.000ms commit=1x/5500.000ms/max5500.000ms gap=1x/1000.000ms/max1000.000ms"
+            "submit profile 5.0s compute: lists=4 lock=2x/5.000ms/max4.000ms mirror=1x/158.000ms/max158.000ms commit=1x/5500.000ms/max5500.000ms gap=1x/1000.000ms/max1000.000ms"
         ]
     );
     assert_eq!(
