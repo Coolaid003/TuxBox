@@ -404,6 +404,30 @@ extern "system" fn gi_status(this: &Object) -> u32 {
         .update_devices(gi_time(), false);
     status.load(Ordering::Relaxed)
 }
+
+// The XInput port whose motors a slot drives. An XInput slot drives its own
+// port; the virtual slot drives the XInput pad merged into it, the first one
+// connected. Keyboard and mouse have no motors.
+fn rumble_port(slot: usize, pads: &[bool; PORTS]) -> Option<usize> {
+    match slot {
+        VIRTUAL => pads.iter().position(|&pad| pad),
+        _ => (2..VIRTUAL).contains(&slot).then(|| slot - 2),
+    }
+}
+
+// SetRumbleState. Without input focus, or without parameters, the motors stop.
+#[unsafe(no_mangle)]
+unsafe extern "system" fn gi_rumble(this: &Object, params: *const sample::Rumble) {
+    let Value::Device { slot, .. } = &this.value else {
+        unreachable!()
+    };
+    let pads = pool().lock().unwrap_or_else(|e| e.into_inner()).pads.map(|pad| pad.is_some());
+    if let Some(port) = rumble_port(*slot, &pads) {
+        // SAFETY: A non-null pointer is the caller's GameInputRumbleParams.
+        let params = sample::foreground().then(|| unsafe { params.as_ref() }).flatten();
+        sample::set_rumble(port, params);
+    }
+}
 #[unsafe(no_mangle)]
 extern "system" fn gi_key_count(this: &Object) -> u32 {
     let Sample::Keys(bits) = &this.reading().sample else {

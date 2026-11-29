@@ -39,3 +39,16 @@ static gi_input_table: u8 = 0;
 static gi_device_table: u8 = 0;
 #[unsafe(no_mangle)]
 static gi_reading_table: u8 = 0;
+
+#[test]
+fn rumble_reaches_the_xinput_ports_and_the_pad_merged_into_the_virtual_slot() {
+    let pads = [false, true, true, false];
+    assert_eq!(rumble_port(0, &pads), None, "keyboard");
+    assert_eq!(rumble_port(1, &pads), None, "mouse");
+    for port in 0..PORTS {
+        assert_eq!(rumble_port(port + 2, &pads), Some(port));
+    }
+    assert_eq!(rumble_port(VIRTUAL, &pads), Some(1), "the first connected pad");
+    assert_eq!(rumble_port(VIRTUAL, &[false; PORTS]), None, "keyboard only");
+    assert_eq!(rumble_port(DEVICES, &pads), None);
+}

@@ -23,6 +23,7 @@ uint64_t gi_timestamp(IGameInputReading*);
 void gi_device(IGameInputReading*, IGameInputDevice**);
 UINT32 gi_slot(IGameInputDevice*);
 GameInputDeviceStatus gi_status(IGameInputDevice*);
+void gi_rumble(IGameInputDevice*, const GameInputRumbleParams*);
 UINT32 gi_key_count(IGameInputReading*);
 UINT32 gi_keys(IGameInputReading*, UINT32, GameInputKeyState*);
 bool gi_mouse(IGameInputReading*, GameInputMouseState*);
@@ -61,7 +62,24 @@ GameInputDeviceInfo const* info(IGameInputDevice* device) {
             GameInputMouseMiddleButton | GameInputMouseButton4 | GameInputMouseButton5;
         return m;
     }();
-    static const GameInputGamepadInfo pad{};
+    static const GameInputGamepadInfo pad = [] {
+        GameInputGamepadInfo g{};
+        g.menuButtonLabel = GameInputLabelXboxMenu;
+        g.viewButtonLabel = GameInputLabelXboxView;
+        g.aButtonLabel = GameInputLabelXboxA;
+        g.bButtonLabel = GameInputLabelXboxB;
+        g.xButtonLabel = GameInputLabelXboxX;
+        g.yButtonLabel = GameInputLabelXboxY;
+        g.dpadUpLabel = GameInputLabelXboxDPadUp;
+        g.dpadDownLabel = GameInputLabelXboxDPadDown;
+        g.dpadLeftLabel = GameInputLabelXboxDPadLeft;
+        g.dpadRightLabel = GameInputLabelXboxDPadRight;
+        g.leftShoulderButtonLabel = GameInputLabelXboxLeftShoulder;
+        g.rightShoulderButtonLabel = GameInputLabelXboxRightShoulder;
+        g.leftThumbstickButtonLabel = GameInputLabelXboxLeftStickButton;
+        g.rightThumbstickButtonLabel = GameInputLabelXboxRightStickButton;
+        return g;
+    }();
     static const auto devices = [] {
         std::array<GameInputDeviceInfo, 7> result{};
         for (unsigned i = 0; i < result.size(); ++i) {
@@ -72,7 +90,11 @@ GameInputDeviceInfo const* info(IGameInputDevice* device) {
             d.supportedInput = i == 0 ? GameInputKindKeyboard : i == 1 ? GameInputKindMouse : GameInputKindGamepad;
             if (i == 0) d.keyboardInfo = &keyboard;
             if (i == 1) d.mouseInfo = &mouse;
-            if (i >= 2) d.gamepadInfo = &pad;
+            if (i >= 2) {
+                d.gamepadInfo = &pad;
+                // Every pad slot, the virtual one too: it drives the XInput pad merged into it.
+                d.supportedRumbleMotors = GameInputRumbleLowFrequency | GameInputRumbleHighFrequency;
+            }
         }
         return result;
     }();
@@ -140,7 +162,7 @@ constexpr IGameInputDeviceVtbl device_table() {
     UNAVAILABLE(t, IsForceFeedbackMotorPoweredOn);
     UNAVAILABLE(t, SetForceFeedbackMotorGain);
     UNAVAILABLE(t, SetHapticMotorState);
-    UNAVAILABLE(t, SetRumbleState);
+    t.SetRumbleState = gi_rumble;
     UNAVAILABLE(t, SetInputSynchronizationState);
     UNAVAILABLE(t, SendInputSynchronizationHint);
     UNAVAILABLE(t, PowerOff);
