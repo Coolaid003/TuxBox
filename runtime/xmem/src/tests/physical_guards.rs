@@ -1,4 +1,6 @@
-use super::super::backing::{BackingRun, acquire_physical_access, acquire_physical_backing_runs, release_physical_backing};
+use super::super::backing::{
+    BackingRun, acquire_physical_access, acquire_physical_backing_runs, acquire_physical_beside, release_physical_backing,
+};
 use super::super::{FLAGS, allocate, free, map, write_pages};
 use super::*;
 use crate::virtual_memory::virtual_alloc;
@@ -283,6 +285,210 @@ fn a_provider_that_leaves_a_guard_closed_does_not_trap_the_thread() {
     assert_eq!(calls(), 1);
     assert_eq!(unsafe { &*cell }.load(Ordering::Acquire), LOST);
     open_guard(10);
+    pages.free(true);
+}
+
+/// Imports the pages at `address`, as the provider does for a buffer.
+fn import(address: u64, bytes: u64) -> u64 {
+    let (mut run, mut count, mut hold) = ([BackingRun { address: 0, bytes: 0 }; 8], 8u32, 0u64);
+    assert_eq!(unsafe { acquire_physical_backing_runs(address, bytes, run.as_mut_ptr(), &mut count, &mut hold) }, 1);
+    hold
+}
+
+/// Guards `bytes` at `address`: why not, or zero.
+fn close(address: u64, bytes: u64, cookie: u64) -> u32 {
+    let mut cell = ptr::null();
+    unsafe { guard_physical_range(address, bytes, cookie, &mut cell) }
+}
+
+/// Lets held pages be guarded while it lives.
+struct Closable;
+
+impl Closable {
+    fn new() -> Self {
+        guard_held_pages(1);
+        Self
+    }
+}
+
+impl Drop for Closable {
+    fn drop(&mut self) {
+        guard_held_pages(0);
+    }
+}
+
+#[test]
+fn an_imported_page_is_guarded_where_no_import_reaches_its_bytes() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    set_guard_callback(Some(provider));
+    let pages = Pages::new(3);
+    let at = pages.address();
+    let page = PAGE as u64;
+    // An import from before held pages could be closed was never described.
+    let early = import(at, page);
+    let closable = Closable::new();
+    assert_eq!(close(at, 16, 20), REFUSED_IMPORTED);
+    release_physical_backing(early);
+    // A hold counts as whole pages until the provider names its bytes.
+    let hold = import(at, 2 * page);
+    assert_eq!(close(at + page + 4096, 4096, 20), REFUSED_IMPORTED);
+    note_import_bytes(hold, page - 256, 512);
+    assert_eq!(close(at + page, 256, 20), REFUSED_IMPORTED, "the import's last 256 bytes");
+    assert_eq!(close(at, page - 256, 20), 0, "up to its first byte");
+    open_guard(20);
+    assert_eq!(close(at + page + 256, 2 * page - 256, 20), 0, "and from its end, into a page nobody imports");
+    open_guard(20);
+    // A second buffer on the same import widens it.
+    note_import_bytes(hold, page + 4096, 16);
+    assert_eq!(close(at + page + 4096, 16, 20), REFUSED_IMPORTED);
+    assert_eq!(close(at + page + 4112, 16, 20), 0);
+    open_guard(20);
+    // So does a second import, which counts whole again.
+    let second = import(at + page, page);
+    assert_eq!(close(at + page + 4112, 16, 20), REFUSED_IMPORTED);
+    release_physical_backing(second);
+    assert_eq!(close(at + page + 4112, 16, 20), 0);
+    open_guard(20);
+    // A host that takes imported pages again with every submission.
+    drop(closable);
+    assert_eq!(close(at + page + 4112, 16, 20), REFUSED_HELD);
+    release_physical_backing(hold);
+    assert_eq!(close(at + page + 4112, 16, 20), 0);
+    open_guard(20);
+    pages.free(true);
+}
+
+#[test]
+fn another_mapping_of_an_imported_page_is_not_guarded_over_the_imports_bytes() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _closable = Closable::new();
+    set_guard_callback(Some(provider));
+    let pages = Pages::new(1);
+    let second = aperture(1);
+    assert_eq!(unsafe { map(second.cast(), 1, &pages.tokens[0]) }, second.cast());
+    // The buffer lies at the second address, and its bytes are the first's.
+    let hold = import(second as u64, PAGE as u64);
+    note_import_bytes(hold, 0x100, 0x100);
+    assert_eq!(close(pages.address() + 0x180, 16, 21), REFUSED_IMPORTED);
+    assert_eq!(close(pages.address() + 0x200, 16, 21), 0);
+    open_guard(21);
+    release_physical_backing(hold);
+    assert_eq!(unsafe { map(second.cast(), 1, ptr::null()) }, second.cast());
+    pages.free(true);
+}
+
+#[test]
+fn a_new_import_opens_a_guarded_page_and_a_discarded_one_is_left_open() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _closable = Closable::new();
+    let pages = Pages::new(1);
+    let first = import(pages.address(), PAGE as u64);
+    note_import_bytes(first, 0, 0);
+    pages.guard(22, 0x44);
+    assert!(!readable(pages.cpu));
+    let second = import(pages.address(), PAGE as u64);
+    assert_eq!(calls(), 1, "the GPU may read what the new import reaches");
+    assert!(readable(pages.cpu));
+    assert_eq!(pages.read(5), 0x44);
+    note_import_bytes(second, 0, 0);
+    // The title unmaps the page while the import holds its memory, and maps
+    // it again at the same place.
+    let cell = pages.guard(22, 0x66);
+    pages.unmap();
+    assert!(calls() == 1 || unsafe { &*cell }.load(Ordering::Acquire) == LOST);
+    open_guard(22);
+    pages.map();
+    unsafe { pages.cpu.write_volatile(9) };
+    assert_eq!(pages.read(0), 9);
+    // Freed while mapped, its bytes are discarded unread, and the import keeps
+    // the memory.
+    let cell = pages.guard(22, 0x77);
+    let tokens = pages.tokens.clone();
+    assert_eq!(unsafe { free(1, tokens.as_ptr()) }, 1);
+    assert_eq!(calls(), 0, "nothing reads bytes that are gone");
+    assert_eq!(unsafe { &*cell }.load(Ordering::Acquire), LOST);
+    open_guard(22);
+    assert!(readable(pages.cpu), "what the import keeps is left as any memory under an import");
+    let mut token = 0u64;
+    let mut count = 1;
+    assert_eq!(unsafe { allocate(FLAGS, &mut count, &mut token) }, 1);
+    assert_eq!(unsafe { map(pages.cpu.cast(), 1, &token) }, pages.cpu.cast());
+    assert!(readable(pages.cpu), "the page mapped there now is open");
+    release_physical_backing(second);
+    release_physical_backing(first);
+    Pages { cpu: pages.cpu, tokens: vec![token] }.free(true);
+}
+
+#[test]
+fn a_neighbour_of_a_guards_bytes_is_worked_on_with_the_guard_closed() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // Closing pages under an import does not make a short hold closable.
+    let _closable = Closable::new();
+    let pages = Pages::new(2);
+    let at = pages.address();
+    set_guard_callback(Some(provider));
+    CALLS.store(0, Ordering::Release);
+    // A texture over the first page and a half, and one over the rest.
+    let own = PAGE + PAGE / 2;
+    assert_eq!(close(at, own as u64, 23), 0);
+    *OWNED.lock().unwrap() = Some(Owned { cookie: 23, address: at, bytes: vec![0x99; own], stuck: false });
+    let (mut run, mut count, mut hold) = ([BackingRun { address: 0, bytes: 0 }; 2], 2u32, 0u64);
+    let beside = |address: u64, bytes: u64, run: &mut [BackingRun; 2], count: &mut u32, hold: &mut u64| {
+        *count = 2;
+        unsafe { acquire_physical_beside(address, bytes, run.as_mut_ptr(), count, hold) }
+    };
+    assert_eq!(beside(at + own as u64, 256, &mut run, &mut count, &mut hold), 2, "its page is closed");
+    assert_eq!((count, run[0].bytes, calls()), (1, PAGE as u64, 0));
+    let host = run[0].address + (PAGE / 2) as u64;
+    let mut seen = [0u8; 256];
+    assert_eq!(unsafe { copy_closed_bytes(host, seen.as_mut_ptr(), 256, 0) }, 1);
+    assert_eq!(seen, [0x11; 256]);
+    let mut bytes = [0x55u8; 256];
+    assert_eq!(unsafe { copy_closed_bytes(host, bytes.as_mut_ptr(), 256, 1) }, 1);
+    assert!(!readable(pages.cpu) && !readable(unsafe { pages.cpu.add(own) }), "the guard is still closed");
+    assert_eq!(calls(), 0, "and its provider was not asked for bytes nobody needs");
+    // No page under the hold is closed while it lives, and an open one stays so.
+    assert_eq!(close(at + own as u64, 256, 24), REFUSED_HELD);
+    open_guard(23);
+    assert_eq!(unsafe { copy_closed_bytes(host, bytes.as_mut_ptr(), 256, 0) }, 0, "an open page is the caller's to read");
+    assert_eq!(close(at, own as u64, 23), REFUSED_HELD);
+    release_physical_backing(hold);
+    assert_eq!(pages.read(own), 0x55);
+    assert_eq!(pages.read(own - 1), 0x11);
+    // The guard's own bytes: its provider is asked, and what it leaves closed
+    // is worked around instead of opened.
+    assert_eq!(close(at, own as u64, 23), 0);
+    assert_eq!(beside(at + own as u64 - 1, 2, &mut run, &mut count, &mut hold), 1);
+    assert_eq!((calls(), REASON.load(Ordering::Acquire)), (1, u64::from(BESIDE)));
+    assert_eq!(pages.read(own - 1), 0x99);
+    release_physical_backing(hold);
+    assert_eq!(close(at, own as u64, 23), 0);
+    OWNED.lock().unwrap().as_mut().unwrap().stuck = true;
+    assert_eq!(beside(at, 16, &mut run, &mut count, &mut hold), 2);
+    assert!(!readable(pages.cpu));
+    release_physical_backing(hold);
+    open_guard(23);
+    pages.free(true);
+}
+
+#[test]
+fn two_guards_over_one_page_are_both_brought_up_to_date_by_a_fault() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let pages = Pages::new(1);
+    let half = (PAGE / 2) as u64;
+    set_guard_callback(Some(provider));
+    assert_eq!(close(pages.address(), half, 25), 0);
+    assert_eq!(close(pages.address() + half, half, 26), 0);
+    open_guard(25);
+    assert!(!readable(pages.cpu), "the other guard still covers the page");
+    assert_eq!(close(pages.address(), half, 25), 0);
+    CALLS.store(0, Ordering::Release);
+    *OWNED.lock().unwrap() = Some(Owned { cookie: 25, address: pages.address(), bytes: vec![0x31; PAGE / 2], stuck: false });
+    assert_eq!(pages.read(1), 0x31);
+    assert_eq!(calls(), 2);
+    assert_eq!(pages.read(PAGE - 1), 0x11);
+    open_guard(25);
+    open_guard(26);
     pages.free(true);
 }
 

@@ -66,6 +66,8 @@ struct Pool {
     next_hold: u64,
     holds: HashMap<u64, HoldRecord>,
     view_holds: HashMap<usize, usize>,
+    /// The bytes of a view that an import hold's buffers cover (`guards`).
+    import_bytes: BTreeMap<(usize, u64), (usize, usize)>,
     arena_holds: HashMap<usize, usize>,
     deferred_unmaps: HashMap<usize, DeferredKind>,
     tracking: tracking::Tracking,

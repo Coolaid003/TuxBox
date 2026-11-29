@@ -11,11 +11,35 @@
 //!
 //! Only a page with a single place its bytes can be reached is guarded: one
 //! with a private view (its canonical CPU view; other CPU views of it are
-//! already `PAGE_NOACCESS` until a fault promotes the page) and no hold. A
-//! page under a host import, which the GPU reads with no CPU access, a
-//! section-backed page, a page with no view, and a page in a reservation of
-//! the title's own are refused, and the provider copies such a texture back as
-//! before.
+//! already `PAGE_NOACCESS` until a fault promotes the page). A section-backed
+//! page, a page with no view, a page in a reservation of the title's own, and
+//! a page someone holds to read or write are refused, and the provider copies
+//! such a texture back as before.
+//!
+//! # Pages under a host import
+//!
+//! The GPU reads an imported page with no CPU access, so nothing faults. Such
+//! a page is guarded only when both of these hold:
+//!
+//! - The provider said the host's imports outlive the closing of their pages
+//!   (`TuxBoxGuardHeldPages`). On a host that takes every imported page again
+//!   with each submission, a closed page fails the submission.
+//! - The imports reach none of the guard's bytes. A hold counts as the whole
+//!   of its pages until the provider names the bytes its buffers cover
+//!   (`TuxBoxNoteImportBytes`), and then as the hull of all it named. The
+//!   comparison is by physical page, so another mapping of the same page does
+//!   not escape it.
+//!
+//! A new import opens the pages it takes first, like any acquire, and its
+//! hold counts whole from the moment it exists.
+//!
+//! # Pages shared with other textures
+//!
+//! A guard knows which bytes of its pages are its own. A provider that works
+//! on other bytes of the same pages (`TuxBoxAcquirePhysicalBeside`) leaves the
+//! guard closed and goes through `TuxBoxCopyClosedBytes`, which opens the page
+//! for the copy under the guard lock. While such a hold lives no page under it
+//! can be closed, so a page found open stays open.
 //!
 //! # Locks
 //!
@@ -46,7 +70,7 @@ use super::backing::{BackingRun, PageBacking};
 use super::{PAGE, Pool, shared_pages};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_NOACCESS, PAGE_READWRITE};
 
 /// Cell bit: a page left the guard without its bytes being brought up to
@@ -63,12 +87,25 @@ pub const REFUSED_NO_VIEW: u32 = 5;
 pub const REFUSED_FOREIGN: u32 = 6;
 pub const REFUSED_FAILED: u32 = 7;
 pub const REFUSED_GUARDED: u32 = 8;
+/// A host import may reach the bytes.
+pub const REFUSED_IMPORTED: u32 = 9;
 
 /// The provider's function, with a guard's cookie and why its pages are
 /// needed: [`FAULT`] or [`ACQUIRE`].
 type Callback = unsafe extern "system" fn(u64, u32);
 pub const FAULT: u32 = 0;
 pub const ACQUIRE: u32 = 1;
+/// A provider is about to work on bytes of the guard, through
+/// `TuxBoxCopyClosedBytes` where the guard stays closed. The guard may.
+pub const BESIDE: u32 = 2;
+
+/// The guard `cookie` covers bytes `lo..hi` of a page.
+#[derive(Clone, Copy)]
+struct Span {
+    cookie: u64,
+    lo: usize,
+    hi: usize,
+}
 
 struct Guard {
     /// Boxed so that its address outlives moves of the map that owns it.
@@ -81,7 +118,7 @@ struct Guard {
 struct State {
     guards: HashMap<u64, Guard>,
     /// Protected view pages: the token whose bytes each holds, and its guards.
-    views: HashMap<usize, (u64, Vec<u64>)>,
+    views: HashMap<usize, (u64, Vec<Span>)>,
     tokens: HashMap<u64, usize>,
     /// Every view page that was ever protected. A thread whose fault was
     /// answered by another thread's finds its page here.
@@ -93,6 +130,8 @@ static GUARDS: Mutex<Option<State>> = Mutex::new(None);
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 static EVER: AtomicUsize = AtomicUsize::new(0);
 static CALLBACK: AtomicUsize = AtomicUsize::new(0);
+/// The host's imports outlive the closing of their pages.
+static CLOSE_HELD: AtomicBool = AtomicBool::new(false);
 
 fn lock() -> std::sync::MutexGuard<'static, Option<State>> {
     GUARDS.lock().unwrap_or_else(|e| e.into_inner())
@@ -120,7 +159,7 @@ impl State {
         let Some((token, cookies)) = self.views.remove(&view) else { return };
         self.tokens.remove(&token);
         ACTIVE.fetch_sub(1, Ordering::AcqRel);
-        for cookie in cookies {
+        for Span { cookie, .. } in cookies {
             if let Some(guard) = self.guards.get_mut(&cookie) {
                 guard.pages.retain(|page| page.1 != view);
                 if lost {
@@ -136,7 +175,7 @@ impl State {
         let mut open = Vec::new();
         for (_, view) in guard.pages {
             let Some((token, cookies)) = self.views.get_mut(&view) else { continue };
-            cookies.retain(|other| *other != cookie);
+            cookies.retain(|other| other.cookie != cookie);
             if cookies.is_empty() {
                 let token = *token;
                 self.views.remove(&view);
@@ -150,8 +189,72 @@ impl State {
 }
 
 impl Pool {
-    /// The view that alone holds the bytes of the page mapped at `at`.
-    fn guardable(&self, at: usize) -> Result<(u64, usize), u32> {
+    /// Records an import hold's views, whole pages until its bytes are noted.
+    /// Nothing is recorded while held pages are never closed: a view with
+    /// fewer records than import holds is then refused.
+    pub(super) fn note_import_hold(&mut self, hold: u64, record: &super::backing::HoldRecord) {
+        if CLOSE_HELD.load(Ordering::Acquire) {
+            for &view in &record.pinned_views {
+                self.import_bytes.insert((view, hold), (0, PAGE));
+            }
+        }
+    }
+
+    pub(super) fn drop_import_hold(&mut self, hold: u64, record: &super::backing::HoldRecord) {
+        if !self.import_bytes.is_empty() {
+            for &view in &record.pinned_views {
+                self.import_bytes.remove(&(view, hold));
+            }
+        }
+    }
+
+    /// Adds `first..end`, from the start of what `hold` acquired, to the bytes
+    /// its buffers cover. The first call replaces the whole pages.
+    fn note_import_bytes(&mut self, hold: u64, first: usize, end: usize) {
+        let Some(record) = self.holds.get_mut(&hold).filter(|record| record.import && !record.tokens.is_empty()) else { return };
+        let (first, end) = record.bytes.map_or((first, end), |(lo, hi)| (lo.min(first), hi.max(end)));
+        record.bytes = Some((first, end));
+        let mut spans: HashMap<usize, (usize, usize)> = HashMap::new();
+        for (index, token) in record.tokens.iter().enumerate() {
+            let Some(PageBacking::PrivateView(view)) = self.pages.get(token).map(|page| &page.backing) else { continue };
+            let lo = first.saturating_sub(index * PAGE).min(PAGE);
+            let hi = end.saturating_sub(index * PAGE).min(PAGE);
+            if lo < hi {
+                let span = spans.entry(*view).or_insert((lo, hi));
+                *span = (span.0.min(lo), span.1.max(hi));
+            } else {
+                spans.entry(*view).or_insert((PAGE, 0));
+            }
+        }
+        for (view, span) in spans {
+            // A view this hold did not pin stays what it is.
+            if let Some(entry) = self.import_bytes.get_mut(&(view, hold)) {
+                *entry = span;
+            }
+        }
+    }
+
+    /// Why the bytes `lo..hi` of a view cannot be closed under its holds.
+    fn unheld(&self, view: usize, lo: usize, hi: usize) -> Result<(), u32> {
+        let holds = self.view_holds.get(&view).copied().unwrap_or(0);
+        if holds == 0 {
+            return Ok(());
+        }
+        let imports = self.tracking.import_views.get(&view).copied().unwrap_or(0);
+        if holds > imports || !CLOSE_HELD.load(Ordering::Acquire) {
+            return Err(REFUSED_HELD);
+        }
+        let (mut known, mut clear) = (0, true);
+        for (_, &(from, to)) in self.import_bytes.range((view, 0)..=(view, u64::MAX)) {
+            known += 1;
+            clear &= hi <= from || to <= lo;
+        }
+        if known == imports && clear { Ok(()) } else { Err(REFUSED_IMPORTED) }
+    }
+
+    /// The view that alone holds the bytes of the page mapped at `at`, to
+    /// close for its bytes `lo..hi`.
+    fn guardable(&self, at: usize, lo: usize, hi: usize) -> Result<(u64, usize), u32> {
         let token = *self.mappings.get(&at).ok_or(REFUSED_UNMAPPED)?;
         let page = self.pages.get(&token).ok_or(REFUSED_UNMAPPED)?;
         if page.mapped {
@@ -159,18 +262,21 @@ impl Pool {
         }
         match &page.backing {
             PageBacking::PrivateView(view) => {
-                if self.view_holds.get(view).copied().unwrap_or(0) > 0 || self.deferred_unmaps.contains_key(view) {
-                    Err(REFUSED_HELD)
-                } else {
-                    Ok((token, *view))
+                if self.deferred_unmaps.contains_key(view) {
+                    return Err(REFUSED_HELD);
                 }
+                self.unheld(*view, lo, hi)?;
+                Ok((token, *view))
             }
             PageBacking::SharedSection => Err(REFUSED_SECTION),
             PageBacking::PrivateArena { .. } | PageBacking::Unbacked => Err(REFUSED_NO_VIEW),
         }
     }
 
-    fn guard(&self, start: usize, pages: usize, cookie: u64) -> Result<*const AtomicU32, u32> {
+    /// Guards the pages around `first..last`, whose own bytes those are.
+    fn guard(&self, first: usize, last: usize, cookie: u64) -> Result<*const AtomicU32, u32> {
+        let start = first & !(PAGE - 1);
+        let pages = (last - start).div_ceil(PAGE);
         let mut found = Vec::new();
         found.try_reserve_exact(pages).map_err(|_| REFUSED_FAILED)?;
         if !(0..pages).any(|index| self.mappings.contains_key(&(start + index * PAGE))) {
@@ -178,8 +284,9 @@ impl Pool {
         }
         for index in 0..pages {
             let at = start + index * PAGE;
-            let (token, view) = self.guardable(at)?;
-            found.push((at, token, view));
+            let (lo, hi) = (first.max(at) - at, last.min(at + PAGE) - at);
+            let (token, view) = self.guardable(at, lo, hi)?;
+            found.push((at, token, view, lo, hi));
         }
         let mut slot = lock();
         let state = slot.get_or_insert_with(State::default);
@@ -199,10 +306,12 @@ impl Pool {
             return Err(REFUSED_FAILED);
         }
         ACTIVE.fetch_add(fresh.len(), Ordering::AcqRel);
-        for &(_, token, view) in &found {
+        for &(_, token, view, lo, hi) in &found {
             let entry = state.views.entry(view).or_insert_with(|| (token, Vec::new()));
-            if !entry.1.contains(&cookie) {
-                entry.1.push(cookie);
+            // Two mappings of one page in the range cover it between them.
+            match entry.1.iter_mut().find(|span| span.cookie == cookie) {
+                Some(span) => (span.lo, span.hi) = (span.lo.min(lo), span.hi.max(hi)),
+                None => entry.1.push(Span { cookie, lo, hi }),
             }
             state.tokens.insert(token, view);
             state.ever.insert(view);
@@ -210,7 +319,7 @@ impl Pool {
         EVER.store(state.ever.len(), Ordering::Release);
         let cell = Box::new(AtomicU32::new(0));
         let pointer: *const AtomicU32 = &*cell;
-        state.guards.insert(cookie, Guard { cell, pages: found.into_iter().map(|(at, _, view)| (at, view)).collect() });
+        state.guards.insert(cookie, Guard { cell, pages: found.into_iter().map(|(at, _, view, _, _)| (at, view)).collect() });
         Ok(pointer)
     }
 }
@@ -234,6 +343,11 @@ pub(super) fn touched(pool: &Pool, token: u64) {
         // which case that read opened the guard and nothing is left here. Its
         // protection belongs to whatever the address is now.
         state.drop_view(view, true);
+        // Unless a host import keeps the memory: the GPU may go on using it,
+        // and nothing else resets its protection.
+        if pool.view_holds.contains_key(&view) {
+            let _ = protect(&mut [view], PAGE_READWRITE);
+        }
     }
 }
 
@@ -248,17 +362,44 @@ pub(super) fn over(runs: &[BackingRun]) -> Vec<u64> {
     for run in runs.iter().filter(|run| run.address != 0) {
         for view in (run.address as usize..(run.address + run.bytes) as usize).step_by(PAGE) {
             if let Some((_, guards)) = state.views.get(&view) {
-                cookies.extend(guards.iter().filter(|cookie| !cookies.contains(cookie)).copied().collect::<Vec<_>>());
+                cookies.extend(guards.iter().map(|span| span.cookie).filter(|cookie| !cookies.contains(cookie)).collect::<Vec<_>>());
             }
         }
     }
     cookies
 }
 
-/// Has the provider bring the pages of `cookies` up to date and open them.
-/// Call it with no lock held. What the provider leaves guarded is opened as
-/// it is and marked lost: the caller is about to use the pages either way.
-pub(super) fn publish(cookies: &[u64], reason: u32) {
+/// The guards that cover any byte of `first..end` in `runs`, which an acquire
+/// resolved from the guest page `start`, and whether any page is closed.
+pub(super) fn over_bytes(runs: &[BackingRun], start: usize, first: usize, end: usize) -> (Vec<u64>, bool) {
+    let (mut cookies, mut closed, mut at) = (Vec::new(), false, start);
+    if ACTIVE.load(Ordering::Acquire) == 0 {
+        return (cookies, closed);
+    }
+    let slot = lock();
+    let Some(state) = slot.as_ref() else { return (cookies, closed) };
+    for run in runs {
+        for offset in (0..run.bytes as usize).step_by(PAGE) {
+            let (lo, hi) = (first.max(at), end.min(at + PAGE));
+            if run.address != 0
+                && let Some((_, guards)) = state.views.get(&(run.address as usize + offset))
+            {
+                closed = true;
+                for span in guards {
+                    if lo < hi && lo - at < span.hi && span.lo < hi - at && !cookies.contains(&span.cookie) {
+                        cookies.push(span.cookie);
+                    }
+                }
+            }
+            at += PAGE;
+        }
+    }
+    (cookies, closed)
+}
+
+/// Tells the provider that the pages of `cookies` are needed. Call it with no
+/// lock held.
+pub(super) fn ask(cookies: &[u64], reason: u32) {
     let raw = CALLBACK.load(Ordering::Acquire);
     if raw != 0 {
         // SAFETY: `raw` was stored from a `Callback`.
@@ -268,6 +409,13 @@ pub(super) fn publish(cookies: &[u64], reason: u32) {
             unsafe { callback(cookie, reason) };
         }
     }
+}
+
+/// Has the provider bring the pages of `cookies` up to date and open them.
+/// Call it with no lock held. What the provider leaves guarded is opened as
+/// it is and marked lost: the caller is about to use the pages either way.
+pub(super) fn publish(cookies: &[u64], reason: u32) {
+    ask(cookies, reason);
     let mut slot = lock();
     let Some(state) = slot.as_mut() else { return };
     let mut open = Vec::new();
@@ -292,7 +440,7 @@ pub(super) fn fault(page: usize) -> Option<i32> {
         let slot = lock();
         let state = slot.as_ref()?;
         match state.views.get(&page) {
-            Some((_, cookies)) => cookies.clone(),
+            Some((_, spans)) => spans.iter().map(|span| span.cookie).collect::<Vec<_>>(),
             None if state.ever.contains(&page) => {
                 drop(slot);
                 // Opened since the fault was raised, by another thread's.
@@ -335,12 +483,13 @@ pub extern "system" fn set_guard_callback(callback: Option<Callback>) {
 /// `cell` must be a writable pointer.
 #[unsafe(export_name = "TuxBoxGuardPhysicalRange")]
 pub unsafe extern "system" fn guard_physical_range(address: u64, bytes: u64, cookie: u64, cell: *mut *const AtomicU32) -> u32 {
-    let Some((start, end)) = page_range(address, bytes) else { return REFUSED_FAILED };
+    let Some((start, _)) = page_range(address, bytes) else { return REFUSED_FAILED };
     if cell.is_null() {
         return REFUSED_FAILED;
     }
     let pool = super::POOL.lock().unwrap_or_else(|e| e.into_inner());
-    match pool.guard(start, (end - start) / PAGE, cookie) {
+    let first = start + (address as usize & (PAGE - 1));
+    match pool.guard(first, first + bytes as usize, cookie) {
         Ok(pointer) => {
             // SAFETY: the caller's output.
             unsafe { cell.write_unaligned(pointer) };
@@ -423,6 +572,61 @@ pub unsafe extern "system" fn store_guarded_bytes(cookie: u64, address: u64, dat
         at = stop;
     }
     complete
+}
+
+/// Copies `len` bytes between `data` and `host`, an address inside one page of
+/// a run that `TuxBoxAcquirePhysicalBeside` returned under a live hold, when
+/// that page is closed. `write` is nonzero to store. Returns 0, with nothing
+/// copied, when the page is open, which it then stays until the hold is
+/// released. The guards over the page stay closed: the caller keeps off their
+/// bytes, or orders itself against them.
+///
+/// # Safety
+/// `data` must be valid for `len` bytes.
+#[unsafe(export_name = "TuxBoxCopyClosedBytes")]
+pub unsafe extern "system" fn copy_closed_bytes(host: u64, data: *mut u8, len: usize, write: i32) -> i32 {
+    let Ok(host) = usize::try_from(host) else { return 0 };
+    let page = host & !(PAGE - 1);
+    if data.is_null() || len > page + PAGE - host || ACTIVE.load(Ordering::Acquire) == 0 {
+        return 0;
+    }
+    let slot = lock();
+    if !slot.as_ref().is_some_and(|state| state.views.contains_key(&page)) {
+        return 0;
+    }
+    if shared_pages::protect_private_range(page, PAGE, PAGE_READWRITE).is_err() {
+        return 0;
+    }
+    // SAFETY: the page is committed and accessible until it is closed below,
+    // under the guard lock, and the caller's bytes are valid.
+    unsafe {
+        if write != 0 {
+            core::ptr::copy_nonoverlapping(data, host as *mut u8, len);
+        } else {
+            core::ptr::copy_nonoverlapping(host as *const u8, data, len);
+        }
+    }
+    let _ = shared_pages::protect_private_range(page, PAGE, PAGE_NOACCESS);
+    1
+}
+
+/// Lets pages under a host import be guarded, where no import reaches the
+/// guard's bytes. The provider says so when the host's imports outlive the
+/// closing of their pages. Imports made before are taken to reach every byte.
+#[unsafe(export_name = "TuxBoxGuardHeldPages")]
+pub extern "system" fn guard_held_pages(allow: i32) {
+    CLOSE_HELD.store(allow != 0, Ordering::Release);
+}
+
+/// Says that a buffer on the import under `hold` covers `bytes` bytes from
+/// `offset`, counted from the start of the acquired range. Until the first
+/// call the hold counts as all of its pages, and then as the hull of every
+/// range named. A hold that is gone is ignored.
+#[unsafe(export_name = "TuxBoxNoteImportBytes")]
+pub extern "system" fn note_import_bytes(hold: u64, offset: u64, bytes: u64) {
+    let (Ok(first), Ok(bytes)) = (usize::try_from(offset), usize::try_from(bytes)) else { return };
+    let mut pool = super::POOL.lock().unwrap_or_else(|e| e.into_inner());
+    pool.note_import_bytes(hold, first, first.saturating_add(bytes));
 }
 
 /// Opens a guard: its pages are accessible again, and its cell must not be

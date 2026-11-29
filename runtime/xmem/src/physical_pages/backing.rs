@@ -119,6 +119,9 @@ pub(super) struct HoldRecord {
     /// memory with no CPU store. False for a short read or write by a caller
     /// that notes its own writes.
     pub(super) import: bool,
+    /// The bytes of the import its buffers cover, from its start, once the
+    /// provider named some (`TuxBoxNoteImportBytes`).
+    pub(super) bytes: Option<(usize, usize)>,
 }
 
 fn failure(code: u32) -> i32 {
@@ -271,7 +274,7 @@ impl Pool {
             last_origin = Some(origin);
         }
         let tokens = guest_tokens.into_iter().map(|(_, token)| token).collect();
-        Ok((runs, HoldRecord { arenas, pinned_views, tokens, import: true }))
+        Ok((runs, HoldRecord { arenas, pinned_views, tokens, import: true, bytes: None }))
     }
 
     fn trace_backing_stats(&self) {
@@ -365,6 +368,9 @@ impl Pool {
         for arena in &record.arenas {
             *self.arena_holds.entry(arena.base()).or_insert(0) += 1;
         }
+        if record.import {
+            self.note_import_hold(id, &record);
+        }
         self.holds.insert(id, record);
         self.trace_backing_stats();
         Ok(id)
@@ -373,6 +379,7 @@ impl Pool {
     pub(super) fn release_hold(&mut self, id: u64) -> Option<Vec<Arc<PrivateArena>>> {
         let record = self.holds.remove(&id)?;
         if record.import {
+            self.drop_import_hold(id, &record);
             // A watch over these pages is checked once more, and its rearm
             // finds them free of the import.
             for token in &record.tokens {
@@ -637,7 +644,7 @@ pub unsafe extern "system" fn acquire_physical_backing_runs(
     count: *mut u32,
     hold: *mut u64,
 ) -> i32 {
-    unsafe { acquire_runs(address, bytes, runs, count, hold, true) }
+    unsafe { acquire_runs(address, bytes, runs, count, hold, Purpose::Import) }
 }
 
 /// `TuxBoxAcquirePhysicalBackingRuns` for a caller that reads or writes the
@@ -662,7 +669,29 @@ pub unsafe extern "system" fn acquire_physical_access(
     count: *mut u32,
     hold: *mut u64,
 ) -> i32 {
-    unsafe { acquire_runs(address, bytes, runs, count, hold, false) }
+    unsafe { acquire_runs(address, bytes, runs, count, hold, Purpose::Access) }
+}
+
+/// `TuxBoxAcquirePhysicalAccess` for the bytes `address..address + bytes`,
+/// which need not be aligned; the runs cover the pages around them.
+///
+/// Guards over other bytes of those pages stay closed. The provider is called
+/// for the guards over these bytes, with the reason 2, and may leave them
+/// closed too. Returns 2 when a page is closed, which the caller then works on
+/// through `TuxBoxCopyClosedBytes`, and 1 when none is. No page is closed
+/// while the hold lives.
+///
+/// # Safety
+/// As `TuxBoxAcquirePhysicalBackingRuns`.
+#[unsafe(export_name = "TuxBoxAcquirePhysicalBeside")]
+pub unsafe extern "system" fn acquire_physical_beside(
+    address: u64,
+    bytes: u64,
+    runs: *mut BackingRun,
+    count: *mut u32,
+    hold: *mut u64,
+) -> i32 {
+    unsafe { acquire_runs(address, bytes, runs, count, hold, Purpose::Beside) }
 }
 
 impl Pool {
@@ -675,7 +704,7 @@ impl Pool {
         }
         let end = address + bytes;
         let mut runs: Vec<BackingRun> = Vec::new();
-        let mut record = HoldRecord { arenas: Vec::new(), pinned_views: Vec::new(), tokens: Vec::new(), import: false };
+        let mut record = HoldRecord { arenas: Vec::new(), pinned_views: Vec::new(), tokens: Vec::new(), import: false, bytes: None };
         let mut at = address;
         while at < end {
             let mapped = self.mappings.contains_key(&at);
@@ -707,27 +736,59 @@ impl Pool {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// A host import, which may live as long as its hold.
+    Import,
+    /// A short read or write of the pages.
+    Access,
+    /// The same, of some bytes, around the guards over the others.
+    Beside,
+}
+
 unsafe fn acquire_runs(
     address: u64,
     bytes: u64,
     runs: *mut BackingRun,
     count: *mut u32,
     hold: *mut u64,
-    import: bool,
+    purpose: Purpose,
 ) -> i32 {
+    let import = purpose == Purpose::Import;
     if count.is_null() || hold.is_null() {
         return failure(ERROR_INVALID_PARAMETER);
     }
-    let (Ok(addr), Ok(len)) = (usize::try_from(address), usize::try_from(bytes)) else {
+    let (Ok(mut addr), Ok(mut len)) = (usize::try_from(address), usize::try_from(bytes)) else {
         return failure(ERROR_INVALID_PARAMETER);
     };
+    let first = addr;
+    let Some(end) = addr.checked_add(len) else { return failure(ERROR_INVALID_PARAMETER) };
+    if purpose == Purpose::Beside {
+        let Some(page_end) = end.checked_next_multiple_of(PAGE) else { return failure(ERROR_INVALID_PARAMETER) };
+        addr &= !(PAGE - 1);
+        len = page_end - addr;
+    }
     let mut pool = super::POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut asked, mut closed) = (false, false);
     let (resolved, mut record) = loop {
         let resolved = if import { pool.resolve_backings(addr, len) } else { pool.resolve_mapped_backings(addr, len) };
         let resolved = match resolved {
             Ok(ok) => ok,
             Err(error) => return failure(error),
         };
+        if purpose == Purpose::Beside {
+            let (guards, any) = super::guards::over_bytes(&resolved.0, addr, first, end);
+            closed = any;
+            if asked || guards.is_empty() {
+                break resolved;
+            }
+            // Once: what the provider leaves closed, the caller works around.
+            asked = true;
+            drop(pool);
+            super::guards::ask(&guards, super::guards::BESIDE);
+            pool = super::POOL.lock().unwrap_or_else(|e| e.into_inner());
+            continue;
+        }
         // As in `acquire_physical_backing`.
         let guards = super::guards::over(&resolved.0);
         if guards.is_empty() {
@@ -755,7 +816,7 @@ unsafe fn acquire_runs(
         unsafe { runs.add(i).write_unaligned(*run) };
     }
     unsafe { hold.write_unaligned(cookie) };
-    1
+    if closed { 2 } else { 1 }
 }
 
 /// Release a hold obtained from `TuxBoxAcquirePhysicalBacking` or

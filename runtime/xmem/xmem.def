@@ -39,11 +39,15 @@ EXPORTS
     TuxBoxAcquirePhysicalAccess PRIVATE
     TuxBoxAcquirePhysicalBacking PRIVATE
     TuxBoxAcquirePhysicalBackingRuns PRIVATE
+    TuxBoxAcquirePhysicalBeside PRIVATE
     TuxBoxClassifyPhysicalRange PRIVATE
+    TuxBoxCopyClosedBytes PRIVATE
     TuxBoxCopyPageMappings PRIVATE
+    TuxBoxGuardHeldPages PRIVATE
     TuxBoxGuardPhysicalRange PRIVATE
     TuxBoxGuardedPages PRIVATE
     TuxBoxIsPhysicalBacked PRIVATE
+    TuxBoxNoteImportBytes PRIVATE
     TuxBoxNotePhysicalWrite PRIVATE
     TuxBoxOpenGuard PRIVATE
     TuxBoxPhysicalPageBytes PRIVATE
