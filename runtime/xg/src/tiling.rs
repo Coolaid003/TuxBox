@@ -27,6 +27,10 @@ pub(super) extern "system" fn is_sparse(this: &Computer) -> u8 {
     )
 }
 
+/// # Safety
+///
+/// Each output must be null or writable; a non-null `count` holds the capacity
+/// of `tilings`, in subresources.
 pub(super) unsafe extern "system" fn resource_tiling(
     this: &Computer,
     total: *mut u32,
@@ -59,6 +63,7 @@ pub(super) unsafe extern "system" fn resource_tiling(
     // tile and have no individual records in the returned tiling array.
     if !count.is_null() {
         let end = first
+            // SAFETY: `count` is non-null here and holds the capacity of `tilings`, in subresources.
             .wrapping_add(unsafe { count.read() })
             .min(mips * plane.array_size());
         let mut written = 0;
@@ -73,6 +78,7 @@ pub(super) unsafe extern "system" fn resource_tiling(
                     plane.standard_tile_grid(level, width, height),
                     plane.mip_range_in_slice(slice, level),
                 ) {
+                    // SAFETY: `index - first` is below the capacity `count` gave, which `tilings` holds.
                     unsafe {
                         tilings
                             .add((index - first) as usize)
@@ -87,10 +93,12 @@ pub(super) unsafe extern "system" fn resource_tiling(
                 }
             }
         }
+        // SAFETY: `count` is non-null here and writable.
         unsafe {
             count.write(written);
         }
     }
+    // SAFETY: each output is null or the caller's writable value.
     unsafe {
         if !packed.is_null() {
             packed.write(PackedMips {

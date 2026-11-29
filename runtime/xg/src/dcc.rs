@@ -356,6 +356,9 @@ impl Profile {
     }
 }
 
+/// # Safety
+///
+/// `settings` must be null or point to two readable DWORDs.
 unsafe fn profile(
     format: u32,
     swizzle: u32,
@@ -430,13 +433,18 @@ unsafe extern "system" fn encode(
     if src.is_null() || dst.is_null() || keys.is_null() {
         return E_INVALIDARG;
     }
+    // SAFETY: `settings` is null or holds the two DWORDs `profile` reads (the contract).
     let profile = match unsafe { profile(format, swizzle, dimension, settings) } {
         Ok(p) => p,
         Err(hr) => return hr,
     };
     for i in 0..count as usize {
+        // SAFETY: `src` holds `count` readable blocks (the contract) and `i` is below `count`.
         let raw = unsafe { src.add(i).read() };
         let (packed, key, size) = profile.encode(&raw);
+        // SAFETY: `dst` and `keys`, and `sizes` when non-null, hold `count` writable entries
+        // and `i` is below `count`; the block was read into `raw` first, so writing in
+        // place is fine.
         unsafe {
             dst.add(i).write(packed);
             keys.add(i).write(key);
@@ -464,24 +472,31 @@ unsafe extern "system" fn decode(
     if src.is_null() || dst.is_null() || keys.is_null() {
         return E_INVALIDARG;
     }
+    // SAFETY: as in `encode`: `settings` is null or holds two DWORDs.
     let profile = match unsafe { profile(format, swizzle, dimension, settings) } {
         Ok(p) => p,
         Err(hr) => return hr,
     };
     // Validate every key and header before publishing any of the batch.
     for i in 0..count as usize {
+        // SAFETY: `src` and `keys` hold `count` readable entries and `i` is below `count`.
         if !profile.supports(unsafe { &*src.add(i) }, unsafe { keys.add(i).read() }) {
             return E_NOTIMPL;
         }
     }
     for i in 0..count as usize {
+        // SAFETY: as above.
         let key = unsafe { keys.add(i).read() };
         if key == 0xff {
+            // SAFETY: both arrays hold `count` blocks and `i` is below it; `ptr::copy` allows them to be the
+            // same buffer.
             unsafe {
                 ptr::copy(src.add(i), dst.add(i), 1);
             }
         } else {
+            // SAFETY: as above; the reference ends when `decode` returns, before `dst[i]` is written.
             let raw = profile.decode(unsafe { &*src.add(i) }, key);
+            // SAFETY: `dst` holds `count` writable blocks and `i` is below `count`.
             unsafe {
                 dst.add(i).write(raw);
             }

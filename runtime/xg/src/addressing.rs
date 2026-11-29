@@ -2,6 +2,9 @@
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
+/// # Safety
+///
+/// `this` must be alive, and each output null or writable.
 pub(super) unsafe extern "system" fn coordinates(
     this: &Computer,
     offset: u64,
@@ -21,6 +24,7 @@ pub(super) unsafe extern "system" fn coordinates(
     let Some((level, column, row, layer)) = result else {
         return E_INVALIDARG;
     };
+    // SAFETY: each output is null or the caller's writable value (the contract).
     unsafe {
         if !plane.is_null() {
             plane.write(0);
@@ -44,6 +48,9 @@ pub(super) unsafe extern "system" fn coordinates(
     S_OK
 }
 
+/// # Safety
+///
+/// `bit` must be null or writable.
 pub(super) unsafe extern "system" fn element_offset(
     this: &Computer,
     plane: u32,
@@ -65,6 +72,7 @@ pub(super) unsafe extern "system" fn element_offset(
             return u64::MAX;
         }
         if !bit.is_null() {
+            // SAFETY: `bit` is non-null here and the caller's writable output.
             unsafe { bit.write(0) };
         }
         return address + sample_offset;
@@ -75,6 +83,7 @@ pub(super) unsafe extern "system" fn element_offset(
             return u64::MAX;
         }
         if !bit.is_null() {
+            // SAFETY: as above.
             unsafe { bit.write(0) };
         }
         return if plane == 0 && mip == 0 {
@@ -176,6 +185,7 @@ pub(super) unsafe extern "system" fn element_offset(
         }
         bits += u64::from(slice) * stride * u64::from(height.div_ceil(th)) * block_bits;
         if !bit.is_null() {
+            // SAFETY: as above.
             unsafe { bit.write((bits % 8) as u32) };
         }
         return bits / 8;
@@ -195,6 +205,7 @@ pub(super) unsafe extern "system" fn element_offset(
     if !bit.is_null() {
         // Color elements address whole bytes; a failed query leaves the bit
         // output untouched.
+        // SAFETY: as above.
         unsafe { bit.write(0) };
     }
     offset

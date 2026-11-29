@@ -4,6 +4,9 @@ use core::ptr;
 use windows_sys::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, S_OK};
 
 #[allow(clippy::too_many_arguments)]
+/// # Safety
+///
+/// As for `transfer`, with `source` as the linear data.
 pub(super) unsafe extern "system" fn into(
     this: &Computer,
     texture: *mut u8,
@@ -13,6 +16,7 @@ pub(super) unsafe extern "system" fn into(
     row: u32,
     slice: u32,
 ) -> i32 {
+    // SAFETY: the caller's buffers, under the contract `transfer` shares with this method.
     unsafe {
         transfer(
             this,
@@ -31,6 +35,9 @@ pub(super) unsafe extern "system" fn into(
 // The fifth argument is the sample index. In particular, the source address
 // and both pitches occupy different slots from the write method.
 #[allow(clippy::too_many_arguments)]
+/// # Safety
+///
+/// As for `transfer`, with `dest` as the texture's backing.
 pub(super) unsafe extern "system" fn from(
     this: &Computer,
     dest: *mut u8,
@@ -48,6 +55,7 @@ pub(super) unsafe extern "system" fn from(
     {
         return E_INVALIDARG;
     }
+    // SAFETY: as above.
     unsafe {
         transfer(
             this,
@@ -64,6 +72,10 @@ pub(super) unsafe extern "system" fn from(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// # Safety
+///
+/// `texture` must cover the whole layout and `linear` the subresource at the
+/// given pitches, both valid for the direction of the copy and disjoint.
 unsafe fn transfer(
     this: &Computer,
     plane: u32,
@@ -148,6 +160,8 @@ unsafe fn transfer(
                 }
                 // The caller supplies disjoint backing buffers covering the layout
                 // and pitched subresource. The plane equation bounds each tiled span.
+                // SAFETY: the caller's buffers cover the layout and the pitched subresource (the contract),
+                // and the checks above keep this span inside both.
                 unsafe {
                     let tiled = texture.add((base + offset) as usize);
                     let cpu = linear.add(row_start + x as usize * bpe);

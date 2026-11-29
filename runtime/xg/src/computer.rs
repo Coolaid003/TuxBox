@@ -15,10 +15,13 @@ pub(super) unsafe fn allocate_computer(
     if version_four {
         plane.select_version_four();
     }
+    // SAFETY: `Layout::new::<Computer>()` has a non-zero size; a null result is handled below.
     let object = unsafe { alloc(Allocation::new::<Computer>()).cast::<Computer>() };
     if object.is_null() {
         return E_OUTOFMEMORY;
     }
+    // SAFETY: `object` is a fresh allocation for one `Computer`, written before anything reads it; `out` is
+    // writable and disjoint from it (the contract).
     unsafe {
         object.write(Computer {
             methods: &METHODS,
@@ -68,6 +71,7 @@ pub(super) fn log_rejected_desc(result: i32, desc: &Desc) {
         let _ = std::io::stderr().lock().write_all(message.as_bytes());
     } else {
         message.push('\0');
+        // SAFETY: `message` ends with the NUL pushed above.
         unsafe {
             windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA(message.as_ptr())
         };
@@ -88,11 +92,17 @@ fn color_4k(desc: &Desc) -> Result<Plane, i32> {
     Ok(plane)
 }
 
+/// # Safety
+///
+/// `desc` must be null or readable, and `out` null or writable and disjoint
+/// from the new object.
 pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) -> i32 {
     if out.is_null() {
         return E_POINTER;
     }
+    // SAFETY: `out` was checked non-null and is writable (the contract).
     unsafe { out.write(ptr::null_mut()) };
+    // SAFETY: `desc` is null or readable (the contract).
     let Some(desc) = (unsafe { desc.as_ref() }) else {
         return E_INVALIDARG;
     };
@@ -105,6 +115,7 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
             Ok(depth) => depth,
             Err(hr) => return hr,
         };
+        // SAFETY: `out` was checked non-null and is writable and disjoint from the new object.
         let result = unsafe {
             allocate_computer(
                 depth.data_plane(false),
@@ -116,6 +127,7 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
             )
         };
         if result == S_OK {
+            // SAFETY: on success `*out` is the new computer, which nothing else references yet.
             unsafe { (**out).depth_stencil = Some(depth) };
         }
         return result;
@@ -256,6 +268,7 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
     } else {
         0
     };
+    // SAFETY: as above.
     unsafe {
         allocate_computer(
             plane,

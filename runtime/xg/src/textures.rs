@@ -57,10 +57,13 @@ pub(super) unsafe extern "system" fn compute_texture_2d(desc: *const Texture2DDe
         return E_INVALIDARG;
     }
     library::initialize();
+    // SAFETY: `desc` was checked non-null and is the caller's readable descriptor (the contract).
     let plane = match texture_2d_plane(unsafe { &*desc }) {
         Ok(plane) => plane,
         Err(hr) => return hr,
     };
+    // SAFETY: `out` was checked non-null and is a writable layout disjoint from the descriptor, as
+    // `write_texture_layout` requires.
     unsafe { write_texture_layout(out, plane, 3) };
     S_OK
 }
@@ -77,12 +80,16 @@ pub(super) unsafe extern "system" fn create_texture_2d(
     if desc.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
+    // SAFETY: `out` was checked non-null and is writable (the contract).
     unsafe { out.write(ptr::null_mut()) };
     library::initialize();
+    // SAFETY: `desc` was checked non-null and is the caller's readable descriptor (the contract).
     let plane = match texture_2d_plane(unsafe { &*desc }) {
         Ok(plane) => plane,
         Err(hr) => return hr,
     };
+    // SAFETY: `desc` is readable and `out` writable, both checked non-null above, as `allocate_computer`
+    // requires.
     unsafe { allocate_computer(plane, 3, 0, (*desc).misc_flags, descriptor::Image::Typed((*desc).format), out) }
 }
 
@@ -131,10 +138,13 @@ pub(super) unsafe extern "system" fn compute_texture_1d(desc: *const Texture1DDe
         return E_INVALIDARG;
     }
     library::initialize();
+    // SAFETY: `desc` was checked non-null and is the caller's readable descriptor (the contract).
     let plane = match texture_1d_plane(unsafe { &*desc }) {
         Ok(plane) => plane,
         Err(hr) => return hr,
     };
+    // SAFETY: `out` was checked non-null and is a writable layout disjoint from the descriptor, as
+    // `write_texture_layout` requires.
     unsafe { write_texture_layout(out, plane, 2) };
     S_OK
 }
@@ -151,12 +161,16 @@ pub(super) unsafe extern "system" fn create_texture_1d(
     if desc.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
+    // SAFETY: `out` was checked non-null and is writable (the contract).
     unsafe { out.write(ptr::null_mut()) };
     library::initialize();
+    // SAFETY: `desc` was checked non-null and is the caller's readable descriptor (the contract).
     let plane = match texture_1d_plane(unsafe { &*desc }) {
         Ok(plane) => plane,
         Err(hr) => return hr,
     };
+    // SAFETY: `desc` is readable and `out` writable, both checked non-null above, as `allocate_computer`
+    // requires.
     unsafe { allocate_computer(plane, 2, 0, (*desc).misc_flags, descriptor::Image::Typed((*desc).format), out) }
 }
 
@@ -214,10 +228,13 @@ pub(super) unsafe extern "system" fn compute_texture_3d(desc: *const Texture3DDe
         return E_INVALIDARG;
     }
     library::initialize();
+    // SAFETY: `desc` was checked non-null and is the caller's readable descriptor (the contract).
     let plane = match texture_3d_plane(unsafe { &*desc }) {
         Ok(plane) => plane,
         Err(hr) => return hr,
     };
+    // SAFETY: `out` was checked non-null and is a writable layout disjoint from the descriptor, as
+    // `write_texture_layout` requires.
     unsafe { write_texture_layout(out, plane, 4) };
     S_OK
 }
@@ -234,11 +251,15 @@ pub(super) unsafe extern "system" fn create_texture_3d(
     if desc.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
+    // SAFETY: `out` was checked non-null and is writable (the contract).
     unsafe { out.write(ptr::null_mut()) };
     library::initialize();
+    // SAFETY: `desc` was checked non-null and is the caller's readable descriptor (the contract).
     let plane = match texture_3d_plane(unsafe { &*desc }) {
         Ok(plane) => plane,
         Err(hr) => return hr,
     };
+    // SAFETY: `desc` is readable and `out` writable, both checked non-null above, as `allocate_computer`
+    // requires.
     unsafe { allocate_computer(plane, 4, 0, (*desc).misc_flags, descriptor::Image::Typed((*desc).format), out) }
 }

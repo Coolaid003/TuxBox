@@ -21,13 +21,18 @@ fn storage_format(format: u32) -> Option<u32> {
 /// The descriptor consists of eight DWORDs. A null argument leaves the other
 /// argument untouched. A rejected, non-null descriptor clears the output.
 #[unsafe(export_name = "XGCreateTextureComputerFromDescriptor")]
+/// # Safety
+///
+/// `words` must be null or eight readable DWORDs, and `out` null or writable.
 unsafe extern "system" fn from_descriptor(words: *const [u32; 8], out: *mut *mut Computer) -> i32 {
     let _guard = library::Guard::acquire();
     if words.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
+    // SAFETY: checked non-null; eight readable DWORDs (the contract).
     let raw = unsafe { words.read_unaligned() };
     let [_, format_width, extent, view, array, levels, metadata, _] = raw;
+    // SAFETY: checked non-null; writable (the contract).
     unsafe { out.write(ptr::null_mut()) };
     library::initialize();
     let format = (format_width >> 20) & 0x1ff;
@@ -97,6 +102,7 @@ unsafe extern "system" fn from_descriptor(words: *const [u32; 8], out: *mut *mut
         _ => return E_NOTIMPL,
     };
     match plane {
+        // SAFETY: `out` is writable and disjoint from the new object, as `allocate_computer` requires.
         Ok(plane) => unsafe { allocate_computer(plane, dimension, 0, 0, Image::Packed(raw), out) },
         Err(status) => status,
     }
@@ -176,6 +182,9 @@ fn color_view(format: u32) -> Option<(u32, u32)> {
     })
 }
 
+/// # Safety
+///
+/// `out` must be null or writable for eight DWORDs.
 pub(super) unsafe extern "system" fn get(this: &Computer, plane: u32, out: *mut [u32; 8]) -> i32 {
     if out.is_null() {
         return E_INVALIDARG;
@@ -274,6 +283,7 @@ pub(super) unsafe extern "system" fn get(this: &Computer, plane: u32, out: *mut 
             ]
         }
     };
+    // SAFETY: `out` was checked non-null and is the caller's writable descriptor.
     unsafe {
         out.write_unaligned(words);
     }

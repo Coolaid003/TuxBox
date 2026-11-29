@@ -38,6 +38,9 @@ pub(super) extern "system" fn optimal_swizzle_mode(
 /// Select an explicit Series resource layout. The destination may be the
 /// layout field in the input description itself.
 #[unsafe(export_name = "XGSuggestSwizzleMode")]
+/// # Safety
+///
+/// `desc` must be null or readable, and `layout` null or writable.
 pub(super) unsafe extern "system" fn suggest_swizzle(
     desc: *const Desc,
     options: u32,
@@ -46,6 +49,7 @@ pub(super) unsafe extern "system" fn suggest_swizzle(
     if desc.is_null() || layout.is_null() {
         return E_INVALIDARG;
     }
+    // SAFETY: checked non-null; the caller's readable description, possibly unaligned.
     let resource = unsafe { desc.read_unaligned() };
     if options != 0 {
         return E_NOTIMPL;
@@ -59,6 +63,8 @@ pub(super) unsafe extern "system" fn suggest_swizzle(
     if swizzle == u32::MAX {
         return E_INVALIDARG;
     }
+    // SAFETY: checked non-null; the caller's writable layout value, which may be a field of the description
+    // read above.
     unsafe { layout.write_unaligned(256 + swizzle) };
     S_OK
 }
@@ -69,6 +75,9 @@ pub(super) unsafe extern "system" fn suggest_swizzle(
 /// the guests exercise; the earlier 19041 build rejected stencil formats when
 /// compression or tiling was requested.
 #[unsafe(export_name = "XGComputeOptimalDepthStencilSwizzleMode")]
+/// # Safety
+///
+/// `output` must be null or writable.
 pub(super) unsafe extern "system" fn optimal_depth_swizzle(
     _format: u32,
     _width: u32,
@@ -82,6 +91,7 @@ pub(super) unsafe extern "system" fn optimal_depth_swizzle(
 ) -> u32 {
     let mode = 24;
     if !output.is_null() {
+        // SAFETY: `output` is non-null here and writable.
         unsafe { output.write(mode) };
     }
     mode
@@ -176,6 +186,8 @@ pub(super) unsafe extern "system" fn compute_tile_shape(
     }
     // Native writes the element shape first; this also preserves the result
     // when a caller deliberately aliases the two output pointers.
+    // SAFETY: each output is null or writable; the element shape is written first, so the result is right
+    // when the caller passes the same pointer for both.
     unsafe {
         if !elements.is_null() {
             elements.write(TileShape {

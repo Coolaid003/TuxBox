@@ -1,4 +1,6 @@
 //! The x64 texture address computer used by XGCreateTextureComputer.
+// Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 
 mod swizzle;
 mod textures;
@@ -76,6 +78,7 @@ unsafe extern "system" fn compute_buffer_layout(desc: *const BufferDesc, out: *m
     if desc.is_null() || out.is_null() {
         return E_INVALIDARG;
     }
+    // SAFETY: checked non-null above; a readable descriptor per the contract.
     let desc = unsafe { &*desc };
     if desc.byte_width == 0
         || desc.bind_flags & 0xffff_f900 != 0
@@ -84,6 +87,8 @@ unsafe extern "system" fn compute_buffer_layout(desc: *const BufferDesc, out: *m
     {
         return E_INVALIDARG;
     }
+    // SAFETY: `out` was checked non-null and is a writable `Layout` (the contract); zeroing it first gives
+    // every field a defined value.
     unsafe {
         out.write_bytes(0, 1);
         (*out).bytes = u64::from(desc.byte_width);
@@ -151,14 +156,26 @@ static METHODS: Methods = Methods {
     swizzle_pattern,
 };
 
+/// # Safety
+///
+/// `this` must be a computer this library made, with a reference the caller
+/// holds.
 unsafe extern "system" fn add_ref(this: *mut Computer) -> u32 {
+    // SAFETY: `this` is a computer this library allocated, alive while the caller holds a reference.
     unsafe { (*this).refs.fetch_add(1, Ordering::Relaxed) + 1 }
 }
 
+/// # Safety
+///
+/// As for `add_ref`; the caller gives up that reference.
 unsafe extern "system" fn release(this: *mut Computer) -> u32 {
+    // SAFETY: as above.
     let left = unsafe { (*this).refs.fetch_sub(1, Ordering::AcqRel) } - 1;
     if left == 0 {
         // The final owner reclaims the global allocation made by the factory.
+        // SAFETY: the last reference is gone, so nothing else uses the object. `allocate_computer`
+        // made it with the global allocator and `Layout::new::<Computer>()`, which is what
+        // `Box::from_raw` frees with.
         drop(unsafe { Box::from_raw(this) });
     }
     left
@@ -203,20 +220,28 @@ unsafe extern "system" fn swizzle_pattern(
     let Some(info) = this.plane.swizzle_pattern_info(this.dimension) else {
         return E_NOTIMPL;
     };
+    // SAFETY: `out` was checked non-null and is the caller's writable output.
     unsafe { out.write(info) };
     S_OK
 }
 
+/// # Safety
+///
+/// `out` must be null or a writable `Layout`, disjoint from `this`.
 unsafe extern "system" fn get_layout(this: &Computer, out: *mut Layout) -> i32 {
     if out.is_null() {
         return E_POINTER;
     }
     // The guest supplies one complete layout. Inactive planes and reserved
     // fields have a defined zero representation, irrespective of prior contents.
+    // SAFETY: `out` was checked non-null and is the caller's layout, disjoint from `this`, as
+    // `write_texture_layout` requires.
     unsafe { write_texture_layout(out, this.plane, this.dimension) };
     if let Some(depth) = this.depth_stencil {
+        // SAFETY: as above; no other reference to `*out` exists while this one is used.
         depth.write_planes(unsafe { &mut *out });
     } else if this.color_metadata != 0 {
+        // SAFETY: as above.
         unsafe { (*out).append_color_metadata(this.color_metadata) };
     }
     S_OK
@@ -225,6 +250,8 @@ unsafe extern "system" fn get_layout(this: &Computer, out: *mut Layout) -> i32 {
 /// # Safety
 /// `out` points to a writable `Layout` disjoint from `plane`.
 unsafe fn write_texture_layout(out: *mut Layout, plane: Plane, dimension: u32) {
+    // SAFETY: `out` is a writable `Layout` disjoint from `plane` (the contract); it is zeroed before any
+    // field is written.
     unsafe {
         out.write_bytes(0, 1);
         let plane = plane.into_abi();
@@ -294,8 +321,10 @@ pub struct Texture3DDesc {
 #[unsafe(export_name = "XGCreateTextureComputer")]
 unsafe extern "system" fn create(desc: *const Desc, out: *mut *mut Computer) -> i32 {
     let _guard = library::Guard::acquire();
+    // SAFETY: the caller's pointers, under the contract `create_inner` shares with this function.
     let result = unsafe { create_inner(desc, out) };
     if result < 0
+        // SAFETY: `desc` is null or readable (the contract).
         && let Some(desc) = unsafe { desc.as_ref() }
     {
         log_rejected_desc(result, desc);
@@ -315,6 +344,7 @@ pub unsafe extern "system" fn create_bvh_computer(
     if out.is_null() {
         return E_POINTER;
     }
+    // SAFETY: `out` was checked non-null and is writable.
     unsafe { out.write(core::ptr::null_mut()) };
     if device.is_null() { E_INVALIDARG } else { E_NOTIMPL }
 }
@@ -331,6 +361,7 @@ pub unsafe extern "system" fn create_bvh_computer_cpu(
     if out.is_null() {
         return E_POINTER;
     }
+    // SAFETY: as above.
     unsafe { out.write(core::ptr::null_mut()) };
     E_NOTIMPL
 }
