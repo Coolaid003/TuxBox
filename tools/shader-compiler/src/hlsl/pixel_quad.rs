@@ -11,8 +11,8 @@ use super::{Emitter, Enc, Insn, OP_QUAD_MOVE, Opnd, is_quad_exchange, is_row_mov
 /// A quad exchange with FI=1 reads the partner lane whatever EXEC says, and the
 /// lowering reproduces that with `QuadReadAcross*` over the host quad, so it needs
 /// no known wave width. Anything else in the program that observes another lane
-/// (a reduction, a lane read, a 16-lane permute, a row move, a masked exchange)
-/// keeps its own wave-width requirement.
+/// (a reduction, a lane read or election, a 16-lane permute, a row move, a masked
+/// exchange) keeps its own wave-width requirement.
 pub(super) fn per_quad_only(code: &[Insn]) -> bool {
     let quad_local = |ins: &Insn| {
         // FI=1: the source is read regardless of EXEC, as `QuadReadAcross*` does.
@@ -25,11 +25,14 @@ pub(super) fn per_quad_only(code: &[Insn]) -> bool {
         })
 }
 
-/// Operations whose `pixel_wave` emission yields this lane's own value.
+/// Operations whose emission reads another lane of the host wave.
 fn observes_other_lanes(ins: &Insn) -> bool {
-    (ins.enc == Enc::Vop2 && ins.op == wave_sum::DPP_REDUCE)
+    ins.op == wave_sum::DPP_REDUCE
         || (ins.enc == Enc::Vop3 && ins.op == wave_sum::READ_LANE)
-        || matches!(ins.mnemonic.as_str(), "v_permlane16_b32" | "v_permlanex16_b32")
+        // `emit_readfirstlane` broadcasts with a ballot plus `WaveReadLaneAt`
+        // outside the `pixel_wave` heap path, so the value comes from the host wave.
+        || matches!(ins.mnemonic.as_str(),
+            "v_readfirstlane_b32" | "v_permlane16_b32" | "v_permlanex16_b32")
 }
 
 /// Return the entry WQM index for converged FI=1 axis swaps in a straight prefix.

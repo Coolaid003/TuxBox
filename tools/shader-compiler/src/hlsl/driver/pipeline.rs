@@ -1163,16 +1163,14 @@ fn translate_outputs_once_impl(
     }
     // ps_5_0 forces UAV slots to start after the render-target outputs (FXC X4509);
     // SM5.1 has no such rule, and D3D12 accepts SM5.1 bytecode.
+    // Every quad lowering emits `QuadReadAcross*`, which needs SM6. Keep `pixel_wave`
+    // here: it is what admits a non-straight pixel prefix to that lowering.
+    let quad_lowering = em.pixel_heap || em.straight_pixel_quad.is_some() || em.pixel_wave;
     let profile = if em.compute_derivatives || em.resolve_wave32 {
         "cs_6_6"
     } else if (em.compute_heap || em.uses_heap_sampler) && !is_ps {
         "cs_6_6"
-    } else if em.uses_heap_sampler
-        || em.resource_heap_base.is_some()
-        || em.pixel_heap
-        || em.straight_pixel_quad.is_some()
-        || em.pixel_wave
-    {
+    } else if em.uses_heap_sampler || em.resource_heap_base.is_some() || quad_lowering {
         "ps_6_6"
     } else if probe_trace || em.mask_ballots.is_some() || !em.ray_queries.is_empty() {
         "cs_6_5"
