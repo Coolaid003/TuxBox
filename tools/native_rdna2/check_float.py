@@ -54,6 +54,26 @@ def words(raw, n):
     return list(struct.unpack(f"<{2 * n}I", raw))[::2]
 
 
+def native(host, code, work, op, lanes, env):
+    """Run one kernel over `lanes` under every MODE value: the device name,
+    the input records and the raw results of each MODE value. The kernels
+    read S0 from f, S1 from c and S2 from the low word of b."""
+    records = work / f"{op}.in"
+    records.write_bytes(b"".join(struct.pack("<QQII", 0, s2, s1, s0) for s0, s1, s2 in lanes))
+    results = work / f"{op}.bin"
+    run = subprocess.run([host, code, records, results, op] + [str(m) for m in ALL_MODES],
+                         check=True, capture_output=True, text=True, env=env)
+    raw, n = results.read_bytes(), len(lanes)
+    return run.stdout.strip(), records.read_bytes(), raw, [raw[8 * n * m:8 * n * (m + 1)] for m in ALL_MODES]
+
+
+def mode_bits(per_mode):
+    """The MODE bits that change any result, as a mask, and every combination of them."""
+    bits = [b for b in range(10) if any(per_mode[m] != per_mode[m | 1 << b] for m in ALL_MODES if not m >> b & 1)]
+    modes = [sum(c) for r in range(len(bits) + 1) for c in itertools.combinations([1 << b for b in bits], r)]
+    return sum(1 << b for b in bits), sorted(modes)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--rocm", type=Path, default=Path("/opt/rocm"))
@@ -69,20 +89,10 @@ def main():
     report, total = [], 0
     for op, kind in OPS.items():
         lanes, n = sets[kind], len(sets[kind])
-        # float.hip reads S0 from f, S1 from c and S2 from the low word of b.
-        records = a.work / f"{op}.in"
-        records.write_bytes(b"".join(struct.pack("<QQII", 0, s2, s1, s0) for s0, s1, s2 in lanes))
-        results = a.work / f"{op}.bin"
-        run = subprocess.run([host, code, records, results, op] + [str(m) for m in ALL_MODES],
-                             check=True, capture_output=True, text=True, env=env)
-        device = run.stdout.strip()
-        raw = results.read_bytes()
-        per_mode = [raw[8 * n * m:8 * n * (m + 1)] for m in ALL_MODES]
-        bits = [b for b in range(10) if any(per_mode[m] != per_mode[m | 1 << b] for m in ALL_MODES if not m >> b & 1)]
-        influence = sum(1 << b for b in bits)
+        device, records, raw, per_mode = native(host, code, a.work, op, lanes, env)
+        influence, modes = mode_bits(per_mode)
         mismatches, examples, hashes = 0, [], {}
-        modes = [sum(c) for r in range(len(bits) + 1) for c in itertools.combinations([1 << b for b in bits], r)]
-        for mode in sorted(modes):
+        for mode in modes:
             observed = words(per_mode[mode], n)
             hashes[f"{mode:03x}"] = hashlib.sha256(struct.pack(f"<{n}I", *observed)).hexdigest()
             for lane, hw in zip(lanes, observed):
@@ -96,7 +106,7 @@ def main():
         start = words(per_mode[START], n)
         report.append({"instruction": op, "inputs": kind, "mode_bits_that_change_results": f"{influence:#05x}",
                        "modes_compared": len(modes), "comparisons": len(modes) * n, "mismatches": mismatches,
-                       "examples": examples, "inputs_sha256": hashlib.sha256(records.read_bytes()).hexdigest(),
+                       "examples": examples, "inputs_sha256": hashlib.sha256(records).hexdigest(),
                        "native_results_sha256": hashlib.sha256(raw).hexdigest(),
                        # Results under each combination of the bits that matter, the others clear.
                        "results_sha256_by_mode": hashes,

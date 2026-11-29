@@ -25,6 +25,8 @@ python tools/native_rdna2/check_float.py --work build/native-rdna2-float --outpu
 python tools/native_rdna2/vulkan_float.py verify            # or: record --replace
 python -m unittest tests.test_native_rdna2_float tests.test_native_rdna2_vulkan
 python -m tests.test_native_rdna2_vulkan --table            # the rule table below
+python tools/native_rdna2/check_float_forms.py --work build/native-rdna2-float-forms --output build/native-rdna2-float-forms.json
+python -m unittest tests.test_native_rdna2_float_forms
 ```
 
 The ROCm route needs ROCm under `/opt/rocm`. On an RDNA 2 card other than gfx1030 it sets `HSA_OVERRIDE_GFX_VERSION=10.3.0` for its runs and records that ([README](../tools/native_rdna2/README.md)). The Vulkan route needs `glslc`, `spirv-dis`, `spirv-as`, a C compiler, the Vulkan headers and RADV. It records only on a card whose PCI device ID is in Navi 21 to 24 or one of five RDNA 2 APUs, unless `--not-rdna2` marks the receipt otherwise. It reports a missing tool or card as `SKIP`.
@@ -37,7 +39,7 @@ ROCm route only: `v_mul_legacy_f32`, `v_fmac_legacy_f32` and `v_fma_legacy_f32`.
 
 ## MODE bits that matter
 
-A bit matters if setting it changes any result. DX10 clamp (bit 8) changed nothing, since no instruction here clamps.
+A bit matters if setting it changes any result. DX10 clamp (bit 8) changed nothing, since no instruction here clamps. It does change [CLAMP](#clamp-and-omod).
 
 | Instructions | Bits | Meaning |
 | --- | --- | --- |
@@ -126,8 +128,77 @@ The check's float edge values (`FLOAT_EDGE`) hold no f32 denormal and its random
 
 The ALU check draws its lanes inside `main()` from one generator shared by every dispatch, so the lanes depend on which instructions the translator accepts and on their order. It can't replay these lanes as it stands; that needs the lane generator split out, or a mode that reads lanes from a receipt.
 
+## CLAMP and OMOD
+
+[`float_forms.hip`](../tools/native_rdna2/float_forms.hip) and [`check_float_forms.py`](../tools/native_rdna2/check_float_forms.py) run the VOP3 result modifiers the same way, under all 1,024 MODE values. They use the kernel body of `float.hip`; only the instruction text differs. [Receipt](../evidence/native-rdna2-float-forms.json) · [Test, no GPU](../tests/test_native_rdna2_float_forms.py)
+
+The 64 forms:
+
+- `clamp`, `mul:2`, `mul:4`, `div:2`, and `clamp` with each OMOD, on `v_add_f32`, `v_sub_f32`, `v_mul_f32`, `v_mul_legacy_f32`, `v_fmac_f32` and `v_fma_f32`. `v_fmac_f32` is VOP2, so its VOP3 form `v_fmac_f32_e64` was used; `v_fma_f32` is VOP3 only.
+- `clamp` on `v_min_f32` and `v_max_f32`, `mul:2` on `v_min_f32`, and `div:2` on `v_max_f32`.
+- `v_fract_f32` plain, with `mul:2` and with `div:2`. Also `v_cvt_f32_ubyte0` with `mul:2`, `v_cvt_f32_ubyte2` with `div:2` and `v_cvt_f32_ubyte3` with `clamp`.
+- `neg` and `abs` on `v_mul_legacy_f32`, alone and with `clamp`, and on `v_fmac_f32_e64` with `clamp`.
+- The VOP3P clamp bit on `v_fma_mix_f32`, `v_fma_mixlo_f16` and `v_fma_mixhi_f16`.
+
+The gfx1030 assembler accepts every one of these. It refuses `mul:2 clamp`, where `clamp mul:2` gives the same encoding, and it refuses OMOD on a VOP3P form. CLAMP is bit 15 of the first word, in VOP3 and VOP3P. OMOD is bits 28:27 of the second word: 1 is `mul:2`, 2 `mul:4`, 3 `div:2`. That is also how the translator's decoder reads them ([`operands.rs`](../runtime/dxbc/src/rdna2/operands.rs)).
+
+The inputs are the 1,024 f32 lanes of `check_float.py`, plus 192 lanes aimed at the modifiers: NaN sources, quiet and signaling; ∞ − ∞, 0 × ∞, and the legacy 0 × ∞; results of −0 and +0; MAX × 2, 2^127 × 4, MIN_NORMAL / 2; results on both sides of 0, 1/2 and 1. The mix form gets the 768 mix lanes plus 448 lanes. `rdna2_float.form()` applies the source modifiers, then the plain instruction of `rdna2()`, then OMOD, then CLAMP. It matched all 3,503,296 comparisons. Three recordings were identical.
+
+| Forms | MODE bits that matter |
+| --- | --- |
+| CLAMP on add, sub, mul, `v_mul_legacy_f32`, fmac, fma, with or without OMOD or a source modifier | `0x333`: the plain instruction's `0x233`, and DX10 clamp |
+| CLAMP on min and max | `0x310`: `0x210`, and DX10 clamp |
+| OMOD on those, on `v_min_f32` and on `v_fract_f32` | `0x233` |
+| `div:2` on `v_max_f32` | `0x230`: halving never overflows, so rounding never decides |
+| OMOD on `v_cvt_f32_ubyte*` | `0x220`: only the two bits that turn OMOD off |
+| CLAMP on `v_cvt_f32_ubyte3` | none |
+| VOP3P CLAMP on `v_fma_mix_f32` | `0x373`: `0x273`, and DX10 clamp |
+| VOP3P CLAMP on `v_fma_mixlo_f16`, `v_fma_mixhi_f16` | `0x19c`: `0x09c`, and DX10 clamp |
+
+**CLAMP** limits the result to [0, 1]. A NaN becomes +0 when DX10 clamp is set. When it is clear, the NaN passes through as the instruction made it: unquieted with IEEE off, quieted with IEEE on. IEEE doesn't change the clamp itself. −0 and every negative result give +0. +∞ and anything at or above 1 give 1.0. A positive denormal the instruction keeps is kept. The VOP3P clamp bit behaves the same way, on the f16 result for `mixlo` and `mixhi`.
+
+**OMOD** does nothing at all when IEEE is set. That holds for every value, not only zeros. It also does nothing when f32 denormal results are kept (bit 5). Bit 4 doesn't matter. In every other mode, OMOD applies after the instruction's own rounding and flush, and before CLAMP. 0.75 `mul:2 clamp` is 1, and 2.0 `div:2 clamp` is 1.
+
+- A zero result becomes +0, so −0 `mul:2` is +0. So does a denormal: `v_min_f32` returns one when it keeps denormal sources.
+- A NaN or an infinity passes through unchanged. OMOD doesn't quiet a NaN.
+- Any other value has its exponent adjusted exactly. A result that drops below the smallest normal becomes a zero of its sign: −MIN_NORMAL `div:2` is −0. OMOD is only active while results flush. An overflow follows the rounding field: MAX `mul:2` and 2^127 `mul:4` are +∞ under nearest even and toward +∞, and MAX toward zero and toward −∞. Scaling a 24-bit result by a power of two is exact until it leaves the normal range. So no input shows whether the result is rounded before it is scaled.
+
+**Source modifiers** apply abs, then neg, before the instruction. `v_mul_legacy_f32` gives +0 for a zero source under every `neg` and `abs`. `v_fract_f32` gives `0x3f7fffff` where S0 − floor(S0) rounds to 1.0, such as for −2^-25 and −MIN_NORMAL. It gives +0 for −0, and `0xffc00000` for ±∞.
+
+The tests require each of the model's four modifier rules (`FORM_RULES`), and hold it to every recorded hash.
+
+### What this settles in the float forms check
+
+[`check_float_forms_gpu.py`](../tools/check_float_forms_gpu.py) judges the translated side. Where the console's result is open, it accepts more than one candidate. The card's answer under MODE[7:0] = `0xc0`, for each setting of DX10 clamp (bit 8) and IEEE (bit 9):
+
+| Candidate | `0x0c0` (DX10 clear, IEEE clear) | `0x1c0` (DX10 set, IEEE clear) | `0x2c0` (DX10 clear, IEEE set) | `0x3c0` (both set) |
+| --- | --- | --- | --- | --- |
+| CLAMP of a NaN, `clamped` ([line 188](../tools/check_float_forms_gpu.py#L188)) | NaN (first) | +0 (`NaN clamped to 0`) | NaN, quieted (first) | +0 (`NaN clamped to 0`) |
+| OMOD of −0, `scaled` ([line 166](../tools/check_float_forms_gpu.py#L166)) | +0 (first) | +0 (first) | −0 (`OMOD kept -0`), and no other value is scaled: no candidate matches | as `0x2c0` |
+| OMOD of a denormal (`denormal scaled`, [line 174](../tools/check_float_forms_gpu.py#L174)) | +0 (first) | +0 (first) | not scaled | not scaled |
+| Sign of a clamped zero ([line 196](../tools/check_float_forms_gpu.py#L196)) | +0 | +0 | +0 | +0 |
+| Sign of a legacy zero product, `legacy_product` ([line 116](../tools/check_float_forms_gpu.py#L116)) | +0 (first), with any `neg` or `abs` | +0 | +0 | +0 |
+| Fraction rounded to 1.0, `fraction` ([line 141](../tools/check_float_forms_gpu.py#L141)) | `0x3f7fffff` (first) | same | same | same |
+| Rounded twice, `fused_or_twice` ([line 130](../tools/check_float_forms_gpu.py#L130)) | once (first) | once | once | once |
+
+The test runs the check's own models on the receipt's cases and requires exactly these answers. So the open question comes down to which of the four settings the console uses. DX10 clamp decides only a clamped NaN. IEEE decides OMOD. If the console sets IEEE, the check's OMOD models are wrong for every scaled value, not only for −0. Its docstring says the difference "only shows on a zero", and the card shows otherwise. Under `0xc0` no f32 result reaches OMOD as a denormal, because results flush first, so the `denormal scaled` candidate can't occur there.
+
+The `KNOWN` entry the check once had for one host, `v_mul_legacy_f32 ... div:2` giving MAX for MAX × 2, was removed when the translator began applying OMOD as an exponent adjustment. The card gives +∞ under nearest even, the console's rounding. It gives MAX only when rounding toward zero or toward −∞.
+
+### What the translator does today
+
+- f32 VOP3 results ([`values.rs`](../tools/shader-compiler/src/hlsl/emitter/values.rs) `float_result`, lines 29 to 44) always apply `tb_omod`, then HLSL `saturate()`, whatever `tb_fp_mode` holds. The order is the card's. D3D defines `saturate()` of a NaN as 0, so CLAMP behaves as if DX10 clamp were set. OMOD behaves as if IEEE were clear. That makes MODE `0x1c0` the closest setting, with one difference: `tb_omod` ([`helper_code.rs`](../tools/shader-compiler/src/hlsl/text/helper_code.rs), line 134) returns a zero or denormal as a zero of its own sign. The card gives +0 there, so −0 `mul:2` differs if the host keeps the −0. Its overflow to infinity matches the card under nearest even, and its underflow to a signed zero matches too.
+- `v_fma_mix*` with the clamp bit ([`vector_half.rs`](../tools/shader-compiler/src/hlsl/emitter/vector_half.rs), lines 40 to 42) uses `saturate()` as well, so it matches DX10 clamp set.
+- f16 results go through `tb_half_output` ([`output.rs`](../tools/shader-compiler/src/hlsl/emitter/output.rs), lines 109 to 118). It reads `tb_fp_mode`: a NaN becomes 0 only with bit 8, and OMOD is off with bit 7 or 9, the f16 analogue of what the card does in f32. f16 wasn't measured here. Starting from `0xc0`, these clamps pass a NaN through while the f32 and mix clamps give 0. So the translator's f16 and f32 paths assume different DX10 clamp settings.
+
+### Title evidence on bits 8 and 9
+
+Nothing in the repository settles it. [`INSTRUCTIONS.md`](INSTRUCTIONS.md) counts `s_setreg_imm32_b32` in 28,190 of the 44,938 recorded shaders. No recorded shader uses `s_setreg_b32` or `s_getreg_b32`. The repository doesn't record which fields those writes set. The one write it names is in the ray tracing translation ([`continuation.rs`](../tools/shader-compiler/src/ray/continuation.rs), line 58): `hwreg(MODE, 2, 2)` set to 0, the f16 and f64 rounding field, not bits 8 or 9. The general translator already applies any MODE write to `tb_fp_mode` (mask `0x3ff`), so a shader that set bit 8 or 9 would be honored for the f16 paths but not for the f32 `saturate()` and `tb_omod` above. A survey of the fields that `s_setreg_imm32_b32` writes in the recorded shaders would show whether any of them touches bit 8 or 9. It wouldn't show the starting value.
+
 ## The starting MODE
 
 The translator starts every program with MODE = `0xc0` ([`output.rs`](../tools/shader-compiler/src/hlsl/emitter/output.rs), where it declares `tb_fp_mode`). That value comes from the title: every ProjectScarlett stage descriptor sampled holds `0xc0` at offset 0x44 ([#333](https://github.com/brcly/TuxBox/issues/333), and the note at the top of [`check_float_forms_gpu.py`](../tools/check_float_forms_gpu.py)). It covers MODE[7:0], the rounding and denormal fields. Nothing shows what the console sets in bits 8 and 9, DX10 clamp and IEEE.
 
-On this card `0xc0` is exactly RADV's default compute mode. The ROCm receipt holds the results under every combination of the bits that matter, bit 9 included, so a later answer for those bits can be checked against it.
+On this card `0xc0` is exactly RADV's default compute mode. The ROCm receipts hold the results under every combination of the bits that matter, bits 8 and 9 included. A later answer for those bits can be checked against them, and [CLAMP and OMOD](#what-this-settles-in-the-float-forms-check) lists what each answer would mean.
+
+A lead, not checked: on desktop RDNA 2 a wave's starting MODE comes from its program's `PGM_RSRC1` register. `FLOAT_MODE` is bits 19:12 of that register, `DX10_CLAMP` bit 21 and `IEEE_MODE` bit 23. If the console's stage descriptor keeps a word like it near offset 0x44, the two unknown bits may already be in the sampled descriptors.

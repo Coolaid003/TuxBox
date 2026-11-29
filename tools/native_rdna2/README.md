@@ -36,7 +36,15 @@ python tools/native_rdna2/check_float.py --work build/native-rdna2-float --outpu
 
 [Example receipt](../../evidence/native-rdna2-float.json) · [What it found](../../docs/CONSOLE_REFERENCE.md)
 
-`host.c` looks for a gfx1030 agent. Other RDNA2 parts (gfx1031 to gfx1036, such as the RX 6700 XT) have the same instruction set, and HSA reports them as gfx1030 when `HSA_OVERRIDE_GFX_VERSION=10.3.0` is set. `check_float.py` reads each GPU's `gfx_target_version` from `/sys/class/kfd/kfd/topology/nodes` and sets it for its runs when no gfx1030 is present, and the receipt says so. Set it yourself for the other scripts.
+`float_forms.hip` and `check_float_forms.py` do the same for the VOP3 result and source modifiers: CLAMP, the output modifiers `mul:2`, `mul:4` and `div:2` alone and with CLAMP, abs and neg, and the VOP3P clamp bit of the mixed multiply-adds. They reuse `check_float.py`'s runner, over its inputs plus lanes aimed at the modifiers. The model is `rdna2_float.form()`. The receipt keeps, for each form, the MODE bits that matter, hashes and a few cases under MODE `0xc0` with each value of DX10 clamp and IEEE. `tests/test_native_rdna2_float_forms.py` checks the model against it without a GPU:
+
+```
+python tools/native_rdna2/check_float_forms.py --work build/native-rdna2-float-forms --output build/native-rdna2-float-forms.json
+```
+
+[Example receipt](../../evidence/native-rdna2-float-forms.json) · [What it found](../../docs/CONSOLE_REFERENCE.md#clamp-and-omod)
+
+`host.c` looks for a gfx1030 agent. Other RDNA2 parts (gfx1031 to gfx1036, such as the RX 6700 XT) have the same instruction set, and HSA reports them as gfx1030 when `HSA_OVERRIDE_GFX_VERSION=10.3.0` is set. `check_float.py` and `check_float_forms.py` read each GPU's `gfx_target_version` from `/sys/class/kfd/kfd/topology/nodes` and set it for their runs when no gfx1030 is present, and the receipt says so. Set it yourself for the other scripts.
 
 `vulkan_float.py` takes another route, which needs no ROCm: GLSL compute shaders compiled by the card's Vulkan driver (RADV), run by the headless runner `vulkan.c`, for the float arithmetic family under each SPIR-V float mode. It refuses to record unless the driver's disassembly holds the instruction, and saves the raw output words, which `tests/test_native_rdna2_vulkan.py` compares with an exact IEEE-754 model and with the models of `tools/check_basic_alu_gpu.py`, with no GPU:
 

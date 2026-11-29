@@ -9,11 +9,16 @@ need exactly these rules. MODE[9:0], as the instructions here read it:
 | --- | --- |
 | 1:0 | f32 rounding: nearest even, toward +inf, toward -inf, toward zero |
 | 3:2 | f16 rounding |
-| 4, 5 | f32 denormal sources kept, f32 denormal results kept |
+| 4, 5 | f32 denormal sources kept, f32 denormal results kept; bit 5 also turns OMOD off |
 | 6, 7 | f16 denormal sources kept, f16 denormal results kept |
-| 8 | DX10 clamp: changes nothing here, since no instruction clamps |
-| 9 | IEEE: NaN results quieted, and min and max of a signaling NaN give it quieted |
+| 8 | DX10 clamp: CLAMP turns a NaN into +0. Nothing else reads it |
+| 9 | IEEE: NaN results quieted, min and max of a signaling NaN give it quieted, and OMOD off |
+
+rdna2() is the plain instruction; form() adds the VOP3 modifiers of
+check_float_forms.py, with rules of their own in FORM_RULES.
 """
+from fractions import Fraction
+import math
 from pathlib import Path
 import sys
 
@@ -106,3 +111,89 @@ def rdna2(name, s0, s1, s2, mode, rules=tuple(RULES)):
     sources = [ieee.widen(half), s1, s2] if name == "v_fma_mix_f32" else [s0, s1, s2][:ARITY.get(name, 1)]
     result = F16 if name == "v_fma_mixlo_f16" else F32
     return nan_result(out, sources, F32, result, env32.keep_in, fused, quieting, rules)
+
+
+# ----- VOP3 result and source modifiers (check_float_forms.py) -----
+
+MODIFIERS = {"clamp", "mul2", "mul4", "div2", "neg1", "neg2", "neg3", "abs1", "abs2", "abs3"}
+FORM_RULES = {
+    "omod-off": "OMOD does nothing when MODE.IEEE or f32 denormal results (MODE bit 5) are set",
+    "omod-zero": "OMOD makes a zero or denormal result +0",
+    "clamp-nan": "CLAMP turns a NaN into +0 when MODE.DX10_CLAMP is set, and passes it otherwise",
+    "clamp-zero": "CLAMP makes -0 +0",
+}
+ONE32, ONE16 = 0x3f800000, 0x3c00
+
+
+def modifiers(label):
+    """(instruction, abs mask, neg mask, OMOD scale, CLAMP) of a check_float_forms.py label:
+    the instruction, then its modifiers joined by underscores."""
+    parts = label.split("_")
+    mods = []
+    while parts[-1] in MODIFIERS:
+        mods.insert(0, parts.pop())
+    absolute = sum(int(m[3]) for m in mods if m.startswith("abs"))
+    negate = sum(int(m[3]) for m in mods if m.startswith("neg"))
+    scale = {"mul2": 2, "mul4": 4, "div2": Fraction(1, 2)}
+    omod = next((scale[m] for m in mods if m in scale), 1)
+    return "_".join(parts), absolute, negate, omod, "clamp" in mods
+
+
+def fraction(a, mode):
+    """v_fract_f32: S0 - floor(S0), rounded as MODE says; a result of 1.0 becomes the float below it.
+    NaNs follow the nan-kept and invalid-negative rules."""
+    env32 = envs(mode)[0]
+    if not env32.keep_in:
+        a = ieee.flushed(a)
+    if ieee.is_nan(a):
+        return ieee.quiet(a) if mode >> 9 & 1 else a
+    negative, magnitude = ieee.decode(a)
+    if magnitude is None:
+        return ieee.default_nan() | 0x80000000
+    value = -magnitude if negative else magnitude
+    out = ieee.encode(False, value - math.floor(value), env32)
+    return 0x3f7fffff if out == ONE32 else out
+
+
+def scaled(out, omod, mode, rules=tuple(FORM_RULES)):
+    """OMOD on an f32 result: the rounded result scaled exactly, then rounded and flushed as MODE says."""
+    if omod == 1 or ("omod-off" in rules and mode & 0x220) or ieee.is_nan(out):
+        return out
+    negative, magnitude = ieee.decode(out)
+    if magnitude is None:
+        return out
+    if magnitude == 0 or ieee.is_denormal(out):
+        return 0 if "omod-zero" in rules else out
+    return ieee.encode(negative, magnitude * omod, envs(mode)[0])
+
+
+def clamped(out, mode, fmt=F32, rules=tuple(FORM_RULES)):
+    """CLAMP to [0, 1]."""
+    if ieee.is_nan(out, fmt):
+        return 0 if "clamp-nan" in rules and mode & 0x100 else out
+    negative, magnitude = ieee.decode(out, fmt)
+    if negative:
+        return 0 if magnitude or "clamp-zero" in rules else out
+    return (ONE32 if fmt == F32 else ONE16) if magnitude is None or magnitude >= 1 else out
+
+
+def form(label, s0, s1, s2, mode, rules=tuple(FORM_RULES), base=rdna2):
+    """The result word of a check_float_forms.py form: sources as float_forms.hip gives them.
+    Source modifiers (abs, then neg) apply before `base`, the unmodified instruction, and
+    OMOD then CLAMP to its result. `base` can be a cached rdna2()."""
+    name, absolute, negate, omod, clamp = modifiers(label)
+    s0, s1 = ((x & 0x7fffffff if absolute >> j & 1 else x) ^ (0x80000000 if negate >> j & 1 else 0)
+              for j, x in enumerate((s0, s1)))
+    if name in ("v_fma_mixlo_f16", "v_fma_mixhi_f16"):
+        # Both halves are computed alike; CLAMP applies to the f16 result.
+        out = base("v_fma_mixlo_f16", s0, s1, s2, mode)
+        out = clamped(out, mode, F16, rules) if clamp else out
+        return out << 16 if name == "v_fma_mixhi_f16" else out
+    if name == "v_fract_f32":
+        out = fraction(s0, mode)
+    elif name.startswith("v_cvt_f32_ubyte"):
+        out = ieee.encode(False, Fraction(s0 >> 8 * int(name[-1]) & 0xff))
+    else:
+        out = base(name, s0, s1, s2, mode)
+    out = scaled(out, omod, mode, rules)
+    return clamped(out, mode, F32, rules) if clamp else out
