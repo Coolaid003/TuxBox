@@ -7,9 +7,45 @@ use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::DXGI_FORMAT_R32_TYPE
 use windows::core::{IUnknown, Result};
 
 #[derive(Clone)]
-pub(in crate::device) struct SceneView {
+pub(crate) struct SceneView {
     owner: Weak<Buffer>,
     address: u64,
+}
+
+impl PartialEq for SceneView {
+    fn eq(&self, other: &Self) -> bool {
+        self.address == other.address && self.owner.ptr_eq(&other.owner)
+    }
+}
+
+impl SceneView {
+    fn pool(&self, registry: &Buffers) -> Result<Arc<Buffer>> {
+        let pool = self.owner.upgrade().ok_or(E_INVALIDARG)?;
+        // A recycled or ambiguous address cannot resurrect the recorded view.
+        let current = registry.find(self.address, Kind::Structure)?;
+        if !Arc::ptr_eq(&current, &pool) { return Err(E_NOTIMPL.into()); }
+        Ok(pool)
+    }
+
+    /// Storage chosen while recording; the command allocator retains it.
+    /// The controlling TuxBox device must own the view and command list.
+    pub(crate) unsafe fn resolve(&self, owner: &IUnknown) -> Result<(ID3D12Resource, u64)> {
+        let registry = &unsafe { guest(owner) }.state.blas;
+        let pool = self.pool(registry)?;
+        resolve_backing(&pool, self.address)
+    }
+
+    fn submission_address(&self, registry: &Buffers) -> Result<u64> {
+        self.pool(registry)?;
+        // A later recording may already have grown targets. Only queue-ordered
+        // SceneCommand publications decide what the scene names at submission.
+        Ok(lock(&registry.mappings).addresses.get(&self.address).copied().unwrap_or(self.address))
+    }
+
+    /// The controlling TuxBox device must own this view and command list.
+    pub(crate) unsafe fn submitted_address(&self, owner: &IUnknown) -> Result<u64> {
+        self.submission_address(&unsafe { guest(owner) }.state.blas)
+    }
 }
 
 impl Buffers {
@@ -53,24 +89,18 @@ impl Buffers {
     }
 }
 
-/// Return the current backing and its full GPU address for 219's raw t5.
-/// The command allocator retains the returned resource through GPU execution.
+/// Return the logical scene named by a descriptor, including its pool identity.
 ///
 /// # Safety
 /// The owner must be the live controlling TuxBox device for this descriptor.
 pub(crate) unsafe fn inline_scene(
     owner: &IUnknown,
     cpu: D3D12_CPU_DESCRIPTOR_HANDLE,
-) -> Result<(ID3D12Resource, u64)> {
+) -> Result<SceneView> {
     let registry = &unsafe { guest(owner) }.state.blas;
     let view = registry.views.lookup(cpu.ptr).ok_or(E_INVALIDARG)?;
-    let pool = view.owner.upgrade().ok_or(E_INVALIDARG)?;
-    // Placed buffers can overlap. A recycled address cannot resurrect a stale view.
-    let current = registry.find(view.address, Kind::Structure)?;
-    if !Arc::ptr_eq(&current, &pool) {
-        return Err(E_NOTIMPL.into());
-    }
-    resolve_backing(&pool, view.address)
+    view.pool(registry)?;
+    Ok(view)
 }
 
 /// Resolve a guest root SRV whose value is the scene address itself.
@@ -80,7 +110,7 @@ pub(crate) unsafe fn inline_scene(
 pub(crate) unsafe fn inline_scene_address(
     owner: &IUnknown,
     address: u64,
-) -> Result<(ID3D12Resource, u64)> {
+) -> Result<SceneView> {
     if address == 0
         || !address.is_multiple_of(u64::from(
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT,
@@ -89,8 +119,12 @@ pub(crate) unsafe fn inline_scene_address(
         return Err(E_INVALIDARG.into());
     }
     let pool = unsafe { guest(owner) }.state.blas.structure_pool(address)?;
-    resolve_backing(&pool, address)
+    Ok(SceneView { owner: Arc::downgrade(&pool), address })
 }
+
+#[cfg(test)]
+#[path = "../../tests/device/blas/scene_view.rs"]
+mod tests;
 
 fn resolve_backing(pool: &Buffer, address: u64) -> Result<(ID3D12Resource, u64)> {
     let mut targets = lock(&pool.targets);
