@@ -599,6 +599,67 @@ fn gamertag_bytes(component: u32) -> Option<&'static [u8]> {
     }
 }
 
+fn auto_select_enabled() -> bool {
+    std::env::var_os("TUXBOX_AUTO_SELECT_PROFILE").is_none_or(|v| v != "0")
+}
+
+pub(super) fn auto_profile_event() -> Option<windows_sys::Win32::Foundation::HANDLE> {
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcessId};
+    static EVENT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let raw = *EVENT.get_or_init(|| {
+        let name: Vec<u16> = format!(
+            "Local\\TuxBoxAutoSelectProfile_{}\0",
+            // SAFETY: GetCurrentProcessId has no preconditions.
+            unsafe { GetCurrentProcessId() }
+        )
+        .encode_utf16()
+        .collect();
+        // SAFETY: Valid NUL-terminated UTF-16 event name and null security attributes.
+        let handle = unsafe { CreateEventW(core::ptr::null(), 1, 0, name.as_ptr()) };
+        if handle.is_null() { 0 } else { handle as usize }
+    });
+    (raw != 0).then_some(raw as HANDLE)
+}
+
+static AUTO_PROFILE_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static AUTO_PROFILE_DISARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn auto_profile_arm() {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::System::Threading::SetEvent;
+    if !auto_select_enabled() || AUTO_PROFILE_DISARMED.load(Ordering::Acquire) {
+        return;
+    }
+    if AUTO_PROFILE_ARMED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if let Some(handle) = auto_profile_event() {
+        // SAFETY: Valid manual-reset event handle owned for the process lifetime.
+        unsafe { SetEvent(handle) };
+        super::report(format_args!(
+            "auto-select profile armed (TUXBOX_AUTO_SELECT_PROFILE=0 to disable)"
+        ));
+    }
+}
+
+pub(super) fn auto_profile_disarm() {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::System::Threading::ResetEvent;
+    if AUTO_PROFILE_DISARMED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if AUTO_PROFILE_ARMED.load(Ordering::Acquire)
+        && let Some(handle) = auto_profile_event()
+    {
+        // SAFETY: Valid manual-reset event handle owned for the process lifetime.
+        unsafe { ResetEvent(handle) };
+        super::report(format_args!(
+            "auto-select profile disarmed after profile confirmation"
+        ));
+    }
+}
+
 /// XUserGetGamertag(user, component, size, buffer, used) on interface cef4fac0.
 pub(super) unsafe extern "system" fn user_gamertag(
     _: &Object, user: *mut c_void, component: u32, size: usize, buffer: *mut u8, used: *mut usize,
@@ -609,6 +670,7 @@ pub(super) unsafe extern "system" fn user_gamertag(
     if buffer.is_null() { return POINTER; }
     if size < name.len() { return INSUFFICIENT_BUFFER; }
     unsafe { core::ptr::copy_nonoverlapping(name.as_ptr(), buffer, name.len()) };
+    auto_profile_arm();
     OK
 }
 

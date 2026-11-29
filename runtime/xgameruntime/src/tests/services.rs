@@ -242,3 +242,18 @@ fn storage_mount_shares_the_handle_table_with_the_package_mount() {
     assert!(std::path::Path::new(&expected).is_dir());
     close_mount(system, handle);
 }
+
+#[test]
+fn auto_profile_arm_sets_and_disarm_resets_event() {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    let handle = auto_profile_event().expect("auto profile event");
+    assert_ne!(unsafe { WaitForSingleObject(handle, 0) }, WAIT_OBJECT_0);
+    auto_profile_arm();
+    assert_eq!(unsafe { WaitForSingleObject(handle, 0) }, WAIT_OBJECT_0);
+    auto_profile_disarm();
+    assert_ne!(unsafe { WaitForSingleObject(handle, 0) }, WAIT_OBJECT_0);
+    auto_profile_arm();
+    assert_ne!(unsafe { WaitForSingleObject(handle, 0) }, WAIT_OBJECT_0, "stays disarmed");
+}
