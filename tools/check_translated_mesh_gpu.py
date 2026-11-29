@@ -22,7 +22,7 @@ from tools.frosty_gpu_guest import run_gpu_guest
 SRC = ROOT / "tools/reference/mesh"
 COUNTS = (3, 67, 128, 0, 129)
 CASES = tuple(f"{name}-{count}" for count in COUNTS for name in ("plain", "swizzle")) + ("bad-index", "half-3", "half-67", "half-128",
-                                                                                         "loop-3", "loop-67", "loop-128")
+                                                                                         "loop-3", "loop-67", "loop-128", "own-3")
 
 # The two 64-lane waves of a group run a loop over remaining lanes 1 and 9
 # times. Its exit votes over the wave, and on a 32-lane host that vote meets
@@ -46,7 +46,7 @@ v_add_f32 v21, s49, v21
 s_cmp_eq_u32 s20, 0"""
 
 
-def program(count, swizzle=False, bad_index=False, half=False, loop=False):
+def program(count, swizzle=False, bad_index=False, half=False, loop=False, own=False):
     first = {67: 64, 128: 125}.get(count, 0)
     src = (SRC / "translated_shared_count.s").read_text()
     src = "\n".join(line for line in src.splitlines() if not line.startswith("//"))
@@ -74,6 +74,30 @@ def program(count, swizzle=False, bad_index=False, half=False, loop=False):
         src = src.replace("exp pos0 v21,v22,v23,v24 done", "exp pos0 v7,v22,v23,v24 done")
     if loop:
         src = src.replace("s_cmp_eq_u32 s20, 0", LOOP)
+    if own:
+        # Each lane's index selects its own slot in a register array. The xor
+        # closes the pass, and the branch (-7) returns to the readfirstlane.
+        # Lanes past the three vertices share slot 3, which is not a vertex.
+        # Reading one lane's index for the whole wave makes the triangle degenerate.
+        waterfall = """s_mov_b64 s[44:45], exec
+v_min_u32 v67, 3, v1
+v_mov_b32 v80, 0
+v_mov_b32 v81, 1
+v_mov_b32 v82, 2
+v_mov_b32 v83, 4
+v_readfirstlane_b32 s2, v67
+v_cmp_eq_u32 vcc, s2, v67
+s_and_saveexec_b64 vcc, vcc
+s_mov_b32 m0, s2
+v_movrels_b32 v64, v80
+s_xor_b64 exec, exec, vcc
+s_cbranch_execnz -7
+s_mov_b64 exec, s[44:45]
+"""
+        src = src.replace("v_lshl_add_u32 v1, s1, 6, v0\n", "v_lshl_add_u32 v1, s1, 6, v0\n" + waterfall)
+        src = src.replace("v_cmp_eq_u32 vcc, 0, v1", "v_cmp_eq_u32 vcc, 0, v64")
+        src = src.replace("v_cmp_eq_u32 vcc, 2, v1", "v_cmp_eq_u32 vcc, 2, v64")
+        src = src.replace("v_cmp_eq_u32 vcc, 1, v1", "v_cmp_eq_u32 vcc, 1, v64")
     return src + "\n"
 
 
@@ -130,7 +154,7 @@ def main():
             count = 3 if bad else int(case.split("-")[1])
             source = trial / (case + ".dxbc")
             source.write_bytes(shader(assemble(a.llvm_mc, program(count, case.startswith("swizzle"), bad, case.startswith("half"),
-                                                                  case.startswith("loop")))))
+                                                                  case.startswith("loop"), case.startswith("own")))))
             hlsl = trial / (case + ".hlsl")
             profile = trial / (case + ".profile")
             dxil = trial / (case + ".cso")
