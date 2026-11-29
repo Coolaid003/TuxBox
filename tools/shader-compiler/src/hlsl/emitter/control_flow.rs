@@ -109,7 +109,7 @@ impl<'a> Emitter<'a> {
             self.line("uint tb_skip = 0u;");
         }
         if !loops.is_empty() {
-            self.line("uint tb_guard = 0u;");
+            if !self.paired { self.line("uint tb_guard = 0u;"); }
             for &(_, b) in &loops {
                 self.line(&format!("bool tb_c{b} = false;"));
             }
@@ -337,7 +337,10 @@ impl<'a> Emitter<'a> {
                 let exits = labels.range(i + 1..).next().is_some();
                 // A mesh loop without a rendezvous may leave early by itself:
                 // the group loops keep their own count.
-                let guard = if (self.wave_cull && self.ex.stage != Stage::Mesh) || self.light_grid || probe_trace
+                // A paired wave follows the console's scalar PC as one host
+                // wave. An arbitrary iteration exit would drop valid guest
+                // work, including loops that legitimately exceed 65536 passes.
+                let guard = if self.paired || (self.wave_cull && self.ex.stage != Stage::Mesh) || self.light_grid || probe_trace
                     || self.wave_bounded_latches.contains(&i)
                     || self.packed.as_ref().is_some_and(|p| p.copy_backedges.contains(&i) || p.bounded_backedges.contains(&i))
                 {
@@ -565,7 +568,7 @@ impl<'a> Emitter<'a> {
         leaders.extend(&barriers);
         let starts: Vec<usize> = leaders.into_iter().filter(|&s| s < n).collect();
         self.loop_depth = 0;
-        if entry == 0 {
+        if entry == 0 && !self.paired {
             self.line("uint tb_pc = 0u; uint tb_guard = 0u;");
             self.line(&format!("[loop] while (tb_pc != {n}u && tb_guard++ < 1000000u) {{"));
         } else {

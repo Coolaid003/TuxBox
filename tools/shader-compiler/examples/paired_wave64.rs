@@ -8,6 +8,8 @@ mod fixture {
 
 fn main() {
     let mut args = std::env::args().skip(1).peekable();
+    // `auto` exercises normal selection, not the explicit paired API.
+    let automatic = args.next_if(|arg| arg == "auto").is_some();
     // `heap` first: the program indexes the resource heap, whose base is in s10, and the sampler heap in s14.
     let heap = args.next_if(|arg| arg == "heap").is_some();
     // The group is a thread count, or `XxY` for a group with rows.
@@ -41,7 +43,8 @@ fn main() {
         });
     }
     assert!(matches!(shader.stage, Stage::Compute));
-    match hlsl::translate_paired_wave64(&shader) {
+    let translated = if automatic { hlsl::translate(&shader) } else { hlsl::translate_paired_wave64(&shader) };
+    match translated {
         Ok(result) => print!("{}", result.hlsl),
         Err(reason) => {
             eprintln!("{reason}");

@@ -2,6 +2,12 @@
 // and the lane sum of the Lanes wave shader. Assembled with llvm-mc for gfx1030.
 /// Name, threads in the group, native words.
 pub(super) const PROGRAMS: &[(&str, u32, &[u32])] = &[
+    ("readlane-loop-two-waves", 128, &[
+        0x2c06009f, 0x360000ff, 0x7fffffff, 0x7daa0680, 0xbe8a25c1, 0x36080087, 0x7e1402ff, 0x12345678,
+        0x7e1602ff, 0x76543210, 0xbefe040a, 0xbe950380, 0xbf8a0000, 0xbefe04c1, 0x4a080881, 0xbefe040a,
+        0xd7600014, 0x02017f04, 0x4a141414, 0x80158115, 0xbf0a9114, 0xbf85fff7, 0xbf8a0000, 0x7e160215,
+        0xbf810000,
+    ]),
     ("compare", 64, &[
         0x2c06009f, 0x360000ff, 0x7fffffff, 0x7daa0680, 0x7d8200ff, 0x000003e8, 0xbe94106a, 0xbe95146a, 0x02140085,
         0xd4c1001e, 0x02020101, 0xd501000b, 0x007a0101, 0xbf810000,

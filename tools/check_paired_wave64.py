@@ -57,6 +57,40 @@ M32, M64 = 0xffffffff, (1 << 64) - 1
 WAVES = 256
 START = ['v_lshrrev_b32_e32 v3, 31, v0', 'v_and_b32_e32 v0, 0x7fffffff, v0', 'v_cmpx_ne_u32_e32 0, v3']
 
+def readlane_loop_program(vcc=False, shared=False, limit=17):
+    """Lane 63 controls a wave-local loop; group barriers stay outside it."""
+    return ['s_or_saveexec_b64 s[10:11], -1', 'v_and_b32_e32 v4, 7, v0',
+            *([f'v_mov_b32_e32 v5, {limit}'] if vcc else []),
+            'v_mov_b32_e32 v10, 0x12345678', 'v_mov_b32_e32 v11, 0x76543210',
+            's_mov_b64 exec, s[10:11]', 's_mov_b32 s21, 0', 's_barrier',
+            ('label', 'again'), 's_mov_b64 exec, -1', 'v_add_nc_u32_e32 v4, 1, v4',
+            's_mov_b64 exec, s[10:11]', 'v_readlane_b32 s20, v4, 63',
+            'v_add_nc_u32_e32 v10, s20, v10', 's_add_u32 s21, s21, 1',
+            *(['v_cmp_lt_u32_e32 vcc, v4, v5', ('branch', 's_cbranch_vccnz', 'again')] if vcc else
+              [f's_cmp_lt_u32 s20, {limit}', ('branch', 's_cbranch_scc1', 'again')]),
+            *(['s_mov_b64 exec, -1', 'v_and_b32_e32 v6, 3, v2',
+               'v_lshlrev_b32_e32 v7, 2, v6', 'v_cmpx_eq_u32_e32 0, v1',
+               'v_mov_b32_e32 v8, s21', 'ds_write_b32 v7, v8', 's_mov_b64 exec, -1',
+               's_barrier', 'v_xor_b32_e32 v6, 1, v6', 'v_lshlrev_b32_e32 v7, 2, v6',
+               'ds_read_b32 v11, v7', 's_barrier', 's_mov_b64 exec, s[10:11]'] if shared else
+              ['s_barrier', 'v_mov_b32_e32 v11, s21'])]
+
+
+def masked_readlane_loop_program():
+    """A nested EXEC mask preserves inactive sources and the guest's own exit."""
+    return ['s_or_saveexec_b64 s[10:11], -1', 'v_and_b32_e32 v4, 7, v0',
+            'v_mov_b32_e32 v5, 17', 'v_mov_b32_e32 v8, 0',
+            'v_mov_b32_e32 v10, 0x12345678', 'v_mov_b32_e32 v11, 0x76543210',
+            's_mov_b64 exec, s[10:11]', 's_mov_b32 s21, 0',
+            ('label', 'again'), 'v_add_nc_u32_e32 v4, 1, v4', 'v_cmp_lt_u32_e32 vcc, v4, v5',
+            's_and_saveexec_b64 s[12:13], vcc', ('branch', 's_cbranch_execz', 'restore'),
+            'v_mov_b32_e32 v8, v4', 'v_add_nc_u32_e32 v10, v8, v10',
+            ('label', 'restore'), 's_mov_b64 exec, s[12:13]', 'v_readlane_b32 s20, v8, 63',
+            's_add_u32 s21, s21, 1', 's_cmp_lt_u32 s21, 19', ('branch', 's_cbranch_scc0', 'done'),
+            's_cmp_lt_u32 s20, 16', ('branch', 's_cbranch_scc1', 'again'),
+            ('label', 'done'), 's_barrier', 'v_mov_b32_e32 v11, s21']
+
+
 PROGRAMS = {
     'compare': ['v_cmp_lt_u32_e32 vcc, 0x3e8, v0', 's_bcnt1_i32_b64 s20, vcc', 's_ff1_i32_b64 s21, vcc',
                 'v_cndmask_b32_e32 v10, 5, v0, vcc', 'v_cmp_lt_u32_e64 s[30:31], v1, v0',
@@ -428,6 +462,7 @@ def model(items, inputs, group, started=64, threads=None):
     at = steps = 0
     while at < len(items):
         item = items[at]; at += 1
+        if item == 's_endpgm': break
         if isinstance(item, str): step(w, item)
         elif item[0] == 'branch':
             taken = {'s_cbranch_execz': w.exec == 0, 's_cbranch_execnz': w.exec != 0, 's_cbranch_vccz': w.vcc == 0,
@@ -436,6 +471,61 @@ def model(items, inputs, group, started=64, threads=None):
         steps += 1
         assert steps < 10000, 'model did not finish'
     return [[w.v[int(r[1:])][l] if r[0] == 'v' else w.s[int(r[1:])] for r in OUTPUTS] for l in range(64)]
+
+
+def model_group(items, inputs, first_wave, threads):
+    """Cooperate at barriers; each guest wave keeps its own PC and scalars."""
+    waves = [Wave(inputs[n:n+64], first_wave+n//64) for n in range(0, threads, 64)]
+    shared, positions = {}, [0] * len(waves)
+    for wave in waves:
+        wave.lds = shared
+    labels = {item[1]: at for at, item in enumerate(items) if not isinstance(item, str) and item[0] == 'label'}
+    steps = 0
+    while True:
+        stopped = []
+        for index, wave in enumerate(waves):
+            at = positions[index]
+            while at < len(items):
+                item = items[at]
+                at += 1
+                if item == 's_barrier':
+                    break
+                if item == 's_endpgm':
+                    at = len(items)
+                    continue
+                if isinstance(item, str):
+                    step(wave, item)
+                elif item[0] == 'branch':
+                    taken = {'s_cbranch_execz': wave.exec == 0, 's_cbranch_execnz': wave.exec != 0,
+                             's_cbranch_vccz': wave.vcc == 0, 's_cbranch_vccnz': wave.vcc != 0,
+                             's_cbranch_scc0': wave.scc == 0, 's_cbranch_scc1': wave.scc == 1}[item[1]]
+                    if taken:
+                        at = labels[item[2]]
+                steps += 1
+                if steps >= 10000 * len(waves):
+                    raise ValueError('group model did not finish')
+            else:
+                stopped.append(None)
+                positions[index] = at
+                continue
+            stopped.append(at-1)
+            positions[index] = at
+        if all(at is None for at in stopped):
+            break
+        if len(set(stopped)) != 1:
+            raise ValueError('guest waves did not rendezvous at the same barrier')
+    return [[[w.v[int(r[1:])][lane] if r[0] == 'v' else w.s[int(r[1:])] for r in OUTPUTS]
+             for lane in range(64)] for w in waves]
+
+
+def readlane_loop_reference(data, limit):
+    """Closed-form SCC reference, independently checked against the interpreter."""
+    first = data[63] & 7
+    trips = max(1, limit-first)
+    last = first+trips
+    total = (first+1+last)*trips//2
+    return [[(0x12345678+total) & M32 if word >> 31 else 0x12345678,
+             trips if word >> 31 else 0x76543210, last, trips] for word in data]
 
 
 def instrument(hlsl, threads, own_threads=False):
@@ -484,7 +574,17 @@ def selected():
     # Shared memory nothing wrote is undefined, and half the lanes never write.
     half = [(f"{name}_half", body, 32) for name, body in PROGRAMS.items() if name != "shared"]
     quads = [(name, QUADS, x * y) for name, (x, y) in QUAD_GROUPS.items()]
-    return single + four + half + quads
+    automatic = [(f"auto_readlane_{kind}{'_shared' if shared else ''}_x{threads//64}",
+                  readlane_loop_program(vcc=kind == 'vcc', shared=shared), threads)
+                 for kind in ('scc', 'vcc') for shared in (False, True)
+                 for threads in ((128, 256) if shared else (64, 128, 256))]
+    long = [('auto_readlane_long_x1', readlane_loop_program(limit=65545), 64)]
+    early = [('auto_readlane_early_x4', readlane_loop_program() +
+              ['s_cmp_lt_u32 s21, 15', ('branch', 's_cbranch_scc1', 'exit'), 's_add_u32 s20, s20, 100',
+               's_endpgm', ('label', 'exit'), 's_add_u32 s20, s20, 200'], 256)]
+    masked = [(f'auto_readlane_masked_x{threads//64}', masked_readlane_loop_program(), threads)
+              for threads in (64, 128, 256)]
+    return single + four + half + quads + automatic + long + early + masked
 
 
 def main(argv=None):
@@ -493,6 +593,8 @@ def main(argv=None):
                  "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--adapter", required=True)
+    parser.add_argument("--only", choices=['automatic', 'long'],
+                        help="Run automatic selection or the loop longer than 65536 iterations")
     args = parser.parse_args(argv)
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -501,10 +603,15 @@ def main(argv=None):
         trial = Path(tmp)
         expected, shaders, cases = {}, {}, []
         for name, body, threads in selected():
+            automatic = name.startswith('auto_')
+            if args.only == 'long' and name != 'auto_readlane_long_x1':
+                continue
+            if args.only == 'automatic' and not automatic:
+                continue
             shape = QUAD_GROUPS.get(name)
             items = body if shape else START + body
             emitted = subprocess.check_output(
-                [args.emitter.resolve(), *(["heap"] if name.startswith("heap_") else []),
+                [args.emitter.resolve(), *(["auto"] if automatic else []), *(["heap"] if name.startswith("heap_") else []),
                  f"{shape[0]}x{shape[1]}" if shape else str(threads),
                  *(f"{w:08x}" for w in words_of(args.llvm_mc, items))],
                 text=True, timeout=60)
@@ -513,22 +620,39 @@ def main(argv=None):
             subprocess.run([args.dxc, "-T", "cs_6_6", "-E", "main", *COMPUTE_FLAGS, "-Fo", blob, source],
                            check=True, timeout=60, capture_output=True)
             subprocess.run([args.dxv, blob], check=True, timeout=60, capture_output=True)
-            shaders[name] = dict(hlsl_sha256=digest(source), dxil_sha256=digest(blob))
+            shaders[name] = dict(hlsl_sha256=digest(source), dxil_sha256=digest(blob),
+                                 selection='normal translate' if automatic else 'explicit paired API')
             data = inputs(rng)
+            if automatic:
+                # Adjacent waves have different lane-63 bounds, including
+                # empty/full, low/high-only and sparse EXEC masks.
+                masks = [M64, 0, 1, 1 << 63, M32, M32 << 32, 0xaaaaaaaaaaaaaaaa, 0x5555555555555555]
+                for wave in range(WAVES):
+                    if wave < len(masks):
+                        for lane in range(64):
+                            index = wave*64+lane
+                            data[index] = (data[index] & 0x7fffffff) | ((masks[wave] >> lane & 1) << 31)
+                    data[wave*64+63] = (data[wave*64+63] & 0x80000000) | (wave % 8)
             # Every lane publishes before any reads in the shared memory program.
             if name.startswith("shared"):
                 data = [word | 0x80000000 for word in data]
             (trial / f"{name}.input").write_bytes(struct.pack(f"<{len(data)}I", *data))
             waves = max(threads, 64) // 64
-            expected[name] = [model(items, data[w * 64:w * 64 + 64], w, min(threads, 64),
-                                    shape and [thread_of(w % waves * 64 + l, *shape) for l in range(64)])
-                              for w in range(WAVES)]
+            if name == 'auto_readlane_long_x1':
+                expected[name] = [readlane_loop_reference(data[w*64:w*64+64], 65545) for w in range(WAVES)]
+            elif automatic:
+                expected[name] = [wave for first in range(0, WAVES, waves)
+                                  for wave in model_group(items, data[first*64:(first+waves)*64], first, threads)]
+            else:
+                expected[name] = [model(items, data[w * 64:w * 64 + 64], w, min(threads, 64),
+                                        shape and [thread_of(w % waves * 64 + l, *shape) for l in range(64)])
+                                  for w in range(WAVES)]
             cases.append(f"{name} {name} {name}.input {WAVES * 64 // max(threads, 64)} {WAVES * 64}\n")
         (trial / "cases.txt").write_text("".join(cases))
         exe, status, fields = run_gpu_guest(
             ROOT / "tools/reference/independent-shaders/wave_pairs.cpp", "wave-pairs.exe", trial, work,
             args.proton.resolve(), args.prefix, args.provider, args.compiler_dir)
-        wrong = {}
+        wrong, compared = {}, 0
         for name, waves in expected.items():
             path = trial / f"{name}.bin"
             actual = path.read_bytes() if path.is_file() else b""
@@ -536,6 +660,7 @@ def main(argv=None):
                 wrong[name] = "no readback"
                 continue
             got = struct.unpack(f"<{WAVES * 256}I", actual)
+            compared += len(got)
             for index, value in enumerate(got):
                 wave, lane, column = index // 256, index // 4 % 64, index % 4
                 if value != waves[wave][lane][column]:
@@ -545,7 +670,7 @@ def main(argv=None):
         passed = status == 0 and fields.get("adapter") == args.adapter and not wrong
         report = dict(passed=passed, scope="Synthetic wave64 programs on 32-lane host waves",
                       adapter=fields.get("adapter"), guest_exit=status, cases=len(expected),
-                      compared_words=len(expected) * WAVES * 256, wrong=wrong, shaders=shaders,
+                      compared_words=compared, expected_words=len(expected) * WAVES * 256, wrong=wrong, shaders=shaders,
                       emitter_sha256=digest(args.emitter), guest_sha256=digest(exe))
         if fields.get("error"):
             report["error"] = fields["error"]
