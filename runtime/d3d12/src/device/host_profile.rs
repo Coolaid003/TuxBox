@@ -6,6 +6,7 @@
 //! exercise a path meant for another, for example `wave=32` or
 //! `wave=32-64;section-import=substituted;mesh=none`, or `cpu-view-heap=262144`
 //! to refuse larger CPU-only view heaps as a driver may.
+mod cbv_probe;
 mod section_probe;
 mod watch_probe;
 
@@ -45,6 +46,28 @@ impl SectionImport {
     }
 }
 
+/// Where the GPU reads a constant buffer view from that a title placed at a
+/// 16-byte offset. It belongs to the driver and the descriptor model above it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CbvOffset {
+    /// From the offset it was created at.
+    Exact,
+    /// From an earlier, coarser aligned address.
+    Rounded,
+    /// The probe could not run, with the host's error code.
+    Unknown(i32),
+}
+
+impl CbvOffset {
+    fn name(self) -> String {
+        match self {
+            Self::Exact => "exact".into(),
+            Self::Rounded => "rounded".into(),
+            Self::Unknown(code) => format!("unknown({code:#010x})"),
+        }
+    }
+}
+
 /// Capabilities given in `TUXBOX_HOST_PROFILE`. Mesh shaders and ray tracing
 /// can only be taken away: claiming one the driver lacks would hand it work it
 /// cannot run.
@@ -58,6 +81,7 @@ pub(crate) struct Overrides {
     /// not report its own limit, so a larger heap is refused for memory as the
     /// driver would refuse it.
     pub(crate) cpu_view_heap: Option<u32>,
+    pub(crate) cbv_offset: Option<CbvOffset>,
 }
 
 fn lane_count(text: &str) -> Option<u32> {
@@ -84,6 +108,8 @@ pub(crate) fn parse_overrides(text: &str) -> Result<Overrides, String> {
             ("section-import", "aliased") => overrides.section_import = Some(SectionImport::Aliased),
             ("section-import", "substituted") => overrides.section_import = Some(SectionImport::Substituted),
             ("section-import", "refused") => overrides.section_import = Some(SectionImport::Refused),
+            ("cbv-offset", "exact") => overrides.cbv_offset = Some(CbvOffset::Exact),
+            ("cbv-offset", "rounded") => overrides.cbv_offset = Some(CbvOffset::Rounded),
             ("mesh", "none") => overrides.mesh = Some(false),
             ("rays", "none") => overrides.rays = Some(false),
             ("cpu-view-heap", value) => {
@@ -120,6 +146,7 @@ pub(crate) struct Probes {
     mesh: OnceLock<bool>,
     rays: OnceLock<bool>,
     quiet_imports: OnceLock<bool>,
+    cbv_offset: OnceLock<CbvOffset>,
     reported: OnceLock<()>,
 }
 
@@ -199,6 +226,16 @@ pub(super) fn section_import(device: &Device) -> SectionImport {
         .get_or_init(|| overrides().section_import.unwrap_or_else(|| section_probe::run(&device.native)))
 }
 
+/// Where a table's constant buffer views are read from. The first caller waits
+/// for the probe, which runs four small dispatches.
+pub(super) fn cbv_offset(device: &Device) -> CbvOffset {
+    *device
+        .state
+        .host
+        .cbv_offset
+        .get_or_init(|| overrides().cbv_offset.unwrap_or_else(|| cbv_probe::run(&device.native)))
+}
+
 /// Whether an import of game memory leaves the OS write watch on it alone, so
 /// that the watch goes on reporting CPU writes and nothing else. The first
 /// caller waits for the probe, which runs one small GPU copy.
@@ -232,6 +269,7 @@ pub(crate) fn describe(
     section: SectionImport,
     descriptors: (u32, u32),
     shaders: (bool, bool),
+    cbv: CbvOffset,
     overrides: Overrides,
 ) -> String {
     let adapter = adapter.map_or("unknown".into(), |(vendor, device)| format!("{vendor:04x}:{device:04x}"));
@@ -239,7 +277,7 @@ pub(crate) fn describe(
     let wave_text = wave.map_or("none".into(), |(low, high)| format!("{low}-{high}"));
     let has = |present: bool| if present { "yes" } else { "none" };
     format!(
-        "host profile: adapter={adapter} wave={wave_text}{} section-import={}{} descriptor-bytes={}/{} mesh={}{} rays={}{}",
+        "host profile: adapter={adapter} wave={wave_text}{} section-import={}{} descriptor-bytes={}/{} mesh={}{} rays={}{} cbv-offset={}{}",
         mark(overrides.wave.is_some()),
         section.name(),
         mark(overrides.section_import.is_some()),
@@ -249,6 +287,8 @@ pub(crate) fn describe(
         mark(overrides.mesh.is_some()),
         has(shaders.1),
         mark(overrides.rays.is_some()),
+        cbv.name(),
+        mark(overrides.cbv_offset.is_some()),
     )
 }
 
@@ -269,7 +309,15 @@ pub(super) fn report(device: &Device) {
             )
         };
         let shaders = (mesh_shaders(device), ray_tracing(device));
-        crate::diagnostics::log(&describe(adapter, wave_range(device), section, descriptors, shaders, overrides));
+        crate::diagnostics::log(&describe(
+            adapter,
+            wave_range(device),
+            section,
+            descriptors,
+            shaders,
+            cbv_offset(device),
+            overrides,
+        ));
     });
 }
 

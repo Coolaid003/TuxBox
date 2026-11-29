@@ -60,18 +60,35 @@ fn the_profile_line_marks_what_was_set() {
         SectionImport::Aliased,
         (64, 32),
         (true, true),
+        CbvOffset::Rounded,
         Overrides::default(),
     );
     assert_eq!(
         host,
-        "host profile: adapter=10de:2705 wave=32-32 section-import=aliased descriptor-bytes=64/32 mesh=yes rays=yes"
+        "host profile: adapter=10de:2705 wave=32-32 section-import=aliased descriptor-bytes=64/32 mesh=yes rays=yes cbv-offset=rounded"
     );
-    let set = Overrides { wave: Some((32, 32)), mesh: Some(false), ..Overrides::default() };
-    let forced = describe(None, set.wave, SectionImport::Unknown(-2147467259), (32, 16), (false, false), set);
+    let set = Overrides {
+        wave: Some((32, 32)),
+        mesh: Some(false),
+        cbv_offset: Some(CbvOffset::Exact),
+        ..Overrides::default()
+    };
+    let forced =
+        describe(None, set.wave, SectionImport::Unknown(-2147467259), (32, 16), (false, false), CbvOffset::Exact, set);
     assert_eq!(
         forced,
-        "host profile: adapter=unknown wave=32-32 (set) section-import=unknown(0x80004005) descriptor-bytes=32/16 mesh=none (set) rays=none"
+        "host profile: adapter=unknown wave=32-32 (set) section-import=unknown(0x80004005) descriptor-bytes=32/16 mesh=none (set) rays=none cbv-offset=exact (set)"
     );
+    let failed = describe(
+        None,
+        None,
+        SectionImport::Aliased,
+        (32, 16),
+        (false, false),
+        CbvOffset::Unknown(-2147467259),
+        Overrides::default(),
+    );
+    assert!(failed.ends_with("cbv-offset=unknown(0x80004005)"), "{failed}");
 }
 
 #[test]
@@ -81,4 +98,43 @@ fn a_profile_can_cap_cpu_view_heaps() {
     for text in ["cpu-view-heap=0", "cpu-view-heap=", "cpu-view-heap=-1", "cpu-view-heap=1M"] {
         assert!(parse_overrides(text).is_err(), "{text}");
     }
+}
+
+#[test]
+fn a_profile_can_set_the_constant_buffer_offset() {
+    assert_eq!(parse_overrides("cbv-offset=rounded").unwrap().cbv_offset, Some(CbvOffset::Rounded));
+    assert_eq!(parse_overrides("wave=32; cbv-offset = exact").unwrap().cbv_offset, Some(CbvOffset::Exact));
+    assert_eq!(parse_overrides("wave=32").unwrap().cbv_offset, None);
+    for text in ["cbv-offset=", "cbv-offset=16", "cbv-offset=unknown", "cbv=exact"] {
+        assert!(parse_overrides(text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn constant_buffer_reads_show_a_rounded_offset() {
+    use cbv_probe::{OFFSETS, classify, word};
+    // What a host returns that reads each offset from the last multiple of `alignment`.
+    let reads = |alignment: u32| -> Vec<u32> {
+        OFFSETS
+            .iter()
+            .flat_map(|offset| {
+                let first = (offset - offset % alignment) as usize / 4;
+                (0..4).map(move |i| word(first + i))
+            })
+            .collect()
+    };
+    assert_eq!(classify(&reads(16)), CbvOffset::Exact);
+    for alignment in [32, 64, 256] {
+        assert_eq!(classify(&reads(alignment)), CbvOffset::Rounded, "{alignment}");
+    }
+    // A probe that read nothing right says nothing about offsets.
+    assert!(matches!(classify(&[0; 16]), CbvOffset::Unknown(_)));
+    assert!(matches!(classify(&reads(16)[4..]), CbvOffset::Unknown(_)));
+    // Every offset counts, and a short answer is not an exact one.
+    for wrong in [4, 8, 12, 15] {
+        let mut read = reads(16);
+        read[wrong] ^= 1;
+        assert_eq!(classify(&read), CbvOffset::Rounded, "{wrong}");
+    }
+    assert_eq!(classify(&reads(16)[..15]), CbvOffset::Rounded);
 }
