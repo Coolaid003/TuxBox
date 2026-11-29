@@ -1,0 +1,3 @@
+# stage: CS
+# compare: registers
+v_writelane_b32 v1, s0, s2

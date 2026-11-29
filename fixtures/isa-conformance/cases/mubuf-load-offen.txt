@@ -1,0 +1,3 @@
+# stage: CS
+# compare: registers
+buffer_load_dword v1, v2, s[0:3], 0 offen

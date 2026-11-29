@@ -1,0 +1,3 @@
+# stage: CS
+# compare: registers
+# words: 7e0202f9 00000102 bf810000

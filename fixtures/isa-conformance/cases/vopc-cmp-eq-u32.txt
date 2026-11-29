@@ -1,0 +1,3 @@
+# stage: CS
+# compare: registers
+v_cmp_eq_u32 vcc, v1, v2

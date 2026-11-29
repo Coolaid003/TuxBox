@@ -1,0 +1,8 @@
+# stage: PS
+# compare: registers
+s_mov_b64 exec, 0x0000000f
+s_cbranch_execz 2
+s_mov_b64 exec, -1
+v_pk_add_f16 v1, v2, 0x3c003c00
+exp mrt0, v1, v2, v3, v4 done
+s_endpgm

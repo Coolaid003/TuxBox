@@ -1,0 +1,3 @@
+# stage: CS
+# compare: registers
+v_add_nc_u32 v1, v2, v3

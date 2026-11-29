@@ -1,0 +1,9 @@
+# stage: PS
+# compare: mnemonic
+s_mov_b64 exec, 0x0000000f
+s_cbranch_execz 2
+s_mov_b64 exec, -1
+flat_load_dword v1, v[2:3]
+flat_store_dword v[2:3], v1
+exp mrt0, v1, v2, v3, v4 done
+s_endpgm

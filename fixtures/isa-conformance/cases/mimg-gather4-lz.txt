@@ -1,0 +1,3 @@
+# stage: CS
+# compare: mnemonic
+image_gather4_lz v[1:4], v5, s[0:7], s[8:11]
