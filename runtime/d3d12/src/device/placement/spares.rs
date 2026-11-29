@@ -4,7 +4,7 @@
 //! as the rest of the publication's recording. On an RTX 5090 (620.70, GE-Proton
 //! 11-14) creating a 925 MiB one with its allocator and list took 52-67 ms, and
 //! the title's largest publications are that size.
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long an unused spare is kept.
@@ -79,6 +79,84 @@ impl<T> Spares<T> {
         spares
             .extract_if(.., |(_, _, at)| now.saturating_duration_since(*at) >= RETAIN)
             .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn sizes(&self) -> Vec<u64> {
+        let mut sizes: Vec<_> = super::lock(&self.0).iter().map(|(_, size, _)| *size).collect();
+        sizes.sort_unstable();
+        sizes
+    }
+}
+
+/// Buffers that later publications of a queue share while earlier ones still
+/// use them. The queue waits for a publication before it runs the copy of the
+/// next, so two uses of one buffer never meet.
+///
+/// Without this a queue had a buffer for every batch submitted and not yet
+/// published. The worker is slower than the title's submissions when it lags,
+/// and nothing bounded their number.
+pub(super) struct Live<B>(Mutex<Vec<(Arc<B>, u64, Instant)>>);
+
+impl<B> Default for Live<B> {
+    fn default() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+}
+
+impl<B> Live<B> {
+    /// The smallest buffer that fits `size`, in use or not, and its size.
+    pub(super) fn share(&self, size: u64, now: Instant) -> Option<(Arc<B>, u64)> {
+        let (found, expired) = {
+            let mut live = super::lock(&self.0);
+            let found = live
+                .iter_mut()
+                .filter(|(_, held, _)| fits(*held, size))
+                .min_by_key(|(_, held, _)| *held)
+                .map(|entry| {
+                    entry.2 = now;
+                    (entry.0.clone(), entry.1)
+                });
+            (found, Self::expire(&mut live, now))
+        };
+        drop(expired);
+        found
+    }
+
+    pub(super) fn add(&self, buffer: &Arc<B>, size: u64, now: Instant) {
+        super::lock(&self.0).push((buffer.clone(), size, now));
+    }
+
+    /// A publication has finished with `buffer`.
+    pub(super) fn done(&self, buffer: Arc<B>, now: Instant) {
+        let expired = {
+            let mut live = super::lock(&self.0);
+            if let Some(entry) = live.iter_mut().find(|entry| Arc::ptr_eq(&entry.0, &buffer)) {
+                entry.2 = now;
+            }
+            drop(buffer);
+            Self::expire(&mut live, now)
+        };
+        drop(expired);
+    }
+
+    /// Takes out the buffers that no publication uses and that are too old or
+    /// over the budget, newest kept first.
+    fn expire(live: &mut Vec<(Arc<B>, u64, Instant)>, now: Instant) -> Vec<(Arc<B>, u64, Instant)> {
+        live.sort_by_key(|entry| std::cmp::Reverse(entry.2));
+        let mut kept = 0u64;
+        live.extract_if(.., |(buffer, size, at)| {
+            if Arc::strong_count(buffer) > 1 {
+                return false;
+            }
+            let total = kept.saturating_add(*size);
+            if now.saturating_duration_since(*at) >= RETAIN || total > RETAIN_BYTES {
+                return true;
+            }
+            kept = total;
+            false
+        })
+        .collect()
     }
 
     #[cfg(test)]

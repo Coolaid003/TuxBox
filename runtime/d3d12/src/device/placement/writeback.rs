@@ -30,56 +30,109 @@ unsafe extern "system" {
 pub(super) struct Parts {
     allocator: ID3D12CommandAllocator,
     list: ID3D12GraphicsCommandList,
-    buffer: ID3D12Resource,
+    buffer: Arc<ID3D12Resource>,
 }
 
-pub(super) type Spares = super::spares::Spares<Parts>;
+/// One queue's reusable readback parts.
+#[derive(Default)]
+pub(super) struct Spares {
+    /// Whole parts, when each publication has a buffer of its own.
+    parts: super::spares::Spares<Parts>,
+    /// Recordings without a buffer, when publications share them.
+    lists: super::spares::Spares<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)>,
+    live: super::spares::Live<ID3D12Resource>,
+}
+
+/// A recording has no size of its own.
+const LIST: u64 = 1;
+
+/// `TUXBOX_READBACK_SHARE=0` gives each publication in flight its own buffer.
+fn share_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| super::residency::parse(std::env::var("TUXBOX_READBACK_SHARE").ok().as_deref()))
+}
 
 pub(super) struct Readback {
     pub(super) list: ID3D12CommandList,
     parts: Parts,
     capacity: u64,
     spares: Arc<Spares>,
+    share: bool,
     size: usize,
     // One footprint offset per mip (including array slices) in the readback buffer.
     textures: Vec<(Arc<Texture>, Vec<u64>)>,
 }
 
 impl Parts {
-    fn new(device: &ID3D12Device, kind: D3D12_COMMAND_LIST_TYPE, size: u64) -> Result<Self> {
-        let desc = D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-            Width: size,
-            Height: 1,
-            DepthOrArraySize: 1,
-            MipLevels: 1,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-            ..Default::default()
-        };
-        let buffer = committed(
-            device,
-            crate::device::charges::Category::TextureReadback,
-            D3D12_HEAP_TYPE_READBACK,
-            &desc,
-            D3D12_RESOURCE_STATE_COPY_DEST,
-            None,
-        )?;
-        // SAFETY: the new allocator and command list belong to this device.
-        let allocator = unsafe { device.CreateCommandAllocator(kind)? };
-        let list = unsafe { device.CreateCommandList(0, kind, &allocator, None)? };
-        Ok(Self { allocator, list, buffer })
+    /// Recordable parts over a spare or shared buffer, or over a new one,
+    /// with the buffer's size and whether it is new.
+    fn get(
+        device: &ID3D12Device, kind: D3D12_COMMAND_LIST_TYPE, size: u64, spares: &Spares, share: bool,
+    ) -> Result<(Self, u64, bool)> {
+        let now = std::time::Instant::now();
+        if share {
+            let (allocator, list) = match spares.lists.take(LIST, now).and_then(|(parts, _)| reopen(parts)) {
+                Some(parts) => parts,
+                None => recording(device, kind)?,
+            };
+            if let Some((buffer, capacity)) = spares.live.share(size, now) {
+                return Ok((Self { allocator, list, buffer }, capacity, false));
+            }
+            let buffer = Arc::new(readback_buffer(device, size)?);
+            spares.live.add(&buffer, size, now);
+            return Ok((Self { allocator, list, buffer }, size, true));
+        }
+        if let Some((Parts { allocator, list, buffer }, capacity)) = spares.parts.take(size, now)
+            && let Some((allocator, list)) = reopen((allocator, list))
+        {
+            return Ok((Self { allocator, list, buffer }, capacity, false));
+        }
+        let buffer = Arc::new(readback_buffer(device, size)?);
+        let (allocator, list) = recording(device, kind)?;
+        Ok((Self { allocator, list, buffer }, size, true))
     }
+}
 
-    /// Reopen a spare for recording. Its last copy has completed on the GPU.
-    fn reopen(self) -> Option<Self> {
-        unsafe { self.allocator.Reset() }.ok()?;
-        unsafe { self.list.Reset(&self.allocator, None) }.ok()?;
-        Some(self)
-    }
+fn readback_buffer(device: &ID3D12Device, size: u64) -> Result<ID3D12Resource> {
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: size,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        ..Default::default()
+    };
+    committed(
+        device,
+        crate::device::charges::Category::TextureReadback,
+        D3D12_HEAP_TYPE_READBACK,
+        &desc,
+        D3D12_RESOURCE_STATE_COPY_DEST,
+        None,
+    )
+}
+
+fn recording(
+    device: &ID3D12Device, kind: D3D12_COMMAND_LIST_TYPE,
+) -> Result<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)> {
+    // SAFETY: the new allocator and command list belong to this device.
+    let allocator = unsafe { device.CreateCommandAllocator(kind)? };
+    let list = unsafe { device.CreateCommandList(0, kind, &allocator, None)? };
+    Ok((allocator, list))
+}
+
+/// Reopen a spare for recording. Its last copy has completed on the GPU.
+fn reopen(
+    (allocator, list): (ID3D12CommandAllocator, ID3D12GraphicsCommandList),
+) -> Option<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)> {
+    unsafe { allocator.Reset() }.ok()?;
+    unsafe { list.Reset(&allocator, None) }.ok()?;
+    Some((allocator, list))
 }
 
 impl Readback {
@@ -88,6 +141,19 @@ impl Readback {
         kind: D3D12_COMMAND_LIST_TYPE,
         writers: &[Arc<Texture>],
         spares: &Arc<Spares>,
+    ) -> Result<Self> {
+        Self::record_with(device, kind, writers, spares, share_enabled())
+    }
+
+    /// With `share`, the buffer may still be in use by an earlier readback
+    /// of the same queue. The caller has the queue wait for that one's
+    /// publication before it executes this list.
+    fn record_with(
+        device: &ID3D12Device,
+        kind: D3D12_COMMAND_LIST_TYPE,
+        writers: &[Arc<Texture>],
+        spares: &Arc<Spares>,
+        share: bool,
     ) -> Result<Self> {
         let mut total = 0u64;
         let mut textures = Vec::new();
@@ -107,14 +173,7 @@ impl Readback {
             .filter(|&n| n <= isize::MAX as usize)
             .ok_or(E_OUTOFMEMORY)?;
         let capacity = super::spares::rounded(total).ok_or(E_OUTOFMEMORY)?;
-        let spare = spares
-            .take(capacity, std::time::Instant::now())
-            .and_then(|(parts, capacity)| Some((parts.reopen()?, capacity)));
-        let created = spare.is_none();
-        let (parts, capacity) = match spare {
-            Some(spare) => spare,
-            None => (Parts::new(device, kind, capacity)?, capacity),
-        };
+        let (parts, capacity, created) = Parts::get(device, kind, capacity, spares, share)?;
         if super::readback_stats::enabled() {
             super::readback_stats::recorded(
                 kind,
@@ -142,7 +201,7 @@ impl Readback {
                     },
                 };
                 let mut dst = D3D12_TEXTURE_COPY_LOCATION {
-                    pResource: ManuallyDrop::new(Some(buffer.clone())),
+                    pResource: ManuallyDrop::new(Some(ID3D12Resource::clone(buffer))),
                     Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                     Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
                         PlacedFootprint: footprint,
@@ -165,6 +224,7 @@ impl Readback {
             parts,
             capacity,
             spares: spares.clone(),
+            share,
             size,
             textures,
         })
@@ -173,7 +233,14 @@ impl Readback {
     /// Keep the buffer and recording for the queue's next publication. The
     /// native fence covering this list has completed.
     pub(super) fn recycle(self) {
-        self.spares.put(self.parts, self.capacity, std::time::Instant::now());
+        let now = std::time::Instant::now();
+        if self.share {
+            let Parts { allocator, list, buffer } = self.parts;
+            self.spares.lists.put((allocator, list), LIST, now);
+            self.spares.live.done(buffer, now);
+        } else {
+            self.spares.parts.put(self.parts, self.capacity, now);
+        }
     }
 
     /// Bytes read back.

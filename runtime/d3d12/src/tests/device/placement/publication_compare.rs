@@ -24,6 +24,7 @@ struct Rig {
     transfer: Transfer,
     spares: Arc<Spares>,
     tick: u64,
+    keep: Vec<(ID3D12Resource, ID3D12CommandAllocator)>,
     pages: Pages,
     base: usize,
 }
@@ -78,6 +79,7 @@ impl Rig {
             transfer: Transfer::new(&device).unwrap(),
             spares: Arc::default(),
             tick: 0,
+            keep: Vec::new(),
             device,
             pages,
             base,
@@ -109,6 +111,55 @@ impl Rig {
         self.transfer.refresh(&self.device, &textures, tracking::arrival(), &mut Tally::new()).unwrap();
         let uploaded = lock(&texture.order).uploaded;
         unsafe { self.transfer.fence.SetEventOnCompletion(uploaded, HANDLE::default()).unwrap() };
+    }
+
+    /// Two lists that fill the image, with bytes 0x22 and 0x11.
+    fn images_to_copy(&mut self, texture: &Arc<Texture>) -> [ID3D12CommandList; 2] {
+        [0x22u8, 0x11].map(|byte| {
+            let mip = &texture.mips[0];
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: mip.bytes,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                ..Default::default()
+            };
+            let source = committed(
+                &self.device,
+                crate::device::charges::Category::TextureUpload,
+                D3D12_HEAP_TYPE_UPLOAD,
+                &desc,
+                D3D12_RESOURCE_STATE_GENERIC_READ,
+                None,
+            )
+            .unwrap();
+            let mut mapped = core::ptr::null_mut();
+            let (allocator, list) = recording(&self.device, D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+            unsafe {
+                source.Map(0, None, Some(&mut mapped)).unwrap();
+                core::ptr::write_bytes(mapped.cast::<u8>(), byte, mip.bytes as usize);
+                source.Unmap(0, None);
+                let mut from = D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: ManuallyDrop::new(Some(source.clone())),
+                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: mip.footprint },
+                };
+                let mut to = D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: ManuallyDrop::new(Some(texture.native.clone())),
+                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                };
+                list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+                ManuallyDrop::drop(&mut from.pResource);
+                ManuallyDrop::drop(&mut to.pResource);
+                list.Close().unwrap();
+            }
+            self.keep.push((source, allocator));
+            list.cast().unwrap()
+        })
     }
 
     fn read_back(&mut self, texture: &Arc<Texture>) -> Readback {
@@ -429,4 +480,89 @@ fn a_page_under_the_titles_own_watch_keeps_the_native_write() {
         unsafe { VirtualFree(base, 0, MEM_RELEASE).unwrap() };
     }
     TEST_EXPORTS.set(None);
+}
+
+/// Batches submitted while the worker lags copy through one buffer. The queue
+/// waits for each publication before the next copy, as `submit` has it wait,
+/// so each publication still stores the texels its own batch left.
+#[test]
+fn publications_in_flight_share_one_buffer() {
+    for share in [true, false] {
+        let Some(mut rig) = Rig::new(false) else { return };
+        let texture = rig.texture(&holed());
+        rig.title_writes(&texture, 13);
+        rig.upload(&texture);
+        let failed = Arc::new(AtomicI32::new(0));
+        let access = QueueAccess::default();
+        let device = rig.device.clone();
+        let worker = access.worker(&device, &failed).unwrap();
+        let fence = || unsafe { device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
+        // Holds the first batch, and so everything behind it.
+        let (label, reader) = (fence(), fence());
+        unsafe { rig.queue.Wait(&label, 1).unwrap() };
+        let clear = rig.images_to_copy(&texture);
+        let mut buffers = Vec::new();
+        for tick in 1..=5u64 {
+            let readback =
+                Readback::record_with(&device, D3D12_COMMAND_LIST_TYPE_DIRECT, &[texture.clone()], &worker.spares, share)
+                    .unwrap();
+            buffers.push(readback.parts.buffer.as_raw().addr());
+            unsafe {
+                rig.queue.ExecuteCommandLists(&[Some(clear[tick as usize % 2].clone())]);
+                rig.queue.ExecuteCommandLists(&[Some(readback.list.clone())]);
+                rig.queue.Signal(&reader, tick).unwrap();
+            }
+            worker.enqueue(readback, &reader, tick).unwrap();
+            unsafe { rig.queue.Wait(&worker.published, tick).unwrap() };
+        }
+        buffers.sort_unstable();
+        buffers.dedup();
+        assert_eq!(buffers.len(), if share { 1 } else { 5 });
+        // Let the first through. Title memory ends as the last batch left it.
+        unsafe {
+            label.Signal(1).unwrap();
+            worker.published.SetEventOnCompletion(5, HANDLE::default()).unwrap();
+        }
+        assert_eq!(failed.load(std::sync::atomic::Ordering::Acquire), 0);
+        for (x, y) in [(0, 0), (77, 41), (129, 89)] {
+            let at = texture.plane.as_ref().unwrap().element_offset(0, x, y).unwrap() as usize;
+            assert_eq!(rig.title(&texture)[at..at + 8], [0x11u8; 8], "({x}, {y})");
+        }
+    }
+}
+
+/// Every publication through a shared buffer sees its own copy: the second
+/// and third of three are read by the worker while later ones are queued.
+#[test]
+fn a_shared_buffer_holds_the_batch_that_is_published() {
+    let Some(mut rig) = Rig::new(false) else { return };
+    let texture = rig.texture(&whole());
+    rig.title_writes(&texture, 14);
+    rig.upload(&texture);
+    let device = rig.device.clone();
+    let fence = || unsafe { device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
+    let (reader, published) = (fence(), fence());
+    let lists = rig.images_to_copy(&texture);
+    let mut readbacks = Vec::new();
+    for tick in 1..=4u64 {
+        let readback = Readback::record_with(
+            &rig.device, D3D12_COMMAND_LIST_TYPE_DIRECT, &[texture.clone()], &rig.spares, true).unwrap();
+        unsafe {
+            rig.queue.ExecuteCommandLists(&[Some(lists[tick as usize % 2].clone())]);
+            rig.queue.ExecuteCommandLists(&[Some(readback.list.clone())]);
+            rig.queue.Signal(&reader, tick).unwrap();
+            rig.queue.Wait(&published, tick).unwrap();
+        }
+        readbacks.push(readback);
+    }
+    for (readback, tick) in readbacks.into_iter().zip(1u64..) {
+        unsafe { reader.SetEventOnCompletion(tick, HANDLE::default()).unwrap() };
+        // The worker is slow, and the GPU must not have moved on meanwhile.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        readback.complete().unwrap();
+        readback.recycle();
+        assert_eq!(rig.title(&texture)[..8], [if tick % 2 == 1 { 0x11u8 } else { 0x22 }; 8], "publication {tick}");
+        unsafe { published.Signal(tick).unwrap() };
+    }
+    assert_eq!(rig.spares.live.sizes().len(), 1);
 }

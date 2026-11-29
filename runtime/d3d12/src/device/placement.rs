@@ -903,6 +903,8 @@ pub(crate) unsafe fn submit(
         }
         // A guest fence signaled after this operation must include the CPU
         // publication. The submitting CPU thread remains free to signal fences.
+        // The next readback of this queue may copy into the same buffer, which
+        // this wait keeps until the worker has published from it.
         if let Err(error) = unsafe { queue.Wait(&worker.published, tick) } {
             transfer.failed = Some(error.code());
             return Err(error);

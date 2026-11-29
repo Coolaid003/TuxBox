@@ -51,3 +51,30 @@ fn sizes_are_rounded_to_an_eighth_of_their_power_of_two() {
     assert_eq!(rounded(925 * MIB), Some(1024 * MIB));
     assert_eq!(rounded(u64::MAX), None);
 }
+
+#[test]
+fn a_buffer_in_use_is_shared_and_idle_ones_are_released() {
+    let live = Live::default();
+    let start = Instant::now();
+    assert!(live.share(128 * MIB, start).is_none());
+    let first = Arc::new("large");
+    live.add(&first, 128 * MIB, start);
+    let (second, size) = live.share(125 * MIB, start).unwrap();
+    assert!(Arc::ptr_eq(&first, &second) && size == 128 * MIB);
+    assert!(live.share(MIB, start).is_none(), "a small publication does not hold on to a large buffer");
+    live.done(first, start);
+    assert_eq!(live.sizes(), [128 * MIB]);
+    // Still used by the second publication, however old.
+    assert!(live.share(MIB, start + RETAIN * 2).is_none());
+    assert_eq!(live.sizes(), [128 * MIB]);
+    live.done(second, start + RETAIN * 2);
+    assert_eq!(live.sizes(), [128 * MIB]);
+    assert!(live.share(MIB, start + RETAIN * 3).is_none());
+    assert!(live.sizes().is_empty(), "an idle buffer expires");
+    for (name, size) in [("a", RETAIN_BYTES), ("b", RETAIN_BYTES / 2)] {
+        let buffer = Arc::new(name);
+        live.add(&buffer, size, start);
+        live.done(buffer, start);
+    }
+    assert!(live.sizes().iter().sum::<u64>() <= RETAIN_BYTES, "idle buffers stay within the budget");
+}
