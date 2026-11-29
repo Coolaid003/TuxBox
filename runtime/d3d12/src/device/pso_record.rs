@@ -19,7 +19,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::Win32::Graphics::Direct3D12::{D3D12_PIPELINE_STATE_STREAM_DESC, D3D12_SHADER_BYTECODE};
-use windows::core::Interface;
 
 /// Pipelines kept per run. A title can create tens of thousands; the recorded
 /// set only needs to cover the ones a launch waits for.
@@ -143,9 +142,10 @@ fn fingerprint(stream: &[u8], stages: &[(usize, usize, &[u8])]) -> Option<String
     Some(digest[..16].to_owned())
 }
 
-/// Remember a created root signature's serialized bytes, so a compute pipeline
-/// recorded later can name them. `CreateRootSignature` already has the bytes.
-pub(super) fn note_root_signature(native: &windows::Win32::Graphics::Direct3D12::ID3D12RootSignature, bytes: &[u8]) {
+/// Keep a created root signature's serialized bytes on disk, so a record can
+/// name them by digest. A compute record carries its root inline; a raster
+/// record points at `roots/<digest>.bin` instead of copying it per pipeline.
+pub(super) fn note_root_signature(bytes: &[u8]) {
     let Some(directory) = directory() else { return };
     let Some(digest) = super::shader_cache::source_digest(bytes) else { return };
     let folder = directory.join("roots");
@@ -155,22 +155,7 @@ pub(super) fn note_root_signature(native: &windows::Win32::Graphics::Direct3D12:
     if std::fs::create_dir_all(&folder).is_err() {
         return;
     }
-    if std::fs::write(folder.join(format!("{digest}.bin")), bytes).is_err() {
-        return;
-    }
-    let key = native.as_raw() as usize;
-    ROOTS.lock().unwrap_or_else(|e| e.into_inner()).push((key, digest));
-}
-
-static ROOTS: std::sync::Mutex<Vec<(usize, String)>> = std::sync::Mutex::new(Vec::new());
-
-fn root_digest(native: Option<&windows::Win32::Graphics::Direct3D12::ID3D12RootSignature>) -> Option<String> {
-    let key = native?.as_raw() as usize;
-    ROOTS.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .find(|(at, _)| *at == key)
-        .map(|(_, digest)| digest.clone())
+    let _ = std::fs::write(folder.join(format!("{digest}.bin")), bytes);
 }
 
 /// Record one compute pipeline as the title asked for it: its own bytecode and

@@ -184,8 +184,7 @@ pub(super) fn sampler_root(
         let blob = blob.ok_or(E_POINTER)?;
         let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
         let native = device.CreateRootSignature(node, bytes)?;
-        super::pso_record::note_root_signature(&native, bytes);
-        super::pso_record::note_root_signature(&native, bytes);
+        super::pso_record::note_root_signature(bytes);
         Ok(Some((native, RootSource::new(bytes))))
     }
 }
@@ -605,7 +604,7 @@ fn reflected_root(
         let bytes =
             std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
         let native = device.CreateRootSignature(node, bytes)?;
-        super::pso_record::note_root_signature(&native, bytes);
+        super::pso_record::note_root_signature(bytes);
         Ok(TableLayout::Reflected(Arc::new(ComputeTable {
             native,
             original: original.clone(),
@@ -868,7 +867,7 @@ fn append_ranges_and_map(
         let blob = blob.ok_or(E_POINTER)?;
         let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
         let native = device.CreateRootSignature(node, bytes)?;
-        super::pso_record::note_root_signature(&native, bytes);
+        super::pso_record::note_root_signature(bytes);
         Ok(TableLayout::Reflected(Arc::new(ComputeTable {
             native,
             original: original.clone(),
