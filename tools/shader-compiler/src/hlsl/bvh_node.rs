@@ -109,9 +109,16 @@ uint4 tb_bvh_intersect(ByteAddressBuffer nodes, uint base, uint flags, uint mode
     uint type = pointer & 7u;
     uint address = (base << 8) + (((pointer >> 3) | (pointerHigh << 29)) << 6);
     uint node[32];
-    uint words = type == 5u ? 32u : 16u;
-    [loop] for (uint i = 0; i < 32; ++i)
-        node[i] = i < words ? nodes.Load(address + 4u * i) : 0u;
+    // Filled at constant indices only, so that the array becomes plain values:
+    // a program holds one inlined copy of this per test, and their arrays all
+    // count towards its scratch.
+    [unroll] for (uint i = 0; i < 4; ++i) {
+        uint4 low = nodes.Load4(address + 16u * i);
+        uint4 high = 0u;
+        if (type == 5u) high = nodes.Load4(address + 64u + 16u * i);
+        node[4 * i] = low.x; node[4 * i + 1] = low.y; node[4 * i + 2] = low.z; node[4 * i + 3] = low.w;
+        node[16 + 4 * i] = high.x; node[17 + 4 * i] = high.y; node[18 + 4 * i] = high.z; node[19 + 4 * i] = high.w;
+    }
     if (type == 4u || type == 5u)
         return tb_bvh_boxes(node, type == 4u, origin, inverse, extent, (flags >> 31) != 0u);
     if (type > 1u)
