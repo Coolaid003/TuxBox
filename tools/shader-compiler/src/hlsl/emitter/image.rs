@@ -411,8 +411,11 @@ impl<'a> Emitter<'a> {
             Some(Res::HeapTexture(src, dim)) => {
                 let (src, dim) = (*src, *dim);
                 let view = match dim {
+                    0 => HeapView::Tex1D,
                     1 => HeapView::Tex2D,
+                    2 => HeapView::Tex3D,
                     3 => HeapView::TexCube,
+                    4 => HeapView::Tex1DArray,
                     _ => HeapView::Tex2DArray,
                 };
                 (self.bind_heap(view, src), dim)
@@ -425,16 +428,27 @@ impl<'a> Emitter<'a> {
             _ => return Err("unresolved image".into()),
         };
         if ins.mnemonic == "image_get_resinfo" {
-            if dim != 1 || a16 || d16 || ins.aux.mask & 4 != 0 {
+            // Width, height or element count, depth and mip count by dimension.
+            // dmask bits are 1, 2, 4 and 8. A bit the view has no field for stays refused.
+            let (names, allowed): (&[(u32, &str)], u32) = match dim {
+                0 => (&[(1, "w")], 0b1001),
+                1 | 3 => (&[(1, "w"), (2, "h")], 0b1011),
+                4 => (&[(1, "w"), (2, "e")], 0b1011),
+                2 | 5 => (&[(1, "w"), (2, "h"), (4, "d")], 0b1111),
+                _ => (&[], 0),
+            };
+            if names.is_empty() || a16 || d16 || u32::from(ins.aux.mask) & !allowed != 0 {
                 return Err("image_get_resinfo supports 2D width, height and mip count".into());
             }
             let t = self.tmp;
             self.tmp += 1;
             let Opnd::Vgpr(vd) = ins.dst[0] else { return Err("bad resinfo destination".into()) };
-            self.line(&format!("uint w{t}, h{t}, levels{t}; {tex}.GetDimensions({}, w{t}, h{t}, levels{t});", r(&ins.src[0])?));
+            let outs: Vec<String> = names.iter().map(|(_, n)| format!("{n}{t}")).collect();
+            self.line(&format!("uint {}, levels{t}; {tex}.GetDimensions({}, {}, levels{t});",
+                outs.join(", "), r(&ins.src[0])?, outs.join(", ")));
             let mut dst = vd;
-            for (bit, field) in [(1,"w"), (2,"h"), (8,"levels")] {
-                if ins.aux.mask & bit != 0 {
+            for (bit, field) in names.iter().map(|(b, n)| (*b, *n)).chain([(8, "levels")]) {
+                if u32::from(ins.aux.mask) & bit != 0 {
                     self.wv(&Opnd::Vgpr(dst), &format!("{field}{t}"))?;
                     dst = dst.wrapping_add(1);
                 }

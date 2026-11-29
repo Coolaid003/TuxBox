@@ -73,6 +73,13 @@ const CASES: &[Case] = &[
     // image_get_resinfo v[12:14], v4 dmask:0xb: width, height and level count of a level.
     ("resinfo", "float", "v12 v13 v14", "0x8 0x8 0x2", words!(set(0, 0), [0xf038_0b08, 0x0002_0c04])),
     ("resinfo-level-1", "float", "v12 v13 v14", "0x4 0x4 0x2", words!(set(0, 1), [0xf038_0b08, 0x0002_0c04])),
+    // The same query on the other views. Sizes are the image the GPU check creates:
+    // 1D is 8 wide, 3D is 8x8x4, a cube is 8 square, and both arrays have 4 elements.
+    ("resinfo-1d", "resinfo1", "v12", "0x8", words!(set(0, 0), [0xf038_1100, 0x0002_0c04])),
+    ("resinfo-3d", "resinfo3", "v12 v13 v14 v15", "0x8 0x8 0x4 0x2", words!(set(0, 0), [0xf038_1f10, 0x0002_0c04])),
+    ("resinfo-cube", "resinfocube", "v12 v13", "0x8 0x8", words!(set(0, 0), [0xf038_1318, 0x0002_0c04])),
+    ("resinfo-1d-array", "resinfo1a", "v12 v13", "0x8 0x4", words!(set(0, 0), [0xf038_1320, 0x0002_0c04])),
+    ("resinfo-2d-array", "resinfo2a", "v12 v13 v14 v15", "0x8 0x8 0x4 0x2", words!(set(0, 0), [0xf038_1f28, 0x0002_0c04])),
     // image_sample_c_lz v12, v[4:6]: the reference comes first. The sampler passes
     // where the reference is at most the texel, which holds 42.
     ("sample-c-lz-pass", "compare", "v12", "0x3f800000",

@@ -75,7 +75,8 @@ guest = replace(guest, "D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE
         throw std::runtime_error("missing image kind for " + name);
     // `uint` is a writable R32_UINT image; `float` and `compare` are read through a sampler.
     const bool writable = image_kind == "uint", compared = image_kind == "compare";
-    if (!writable && !compared && image_kind != "float")
+    const bool size_query = image_kind.rfind("resinfo", 0) == 0;
+    if (!writable && !compared && image_kind != "float" && !size_query)
         throw std::runtime_error("invalid image kind " + image_kind);
     D3D12_DESCRIPTOR_RANGE range[]{{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0},
         {writable ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV : D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, 1}};
@@ -88,12 +89,44 @@ guest = replace(guest, "    D3D12_ROOT_SIGNATURE_DESC description{1, &table, 0, 
     D3D12_ROOT_SIGNATURE_DESC description{2, parameters, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};""")
 guest = replace(guest, "D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1,", "D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2,")
 guest = replace(guest, "    D3D12_COMMAND_QUEUE_DESC qd{};", """    // An 8 by 8 image. The sampled ones have a second level of 4 by 4.
+    // Size queries use the view named by the kind: 1D, 3D (depth 4), cube, or an array of 4.
     const UINT16 levels = writable ? 1 : 2;
     const UINT channels = (writable || compared) ? 1 : 4;
     D3D12_RESOURCE_DESC image_desc{};
     image_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     image_desc.Width = image_desc.Height = 8;
     image_desc.DepthOrArraySize = 1;
+    D3D12_SHADER_RESOURCE_VIEW_DESC image_view{};
+    image_view.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    image_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    image_view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    image_view.Texture2D.MipLevels = levels;
+    if (image_kind == "resinfo1" || image_kind == "resinfo1a") {
+        image_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE1D;
+        image_desc.Height = 1;
+        image_view.ViewDimension = image_kind == "resinfo1a" ? D3D12_SRV_DIMENSION_TEXTURE1DARRAY : D3D12_SRV_DIMENSION_TEXTURE1D;
+        if (image_kind == "resinfo1a") {
+            image_desc.DepthOrArraySize = 4;
+            image_view.Texture1DArray.MipLevels = levels;
+            image_view.Texture1DArray.ArraySize = 4;
+        } else {
+            image_view.Texture1D.MipLevels = levels;
+        }
+    } else if (image_kind == "resinfo3") {
+        image_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+        image_desc.DepthOrArraySize = 4;
+        image_view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+        image_view.Texture3D.MipLevels = levels;
+    } else if (image_kind == "resinfocube") {
+        image_desc.DepthOrArraySize = 6;
+        image_view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+        image_view.TextureCube.MipLevels = levels;
+    } else if (image_kind == "resinfo2a") {
+        image_desc.DepthOrArraySize = 4;
+        image_view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+        image_view.Texture2DArray.MipLevels = levels;
+        image_view.Texture2DArray.ArraySize = 4;
+    }
     image_desc.MipLevels = levels;
     image_desc.Format = writable ? DXGI_FORMAT_R32_UINT : compared ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT;
     image_desc.SampleDesc = {1, 0};
@@ -130,6 +163,8 @@ guest = replace(guest, "    D3D12_COMMAND_QUEUE_DESC qd{};", """    // An 8 by 8
     image_handle.ptr += device->GetDescriptorHandleIncrementSize(hd.Type);
     if (writable)
         device->CreateUnorderedAccessView(image.Get(), nullptr, nullptr, image_handle);
+    else if (size_query)
+        device->CreateShaderResourceView(image.Get(), &image_view, image_handle);
     else
         device->CreateShaderResourceView(image.Get(), nullptr, image_handle);
     // The nearest texel, so every result is one stored value.
@@ -145,16 +180,18 @@ guest = replace(guest, "    D3D12_COMMAND_QUEUE_DESC qd{};", """    // An 8 by 8
     D3D12_COMMAND_QUEUE_DESC qd{};""")
 guest = replace(guest, "    transition(list.Get(), out.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);",
                 """    transition(list.Get(), out.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    for (UINT level = 0; level < levels; ++level) {
-        D3D12_TEXTURE_COPY_LOCATION from{}, to{};
-        from.pResource = image_seed.Get();
-        from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-        from.PlacedFootprint = footprints[level];
-        to.pResource = image.Get();
-        to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        to.SubresourceIndex = level;
-        list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-    }
+    // A size query never reads a texel. The other programs do, one subresource per level.
+    if (!size_query)
+        for (UINT level = 0; level < levels; ++level) {
+            D3D12_TEXTURE_COPY_LOCATION from{}, to{};
+            from.pResource = image_seed.Get();
+            from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            from.PlacedFootprint = footprints[level];
+            to.pResource = image.Get();
+            to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            to.SubresourceIndex = level;
+            list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        }
     transition(list.Get(), image.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
                writable ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);""")
 guest = replace(guest, "    ID3D12DescriptorHeap *heaps[] = {heap.Get()};\n    list->SetDescriptorHeaps(1, heaps);",

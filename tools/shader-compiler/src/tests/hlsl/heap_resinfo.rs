@@ -1,9 +1,10 @@
-//! Compute-heap `image_get_resinfo` on a 2D texture.
+//! Compute-heap `image_get_resinfo`.
 //!
 //! The captured form is `s_lshl_b32` by 5, `s_load_dwordx8` from the class-5
-//! heap base, then `image_get_resinfo` dim 1, dmask 3, no A16/D16. That query
-//! is `Texture2D.GetDimensions`. Other dimensions, a depth component, and
-//! 16-bit address or data stay refused.
+//! heap base, then `image_get_resinfo`. That query is `GetDimensions` on the
+//! view the dimension names: 1D, 2D, 3D, cube, 1D array and 2D array. A
+//! dmask bit the dimension has no field for, and 16-bit address or data,
+//! stay refused.
 
 use super::Emitter;
 use crate::rdna2::disassemble;
@@ -97,14 +98,52 @@ fn compute_heap_2d_resinfo_is_get_dimensions() {
 }
 
 #[test]
+fn compute_heap_3d_resinfo_is_get_dimensions() {
+    // image_get_resinfo v[1:3], v19, s[8:15], s[0:3] dmask:7 dim:3D unorm
+    let hlsl = lower(&resinfo_words(0xf038_1710, 0x0002_0113)).unwrap();
+    assert!(hlsl.contains("Texture3D<float4> tb_heap_t3_8;"), "{hlsl}");
+    assert!(hlsl.contains("tb_heap_t3_8.GetDimensions(v19, "), "{hlsl}");
+    assert!(hlsl.contains("if (exec_lo & 1u) v1 = w"), "{hlsl}");
+    assert!(hlsl.contains("if (exec_lo & 1u) v3 = d"), "{hlsl}");
+}
+
+#[test]
+fn compute_heap_cube_resinfo_reports_width_and_height() {
+    // image_get_resinfo v[1:2], v19, s[8:15], s[0:3] dmask:3 dim:Cube unorm
+    let hlsl = lower(&resinfo_words(0xf038_1318, 0x0002_0113)).unwrap();
+    assert!(hlsl.contains("TextureCube<float4> tb_heap_tc_8;"), "{hlsl}");
+    assert!(hlsl.contains("tb_heap_tc_8.GetDimensions(v19, "), "{hlsl}");
+    assert!(hlsl.contains("if (exec_lo & 1u) v1 = w"), "{hlsl}");
+    assert!(hlsl.contains("if (exec_lo & 1u) v2 = h"), "{hlsl}");
+    assert!(!hlsl.contains("= d"), "{hlsl}");
+}
+
+#[test]
+fn compute_heap_1d_and_array_resinfo_use_each_views_own_fields() {
+    // dim:1D dmask:1
+    let one = lower(&resinfo_words(0xf038_1100, 0x0002_0113)).unwrap();
+    assert!(one.contains("Texture1D<float4> tb_heap_t1_8;"), "{one}");
+    assert!(one.contains("uint w"), "{one}");
+    // dim:1D-array dmask:3 reports width and element count.
+    let array_1d = lower(&resinfo_words(0xf038_1320, 0x0002_0113)).unwrap();
+    assert!(array_1d.contains("Texture1DArray<float4> tb_heap_t1a_8;"), "{array_1d}");
+    assert!(array_1d.contains("if (exec_lo & 1u) v2 = e"), "{array_1d}");
+    // dim:2D-array dmask:15 adds the element count and the mip count.
+    let array_2d = lower(&resinfo_words(0xf038_1f28, 0x0002_0113)).unwrap();
+    assert!(array_2d.contains("Texture2DArray<float4> tb_heap_t2a_8;"), "{array_2d}");
+    assert!(array_2d.contains("if (exec_lo & 1u) v3 = d"), "{array_2d}");
+    assert!(array_2d.contains("if (exec_lo & 1u) v4 = levels"), "{array_2d}");
+}
+
+#[test]
 fn other_resinfo_shapes_stay_refused() {
-    // dim:3D
-    let dim3 = lower(&resinfo_words(0xf038_1310, 0x0002_0113)).unwrap_err();
+    // dim:1D asks for a height the view does not have.
+    let tall_1d = lower(&resinfo_words(0xf038_1300, 0x0002_0113)).unwrap_err();
     assert!(
-        dim3.contains("unsupported direct heap texture operation image_get_resinfo dim 2"),
-        "{dim3}"
+        tall_1d.contains("image_get_resinfo supports 2D width, height and mip count"),
+        "{tall_1d}"
     );
-    // dmask bit 2 asks for depth.
+    // dmask bit 2 asks for depth of a 2D view.
     let depth = lower(&resinfo_words(0xf038_1708, 0x0002_0113)).unwrap_err();
     assert!(
         depth.contains("image_get_resinfo supports 2D width, height and mip count"),
