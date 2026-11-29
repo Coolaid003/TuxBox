@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from project_tuxbox.runtime_shaders import ShaderRefused
-from project_tuxbox.scarlett_prep import announce_programs, prepare_scarlett
+from project_tuxbox.scarlett_prep import PREP_MANIFEST, announce_programs, prepare_scarlett
 
 
 class ScarlettPreparation(unittest.TestCase):
@@ -193,3 +193,63 @@ class BoundedPreparation(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"unexpected error"):
                 list(bounded_results(pool,fail,source(),2))
         self.assertEqual(len(seen),4)
+
+    def test_prep_manifest_skips_unchanged_and_orders_largest_first(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe = root / "game_scarlett_master.exe"
+            exe.touch()
+            exe.with_name("d3d12_xs.dll").touch()
+            requests = root / "requests"
+            requests.mkdir()
+            cache = root / "cache"
+            cache.mkdir()
+            small = requests / ("1" * 64 + ".dxbc")
+            large = requests / ("2" * 64 + ".dxbc")
+            refused = requests / ("3" * 64 + ".dxbc")
+            small.write_bytes(b"s" * 16)
+            large.write_bytes(b"l" * 128)
+            refused.write_bytes(b"u" * 64)
+
+            seen_order = []
+
+            def compile_one(source, key, *args, **kwargs):
+                seen_order.append(source.name)
+                if source == refused:
+                    (cache / f"{key}.unsupported").write_text(key)
+                    (cache / f"{key}.reason").write_text("xshader failed (65): test refusal")
+                    raise ShaderRefused("xshader failed (65): test refusal", cached=False)
+                (cache / f"{key}.cso").write_bytes(b"dxil-" + source.name.encode())
+                (cache / f"{key}.sha256").write_text("0" * 64)
+                return True
+
+            host = SimpleNamespace(env={"WINEPREFIX": str(root), "TUXBOX_PERSISTENT_DXC": "0",
+                                        "TUXBOX_SHADER_PREP_JOBS": "1"})
+            with patch("project_tuxbox.scarlett_prep.scarlett_requests", return_value=requests), \
+                    patch("project_tuxbox.scarlett_prep.snapshot_compiler_cache", return_value=(("x", "d", "v"), cache)), \
+                    patch("project_tuxbox.scarlett_prep.desktop_progress", return_value=nullcontext(None)), \
+                    patch("project_tuxbox.scarlett_prep.optimise_slow_shaders"), \
+                    patch("project_tuxbox.scarlett_prep.compile_request", side_effect=compile_one) as mock_compile, \
+                    redirect_stderr(io.StringIO()):
+                self.assertTrue(prepare_scarlett(exe, host))
+                self.assertEqual(seen_order, [large.name, refused.name, small.name])
+                self.assertEqual(mock_compile.call_count, 3)
+                self.assertTrue((cache / PREP_MANIFEST).is_file())
+
+                # Second launch with unchanged files skips all three via the manifest.
+                mock_compile.reset_mock()
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    self.assertTrue(prepare_scarlett(exe, host))
+                self.assertEqual(mock_compile.call_count, 0)
+                self.assertIn("0 compiled, 2 cached, 1 unsupported, 0 failed", stderr.getvalue())
+
+                # Changing a request invalidates only that entry; VERIFY=1 re-checks all.
+                small.write_bytes(b"s" * 20)
+                self.assertTrue(prepare_scarlett(exe, host))
+                self.assertEqual(mock_compile.call_count, 1)
+
+                mock_compile.reset_mock()
+                verify_host = SimpleNamespace(env={**host.env, "TUXBOX_SHADER_PREP_VERIFY": "1"})
+                self.assertTrue(prepare_scarlett(exe, verify_host))
+                self.assertEqual(mock_compile.call_count, 3)

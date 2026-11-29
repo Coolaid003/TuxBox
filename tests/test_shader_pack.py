@@ -108,16 +108,27 @@ class ShaderPrograms(unittest.TestCase):
 
 class ScarlettPreparationOptions(unittest.TestCase):
     def test_prep_jobs_defaults_and_bounds(self):
-        with patch("os.sched_getaffinity", return_value=set(range(16)), create=True):
+        plenty = patch("project_tuxbox.scarlett_prep._available_memory", return_value=64 << 30)
+        with plenty, patch("os.sched_getaffinity", return_value=set(range(16)), create=True):
             self.assertEqual(prep_jobs({}), 16)
             self.assertEqual(prep_jobs({"TUXBOX_SHADER_PREP_JOBS": "24"}), 24)
             with redirect_stderr(io.StringIO()):
                 self.assertEqual(prep_jobs({"TUXBOX_SHADER_PREP_JOBS": "0"}), 16)
                 self.assertEqual(prep_jobs({"TUXBOX_SHADER_PREP_JOBS": "many"}), 16)
-        with patch("os.sched_getaffinity", return_value={0, 1}, create=True):
+        with plenty, patch("os.sched_getaffinity", return_value={0, 1}, create=True):
             self.assertEqual(prep_jobs({}), 2)
-        with patch("os.sched_getaffinity", return_value=set(range(64)), create=True):
+        with plenty, patch("os.sched_getaffinity", return_value=set(range(64)), create=True):
             self.assertEqual(prep_jobs({}), 32)
+
+    def test_prep_jobs_caps_default_by_available_memory(self):
+        with patch("os.sched_getaffinity", return_value=set(range(16)), create=True):
+            # 1.5 GiB per job: 9 GiB available allows 6; tiny memory still keeps 1.
+            with patch("project_tuxbox.scarlett_prep._available_memory", return_value=9 << 30):
+                self.assertEqual(prep_jobs({}), 6)
+            with patch("project_tuxbox.scarlett_prep._available_memory", return_value=1 << 30):
+                self.assertEqual(prep_jobs({}), 1)
+            with patch("project_tuxbox.scarlett_prep._available_memory", return_value=None):
+                self.assertEqual(prep_jobs({}), 16)
 
     def _prepare(self, env):
         with TemporaryDirectory() as tmp:
