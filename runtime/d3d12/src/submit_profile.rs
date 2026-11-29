@@ -545,14 +545,30 @@ fn now() -> u64 {
 /// A running measurement; `None` while profiling is off.
 pub(crate) struct Timer(Option<u64>);
 
+/// Whether stages are timed: for this profile, or for the frame log's columns
+/// (`diagnostics::frame_breakdown`).
+fn timing() -> bool {
+    enabled() || crate::diagnostics::frame_breakdown::enabled()
+}
+
+/// A finished stage, to this profile and the frame log as each is on.
+fn finished(queue: i32, stage: Stage, ns: u64) {
+    if enabled() {
+        PROFILE.record(queue, stage, ns);
+    }
+    if crate::diagnostics::frame_breakdown::enabled() {
+        crate::diagnostics::frame_breakdown::submit_stage(stage, ns);
+    }
+}
+
 pub(crate) fn start() -> Timer {
-    Timer(enabled().then(now))
+    Timer(timing().then(now))
 }
 
 impl Timer {
     pub(crate) fn stop(self, queue: i32, stage: Stage) {
         if let Some(begin) = self.0 {
-            PROFILE.record(queue, stage, now().saturating_sub(begin));
+            finished(queue, stage, now().saturating_sub(begin));
         }
     }
 }
@@ -567,18 +583,23 @@ pub(crate) fn time<T>(queue: i32, stage: Stage, work: impl FnOnce() -> T) -> T {
 
 /// Starts a batch timer and records the gap since the queue's last batch.
 pub(crate) fn batch_start(queue: i32, lists: u32) -> Timer {
-    if !enabled() {
+    if !timing() {
         return Timer(None);
     }
     let begin = now();
-    PROFILE.batch_start(queue, lists, begin);
+    if enabled() {
+        PROFILE.batch_start(queue, lists, begin);
+    }
     Timer(Some(begin))
 }
 
 pub(crate) fn batch_end(queue: i32, timer: Timer) {
     let Some(begin) = timer.0 else { return };
     let end = now();
-    PROFILE.record(queue, Stage::Batch, end.saturating_sub(begin));
+    finished(queue, Stage::Batch, end.saturating_sub(begin));
+    if !enabled() {
+        return;
+    }
     PROFILE.batch_end(queue, end);
     for line in PROFILE.take_window(end).into_iter().flatten() {
         crate::diagnostics::log(&line);

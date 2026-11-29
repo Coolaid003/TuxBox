@@ -15,6 +15,7 @@ pub(super) unsafe extern "system" fn create_pipeline(
     iid: *const GUID,
     out: Out,
 ) -> HRESULT {
+    let started = std::time::Instant::now();
     // The progress panel counts one pipeline per call from the title.
     let building = crate::progress::building();
     crate::failures::begin();
@@ -28,7 +29,7 @@ pub(super) unsafe extern "system" fn create_pipeline(
     let status = unsafe { create_pipeline_inner(this, desc, extension_count, _extensions, iid, out) };
     building.finish(status.is_ok());
     // SAFETY: the guest shaders noted above stay readable for this whole call.
-    unsafe { super::record_pipeline("slot60", status) };
+    unsafe { super::record_pipeline("slot60", status, started) };
     status
 }
 

@@ -71,7 +71,8 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_OVERLAY` | off | `1` shows the [performance panel](USAGE.md#performance-overlay) (`run --overlay`) |
 | `TUXBOX_OVERLAY_POS` | `tl` | `tl`, `tr`, `bl` or `br` |
 | `TUXBOX_OVERLAY_LANG` | `en` | Language for the progress and performance panels (`en` or `es`) |
-| `TUXBOX_FRAME_LOG` | off | File to write each frame's time to, as CSV; the game must be able to write it |
+| `TUXBOX_FRAME_LOG` | off | File to write each frame's time to, as CSV; the game must be able to write it. Each row also adds up where the frame went: time the title's threads spent submitting work (and of that, the submission lock, placed-texture refresh and host submit), in queue signal and wait calls, creating pipelines, and waiting to present, plus how long GPU queues were held at title memory waits that ended in the frame and how many were released by the timeout. Submission and pipeline time is also given for the thread that presents alone, since other threads' work overlaps the frame. `python tools/frame_report.py <file>` summarises it |
+| `TUXBOX_HITCH_MS` | `250` | With `TUXBOX_FRAME_LOG` and `TUXBOX_LOG`, frames at least this long are logged with their largest parts, the longest pipeline creation and the longest memory wait |
 | `TUXBOX_ASYNC_PRESENT` | off | `1` calls the swap chain's `Present` on a thread of its own, so a vsync wait no longer holds up the title's other submissions on its queue. At most one frame waits to be shown; a failed present is returned by the next PresentX, and DXGI status codes such as occlusion are not returned |
 | `TUXBOX_KEEP_TITLE_WATCHDOG` | off | `1` leaves ProjectScarlett's hang watchdog running while TuxBox holds a title thread |
 | `TUXBOX_KEYBOARD_GAMEPAD` | on | `0` leaves only physical XInput controllers |
