@@ -17,6 +17,7 @@ The words and the expected decode both come from LLVM, which anyone can run:
 import argparse
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -72,8 +73,7 @@ def case_files():
 
 
 def tool(name):
-    found = subprocess.run(["sh", "-c", f"command -v {name}"], capture_output=True, text=True)
-    if found.returncode != 0:
+    if shutil.which(name) is None:
         raise ValueError(f"{name} is not on PATH; install LLVM to regenerate the corpus")
     return name
 
