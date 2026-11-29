@@ -670,16 +670,16 @@ fn translate_outputs_once_impl(
     let register_wave_size = em.packed.as_ref().and_then(|plan| plan.register_wave_size);
     em.straight_pixel_quad =
         (ex.stage == Stage::Pixel && !em.pixel_heap).then(|| pixel_quad::straight_prefix(&em.insns)).flatten();
-    // A prefix the straight-prefix proof rejects still lowers each quad exchange
-    // through `emit_pixel_quad_exchange`. A desktop pixel shader cannot request the
-    // console's wave width, so admit that lowering whenever the exchanges are the
-    // only lane-crossing operations the program has.
-    let per_quad_pixel = ex.stage == Stage::Pixel
+    // A prefix the straight-prefix proof rejects still lowers each quad exchange, so
+    // admit it when the only lane-crossing operations are unguarded quad exchanges or
+    // exchanges behind a proven-uniform guard.
+    let per_quad_only = ex.stage == Stage::Pixel
         && !em.pixel_heap
         && em.straight_pixel_quad.is_none()
-        && required_wave_size.is_none()
-        && wave_alloc_width.is_none()
         && pixel_quad::per_quad_only(&em.insns);
+    let per_quad_guard = per_quad_only.then(|| pixel_quad::quad_guard(&em.insns)).flatten();
+    let per_quad_pixel =
+        per_quad_only && per_quad_guard.is_none() && required_wave_size.is_none() && wave_alloc_width.is_none();
     // A pixel is a wave of its own here (see `v_readfirstlane_b32`), so a reduction
     // yields that pixel's value.
     em.pixel_wave = ex.stage == Stage::Pixel
@@ -891,7 +891,9 @@ fn translate_outputs_once_impl(
                 .and_then(|n| n.checked_mul(z))
                 .is_some_and(|n| n % width == 0 || partial_election && n > 0 && n < width)
         {
-            return Err(format!("wave operation requires complete {width}-lane compute waves"));
+            // A pixel program refused only because its exchanges are guarded says
+            // which guard blocked the per-quad lowering.
+            return Err(pixel_quad::wave_refusal(width, per_quad_guard.as_deref()));
         }
     }
     em.portable_wave64 = (straight_exchange

@@ -25,6 +25,58 @@ pub(super) fn per_quad_only(code: &[Insn]) -> bool {
         })
 }
 
+/// The guard that keeps a per-quad site from running for every lane of its
+/// quad, named so a refusal can say which one blocked it.
+///
+/// `emit_pixel_quad_exchange` hoists the quad read out of a guarded region, but
+/// a host wave operation only sees the invocations active with it, so a site
+/// behind a branch — or behind EXEC narrowed to part of the quad — cannot be
+/// shown to read the four pixels the console reads. Only straight-line
+/// execution up to the last exchange is admitted; a branch after it is fine
+/// unless it loops back into the exchange region.
+pub(super) fn quad_guard(code: &[Insn]) -> Option<String> {
+    let last = code.iter().rposition(is_quad_exchange)?;
+    let end = code.last().map(|ins| (ins.offset + ins.dwords * 4) as i64)?;
+    for (at, ins) in code.iter().enumerate() {
+        let mnemonic = ins.mnemonic.as_str();
+        if matches!(mnemonic, "s_setpc_b64" | "s_swappc_b64" | "s_rfe_b64" | "s_call_b64" | "s_subvector_loop_begin") {
+            return Some(format!("an indirect branch {mnemonic} at {:#x}", ins.offset));
+        }
+        if ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some() {
+            let target = ins.offset as i64 + 4 + 4 * ins.aux.imm;
+            let boundary = target == end || code.binary_search_by_key(&target, |i| i.offset as i64).is_ok();
+            if at > last && target > code[last].offset as i64 && boundary {
+                continue;
+            }
+            // SOPP 2 is s_branch; 4..=9 test SCC, VCC or EXEC for one lane.
+            let kind = if ins.op == 2 { "an unconditional" } else { "a conditional" };
+            return Some(format!("{kind} branch {mnemonic} at {:#x} to {target:#x}", ins.offset));
+        }
+        if at > last {
+            continue;
+        }
+        if mnemonic.contains("saveexec") || mnemonic.contains("wrexec") || mnemonic.starts_with("v_cmpx") {
+            return Some(format!("{mnemonic} at {:#x} narrowing EXEC", ins.offset));
+        }
+        // The entry WQM and a whole-wave EXEC move leave every quad complete.
+        let writes_exec = ins.dst.iter().any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi));
+        if writes_exec && !matches!(mnemonic, "s_wqm_b64" | "s_wqm_b32" | "s_mov_b64") {
+            return Some(format!("{mnemonic} at {:#x} narrowing EXEC", ins.offset));
+        }
+    }
+    None
+}
+
+/// The refusal for a wave width a desktop pixel stage cannot ask for, naming the
+/// guard that stopped the per-quad lowering when one did.
+pub(super) fn wave_refusal(width: u32, guard: Option<&str>) -> String {
+    let complete = format!("wave operation requires complete {width}-lane compute waves");
+    match guard {
+        Some(guard) => format!("{complete}: quad exchange behind {guard}"),
+        None => complete,
+    }
+}
+
 /// Operations whose emission reads another lane of the host wave.
 fn observes_other_lanes(ins: &Insn) -> bool {
     ins.op == wave_sum::DPP_REDUCE
