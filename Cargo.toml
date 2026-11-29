@@ -42,3 +42,7 @@ windows-sys = "0.61.2"
 
 [profile.release]
 panic = "abort"
+# `lto = "fat"` with `codegen-units = 1` was measured with the Lanes benchmark
+# (3 alternating runs each, 10 samples): every reading moved by under 5%, in
+# both directions, within run-to-run noise. Provider time there is mostly GPU,
+# driver and Wine round trips, so builds keep the defaults.
