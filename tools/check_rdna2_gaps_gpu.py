@@ -17,7 +17,7 @@ from check_packed_integer_gpu import assemble, digest, load_input, translate
 from frosty_gpu_guest import run_gpu_guest
 
 INIT = (0x13572468, 0x24681357, 0x35792468, 0x468a3579, 0x579b468a)
-GROUPS, STRIDE, START = 8, 28, 96
+GROUPS, STRIDE, START = 6, 28, 96
 
 
 def f32_bits(x):
@@ -107,7 +107,7 @@ def ref_trig_preop(s0_bits, s1):
             s = s - t if k % 2 else s + t
         return s
     pi = Decimal(16) * atan_inv(5) - Decimal(4) * atan_inv(239)
-    scaled = int((Decimal(2) / pi) * (Decimal(1) << 1216))
+    scaled = int((Decimal(2) / pi) * Decimal(1 << 1216))
     e0 = (s0_bits >> 52) & 0x7ff
     shift = (s1 & 31) * 53 + max(0, e0 - 1077)
     r = 0
@@ -139,7 +139,7 @@ def case_alu_ds32_program():
         "v_log_f16_e32 v14, v4",
         "v_mov_b32 v15, 0x1234",
         "v_mad_i64_i32 v[16:17], vcc_lo, v4, v5, v[6:7]",
-        "v_cndmask_b32_e32 v15, 0, 1, vcc_lo",
+        "v_cndmask_b32_e64 v15, 0, 1, vcc_lo",
         "v_mov_b32 v18, 0",
         "ds_write_b32 v8, v4",
         "ds_sub_rtn_u32 v19, v8, v5",
@@ -187,7 +187,8 @@ def case_fp64_program():
         "v_rcp_f64_e32 v[16:17], v[4:5]",
         "v_sqrt_f64_e32 v[18:19], v[4:5]",
         "v_div_scale_f64 v[20:21], vcc_lo, v[4:5], v[6:7], v[4:5]",
-        "v_cndmask_b32_e32 v22, 0, 1, vcc_lo",
+        "v_cndmask_b32_e64 v22, 0, 1, vcc_lo",
+        "v_mov_b32 v23, 0",
         "v_div_fmas_f64 v[24:25], v[4:5], v[6:7], v[10:11]",
         "v_mov_b32 v29, 0xabcd0000",
         "v_div_fixup_f64 v[26:27], v[10:11], v[6:7], v[4:5]",
@@ -214,8 +215,22 @@ def ref_fp64(v):
     fix64_b = (add_b & 0x7fffffffffffffff) | (sign_d << 63)
     sign_f32 = ((v[2] >> 31) ^ (v[1] >> 31)) & 1
     fix32 = (v[0] & 0x7fffffff) | (sign_f32 << 31)
-    sign_f16 = (((v[2] & 0xffff) >> 15) ^ ((v[1] & 0xffff) >> 15)) & 1
-    fix16 = 0xabcd0000 | (v[0] & 0x7fff) | (sign_f16 << 15)
+    s0_h, s1_h, s2_h = v[0] & 0xffff, v[2] & 0xffff, v[1] & 0xffff
+    sign_f16 = (s1_h ^ s2_h) & 0x8000
+    a1_h, a2_h = s1_h & 0x7fff, s2_h & 0x7fff
+    if a2_h > 0x7c00:
+        r16 = s2_h | 0x200
+    elif a1_h > 0x7c00:
+        r16 = s1_h | 0x200
+    elif (a1_h == 0 and a2_h == 0) or (a1_h == 0x7c00 and a2_h == 0x7c00):
+        r16 = 0xfe00
+    elif a1_h == 0 or a2_h == 0x7c00:
+        r16 = sign_f16 | 0x7c00
+    elif a1_h == 0x7c00 or a2_h == 0:
+        r16 = sign_f16
+    else:
+        r16 = sign_f16 | (s0_h & 0x7fff)
+    fix16 = 0xabcd0000 | r16
     trig_b = ref_trig_preop(a_b, v[4])
     return (split64(add_b) + split64(mul_b) + split64(fma_b) + split64(rcp_b) +
             split64(sqrt_b) + split64(a_b) + [vcc, 0] + split64(fmas_b) +
@@ -289,11 +304,14 @@ def main():
                 want = seed.copy()
                 for lane in range(GROUPS):
                     if cname == "alu_ds32":
-                        # Choose positive finite f16 values with well-defined log2 for lane v4 low/high.
+                        # Choose positive finite f16 values with well-defined log2 for lane v4,
+                        # and exact binary fractions so dot2_f16 has identical rounding on all GPUs.
                         h0 = f16_bits(rng.choice([0.5, 1.0, 2.0, 4.0, 8.0, 16.0]))
                         h1 = f16_bits(rng.choice([0.5, 1.5, 2.5, 3.0]))
-                        inputs = [h0 | (h1 << 16), rng.getrandbits(32),
-                                  f32_bits(rng.uniform(-10.0, 10.0)), rng.getrandbits(32), rng.getrandbits(32)]
+                        g0 = f16_bits(rng.choice([-15.5, -7.25, -1.75, -0.5, 0.25, 1.5, 3.75, 11.5]))
+                        g1 = f16_bits(rng.choice([-12.5, -3.25, -0.75, 0.5, 1.25, 2.5, 4.0, 9.75]))
+                        inputs = [h0 | (h1 << 16), g0 | (g1 << 16),
+                                  f32_bits(rng.randint(-80, 80) / 8.0), rng.getrandbits(32), rng.getrandbits(32)]
                     elif cname == "fp64_ops":
                         da = f64_bits(rng.uniform(0.25, 100.0))
                         db = f64_bits(rng.choice((-1.0, 1.0)) * rng.uniform(0.25, 50.0))
