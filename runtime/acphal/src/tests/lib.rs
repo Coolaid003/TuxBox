@@ -62,6 +62,71 @@ fn apu_create_heap_second_call_reports_already_allocated() {
     );
 }
 
+/// apu.h: ApuCreateHeap documents E_INVALIDARG for `size == 0`, the required cached size.
+#[test]
+fn apu_create_heap_rejects_a_zero_cached_size() {
+    let mut heaps = None;
+    assert_eq!(
+        create_apu_heaps(&mut heaps, 0, 65536, |_| panic!(
+            "an invalid cached size must not allocate host memory"
+        )),
+        E_INVALIDARG
+    );
+    assert!(heaps.is_none());
+    assert_eq!(
+        create_apu_heaps(&mut heaps, 0, 0, |_| panic!(
+            "an invalid cached size must not allocate host memory"
+        )),
+        E_INVALIDARG
+    );
+    assert!(heaps.is_none());
+}
+
+/// apu.h:66-70: a call before ApuCreateHeap allocates a 64MB cached and a ~1MB non-cached heap.
+#[test]
+fn apu_heap_get_state_allocates_the_default_heaps() {
+    let mut heaps = None;
+    let state = heap_state(&mut heaps, APU_ALLOC_CACHED, |size| {
+        assert_eq!(size, DEFAULT_CACHED_SIZE as usize + DEFAULT_NON_CACHED_SIZE);
+        Some(0x1000_0000)
+    });
+    assert_eq!(
+        state,
+        Ok(ApuHeapState {
+            bytes_free: DEFAULT_CACHED_SIZE,
+            bytes_allocated: 0,
+            bytes_lost: 0,
+            maximum_block_size_available: DEFAULT_CACHED_SIZE,
+            allocation_count: 0,
+        })
+    );
+    assert_eq!(
+        heap_state(&mut heaps, APU_ALLOC_NONCACHED, |_| panic!(
+            "the heaps exist, so nothing may be allocated again"
+        )),
+        Ok(ApuHeapState {
+            bytes_free: DEFAULT_NON_CACHED_SIZE as u32,
+            bytes_allocated: 0,
+            bytes_lost: 0,
+            maximum_block_size_available: DEFAULT_NON_CACHED_SIZE as u32,
+            allocation_count: 0,
+        })
+    );
+}
+
+/// apu.h: ApuHeapGetState documents APU_E_HEAP_NOT_ALLOCATED, not a zeroed state.
+#[test]
+fn apu_heap_get_state_reports_a_heap_that_could_not_be_allocated() {
+    let mut heaps = None;
+    assert_eq!(
+        heap_state(&mut heaps, APU_ALLOC_CACHED, |_| None),
+        Err(APU_E_HEAP_NOT_ALLOCATED)
+    );
+    assert!(heaps.is_none());
+    // The documented error value, checked against the 26100 header with clang-cl.
+    assert_eq!(APU_E_HEAP_NOT_ALLOCATED, 0x8ACA_0002u32 as i32);
+}
+
 /// apu.h: APU_ALLOC_CACHED and APU_ALLOC_NONCACHED name separate heaps.
 #[test]
 fn apu_alloc_uses_the_heap_named_by_the_flags() {
@@ -346,25 +411,73 @@ fn apu_abi_state_alignment_and_shape_contexts() {
     #[cfg(windows)]
     {
         *APU_HEAPS.lock().unwrap() = None;
+        // apu.h: a cached size of 0 is E_INVALIDARG, so a non-cached-only heap is rejected.
+        assert_eq!(apu_create_heap(0, 65536), E_INVALIDARG);
+        // apu.h: the first APU call before ApuCreateHeap allocates the default heaps.
         assert_eq!(
             unsafe { apu_alloc(&mut ptr1, &mut addr1, 16, 16, APU_ALLOC_CACHED) },
-            E_OUTOFMEMORY
+            S_OK
         );
-        assert_eq!(apu_create_heap(0, 65536), S_OK);
-        // The real host region follows the same rules as the fake one above.
+        assert_eq!(apu_free(ptr1), S_OK);
+        // The real host region follows the same rules as the fake ones above.
         assert_eq!(
-            apu_create_heap(0, 65536),
+            apu_create_heap(4096, 65536),
             APU_E_HEAP_ALREADY_ALLOCATED
-        );
-        assert_eq!(
-            unsafe { apu_alloc(&mut ptr1, &mut addr1, 16, 16, APU_ALLOC_CACHED) },
-            E_OUTOFMEMORY
         );
         assert_eq!(
             unsafe { apu_alloc(&mut ptr1, &mut addr1, 32768, 16, APU_ALLOC_NONCACHED) },
             S_OK
         );
         assert_eq!(apu_free(ptr1), S_OK);
+    }
+    *APU_HEAPS.lock().unwrap() = None;
+}
+
+/// apu.h: ApuHeapGetState never reports a zeroed heap as a success.
+#[test]
+fn apu_heap_get_state_without_a_heap() {
+    let _guard = lock_heaps();
+    *APU_HEAPS.lock().unwrap() = None;
+    let mut state = ApuHeapState {
+        bytes_free: u32::MAX,
+        bytes_allocated: u32::MAX,
+        bytes_lost: u32::MAX,
+        maximum_block_size_available: u32::MAX,
+        allocation_count: u32::MAX,
+    };
+
+    #[cfg(windows)]
+    {
+        // apu.h:66-70: 64MB cached and ~1MB non-cached, so a later ApuCreateHeap is rejected.
+        assert_eq!(
+            unsafe { apu_heap_get_state(&mut state, APU_ALLOC_CACHED) },
+            S_OK
+        );
+        assert_eq!(
+            state,
+            ApuHeapState {
+                bytes_free: DEFAULT_CACHED_SIZE,
+                bytes_allocated: 0,
+                bytes_lost: 0,
+                maximum_block_size_available: DEFAULT_CACHED_SIZE,
+                allocation_count: 0,
+            }
+        );
+        assert_eq!(
+            apu_create_heap(4096, 65536),
+            APU_E_HEAP_ALREADY_ALLOCATED
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        // The Linux test build has no Win32 allocator, so the default heaps cannot be created
+        // and the query reports the documented error instead of a zeroed state.
+        assert_eq!(
+            unsafe { apu_heap_get_state(&mut state, APU_ALLOC_CACHED) },
+            APU_E_HEAP_NOT_ALLOCATED
+        );
+        assert!(APU_HEAPS.lock().unwrap().is_none());
+        assert_eq!(state.bytes_free, u32::MAX);
     }
     *APU_HEAPS.lock().unwrap() = None;
 }
