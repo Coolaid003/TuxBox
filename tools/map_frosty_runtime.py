@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Map the audited Frosty build's GDK interface queries to its shipping symbols."""
+"""Map the audited Frosty build's console interface queries to its shipping symbols."""
 import argparse
 import csv
 from contextlib import closing
@@ -16,7 +16,7 @@ from check_frosty_profile import BUILD, symbols
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from project_tuxbox.inspect import digest
 
-# The statically linked GDK wrappers occupy this range in build 1.20.1831.3754.
+# The statically linked console wrappers occupy this range in build 1.20.1831.3754.
 QUERY = 0x5DAABF4
 FIRST = 0x5DAAC4C
 END = 0x5DAF400

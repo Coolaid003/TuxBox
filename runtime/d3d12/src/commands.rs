@@ -486,7 +486,7 @@ unsafe extern "system" fn discard(
     }
 }
 
-// DriverHintX (Scarlett slot 101, GDK d3d12_xs.h). The desktop driver manages
+// DriverHintX (Scarlett slot 101 of the console ABI). The desktop driver manages
 // its own hardware policy, so console tuning hints have no effect. The title
 // calls it with feature 2 and value 1 (RVA 0x50a6651) and ignores the result.
 unsafe extern "system" fn driver_hint(_list: &List, _feature: u64, _value: u64) -> u64 {
@@ -668,14 +668,14 @@ unsafe extern "system" fn reset_extended(list: &List, allocator: *mut c_void, in
 static DEVICE11_LIST_SLOTS: Slots<149> = {
     let mut slots = LIST_SLOTS;
     // Scarlett's list adds InsertGpuMarker and InsertTimingMarker after
-    // EndEvent (GDK d3d12_xs.h), so ExecuteIndirect moves from slot 59 to 61
+    // EndEvent (console ABI), so ExecuteIndirect moves from slot 59 to 61
     // and CopyMemoryToMemoryX (slot 62) follows it. ProjectScarlett calls it
     // from title RVA 0x248cbc1 with a one-command signature.
     slots[61] = crate::slot!(execute_indirect);
     slots[101] = crate::slot!(driver_hint);
     // The entries below were traced under the older numbering (Frosty:
     // CopyResourceX 84, DXR 117 to 121, DispatchMesh 127), two lower than the
-    // Scarlett layout in GDK d3d12_xs.h. The functions and signatures are the
+    // Scarlett layout of the console ABI. The functions and signatures are the
     // same, so a Scarlett title reaches them at these slots.
     slots[86] = crate::slot!(copy_resource);
     slots[119] = crate::slot!(build_raytracing::single);

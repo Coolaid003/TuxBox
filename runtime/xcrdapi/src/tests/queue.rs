@@ -115,7 +115,7 @@ fn a_read_into_a_partly_committed_destination_fails_instead_of_faulting() {
 }
 
 #[test]
-fn request_abi_and_interface_chains_match_gdkx() {
+fn request_abi_and_interface_chains_are_consistent() {
     assert_eq!(size_of::<Request>(), 72);
     assert_eq!(core::mem::offset_of!(Request, name), 64);
 

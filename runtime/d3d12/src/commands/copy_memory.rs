@@ -1,5 +1,5 @@
 //! Slot 62, `CopyMemoryToMemoryX(Destination, Source, SizeBytes, Flags)`
-//! (GDK d3d12_xs.h): a GPU copy between two GPU virtual addresses.
+//! (console ABI): a GPU copy between two GPU virtual addresses.
 //!
 //! Either address can name guest memory or a texture. ProjectScarlett reads
 //! textures back this way (title RVA 0x979650): it passes a CPU staging
