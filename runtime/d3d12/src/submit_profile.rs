@@ -62,11 +62,21 @@ pub(crate) enum Step {
     /// Noting the batch as a reader of every texture it views, after the host
     /// submit. Units are textures.
     Readers,
+    /// On the publication worker: comparing read back mips, and the title
+    /// memory they came from, with the last publication. Units are mips.
+    Compare,
+    /// On the publication worker: re-tiling mips that were not skipped, and
+    /// digesting them. Units are mips, bytes their guest sizes.
+    Retile,
+    /// On the publication worker: checking title memory again and writing the
+    /// re-tiled mips to it. Units are mips.
+    Store,
 }
 
-const STEPS: usize = 12;
+const STEPS: usize = 15;
 const STEP_NAMES: [&str; STEPS] = [
     "gather", "pending", "resolve", "read", "digest", "upload", "detile", "waits", "readback", "flush", "scan", "readers",
+    "publish-compare", "publish-retile", "publish-store",
 ];
 
 /// What the placement refresh met, as a count and bytes, summed per window.

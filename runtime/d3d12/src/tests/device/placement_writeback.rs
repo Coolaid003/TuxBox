@@ -218,3 +218,6 @@ fn a_finished_readback_lends_its_buffer_and_list_to_the_next() {
     assert_eq!(buffers, [buffers[0]; 3], "each readback after the first takes the finished one's buffer");
     assert_eq!(spares.sizes().len(), 1);
 }
+
+#[path = "placement/publication_compare.rs"]
+mod compare;

@@ -1,7 +1,10 @@
 //! Publish the GPU's texels to the original Xbox pages before the guest fence.
-use super::{Digest, Texture, committed, lock};
+use super::digest::Hasher;
+use super::{Contents, Digest, Mip, Texture, committed, lock};
+use crate::device::heap::backing::{self, GuestRuns};
+use crate::submit_profile::{Step, Tally};
 use core::{mem::ManuallyDrop, ops::Range};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use windows::Win32::Foundation::{
     E_ACCESSDENIED, E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, HANDLE, NTSTATUS,
 };
@@ -180,6 +183,15 @@ impl Readback {
 
     /// Called after the native fence covering every footprint has completed.
     pub(super) fn complete(&self) -> Result<()> {
+        let mut tally = Tally::new();
+        let result = self.publish(compare_enabled(), &mut tally);
+        tally.finish();
+        result
+    }
+
+    /// With `compare`, a mip is left alone when the GPU's texels and title
+    /// memory are both as its last publication left them.
+    fn publish(&self, compare: bool, tally: &mut Tally) -> Result<()> {
         let mut mapped = core::ptr::null_mut();
         let range = D3D12_RANGE {
             Begin: 0,
@@ -195,6 +207,12 @@ impl Readback {
         let stats = super::readback_stats::enabled();
         let result = self.textures.iter().try_for_each(|(texture, offsets)| {
             let mut state = lock(&texture.contents);
+            if state.published.is_empty() {
+                state.published.try_reserve_exact(texture.mips.len()).map_err(|_| E_OUTOFMEMORY)?;
+                state.published.resize(texture.mips.len(), None);
+            }
+            let mut title = TitleRuns::default();
+            let mut wrote = false;
             for (level, &offset) in offsets.iter().enumerate() {
                 let mip = &texture.mips[level];
                 let size = (mip.source.end - mip.source.start) as usize;
@@ -206,12 +224,34 @@ impl Readback {
                 // the guest can commit backing after creating the texture.
                 if region.0 - address >= size && !mapped_region(&region.1) {
                     state.previous[level] = None;
+                    wrote = true;
                     if stats {
                         let key = Arc::as_ptr(texture).addr();
                         super::readback_stats::published(key, size as u64, super::readback_stats::Outcome::Unmapped);
                     }
                     continue;
                 }
+                let linear = data
+                    .get(offset as usize..(offset + mip.bytes) as usize)
+                    .ok_or(E_INVALIDARG)?;
+                let texels = if compare {
+                    let begin = tally.begin();
+                    let texels = digest_rows(mip, linear).ok_or(E_INVALIDARG)?;
+                    let same = title.hold(texture, level, &state, texels, &mut guest)?;
+                    tally.add(begin, Step::Compare, 1, size as u64);
+                    if same {
+                        if stats {
+                            super::readback_stats::published(
+                                Arc::as_ptr(texture).addr(), size as u64, super::readback_stats::Outcome::Skipped);
+                        }
+                        continue;
+                    }
+                    Some(texels)
+                } else {
+                    None
+                };
+                wrote = true;
+                let begin = tally.begin();
                 tiled.clear();
                 tiled.try_reserve_exact(size).map_err(|_| E_OUTOFMEMORY)?;
                 tiled.resize(size, 0u8);
@@ -227,9 +267,6 @@ impl Readback {
                     valid.try_reserve_exact(words).map_err(|_| E_OUTOFMEMORY)?;
                     valid.resize(words, 0u64);
                 }
-                let linear = data
-                    .get(offset as usize..(offset + mip.bytes) as usize)
-                    .ok_or(E_INVALIDARG)?;
                 texture.layout_runs(level, |target, source| {
                     tiled
                         .get_mut(target.clone())
@@ -240,22 +277,103 @@ impl Readback {
                     }
                     Ok(())
                 })?;
+                tally.add(begin, Step::Retile, 1, size as u64);
                 let valid = (!dense).then(|| (&valid[..], element));
+                let begin = tally.begin();
                 let (baseline, outcome) =
                     publish_mip(address, &tiled, valid, &mut region, state.previous[level], &mut guest)?;
+                tally.add(begin, Step::Store, 1, size as u64);
                 state.previous[level] = baseline;
+                state.published[level] = texels.zip(baseline);
                 if stats {
                     super::readback_stats::published(Arc::as_ptr(texture).addr(), size as u64, outcome);
                 }
             }
             // These writes did not come from the title. The next use of any
             // texture over this memory checks it against the digest kept here.
-            texture.note_written();
+            if wrote {
+                texture.note_written();
+            }
             Ok(())
         });
         // SAFETY: no CPU writes were made to the GPU readback allocation.
         unsafe { self.parts.buffer.Unmap(0, Some(&D3D12_RANGE::default())) };
         result
+    }
+}
+
+/// `TUXBOX_PUBLICATION_COMPARE=0` re-tiles and publishes every mip read back.
+fn compare_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| super::residency::parse(std::env::var("TUXBOX_PUBLICATION_COMPARE").ok().as_deref()))
+}
+
+/// The digest of the texels in a mip's rows. The padding between rows is not
+/// written by the copy and keeps what the buffer last held.
+fn digest_rows(mip: &Mip, linear: &[u8]) -> Option<Digest> {
+    let row = mip.elements as usize * mip.element_bytes as usize;
+    let pitch = mip.footprint.Footprint.RowPitch as usize;
+    let rows = mip.rows as usize * mip.footprint.Footprint.Depth as usize;
+    if row == pitch {
+        return Some(Digest::of(linear.get(..row * rows)?));
+    }
+    let mut hasher = Hasher::new();
+    for y in 0..rows {
+        hasher.update(linear.get(y * pitch..y * pitch + row)?);
+    }
+    Some(hasher.finish())
+}
+
+/// The title memory of one texture, resolved when the first mip needs it.
+#[derive(Default)]
+struct TitleRuns(Option<std::result::Result<Option<GuestRuns>, ()>>);
+
+impl TitleRuns {
+    /// Whether the mip reads back `texels` as at its last publication and
+    /// title memory still holds what that publication left there.
+    ///
+    /// The baseline of a publication is the digest of a whole mip that holds
+    /// these texels, so title memory with that digest holds them too, and
+    /// publishing them again would store the bytes that are already there. An
+    /// upload that has since replaced the baseline, a title store, or another
+    /// texture's publication makes one of the comparisons fail.
+    fn hold(
+        &mut self, texture: &Texture, level: usize, state: &Contents, texels: Digest, guest: &mut Vec<u8>,
+    ) -> Result<bool> {
+        let Some((published, baseline)) = state.published[level] else { return Ok(false) };
+        if published != texels || state.previous[level] != Some(baseline) {
+            return Ok(false);
+        }
+        let mip = &texture.mips[level];
+        let size = (mip.source.end - mip.source.start) as usize;
+        let address = texture.address + mip.source.start;
+        let runs = self.0.get_or_insert_with(|| {
+            if !super::guarded_copy::available() {
+                return Ok(None);
+            }
+            let start = texture.mips.iter().map(|mip| mip.source.start).min().unwrap_or(0);
+            let end = texture.mips.iter().map(|mip| mip.source.end).max().unwrap_or(0);
+            backing::guest_runs_mapped(texture.address + start, (end - start) as usize).map_err(|_| ())
+        });
+        Ok(match runs {
+            Ok(Some(runs)) => {
+                runs.mapped(address, size) && super::guest_read::digest_runs(runs, address, size) == Some(baseline)
+            }
+            Ok(None) => snapshot(address, size, guest)? && Digest::of(guest) == baseline,
+            Err(()) => false,
+        })
+    }
+}
+
+/// Replace the elements of `guest` that are `valid` by those of `tiled`.
+fn overlay(guest: &mut [u8], tiled: &[u8], valid: &[u64], element: usize) {
+    let elements = tiled.len().div_ceil(element);
+    let mut first = next_bit(valid, 0, elements, true);
+    while first < elements {
+        let end = next_bit(valid, first, elements, false);
+        let range = first * element..(end * element).min(tiled.len());
+        guest[range.clone()].copy_from_slice(&tiled[range]);
+        first = next_bit(valid, end, elements, true);
     }
 }
 
@@ -304,10 +422,14 @@ fn publish_mip(
     // upload::refresh compares the entire physical mip. A whole mip now holds
     // the GPU's bytes, and a CPU write landing after this publication is the
     // title's, to be uploaded. A mip with holes takes its padding from guest
-    // memory.
-    let baseline = match whole {
-        Some(digest) => Some(digest),
-        None => snapshot(address as u64, size, guest)?.then(|| Digest::of(guest)),
+    // memory, and no more: a title write over the GPU's elements is not part
+    // of what was published.
+    let baseline = match valid {
+        None => whole,
+        Some((valid, element)) => snapshot(address as u64, size, guest)?.then(|| {
+            overlay(guest, tiled, valid, element);
+            Digest::of(guest)
+        }),
     };
     let outcome = if baseline.is_some() && baseline == previous { Outcome::Rewritten } else { Outcome::Changed };
     Ok((baseline, outcome))

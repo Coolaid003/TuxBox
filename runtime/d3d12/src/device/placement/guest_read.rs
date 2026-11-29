@@ -31,7 +31,7 @@ pub(super) struct Scratch {
 
 /// Digests `address..address + bytes` where `runs` maps it. `None` when a page
 /// faulted.
-fn digest_runs(runs: &GuestRuns, address: u64, bytes: usize) -> Option<Digest> {
+pub(super) fn digest_runs(runs: &GuestRuns, address: u64, bytes: usize) -> Option<Digest> {
     let mut hasher = Hasher::new();
     let visited = runs.visit(address, bytes, |host, _, len| {
         // SAFETY: the run stays mapped while `runs` holds it, and the caller
