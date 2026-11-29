@@ -167,6 +167,7 @@ mod scalar_bits;
 mod scalar_values;
 pub mod structured_cfg;
 mod subsurface_setup;
+mod uniform_control_flow;
 mod uniform_texel;
 mod wave_alloc;
 #[cfg(test)]
