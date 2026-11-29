@@ -35,7 +35,7 @@ LANES_SCENARIOS = ("labels", "cross-queue", "cross-queue-late", "compute-frame",
                    "indirect-dispatch", "gpu-indirect-dispatch", "gpu-indirect-order", "mesh-signature",
                    "dispatch-wait", "direct-copy-wait", "texture-readback", "texture-publication",
                    "ray-tracing-builder", "ray-tracing-guest-memory", "ray-tracing-packed-update", "ray-tracing-index-range", "ray-tracing-rehydrate",
-                   "ray-tracing-refused-structure",
+                   "ray-tracing-refused-structure", "ray-tracing-reserved-scratch",
                    "thread-dimensions",
                    "descriptor-reclaim", "unwritten-descriptors")
 
@@ -1509,6 +1509,7 @@ GATE_LABELS = {
     "lanes-selftest-ray-tracing-index-range": "A structure in title memory whose indices name vertices past its vertex count, built, updated in place and traced; one naming reserved memory is left out",
     "lanes-selftest-ray-tracing-rehydrate": "Console structures rehydrated in title memory as host builds of their coded geometry, traced through a scene",
     "lanes-selftest-ray-tracing-refused-structure": "A refused rebuild of a structure in title memory leaves its scene instance inactive, not the old or unbuilt structure",
+    "lanes-selftest-ray-tracing-reserved-scratch": "A build in title memory whose scratch the title only reserved still runs, with private scratch, and its structure is hit",
     "lanes-selftest-thread-dimensions": "Slot 80 thread-dimension dispatch converted using the bound PSO group size",
     "lanes-selftest-descriptor-reclaim": "Shader-visible descriptor slot reclamation across completed, in-flight, ClearState, and OOM lists",
     "lanes-selftest-unwritten-descriptors": "A descriptor table with slots the title never wrote, in a heap whose title memory held leftover bytes",
