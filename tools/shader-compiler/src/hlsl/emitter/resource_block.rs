@@ -768,6 +768,7 @@ impl<'a> Emitter<'a> {
                                     if offset % 16 != 0 {
                                         return Err("unaligned sampler heap offset".into());
                                     }
+                                    self.uses_heap_sampler = true;
                                     self.heap_sampler_slots.insert(offset / 16);
                                     samp_res.push((((table as u32) << 24) | offset, Res::Samp(offset / 16)));
                                     continue;

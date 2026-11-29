@@ -235,6 +235,40 @@ def bindless_sampler_shader():
     ])
 
 
+SAMPLER_ONLY_SLOT = 66
+
+
+def sampler_only_shader():
+    """Table texture/UAV with an independent, constant-index sampler heap fetch.
+
+    No embedded root: the worker must use the scenario's root, which allows
+    only sampler-heap indexing. All other slots hold a point-filtered decoy.
+    """
+    code = [
+        0xBE800304, 0xBE810380,         # s[0:1] = table 0, before s4 is overwritten
+        0xBE940307, 0xBE950380,         # s[20:21] = sampler heap in s7
+        0xF408050A, 0xFA000000 | (16 * SAMPLER_ONLY_SLOT),
+        0xF4080300, 0xFA000020,         # s[12:15] = table 0, slot 1 (UAV u0)
+        0xF40C0100, 0xFA000000,         # s[4:11] = table 0, slot 0 (texture t0)
+        0x7E0802FF, 0x3EC00000,         # u = 0.375
+        0x7E0A02F0,                     # v = 0.5
+        0xBF8CC07F,
+        0xF09C0108, 0x00A10704,         # image_sample_lz v7, v[4:5], s4, s20
+        0xBF8C3F70,
+        0xE0700000, 0x80030700,         # store sampled word through s[12:15]
+        0xBF810000,
+    ]
+    info = bytearray(48)
+    info[24] = 5
+    struct.pack_into("<3I", info, 36, 64, 1, 1)
+    user = ([3, 0, 1, 0, 4], [3, 8, 1, 0, 4], [6, 0, 1, 0, 7])
+    used = ([0x300, 0, 0, 1, 0x408], [0x303, 8, 0, 1, 0x404])
+    return stage_container(0x50066, image(7, code, user, used), [
+        (b"SFI0", struct.pack("<Q", 1 << 26)),
+        (b"PSV0", pack([48]) + info + pack([2, 16, 3, 0, 0, 0, 7, 0, 0, 0])),
+    ])
+
+
 # The `bindless-texture-store` program, checked with `llvm-mc -mcpu=gfx1030
 # -show-encoding`. It stores one word to one texel of the heap texture at a
 # guest index: the only kind of write a placed texture can receive through the
@@ -457,6 +491,8 @@ def header():
             + declaration("bindless_table_compute_shader", bindless_compute_shader(table=True))
             + f"constexpr unsigned bindless_index = {BINDLESS_INDEX};\nconstexpr unsigned bindless_expected = {BINDLESS_EXPECTED:#x};\n"
             + declaration("bindless_sampler_shader", bindless_sampler_shader())
+            + declaration("sampler_only_shader", sampler_only_shader())
+            + f"constexpr unsigned sampler_only_slot = {SAMPLER_ONLY_SLOT};\n"
             + f"constexpr unsigned bindless_texture = {BINDLESS_TEXTURE}, bindless_output = {BINDLESS_OUTPUT};\n"
             + declaration("bindless_texture_store_shader", bindless_texture_store_shader())
             + f"constexpr unsigned bindless_store_texture = {BINDLESS_STORE_TEXTURE}, "
