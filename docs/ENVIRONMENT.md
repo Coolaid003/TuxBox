@@ -77,6 +77,8 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_ASYNC_PRESENT` | off | `1` calls the swap chain's `Present` on a thread of its own, so a vsync wait no longer holds up the title's other submissions on its queue. At most one frame waits to be shown; a failed present is returned by the next PresentX, and DXGI status codes such as occlusion are not returned |
 | `TUXBOX_KEEP_TITLE_WATCHDOG` | off | `1` leaves ProjectScarlett's hang watchdog running while TuxBox holds a title thread |
 | `TUXBOX_KEYBOARD_GAMEPAD` | on | `0` leaves only physical XInput controllers |
+| `TUXBOX_AUTO_SELECT_PROFILE` | on | Pulses `A` while the Xbox runtime serves a gamertag until save enumeration begins, user input arrives, or the timeout expires; `0` disables |
+| `TUXBOX_INPUT_SCRIPT` | off | Path to a command file tailed live by `GameInput` to inject virtual gamepad and keyboard events (`tap`, `hold`, `stick`, `trigger`, `key`, `wait`, `release`) |
 | `TUXBOX_STORAGE_THREADS` | CPU cores, at most 8 | Storage request threads |
 | `TUXBOX_MANGOHUD_PCI` | chosen automatically | PCI address of the GPU MangoHud reports |
 

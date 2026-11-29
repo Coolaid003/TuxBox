@@ -1,0 +1,35 @@
+{
+  "name": "scarlett_boot_to_gameplay",
+  "description": "Boot Project Scarlett, confirm TUXBOX profile (relying on auto-select or live scripted A pulses), reach post-profile loading, and verify frame progression with zero GPU faults.",
+  "steps": [
+    {
+      "op": "wait_log",
+      "pattern": "serving XUserGamertag",
+      "timeout": 240
+    },
+    {
+      "op": "wait_frame",
+      "min_frames": 5,
+      "non_black": true,
+      "timeout": 180
+    },
+    {
+      "op": "repeat_until_log",
+      "pattern": "save: enumerate containers",
+      "command": "tap a 120",
+      "interval": 2.0,
+      "max_attempts": 30,
+      "timeout": 90
+    },
+    {
+      "op": "wait_frame",
+      "min_frames": 15,
+      "non_black": true,
+      "timeout": 300
+    },
+    {
+      "op": "assert_no_fault",
+      "duration": 5.0
+    }
+  ]
+}

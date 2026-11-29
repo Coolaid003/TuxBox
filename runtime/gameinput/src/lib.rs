@@ -2,7 +2,10 @@
 mod callbacks;
 mod sample;
 
-use sample::{DesktopPad, KEYS, MOUSE, MouseMotion, PAD, PORTS, Pad, Sample};
+use sample::{
+    AutoConfirm, DesktopPad, KEYS, MOUSE, MouseMotion, PAD, PORTS, Pad, Sample, ScriptFrame,
+    ScriptedInput,
+};
 use std::collections::VecDeque;
 use std::ptr;
 use std::sync::{
@@ -69,6 +72,8 @@ struct Pool {
     /// When each XInput port last failed a read while it held a pad (`hold`).
     missing: [Option<u64>; PORTS],
     desktop: Option<DesktopPad>,
+    auto_confirm: AutoConfirm,
+    script: ScriptedInput,
 }
 
 /// How long an XInput pad stays connected after its reads start failing.
@@ -135,10 +140,16 @@ impl Pool {
             // On by default, as documented; TUXBOX_KEYBOARD_GAMEPAD=0 leaves only XInput.
             desktop: (std::env::var_os("TUXBOX_KEYBOARD_GAMEPAD").is_none_or(|v| v != "0"))
                 .then(DesktopPad::default),
+            auto_confirm: AutoConfirm::new(),
+            script: ScriptedInput::new(),
         }
     }
 
-    fn update_devices(&mut self, now: u64, poll_pads: bool) -> (bool, Option<usize>) {
+    fn update_devices(
+        &mut self,
+        now: u64,
+        poll_pads: bool,
+    ) -> (bool, Option<usize>, usize, bool, bool, ScriptFrame) {
         let scan = now >= self.scan_at;
         if scan || poll_pads {
             for (port, pad) in self.pads.iter_mut().enumerate() {
@@ -152,49 +163,117 @@ impl Pool {
         }
         let active = sample::foreground();
         let desktop_slot = self.desktop.as_ref().map(|_| VIRTUAL);
-        let connections = connected(self.desktop.is_some(), &self.pads.map(|pad| pad.is_some()));
+        let first_hw = self.pads.iter().position(Option::is_some).map(|i| i + 2);
+        let target_pad_slot = desktop_slot.or(first_hw).unwrap_or(VIRTUAL);
+        let hw_buttons = self.pads.iter().flatten().next().map_or(0, |p| p.buttons());
+        let real_buttons = hw_buttons
+            | if active && self.desktop.is_some() {
+                sample::desktop_buttons_down()
+            } else {
+                0
+            };
+        let (auto_active, auto_press_a) = self.auto_confirm.poll(now, real_buttons);
+        let script_frame = self.script.poll(now);
+        let pad_override = auto_active || script_frame.pad.is_some();
+        let keys_override = script_frame.has_keys;
+        let mut connections = connected(self.desktop.is_some(), &self.pads.map(|pad| pad.is_some()));
+        if pad_override && target_pad_slot == VIRTUAL {
+            connections[VIRTUAL] = true;
+        }
         for (slot, device) in self.devices.iter().enumerate() {
             let Value::Device { status, .. } = &device.value else {
                 unreachable!()
             };
             let connected = connections[slot];
+            let slot_active = active
+                || match slot {
+                    0 => keys_override,
+                    _ => pad_override && slot == target_pad_slot,
+                };
             status.store(
                 if connected {
-                    1 | (u32::from(active) << 1)
+                    1 | (u32::from(slot_active) << 1)
                 } else {
                     0
                 },
                 Ordering::Relaxed,
             );
-            if !connected || !active {
+            if !connected || !slot_active {
                 self.latest[slot] = None;
             }
         }
         if !active && let Some(desktop) = self.desktop.as_mut() {
             desktop.abandon_aim();
         }
-        (active, desktop_slot)
+        (
+            active,
+            desktop_slot,
+            target_pad_slot,
+            auto_active,
+            auto_press_a,
+            script_frame,
+        )
     }
 
     fn refresh(&mut self, mask: u32) {
         let now = gi_time();
-        let (active, desktop_slot) = self.update_devices(now, mask & PAD != 0);
-        if !active {
+        let (active, desktop_slot, target_pad_slot, auto_active, auto_press_a, script_frame) =
+            self.update_devices(now, mask & PAD != 0);
+        let pad_override = auto_active || script_frame.pad.is_some();
+        let keys_override = script_frame.has_keys;
+        if !active && !pad_override && !keys_override {
             self.mouse.previous = None;
             return;
+        }
+        if !active {
+            self.mouse.previous = None;
         }
         for slot in 0..DEVICES {
             let kind = kind(slot);
             if kind & mask == 0 {
                 continue;
             }
+            if !active
+                && !((slot == 0 && keys_override) || (slot == target_pad_slot && pad_override))
+            {
+                continue;
+            }
             let data = match slot {
-                0 => sample::keyboard(),
+                0 => {
+                    let Sample::Keys(mut keys) = (if active {
+                        sample::keyboard()
+                    } else {
+                        Sample::Keys([0u8; 32])
+                    }) else {
+                        unreachable!()
+                    };
+                    if keys_override {
+                        for (dst, src) in keys.iter_mut().zip(script_frame.keys.iter()) {
+                            *dst |= *src;
+                        }
+                    }
+                    Sample::Keys(keys)
+                }
                 1 => self.mouse.sample(),
-                _ if desktop_slot == Some(slot) => {
-                    // The first XInput pad, merged into the one controller.
-                    let pad = self.pads.iter().flatten().next().copied().unwrap_or_default();
-                    Sample::Pad(self.desktop.as_mut().unwrap().merge(pad))
+                _ if slot == target_pad_slot && (desktop_slot == Some(slot) || pad_override) => {
+                    // The first XInput pad, merged into the virtual slot when desktop is on,
+                    // or this slot's own XInput pad when desktop is disabled.
+                    let base = if slot < VIRTUAL {
+                        self.pads[slot - 2].unwrap_or_default()
+                    } else if self.desktop.is_some() {
+                        self.pads.iter().flatten().next().copied().unwrap_or_default()
+                    } else {
+                        Pad::default()
+                    };
+                    let mut pad = if active && desktop_slot == Some(slot) {
+                        self.desktop.as_mut().unwrap().merge(base)
+                    } else {
+                        base
+                    };
+                    if let Some(script_pad) = script_frame.pad {
+                        pad.merge_script(script_pad);
+                    }
+                    Sample::Pad(if auto_press_a { pad.with_a() } else { pad })
                 }
                 VIRTUAL => continue,
                 _ if self.desktop.is_some() => continue,

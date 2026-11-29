@@ -98,6 +98,7 @@ pub(super) unsafe extern "system" fn container_info(_: &Object, _p: *const u8, n
 }
 /// XGameSaveEnumerateContainerInfo(provider, context, callback).
 pub(super) unsafe extern "system" fn enumerate(_: &Object, _p: *const u8, context: *mut c_void, callback: *mut c_void) -> i32 {
+    super::services::auto_profile_disarm();
     let found = store::containers(&root());
     report(format_args!("save: enumerate containers: {}", found.len()));
     unsafe { each_container(found, context, callback) }
