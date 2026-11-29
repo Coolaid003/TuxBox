@@ -241,7 +241,10 @@ def warm_recorded_pipelines(host, directory, progress=None, executable=None):
     prefix = env.get("WINEPREFIX")
     if prefix:
         configure_pipeline_cache(env, Path(prefix))
-    with TemporaryDirectory(prefix="pso-records-") as scratch:
+    # Staged beside the records rather than in the system temporary directory: a
+    # prefix's records run to hundreds of megabytes, and /tmp can be a tmpfs with
+    # a fraction of the room.
+    with TemporaryDirectory(prefix=".pso-records-", dir=Path(directory).parent) as scratch:
         from .scarlett_prep import prep_jobs
 
         staged, rebuilt, reused, kept, dropped = _current_translations(
@@ -304,6 +307,25 @@ def _recipe_key(record):
         if name == "key" and re.fullmatch(r"[a-f0-9]{64}", value.strip()):
             return value.strip()
     return None
+
+
+def _replayable(record):
+    """Whether anything can be replayed from this record.
+
+    A compute record needs the title's bytecode, which preparation translates.
+    A graphics record needs the recorder to have replaced its stream's addresses,
+    and either the title's bytecode or the translation written beside it. Decided
+    before copying: a prefix can hold thousands of records nothing can use, and
+    copying each one first is what filled the disk.
+    """
+    if (record / "guest.bin").is_file():
+        return True
+    fields = _recipe_fields(record)
+    if fields.get("replayable") != ["1"]:
+        return False
+    if fields.get("title") == ["1"]:
+        return True
+    return bool(fields.get("translated"))
 
 
 def _stage_roots(record, staged):
@@ -425,6 +447,8 @@ def _current_translations(directory, work, cache=None, jobs=1):
 
     def one(index, record):
         """Rebuild one record in place; return which of the three outcomes it was."""
+        if not _replayable(record):
+            return "dropped"
         target = staged / record.name
         shutil.copytree(record, target, dirs_exist_ok=True)
         _stage_roots(record, staged)
