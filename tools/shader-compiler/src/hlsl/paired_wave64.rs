@@ -25,6 +25,10 @@ mod readlane_tests;
 #[path = "../tests/hlsl/paired_row_scan.rs"]
 mod row_scan_tests;
 
+#[cfg(test)]
+#[path = "../tests/hlsl/paired_half_reduction.rs"]
+mod half_reduction_tests;
+
 /// Translate a wave64 compute program for hosts with 32-lane waves.
 pub fn translate_paired_wave64(ex: &ShaderExtract) -> Result<Translated, String> {
     let first = paired_once(ex);
@@ -122,10 +126,27 @@ pub(super) fn takes_over(ex: &ShaderExtract, reason: &str) -> bool {
         _ if reason.starts_with("v_readlane_b32 at ") && reason.contains(": inside non-uniform loop (")
             && reason.ends_with("; barrier/wave read cannot be proven convergent") => whole_wave_safe(ex, threads, false),
         _ if reason.starts_with("wave reduction at ") && reason.ends_with(": unrecognized DPP reduction shuffle") => {
-            row_scan_safe(ex, threads)
+            row_scan_safe(ex, threads) || half_reduction_safe(ex, threads, reason)
+        }
+        // A binary16 add rounds after each tree level. A float32 wave sum is
+        // not equivalent; preserve the original adds and lane exchanges.
+        _ if reason.starts_with("wave reduction at ") && reason.ends_with(": unsupported reduction op v_add_f16") => {
+            whole_wave_safe(ex, threads, false)
         }
         _ => false,
     }
+}
+
+/// A half-add tree may reach a shuffle refusal rather than an unsupported-op
+/// refusal. Only the reported half-add instruction selects the exact paired
+/// interpreter, with the same wave-width and group-barrier proof as before.
+fn half_reduction_safe(ex: &ShaderExtract, threads: u32, reason: &str) -> bool {
+    let Some(at) = reason.strip_prefix("wave reduction at 0x")
+        .and_then(|tail| tail.split_once(':'))
+        .and_then(|(hex, _)| usize::from_str_radix(hex, 16).ok()) else { return false; };
+    disassemble(&ex.isa).iter().any(|ins| ins.offset == at && ins.enc == Enc::Vop2
+        && ins.mnemonic == "v_add_f16" && matches!(ins.src.first(), Some(Opnd::Raw(233 | 234 | 250))))
+        && whole_wave_safe(ex, threads, false)
 }
 
 /// No group rendezvous is needed for a paired wave's scalar lane reads. Do not

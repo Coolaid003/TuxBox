@@ -106,6 +106,41 @@ def row_scan64_program():
             's_mov_b64 exec, s[10:11]', 'v_mov_b32_e32 v11, v12']
 
 
+def half_reduce_program():
+    """Preserve each binary16 rounding in a six-level wave reduction tree."""
+    return ['s_or_saveexec_b64 s[10:11], -1', 'v_cndmask_b32_e64 v10, 0, v0, s[10:11]',
+            *[f'v_add_f16 v10, v10, v10 dpp8:[{",".join(str(i ^ step) for i in range(8))}]'
+              for step in (1, 2, 4)],
+            'v_add_f16_dpp v10, v10, v10 row_ror:8 row_mask:0xf bank_mask:0xf',
+            'v_permlanex16_b32 v11, v10, 0, 0', 'v_add_f16_e32 v10, v11, v10',
+            'v_readlane_b32 s20, v10, 32', 'v_add_f16_e32 v10, s20, v10',
+            'v_readlane_b32 s20, v10, 0', 'v_mov_b32_e32 v11, v10',
+            's_mov_b64 exec, s[10:11]', 's_bcnt1_i32_b64 s21, exec']
+
+
+def half_add(left, right):
+    """Round an exact sum of two finite binary16 operands to binary16."""
+    a, b = (struct.unpack('<e', struct.pack('<H', word & 0xffff))[0] for word in (left, right))
+    value = a + b
+    try:
+        return struct.unpack('<H', struct.pack('<e', value))[0]
+    except OverflowError:
+        return 0xfc00 if value < 0 else 0x7c00
+
+
+def half_reduce_reference(data):
+    # Balanced pair sums, rather than interpreting any shuffle or mask moves.
+    level = [word & 0xffff if word >> 31 else 0 for word in data]
+    while len(level) > 2:
+        level = [half_add(level[i], level[i+1]) for i in range(0, len(level), 2)]
+    total, upper = half_add(level[0], level[1]), half_add(level[1], level[1])
+    active = sum(word >> 31 for word in data)
+    # The last scalar read takes lane 0. Upper lanes still execute their add
+    # with lane 32 and retain twice the upper subtotal; do not normalize them.
+    return [[total if lane < 32 else upper, total if lane < 32 else upper, total, active]
+            for lane in range(64)]
+
+
 PROGRAMS = {
     'compare': ['v_cmp_lt_u32_e32 vcc, 0x3e8, v0', 's_bcnt1_i32_b64 s20, vcc', 's_ff1_i32_b64 s21, vcc',
                 'v_cndmask_b32_e32 v10, 5, v0, vcc', 'v_cmp_lt_u32_e64 s[30:31], v1, v0',
@@ -447,8 +482,8 @@ def step(w, text):
             if not (rows >> (l >> 4)) & (banks >> (l & 3)) & 1 or not (valid or zero): continue
             a = first[source] if valid else 0
         x = [o[l] for o in others]
-        results[l] = {'v_mov_b32': lambda: a, 'v_add_nc_u32': lambda: a + x[0], 'v_sub_nc_u32': lambda: a - x[0],
-                      'v_and_b32': lambda: a & x[0],
+        results[l] = {'v_mov_b32': lambda: a, 'v_add_nc_u32': lambda: a + x[0], 'v_add_f16': lambda: half_add(a, x[0]),
+                      'v_sub_nc_u32': lambda: a - x[0], 'v_and_b32': lambda: a & x[0],
                       'v_or_b32': lambda: a | x[0], 'v_xor_b32': lambda: a ^ x[0], 'v_max_u32': lambda: max(a, x[0]),
                       'v_lshlrev_b32': lambda: x[0] << (a & 31), 'v_lshrrev_b32': lambda: x[0] >> (a & 31),
                       'v_cndmask_b32': lambda: x[0] if (select >> l) & 1 else a,
@@ -618,7 +653,8 @@ def selected():
               for threads in (64, 128, 256)]
     scans = [(f'auto_row_scan{"_console" if console else ""}_x{threads//64}', row_scan64_program(), threads)
              for console in (False, True) for threads in (64, 128, 256)]
-    return single + four + half + quads + automatic + long + early + masked + scans
+    halves = [(f'auto_half_reduce_x{threads//64}', half_reduce_program(), threads) for threads in (64, 128, 256)]
+    return single + four + half + quads + automatic + long + early + masked + scans + halves
 
 
 def main(argv=None):
@@ -627,8 +663,8 @@ def main(argv=None):
                  "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--adapter", required=True)
-    parser.add_argument("--only", choices=['automatic', 'long', 'row-scan'],
-                        help="Run automatic selection, the long loop, or exclusive scans")
+    parser.add_argument("--only", choices=['automatic', 'long', 'row-scan', 'half-reduction'],
+                        help="Run automatic selection, the long loop, exclusive scans, or binary16 reductions")
     args = parser.parse_args(argv)
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -639,6 +675,9 @@ def main(argv=None):
         for name, body, threads in selected():
             automatic = name.startswith('auto_')
             scan = name.startswith('auto_row_scan')
+            half_reduce = name.startswith('auto_half_reduce')
+            if args.only == 'half-reduction' and not half_reduce:
+                continue
             if args.only == 'row-scan' and not scan:
                 continue
             if args.only == 'long' and name != 'auto_readlane_long_x1':
@@ -666,8 +705,15 @@ def main(argv=None):
             subprocess.run([args.dxv, blob], check=True, timeout=60, capture_output=True)
             shaders[name] = dict(hlsl_sha256=digest(source), dxil_sha256=digest(blob),
                                  selection='normal translate' if automatic else 'explicit paired API',
-                                 reference='exclusive sum of inputs' if scan else 'console instruction model')
+                                 reference='exclusive sum of inputs' if scan else
+                                 'balanced binary16 pair sums' if half_reduce else 'console instruction model')
             data = inputs(rng)
+            if half_reduce:
+                finite = [0, 0x8000, 1, 0x3ff, 0x400, 0x1000, 0x3c00, 0x3c01, 0x3c02, 0xbc00, 0x2800, 0xa800]
+                data = [(word & 0x80000000) | rng.choice(finite) for word in data]
+                # Positive-only and negative-only overflow, with no inf-inf NaN
+                # whose payload is not specified by the arithmetic oracle.
+                data[-128:] = [0x80007bff]*64 + [0x8000fbff]*64
             if automatic:
                 # Adjacent waves have different lane-63 bounds, including
                 # empty/full, low/high-only and sparse EXEC masks.
@@ -686,6 +732,8 @@ def main(argv=None):
             waves = max(threads, 64) // 64
             if scan:
                 expected[name] = [row_scan64_reference(data[w*64:w*64+64]) for w in range(WAVES)]
+            elif half_reduce:
+                expected[name] = [half_reduce_reference(data[w*64:w*64+64]) for w in range(WAVES)]
             elif name == 'auto_readlane_long_x1':
                 expected[name] = [readlane_loop_reference(data[w*64:w*64+64], 65545) for w in range(WAVES)]
             elif automatic:
