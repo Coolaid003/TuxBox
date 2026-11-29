@@ -96,7 +96,7 @@ fn a_guarded_digest_of_guest_memory_equals_the_digest_of_a_copy() {
     unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE).unwrap() };
 }
 
-fn hardware_device() -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Device> {
+pub(super) fn hardware_device() -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Device> {
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
     use windows::Win32::Graphics::Direct3D12::D3D12CreateDevice;
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
