@@ -259,9 +259,18 @@ def prepare_scarlett(executable, host):
     archive = scarlett_requests(executable, cache_root)
     if archive is None:
         return False
+    phases = []
+    phase_start = [monotonic()]
+
+    def phase_mark(name):
+        now = monotonic()
+        phases.append(f"{name} {now - phase_start[0]:.1f}s")
+        phase_start[0] = now
+
     total = shader_total(executable, archive.parent / "pack-programs.json", host.env)
     seed_from_pack(executable, archive, host.env)
     sources, req_stamps = _scan_requests(archive) if archive.is_dir() else ([], {})
+    phase_mark("scan")
     if not sources:
         report_progress(None, "ProjectScarlett shader preparation will start after the game records its first shader requests.")
         return True
@@ -351,6 +360,7 @@ def prepare_scarlett(executable, host):
         if use_manifest and manifest_dirty:
             _save_prep_manifest(cache, manifest)
 
+        phase_mark("shaders")
         elapsed = monotonic() - started
         unsupported = totals["unsupported"]
         report_progress(None, f"ProjectScarlett: {phase.summary()}")
@@ -365,6 +375,7 @@ def prepare_scarlett(executable, host):
         report_progress(None, "ProjectScarlett preparation aggregate: " +
                         json.dumps(receipt, sort_keys=True, separators=(",", ":")))
         optimise_slow_shaders(sources, tools, cache, host.env, jobs, progress, persistent=persistent)
+        phase_mark("optimise")
         # Pipelines the last runs recorded are built now. Without a folder of its
         # own the provider writes them to the guest's temp directory, so that is
         # where preparation looks unless TUXBOX_PIPELINE_RECIPES says otherwise.
@@ -378,6 +389,8 @@ def prepare_scarlett(executable, host):
             warmed = warm_recorded_pipelines(host, Path(recorded), progress, executable)
             if warmed:
                 report_progress(None, f"ProjectScarlett pipelines: {warmed}")
+                phase_mark("pipelines")
+        report_progress(None, "Launch preparation phases: " + ", ".join(phases))
     if unsupported:
         unknown = refusal_counts['cached_reason_unavailable']
         expected = {bucket: count for bucket, count in refusal_counts.items()
