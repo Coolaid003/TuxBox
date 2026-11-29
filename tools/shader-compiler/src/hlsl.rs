@@ -53,6 +53,9 @@ mod raw_width;
 #[path = "tests/hlsl/raw_idxen.rs"]
 mod raw_idxen;
 #[cfg(test)]
+#[path = "tests/hlsl/heap_image_store.rs"]
+mod heap_image_store;
+#[cfg(test)]
 #[path = "tests/hlsl/wide_atomic_test.rs"]
 mod wide_atomic_test;
 #[cfg(test)]
@@ -307,6 +310,8 @@ struct Emitter<'a> {
     /// Vertex programs: how the values of each typed heap load are used, as
     /// [float or unknown, uint, sint].
     heap_load_ty: HashMap<usize, [bool; 3]>,
+    /// Direct-heap `image_store` / `image_store_mip` element class: 0 float, 1 uint, 2 sint.
+    heap_store_ty: HashMap<usize, u8>,
     /// The root carries TuxBox's guest-to-host heap index map (root SRV t0, space32766).
     heap_map: bool,
     /// The root carries TuxBox's per-slot buffer stride table (root SRV t1, space32766),
@@ -491,13 +496,27 @@ enum HeapView {
     TypedUint,
     TypedRw,
     Tex1D,
+    Tex1DRw,
+    Tex1DRwUint,
+    Tex1DRwInt,
     Tex2D,
     Tex2DUint,
+    Tex2DRw,
     Tex2DRwUint,
+    Tex2DRwInt,
     Tex3D,
+    Tex3DRw,
+    Tex3DRwUint,
+    Tex3DRwInt,
     TexCube,
     Tex1DArray,
+    Tex1DArrayRw,
+    Tex1DArrayRwUint,
+    Tex1DArrayRwInt,
     Tex2DArray,
+    Tex2DArrayRw,
+    Tex2DArrayRwUint,
+    Tex2DArrayRwInt,
 }
 
 impl HeapView {
@@ -510,13 +529,27 @@ impl HeapView {
             HeapView::TypedUint => "Buffer<uint4>",
             HeapView::TypedRw => "RWBuffer<float4>",
             HeapView::Tex1D => "Texture1D<float4>",
+            HeapView::Tex1DRw => "RWTexture1D<float4>",
+            HeapView::Tex1DRwUint => "RWTexture1D<uint4>",
+            HeapView::Tex1DRwInt => "RWTexture1D<int4>",
             HeapView::Tex2D => "Texture2D<float4>",
             HeapView::Tex2DUint => "Texture2D<uint4>",
+            HeapView::Tex2DRw => "RWTexture2D<float4>",
             HeapView::Tex2DRwUint => "RWTexture2D<uint4>",
+            HeapView::Tex2DRwInt => "RWTexture2D<int4>",
             HeapView::Tex3D => "Texture3D<float4>",
+            HeapView::Tex3DRw => "RWTexture3D<float4>",
+            HeapView::Tex3DRwUint => "RWTexture3D<uint4>",
+            HeapView::Tex3DRwInt => "RWTexture3D<int4>",
             HeapView::TexCube => "TextureCube<float4>",
             HeapView::Tex1DArray => "Texture1DArray<float4>",
+            HeapView::Tex1DArrayRw => "RWTexture1DArray<float4>",
+            HeapView::Tex1DArrayRwUint => "RWTexture1DArray<uint4>",
+            HeapView::Tex1DArrayRwInt => "RWTexture1DArray<int4>",
             HeapView::Tex2DArray => "Texture2DArray<float4>",
+            HeapView::Tex2DArrayRw => "RWTexture2DArray<float4>",
+            HeapView::Tex2DArrayRwUint => "RWTexture2DArray<uint4>",
+            HeapView::Tex2DArrayRwInt => "RWTexture2DArray<int4>",
         }
     }
 
@@ -529,13 +562,27 @@ impl HeapView {
             HeapView::TypedUint => "bufu",
             HeapView::TypedRw => "rwbuf",
             HeapView::Tex1D => "t1",
+            HeapView::Tex1DRw => "rwt1",
+            HeapView::Tex1DRwUint => "rwt1u",
+            HeapView::Tex1DRwInt => "rwt1i",
             HeapView::Tex2D => "t2",
             HeapView::Tex2DUint => "t2u",
+            HeapView::Tex2DRw => "rwt2",
             HeapView::Tex2DRwUint => "rwt2u",
+            HeapView::Tex2DRwInt => "rwt2i",
             HeapView::Tex3D => "t3",
+            HeapView::Tex3DRw => "rwt3",
+            HeapView::Tex3DRwUint => "rwt3u",
+            HeapView::Tex3DRwInt => "rwt3i",
             HeapView::TexCube => "tc",
             HeapView::Tex1DArray => "t1a",
+            HeapView::Tex1DArrayRw => "rwt1a",
+            HeapView::Tex1DArrayRwUint => "rwt1au",
+            HeapView::Tex1DArrayRwInt => "rwt1ai",
             HeapView::Tex2DArray => "t2a",
+            HeapView::Tex2DArrayRw => "rwt2a",
+            HeapView::Tex2DArrayRwUint => "rwt2au",
+            HeapView::Tex2DArrayRwInt => "rwt2ai",
         };
         format!("tb_heap_{tag}_{sgpr}")
     }

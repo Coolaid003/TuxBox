@@ -55,7 +55,21 @@ impl<'a> Emitter<'a> {
                 Some(&Res::HeapRaw(rs)) => Some(rs),
                 _ => None,
             };
-            let stride = heap.and_then(|_| self.sibling_stride(ins)).map(|stride| format!("{stride}u"));
+            let dword = ins.mnemonic.starts_with("buffer_load_dword")
+                || ins.mnemonic.starts_with("buffer_store_dword")
+                || ins.mnemonic.starts_with("buffer_atomic_");
+            // A store or atomic has no sibling load to copy a stride from. The runtime
+            // table is one byte stride per guest heap slot.
+            let runtime = (dword && !ins.mnemonic.starts_with("buffer_load_dword"))
+                .then_some(heap)
+                .flatten()
+                .filter(|_| self.heap_strides)
+                .and_then(|rs| {
+                    self.heap_strides_used = true;
+                    self.touch(&Opnd::Sgpr(u8::try_from(rs).ok()?));
+                    Some(format!("tb_heap_strides.Load(s{rs} * 4u)"))
+                });
+            let stride = runtime.or_else(|| heap.and_then(|_| self.sibling_stride(ins)).map(|stride| format!("{stride}u")));
             // Otherwise the descriptor's word 1 carries the slot's stride (see the
             // heap load in `emit_smem`), decoded like the hardware's V#.
             let stride = stride.or_else(|| {
@@ -64,9 +78,7 @@ impl<'a> Emitter<'a> {
                 self.touch(&word1);
                 Some(format!("((({}) >> 16) & 0x3fffu)", r(&word1).ok()?))
             });
-            if (stride.is_none() && !self.raw_byte_index.contains(&ins.offset))
-                || !ins.mnemonic.starts_with("buffer_load_dword")
-            {
+            if (stride.is_none() && !self.raw_byte_index.contains(&ins.offset)) || !dword {
                 return Err("raw buffer IDXEN needs the console descriptor stride".into());
             }
             let mut index = r(&ins.src[0])?;

@@ -655,6 +655,7 @@ impl<'a> Emitter<'a> {
                     }
                     if let Some(Sym::Table(t)) = sym.get(&rs).copied() {
                         if let Some(raw) = self.root_raw_srv(t) {
+                            self.raw_byte_index.insert(ins.offset);
                             self.res.insert(idx, vec![raw]);
                             continue;
                         }
@@ -665,6 +666,9 @@ impl<'a> Emitter<'a> {
                     let mut out: Vec<(u32, Res)> = Vec::new();
                     for (table, off) in &cands {
                         out.push((((*table as u32) << 24) | off, self.mubuf_res(ins, *off, *table)?));
+                    }
+                    if out.iter().all(|(_, resource)| matches!(resource, Res::Raw(..))) {
+                        self.raw_byte_index.insert(ins.offset);
                     }
                     self.res.insert(idx, vec![out[0].1]);
                     if out.len() > 1 {
@@ -703,8 +707,10 @@ impl<'a> Emitter<'a> {
                         let cube = self.compute_heap && dim == 3;
                         let size = self.compute_heap && dim == 1 && ins.mnemonic == "image_get_resinfo";
                         let lod = self.pixel_heap && dim == 1 && ins.mnemonic == "image_get_lod";
-                        // A texel store passes its registers on unconverted, whatever the view.
-                        let store = ins.mnemonic == "image_store" && dim == 1 && self.compute_heap
+                        // Heap image stores infer float, uint, or sint from the producing instructions.
+                        let store = matches!(ins.mnemonic.as_str(), "image_store" | "image_store_mip")
+                            && matches!(dim, 0 | 1 | 2 | 4 | 5)
+                            && self.compute_heap
                             && matches!(self.ex.stage, Stage::Compute | Stage::Pixel);
                         if !load && !store && !lod && !size && (!(ins.mnemonic.starts_with("image_sample")
                             || matches!(ins.mnemonic.as_str(), "image_gather4_lz" | "image_gather4_lz_o")) || !(matches!(dim, 1 | 5) || cube)) {

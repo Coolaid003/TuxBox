@@ -156,7 +156,7 @@ impl<'a> Emitter<'a> {
                     };
                     let regs = (0..image_data_registers(ins)).map(|k| vd.wrapping_add(k)).collect();
                     let load = matches!(ins.mnemonic.as_str(), "image_load" | "image_load_mip");
-                    Some(((true, is_uav, slot), regs, load, ins.mnemonic == "image_store"))
+                    Some(((true, is_uav, slot), regs, load, matches!(ins.mnemonic.as_str(), "image_store" | "image_store_mip")))
                 }
                 _ => None,
             }
@@ -225,7 +225,7 @@ impl<'a> Emitter<'a> {
                             }
                             // A conversion's result type is its first type token.
                             let c = match d.mnemonic.strip_prefix("v_cvt_") {
-                                Some(rest) => Some(if rest.starts_with('f') { 0 } else if rest.contains("i32") || rest.contains("i16") { 2 } else { 1 }),
+                                Some(rest) => Some(if rest.starts_with('f') || rest.starts_with("pkrtz_f16") { 0 } else if rest.contains("i32") || rest.contains("i16") { 2 } else { 1 }),
                                 None => class(&d.mnemonic),
                             };
                             if let Some(c) = c {
@@ -329,6 +329,40 @@ impl<'a> Emitter<'a> {
                     }
                 }
                 Some((i, seen))
+            })
+            .collect();
+        self.heap_store_ty = (0..n)
+            .filter(|&i| {
+                matches!(self.res.get(&i).and_then(|v| v.first()), Some(Res::HeapTexture(..)))
+                    && matches!(self.insns[i].mnemonic.as_str(), "image_store" | "image_store_mip")
+            })
+            .filter_map(|i| {
+                let Some(&Opnd::Vgpr(vd)) = self.insns[i].dst.first() else { return None };
+                let mut votes = [0u32; 3];
+                for k in 0..image_data_registers(&self.insns[i]) {
+                    let reg = vd.wrapping_add(k);
+                    for j in (0..i).rev() {
+                        let producer = &self.insns[j];
+                        if producer.dst.iter().any(|o| matches!(o, Opnd::Vgpr(x) if *x == reg)) {
+                            let kind = match producer.mnemonic.strip_prefix("v_cvt_") {
+                                Some(rest) => Some(if rest.starts_with('f') || rest.starts_with("pkrtz_f16") { 0 } else if rest.contains("i32") || rest.contains("i16") { 2 } else { 1 }),
+                                None => class(&producer.mnemonic),
+                            };
+                            if let Some(kind) = kind {
+                                votes[kind as usize] += 1;
+                            }
+                            break;
+                        }
+                    }
+                }
+                let ty = if votes[0] > votes[1] + votes[2] {
+                    0
+                } else if votes[2] > 0 && votes[1] + votes[2] > votes[0] {
+                    2
+                } else {
+                    1
+                };
+                Some((i, ty))
             })
             .collect();
         for ((is_img, is_uav, slot), t) in ty {
