@@ -309,6 +309,74 @@ pub(super) fn reflected(
     }
 }
 
+/// Refine pixel-only mirrors using the actual portable stage selected for the
+/// driver, not the original console metadata. Unknown metadata stays conservative.
+pub(super) fn refine_pixel_tables(table: &mut ComputeTable, pixel: &[u8]) {
+    if table.mirrors.is_empty() || !super::shader_cache::portable_pixel(pixel) { return; }
+    let Some(resources) = shader_resources(pixel) else { return; };
+    let Ok(root) = parse_rts0(table.layout.payload()) else { return; };
+    let Some(required) = pixel_mirror_accesses(&root, &table.mirrors, &resources) else { return; };
+    if required.iter().any(|(host, _)| *host >= table.lengths.len()) { return; }
+    let mut active = table.active_tables.clone().unwrap_or_else(|| (0..table.lengths.len())
+        .map(|slot| table.layout.inline_ranges(slot).to_vec()).collect());
+    if active.len() != table.lengths.len() { return; }
+    for (host, accesses) in required {
+        table.lengths[host] = accesses.iter().map(|(_, range)| range.end).max().unwrap_or(0);
+        active[host] = accesses.iter().map(|(_, range)| range.clone()).collect();
+        table.accessed_views.retain(|(slot, _)| *slot != host);
+        table.accessed_views.extend(accesses.into_iter()
+            .filter_map(|(kind, range)| (kind != 2).then_some((host, range))));
+    }
+    table.active_tables = Some(active);
+}
+
+type PixelAccesses = Vec<(usize, Vec<(u32, Range<u32>)>)>;
+
+fn pixel_mirror_accesses(root: &RootSig, mirrors: &[(u32, u32)], resources: &[[u32; 4]]) -> Option<PixelAccesses> {
+    let mut output = Vec::new();
+    for &(host, _) in mirrors {
+        let host = host as usize;
+        let param = root.params.get(host)?;
+        if !matches!(param.visibility, 0 | 5) { return None; }
+        let RootParamKind::Table(ranges) = &param.kind else { return None; };
+        // Validate even an unused mirror before treating it as resource-free.
+        let mut next = 0u32;
+        let mut offsets = Vec::new();
+        for range in ranges {
+            if range.range_type > 2 || range.num == u32::MAX { return None; }
+            range.base_register.checked_add(range.num)?;
+            let start = if range.offset_in_table == u32::MAX { next } else { range.offset_in_table };
+            next = start.checked_add(range.num)?;
+            offsets.push(start);
+        }
+        let mut accesses = Vec::new();
+        for &[ty, space, low, high] in resources {
+            if low > high { return None; }
+            let kind = match ty {
+                1 => continue, // Samplers have no resource descriptors to consume.
+                2 => 2,
+                3..=5 | 9 => 0,
+                6..=8 => 1,
+                _ => return None,
+            };
+            for (range, &start) in ranges.iter().zip(&offsets) {
+                if range.range_type != kind || range.space != space { continue; }
+                let base = u64::from(range.base_register);
+                let from = base.max(u64::from(low));
+                let to = (base + u64::from(range.num)).min(u64::from(high) + 1);
+                if from >= to { continue; }
+                let first = start.checked_add(u32::try_from(from - base).ok()?)?;
+                let end = first.checked_add(u32::try_from(to - from).ok()?)?;
+                accesses.push((kind, first..end));
+            }
+        }
+        accesses.sort_unstable_by_key(|(kind, range)| (*kind, range.start, range.end));
+        accesses.dedup();
+        output.push((host, accesses));
+    }
+    Some(output)
+}
+
 fn collect_pixel_accesses(
     root: &RootSig,
     mesh: &MeshLayout,
@@ -406,3 +474,7 @@ fn collect_pixel_accesses(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../tests/device/mesh_table.rs"]
+mod tests;

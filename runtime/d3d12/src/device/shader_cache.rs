@@ -173,6 +173,10 @@ fn shader_code(data: &[u8]) -> Option<(Stage, ShaderCode)> {
     }
 }
 
+pub(super) fn portable_pixel(data: &[u8]) -> bool {
+    matches!(shader_code(data), Some((Stage::Pixel, ShaderCode::Portable)))
+}
+
 const MAX_CACHED_SHADERS: usize = 4_096;
 const MAX_CACHED_BYTES: usize = 256 * 1024 * 1024;
 const MAX_CACHED_ENTRY_BYTES: usize = 16 * 1024 * 1024;
