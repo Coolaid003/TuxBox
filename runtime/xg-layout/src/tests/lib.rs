@@ -26,6 +26,10 @@ fn planes() -> Vec<(Desc, Plane)> {
             for layout in [LINEAR, TILE_4K] {
                 for mips in [1, full_chain(w, h)] {
                     let d = desc(format, w, h, 3, mips, layout);
+                    // A row-major block-compressed texture is invalid.
+                    if layout == LINEAR && matches!(format, 70..=84 | 94..=99) {
+                        continue;
+                    }
                     out.push((d, Plane::compute(&d).expect("supported descriptor")));
                 }
             }
@@ -58,6 +62,209 @@ fn single_mip_known_sizes() {
     // BC1 1024x512 is 256x128 blocks of 8 bytes.
     let p = Plane::compute(&desc(71, 1024, 512, 1, 1, TILE_4K)).unwrap();
     assert_eq!(p.size, 256 * 128 * 8);
+}
+
+#[test]
+fn block_compressed_microtiles_place() {
+    // A 256-byte swizzle lays out storage elements, which are 4x4 blocks for a
+    // BC format. 256x256 is 64x64 blocks, covered exactly by one microtile.
+    for (format, bytes) in [(71u32, 8u64), (80, 8), (77, 16), (98, 16)] {
+        let mut d = desc(format, 256, 256, 1, 1, 257);
+        d.alignment = 256;
+        let p = Plane::compute_microtile(&d).unwrap();
+        assert_eq!(p.size, 64 * 64 * bytes, "format {format}");
+        assert_eq!(p.mip_count(), 1);
+    }
+}
+
+#[test]
+fn block_compressed_linear_planes_are_placed() {
+    // A staging readback of a BC texture is row-major, so the calculator must
+    // place one. The console rejects the default-usage form of the same
+    // descriptor, which only the XG entry point can tell apart.
+    for format in [70, 71, 77, 80, 83, 95, 98] {
+        let d = desc(format, 64, 64, 1, 1, LINEAR);
+        let p = Plane::compute(&d).expect("row-major BC staging plane");
+        let block = if matches!(format, 70..=84 | 94..=99) { 4 } else { 1 };
+        assert_eq!(p.mip_extent(0).unwrap().0, 64 / block, "format {format}");
+    }
+}
+
+#[test]
+fn abi_layout_reports_the_mode_for_tail_mips() {
+    // A reader of XG_RESOURCE_LAYOUT sees one mode for the whole plane: the
+    // marker the calculator keeps for a microtiled tail is not an ABI mode.
+    let plane = Plane::compute(&desc(28, 256, 256, 1, 9, TILE_4K)).unwrap();
+    assert!(plane.unpacked_mip_count() < plane.mip_count(), "chain reaches the tail");
+    assert_eq!(plane.mips[0].swizzle, 5);
+    assert_ne!(plane.mips[plane.unpacked_mip_count() as usize].swizzle, 5);
+    let abi = plane.into_abi();
+    for level in 0..abi.mip_count() as usize {
+        assert_eq!(abi.mips[level].swizzle, 5, "level {level}");
+    }
+    let linear = Plane::compute(&desc(28, 256, 256, 1, 1, LINEAR)).unwrap().into_abi();
+    assert_eq!(linear.mips[0].swizzle, 0);
+}
+
+#[test]
+fn tail_offset_elements_name_the_image_in_the_tail() {
+    // Measured from the supplied Xbox XG library. The console fills
+    // MipTailOffsetElements with the mip image's element position inside the
+    // shared tail, even though OffsetBytes already identifies the same image.
+    // 4 KiB tails have at most seven images for a block-compressed format;
+    // 64 KiB tails have at most nine.
+    let cases: [(Desc, &[u32]); 4] = [
+        (
+            desc(28, 256, 256, 1, 9, TILE_4K),
+            &[0x10, 0x8008, 0xc000, 0x8000, 0x4008],
+        ),
+        (
+            desc(71, 2048, 2048, 1, 12, TILE_4K),
+            &[0x10, 0x4008, 0x6000, 0x4000, 0x2008, 0x8, 0x2000],
+        ),
+        (
+            desc(28, 512, 512, 1, 10, 266),
+            &[0x40, 0x20000, 0x20, 0x10000, 0x10, 0x8008, 0xc000],
+        ),
+        (
+            desc(71, 512, 512, 1, 10, 266),
+            &[0x40, 0x10000, 0x20, 0x8000, 0x10, 0x4008, 0x6000, 0x4000, 0x2008],
+        ),
+    ];
+    for (d, expected) in cases {
+        let p = Plane::compute_sparse_64k(&d)
+            .or_else(|_| Plane::compute(&d))
+            .expect("supported descriptor");
+        let first = p.unpacked_mip_count() as usize;
+        let actual: Vec<u32> = p.mips[first..p.mip_count() as usize]
+            .iter()
+            .map(|mip| mip.padding[0])
+            .collect();
+        assert_eq!(
+            actual, expected,
+            "format {} {}x{} mips {}",
+            d.format, d.width, d.height, d.mips
+        );
+    }
+}
+
+#[test]
+fn packed_64k_tail_keeps_the_bank_marker_and_element_offsets() {
+    // Measured from the supplied Xbox XG library: a 128x64 R8 chain with three
+    // mips packs every level into the shared 64 KiB tail. A packed level keeps
+    // the image's bank marker, and the version-4 bank rotation swaps the X and
+    // Y contribution of the upper bits.
+    let plane = Plane::compute_64k_mips(&Desc {
+        layout: 0,
+        flags: 0x100001,
+        ..desc(61, 128, 64, 1, 3, 0)
+    })
+    .expect("64 KiB mip chain");
+    assert_eq!((plane.size, plane.alignment), (65536, 65536));
+    assert_eq!((plane.unpacked_mip_count(), plane.tail_mips), (0, 3));
+    let expected = [(32768u64, 32768u64, 0x80u32), (8192, 16384, 0x40000), (2048, 8192, 0x40)];
+    for (level, (size, offset, padding)) in expected.into_iter().enumerate() {
+        let mip = plane.mips[level];
+        assert_eq!((mip.size, mip.offset, mip.padding[0]), (size, offset, padding), "level {level}");
+        assert_eq!((mip.swizzle, mip.packed_tail, mip.alignment), (3, 1, 256), "level {level}");
+        assert_eq!((mip.reserved[1], mip.reserved[3]), (0x8000, 0x8000), "level {level}");
+    }
+    // (level, x, y), then the offset the console reports for versions 3 and 4.
+    let offsets: [(u32, u64, u32, u64, u64); 15] = [
+        (0, 0, 0, 16640, 16384),
+        (0, 1, 0, 16641, 16385),
+        (0, 0, 1, 16656, 16400),
+        (0, 16, 0, 17152, 16896),
+        (0, 0, 16, 16896, 17152),
+        (0, 64, 32, 20736, 21760),
+        (0, 127, 63, 22783, 22783),
+        (1, 0, 0, 33024, 32768),
+        (1, 16, 0, 33536, 33280),
+        (1, 0, 16, 33280, 33536),
+        (1, 63, 31, 35071, 36351),
+        (2, 0, 0, 5120, 4352),
+        (2, 16, 0, 5632, 4864),
+        (2, 16, 8, 5760, 4992),
+        (2, 31, 15, 5887, 5119),
+    ];
+    let mut version_four = plane;
+    version_four.select_version_four();
+    for (level, x, y, three, four) in offsets {
+        let context = format!("level {level} ({x},{y})");
+        assert_eq!(
+            plane.element_offset_for_hardware(0, level, x, y, false),
+            Some(three),
+            "{context}"
+        );
+        assert_eq!(
+            version_four.element_offset_for_hardware(0, level, x, y, true),
+            Some(four),
+            "{context}"
+        );
+        // The stored marker alone selects the version-4 equation for tables.
+        assert_eq!(
+            version_four.element_offset_for_hardware(0, level, x, y, false),
+            Some(four),
+            "{context}"
+        );
+        assert_eq!(version_four.mips[level as usize].reserved[1], 0xe000, "level {level}");
+    }
+    // Whole-chain hashes over every element offset in level, row, column order.
+    let hash = |plane: &Plane, four: bool| {
+        let mut hash = 14695981039346656037u64;
+        for (level, (width, height)) in [(128u64, 64u32), (64, 32), (32, 16)].into_iter().enumerate() {
+            for y in 0..height {
+                for x in 0..width {
+                    let offset = plane
+                        .element_offset_for_hardware(0, level as u32, x, y, four)
+                        .expect("visible element");
+                    for byte in offset.to_le_bytes() {
+                        hash = (hash ^ u64::from(byte)).wrapping_mul(1099511628211);
+                    }
+                }
+            }
+        }
+        hash
+    };
+    assert_eq!(hash(&plane, false), 0x9295b50551fbeb25);
+    assert_eq!(hash(&version_four, true), 0x4828a7087247c625);
+    // The ABI reports the whole plane as the 64 KiB Z swizzle.
+    let abi = plane.into_abi();
+    for level in 0..abi.mip_count() as usize {
+        assert_eq!(abi.mips[level].swizzle, 27, "level {level}");
+    }
+}
+
+#[test]
+fn swizzle_pattern_matches_the_console() {
+    // Measured from the supplied Xbox XG library. The equation index is the
+    // console's table index for the swizzle mode and element size; block
+    // dimensions are the tile shape in storage elements.
+    let cases = [
+        ("rgba8 linear", Plane::compute(&desc(28, 512, 512, 1, 1, LINEAR)).unwrap(), 3, 0xffff_ffff, (64, 1, 1)),
+        ("r8 linear", Plane::compute(&desc(61, 512, 512, 1, 1, LINEAR)).unwrap(), 3, 0xffff_ffff, (256, 1, 1)),
+        ("rgba8 4k", Plane::compute(&desc(28, 512, 512, 1, 1, TILE_4K)).unwrap(), 3, 12, (32, 32, 1)),
+        ("r8 4k", Plane::compute(&desc(61, 512, 512, 1, 1, TILE_4K)).unwrap(), 3, 10, (64, 64, 1)),
+        ("bc3 4k", Plane::compute(&desc(77, 512, 512, 1, 1, TILE_4K)).unwrap(), 3, 14, (16, 16, 1)),
+        ("rgba8 256s", Plane::compute_microtile(&desc(28, 512, 512, 1, 1, 257)).unwrap(), 3, 2, (8, 8, 1)),
+        ("rgba8 256d", Plane::compute_microtile(&desc(28, 512, 512, 1, 1, 258)).unwrap(), 3, 7, (8, 8, 1)),
+        ("rgba8 sparse 64k", Plane::compute_sparse_64k(&desc(28, 512, 512, 1, 1, 266)).unwrap(), 3, 27, (128, 128, 1)),
+        ("rgba8 volume 4k", Plane::compute_4k_volume(&desc(28, 64, 64, 8, 1, TILE_4K)).unwrap(), 4, 0x52, (8, 16, 8)),
+        ("r8 volume 4k", Plane::compute_4k_volume(&desc(61, 64, 64, 8, 1, TILE_4K)).unwrap(), 4, 0x50, (16, 16, 16)),
+        ("bc3 volume 4k", Plane::compute_4k_volume(&desc(77, 64, 64, 8, 1, TILE_4K)).unwrap(), 4, 0x54, (4, 8, 8)),
+        ("rgba8 volume linear", Plane::compute_linear_volume(&desc(28, 64, 64, 8, 1, LINEAR)).unwrap(), 4, 0xffff_ffff, (64, 1, 1)),
+    ];
+    for (label, plane, dimension, equation, block) in cases {
+        let info = plane.swizzle_pattern_info(dimension).expect(label);
+        assert_eq!(
+            (info.equation, info.block_width, info.block_height, info.block_slices),
+            (equation, block.0, block.1, block.2),
+            "{label}"
+        );
+    }
+    // The console's 1D computers are linear only, and volumes are 4 KiB or linear.
+    let one_d = Plane::compute(&desc(28, 512, 1, 1, 1, TILE_4K)).unwrap();
+    assert!(one_d.swizzle_pattern_info(2).is_none());
 }
 
 #[test]
@@ -297,14 +504,57 @@ fn depth_swizzle_is_a_bijection_on_one_tile() {
 }
 
 #[test]
-fn htile_rejects_nonzero_samples() {
+fn samples_step_by_plane_and_reject_only_the_count() {
+    // Measured from the supplied 26100 library: an HTILE plane repeats its
+    // address for every sample below the count, depth steps by four bytes and
+    // stencil by one, and only the sample count itself is out of range.
     let ds = depth(19, 64, 64, 1, 4, 0x0100_0002);
     assert_eq!(ds.samples(), 4);
-    assert!(ds.query_sample(0, 1).is_none());
+    assert_eq!(ds.query_sample(0, 1), Some(0));
+    assert_eq!(ds.query_sample(1, 1), Some(4));
+    assert_eq!(ds.query_sample(2, 1), Some(1));
+    assert!(ds.query_sample(0, 4).is_none());
     let ds = depth(19, 64, 64, 1, 4, 0x8130_0002);
     assert_eq!(ds.query_sample(0, 3), Some(12));
     assert_eq!(ds.query_sample(1, 3), Some(3));
     assert!(ds.query_sample(0, 4).is_none());
+}
+
+#[test]
+fn color_metadata_plane_reports_its_tile_and_slice() {
+    // Measured from the supplied 26100 library at 4096 x 4096 and at
+    // 1024 x 513 with eight slices. The depth-compression plane (kind 2)
+    // reports the metadata tile shape, one depth slice, swizzle 27 and one
+    // sample; the color-mask plane (kind 1) reports only its per-slice size.
+    for (format, width, height, slices, tile_width, tile_rows, kind, size, slice_bytes, mip_size) in [
+        (1u32, 4096u64, 4096u32, 1u16, 512u32, 256u32, 2u8, 1048576u64, 1048576u64, 1048576u64),
+        (28, 4096, 4096, 1, 1024, 512, 2, 262144, 262144, 262144),
+        (61, 4096, 4096, 1, 2048, 1024, 2, 65536, 65536, 65536),
+        (28, 4096, 4096, 1, 0, 0, 1, 131072, 131072, 131072),
+        (2, 1024, 513, 8, 512, 256, 2, 393216, 49152, 49152),
+        (28, 1024, 513, 8, 0, 0, 1, 65536, 8192, 65536),
+    ] {
+        let mut layout: Layout = unsafe { core::mem::zeroed() };
+        layout.planes[0] =
+            Plane::compute(&desc(format, width, height, slices, 1, TILE_4K)).expect("color plane");
+        layout.plane_count = 1;
+        layout.bytes = layout.planes[0].size;
+        layout.append_color_metadata(kind);
+        let metadata = layout.planes[1];
+        assert_eq!(metadata.size, size, "size, format {format} kind {kind}");
+        assert_eq!(metadata.slice_bytes, slice_bytes, "slice, format {format} kind {kind}");
+        assert_eq!(metadata.mips[0].size, mip_size, "mip size, format {format} kind {kind}");
+        if kind == 2 {
+            assert_eq!(metadata.mips[0].pitch_elements, tile_width);
+            assert_eq!(metadata.mips[0].padded_rows, tile_rows);
+            assert_eq!(metadata.mips[0].padded_depth, 1);
+            assert_eq!(metadata.mips[0].slices, 1);
+            assert_eq!(metadata.mips[0].swizzle, 27);
+            assert_eq!(metadata.mips[0].samples, 1);
+        } else {
+            assert_eq!(metadata.mips[0].swizzle, 0);
+        }
+    }
 }
 
 #[test]

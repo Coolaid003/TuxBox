@@ -27,7 +27,7 @@ impl Plane {
         let block = if matches!(desc.format, 70..=84 | 94..=99) { 4 } else { 1 };
         let mut linear = *desc;
         linear.layout = LINEAR;
-        let mut plane = Self::compute(&linear)?;
+        let mut plane = Self::place(&linear)?;
         let (tw, th, td, _, _, _) = volume_tile(plane.element_bytes).ok_or(E_NOTIMPL)?;
         let levels = usize::from(desc.mips);
         // The packed region starts when a mip fits across a tile and in its

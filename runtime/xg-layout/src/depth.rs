@@ -90,13 +90,21 @@ impl DepthStencil {
         self.samples
     }
 
-    /// The packaged address query validates the sample against its first
-    /// plane. HTILE is single-sampled even when the data planes are MSAA.
+    /// The byte offset of a sample inside a plane. HTILE is single-sampled even
+    /// when the data planes are MSAA, so its sample stride is zero. The packaged
+    /// query accepts every sample below the resource's count on all planes and
+    /// rejects only the count itself.
     pub fn query_sample(self, plane: u32, sample: u32) -> Option<u64> {
-        if sample >= self.samples || (self.htile && sample != 0) {
+        if sample >= self.samples {
             return None;
         }
-        let bytes = if plane == self.depth_index() { self.depth_bytes } else { 1 };
+        let bytes = if plane == self.depth_index() {
+            self.depth_bytes
+        } else if plane < self.depth_index() {
+            0
+        } else {
+            1
+        };
         Some(u64::from(bytes * sample))
     }
 

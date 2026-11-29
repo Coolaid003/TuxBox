@@ -28,6 +28,13 @@ impl Plane {
 
     /// Single-sample 2D render-target mip chains, including their shared 64 KiB tail.
     pub fn compute_64k_mips(desc: &Desc) -> Result<Self, i32> {
+        let forced = matches!(
+            desc.flags,
+            1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
+        ) && color_64k_format(desc.format);
+        // A UAV-only resource uses this placement only once it outgrows one
+        // 64 KiB bank.
+        let uav = uav_64k(desc);
         if desc.dimension != 3
             || desc.layout != 0
             || desc.alignment != 0
@@ -37,11 +44,7 @@ impl Plane {
             || !(2..=12).contains(&desc.mips)
             || !(32..=16384).contains(&desc.width)
             || !(32..=16384).contains(&desc.height)
-            || !matches!(
-                desc.flags,
-                1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
-            )
-            || !matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
+            || !(forced || uav)
         {
             return Err(E_NOTIMPL);
         }
@@ -52,7 +55,7 @@ impl Plane {
         let mut base = *desc;
         base.layout = LINEAR;
         base.flags = 0;
-        let mut plane = Self::compute(&base)?;
+        let mut plane = Self::place(&base)?;
         let (tw, th) = match plane.element_bytes {
             1 => (256u32, 256u32),
             2 => (256, 128),
@@ -106,7 +109,12 @@ impl Plane {
             let tail_swizzle = if swizzle == 10 { 2 } else { 3 };
             mip.swizzle = if tail { tail_swizzle } else { swizzle };
             mip.packed_tail = u32::from(tail);
-            if !tail && swizzle == 27 {
+            if tail {
+                mip.padding[0] = tail_offset_64k(idx as u32, tw, th);
+            }
+            // The bank mask and bank stride describe the tile rotation of the
+            // image, which a level keeps when it moves into the shared tail.
+            if swizzle == 27 {
                 mip.reserved[1] = 0x8000;
                 mip.reserved[3] = 0x8000;
             }
@@ -139,22 +147,23 @@ impl Plane {
             || !matches!(desc.alignment, 0 | 256 | 4096) {
             return Err(E_NOTIMPL);
         }
-        if matches!(desc.format, 70..=84 | 94..=99) { return Err(E_NOTIMPL); }
         let base = Desc { layout: LINEAR, flags: 0, alignment: 0, ..*desc };
-        let mut plane = Self::compute(&base)?;
+        let mut plane = Self::place(&base)?;
         let mode = desc.layout - 256;
         let (xb, yb) = microtile_bits(plane.element_bytes, mode).ok_or(E_NOTIMPL)?;
+        let element_bytes = plane.element_bytes;
+        let block = plane.texels_per_element_axis();
         let mut offset = 0;
-        for (level, mip) in plane.mips[..usize::from(desc.mips)].iter_mut().enumerate().rev() {
-            let scale = 1 << level;
-            let pitch = (desc.width as u32).div_ceil(scale).next_multiple_of(1 << xb.len());
-            let rows = desc.height.div_ceil(scale).next_multiple_of(1 << yb.len());
-            mip.size = u64::from(pitch) * u64::from(rows) * u64::from(plane.element_bytes);
+        for mip in plane.mips[..usize::from(desc.mips)].iter_mut().rev() {
+            // Extents in storage elements, which is a 4x4 block for BC formats.
+            let pitch = mip.width_elements.next_multiple_of(1 << xb.len());
+            let rows = mip.height_elements.next_multiple_of(1 << yb.len());
+            mip.size = u64::from(pitch) * u64::from(rows) * u64::from(element_bytes);
             mip.offset = offset;
             mip.slice_bytes = mip.size;
-            mip.pitch_texels = pitch;
             mip.pitch_elements = pitch;
-            mip.pitch_bytes = pitch * plane.element_bytes;
+            mip.pitch_texels = pitch * block;
+            mip.pitch_bytes = pitch * element_bytes;
             mip.padded_rows = rows;
             mip.swizzle = mode;
             offset += mip.size;
@@ -166,15 +175,17 @@ impl Plane {
 
     /// Bounded single-mip render-target layout with 64 KiB swizzle 27.
     pub fn compute_64k_color(desc: &Desc) -> Result<Self, i32> {
-        let four_byte = matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
-            && matches!(
-                desc.flags,
-                1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
-            );
-        let color_family = matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
+        let forced = matches!(
+            desc.flags,
+            1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
+        ) && color_64k_format(desc.format);
+        let color_family = color_64k_format(desc.format)
             && matches!(desc.flags, 0xc00001 | 0xc00005);
+        // A UAV-only resource uses this placement only once it outgrows one
+        // 64 KiB bank.
+        let uav = uav_64k(desc);
         if desc.dimension != 3
-            || !(four_byte || color_family)
+            || !(forced || color_family || uav)
             || desc.layout != 0
             || desc.alignment != 0
             || desc.quality != 0
@@ -220,7 +231,7 @@ impl Plane {
         let mut base = *desc;
         base.layout = TILE_4K;
         base.flags = 0;
-        let mut plane = Self::compute(&base)?;
+        let mut plane = Self::place(&base)?;
         let (tw, th) = match plane.element_bytes {
             1 => (256, 256),
             2 => (256, 128),

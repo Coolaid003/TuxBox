@@ -56,7 +56,7 @@ __declspec(dllimport) BOOL WINAPI XGEnterExclusiveLock();
 __declspec(dllimport) void WINAPI XGLeaveExclusiveLock();
 __declspec(dllimport) HRESULT WINAPI XGCreateTextureComputer(const ResourceDesc*, Computer**);
 __declspec(dllimport) HRESULT WINAPI XGCreateTextureComputerFromDescriptor(const UINT*, Computer**);
-__declspec(dllimport) UINT WINAPI XGComputeOptimalDepthStencilSwizzleMode(UINT,UINT,UINT,UINT,UINT,UINT,UINT,UINT,UINT*);
+__declspec(dllimport) VOID WINAPI XGComputeOptimalDepthStencilSwizzleMode(UINT,UINT,UINT,UINT,UINT,UINT,UINT,UINT,UINT*);
 }
 
 static uint64_t result_hash = 14695981039346656037ull;
@@ -353,10 +353,11 @@ int wmain(int argc, wchar_t** argv) {
     for (UINT format = 0; format <= 128; ++format) {
         for (UINT flags = 0; flags < 4; ++flags) {
             UINT out = 0x235;
-            UINT mode = depth(format, 37, 13, 1, 1, 4, flags & 1, flags >> 1, &out);
-            if (out != mode || mode != depth(format, 1, 1, 1, 1, 1, flags & 1, flags >> 1, nullptr))
-                return 11;
-            if (!record(&mode,sizeof(mode))) return 12;
+            UINT repeat = 0;
+            depth(format, 37, 13, 1, 1, 4, flags & 1, flags >> 1, &out);
+            depth(format, 1, 1, 1, 1, 1, flags & 1, flags >> 1, &repeat);
+            if (out != repeat) return 11;
+            if (!record(&out,sizeof(out))) return 12;
         }
     }
     unsigned records = 0;
@@ -456,7 +457,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (!check_map_targets()) return 35;
     if (dump && fclose(dump)) return 18;
-    if (result_hash != 0x6df5bf4b600049faull) { std::fprintf(stderr,"XG library hash %016llx\n",result_hash); return 19; }
+    if (result_hash != 0x91c28273c3161610ull) { std::fprintf(stderr,"XG library hash %016llx\n",result_hash); return 19; }
     FILE* out = stdout;
     if (report && _wfopen_s(&out,argv[2],L"wb")) return 20;
     std::fprintf(out,"xg-library PASS depth=516 descriptors=%u lock=recursive+factory copies=bidirectional depth_surfaces=%u typed_images=%u map_targets=1474 msaa_depth=384\n",records,depth_surfaces,typed_images);

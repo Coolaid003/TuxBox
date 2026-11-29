@@ -7,6 +7,7 @@ pub(super) unsafe fn allocate_computer(
     mut plane: Plane,
     dimension: u32,
     color_metadata: u8,
+    flags: u32,
     image: descriptor::Image,
     out: *mut *mut Computer,
 ) -> i32 {
@@ -26,6 +27,7 @@ pub(super) unsafe fn allocate_computer(
             plane,
             dimension,
             color_metadata,
+            flags,
             depth_stencil: None,
             image,
         });
@@ -72,6 +74,20 @@ pub(super) fn log_rejected_desc(result: i32, desc: &Desc) {
     }
 }
 
+/// Xbox's default 2D color layout, the supported 4 KiB swizzle. Neither UAV
+/// access nor disabled color metadata alters it, including for block-compressed
+/// textures; a UAV-only surface larger than one bank is placed before this.
+fn color_4k(desc: &Desc) -> Result<Plane, i32> {
+    let mut tiled = *desc;
+    tiled.layout = 261;
+    tiled.flags &= !0x0030_0004;
+    let mut plane = Plane::compute(&tiled)?;
+    if desc.flags & 0x4 != 0 {
+        plane.select_uav_x();
+    }
+    Ok(plane)
+}
+
 pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) -> i32 {
     if out.is_null() {
         return E_POINTER;
@@ -94,6 +110,7 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
                 depth.data_plane(false),
                 3,
                 0,
+                desc.flags,
                 descriptor::Image::Typed(desc.format),
                 out,
             )
@@ -167,13 +184,29 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
             Ok(plane) => (plane, 3),
             Err(hr) => return hr,
         },
+        3 if desc.layout == 0 && uav_64k(desc) => {
+            let placed = if desc.mips > 1 {
+                Plane::compute_64k_mips(desc)
+            } else {
+                Plane::compute_64k_color(desc)
+            };
+            // A shape the 64 KiB profiles cannot hold keeps the 4 KiB placement.
+            match placed {
+                Ok(plane) => (plane, 3),
+                Err(_) => match color_4k(desc) {
+                    Ok(plane) => (plane, 3),
+                    Err(hr) => return hr,
+                },
+            }
+        }
         3 if desc.layout == 0
             && desc.mips > 1
             && matches!(
                 desc.flags,
                 1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
-            ) =>
-        {
+            )
+            && matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
+        => {
             match Plane::compute_64k_mips(desc) {
                 Ok(plane) => (plane, 3),
                 Err(hr) => return hr,
@@ -191,21 +224,16 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
                     | 0x300005
                     | 0xc00001
                     | 0xc00005
-            ) =>
-        {
+            )
+            && matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
+        => {
             match Plane::compute_64k_color(desc) {
                 Ok(plane) => (plane, 3),
                 Err(hr) => return hr,
             }
         }
         3 if matches!(desc.layout, 0 | 261) => {
-            // Xbox's default 2D color layout is the supported 4 KiB swizzle.
-            let mut tiled = *desc;
-            tiled.layout = 261;
-            // Neither UAV access nor disabled color metadata alters the 4 KiB
-            // shader-resource layout, including block-compressed textures.
-            tiled.flags &= !0x0030_0004;
-            match Plane::compute(&tiled) {
+            match color_4k(desc) {
                 Ok(plane) => (plane, 3),
                 Err(hr) => return hr,
             }
@@ -219,7 +247,11 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
         0
     } else if matches!(desc.flags, 0xc00001 | 0xc00005) {
         2
-    } else if matches!(desc.flags, 1 | 5) && dimension == 3 && desc.layout == 0 {
+    } else if matches!(desc.flags, 1 | 5)
+        && dimension == 3
+        && desc.layout == 0
+        && plane.element_bytes() <= 8
+    {
         1
     } else {
         0
@@ -229,6 +261,7 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
             plane,
             dimension,
             color_metadata,
+            desc.flags,
             descriptor::Image::Typed(desc.format),
             out,
         )

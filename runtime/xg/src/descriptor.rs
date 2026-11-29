@@ -97,7 +97,7 @@ unsafe extern "system" fn from_descriptor(words: *const [u32; 8], out: *mut *mut
         _ => return E_NOTIMPL,
     };
     match plane {
-        Ok(plane) => unsafe { allocate_computer(plane, dimension, 0, Image::Packed(raw), out) },
+        Ok(plane) => unsafe { allocate_computer(plane, dimension, 0, 0, Image::Packed(raw), out) },
         Err(status) => status,
     }
 }
@@ -185,6 +185,10 @@ pub(super) unsafe extern "system" fn get(this: &Computer, plane: u32, out: *mut 
         Image::Packed(_) => return E_INVALIDARG,
         Image::Typed(format) => {
             let (width, height, mut swizzle) = this.plane.image_extent();
+            // A 4 KiB UAV view reports the X variant of the swizzle mode.
+            if this.flags & 0x4 != 0 && swizzle == 5 {
+                swizzle = 21;
+            }
             let last = this.plane.mip_count() - 1;
             let (hw_format, channels) = if let Some(depth) = this.depth_stencil {
                 if plane == depth.depth_index() {
@@ -202,13 +206,25 @@ pub(super) unsafe extern "system" fn get(this: &Computer, plane: u32, out: *mut 
             } else if plane == 0 {
                 // The single-mip color target descriptor chooses a typed
                 // render view for typeless formats and a stored alpha for BGRX.
-                let view_format = if last == 0 && swizzle == 27 {
+                // For the 64 KiB placement, a render or metadata flag from
+                // 0x100000 to 0x800000 makes formats 88 and 92 report the
+                // variant that carries their stored alpha, 88. Without that flag
+                // they report the typed view, 87. Format 90 reports 87 either
+                // way, and the 16-bit pair uses 93 or 91.
+                let x_variant = this.flags & 0x00f0_0000 != 0;
+                // A UAV flag does not suppress the typed view for these four
+                // formats, unlike the other formats below.
+                let bgrx = matches!(format, 88 | 90 | 92 | 93);
+                let typed_view =
+                    last == 0 && swizzle == 27 && (bgrx || this.flags & 0x4 == 0);
+                let view_format = if typed_view {
                     match format {
                         1 | 9 | 15 | 23 | 27 | 33 | 53 | 60 => format + 1,
                         39 => 41,
                         48 => 49,
-                        88 | 90 | 92 => 87,
-                        93 => 91,
+                        88 | 92 => if x_variant { 88 } else { 87 },
+                        90 => 87,
+                        93 => if x_variant { 93 } else { 91 },
                         _ => format,
                     }
                 } else {
@@ -236,15 +252,20 @@ pub(super) unsafe extern "system" fn get(this: &Computer, plane: u32, out: *mut 
             };
             let sample_levels = samples.trailing_zeros();
             let width = width - 1;
-            let single_render_mip = last == 0 && matches!(swizzle, 24 | 27);
+            let sample_word = (plane == 0
+                && last == 0
+                && matches!(swizzle, 24 | 27)
+                && this.depth_stencil.is_none()
+                && samples > 1)
+                || (this.depth_stencil.is_some() && last == 0);
             [
                 0,
                 (width & 3) << 30 | hw_format << 20,
                 0x8000_0000 | (height - 1) << 14 | width >> 2,
                 kind << 28 | swizzle << 20 | (last | sample_levels) << 16 | channels,
                 this.plane.array_size() - 1,
-                if single_render_mip {
-                    0x0040_0000 | sample_levels << 4
+                if sample_word {
+                    0x8040_0000 | sample_levels << 4
                 } else {
                     0x8040_0000 | last << 4
                 },
