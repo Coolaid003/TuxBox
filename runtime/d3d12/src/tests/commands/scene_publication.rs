@@ -275,7 +275,8 @@ fn root_scene_checks_are_replayed_and_refuse_a_published_successor_or_removal() 
     fixture.publish(&old);
     let captured = fixture.capture();
     assert!(captured.recheck_on_submit(), "root scenes need queue-ordered checks too");
-    let later = fixture.target(65536);
+    let later = fixture.target(unsafe { old.GetDesc() }.Width + 65536);
+    assert_ne!(unsafe { old.GetGPUVirtualAddress() }, unsafe { later.GetGPUVirtualAddress() }, "a real successor is required");
     fixture.publish(&later);
     assert!(captured.validate(fixture.list()).is_err(), "a submitted successor is not the recorded scene");
     fixture.publish(&old);
