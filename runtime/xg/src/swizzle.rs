@@ -64,23 +64,23 @@ pub(super) unsafe extern "system" fn suggest_swizzle(
 }
 
 /// A non-null output receives the same selection returned in EAX.
+///
+/// The 26100 library returns 24 for every depth format and flag combination
+/// the guests exercise; the earlier 19041 build rejected stencil formats when
+/// compression or tiling was requested.
 #[unsafe(export_name = "XGComputeOptimalDepthStencilSwizzleMode")]
 pub(super) unsafe extern "system" fn optimal_depth_swizzle(
-    format: u32,
+    _format: u32,
     _width: u32,
     _height: u32,
     _depth: u32,
     _mips: u32,
     _samples: u32,
-    flag_a: u32,
-    flag_b: u32,
+    _flag_a: u32,
+    _flag_b: u32,
     output: *mut u32,
 ) -> u32 {
-    let mode = if (flag_a != 0 || flag_b != 0) && has_stencil(format) {
-        u32::MAX
-    } else {
-        24
-    };
+    let mode = 24;
     if !output.is_null() {
         unsafe { output.write(mode) };
     }
