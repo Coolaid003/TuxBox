@@ -254,7 +254,7 @@ fn unbounded_loops_with_uniform_scalars_keep_the_watchdog() {
         assert_eq!(translated.required_wave_size, Some(32), "{shape:?}");
         assert!(
             translated.hlsl.contains("++tb_guard < 65536u")
-                || translated.hlsl.contains("< 65536u; ++tb_g"),
+                || translated.hlsl.contains("== 65536u) break; tb_g"),
             "{shape:?}: {}",
             translated.hlsl
         );
@@ -275,7 +275,7 @@ fn a_swizzle_reads_lanes_that_stay_together() {
     assert!(!translated.hlsl.contains("if ((exec_lo & tb_lane_bit)"), "{}", translated.hlsl);
     assert!(
         translated.hlsl.contains("++tb_guard < 65536u")
-            || translated.hlsl.contains("< 65536u; ++tb_g"),
+            || translated.hlsl.contains("== 65536u) break; tb_g"),
         "{}",
         translated.hlsl
     );

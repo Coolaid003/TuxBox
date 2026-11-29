@@ -85,7 +85,7 @@ fn emits_natural_loop_with_break_and_continue() {
         block("v3 = v2;", Terminator::Exit),
     ])
     .expect("structured loop");
-    assert!(hlsl.contains("[loop] for (uint tb_g0 = 0u;"), "{hlsl}");
+    assert!(hlsl.contains("[loop] while (true) { if (tb_g0 == 65536u) break;"), "{hlsl}");
     assert!(hlsl.contains("break;"), "{hlsl}");
     assert!(hlsl.contains("if (v0 != 0u) {"), "{hlsl}");
     assert!(hlsl.contains("v2 = v1;"), "{hlsl}");
@@ -141,7 +141,11 @@ fn emits_loop_whose_only_exit_is_iteration_guard() {
         block("v2 = v1;", Terminator::Jump(1)),
     ])
     .expect("guard-only loop stays structured");
-    assert!(hlsl.contains("[loop] for (uint tb_g0 = 0u; tb_g0 < 65536u; ++tb_g0)"), "{hlsl}");
+    // The watchdog counts inside the body: a `for` header's induction
+    // variable costs DXC's loop passes time and changes nothing in the DXIL.
+    assert!(hlsl.contains("uint tb_g0 = 0u;\n"), "{hlsl}");
+    assert!(hlsl.contains("[loop] while (true) { if (tb_g0 == 65536u) break; tb_g0 += 1u;"), "{hlsl}");
+    assert!(!hlsl.contains("[loop] for (uint tb_g"), "{hlsl}");
     assert!(hlsl.contains("v2 = v1;"), "{hlsl}");
 }
 
@@ -176,7 +180,7 @@ fn lowers_reducible_interleaved_loops() {
     // Wait: loop 2 has natural body {2,3,4} entered only at 2? No, 1->2 enters externally, and 3->1->2.
     // So body for header 2 is {2,3,4} (entry 1->2 at header 2), while body for header 1 is {1,2,3,4} (proper nesting!).
     let hlsl = hlsl.expect("nested reducible loops with interleaved textual back-edges");
-    assert!(hlsl.contains("[loop] for (uint tb_g0 = 0u;"), "{hlsl}");
+    assert!(hlsl.contains("[loop] while (true) { if (tb_g0 == 65536u) break;"), "{hlsl}");
     assert!(hlsl.contains("v5 = 5u;"), "{hlsl}");
 }
 
@@ -229,13 +233,13 @@ fn translates_branching_compute_program_with_structured_cfg() {
     let out = translate(&ex).expect("structured CFG compute translation");
     assert!(out.hlsl.contains("if (scc == 0u)"), "{}", out.hlsl);
     assert!(out.hlsl.contains("} else {"), "{}", out.hlsl);
-    assert!(out.hlsl.contains("[loop] for (uint tb_g"), "{}", out.hlsl);
+    assert!(out.hlsl.contains("[loop] while (true) { if (tb_g"), "{}", out.hlsl);
     assert!(!out.hlsl.contains("tb_skip"), "{}", out.hlsl);
     assert!(!out.hlsl.contains("tb_pc"), "{}", out.hlsl);
     // A program whose structured form is over the compiler budget is translated
     // again without it (`xshader`'s main): the earlier form, and nothing else changes.
     let flat = super::without(|| translate(&ex)).expect("translation without structured CFG");
-    assert!(!flat.hlsl.contains("[loop] for (uint tb_g"), "{}", flat.hlsl);
+    assert!(!flat.hlsl.contains("[loop] while (true) { if (tb_g"), "{}", flat.hlsl);
     assert!(flat.hlsl.contains("tb_skip"), "{}", flat.hlsl);
     let again = translate(&ex).expect("structured CFG after the retry");
     assert_eq!(again.hlsl, out.hlsl, "the switch is only on inside `without`");

@@ -2,7 +2,7 @@
 //!
 //! Computes an iterative dominator tree, reducible natural loop forest, and
 //! per-scope post-dominator graph over RDNA2 basic blocks so shaders lower to
-//! structured `if`/`else` diamonds and `[loop] for (...)` loops instead of a
+//! structured `if`/`else` diamonds and `[loop] while (true)` loops instead of a
 //! flat `while (tb_pc != N)` dispatcher or deep `tb_skip` chains. Any oversized
 //! single scope falls back to a bounded per-scope topological guard, and any
 //! irreducible CFG returns `Ok(false)` so the caller keeps the dispatcher.

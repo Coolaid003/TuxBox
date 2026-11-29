@@ -13,7 +13,7 @@ const GROWTH_SLACK: usize = 256;
 /// Small exit tails up to this many lines are cloned into arms so early returns
 /// emit cleanly as `if (c) { <tail>; break; }` instead of wrapping the remainder.
 const EXIT_TAIL_LINES: usize = 48;
-/// Default iteration watchdog cap on emitted natural `[loop] for` headers.
+/// Iteration watchdog cap on emitted natural loops.
 const LOOP_CAP: u32 = 65536;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -480,9 +480,16 @@ impl<'a> RegionEmitter<'a> {
                 if let Some(sel) = &selector {
                     self.add(depth, &format!("uint {sel} = 0u;"));
                 }
+                // The watchdog counts at the top of the body rather than in a
+                // `for` header: a header's induction variable gives DXC's loop
+                // passes (induction variable simplification, dead loop
+                // deletion) a trip count to work out for every loop, about 3%
+                // of compile time on the largest programs, and the DXIL comes
+                // out the same. `continue` still passes the count.
+                self.add(depth, &format!("uint tb_g{id} = 0u;"));
                 self.add(
                     depth,
-                    &format!("[loop] for (uint tb_g{id} = 0u; tb_g{id} < {LOOP_CAP}u; ++tb_g{id}) {{"),
+                    &format!("[loop] while (true) {{ if (tb_g{id} == {LOOP_CAP}u) break; tb_g{id} += 1u;"),
                 );
                 let child = self.scopes.remove(&lid).expect("child loop scope");
                 let res = self.emit_scope(&child, selector.as_deref(), depth + 1);

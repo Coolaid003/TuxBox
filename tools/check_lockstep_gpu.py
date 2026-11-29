@@ -351,7 +351,7 @@ def main(argv=None):
             subprocess.run([args.dxv, blob], check=True, timeout=30, capture_output=True)
             shaders[name] = dict(hlsl_sha256=digest(source), dxil_sha256=digest(blob),
                                  dispatched="tb_pc" in emitted,
-                                 structured="[loop] for (uint tb_g" in emitted)
+                                 structured="[loop] while (true) { if (tb_g" in emitted)
             for case, mask, values in inputs():
                 label_ = f"{name}_{case}"
                 seed, expected[label_] = seed_and_expected(body, mask, values)
