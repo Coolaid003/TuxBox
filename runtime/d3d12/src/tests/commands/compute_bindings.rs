@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "scene_publication.rs"]
+mod scene_publication;
+
 /// A version 1.0 RTS0 with one table of four SRVs and the given flags.
 fn root(flags: u32) -> RootSource {
     let words: [u32; 16] = [
