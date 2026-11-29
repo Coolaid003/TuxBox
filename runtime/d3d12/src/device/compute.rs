@@ -455,15 +455,18 @@ unsafe fn create_pipeline_x_inner(
     // Large translated programs are the exception: the driver can take longer
     // than any load will wait, so they get the deadline and a stand-in too.
     // Record what the title asked for, not what this translator emitted: the
-    // record then survives a translator rebuild (see pso_record).
-    super::pso_record::capture_compute_guest(
-        bytes,
-        code,
-        root.map(|program| program.state.serialized()),
-        translation.as_ref().map(|t| t.request.as_str()),
-        desc.NodeMask,
-        desc.Flags.0,
-    );
+    // record then survives a translator rebuild (see pso_record). A program this
+    // translator refused has no pipeline to warm, so it is not recorded.
+    if translation.is_some() {
+        super::pso_record::capture_compute_guest(
+            bytes,
+            code,
+            root.map(|program| program.state.serialized()),
+            translation.as_ref().map(|t| t.request.as_str()),
+            desc.NodeMask,
+            desc.Flags.0,
+        );
+    }
     let mut native = if translation.is_some() && !crate::compile_gate::is_large(code.len()) {
         static WAIT: std::sync::Once = std::sync::Once::new();
         crate::diagnostics::log_once(&WAIT, || {

@@ -183,6 +183,24 @@ def prepare_pipelines(executable, host, plan, cache, progress=None, *, standalon
                         len(records), len(records))
 
 
+def cache_root(prefix):
+    """The runtime cache this launch is writing, or None.
+
+    The DXIL store hangs off the fingerprint directory of the translator in use,
+    not off the cache root: `DxilStore.for_cache` reads `dxil-identity` there and
+    shares one store between every translator that compiled with the same tools.
+    """
+    if not prefix:
+        return None
+    from .runtime_shaders import runtime_caches
+
+    runtime = Path(prefix) / SOURCE_CACHE.parent / "runtime"
+    if not runtime.is_dir():
+        return None
+    folders = runtime_caches(runtime)
+    return folders[0] if folders else None
+
+
 def warm_recorded_pipelines(host, directory, progress=None):
     """Create the pipelines a run recorded, so the driver compiles them now.
 
@@ -202,8 +220,10 @@ def warm_recorded_pipelines(host, directory, progress=None):
     if prefix:
         configure_pipeline_cache(env, Path(prefix))
     with TemporaryDirectory(prefix="pso-records-") as scratch:
-        cache = Path(prefix) / SOURCE_CACHE.parent if prefix else None
-        staged, rebuilt, reused, kept = _current_translations(Path(directory), Path(scratch), cache)
+        from .scarlett_prep import prep_jobs
+
+        staged, rebuilt, reused, kept = _current_translations(Path(directory), Path(scratch), cache_root(prefix),
+                                                              prep_jobs(env, report_progress))
         if rebuilt or reused or kept:
             report_progress(progress, "Pipeline records: "
                             f"{rebuilt} built for this translator, {reused} reused from the shader cache, "
@@ -233,7 +253,7 @@ def _recipe_key(record):
     return None
 
 
-def _current_translations(directory, work, cache=None):
+def _current_translations(directory, work, cache=None, jobs=1):
     """Copy the records into `work`, replacing each compute shader with the DXIL
     this translation produces.
 
@@ -242,9 +262,15 @@ def _current_translations(directory, work, cache=None):
     runtime's own entry point, so the flags, the slow markers keyed by `key` and
     the -O0 fallback are the ones a launch would take; that is what makes the
     replay build the same pipeline the launch looks up, rather than a similar
-    one under a different cache key. Returns the staged folder, and how many
-    shaders were rebuilt, reused from the cache, and left as recorded.
+    one under a different cache key.
+
+    Each record is a folder of its own, so the translations run together, as
+    many at a time as `jobs` allows. The replay itself stays serial: it is one
+    device, and the driver serialises the compiles anyway. Returns the staged
+    folder, and how many shaders were rebuilt, reused from the cache, and left
+    as recorded.
     """
+    from concurrent.futures import ThreadPoolExecutor
     from . import runtime_shaders
     from .shader_prep import compiler_tools
 
@@ -252,54 +278,53 @@ def _current_translations(directory, work, cache=None):
     store = runtime_shaders.DxilStore.for_cache(cache) if cache else None
     staged = work / "records"
     staged.mkdir(parents=True, exist_ok=True)
-    rebuilt = reused = kept = 0
-    for record in sorted(directory.iterdir()):
-        if not (record / "recipe.txt").is_file():
-            continue
+
+    def one(index, record):
+        """Rebuild one record in place; return which of the three outcomes it was."""
         target = staged / record.name
         shutil.copytree(record, target, dirs_exist_ok=True)
         guest, root = record / "guest.bin", record / "root.bin"
         if not guest.is_file():
             # A graphics record holds the translated stages, not the title's own
             # bytecode, so it cannot be rebuilt without re-recording it.
-            kept += 1
-            continue
-        hlsl, profile = work / "shader.hlsl", work / "profile"
+            return "kept"
+        # Scratch files of its own, so records built together cannot collide.
+        hlsl, profile = work / f"{index}.hlsl", work / f"{index}.profile"
         command = [str(xshader), str(guest)]
         if root.is_file():
             command += ["--root", str(root)]
         done = subprocess.run([*command, "--hlsl-out", str(hlsl), "--profile-out", str(profile)],
                               capture_output=True, timeout=300)
         if done.returncode or not profile.is_file():
-            kept += 1
-            continue
+            return "kept"
         target_profile = profile.read_text().strip()
         # A compute record must translate to a compute profile; anything else is
         # not the program this record was written for.
         if not re.fullmatch(r"cs_6_[0-9]", target_profile):
-            kept += 1
-            continue
-        key = _recipe_key(record)
+            return "kept"
         # Build beside the record, so a refusal leaves the DXIL it was written
         # with in place rather than deleting it.
-        output = work / "shader.cso"
+        output = work / f"{index}.cso"
         output.unlink(missing_ok=True)
+        accepted = lambda blob: runtime_shaders.portable_stage(blob) == runtime_shaders.STAGE_IDS["cs"]
         content = store.key_file(hlsl, target_profile) if store else None
-        data = store.fetch(content, output, accept=lambda blob: runtime_shaders.portable_stage(blob)
-                           == runtime_shaders.STAGE_IDS["cs"]) if store else None
+        data = store.fetch(content, output, accept=accepted) if store else None
         if data is not None:
             (target / "cs.bin").write_bytes(data)
-            reused += 1
-            continue
+            return "reused"
         try:
-            data = runtime_shaders.compile_dxil(dxc, dxv, target_profile, str(hlsl), str(output), store, key,
-                                                runtime_shaders.STAGE_IDS["cs"])
+            data = runtime_shaders.compile_dxil(dxc, dxv, target_profile, hlsl, output, store,
+                                                _recipe_key(record), runtime_shaders.STAGE_IDS["cs"])
         except (OSError, ValueError, subprocess.SubprocessError):
             output.unlink(missing_ok=True)
-            kept += 1
-            continue
+            return "kept"
         (target / "cs.bin").write_bytes(data)
         if store:
             store.save(content, data)
-        rebuilt += 1
-    return staged, rebuilt, reused, kept
+        return "rebuilt"
+
+    records = [(index, record) for index, record in enumerate(sorted(directory.iterdir()))
+               if (record / "recipe.txt").is_file()]
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        outcomes = list(pool.map(lambda pair: one(*pair), records))
+    return (staged, outcomes.count("rebuilt"), outcomes.count("reused"), outcomes.count("kept"))

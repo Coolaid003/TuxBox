@@ -147,8 +147,11 @@ class RecordedTranslations(unittest.TestCase):
                 return SimpleNamespace(returncode=0)
 
             def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage):
+                # The runtime's own entry point takes paths, and reads them.
+                self.assertIsInstance(hlsl, Path)
+                self.assertIsInstance(output, Path)
                 calls.update(target=target, request=request, store=store)
-                Path(output).write_bytes(b"fresh")
+                output.write_bytes(b"fresh")
                 return b"fresh"
 
             with patch.object(prep.subprocess, "run", side_effect=translate), \
@@ -176,3 +179,29 @@ class RecordedTranslations(unittest.TestCase):
                 staged, rebuilt, reused, kept = prep._current_translations(directory, work, None)
             self.assertEqual((rebuilt, reused, kept), (0, 0, 1))
             self.assertEqual((staged / "abc" / "cs.bin").read_bytes(), b"stale")
+
+    def test_records_are_translated_together_and_keep_their_own_output(self):
+        with TemporaryDirectory() as temp:
+            directory, work = Path(temp) / "records", Path(temp) / "work"
+            directory.mkdir()
+            for name in ("one", "two", "three", "four"):
+                self.record(directory, name=name)
+
+            def translate(command, **options):
+                Path(command[command.index("--hlsl-out") + 1]).write_text("void main(){}", encoding="utf-8")
+                Path(command[command.index("--profile-out") + 1]).write_text("cs_6_6", encoding="utf-8")
+                return SimpleNamespace(returncode=0)
+
+            def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage):
+                # Each record's scratch name is its own, so nothing is written
+                # over another record's output.
+                output.write_bytes(hlsl.stem.encode("ascii"))
+                return output.read_bytes()
+
+            with patch.object(prep.subprocess, "run", side_effect=translate), \
+                 patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")), \
+                 patch("project_tuxbox.runtime_shaders.compile_dxil", side_effect=compile_dxil):
+                staged, rebuilt, reused, kept = prep._current_translations(directory, work, None, jobs=4)
+            self.assertEqual((rebuilt, reused, kept), (4, 0, 0))
+            names = sorted((staged / name / "cs.bin").read_bytes() for name in ("one", "two", "three", "four"))
+            self.assertEqual(names, [str(index).encode("ascii") for index in range(4)])
