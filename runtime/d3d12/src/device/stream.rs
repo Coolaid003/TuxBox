@@ -359,13 +359,13 @@ pub(super) unsafe fn create(
         let layout = match layout {
             // Stencil export is redirected after this, and draws refuse it with a
             // reflected table, so those pixel shaders keep the guest root.
-            TableLayout::Original | TableLayout::Reflected(_)
+            TableLayout::Original(_) | TableLayout::Reflected(_)
                 if multi_table && tuxbox_dxbc::exports_stencil_reference(pixel) =>
             {
                 multi_table_trace("stencil export, kept guest root");
                 TableLayout::Unsupported
             }
-            TableLayout::Original | TableLayout::Reflected(_) if multi_table => {
+            TableLayout::Original(_) | TableLayout::Reflected(_) if multi_table => {
                 let payload = match &layout {
                     TableLayout::Reflected(table) => table.layout.payload(),
                     _ => root.payload(),
@@ -391,7 +391,16 @@ pub(super) unsafe fn create(
             layout => layout,
         };
         let root = match layout {
-            TableLayout::Original => Some(root),
+            TableLayout::Original(table) => {
+                // Keep a corroborated raster footprint even when no register
+                // needs renaming. Stencil redirection keeps its existing path.
+                if !tuxbox_dxbc::exports_stencil_reference(pixel) {
+                    let raw = unsafe { field.read() };
+                    let native = unsafe { ID3D12RootSignature::from_raw_borrowed(&raw) }.ok_or(E_POINTER)?.clone();
+                    pipeline.raster_table = Some(table.with_root(native, root));
+                }
+                Some(root)
+            }
             TableLayout::Reflected(table) => {
                 let payload = table.layout.payload().to_vec();
                 // A heap-indexed IDXEN access needs each slot's buffer stride:
@@ -491,6 +500,23 @@ pub(super) unsafe fn create(
                 .unwrap_or_else(|| Err(E_INVALIDARG.into()));
             }
         }
+    }
+    if let (Some((code, Some(_))), Some(root), Some(field)) = (original[5], guest_root, root_record)
+        && original.iter().enumerate().all(|(stage, code)| stage == 5 || code.is_none())
+        && let Ok(super::compute_table::TableLayout::Original(table)) = super::compute_table::reflected(
+            &device.native, root, super::compute_table::Program::Compute(code), node_mask,
+        )
+    {
+        // Matching compute roots need their footprint too. Keep the actual
+        // native root already selected in the stream; do not rewrite it here.
+        let raw = unsafe { field.read() };
+        let native = unsafe { ID3D12RootSignature::from_raw_borrowed(&raw) }.ok_or(E_POINTER)?.clone();
+        let table = table.with_root(native, root);
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        crate::diagnostics::log_once(&FIRST, || format!(
+            "created compute pipeline with {} reflected FSSM descriptor slots", table.lengths.iter().map(|&v| u64::from(v)).sum::<u64>()
+        ));
+        pipeline.reflected = Some(table);
     }
     if let Some((code, Some(index))) = original[5]
         && let Some(root) =
@@ -823,6 +849,8 @@ unsafe fn null_pipeline(
     }
     let result = unsafe { host.CreatePipelineState::<ID3D12PipelineState>(desc) };
     if result.is_ok() {
+        // A stand-in is not the program whose accesses were corroborated.
+        state.reflected = None;
         if crate::diagnostics::display::enabled() {
             let stages = ["VS", "PS", "DS", "HS", "GS", "CS", "AS", "MS"].iter().enumerate()
                 .filter(|(i, _)| fields[*i].is_some())

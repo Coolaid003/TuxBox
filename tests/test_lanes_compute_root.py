@@ -57,8 +57,10 @@ class ComputeRootFixtureTests(unittest.TestCase):
             self.assertEqual(register, 3 + offset // 0x20)
 
     def test_tail_gate_includes_unchanged_roots_and_consumed_invalid_records(self):
+        host = SimpleNamespace(env={})
+        check = mock.Mock()
         with mock.patch("project_tuxbox.verify.lanes_reflected_compute_root") as run:
-            lanes_descriptor_tail(None, None, [], "1002:7550", ())
+            lanes_descriptor_tail(host, check, [], "1002:7550", ())
         self.assertEqual([call.args[5] for call in run.call_args_list],
                          ["descriptor-tail", "descriptor-tail-original", "descriptor-tail-stream"])
         for call in run.call_args_list:
@@ -69,6 +71,9 @@ class ComputeRootFixtureTests(unittest.TestCase):
             self.assertEqual(call.args[6], expected)
             self.assertEqual(call.kwargs, {"slots": 1, "heap_limit": "16" if original else "4",
                                           "rooted": call.args[5] != "descriptor-tail-stream"})
+        self.assertEqual([call.args[0] for call in check.call_args_list],
+                         ["lanes-descriptor-tail-raster", "lanes-descriptor-tail-raster-original"])
+        self.assertEqual(host.env, {}, "restore the constrained raster environment")
 
     def test_programs_are_rootless_and_name_an_undeclared_uav(self):
         for offset in (0x40, 0xA0):

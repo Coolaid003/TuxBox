@@ -10,9 +10,6 @@ use windows::core::{IUnknown, Result};
 
 #[derive(Default)]
 pub(super) struct Bindings {
-    /// Root table slots, as (compute, slot), whose paged table was refused.
-    /// A draw or dispatch is skipped while one of them is bound.
-    refused_tables: std::collections::HashSet<(bool, u32)>,
     pub(super) pipeline: Option<Pipeline>,
     pub(super) draw_trace: Option<Arc<crate::diagnostics::RasterDraw>>,
     pub(super) null_usage: Option<Arc<crate::diagnostics::null_usage::Tag>>,
@@ -110,7 +107,8 @@ impl BufferView {
 
 #[derive(Clone, Copy)]
 pub(super) struct DescriptorTable {
-    native: D3D12_GPU_DESCRIPTOR_HANDLE,
+    // Paged tables acquire a native handle only when consumed.
+    native: Option<D3D12_GPU_DESCRIPTOR_HANDLE>,
     logical: D3D12_GPU_DESCRIPTOR_HANDLE,
 }
 
@@ -145,7 +143,6 @@ impl Bindings {
     ) {
         if self.compute.as_ref() != root {
             self.compute_args.clear();
-            self.refused_tables.retain(|&(compute, _)| !compute);
             self.layout = layout.cloned();
             self.compute = root.cloned();
         }
@@ -155,7 +152,6 @@ impl Bindings {
         if self.graphics.as_ref() != root {
             self.graphics_layout = layout.cloned();
             self.graphics_tables.clear();
-            self.refused_tables.retain(|&(compute, _)| compute);
             self.graphics_constants.clear();
             self.graphics_buffers.clear();
             self.graphics = root.cloned();
@@ -167,7 +163,6 @@ impl Bindings {
             self.compute_args
                 .retain(|_, arg| !matches!(arg, Argument::Table(_)));
             self.graphics_tables.clear();
-            self.refused_tables.clear();
             self.heaps.clear();
             self.heaps.extend_from_slice(heaps);
         }
@@ -176,26 +171,15 @@ impl Bindings {
     pub(super) fn table<const COMPUTE: bool>(
         &mut self,
         slot: u32,
-        base: D3D12_GPU_DESCRIPTOR_HANDLE,
+        base: Option<D3D12_GPU_DESCRIPTOR_HANDLE>,
         logical: D3D12_GPU_DESCRIPTOR_HANDLE,
     ) {
-        self.refused_tables.remove(&(COMPUTE, slot));
         let table = DescriptorTable { native: base, logical };
         if COMPUTE {
             self.arg(slot, Argument::Table(table));
         } else {
             self.graphics_tables.insert(slot, table);
         }
-    }
-
-    /// The table set for `slot` was refused: work that reads it is skipped
-    /// until the slot is set again, or the root signature or heaps change.
-    pub(super) fn refuse_table<const COMPUTE: bool>(&mut self, slot: u32) {
-        self.refused_tables.insert((COMPUTE, slot));
-    }
-
-    pub(super) fn has_refused_table<const COMPUTE: bool>(&self) -> bool {
-        self.refused_tables.iter().any(|&(compute, _)| compute == COMPUTE)
     }
 
     pub(super) fn buffer<const COMPUTE: bool>(&mut self, slot: u32, view: BufferView) {
@@ -230,8 +214,9 @@ impl Bindings {
             for (&slot, arg) in &self.compute_args {
                 match arg {
                     Argument::Table(table) => {
-                        let base = overrides.get(slot as usize).copied().flatten().unwrap_or(table.native);
-                        host.SetComputeRootDescriptorTable(slot, base);
+                        if let Some(base) = overrides.get(slot as usize).copied().flatten().or(table.native) {
+                            host.SetComputeRootDescriptorTable(slot, base);
+                        }
                     }
                     Argument::Buffer(view) => view.apply::<true>(host, slot),
                     Argument::Constants(words) => {
@@ -244,14 +229,14 @@ impl Bindings {
         }
     }
 
-    pub(super) fn inline_ranges<const COMPUTE: bool>(&self, slot: usize) -> &[std::ops::Range<u32>] {
-        let root = if COMPUTE { &self.layout } else { &self.graphics_layout };
-        root.as_ref().map_or(&[], |root| root.inline_ranges(slot))
-    }
-
     pub(super) fn paged_layout<const COMPUTE: bool>(&self) -> Option<&[Option<u32>]> {
         let root = if COMPUTE { &self.layout } else { &self.graphics_layout };
         root.as_ref()?.paged_tables.as_deref()
+    }
+
+    pub(super) fn has_tables<const COMPUTE: bool>(&self) -> bool {
+        if COMPUTE { self.compute_args.values().any(|arg| matches!(arg, Argument::Table(_))) }
+        else { !self.graphics_tables.is_empty() }
     }
 
     /// Why the bound pipeline's root cannot be served from the paged arena,
@@ -326,7 +311,7 @@ impl Bindings {
             } else {
                 self.graphics_tables.get(&parameter)?
             };
-            heap.table(base.native.ptr, &(slot..slot + 1))
+            heap.table(base.native?.ptr, &(slot..slot + 1))
         }).collect()
     }
 
@@ -353,8 +338,8 @@ impl Bindings {
                 table
             } else { self.graphics_tables.get(&slot).ok_or(E_INVALIDARG)? };
             bases[index] = Some(match arena.filter(|a| a.contains(bound.logical.ptr)) {
-                Some(arena) => arena.gpu_table(bound.logical.ptr, length, table.layout.inline_ranges(index), leases)?,
-                None => bound.native,
+                Some(arena) => arena.gpu_table(bound.logical.ptr, length, table.materialization_ranges(index), leases)?,
+                None => bound.native.ok_or(E_INVALIDARG)?,
             });
         }
         let heap = heap.ok_or(E_INVALIDARG)?;
@@ -440,13 +425,15 @@ impl Bindings {
                 list.SetGraphicsRootSignature(&table.native);
                 self.apply_graphics_arguments(list);
                 for (&slot, bound) in &self.graphics_tables {
-                    let base = bases.get(slot as usize).copied().flatten().unwrap_or(bound.native);
-                    list.SetGraphicsRootDescriptorTable(slot, base);
+                    if let Some(base) = bases.get(slot as usize).copied().flatten().or(bound.native) {
+                        list.SetGraphicsRootDescriptorTable(slot, base);
+                    }
                 }
                 for &(host, guest) in &table.mirrors {
                     if let Some(bound) = self.graphics_tables.get(&guest) {
-                        let base = bases.get(host as usize).copied().flatten().unwrap_or(bound.native);
-                        list.SetGraphicsRootDescriptorTable(host, base);
+                        if let Some(base) = bases.get(host as usize).copied().flatten().or(bound.native) {
+                            list.SetGraphicsRootDescriptorTable(host, base);
+                        }
                     }
                 }
                 if let Some((slot, address)) = bitmap {
@@ -473,7 +460,9 @@ impl Bindings {
                 dispatch();
                 list.SetGraphicsRootSignature(self.graphics.as_ref());
                 self.apply_graphics_arguments(list);
-                for (&slot, &handle) in &self.graphics_tables { list.SetGraphicsRootDescriptorTable(slot, handle.native); }
+                for (&slot, handle) in &self.graphics_tables {
+                    if let Some(base) = handle.native { list.SetGraphicsRootDescriptorTable(slot, base); }
+                }
             }
         }
         Ok(())
@@ -486,7 +475,11 @@ impl Bindings {
         }
     }
 
-    pub(super) fn scene_resource(&self, list: &super::List) -> Result<SceneCheck> {
+    pub(super) fn scene_resource(
+        &self, list: &super::List,
+        arena: Option<&Arc<crate::device::descriptor_paging::Arena>>,
+        leases: &mut crate::device::descriptor_paging::DescriptorLeases,
+    ) -> Result<SceneCheck> {
         let scene = self.scene_root().ok_or(E_INVALIDARG)?;
         if !self
             .layout
@@ -501,7 +494,7 @@ impl Bindings {
         for source in scene.sources.iter() {
             let location = match *source {
                 SceneSource::Table { slot, offset } => {
-                    SceneLocation::Table(self.table_entry(slot, offset)?)
+                    SceneLocation::Table(self.table_entry(slot, offset, arena, leases)?)
                 }
                 SceneSource::RootSrv(slot) => {
                     let Some(Argument::Buffer(BufferView::Srv(address))) = self.compute_args.get(&slot) else {
@@ -525,28 +518,36 @@ impl Bindings {
         })
     }
 
-    pub(super) fn refresh_inline_tables<const COMPUTE: bool>(
-        &self,
+    /// Without corroborated shader metadata, consume the declared spans.
+    /// Reflected consumers instead materialize their exact footprint.
+    pub(super) fn refresh_tables<const COMPUTE: bool>(
+        &mut self,
+        host: &ID3D12GraphicsCommandList,
         arena: Option<&Arc<crate::device::descriptor_paging::Arena>>,
         leases: &mut crate::device::descriptor_paging::DescriptorLeases,
     ) -> Result<()> {
-        let Some(arena) = arena.filter(|arena| arena.uses_inline_records()) else {
-            return Ok(());
-        };
-        let Some(lengths) = self.paged_layout::<COMPUTE>() else { return Ok(()); };
+        let Some(arena) = arena else { return Ok(()); };
+        let root = if COMPUTE { self.layout.clone() } else { self.graphics_layout.clone() };
+        let Some(root) = root else { return Ok(()); };
+        let Some(lengths) = root.paged_tables.as_ref() else { return Ok(()); };
         for (slot, length) in lengths.iter().enumerate() {
             let Some(length) = length else { continue; };
             let slot = slot as u32;
             let bound = if COMPUTE {
-                match self.compute_args.get(&slot) {
+                match self.compute_args.get_mut(&slot) {
                     Some(Argument::Table(bound)) => Some(bound),
                     _ => None,
                 }
             } else {
-                self.graphics_tables.get(&slot)
+                self.graphics_tables.get_mut(&slot)
             };
             if let Some(bound) = bound.filter(|bound| arena.contains(bound.logical.ptr)) {
-                arena.gpu_table(bound.logical.ptr, *length, self.inline_ranges::<COMPUTE>(slot as usize), leases)?;
+                let base = arena.gpu_table(bound.logical.ptr, *length, root.inline_ranges(slot as usize), leases)?;
+                bound.native = Some(base);
+                unsafe {
+                    if COMPUTE { host.SetComputeRootDescriptorTable(slot, base); }
+                    else { host.SetGraphicsRootDescriptorTable(slot, base); }
+                }
             }
         }
         Ok(())
@@ -566,7 +567,10 @@ impl Bindings {
                     let Some(handle) = length.and_then(|length| arena.resident_gpu(base.logical.ptr, length)) else { return; };
                     handle
                 },
-                None => base.native,
+                None => {
+                    let Some(base) = base.native else { return; };
+                    base
+                },
             };
             if let Some(cpu) = heap.table(native.ptr, offsets) {
                 views.extend(display::texture_views(cpu, heap.table_stride()).into_iter().map(|view| (slot, view)));
@@ -597,14 +601,27 @@ impl Bindings {
             } else {
                 self.graphics_tables.get(slot)?
             };
-            super::descriptors::include_range(sampled, heap.table(base.native.ptr, range)?);
+            super::descriptors::include_range(sampled, heap.table(base.native?.ptr, range)?);
         }
         Some(())
     }
 
-    fn table_entry(&self, slot: u32, table_offset: u32) -> Result<D3D12_CPU_DESCRIPTOR_HANDLE> {
+    fn table_entry(
+        &self, slot: u32, table_offset: u32,
+        arena: Option<&Arc<crate::device::descriptor_paging::Arena>>,
+        leases: &mut crate::device::descriptor_paging::DescriptorLeases,
+    ) -> Result<D3D12_CPU_DESCRIPTOR_HANDLE> {
         let Some(Argument::Table(base)) = self.compute_args.get(&slot) else {
             return Err(E_INVALIDARG.into());
+        };
+        // Inline scenes are resolved before the reflected dispatch tables.
+        // Consume only the actual scene descriptor, not the root's unused tail.
+        let base = match arena.filter(|arena| arena.contains(base.logical.ptr)) {
+            Some(arena) => {
+                let length = table_offset.checked_add(1).ok_or(E_INVALIDARG)?;
+                arena.gpu_table(base.logical.ptr, length, &[table_offset..length], leases)?
+            }
+            None => base.native.ok_or(E_INVALIDARG)?,
         };
         let heap = self
             .heaps
@@ -620,7 +637,7 @@ impl Bindings {
                 .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
         });
         let start = unsafe { heap.GetGPUDescriptorHandleForHeapStart().ptr };
-        let offset = base.native.ptr.checked_sub(start).ok_or(E_INVALIDARG)?;
+        let offset = base.ptr.checked_sub(start).ok_or(E_INVALIDARG)?;
         if stride == 0 || !offset.is_multiple_of(stride) {
             return Err(E_INVALIDARG.into());
         }
@@ -718,7 +735,7 @@ impl Bindings {
                 host.SetGraphicsRootSignature(graphics);
                 self.apply_graphics_arguments(host);
                 for (&slot, &base) in &self.graphics_tables {
-                    host.SetGraphicsRootDescriptorTable(slot, base.native);
+                    if let Some(base) = base.native { host.SetGraphicsRootDescriptorTable(slot, base); }
                 }
             }
             match self.pipeline.as_ref() {
@@ -741,7 +758,7 @@ impl Bindings {
             host.SetComputeRootSignature(self.compute.as_ref());
             self.apply_compute_args(host, &[]);
             for (&slot, &base) in &self.graphics_tables {
-                host.SetGraphicsRootDescriptorTable(slot, base.native);
+                if let Some(base) = base.native { host.SetGraphicsRootDescriptorTable(slot, base); }
             }
             match self.pipeline.as_ref() {
                 Some(Pipeline::Regular(pso, ..)) => host.SetPipelineState(pso),

@@ -298,6 +298,7 @@ pub(super) fn reflected(
             original: original.clone(),
             layout: RootSource::new(bytes),
             lengths,
+            active_tables: None,
             accessed_views,
             index_map: None,
             mirrors,

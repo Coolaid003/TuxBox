@@ -467,8 +467,7 @@ pub(super) unsafe extern "system" fn execute_bundle(list: &List, bundle: *mut c_
     }
     // A bundle reads the tables bound on the calling list. It holds no
     // label writes (`adopt_bundle` refuses waits), so skipping it is safe.
-    if state.bindings.has_refused_table::<false>() {
-        Recording::skip("bundle: a bound descriptor table was refused", E_INVALIDARG);
+    if state.bindings.has_tables::<false>() && !state.consume_tables::<false>("bundle") {
         return;
     }
     if let Err(error) = adopt_bundle(&mut state, &bundle_state) {

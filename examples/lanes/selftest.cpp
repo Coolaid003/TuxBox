@@ -787,10 +787,14 @@ void mixed_lane_scenario(ID3D12Device* device) {
 // A root with two SRV tables (t0, space0; t0 to t3, space1) and one root
 // constant (b500), optionally with static samplers, for the console raster programs.
 ComPtr<ID3D12RootSignature> two_table_root(ID3D12Device* device, const D3D12_STATIC_SAMPLER_DESC* samplers,
-                                           UINT count = 1) {
+                                            UINT count = 1, bool original = false) {
     D3D12_DESCRIPTOR_RANGE1 ranges[]{
         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0},
         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0, 1, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0}};
+    if (original) {
+        ranges[1].BaseShaderRegister = 1;
+        ranges[1].RegisterSpace = 2; // Physical slot 2 already names the pixel program's t3.
+    }
     D3D12_ROOT_PARAMETER1 params[3]{};
     for (UINT i = 0; i < 2; ++i) {
         params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -970,14 +974,15 @@ void lane_spill_interp(ID3D12Device* device) {
 // build the root the program was compiled against (`raster_fixture.py`) and
 // draw with it; under the title's root the pipeline becomes a stand-in and the
 // target keeps its clear value.
-void raster_tables(ID3D12Device* device) {
-    auto root = two_table_root(device, nullptr);
+void raster_tables_with(ID3D12Device* device, bool tail = false, bool original = false) {
+    auto root = two_table_root(device, nullptr, 1, original);
 
     // Sixteen raw views. Table 0 starts at view 0 and table 1 at view 8, so the
     // program's descriptor is view 10. Every other view holds a decoy naming it.
     constexpr UINT views = 16, view_bytes = 256, side = 16;
     std::vector<UINT> words(views * view_bytes / 4);
-    for (UINT i = 0; i < views; ++i) words[i * view_bytes / 4] = i == 10 ? raster_expected : raster_decoy | i;
+    const UINT wanted = tail ? views - 1 : 10;
+    for (UINT i = 0; i < views; ++i) words[i * view_bytes / 4] = i == wanted ? raster_expected : raster_decoy | i;
     auto data = buffer(device, D3D12_HEAP_TYPE_UPLOAD, words.size() * 4, D3D12_RESOURCE_STATE_GENERIC_READ);
     compute_fixture::upload(data.Get(), words.data(), words.size() * 4);
     D3D12_DESCRIPTOR_HEAP_DESC view_desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, views,
@@ -996,7 +1001,7 @@ void raster_tables(ID3D12Device* device) {
     }
 
     const auto texels = draw_console_raster(device, root.Get(), {raster_pixel, sizeof(raster_pixel)},
-                                            DXGI_FORMAT_R32_UINT, view_heap.Get(), {0, 8});
+                                            DXGI_FORMAT_R32_UINT, view_heap.Get(), {0, tail ? views - 3 : 8});
     for (UINT i = 0; i < texels.size(); ++i) {
         const UINT found = texels[i], x = i % side, y = i / side;
         if (found == raster_expected) continue;
@@ -1004,14 +1009,18 @@ void raster_tables(ID3D12Device* device) {
         if (!found)
             std::snprintf(message, sizeof(message), "texel %u,%u is 0: a stand-in pipeline or a skipped draw", x, y);
         else if ((found & ~0xffu) == raster_decoy)
-            std::snprintf(message, sizeof(message), "texel %u,%u read view %u, not table 1 slot 2 (view 10)", x, y,
-                          found & 0xffu);
+            std::snprintf(message, sizeof(message), "texel %u,%u read view %u, not table 1 slot 2 (view %u)", x, y,
+                          found & 0xffu, wanted);
         else
             std::snprintf(message, sizeof(message), "texel %u,%u: expected %#x, found %#x", x, y,
                           raster_expected, found);
         throw std::runtime_error(message);
     }
 }
+
+void raster_tables(ID3D12Device* device) { raster_tables_with(device); }
+void descriptor_tail_raster(ID3D12Device* device) { raster_tables_with(device, true); }
+void descriptor_tail_raster_original(ID3D12Device* device) { raster_tables_with(device, true, true); }
 
 // One ordinary SRV table followed by four b500 constants. The descriptor's
 // physical slot names t3 space2, not the root's t2 space1, so the root must be
@@ -5398,6 +5407,8 @@ constexpr Scenario scenarios[] = {
     {L"descriptor-tail", descriptor_tail},
     {L"descriptor-tail-original", descriptor_tail_original},
     {L"descriptor-tail-stream", descriptor_tail_stream},
+    {L"descriptor-tail-raster", descriptor_tail_raster},
+    {L"descriptor-tail-raster-original", descriptor_tail_raster_original},
     {L"bindless-compute", bindless_compute},
     {L"bindless-sampler", bindless_sampler},
     {L"bindless-sampler-only", bindless_sampler_only},
@@ -5472,7 +5483,7 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"xbox-shader", L"wave64-shader", L"mixed-lane",
                                              L"raster-tables", L"raster-table-constants", L"lane-spill-interp", L"wave-alloc", L"raster-samplers", L"compute-root",
                                              L"mesh-samplers", L"mesh-sampler-single", L"mesh-sampler-rootless",
-                                              L"compute-root-recovery", L"compute-root-srv", L"descriptor-tail", L"descriptor-tail-original", L"descriptor-tail-stream", L"bindless-compute",
+                                              L"compute-root-recovery", L"compute-root-srv", L"descriptor-tail", L"descriptor-tail-original", L"descriptor-tail-stream", L"descriptor-tail-raster", L"descriptor-tail-raster-original", L"bindless-compute",
                                              L"bindless-sampler", L"bindless-sampler-only", L"bindless-heap-read", L"bindless-texture-store",
                                              L"bindless-table-store", L"bindless-heap-slot", L"bindless-table-compare",
                                              L"bindless-table-select", L"bindless-table-compute",
