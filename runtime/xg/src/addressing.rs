@@ -83,10 +83,6 @@ pub(super) unsafe extern "system" fn element_offset(
             u64::MAX
         };
     }
-    if !bit.is_null() {
-        // Color elements address whole bytes; metadata may use individual bits.
-        unsafe { bit.write(0) };
-    }
     if plane == 1
         && this.color_metadata != 0
         && sample == 0
@@ -193,5 +189,13 @@ pub(super) unsafe extern "system" fn element_offset(
         this.plane
             .element_offset_for_hardware(slice, mip, x, y, this.version_four)
     };
-    offset.unwrap_or(u64::MAX)
+    let Some(offset) = offset else {
+        return u64::MAX;
+    };
+    if !bit.is_null() {
+        // Color elements address whole bytes; a failed query leaves the bit
+        // output untouched.
+        unsafe { bit.write(0) };
+    }
+    offset
 }

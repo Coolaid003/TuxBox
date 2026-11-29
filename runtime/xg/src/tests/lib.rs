@@ -287,6 +287,41 @@ fn uav_4k_layout_uses_the_x_variant() {
 }
 
 #[test]
+fn failed_address_query_leaves_the_bit_output_untouched() {
+    // Measured from the supplied 26100 library: an invalid plane or sample
+    // returns UINT64_MAX without writing the bit output, while a valid query
+    // writes zero.
+    let desc = Desc {
+        dimension: 3,
+        alignment: 0,
+        width: 1024,
+        height: 513,
+        slices: 8,
+        mips: 1,
+        format: 2,
+        samples: 1,
+        quality: 0,
+        layout: 0,
+        flags: 0x1,
+    };
+    let mut object = std::ptr::null_mut();
+    assert_eq!(unsafe { crate::computer::create_inner(&desc, &mut object) }, S_OK);
+    for (plane, sample) in [(1u32, 0u32), (2, 0), (0, 1), (1, 1)] {
+        let mut bit = 0xffff_ffffu32;
+        let address = unsafe {
+            crate::addressing::element_offset(&*object, plane, 0, 1, 5, 0, sample, &mut bit)
+        };
+        assert_eq!(address, u64::MAX, "plane {plane} sample {sample}");
+        assert_eq!(bit, 0xffff_ffff, "bit, plane {plane} sample {sample}");
+    }
+    let mut bit = 0xffff_ffffu32;
+    let address = unsafe { crate::addressing::element_offset(&*object, 0, 0, 1, 5, 0, 0, &mut bit) };
+    assert_ne!(address, u64::MAX);
+    assert_eq!(bit, 0);
+    assert_eq!(unsafe { crate::release(object) }, 0);
+}
+
+#[test]
 fn depth_swizzle_is_24_for_every_stencil_flag() {
     // The 26100 library returns 24 for every depth format and flag
     // combination the guests exercise, including the stencil formats.
