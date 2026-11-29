@@ -29,6 +29,10 @@ mod row_scan_tests;
 #[path = "../tests/hlsl/paired_half_reduction.rs"]
 mod half_reduction_tests;
 
+#[cfg(test)]
+#[path = "../tests/hlsl/paired_spills.rs"]
+mod spill_tests;
+
 /// Translate a wave64 compute program for hosts with 32-lane waves.
 ///
 /// # Errors
@@ -36,7 +40,17 @@ mod half_reduction_tests;
 /// The first pairing's message when the program cannot be translated for 32-lane waves, even after its
 /// per-key count rewrite.
 pub fn translate_paired_wave64(ex: &ShaderExtract) -> Result<Translated, String> {
-    let first = paired_once(ex);
+    translate_paired(ex, false)
+}
+
+/// The translation [`takes_over`] chose for `reason`. Programs whose lane accesses
+/// `whole_wave_safe` proved also keep their spilled scalars in scalars.
+pub(super) fn translate_taken_over(ex: &ShaderExtract, reason: &str) -> Result<Translated, String> {
+    translate_paired(ex, reason.starts_with("v_readlane_b32 at ") || reason.starts_with("wave reduction at "))
+}
+
+fn translate_paired(ex: &ShaderExtract, spills: bool) -> Result<Translated, String> {
+    let first = paired_once(ex, spills);
     if first.is_ok() {
         return first;
     }
@@ -45,13 +59,13 @@ pub fn translate_paired_wave64(ex: &ShaderExtract) -> Result<Translated, String>
     if lower_local_pc_transfers(&mut insns).is_err() {
         return first;
     }
-    match with_key_counts(&insns, || paired_once(ex)) {
+    match with_key_counts(&insns, || paired_once(ex, spills)) {
         Some(Ok(retried)) => Ok(retried),
         _ => first,
     }
 }
 
-fn paired_once(ex: &ShaderExtract) -> Result<Translated, String> {
+fn paired_once(ex: &ShaderExtract, spills: bool) -> Result<Translated, String> {
     let threads = compute_group(ex).into_iter().try_fold(1u32, u32::checked_mul).unwrap_or(0);
     if threads == 0 || !(threads % 64 == 0 || threads == HALF_WAVE) || threads > 2048 {
         return Err("paired wave64 needs whole console waves, or half of one, and at most 2048 threads".into());
@@ -59,10 +73,21 @@ fn paired_once(ex: &ShaderExtract) -> Result<Translated, String> {
     let mut insns = disassemble(&ex.isa);
     lower_local_pc_transfers(&mut insns)?;
     let key_counts = if rewriting() { lower_key_counts(&mut insns) } else { Vec::new() };
+    if spills {
+        lower_scalar_spills(&mut insns);
+    }
     let mut em = Emitter::new(ex, insns);
     em.paired = true;
     em.required_wave_size = Some(32);
     em.vreg_array = false;
+    let spilled: Vec<_> = em
+        .insns
+        .iter()
+        .flat_map(|i| i.dst.iter().chain(&i.src))
+        .filter(|o| matches!(o, Opnd::Temp(LANE_TEMP_BASE..)))
+        .map(name)
+        .collect::<Result<_, _>>()?;
+    em.regs.extend(spilled);
     if !em.resolve_packed(None)? {
         em.resolve_resources()?;
     }
@@ -132,6 +157,7 @@ fn console_wave64(insns: &[Insn]) -> bool {
 /// - A lane exchange inside a loop needs every thread to take the loop in step.
 ///   Here a 64-lane console wave already branches as one.
 /// - A constant lane read in a non-uniform loop needs the same wave-local PC.
+///   Scalars it spills to vector lanes are spilled once per wave.
 ///   Group barriers must remain unconditional and outside all backward spans.
 pub(super) fn takes_over(ex: &ShaderExtract, reason: &str) -> bool {
     if ex.stage != Stage::Compute {
@@ -210,26 +236,18 @@ fn whole_wave_safe(ex: &ShaderExtract, threads: u32, split_exec: bool) -> bool {
                 | "s_cbranch_i_fork"
                 | "s_cbranch_g_fork"
                 | "s_join_b64"
-                | "v_writelane_b32"
         ) || (ins.mnemonic == "s_endpgm" && last_barrier.is_some_and(|barrier| index < barrier))
         {
             return false;
         }
-        if ins.mnemonic != "v_readlane_b32" {
+        if !matches!(ins.mnemonic.as_str(), "v_readlane_b32" | "v_writelane_b32") {
             continue;
         }
-        reads += 1;
-        if ins.enc != Enc::Vop3
-            || ins.op != 0x360
-            || !matches!(ins.dst.as_slice(), [Opnd::Vgpr(0..=105) | Opnd::Sgpr(0..=105)])
-            || !matches!(ins.src.as_slice(), [Opnd::Vgpr(_), Opnd::ConstInt(0..=63), ..])
-            || ins.aux.sdwa.is_some()
-            || ins.aux.imm != 0
-            || ins.aux.imm2 != 0
-            || ins.aux.mask != 0
-        {
+        // Neither looks at EXEC: a write reaches its lane from one scalar of the wave.
+        if !lane_access(ins) {
             return false;
         }
+        reads += usize::from(ins.mnemonic == "v_readlane_b32");
     }
     if reads == 0 {
         return false;

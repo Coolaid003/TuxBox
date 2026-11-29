@@ -475,6 +475,140 @@ pub(in crate::hlsl) fn lower_lane_spills(insns: &mut [Insn], wave32: bool, group
     Ok(())
 }
 
+/// Keep the scalars a program spills to vector lanes in scalars of their own, for a
+/// translation whose scalar registers hold what the console's hold.
+///
+/// A vector register that only constant-lane `v_writelane_b32` and `v_readlane_b32`
+/// touch is an array of scalars: neither instruction looks at EXEC, and the wave has one
+/// of each. The resource dataflow follows a spilled descriptor through scalars, but not
+/// through a vector register. A vector register anything else may touch, or with a lane
+/// read before any write in program order, keeps its lane accesses.
+pub(in crate::hlsl) fn lower_scalar_spills(insns: &mut [Insn]) {
+    let write = |i: &Insn| i.enc == Enc::Vop3 && i.mnemonic == "v_writelane_b32";
+    let read = |i: &Insn| i.enc == Enc::Vop3 && i.mnemonic == "v_readlane_b32";
+    if !insns.iter().any(write) {
+        return;
+    }
+    // The destination field of a lane read names a scalar (decoded generically as a VGPR).
+    // Left as it is, the dataflow would keep what that scalar held before the read.
+    for ins in insns.iter_mut().filter(|i| read(i)) {
+        let scalar = match ins.dst.first() {
+            Some(Opnd::Vgpr(n @ 0..=105)) => Opnd::Sgpr(*n),
+            Some(Opnd::Vgpr(106)) => Opnd::VccLo,
+            Some(Opnd::Vgpr(107)) => Opnd::VccHi,
+            _ => continue,
+        };
+        ins.dst = vec![scalar];
+    }
+    if insns.iter().any(|i| i.mnemonic.contains("movrel") || i.mnemonic.contains("gpr_idx")) {
+        return;
+    }
+    // The register and lane of a constant-lane access without modifiers.
+    let place = |i: &Insn| match (if write(i) { i.dst.first() } else { i.src.first() }, i.src.get(1)) {
+        (Some(Opnd::Vgpr(v)), Some(Opnd::ConstInt(lane @ 0..=63))) if lane_access(i) => Some((*v, *lane)),
+        _ => None,
+    };
+    let (mut written, mut spills, mut kept) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
+    for ins in insns.iter().filter(|i| i.mnemonic != "v_nop") {
+        if let Some(at) = place(ins).filter(|_| write(ins)) {
+            written.insert(at);
+            continue;
+        }
+        if let Some(at) = place(ins).filter(|at| read(ins) && written.contains(at)) {
+            spills.insert(at.0);
+            continue;
+        }
+        // A bound on the registers an operand names: a pair where a 64-bit type is, an
+        // image result's four channels and status word, one address each of the
+        // non-sequential form's, and otherwise the longest run any encoding names.
+        let alu = matches!(ins.enc, Enc::Vop1 | Enc::Vop2 | Enc::Vop3 | Enc::Vopc);
+        let width = |result: bool| match ins.enc {
+            _ if alu && ins.mnemonic.contains("sad") => 4u16,
+            _ if alu => 1 + u16::from(ins.mnemonic.contains("64")),
+            Enc::Mimg if result => 5,
+            Enc::Mimg if ins.aux.imm2 > 0 => 1,
+            Enc::Sop2
+            | Enc::Sopk
+            | Enc::Sop1
+            | Enc::Sopc
+            | Enc::Sopp
+            | Enc::Smem
+            | Enc::Vop2
+            | Enc::Vop1
+            | Enc::Vopc
+            | Enc::Vop3
+            | Enc::Vinterp
+            | Enc::Ds
+            | Enc::Mubuf
+            | Enc::Mtbuf
+            | Enc::Mimg
+            | Enc::Flat
+            | Enc::Exp
+            | Enc::Unknown => 16,
+        };
+        let named = ins.dst.iter().map(|o| (o, width(true))).chain(ins.src.iter().map(|o| (o, width(false))));
+        kept.extend(
+            named.filter_map(|(o, width)| if let Opnd::Vgpr(v) = o { Some((u16::from(*v), width)) } else { None }),
+        );
+        // DPP and SDWA keep the first source's register in their control word.
+        if let (Some(Opnd::Raw(249 | 250 | 233 | 234)), Some(control)) = (ins.src.first(), ins.raw.get(1)) {
+            kept.push(((control & 0xff) as u16, 2));
+        }
+    }
+    spills.retain(|v| !kept.iter().any(|(first, width)| (*first..first + width).contains(&u16::from(*v))));
+    let mut slots = BTreeMap::new();
+    for ins in insns.iter_mut() {
+        let store = write(ins);
+        let Some(at) = place(ins).filter(|(v, _)| (store || read(ins)) && spills.contains(v)) else { continue };
+        let next = LANE_TEMP_BASE + u16::try_from(slots.len()).expect("a lane temporary index");
+        let slot = Opnd::Temp(*slots.entry(at).or_insert(next));
+        if store {
+            ins.dst = vec![slot];
+            ins.src.truncate(1);
+        } else {
+            ins.src = vec![slot];
+        }
+        ins.enc = Enc::Sop1;
+        ins.op = 0x03;
+        ins.mnemonic = "s_mov_b32".into();
+    }
+}
+
+/// A lane read or write as the hardware documents it: a scalar and one vector register,
+/// a constant lane of a 64-lane wave, and no modifiers.
+pub(in crate::hlsl) fn lane_access(ins: &Insn) -> bool {
+    let plain = ins.enc == Enc::Vop3
+        && ins.is_complete()
+        && ins.aux.sdwa.is_none()
+        && ins.aux.imm == 0
+        && ins.aux.imm2 == 0
+        && ins.aux.mask == 0
+        && matches!(ins.src.get(1), Some(Opnd::ConstInt(0..=63)));
+    plain
+        && match ins.mnemonic.as_str() {
+            "v_readlane_b32" => {
+                ins.op == 0x360
+                    && matches!(ins.src[0], Opnd::Vgpr(_))
+                    && matches!(ins.dst.as_slice(), [Opnd::Vgpr(0..=105) | Opnd::Sgpr(0..=105)])
+            }
+            "v_writelane_b32" => {
+                ins.op == 0x361
+                    && matches!(ins.dst.as_slice(), [Opnd::Vgpr(_)])
+                    && matches!(
+                        ins.src[0],
+                        Opnd::Sgpr(0..=105)
+                            | Opnd::VccLo
+                            | Opnd::VccHi
+                            | Opnd::M0
+                            | Opnd::ConstInt(_)
+                            | Opnd::ConstF32(_)
+                            | Opnd::Literal(_)
+                    )
+            }
+            _ => false,
+        }
+}
+
 /// Resolve local PC transfers when GETPC and constant arithmetic form one basic block.
 pub(in crate::hlsl) fn lower_local_pc_transfers(insns: &mut [Insn]) -> Result<(), String> {
     if !insns.iter().any(|i| {

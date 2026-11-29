@@ -53,6 +53,12 @@ def bits(value):
 
 def number(word):
     return struct.unpack('<f', struct.pack('<I', word))[0]
+
+
+def double(pair):
+    return struct.unpack('<d', struct.pack('<Q', pair))[0]
+
+
 M32, M64 = 0xffffffff, (1 << 64) - 1
 WAVES = 256
 START = ['v_lshrrev_b32_e32 v3, 31, v0', 'v_and_b32_e32 v0, 0x7fffffff, v0', 'v_cmpx_ne_u32_e32 0, v3']
@@ -89,6 +95,45 @@ def masked_readlane_loop_program():
             's_add_u32 s21, s21, 1', 's_cmp_lt_u32 s21, 19', ('branch', 's_cbranch_scc0', 'done'),
             's_cmp_lt_u32 s20, 16', ('branch', 's_cbranch_scc1', 'again'),
             ('label', 'done'), 's_barrier', 'v_mov_b32_e32 v11, s21']
+
+
+def spill_loop_program(vector=False):
+    """Lanes leave a loop at different times, and its scalars are spilled to vector lanes.
+
+    v20 holds EXEC and a running sum, in lanes that may not run. The loop reads a lane
+    that may have left it, or never started: lane 32 decides when the whole wave leaves,
+    and the lanes still in the loop add lane 0. `vector` also reads v20 as a vector.
+    """
+    return ['s_mov_b64 s[10:11], exec', 'v_writelane_b32 v20, s10, 0', 'v_writelane_b32 v20, s11, 63',
+            'v_writelane_b32 v20, 0x12345, 33', 's_mov_b64 exec, -1', 'v_and_b32_e32 v4, 7, v0',
+            'v_mov_b32_e32 v5, 9', 'v_mov_b32_e32 v10, 0', 's_mov_b64 exec, s[10:11]', 's_mov_b32 s21, 0',
+            ('label', 'again'), 's_or_saveexec_b64 s[12:13], -1', 'v_add_nc_u32_e32 v4, 1, v4',
+            's_mov_b64 exec, s[12:13]', 'v_readlane_b32 s22, v4, 32', 'v_readlane_b32 s23, v4, 0',
+            'v_readlane_b32 s10, v20, 33', 's_add_u32 s10, s10, s22', 'v_writelane_b32 v20, s10, 33',
+            'v_add_nc_u32_e32 v10, s23, v10', 'v_cmp_lt_u32_e32 vcc, v4, v5', 's_and_b64 exec, exec, vcc',
+            's_add_u32 s21, s21, 1', 's_cmp_lt_u32 s22, 17', ('branch', 's_cbranch_scc1', 'again'),
+            'v_readlane_b32 s20, v20, 33', 'v_readlane_b32 s10, v20, 0', 'v_readlane_b32 s11, v20, 63',
+            's_mov_b64 exec, s[10:11]', 's_lshl_b32 s24, s20, 13', 's_add_u32 s25, s20, 0x40300000',
+            'v_cvt_f32_f64_e32 v11, s[24:25]', *(['v_xor_b32_e32 v10, v20, v10'] if vector else [])]
+
+
+def f64_sum_loop_program():
+    """Sum a double over the wave in a loop that lanes leave at different times."""
+    def add(*moves):
+        return [*moves, 'v_add_f64 v[2:3], v[8:9], v[2:3]']
+    return ['s_or_saveexec_b64 s[10:11], -1', 'v_and_b32_e32 v4, 7, v0', 'v_mov_b32_e32 v5, 9',
+            'v_mov_b32_e32 v10, 0', 'v_mov_b32_e32 v11, 0', 's_mov_b64 exec, s[10:11]', 's_mov_b32 s21, 0',
+            ('label', 'again'), 's_or_saveexec_b64 s[12:13], -1', 'v_add_nc_u32_e32 v4, 1, v4',
+            'v_cndmask_b32_e64 v6, 0, v0, s[12:13]', 'v_cvt_f64_u32_e32 v[2:3], v6',
+            *[line for step in (1, 2, 4) for line in add(*(
+                f'v_mov_b32 v{8 + k}, v{2 + k} dpp8:[{",".join(str(i ^ step) for i in range(8))}]' for k in (0, 1)))],
+            *add(*(f'v_mov_b32_dpp v{8 + k}, v{2 + k} row_ror:8 row_mask:0xf bank_mask:0xf' for k in (0, 1))),
+            *add('v_permlanex16_b32 v8, v2, 0, 0', 'v_permlanex16_b32 v9, v3, 0, 0'),
+            'v_readlane_b32 s14, v2, 32', 'v_readlane_b32 s15, v3, 32', 'v_add_f64 v[2:3], s[14:15], v[2:3]',
+            'v_readlane_b32 s16, v2, 0', 'v_readlane_b32 s17, v3, 0', 's_mov_b64 exec, s[12:13]',
+            'v_cvt_f32_f64_e32 v11, s[16:17]', 'v_readlane_b32 s20, v4, 32', 'v_add_nc_u32_e32 v10, s20, v10',
+            'v_cmp_lt_u32_e32 vcc, v4, v5', 's_and_b64 exec, exec, vcc', 's_add_u32 s21, s21, 1',
+            's_cmp_lt_u32 s20, 12', ('branch', 's_cbranch_scc1', 'again'), 's_mov_b64 exec, s[10:11]']
 
 
 def row_scan64_program():
@@ -448,6 +493,14 @@ def step(w, text):
             if fetch_inactive or w.active(source): w.v[int(ops[0][1:])][l] = old[source]
             elif zero_inactive: w.v[int(ops[0][1:])][l] = 0
         return
+    if base in ('v_add_f64', 'v_cvt_f64_u32'):
+        first = int(re.match(r'v\[(\d+)', ops[0])[1])
+        for l in range(64):
+            if not w.active(l): continue
+            terms = [w.value(op, l) for op in ops[1:]]
+            total = float(terms[0]) if base == 'v_cvt_f64_u32' else sum(double(term) for term in terms)
+            w.v[first][l], w.v[first + 1][l] = struct.unpack('<2I', struct.pack('<d', total))
+        return
     dst = int(ops[0][1:])
     if base in ('v_add_co_u32', 'v_add_co_ci_u32'):
         carry_out, a, b = ops[1], ops[2], ops[3]
@@ -488,6 +541,7 @@ def step(w, text):
                       'v_lshlrev_b32': lambda: x[0] << (a & 31), 'v_lshrrev_b32': lambda: x[0] >> (a & 31),
                       'v_cndmask_b32': lambda: x[0] if (select >> l) & 1 else a,
                       'v_cvt_f32_u32': lambda: bits(a),
+                      'v_cvt_f32_f64': lambda: bits(double(a)),
                       'v_mbcnt_lo_u32_b32': lambda: x[0] + bin(a & ((1 << min(l, 32)) - 1)).count('1'),
                       'v_mbcnt_hi_u32_b32': lambda: x[0] + bin(a & ((1 << max(l - 32, 0)) - 1)).count('1')}[base]() & M32
     for l, result in results.items(): w.v[dst][l] = result
@@ -654,7 +708,10 @@ def selected():
     scans = [(f'auto_row_scan{"_console" if console else ""}_x{threads//64}', row_scan64_program(), threads)
              for console in (False, True) for threads in (64, 128, 256)]
     halves = [(f'auto_half_reduce_x{threads//64}', half_reduce_program(), threads) for threads in (64, 128, 256)]
-    return single + four + half + quads + automatic + long + early + masked + scans + halves
+    spills = [(f'auto_readlane_{name}_x{threads//64}', body, threads) for threads in (64, 128, 256)
+              for name, body in (('spill', spill_loop_program()), ('spill_vector', spill_loop_program(vector=True)),
+                                 ('f64', f64_sum_loop_program()))]
+    return single + four + half + quads + automatic + long + early + masked + scans + halves + spills
 
 
 def main(argv=None):
