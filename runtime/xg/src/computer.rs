@@ -171,11 +171,29 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
             Err(hr) => return hr,
         },
         3 if desc.layout == 0
+            && desc.flags & 0x4 != 0
+            && desc.flags & 0x1 == 0
+            && uav_64k_format(desc.format)
+            && mip_zero_bytes(desc).is_some_and(|bytes| bytes > 65536) =>
+        {
+            // A UAV-only surface uses the 64 KiB swizzle once mip 0 needs more
+            // than one 64 KiB bank; a smaller one stays on the 4 KiB path.
+            let placed = if desc.mips > 1 {
+                Plane::compute_64k_mips(desc)
+            } else {
+                Plane::compute_64k_color(desc)
+            };
+            match placed {
+                Ok(plane) => (plane, 3),
+                Err(hr) => return hr,
+            }
+        }
+        3 if desc.layout == 0
             && desc.mips > 1
-            && (matches!(
+            && matches!(
                 desc.flags,
                 1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
-            ) || (desc.flags == 4 && matches!(desc.format, 1..=4)))
+            )
             && matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
         => {
             match Plane::compute_64k_mips(desc) {
@@ -184,7 +202,7 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
             }
         }
         3 if desc.layout == 0
-            && (matches!(
+            && matches!(
                 desc.flags,
                 1 | 5
                     | 0x100001
@@ -195,7 +213,7 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
                     | 0x300005
                     | 0xc00001
                     | 0xc00005
-            ) || (desc.flags == 4 && matches!(desc.format, 1..=4)))
+            )
             && matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
         => {
             match Plane::compute_64k_color(desc) {

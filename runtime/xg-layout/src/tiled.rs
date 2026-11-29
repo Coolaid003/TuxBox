@@ -28,6 +28,13 @@ impl Plane {
 
     /// Single-sample 2D render-target mip chains, including their shared 64 KiB tail.
     pub fn compute_64k_mips(desc: &Desc) -> Result<Self, i32> {
+        let forced = matches!(
+            desc.flags,
+            1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
+        ) && color_64k_format(desc.format);
+        // A UAV-only resource uses this placement only once it outgrows one
+        // 64 KiB bank, which the XG entry point checks before calling here.
+        let uav = desc.flags & 0x4 != 0 && desc.flags & 0x1 == 0 && uav_64k_format(desc.format);
         if desc.dimension != 3
             || desc.layout != 0
             || desc.alignment != 0
@@ -37,11 +44,7 @@ impl Plane {
             || !(2..=12).contains(&desc.mips)
             || !(32..=16384).contains(&desc.width)
             || !(32..=16384).contains(&desc.height)
-            || !(matches!(
-                desc.flags,
-                1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
-            ) || (desc.flags == 4 && matches!(desc.format, 1..=4)))
-            || !matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
+            || !(forced || uav)
         {
             return Err(E_NOTIMPL);
         }
@@ -172,15 +175,17 @@ impl Plane {
 
     /// Bounded single-mip render-target layout with 64 KiB swizzle 27.
     pub fn compute_64k_color(desc: &Desc) -> Result<Self, i32> {
-        let four_byte = matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
-            && (matches!(
-                desc.flags,
-                1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
-            ) || (desc.flags == 4 && matches!(desc.format, 1..=4)));
-        let color_family = matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
+        let forced = matches!(
+            desc.flags,
+            1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
+        ) && color_64k_format(desc.format);
+        let color_family = color_64k_format(desc.format)
             && matches!(desc.flags, 0xc00001 | 0xc00005);
+        // A UAV-only resource uses this placement only once it outgrows one
+        // 64 KiB bank, which the XG entry point checks before calling here.
+        let uav = desc.flags & 0x4 != 0 && desc.flags & 0x1 == 0 && uav_64k_format(desc.format);
         if desc.dimension != 3
-            || !(four_byte || color_family)
+            || !(forced || color_family || uav)
             || desc.layout != 0
             || desc.alignment != 0
             || desc.quality != 0

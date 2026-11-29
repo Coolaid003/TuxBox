@@ -71,6 +71,46 @@ fn tail_offset_64k(index: u32, tile_width: u32, tile_height: u32) -> u32 {
     tail_offset_bits(x, y, 0)
 }
 
+/// Block edge, storage element bytes and 4 KiB tile shape of a format. A
+/// block-compressed element is one 4×4 block of eight or sixteen bytes.
+fn format_class(format: u32) -> Option<(u32, u32, u32, u32)> {
+    Some(match format {
+        1..=4 => (1, 16, 16, 16),            // RGBA32.
+        9..=18 => (1, 8, 32, 16),            // RGBA16 and RG32.
+        48..=54 | 56..=59 => (1, 2, 64, 32), // RG8 and color R16.
+        60..=65 => (1, 1, 64, 64),           // R8 and A8.
+        // Packed RGB, RGBA8, RG16, R32 (color), and BGR(A/X)8.
+        23..=39 | 41..=43 | 67 | 87 | 88 | 90..=93 => (1, 4, 32, 32),
+        // BC1 and BC4 each store a 4x4 block in eight bytes.
+        70..=72 | 79..=81 => (4, 8, 32, 16),
+        // BC2/3/5/6H/7 each store a 4x4 block in 16 bytes.
+        73..=78 | 82..=84 | 94..=99 => (4, 16, 16, 16),
+        _ => return None,
+    })
+}
+
+/// Unpadded size of mip 0 in bytes, with a block-compressed element counted as
+/// one block. This is the surface size the swizzle-mode choice is compared to.
+pub fn mip_zero_bytes(desc: &Desc) -> Option<u64> {
+    let (block, element_bytes, ..) = format_class(desc.format)?;
+    let block = u64::from(block);
+    let width = desc.width.div_ceil(block);
+    let height = u64::from(desc.height).div_ceil(block);
+    Some(width * height * u64::from(element_bytes))
+}
+
+/// Formats the 64 KiB color profiles place for a render or metadata flag: the
+/// uncompressed color family the console accepts in those layouts.
+pub fn color_64k_format(format: u32) -> bool {
+    matches!(format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
+}
+
+/// Formats a UAV-only resource may place in the 64 KiB profiles once it
+/// outgrows one bank. The block-compressed formats share those profiles.
+pub fn uav_64k_format(format: u32) -> bool {
+    color_64k_format(format) || matches!(format, 70..=84 | 94..=99)
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Desc {
@@ -193,20 +233,9 @@ impl Plane {
 
     /// Place a descriptor whose layout the caller has already validated.
     pub(crate) fn place(desc: &Desc) -> Result<Self, i32> {
-        let (block, element_bytes, tile_width, tile_height): (u32, u32, u32, u32) =
-            match desc.format {
-                1..=4 => (1, 16, 16, 16),            // RGBA32.
-                9..=18 => (1, 8, 32, 16),            // RGBA16 and RG32.
-                48..=54 | 56..=59 => (1, 2, 64, 32), // RG8 and color R16.
-                60..=65 => (1, 1, 64, 64),           // R8 and A8.
-                // Packed RGB, RGBA8, RG16, R32 (color), and BGR(A/X)8.
-                23..=39 | 41..=43 | 67 | 87 | 88 | 90..=93 => (1, 4, 32, 32),
-                // BC1 and BC4 each store a 4x4 block in eight bytes.
-                70..=72 | 79..=81 => (4, 8, 32, 16),
-                // BC2/3/5/6H/7 each store a 4x4 block in 16 bytes.
-                73..=78 | 82..=84 | 94..=99 => (4, 16, 16, 16),
-                _ => return Err(E_NOTIMPL),
-            };
+        let Some((block, element_bytes, tile_width, tile_height)) = format_class(desc.format) else {
+            return Err(E_NOTIMPL);
+        };
         let linear = desc.layout == LINEAR;
         // A linear uncompressed render target with disabled color metadata
         // uses the same pitch, mip offsets and array stride as a shader resource.

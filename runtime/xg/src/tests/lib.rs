@@ -152,6 +152,64 @@ fn bgrx_64k_view_keeps_its_x_format_for_render_targets() {
 }
 
 #[test]
+fn uav_only_color_texture_moves_to_64k_past_one_bank() {
+    // Measured from the supplied 26100 Xbox XG library. A UAV-only 2D color
+    // texture (flag bit 4 set, bit 1 clear) keeps the 4 KiB swizzle while mip 0
+    // fits in one 64 KiB bank and moves to the 64 KiB swizzle above it. The
+    // boundary counts unpadded storage, so 65536 bytes stays on the 4 KiB path
+    // and one more block moves. The same rule covers 1, 2, 4 and 16-byte
+    // elements and 8 or 16-byte block-compressed elements, at one and four
+    // mips; only mip 0 decides. A render flag keeps the 64 KiB swizzle below
+    // one bank, and flags without either bit never leave the 4 KiB path.
+    for (format, width, height, mips, flags, alignment) in [
+        (61u32, 1024u64, 64u32, 1u16, 0x4u32, 4096u64),
+        (61, 1088, 32, 1, 0x4, 4096),
+        (61, 1088, 64, 1, 0x4, 65536),
+        (56, 256, 128, 1, 0x4, 4096),
+        (56, 257, 128, 1, 0x4, 65536),
+        (28, 128, 128, 1, 0x4, 4096),
+        (28, 128, 128, 4, 0x4, 4096),
+        (28, 128, 160, 1, 0x4, 65536),
+        (28, 128, 160, 4, 0x4, 65536),
+        (28, 160, 128, 1, 0x300004, 65536),
+        (1, 64, 64, 1, 0x4, 4096),
+        (1, 64, 80, 1, 0x4, 65536),
+        (71, 257, 129, 1, 0x4, 4096),
+        (71, 512, 256, 1, 0x4, 4096),
+        (71, 512, 288, 1, 0x4, 65536),
+        (71, 4096, 4096, 4, 0x4, 65536),
+        (77, 256, 256, 1, 0x4, 4096),
+        (77, 260, 256, 1, 0x4, 65536),
+        (28, 128, 64, 1, 0x1, 65536),
+        (28, 4096, 4096, 1, 0x300000, 4096),
+    ] {
+        let desc = Desc {
+            dimension: 3,
+            alignment: 0,
+            width,
+            height,
+            slices: 1,
+            mips,
+            format,
+            samples: 1,
+            quality: 0,
+            layout: 0,
+            flags,
+        };
+        let case = format!("format {format} {width}x{height} mips {mips} flags {flags:#x}");
+        let mut object = std::ptr::null_mut();
+        assert_eq!(unsafe { crate::computer::create_inner(&desc, &mut object) }, S_OK, "{case}");
+        let mut layout: Layout = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { crate::get_layout(&*object, &mut layout) }, S_OK, "{case}");
+        assert_eq!(layout.alignment, alignment, "alignment, {case}");
+        if alignment == 65536 {
+            assert_eq!(layout.planes[0].image_extent().2, 27, "swizzle, {case}");
+        }
+        assert_eq!(unsafe { crate::release(object) }, 0, "release, {case}");
+    }
+}
+
+#[test]
 fn depth_swizzle_is_24_for_every_stencil_flag() {
     // The 26100 library returns 24 for every depth format and flag
     // combination the guests exercise, including the stencil formats.
