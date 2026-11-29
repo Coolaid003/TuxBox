@@ -239,6 +239,34 @@ fn textures_xmem_cannot_track_are_checked_every_time() {
 }
 
 #[test]
+fn unchanged_untracked_textures_skip_redundant_rearms() {
+    let Some(mut watched) = Watched::new(&chain(), 3) else { return };
+    watched.settle();
+    let mips = watched.0.textures[0].mips.len() as u64;
+    let (held, section) = (watched.0.textures[0].clone(), watched.0.textures[2].clone());
+    watched.untracked(&held, tracking::HELD);
+    watched.untracked(&section, tracking::SECTION);
+    let initial = REARMS.load(Ordering::Acquire);
+    let first = watched.0.refresh();
+    assert_eq!(REARMS.load(Ordering::Acquire) - initial, 2, "initial rearm classifies both untracked");
+    assert_eq!(first.counted(Count::WatchHeld).0, 1);
+    assert_eq!(first.counted(Count::WatchSection).0, 1);
+    let settled = REARMS.load(Ordering::Acquire);
+    for _ in 0..3 {
+        let tally = watched.0.refresh();
+        assert_eq!(REARMS.load(Ordering::Acquire), settled, "unchanged untracked watches skip rearm");
+        assert_eq!(tally.counted(Count::WatchHeld).0, 1);
+        assert_eq!(tally.counted(Count::WatchSection).0, 1);
+        assert_eq!(tally.units(Step::Digest).0, 2 * mips);
+    }
+    watched.untracked(&held, 0);
+    let after_release = watched.0.refresh();
+    assert_eq!(REARMS.load(Ordering::Acquire) - settled, 1, "hold release wakes held watch to rearm");
+    assert_eq!(after_release.counted(Count::Written).0, 1);
+    assert_eq!(watched.0.refresh().counted(Count::Unwritten).0, 2);
+}
+
+#[test]
 fn a_texture_that_could_not_be_read_is_checked_until_it_can_be() {
     let Some(mut watched) = Watched::new(&chain(), 2) else { return };
     watched.settle();

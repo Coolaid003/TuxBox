@@ -84,6 +84,15 @@ impl Drop for PrivateArena {
     }
 }
 
+/// Number of 64 KiB pages in one shared private-arena slab (16 MiB).
+const ARENA_SLAB_PAGES: usize = 256;
+
+/// Bump-allocated private arena slab shared across unbacked GPU-only pages.
+pub(super) struct ArenaSlab {
+    pub(super) arena: Arc<PrivateArena>,
+    pub(super) next: usize,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BackingOrigin {
     PrivateView,
@@ -113,6 +122,8 @@ pub(super) enum DeferredKind {
 pub(super) struct HoldRecord {
     pub(super) arenas: Vec<Arc<PrivateArena>>,
     pub(super) pinned_views: Vec<usize>,
+    /// Individual 64 KiB arena page addresses pinned by this hold.
+    pub(super) pinned_arena_pages: Vec<usize>,
     /// The pages resolved. Kept for an import, whose release they hear of.
     pub(super) tokens: Vec<u64>,
     /// A host import may live as long as this hold, so the GPU can write the
@@ -142,6 +153,13 @@ pub(super) fn notify_backing_invalidated(vas: &[usize]) {
     }
 }
 
+pub(super) fn trace_backing_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("TUXBOX_TRACE_XMEM_BACKING").as_deref() == Ok("1")
+    })
+}
+
 impl Pool {
     pub(super) fn has_hold(&self, start: usize, end: usize) -> bool {
         (start..end)
@@ -149,8 +167,39 @@ impl Pool {
             .any(|va| self.view_holds.get(&va).copied().unwrap_or(0) > 0)
     }
 
-    pub(super) fn arena_has_hold(&self, base: usize) -> bool {
-        self.arena_holds.get(&base).copied().unwrap_or(0) > 0
+    pub(super) fn arena_page_has_hold(&self, page_addr: usize) -> bool {
+        self.arena_holds.get(&page_addr).copied().unwrap_or(0) > 0
+    }
+
+    fn allocate_arena_slots(&mut self, pages: usize) -> Result<(Arc<PrivateArena>, usize), u32> {
+        let mut kept_empty = false;
+        self.arena_slabs.retain_mut(|slab| {
+            if Arc::strong_count(&slab.arena) == 1 {
+                slab.next = 0;
+                if kept_empty {
+                    return false;
+                }
+                kept_empty = true;
+            }
+            true
+        });
+        if pages > ARENA_SLAB_PAGES {
+            let arena = PrivateArena::new(pages * PAGE)?;
+            return Ok((arena, 0));
+        }
+        for slab in &mut self.arena_slabs {
+            if slab.next + pages <= ARENA_SLAB_PAGES {
+                let offset = slab.next * PAGE;
+                slab.next += pages;
+                return Ok((Arc::clone(&slab.arena), offset));
+            }
+        }
+        let arena = PrivateArena::new(ARENA_SLAB_PAGES * PAGE)?;
+        self.arena_slabs.push(ArenaSlab {
+            arena: Arc::clone(&arena),
+            next: pages,
+        });
+        Ok((arena, 0))
     }
 
     /// Resolve a 64 KiB-aligned guest range into canonical `MEM_PRIVATE` host
@@ -209,15 +258,19 @@ impl Pool {
         }
 
         if !unbacked.is_empty() {
-            let arena = PrivateArena::new(unbacked.len() * PAGE)?;
+            let (arena, base_offset) = self.allocate_arena_slots(unbacked.len())?;
             for (slot, &token) in unbacked.iter().enumerate() {
                 let page = &self.pages[&token];
-                let dst = (arena.base() + slot * PAGE) as *mut u8;
+                let dst = (arena.base() + base_offset + slot * PAGE) as *mut u8;
                 if !page.saved.is_empty() {
-                    // SAFETY: `dst` points into a freshly committed `PAGE`-byte arena slot.
+                    // SAFETY: `dst` points into a committed `PAGE`-byte arena slot.
                     unsafe { ptr::copy_nonoverlapping(page.saved.as_ptr(), dst, PAGE) };
                 } else if page.has_section_data {
                     page.section.read_into(page.offset, dst)?;
+                } else {
+                    // Recycled slab slots may hold stale bytes from a freed page.
+                    // SAFETY: `dst` points into a committed `PAGE`-byte arena slot.
+                    unsafe { ptr::write_bytes(dst, 0, PAGE) };
                 }
             }
             for (slot, &token) in unbacked.iter().enumerate() {
@@ -225,7 +278,7 @@ impl Pool {
                 page.saved = Vec::new();
                 page.backing = PageBacking::PrivateArena {
                     arena: Arc::clone(&arena),
-                    offset: slot * PAGE,
+                    offset: base_offset + slot * PAGE,
                 };
                 self.touch(token);
             }
@@ -235,6 +288,8 @@ impl Pool {
         let mut last_origin: Option<BackingOrigin> = None;
         let mut pinned_views = Vec::new();
         let mut pinned_set = HashSet::new();
+        let mut pinned_arena_pages = Vec::new();
+        let mut arena_page_set = HashSet::new();
         let mut arenas: Vec<Arc<PrivateArena>> = Vec::new();
         let mut arena_set = HashSet::new();
         for &(va, token) in &guest_tokens {
@@ -250,7 +305,11 @@ impl Pool {
                     if arena_set.insert(arena_ptr) {
                         arenas.push(Arc::clone(arena));
                     }
-                    ((arena.base() + *offset) as u64, BackingOrigin::PrivateArena(arena_ptr))
+                    let page_addr = arena.base() + *offset;
+                    if arena_page_set.insert(page_addr) {
+                        pinned_arena_pages.push(page_addr);
+                    }
+                    (page_addr as u64, BackingOrigin::PrivateArena(arena_ptr))
                 }
                 PageBacking::SharedSection => {
                     if pinned_set.insert(va) {
@@ -271,14 +330,11 @@ impl Pool {
             last_origin = Some(origin);
         }
         let tokens = guest_tokens.into_iter().map(|(_, token)| token).collect();
-        Ok((runs, HoldRecord { arenas, pinned_views, tokens, import: true }))
+        Ok((runs, HoldRecord { arenas, pinned_views, pinned_arena_pages, tokens, import: true }))
     }
 
     fn trace_backing_stats(&self) {
-        static ENABLED: OnceLock<bool> = OnceLock::new();
-        if !*ENABLED.get_or_init(|| {
-            std::env::var("TUXBOX_TRACE_XMEM_BACKING").as_deref() == Ok("1")
-        }) {
+        if !trace_backing_enabled() {
             return;
         }
         static LAST_LOG: Mutex<Option<Instant>> = Mutex::new(None);
@@ -307,8 +363,10 @@ impl Pool {
         let page_mib = (self.pages.len() * PAGE) >> 20;
         let view_mib = (self.view_holds.len() * PAGE) >> 20;
         let arena_mib = arena_bytes >> 20;
+        let (runs_total, runs_span, runs_arena, runs_own) = self.scan_run_stats();
+        let (calls, rebuilds, lock_ns, rebuild_ns, gww_ns, dirty_pages) = self.tracking.take_scan_trace();
         let msg = format!(
-            "TuxBox xmem: backing stats pages={} ({} MiB) holds={} view_holds={} ({} MiB) arena_holds={} live_arenas={} ({} MiB) deferred={}\n\0",
+            "TuxBox xmem: backing stats pages={} ({} MiB) holds={} view_holds={} ({} MiB) arena_holds={} live_arenas={} ({} MiB) slabs={} deferred={}\n\0",
             self.pages.len(),
             page_mib,
             self.holds.len(),
@@ -317,10 +375,29 @@ impl Pool {
             self.arena_holds.len(),
             seen_arenas.len(),
             arena_mib,
+            self.arena_slabs.len(),
             self.deferred_unmaps.len(),
         );
-        // SAFETY: `msg` is nul-terminated.
-        unsafe { OutputDebugStringA(msg.as_ptr()) };
+        let scan_msg = format!(
+            "TuxBox xmem: scan stats runs={} (span={} arena={} own={}) spans={} targets={} scan_5s(calls={} rebuilds={} lock={:.1}ms rebuild={:.1}ms gww={:.1}ms dirty={})\n\0",
+            runs_total,
+            runs_span,
+            runs_arena,
+            runs_own,
+            self.private_views.len(),
+            self.tracking.targets.len(),
+            calls,
+            rebuilds,
+            lock_ns as f64 / 1_000_000.0,
+            rebuild_ns as f64 / 1_000_000.0,
+            gww_ns as f64 / 1_000_000.0,
+            dirty_pages,
+        );
+        // SAFETY: both strings are nul-terminated.
+        unsafe {
+            OutputDebugStringA(msg.as_ptr());
+            OutputDebugStringA(scan_msg.as_ptr());
+        };
     }
 
     pub(super) fn commit_hold(&mut self, mut record: HoldRecord) -> Result<u64, u32> {
@@ -335,13 +412,13 @@ impl Pool {
                 .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
             tracking
                 .import_arenas
-                .try_reserve(record.arenas.len())
+                .try_reserve(record.pinned_arena_pages.len())
                 .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
             for &va in &record.pinned_views {
                 *tracking.import_views.entry(va).or_insert(0) += 1;
             }
-            for arena in &record.arenas {
-                *tracking.import_arenas.entry(arena.base()).or_insert(0) += 1;
+            for &page_addr in &record.pinned_arena_pages {
+                *tracking.import_arenas.entry(page_addr).or_insert(0) += 1;
             }
             // The GPU can now write these pages without a CPU store.
             for index in 0..record.tokens.len() {
@@ -357,13 +434,13 @@ impl Pool {
             .try_reserve(record.pinned_views.len())
             .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
         self.arena_holds
-            .try_reserve(record.arenas.len())
+            .try_reserve(record.pinned_arena_pages.len())
             .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
         for &va in &record.pinned_views {
             *self.view_holds.entry(va).or_insert(0) += 1;
         }
-        for arena in &record.arenas {
-            *self.arena_holds.entry(arena.base()).or_insert(0) += 1;
+        for &page_addr in &record.pinned_arena_pages {
+            *self.arena_holds.entry(page_addr).or_insert(0) += 1;
         }
         self.holds.insert(id, record);
         self.trace_backing_stats();
@@ -387,21 +464,20 @@ impl Pool {
                     }
                 }
             }
-            for arena in &record.arenas {
-                if let Some(count) = tracking.import_arenas.get_mut(&arena.base()) {
+            for &page_addr in &record.pinned_arena_pages {
+                if let Some(count) = tracking.import_arenas.get_mut(&page_addr) {
                     *count -= 1;
                     if *count == 0 {
-                        tracking.import_arenas.remove(&arena.base());
+                        tracking.import_arenas.remove(&page_addr);
                     }
                 }
             }
         }
-        for arena in &record.arenas {
-            let base = arena.base();
-            if let Some(count) = self.arena_holds.get_mut(&base) {
+        for &page_addr in &record.pinned_arena_pages {
+            if let Some(count) = self.arena_holds.get_mut(&page_addr) {
                 *count -= 1;
                 if *count == 0 {
-                    self.arena_holds.remove(&base);
+                    self.arena_holds.remove(&page_addr);
                 }
             }
         }
@@ -665,7 +741,13 @@ impl Pool {
         }
         let end = address + bytes;
         let mut runs: Vec<BackingRun> = Vec::new();
-        let mut record = HoldRecord { arenas: Vec::new(), pinned_views: Vec::new(), tokens: Vec::new(), import: false };
+        let mut record = HoldRecord {
+            arenas: Vec::new(),
+            pinned_views: Vec::new(),
+            pinned_arena_pages: Vec::new(),
+            tokens: Vec::new(),
+            import: false,
+        };
         let mut at = address;
         while at < end {
             let mapped = self.mappings.contains_key(&at);
@@ -679,6 +761,7 @@ impl Pool {
                 runs.extend(found);
                 record.arenas.extend(part.arenas);
                 record.pinned_views.extend(part.pinned_views);
+                record.pinned_arena_pages.extend(part.pinned_arena_pages);
             } else {
                 runs.try_reserve(1).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
                 runs.push(BackingRun { address: 0, bytes: (stop - at) as u64 });
@@ -691,6 +774,8 @@ impl Pool {
         // Two stretches can share a pinned view or an arena; count each once.
         record.pinned_views.sort_unstable();
         record.pinned_views.dedup();
+        record.pinned_arena_pages.sort_unstable();
+        record.pinned_arena_pages.dedup();
         record.arenas.sort_unstable_by_key(|arena| arena.base());
         record.arenas.dedup_by_key(|arena| arena.base());
         Ok((runs, record))
@@ -801,7 +886,7 @@ pub unsafe extern "system" fn classify_physical_range(address: u64, bytes: u64, 
         };
         let (kind, held) = match &page.backing {
             PageBacking::PrivateView(view) => (0, pool.view_holds.contains_key(view)),
-            PageBacking::PrivateArena { arena, .. } => (1, pool.arena_has_hold(arena.base())),
+            PageBacking::PrivateArena { arena, offset } => (1, pool.arena_page_has_hold(arena.base() + *offset)),
             PageBacking::SharedSection => (2, pool.view_holds.contains_key(&va)),
             PageBacking::Unbacked => (3, false),
         };

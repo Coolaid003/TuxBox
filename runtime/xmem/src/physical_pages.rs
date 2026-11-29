@@ -66,6 +66,7 @@ struct Pool {
     holds: HashMap<u64, HoldRecord>,
     view_holds: HashMap<usize, usize>,
     arena_holds: HashMap<usize, usize>,
+    arena_slabs: Vec<backing::ArenaSlab>,
     deferred_unmaps: HashMap<usize, DeferredKind>,
     tracking: tracking::Tracking,
 }
