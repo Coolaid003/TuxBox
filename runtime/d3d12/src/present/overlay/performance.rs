@@ -1,15 +1,15 @@
 //! The performance panel: frame rate, processor and memory use, TuxBox's own
 //! work and a graph of recent frame times.
 
-use super::{ACCENT, Drawing, MUTED, Placement, Surface, TEXT, TRACK, WARNING, rasterize};
+use super::{ACCENT, Drawing, Locale, MUTED, Placement, Surface, TEXT, TRACK, WARNING, layout, rasterize};
 use super::layout::Corner;
 use crate::performance::{Monitor, panel_wanted, stats};
 use crate::progress;
 use windows::Win32::Graphics::Direct3D12::ID3D12Device;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 
-const WIDTH: u32 = 340;
-const HEIGHT: u32 = 254;
+const WIDTH: u32 = layout::panel_width_for(layout::PERF_COLUMNS);
+const HEIGHT: u32 = layout::panel_height_for(stats::LINES as u32, 64);
 /// Bars in the graph, each `BAR` pixels wide at 1080p.
 const BARS: u32 = 105;
 const BAR: u32 = 3;
@@ -52,8 +52,9 @@ impl PerformancePanel {
 }
 
 fn draw(size: (u32, u32), scale: u32, monitor: &Monitor) -> Drawing {
-    let mut drawing = Drawing::panel(size, scale);
     let snapshot = progress::snapshot();
+    let strip = if snapshot.compiling > 0 || snapshot.queued > 0 { WARNING } else { ACCENT };
+    let mut drawing = Drawing::panel(size, scale, strip);
     let work = stats::Work {
         translating: snapshot.in_flight,
         building: snapshot.building,
@@ -62,12 +63,12 @@ fn draw(size: (u32, u32), scale: u32, monitor: &Monitor) -> Drawing {
         queued: snapshot.queued,
         longest: snapshot.longest,
     };
-    let lines = stats::lines(&monitor.frames, &monitor.host, &work);
+    let lines = stats::lines_for(&monitor.frames, &monitor.host, &work, Locale::from_env());
     let pending = if snapshot.compiling > 0 || snapshot.queued > 0 { WARNING } else { MUTED };
     let colours = [ACCENT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, MUTED, pending];
     drawing.lines(scale, lines.into_iter().zip(colours));
     // One bar per frame, newest at the right, with lines at 60 and 30 per second.
-    let (pad, height) = (12 * scale, GRAPH_HEIGHT * scale);
+    let (pad, height) = ((layout::ACCENT_STRIP + layout::PAD) * scale, GRAPH_HEIGHT * scale);
     let bottom = size.1 - 10 * scale;
     drawing.fills.push((pad, bottom - height, BARS * BAR * scale, height, TRACK));
     let recent: Vec<f32> = monitor.frames.recent(BARS as usize).collect();

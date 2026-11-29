@@ -23,16 +23,32 @@ fn panel_sits_in_the_requested_corner() {
     let panel = panel_size((BASE_WIDTH, BASE_HEIGHT), 1);
     let screen = (1920, 1080);
     assert_eq!(origin(Corner::TopLeft, panel, screen, 1), Some((16, 16)));
-    assert_eq!(origin(Corner::TopRight, panel, screen, 1), Some((1920 - 380 - 16, 16)));
+    assert_eq!(origin(Corner::TopRight, panel, screen, 1), Some((1920 - BASE_WIDTH - 16, 16)));
     assert_eq!(origin(Corner::BottomLeft, panel, screen, 1), Some((16, 1080 - BASE_HEIGHT - 16)));
-    assert_eq!(origin(Corner::BottomRight, panel, screen, 1), Some((1920 - 380 - 16, 1080 - BASE_HEIGHT - 16)));
+    assert_eq!(origin(Corner::BottomRight, panel, screen, 1), Some((1920 - BASE_WIDTH - 16, 1080 - BASE_HEIGHT - 16)));
 }
 
 #[test]
 fn panel_that_does_not_fit_is_skipped() {
     assert_eq!(origin(Corner::TopRight, panel_size((BASE_WIDTH, BASE_HEIGHT), 1), (400, 1080), 1), None);
     assert_eq!(origin(Corner::TopRight, panel_size((BASE_WIDTH, BASE_HEIGHT), 1), (1920, 100), 1), None);
-    assert!(origin(Corner::TopRight, panel_size((BASE_WIDTH, BASE_HEIGHT), 1), (380 + 32, BASE_HEIGHT + 32), 1).is_some());
+    assert!(origin(Corner::TopRight, panel_size((BASE_WIDTH, BASE_HEIGHT), 1), (BASE_WIDTH + 32, BASE_HEIGHT + 32), 1).is_some());
+}
+
+#[test]
+fn panel_dimensions_derive_from_typography_metrics() {
+    assert_eq!(panel_width_for(PROGRESS_COLUMNS), ACCENT_STRIP + 2 * PAD + PROGRESS_COLUMNS * CELL_WIDTH);
+    assert_eq!(panel_width_for(PERF_COLUMNS), ACCENT_STRIP + 2 * PAD + PERF_COLUMNS * CELL_WIDTH);
+    assert_eq!(panel_height_for(5, 32 + HEADER_GAP), TOP_PAD + 5 * LINE_HEIGHT + 32 + HEADER_GAP);
+}
+
+#[test]
+fn progress_fill_scales_and_clamps_to_track() {
+    assert_eq!(progress_fill(200, 0, 100), 0);
+    assert_eq!(progress_fill(200, 50, 100), 100);
+    assert_eq!(progress_fill(200, 100, 100), 200);
+    assert_eq!(progress_fill(200, 150, 100), 200);
+    assert_eq!(progress_fill(200, 10, 0), 0);
 }
 
 #[test]

@@ -6,9 +6,11 @@
 //! list as the frame itself. It uses only D3D12 and GDI, so it behaves the same
 //! on Windows and under Wine, and it never touches the guest's own image.
 
-mod layout;
+pub(crate) mod layout;
+pub(crate) mod locale;
 mod performance;
 
+pub(crate) use locale::Locale;
 pub(super) use performance::PerformancePanel;
 
 use crate::progress::{self, Mode, Snapshot};
@@ -163,7 +165,7 @@ impl Overlay {
             return None;
         }
         let phase = if snapshot.working() { ((self.started.elapsed().as_millis() / STEP_MS) % u128::from(PERIOD)) as u32 } else { 0 };
-        let text = progress::lines(&snapshot);
+        let text = progress::lines_for(&snapshot, Locale::from_env());
         let key = (text.clone(), phase);
         if self.key.as_ref() != Some(&key) {
             let drawing = progress_drawing(self.surface.size, self.surface.scale, text, &snapshot, phase);
@@ -256,48 +258,95 @@ fn colorref(rgb: u32) -> COLORREF {
 struct Drawing {
     /// x, y, width, height, colour.
     fills: Vec<(u32, u32, u32, u32, u32)>,
-    /// x, y, text, colour.
-    texts: Vec<(i32, i32, String, u32)>,
+    /// x, y, text, colour, semibold.
+    texts: Vec<(i32, i32, String, u32, bool)>,
 }
 
 impl Drawing {
-    /// The bordered background every panel starts from.
-    fn panel((width, height): (u32, u32), scale: u32) -> Self {
+    /// The bordered background every panel starts from, with a left accent strip.
+    fn panel((width, height): (u32, u32), scale: u32, strip_colour: u32) -> Self {
         Self {
             fills: vec![
                 (0, 0, width, height, BORDER),
                 (scale, scale, width - 2 * scale, height - 2 * scale, BACKGROUND),
+                (scale, scale, layout::ACCENT_STRIP * scale, height - 2 * scale, strip_colour),
             ],
             texts: Vec::new(),
         }
     }
 
-    /// Lines of text down from the top of the panel.
+    /// Lines of text down from the top of the panel (line 0 in semibold).
     fn lines(&mut self, scale: u32, lines: impl IntoIterator<Item = (String, u32)>) {
+        self.lines_with_header_gap(scale, 0, lines);
+    }
+
+    /// Lines of text with an optional extra vertical gap after line 0.
+    fn lines_with_header_gap(&mut self, scale: u32, header_gap: u32, lines: impl IntoIterator<Item = (String, u32)>) {
+        let left = ((layout::ACCENT_STRIP + layout::PAD) * scale) as i32;
+        let top = (layout::TOP_PAD * scale) as i32;
+        let step = (layout::LINE_HEIGHT * scale) as i32;
+        let gap = (header_gap * scale) as i32;
         for (index, (line, colour)) in lines.into_iter().enumerate() {
-            let (pad, scale) = (12 * scale as i32, scale as i32);
-            self.texts.push((pad, 10 * scale + index as i32 * 18 * scale, line, colour));
+            let extra = if index > 0 { gap } else { 0 };
+            self.texts.push((left, top + index as i32 * step + extra, line, colour, index == 0));
         }
     }
 }
 
 fn progress_drawing(size: (u32, u32), scale: u32, text: [String; 5], snapshot: &Snapshot, phase: u32) -> Drawing {
-    let mut drawing = Drawing::panel(size, scale);
-    // Progress bar: a block sweeps along the track while work is in flight.
-    let pad = 12 * scale;
-    let track_width = size.0 - 2 * pad;
+    let strip = if snapshot.compiling > 0 || snapshot.queued > 0 {
+        WARNING
+    } else if snapshot.working() {
+        ACCENT
+    } else {
+        MUTED
+    };
+    let mut drawing = Drawing::panel(size, scale, strip);
+    let left = (layout::ACCENT_STRIP + layout::PAD) * scale;
+    let right_pad = layout::PAD * scale;
+    let track_width = size.0 - left - right_pad;
+    // Subtle divider separating the header from the counters below.
+    let divider_y = (layout::TOP_PAD + layout::LINE_HEIGHT) * scale;
+    drawing.fills.push((left, divider_y, track_width, scale, TRACK));
+
+    // Right-aligned percentage badge in the header row when total is known.
+    if snapshot.total > 0 {
+        let pct = ((u64::from(snapshot.shaders.compiled().min(snapshot.total)) * 100) / u64::from(snapshot.total)) as u32;
+        let badge = format!("{pct}%");
+        let badge_w = badge.len() as u32 * layout::CELL_WIDTH * scale;
+        let badge_x = (size.0 - right_pad).saturating_sub(badge_w) as i32;
+        drawing.texts.push((badge_x, (layout::TOP_PAD * scale) as i32, badge, TEXT, true));
+    }
+
+    // Progress bar: deterministic fill when total is known, with a subtle
+    // activity sweep while work is in flight; marching block otherwise.
     let bar_y = size.1 - 18 * scale;
     let bar_height = 6 * scale;
-    drawing.fills.push((pad, bar_y, track_width, bar_height, TRACK));
-    if snapshot.working() {
+    drawing.fills.push((left, bar_y, track_width, bar_height, TRACK));
+    if snapshot.total > 0 {
+        let fill = layout::progress_fill(track_width, snapshot.shaders.compiled(), snapshot.total);
+        let fill_colour = if snapshot.working() { ACCENT } else { MUTED };
+        if fill > 0 {
+            drawing.fills.push((left, bar_y, fill, bar_height, fill_colour));
+        }
+        if snapshot.working() {
+            let (start, end) = layout::marching_block(track_width, phase, PERIOD);
+            let pulse_colour = if end <= fill { TEXT } else { ACCENT };
+            drawing.fills.push((left + start, bar_y, end - start, bar_height, pulse_colour));
+        }
+    } else if snapshot.working() {
         let (start, end) = layout::marching_block(track_width, phase, PERIOD);
-        drawing.fills.push((pad + start, bar_y, end - start, bar_height, ACCENT));
+        drawing.fills.push((left + start, bar_y, end - start, bar_height, ACCENT));
     } else {
-        drawing.fills.push((pad, bar_y, track_width, bar_height, MUTED));
+        drawing.fills.push((left, bar_y, track_width, bar_height, MUTED));
     }
     let problems = if snapshot.shaders.timed_out > 0 { WARNING } else { MUTED };
     let pending = if snapshot.compiling > 0 || snapshot.queued > 0 { WARNING } else { MUTED };
-    drawing.lines(scale, text.into_iter().zip([ACCENT, TEXT, problems, MUTED, pending]));
+    drawing.lines_with_header_gap(
+        scale,
+        layout::HEADER_GAP,
+        text.into_iter().zip([ACCENT, TEXT, problems, MUTED, pending]),
+    );
     drawing
 }
 
@@ -343,25 +392,30 @@ unsafe fn rasterize(size: (u32, u32), scale: u32, drawing: &Drawing) -> Option<V
             }
         }
 
-        let font = CreateFontW(
-            -(14 * scale),
-            0,
-            0,
-            0,
-            FW_NORMAL.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            ANTIALIASED_QUALITY,
-            (FIXED_PITCH.0 | FF_MODERN.0) as u32,
-            w!("Consolas"),
-        );
+        let make_font = |weight: FONT_WEIGHT| {
+            CreateFontW(
+                -((layout::FONT_HEIGHT * scale as u32) as i32),
+                0,
+                0,
+                0,
+                weight.0 as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                ANTIALIASED_QUALITY,
+                (FIXED_PITCH.0 | FF_MODERN.0) as u32,
+                w!("Consolas"),
+            )
+        };
+        let font = make_font(FW_NORMAL);
+        let bold_font = make_font(FW_SEMIBOLD);
         let old_font = SelectObject(dc, font.into());
         SetBkMode(dc, TRANSPARENT);
-        for (x, y, line, colour) in &drawing.texts {
+        for (x, y, line, colour, bold) in &drawing.texts {
+            SelectObject(dc, if *bold { bold_font } else { font }.into());
             SetTextColor(dc, colorref(*colour));
             let wide: Vec<u16> = line.encode_utf16().collect();
             let _ = TextOutW(dc, *x, *y, &wide);
@@ -369,6 +423,7 @@ unsafe fn rasterize(size: (u32, u32), scale: u32, drawing: &Drawing) -> Option<V
         let _ = GdiFlush();
         let out: Vec<u32> = pixels.iter().map(|p| p & 0x00ff_ffff).collect();
         SelectObject(dc, old_font);
+        let _ = DeleteObject(bold_font.into());
         let _ = DeleteObject(font.into());
         SelectObject(dc, previous);
         let _ = DeleteObject(bitmap.into());
