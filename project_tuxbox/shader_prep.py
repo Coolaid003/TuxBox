@@ -89,8 +89,10 @@ def _compile_translator():
     info = subprocess.check_output(["rustc", "-vV"], text=True)
     target = next(line.removeprefix("host: ") for line in info.splitlines() if line.startswith("host: "))
     output = ROOT / "build/shader-compiler"
-    run_tool(["cargo", "build", "--release", "--locked", "--target", target,
-              "--manifest-path", ROOT / "tools/shader-compiler/Cargo.toml", "--target-dir", output])
+    # A workspace member, so its dependencies resolve with everything else; the
+    # host target is named because the workspace's providers build for Windows.
+    run_tool(["cargo", "build", "--release", "--locked", "--package", "tuxbox-xshader",
+              "--target", target, "--target-dir", output])
     return output / target / "release/xshader"
 
 
