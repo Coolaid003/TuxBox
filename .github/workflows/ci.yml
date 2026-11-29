@@ -60,6 +60,8 @@ jobs:
         run: cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xg-layout
       - name: XG entry point tests
         run: cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xg
+      - name: BVH layout tests
+        run: cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-bvh-layout
       - name: Storage codec tests
         run: cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xcrdapi-codec
       - name: ACP HAL tests
