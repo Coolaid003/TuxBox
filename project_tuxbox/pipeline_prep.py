@@ -440,7 +440,11 @@ def _current_translations(directory, work, cache=None, jobs=1):
     from . import runtime_shaders
     from .shader_prep import compiler_tools
 
-    xshader, dxc, dxv = compiler_tools()
+    from functools import lru_cache
+
+    # Looked up at the first record that needs translating: a folder of records
+    # that are all dropped needs no translator.
+    tools = lru_cache(maxsize=1)(compiler_tools)
     store = runtime_shaders.DxilStore.for_cache(cache) if cache else None
     staged = work / "records"
     staged.mkdir(parents=True, exist_ok=True)
@@ -467,7 +471,7 @@ def _current_translations(directory, work, cache=None, jobs=1):
             # emitted, which nothing can rebuild.
             if _recipe_fields(record).get("title") != ["1"]:
                 return "dropped"
-            if _rebuild_graphics(record, target, work, index, xshader, dxc, dxv):
+            if _rebuild_graphics(record, target, work, index, *tools()):
                 return "rebuilt"
             # The runtime grafts more into a raster stage than a command line can
             # (a stencil variant, a linked pixel program, the screen rectangle's
@@ -478,6 +482,7 @@ def _current_translations(directory, work, cache=None, jobs=1):
             return "dropped"
         # Scratch files of its own, so records built together cannot collide.
         hlsl, profile = work / f"{index}.hlsl", work / f"{index}.profile"
+        xshader, dxc, dxv = tools()
         command = [str(xshader), str(guest)]
         if root.is_file():
             command += ["--root", str(root)]
