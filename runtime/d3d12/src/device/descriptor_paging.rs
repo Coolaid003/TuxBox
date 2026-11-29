@@ -540,10 +540,6 @@ impl Arena {
         Ok(arena)
     }
 
-    pub(crate) fn uses_inline_records(&self) -> bool {
-        self.inline
-    }
-
     pub(crate) fn guest_stride(&self) -> usize {
         if self.inline { INLINE_BYTES } else { self.stride }
     }

@@ -11,7 +11,7 @@ import zlib
 
 from examples.lanes import shader_fixture
 from project_tuxbox.shader_prep import SOURCE_CACHE
-from project_tuxbox.verify import BASE_SUITES, LANES_SCENARIOS, lanes_compute_root
+from project_tuxbox.verify import BASE_SUITES, LANES_SCENARIOS, lanes_compute_root, lanes_descriptor_tail
 
 
 def parts(data):
@@ -36,6 +36,45 @@ def rows(program, offset_field, count_field):
 
 
 class ComputeRootFixtureTests(unittest.TestCase):
+    def test_tail_programs_corroborate_their_exact_descriptor_offsets(self):
+        for offset in (0, 0x20, 0xe0):
+            data = shader_fixture.descriptor_tail_shader(offset)
+            found = parts(data)
+            self.assertNotIn(b"RTS0", found)
+            program = fssm(found[b"DXIL"])
+            self.assertEqual(rows(program, 0xe8, 0xf8), [[3, offset // 4, 1, 3, 0x105]])
+            self.assertEqual(rows(program, 0xf0, 0xfc), [[0x303, offset // 4, 3, 1, 0x10504]])
+        self.assertNotEqual(shader_fixture.descriptor_tail_shader(), shader_fixture.descriptor_tail_shader(0x20))
+        self.assertIn("lanes-descriptor-tail", BASE_SUITES)
+
+    def test_original_root_programs_name_the_register_at_their_physical_offset(self):
+        for offset, register in ((0, 3), (0x20, 4), (0xe0, 10)):
+            found = parts(shader_fixture.descriptor_tail_shader(offset, register))
+            program = fssm(found[b"DXIL"])
+            self.assertEqual(rows(program, 0xe8, 0xf8), [[3, offset // 4, 1, register, 0x105]])
+            table = found[b"PSV0"][4 + struct.unpack_from("<I", found[b"PSV0"], 0)[0]:]
+            self.assertEqual(struct.unpack_from("<6I", table), (1, 16, 7, 2, register, register))
+            self.assertEqual(register, 3 + offset // 0x20)
+
+    def test_tail_gate_includes_unchanged_roots_and_consumed_invalid_records(self):
+        host = SimpleNamespace(env={})
+        check = mock.Mock()
+        with mock.patch("project_tuxbox.verify.lanes_reflected_compute_root") as run:
+            lanes_descriptor_tail(host, check, [], "1002:7550", ())
+        self.assertEqual([call.args[5] for call in run.call_args_list],
+                         ["descriptor-tail", "descriptor-tail-original", "descriptor-tail-stream"])
+        for call in run.call_args_list:
+            original = call.args[5] != "descriptor-tail"
+            expected = ((shader_fixture.descriptor_tail_shader(), shader_fixture.descriptor_tail_shader(0x20, 4),
+                         shader_fixture.descriptor_tail_shader(0xe0, 10)) if original else
+                        (shader_fixture.descriptor_tail_shader(), shader_fixture.descriptor_tail_shader(0x20)))
+            self.assertEqual(call.args[6], expected)
+            self.assertEqual(call.kwargs, {"slots": 1, "heap_limit": "16" if original else "4",
+                                          "rooted": call.args[5] != "descriptor-tail-stream"})
+        self.assertEqual([call.args[0] for call in check.call_args_list],
+                         ["lanes-descriptor-tail-raster", "lanes-descriptor-tail-raster-original"])
+        self.assertEqual(host.env, {}, "restore the constrained raster environment")
+
     def test_programs_are_rootless_and_name_an_undeclared_uav(self):
         for offset in (0x40, 0xA0):
             data = shader_fixture.root_shader(offset)

@@ -27,24 +27,37 @@ fn paged_layout_gap_names_why_a_root_is_not_paged() {
 }
 
 #[test]
-fn a_refused_table_skips_work_until_its_slot_is_set_again() {
+fn a_paged_table_keeps_its_logical_base_without_a_selected_pipeline() {
     let mut bindings = Bindings::default();
-    bindings.refuse_table::<false>(2);
-    assert!(bindings.has_refused_table::<false>());
-    assert!(!bindings.has_refused_table::<true>());
-    let handle = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: 0x1000 };
-    bindings.table::<false>(3, handle, handle);
-    assert!(bindings.has_refused_table::<false>(), "another slot does not clear it");
-    bindings.table::<false>(2, handle, handle);
-    assert!(!bindings.has_refused_table::<false>());
+    let logical = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: 0x1000_0060 };
+    bindings.table::<true>(0, None, logical);
+    let Argument::Table(table) = &bindings.compute_args[&0] else { panic!("table"); };
+    assert!(table.native.is_none());
+    assert_eq!(table.logical.ptr, logical.ptr);
+    assert!(bindings.pipeline.is_none());
 }
 
 #[test]
-fn new_descriptor_heaps_clear_refused_tables() {
+fn rebinding_a_paged_table_discards_its_older_native_materialization() {
     let mut bindings = Bindings::default();
-    bindings.refuse_table::<false>(2);
-    bindings.refuse_table::<true>(0);
+    let native = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: 0x2000_0000 };
+    let logical = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: 0x1000_0060 };
+    bindings.table::<true>(0, Some(native), logical);
+    bindings.table::<true>(0, None, logical);
+    let Argument::Table(table) = &bindings.compute_args[&0] else { panic!("table"); };
+    assert!(table.native.is_none());
+    assert_eq!(table.logical.ptr, logical.ptr);
+}
+
+#[test]
+fn deferred_graphics_and_compute_tables_are_independent_and_clear_on_heap_change() {
+    let mut bindings = Bindings::default();
+    bindings.table::<true>(0, None, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: 0x1000_0060 });
+    bindings.table::<false>(0, None, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: 0x1000_0040 });
+    let Argument::Table(compute) = &bindings.compute_args[&0] else { panic!("table"); };
+    assert_eq!(compute.logical.ptr, 0x1000_0060);
+    assert_eq!(bindings.graphics_tables[&0].logical.ptr, 0x1000_0040);
+    assert!(compute.native.is_none() && bindings.graphics_tables[&0].native.is_none());
     bindings.heaps(&[None]);
-    assert!(!bindings.has_refused_table::<false>());
-    assert!(!bindings.has_refused_table::<true>());
+    assert!(bindings.compute_args.is_empty() && bindings.graphics_tables.is_empty());
 }

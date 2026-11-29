@@ -375,12 +375,13 @@ unsafe fn create_pipeline_x_inner(
             };
             (Some(code), Some(table))
         }
-        Some(TableLayout::Original) => {
+        Some(TableLayout::Original(table)) => {
             let code = root.and_then(|r| super::shader_cache::compute_for_original_root(bytes, r.state.payload()));
             // The guest root fits, but a heap-indexed IDXEN access still needs
             // each slot's stride: the same root with the stride table appended.
             match (code, root) {
-                (Some(code), _) => (Some(code), None),
+                (Some(code), Some(root)) => (Some(code), Some(table.with_root(root.native.clone(), &root.state))),
+                (Some(code), None) => (Some(code), None),
                 (None, Some(root)) if super::shader_cache::refused_for_heap_strides(bytes, root.state.payload()) => {
                     match super::compute_table::reflected_with_strides(&this.native, &root.state, Program::Compute(bytes), desc.NodeMask) {
                         Ok(TableLayout::Reflected(strided)) => {
