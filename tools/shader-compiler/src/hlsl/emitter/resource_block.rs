@@ -401,18 +401,27 @@ impl<'a> Emitter<'a> {
                         written.insert(d + k);
                     }
                 }
-                Enc::Flat if ins.mnemonic.starts_with("flat_load_dword")
-                    && matches!(ins.src.first(), Some(Opnd::Vgpr(v)) if descriptor_address::pointer(sym, 2000 + *v as u16).is_some()) =>
-                {
-                    let Some(Opnd::Vgpr(v)) = ins.src.first() else { unreachable!() };
-                    let desc = descriptor_address::pointer(sym, 2000 + *v as u16).ok_or("flat load: bad address")?;
-                    let buffer = self.pointer_buffer(desc)?;
-                    self.res.insert(idx, vec![buffer]);
-                    self.pointer_loads.insert(idx, desc);
-                    let words = match ins.mnemonic.as_str() { "flat_load_dword" => 1, "flat_load_dwordx2" => 2, "flat_load_dwordx3" => 3, _ => 4 };
-                    if let Some(Opnd::Vgpr(v)) = ins.dst.first() {
-                        for k in 0..words {
-                            sym.insert(2000 + *v as u16 + k, Sym::Address(descriptor_address::Part::Loaded(desc)));
+                Enc::Flat if flat_ext::is_flat_mem(&ins.mnemonic) => {
+                    let desc = match (ins.src.get(2), ins.src.first()) {
+                        (Some(Opnd::Sgpr(s)), _) => descriptor_address::pointer(sym, u16::from(*s))
+                            .or_else(|| match ins.src.first() {
+                                Some(Opnd::Vgpr(v)) => descriptor_address::pointer(sym, 2000 + *v as u16),
+                                _ => None,
+                            }),
+                        (_, Some(Opnd::Vgpr(v))) => descriptor_address::pointer(sym, 2000 + *v as u16),
+                        _ => None,
+                    };
+                    if let Some(desc) = desc {
+                        let buffer = self.pointer_buffer(desc)?;
+                        self.res.insert(idx, vec![buffer]);
+                        self.pointer_loads.insert(idx, desc);
+                        if ins.mnemonic.starts_with("flat_load_dword") {
+                            let words = match ins.mnemonic.as_str() { "flat_load_dword" => 1, "flat_load_dwordx2" => 2, "flat_load_dwordx3" => 3, _ => 4 };
+                            if let Some(Opnd::Vgpr(v)) = ins.dst.first() {
+                                for k in 0..words {
+                                    sym.insert(2000 + *v as u16 + k, Sym::Address(descriptor_address::Part::Loaded(desc)));
+                                }
+                            }
                         }
                     }
                 }
@@ -632,8 +641,14 @@ impl<'a> Emitter<'a> {
                     };
                     let raw = match root_raw {
                         Some(raw) => raw,
-                        None => self.mesh_raw_descriptor(sym, rs)?
-                            .ok_or("typed buffer load requires a verified linear root SRV")?,
+                        None => match self.mesh_raw_descriptor(sym, rs)? {
+                            Some(raw) => raw,
+                            None => if let Some(cands) = self.desc_candidates(sym.get(&rs)) {
+                                self.mubuf_res(ins, cands[0].1, cands[0].0)?
+                            } else {
+                                return Err("typed buffer load requires a verified linear root SRV".into());
+                            },
+                        },
                     };
                     self.res.insert(idx, vec![raw]);
                 }

@@ -58,7 +58,7 @@ uint tb_quad_extrema(uint a, uint b, bool maximum, uint mode) {
         if self.insns.iter().any(|i| i.mnemonic.starts_with("v_dot")) {
             h.push_str(DOT_HELPERS);
         }
-        if self.uses_lds64 {
+        if self.uses_lds64 || self.uses_int64_atomics {
             h.push_str(lds64::HELPERS);
         }
         if self.insns.iter().any(|i| matches!(i.mnemonic.as_str(), "s_lshr_b64" | "s_ashr_i64" | "s_bfe_u64" | "s_bfe_i64")) {

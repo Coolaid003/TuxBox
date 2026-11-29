@@ -342,6 +342,8 @@ struct Emitter<'a> {
     uses_lds: bool,
     /// Shader uses 64-bit LDS atomics (`tb_lds64`).
     uses_lds64: bool,
+    /// Shader uses 64-bit buffer/flat atomics (`SM 6.6`).
+    uses_int64_atomics: bool,
     /// Shader reads constant tables embedded in its code section.
     uses_code: bool,
     /// The program uses register-relative moves: VGPRs live in the `tb_v` array.
@@ -590,3 +592,7 @@ mod rdna2_lds_gap_tests;
 #[cfg(test)]
 #[path = "tests/hlsl/float64_arith.rs"]
 mod float64_arith_tests;
+
+#[cfg(test)]
+#[path = "tests/hlsl/rdna2_mem_gaps.rs"]
+mod rdna2_mem_gap_tests;

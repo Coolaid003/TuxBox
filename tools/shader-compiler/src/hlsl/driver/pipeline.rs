@@ -843,6 +843,7 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
         packed_dot_product: fspx_wave.is_some(),
         typed_int64_atomics: !em.wide_visibility_uavs.is_empty()
             || em.uses_lds64
+            || em.uses_int64_atomics
             || em.packed.as_ref().is_some_and(|p| !p.wide_images.is_empty()),
         required_wave_size: if em.portable_wave64 { None } else { required_wave_size },
         portable_compute_group: portable_compute_group.or((light_grid || em.portable_wave64).then(|| compute_group(ex))),

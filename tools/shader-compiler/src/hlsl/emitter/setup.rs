@@ -110,6 +110,7 @@ impl<'a> Emitter<'a> {
             is_gs: ex.stage == Stage::Geometry,
             uses_lds: false,
             uses_lds64,
+            uses_int64_atomics: false,
             uses_code: false,
             vreg_array: false,
             sreg_array: false,
