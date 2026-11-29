@@ -635,7 +635,7 @@ impl<'a> Emitter<'a> {
             let signed = m.ends_with("_i24");
             return self.wv(&d, &format!("tb_mad24_sat({a}, {b}, {acc}, {signed})"));
         }
-        // `v_mul_legacy_f32` / `v_mad_legacy_f32`: DX9 multiply rules — the product is 0 when
+        // `v_mul_legacy_f32` / `v_mac_legacy_f32` / `v_mad_legacy_f32`: DX9 multiply rules — the product is 0 when
         // either operand is 0, even against infinity or NaN (`tb_mull`). A plain multiply
         // only matched under fast-math; with exact arithmetic it produced NaN positions.
         let legacy = m.ends_with("_legacy_f32");
@@ -663,6 +663,7 @@ impl<'a> Emitter<'a> {
             "v_fmac_f32" => Some(format!("mad({}, {}, asfloat({dn}))", fa()?, fb()?)),
             "v_fmamk_f32" => Some(format!("mad({}, {k}, {})", fa()?, fb()?)),
             "v_fmaak_f32" => Some(format!("mad({}, {}, {k})", fa()?, fb()?)),
+            "v_mac_f32" if legacy => Some(format!("tb_mull({}, {}) + asfloat({dn})", fa()?, fb()?)),
             "v_mac_f32" => Some(format!("{} * {} + asfloat({dn})", fa()?, fb()?)),
             "v_madmk_f32" => Some(format!("{} * {k} + {}", fa()?, fb()?)),
             "v_madak_f32" => Some(format!("{} * {} + {k}", fa()?, fb()?)),

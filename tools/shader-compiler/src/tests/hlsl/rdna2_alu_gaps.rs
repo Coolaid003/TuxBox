@@ -138,3 +138,13 @@ fn tier1_noop_cache_hint_call_and_subvector_loop_translate() {
     assert!(hlsl.contains("exec_hi = 0u;"), "{hlsl}");
     assert!(hlsl.contains("if (exec_hi != 0u) exec_lo = s4;"), "{hlsl}");
 }
+
+#[test]
+fn mac_legacy_keeps_the_dx9_multiply() {
+    // gfx1013: v_mac_legacy_f32 v4, v1, v2, in both encodings. As a plain `a * b + v4`,
+    // inf * 2^-127 + v4 came out as NaN where the console's zero product gives v4.
+    for words in [&[0x0c08_0501][..], &[0xd506_0004, 0x0202_0501]] {
+        let hlsl = translate(&compute(words)).unwrap().hlsl;
+        assert!(hlsl.contains("tb_mull(asfloat(v1), asfloat(v2)) + asfloat(v4)"), "{hlsl}");
+    }
+}

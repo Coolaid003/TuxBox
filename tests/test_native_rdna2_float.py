@@ -44,7 +44,7 @@ EXPECTED = {"flush": 592, "invalid-first": 43, "invalid-negative": 131, "nan-kep
 # Float.matches takes any NaN for a NaN but then ignores its `also`, where the fused result is.
 ALU_CHECK_REJECTS = {"v_add_f32": 20, "v_sub_f32": 20, "v_mul_f32": 70, "v_fmac_f32": 21, "v_fma_f32": 21,
                      "v_floor_f32": 28, "v_ceil_f32": 57, "v_fma_mix_f32": 6, "v_fma_mixlo_f16": 7,
-                     "v_mul_legacy_f32": 119, "v_fmac_legacy_f32": 44, "v_fma_legacy_f32": 44}
+                     "v_mul_legacy_f32": 119, "v_fmac_legacy_f32": 9, "v_fma_legacy_f32": 9}
 NAN_FIRST = {(name, (0x7f000000, 0x7f000000, 0xff800000)) for name in ("v_fmac_legacy_f32", "v_fma_legacy_f32")}
 # Opcodes the gfx1030 assembler names differently: the console's v_mac_legacy_f32 and
 # v_mad_legacy_f32 encodings are gfx1030's v_fmac_legacy_f32 and v_fma_legacy_f32.
