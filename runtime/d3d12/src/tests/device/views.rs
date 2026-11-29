@@ -1,4 +1,4 @@
-use super::{default_texture_uav_desc, desktop_cbv_bytes, earlier_page};
+use super::{DescriptorBacking, default_texture_uav_desc, desktop_cbv_bytes, earlier_page, view_backing};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_UINT};
 
@@ -86,4 +86,19 @@ fn default_texture_uav_desc_synthesizes_raw_views_for_all_texture_dimensions() {
         DXGI_FORMAT_R32_UINT,
     )
     .is_none());
+}
+
+#[test]
+fn view_backing_returns_none_without_resource() {
+    assert!(view_backing(None, None, None, None).is_none());
+    let _check_variant = |b: &DescriptorBacking| {
+        matches!(
+            b,
+            DescriptorBacking::Resource {
+                _native: _,
+                _depth: _,
+                _counter: _,
+            }
+        )
+    };
 }

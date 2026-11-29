@@ -63,3 +63,19 @@ fn oversized_guest_buffer_is_rejected() {
     let regions = [region(0, 0, 1000, 256)];
     assert!(plan(0, 50_000, 1000, &regions).is_none());
 }
+
+#[test]
+fn track_address_copy_orders_overlapping_reads_and_clears_prior_writes() {
+    let mut writes = HashMap::new();
+    // Write to resource 1 at [0..64] from resource 2 -> no prior write on 2.
+    assert!(!track_address_copy(&mut writes, 1, 0, 2, 0, 64).unwrap());
+    // Disjoint read from resource 1 at [128..192] -> no barrier needed.
+    assert!(!track_address_copy(&mut writes, 3, 0, 1, 128, 64).unwrap());
+    // Overlapping read from resource 1 at [32..96] -> emits barrier, clears old writes, records 4.
+    assert!(track_address_copy(&mut writes, 4, 0, 1, 32, 64).unwrap());
+    assert!(!writes.contains_key(&1));
+    assert!(!writes.contains_key(&3));
+    assert_eq!(writes.get(&4), Some(&(0..64)));
+    // Subsequent read from cleared resource 3 does not spuriously barrier.
+    assert!(!track_address_copy(&mut writes, 5, 0, 3, 0, 64).unwrap());
+}

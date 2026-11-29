@@ -12,6 +12,7 @@ pub(super) struct ActiveList {
     pub(super) has_commands: bool,
     /// Whether an `ExecuteIndirect` recorded now reads its arguments in order.
     pub(super) indirect: indirect_order::Order,
+    pub(super) address_copy_writes: std::collections::HashMap<usize, Range<u64>>,
 }
 
 impl ActiveList {
@@ -27,6 +28,7 @@ impl ActiveList {
             raytracing,
             has_commands: false,
             indirect: Default::default(),
+            address_copy_writes: Default::default(),
         }
     }
 
