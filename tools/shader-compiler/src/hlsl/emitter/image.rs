@@ -55,27 +55,80 @@ impl<'a> Emitter<'a> {
             Some(Res::HeapTexture(src, dim)) if matches!(ins.mnemonic.as_str(), "image_load" | "image_load_mip") => Some((src, dim)),
             _ => None,
         };
-        if let (Some(Res::HeapTexture(src, 1)), "image_store", false) = (rs.first().copied(), ins.mnemonic.as_str(), d16) {
+        if let (Some(Res::HeapTexture(src, dim)), true) = (
+            rs.first().copied(),
+            matches!(ins.mnemonic.as_str(), "image_store" | "image_store_mip"),
+        ) {
+            let ncoord = match dim {
+                0 => 1,
+                1 | 4 => 2,
+                2 | 5 => 3,
+                _ => return Err(format!("heap image store dim {dim} unsupported")),
+            };
+            if ins.mnemonic == "image_store_mip" && !self.zero_mip_before(idx, ncoord, a16, &addr_reg) {
+                return Err("image_store_mip requires a statically zero relative mip".into());
+            }
             let mut c = vec![];
-            for i in 0..2 {
+            for i in 0..ncoord {
                 let o = addr_reg(if a16 { i / 2 } else { i });
                 self.touch(&o);
-                c.push(if a16 { format!("(({} >> {}u) & 0xffffu)", r(&o)?, 16 * (i % 2)) } else { r(&o)? });
+                c.push(if a16 {
+                    format!("(({} >> {}u) & 0xffffu)", r(&o)?, 16 * (i % 2))
+                } else {
+                    r(&o)?
+                });
             }
+            let coord_expr = if ncoord == 1 { c[0].clone() } else { format!("uint{ncoord}({})", c.join(", ")) };
+            let store_ty = self.heap_store_ty.get(&idx).copied().unwrap_or(1);
+            let view = match (dim, store_ty) {
+                (0, 0) => HeapView::Tex1DRw,
+                (0, 2) => HeapView::Tex1DRwInt,
+                (0, _) => HeapView::Tex1DRwUint,
+                (1, 0) => HeapView::Tex2DRw,
+                (1, 2) => HeapView::Tex2DRwInt,
+                (1, _) => HeapView::Tex2DRwUint,
+                (2, 0) => HeapView::Tex3DRw,
+                (2, 2) => HeapView::Tex3DRwInt,
+                (2, _) => HeapView::Tex3DRwUint,
+                (4, 0) => HeapView::Tex1DArrayRw,
+                (4, 2) => HeapView::Tex1DArrayRwInt,
+                (4, _) => HeapView::Tex1DArrayRwUint,
+                (5, 0) => HeapView::Tex2DArrayRw,
+                (5, 2) => HeapView::Tex2DArrayRwInt,
+                (5, _) => HeapView::Tex2DArrayRwUint,
+                _ => return Err(format!("heap image store dim {dim} unsupported")),
+            };
             let Opnd::Vgpr(vd) = ins.dst[0] else { return Err("bad vdata".into()) };
             let (mut comp, mut n) = (vec![], 0u8);
             for ch in 0..4 {
                 if (ins.aux.mask >> ch) & 1 != 0 {
-                    let o = Opnd::Vgpr(vd + n);
-                    self.touch(&o);
-                    comp.push(r(&o)?);
+                    if d16 {
+                        comp.push(self.d16_store_component(vd, n, store_ty == 0, store_ty == 2)?);
+                    } else {
+                        let o = Opnd::Vgpr(vd + n);
+                        self.touch(&o);
+                        comp.push(match store_ty {
+                            0 => f(&o)?,
+                            2 => format!("asint({})", r(&o)?),
+                            _ => r(&o)?,
+                        });
+                    }
                     n += 1;
                 } else {
-                    comp.push("0u".into());
+                    comp.push(match store_ty {
+                        0 => "0.0",
+                        2 => "0",
+                        _ => "0u",
+                    }.into());
                 }
             }
-            let tex = self.bind_heap(HeapView::Tex2DRwUint, src);
-            self.line(&format!("if (exec_lo & 1u) {tex}[uint2({})] = uint4({});", c.join(", "), comp.join(", ")));
+            let value = match store_ty {
+                0 => format!("float4({})", comp.join(", ")),
+                2 => format!("int4({})", comp.join(", ")),
+                _ => format!("uint4({})", comp.join(", ")),
+            };
+            let tex = self.bind_heap(view, src);
+            self.line(&format!("if (exec_lo & 1u) {tex}[{coord_expr}] = {value};"));
             return Ok(());
         }
         if let Some((src, dim)) = heap_load {
@@ -159,7 +212,7 @@ impl<'a> Emitter<'a> {
             let store = ins.mnemonic.starts_with("image_store");
             if ins.mnemonic == "image_store_mip" {
                 // Desktop UAV descriptors select one mip at view creation.
-                if a16 || !self.immediate_zero_before(idx, addr_reg(ncoord)) {
+                if !self.zero_mip_before(idx, ncoord, a16, &addr_reg) {
                     return Err("image_store_mip requires a statically zero relative mip".into());
                 }
             }
@@ -175,8 +228,10 @@ impl<'a> Emitter<'a> {
             let ity = self.img_ty.get(&(is_uav, slot)).copied();
             // A packed zero stored to a scalar uint UAV survives either widening convention.
             let uint_zero = store && as_uint && ins.aux.mask == 1 && self.immediate_zero_before(idx, Opnd::Vgpr(vd));
-            if d16 && !uint_zero && (as_uint || ity.is_some() || ins.mnemonic.starts_with("image_atomic_")) {
-                // The conversion of integer formats to 16 bits is not specified.
+            // One-channel integer stores unpack the low and high halves. Atomics and
+            // multi-channel uint stores still have no specified 16-bit conversion.
+            let int_d16_store = store && (ity.is_some() || (as_uint && ins.aux.mask == 1));
+            if d16 && !uint_zero && !int_d16_store && (as_uint || ity.is_some() || ins.mnemonic.starts_with("image_atomic_")) {
                 return Err("D16 image access to an integer-typed image unsupported".into());
             }
             if let Some(func) = atomic {
@@ -243,9 +298,14 @@ impl<'a> Emitter<'a> {
                 return Ok(());
             }
             if store && as_uint {
-                let o = Opnd::Vgpr(vd);
-                self.touch(&o);
-                self.line(&format!("if (exec_lo & 1u) uav{slot}[uint{ncoord}({})] = {};", c.join(", "), r(&o)?));
+                let value = if d16 {
+                    self.d16_store_component(vd, 0, false, false)?
+                } else {
+                    let o = Opnd::Vgpr(vd);
+                    self.touch(&o);
+                    r(&o)?
+                };
+                self.line(&format!("if (exec_lo & 1u) uav{slot}[uint{ncoord}({})] = {value};", c.join(", ")));
                 return Ok(());
             }
             if ins.mnemonic == "image_load" && as_uint {
@@ -266,17 +326,21 @@ impl<'a> Emitter<'a> {
                     return Err("image_store to a non-UAV table".into());
                 }
                 if let Some(t) = ity {
-                    // Integer texels: the registers are stored as they are.
+                    // 32-bit integer texels are stored as they are. D16 unpacks each half.
                     let mut comp = vec![];
                     let mut n = 0u8;
                     for ch in 0..4 {
                         if (ins.aux.mask >> ch) & 1 != 0 {
-                            let o = Opnd::Vgpr(vd + n);
-                            self.touch(&o);
-                            comp.push(r(&o)?);
+                            if d16 {
+                                comp.push(self.d16_store_component(vd, n, false, t == 2)?);
+                            } else {
+                                let o = Opnd::Vgpr(vd + n);
+                                self.touch(&o);
+                                comp.push(r(&o)?);
+                            }
                             n += 1;
                         } else {
-                            comp.push("0u".into());
+                            comp.push(if t == 2 { "0" } else { "0u" }.into());
                         }
                     }
                     let ctor = if t == 2 { "int4" } else { "uint4" };
@@ -769,6 +833,160 @@ impl<'a> Emitter<'a> {
             self.wv(&Opnd::Vgpr(vd + k as u8), &e)?;
         }
         Ok(())
+    }
+
+    /// Component `k` of a D16 store, widened to a float or a 32-bit integer.
+    /// `signed` sign-extends the 16-bit half.
+    pub(in crate::hlsl) fn d16_store_component(&mut self, vd: u8, k: u8, float: bool, signed: bool) -> Result<String, String> {
+        let o = Opnd::Vgpr(vd + k / 2);
+        self.touch(&o);
+        let bits = format!("(({} >> {}u) & 0xffffu)", r(&o)?, 16 * (k % 2));
+        Ok(if float {
+            format!("f16tof32({bits})")
+        } else if signed {
+            format!("(asint({bits} << 16) >> 16)")
+        } else {
+            bits
+        })
+    }
+
+    /// `image_store_mip`'s relative mip is statically zero on every path that
+    /// reaches `idx` in the same basic block, with `EXEC` unchanged.
+    fn zero_mip_before(&self, idx: usize, ncoord: usize, a16: bool, addr_reg: impl Fn(usize) -> Opnd) -> bool {
+        use crate::rdna2::clobbers_scalar;
+        let idx_off = self.insns[idx].offset as i64;
+        let mut block_start_off = 0i64;
+        for ins in &self.insns {
+            if ins.enc == Enc::Sopp && (Self::branch_cond(ins.op).is_some() || ins.op == 2) {
+                let target = ins.offset as i64 + 4 + 4 * ins.aux.imm;
+                if target <= idx_off && target > block_start_off {
+                    block_start_off = target;
+                }
+            }
+        }
+        let writes_vgpr = |ins: &Insn, reg: u8| -> bool {
+            if ins.mnemonic == "v_nop" || ins.mnemonic.contains("store") || ins.enc == Enc::Exp {
+                return false;
+            }
+            let width = match ins.enc {
+                Enc::Mimg => image_data_registers(ins),
+                Enc::Mtbuf => (ins.op as u8 & 3) + 1,
+                Enc::Mubuf => Self::mubuf_dwords(&ins.mnemonic).unwrap_or(1) as u8,
+                _ if float64::pair_result(&ins.mnemonic) => 2,
+                _ => 1,
+            };
+            ins.dst.iter().any(|o| matches!(*o, Opnd::Vgpr(d) if (d..=d.saturating_add(width.saturating_sub(1))).contains(&reg)))
+        };
+        let barrier = |ins: &Insn| -> bool {
+            (ins.enc == Enc::Sopp && (Self::branch_cond(ins.op).is_some() || matches!(ins.op, 1 | 2)))
+                || ins.mnemonic.contains("exec")
+                || ins.mnemonic.starts_with("v_cmpx")
+                || ins.dst.iter().any(|d| matches!(d, Opnd::ExecLo | Opnd::ExecHi))
+        };
+        let imm_const = |o: &Opnd| -> Option<u32> {
+            match *o {
+                Opnd::ConstInt(c) => Some(c as i32 as u32),
+                Opnd::Literal(v) => Some(v),
+                Opnd::ConstF32(f) => Some(f.to_bits()),
+                _ => None,
+            }
+        };
+        if a16 {
+            let Opnd::Vgpr(mut target) = addr_reg(ncoord / 2) else { return false };
+            let hi = (ncoord & 1) != 0;
+            for j in (0..idx).rev() {
+                let ins = &self.insns[j];
+                if (ins.offset as i64) < block_start_off || barrier(ins) {
+                    return false;
+                }
+                if !writes_vgpr(ins, target) {
+                    continue;
+                }
+                if ins.dst.first() != Some(&Opnd::Vgpr(target)) || ins.aux.sdwa.is_some() {
+                    return false;
+                }
+                return match ins.mnemonic.as_str() {
+                    "v_mov_b32" => match ins.src.first() {
+                        Some(Opnd::Vgpr(src)) => {
+                            target = *src;
+                            for k in (0..j).rev() {
+                                let prev = &self.insns[k];
+                                if (prev.offset as i64) < block_start_off || barrier(prev) {
+                                    return false;
+                                }
+                                if !writes_vgpr(prev, target) {
+                                    continue;
+                                }
+                                return prev.dst.first() == Some(&Opnd::Vgpr(target))
+                                    && prev.aux.sdwa.is_none()
+                                    && prev.mnemonic == "v_mov_b32"
+                                    && prev.src.first().and_then(imm_const).is_some_and(|c| if hi { c >> 16 == 0 } else { c & 0xffff == 0 });
+                            }
+                            false
+                        }
+                        Some(o) => imm_const(o).is_some_and(|c| if hi { c >> 16 == 0 } else { c & 0xffff == 0 }),
+                        None => false,
+                    },
+                    "v_and_b32_e32" | "v_and_b32_e64" => ins.src.iter().filter_map(imm_const).any(|mask| if hi { mask >> 16 == 0 } else { mask & 0xffff == 0 }),
+                    "v_lshlrev_b32_e32" | "v_lshlrev_b32_e64" if !hi => ins.src.first().and_then(imm_const).is_some_and(|shift| shift >= 16),
+                    "v_lshrrev_b32_e32" | "v_lshrrev_b32_e64" if hi => ins.src.first().and_then(imm_const).is_some_and(|shift| shift >= 16),
+                    "v_xor_b32_e32" | "v_xor_b32_e64" => ins.src.len() >= 2 && ins.src[0] == ins.src[1] && matches!(ins.src[0], Opnd::Vgpr(_)),
+                    _ => false,
+                };
+            }
+            return false;
+        }
+        let Opnd::Vgpr(mut target) = addr_reg(ncoord) else { return false };
+        let mut cursor = idx;
+        for _ in 0..4 {
+            let mut found = None;
+            for j in (0..cursor).rev() {
+                let ins = &self.insns[j];
+                if (ins.offset as i64) < block_start_off || barrier(ins) {
+                    return false;
+                }
+                if writes_vgpr(ins, target) {
+                    found = Some(j);
+                    break;
+                }
+            }
+            let Some(j) = found else { return false };
+            let ins = &self.insns[j];
+            if ins.dst.first() != Some(&Opnd::Vgpr(target)) || ins.aux.sdwa.is_some() {
+                return false;
+            }
+            match ins.mnemonic.as_str() {
+                "v_mov_b32" => match ins.src.first() {
+                    Some(o) if imm_const(o) == Some(0) => return true,
+                    Some(Opnd::Vgpr(src)) => {
+                        target = *src;
+                        cursor = j;
+                    }
+                    Some(Opnd::Sgpr(s)) => {
+                        for k in (0..j).rev() {
+                            let producer = &self.insns[k];
+                            if (producer.offset as i64) < block_start_off || barrier(producer) {
+                                return false;
+                            }
+                            if clobbers_scalar(producer, *s) {
+                                return producer.dst == [Opnd::Sgpr(*s)]
+                                    && ((producer.mnemonic == "s_mov_b32" && producer.src.first().and_then(imm_const) == Some(0))
+                                        || (producer.mnemonic == "s_movk_i32" && producer.aux.imm == 0));
+                            }
+                        }
+                        return false;
+                    }
+                    _ => return false,
+                },
+                "v_xor_b32_e32" | "v_xor_b32_e64"
+                    if ins.src.len() >= 2 && ins.src[0] == ins.src[1] && matches!(ins.src[0], Opnd::Vgpr(_)) =>
+                {
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// A literal move immediately preceding the use, with no branch entering after

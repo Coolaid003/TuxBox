@@ -60,6 +60,7 @@ impl<'a> Emitter<'a> {
             pixel_heap: pixel_heap_base(ex, 5).is_some() || pixel_heap_base(ex, 6).is_some(),
             table_samplers: BTreeSet::new(),
             heap_load_ty: HashMap::new(),
+            heap_store_ty: HashMap::new(),
             heap_sampler_slots: BTreeSet::new(),
             heap_map: ex.root_sig.as_ref().is_some_and(|root| root.params.iter().any(|p| matches!(p.kind,
                 crate::meta::RootParamKind::Descriptor { kind: 3, register: 0, space: 32766 }))),

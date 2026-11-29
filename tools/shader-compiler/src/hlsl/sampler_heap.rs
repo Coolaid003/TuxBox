@@ -281,7 +281,13 @@ pub(super) fn resource_base(ex: &ShaderExtract) -> Option<u8> {
 pub(super) fn inline_sampler(ex: &ShaderExtract, literal: [u32; 4], compare: bool) -> Option<(u32, u32)> {
     let state = |s: &[u32; 13]| -> Option<(u32, u32)> {
         let vis = s[12];
-        if !(vis == 0 || (vis == 5 && ex.stage == Stage::Pixel) || (vis == 7 && ex.stage == Stage::Mesh)) {
+        // D3D12_SHADER_VISIBILITY: 0 all, 1 vertex, 5 pixel, 6 amplification, 7 mesh.
+        if !(vis == 0
+            || (vis == 1 && ex.stage == Stage::Vertex)
+            || (vis == 5 && ex.stage == Stage::Pixel)
+            || (vis == 6 && ex.stage == Stage::Amplification)
+            || (vis == 7 && ex.stage == Stage::Mesh))
+        {
             return None;
         }
         tuxbox_dxbc::inline_sampler::matches_static(literal, s, compare)
@@ -290,10 +296,14 @@ pub(super) fn inline_sampler(ex: &ShaderExtract, literal: [u32; 4], compare: boo
     let Some(root) = ex.root_sig.as_ref() else {
         // Root-less programs: the title's own root signature supplies the static
         // sampler, so bind the inline words to the one sampler PSV declares. Only
-        // accept words shaped like a static sampler (word 1 = MAX_LOD 12, no bias).
+        // accept words shaped like a static sampler (no perf/reserved flags, MinLOD <= MaxLOD).
         let mut declared = ex.resources.iter().filter(|r| r.res_type == 1);
         let sampler = declared.next()?;
-        if declared.next().is_some() || sampler.lower != sampler.upper || literal[1] != 0x00c00000 {
+        if declared.next().is_some()
+            || sampler.lower != sampler.upper
+            || literal[1] & 0xff00_0000 != 0
+            || (literal[1] & 0xfff) > ((literal[1] >> 12) & 0xfff)
+        {
             return None;
         }
         return Some((sampler.lower, sampler.space));
@@ -382,15 +392,17 @@ pub(super) fn guarded_words(
     use super::{Emitter, Enc, Opnd};
     use crate::rdna2::clobbers_scalar;
     let n = group.into_iter().try_fold(1u32, |n, w| n.checked_mul(w))?;
-    if n == 0 || n % 64 != 0 {
-        return None;
-    }
     let restore = image.checked_sub(1)?;
     let r = &insns[restore];
     let [Opnd::Sgpr(saved)] = *r.src.as_slice() else {
         return None;
     };
-    if r.mnemonic != "s_mov_b64" || r.dst != [Opnd::ExecLo] {
+    let wave32 = match r.mnemonic.as_str() {
+        "s_mov_b32" if n != 0 && n % 32 == 0 => true,
+        "s_mov_b64" if n != 0 && n % 64 == 0 => false,
+        _ => return None,
+    };
+    if r.dst != [Opnd::ExecLo] {
         return None;
     }
     let target = |i: &super::Insn| i.offset as i64 + 4 + i.aux.imm * 4;
@@ -401,12 +413,14 @@ pub(super) fn guarded_words(
     let [Opnd::Sgpr(entry)] = *guard.src.as_slice() else {
         return None;
     };
-    if guard.mnemonic != "s_and_saveexec_b64" || guard.dst != [Opnd::Sgpr(saved)] || saved == entry
+    let saveexec_mnemonic = if wave32 { "s_and_saveexec_b32" } else { "s_and_saveexec_b64" };
+    let capture_mnemonic = if wave32 { "s_mov_b32" } else { "s_mov_b64" };
+    if guard.mnemonic != saveexec_mnemonic || guard.dst != [Opnd::Sgpr(saved)] || saved == entry
     {
         return None;
     }
     let capture = insns[..branch - 1].iter().position(|i| {
-        i.mnemonic == "s_mov_b64" && i.dst == [Opnd::Sgpr(entry)] && i.src == [Opnd::ExecLo]
+        i.mnemonic == capture_mnemonic && i.dst == [Opnd::Sgpr(entry)] && i.src == [Opnd::ExecLo]
     })?;
     if insns[..capture].iter().any(|i| {
         i.mnemonic.contains("branch")
@@ -418,9 +432,12 @@ pub(super) fn guarded_words(
     }) {
         return None;
     }
+    let pair_clobbered = |i: &super::Insn, reg: u8| {
+        clobbers_scalar(i, reg) || (!wave32 && clobbers_scalar(i, reg + 1))
+    };
     if insns[capture + 1..branch - 1]
         .iter()
-        .any(|i| clobbers_scalar(i, entry) || clobbers_scalar(i, entry + 1))
+        .any(|i| pair_clobbered(i, entry))
     {
         return None;
     }
@@ -438,9 +455,7 @@ pub(super) fn guarded_words(
     }
     let mut words = [0; 4];
     let block = &insns[branch + 1..restore];
-    if block.iter().any(|i| {
-        i.mnemonic.contains("branch") || clobbers_scalar(i, saved) || clobbers_scalar(i, saved + 1)
-    }) {
+    if block.iter().any(|i| i.mnemonic.contains("branch") || pair_clobbered(i, saved)) {
         return None;
     }
     for (j, out) in words.iter_mut().enumerate() {

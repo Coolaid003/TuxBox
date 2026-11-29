@@ -119,3 +119,33 @@ fn stride_inference_still_rejects_a_clobbered_index_or_address() {
     let load = insns.iter().find(|i| i.aux.mask & 2 != 0).expect("IDXEN load");
     assert_eq!(em.sibling_stride(load), None);
 }
+
+#[test]
+fn indexed_raw_store_and_atomic_accept_stride_and_refuse_without() {
+    use super::Res;
+    // buffer_store_dword v4, v2, s[8:11], 0 idxen offset:4
+    let store_words = [0xe070_2004, 0x8002_0402];
+    let ex = compute_extract(&store_words);
+    let insns = disassemble(&ex.isa);
+    assert_eq!(insns[0].mnemonic, "buffer_store_dword");
+    let mut no_stride = Emitter::new(&ex, insns.clone());
+    no_stride.res.insert(0, vec![Res::HeapRaw(8)]);
+    assert!(no_stride.raw_address(&insns[0]).is_err());
+
+    let mut with_stride = Emitter::new(&ex, insns.clone());
+    with_stride.heap_strides = true;
+    with_stride.res.insert(0, vec![Res::HeapRaw(8)]);
+    with_stride.raw_address(&insns[0]).unwrap();
+    assert!(with_stride.body.contains("tb_heap_strides.Load(s8 * 4u)"), "{}", with_stride.body);
+
+    // buffer_atomic_add v4, v2, s[8:11], 0 idxen
+    let atomic_words = [0xe0c8_2000, 0x8002_0402];
+    let ex_a = compute_extract(&atomic_words);
+    let insns_a = disassemble(&ex_a.isa);
+    assert_eq!(insns_a[0].mnemonic, "buffer_atomic_add");
+    let mut em_a = Emitter::new(&ex_a, insns_a.clone());
+    em_a.res.insert(0, vec![Res::Raw(0, true)]);
+    em_a.raw_byte_index.insert(insns_a[0].offset);
+    em_a.raw_address(&insns_a[0]).unwrap();
+    assert!(em_a.body.contains("uint raw_addr0 = v2 + 0x0u + 0u;"), "{}", em_a.body);
+}
