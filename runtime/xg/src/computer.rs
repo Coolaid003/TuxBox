@@ -7,6 +7,7 @@ pub(super) unsafe fn allocate_computer(
     mut plane: Plane,
     dimension: u32,
     color_metadata: u8,
+    flags: u32,
     image: descriptor::Image,
     out: *mut *mut Computer,
 ) -> i32 {
@@ -26,6 +27,7 @@ pub(super) unsafe fn allocate_computer(
             plane,
             dimension,
             color_metadata,
+            flags,
             depth_stencil: None,
             image,
         });
@@ -94,6 +96,7 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
                 depth.data_plane(false),
                 3,
                 0,
+                desc.flags,
                 descriptor::Image::Typed(desc.format),
                 out,
             )
@@ -169,18 +172,19 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
         },
         3 if desc.layout == 0
             && desc.mips > 1
-            && matches!(
+            && (matches!(
                 desc.flags,
                 1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
-            ) =>
-        {
+            ) || (desc.flags == 4 && matches!(desc.format, 1..=4)))
+            && matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
+        => {
             match Plane::compute_64k_mips(desc) {
                 Ok(plane) => (plane, 3),
                 Err(hr) => return hr,
             }
         }
         3 if desc.layout == 0
-            && matches!(
+            && (matches!(
                 desc.flags,
                 1 | 5
                     | 0x100001
@@ -191,8 +195,9 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
                     | 0x300005
                     | 0xc00001
                     | 0xc00005
-            ) =>
-        {
+            ) || (desc.flags == 4 && matches!(desc.format, 1..=4)))
+            && matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
+        => {
             match Plane::compute_64k_color(desc) {
                 Ok(plane) => (plane, 3),
                 Err(hr) => return hr,
@@ -219,7 +224,11 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
         0
     } else if matches!(desc.flags, 0xc00001 | 0xc00005) {
         2
-    } else if matches!(desc.flags, 1 | 5) && dimension == 3 && desc.layout == 0 {
+    } else if matches!(desc.flags, 1 | 5)
+        && dimension == 3
+        && desc.layout == 0
+        && plane.element_bytes() <= 8
+    {
         1
     } else {
         0
@@ -229,6 +238,7 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
             plane,
             dimension,
             color_metadata,
+            desc.flags,
             descriptor::Image::Typed(desc.format),
             out,
         )

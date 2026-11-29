@@ -97,7 +97,7 @@ unsafe extern "system" fn from_descriptor(words: *const [u32; 8], out: *mut *mut
         _ => return E_NOTIMPL,
     };
     match plane {
-        Ok(plane) => unsafe { allocate_computer(plane, dimension, 0, Image::Packed(raw), out) },
+        Ok(plane) => unsafe { allocate_computer(plane, dimension, 0, 0, Image::Packed(raw), out) },
         Err(status) => status,
     }
 }
@@ -202,7 +202,7 @@ pub(super) unsafe extern "system" fn get(this: &Computer, plane: u32, out: *mut 
             } else if plane == 0 {
                 // The single-mip color target descriptor chooses a typed
                 // render view for typeless formats and a stored alpha for BGRX.
-                let view_format = if last == 0 && swizzle == 27 {
+                let view_format = if last == 0 && swizzle == 27 && this.flags & 0x4 == 0 {
                     match format {
                         1 | 9 | 15 | 23 | 27 | 33 | 53 | 60 => format + 1,
                         39 => 41,
@@ -236,15 +236,20 @@ pub(super) unsafe extern "system" fn get(this: &Computer, plane: u32, out: *mut 
             };
             let sample_levels = samples.trailing_zeros();
             let width = width - 1;
-            let single_render_mip = last == 0 && matches!(swizzle, 24 | 27);
+            let sample_word = (plane == 0
+                && last == 0
+                && matches!(swizzle, 24 | 27)
+                && this.depth_stencil.is_none()
+                && samples > 1)
+                || (this.depth_stencil.is_some() && last == 0);
             [
                 0,
                 (width & 3) << 30 | hw_format << 20,
                 0x8000_0000 | (height - 1) << 14 | width >> 2,
                 kind << 28 | swizzle << 20 | (last | sample_levels) << 16 | channels,
                 this.plane.array_size() - 1,
-                if single_render_mip {
-                    0x0040_0000 | sample_levels << 4
+                if sample_word {
+                    0x8040_0000 | sample_levels << 4
                 } else {
                     0x8040_0000 | last << 4
                 },

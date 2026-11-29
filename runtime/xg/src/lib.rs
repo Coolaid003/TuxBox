@@ -37,6 +37,7 @@ pub struct Computer {
     plane: Plane,
     dimension: u32,
     color_metadata: u8,
+    flags: u32,
     depth_stencil: Option<DepthStencil>,
     image: descriptor::Image,
 }

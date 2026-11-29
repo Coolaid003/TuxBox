@@ -83,7 +83,7 @@ pub(super) unsafe extern "system" fn create_texture_2d(
         Ok(plane) => plane,
         Err(hr) => return hr,
     };
-    unsafe { allocate_computer(plane, 3, 0, descriptor::Image::Typed((*desc).format), out) }
+    unsafe { allocate_computer(plane, 3, 0, (*desc).misc_flags, descriptor::Image::Typed((*desc).format), out) }
 }
 
 pub(super) fn texture_1d_plane(desc: &Texture1DDesc) -> Result<Plane, i32> {
@@ -157,7 +157,7 @@ pub(super) unsafe extern "system" fn create_texture_1d(
         Ok(plane) => plane,
         Err(hr) => return hr,
     };
-    unsafe { allocate_computer(plane, 2, 0, descriptor::Image::Typed((*desc).format), out) }
+    unsafe { allocate_computer(plane, 2, 0, (*desc).misc_flags, descriptor::Image::Typed((*desc).format), out) }
 }
 
 pub(super) fn texture_3d_plane(desc: &Texture3DDesc) -> Result<Plane, i32> {
@@ -240,5 +240,5 @@ pub(super) unsafe extern "system" fn create_texture_3d(
         Ok(plane) => plane,
         Err(hr) => return hr,
     };
-    unsafe { allocate_computer(plane, 4, 0, descriptor::Image::Typed((*desc).format), out) }
+    unsafe { allocate_computer(plane, 4, 0, (*desc).misc_flags, descriptor::Image::Typed((*desc).format), out) }
 }

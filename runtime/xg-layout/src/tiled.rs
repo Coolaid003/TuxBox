@@ -37,10 +37,10 @@ impl Plane {
             || !(2..=12).contains(&desc.mips)
             || !(32..=16384).contains(&desc.width)
             || !(32..=16384).contains(&desc.height)
-            || !matches!(
+            || !(matches!(
                 desc.flags,
                 1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
-            )
+            ) || (desc.flags == 4 && matches!(desc.format, 1..=4)))
             || !matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
         {
             return Err(E_NOTIMPL);
@@ -173,10 +173,10 @@ impl Plane {
     /// Bounded single-mip render-target layout with 64 KiB swizzle 27.
     pub fn compute_64k_color(desc: &Desc) -> Result<Self, i32> {
         let four_byte = matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
-            && matches!(
+            && (matches!(
                 desc.flags,
                 1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
-            );
+            ) || (desc.flags == 4 && matches!(desc.format, 1..=4)));
         let color_family = matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
             && matches!(desc.flags, 0xc00001 | 0xc00005);
         if desc.dimension != 3
