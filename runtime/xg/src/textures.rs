@@ -1,6 +1,12 @@
 //! One, two and three dimensional texture computers.
 use super::*;
 
+/// The console accepts a zero pitch or one at least as wide as the texture,
+/// then ignores it. A smaller non-zero pitch is invalid.
+fn pitch_is_acceptable(pitch: u32, width: u32) -> bool {
+    pitch == 0 || pitch >= width
+}
+
 pub(super) fn texture_2d_plane(desc: &Texture2DDesc) -> Result<Plane, i32> {
     // A row-major block-compressed resource is invalid unless it is a staging
     // readback, which is the shape a texture download uses. The console returns
@@ -15,12 +21,14 @@ pub(super) fn texture_2d_plane(desc: &Texture2DDesc) -> Result<Plane, i32> {
         || desc.bind_flags != 8
         || desc.cpu_access != 0
         || desc.misc_flags != 0
-        || desc.pitch != 0
         || desc.samples != 1
         || desc.quality != 0
         || desc.mips == 0
     {
         return Err(E_NOTIMPL);
+    }
+    if !pitch_is_acceptable(desc.pitch, desc.width) {
+        return Err(E_INVALIDARG);
     }
     let mips = u16::try_from(desc.mips).map_err(|_| E_INVALIDARG)?;
     let slices = u16::try_from(desc.slices).map_err(|_| E_INVALIDARG)?;
@@ -87,12 +95,14 @@ pub(super) fn texture_1d_plane(desc: &Texture1DDesc) -> Result<Plane, i32> {
         || desc.cpu_access != 0
         || desc.misc_flags != 0
         || desc.swizzle != 0
-        || desc.pitch != 0
         || desc.mips == 0
         || (70..=84).contains(&desc.format)
         || (94..=99).contains(&desc.format)
     {
         return Err(E_NOTIMPL);
+    }
+    if !pitch_is_acceptable(desc.pitch, desc.width) {
+        return Err(E_INVALIDARG);
     }
     let mips = u16::try_from(desc.mips).map_err(|_| E_INVALIDARG)?;
     let slices = u16::try_from(desc.slices).map_err(|_| E_INVALIDARG)?;
@@ -156,11 +166,13 @@ pub(super) fn texture_3d_plane(desc: &Texture3DDesc) -> Result<Plane, i32> {
         || desc.bind_flags != 8
         || desc.cpu_access != 0
         || desc.misc_flags != 0
-        || desc.pitch != 0
         || desc.mips == 0
         || (desc.swizzle == 0 && matches!(desc.format, 70..=84 | 94..=99))
     {
         return Err(E_NOTIMPL);
+    }
+    if !pitch_is_acceptable(desc.pitch, desc.width) {
+        return Err(E_INVALIDARG);
     }
     if desc.width > 2048 || desc.height > 2048 || desc.depth > 2048 {
         return Err(E_NOTIMPL);

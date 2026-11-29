@@ -3,6 +3,7 @@ mod addresses;
 mod tiled;
 mod volume;
 mod element;
+mod pattern;
 
 mod depth;
 mod msaa_color;
@@ -11,6 +12,7 @@ mod msaa_color;
 mod tests;
 pub use addresses::MipAddresses;
 pub use depth::DepthStencil;
+pub use pattern::SwizzlePatternInfo;
 
 use windows_sys::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL};
 

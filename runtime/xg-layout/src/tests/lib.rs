@@ -149,6 +149,38 @@ fn tail_offset_elements_name_the_image_in_the_tail() {
 }
 
 #[test]
+fn swizzle_pattern_matches_the_console() {
+    // Measured from the supplied Xbox XG library. The equation index is the
+    // console's table index for the swizzle mode and element size; block
+    // dimensions are the tile shape in storage elements.
+    let cases = [
+        ("rgba8 linear", Plane::compute(&desc(28, 512, 512, 1, 1, LINEAR)).unwrap(), 3, 0xffff_ffff, (64, 1, 1)),
+        ("r8 linear", Plane::compute(&desc(61, 512, 512, 1, 1, LINEAR)).unwrap(), 3, 0xffff_ffff, (256, 1, 1)),
+        ("rgba8 4k", Plane::compute(&desc(28, 512, 512, 1, 1, TILE_4K)).unwrap(), 3, 12, (32, 32, 1)),
+        ("r8 4k", Plane::compute(&desc(61, 512, 512, 1, 1, TILE_4K)).unwrap(), 3, 10, (64, 64, 1)),
+        ("bc3 4k", Plane::compute(&desc(77, 512, 512, 1, 1, TILE_4K)).unwrap(), 3, 14, (16, 16, 1)),
+        ("rgba8 256s", Plane::compute_microtile(&desc(28, 512, 512, 1, 1, 257)).unwrap(), 3, 2, (8, 8, 1)),
+        ("rgba8 256d", Plane::compute_microtile(&desc(28, 512, 512, 1, 1, 258)).unwrap(), 3, 7, (8, 8, 1)),
+        ("rgba8 sparse 64k", Plane::compute_sparse_64k(&desc(28, 512, 512, 1, 1, 266)).unwrap(), 3, 27, (128, 128, 1)),
+        ("rgba8 volume 4k", Plane::compute_4k_volume(&desc(28, 64, 64, 8, 1, TILE_4K)).unwrap(), 4, 0x52, (8, 16, 8)),
+        ("r8 volume 4k", Plane::compute_4k_volume(&desc(61, 64, 64, 8, 1, TILE_4K)).unwrap(), 4, 0x50, (16, 16, 16)),
+        ("bc3 volume 4k", Plane::compute_4k_volume(&desc(77, 64, 64, 8, 1, TILE_4K)).unwrap(), 4, 0x54, (4, 8, 8)),
+        ("rgba8 volume linear", Plane::compute_linear_volume(&desc(28, 64, 64, 8, 1, LINEAR)).unwrap(), 4, 0xffff_ffff, (64, 1, 1)),
+    ];
+    for (label, plane, dimension, equation, block) in cases {
+        let info = plane.swizzle_pattern_info(dimension).expect(label);
+        assert_eq!(
+            (info.equation, info.block_width, info.block_height, info.block_slices),
+            (equation, block.0, block.1, block.2),
+            "{label}"
+        );
+    }
+    // The console's 1D computers are linear only, and volumes are 4 KiB or linear.
+    let one_d = Plane::compute(&desc(28, 512, 1, 1, 1, TILE_4K)).unwrap();
+    assert!(one_d.swizzle_pattern_info(2).is_none());
+}
+
+#[test]
 fn mip_counts_and_rejection() {
     for (d, p) in planes() {
         assert_eq!(p.mip_count(), u32::from(d.mips));

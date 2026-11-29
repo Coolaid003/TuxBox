@@ -17,10 +17,14 @@ mod descriptor;
 mod library;
 mod tiling;
 
+#[cfg(test)]
+#[path = "tests/lib.rs"]
+mod tests;
+
 use core::ptr;
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::alloc::{Layout as Allocation, alloc};
-use tuxbox_xg_layout::{DepthStencil, Desc, Layout, Plane};
+use tuxbox_xg_layout::{DepthStencil, Desc, Layout, Plane, SwizzlePatternInfo};
 use windows_sys::Win32::Foundation::{
     E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, S_OK,
 };
@@ -123,6 +127,7 @@ struct Methods {
     ) -> i32,
     image_descriptor: unsafe extern "system" fn(&Computer, u32, *mut [u32; 8]) -> i32,
     is_sparse: extern "system" fn(&Computer) -> u8,
+    swizzle_pattern: unsafe extern "system" fn(&Computer, u32, *mut SwizzlePatternInfo) -> i32,
 }
 
 static METHODS: Methods = Methods {
@@ -139,6 +144,7 @@ static METHODS: Methods = Methods {
     resource_tiling: tiling::resource_tiling,
     image_descriptor: descriptor::get,
     is_sparse: tiling::is_sparse,
+    swizzle_pattern,
 };
 
 unsafe extern "system" fn add_ref(this: *mut Computer) -> u32 {
@@ -178,6 +184,23 @@ extern "system" fn mip_offset(this: &Computer, plane: u32, level: u32) -> u64 {
         1 if this.color_metadata != 0 && level == 0 => this.plane.size,
         _ => u64::MAX,
     }
+}
+
+/// # Safety
+/// A non-null `out` points to a writable pattern record.
+unsafe extern "system" fn swizzle_pattern(
+    this: &Computer,
+    plane: u32,
+    out: *mut SwizzlePatternInfo,
+) -> i32 {
+    if out.is_null() || plane != 0 || this.depth_stencil.is_some() {
+        return E_INVALIDARG;
+    }
+    let Some(info) = this.plane.swizzle_pattern_info(this.dimension) else {
+        return E_NOTIMPL;
+    };
+    unsafe { out.write(info) };
+    S_OK
 }
 
 unsafe extern "system" fn get_layout(this: &Computer, out: *mut Layout) -> i32 {
