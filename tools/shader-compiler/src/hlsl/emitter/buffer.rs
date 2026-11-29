@@ -549,7 +549,7 @@ impl<'a> Emitter<'a> {
             self.tmp += 1;
             self.line(&format!("uint t{t} = {base} >> 2;"));
             for k in 0..n {
-                self.line(&format!("uint t{t}_{k} = cb{slot}[((t{t} + {k}u) >> 2) & 4095u][(t{t} + {k}u) & 3u];"));
+                self.line(&format!("uint t{t}_{k} = 0u; if (exec_lo & 1u) t{t}_{k} = cb{slot}[((t{t} + {k}u) >> 2) & 4095u][(t{t} + {k}u) & 3u];"));
             }
             for k in 0..n {
                 self.wv(&Opnd::Vgpr(vd + u8::try_from(k).expect("a register offset under 256")), &format!("t{t}_{k}"))?;
@@ -758,7 +758,7 @@ impl<'a> Emitter<'a> {
             } else {
                 let t = self.tmp;
                 self.tmp += 1;
-                self.line(&format!("uint t{t} = utb{slot}[{index}];"));
+                self.line(&format!("uint t{t} = 0u; if (exec_lo & 1u) t{t} = utb{slot}[{index}];"));
                 self.wv(&vd, &format!("t{t}"))?;
                 if let Opnd::Vgpr(v) = vd {
                     for k in 1..comps {

@@ -706,3 +706,47 @@ fn stride_hints_replace_valid_guesses_and_report_refusals() {
 
     super::set_stride_hints(BTreeMap::new());
 }
+
+#[test]
+fn structured_typed_and_cbdyn_mubuf_loads_guard_with_exec_mask() {
+    let words = [0xe038_1000, 0x8002_0402]; // buffer_load_dwordx4 v4, v2, s[8:11], 0 offen
+    let ex = compute_extract(&words);
+    let insns = disassemble(&ex.isa);
+
+    let mut em_sbuf = Emitter::new(&ex, insns.clone());
+    em_sbuf.sbuf.insert((false, 0), 4);
+    em_sbuf.res.insert(0, vec![super::Res::Buf(0, false)]);
+    em_sbuf.emit_mubuf(0, &insns[0]).unwrap();
+    let sbuf_loads: Vec<&str> = em_sbuf.body.lines().filter(|line| line.contains("sbuf0[")).collect();
+    assert_eq!(sbuf_loads.len(), 4, "{}", em_sbuf.body);
+    assert!(sbuf_loads.iter().all(|line| line.contains("if (exec_lo & 1u)")), "{}", em_sbuf.body);
+
+    let typed_words = [0xe000_2000, 0x8002_0402]; // buffer_load_format_x v4, v2, s[8:11], 0 idxen
+    let ex_tbuf = compute_extract(&typed_words);
+    let typed_insns = disassemble(&ex_tbuf.isa);
+    let mut em_tbuf = Emitter::new(&ex_tbuf, typed_insns.clone());
+    em_tbuf.tbuf.insert((false, 0));
+    em_tbuf.res.insert(0, vec![super::Res::TBuf(0, false)]);
+    em_tbuf.emit_mubuf(0, &typed_insns[0]).unwrap();
+    let tbuf_loads: Vec<&str> = em_tbuf.body.lines().filter(|line| line.contains("stb0[")).collect();
+    assert_eq!(tbuf_loads.len(), 1, "{}", em_tbuf.body);
+    assert!(tbuf_loads[0].contains("if (exec_lo & 1u)"), "{}", em_tbuf.body);
+
+    // uint-typed UAV MUBUF load also guards its read with the EXEC mask.
+    let mut em_utbuf = Emitter::new(&ex_tbuf, typed_insns.clone());
+    em_utbuf.tbuf.insert((true, 0));
+    em_utbuf.tbuf_uint.insert(0);
+    em_utbuf.res.insert(0, vec![super::Res::TBuf(0, true)]);
+    em_utbuf.emit_mubuf(0, &typed_insns[0]).unwrap();
+    let utbuf_loads: Vec<&str> = em_utbuf.body.lines().filter(|line| line.contains("utb0[")).collect();
+    assert_eq!(utbuf_loads.len(), 1, "{}", em_utbuf.body);
+    assert!(utbuf_loads[0].contains("if (exec_lo & 1u)"), "{}", em_utbuf.body);
+
+    let mut em_cb = Emitter::new(&ex, insns.clone());
+    em_cb.cb_size.insert(0, 4096 * 4);
+    em_cb.res.insert(0, vec![super::Res::CbDyn(0)]);
+    em_cb.emit_mubuf(0, &insns[0]).unwrap();
+    let cb_loads: Vec<&str> = em_cb.body.lines().filter(|line| line.contains("cb0[")).collect();
+    assert_eq!(cb_loads.len(), 4, "{}", em_cb.body);
+    assert!(cb_loads.iter().all(|line| line.contains("if (exec_lo & 1u)")), "{}", em_cb.body);
+}
