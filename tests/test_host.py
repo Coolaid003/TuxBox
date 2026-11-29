@@ -362,6 +362,19 @@ class ConsoleConstantBuffers(unittest.TestCase):
             override.start()
             self.addCleanup(override.stop)
 
+    def test_launch_applies_the_spirv_override(self):
+        folder = self.root / "spv"
+        folder.mkdir()
+        host = Host.__new__(Host)
+        host.backend, host.command = "proton", ["umu-run"]
+        host.env = {"PROTONPATH": str(self.root), "TUXBOX_SPIRV_OVERRIDE": str(folder)}
+        with patch("project_tuxbox.console_cbv.console_cbv_layer", return_value=self.layer):
+            host.run_game(self.exe, [], self.log)
+        env = self.log.run.call_args.kwargs["env"]
+        self.assertEqual(env["VKD3D_SHADER_OVERRIDE"], str(folder.resolve()))
+        self.assertIn(str(folder.resolve()), env["PRESSURE_VESSEL_FILESYSTEMS_RO"].split(":"))
+        self.assertNotIn("VKD3D_SHADER_OVERRIDE", host.env)
+
     def test_direct_stock_launch_preserves_user_settings_and_host_environment(self):
         host = Host.__new__(Host)
         host.backend, host.command = "proton", ["umu-run"]

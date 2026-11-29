@@ -98,6 +98,7 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_RUNTIME_PROBE` | `1` also exposes the unidentified runtime class |
 | `TUXBOX_PACKAGED` | `1` reports a packaged process |
 | `TUXBOX_SURVEY` | `1` continues past recoverable failures to report several in one launch |
+| `TUXBOX_SPIRV_OVERRIDE` | A folder of SPIR-V modules that replace shaders under vkd3d-proton, named by its hash (`tools/vkd3d_hashes.py`); sets `VKD3D_SHADER_OVERRIDE`. For debugging: a replaced shader loses its required wave size and other metadata, and vkd3d-proton stops using the SPIR-V in its pipeline cache. `tools/check_vkd3d_override.py` checks the route |
 
 ## Diagnostics
 

@@ -1,0 +1,11 @@
+{
+  "file_format_version": "1.2.0",
+  "layer": {
+    "name": "VK_LAYER_TUXBOX_subgroup_log",
+    "type": "GLOBAL",
+    "library_path": "./subgroup_log.so",
+    "api_version": "1.4.0",
+    "implementation_version": "1",
+    "description": "Log the subgroup settings each pipeline stage is created with"
+  }
+}

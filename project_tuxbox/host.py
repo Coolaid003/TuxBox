@@ -12,6 +12,7 @@ from contextlib import nullcontext
 
 from .backend_log import PROTON_APP_ID, game_diagnostics
 from .console_cbv import configure_console_cbv
+from .spirv_override import configure_spirv_override
 from .mangohud import performance_capture
 from .pipeline_profile import pipeline_capture
 from .runtime_shaders import runtime_shader_compiler
@@ -633,6 +634,7 @@ class Host:
                 merge_pipeline_cache(env, executable, log.status)
             if "-nullrhi" not in (arg.lower() for arg in arguments):
                 configure_console_cbv(self.backend, env, executable, log.status)
+            configure_spirv_override(self.backend, env, log.status)
             capture = performance_capture(self.backend, env, executable, log) if mangohud else nullcontext()
             pipelines = pipeline_capture(self.backend, env, log) if profile_pipelines else nullcontext()
             with capture, pipelines, runtime_shader_compiler(self.backend, env, executable, log.status), \
