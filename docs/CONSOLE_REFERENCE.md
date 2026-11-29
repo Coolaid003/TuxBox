@@ -29,6 +29,7 @@ python tools/native_rdna2/check_float_forms.py --work build/native-rdna2-float-f
 python -m unittest tests.test_native_rdna2_float_forms
 python tools/native_rdna2/check_approx.py --work build/native-rdna2-approx --output build/native-rdna2-approx.json
 python -m unittest tests.test_native_rdna2_approx
+python -m tests.test_native_rdna2_approx --exhaustive       # every f16 table under every MODE value; about a minute
 ```
 
 The ROCm route needs ROCm under `/opt/rocm`. On an RDNA 2 card other than gfx1030 it sets `HSA_OVERRIDE_GFX_VERSION=10.3.0` for its runs and records that ([README](../tools/native_rdna2/README.md)). The Vulkan route needs `glslc`, `spirv-dis`, `spirv-as`, a C compiler, the Vulkan headers and RADV. It records only on a card whose PCI device ID is in Navi 21 to 24 or one of five RDNA 2 APUs, unless `--not-rdna2` marks the receipt otherwise. It reports a missing tool or card as `SKIP`.

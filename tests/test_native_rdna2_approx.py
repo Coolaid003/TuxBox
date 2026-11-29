@@ -8,11 +8,18 @@ the model must reproduce every hash. The f32 forms are not: the receipt keeps
 their words for a fixed subset of the inputs under MODE 0xc0, which must
 match the model where it gives a word and lie within its bound where it
 gives None. No GPU is needed here.
+
+Reproducing a whole f16 table takes 65,536 exact results, so the ordinary run
+does that under the console's MODE alone and leaves the other MODE values to
+the special-case tables, which hold every source MODE treats differently.
+`python -m tests.test_native_rdna2_approx --exhaustive` reproduces every table
+under every recorded MODE value, as check_approx.py does on the card.
 """
 import hashlib
 import json
 from pathlib import Path
 import struct
+import sys
 import unittest
 
 from tools.check_basic_alu_gpu import FLOATS, HALF, matches
@@ -24,6 +31,10 @@ from tools.native_rdna2.rdna2_float import APPROX16, APPROX32, approx, within
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ROOT / "evidence/native-rdna2-approx.json"
 START = 0xc0
+# Set by `--exhaustive`: every table under every recorded MODE value.
+EXHAUSTIVE = False
+# Every this-many-th half is enough to hold the ALU check's f16 models to the card's words.
+HALF_STEP = 16
 
 # The f32 forms other than sine ignore every MODE bit but IEEE; sine also reads the f32
 # denormal controls. The f16 forms read the f16 denormal controls they can meet.
@@ -62,11 +73,26 @@ class NativeRdna2ApproxTests(unittest.TestCase):
         self.assertEqual(rcp["results_sha256_by_mode"], iflag["results_sha256_by_mode"])
         self.assertEqual(rcp["sweep"]["results_sha256_by_mode"], iflag["sweep"]["results_sha256_by_mode"])
 
-    def test_model_reproduces_the_exact_forms_under_every_mode(self):
+    def test_model_reproduces_the_exact_forms(self):
+        """Every lane of the exactly modeled forms under the console's MODE value, and for
+        v_ldexp_f32 also with none, each one and all of the bits it reads set. --exhaustive
+        takes every recorded MODE value for every form."""
         for op in ("v_ldexp_f32",) + APPROX16:
             lanes = lanes_of(op)
-            for mode, want in self.entries[op]["results_sha256_by_mode"].items():
-                self.assertEqual(digest([approx(op, *lane, int(mode, 16)) for lane in lanes]), want, (op, mode))
+            hashes = self.entries[op]["results_sha256_by_mode"]
+            self.assertIn(f"{START:03x}", hashes, op)
+            for mode, want in hashes.items():
+                value = int(mode, 16)
+                set_bits = bin(value & INFLUENCE[op]).count("1")
+                near = op == "v_ldexp_f32" and (set_bits <= 1 or value == INFLUENCE[op])
+                if EXHAUSTIVE or value == START or near:
+                    self.assertEqual(digest([approx(op, *lane, value) for lane in lanes]), want, (op, mode))
+
+    def test_special_tables_cover_every_recorded_mode(self):
+        """The ordinary run leans on the special-case tables for the MODE values it does not
+        reproduce whole, so each form must have one for every value it has a hash for."""
+        for op, entry in self.entries.items():
+            self.assertEqual(set(entry["special"]), set(entry["results_sha256_by_mode"]), op)
 
     def test_f32_words_match_the_model_or_its_bound(self):
         groups = inputs.groups()
@@ -147,12 +173,15 @@ class NativeRdna2ApproxTests(unittest.TestCase):
             for source in sources:
                 self.assertTrue(0 < int(source, 16) & 0x7fffffff < 0x00800000, (op, source))
         self.assertEqual({op: len(v) for op, v in rejected.items()}, REJECTED)
-        # The f16 models accept every half the card gives (the model's words are the card's,
-        # by test_model_reproduces_the_exact_forms_under_every_mode). v_log_f16 has no model.
+        # The f16 models accept the halves the card gives (the model's words are the card's,
+        # by test_model_reproduces_the_exact_forms): the special sources and every
+        # HALF_STEP-th half, or every half with --exhaustive. v_log_f16 has no model.
+        halves = list(inputs.halves())
+        chosen = halves if EXHAUSTIVE else sorted(set(halves[::HALF_STEP]) | set(SPECIAL16))
         for op in APPROX16:
             if op in HALF:
                 model = HALF[op][1]
-                bad = [h for h in inputs.halves() if not model(h, 0, 0).matches(approx(op, h, 0, 0, START) & 0xffff)]
+                bad = [h for h in chosen if not model(h, 0, 0).matches(approx(op, h, 0, 0, START) & 0xffff)]
                 self.assertEqual(bad, [], op)
 
 
@@ -164,4 +193,7 @@ REJECTED = {"v_rcp_f32": 10, "v_rcp_iflag_f32": 10, "v_rsq_f32": 81, "v_sqrt_f32
 
 
 if __name__ == "__main__":
+    if "--exhaustive" in sys.argv:
+        sys.argv.remove("--exhaustive")
+        EXHAUSTIVE = True
     unittest.main()

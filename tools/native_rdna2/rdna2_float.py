@@ -372,8 +372,11 @@ def approx(name, s0, s1, s2, mode):
     return (s2 & 0xffff0000) | out if half and out is not None else out
 
 
+@lru_cache(maxsize=1 << 17)
 def _rounded(name, base, x, fmt, keep_out):
-    """The result for a finite nonzero source in the domain, where the card's is fixed."""
+    """The result for a finite nonzero source in the domain, where the card's is fixed.
+    MODE reaches it only through `keep_out`, so every other MODE value reuses the answer:
+    the cache holds one f16 form's two tables."""
     sign = ieee.fields(fmt)[0]
     negative, magnitude = ieee.decode(x, fmt)
     if base in ("sin", "cos"):
