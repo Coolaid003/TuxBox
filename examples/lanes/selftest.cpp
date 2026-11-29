@@ -3712,7 +3712,7 @@ void ray_tracing_refused_structure(ID3D12Device* device) {
     auto round = [](UINT64 bytes, UINT64 unit) { return (bytes + unit - 1) / unit * unit; };
     const UINT64 slot = round(bottom_size.ResultDataMaxSizeInBytes, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
     const UINT64 structure_at = round(scratch_at + bottom_size.ScratchDataSizeInBytes, 65536);
-    const UINT64 total = round(structure_at + 2 * slot, 65536);
+    const UINT64 total = round(structure_at + 3 * slot, 65536);
     auto* memory = static_cast<BYTE*>(VirtualAlloc(nullptr, total, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
     if (!memory) throw std::runtime_error("allocate title memory");
     struct Release {
@@ -3723,6 +3723,7 @@ void ray_tracing_refused_structure(ID3D12Device* device) {
     std::memcpy(memory + vertex_at, vertices, sizeof(vertices));
     std::memcpy(memory + index_at, indices, sizeof(indices));
     const UINT64 structures[2]{base + structure_at, base + structure_at + slot};
+    const UINT64 copied = base + structure_at + 2 * slot;
     for (int i = 0; i < 2; ++i) {
         geometry[i].Triangles.VertexBuffer = {base + vertex_at + i * sizeof(vertices[0]), 3 * sizeof(float)};
         geometry[i].Triangles.IndexBuffer = base + index_at;
@@ -3765,7 +3766,7 @@ void ray_tracing_refused_structure(ID3D12Device* device) {
     compute_fixture::upload(probe_buffer.Get(), probes, sizeof(probes));
     constexpr UINT64 result_bytes = 2 * sizeof(Hit);
     auto results = gpu_buffer(result_bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, 2 * result_bytes, D3D12_RESOURCE_STATE_COPY_DEST);
+    auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, 3 * result_bytes, D3D12_RESOURCE_STATE_COPY_DEST);
 
     D3D12_ROOT_PARAMETER params[3]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -3835,17 +3836,32 @@ void ray_tracing_refused_structure(ID3D12Device* device) {
     direct.submit();
     direct.finish("a refused rebuild and the scene after it");
     expect_value(label, 0, 25, "write after the second scene");
+    direct.reopen();
+    // A copy of the structure whose build was refused has nothing to copy.
+    instances[0].AccelerationStructure = copied;
+    auto copied_records = buffer(device, D3D12_HEAP_TYPE_UPLOAD, sizeof(instances), D3D12_RESOURCE_STATE_GENERIC_READ);
+    compute_fixture::upload(copied_records.Get(), instances, sizeof(instances));
+    top.InstanceDescs = copied_records->GetGPUVirtualAddress();
+    builder.entry<Builder::CopyStructure>(5)(builder.object, list, copied, structures[0],
+                                             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE);
+    unordered_barrier(list);
+    pass(0, nullptr, nullptr, 2 * result_bytes);
+    direct.write64(label.address(), 26);
+    direct.submit();
+    direct.finish("a copy of the refused structure and the scene after it");
+    expect_value(label, 0, 26, "write after the third scene");
 
-    Hit found[4]{};
-    D3D12_RANGE range{0, static_cast<SIZE_T>(2 * result_bytes)}, empty{};
+    Hit found[6]{};
+    D3D12_RANGE range{0, static_cast<SIZE_T>(3 * result_bytes)}, empty{};
     void* mapped{};
     check(readback->Map(0, &range, &mapped), "map ray results");
     std::memcpy(found, mapped, sizeof(found));
     readback->Unmap(0, &empty);
-    const UINT expected[4]{7, 9, ~0u, 9};
-    const char* what[4]{"the first structure", "the second structure", "the refused rebuild",
-                        "the second structure after the refusal"};
-    for (int i = 0; i < 4; ++i) {
+    const UINT expected[6]{7, 9, ~0u, 9, ~0u, 9};
+    const char* what[6]{"the first structure", "the second structure", "the refused rebuild",
+                        "the second structure after the refusal", "the copy of the refused rebuild",
+                        "the second structure after the copy"};
+    for (int i = 0; i < 6; ++i) {
         if (found[i].instance != expected[i]) {
             char message[160];
             std::snprintf(message, sizeof(message), "ray onto %s: expected instance %d, found %d", what[i],

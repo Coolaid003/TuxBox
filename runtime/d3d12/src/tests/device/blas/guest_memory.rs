@@ -119,3 +119,44 @@ fn tlas_dependencies_copy_and_roll_back() {
     super::super::lifetime::rollback_tlas_deps(&mut deps, previous);
     assert_eq!(deps.get(&0x6000), Some(&99));
 }
+
+/// Title memory, with a structure pool over it.
+struct Title(*mut core::ffi::c_void);
+
+impl Title {
+    fn new() -> Self {
+        use windows::Win32::System::Memory::{PAGE_READWRITE, VirtualAlloc};
+        let memory = unsafe { VirtualAlloc(None, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        assert!(!memory.is_null());
+        Self(memory)
+    }
+
+    fn address(&self) -> u64 {
+        self.0.addr() as u64
+    }
+}
+
+impl Drop for Title {
+    fn drop(&mut self) {
+        use windows::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+        let _ = unsafe { VirtualFree(self.0, 0, MEM_RELEASE) };
+    }
+}
+
+/// What is left of a structure is what a later copy of it reads.
+#[test]
+fn a_refused_build_leaves_no_structure_to_copy() {
+    let title = Title::new();
+    let (refused, neighbour) = (title.address(), title.address() + 0x400);
+    let registry = Buffers::default();
+    let pool = registry.structure_pool(refused).unwrap();
+    for at in [refused, neighbour] {
+        lock(&pool.targets).insert(at, None);
+        lock(&pool.extents).insert(at, 0x400);
+    }
+    // No device: the entries stand for the storage.
+    registry.publish_refused(refused, "test");
+    assert_eq!(lock(&pool.targets).keys().copied().collect::<Vec<_>>(), [neighbour]);
+    assert_eq!(lock(&pool.extents).keys().copied().collect::<Vec<_>>(), [neighbour]);
+    assert_eq!(lock(&pool.mappings).addresses.get(&refused), Some(&0));
+}
