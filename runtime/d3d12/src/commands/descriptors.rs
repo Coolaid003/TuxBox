@@ -185,7 +185,14 @@ pub(super) unsafe extern "system" fn table<const COMPUTE: bool>(
                 // Failing the list would leave its labels unwritten, and the
                 // queues that wait for them would stop for good. Skip only the
                 // work that reads this table.
-                super::Recording::skip("descriptor table: paged table refused", error.code());
+                super::Recording::skip(
+                    &format!(
+                        "descriptor table: paged table refused (slot {index}, {} descriptors from arena slot {})",
+                        length,
+                        (base.ptr - arena.base() as u64) / arena.guest_stride() as u64
+                    ),
+                    error.code(),
+                );
                 state.bindings.refuse_table::<COMPUTE>(index);
                 return;
             }

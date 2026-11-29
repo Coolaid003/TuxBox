@@ -66,6 +66,10 @@ pub(super) unsafe extern "system" fn dispatch(list: &List, desc: *const D3D12_DI
         state.error = E_INVALIDARG;
         return;
     }
+    if state.bindings.has_refused_table::<true>() {
+        super::Recording::skip("ray dispatch: a bound descriptor table was refused", E_INVALIDARG);
+        return;
+    }
     state.sample_heap();
     state.record_unknown_write();
     let label = crate::diagnostics::gpu_trace::enabled().then(|| {

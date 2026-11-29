@@ -143,6 +143,7 @@ impl Bindings {
     ) {
         if self.compute.as_ref() != root {
             self.compute_args.clear();
+            self.refused_tables.retain(|&(compute, _)| !compute);
             self.layout = layout.cloned();
             self.compute = root.cloned();
         }
@@ -152,6 +153,7 @@ impl Bindings {
         if self.graphics.as_ref() != root {
             self.graphics_layout = layout.cloned();
             self.graphics_tables.clear();
+            self.refused_tables.retain(|&(compute, _)| compute);
             self.graphics_constants.clear();
             self.graphics_buffers.clear();
             self.graphics = root.cloned();
@@ -163,6 +165,7 @@ impl Bindings {
             self.compute_args
                 .retain(|_, arg| !matches!(arg, Argument::Table(_)));
             self.graphics_tables.clear();
+            self.refused_tables.clear();
             self.heaps.clear();
             self.heaps.extend_from_slice(heaps);
         }
@@ -184,7 +187,7 @@ impl Bindings {
     }
 
     /// The table set for `slot` was refused: work that reads it is skipped
-    /// until the slot is set again.
+    /// until the slot is set again, or the root signature or heaps change.
     pub(super) fn refuse_table<const COMPUTE: bool>(&mut self, slot: u32) {
         self.refused_tables.insert((COMPUTE, slot));
     }

@@ -38,3 +38,13 @@ fn a_refused_table_skips_work_until_its_slot_is_set_again() {
     bindings.table::<false>(2, handle, handle);
     assert!(!bindings.has_refused_table::<false>());
 }
+
+#[test]
+fn new_descriptor_heaps_clear_refused_tables() {
+    let mut bindings = Bindings::default();
+    bindings.refuse_table::<false>(2);
+    bindings.refuse_table::<true>(0);
+    bindings.heaps(&[None]);
+    assert!(!bindings.has_refused_table::<false>());
+    assert!(!bindings.has_refused_table::<true>());
+}
