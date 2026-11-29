@@ -25,9 +25,7 @@ use core::ffi::c_void;
 use core::ptr;
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::alloc::{Layout as Allocation, alloc};
-use tuxbox_xg_layout::{
-    DepthStencil, Desc, Layout, Plane, SwizzlePatternInfo, mip_zero_bytes, uav_64k_format,
-};
+use tuxbox_xg_layout::{DepthStencil, Desc, Layout, Plane, SwizzlePatternInfo, uav_64k};
 use windows_sys::Win32::Foundation::{
     E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, S_OK,
 };

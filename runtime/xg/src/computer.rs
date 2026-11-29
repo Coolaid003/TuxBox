@@ -74,6 +74,16 @@ pub(super) fn log_rejected_desc(result: i32, desc: &Desc) {
     }
 }
 
+/// Xbox's default 2D color layout, the supported 4 KiB swizzle. Neither UAV
+/// access nor disabled color metadata alters it, including for block-compressed
+/// textures; a UAV-only surface larger than one bank is placed before this.
+fn color_4k(desc: &Desc) -> Result<Plane, i32> {
+    let mut tiled = *desc;
+    tiled.layout = 261;
+    tiled.flags &= !0x0030_0004;
+    Plane::compute(&tiled)
+}
+
 pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) -> i32 {
     if out.is_null() {
         return E_POINTER;
@@ -170,22 +180,19 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
             Ok(plane) => (plane, 3),
             Err(hr) => return hr,
         },
-        3 if desc.layout == 0
-            && desc.flags & 0x4 != 0
-            && desc.flags & 0x1 == 0
-            && uav_64k_format(desc.format)
-            && mip_zero_bytes(desc).is_some_and(|bytes| bytes > 65536) =>
-        {
-            // A UAV-only surface uses the 64 KiB swizzle once mip 0 needs more
-            // than one 64 KiB bank; a smaller one stays on the 4 KiB path.
+        3 if desc.layout == 0 && uav_64k(desc) => {
             let placed = if desc.mips > 1 {
                 Plane::compute_64k_mips(desc)
             } else {
                 Plane::compute_64k_color(desc)
             };
+            // A shape the 64 KiB profiles cannot hold keeps the 4 KiB placement.
             match placed {
                 Ok(plane) => (plane, 3),
-                Err(hr) => return hr,
+                Err(_) => match color_4k(desc) {
+                    Ok(plane) => (plane, 3),
+                    Err(hr) => return hr,
+                },
             }
         }
         3 if desc.layout == 0
@@ -222,13 +229,7 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
             }
         }
         3 if matches!(desc.layout, 0 | 261) => {
-            // Xbox's default 2D color layout is the supported 4 KiB swizzle.
-            let mut tiled = *desc;
-            tiled.layout = 261;
-            // Neither UAV access nor disabled color metadata alters the 4 KiB
-            // shader-resource layout, including block-compressed textures.
-            tiled.flags &= !0x0030_0004;
-            match Plane::compute(&tiled) {
+            match color_4k(desc) {
                 Ok(plane) => (plane, 3),
                 Err(hr) => return hr,
             }

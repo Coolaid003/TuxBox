@@ -210,6 +210,35 @@ fn uav_only_color_texture_moves_to_64k_past_one_bank() {
 }
 
 #[test]
+fn uav_only_shape_the_64k_profiles_cannot_hold_keeps_4k() {
+    // The entry point only takes the 64 KiB placement when the profile accepts
+    // the shape. A non-zero alignment or a mip chain the profile rejects keeps
+    // the 4 KiB placement it had before the size rule.
+    for (width, height, mips, alignment) in [(4096u64, 8u32, 1u16, 4096u64), (8192, 4, 2, 0)] {
+        let desc = Desc {
+            dimension: 3,
+            alignment,
+            width,
+            height,
+            slices: 1,
+            mips,
+            format: 28,
+            samples: 1,
+            quality: 0,
+            layout: 0,
+            flags: 0x4,
+        };
+        let case = format!("{width}x{height} mips {mips} alignment {alignment}");
+        let mut object = std::ptr::null_mut();
+        assert_eq!(unsafe { crate::computer::create_inner(&desc, &mut object) }, S_OK, "{case}");
+        let mut layout: Layout = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { crate::get_layout(&*object, &mut layout) }, S_OK, "{case}");
+        assert_eq!(layout.alignment, 4096, "alignment, {case}");
+        assert_eq!(unsafe { crate::release(object) }, 0, "release, {case}");
+    }
+}
+
+#[test]
 fn depth_swizzle_is_24_for_every_stencil_flag() {
     // The 26100 library returns 24 for every depth format and flag
     // combination the guests exercise, including the stencil formats.

@@ -90,7 +90,8 @@ fn format_class(format: u32) -> Option<(u32, u32, u32, u32)> {
 }
 
 /// Unpadded size of mip 0 in bytes, with a block-compressed element counted as
-/// one block. This is the surface size the swizzle-mode choice is compared to.
+/// one block. This is the per-slice surface size the swizzle-mode choice is
+/// compared to.
 pub fn mip_zero_bytes(desc: &Desc) -> Option<u64> {
     let (block, element_bytes, ..) = format_class(desc.format)?;
     let block = u64::from(block);
@@ -101,14 +102,24 @@ pub fn mip_zero_bytes(desc: &Desc) -> Option<u64> {
 
 /// Formats the 64 KiB color profiles place for a render or metadata flag: the
 /// uncompressed color family the console accepts in those layouts.
-pub fn color_64k_format(format: u32) -> bool {
+pub(crate) fn color_64k_format(format: u32) -> bool {
     matches!(format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
 }
 
 /// Formats a UAV-only resource may place in the 64 KiB profiles once it
 /// outgrows one bank. The block-compressed formats share those profiles.
-pub fn uav_64k_format(format: u32) -> bool {
+pub(crate) fn uav_64k_format(format: u32) -> bool {
     color_64k_format(format) || matches!(format, 70..=84 | 94..=99)
+}
+
+/// Whether a UAV-only descriptor takes the 64 KiB swizzle. It must need more
+/// than one 64 KiB bank in mip 0; the render and metadata flag values force
+/// the swizzle instead and are checked by the entry point.
+pub fn uav_64k(desc: &Desc) -> bool {
+    desc.flags & 0x4 != 0
+        && desc.flags & 0x1 == 0
+        && uav_64k_format(desc.format)
+        && mip_zero_bytes(desc).is_some_and(|bytes| bytes > 65536)
 }
 
 #[repr(C)]

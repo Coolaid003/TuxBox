@@ -33,8 +33,8 @@ impl Plane {
             1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
         ) && color_64k_format(desc.format);
         // A UAV-only resource uses this placement only once it outgrows one
-        // 64 KiB bank, which the XG entry point checks before calling here.
-        let uav = desc.flags & 0x4 != 0 && desc.flags & 0x1 == 0 && uav_64k_format(desc.format);
+        // 64 KiB bank.
+        let uav = uav_64k(desc);
         if desc.dimension != 3
             || desc.layout != 0
             || desc.alignment != 0
@@ -182,8 +182,8 @@ impl Plane {
         let color_family = color_64k_format(desc.format)
             && matches!(desc.flags, 0xc00001 | 0xc00005);
         // A UAV-only resource uses this placement only once it outgrows one
-        // 64 KiB bank, which the XG entry point checks before calling here.
-        let uav = desc.flags & 0x4 != 0 && desc.flags & 0x1 == 0 && uav_64k_format(desc.format);
+        // 64 KiB bank.
+        let uav = uav_64k(desc);
         if desc.dimension != 3
             || !(forced || color_family || uav)
             || desc.layout != 0
