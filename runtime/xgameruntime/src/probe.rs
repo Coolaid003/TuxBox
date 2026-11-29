@@ -1,9 +1,9 @@
-//! Survey of runtime API classes TuxBox does not implement yet. Each class
-//! answers QueryApiImpl with an interface whose every method logs its slot,
-//! the first five integer arguments and the caller, then returns E_NOTIMPL.
-//! The six identified classes are served by `services` (slots it implements)
-//! by default; TUXBOX_RUNTIME_SERVICES=0 withholds them. TUXBOX_RUNTIME_PROBE=1
-//! also exposes the unidentified class.
+//! Survey of runtime API classes, one vtable per class. Unmapped methods log
+//! their slot, the first five integer arguments and the caller, then return
+//! E_NOTIMPL. `services`, `save` and `analytics` replace the slots they
+//! implement; those classes are served by default, and TUXBOX_RUNTIME_SERVICES=0
+//! withholds them. TUXBOX_RUNTIME_PROBE=1 also exposes the classes TuxBox has
+//! no service for (XGameAccessibility and XStore).
 use super::{NOT_IMPLEMENTED, Object, Slot, report};
 use std::sync::atomic::AtomicU32;
 use windows_sys::core::GUID;
@@ -16,7 +16,8 @@ pub(super) const CLASSES: [(GUID, &str); 11] = [
     (GUID::from_u128(0x37e56907_2f10_41e8_b72f_36edb185331a), "XNetworking"),
     (GUID::from_u128(0x03f0fe74_fdd9_4e5c_b630_f9339c47acc5), "XDisplay"),
     (GUID::from_u128(0x3e241977_6237_41e9_8559_102c2d9983f1), "XGameAccessibility"),
-    (GUID::from_u128(0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b), "Unknownb884675d"),
+    // XSystemGetAnalyticsInfo's class; its IID is the same GUID.
+    (GUID::from_u128(0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b), "AnalyticsInfo"),
     (GUID::from_u128(0x704c3f58_e629_4cc2_b197_30511b996fe2), "XGameSave"),
     // XUser's gamertag interface (IID cef4fac0); selected by IID, not class.
     (GUID::from_u128(0xcef4fac0_7676_4a94_a119_4c43f9eb5b74), "XUserGamertag"),
@@ -137,19 +138,23 @@ static TABLES: [[Slot; 64]; 11] = {
     t[4][17] = service!(network_unregister);
     // XDisplay
     t[5][4] = service!(display_try_hdr);
+    // AnalyticsInfo: slot 3 returns XSystemAnalyticsInfo by value.
+    t[7][0] = service!(super::analytics::query);
+    t[7][3] = service!(super::analytics::info);
     t
 };
 
-/// Classes with offline services; the last (unidentified) one is probe-only.
-/// TUXBOX_RUNTIME_SERVICES=0 withholds all of them; a comma-separated list of
-/// class names (for example `XUser,XGame`) offers only those.
+/// Classes with offline services; the accessibility and store classes are
+/// probe-only. TUXBOX_RUNTIME_SERVICES=0 withholds all of them; a
+/// comma-separated list of class names (for example `XUser,XGame`) offers only
+/// those.
 pub(super) fn available(index: usize) -> bool {
     let selected = match std::env::var("TUXBOX_RUNTIME_SERVICES") {
         Err(_) => true,
         Ok(list) if list == "0" => false,
         Ok(list) => list.split(',').any(|name| name.trim() == CLASSES[index].1),
     };
-    (index < 6 || index == 8 || index == GAMERTAG) && selected || enabled()
+    (index < 6 || index == 7 || index == 8 || index == GAMERTAG) && selected || enabled()
 }
 pub(super) static OBJECTS: [super::ProbeObject; 11] = {
     let mut i = 0;

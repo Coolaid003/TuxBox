@@ -1,5 +1,6 @@
 //! Xbox Game Runtime entry points used by the statically linked GDK wrappers.
 //! The queue vtable is mapped in evidence/matrix-awakens/runtime-wrappers.csv.
+mod analytics;
 mod probe;
 mod queue;
 mod save;
