@@ -767,10 +767,6 @@ pub(crate) fn debug(text: &str) {
     unsafe { windows::Win32::System::Diagnostics::Debug::OutputDebugStringA(windows::core::PCSTR(line.as_ptr().cast())) };
 }
 
-/// Tells XMem that a request wrote `bytes` at `address`, so that a placed
-/// texture over XMem pages there is checked at its next use. XMem's write
-/// watch sees these stores itself wherever it tracks the pages; this says so
-/// for every destination. Other memory is not XMem's to track.
 /// The first part of `[address, address + bytes)` that is not committed and
 /// writable, described for the log, with whether it is committed. None when a
 /// store can write the whole range.
@@ -811,6 +807,10 @@ fn unwritable(address: usize, bytes: usize) -> Option<(bool, String)> {
     None
 }
 
+/// Tells XMem that a request wrote `bytes` at `address`, so that a placed
+/// texture over XMem pages there is checked at its next use. XMem's write
+/// watch sees these stores itself wherever it tracks the pages; this says so
+/// for every destination. Other memory is not XMem's to track.
 fn note_write(address: usize, bytes: usize) {
     type Note = unsafe extern "system" fn(u64, u64);
     static NOTE: std::sync::OnceLock<Option<Note>> = std::sync::OnceLock::new();
