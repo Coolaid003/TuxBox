@@ -3,7 +3,10 @@
 //!
 //! Boundaries: this module admits the straight-prefix optimization only when
 //! decoded instructions and raw DPP16 fields prove converged axis moves.
-use super::{Emitter, Enc, Insn, OP_QUAD_MOVE, Opnd, is_quad_exchange, is_row_move, wave_sum, writes_scalar};
+use super::{
+    Emitter, Enc, Insn, OP_QUAD_MOVE, Opnd, is_quad_exchange, is_row_move, uniform_control_flow, wave_sum,
+    writes_scalar,
+};
 
 /// Whether every lane-crossing operation in `code` is a quad exchange that
 /// `emit_pixel_quad_exchange` lowers from the host quad alone.
@@ -31,21 +34,28 @@ pub(super) fn per_quad_only(code: &[Insn]) -> bool {
 /// `emit_pixel_quad_exchange` hoists the quad read out of a guarded region, but
 /// a host wave operation only sees the invocations active with it, so a site
 /// behind a branch — or behind EXEC narrowed to part of the quad — cannot be
-/// shown to read the four pixels the console reads. Only straight-line
-/// execution up to the last exchange is admitted; a branch after it is fine
-/// unless it loops back into the exchange region.
+/// shown to read the four pixels the console reads. A forward conditional branch
+/// the quad takes together keeps the pixels converged, and is admitted when
+/// [`uniform_control_flow`] proves its condition quad-uniform; an unconditional
+/// or backward branch, a guard whose flag is not proven, and EXEC narrowing are
+/// refused.
 pub(super) fn quad_guard(code: &[Insn]) -> Option<String> {
     let last = code.iter().rposition(is_quad_exchange)?;
-    let end = code.last().map(|ins| (ins.offset + ins.dwords * 4) as i64)?;
+    let end = code.last().map(|ins| crate::rdna2::pc(ins.offset + ins.dwords * 4))?;
     for (at, ins) in code.iter().enumerate() {
         let mnemonic = ins.mnemonic.as_str();
         if matches!(mnemonic, "s_setpc_b64" | "s_swappc_b64" | "s_rfe_b64" | "s_call_b64" | "s_subvector_loop_begin") {
             return Some(format!("an indirect branch {mnemonic} at {:#x}", ins.offset));
         }
         if ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some() {
-            let target = ins.offset as i64 + 4 + 4 * ins.aux.imm;
-            let boundary = target == end || code.binary_search_by_key(&target, |i| i.offset as i64).is_ok();
-            if at > last && target > code[last].offset as i64 && boundary {
+            let target = ins.pc() + 4 + 4 * ins.aux.imm;
+            let boundary = target == end || code.binary_search_by_key(&target, |i| i.pc()).is_ok();
+            if at > last && target > code[last].pc() && boundary {
+                continue;
+            }
+            // A guard the quad takes together still reaches the exchange with all
+            // four pixels, so only its condition has to be proven uniform.
+            if ins.op != 2 && target > ins.pc() && boundary && uniform_control_flow::branch_is_quad_uniform(code, at) {
                 continue;
             }
             // SOPP 2 is s_branch; 4..=9 test SCC, VCC or EXEC for one lane.

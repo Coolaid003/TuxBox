@@ -89,6 +89,39 @@ fn straight_prefix_accepts_nop_setup_and_forward_masked_tail() {
     assert!(translated.hlsl.contains("QuadReadAcrossY(v6)"));
 }
 
+/// A quad exchange behind an SCC guard the quad takes together still translates:
+/// a scalar compare sets one SCC bit for the whole wave.
+#[test]
+fn scc_guarded_quad_exchange_translates() {
+    let mut words = axis_words();
+    words[9] = 0xff0c1b04; // Diagonal, so the straight prefix does not apply.
+    words.insert(2, 0xbf068000); // s_cmp_eq_u32 s0, 0: a scalar result sets SCC.
+    words.insert(3, 0xbf840002); // s_cbranch_scc0 +2 skips the two position conversions.
+    let code = lowered(&words);
+    assert_eq!(straight_prefix(&code), None);
+    assert!(per_quad_only(&code));
+    assert_eq!(quad_guard(&code), None);
+    let translated = super::super::translate(&pixel(&words)).unwrap();
+    assert_eq!(translated.required_wave_size, None);
+    assert!(translated.hlsl.contains("QuadReadAcrossDiagonal("), "{}", translated.hlsl);
+}
+
+/// A quad exchange behind a VCC guard is refused: the compare reads the pixels'
+/// own interpolated positions, so VCC differs between the four lanes.
+#[test]
+fn vcc_guarded_quad_exchange_is_refused() {
+    let mut words = axis_words();
+    words[9] = 0xff0c1b04;
+    words.insert(2, 0x7d840300); // v_cmp_eq_u32 vcc, v0, v1: per-pixel positions.
+    words.insert(3, 0xbf860002); // s_cbranch_vccz +2.
+    let code = lowered(&words);
+    assert!(per_quad_only(&code));
+    assert!(quad_guard(&code).is_some());
+    let error =
+        super::super::translate(&pixel(&words)).err().unwrap_or_else(|| panic!("per-lane VCC guard must be refused"));
+    assert!(error.contains("quad exchange behind a conditional branch s_cbranch_vccz at 0xc to 0x18"), "{error}");
+}
+
 /// Prefix analysis rejects these straight-line prefixes, but the per-quad
 /// lowering still reproduces their exchanges without a known wave width.
 #[test]
@@ -265,7 +298,7 @@ fn per_quad_admission_covers_quad_exchanges_only() {
     });
     assert!(!per_quad_only(&read));
     // A first-lane election reads the host wave's first active lane.
-    let mut elected = code.clone();
+    let mut elected = code;
     elected.push(Insn {
         offset: 0x100,
         dwords: 1,
