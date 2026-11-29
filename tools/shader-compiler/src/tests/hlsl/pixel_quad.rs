@@ -142,7 +142,7 @@ fn straight_prefix_requires_fi_full_masks_and_axis_controls() {
             let translated = translated.unwrap();
             assert_eq!(translated.required_wave_size, None);
             let diagonal = translated.hlsl.contains("QuadReadAcrossDiagonal(");
-            assert_eq!(diagonal, !straight || control == 0xff0c_1b04, "{control:08x}");
+            assert_eq!(diagonal, per_quad, "{control:08x}");
         } else {
             assert!(translated.is_err(), "neighboring pixel DPP remains refused: {control:08x}");
         }
@@ -230,6 +230,20 @@ fn per_quad_admission_covers_quad_exchanges_only() {
         aux: Default::default(),
     });
     assert!(!per_quad_only(&read));
+    // A first-lane election reads the host wave's first active lane.
+    let mut elected = code.clone();
+    elected.push(Insn {
+        offset: 0x100,
+        dwords: 1,
+        enc: Enc::Vop1,
+        op: 0x7e,
+        raw: vec![0x7e0802bf],
+        mnemonic: "v_readfirstlane_b32".into(),
+        dst: vec![Opnd::Sgpr(4)],
+        src: vec![Opnd::Vgpr(1)],
+        aux: Default::default(),
+    });
+    assert!(!per_quad_only(&elected));
 
     // The masked exchange keeps the wave-width refusal, in the same bucket.
     let mut words = axis_words();
