@@ -106,6 +106,7 @@ CHECKS = {
                                capture=("pixel_embedded_table_offset_is_bounded_and_aligned", "--hlsl"), dxc=True),
     "buffer-loads": Check("check_buffer_loads", capture=("buffer_loads_for_the_gpu_check", "--hlsl")),
     "image-ops": Check("check_image_ops", capture=("image_ops_for_the_gpu_check", "--hlsl")),
+    "image-d16-integer": Check("check_image_ops", capture=("integer_d16_images_for_the_gpu_check", "--hlsl")),
     "buffer-count": Check("check_buffer_count",
                           capture=("buffer_record_counts_for_the_gpu_check", "--hlsl")),
     "descriptor-size": Check("check_descriptor_size",
