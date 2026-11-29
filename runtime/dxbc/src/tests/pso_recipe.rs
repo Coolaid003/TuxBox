@@ -3,9 +3,11 @@ use super::{Rebuilt, Recipe, Stage, parse};
 #[test]
 fn a_graphics_recipe_names_each_stage_and_its_offset() {
     let recipe = parse("size 4096\nstage VS 96 vs.bin 512\nstage PS 240 ps.bin 768\n").unwrap();
-    let Recipe::Graphics { size, stages, root, layout, stream_output } = recipe
+    let Recipe::Graphics { size, stages, root, layout, stream_output, title, rooted } = recipe
     else { panic!("not graphics") };
     assert_eq!((root, layout, stream_output), (None, None, None));
+    assert!(!title, "a record without the line holds a translation");
+    assert!(rooted.is_empty());
     assert_eq!(size, 4096);
     assert_eq!(
         stages,
@@ -95,4 +97,12 @@ fn a_compute_recipe_keeps_the_shader_cache_key() {
 fn a_key_that_is_not_a_digest_is_refused() {
     let error = parse("compute\nnode_mask 0\nflags 0\nshader cs.bin 64\nkey ../../etc/passwd\n").unwrap_err();
     assert!(error.contains("not a sha256 digest"), "{error}");
+}
+
+#[test]
+fn a_graphics_recipe_says_whether_it_kept_the_titles_bytecode() {
+    let recipe = parse("size 4096\ntitle 1\nstage VS 96 vs.bin 512\nrooted VS PS\n").unwrap();
+    let Recipe::Graphics { title, rooted, .. } = recipe else { panic!("not graphics") };
+    assert!(title);
+    assert_eq!(rooted, vec!["VS".to_string(), "PS".to_string()]);
 }

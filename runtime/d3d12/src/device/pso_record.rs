@@ -112,6 +112,12 @@ pub(super) struct Graphics<'a> {
     pub root: Option<(&'a [u8], usize)>,
     pub layout: Option<(*const D3D12_INPUT_LAYOUT_DESC, usize)>,
     pub stream_output: Option<(*const D3D12_STREAM_OUTPUT_DESC, usize)>,
+    /// Each stage as the title wrote it, before this translator replaced it.
+    /// Preparation translates these again, so a record outlives a translator
+    /// rebuild; a stage with no entry keeps the translated bytes.
+    pub guest: [Option<&'a [u8]>; 8],
+    /// Whether the pipeline's root is what a stage was translated against.
+    pub rooted: [bool; 2],
 }
 
 /// Record one pipeline. `fields` are the stream's shader subobjects, as the
@@ -162,7 +168,15 @@ pub(super) fn capture(
                graphics.stream_output.map(|(_, at)| at)].into_iter().flatten() {
         addresses.push(at);
     }
-    let Some(name) = fingerprint(stream, &stages, &addresses) else { return };
+    // A record is named after the title's bytecode where it has it, so the name
+    // survives a translator rebuild and two runs share one record.
+    let identified: Vec<(usize, usize, &[u8])> = stages
+        .iter()
+        .map(|(index, offset, bytes)| {
+            (*index, *offset, graphics.guest[*index].unwrap_or(*bytes))
+        })
+        .collect();
+    let Some(name) = fingerprint(stream, &identified, &addresses) else { return };
     let folder = directory.join(&name);
     if folder.join("recipe.txt").is_file() {
         return;
@@ -174,10 +188,23 @@ pub(super) fn capture(
         std::fs::write(folder.join("stream.bin"), stream)?;
         let mut recipe = String::new();
         recipe.push_str(&format!("size {size}\n"));
+        let title = stages.iter().all(|(index, _, _)| graphics.guest[*index].is_some());
+        if title {
+            recipe.push_str("title 1\n");
+        }
         for (index, offset, bytes) in &stages {
+            let code = graphics.guest[*index].unwrap_or(*bytes);
             let file = format!("{}.bin", STAGES[*index].to_lowercase());
-            std::fs::write(folder.join(&file), bytes)?;
-            recipe.push_str(&format!("stage {} {offset} {} {}\n", STAGES[*index], file, bytes.len()));
+            std::fs::write(folder.join(&file), code)?;
+            recipe.push_str(&format!("stage {} {offset} {} {}\n", STAGES[*index], file, code.len()));
+        }
+        let rooted: Vec<&str> = ["VS", "PS"]
+            .into_iter()
+            .zip(graphics.rooted)
+            .filter_map(|(name, rooted)| rooted.then_some(name))
+            .collect();
+        if !rooted.is_empty() {
+            recipe.push_str(&format!("rooted {}\n", rooted.join(" ")));
         }
         if let Some((bytes, at)) = graphics.root {
             std::fs::write(folder.join("root.bin"), bytes)?;
@@ -342,11 +369,13 @@ pub(super) fn capture_compute_guest(
     }
     let written = (|| -> std::io::Result<()> {
         std::fs::write(folder.join("guest.bin"), guest)?;
-        std::fs::write(folder.join("cs.bin"), translated)?;
         let mut recipe = String::new();
         recipe.push_str("compute\n");
-        recipe.push_str(&format!("node_mask {node_mask}\nflags {flags}\n"));
+        // The translated program is written by preparation, which rebuilds it
+        // from the title's bytecode; keeping a copy here would only be a copy of
+        // the shader cache, and a stale one as soon as the translator changes.
         recipe.push_str(&format!("shader cs.bin {}\n", translated.len()));
+        recipe.push_str(&format!("node_mask {node_mask}\nflags {flags}\n"));
         recipe.push_str(&format!("guest guest.bin {}\n", guest.len()));
         if let Some(root) = root {
             std::fs::write(folder.join("root.bin"), root)?;

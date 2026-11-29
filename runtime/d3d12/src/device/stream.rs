@@ -636,10 +636,20 @@ pub(super) unsafe fn create(
     } else {
         // SAFETY: the stream storage, translated shaders, and guest-owned inputs
         // all stay alive throughout this synchronous call on the desktop Device2.
+        // The title's bytecode per stage, where the runtime kept it: a stage
+        // this pass generated (a mesh program, the screen-rectangle geometry)
+        // has none, and keeps the bytes the stream now holds.
+        let guest = original.map(|stage| stage.map(|(code, _)| code));
+        // Mesh and amplification stages hold the program this runtime generated,
+        // not the title's, so a record keeps those bytes as they are.
+        let guest = [guest[0], guest[1], guest[2], guest[3], guest[4], guest[5], None, None];
+        let rooted = [rooted[0].is_some(), rooted[1].is_some()];
         super::pso_record::capture(&native_desc, &fields, super::pso_record::Graphics {
             root: graphics_root,
             layout: graphics_layout,
             stream_output: graphics_output,
+            guest,
+            rooted,
         });
         crate::big_stack::run_logged(&label, || unsafe { host.CreatePipelineState(&native_desc) })
     };

@@ -203,11 +203,24 @@ void write_field(std::vector<unsigned char>& stream, std::size_t offset, const v
 struct Totals {
     UINT compute = 0;
     UINT graphics = 0;
+    UINT skipped = 0;
     UINT failed = 0;
     double ms = 0.0;
 };
 
+bool present(const fs::path& path) {
+    std::error_code error;
+    return fs::is_regular_file(path, error);
+}
+
 void replay_compute(ID3D12Device2* device, const fs::path& directory, const Recipe& recipe, Totals& totals) {
+    // Preparation writes the shader it rebuilt. A record it could not rebuild
+    // has none, and replaying the DXIL it was recorded with would fill a cache
+    // entry no launch asks for, so it is skipped.
+    if (!present(directory / recipe.shader_file)) {
+        ++totals.skipped;
+        return;
+    }
     const std::vector<unsigned char> shader = read_bytes(directory / recipe.shader_file);
     ComPtr<ID3D12RootSignature> root;
     if (!recipe.root_file.empty()) {
@@ -235,6 +248,12 @@ void replay_compute(ID3D12Device2* device, const fs::path& directory, const Reci
 void replay_graphics(ID3D12Device2* device, const fs::path& directory, const Recipe& recipe, Totals& totals) {
     std::vector<unsigned char> stream = read_bytes(directory / "stream.bin");
     if (recipe.size != stream.size()) throw std::runtime_error("stream size does not match the recipe");
+    for (const Stage& stage : recipe.stages) {
+        if (!present(directory / stage.file)) {
+            ++totals.skipped;
+            return;
+        }
+    }
     std::vector<std::vector<unsigned char>> code;
     code.reserve(recipe.stages.size());
     for (const Stage& stage : recipe.stages) code.push_back(read_bytes(directory / stage.file));
@@ -323,11 +342,12 @@ std::string run(const wchar_t* adapter, bool) {
     }
     std::sort(records.begin(), records.end());
     for (const auto& record : records) replay_one(device.Get(), record, totals);
-    char receipt[256];
+    char receipt[320];
     std::snprintf(receipt, sizeof(receipt),
-                  "d3d12-pso-replay PASS pci=%04x:%04x records=%zu compute=%u graphics=%u failed=%u driver_ms=%.0f",
+                  "d3d12-pso-replay PASS pci=%04x:%04x records=%zu compute=%u graphics=%u skipped=%u failed=%u "
+                  "driver_ms=%.0f",
                   selected.VendorId, selected.DeviceId, records.size(), totals.compute, totals.graphics,
-                  totals.failed, totals.ms);
+                  totals.skipped, totals.failed, totals.ms);
     return receipt;
 }
 }

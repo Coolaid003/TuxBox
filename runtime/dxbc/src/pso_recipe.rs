@@ -10,10 +10,16 @@
 //! size 1234
 //! stage VS 96 vs.bin 512
 //! stage PS 240 ps.bin 768
+//! title 1
+//! rooted VS PS
 //! root_at 48 128
 //! layout_at 200 32
 //! so_at 232 48
 //! ```
+//!
+//! `title 1` says the stage files hold the title's own bytecode rather than what
+//! the translator emitted, so preparation can translate them again; `rooted`
+//! names the stages the pipeline's root belongs to.
 //!
 //! The `*_at` lines give the offset of a subobject whose payload is an address,
 //! and the length of the file holding what a replay rebuilds it from: the root
@@ -60,6 +66,10 @@ pub enum Recipe {
         layout: Option<Rebuilt>,
         /// The stream-output declaration a replay rebuilds.
         stream_output: Option<Rebuilt>,
+        /// Whether the stage files hold the title's bytecode, not a translation.
+        title: bool,
+        /// Stages the pipeline's root was translated against.
+        rooted: Vec<String>,
     },
     Compute {
         node_mask: u32,
@@ -148,6 +158,8 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
     let mut root = None;
     let mut layout = None;
     let mut stream_output = None;
+    let mut title = false;
+    let mut rooted = Vec::new();
     for line in lines {
         let mut parts = line.split_whitespace();
         let field = parts.next();
@@ -167,6 +179,17 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
             *at = Some(Rebuilt { offset, len });
             continue;
         }
+        if field == Some("title") {
+            title = number(parts.next(), "title")? == 1;
+            continue;
+        }
+        if field == Some("rooted") {
+            rooted = parts.map(str::to_owned).collect();
+            if rooted.is_empty() {
+                return Err("rooted needs a stage".into());
+            }
+            continue;
+        }
         if field != Some("stage") {
             return Err(format!("unknown graphics field {line}"));
         }
@@ -182,7 +205,7 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
     if stages.is_empty() {
         return Err("graphics recipe without stages".into());
     }
-    Ok(Recipe::Graphics { size: size as u32, stages, root, layout, stream_output })
+    Ok(Recipe::Graphics { size: size as u32, stages, root, layout, stream_output, title, rooted })
 }
 
 fn number(value: Option<&str>, what: &str) -> Result<u64, String> {

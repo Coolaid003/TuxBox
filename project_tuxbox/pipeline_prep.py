@@ -222,12 +222,12 @@ def warm_recorded_pipelines(host, directory, progress=None):
     with TemporaryDirectory(prefix="pso-records-") as scratch:
         from .scarlett_prep import prep_jobs
 
-        staged, rebuilt, reused, kept = _current_translations(Path(directory), Path(scratch), cache_root(prefix),
-                                                              prep_jobs(env, report_progress))
-        if rebuilt or reused or kept:
+        staged, rebuilt, reused, kept, dropped = _current_translations(
+            Path(directory), Path(scratch), cache_root(prefix), prep_jobs(env, report_progress))
+        if rebuilt or reused or kept or dropped:
             report_progress(progress, "Pipeline records: "
                             f"{rebuilt} built for this translator, {reused} reused from the shader cache, "
-                            f"{kept} kept as recorded.", 1, 1)
+                            f"{kept} kept as recorded, {dropped} dropped.", 1, 1)
         env["TUXBOX_PIPELINE_RECIPES"] = str(staged)
         own = copy.copy(host)
         own.env = env
@@ -244,6 +244,15 @@ def warm_recorded_pipelines(host, directory, progress=None):
     return line
 
 
+def _recipe_fields(record):
+    """The recipe as a mapping of field name to the rest of its line."""
+    fields = {}
+    for line in (record / "recipe.txt").read_text(encoding="ascii").splitlines():
+        name, _, rest = line.partition(" ")
+        fields.setdefault(name, []).append(rest.strip())
+    return fields
+
+
 def _recipe_key(record):
     """The shader-cache key the provider compiled `record` with, if it wrote one."""
     for line in (record / "recipe.txt").read_text(encoding="ascii").splitlines():
@@ -251,6 +260,50 @@ def _recipe_key(record):
         if name == "key" and re.fullmatch(r"[a-f0-9]{64}", value.strip()):
             return value.strip()
     return None
+
+
+def _rebuild_graphics(record, target, work, index, xshader, dxc, dxv):
+    """Translate each stage of a graphics record again, with this translator.
+
+    The record keeps the title's bytecode and the root the pipeline used, which
+    is what a launch translates against. Where the runtime grafted something a
+    command-line translation cannot reproduce (a stencil variant, the screen
+    rectangle's generated geometry, a linked pixel program), the rebuilt bytes
+    differ from the launch's, and the replay then fills a cache entry nothing
+    asks for. A stage that cannot be translated at all leaves the record unable
+    to fill any entry, so it is dropped instead: returning False does that.
+    """
+    from . import runtime_shaders
+
+    fields = _recipe_fields(record)
+    rooted = set(fields.get("rooted", [""])[0].split())
+    root = record / "root.bin"
+    for declaration in fields.get("stage", []):
+        parts = declaration.split()
+        name, file = parts[0], parts[2]
+        source = record / file
+        hlsl, profile = work / f"{index}-{name.lower()}.hlsl", work / f"{index}-{name.lower()}.profile"
+        command = [str(xshader), str(source)]
+        if root.is_file() and name in rooted:
+            command += ["--root", str(root)]
+        done = subprocess.run([*command, "--hlsl-out", str(hlsl), "--profile-out", str(profile)],
+                              capture_output=True, timeout=300)
+        if done.returncode or not profile.is_file():
+            return False
+        target_profile = profile.read_text().strip()
+        stage = target_profile.split("_", 1)[0]
+        if stage not in runtime_shaders.STAGE_IDS:
+            return False
+        output = work / f"{index}-{name.lower()}.cso"
+        output.unlink(missing_ok=True)
+        try:
+            data = runtime_shaders.compile_dxil(dxc, dxv, target_profile, hlsl, output, None, None,
+                                                runtime_shaders.STAGE_IDS[stage])
+        except (OSError, ValueError, subprocess.SubprocessError):
+            output.unlink(missing_ok=True)
+            return False
+        (target / file).write_bytes(data)
+    return True
 
 
 def _current_translations(directory, work, cache=None, jobs=1):
@@ -267,8 +320,8 @@ def _current_translations(directory, work, cache=None, jobs=1):
     Each record is a folder of its own, so the translations run together, as
     many at a time as `jobs` allows. The replay itself stays serial: it is one
     device, and the driver serialises the compiles anyway. Returns the staged
-    folder, and how many shaders were rebuilt, reused from the cache, and left
-    as recorded.
+    folder, and how many shaders were rebuilt, reused from the cache, left as
+    recorded, and dropped because no translation of them could be built.
     """
     from concurrent.futures import ThreadPoolExecutor
     from . import runtime_shaders
@@ -285,8 +338,16 @@ def _current_translations(directory, work, cache=None, jobs=1):
         shutil.copytree(record, target, dirs_exist_ok=True)
         guest, root = record / "guest.bin", record / "root.bin"
         if not guest.is_file():
-            # A graphics record holds the translated stages, not the title's own
-            # bytecode, so it cannot be rebuilt without re-recording it.
+            # A graphics record keeps the title's bytecode per stage once the
+            # provider wrote one; older records hold only what the translator
+            # emitted, which nothing can rebuild.
+            if _recipe_fields(record).get("title") == ["1"]:
+                if _rebuild_graphics(record, target, work, index, xshader, dxc, dxv):
+                    return "rebuilt"
+                # Replaying the title's bytecode would only fail, and replaying an
+                # older translation would fill a cache entry nothing asks for.
+                shutil.rmtree(target, ignore_errors=True)
+                return "dropped"
             return "kept"
         # Scratch files of its own, so records built together cannot collide.
         hlsl, profile = work / f"{index}.hlsl", work / f"{index}.profile"
@@ -327,4 +388,5 @@ def _current_translations(directory, work, cache=None, jobs=1):
                if (record / "recipe.txt").is_file()]
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         outcomes = list(pool.map(lambda pair: one(*pair), records))
-    return (staged, outcomes.count("rebuilt"), outcomes.count("reused"), outcomes.count("kept"))
+    return (staged, outcomes.count("rebuilt"), outcomes.count("reused"), outcomes.count("kept"),
+            outcomes.count("dropped"))

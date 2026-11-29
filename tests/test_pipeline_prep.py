@@ -128,8 +128,8 @@ class RecordedTranslations(unittest.TestCase):
             folder.mkdir()
             (folder / "recipe.txt").write_text("size 64\nstage VS 8 vs.bin 4\n", encoding="ascii")
             (folder / "vs.bin").write_bytes(b"stale")
-            staged, rebuilt, reused, kept = prep._current_translations(directory, work, None)
-            self.assertEqual((rebuilt, reused, kept), (0, 0, 1))
+            staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
+            self.assertEqual((rebuilt, reused, kept, dropped), (0, 0, 1, 0))
             self.assertTrue((staged / "graphics" / "recipe.txt").is_file())
 
     def test_a_rebuilt_shader_uses_this_translation_s_flags(self):
@@ -157,8 +157,8 @@ class RecordedTranslations(unittest.TestCase):
             with patch.object(prep.subprocess, "run", side_effect=translate), \
                  patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")), \
                  patch("project_tuxbox.runtime_shaders.compile_dxil", side_effect=compile_dxil):
-                staged, rebuilt, reused, kept = prep._current_translations(directory, work, None)
-            self.assertEqual((rebuilt, reused, kept), (1, 0, 0))
+                staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
+            self.assertEqual((rebuilt, reused, kept, dropped), (1, 0, 0, 0))
             self.assertEqual((staged / "abc" / "cs.bin").read_bytes(), b"fresh")
             self.assertEqual(calls, {"target": "cs_6_6", "request": "b" * 64, "store": None})
 
@@ -176,8 +176,8 @@ class RecordedTranslations(unittest.TestCase):
             with patch.object(prep.subprocess, "run", side_effect=translate), \
                  patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")), \
                  patch("project_tuxbox.runtime_shaders.compile_dxil", side_effect=ValueError("refused")):
-                staged, rebuilt, reused, kept = prep._current_translations(directory, work, None)
-            self.assertEqual((rebuilt, reused, kept), (0, 0, 1))
+                staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
+            self.assertEqual((rebuilt, reused, kept, dropped), (0, 0, 1, 0))
             self.assertEqual((staged / "abc" / "cs.bin").read_bytes(), b"stale")
 
     def test_records_are_translated_together_and_keep_their_own_output(self):
@@ -201,7 +201,73 @@ class RecordedTranslations(unittest.TestCase):
             with patch.object(prep.subprocess, "run", side_effect=translate), \
                  patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")), \
                  patch("project_tuxbox.runtime_shaders.compile_dxil", side_effect=compile_dxil):
-                staged, rebuilt, reused, kept = prep._current_translations(directory, work, None, jobs=4)
-            self.assertEqual((rebuilt, reused, kept), (4, 0, 0))
+                staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None, jobs=4)
+            self.assertEqual((rebuilt, reused, kept, dropped), (4, 0, 0, 0))
             names = sorted((staged / name / "cs.bin").read_bytes() for name in ("one", "two", "three", "four"))
             self.assertEqual(names, [str(index).encode("ascii") for index in range(4)])
+
+    def graphics(self, root, name="gfx", title=True, root_file=True):
+        folder = root / name
+        folder.mkdir()
+        lines = ["size 128", "stage VS 96 vs.bin 4", "stage PS 240 ps.bin 4", "root_at 48 4"]
+        if title:
+            lines.insert(1, "title 1")
+        lines.append("rooted VS PS")
+        (folder / "recipe.txt").write_text("\n".join(lines) + "\n", encoding="ascii")
+        (folder / "vs.bin").write_bytes(b"DXBV")
+        (folder / "ps.bin").write_bytes(b"DXBP")
+        (folder / "stream.bin").write_bytes(bytes(128))
+        if root_file:
+            (folder / "root.bin").write_bytes(b"RTS0")
+        return folder
+
+    def test_a_graphics_record_is_rebuilt_stage_by_stage_with_its_root(self):
+        with TemporaryDirectory() as temp:
+            directory, work = Path(temp) / "records", Path(temp) / "work"
+            directory.mkdir()
+            self.graphics(directory)
+            seen = []
+
+            def translate(command, **options):
+                seen.append(command)
+                Path(command[command.index("--hlsl-out") + 1]).write_text("void main(){}", encoding="utf-8")
+                profile = "vs_6_0" if "vs.bin" in command[1] else "ps_6_0"
+                Path(command[command.index("--profile-out") + 1]).write_text(profile, encoding="utf-8")
+                return SimpleNamespace(returncode=0)
+
+            def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage):
+                output.write_bytes(f"dxil-{target}".encode("ascii"))
+                return output.read_bytes()
+
+            with patch.object(prep.subprocess, "run", side_effect=translate), \
+                 patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")), \
+                 patch("project_tuxbox.runtime_shaders.compile_dxil", side_effect=compile_dxil):
+                staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
+            self.assertEqual((rebuilt, kept, dropped), (1, 0, 0))
+            self.assertEqual((staged / "gfx" / "vs.bin").read_bytes(), b"dxil-vs_6_0")
+            self.assertEqual((staged / "gfx" / "ps.bin").read_bytes(), b"dxil-ps_6_0")
+            self.assertTrue(all("--root" in command for command in seen),
+                            "both stages were translated against the pipeline root")
+            self.assertTrue((directory / "gfx" / "vs.bin").read_bytes() == b"DXBV",
+                            "the record itself keeps the title's bytecode")
+
+    def test_a_graphics_record_that_cannot_be_rebuilt_is_dropped(self):
+        with TemporaryDirectory() as temp:
+            directory, work = Path(temp) / "records", Path(temp) / "work"
+            directory.mkdir()
+            self.graphics(directory)
+
+            with patch.object(prep.subprocess, "run", return_value=SimpleNamespace(returncode=65)), \
+                 patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")):
+                staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
+            self.assertEqual((rebuilt, kept, dropped), (0, 0, 1))
+            self.assertFalse((staged / "gfx").exists(), "a record that cannot fill any entry is not replayed")
+
+    def test_an_older_graphics_record_is_replayed_as_recorded(self):
+        with TemporaryDirectory() as temp:
+            directory, work = Path(temp) / "records", Path(temp) / "work"
+            directory.mkdir()
+            self.graphics(directory, title=False)
+            staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
+            self.assertEqual((rebuilt, kept, dropped), (0, 1, 0))
+            self.assertEqual((staged / "gfx" / "vs.bin").read_bytes(), b"DXBV")
