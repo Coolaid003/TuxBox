@@ -181,7 +181,14 @@ pub(super) unsafe extern "system" fn table<const COMPUTE: bool>(
         // Defer reading guest records until draw or dispatch.
         match arena.gpu_table(base.ptr, *length, &[], &mut state.descriptor_leases) {
             Ok(handle) => handle,
-            Err(error) => { state.error = error.code(); return; }
+            Err(error) => {
+                // Failing the list would leave its labels unwritten, and the
+                // queues that wait for them would stop for good. Skip only the
+                // work that reads this table.
+                super::Recording::skip("descriptor table: paged table refused", error.code());
+                state.bindings.refuse_table::<COMPUTE>(index);
+                return;
+            }
         }
     } else { base };
     state.bindings.table::<COMPUTE>(index, base, logical);

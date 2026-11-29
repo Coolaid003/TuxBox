@@ -10,6 +10,9 @@ use windows::core::{IUnknown, Result};
 
 #[derive(Default)]
 pub(super) struct Bindings {
+    /// Root table slots, as (compute, slot), whose paged table was refused.
+    /// A draw or dispatch is skipped while one of them is bound.
+    refused_tables: std::collections::HashSet<(bool, u32)>,
     pub(super) pipeline: Option<Pipeline>,
     pub(super) draw_trace: Option<Arc<crate::diagnostics::RasterDraw>>,
     pub(super) null_usage: Option<Arc<crate::diagnostics::null_usage::Tag>>,
@@ -171,12 +174,23 @@ impl Bindings {
         base: D3D12_GPU_DESCRIPTOR_HANDLE,
         logical: D3D12_GPU_DESCRIPTOR_HANDLE,
     ) {
+        self.refused_tables.remove(&(COMPUTE, slot));
         let table = DescriptorTable { native: base, logical };
         if COMPUTE {
             self.arg(slot, Argument::Table(table));
         } else {
             self.graphics_tables.insert(slot, table);
         }
+    }
+
+    /// The table set for `slot` was refused: work that reads it is skipped
+    /// until the slot is set again.
+    pub(super) fn refuse_table<const COMPUTE: bool>(&mut self, slot: u32) {
+        self.refused_tables.insert((COMPUTE, slot));
+    }
+
+    pub(super) fn has_refused_table<const COMPUTE: bool>(&self) -> bool {
+        self.refused_tables.iter().any(|&(compute, _)| compute == COMPUTE)
     }
 
     pub(super) fn buffer<const COMPUTE: bool>(&mut self, slot: u32, view: BufferView) {
