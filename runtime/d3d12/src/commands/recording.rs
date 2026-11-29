@@ -530,7 +530,7 @@ impl Recording {
                 crate::diagnostics::log_once(&root.program.first_dispatch, || {
                     format!(
                         "recorded inline compute shader {} dispatch with scene GPU VA {:#x} through a reflected table",
-                        root.program.source_hash, vas[0]
+                        root.program.source_hash, vas.first().copied().unwrap_or(0)
                     )
                 });
             }
@@ -571,7 +571,7 @@ impl Recording {
             crate::diagnostics::log_once(&root.program.first_dispatch, || {
                 format!(
                     "recorded inline compute shader {} dispatch with scene GPU VA {:#x}",
-                    root.program.source_hash, vas[0]
+                    root.program.source_hash, vas.first().copied().unwrap_or(0)
                 )
             });
         });
@@ -585,8 +585,13 @@ impl Recording {
     /// order, and the geometry tables of a single scene.
     fn inline_scenes(&mut self, list: &List) -> windows::core::Result<(Vec<u64>, Option<[u64; 2]>)> {
         let scene = self.bindings.scene_resource(list)?;
+        let bvh: Vec<ID3D12Resource> = self.bindings.scene_root()
+            .and_then(|root| root.bvh.as_ref())
+            .map(|bvh| bvh.resources().into_iter().cloned().collect())
+            .unwrap_or_default();
         let mut held: Vec<&ID3D12Resource> = scene.scenes.iter().map(|s| &s.0).collect();
         held.extend(scene.geometry.iter().flatten().map(|g| &g.0));
+        held.extend(&bvh);
         raytracing::retain(self, &held)?;
         let vas: Vec<u64> = scene.scenes.iter().map(|s| s.1).collect();
         let geometry = scene

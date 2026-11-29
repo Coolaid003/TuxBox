@@ -389,6 +389,9 @@ impl Bindings {
                         list.SetComputeRootShaderResourceView(slot, va);
                         slot += 1;
                     }
+                    if let Some(bvh) = &root.bvh {
+                        bvh.bind(list, root.bvh_slot());
+                    }
                 }
                 if let Some((slot, address)) = bitmap {
                     list.SetComputeRootUnorderedAccessView(slot, address);
@@ -666,6 +669,9 @@ impl Bindings {
             for &va in scenes.iter().chain(geometry.iter().flatten()) {
                 host.SetComputeRootShaderResourceView(slot, va);
                 slot += 1;
+            }
+            if let Some(bvh) = &root.bvh {
+                bvh.bind(host, root.bvh_slot());
             }
             dispatch();
             host.SetComputeRootSignature(self.compute.as_ref());

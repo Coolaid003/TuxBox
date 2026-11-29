@@ -15,6 +15,15 @@ use windows::core::{Interface, Result};
 // Match the DXIL actually supplied to the driver.
 pub(crate) const SCENE_SPACE: u32 = 900;
 const MAX_SCENES: usize = 8;
+// A translated console BVH walk reads console-format nodes from raw t0 and the
+// offset of each scene among them from b0 in BVH_SPACE (xshader `bvh_node`).
+// Until the runtime writes console-format structures, every scene is an empty
+// one: zeroed nodes, so a walk finds no root node and reports no hit.
+pub(crate) const BVH_SPACE: u32 = 901;
+const BVH_BYTES: u64 = 64 * 1024;
+// No scene may start at offset 0, which walks test as null.
+const EMPTY_SCENE: u32 = 256;
+const CBV: u32 = 2;
 
 pub(crate) struct InlineProgram {
     pub(crate) source_hash: String,
@@ -247,6 +256,61 @@ pub(crate) enum SceneSource {
     RootSrv(u32),
 }
 
+/// Whether a translation declares the console BVH bindings: exactly raw t0
+/// and the scene offsets at b0 in BVH_SPACE, a space the title leaves alone.
+/// `None` when it uses that space any other way.
+pub(crate) fn bvh_bindings(guest: &[Binding], host: &[Binding]) -> Option<bool> {
+    let mut private: Vec<(u32, u32, u32)> = host.iter()
+        .filter(|r| r.space == BVH_SPACE)
+        .map(|r| (r.class, r.lower, r.upper))
+        .collect();
+    if private.is_empty() {
+        return Some(false);
+    }
+    private.sort_unstable();
+    let raw = host.iter().filter(|r| r.space == BVH_SPACE && r.class == RAW_SRV).all(|r| r.kind == KIND_RAW);
+    (raw && guest.iter().all(|r| r.space != BVH_SPACE) && private == [(CBV, 0, 0), (RAW_SRV, 0, 0)]).then_some(true)
+}
+
+/// The console-format node buffer and scene offsets of an empty scene.
+#[derive(Clone)]
+pub(crate) struct BvhHeap {
+    nodes: ID3D12Resource,
+    bases: ID3D12Resource,
+}
+
+impl BvhHeap {
+    fn new(device: &ID3D12Device) -> Result<Self> {
+        let nodes = super::blas::upload_buffer(device, BVH_BYTES)?;
+        let bases = super::blas::upload_buffer(device, 256)?;
+        let mut words = [0u32; 64];
+        words[..MAX_SCENES].fill(EMPTY_SCENE);
+        // SAFETY: both upload buffers are mapped whole and written within their sizes.
+        unsafe {
+            let mut at = core::ptr::null_mut();
+            nodes.Map(0, None, Some(&mut at))?;
+            core::ptr::write_bytes(at.cast::<u8>(), 0, BVH_BYTES as usize);
+            nodes.Unmap(0, None);
+            bases.Map(0, None, Some(&mut at))?;
+            core::ptr::copy_nonoverlapping(words.as_ptr(), at.cast::<u32>(), words.len());
+            bases.Unmap(0, None);
+        }
+        Ok(Self { nodes, bases })
+    }
+
+    /// Bind the nodes and offsets at the two root slots from `slot`.
+    pub(crate) unsafe fn bind(&self, list: &ID3D12GraphicsCommandList, slot: u32) {
+        unsafe {
+            list.SetComputeRootShaderResourceView(slot, self.nodes.GetGPUVirtualAddress());
+            list.SetComputeRootConstantBufferView(slot + 1, self.bases.GetGPUVirtualAddress());
+        }
+    }
+
+    pub(crate) fn resources(&self) -> [&ID3D12Resource; 2] {
+        [&self.nodes, &self.bases]
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct SceneRoot {
     pub(crate) program: Arc<InlineProgram>,
@@ -255,6 +319,15 @@ pub(crate) struct SceneRoot {
     /// Where each title scene is bound, in private register order.
     pub(crate) sources: Arc<[SceneSource]>,
     pub(crate) appended: u32,
+    /// Console BVH bindings, after the private scene SRVs.
+    pub(crate) bvh: Option<BvhHeap>,
+}
+
+impl SceneRoot {
+    /// The first root slot after the private scene and geometry SRVs.
+    pub(crate) fn bvh_slot(&self) -> u32 {
+        self.appended + self.sources.len() as u32 + if self.program.triangle_geometry { 2 } else { 0 }
+    }
 }
 
 unsafe fn describe(params: &[D3D12_ROOT_PARAMETER1]) -> String {
@@ -312,6 +385,7 @@ unsafe fn describe(params: &[D3D12_ROOT_PARAMETER1]) -> String {
 unsafe fn scene_sources(
     params: &[D3D12_ROOT_PARAMETER1],
     layout: &Layout,
+    bvh: bool,
 ) -> Result<Vec<SceneSource>> {
     let private = layout.private_registers();
     let mut sources: Vec<Option<SceneSource>> = vec![None; layout.scenes.len()];
@@ -324,7 +398,8 @@ unsafe fn scene_sources(
         }
         Ok(())
     };
-    let mut cost = 2 * private.len() as u64; // two DWORDs per root SRV
+    // Two DWORDs per root SRV or CBV.
+    let mut cost = 2 * private.len() as u64 + if bvh { 4 } else { 0 };
     for (slot, p) in params.iter().enumerate() {
         let slot = slot as u32;
         let visible = p.ShaderVisibility == D3D12_SHADER_VISIBILITY_ALL;
@@ -382,7 +457,9 @@ unsafe fn scene_sources(
                         continue;
                     }
                     let d = p.Anonymous.Descriptor;
-                    if d.RegisterSpace == layout.space && private.contains(&d.ShaderRegister) {
+                    if (d.RegisterSpace == layout.space && private.contains(&d.ShaderRegister))
+                        || (bvh && d.RegisterSpace == BVH_SPACE)
+                    {
                         return Err(E_INVALIDARG.into());
                     }
                     if let Some(index) = index_of(d.RegisterSpace, d.ShaderRegister) {
@@ -415,8 +492,14 @@ pub(super) fn private_root(
     let (Some(guest), Some(host)) = (bindings(source), bindings(translated)) else {
         return Ok(None);
     };
-    let Some(layout) = inline_layout(&guest, &host) else {
+    let Some(bvh) = bvh_bindings(&guest, &host) else {
         return Ok(None);
+    };
+    let layout = match inline_layout(&guest, &host) {
+        Some(layout) => layout,
+        // A walk over console nodes alone binds no host scene.
+        None if bvh => Layout { space: SCENE_SPACE, scenes: Vec::new(), triangle_geometry: false },
+        None => return Ok(None),
     };
     let program = Arc::new(InlineProgram {
         source_hash: super::shader_cache::source_digest(source).ok_or(E_INVALIDARG)?,
@@ -424,7 +507,6 @@ pub(super) fn private_root(
         first_dispatch: Once::new(),
     });
     let private = layout.private_registers();
-    let private_count = private.len() as u32;
     let original = explicit.cloned().unwrap_or_else(|| RootSource::new(source));
     // Extend the host root the program is bound with: the reflected table
     // layout when the title's root needed one, otherwise the title's root.
@@ -463,7 +545,7 @@ pub(super) fn private_root(
             return Err(E_INVALIDARG.into());
         }
         let mut params = core::slice::from_raw_parts(ptr, count as usize).to_vec();
-        let binding = scene_sources(&params, &layout);
+        let binding = scene_sources(&params, &layout, bvh);
         crate::diagnostics::log_once(&Once::new(), || {
             let hash = super::shader_cache::source_digest(&bytes[base.payload.clone()])
                 .unwrap_or_default();
@@ -489,11 +571,27 @@ pub(super) fn private_root(
                 },
             });
         }
+        if bvh {
+            for parameter in [D3D12_ROOT_PARAMETER_TYPE_SRV, D3D12_ROOT_PARAMETER_TYPE_CBV] {
+                params.push(D3D12_ROOT_PARAMETER1 {
+                    ParameterType: parameter,
+                    ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                            ShaderRegister: 0,
+                            RegisterSpace: BVH_SPACE,
+                            Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                        },
+                    },
+                });
+            }
+        }
+        let total = u32::try_from(params.len()).map_err(|_| E_INVALIDARG)?;
         if desc.Version == D3D_ROOT_SIGNATURE_VERSION_1_2 {
-            desc.Anonymous.Desc_1_2.NumParameters = count + private_count;
+            desc.Anonymous.Desc_1_2.NumParameters = total;
             desc.Anonymous.Desc_1_2.pParameters = params.as_ptr();
         } else {
-            desc.Anonymous.Desc_1_1.NumParameters = count + private_count;
+            desc.Anonymous.Desc_1_1.NumParameters = total;
             desc.Anonymous.Desc_1_1.pParameters = params.as_ptr();
         }
         let mut serialized = None;
@@ -507,6 +605,7 @@ pub(super) fn private_root(
             original,
             sources: binding.into(),
             appended: count,
+            bvh: if bvh { Some(BvhHeap::new(device)?) } else { None },
         }))
     }
 }

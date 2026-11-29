@@ -442,7 +442,7 @@ unsafe fn create_pipeline_x_inner(
                 crate::diagnostics::log(&format!("{name} waits for one of {slots} large compile slots"));
             });
             job.compiling();
-            let result = owned_compile(device, signature, shader, node_mask, flags);
+            let result = named_compile(&name, device, signature, shader, node_mask, flags);
             if let Ok(pipeline) = &result {
                 slot.fill(pipeline.clone());
             }
@@ -464,8 +464,9 @@ unsafe fn create_pipeline_x_inner(
         let shader = code.to_vec();
         let node_mask = desc.NodeMask;
         let flags = desc.Flags;
+        let name = label.clone();
         crate::big_stack::run_logged(&label, move || {
-            owned_compile(device, signature, shader, node_mask, flags)
+            named_compile(&name, device, signature, shader, node_mask, flags)
         })
     } else {
         match compile(code, &label) {
@@ -548,6 +549,24 @@ pub(super) fn large_deferred(
 /// The guest descriptor can be released as soon as the caller returns. A
 /// deadline does that while the driver is still compiling, so the bytes and
 /// the root signature in that descriptor must not be the ones the driver reads.
+/// [`owned_compile`], naming a rejected pipeline on the compiling thread. The
+/// driver logs its reason (a dxil-spirv binding it cannot remap, say) on that
+/// thread just before, so the two lines can be paired.
+fn named_compile(
+    label: &str,
+    device: ID3D12Device,
+    root: Option<ID3D12RootSignature>,
+    shader: Vec<u8>,
+    node_mask: u32,
+    flags: D3D12_PIPELINE_STATE_FLAGS,
+) -> windows::core::Result<ID3D12PipelineState> {
+    let result = owned_compile(device, root, shader, node_mask, flags);
+    if let Err(error) = &result {
+        crate::diagnostics::log(&format!("{label} rejected by the driver: {:#010x}", error.code().0));
+    }
+    result
+}
+
 pub(super) fn owned_compile(
     device: ID3D12Device,
     root: Option<ID3D12RootSignature>,

@@ -55,3 +55,25 @@ fn private_space_refuses_what_it_cannot_map() {
     let title_array = Binding { upper: 356, ..scene(1, 355) };
     assert_eq!(inline_layout(&[title_array], &[scene(SCENE_SPACE, 0)]), None);
 }
+
+fn cbuffer(space: u32, register: u32) -> Binding {
+    Binding { class: 2, space, lower: register, upper: register, kind: 13 }
+}
+
+#[test]
+fn console_walks_bind_their_nodes_and_scene_offsets_in_their_own_space() {
+    let guest = [texture(0, 3), scene(1, 4)];
+    // A program without the console BVH declares nothing in its space.
+    assert_eq!(bvh_bindings(&guest, &[texture(0, 3)]), Some(false));
+    // A walk declares raw t0 for the nodes and b0 for the scene offsets.
+    let walk = [texture(0, 3), raw(BVH_SPACE, 0), cbuffer(BVH_SPACE, 0)];
+    assert_eq!(bvh_bindings(&guest, &walk), Some(true));
+    // It needs no host scene, so the scene layout is empty and the root
+    // still gets the two bindings.
+    assert_eq!(inline_layout(&guest, &walk), None);
+    // Anything else in that space, or a title using it, is not this ABI.
+    assert_eq!(bvh_bindings(&guest, &[raw(BVH_SPACE, 0)]), None);
+    assert_eq!(bvh_bindings(&guest, &[raw(BVH_SPACE, 0), cbuffer(BVH_SPACE, 0), raw(BVH_SPACE, 1)]), None);
+    assert_eq!(bvh_bindings(&guest, &[scene(BVH_SPACE, 0), cbuffer(BVH_SPACE, 0)]), None);
+    assert_eq!(bvh_bindings(&[texture(BVH_SPACE, 0)], &walk), None);
+}
