@@ -76,6 +76,7 @@ impl<'a> Emitter<'a> {
                         || (ins.enc == Enc::Vop3 && i == 2 && *source == Opnd::Sgpr(0)
                             && (ins.mnemonic.starts_with("v_cmp") || matches!(ins.mnemonic.as_str(),
                                 "v_sub_f32" | "v_subrev_f32" | "v_add_f32" | "v_mul_f32" | "v_mul_legacy_f32" | "v_max_f32" | "v_min_f32"
+                                | "v_fmac_f32"
                                 | "v_mul_hi_u32" | "v_mul_lo_u32" | "v_mul_hi_i32" | "v_mul_u32_u24" | "v_ldexp_f32"
                                 | "v_lshlrev_b32" | "v_lshrrev_b32" | "v_ashrrev_i32" | "v_and_b32" | "v_or_b32" | "v_xor_b32"
                                 | "v_add_nc_u32" | "v_sub_nc_u32" | "v_subrev_nc_u32" | "v_max_u32" | "v_min_u32" | "v_max_i32" | "v_min_i32"
