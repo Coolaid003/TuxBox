@@ -538,7 +538,11 @@ unsafe fn record_builds(
                     ),
                     code,
                 );
-                unsafe { blas::publish_refused(owner, b.DestAccelerationStructureData, reason) };
+                let released = unsafe { blas::publish_refused(owner, b.DestAccelerationStructureData, reason) };
+                if let Err(error) = super::raytracing::release(&mut state, released.into_iter().collect()) {
+                    state.error = error.code();
+                    return;
+                }
                 continue;
             }
         };
