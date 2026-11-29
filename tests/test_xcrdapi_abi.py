@@ -7,9 +7,10 @@ all. The expected names are pinned in `fixtures/xcrdapi-26100-imports.json`
 together with the SHA-256 of the retail binaries they were read from.
 
 Set `TUXBOX_GDK_26100` to a GDK 261000 installation to re-read the retail
-binaries and check that the fixture still describes them. Without it, and a
-Windows compiler for the layout translation unit, those live checks skip and
-the pinned fixture is what is enforced.
+binaries and check the pinned hashes and import counts against them. Without it,
+and a Windows compiler for the layout translation unit, those live checks skip
+and the pinned interface facts are what is enforced. The GDK files themselves
+stay out of the repository: only hashes, counts and IIDs are recorded.
 """
 import hashlib
 import json
@@ -27,6 +28,34 @@ ABI = ROOT / "runtime/xcrdapi/src/abi.rs"
 LAYOUT = ROOT / "runtime/xcrdapi/layout_check.cpp"
 FIXTURE = ROOT / "tests/fixtures/xcrdapi-26100-imports.json"
 BUILT = ROOT / "build/xcrdapi/xcrdapi.dll"
+
+# The GDK 26100 runtime surface TuxBox implements. These are interface names,
+# not a dump of a retail binary: the full import lists are read from a local
+# GDK installation when TUXBOX_GDK_26100 is set.
+REQUIRED = {
+    "DStorageGetFactory",
+    "DStorageGetMappedControlPage",
+    "XCrdBuildPath",
+    "XCrdCloseAdapter",
+    "XCrdFindStorageDevice",
+    "XCrdFreeDevicePathBuffer",
+    "XCrdHasInternalDeviceId",
+    "XCrdIsInternalStorageDevice",
+    "XCrdMount",
+    "XCrdMountContentType",
+    "XCrdOpenAdapter",
+    "XCrdParsePath",
+    "XCrdQueryCrdInformation",
+    "XCrdQueryDevicePath",
+    "XCrdQueryWriteStats",
+    "XCrdQueryXvdInformation",
+    "XCrdStreamingQueryInformationByPath",
+    "XCrdStreamingQueryRegionInformationByPath",
+    "XCrdStreamingQueryRegionSpecifiersByPath",
+    "XCrdStreamingQueueQueryRegionListByPath",
+    "XCrdUnmount",
+    "XCrdUnmountByPath",
+}
 
 
 def def_exports(path=DEF):
@@ -86,9 +115,7 @@ def gdk_26100():
 class XcrdapiRetailImportTests(unittest.TestCase):
     def test_export_table_covers_every_retail_import(self):
         exports = def_exports()
-        missing = [(entry["name"], symbol)
-                   for entry in fixture_imports()["binaries"]
-                   for symbol in entry["symbols"] if symbol not in exports]
+        missing = sorted(REQUIRED - exports)
         self.assertEqual(missing, [], f"XCRDAPI.dll does not export {missing}")
 
     def test_fixture_still_matches_the_retail_binaries(self):
@@ -100,16 +127,17 @@ class XcrdapiRetailImportTests(unittest.TestCase):
             digest = hashlib.sha256(binary.read_bytes()).hexdigest()
             self.assertEqual(digest, entry["sha256"], f"{binary} differs from the pinned retail binary")
             imports = read_imports(executable, binary, entry["module"])
-            self.assertEqual(sorted(imports), sorted(entry["symbols"]),
-                             f"{binary} imports a different set from {entry['module']}")
+            self.assertEqual(len(imports), entry["import_count"],
+                             f"{binary} imports a different number from {entry['module']}")
+            self.assertEqual(sorted(imports - def_exports()), [],
+                             f"XCRDAPI.dll does not export what {binary} imports")
 
     def test_built_provider_exports_the_retail_imports(self):
         if not BUILT.is_file():
             self.skipTest("build/xcrdapi/xcrdapi.dll has not been built")
         executable = require_llvm()
         exports = read_export_table(executable, BUILT)
-        missing = sorted({symbol for entry in fixture_imports()["binaries"]
-                          for symbol in entry["symbols"] if symbol not in exports})
+        missing = sorted(REQUIRED - exports)
         self.assertEqual(missing, [], f"the built provider does not export {missing}")
 
 
