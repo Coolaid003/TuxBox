@@ -102,11 +102,11 @@ pub(crate) fn plans() -> &'static [Plan; 14] {
                     let span = &tok[colon + 1..];
                     let (hi, lo): (i32, i32) = if let Some(dash) = span.find('-') {
                         (
-                            span[..dash].parse().unwrap(),
-                            span[dash + 1..].parse().unwrap(),
+                            span[..dash].parse().expect("MODES layouts are well formed"),
+                            span[dash + 1..].parse().expect("MODES layouts are well formed"),
                         )
                     } else {
-                        let v: i32 = span.parse().unwrap();
+                        let v: i32 = span.parse().expect("MODES layouts are well formed");
                         (v, v)
                     };
                     for b in (lo..=hi).rev() {
@@ -119,7 +119,7 @@ pub(crate) fn plans() -> &'static [Plan; 14] {
                         pos += 1;
                     }
                 } else if let Some(stripped) = tok.strip_suffix('_') {
-                    let n: u32 = stripped[2..].parse().unwrap();
+                    let n: u32 = stripped[2..].parse().expect("MODES layouts are well formed");
                     for b in 0..n {
                         items.push(PlanItem {
                             channel: ch,
@@ -130,7 +130,7 @@ pub(crate) fn plans() -> &'static [Plan; 14] {
                     }
                     pos += n;
                 } else {
-                    let n: u32 = tok[2..].parse().unwrap();
+                    let n: u32 = tok[2..].parse().expect("MODES layouts are well formed");
                     let is_run = tb[1] == b'w'
                         || tb[1] == b'x'
                         || (tb[0] == b'r' && (tb[1] == b'y' || tb[1] == b'z'));

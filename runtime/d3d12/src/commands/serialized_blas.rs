@@ -148,7 +148,7 @@ pub fn decode_for_build(serialized: &[u8]) -> Result<Vec<Triangle>, DecodeError>
     let mut slots = 0u64;
     let mut next_geometry = 0u32;
     for group in triangles.chunk_by(|a, b| a.geometry == b.geometry) {
-        let last = group.last().unwrap();
+        let last = group.last().expect("chunk_by groups are never empty");
         slots += u64::from(last.geometry - next_geometry) + u64::from(last.primitive) + 1;
         next_geometry = last.geometry + 1;
     }

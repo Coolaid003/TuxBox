@@ -218,7 +218,7 @@ impl Builder {
                 return Err(E_FAIL.into());
             }
         }
-        Ok(self.pending.take().unwrap().result)
+        Ok(self.pending.take().expect("a submitted build is pending until it completes").result)
     }
 
     /// Preserve the address baked into an already recorded guest command list.

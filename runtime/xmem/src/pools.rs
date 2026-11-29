@@ -214,7 +214,7 @@ pub(super) fn allocate(bytes: usize, attr: u64) -> *mut c_void {
     let granularity = if large { 4096 } else { 256 };
     let alignment = granularity.max(1 << exponent);
     let length = bytes.next_multiple_of(granularity);
-    let mut pool = pool(0, i32::from(large)).unwrap();
+    let mut pool = pool(0, i32::from(large)).expect("kind 0 is a valid pool");
     let base = pool.base;
     for (index, block) in pool.blocks.iter_mut().enumerate() {
         let Some(block) = block else { continue };
@@ -238,13 +238,13 @@ pub(super) fn allocate(bytes: usize, attr: u64) -> *mut c_void {
     let Some(index) = pool.commit() else {
         return ptr::null_mut();
     };
-    pool.blocks[index].as_mut().unwrap().insert(0, length);
+    pool.blocks[index].as_mut().expect("commit returned a committed block").insert(0, length);
     (pool.base + index * BLOCK) as *mut c_void
 }
 
 pub(super) fn release(address: usize) -> bool {
     for large in [0, 1] {
-        let mut pool = pool(0, large).unwrap();
+        let mut pool = pool(0, large).expect("kind 0 is a valid pool");
         let Some(offset) = address.checked_sub(pool.base) else {
             continue;
         };

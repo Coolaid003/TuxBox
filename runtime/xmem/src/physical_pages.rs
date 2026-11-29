@@ -312,7 +312,7 @@ impl Pool {
         self.views.insert(start, start + bytes);
         self.apertures.entry(base).or_insert((extent, 0)).1 += tokens.len();
         for (i, &token) in tokens.iter().enumerate() {
-            let p = self.pages.get_mut(&token).unwrap();
+            let p = self.pages.get_mut(&token).expect("map validated every token");
             p.aliases += 1;
             p.cpu_views += 1;
             p.has_section_data = true;
@@ -386,7 +386,7 @@ impl Pool {
             }
             self.apertures.remove(&base);
         } else {
-            self.apertures.get_mut(&base).unwrap().1 -= 1;
+            self.apertures.get_mut(&base).expect("aperture read above").1 -= 1;
         }
         self.clear_page_mapping(at, false);
         Ok(())
@@ -426,7 +426,7 @@ impl Pool {
             return Ok(invalidated);
         }
         if self.map_cpu_page(address, tokens[0])? {
-            let (base, extent) = self.aperture(address).unwrap();
+            let (base, extent) = self.aperture(address).expect("a mapped CPU page lies in an aperture");
             for (i, &token) in tokens.iter().enumerate().skip(1) {
                 let at = address + i * PAGE;
                 let result = if at - base < extent {

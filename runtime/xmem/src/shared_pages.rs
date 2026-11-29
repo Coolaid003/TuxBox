@@ -94,7 +94,7 @@ impl Section {
         // and pair the committed flag with the winning handle in OnceLock.
         let committed = whole || commit_whole(h, self.bytes as usize);
         let _ = self.handle.set((unsafe { OwnedHandle::from_raw_handle(h) }, committed));
-        let (h, committed) = self.handle.get().unwrap();
+        let (h, committed) = self.handle.get().expect("handle set above");
         Ok((h.as_raw_handle(), *committed))
     }
 

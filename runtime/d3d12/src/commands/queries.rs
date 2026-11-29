@@ -98,7 +98,7 @@ pub(super) fn timestamp(list: &List, state: &mut Recording, address: u64) -> win
         state.timestamp_page = Some((heap, 0));
     }
     let (heap, index) = {
-        let (heap, next) = state.timestamp_page.as_mut().unwrap();
+        let (heap, next) = state.timestamp_page.as_mut().expect("timestamp page set above");
         let index = *next;
         *next += 1;
         (heap.clone(), index)

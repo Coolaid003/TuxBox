@@ -966,7 +966,7 @@ pub(crate) unsafe fn deserialize(owner: &IUnknown, src: u64, dst: u64) -> Result
     }
     let (source, compacted) = builder
         .as_mut()
-        .unwrap()
+        .expect("builder created above")
         .build(&triangles)
         .inspect_err(|e| failure(src, dst, "native build", e.code(), Some(&snapshot)))?;
     drop(builder);

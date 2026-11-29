@@ -164,7 +164,7 @@ impl Instances {
             if value.is_none() {
                 *value = Some(Kernel::new(&device.native)?);
             }
-            value.as_ref().unwrap().clone()
+            value.as_ref().expect("kernel created above").clone()
         };
         let output = rebuild::buffer(
             &device.native,
@@ -273,7 +273,7 @@ impl Instances {
                 let snapshot = maps.snapshot();
                 maps.table = Some(Table::new(&device.native, &snapshot, &registry.unbacked_ranges())?);
             }
-            maps.table.as_ref().unwrap().clone()
+            maps.table.as_ref().expect("table created above").clone()
         };
         if latest.as_ref() == Some(&table.resource) {
             return Ok(());

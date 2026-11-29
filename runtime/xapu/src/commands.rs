@@ -85,7 +85,7 @@ impl Stream {
             5 if self.decoder.is_some() => {
                 self.decoder
                     .as_mut()
-                    .unwrap()
+                    .expect("guarded by the match arm")
                     .reset()
                     .map_err(|_| INVALID)?;
             }

@@ -262,7 +262,7 @@ impl Profile {
                     }
                     let mut base = 0;
                     if reset {
-                        base = bases.next().unwrap();
+                        base = bases.next().expect("one base per reset bit, counted above");
                         if delta {
                             if base == 0 {
                                 return false;

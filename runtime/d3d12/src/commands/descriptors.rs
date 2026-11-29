@@ -141,7 +141,7 @@ pub(super) unsafe extern "system" fn bind_heaps(
             descriptor_arena = heap.state.arena.clone();
             resource_heap = Some(ResourceHeap {
                 // descriptor_heap validated this guest pageable and its device.
-                guest: unsafe { ID3D12Pageable::from_raw_borrowed(&object) }.unwrap().clone(),
+                guest: unsafe { ID3D12Pageable::from_raw_borrowed(&object) }.expect("validated non-null pageable").clone(),
                 cpu: views.range.clone(),
                 gpu: unsafe { heap.native.GetGPUDescriptorHandleForHeapStart() }.ptr,
                 stride: views.range.len() / unsafe { heap.native.GetDesc() }.NumDescriptors.max(1) as usize,

@@ -194,7 +194,7 @@ impl Pool {
                 _ if desktop_slot == Some(slot) => {
                     // The first XInput pad, merged into the one controller.
                     let pad = self.pads.iter().flatten().next().copied().unwrap_or_default();
-                    Sample::Pad(self.desktop.as_mut().unwrap().merge(pad))
+                    Sample::Pad(self.desktop.as_mut().expect("desktop_slot is set only with a desktop pad").merge(pad))
                 }
                 VIRTUAL => continue,
                 _ if self.desktop.is_some() => continue,
