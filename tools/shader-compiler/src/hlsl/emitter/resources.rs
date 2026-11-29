@@ -405,11 +405,29 @@ impl<'a> Emitter<'a> {
         {
             return 2;
         }
-        match raw {
+        let guess = match raw {
             1 => 1,
             2..=7 => 4,
             _ => raw.div_ceil(4) * 4,
+        };
+        // A stride the runtime saw on the bound view (--stride-hints) replaces the guess.
+        // It must cover every word this shader reads from one element: the element
+        // accessors index w[] within an element.
+        let kind = u32::from(key.0);
+        let binding = (key.0, self.register_of(kind, key.1), self.binding_spaces.get(&(kind, key.1)).copied().unwrap_or(0));
+        let hint = super::super::stride_hint(binding);
+        let accepted = hint.filter(|&bytes| bytes % 4 == 0 && bytes / 4 >= raw);
+        if accepted.is_none() {
+            super::super::record_stride_guess(super::super::StrideGuess {
+                uav: binding.0,
+                register: binding.1,
+                space: binding.2,
+                extent_bytes: raw * 4,
+                stride_bytes: guess * 4,
+                rejected_hint: hint,
+            });
         }
+        accepted.map_or(guess, |bytes| bytes / 4)
     }
 
     /// Map an inline root SRV by its physical user argument, not by the

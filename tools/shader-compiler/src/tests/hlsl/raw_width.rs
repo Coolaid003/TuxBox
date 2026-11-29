@@ -613,3 +613,33 @@ fn a_one_of_n_buffer_is_selected_once_for_both_lanes() {
     let names: Vec<&str> = hlsl.lines().filter_map(|line| line.trim().strip_prefix("#define ")).map(|d| d.split('(').next().unwrap()).collect();
     assert!(names.len() == 2 && names[0] != names[1], "{hlsl}");
 }
+
+#[test]
+fn stride_hints_replace_valid_guesses_and_report_refusals() {
+    use std::collections::BTreeMap;
+    let ex = compute_extract(&[0xbf81_0000]);
+    let mut em = Emitter::new(&ex, disassemble(&ex.isa));
+    em.sbuf.insert((false, 0), 25); // extent 100 bytes -> default guess 28 words (112 bytes)
+
+    // Without a hint: guesses 28 words and reports extent=100, stride=112.
+    let _ = super::take_stride_report();
+    super::set_stride_hints(BTreeMap::new());
+    assert_eq!(em.sbuf_words((false, 0)), 28);
+    assert_eq!(super::take_stride_report(), vec![super::StrideGuess {
+        uav: false, register: 0, space: 0, extent_bytes: 100, stride_bytes: 112, rejected_hint: None,
+    }]);
+
+    // Valid hint (multiple of 4 and >= extent): accepted and omitted from report.
+    super::set_stride_hints(BTreeMap::from([((false, 0, 0), 104)]));
+    assert_eq!(em.sbuf_words((false, 0)), 26);
+    assert!(super::take_stride_report().is_empty());
+
+    // Too-small or unaligned hint: rejected, keeps guess, and records rejected_hint.
+    super::set_stride_hints(BTreeMap::from([((false, 0, 0), 64)]));
+    assert_eq!(em.sbuf_words((false, 0)), 28);
+    assert_eq!(super::take_stride_report(), vec![super::StrideGuess {
+        uav: false, register: 0, space: 0, extent_bytes: 100, stride_bytes: 112, rejected_hint: Some(64),
+    }]);
+
+    super::set_stride_hints(BTreeMap::new());
+}

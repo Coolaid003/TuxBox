@@ -1,6 +1,9 @@
 //! Translate a cooked shader, optionally linking its outputs to a pixel shader.
 use std::{
-    env, fs,
+    collections::BTreeMap,
+    env,
+    fmt::Write as _,
+    fs,
     path::{Path, PathBuf},
 };
 use tuxbox_xshader::{extract, ShaderExtract, Stage};
@@ -218,10 +221,20 @@ fn run() -> Result<(), Error> {
         println!("legacy");
         return Ok(());
     }
+    if source == "--capabilities" {
+        if args.next().is_some() {
+            return Err("--capabilities takes no arguments".into());
+        }
+        // Machine-readable: callers probe for options before passing them to this binary.
+        println!("{}", capabilities_json());
+        return Ok(());
+    }
     let mut output = None;
     let mut profile_output = None;
     let mut consumer = None;
     let mut pixel_order = None;
+    let mut stride_report = None;
+    let mut stride_hints = None;
     let mut stencil_target = None;
     let mut wave32_host = false;
     let mut stride_table = false;
@@ -260,6 +273,8 @@ fn run() -> Result<(), Error> {
             Some("--profile-out") => &mut profile_output,
             Some("--link-pixel") => &mut consumer,
             Some("--pixel-order") => &mut pixel_order,
+            Some("--stride-report") => &mut stride_report,
+            Some("--stride-hints") => &mut stride_hints,
             _ => return Err(format!("unknown option {argument:?}").into()),
         };
         if slot
@@ -310,6 +325,10 @@ fn run() -> Result<(), Error> {
     let mut shader = tuxbox_xshader::extract_with_root(&source_bytes, root_bytes.as_deref())?;
     // A root ending with the runtime's group base is a split dispatch's variant.
     let group_base = tuxbox_xshader::group_base::take(&mut shader);
+    if let Some(path) = &stride_hints {
+        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        tuxbox_xshader::hlsl::set_stride_hints(parse_stride_hints(&text)?);
+    }
     let translate_shader = || translate(
         &shader,
         consumer.as_deref(),
@@ -318,15 +337,21 @@ fn run() -> Result<(), Error> {
         wave32_host,
     );
     let (mut hlsl, mut model) = translate_shader()?;
+    let mut guesses = tuxbox_xshader::hlsl::take_stride_report();
     // Structured control flow clones short tails, which can grow a program
     // that is already near the budget past it. The block dispatcher form of
     // the same program is then the one to keep.
     if hlsl.len() > MAX_HLSL_BYTES {
         if let Ok((flat, flat_model)) = tuxbox_xshader::hlsl::structured_cfg::without(translate_shader) {
+            let flat_guesses = tuxbox_xshader::hlsl::take_stride_report();
             if flat.len() < hlsl.len() {
                 (hlsl, model) = (flat, flat_model);
+                guesses = flat_guesses;
             }
         }
+    }
+    if let Some(path) = &stride_report {
+        fs::write(path, format_stride_report(&guesses)).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     let hlsl = if group_base {
         tuxbox_xshader::group_base::offset(&hlsl).map_err(Error::Unsupported)?
@@ -387,6 +412,260 @@ fn main() -> std::process::ExitCode {
             std::process::ExitCode::from(UNSUPPORTED_HLSL)
         }
     }
+}
+
+fn capabilities_json() -> &'static str {
+    r#"{"options":["--hlsl-out","--profile-out","--link-pixel","--pixel-order","--stencil-target","--wave32-host","--stride-table","--root","--stride-report","--stride-hints"]}"#
+}
+
+fn format_stride_report(guesses: &[tuxbox_xshader::hlsl::StrideGuess]) -> String {
+    let mut out = String::from("{\n  \"strides\": [");
+    for (i, g) in guesses.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let kind = if g.uav { "uav" } else { "srv" };
+        let rejected = match g.rejected_hint {
+            Some(v) => v.to_string(),
+            None => "null".to_string(),
+        };
+        write!(
+            out,
+            "\n    {{\n      \"kind\": \"{kind}\",\n      \"register\": {},\n      \"space\": {},\n      \"extent_bytes\": {},\n      \"stride_bytes\": {},\n      \"rejected_hint\": {rejected}\n    }}",
+            g.register, g.space, g.extent_bytes, g.stride_bytes
+        )
+        .unwrap();
+    }
+    if !guesses.is_empty() {
+        out.push_str("\n  ");
+    }
+    out.push_str("]\n}\n");
+    out
+}
+
+enum JsonValue {
+    Null,
+    Bool,
+    U32(Option<u32>),
+    Str(String),
+    Array(Vec<JsonValue>),
+    Object(BTreeMap<String, JsonValue>),
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\n' | b'\r') {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&mut self) -> Option<u8> {
+        self.skip_ws();
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_root(text: &str) -> Result<JsonValue, String> {
+        let mut p = JsonParser { bytes: text.as_bytes(), pos: 0 };
+        let val = p.parse_value()?;
+        if p.peek().is_some() {
+            return Err(format!("trailing characters at byte {}", p.pos));
+        }
+        Ok(val)
+    }
+
+    fn parse_value(&mut self) -> Result<JsonValue, String> {
+        match self.peek() {
+            Some(b'{') => self.parse_object(),
+            Some(b'[') => self.parse_array(),
+            Some(b'"') => self.parse_string().map(JsonValue::Str),
+            Some(b't') => self.consume(b"true").map(|()| JsonValue::Bool),
+            Some(b'f') => self.consume(b"false").map(|()| JsonValue::Bool),
+            Some(b'n') => self.consume(b"null").map(|()| JsonValue::Null),
+            Some(b'-' | b'0'..=b'9') => self.parse_number(),
+            Some(c) => Err(format!("unexpected byte '{}' at byte {}", c as char, self.pos)),
+            None => Err("unexpected end of JSON input".into()),
+        }
+    }
+
+    fn consume(&mut self, literal: &[u8]) -> Result<(), String> {
+        if self.bytes.get(self.pos..self.pos + literal.len()) == Some(literal) {
+            self.pos += literal.len();
+            Ok(())
+        } else {
+            Err(format!("invalid literal at byte {}", self.pos))
+        }
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        self.pos += 1; // opening '"'
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            self.pos += 1;
+            match b {
+                b'"' => return Ok(out),
+                b'\\' => {
+                    let esc = *self.bytes.get(self.pos).ok_or("unterminated escape")?;
+                    self.pos += 1;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000c}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let hex = self.bytes.get(self.pos..self.pos + 4).ok_or("invalid \\u escape")?;
+                            let hex_str = std::str::from_utf8(hex).map_err(|_| "invalid \\u escape")?;
+                            let code = u32::from_str_radix(hex_str, 16).map_err(|_| "invalid \\u escape")?;
+                            let ch = char::from_u32(code).ok_or("invalid unicode scalar in \\u escape")?;
+                            self.pos += 4;
+                            out.push(ch);
+                        }
+                        _ => return Err(format!("invalid escape '\\{}'", esc as char)),
+                    }
+                }
+                0..=0x1f => return Err("unescaped control character in string".into()),
+                _ if b < 0x80 => out.push(b as char),
+                _ => {
+                    let start = self.pos - 1;
+                    let s = std::str::from_utf8(&self.bytes[start..]).map_err(|_| "invalid UTF-8 in JSON string")?;
+                    let ch = s.chars().next().ok_or("invalid UTF-8 in JSON string")?;
+                    self.pos = start + ch.len_utf8();
+                    out.push(ch);
+                }
+            }
+        }
+        Err("unterminated JSON string".into())
+    }
+
+    fn parse_number(&mut self) -> Result<JsonValue, String> {
+        let start = self.pos;
+        if self.bytes.get(self.pos) == Some(&b'-') {
+            self.pos += 1;
+        }
+        match self.bytes.get(self.pos) {
+            Some(b'0') => self.pos += 1,
+            Some(b'1'..=b'9') => {
+                while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(format!("invalid number at byte {start}")),
+        }
+        let mut is_int = true;
+        if self.bytes.get(self.pos) == Some(&b'.') {
+            is_int = false;
+            self.pos += 1;
+            if !self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                return Err(format!("invalid fraction in number at byte {start}"));
+            }
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
+            is_int = false;
+            self.pos += 1;
+            if matches!(self.bytes.get(self.pos), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                return Err(format!("invalid exponent in number at byte {start}"));
+            }
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                self.pos += 1;
+            }
+        }
+        let raw = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| "invalid number")?;
+        let val = if is_int { raw.parse::<u32>().ok() } else { None };
+        Ok(JsonValue::U32(val))
+    }
+
+    fn parse_array(&mut self) -> Result<JsonValue, String> {
+        self.pos += 1; // '['
+        let mut items = Vec::new();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(JsonValue::Array(items));
+        }
+        loop {
+            items.push(self.parse_value()?);
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(JsonValue::Array(items));
+                }
+                _ => return Err(format!("expected ',' or ']' at byte {}", self.pos)),
+            }
+        }
+    }
+
+    fn parse_object(&mut self) -> Result<JsonValue, String> {
+        self.pos += 1; // '{'
+        let mut map = BTreeMap::new();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(JsonValue::Object(map));
+        }
+        loop {
+            if self.peek() != Some(b'"') {
+                return Err(format!("expected string key at byte {}", self.pos));
+            }
+            let key = self.parse_string()?;
+            if self.peek() != Some(b':') {
+                return Err(format!("expected ':' at byte {}", self.pos));
+            }
+            self.pos += 1;
+            let value = self.parse_value()?;
+            map.insert(key, value);
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(JsonValue::Object(map));
+                }
+                _ => return Err(format!("expected ',' or '}}' at byte {}", self.pos)),
+            }
+        }
+    }
+}
+
+/// `--stride-hints`: `{"strides": [{"kind": "srv"|"uav", "register": N, "space": N, "stride_bytes": N}, ...]}`.
+fn parse_stride_hints(text: &str) -> Result<BTreeMap<(bool, u32, u32), u32>, String> {
+    let root = JsonParser::parse_root(text).map_err(|e| format!("--stride-hints: {e}"))?;
+    let JsonValue::Object(map) = root else {
+        return Err("--stride-hints: expected an object with a \"strides\" array".into());
+    };
+    let Some(JsonValue::Array(entries)) = map.get("strides") else {
+        return Err("--stride-hints: expected an object with a \"strides\" array".into());
+    };
+    let mut hints = BTreeMap::new();
+    for (n, entry) in entries.iter().enumerate() {
+        let bad = |what: &str| format!("--stride-hints: strides[{n}]: {what}");
+        let JsonValue::Object(fields) = entry else {
+            return Err(bad("expected an object"));
+        };
+        let uav = match fields.get("kind") {
+            Some(JsonValue::Str(s)) if s == "srv" => false,
+            Some(JsonValue::Str(s)) if s == "uav" => true,
+            _ => return Err(bad("\"kind\" must be \"srv\" or \"uav\"")),
+        };
+        let field = |name: &str| match fields.get(name) {
+            Some(JsonValue::U32(Some(v))) => Ok(*v),
+            _ => Err(bad(&format!("\"{name}\" must be a 32-bit unsigned integer"))),
+        };
+        hints.insert((uav, field("register")?, field("space")?), field("stride_bytes")?);
+    }
+    Ok(hints)
 }
 
 #[cfg(test)]

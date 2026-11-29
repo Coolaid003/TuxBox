@@ -27,6 +27,45 @@ mod text;
 pub use driver::*;
 use rewrite::*;
 use text::*;
+
+/// A structured buffer whose element size was inferred from this shader's own
+/// accesses (no native stride record): `extent_bytes` is the largest offset it
+/// touches in one element, `stride_bytes` the element size the translation declares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StrideGuess {
+    pub uav: bool,
+    pub register: u32,
+    pub space: u32,
+    pub extent_bytes: u32,
+    pub stride_bytes: u32,
+    /// A hint for this binding that was refused (not a multiple of 4, or smaller than the extent).
+    pub rejected_hint: Option<u32>,
+}
+
+thread_local! {
+    static STRIDE_HINTS: std::cell::RefCell<BTreeMap<(bool, u32, u32), u32>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+    static STRIDE_REPORT: std::cell::RefCell<BTreeMap<(bool, u32, u32), StrideGuess>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// Real view strides in bytes, by (UAV, host register, host space), for this thread's translations.
+pub fn set_stride_hints(hints: BTreeMap<(bool, u32, u32), u32>) {
+    STRIDE_HINTS.with(|h| *h.borrow_mut() = hints);
+}
+
+/// The structured buffers this thread's translations sized by guess, since the last call.
+pub fn take_stride_report() -> Vec<StrideGuess> {
+    STRIDE_REPORT.with(|r| std::mem::take(&mut *r.borrow_mut()).into_values().collect())
+}
+
+pub(in crate::hlsl) fn stride_hint(binding: (bool, u32, u32)) -> Option<u32> {
+    STRIDE_HINTS.with(|h| h.borrow().get(&binding).copied())
+}
+
+pub(in crate::hlsl) fn record_stride_guess(guess: StrideGuess) {
+    STRIDE_REPORT.with(|r| {
+        r.borrow_mut().insert((guess.uav, guess.register, guess.space), guess);
+    });
+}
 mod code_table;
 mod wave_alloc;
 mod group_extrema;
