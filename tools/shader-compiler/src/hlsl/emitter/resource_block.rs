@@ -2,6 +2,23 @@
 use super::*;
 
 impl<'a> Emitter<'a> {
+    /// The scene a native query's `s_and_b32` mask captured. `symbols` is the
+    /// map from before address tracking rewrites the masked register.
+    fn record_ray_query_scenes(&mut self, ins: &Insn, symbols: &HashMap<u16, Sym>) -> Result<(), String> {
+        let Some(captures) = self.ray_query_captures.get(&ins.offset).cloned() else { return Ok(()) };
+        for (scene, query) in captures {
+            let candidates = self.desc_candidates(symbols.get(&(scene as u16))).ok_or_else(|| {
+                format!("ray query at {query:#x}: s{scene} is not a scene descriptor ({:?})", symbols.get(&(scene as u16)))
+            })?;
+            let [(table, offset)] = candidates[..] else {
+                return Err(format!("ray query at {query:#x}: the scene is one of several descriptors"));
+            };
+            let index = ray_query::resolve_scene(self, table, offset, query)?;
+            self.ray_query_scenes.insert(query, index);
+        }
+        Ok(())
+    }
+
     /// Transfer function for one basic block (also records resources / reports errors).
     pub(in crate::hlsl) fn res_block(
         &mut self,
@@ -80,6 +97,9 @@ impl<'a> Emitter<'a> {
                 continue;
               }
             }
+            // Address tracking below rewrites this mask's destination. The query
+            // still needs the descriptor the source held before that.
+            let query_symbols = self.ray_query_captures.contains_key(&ins.offset).then(|| sym.clone());
             // A word of one of several title scenes, joined from paths that load
             // different ones, is a word of the joined scene for the address steps.
             let scene_words: Vec<(u16, Sym)> = ins.src.iter().filter_map(sg).filter_map(|k| match sym.get(&k).copied() {
@@ -102,7 +122,16 @@ impl<'a> Emitter<'a> {
                 }
             }
             match stepped {
-                descriptor_address::Step::Address => continue,
+                descriptor_address::Step::Address => {
+                    if let Some(saved) = query_symbols.as_ref() {
+                        self.record_ray_query_scenes(ins, saved)?;
+                        if let Some(d) = ins.dst.first().and_then(sg) {
+                            sym.remove(&d);
+                            written.insert(d);
+                        }
+                    }
+                    continue;
+                }
                 descriptor_address::Step::Data(desc) => {
                     self.pointer_data.insert(idx, desc);
                 }
@@ -124,6 +153,14 @@ impl<'a> Emitter<'a> {
                         if let Some(Sym::MeshRawAddress { register, word: 1 }) = high {
                             sym.insert(d, Sym::MeshRawAddress { register, word: 2 });
                         }
+                        written.insert(d);
+                    }
+                }
+                Enc::Sop2 if ins.mnemonic == "s_and_b32" && self.ray_query_captures.contains_key(&ins.offset) => {
+                    // The masked address of a scene descriptor a native query replaced.
+                    self.record_ray_query_scenes(ins, sym)?;
+                    if let Some(d) = ins.dst.first().and_then(sg) {
+                        sym.remove(&d);
                         written.insert(d);
                     }
                 }

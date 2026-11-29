@@ -44,6 +44,12 @@ impl<'a> Emitter<'a> {
         if m == scarlett_rays::MNEMONIC {
             return scarlett_rays::emit(self, ins);
         }
+        if m == ray_query::MNEMONIC {
+            return ray_query::emit(self, ins);
+        }
+        if m == ray_query::ATTR_MNEMONIC {
+            return ray_query::emit_attr(self, ins);
+        }
         if ins.enc == Enc::Mimg && matches!(ins.op, 230 | 231) {
             return super::super::bvh_node::emit(self, idx, ins);
         }

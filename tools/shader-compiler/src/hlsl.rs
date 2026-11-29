@@ -131,6 +131,7 @@ mod raw_index;
 mod reflection_compact;
 pub(crate) mod radiance_probe;
 pub(crate) mod scarlett_rays;
+mod ray_query;
 mod screen_gather;
 mod reflection_far;
 mod sampler_heap;
@@ -433,6 +434,13 @@ struct Emitter<'a> {
     hoisted_votes: BTreeSet<usize>,
     /// The program calls `tb_group_any` (see `group_loops`).
     group_votes: bool,
+    /// Inline BVH64 walks replaced by native queries (see `ray_query`), the
+    /// scene descriptors to resolve, the scene each query reads and the
+    /// committed-hit reads after them, all by instruction offset.
+    ray_queries: BTreeMap<usize, ray_query::InlineQuery>,
+    ray_query_captures: BTreeMap<usize, Vec<(u8, usize)>>,
+    ray_query_scenes: BTreeMap<usize, usize>,
+    ray_query_attrs: BTreeMap<usize, ray_query::AttrRead>,
     regs: BTreeSet<String>,
     body: String,
     tmp: usize,
