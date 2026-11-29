@@ -124,7 +124,7 @@ impl<'a> Emitter<'a> {
             self.line(&format!("if (WaveGetLaneIndex() >= 16u) v{tmp} = WaveReadLaneAt(t{t}_scan, 15u);"));
             return self.ws(&d, &format!("t{t}_scan"));
         }
-        if m == "v_nop" {
+        if matches!(m.as_str(), "v_nop" | "v_pipeflush" | "v_clrexcp") {
             return Ok(());
         }
         if matches!(m.as_str(), "v_interp_p1ll_f16" | "v_interp_p1lv_f16" | "v_interp_p2_f16") {

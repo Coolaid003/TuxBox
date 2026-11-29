@@ -107,3 +107,49 @@ fn relative_vgpr_and_sgpr_moves_emit_register_arrays() {
     assert!(hlsl.contains("tb_s[(1u + m0) & 127u]"), "{hlsl}");
     assert!(hlsl.contains("tb_s[(3u + ((m0 >> 16) & 0x3ffu)) & 127u]"), "{hlsl}");
 }
+
+#[test]
+fn tier1_noop_cache_hint_call_and_subvector_loop_translate() {
+    // Tier 1 no-op / cache / hint encodings + wait_idle + ordered endpgm
+    let hlsl = translate(&compute(&[
+        0xd850_0000,
+        0x0000_0000, // ds_nop
+        0x7e00_3600, // v_pipeflush
+        0x7e00_8200, // v_clrexcp
+        0xf47c_0000,
+        0x0000_0000, // s_gl1_inv
+        0xf480_0000,
+        0x0000_0000, // s_dcache_inv
+        0xbf8e_0001, // s_sleep 1
+        0xbf8f_0001, // s_setprio 1
+        0xbf93_0000, // s_icache_inv
+        0xbfa2_0000, // s_wait_idle
+        0xbf9e_0000, // s_endpgm_ordered_ps_done
+    ]))
+    .unwrap()
+    .hlsl;
+    assert!(hlsl.contains("DeviceMemoryBarrier();"), "{hlsl}");
+    assert!(hlsl.contains("AllMemoryBarrier();"), "{hlsl}");
+
+    // s_call_b64 s[4:5], 1 (skips s_nop at +4 and transfers to +8)
+    let hlsl = translate(&compute(&[0xbb04_0001, 0xbf80_0000, 0xbf80_0000]))
+        .unwrap()
+        .hlsl;
+    assert!(hlsl.contains("s4 ="), "{hlsl}");
+    assert!(hlsl.contains("s5 ="), "{hlsl}");
+
+    // Out-of-bounds s_call_b64 fails explicitly
+    let err = translate(&compute(&[0xbb04_0010]))
+        .err()
+        .expect("out-of-bounds s_call_b64 should fail")
+        .to_string();
+    assert!(err.contains("s_call_b64"), "{err}");
+
+    // s_subvector_loop_begin s4, 0; s_nop 0; s_subvector_loop_end s4, 0
+    let hlsl = translate(&compute(&[0xbd84_0000, 0xbf80_0000, 0xbe04_0000]))
+        .unwrap()
+        .hlsl;
+    assert!(hlsl.contains("s4 = exec_hi;"), "{hlsl}");
+    assert!(hlsl.contains("exec_hi = 0u;"), "{hlsl}");
+    assert!(hlsl.contains("if (exec_hi != 0u) exec_lo = s4;"), "{hlsl}");
+}

@@ -31,8 +31,8 @@ impl<'a> Emitter<'a> {
         let mut back: HashMap<usize, usize> = HashMap::new(); // backward: branch idx B -> header idx L
         let n_insns = self.insns.len();
         for (i, ins) in self.insns.iter().enumerate() {
-            if ins.enc == Enc::Sopp && ins.op == 1 && i + 1 < n_insns {
-                target.insert(i, n_insns); // early s_endpgm -> end of program
+            if ins.enc == Enc::Sopp && matches!(ins.op, 1 | 0x1e) && i + 1 < n_insns {
+                target.insert(i, n_insns); // early s_endpgm / ordered_ps_done -> end of program
                 continue;
             }
             if ins.enc == Enc::Sopp && Self::branch_cond(ins.op).is_some() {
@@ -552,7 +552,7 @@ impl<'a> Emitter<'a> {
                 tgt.insert(i, ti);
                 leaders.insert(ti);
                 leaders.insert(i + 1);
-            } else if ins.op == 1 {
+            } else if matches!(ins.op, 1 | 0x1e) {
                 leaders.insert(i + 1);
             }
         }
@@ -614,14 +614,14 @@ impl<'a> Emitter<'a> {
                     // The wave runs each block together (`whole_wave_dispatch`).
                     self.emit_exchange_read(i, ins)?;
                 }
-                let is_ctl = ins.enc == Enc::Sopp && (Self::branch_cond(ins.op).is_some() || ins.op == 1);
-                if !is_ctl || ins.mnemonic == "s_swappc_b64" {
+                let is_ctl = ins.enc == Enc::Sopp && (Self::branch_cond(ins.op).is_some() || matches!(ins.op, 1 | 0x1e));
+                if !is_ctl || matches!(ins.mnemonic.as_str(), "s_swappc_b64" | "s_call_b64" | "s_subvector_loop_begin") {
                     self.emit_insn(i, ins, is_ps, None)
                         .map_err(|e| format!("{e} [{} @ {:#x}]", ins.mnemonic, ins.offset))?;
                 }
             }
             let last = &insns[end - 1];
-            let next = if last.enc == Enc::Sopp && last.op == 1 {
+            let next = if last.enc == Enc::Sopp && matches!(last.op, 1 | 0x1e) {
                 format!("{n}u")
             } else if let (Some(c), Some(&t)) = (
                 if last.enc == Enc::Sopp { Self::branch_cond(last.op) } else { None },

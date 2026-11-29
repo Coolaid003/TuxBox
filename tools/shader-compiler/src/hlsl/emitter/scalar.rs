@@ -24,11 +24,23 @@ impl<'a> Emitter<'a> {
                 }
                 Ok(())
             }
+            Enc::Sopp if ins.op == 0x22 => {
+                if self.is_cs {
+                    self.line("AllMemoryBarrier();");
+                }
+                Ok(())
+            }
             Enc::Sopp => {
-                if m == "s_swappc_b64" {
+                if matches!(m, "s_swappc_b64" | "s_call_b64") {
                     let link = d.ok_or("missing local PC link register")?;
                     self.ws(&link, &format!("{:#x}u", ins.offset + 4))?;
                     self.ws(&hi(&link), "0u")?;
+                }
+                if m == "s_subvector_loop_begin" {
+                    if let Some(dst) = &d {
+                        self.ws(dst, "exec_hi")?;
+                    }
+                    self.line("exec_hi = 0u;");
                 }
                 let whole_wave = mask_ballots::branch(self, idx, ins.op);
                 let cond = match ins.op {
@@ -45,8 +57,8 @@ impl<'a> Emitter<'a> {
                     8 => Some("(exec_lo & 1u) == 0u".into()),
                     9 => Some("(exec_lo & 1u) != 0u".into()),
                     // A non-final s_endpgm ends the program on this path: jump to the end label.
-                    1 if br.is_some() => Some("true".to_string()),
-                    0 | 1 | 0x0a | 0x0c | 0x1f | 0x20 | 0x21 | 0x23 | 0x24 | 0x25 => None,
+                    1 | 0x1e if br.is_some() => Some("true".to_string()),
+                    0 | 1 | 0x0a | 0x0c | 0x0e | 0x0f | 0x13 | 0x1e | 0x1f | 0x20 | 0x21 | 0x23 | 0x24 | 0x25 => None,
                     _ => return Err("unsupported SOPP".into()),
                 };
                 if let (Some(c), Some(t)) = (cond, br) {
@@ -499,6 +511,18 @@ impl<'a> Emitter<'a> {
         let mask = modeled_hwreg_mask(ins.raw[0]);
         match m {
             "s_version" => Ok(()),
+            "s_subvector_loop_end" => {
+                let target = ins.offset as i64 + 4 + 4 * ins.aux.imm;
+                if !self.insns.iter().any(|x| x.offset as i64 == target) {
+                    return Err("s_subvector_loop_end targets outside the decoded instructions".into());
+                }
+                if self.paired || self.resolve_wave32 {
+                    return Err("s_subvector_loop_end in paired/wave32-resolved shader unsupported".into());
+                }
+                self.touch(&d);
+                self.line(&format!("if (exec_hi != 0u) exec_lo = {};", name(&d)?));
+                Ok(())
+            }
             "s_movk_i32" => self.ws(&d, &imm),
             "s_cmovk_i32" => self.ws(&d, &format!("((scc != 0u) ? {imm} : {})", name(&d)?)),
             "s_setreg_imm32_b32" | "s_setreg_b32" | "s_getreg_b32"

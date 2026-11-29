@@ -117,6 +117,12 @@ impl<'a> Emitter<'a> {
             self.emit_buffer_count(idx)?;
             return Ok(());
         }
+        if matches!(ins.mnemonic.as_str(), "s_gl1_inv" | "s_dcache_inv") {
+            if self.is_cs {
+                self.line("DeviceMemoryBarrier();");
+            }
+            return Ok(());
+        }
         if ins.mnemonic == "s_get_waveid_in_workgroup" {
             if !self.is_cs {
                 return Err("s_get_waveid_in_workgroup outside a compute shader".into());

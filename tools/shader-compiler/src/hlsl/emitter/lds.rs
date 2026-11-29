@@ -18,6 +18,7 @@ impl<'a> Emitter<'a> {
             return Err("GDS is unsupported".into());
         }
         match ins.enc {
+            Enc::Ds if m == "ds_nop" => Ok(()),
             Enc::Ds
                 if !self.is_gs
                     && !self.is_cs
