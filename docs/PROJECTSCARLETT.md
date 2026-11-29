@@ -166,8 +166,14 @@ shaders or building pipelines. It shows how many translations are being waited
 on and pipelines are being built, how many distinct shaders the game has received
 in compiled form (and how many of those were translated during this run), how
 many were unsupported or timed out, and how many pipelines were built, failed or
-given an empty stand-in. It appears during that work, stays for four seconds
-afterwards, and then hides. It is drawn by the runtime itself with GDI
+given an empty stand-in. Its last line counts the compute pipelines the driver is
+still compiling or that wait for a large-compile slot, with the program hash and
+age of the longest one. The game draws with a stand-in for such a pipeline until
+its compile finishes, so a run that still shows any has not yet seen those
+pipelines; compare frame times and images only once it reads "no pipeline
+compiles pending". The `--overlay` panel shows the same count on its last line.
+The panel appears during that work, stays for four seconds afterwards, and then
+hides. It is drawn by the runtime itself with GDI
 and one D3D12 copy, so it needs no overlay software and works on Windows and
 Linux. It never modifies the game's own image.
 

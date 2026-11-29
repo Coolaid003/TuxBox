@@ -436,9 +436,12 @@ unsafe fn create_pipeline_x_inner(
             // Large programs queue here so the driver does not compile them
             // all at once. The queue is on the detached compile thread, so the
             // title's own thread still returns at the deadline.
+            let job = crate::progress::background(&name);
             let _slot = crate::compile_gate::large_compile(shader.len(), |slots| {
+                job.queued();
                 crate::diagnostics::log(&format!("{name} waits for one of {slots} large compile slots"));
             });
+            job.compiling();
             let result = owned_compile(device, signature, shader, node_mask, flags);
             if let Ok(pipeline) = &result {
                 slot.fill(pipeline.clone());
@@ -532,9 +535,12 @@ pub(super) fn large_deferred(
 ) -> crate::big_stack::PipelineWait<windows::core::Result<ID3D12PipelineState>> {
     let name = label.to_owned();
     crate::big_stack::run_deadline(label, move || {
+        let job = crate::progress::background(&name);
         let _slot = crate::compile_gate::large_compile(shader.len(), |slots| {
+            job.queued();
             crate::diagnostics::log(&format!("{name} waits for one of {slots} large compile slots"));
         });
+        job.compiling();
         owned_compile(device, root, shader, node_mask, flags)
     })
 }

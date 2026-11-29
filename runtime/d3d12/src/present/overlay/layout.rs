@@ -2,7 +2,7 @@
 //! functions with no platform calls.
 
 pub(super) const BASE_WIDTH: u32 = 380;
-pub(super) const BASE_HEIGHT: u32 = 110;
+pub(super) const BASE_HEIGHT: u32 = 128;
 const MARGIN: u32 = 16;
 
 /// Whole-number scale so the panel reads the same at 1080p and 4K.
