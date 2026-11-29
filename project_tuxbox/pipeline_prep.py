@@ -201,14 +201,17 @@ def cache_root(prefix):
     return folders[0] if folders else None
 
 
-def warm_recorded_pipelines(host, directory, progress=None):
+def warm_recorded_pipelines(host, directory, progress=None, executable=None):
     """Create the pipelines a run recorded, so the driver compiles them now.
 
     A record keeps the title's bytecode and the root signature the title supplied,
     so it outlives a translator rebuild; `_current_translations` turns those into
     the DXIL this translator emits, which is what the pipeline cache is keyed by.
     The replay guest now rebuilds compute and graphics pipelines alike.
-    Returns the replay guest's receipt, or None when there is nothing to do.
+    `executable` is the title about to run: vkd3d-proton names its pipeline
+    cache after the executable, so the replay runs as a copy under that name and
+    the entries it creates are the ones this launch will read. Returns the replay
+    guest's receipt, or None when there is nothing to do.
     """
     from .host import configure_pipeline_cache
 
@@ -231,17 +234,31 @@ def warm_recorded_pipelines(host, directory, progress=None):
         env["TUXBOX_PIPELINE_RECIPES"] = str(staged)
         own = copy.copy(host)
         own.env = env
+        # vkd3d-proton appends the executable's name to its cache path, so a
+        # helper called d3d12-pso-replay.exe fills a cache file no launch reads.
+        # The copy costs nothing and takes the name of the title about to run.
+        guest = replay
+        if executable is not None:
+            guest = Path(scratch) / Path(executable).name
+            shutil.copyfile(replay, guest)
         report = Path(directory).parent / "pso-replay.json"
+        said = Path(scratch) / "replay.log"
+        # A file, not a pipe: the wineserver a guest starts keeps a pipe open, so
+        # reading one would wait for output that has already been written.
         try:
-            result = own.run(replay, ["--report", str(report)], timeout=3600, capture=True)
+            result = own.run(guest, ["--report", str(report)], timeout=3600, output=said)
         except (OSError, subprocess.SubprocessError) as exc:
             report_progress(progress, f"Pipeline warming failed: {exc}", 1, 1)
             return None
-    line = ((result.stdout or "").strip().splitlines() or [""])[-1]
+    lines = [line for line in (result.stdout or "").decode("utf-8", "replace").splitlines() if line.strip()]
     if result.returncode:
-        report_progress(progress, f"Pipeline warming failed: {line}", 1, 1)
+        # Wine prints its own banner on the way in, so the guest's reason is not
+        # necessarily the last line: report what it said, or the exit code.
+        said = next((line for line in reversed(lines) if "d3d12-pso-replay" in line or "failed" in line),
+                    lines[-1] if lines else "")
+        report_progress(progress, f"Pipeline warming failed ({result.returncode}): {said.strip()}", 1, 1)
         return None
-    return line
+    return lines[-1].strip() if lines else ""
 
 
 def _recipe_fields(record):
@@ -260,6 +277,28 @@ def _recipe_key(record):
         if name == "key" and re.fullmatch(r"[a-f0-9]{64}", value.strip()):
             return value.strip()
     return None
+
+
+def _stage_roots(record, staged):
+    """Copy the root signatures a record names beside the staged copy.
+
+    A graphics record can name its root as `../roots/<digest>.bin`, relative to
+    the folder the provider wrote. The replay reads it from the staged folder, so
+    the roots it names have to travel with the records.
+    """
+    for line in (record / "recipe.txt").read_text(encoding="ascii").splitlines():
+        name, _, rest = line.partition(" ")
+        if name != "root":
+            continue
+        source = (record / rest.split()[0]).resolve()
+        # A root inside the record (`root.bin`) is copied with it; one named
+        # `../roots/<digest>.bin` is shared and has to be brought along.
+        if not source.is_file() or source.parent == record.resolve():
+            continue
+        target = staged / "roots" / source.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.is_file():
+            shutil.copyfile(source, target)
 
 
 def _rebuild_graphics(record, target, work, index, xshader, dxc, dxv):
@@ -336,8 +375,17 @@ def _current_translations(directory, work, cache=None, jobs=1):
         """Rebuild one record in place; return which of the three outcomes it was."""
         target = staged / record.name
         shutil.copytree(record, target, dirs_exist_ok=True)
+        _stage_roots(record, staged)
         guest, root = record / "guest.bin", record / "root.bin"
         if not guest.is_file():
+            # A graphics stream holds addresses that the recorder replaced, and
+            # a record written before it did keeps whatever the process that
+            # wrote it had there. Replaying one asks the device to follow a
+            # pointer into another process's memory, so only a marked record is
+            # staged at all.
+            if _recipe_fields(record).get("replayable") != ["1"]:
+                shutil.rmtree(target, ignore_errors=True)
+                return "dropped"
             # A graphics record keeps the title's bytecode per stage once the
             # provider wrote one; older records hold only what the translator
             # emitted, which nothing can rebuild.

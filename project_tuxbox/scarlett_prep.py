@@ -217,7 +217,7 @@ def prepare_scarlett(executable, host):
                 recorded = str(Path(prefix) / GUEST_TEMP / "tuxbox_pipeline_recipes")
         if recorded and Path(recorded).is_dir():
             from .pipeline_prep import warm_recorded_pipelines
-            warmed = warm_recorded_pipelines(host, Path(recorded), progress)
+            warmed = warm_recorded_pipelines(host, Path(recorded), progress, executable)
             if warmed:
                 report_progress(None, f"ProjectScarlett pipelines: {warmed}")
     if unsupported:

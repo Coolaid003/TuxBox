@@ -119,14 +119,15 @@ class RecordedTranslations(unittest.TestCase):
             folder = self.record(Path(temp), recipe="compute\nkey ../../etc/passwd\n")
             self.assertIsNone(prep._recipe_key(folder))
 
-    def test_a_graphics_record_is_kept_but_not_rebuilt(self):
+    def test_a_graphics_record_without_title_bytecode_is_kept_as_recorded(self):
         with TemporaryDirectory() as temp:
             directory = Path(temp) / "records"
             work = Path(temp) / "work"
             directory.mkdir()
             folder = directory / "graphics"
             folder.mkdir()
-            (folder / "recipe.txt").write_text("size 64\nstage VS 8 vs.bin 4\n", encoding="ascii")
+            (folder / "recipe.txt").write_text("replayable 1\nsize 64\nstage VS 8 vs.bin 4\n",
+                                               encoding="ascii")
             (folder / "vs.bin").write_bytes(b"stale")
             staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
             self.assertEqual((rebuilt, reused, kept, dropped), (0, 0, 1, 0))
@@ -206,12 +207,14 @@ class RecordedTranslations(unittest.TestCase):
             names = sorted((staged / name / "cs.bin").read_bytes() for name in ("one", "two", "three", "four"))
             self.assertEqual(names, [str(index).encode("ascii") for index in range(4)])
 
-    def graphics(self, root, name="gfx", title=True, root_file=True):
+    def graphics(self, root, name="gfx", title=True, root_file=True, replayable=True):
         folder = root / name
         folder.mkdir()
         lines = ["size 128", "stage VS 96 vs.bin 4", "stage PS 240 ps.bin 4", "root_at 48 4"]
+        if replayable:
+            lines.insert(0, "replayable 1")
         if title:
-            lines.insert(1, "title 1")
+            lines.insert(1 if not replayable else 2, "title 1")
         lines.append("rooted VS PS")
         (folder / "recipe.txt").write_text("\n".join(lines) + "\n", encoding="ascii")
         (folder / "vs.bin").write_bytes(b"DXBV")
@@ -271,3 +274,75 @@ class RecordedTranslations(unittest.TestCase):
             staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
             self.assertEqual((rebuilt, kept, dropped), (0, 1, 0))
             self.assertEqual((staged / "gfx" / "vs.bin").read_bytes(), b"DXBV")
+
+    def test_a_graphics_record_written_before_the_addresses_were_replaced_is_dropped(self):
+        with TemporaryDirectory() as temp:
+            directory, work = Path(temp) / "records", Path(temp) / "work"
+            directory.mkdir()
+            self.graphics(directory, replayable=False)
+            staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
+            self.assertEqual((rebuilt, kept, dropped), (0, 0, 1))
+            self.assertFalse((staged / "gfx").exists(),
+                             "a stream holding another process's addresses is not replayed")
+
+
+class WarmingTheTitlesCache(unittest.TestCase):
+    """vkd3d-proton names its pipeline cache after the executable, so the replay
+    has to run under the name of the title about to start."""
+
+    def test_the_replay_runs_as_a_copy_named_after_the_title(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            records = root / "records"
+            records.mkdir()
+            (records / "one").mkdir()
+            (records / "one" / "recipe.txt").write_text("compute\n", encoding="ascii")
+            replay = root / "build/d3d12-smoke/d3d12-pso-replay.exe"
+            replay.parent.mkdir(parents=True)
+            replay.write_bytes(b"helper")
+            title = root / "AnythingTheUserRuns.exe"
+            seen = {}
+
+            class Host:
+                env = {"WINEPREFIX": str(root / "prefix")}
+
+                def run(self, executable, arguments, **options):
+                    seen["executable"] = Path(executable)
+                    seen["copied"] = Path(executable).read_bytes()
+                    seen["options"] = options
+                    return SimpleNamespace(returncode=0, stdout=b"d3d12-pso-replay PASS\n")
+
+            with patch.object(prep, "ROOT", root), \
+                 patch("project_tuxbox.host.configure_pipeline_cache"), \
+                 patch.object(prep, "_current_translations", return_value=(records, 0, 0, 0, 0)):
+                receipt = prep.warm_recorded_pipelines(Host(), records, None, title)
+            self.assertEqual(seen["executable"].name, title.name)
+            self.assertNotEqual(seen["executable"], replay, "the helper is not run under its own name")
+            self.assertEqual(seen["copied"], b"helper")
+            self.assertIn("output", seen["options"], "the guest writes to a file, not a pipe")
+            self.assertEqual(receipt, "d3d12-pso-replay PASS")
+
+    def test_without_an_executable_the_helper_keeps_its_own_name(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            records = root / "records"
+            records.mkdir()
+            (records / "one").mkdir()
+            (records / "one" / "recipe.txt").write_text("compute\n", encoding="ascii")
+            replay = root / "build/d3d12-smoke/d3d12-pso-replay.exe"
+            replay.parent.mkdir(parents=True)
+            replay.write_bytes(b"helper")
+            seen = {}
+
+            class Host:
+                env = {"WINEPREFIX": str(root / "prefix")}
+
+                def run(self, executable, arguments, **options):
+                    seen["executable"] = Path(executable)
+                    return SimpleNamespace(returncode=0, stdout=b"d3d12-pso-replay PASS\n")
+
+            with patch.object(prep, "ROOT", root), \
+                 patch("project_tuxbox.host.configure_pipeline_cache"), \
+                 patch.object(prep, "_current_translations", return_value=(records, 0, 0, 0, 0)):
+                prep.warm_recorded_pipelines(Host(), records)
+            self.assertEqual(seen["executable"], replay)

@@ -187,6 +187,10 @@ pub(super) fn capture(
     let written = (|| -> std::io::Result<()> {
         std::fs::write(folder.join("stream.bin"), stream)?;
         let mut recipe = String::new();
+        // A stream holds addresses this recorder replaced; one written before it
+        // did cannot be replayed, because the device would follow whatever the
+        // writing process had at those addresses. Only a marked stream is played.
+        recipe.push_str("replayable 1\n");
         recipe.push_str(&format!("size {size}\n"));
         let title = stages.iter().all(|(index, _, _)| graphics.guest[*index].is_some());
         if title {

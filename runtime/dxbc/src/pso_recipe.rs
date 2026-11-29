@@ -10,6 +10,7 @@
 //! size 1234
 //! stage VS 96 vs.bin 512
 //! stage PS 240 ps.bin 768
+//! replayable 1
 //! title 1
 //! rooted VS PS
 //! root_at 48 128
@@ -17,7 +18,8 @@
 //! so_at 232 48
 //! ```
 //!
-//! `title 1` says the stage files hold the title's own bytecode rather than what
+//! `replayable 1` says the recorder replaced the addresses the stream held, so
+//! the device can follow the ones a replay writes. `title 1` says the stage files hold the title's own bytecode rather than what
 //! the translator emitted, so preparation can translate them again; `rooted`
 //! names the stages the pipeline's root belongs to.
 //!
@@ -66,6 +68,9 @@ pub enum Recipe {
         layout: Option<Rebuilt>,
         /// The stream-output declaration a replay rebuilds.
         stream_output: Option<Rebuilt>,
+        /// Whether the recorder replaced the stream's addresses, which a replay
+        /// must have before it can create the pipeline at all.
+        replayable: bool,
         /// Whether the stage files hold the title's bytecode, not a translation.
         title: bool,
         /// Stages the pipeline's root was translated against.
@@ -158,6 +163,7 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
     let mut root = None;
     let mut layout = None;
     let mut stream_output = None;
+    let mut replayable = false;
     let mut title = false;
     let mut rooted = Vec::new();
     for line in lines {
@@ -177,6 +183,10 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
                 return Err(format!("rebuilt payload at {offset} does not fit a {size}-byte stream"));
             }
             *at = Some(Rebuilt { offset, len });
+            continue;
+        }
+        if field == Some("replayable") {
+            replayable = number(parts.next(), "replayable")? == 1;
             continue;
         }
         if field == Some("title") {
@@ -205,7 +215,7 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
     if stages.is_empty() {
         return Err("graphics recipe without stages".into());
     }
-    Ok(Recipe::Graphics { size: size as u32, stages, root, layout, stream_output, title, rooted })
+    Ok(Recipe::Graphics { size: size as u32, stages, root, layout, stream_output, replayable, title, rooted })
 }
 
 fn number(value: Option<&str>, what: &str) -> Result<u64, String> {

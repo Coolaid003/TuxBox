@@ -3,9 +3,10 @@ use super::{Rebuilt, Recipe, Stage, parse};
 #[test]
 fn a_graphics_recipe_names_each_stage_and_its_offset() {
     let recipe = parse("size 4096\nstage VS 96 vs.bin 512\nstage PS 240 ps.bin 768\n").unwrap();
-    let Recipe::Graphics { size, stages, root, layout, stream_output, title, rooted } = recipe
+    let Recipe::Graphics { size, stages, root, layout, stream_output, replayable, title, rooted } = recipe
     else { panic!("not graphics") };
     assert_eq!((root, layout, stream_output), (None, None, None));
+    assert!(!replayable, "a record without the line holds another process's addresses");
     assert!(!title, "a record without the line holds a translation");
     assert!(rooted.is_empty());
     assert_eq!(size, 4096);

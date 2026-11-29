@@ -224,6 +224,10 @@ void replay_compute(ID3D12Device2* device, const fs::path& directory, const Reci
     const std::vector<unsigned char> shader = read_bytes(directory / recipe.shader_file);
     ComPtr<ID3D12RootSignature> root;
     if (!recipe.root_file.empty()) {
+        if (!present(directory / recipe.root_file)) {
+            ++totals.skipped;
+            return;
+        }
         const std::vector<unsigned char> bytes = read_bytes(directory / recipe.root_file);
         check(device->CreateRootSignature(0, bytes.data(), bytes.size(), IID_PPV_ARGS(&root)), "root");
     }
@@ -265,6 +269,10 @@ void replay_graphics(ID3D12Device2* device, const fs::path& directory, const Rec
         write_field(stream, recipe.stages[i].offset, &bytecode, sizeof(bytecode));
     }
     ComPtr<ID3D12RootSignature> root;
+    if (recipe.has_root_at && !present(directory / "root.bin")) {
+        ++totals.skipped;
+        return;
+    }
     if (recipe.has_root_at) {
         const std::vector<unsigned char> bytes = read_bytes(directory / "root.bin");
         check(device->CreateRootSignature(0, bytes.data(), bytes.size(), IID_PPV_ARGS(&root)), "root");

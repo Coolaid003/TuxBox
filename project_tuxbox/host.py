@@ -496,6 +496,21 @@ def configure_pipeline_cache(env, prefix):
     env["VKD3D_SHADER_CACHE_PATH"] = str(cache)
 
 
+def _kill_tree(process):
+    """Kill a guest and everything it forked, so nothing is left to poison a later run."""
+    import signal
+    for descendant in _descendant_pids(process.pid):
+        try:
+            os.kill(descendant, signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        process.kill()
+    except OSError:
+        pass
+    process.wait()
+
+
 class Host:
     def __init__(self, backend, proton, prefix, offline=False):
         if platform.machine().lower() not in {"amd64", "x86_64"}:
@@ -563,28 +578,38 @@ class Host:
         self.env["UMU_RUNTIME_UPDATE"] = "0"
         self.offline = True
 
-    def run(self, executable, arguments, *, timeout=None, capture=False):
+    def run(self, executable, arguments, *, timeout=None, capture=False, output=None):
+        """Run a guest and return what it printed.
+
+        `capture` reads it through a pipe, which is wrong for a guest that leaves
+        a wineserver behind: the server inherits the pipe and never closes it, so
+        waiting for the end of the output blocks after the guest has exited.
+        `output` is a file instead, which always ends.
+        """
+        if output is not None and capture:
+            raise ValueError("capture and output are alternatives")
+        command = [*self.command, str(executable), *arguments]
+        if output is not None:
+            with open(output, "wb") as sink:
+                process = subprocess.Popen(command, cwd=executable.parent, env=self.env,
+                                           start_new_session=True, stdout=sink, stderr=subprocess.STDOUT)
+                try:
+                    process.wait(timeout=timeout)
+                    return subprocess.CompletedProcess(command, process.returncode, Path(output).read_bytes())
+                except subprocess.TimeoutExpired:
+                    _kill_tree(process)
+                    raise subprocess.TimeoutExpired(command, timeout)
         options = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT} if capture else {}
         # umu-run/proton forks wineserver, winedevice and the guest; “test” the whole
         # tree so a timed-out check cannot leave processes behind that poison later runs.
-        process = subprocess.Popen([*self.command, str(executable), *arguments], cwd=executable.parent,
-                                   env=self.env, start_new_session=True, **options)
+        process = subprocess.Popen(command, cwd=executable.parent, env=self.env,
+                                   start_new_session=True, **options)
         try:
             stdout, _ = process.communicate(timeout=timeout) if options else process.communicate(timeout=timeout)
-            return subprocess.CompletedProcess([*self.command, str(executable), *arguments], process.returncode, stdout)
+            return subprocess.CompletedProcess(command, process.returncode, stdout)
         except subprocess.TimeoutExpired:
-            import signal
-            for descendant in _descendant_pids(process.pid):
-                try:
-                    os.kill(descendant, signal.SIGKILL)
-                except OSError:
-                    pass
-            try:
-                process.kill()
-            except OSError:
-                pass
-            process.wait()
-            raise subprocess.TimeoutExpired([*self.command, str(executable), *arguments], timeout)
+            _kill_tree(process)
+            raise subprocess.TimeoutExpired(command, timeout)
 
     def run_game(self, executable, arguments, log, *, package=None, mangohud=False, profile_pipelines=False):
         env = self.env.copy()
