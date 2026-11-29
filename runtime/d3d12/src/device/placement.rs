@@ -1,6 +1,7 @@
 //! Keep CPU-backed tiled Xbox textures coherent with their desktop images.
 mod addresses;
 mod budget;
+mod check_pool;
 mod descriptors;
 mod digest;
 pub(crate) mod gpu_writes;

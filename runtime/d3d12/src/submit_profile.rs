@@ -189,7 +189,6 @@ impl Tally {
         Self { on: enabled(), ..Self::default() }
     }
 
-    #[cfg(test)]
     pub(crate) fn on() -> Self {
         Self { on: true, ..Self::default() }
     }
@@ -251,6 +250,27 @@ impl Tally {
     pub(crate) fn finish(self) {
         if self.on {
             PROFILE.record_tally(&self);
+        }
+    }
+
+    /// Combines per-worker tallies from one parallel batch step. Wall times take
+    /// the slowest worker while unit and byte counters are summed.
+    pub(crate) fn merge_parallel(&mut self, workers: &[Tally]) {
+        if !self.on {
+            return;
+        }
+        for (i, cell) in self.steps.iter_mut().enumerate() {
+            cell.0 += workers.iter().map(|w| w.steps[i].0).max().unwrap_or(0);
+            for w in workers {
+                cell.1 += w.steps[i].1;
+                cell.2 += w.steps[i].2;
+            }
+        }
+        for (c, cell) in self.counts.iter_mut().enumerate() {
+            for w in workers {
+                cell.0 += w.counts[c].0;
+                cell.1 += w.counts[c].1;
+            }
         }
     }
 }

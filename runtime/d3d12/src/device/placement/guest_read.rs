@@ -18,7 +18,7 @@ use super::digest::{Digest, Hasher};
 use super::{Mip, Texture, gpu_writes, guarded_copy, lock, tracking, upload};
 use crate::submit_profile::{Count, Step, Tally};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use windows::Win32::Foundation::{E_OUTOFMEMORY, ERROR_INVALID_ADDRESS};
 use windows::core::{HRESULT, Result};
 
@@ -237,6 +237,152 @@ impl Texture {
         }
     }
 
+    /// Checks one mip in place against `runs`. Returns `Ok(false)` on a guest page fault.
+    fn check_mip_in_place(
+        self: &Arc<Self>,
+        runs: &GuestRuns,
+        contents: &mut super::Contents,
+        level: usize,
+        mip: &Mip,
+        changes: &mut Vec<upload::Change>,
+        spares: &mut upload::ByteSpares,
+        tally: &mut Tally,
+    ) -> Result<bool> {
+        let address = self.address + mip.source.start;
+        let size = (mip.source.end - mip.source.start) as usize;
+        if !runs.mapped(address, size) {
+            // The title has mapped no page for part of this mip, as it
+            // leaves the large mips of a streamed texture. There is
+            // nothing to read or upload, and XMem marks the texture's
+            // watch when a page arrives, so the check can still settle.
+            tally.note(Count::UnreadUnmapped, 1, size as u64);
+            contents.previous[level] = None;
+            return Ok(true);
+        }
+        let begin = tally.begin();
+        let digest = digest_runs(runs, address, size);
+        tally.add(begin, Step::Digest, 1, size as u64);
+        if let Some(digest) = digest {
+            tally.note(Count::InPlace, 1, size as u64);
+            if contents.previous[level] == Some(digest) {
+                return Ok(true);
+            }
+            let begin = tally.begin();
+            let mut bytes = spares.take(size)?;
+            bytes.resize(size, 0);
+            let copied = copy_runs(runs, address, &mut bytes);
+            tally.add(begin, Step::Read, 1, size as u64);
+            if copied {
+                // The title may have written the mip since it was
+                // digested: keep the digest of what is uploaded.
+                let begin = tally.begin();
+                let digest = Digest::of(&bytes);
+                tally.add(begin, Step::Digest, 1, size as u64);
+                if contents.previous[level] != Some(digest) {
+                    changes.push(upload::Change { texture: self.clone(), level, bytes, digest });
+                }
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Reads and digests mips `start_level..` via the XMem `read_guest` fallback path.
+    fn check_fallback_mips(
+        self: &Arc<Self>,
+        contents: &mut super::Contents,
+        start_level: usize,
+        fallback: Count,
+        changes: &mut Vec<upload::Change>,
+        scratch: &mut Scratch,
+        spares: &mut upload::ByteSpares,
+        tally: &mut Tally,
+    ) -> Result<bool> {
+        let mut all_read = true;
+        for (level, mip) in self.mips.iter().enumerate().skip(start_level) {
+            let size = (mip.source.end - mip.source.start) as usize;
+            tally.note(fallback, 1, size as u64);
+            let begin = tally.begin();
+            let read = self.read_mip(mip, &mut scratch.copy, tally)?;
+            tally.add(begin, Step::Read, 1, if read.is_some() { size as u64 } else { 0 });
+            let Some(bytes) = read else {
+                all_read = false;
+                contents.previous[level] = None;
+                continue;
+            };
+            let begin = tally.begin();
+            let digest = Digest::of(bytes);
+            tally.add(begin, Step::Digest, 1, bytes.len() as u64);
+            if contents.previous[level] != Some(digest) {
+                // Only a changed mip is copied out of the scratch buffer.
+                let mut owned = spares.take(bytes.len())?;
+                owned.extend_from_slice(bytes);
+                changes.push(upload::Change { texture: self.clone(), level, bytes: owned, digest });
+            }
+        }
+        Ok(all_read)
+    }
+
+    /// Resolves and rearms on the calling thread for `CheckPool`.
+    /// Returns `Some(PreparedInPlace)` when mips can be digested in parallel
+    /// without XMem locks, or handles the fallback path inline and returns `None`.
+    pub(super) fn prepare_parallel(
+        self: &Arc<Self>,
+        changes: &mut Vec<upload::Change>,
+        scratch: &mut Scratch,
+        spares: &mut upload::ByteSpares,
+        gpu: u64,
+        tally: &mut Tally,
+    ) -> Result<Option<PreparedInPlace>> {
+        if tally.is_on() {
+            self.note_profile(tally);
+        }
+        let mut check = self.begin_check(gpu, tally);
+        let faulted = lock(&self.contents).faulted;
+        let begin = tally.begin();
+        let span = self.mip_span();
+        let resolved = match span {
+            Some(span) if !faulted && guarded_copy::available() => {
+                Some(backing::guest_runs_mapped(self.address + span.start, (span.end - span.start) as usize))
+            }
+            _ => None,
+        };
+        tally.add(begin, Step::Resolve, u64::from(resolved.is_some()), 0);
+        let fallback = match resolved {
+            Some(Ok(Some(runs))) => {
+                // `PreparedInPlace::drop` takes over responsibility for `self.noted`.
+                check.settled = true;
+                return Ok(Some(PreparedInPlace {
+                    texture: Arc::clone(self),
+                    runs,
+                    settled: AtomicBool::new(false),
+                    fallback_from: AtomicUsize::new(usize::MAX),
+                    had_changes: AtomicBool::new(false),
+                }));
+            }
+            Some(Ok(None)) => Count::NotXmem,
+            Some(Err(_)) => Count::Refused,
+            None => Count::Faulted,
+        };
+        let mut contents = lock(&self.contents);
+        let found = changes.len();
+        let held = self.residency.first() as usize;
+        let all_read = self.check_fallback_mips(
+            &mut contents,
+            held,
+            fallback,
+            changes,
+            scratch,
+            spares,
+            tally,
+        )?;
+        if all_read {
+            contents.faulted = false;
+        }
+        check.settled = all_read && changes.len() == found;
+        Ok(None)
+    }
+
     /// Queues an upload of every mip whose guest bytes differ from the digest
     /// last uploaded or published.
     pub(super) fn changed(
@@ -268,77 +414,138 @@ impl Texture {
             Some(Err(_)) => (None, Count::Refused),
             None => (None, Count::Faulted),
         };
-        let mut all_read = true;
         // Mips without memory are left for the mapping that gives them some.
         // Only single-slice chains leave any out, so the index is the level.
         let held = self.residency.first() as usize;
-        for (level, mip) in self.mips.iter().enumerate().skip(held) {
-            let address = self.address + mip.source.start;
-            let size = (mip.source.end - mip.source.start) as usize;
-            if let Some(runs) = &runs {
-                if !runs.mapped(address, size) {
-                    // The title has mapped no page for part of this mip, as it
-                    // leaves the large mips of a streamed texture. There is
-                    // nothing to read or upload, and XMem marks the texture's
-                    // watch when a page arrives, so the check can still settle.
-                    tally.note(Count::UnreadUnmapped, 1, size as u64);
-                    contents.previous[level] = None;
-                    continue;
+        if let Some(runs) = runs {
+            for (level, mip) in self.mips.iter().enumerate().skip(held) {
+                if !self.check_mip_in_place(
+                    &runs,
+                    &mut contents,
+                    level,
+                    mip,
+                    changes,
+                    spares,
+                    tally,
+                )? {
+                    // A page faulted: read the remaining mips and future checks
+                    // the old way until a full fallback read succeeds.
+                    contents.faulted = true;
+                    let all_read = self.check_fallback_mips(
+                        &mut contents,
+                        level,
+                        fallback,
+                        changes,
+                        scratch,
+                        spares,
+                        tally,
+                    )?;
+                    check.settled = all_read && changes.len() == found;
+                    return Ok(());
                 }
-                let begin = tally.begin();
-                let digest = digest_runs(runs, address, size);
-                tally.add(begin, Step::Digest, 1, size as u64);
-                if let Some(digest) = digest {
-                    tally.note(Count::InPlace, 1, size as u64);
-                    if contents.previous[level] == Some(digest) {
-                        continue;
-                    }
-                    let begin = tally.begin();
-                    let mut bytes = spares.take(size)?;
-                    bytes.resize(size, 0);
-                    let copied = copy_runs(runs, address, &mut bytes);
-                    tally.add(begin, Step::Read, 1, size as u64);
-                    if copied {
-                        // The title may have written the mip since it was
-                        // digested: keep the digest of what is uploaded.
-                        let begin = tally.begin();
-                        let digest = Digest::of(&bytes);
-                        tally.add(begin, Step::Digest, 1, size as u64);
-                        if contents.previous[level] != Some(digest) {
-                            changes.push(upload::Change { texture: self.clone(), level, bytes, digest });
-                        }
-                        continue;
-                    }
-                }
-                // A page faulted: read this texture the old way from now on.
-                contents.faulted = true;
             }
-            tally.note(fallback, 1, size as u64);
-            let begin = tally.begin();
-            let read = self.read_mip(mip, &mut scratch.copy, tally)?;
-            tally.add(begin, Step::Read, 1, if read.is_some() { size as u64 } else { 0 });
-            let Some(bytes) = read else {
-                all_read = false;
-                contents.previous[level] = None;
-                continue;
-            };
-            let begin = tally.begin();
-            let digest = Digest::of(bytes);
-            tally.add(begin, Step::Digest, 1, bytes.len() as u64);
-            if contents.previous[level] != Some(digest) {
-                // Only a changed mip is copied out of the scratch buffer.
-                let mut owned = spares.take(bytes.len())?;
-                owned.extend_from_slice(bytes);
-                changes.push(upload::Change { texture: self.clone(), level, bytes: owned, digest });
-            }
+            check.settled = changes.len() == found;
+            return Ok(());
         }
-        if runs.is_none() && all_read {
+        let all_read = self.check_fallback_mips(
+            &mut contents,
+            held,
+            fallback,
+            changes,
+            scratch,
+            spares,
+            tally,
+        )?;
+        if all_read {
             contents.faulted = false;
         }
         // Only a check that read every mip and found each as it was uploaded
         // lets the watch speak for the texture. One that queued an upload is
         // repeated at the next use, which then finds what was uploaded.
         check.settled = all_read && changes.len() == found;
+        Ok(())
+    }
+}
+
+/// A texture resolved for in-place `CheckPool` checking on worker threads.
+/// Holds an `Arc<Texture>` and its sequential `GuestRuns` hold until Phase 3 drops it.
+pub(super) struct PreparedInPlace {
+    texture: Arc<Texture>,
+    runs: GuestRuns,
+    settled: AtomicBool,
+    fallback_from: AtomicUsize,
+    had_changes: AtomicBool,
+}
+
+impl Drop for PreparedInPlace {
+    fn drop(&mut self) {
+        if !self.settled.load(Ordering::Acquire) {
+            self.texture.noted.store(true, Ordering::Release);
+        }
+    }
+}
+
+impl PreparedInPlace {
+    /// Digests (and copies if changed) all mips of this texture using only the
+    /// pre-resolved `GuestRuns`, without touching XMem locks.
+    pub(super) fn check_in_place(
+        &self,
+        changes: &mut Vec<upload::Change>,
+        spares: &mut upload::ByteSpares,
+        tally: &mut Tally,
+    ) -> Result<()> {
+        let mut contents = lock(&self.texture.contents);
+        let found = changes.len();
+        let held = self.texture.residency.first() as usize;
+        for (level, mip) in self.texture.mips.iter().enumerate().skip(held) {
+            if !self.texture.check_mip_in_place(
+                &self.runs,
+                &mut contents,
+                level,
+                mip,
+                changes,
+                spares,
+                tally,
+            )? {
+                contents.faulted = true;
+                self.had_changes.store(changes.len() > found, Ordering::Release);
+                self.fallback_from.store(level, Ordering::Release);
+                return Ok(());
+            }
+        }
+        if changes.len() == found {
+            self.settled.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// Completes any mip range that faulted during parallel in-place digesting
+    /// via sequential XMem `read_guest` on the calling thread.
+    pub(super) fn finish_fallback(
+        &self,
+        changes: &mut Vec<upload::Change>,
+        scratch: &mut Scratch,
+        spares: &mut upload::ByteSpares,
+        tally: &mut Tally,
+    ) -> Result<()> {
+        let start_level = self.fallback_from.load(Ordering::Acquire);
+        if start_level == usize::MAX {
+            return Ok(());
+        }
+        let mut contents = lock(&self.texture.contents);
+        let found = changes.len();
+        let all_read = self.texture.check_fallback_mips(
+            &mut contents,
+            start_level,
+            Count::Faulted,
+            changes,
+            scratch,
+            spares,
+            tally,
+        )?;
+        if all_read && !self.had_changes.load(Ordering::Acquire) && changes.len() == found {
+            self.settled.store(true, Ordering::Release);
+        }
         Ok(())
     }
 }
