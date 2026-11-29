@@ -168,8 +168,9 @@ fn rejects_invalid_offsets_counts_and_short_versioned_records() {
 }
 
 
-#[test]
-fn stride_table_variant_appends_volatile_srv_and_shifts_container() {
+/// A shader container whose v1.1 root has one table parameter and one static
+/// sampler, and the tag offset of the chunk after RTS0.
+fn one_table_shader() -> (Vec<u8>, usize) {
     // A minimal v1.1 root signature: one table parameter, one static sampler.
     let version = 2u32;
     let params_offset = 24u32;
@@ -218,6 +219,12 @@ fn stride_table_variant_appends_volatile_srv_and_shifts_container() {
     shader[36..40].copy_from_slice(&(second_tag as u32).to_le_bytes());
     let total = shader.len();
     shader[24..28].copy_from_slice(&(total as u32).to_le_bytes());
+    (shader, second_tag)
+}
+
+#[test]
+fn stride_table_variant_appends_volatile_srv_and_shifts_container() {
+    let (shader, second_tag) = one_table_shader();
     let original_size = shader.len();
 
     let variant = stride_table_variant(&shader).expect("variant builds");
@@ -244,4 +251,27 @@ fn stride_table_variant_appends_volatile_srv_and_shifts_container() {
     }
     let second = container.chunks.iter().find(|c| c.fourcc == *b"ACCC").unwrap();
     assert_eq!(second.offset, second_tag + 24 + 8); // tag+8, not tag
+}
+
+#[test]
+fn heap_writes_variant_appends_the_bitmap_uav() {
+    let (shader, _) = one_table_shader();
+    let variant = heap_writes_variant(&shader).expect("variant builds");
+    assert_eq!(variant.len(), shader.len() + 24);
+    let container = crate::Dxbc::parse(&variant).expect("variant parses");
+    let chunk = container.chunk(b"RTS0").expect("RTS0 survives");
+    let root = parse_rts0(&variant[chunk.offset..chunk.offset + chunk.size]).expect("RTS0 parses");
+    assert_eq!(root.params.len(), 2);
+    match &root.params[1].kind {
+        RootParamKind::Descriptor { kind, register, space } => {
+            assert_eq!((*kind, *register, *space), (4, crate::heap_writes::REGISTER, crate::heap_writes::SPACE));
+        }
+        other => panic!("last param is a descriptor, got {other:?}"),
+    }
+    // The stride variant still appends its SRV at t1.
+    let strided = stride_table_variant(&shader).expect("stride variant builds");
+    let container = crate::Dxbc::parse(&strided).unwrap();
+    let chunk = container.chunk(b"RTS0").unwrap();
+    let root = parse_rts0(&strided[chunk.offset..chunk.offset + chunk.size]).unwrap();
+    assert!(matches!(root.params[1].kind, RootParamKind::Descriptor { kind: 3, register: 1, space: 32766 }));
 }

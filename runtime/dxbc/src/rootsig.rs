@@ -226,6 +226,19 @@ mod tests;
 ///
 /// Returns `None` for a container without a parseable embedded RTS0 chunk.
 pub fn stride_table_variant(shader: &[u8]) -> Option<Vec<u8>> {
+    appended_descriptor_variant(shader, 3, 1, 32766)
+}
+
+/// Append the heap write bitmap (a volatile root UAV at `u0, space32766`; see
+/// `heap_writes`) to a shader's embedded root signature, as
+/// [`stride_table_variant`] appends the stride table.
+pub fn heap_writes_variant(shader: &[u8]) -> Option<Vec<u8>> {
+    appended_descriptor_variant(shader, 4, crate::heap_writes::REGISTER, crate::heap_writes::SPACE)
+}
+
+/// The shader with a volatile root descriptor of parameter type `tag` (3 SRV,
+/// 4 UAV) at `register` and `space` appended to its embedded root.
+fn appended_descriptor_variant(shader: &[u8], tag: u32, register: u32, space: u32) -> Option<Vec<u8>> {
     fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
         Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
     }
@@ -306,8 +319,8 @@ pub fn stride_table_variant(shader: &[u8]) -> Option<Vec<u8>> {
         new_body.extend_from_slice(&visibility.to_le_bytes());
         new_body.extend_from_slice(&offset.checked_add(12)?.to_le_bytes());
     }
-    // The stride parameter: a volatile root SRV at t1, space 32766.
-    new_body.extend_from_slice(&3u32.to_le_bytes());
+    // The appended parameter's header.
+    new_body.extend_from_slice(&tag.to_le_bytes());
     new_body.extend_from_slice(&0u32.to_le_bytes());
     new_body.extend_from_slice(&(stride_offset as u32).to_le_bytes());
     // The body region, unchanged.
@@ -318,9 +331,9 @@ pub fn stride_table_variant(shader: &[u8]) -> Option<Vec<u8>> {
         let shifted = (*ranges_offset as u32).saturating_add(12);
         new_body[at..at + 4].copy_from_slice(&shifted.to_le_bytes());
     }
-    // The stride table itself: a volatile root SRV at t1, space 32766.
-    new_body.extend_from_slice(&1u32.to_le_bytes());
-    new_body.extend_from_slice(&32766u32.to_le_bytes());
+    // Its descriptor: register, space and, in v1.1, DATA_VOLATILE.
+    new_body.extend_from_slice(&register.to_le_bytes());
+    new_body.extend_from_slice(&space.to_le_bytes());
     if version == 2 {
         new_body.extend_from_slice(&2u32.to_le_bytes());
     }
