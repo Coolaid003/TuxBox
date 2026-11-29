@@ -46,21 +46,26 @@ s_cselect_b32 s49, 0, 2.0
 v_add_f32 v21, s49, v21
 s_cmp_eq_u32 s20, 0"""
 
-# No lane votes to skip the block that sets s46 to the wave's first lane, so
-# no lane may keep the -1 from before it. The value is used after two more
-# exchanges, with `live` chained vector values held across them. A wrong one
-# moves the triangle off the grid. The products keep the values from being
-# cheap to make again.
+# One branch skips a block with a lane exchange inside, as a division by a wave
+# value does. No lane takes it, so every lane must have 6 in s46 and its index
+# modulo 6 in v53. Lanes 0 to 2 are the triangle, which a wrong value moves off
+# the grid. `live` chained vector values are held across the exchanges.
 def skipped(live):
-    first, last = 100, 99 + live
-    hold = [f"v_mad_u32_u24 v{n}, v{n - 1 if n > first else 1}, v1, {n - 64}" for n in range(first, last + 1)]
-    use = [f"v_xor_b32 v99, v99, v{n}" for n in range(first, last + 1)]
+    first = 100
+    hold = [f"v_mad_u32_u24 v{n}, v{n - 1 if n > first else 1}, v1, {n - 64}" for n in range(first, first + live)]
+    use = [f"v_xor_b32 v99, v99, v{n}" for n in range(first, first + live)]
+    correct = ["v_cmp_le_u32 vcc, s46, v53", "v_subrev_nc_u32 v55, s46, v53", "v_cndmask_b32 v53, v53, v55, vcc"]
     return "\n".join(["s_mov_b32 s46, -1", "v_mov_b32 v99, v1", *hold,
-        "v_cmp_lt_u32 vcc, 0x3ff, v1", "s_cbranch_vccnz 1", "v_readfirstlane_b32 s46, v1",
-        "v_readfirstlane_b32 s47, v21", "v_readfirstlane_b32 s48, v22",
-        "v_cmp_lt_u32 vcc, 0x3ff, v1", "s_cbranch_vccnz 2", "s_lshl_b32 s47, s1, 6", "s_sub_u32 s46, s46, s47",
-        *use, "v_and_b32 v99, 0, v99", "s_cmp_eq_u32 s46, 0", "s_cselect_b32 s49, 0, 2.0",
-        "v_add_f32 v21, s49, v21", "v_add_f32 v21, v99, v21", "s_cmp_eq_u32 s20, 0"])
+        "v_cmp_lt_u32 vcc, 0x3ff, v1", "s_cbranch_vccnz 23",
+        "s_add_u32 s46, s10, 6", "v_cvt_f32_u32 v50, s46", "v_rcp_iflag_f32 v50, v50",
+        "v_mul_f32 v50, 0x4f7ffffe, v50", "v_cvt_u32_f32 v50, v50", "v_readfirstlane_b32 s47, v50",
+        "s_sub_u32 s48, 0, s46", "s_mul_i32 s48, s48, s47", "s_mul_hi_u32 s48, s47, s48", "s_add_u32 s47, s47, s48",
+        "v_mul_hi_u32 v51, v1, s47", "v_mul_lo_u32 v52, v51, s46", "v_sub_nc_u32 v53, v1, v52",
+        *correct, *correct, "s_branch 2", "s_mov_b32 s46, 0", "v_mov_b32 v53, -1",
+        "v_readfirstlane_b32 s47, v22", "v_mov_b32 v58, s46", "v_cmp_ne_u32 vcc, 6, v58",
+        "v_cndmask_b32_e64 v57, 0, 2.0, vcc", "v_add_f32 v21, v57, v21", "v_cmp_ne_u32 vcc, v53, v1",
+        "v_cndmask_b32_e64 v57, 0, 2.0, vcc", "v_add_f32 v21, v57, v21",
+        *use, "v_and_b32 v99, 0, v99", "v_add_f32 v21, v99, v21", "s_cmp_eq_u32 s20, 0"])
 
 
 def program(count, swizzle=False, bad_index=False, half=False, loop=False, lds=False, own=False, skip=None):
