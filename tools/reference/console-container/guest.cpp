@@ -144,16 +144,22 @@ int main(int argc, char **argv) {
             }
             char stage[64] = {0};
             IDxcBlobUtf8 *name = nullptr;
-            if (SUCCEEDED(shader->GetStageName(&name)) && name) {
+            HRESULT stage_result = shader->GetStageName(&name);
+            if (SUCCEEDED(stage_result) && name) {
                 const size_t length = name->GetBufferSize();
                 if (length > 0 && length < sizeof(stage)) {
                     std::memcpy(stage, name->GetBufferPointer(), length);
                 }
                 name->Release();
+            } else {
+                emit("error %s shader %u stage name %08lx\n", label, shader_index,
+                     static_cast<unsigned long>(stage_result));
+                status = 1;
             }
             size_t code_bytes = 0;
             IDxcBlob *result = nullptr;
-            if (SUCCEEDED(shader->GetCode(&result)) && result) {
+            HRESULT code_result = shader->GetCode(&result);
+            if (SUCCEEDED(code_result) && result) {
                 code_bytes = result->GetBufferSize();
                 const std::string path = directory + "\\" + label + "." + std::to_string(shader_index) + ".code";
                 if (!write_file(path.c_str(), result->GetBufferPointer(), code_bytes)) {
@@ -161,6 +167,10 @@ int main(int argc, char **argv) {
                     status = 1;
                 }
                 result->Release();
+            } else {
+                emit("error %s shader %u code %08lx\n", label, shader_index,
+                     static_cast<unsigned long>(code_result));
+                status = 1;
             }
             emit("shader %u stage %s code_bytes %zu\n", shader_index, stage, code_bytes);
             shader->Release();

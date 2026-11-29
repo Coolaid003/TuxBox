@@ -2,9 +2,11 @@
 //!
 //! `fixtures/console-container` holds two containers a reference compiler built
 //! from the `.hlsl` files beside them, the code its container and hardware shader
-//! interfaces reported for each, and `expected.txt`: the shader count, stage name
-//! and stage number of every recorded shader. `tools/check_console_container.py`
-//! regenerates them against a locally supplied installation.
+//! interfaces reported for each, and `expected.txt`: the shader count and stage
+//! name the reference reports, with the stage number this reader derives from the
+//! container's DXIL part and the tool checked against that name.
+//! `tools/check_console_container.py` regenerates them against a locally supplied
+//! installation.
 //!
 //! The reader must find what the producer of these bytes found, not only what we
 //! assume a container holds, so this test compares the program count, the stage
@@ -93,13 +95,24 @@ fn reads_the_recorded_console_containers() {
             assert_eq!(code.len(), shader.code_bytes, "{}: code length", container.name);
             assert_eq!(code.len() % CODE_BLOCK_BYTES, 0, "{}: code is a whole number of blocks",
                        container.name);
-            assert!(decoded.isa.len() <= code.len(),
-                    "{} shader {}: reader found {} instruction bytes in {} reported", container.name,
-                    shader.index, decoded.isa.len(), code.len());
+            // The reported code is the container's instruction region followed by
+            // padding, so the region has to end exactly where the padding starts.
+            // A trailing end-of-program word the decoder failed to strip, or one it
+            // stripped from the program, then shows up as a non-padding dword.
+            assert!(decoded.isa.len() <= decoded.isa_data.len(),
+                    "{} shader {}: {} instruction bytes in a {} byte region", container.name,
+                    shader.index, decoded.isa.len(), decoded.isa_data.len());
+            assert!(decoded.isa_data.len() < code.len(),
+                    "{} shader {}: the extracted region is {} of the {} reported code bytes, so it \
+                     did not stop where the reference's padding starts",
+                    container.name, shader.index, decoded.isa_data.len(), code.len());
             assert_eq!(&code[..decoded.isa.len()], decoded.isa.as_slice(),
                        "{} shader {}: instruction bytes differ from the recorded code",
                        container.name, shader.index);
-            for word in code[decoded.isa.len()..].as_chunks::<4>().0 {
+            assert_eq!(&code[..decoded.isa_data.len()], decoded.isa_data.as_slice(),
+                       "{} shader {}: instruction region differs from the recorded code",
+                       container.name, shader.index);
+            for word in code[decoded.isa_data.len()..].as_chunks::<4>().0 {
                 assert_eq!(*word, CODE_PADDING, "{} shader {}: code is padded with one dword",
                            container.name, shader.index);
             }

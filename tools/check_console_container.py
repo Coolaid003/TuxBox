@@ -6,7 +6,8 @@ declares the console container interfaces. This tool builds the shaders in
 fixtures/console-container with that compiler, reads each container through the
 declared interfaces, and compares the shader count, stage name and hardware code
 with the values recorded beside the containers. Without XGDK_ROOT it reports
-that it skipped, so no reference is needed to build or test this project.
+that it skipped, so no reference is needed to build or test this project; a
+XGDK_ROOT that is not a directory is an error, not a skip.
 
 The interfaces used, as the installed header declares them:
 
@@ -17,8 +18,10 @@ The interfaces used, as the installed header declares them:
 
 Only the documented DirectX container layout is read on this side: a DXBC
 header, its part directory, and the first word of the DXIL part, whose high half
-is the stage number. The hardware shader's code is compared with the container's
-own program by the runtime/dxbc tests, which read the same fixture on every run.
+is the stage number. That number is ours, not the reference's, so it is checked
+against the stage name the reference gives the same program. The hardware
+shader's code is compared with the container's own program by the runtime/dxbc
+tests, which read the same fixture on every run.
 
 Regenerate the fixture after a reference update:
 
@@ -54,12 +57,14 @@ CODE_PADDING_BYTES = 256
 
 
 def reference():
-    """The installation named by XGDK_ROOT, or None."""
+    """The installation named by XGDK_ROOT, or None and why there is none to use."""
     root = os.environ.get("XGDK_ROOT")
     if not root:
-        return None
+        return None, None
     path = Path(root).expanduser()
-    return path if path.is_dir() else None
+    if not path.is_dir():
+        return None, f"XGDK_ROOT is not a directory: {root}"
+    return path, None
 
 
 def installed(path):
@@ -88,7 +93,6 @@ def stage_number(container):
             version, = struct.unpack_from("<I", payload, 0)
             return version >> 16, payload
     raise ValueError("container has no DXIL part")
-
 
 def read_report(text):
     """The abi lines and one entry per container and shader the guest printed."""
@@ -145,8 +149,10 @@ def recorded(text):
 
 def read_reference(host, tools, compiler, header, work):
     """Compile the fixture shaders and read them back through the interfaces."""
-    # A previous attempt's report must not be mistaken for this one's.
-    (work / "report.txt").unlink(missing_ok=True)
+    # Nothing from an earlier attempt may stand in for this one's answers.
+    stale = [*(work / f"{name}.dxbc" for name in SOURCES), *work.glob("*.code"), work / "report.txt"]
+    for path in stale:
+        path.unlink(missing_ok=True)
     for name, (profile, _, _) in SOURCES.items():
         target = work / f"{name}.dxbc"
         log = work / f"{name}.log"
@@ -157,8 +163,10 @@ def read_reference(host, tools, compiler, header, work):
         if run.returncode or not target.is_file():
             raise RuntimeError(f"could not compile {name}.hlsl ({run.returncode}):\n"
                                f"{log.read_text(errors='replace')[-2000:]}")
-    # The reader runs beside the compiler's DLLs, which it loads by name.
+    # The reader runs beside the compiler's DLLs, which it loads by name. Another
+    # attempt may have left this directory behind, so start it empty.
     stage = work / "reader"
+    shutil.rmtree(stage, ignore_errors=True)
     stage.mkdir()
     for name in ("dxcompiler_xs.dll", "newbe_xs.dll"):
         if (compiler / name).is_file():
@@ -199,6 +207,32 @@ def check_against_sources(containers):
                                  f"expected {kind} for {stage_name}")
 
 
+def code_problems(name, entry, code):
+    """Why a reported program's code is not a whole number of padded blocks."""
+    if not code:
+        return [f"{name} shader {entry['index']}: the reference reported no code"]
+    if len(code) % CODE_PADDING_BYTES:
+        return [f"{name} shader {entry['index']}: {len(code)} code bytes are not a multiple "
+                f"of {CODE_PADDING_BYTES}"]
+    return []
+
+
+def field_differences(containers, recorded_containers):
+    """Every recorded field of the reference's answer that this run disagrees with."""
+    differences = []
+    for name in SOURCES:
+        facts, saved = containers[name], recorded_containers.get(name, {})
+        if facts["shaders"] != saved.get("shaders"):
+            differences.append(f"{name}: {saved.get('shaders')} shaders recorded, "
+                               f"{facts['shaders']} read")
+        for entry, prior in zip(facts["shaders_list"], saved.get("shaders_list", [])):
+            for field in ("index", "stage", "kind", "code_bytes"):
+                if entry[field] != prior.get(field):
+                    differences.append(f"{name} shader {entry['index']}: {field} "
+                                       f"{prior.get(field)} recorded, {entry[field]} read")
+    return differences
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -208,14 +242,17 @@ def main(argv=None):
     parser.add_argument("--prefix", type=Path, help="Wine prefix the reference runs in")
     args = parser.parse_args(argv)
 
-    root = reference()
+    root, problem = reference()
     if root is None:
+        if problem:
+            print(f"error {problem}", file=sys.stderr)
+            return 1
         print("skipped: set XGDK_ROOT to a local console reference", file=sys.stderr)
         return 0
     header, compilers = installed(root)
     if header is None or not compilers:
-        missing = " and ".join(name for name, found in (("the interface header", header),
-                                                       ("a compiler", compilers)) if not found)
+        missing = " or ".join(name for name, found in (("interface header", header),
+                                                       ("compiler", compilers)) if not found)
         print(f"skipped: XGDK_ROOT has no {missing}", file=sys.stderr)
         return 0
 
@@ -233,7 +270,9 @@ def main(argv=None):
                 abi, containers = read_reference(host, tools, compiler, header, work)
                 break
             except (RuntimeError, ValueError, OSError) as failure:
-                error = failure
+                # Report the first failure, which names the reason the rest will not help.
+                if error is None:
+                    error = failure
         if not containers:
             raise RuntimeError(f"no installed compiler could read the shaders: {error}")
 
@@ -244,6 +283,16 @@ def main(argv=None):
             for entry in containers[name]["shaders_list"]:
                 entry["kind"] = kind
         check_against_sources(containers)
+
+        # A reported program is only usable whole: refusing here keeps an
+        # unpadded or empty answer out of the recording and out of a pass.
+        problems = []
+        for name in SOURCES:
+            for entry in containers[name]["shaders_list"]:
+                code = work / f"{name}.{entry['index']}.code"
+                problems += code_problems(name, entry, code.read_bytes() if code.is_file() else b"")
+        if problems and args.update:
+            raise RuntimeError("refusing to record the reference's answer:\n" + "\n".join(problems))
 
         if args.update:
             FIXTURE.mkdir(parents=True, exist_ok=True)
@@ -257,19 +306,11 @@ def main(argv=None):
         else:
             recorded_abi, recorded_containers = recorded((FIXTURE / "expected.txt").read_text())
 
-        differences = []
+        differences = problems + field_differences(containers, recorded_containers)
         if abi != recorded_abi:
             differences.append(f"interface layout: {recorded_abi} recorded, {abi} read")
         for name in SOURCES:
-            facts, saved = containers[name], recorded_containers.get(name, {})
-            if facts["shaders"] != saved.get("shaders"):
-                differences.append(f"{name}: {saved.get('shaders')} shaders recorded, "
-                                   f"{facts['shaders']} read")
-            for entry, prior in zip(facts["shaders_list"], saved.get("shaders_list", [])):
-                for field in ("index", "stage", "kind", "code_bytes"):
-                    if entry[field] != prior.get(field):
-                        differences.append(f"{name} shader {entry['index']}: {field} "
-                                           f"{prior.get(field)} recorded, {entry[field]} read")
+            facts = containers[name]
             container = (work / f"{name}.dxbc").read_bytes()
             if not args.update and container != (FIXTURE / f"{name}.dxbc").read_bytes():
                 differences.append(f"{name}: the reference now produces other container bytes "
@@ -280,9 +321,6 @@ def main(argv=None):
                 if not args.update and code.read_bytes() != saved_code.read_bytes():
                     differences.append(f"{name} shader {entry['index']}: other hardware code "
                                        f"({digest(code)})")
-                if len(code.read_bytes()) % CODE_PADDING_BYTES:
-                    differences.append(f"{name} shader {entry['index']}: {len(code.read_bytes())} "
-                                       "code bytes are not a multiple of 256")
 
         result = {"host": host.version, "abi": abi,
                   "containers": {name: {"shaders": facts["shaders"],
