@@ -253,6 +253,9 @@ fn check_chunk_reuses_cached_runs_and_retries_active_mapping_state() {
     assert_eq!(initial.len(), count);
     assert_eq!(ACCESS_CALLS.load(Ordering::Acquire), count);
     assert_eq!(RELEASE_CALLS.load(Ordering::Acquire), count);
+    for change in &initial {
+        super::super::lock(&change.texture.contents).previous[change.level] = Some(change.digest);
+    }
 
     let cached = check_chunk(&textures, 0, &mut tally, &mut scratch, &mut spares).unwrap();
     assert_eq!(cached.len(), 0);
@@ -263,6 +266,9 @@ fn check_chunk_reuses_cached_runs_and_retries_active_mapping_state() {
     let changed = check_chunk(&textures, 0, &mut tally, &mut scratch, &mut spares).unwrap();
     assert_eq!(changed.len(), 1);
     assert_eq!(ACCESS_CALLS.load(Ordering::Acquire), count, "mutation found on cached workers without XMem");
+    for change in &changed {
+        super::super::lock(&change.texture.contents).previous[change.level] = Some(change.digest);
+    }
 
     TEST_STATE.store(1, Ordering::Release);
     let retried = check_chunk(&textures, 0, &mut tally, &mut scratch, &mut spares).unwrap();

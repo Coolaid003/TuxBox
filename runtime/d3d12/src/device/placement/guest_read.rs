@@ -81,6 +81,7 @@ fn unread_count(unread: Unread) -> Count {
 struct Check<'a> {
     noted: &'a std::sync::atomic::AtomicBool,
     settled: bool,
+    watch_written: bool,
 }
 
 impl Drop for Check<'_> {
@@ -138,9 +139,12 @@ impl Texture {
     fn begin_check(&self, gpu: u64, tally: &mut Tally) -> Check<'_> {
         let noted = self.noted.swap(false, Ordering::AcqRel);
         self.gpu_seen.store(gpu, Ordering::Release);
+        let mut watch_written = false;
         if let Some(Some(watch)) = self.watch.get() {
             let held = watch.state() == tracking::State::Held;
-            let count = match watch.rearm() {
+            let (reason, written) = watch.rearm();
+            watch_written = written;
+            let count = match reason {
                 0 | tracking::HELD_WATCHED if noted => Count::Noted,
                 // Still held and the CPU side was quiet, so the GPU wrote it.
                 tracking::HELD_WATCHED if held => Count::GpuWritten,
@@ -158,7 +162,7 @@ impl Texture {
                 tally.note(count, 1, self.mip_bytes());
             }
         }
-        Check { noted: &self.noted, settled: false }
+        Check { noted: &self.noted, settled: false, watch_written }
     }
 
     /// Logs, for the first few allocations, where a texture lies that XMem
@@ -299,15 +303,17 @@ impl Texture {
                 unmapped.push(level);
                 continue;
             }
-            let digest = digest_runs(runs, address, size);
-            digest_batch.record(size as u64);
-            let Some(digest) = digest else {
-                digest_batch.flush(tally);
-                return Ok(Some(level));
-            };
-            tally.note(hit_count, 1, size as u64);
-            if previous[level] == Some(digest) {
-                continue;
+            if let Some(prev) = previous[level] {
+                let digest = digest_runs(runs, address, size);
+                digest_batch.record(size as u64);
+                let Some(digest) = digest else {
+                    digest_batch.flush(tally);
+                    return Ok(Some(level));
+                };
+                tally.note(hit_count, 1, size as u64);
+                if prev == digest {
+                    continue;
+                }
             }
             digest_batch.flush(tally);
             let begin = tally.begin();
@@ -317,6 +323,9 @@ impl Texture {
             tally.add(begin, Step::Read, 1, size as u64);
             if !copied {
                 return Ok(Some(level));
+            }
+            if previous[level].is_none() {
+                tally.note(hit_count, 1, size as u64);
             }
             // The title may have written the mip since it was digested:
             // keep the digest of what is uploaded.
@@ -455,12 +464,14 @@ impl Texture {
         {
             let begin = tally.begin();
             let mut check = self.begin_check(gpu, tally);
-            let still_cacheable = self.watch_cacheable();
+            let still_cacheable = !check.watch_written && self.watch_cacheable();
             tally.add(begin, Step::Resolve, 1, 0);
             if still_cacheable {
                 check.settled = true;
                 return Ok(Some(PreparedInPlace::cached(Arc::clone(self), state)));
             }
+            // Falling through to the uncached path runs a fresh `begin_check`.
+            check.settled = true;
         }
         if in_place_ok
             && let Some(state) = mapping_state
@@ -563,7 +574,8 @@ impl Texture {
         if allow_cache
             && in_place_ok
             && let Some(state) = mapping_state
-            && (self.cached_xmem.load(Ordering::Acquire) || self.cached_not_xmem.load(Ordering::Acquire))
+            && ((self.cached_xmem.load(Ordering::Acquire) && self.watch_cacheable())
+                || self.cached_not_xmem.load(Ordering::Acquire))
         {
             let s1 = state.load(Ordering::Acquire);
             if (s1 & MAPPING_ACTIVE_MASK) == 0 {
@@ -575,7 +587,7 @@ impl Texture {
                     if cached.not_xmem {
                         cached.mapping_state == s1
                     } else {
-                        self.watch_cacheable()
+                        !check.watch_written && self.watch_cacheable()
                     }
                 } else {
                     false
