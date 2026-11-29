@@ -90,6 +90,9 @@ impl<'a> Emitter<'a> {
         for &(view, sgpr) in &self.heap_locals {
             let _ = writeln!(out, "    {} {};", view.hlsl(), view.local(sgpr));
         }
+        for sgpr in &self.heap_slot_regs {
+            let _ = writeln!(out, "    uint tb_gslot_{sgpr} = 0xffffffffu;");
+        }
         out
     }
 

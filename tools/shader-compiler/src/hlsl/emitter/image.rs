@@ -139,7 +139,14 @@ impl<'a> Emitter<'a> {
                 _ => format!("uint4({})", comp.join(", ")),
             };
             let tex = self.bind_heap(view, src);
-            self.line(&format!("if (exec_lo & 1u) {tex}[{coord_expr}] = {value};"));
+            if self.heap_writes {
+                // A register no descriptor load named keeps the unknown slot.
+                self.heap_slot_regs.insert(src);
+                self.heap_writes_used = true;
+                self.line(&format!("if (exec_lo & 1u) {{ {tex}[{coord_expr}] = {value}; tb_note_heap_write(tb_gslot_{src}); }}"));
+            } else {
+                self.line(&format!("if (exec_lo & 1u) {tex}[{coord_expr}] = {value};"));
+            }
             return Ok(());
         }
         if let Some((src, dim)) = heap_load {

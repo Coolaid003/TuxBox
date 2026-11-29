@@ -73,6 +73,9 @@ mod cpu_oracle;
 #[path = "tests/hlsl/heap_resinfo.rs"]
 mod heap_resinfo;
 #[cfg(test)]
+#[path = "tests/hlsl/heap_writes.rs"]
+mod heap_writes;
+#[cfg(test)]
 #[path = "tests/hlsl/descriptor_waterfall.rs"]
 mod descriptor_waterfall;
 #[cfg(test)]
@@ -321,6 +324,13 @@ struct Emitter<'a> {
     heap_strides: bool,
     /// A heap descriptor load filled word 1 from that table.
     heap_strides_used: bool,
+    /// The root carries the runtime's heap write bitmap (root UAV u0, space32766;
+    /// see `tuxbox_dxbc::heap_writes`): a heap image store sets its guest slot's bit.
+    heap_writes: bool,
+    /// Registers that receive a heap descriptor's guest slot in `tb_gslot_N`, and
+    /// whether a store noted one in the bitmap.
+    heap_slot_regs: BTreeSet<u16>,
+    heap_writes_used: bool,
     /// Compute sampler heap base SGPR (FSSM user-data class 6).
     sampler_heap_base: Option<u8>,
     /// Sampler slots read from that heap: bound from SamplerDescriptorHeap in main.
