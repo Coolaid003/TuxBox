@@ -431,6 +431,8 @@ pub(crate) fn watch(kind: &str, start: u64, len: u64, detail: impl FnOnce() -> S
     log_once(&Once::new(), || line);
 }
 
+pub(crate) mod compaction;
+
 /// With `TUXBOX_TRACE_PRESENT`, count GPU writes aimed at display resources
 /// (created with ALLOW_DISPLAY) so a black presented image can be attributed.
 pub(crate) mod frame_breakdown;

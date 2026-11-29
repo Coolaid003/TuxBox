@@ -160,6 +160,13 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
     // Their label writes, which hold the other queues' waits on those labels
     // until this batch has run. A batch that is rejected writes none.
     let label_writes = std::cell::RefCell::new(Vec::new());
+    let timing_enabled = crate::gpu_timing::enabled();
+    let timestamp_frequency = if timing_enabled {
+        unsafe { queue.native.GetTimestampFrequency() }.unwrap_or(0)
+    } else {
+        0
+    };
+    let timing = std::cell::RefCell::new(Vec::<crate::gpu_timing::Batch>::new());
     let result = translate_batch(
         guest,
         (
@@ -236,6 +243,15 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
             fed_views.borrow_mut().extend(state.fed_heaps.iter().cloned());
             heap_write_uses.borrow_mut().extend(super::heap_writes::HeapWrites::submitted(&state.heap_writes));
             trace_samples.borrow_mut().extend(state.trace_samples.iter().cloned());
+            if let Some(batch) = state
+                .gpu_timer
+                .as_ref()
+                .and_then(|timer| timer.batch(timestamp_frequency))
+            {
+                let mut timing = timing.borrow_mut();
+                timing.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
+                timing.push(batch);
+            }
             if state.native() != &list.native {
                 tails.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
                 tails.push(state.native().clone());
@@ -287,6 +303,7 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                         let retire =
                             if !pending.is_empty() { Some(queue.state.retire_fence(&queue.native)?) } else { None };
                         time(kind, Stage::Host, || memory_wait::submit(queue, host, splits, pending_waits))?;
+                        let mut completed_fence: Option<(ID3D12Fence, u64)> = None;
                         if let Some(rf) = retire {
                             let val = rf.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
                             let val = if val == u64::MAX { 1 } else { val };
@@ -296,6 +313,7 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                                 pending.disarm();
                                 return Err(error);
                             }
+                            completed_fence = Some((rf.fence.clone(), val));
                             time(kind, Stage::Commit, || {
                                 pending.commit(device::descriptor_paging::RetireFence::Native(rf.fence.clone()), val)
                             });
@@ -306,17 +324,20 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                             format!("batch of {count} lists, with labels:{}", batch.borrow()),
                             None,
                         );
+                        let mut signal_batch_fence = || -> windows::core::Result<(ID3D12Fence, u64)> {
+                            if let Some(pair) = progress.as_ref().or(completed_fence.as_ref()) {
+                                return Ok(pair.clone());
+                            }
+                            let rf = queue.state.retire_fence(&queue.native)?;
+                            let val = rf.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+                            let val = if val == u64::MAX { 1 } else { val };
+                            queue.native.Signal(&rf.fence, val)?;
+                            let pair = (rf.fence.clone(), val);
+                            completed_fence = Some(pair.clone());
+                            Ok(pair)
+                        };
                         if !batch_writes.is_empty() {
-                            let (fence, value) = match progress {
-                                Some(progress) => progress,
-                                None => {
-                                    let rf = queue.state.retire_fence(&queue.native)?;
-                                    let val = rf.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-                                    let val = if val == u64::MAX { 1 } else { val };
-                                    queue.native.Signal(&rf.fence, val)?;
-                                    (rf.fence.clone(), val)
-                                }
-                            };
+                            let (fence, value) = signal_batch_fence()?;
                             let recorded = batch_writes.recorded();
                             placement::gpu_writes::submitted(
                                 recorded.named,
@@ -327,6 +348,15 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                             );
                             memory_wait::label_writes_submitted(label_writes.take(), &queue.native, &fence, value);
                             memory_wait::record_in_flight_writes(device_key, fence, value, batch_writes);
+                        }
+                        if timing_enabled {
+                            let batches = std::mem::take(&mut *timing.borrow_mut());
+                            if batches.is_empty() {
+                                crate::gpu_timing::reap();
+                            } else {
+                                let (fence, value) = signal_batch_fence()?;
+                                crate::gpu_timing::submit(fence, value, batches);
+                            }
                         }
                         if !trace_samples.borrow().is_empty() {
                             let mut device: Option<ID3D12Device> = None;

@@ -27,6 +27,7 @@ pub(super) unsafe extern "system" fn pipeline(list: &List, object: *mut c_void) 
     state.bindings.pipeline = Some(super::compute_bindings::Pipeline::Ray(native.clone()));
     state.bindings.draw_trace = None;
     state.bindings.null_usage = None;
+    state.bindings.trace_name = None;
     state.bindings.skip_draws = false;
     // SAFETY: `native` is a live state object this list keeps in its bindings, and `host` is open.
     unsafe {
@@ -80,6 +81,7 @@ pub(super) unsafe extern "system" fn dispatch(list: &List, desc: *const D3D12_DI
             desc.Width, desc.Height, desc.Depth, desc.RayGenerationShaderRecord.StartAddress
         ))
     });
+    let timed = state.timer_begin();
     crate::diagnostics::gpu_trace::around(
         &host,
         host.as_raw().addr(),
@@ -89,4 +91,5 @@ pub(super) unsafe extern "system" fn dispatch(list: &List, desc: *const D3D12_DI
         // open.
         || unsafe { host.DispatchRays(desc) },
     );
+    state.timer_end(timed);
 }
