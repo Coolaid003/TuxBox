@@ -452,7 +452,7 @@ class ConsoleConstantBuffers(unittest.TestCase):
                 console_cbv_layer({})
         for raised in (missing, outdated):
             self.assertIn("build_frosty_cbv_layer.sh", str(raised.exception))
-            self.assertIn("run-build.sh", str(raised.exception))
+            self.assertIn("python build.py all", str(raised.exception))
 
 
 class PipelineCache(unittest.TestCase):

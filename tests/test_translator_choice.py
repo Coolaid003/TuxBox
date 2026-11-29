@@ -31,7 +31,7 @@ class TranslatorChoice(unittest.TestCase):
             with mock.patch.object(shader_prep, "built_translator", return_value=None), \
                  mock.patch.object(shader_prep, "_compile_translator",
                                    side_effect=AssertionError("must not compile")):
-                with self.assertRaisesRegex(ValueError, "run bin/run-build.sh"):
+                with self.assertRaisesRegex(ValueError, "run python build.py all"):
                     shader_prep.shader_compiler()
 
     def test_a_pinned_translator_wins(self):

@@ -111,8 +111,7 @@ def helper_binary(work, filename, source_id):
     except OSError:
         current = False
     if not built.is_file() or not current:
-        raise ValueError("the pipeline helper is not built for these sources: run bin/run-build.sh "
-                         "(python build.py all builds it)")
+        raise ValueError("the pipeline helper is not built for these sources: run python build.py all")
     # The separate helper directory keeps the retail image untouched.
     output = work / source_id / filename
     if not output.is_file():

@@ -30,7 +30,7 @@ def console_cbv_layer(env):
     if stale:
         raise ValueError(
             "the constant-buffer layer is not built for these sources: "
-            f"run {build.relative_to(ROOT)} {layer.relative_to(ROOT)} (bin/run-build.sh does it)")
+            f"run {build.relative_to(ROOT)} {layer.relative_to(ROOT)} (python build.py all does it)")
     return str(layer)
 
 

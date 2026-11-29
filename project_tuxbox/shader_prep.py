@@ -64,7 +64,7 @@ def shader_compiler(*, build=False):
         return Path(xshader)
     built = built_translator()
     if built is None:
-        raise ValueError("the shader translator is not built: run bin/run-build.sh or python build.py all")
+        raise ValueError("the shader translator is not built: run python build.py all")
     return built
 
 
@@ -79,7 +79,7 @@ def built_translator(root=None):
     newest = max((path.stat().st_mtime for path in sources.rglob("*.rs")), default=0)
     if newest > xshader.stat().st_mtime:
         print(
-            f"warning: {xshader} is older than the translator sources; run bin/run-build.sh",
+            f"warning: {xshader} is older than the translator sources; run python build.py all",
             file=sys.stderr,
         )
     return xshader
