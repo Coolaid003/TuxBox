@@ -2,6 +2,12 @@
 use core::ffi::c_void;
 use windows_core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, interface};
 
+/// # Safety
+///
+/// The title calls these methods through COM. Pointer arguments are the
+/// caller's and valid as the DirectStorage API documents them for the call
+/// (request buffers until the request completes), and outputs are written
+/// only when non-null.
 #[interface("fb3b54ac-bf82-463a-b777-73195837864d")]
 pub unsafe trait IFactory: IUnknown {
     fn CreateQueue(
@@ -23,18 +29,36 @@ pub unsafe trait IFactory: IUnknown {
     fn SetStagingBufferSize(&self, size: u32) -> HRESULT;
 }
 
+/// # Safety
+///
+/// The title calls these methods through COM. Pointer arguments are the
+/// caller's and valid as the DirectStorage API documents them for the call
+/// (request buffers until the request completes), and outputs are written
+/// only when non-null.
 #[interface("43704f9f-27c6-4a9f-8815-d16527894df4")]
 pub unsafe trait IFile: IUnknown {
     fn Close(&self);
     fn GetHandle(&self) -> *mut c_void;
 }
 
+/// # Safety
+///
+/// The title calls these methods through COM. Pointer arguments are the
+/// caller's and valid as the DirectStorage API documents them for the call
+/// (request buffers until the request completes), and outputs are written
+/// only when non-null.
 #[interface("cd66d752-2786-44f7-9070-e2a6fdad3f1b")]
 pub unsafe trait IStatus: IUnknown {
     fn IsComplete(&self, index: u32) -> bool;
     fn GetHResult(&self, index: u32) -> HRESULT;
 }
 
+/// # Safety
+///
+/// The title calls these methods through COM. Pointer arguments are the
+/// caller's and valid as the DirectStorage API documents them for the call
+/// (request buffers until the request completes), and outputs are written
+/// only when non-null.
 #[interface("a3f6649a-8c2c-4b3a-8b6e-10186a04b9bc")]
 pub unsafe trait IQueue: IUnknown {
     fn EnqueueRequest(&self, req: *const Request);
@@ -119,11 +143,23 @@ const _: () = {
 
 // The factory identity is split in two extensions: the first adds the queue
 // statistics, the second adds `CreateQueue1` with the options word.
+/// # Safety
+///
+/// The title calls these methods through COM. Pointer arguments are the
+/// caller's and valid as the DirectStorage API documents them for the call
+/// (request buffers until the request completes), and outputs are written
+/// only when non-null.
 #[interface("c74c2a5b-1e43-46a5-a224-9116358e1118")]
 pub unsafe trait IFactory1: IFactory {
     fn GetStats(&self, stats: *mut StorageStats);
 }
 
+/// # Safety
+///
+/// The title calls these methods through COM. Pointer arguments are the
+/// caller's and valid as the DirectStorage API documents them for the call
+/// (request buffers until the request completes), and outputs are written
+/// only when non-null.
 #[interface("62959d11-d45f-4884-a0a3-f7862ea243ae")]
 pub unsafe trait IFactory2: IFactory1 {
     fn CreateQueue1(
@@ -136,11 +172,23 @@ pub unsafe trait IFactory2: IFactory1 {
 
 // The queue identity is split the same way: the first extension adds
 // `EnqueueSetEvent`, the second adds `Query1` with the options word.
+/// # Safety
+///
+/// The title calls these methods through COM. Pointer arguments are the
+/// caller's and valid as the DirectStorage API documents them for the call
+/// (request buffers until the request completes), and outputs are written
+/// only when non-null.
 #[interface("3c02cb0c-c050-4195-99a1-a1ce94ba33c5")]
 pub unsafe trait IQueue1: IQueue {
     fn EnqueueSetEvent(&self, event: *mut c_void);
 }
 
+/// # Safety
+///
+/// The title calls these methods through COM. Pointer arguments are the
+/// caller's and valid as the DirectStorage API documents them for the call
+/// (request buffers until the request completes), and outputs are written
+/// only when non-null.
 #[interface("3af5c948-6297-426c-bffc-8f18959fb87b")]
 pub unsafe trait IQueue2: IQueue1 {
     fn Query1(&self, info: *mut QueueInfo1);

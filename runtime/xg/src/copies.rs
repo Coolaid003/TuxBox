@@ -3,10 +3,10 @@ use super::Computer;
 use core::ptr;
 use windows_sys::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, S_OK};
 
-#[allow(clippy::too_many_arguments)]
 /// # Safety
 ///
 /// As for `transfer`, with `source` as the linear data.
+#[allow(clippy::too_many_arguments)]
 pub(super) unsafe extern "system" fn into(
     this: &Computer,
     texture: *mut u8,
@@ -34,10 +34,10 @@ pub(super) unsafe extern "system" fn into(
 
 // The fifth argument is the sample index. In particular, the source address
 // and both pitches occupy different slots from the write method.
-#[allow(clippy::too_many_arguments)]
 /// # Safety
 ///
 /// As for `transfer`, with `dest` as the texture's backing.
+#[allow(clippy::too_many_arguments)]
 pub(super) unsafe extern "system" fn from(
     this: &Computer,
     dest: *mut u8,
@@ -71,11 +71,11 @@ pub(super) unsafe extern "system" fn from(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 /// # Safety
 ///
 /// `texture` must cover the whole layout and `linear` the subresource at the
 /// given pitches, both valid for the direction of the copy and disjoint.
+#[allow(clippy::too_many_arguments)]
 unsafe fn transfer(
     this: &Computer,
     plane: u32,

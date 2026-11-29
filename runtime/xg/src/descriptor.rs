@@ -20,10 +20,11 @@ fn storage_format(format: u32) -> Option<u32> {
 
 /// The descriptor consists of eight DWORDs. A null argument leaves the other
 /// argument untouched. A rejected, non-null descriptor clears the output.
-#[unsafe(export_name = "XGCreateTextureComputerFromDescriptor")]
+///
 /// # Safety
 ///
 /// `words` must be null or eight readable DWORDs, and `out` null or writable.
+#[unsafe(export_name = "XGCreateTextureComputerFromDescriptor")]
 unsafe extern "system" fn from_descriptor(words: *const [u32; 8], out: *mut *mut Computer) -> i32 {
     let _guard = library::Guard::acquire();
     if words.is_null() || out.is_null() {

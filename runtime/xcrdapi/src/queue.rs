@@ -74,7 +74,12 @@ const DECODED: u64 = decode::ZLIB | decode::BCPACK;
 
 // Borrowed process buffer addresses are valid until queue completion by the
 // DirectStorage contract. The file is retained independently of its COM object.
+/// # Safety
+///
+/// `req` must be null or a readable request whose buffers stay valid until it
+/// completes, as DirectStorage requires.
 unsafe fn capture(queue_type: u64, req: *const Request) -> Result<Read, HRESULT> {
+    // SAFETY: `req` is null or the caller's readable request (the contract).
     let req = unsafe { req.as_ref() }.ok_or(E_POINTER)?;
     const FROM_MEMORY: u64 = 1 << 22;
     // Bit 21: the destination is an array of 64 KiB physical page tokens,
@@ -94,6 +99,8 @@ unsafe fn capture(queue_type: u64, req: *const Request) -> Result<Read, HRESULT>
         }
         let offset = usize::from(req.page_offset);
         let count = (offset + req.destination_size as usize).div_ceil(65536);
+        // SAFETY: with bit 21 set, the destination is the title's array of page tokens, one per 64 KiB page
+        // of the destination range, valid until the request completes.
         let tokens = unsafe { core::slice::from_raw_parts(req.destination.cast::<u64>(), count) }.to_vec();
         Some((tokens, offset))
     } else {
@@ -113,6 +120,8 @@ unsafe fn capture(queue_type: u64, req: *const Request) -> Result<Read, HRESULT>
     let source = if memory {
         Source::Memory(req.source as usize)
     } else {
+        // SAFETY: for a file request the source is the title's file object or null; `from_raw_borrowed` takes
+        // no reference.
         let file = unsafe { IUnknown::from_raw_borrowed(&req.source) }.ok_or(E_POINTER)?;
         let object = file
             .cast_object_ref::<StorageFile>()
@@ -149,6 +158,7 @@ unsafe extern "system" {
 }
 
 fn create_overlapped_event() -> Option<OwnedHandle> {
+    // SAFETY: an unnamed manual-reset event with default security; the handle is owned once wrapped.
     unsafe {
         CreateEventW(None, true, false, None)
             .ok()
@@ -156,6 +166,9 @@ fn create_overlapped_event() -> Option<OwnedHandle> {
     }
 }
 
+/// # Safety
+///
+/// `output` must be valid for `size` writable bytes for the duration of the call.
 unsafe fn read_file_chunk_raw(
     file: &FileRead,
     offset: u64,
@@ -165,6 +178,7 @@ unsafe fn read_file_chunk_raw(
 ) -> Result<usize, HRESULT> {
     let event_raw = if file.overlapped {
         ov_event.map_or(0usize, |h| {
+            // SAFETY: `h` is a live event handle the caller owns.
             let _ = unsafe { ResetEvent(HANDLE(h.as_raw_handle())) };
             h.as_raw_handle() as usize
         })
@@ -178,12 +192,17 @@ unsafe fn read_file_chunk_raw(
     };
     let mut got = 0u32;
     let raw_handle = file.file.as_raw_handle();
+    // SAFETY: `output` is valid for `size` writable bytes (the contract), and `got` and `ov` outlive the
+    // call, which waits for an overlapped read below before `ov` goes.
     let success = unsafe { ReadFile(raw_handle, output, size as u32, &mut got, &mut ov) };
     if success == 0 {
+        // SAFETY: reads this thread's last error; no arguments.
         let err = unsafe { GetLastError() };
         if file.overlapped && err == ERROR_IO_PENDING {
+            // SAFETY: waits for the read started on `ov`, which is still alive.
             let waited = unsafe { GetOverlappedResult(raw_handle, &ov, &mut got, 1) };
             if waited == 0 {
+                // SAFETY: as for the first `GetLastError`.
                 return Err(HRESULT::from_win32(unsafe { GetLastError() }.0));
             }
         } else {
@@ -244,6 +263,8 @@ impl Read {
         let mut live = vec![0u64; tokens.len()];
         let mut got = 0;
         // ReadProcessMemory fails instead of faulting if the array is gone.
+        // SAFETY: ReadProcessMemory checks the source range and fails rather than faulting; the destination
+        // is `live`, of the length passed.
         let read = unsafe {
             ReadProcessMemory(
                 GetCurrentProcess(),
@@ -298,6 +319,8 @@ impl Read {
             drop(hold);
         } else {
             self.check_unwritable(self.dest, output.len())?;
+            // SAFETY: `check_unwritable` found the destination committed and writable, and the title keeps it
+            // valid until the request completes.
             unsafe {
                 core::ptr::copy_nonoverlapping(output.as_ptr(), self.dest as *mut u8, output.len())
             };
@@ -364,6 +387,9 @@ impl Read {
                     stats.total_reads = stats.total_reads.saturating_add(1);
                 }
                 let mut got = 0usize;
+                // SAFETY: `target` is valid for `self.size` writable bytes: reserved spare capacity, a
+                // resized buffer, the single backing run that covers the destination, or the title's
+                // destination, valid until completion.
                 let result = match unsafe {
                     read_file_chunk_raw(file, *offset, target, self.size, ov_event)
                 } {
@@ -383,10 +409,14 @@ impl Read {
                 drop(stats);
                 result.map_err(|hr| self.failure("read", hr, &format!("got {got} bytes")))?;
             }
+            // SAFETY: as above for `target`; the title's source memory holds `self.size` bytes until the
+            // request completes, and `copy` allows the two to overlap.
             Source::Memory(p) => unsafe { core::ptr::copy(*p as *const u8, target, self.size) },
         }
         if self.options & DECODED != 0 {
             // ReadFile or the copy above initialized every reported input byte.
+            // SAFETY: the reservation above made room for `self.size` bytes, and a short read is an error
+            // before this point, so all of them were written.
             unsafe { compressed.set_len(self.size) };
             {
                 let mut stats = storage_stats();
@@ -396,6 +426,8 @@ impl Read {
             let output = match &self.source {
                 Source::File(file, file_offset) => {
                     let mut read_at = |off: u64, buf: &mut [u8]| {
+                        // SAFETY: `buf` is a live mutable slice, so its pointer is valid for `buf.len()`
+                        // writable bytes.
                         unsafe { read_file_chunk_raw(file, off, buf.as_mut_ptr(), buf.len(), ov_event) }.ok()
                     };
                     decode::run(
@@ -458,6 +490,8 @@ fn signal_error(shared: &Shared, entry: &Entry, hr: HRESULT) {
     if state.first_error.is_none() {
         // The documented record consists exclusively of pointers, integers
         // and fixed-size strings, for which all-zero is an empty record.
+        // SAFETY: `ErrorRecord` holds only raw pointers, integers and fixed-size arrays, for which all zeroes
+        // is a valid value.
         let mut r: Box<ErrorRecord> = Box::new(unsafe { core::mem::zeroed() });
         r.hr = hr.0;
         match entry {
@@ -483,6 +517,7 @@ fn signal_error(shared: &Shared, entry: &Entry, hr: HRESULT) {
         }
         state.first_error = Some(r);
     }
+    // SAFETY: the queue's own error event, open until the queue is dropped.
     let _ = unsafe { SetEvent(HANDLE(shared.error_event.as_raw_handle())) };
 }
 
@@ -563,14 +598,19 @@ struct ReadBatch {
     active: Mutex<usize>,
     done: Condvar,
 }
+// SAFETY: the pointers are into data `execute_reads` owns and outlives every worker's use of: it waits until
+// `active` falls to zero. Workers only read the entries and lock the results' mutexes.
 unsafe impl Send for ReadBatch {}
+// SAFETY: as above.
 unsafe impl Sync for ReadBatch {}
 
 impl ReadBatch {
     fn run_all(&self, ov_event: Option<&OwnedHandle>) {
         // SAFETY: `ReadBatch` outlives all workers via `active` + `done` barrier in `execute_reads`.
         let shared = unsafe { &*self.shared };
+        // SAFETY: as above.
         let batch = unsafe { &*self.batch };
+        // SAFETY: as above.
         let results = unsafe { &*self.results };
         loop {
             let i = self.next.fetch_add(1, Ordering::Relaxed);
@@ -718,16 +758,21 @@ fn run_entry(shared: &Shared, entry: &Entry, last_error: &mut HRESULT, ov_event:
                     let p = &mut stats.priorities[shared.priority];
                     p.fences = p.fences.saturating_add(1);
                 }
+                // SAFETY: `fence` is a live ID3D12Fence the title enqueued.
                 unsafe { fence.Signal(*value) }.map_err(|e| e.code())
             }
             Entry::Invalid(hr, _) => Err(*hr),
             Entry::Event(event) => {
+                // SAFETY: an event handle duplicated when the title enqueued it, and owned by the entry.
                 unsafe { SetEvent(HANDLE(event.as_raw_handle())) }.map_err(|e| e.code())
             }
         }
     }
 }
 
+/// # Safety
+///
+/// `desc.name` must be null or a NUL-terminated string.
 pub(super) unsafe fn create(desc: &QueueDesc, manual: bool) -> Result<IQueue2, HRESULT> {
     if desc.source_type > 1
         || (desc.source_type == 1 && desc.priority != 2)
@@ -736,6 +781,7 @@ pub(super) unsafe fn create(desc: &QueueDesc, manual: bool) -> Result<IQueue2, H
     {
         return Err(E_INVALIDARG);
     }
+    // SAFETY: an unnamed manual-reset event with default security.
     let handle = unsafe { CreateEventW(None, true, false, None) }.map_err(|e| e.code())?;
     let shared = Arc::new(Shared {
         state: Mutex::new(State {
@@ -750,6 +796,7 @@ pub(super) unsafe fn create(desc: &QueueDesc, manual: bool) -> Result<IQueue2, H
         changed: Condvar::new(),
         capacity: desc.capacity as usize,
         priority: (desc.priority + 1) as usize,
+        // SAFETY: `handle` was just created and is owned by nothing else.
         error_event: unsafe { OwnedHandle::from_raw_handle(handle.0) },
     });
     let run = Arc::clone(&shared);
@@ -760,6 +807,7 @@ pub(super) unsafe fn create(desc: &QueueDesc, manual: bool) -> Result<IQueue2, H
     let name = if desc.name.is_null() {
         None
     } else {
+        // SAFETY: a non-null name is the title's NUL-terminated string, read only here.
         Some(unsafe { CStr::from_ptr(desc.name) }.to_owned())
     };
     {
@@ -831,7 +879,9 @@ impl Drop for Queue {
 
 impl IQueue_Impl for Queue_Impl {
     unsafe fn EnqueueRequest(&self, req: *const Request) {
+        // SAFETY: `req` is null or a readable request (the COM contract), as `capture` requires.
         let captured = unsafe { capture(self.source_type, req) };
+        // SAFETY: as above.
         if let Some(r) = unsafe { req.as_ref() } {
             let refused = captured.as_ref().err().copied();
             diag::request(r.options, r.size, r.destination_size, r.intermediate_size, refused);
@@ -839,6 +889,7 @@ impl IQueue_Impl for Queue_Impl {
         self.enqueue(captured.map_or_else(|e| Entry::Invalid(e, 0), Entry::Read));
     }
     unsafe fn EnqueueStatus(&self, array: *mut c_void, index: u32) {
+        // SAFETY: `array` is null or the title's status array object; `from_raw_borrowed` takes no reference.
         let entry = unsafe { IUnknown::from_raw_borrowed(&array) }
             .and_then(|u| u.cast_object_ref::<Status>().ok())
             .filter(|obj| (index as usize) < obj.values.len())
@@ -847,6 +898,7 @@ impl IQueue_Impl for Queue_Impl {
         self.enqueue(entry);
     }
     unsafe fn EnqueueSignal(&self, fence: *mut c_void, value: u64) {
+        // SAFETY: `fence` is null or the title's fence object; as above.
         let entry = unsafe { IUnknown::from_raw_borrowed(&fence) }
             .and_then(|u| u.cast::<ID3D12Fence>().ok())
             .map(|f| Entry::Signal(f, value))
@@ -887,14 +939,17 @@ impl IQueue_Impl for Queue_Impl {
         let mut s = lock(&self.shared.state);
         if let Some(mut first) = s.first_error.take() {
             first.count = s.error_count;
+            // SAFETY: `record` was checked non-null and is the caller's writable error record.
             unsafe { record.write(*first) };
         } else {
+            // SAFETY: as above; zeroing it first gives every field a defined value.
             unsafe {
                 record.write_bytes(0, 1);
                 (*record).kind = u32::MAX;
             }
         }
         s.error_count = 0;
+        // SAFETY: the queue's own error event, open until the queue is dropped.
         let _ = unsafe { ResetEvent(HANDLE(self.shared.error_event.as_raw_handle())) };
     }
     unsafe fn Query(&self, info: *mut QueueInfo) {
@@ -908,6 +963,7 @@ impl IQueue_Impl for Queue_Impl {
             capacity: self.shared.capacity as u16,
             name: self.name.as_ref().map_or(core::ptr::null(), |n| n.as_ptr()),
         };
+        // SAFETY: `info` was checked non-null and is the caller's writable record.
         unsafe {
             info.write(QueueInfo {
                 desc,
@@ -929,6 +985,7 @@ impl IQueue1_Impl for Queue_Impl {
         let entry = if event.is_null() || event as isize == -1 {
             Entry::Invalid(E_INVALIDARG, 3)
         } else {
+            // SAFETY: a non-null, valid event handle from the title, borrowed only to duplicate it.
             unsafe { BorrowedHandle::borrow_raw(event) }
                 .try_clone_to_owned()
                 .map_or_else(
@@ -948,6 +1005,8 @@ impl IQueue2_Impl for Queue_Impl {
             return;
         }
         let mut base = std::mem::MaybeUninit::uninit();
+        // SAFETY: `Query` writes a whole `QueueInfo` through the pointer, so `base` is initialised before it
+        // is read.
         unsafe {
             self.Query(base.as_mut_ptr());
             let base: QueueInfo = base.assume_init();
@@ -965,6 +1024,7 @@ impl IQueue2_Impl for Queue_Impl {
 
 pub(crate) fn debug(text: &str) {
     let line = std::ffi::CString::new(format!("{text}\n")).unwrap_or_default();
+    // SAFETY: `line` is a NUL-terminated C string.
     unsafe { windows::Win32::System::Diagnostics::Debug::OutputDebugStringA(windows::core::PCSTR(line.as_ptr().cast())) };
 }
 
@@ -979,6 +1039,7 @@ fn unwritable(address: usize, bytes: usize) -> Option<(bool, String)> {
     let mut at = address;
     while at < end {
         let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: VirtualQuery only writes `info`, of the size given.
         let got = unsafe {
             VirtualQuery(Some(at as *const c_void), &mut info, size_of::<MEMORY_BASIC_INFORMATION>())
         };
@@ -1015,6 +1076,8 @@ fn unwritable(address: usize, bytes: usize) -> Option<(bool, String)> {
 fn note_write(address: usize, bytes: usize) {
     type Note = unsafe extern "system" fn(u64, u64);
     static NOTE: std::sync::OnceLock<Option<Note>> = std::sync::OnceLock::new();
+    // SAFETY: a module lookup and an export lookup by NUL-terminated literal names; xmem exports the function
+    // with the signature `Note` declares.
     let note = NOTE.get_or_init(|| unsafe {
         use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
         let module = GetModuleHandleW(windows::core::w!("xmem.dll")).ok()?;
@@ -1024,6 +1087,7 @@ fn note_write(address: usize, bytes: usize) {
     if let Some(note) = note
         && bytes != 0
     {
+        // SAFETY: xmem's export, with plain integer arguments.
         unsafe { note(address as u64, bytes as u64) };
     }
 }
@@ -1033,6 +1097,7 @@ fn note_write(address: usize, bytes: usize) {
 fn write_pages(tokens: &[u64], offset: usize, data: &[u8]) -> Result<(), HRESULT> {
     type Write = unsafe extern "system" fn(*const u64, usize, usize, *const u8, usize) -> i32;
     static WRITE: std::sync::OnceLock<Option<Write>> = std::sync::OnceLock::new();
+    // SAFETY: as for `note_write`, with the signature `Write` declares.
     let write = WRITE.get_or_init(|| unsafe {
         use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
         let module = GetModuleHandleW(windows::core::w!("xmem.dll")).ok()?;
@@ -1043,7 +1108,9 @@ fn write_pages(tokens: &[u64], offset: usize, data: &[u8]) -> Result<(), HRESULT
         debug("TuxBox xcrdapi: xmem.dll has no TuxBoxWritePhysicalPages; page destinations fail");
         return Err(E_NOTIMPL);
     };
+    // SAFETY: xmem's export; `tokens` and `data` are live slices passed with their lengths.
     if unsafe { write(tokens.as_ptr(), tokens.len(), offset, data.as_ptr(), data.len()) } == 0 {
+        // SAFETY: reads this thread's last error; no arguments.
         return Err(HRESULT::from_win32(unsafe { GetLastError() }.0));
     }
     Ok(())

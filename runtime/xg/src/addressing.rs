@@ -1,10 +1,10 @@
 //! Where an element of a surface is stored.
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
 /// # Safety
 ///
 /// `this` must be alive, and each output null or writable.
+#[allow(clippy::too_many_arguments)]
 pub(super) unsafe extern "system" fn coordinates(
     this: &Computer,
     offset: u64,

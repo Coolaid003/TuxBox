@@ -37,10 +37,11 @@ pub(super) extern "system" fn optimal_swizzle_mode(
 
 /// Select an explicit Series resource layout. The destination may be the
 /// layout field in the input description itself.
-#[unsafe(export_name = "XGSuggestSwizzleMode")]
+///
 /// # Safety
 ///
 /// `desc` must be null or readable, and `layout` null or writable.
+#[unsafe(export_name = "XGSuggestSwizzleMode")]
 pub(super) unsafe extern "system" fn suggest_swizzle(
     desc: *const Desc,
     options: u32,
@@ -74,10 +75,11 @@ pub(super) unsafe extern "system" fn suggest_swizzle(
 /// The 26100 library returns 24 for every depth format and flag combination
 /// the guests exercise; the earlier 19041 build rejected stencil formats when
 /// compression or tiling was requested.
-#[unsafe(export_name = "XGComputeOptimalDepthStencilSwizzleMode")]
+///
 /// # Safety
 ///
 /// `output` must be null or writable.
+#[unsafe(export_name = "XGComputeOptimalDepthStencilSwizzleMode")]
 pub(super) unsafe extern "system" fn optimal_depth_swizzle(
     _format: u32,
     _width: u32,

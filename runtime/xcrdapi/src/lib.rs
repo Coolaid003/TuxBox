@@ -1,5 +1,7 @@
 //! Xbox file-to-memory DirectStorage using Windows file handles, RFC 1950
 //! streams and BCPack (BC1, BC3, BC4, BC5, BC6H, BC7).
+// Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 #![allow(non_snake_case)]
 mod abi;
 mod access;
@@ -81,8 +83,9 @@ struct Status {
     values: Arc<[AtomicI32]>,
 }
 
-// The singleton carries no mutable state. Its COM reference count is atomic.
+// SAFETY: the singleton carries no mutable state, and its COM reference count is atomic.
 unsafe impl Send for IFactory2 {}
+// SAFETY: as above.
 unsafe impl Sync for IFactory2 {}
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -93,11 +96,16 @@ fn is_queue_iid(id: &GUID) -> bool {
     *id == IQueue2::IID || *id == IQueue1::IID || *id == IQueue::IID || *id == IUnknown::IID
 }
 
+/// # Safety
+///
+/// `iid` must be null or a readable GUID, and `out` null or writable.
 unsafe fn output<I: Interface>(iid: *const GUID, out: *mut *mut c_void) -> Result<(), HRESULT> {
     if out.is_null() {
         return Err(E_POINTER);
     }
+    // SAFETY: `out` was checked non-null and is the caller's writable output.
     unsafe { out.write(core::ptr::null_mut()) };
+    // SAFETY: `iid` is null or the caller's readable GUID.
     match unsafe { iid.as_ref() } {
         None => Err(E_POINTER),
         Some(id) if *id == I::IID || *id == IUnknown::IID => Ok(()),
@@ -118,6 +126,7 @@ pub unsafe extern "system" fn DStorageGetFactory(
     if out.is_null() || iid.is_null() {
         return E_POINTER;
     }
+    // SAFETY: both were checked non-null; `query` writes `out` by the COM rules.
     unsafe { FACTORY.get_or_init(|| Factory.into()).query(iid, out) }
 }
 
@@ -131,14 +140,18 @@ impl IFactory_Impl for Factory_Impl {
         if out.is_null() {
             return E_POINTER;
         }
+        // SAFETY: `out` was checked non-null and is writable.
         unsafe { out.write(core::ptr::null_mut()) };
+        // SAFETY: each is null or readable (the COM contract).
         let (Some(id), Some(desc)) = (unsafe { (iid.as_ref(), desc.as_ref()) }) else {
             return E_POINTER;
         };
         if !is_queue_iid(id) {
             return E_NOINTERFACE;
         }
+        // SAFETY: `desc` is the caller's readable queue description, as `queue::create` requires.
         match unsafe { queue::create(desc, false) } {
+            // SAFETY: `iid` and `out` are the caller's COM arguments, checked above.
             Ok(queue) => unsafe { queue.query(iid, out) },
             Err(hr) => hr,
         }
@@ -149,6 +162,7 @@ impl IFactory_Impl for Factory_Impl {
         iid: *const GUID,
         out: *mut *mut c_void,
     ) -> HRESULT {
+        // SAFETY: `iid` and `out` are the caller's COM arguments, which `output` checks.
         if let Err(hr) = unsafe { output::<IFile>(iid, out) } {
             return hr;
         }
@@ -157,6 +171,7 @@ impl IFactory_Impl for Factory_Impl {
         }
         // The caller supplies a NUL-terminated Windows path for the duration of OpenFile.
         let wide = windows::core::PCWSTR(path);
+        // SAFETY: the caller supplies a NUL-terminated path for the duration of the call (above).
         let path = OsString::from_wide(unsafe { wide.as_wide() });
         let share = (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0;
         match OpenOptions::new().read(true).share_mode(share).open(&path) {
@@ -193,6 +208,7 @@ impl IFactory_Impl for Factory_Impl {
                     }),
                 }
                 .into();
+                // SAFETY: `output` checked `out`, which is writable.
                 unsafe { out.write(object.into_raw()) };
                 S_OK
             }
@@ -206,6 +222,7 @@ impl IFactory_Impl for Factory_Impl {
         iid: *const GUID,
         out: *mut *mut c_void,
     ) -> HRESULT {
+        // SAFETY: as for `OpenFile`.
         if let Err(hr) = unsafe { output::<IStatus>(iid, out) } {
             return hr;
         }
@@ -221,6 +238,7 @@ impl IFactory_Impl for Factory_Impl {
             values: values.into(),
         }
         .into();
+        // SAFETY: as for `OpenFile`.
         unsafe { out.write(obj.into_raw()) };
         S_OK
     }
@@ -294,6 +312,7 @@ impl Drop for FileBacking {
 impl IFactory1_Impl for Factory_Impl {
     unsafe fn GetStats(&self, stats: *mut StorageStats) {
         if !stats.is_null() {
+            // SAFETY: `stats` is non-null here and writable.
             unsafe {
                 stats.write(*storage_stats());
             }
@@ -310,9 +329,11 @@ impl IFactory2_Impl for Factory_Impl {
         if out.is_null() {
             return E_POINTER;
         }
+        // SAFETY: `out` was checked non-null and is writable.
         unsafe {
             out.write(core::ptr::null_mut());
         }
+        // SAFETY: each is null or readable (the COM contract).
         let (Some(id), Some(desc)) = (unsafe { (iid.as_ref(), desc.as_ref()) }) else {
             return E_POINTER;
         };
@@ -322,7 +343,9 @@ impl IFactory2_Impl for Factory_Impl {
         if desc.options > 1 {
             return E_INVALIDARG;
         }
+        // SAFETY: `desc.desc` is part of the caller's readable description, as `queue::create` requires.
         match unsafe { queue::create(&desc.desc, desc.options == 1) } {
+            // SAFETY: `iid` and `out` are the caller's COM arguments, checked above.
             Ok(queue) => unsafe { queue.query(iid, out) },
             Err(e) => e,
         }
