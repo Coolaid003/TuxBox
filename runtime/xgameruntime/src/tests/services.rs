@@ -15,6 +15,104 @@ fn package_progress_writes_the_full_32_byte_layout() {
 }
 
 #[test]
+fn store_context_and_game_license_are_local_and_honest() {
+    // XStoreCreateContext accepts the local user or no user, and nothing else.
+    let mut context = core::ptr::null_mut();
+    assert_eq!(unsafe { store_create_context(&super::super::SYSTEM_OBJECT, user_handle(), &mut context) }, OK);
+    assert!(!context.is_null());
+    assert_eq!(unsafe { store_create_context(&super::super::SYSTEM_OBJECT, core::ptr::null_mut(), &mut context) }, OK);
+    assert_eq!(unsafe { store_create_context(&super::super::SYSTEM_OBJECT, 0x1234 as *mut c_void, &mut context) }, INVALID);
+
+    // XStoreQueryGameLicenseAsync then XStoreQueryGameLicenseResult. An
+    // XAsyncBlock with no queue and no callback completes in place.
+    let mut block = [0usize; 8];
+    let block = block.as_mut_ptr().cast::<c_void>();
+    // A context this runtime did not create is refused.
+    assert_eq!(
+        unsafe { store_game_license_async(&super::super::SYSTEM_OBJECT, 0x1234 as *mut c_void, block) },
+        INVALID
+    );
+    assert_eq!(unsafe { store_game_license_async(&super::super::SYSTEM_OBJECT, context, block) }, OK);
+    let mut buf = [0xAAu8; size_of::<StoreGameLicense>()];
+    assert_eq!(unsafe { store_game_license_result(&super::super::SYSTEM_OBJECT, block, buf.as_mut_ptr()) }, OK);
+    let license = unsafe { buf.as_ptr().cast::<StoreGameLicense>().read_unaligned() };
+    // The running package is licensed to this user, from the local/disc
+    // install; no purchase, trial or expiry is claimed.
+    assert!(license.is_active);
+    assert!(license.is_disc_license);
+    assert!(!license.is_trial_owned_by_this_user);
+    assert!(!license.is_trial);
+    assert_eq!(license.trial_time_remaining_in_seconds, 0);
+    assert_eq!(license.expiration_date, 0);
+    assert_eq!(license.sku_store_id, [0; 18]);
+    assert_eq!(license.trial_unique_id, [0; 64]);
+}
+
+#[test]
+fn store_package_identifier_names_only_the_installed_package() {
+    let config = r#"<Identity Name="TuxBox.Test"/>
+        <StoreId>9NL3WWNZLZZN</StoreId>"#;
+    assert_eq!(package_identifier_for("9NL3WWNZLZZN", config).as_deref(), Some("TuxBox.Test"));
+    // Store IDs are case-insensitive, as in the package identity.
+    assert_eq!(package_identifier_for("9nl3wwnzlzzn", config).as_deref(), Some("TuxBox.Test"));
+    // A DLC or another title's Store ID has no installed package.
+    assert_eq!(package_identifier_for("9NG8RK1F3HCC", config), None);
+    // No configured Store ID: nothing to match.
+    assert_eq!(package_identifier_for("9NL3WWNZLZZN", "<Identity Name=\"TuxBox.Test\"/>"), None);
+}
+
+#[test]
+fn package_identifier_holds_33_characters_including_nul() {
+    let long = "A".repeat(40);
+    assert_eq!(package_identifier_bytes(&long).len(), 32);
+    assert_eq!(package_identifier_bytes("TuxBox.Test"), b"TuxBox.Test");
+}
+
+#[test]
+fn closed_captions_are_28_bytes_and_follow_set_enabled() {
+    let mut buf = [0xAAu8; size_of::<ClosedCaptionProperties>() + 4];
+    assert_eq!(unsafe { captions_get_properties(&super::super::SYSTEM_OBJECT, buf.as_mut_ptr()) }, OK);
+    let properties = unsafe { buf.as_ptr().cast::<ClosedCaptionProperties>().read_unaligned() };
+    assert!(!properties.enabled);
+    assert_eq!(properties.font_scale, 1.0);
+    assert_eq!(properties.font_edge_attribute, 0);
+    assert_eq!(properties.font_style, 0);
+    // Only the 28-byte struct is written.
+    assert_eq!(&buf[size_of::<ClosedCaptionProperties>()..], &[0xAAu8; 4]);
+
+    assert_eq!(captions_set_enabled(&super::super::SYSTEM_OBJECT, true), OK);
+    assert_eq!(unsafe { captions_get_properties(&super::super::SYSTEM_OBJECT, buf.as_mut_ptr()) }, OK);
+    let properties = unsafe { buf.as_ptr().cast::<ClosedCaptionProperties>().read_unaligned() };
+    assert!(properties.enabled);
+    // Leave the process-wide flag as the default for the other tests.
+    assert_eq!(captions_set_enabled(&super::super::SYSTEM_OBJECT, false), OK);
+
+    let mut mode = [0xAAu8; 8];
+    assert_eq!(unsafe { high_contrast_mode(&super::super::SYSTEM_OBJECT, mode.as_mut_ptr().cast()) }, OK);
+    assert_eq!(u32::from_ne_bytes(mode[..4].try_into().unwrap()), 0);
+    assert_eq!(&mode[4..], &[0xAAu8; 4]);
+}
+
+#[test]
+fn feature_availability_matches_the_served_classes() {
+    let object = &super::super::SYSTEM_OBJECT;
+    // Accessibility captions/high contrast, XAsync, XDisplay, XGame,
+    // XGameSave, XNetworking, XPackage, XPersistentLocalStorage, XSystem,
+    // XTaskQueue, XThread and XUser are served.
+    for feature in [0, 2, 4, 5, 7, 10, 11, 12, 15, 16, 17, 18] {
+        assert!(game_runtime_feature_available(object, feature), "feature {feature}");
+    }
+    // XAppCapture, XAsyncProvider, XGameInvite, XGameUI, XLauncher,
+    // XSpeechSynthesizer, XStore (no products, purchases or entitlements),
+    // XError (no callback configuration), XGameEvent and XGameStreaming are not.
+    for feature in [1, 3, 6, 8, 9, 13, 14, 19, 20, 21] {
+        assert!(!game_runtime_feature_available(object, feature), "feature {feature}");
+    }
+    // An unknown value is not a feature this runtime has.
+    assert!(!game_runtime_feature_available(object, 22));
+}
+
+#[test]
 fn gamertag_components_and_hdr_and_storage_info_match_the_declared_layout() {
     assert_eq!(gamertag_bytes(0), Some(&b"TuxBox\0"[..]));
     assert_eq!(gamertag_bytes(1), Some(&b"TuxBox\0"[..]));
