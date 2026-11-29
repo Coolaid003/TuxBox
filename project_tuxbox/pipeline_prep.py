@@ -225,12 +225,12 @@ def warm_recorded_pipelines(host, directory, progress=None, executable=None):
     with TemporaryDirectory(prefix="pso-records-") as scratch:
         from .scarlett_prep import prep_jobs
 
-        staged, rebuilt, reused, dropped = _current_translations(
+        staged, rebuilt, reused, kept, dropped = _current_translations(
             Path(directory), Path(scratch), cache_root(prefix), prep_jobs(env, report_progress))
-        if rebuilt or reused or dropped:
+        if rebuilt or reused or kept or dropped:
             report_progress(progress, "Pipeline records: "
                             f"{rebuilt} built for this translator, {reused} reused from the shader cache, "
-                            f"{dropped} dropped.", 1, 1)
+                            f"{kept} replayed as recorded, {dropped} dropped.", 1, 1)
         env["TUXBOX_PIPELINE_RECIPES"] = str(staged)
         own = copy.copy(host)
         own.env = env
@@ -299,6 +299,29 @@ def _stage_roots(record, staged):
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.is_file():
             shutil.copyfile(source, target)
+
+
+def _recorded_translation(record, target):
+    """Put the translation the record was written with back in place.
+
+    A graphics record keeps its stage files as the title's bytecode and the
+    translator's output beside them. Preparation overwrites the stage files when
+    it can rebuild them; when it cannot, the recorded output is what the build
+    that wrote the record compiled, which is what a launch of that build uses.
+    """
+    fields = _recipe_fields(record)
+    recorded = fields.get("translated", [])
+    if not recorded:
+        return False
+    for declaration in recorded:
+        stage, file = declaration.split()[:2]
+        source = record / file
+        if not source.is_file():
+            return False
+    for declaration in recorded:
+        stage, file = declaration.split()[:2]
+        shutil.copyfile(record / file, target / f"{stage.lower()}.bin")
+    return True
 
 
 def _rebuild_graphics(record, target, work, index, xshader, dxc, dxv):
@@ -395,6 +418,12 @@ def _current_translations(directory, work, cache=None, jobs=1):
                 return "dropped"
             if _rebuild_graphics(record, target, work, index, xshader, dxc, dxv):
                 return "rebuilt"
+            # The runtime grafts more into a raster stage than a command line can
+            # (a stencil variant, a linked pixel program, the screen rectangle's
+            # geometry). This build recorded what it produced, so replay that: it
+            # fills the cache a launch of the same build looks up.
+            if _recorded_translation(record, target):
+                return "kept"
             return "dropped"
         # Scratch files of its own, so records built together cannot collide.
         hlsl, profile = work / f"{index}.hlsl", work / f"{index}.profile"
@@ -441,4 +470,5 @@ def _current_translations(directory, work, cache=None, jobs=1):
     for (_, record), outcome in zip(records, outcomes):
         if outcome == "dropped":
             shutil.rmtree(staged / record.name, ignore_errors=True)
-    return (staged, outcomes.count("rebuilt"), outcomes.count("reused"), outcomes.count("dropped"))
+    return (staged, outcomes.count("rebuilt"), outcomes.count("reused"), outcomes.count("kept"),
+            outcomes.count("dropped"))

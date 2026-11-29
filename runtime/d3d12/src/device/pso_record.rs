@@ -197,10 +197,22 @@ pub(super) fn capture(
             recipe.push_str("title 1\n");
         }
         for (index, offset, bytes) in &stages {
-            let code = graphics.guest[*index].unwrap_or(*bytes);
             let file = format!("{}.bin", STAGES[*index].to_lowercase());
+            // Without the title's bytecode for every stage the record can only
+            // hold what the translator emitted, as it always used to.
+            let code = if title { graphics.guest[*index].unwrap_or(*bytes) } else { *bytes };
             std::fs::write(folder.join(&file), code)?;
             recipe.push_str(&format!("stage {} {offset} {} {}\n", STAGES[*index], file, code.len()));
+            // Keep what this translator emitted beside it. A rebuild reproduces
+            // the launch's translation only for a plain vertex/pixel pair; a
+            // stencil variant, a linked pixel program or the screen rectangle's
+            // generated geometry need grafts that only the runtime makes, so the
+            // record falls back to these bytes and warms this build's cache.
+            if title {
+                let compiled = format!("{}.translated", STAGES[*index].to_lowercase());
+                std::fs::write(folder.join(&compiled), bytes)?;
+                recipe.push_str(&format!("translated {} {} {}\n", STAGES[*index], compiled, bytes.len()));
+            }
         }
         let rooted: Vec<&str> = ["VS", "PS"]
             .into_iter()
