@@ -107,7 +107,7 @@ The [progress map](progress.svg) counts an instruction as converted when its tra
 
 The translator must refuse an instruction it can't translate. The inventory's test fails if any instruction makes it crash.
 
-That inventory counts instruction names, so the modifier-borne formats are invisible in it: a DPP row add, a DPP8 exchange and an SDWA sub-dword read all count as the base mnemonic. [The expected instruction formats](../tools/format-stats/README.md) hold the per-format counts of a handful of test programs, and `cargo test -p tuxbox-dxbc --features native-bindings` fails when the decoder counts those programs into different formats.
+That inventory counts instruction names, so the modifier-borne formats are invisible in it: a DPP row add, a DPP8 exchange and an SDWA sub-dword read all count as the base mnemonic. [The expected instruction formats](../tools/format-stats/README.md) hand-assemble three small programs and state the count each format must hold, and `cargo test -p tuxbox-dxbc --features native-bindings` fails when the decoder counts them differently.
 
 ## What a pass does not show
 
