@@ -141,12 +141,20 @@ pub(super) fn root_view_window(address: u64, allocation: u64, end: u64, committe
 /// The host address of a root SRV or UAV at title address `address`, with up
 /// to `ROOT_VIEW_REACH` bytes behind it mapped (see `root_view_window`) in a
 /// buffer with `flags`. An address outside committed memory is resolved as
-/// before.
+/// before. A non-null address waits for a pending page mapping over that
+/// window before the query, so the span and any reused import are the mapping
+/// that has landed.
 pub(crate) unsafe fn root_view_address(device_ptr: *mut c_void, address: u64, flags: D3D12_RESOURCE_FLAGS)
     -> windows::core::Result<(Option<ID3D12Resource>, u64)> {
     use windows::Win32::Foundation::E_INVALIDARG;
     use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, MEM_COMMIT, VirtualQuery};
     let device = unsafe { &*device_ptr.cast::<Device>() };
+    // The window is up to 8 MiB from the 4 MiB boundary at or below `address`.
+    // Sampling first binds one page, or reuses an import the pending remap retires.
+    if address != 0 {
+        let start = address & !(ROOT_VIEW_REACH - 1);
+        crate::commands::page_mapping::GPU_APERTURE.wait(start, 2 * ROOT_VIEW_REACH)?;
+    }
     let committed = |at: u64| {
         let mut region = MEMORY_BASIC_INFORMATION::default();
         (unsafe { VirtualQuery(Some(at as _), &mut region, size_of_val(&region)) } != 0 && region.State == MEM_COMMIT)
