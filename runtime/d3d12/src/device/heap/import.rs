@@ -125,13 +125,20 @@ pub(super) fn import_scattered_buffer(
     let mut heaps = Vec::new();
     piece_heaps.try_reserve_exact(runs.len()).map_err(|_| E_OUTOFMEMORY)?;
     heaps.try_reserve_exact(runs.len()).map_err(|_| E_OUTOFMEMORY)?;
+    let pin_live = pin.live_flag();
     for run in &runs {
         let end = run.address.checked_add(run.bytes).ok_or(E_INVALIDARG)?;
         validate_shared_range(run.address, end)?;
-        if check_mirror && super::shadow::contains_mapped_pages(run.address, run.bytes) {
-            return Err(E_NOTIMPL.into());
-        }
-        let piece = page_pools.import_piece(&sized, run.address, run.bytes, &guard, source)?;
+        let mirror = check_mirror && super::shadow::contains_mapped_pages(run.address, run.bytes);
+        let piece = page_pools.import_piece(
+            &sized,
+            run.address,
+            run.bytes,
+            &guard,
+            Arc::clone(&pin_live),
+            source,
+            mirror,
+        )?;
         let tiles = u32::try_from(run.bytes / granularity).map_err(|_| E_INVALIDARG)?;
         heaps.push((piece.native.clone(), tiles));
         piece_heaps.push(piece);

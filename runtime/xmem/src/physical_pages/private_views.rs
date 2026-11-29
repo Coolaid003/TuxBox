@@ -10,7 +10,7 @@ use windows_sys::Win32::Foundation::{
     EXCEPTION_ACCESS_VIOLATION,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    AddVectoredExceptionHandler, EXCEPTION_POINTERS,
+    AddVectoredExceptionHandler, EXCEPTION_POINTERS, OutputDebugStringA,
 };
 use windows_sys::Win32::System::Memory::{MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READWRITE};
 
@@ -46,22 +46,51 @@ unsafe extern "system" fn secondary_alias_veh(info: *mut EXCEPTION_POINTERS) -> 
     if rec.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || rec.NumberParameters < 2 {
         return 0;
     }
+    let write = rec.ExceptionInformation[0] != 0;
     let fault_page = rec.ExceptionInformation[1] & !(PAGE - 1);
-    let result = {
-        let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-        if !pool.secondary_aliases.contains(&fault_page) {
+    const MAX_TRANSIENT_RETRIES: u32 = 50;
+    for attempt in 0..=MAX_TRANSIENT_RETRIES {
+        let retry_transient = {
+            let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+            if !pool.secondary_aliases.contains(&fault_page) {
+                return 0;
+            }
+            let result = {
+                let _mutation = super::backing::MappingMutationGuard::enter();
+                pool.promote_faulting_alias(fault_page)
+            };
+            match result {
+                Ok(invalidated) => {
+                    drop(pool);
+                    super::backing::notify_backing_invalidated(&invalidated);
+                    return -1;
+                }
+                Err(ERROR_BUSY) => {
+                    if attempt < MAX_TRANSIENT_RETRIES
+                        && pool.is_transient_promotion_hold(fault_page)
+                    {
+                        true
+                    } else {
+                        pool.log_veh_failure(fault_page, write, ERROR_BUSY);
+                        false
+                    }
+                }
+                Err(err) => {
+                    pool.log_veh_failure(fault_page, write, err);
+                    false
+                }
+            }
+        };
+        if !retry_transient {
             return 0;
         }
-        let _mutation = super::backing::MappingMutationGuard::enter();
-        pool.promote_faulting_alias(fault_page)
-    };
-    match result {
-        Ok(invalidated) => {
-            super::backing::notify_backing_invalidated(&invalidated);
-            -1
+        if attempt < 10 {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        Err(_) => 0,
     }
+    0
 }
 
 fn protect_runs(pages: &mut [usize], protect: u32) -> Result<(), u32> {
@@ -298,28 +327,70 @@ impl Pool {
         Ok(())
     }
 
-    fn promote_faulting_alias(&mut self, fault_page: usize) -> Result<Vec<usize>, u32> {
-        let token = *self.mappings.get(&fault_page).ok_or(ERROR_INVALID_ADDRESS)?;
-        if !self.secondary_aliases.contains(&fault_page) {
-            return Err(ERROR_INVALID_ADDRESS);
+    pub(super) fn has_import_hold(&self, start: usize, end: usize) -> bool {
+        (start..end)
+            .step_by(PAGE)
+            .any(|va| self.tracking.import_views.get(&va).copied().unwrap_or(0) > 0)
+    }
+
+    fn is_transient_promotion_hold(&self, fault_page: usize) -> bool {
+        let Some(&token) = self.mappings.get(&fault_page) else {
+            return false;
+        };
+        let mut blocked_by_view_hold = false;
+        for (&va, &t) in &self.mappings {
+            if t != token {
+                continue;
+            }
+            if let Some((lo, span)) = self.private_span(va) {
+                if self.has_import_hold(lo, span.end)
+                    || (lo..span.end).step_by(PAGE).any(|p| self.deferred_unmaps.contains_key(&p))
+                {
+                    return false;
+                }
+                if self.has_hold(lo, span.end) {
+                    blocked_by_view_hold = true;
+                }
+            }
         }
-        let was_held_arena = match &self.pages[&token].backing {
-            PageBacking::SharedSection => {
-                self.secondary_aliases.remove(&fault_page);
-                return Ok(Vec::new());
-            }
-            PageBacking::Unbacked => {
-                shared_pages::protect_private_range(fault_page, PAGE, PAGE_READWRITE)?;
-                self.populate_page_bytes(token, fault_page as *mut u8, true)?;
-                self.secondary_aliases.remove(&fault_page);
-                let is_cpu = self.is_cpu_aperture(fault_page);
-                let page = self.pages.get_mut(&token).expect("validated token");
-                page.backing = PageBacking::PrivateView(fault_page);
-                page.backing_is_cpu = is_cpu;
-                page.saved = Vec::new();
-                self.touch(token);
-                return Ok(Vec::new());
-            }
+        blocked_by_view_hold
+    }
+
+    fn log_veh_failure(&self, fault_page: usize, write: bool, err: u32) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static LOGGED: AtomicU32 = AtomicU32::new(0);
+        if LOGGED.fetch_add(1, Ordering::Relaxed) >= 64 {
+            return;
+        }
+        let token = self.mappings.get(&fault_page).copied().unwrap_or(0);
+        let (span_desc, span_import_held, span_held, deferred) =
+            if let Some((lo, span)) = self.private_span(fault_page) {
+                let def = (lo..span.end)
+                    .step_by(PAGE)
+                    .filter(|p| self.deferred_unmaps.contains_key(p))
+                    .count();
+                (
+                    format!("{lo:#x}..{:#x}", span.end),
+                    self.has_import_hold(lo, span.end),
+                    self.has_hold(lo, span.end),
+                    def,
+                )
+            } else {
+                ("none".into(), false, false, 0)
+            };
+        let page_import_held = self.has_import_hold(fault_page, fault_page + PAGE);
+        let page_held = self.has_hold(fault_page, fault_page + PAGE);
+        let msg = format!(
+            "TuxBox xmem: secondary alias {fault_page:#x} fault not promoted (err={err}, write={write}, token={token:#x}, span={span_desc}, page_import_held={page_import_held}, span_import_held={span_import_held}, page_held={page_held}, span_held={span_held}, deferred={deferred})\n\0"
+        );
+        // SAFETY: `msg` is nul-terminated.
+        unsafe { OutputDebugStringA(msg.as_ptr()) };
+    }
+
+    pub(super) fn promote_token_to_section(&mut self, token: u64) -> Result<Vec<usize>, u32> {
+        let was_held_arena = match &self.pages.get(&token).ok_or(ERROR_INVALID_PARAMETER)?.backing {
+            PageBacking::SharedSection => return Ok(Vec::new()),
+            PageBacking::Unbacked => return Err(ERROR_INVALID_ADDRESS),
             PageBacking::PrivateArena { arena, offset } => {
                 self.arena_page_has_hold(arena.base() + *offset)
             }
@@ -368,6 +439,54 @@ impl Pool {
         page.backing_is_cpu = false;
         self.touch(token);
         Ok(if was_held_arena { all_vas } else { Vec::new() })
+    }
+
+    pub(super) fn eager_promote_dual_cpu_aliases(
+        &mut self,
+        address: usize,
+        tokens: &[u64],
+    ) -> Vec<usize> {
+        let mut invalidated = Vec::new();
+        for (i, &token) in tokens.iter().enumerate() {
+            let at = address + i * PAGE;
+            if self.is_cpu_aperture(at)
+                && self.pages.get(&token).is_some_and(|p| {
+                    p.backing_is_cpu && !matches!(p.backing, PageBacking::SharedSection)
+                })
+                && let Ok(inv) = self.promote_token_to_section(token)
+            {
+                invalidated.extend(inv);
+            }
+        }
+        invalidated
+    }
+
+    fn promote_faulting_alias(&mut self, fault_page: usize) -> Result<Vec<usize>, u32> {
+        let token = *self.mappings.get(&fault_page).ok_or(ERROR_INVALID_ADDRESS)?;
+        if !self.secondary_aliases.contains(&fault_page) {
+            return Err(ERROR_INVALID_ADDRESS);
+        }
+        match &self.pages[&token].backing {
+            PageBacking::SharedSection => {
+                self.secondary_aliases.remove(&fault_page);
+                Ok(Vec::new())
+            }
+            PageBacking::Unbacked => {
+                shared_pages::protect_private_range(fault_page, PAGE, PAGE_READWRITE)?;
+                self.populate_page_bytes(token, fault_page as *mut u8, true)?;
+                self.secondary_aliases.remove(&fault_page);
+                let is_cpu = self.is_cpu_aperture(fault_page);
+                let page = self.pages.get_mut(&token).expect("validated token");
+                page.backing = PageBacking::PrivateView(fault_page);
+                page.backing_is_cpu = is_cpu;
+                page.saved = Vec::new();
+                self.touch(token);
+                Ok(Vec::new())
+            }
+            PageBacking::PrivateArena { .. } | PageBacking::PrivateView(_) => {
+                self.promote_token_to_section(token)
+            }
+        }
     }
 
     fn apply_slot_role(&mut self, at: usize, token: u64, role: SlotRole) {

@@ -845,3 +845,103 @@ fn mapping_state_seqlock_tracks_active_and_completed_mutations() {
     assert!(after_free > after_unmap);
     assert_ne!(unsafe { VirtualFree(aperture, 0, MEM_RELEASE) }, 0);
 }
+
+#[test]
+fn second_cpu_aperture_mapping_eagerly_promotes_unheld_page_to_section() {
+    let _guard = crate::physical_pages::backing_mode(false);
+    let mut token = 0u64;
+    let mut count = 1usize;
+    assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, &mut token) }, 1);
+
+    let cpu1 = unsafe { virtual_alloc(ptr::null_mut(), PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    let cpu2 = unsafe { virtual_alloc(ptr::null_mut(), PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    assert!(!cpu1.is_null() && !cpu2.is_null());
+
+    assert_eq!(unsafe { map(cpu1, 1, &token) }, cpu1);
+    assert_eq!(query(cpu1.addr()).Type, MEM_PRIVATE);
+    unsafe { cpu1.cast::<u32>().write(0x1122_aabb) };
+
+    // Mapping a second CPU aperture (0x21) eagerly promotes the unheld page to SharedSection.
+    assert_eq!(unsafe { map(cpu2, 1, &token) }, cpu2);
+    assert_eq!(query(cpu1.addr()).Type, MEM_MAPPED);
+    assert_eq!(query(cpu1.addr()).Protect, PAGE_READWRITE);
+    assert_eq!(query(cpu2.addr()).Type, MEM_MAPPED);
+    assert_eq!(query(cpu2.addr()).Protect, PAGE_READWRITE);
+    assert_eq!(unsafe { cpu2.cast::<u32>().read() }, 0x1122_aabb);
+    unsafe { cpu2.cast::<u32>().write(0x3344_ccdd) };
+    assert_eq!(unsafe { cpu1.cast::<u32>().read() }, 0x3344_ccdd);
+
+    // A later host import hold on cpu1 does not break access through cpu2.
+    let (mut backing, mut hold) = (0u64, 0u64);
+    assert_eq!(
+        unsafe { acquire_physical_backing(cpu1.addr() as u64, PAGE as u64, &mut backing, &mut hold) },
+        1
+    );
+    assert_eq!(unsafe { cpu2.cast::<u32>().read() }, 0x3344_ccdd);
+    unsafe { cpu2.cast::<u32>().write(0x5566_eeff) };
+    assert_eq!(unsafe { cpu1.cast::<u32>().read() }, 0x5566_eeff);
+    release_physical_backing(hold);
+
+    assert_eq!(unsafe { map(cpu1, 1, ptr::null()) }, cpu1);
+    assert_eq!(unsafe { map(cpu2, 1, ptr::null()) }, cpu2);
+    assert_eq!(unsafe { free(1, &token) }, 1);
+    assert_ne!(unsafe { VirtualFree(cpu1, 0, MEM_RELEASE) }, 0);
+    assert_ne!(unsafe { VirtualFree(cpu2, 0, MEM_RELEASE) }, 0);
+}
+
+#[test]
+fn transient_access_hold_does_not_block_secondary_alias_promotion() {
+    let _guard = crate::physical_pages::backing_mode(false);
+    let mut token = 0u64;
+    let mut count = 1usize;
+    assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, &mut token) }, 1);
+
+    let cpu1 = unsafe { virtual_alloc(ptr::null_mut(), PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    let cpu2 = unsafe { virtual_alloc(ptr::null_mut(), PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    assert!(!cpu1.is_null() && !cpu2.is_null());
+
+    assert_eq!(unsafe { map(cpu1, 1, &token) }, cpu1);
+    unsafe { cpu1.cast::<u32>().write(0x7788_99aa) };
+
+    // Hold cpu1 transiently via TuxBoxAcquirePhysicalAccess (not a GPU import).
+    let mut run = BackingRun { address: 0, bytes: 0 };
+    let mut run_count = 1u32;
+    let mut access_hold = 0u64;
+    assert_eq!(
+        unsafe {
+            acquire_physical_access(
+                cpu1.addr() as u64,
+                PAGE as u64,
+                &mut run,
+                &mut run_count,
+                &mut access_hold,
+            )
+        },
+        1
+    );
+    assert_ne!(access_hold, 0);
+
+    // While transiently held, mapping cpu2 leaves cpu2 as a PAGE_NOACCESS secondary alias.
+    assert_eq!(unsafe { map(cpu2, 1, &token) }, cpu2);
+    assert_eq!(query(cpu2.addr()).Protect, PAGE_NOACCESS);
+
+    // Release the transient access hold asynchronously; VEH must retry and promote both cleanly.
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        release_physical_backing(access_hold);
+    });
+
+    assert_eq!(unsafe { cpu2.cast::<u32>().read() }, 0x7788_99aa);
+    unsafe { cpu2.cast::<u32>().write(0xabcd_ef01) };
+    releaser.join().unwrap();
+
+    assert_eq!(query(cpu1.addr()).Type, MEM_MAPPED);
+    assert_eq!(query(cpu2.addr()).Type, MEM_MAPPED);
+    assert_eq!(unsafe { cpu1.cast::<u32>().read() }, 0xabcd_ef01);
+
+    assert_eq!(unsafe { map(cpu1, 1, ptr::null()) }, cpu1);
+    assert_eq!(unsafe { map(cpu2, 1, ptr::null()) }, cpu2);
+    assert_eq!(unsafe { free(1, &token) }, 1);
+    assert_ne!(unsafe { VirtualFree(cpu1, 0, MEM_RELEASE) }, 0);
+    assert_ne!(unsafe { VirtualFree(cpu2, 0, MEM_RELEASE) }, 0);
+}

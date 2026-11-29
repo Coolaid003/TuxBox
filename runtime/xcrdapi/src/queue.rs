@@ -290,30 +290,17 @@ impl Read {
                 )
             });
         }
-        // The title's own memory, written with a plain store. Memory the
-        // title has not committed, or has released, would fault the whole
-        // process there; an undecoded read into it fails in ReadFile.
-        match unwritable(self.dest, output.len()) {
-            Some((false, gap)) => {
-                return Err(self.failure(
-                    "destination",
-                    HRESULT::from_win32(ERROR_NOACCESS.0),
-                    &format!("{} bytes at {:#x}: {gap}", output.len(), self.dest),
-                ));
-            }
-            // Committed but protected: whoever closed the pages may open
-            // them on the store, so say what was seen and go on.
-            Some((true, gap)) => {
-                static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                if SEEN.fetch_add(1, Ordering::Relaxed) < 16 {
-                    debug(&format!("TuxBox xcrdapi: storing {} bytes at {:#x} although {gap}", output.len(), self.dest));
-                }
-            }
-            None => {}
+        if let Some((runs, lead, hold)) = acquire_physical_access(self.dest, output.len()) {
+            self.check_runs_writable(&runs, lead, output.len())?;
+            // SAFETY: `hold` keeps every resolved backing mapped while `output` is copied.
+            unsafe { copy_to_runs(self.dest, &runs, lead, output) };
+            drop(hold);
+        } else {
+            self.check_unwritable(self.dest, output.len())?;
+            unsafe {
+                core::ptr::copy_nonoverlapping(output.as_ptr(), self.dest as *mut u8, output.len())
+            };
         }
-        unsafe {
-            core::ptr::copy_nonoverlapping(output.as_ptr(), self.dest as *mut u8, output.len())
-        };
         note_write(self.dest, output.len());
         Ok(())
     }
@@ -343,6 +330,11 @@ impl Read {
         let mut local = Vec::new();
         let compressed = &mut local;
         let mut plain = Vec::new();
+        let plain_access = if self.options & DECODED == 0 && self.pages.is_none() {
+            acquire_physical_access(self.dest, self.size)
+        } else {
+            None
+        };
         let target = if self.options & DECODED != 0 {
             compressed
                 .try_reserve_exact(self.size)
@@ -352,6 +344,14 @@ impl Read {
             plain.try_reserve_exact(self.size).map_err(|_| self.failure("buffer", E_OUTOFMEMORY, ""))?;
             plain.resize(self.size, 0);
             plain.as_mut_ptr()
+        } else if let Some((runs, lead, _)) = &plain_access {
+            if runs.len() == 1 && runs[0].address != 0 {
+                (runs[0].address as usize + lead) as *mut u8
+            } else {
+                plain.try_reserve_exact(self.size).map_err(|_| self.failure("buffer", E_OUTOFMEMORY, ""))?;
+                plain.resize(self.size, 0);
+                plain.as_mut_ptr()
+            }
         } else {
             self.dest as *mut u8
         };
@@ -433,6 +433,17 @@ impl Read {
                 self.failure("pages", hr, &format!("{} bytes, array {:#x}, tokens at run {}", plain.len(), self.dest, diag::tokens(&tokens)))
             });
         } else {
+            if let Some((runs, lead, _)) = &plain_access
+                && !(runs.len() == 1 && runs[0].address != 0)
+            {
+                if self.is_cancelled() {
+                    return Ok(());
+                }
+                self.check_runs_writable(runs, *lead, self.size)?;
+                // SAFETY: `plain_access` keeps every resolved backing mapped across the copy.
+                unsafe { copy_to_runs(self.dest, runs, *lead, &plain) };
+            }
+            drop(plain_access);
             // The file was read, or the memory copied, straight to the destination.
             note_write(self.dest, self.size);
         }
@@ -1037,6 +1048,170 @@ fn write_pages(tokens: &[u64], offset: usize, data: &[u8]) -> Result<(), HRESULT
         return Err(HRESULT::from_win32(unsafe { GetLastError() }.0));
     }
     Ok(())
+}
+
+impl Read {
+    fn check_unwritable(&self, address: usize, bytes: usize) -> Result<(), HRESULT> {
+        // The title's own memory, written with a plain store. Memory the
+        // title has not committed, or has released, would fault the whole
+        // process there; an undecoded read into it fails in ReadFile.
+        match unwritable(address, bytes) {
+            Some((false, gap)) => Err(self.failure(
+                "destination",
+                HRESULT::from_win32(ERROR_NOACCESS.0),
+                &format!("{bytes} bytes at {address:#x}: {gap}"),
+            )),
+            // Committed but protected: whoever closed the pages may open
+            // them on the store, so say what was seen and go on.
+            Some((true, gap)) => {
+                static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                if SEEN.fetch_add(1, Ordering::Relaxed) < 16 {
+                    debug(&format!("TuxBox xcrdapi: storing {bytes} bytes at {address:#x} although {gap}"));
+                }
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn check_runs_writable(
+        &self,
+        runs: &[BackingRun],
+        mut skip: usize,
+        total: usize,
+    ) -> Result<(), HRESULT> {
+        let mut done = 0usize;
+        for run in runs {
+            if done >= total {
+                break;
+            }
+            let run_bytes = run.bytes as usize;
+            if skip >= run_bytes {
+                skip -= run_bytes;
+                continue;
+            }
+            let chunk = (run_bytes - skip).min(total - done);
+            if run.address == 0 {
+                self.check_unwritable(self.dest + done, chunk)?;
+            }
+            done += chunk;
+            skip = 0;
+        }
+        Ok(())
+    }
+}
+
+const XMEM_PAGE: usize = 65536;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct BackingRun {
+    address: u64,
+    bytes: u64,
+}
+
+type AcquireAccess = unsafe extern "system" fn(u64, u64, *mut BackingRun, *mut u32, *mut u64) -> i32;
+type ReleaseBacking = unsafe extern "system" fn(u64);
+
+struct AccessHold {
+    release: ReleaseBacking,
+    cookie: u64,
+}
+
+impl Drop for AccessHold {
+    fn drop(&mut self) {
+        if self.cookie != 0 {
+            // SAFETY: `self.cookie` came from `TuxBoxAcquirePhysicalAccess`.
+            unsafe { (self.release)(self.cookie) };
+        }
+    }
+}
+
+fn physical_access_exports() -> Option<(AcquireAccess, ReleaseBacking)> {
+    static EXPORTS: std::sync::OnceLock<Option<(AcquireAccess, ReleaseBacking)>> =
+        std::sync::OnceLock::new();
+    *EXPORTS.get_or_init(|| unsafe {
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        let module = GetModuleHandleW(windows::core::w!("xmem.dll")).ok()?;
+        let acquire = GetProcAddress(module, windows::core::s!("TuxBoxAcquirePhysicalAccess"))?;
+        let release = GetProcAddress(module, windows::core::s!("TuxBoxReleasePhysicalBacking"))?;
+        Some((
+            core::mem::transmute::<_, AcquireAccess>(acquire),
+            core::mem::transmute::<_, ReleaseBacking>(release),
+        ))
+    })
+}
+
+fn acquire_physical_access(
+    address: usize,
+    bytes: usize,
+) -> Option<(Vec<BackingRun>, usize, AccessHold)> {
+    if address == 0 || bytes == 0 {
+        return None;
+    }
+    let end = address.checked_add(bytes)?;
+    let base = address & !(XMEM_PAGE - 1);
+    let lead = address - base;
+    let span = end.checked_next_multiple_of(XMEM_PAGE)? - base;
+    let (acquire, release) = physical_access_exports()?;
+
+    let mut inline = [BackingRun { address: 0, bytes: 0 }; 16];
+    let mut overflow = Vec::new();
+    let mut count = inline.len() as u32;
+    let mut cookie = 0u64;
+    let slice = if unsafe {
+        acquire(base as u64, span as u64, inline.as_mut_ptr(), &mut count, &mut cookie)
+    } != 0
+    {
+        &inline[..count as usize]
+    } else {
+        let error = unsafe { GetLastError() };
+        if !matches!(error, ERROR_MORE_DATA | ERROR_INSUFFICIENT_BUFFER)
+            || count as usize <= inline.len()
+        {
+            return None;
+        }
+        overflow.try_reserve_exact(count as usize).ok()?;
+        overflow.resize(count as usize, BackingRun { address: 0, bytes: 0 });
+        if unsafe {
+            acquire(base as u64, span as u64, overflow.as_mut_ptr(), &mut count, &mut cookie)
+        } == 0
+        {
+            return None;
+        }
+        overflow.get(..count as usize)?
+    };
+    let hold = AccessHold { release, cookie };
+    let total: u64 = slice.iter().try_fold(0u64, |acc, r| acc.checked_add(r.bytes))?;
+    if slice.is_empty() || total != span as u64 {
+        return None;
+    }
+    Some((slice.to_vec(), lead, hold))
+}
+
+unsafe fn copy_to_runs(dest: usize, runs: &[BackingRun], mut skip: usize, data: &[u8]) {
+    let mut done = 0usize;
+    for run in runs {
+        if done >= data.len() {
+            break;
+        }
+        let run_bytes = run.bytes as usize;
+        if skip >= run_bytes {
+            skip -= run_bytes;
+            continue;
+        }
+        let avail = run_bytes - skip;
+        let chunk = avail.min(data.len() - done);
+        let dst = if run.address != 0 {
+            (run.address as usize + skip) as *mut u8
+        } else {
+            (dest + done) as *mut u8
+        };
+        // SAFETY: caller holds every backing run mapped and `data` has `len` bytes.
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr().add(done), dst, chunk) };
+        done += chunk;
+        skip = 0;
+    }
 }
 
 #[cfg(test)]

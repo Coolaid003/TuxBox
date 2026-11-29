@@ -398,7 +398,7 @@ impl Pool {
         }
     }
 
-    fn map(&mut self, address: usize, bytes: usize, tokens: &[u64]) -> Result<(), u32> {
+    fn map(&mut self, address: usize, bytes: usize, tokens: &[u64]) -> Result<Vec<usize>, u32> {
         if tokens.iter().any(|t| !self.pages.contains_key(t)) {
             return Err(ERROR_INVALID_PARAMETER);
         }
@@ -406,7 +406,14 @@ impl Pool {
             .try_reserve(tokens.len())
             .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
         let sections = sections_only();
-        if !sections && self.map_private_contiguous(address, tokens, false)? { return Ok(()); }
+        let invalidated = if !sections {
+            self.eager_promote_dual_cpu_aliases(address, tokens)
+        } else {
+            Vec::new()
+        };
+        if !sections && self.map_private_contiguous(address, tokens, false)? {
+            return Ok(invalidated);
+        }
         if tokens.iter().all(|t| match self.pages[t].backing {
             PageBacking::SharedSection => true,
             PageBacking::Unbacked => sections,
@@ -414,7 +421,7 @@ impl Pool {
         })
             && self.map_contiguous(address, tokens)?
         {
-            return Ok(());
+            return Ok(invalidated);
         }
         if self.map_cpu_page(address, tokens[0])? {
             let (base, extent) = self.aperture(address).unwrap();
@@ -437,7 +444,7 @@ impl Pool {
                     return Err(result.err().unwrap_or(ERROR_INVALID_ADDRESS));
                 }
             }
-            return Ok(());
+            return Ok(invalidated);
         }
         self.validate_unmapped(tokens)?;
         let mut info = MEMORY_BASIC_INFORMATION::default();
@@ -515,7 +522,7 @@ impl Pool {
             self.mappings.insert(at, *token);
             self.mapped_at(at, *token);
         }
-        Ok(())
+        Ok(invalidated)
     }
 
     fn unmap(&mut self, address: usize, bytes: usize) -> Result<(), u32> {
@@ -827,17 +834,20 @@ pub unsafe extern "system" fn map(
     let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
     let _mutation = backing::MappingMutationGuard::enter();
     let result = if tokens.is_null() {
-        pool.unmap(at, bytes)
+        pool.unmap(at, bytes).map(|()| Vec::new())
     } else {
         // SAFETY: PAGE is larger than sizeof(u64), and the checked range fits usize.
         // The caller supplies a separate initialized token array.
         pool.map(at, bytes, unsafe { slice::from_raw_parts(tokens, count) })
     };
     match result {
-        Ok(()) => {
+        Ok(invalidated) => {
             if !pool.gpu_aliases.is_empty() {
                 for at in (at..at + bytes).step_by(PAGE) { pool.gpu_aliases.remove(&at); }
             }
+            drop(_mutation);
+            drop(pool);
+            backing::notify_backing_invalidated(&invalidated);
             address
         },
         Err(e) => {
@@ -929,6 +939,7 @@ pub unsafe extern "system" fn map_scatter(
         return 1;
     }
     let _mutation = backing::MappingMutationGuard::enter();
+    let mut invalidated = Vec::new();
     let restore = |pool: &mut Pool, done: usize| -> Result<(), u32> {
         for &(at, old, _) in changes[..done].iter().rev() {
             if let Some(old) = old {
@@ -950,24 +961,30 @@ pub unsafe extern "system" fn map_scatter(
         }
     }
     for (index, &(at, old, new)) in changes.iter().enumerate() {
-        if let Some(new) = new
-            && let Err(error) = pool.map(at, PAGE, core::slice::from_ref(&new))
-        {
-            for &(prior, _, new) in changes[..index].iter().rev() {
-                if new.is_some()
-                    && let Err(rollback) = pool.unmap(prior, PAGE)
-                {
-                    return failure(rollback);
+        if let Some(new) = new {
+            match pool.map(at, PAGE, core::slice::from_ref(&new)) {
+                Ok(mut inv) => invalidated.append(&mut inv),
+                Err(error) => {
+                    for &(prior, _, new) in changes[..index].iter().rev() {
+                        if new.is_some()
+                            && let Err(rollback) = pool.unmap(prior, PAGE)
+                        {
+                            return failure(rollback);
+                        }
+                    }
+                    return failed_entry(
+                        at,
+                        old,
+                        Some(new),
+                        restore(&mut pool, changes.len()).err().unwrap_or(error),
+                    );
                 }
             }
-            return failed_entry(
-                at,
-                old,
-                Some(new),
-                restore(&mut pool, changes.len()).err().unwrap_or(error),
-            );
         }
     }
+    drop(_mutation);
+    drop(pool);
+    backing::notify_backing_invalidated(&invalidated);
     1
 }
 
