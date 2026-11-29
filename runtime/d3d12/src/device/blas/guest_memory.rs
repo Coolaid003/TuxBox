@@ -193,6 +193,23 @@ pub(super) fn target(
     Ok((resource, native, released))
 }
 
+/// Take the storage of the structure at `address` in a guest-memory pool, for
+/// a write there that cannot run. As with `target`, the recording list keeps
+/// the storage alive and its submission withdraws the address.
+pub(super) fn withdraw(registry: &Buffers, address: u64) -> Option<Released> {
+    let pool = registry.find(address, Kind::Structure).ok().filter(|pool| pool.native.is_none())?;
+    let storage = {
+        let mut targets = lock(&pool.targets);
+        lock(&pool.extents).remove(&address);
+        targets.remove(&address).flatten()?
+    };
+    let native = unsafe { storage.GetGPUVirtualAddress() };
+    note_range("taken from", address, &storage);
+    lock(&registry.geometry).forget(&pool, native);
+    note_storage(-(unsafe { storage.GetDesc() }.Width as i64));
+    Some(Released { guest: address, native, storage })
+}
+
 /// With TUXBOX_TRACE_RAYTRACING=1, the host range of each structure's storage,
 /// to match against a GPU page fault. Storage taken from a structure stays
 /// alive until the lists that use it complete.

@@ -2858,6 +2858,61 @@ void ray_tracing_guest_memory(ID3D12Device* device) {
     hits_readback->Unmap(0, &empty);
     if (found[0].instance != 0 || std::fabs(found[0].distance - 5.f) > 1e-3f || found[1].instance != ~0u)
         throw std::runtime_error("a scene over an update of a structure without storage missed its triangle");
+
+    // A copy of a structure that was never built, over the one just built. The
+    // host has nothing to copy, so the copy must not reach it: at the source's
+    // address its own buffers can hold anything. The destination is written
+    // over all the same, so a scene of it finds no instance, a query of either
+    // structure reports no size, and the queue goes on.
+    for (const auto mode : {D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT,
+                            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE}) {
+        earlier.reopen();
+        compute_fixture::transition(first_list, hits.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        build.DestAccelerationStructureData = base + bottom_offset;
+        build.SourceAccelerationStructureData = 0;
+        build.Inputs.Flags = bottom.Flags;
+        builder.entry<Builder::Build>(3)(builder.object, first_list, &build, 0, nullptr);
+        unordered_barrier(first_list);
+        // Scratch, which no structure was ever built at.
+        const UINT64 never_built = base + scratch_offset;
+        builder.entry<Builder::CopyStructure>(5)(builder.object, first_list, base + bottom_offset, never_built, mode);
+        unordered_barrier(first_list);
+        builder.entry<Builder::Build>(3)(builder.object, first_list, &scene, 0, nullptr);
+        unordered_barrier(first_list);
+        query.trace(first_list, scene_storage->GetGPUVirtualAddress(), hits->GetGPUVirtualAddress(),
+                    probe_buffer->GetGPUVirtualAddress(), 2);
+        compute_fixture::transition(first_list, hits.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                    D3D12_RESOURCE_STATE_COPY_SOURCE);
+        first_list->CopyBufferRegion(hits_readback.Get(), 0, hits.Get(), 0, sizeof(RayQuery::Hit) * 2);
+        auto size_reports = gpu_buffer(32, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        auto size_readback = buffer(device, D3D12_HEAP_TYPE_READBACK, 32, D3D12_RESOURCE_STATE_COPY_DEST);
+        current.DestBuffer = size_reports->GetGPUVirtualAddress();
+        const D3D12_GPU_VIRTUAL_ADDRESS queried[] = {never_built, second->GetGPUVirtualAddress(),
+                                                     base + bottom_offset};
+        method<EmitSizes>(first_list, slot_emit_sizes)(first_list, &current, 3, queried);
+        unordered_barrier(first_list);
+        compute_fixture::transition(first_list, size_reports.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                    D3D12_RESOURCE_STATE_COPY_SOURCE);
+        first_list->CopyBufferRegion(size_readback.Get(), 0, size_reports.Get(), 0, 32);
+        earlier.write64(label.address(), 26);
+        earlier.submit();
+        earlier.finish("a copy of a structure that was never built");
+        check(hits_readback->Map(0, &hit_range, &hit_data), "map the ray results after the copy of nothing");
+        std::memcpy(found, hit_data, sizeof(found));
+        hits_readback->Unmap(0, &empty);
+        check(size_readback->Map(0, &range, reinterpret_cast<void**>(&mapped)), "map the sizes after the copy of nothing");
+        const UINT64 reported[3] = {mapped[0], mapped[1], mapped[2]};
+        size_readback->Unmap(0, &empty);
+        if (found[0].instance != ~0u || found[1].instance != ~0u || reported[0] || !reported[1] || reported[2]) {
+            char message[200];
+            std::snprintf(message, sizeof(message),
+                          "a copy of a structure that was never built: the rays found instances %d and %d, "
+                          "not none; sizes %llu, %llu and %llu, of which only the second may be set",
+                          int(found[0].instance), int(found[1].instance), reported[0], reported[1], reported[2]);
+            throw std::runtime_error(message);
+        }
+    }
 }
 
 // The console's builder reads whichever vertex an index names, so a title's

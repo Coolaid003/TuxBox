@@ -894,6 +894,16 @@ pub(crate) unsafe fn copy_dest(
     )
 }
 
+/// Take the storage of the structure at `address` in a title's own memory, as
+/// a write over it that the host cannot run would. None when it has none, or a
+/// resource holds the address.
+///
+/// # Safety
+/// The owner must identify the list's controlling TuxBox device.
+pub(crate) unsafe fn withdraw(owner: &IUnknown, address: u64) -> Option<Released> {
+    guest_memory::withdraw(&unsafe { guest(owner) }.state.blas, address)
+}
+
 /// Retain a direct source while a recorded copy references it. Unregistered
 /// addresses give us neither a lifetime nor a safe bound for private storage.
 pub(crate) unsafe fn direct_source(owner: &IUnknown, address: u64) -> Result<ID3D12Resource> {
