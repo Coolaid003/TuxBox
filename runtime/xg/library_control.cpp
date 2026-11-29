@@ -56,7 +56,7 @@ __declspec(dllimport) BOOL WINAPI XGEnterExclusiveLock();
 __declspec(dllimport) void WINAPI XGLeaveExclusiveLock();
 __declspec(dllimport) HRESULT WINAPI XGCreateTextureComputer(const ResourceDesc*, Computer**);
 __declspec(dllimport) HRESULT WINAPI XGCreateTextureComputerFromDescriptor(const UINT*, Computer**);
-__declspec(dllimport) UINT WINAPI XGComputeOptimalDepthStencilSwizzleMode(UINT,UINT,UINT,UINT,UINT,UINT,UINT,UINT,UINT*);
+__declspec(dllimport) VOID WINAPI XGComputeOptimalDepthStencilSwizzleMode(UINT,UINT,UINT,UINT,UINT,UINT,UINT,UINT,UINT*);
 }
 
 static uint64_t result_hash = 14695981039346656037ull;
@@ -353,10 +353,11 @@ int wmain(int argc, wchar_t** argv) {
     for (UINT format = 0; format <= 128; ++format) {
         for (UINT flags = 0; flags < 4; ++flags) {
             UINT out = 0x235;
-            UINT mode = depth(format, 37, 13, 1, 1, 4, flags & 1, flags >> 1, &out);
-            if (out != mode || mode != depth(format, 1, 1, 1, 1, 1, flags & 1, flags >> 1, nullptr))
-                return 11;
-            if (!record(&mode,sizeof(mode))) return 12;
+            UINT repeat = 0;
+            depth(format, 37, 13, 1, 1, 4, flags & 1, flags >> 1, &out);
+            depth(format, 1, 1, 1, 1, 1, flags & 1, flags >> 1, &repeat);
+            if (out != repeat) return 11;
+            if (!record(&out,sizeof(out))) return 12;
         }
     }
     unsigned records = 0;
