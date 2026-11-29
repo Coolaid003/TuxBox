@@ -154,7 +154,7 @@ fn translate(
                     _ => {}
                 }
             }
-            hlsl::translate(&pixel).map_err(Error::Unsupported)?.ps_input_interp
+            hlsl::pixel_input_interp(&pixel).map_err(Error::Unsupported)?
         };
         let order = actual.as_deref().map(meta::pixel_input_order)
             .unwrap_or_else(|| if is_portable { meta::pixel_input_order(&bytes) } else { Vec::new() });

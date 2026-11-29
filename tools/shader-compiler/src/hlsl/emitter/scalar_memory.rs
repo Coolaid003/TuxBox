@@ -129,6 +129,38 @@ impl<'a> Emitter<'a> {
             self.regs.insert(ssrc_name(soff)?);
         }
         let slot = match self.res.get(&idx).and_then(|v| v.first()).copied() {
+            Some(Res::HeapBuffer(src)) if self.pixel_heap && self.heap_strides => {
+                // A pixel heap buffer is a CBV or a buffer SRV. The heap load put the
+                // slot's stride from tb_heap_strides in word 1, as a V# holds it: 0 for
+                // a CBV. The slot index is scalar, so the branch is uniform.
+                let t = self.tmp;
+                self.tmp += 1;
+                let offset = if soff != 0x7d { format!(" + {}", ssrc_name(soff)?) } else { String::new() };
+                let word1 = sreg_opnd(u8::try_from(src + 1).map_err(|_| "bad heap descriptor")?);
+                self.touch(&word1);
+                let stride = format!("(({} >> 16) & 0x3fffu)", r(&word1)?);
+                let cb = self.bind_heap(HeapView::Constants, src);
+                let raw = self.bind_heap(HeapView::Raw, src);
+                self.line(&format!("uint tb_o{t} = ({}u{offset}) & ~3u;", ins.aux.imm as u32));
+                for k in 0..n {
+                    self.line(&format!("uint t{t}_{k};"));
+                }
+                self.line(&format!("if ({stride} == 0u) {{"));
+                for k in 0..n {
+                    self.line(&format!("    t{t}_{k} = {cb}.data[((tb_o{t} >> 2) + {k}u) >> 2][((tb_o{t} >> 2) + {k}u) & 3u];"));
+                }
+                self.line("} else {");
+                for k in 0..n {
+                    self.line(&format!("    t{t}_{k} = {raw}.Load(tb_o{t} + {}u);", 4 * k));
+                }
+                self.line("}");
+                for k in 0..n {
+                    let dst = sreg_opnd(base + k as u8);
+                    self.touch(&dst);
+                    self.ws(&dst, &format!("t{t}_{k}"))?;
+                }
+                return Ok(());
+            }
             Some(Res::HeapBuffer(src)) if self.compute_heap => {
                 // A compute heap descriptor names a raw SRV (geometry and instance
                 // data read by both scalar and vector loads), not a CBV.

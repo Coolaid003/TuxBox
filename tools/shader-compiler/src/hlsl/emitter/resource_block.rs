@@ -446,11 +446,21 @@ impl<'a> Emitter<'a> {
                         // In compute the heap pointer itself is verified (the one FSSM class-5
                         // user record), so any descriptor-sized load from it at a run-time
                         // SOFFSET is a heap fetch, however the byte offset was computed.
-                        // Nothing tells a constant buffer from a raw buffer in the heap.
-                        if self.pixel_heap && n == 4 && self.resource_heap_base == Some(table) {
-                            return Err(format!("s_load at {:#x}: heap buffer in a pixel shader", ins.offset));
+                        // Nothing in the program tells a constant buffer from a raw buffer
+                        // in the heap. The runtime's stride table (t1, space32766) does: it
+                        // holds 0 for a CBV and the view's stride for a buffer SRV or UAV.
+                        // The index must not come from a lane, so the branch on it is uniform.
+                        let pixel_buffer = self.pixel_heap && n == 4 && self.resource_heap_base == Some(table);
+                        if pixel_buffer && !(soff < 106 && lane_reads::clean(sym, soff)) {
+                            return Err(format!("s_load at {:#x}: heap buffer in a pixel shader at a lane's index", ins.offset));
                         }
-                        let heap_offset = sym.get(&soff) == Some(&Sym::HeapOffset)
+                        if pixel_buffer && !self.heap_strides {
+                            return Err(format!(
+                                "s_load at {:#x}: heap buffer in a pixel shader needs the console descriptor stride",
+                                ins.offset
+                            ));
+                        }
+                        let heap_offset = sym.get(&soff) == Some(&Sym::HeapOffset) || pixel_buffer
                             || (self.compute_heap && !self.pixel_heap && soff < 106 && written.contains(&soff));
                         if self.resource_heap_base == Some(table) && matches!(n, 4 | 8)
                             && (ins.aux.imm == 0 || (ins.aux.imm >= 0 && ins.aux.imm % 32 == 0 && sym.get(&soff) == Some(&Sym::HeapOffset)))

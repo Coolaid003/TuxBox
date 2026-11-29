@@ -356,12 +356,13 @@ pub(super) fn compute_with_root(shader: &[u8], root: &[u8]) -> Option<ComputeTra
 }
 
 /// Whether the translator refused this program on this root only for want of
-/// each heap slot's buffer stride (a heap-indexed IDXEN access). The root with
-/// the stride table appended can then express it (see `compute_table`).
+/// each heap slot's buffer stride (a heap-indexed IDXEN access, or a pixel
+/// shader's heap buffer, which the stride tells from a CBV). The root with the
+/// stride table appended can then express it (see `compute_table`).
 pub(super) fn refused_for_heap_strides(shader: &[u8], root: &[u8]) -> bool {
     let variant = with_root(shader, root);
     let Some(key) = source_digest(variant.as_deref().unwrap_or(shader)) else { return false };
-    compile::refusal_reason(&key).is_some_and(|reason| reason.contains("IDXEN needs the console descriptor stride"))
+    compile::refusal_reason(&key).is_some_and(|reason| reason.contains("needs the console descriptor stride"))
 }
 
 /// The original table layout has already been verified. A program whose

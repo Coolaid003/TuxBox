@@ -630,3 +630,52 @@ fn heap_offset_computed_into_vcc_hi_is_recognized() {
         .count();
     assert_eq!(declarations, 1, "{declarations} vcc_hi declaration lines: {out:?}", out = out.hlsl);
 }
+
+/// s[4:7] = heap[s14:15][s10 << 5]; s8 = s_buffer_load_dword s[4:7], 0x10.
+const HEAP_BUFFER: [u32; 6] = [
+    0x8f00850a,             // s0 = s10 << 5
+    0xf4080107, 0x00000000, // s[4:7] = heap[s14:15][s0]
+    0xf4200202, 0xfa000010, // s8 = buffer s[4:7] at 0x10
+    0xbf810000,
+];
+
+/// The runtime's per-slot stride table: root SRV t1, space32766.
+fn with_heap_strides(mut ex: ShaderExtract) -> ShaderExtract {
+    use crate::meta::{RootParam, RootParamKind};
+    ex.root_sig = Some(tuxbox_dxbc::rootsig::RootSig {
+        version: 2,
+        flags: 0x400,
+        params: vec![RootParam { visibility: 0, kind: RootParamKind::Descriptor { kind: 3, register: 1, space: 32766 } }],
+        num_static_samplers: 0,
+        static_samplers: Vec::new(),
+    });
+    ex.has_root_sig = true;
+    ex
+}
+
+#[test]
+fn pixel_heap_buffer_reads_the_view_the_stride_table_names() {
+    // Without the table nothing tells a constant buffer from a raw buffer.
+    let reason = refusal(&pixel(&HEAP_BUFFER));
+    assert!(reason.contains("heap buffer in a pixel shader needs the console descriptor stride"), "{reason}");
+    // With it, the slot's stride is word 1 of the loaded descriptor: 0 for a CBV.
+    let out = super::super::translate(&with_heap_strides(pixel(&HEAP_BUFFER))).unwrap();
+    for line in [
+        "ByteAddressBuffer tb_heap_strides : register(t1, space32766);",
+        "s5 = ((tb_heap_strides.Load(4u * t1) & 0x3fffu) << 16);",
+        "if (((s5 >> 16) & 0x3fffu) == 0u) {",
+        "t2_0 = tb_heap_cb_4.data[((tb_o2 >> 2) + 0u) >> 2][((tb_o2 >> 2) + 0u) & 3u];",
+        "t2_0 = tb_heap_raw_4.Load(tb_o2 + 0u);",
+    ] {
+        assert!(out.hlsl.contains(line), "{line}\n{}", out.hlsl);
+    }
+    // A linked producer only needs the pixel's interpolation, which the table
+    // does not change.
+    assert!(super::super::pixel_input_interp(&pixel(&HEAP_BUFFER)).is_ok());
+    // An index taken from one lane is still refused.
+    let mut lane = HEAP_BUFFER.to_vec();
+    lane[0] = 0x8f008502; // s0 = s2 << 5
+    lane.insert(0, 0x7e040505); // s2 = readfirstlane(v5)
+    let reason = refusal(&with_heap_strides(pixel(&lane)));
+    assert!(reason.contains("heap buffer in a pixel shader at a lane's index"), "{reason}");
+}
