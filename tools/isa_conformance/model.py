@@ -116,8 +116,8 @@ CLASSES = {
     "image": {
         "modes": ("default",),
         "body": lambda mode: [
-            "image_load v1, v2, s[0:7]",
-            "image_gather4_lz v[1:4], v5, s[0:7], s[8:11]",
+            "image_load v1, v[2:3], s[0:7] dmask:0x1 dim:2d",
+            "image_gather4_lz v[1:4], v[5:6], s[0:7], s[8:11] dmask:0x1 dim:2d",
         ],
     },
     "scratch": {
@@ -146,16 +146,16 @@ CLASSES = {
 
 CONTEXTS = {
     "straight": ([], []),
+    # Only four lanes are active across the body, and the skip means the body
+    # runs with that partial mask.
     "divergent-branch": (
-        ["s_mov_b64 exec, 0x0000000f", "s_cbranch_execz 2", "s_mov_b64 exec, -1"],
-        [],
+        ["s_mov_b64 exec, 0x0000000f", "s_cbranch_execz Ldivide"],
+        ["Ldivide:", "s_mov_b64 exec, -1"],
     ),
-    # The backward edge needs an explicit source offset, so the block is
-    # prefixed with filler that keeps the branch inside the program whatever
-    # size the class body encodes to. The loop therefore re-executes the body.
+    # A real loop: the branch at the end targets the label before the body.
     "non-uniform-loop": (
-        ["s_nop 0"] * 20 + ["s_mov_b32 s0, 0", "s_cbranch_execz 2"],
-        ["s_add_u32 s0, s0, 1", "s_cmp_lt_u32 s0, 4", "s_cbranch_scc1 0"],
+        ["s_mov_b32 s0, 0", "Lloop:"],
+        ["s_add_u32 s0, s0, 1", "s_cmp_lt_u32 s0, 4", "s_cbranch_scc1 Lloop"],
     ),
     "partial-wave": (["s_mov_b64 exec, 0x0000000f"], ["s_mov_b64 exec, -1"]),
     "helper-lanes": (["s_mov_b64 exec, 0xffff0000"], ["s_mov_b64 exec, -1"]),

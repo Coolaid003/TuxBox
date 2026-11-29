@@ -1,9 +1,9 @@
 """The console ISA conformance fixtures stay consistent with each other.
 
 `fixtures/isa-conformance/expected.txt` holds the expected decode of every
-recorded encoding. These checks fail when the case corpus, the covering array
-and the recorded coverage drift apart, and when anything in the corpus starts
-depending on an outside tool again.
+recorded encoding; `tools/isa_conformance/record.py` regenerates it with LLVM.
+These checks fail when the case corpus, the covering array and the recorded
+coverage drift apart, and when the corpus stops covering the opcode table.
 """
 import re
 import sys
@@ -23,19 +23,31 @@ FORBIDDEN = (
 )
 
 
+# LLVM names the encoding form of an instruction; the decoder names the
+# operation. Kept in step with `tools/isa_conformance/record.py`.
+ENCODING_SUFFIXES = ("_e32", "_e64", "_dpp", "_sdwa")
+
+
+def base_mnemonic(mnemonic):
+    for suffix in ENCODING_SUFFIXES:
+        if mnemonic.endswith(suffix):
+            return mnemonic[: -len(suffix)]
+    return mnemonic
+
+
 def directives(path):
-    """Case metadata: the stage, the comparison mode, and any fixed words."""
-    stage, compare, words = "CS", "registers", None
+    """Case metadata: the stage, the comparison mode, and the target CPU."""
+    stage, compare, cpu = "CS", "registers", "gfx1030"
     for line in path.read_text().splitlines():
         if line.startswith("# stage:"):
             stage = line.split(":", 1)[1].strip()
         elif line.startswith("# compare:"):
             compare = line.split(":", 1)[1].strip()
-        elif line.startswith("# words:"):
-            words = line.split(":", 1)[1].split()
+        elif line.startswith("# cpu:"):
+            cpu = line.split(":", 1)[1].strip()
     if compare not in ("registers", "mnemonic"):
         raise ValueError(f"{path.name}: unknown comparison {compare}")
-    return {"stage": stage, "compare": compare, "words": words}
+    return {"stage": stage, "compare": compare, "cpu": cpu}
 
 
 def opcode_table():
@@ -166,12 +178,24 @@ class Coverage(unittest.TestCase):
         recorded = report("coverage.txt")
         arms = opcode_table()
         names = {name for _, _, name in arms}
-        covered = names & {line[5:].split()[0] for line in
+        covered = names & {base_mnemonic(line[5:].split()[0]) for line in
                            (FIXTURES / "expected.txt").read_text().splitlines() if line.startswith("line ")}
         self.assertEqual(int(recorded["opcode_keys"]), len(arms))
         self.assertEqual(int(recorded["opcode_names"]), len(names))
         self.assertEqual(int(recorded["covered_names"]), len(covered))
         self.assertAlmostEqual(float(recorded["covered_fraction"]), len(covered) / len(names), places=4)
+
+    def test_every_expected_mnemonic_is_in_the_opcode_table(self):
+        # LLVM's encoding-form suffix is the only difference allowed between the
+        # expected mnemonic and the decoder's name, so a typo or an instruction
+        # our table lacks shows up here rather than as a decode failure.
+        names = {name for _, _, name in opcode_table()}
+        for line in (FIXTURES / "expected.txt").read_text().splitlines():
+            if not line.startswith("line "):
+                continue
+            mnemonic = base_mnemonic(line[5:].split()[0])
+            with self.subTest(mnemonic=mnemonic):
+                self.assertIn(mnemonic, names)
 
     def test_matrix_and_encodings_cover_every_family_the_live_corpus_uses(self):
         # Families named in the coverage notes for the shipped corpus; the

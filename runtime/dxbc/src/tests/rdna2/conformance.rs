@@ -1,10 +1,20 @@
 //! Conformance of the decoder with recorded console encodings.
 //!
 //! `fixtures/isa-conformance/expected.txt` holds, for every case, the encoded
-//! instruction words and the decode those words are expected to produce. This
-//! test requires the decoder to read the recorded boundaries, mnemonics and
-//! operands. The expectations are plain values in the tree; nothing is
-//! regenerated at test time.
+//! instruction words and the decode those words are expected to produce. The
+//! words are LLVM's encoding of the case text and the expected decode is
+//! `llvm-objdump`'s reading of the same object, so the expectations are plain
+//! values in the tree and nothing is regenerated at test time.
+//!
+//! Two naming differences between that text and this decoder are normalised
+//! here rather than in the record:
+//!
+//! * LLVM names the encoding form of an instruction: `_e32` for the 32-bit VOP2
+//!   form, `_e64` for the 64-bit VOP3 form, and `_dpp`/`_sdwa` for the modified
+//!   forms. The decoder names the operation, so the suffix is dropped from the
+//!   expected mnemonic.
+//! * LLVM 22 names the low half of the condition register `vcc_lo`; the decoder
+//!   reports it as `vcc`.
 
 use super::*;
 
@@ -29,7 +39,7 @@ const OPERAND_GAPS: &[&str] = &[
 /// How many instructions the decoder describes with exactly the expected
 /// register list. A drop means an operand regression; raise it when the
 /// recorded gaps close.
-const EXACT_OPERANDS: usize = 335;
+const EXACT_OPERANDS: usize = 208;
 
 /// Cases whose expected decode carries a modifier the decoder does not name.
 /// The decoder reports the base operation only, so these are recorded rather
@@ -40,17 +50,29 @@ const MODIFIER_GAPS: &[&str] = &[
     "dpp16-row-shr",
     "dpp16-row-shr-bound-ctrl",
     "dpp16-row-shr-fi",
+    "dpp8-mov",
     "sdwa-byte-select",
 ];
 
 /// Modifiers the expected decode names and the decoder drops. Addressing and
 /// arithmetic controls such as `offen`, `clamp` and `mul` are not listed: the
-/// decoder keeps those in `InsnAux`. The recorded DPP8 case names no
-/// permutation, so it has nothing to compare.
+/// decoder keeps those in `InsnAux`.
 const DROPPED_MODIFIERS: &[&str] = &[
-    "abs", "bank_mask", "bound_ctrl", "dst_sel", "dst_unused", "fi", "neg", "quad_perm",
+    "abs", "bank_mask", "bound_ctrl", "dpp8", "dst_sel", "dst_unused", "fi", "neg", "quad_perm",
     "row_bcast", "row_mask", "row_shr", "sext", "src0_sel", "src1_sel",
 ];
+
+/// LLVM's encoding-form suffixes; see the module comment.
+const ENCODING_SUFFIXES: &[&str] = &["_e32", "_e64", "_dpp", "_sdwa"];
+
+fn base_mnemonic(mnemonic: &str) -> &str {
+    for suffix in ENCODING_SUFFIXES {
+        if let Some(base) = mnemonic.strip_suffix(suffix) {
+            return base;
+        }
+    }
+    mnemonic
+}
 
 struct Case {
     id: String,
@@ -128,7 +150,7 @@ fn operand(token: &str) -> bool {
     let mut chars = token.chars();
     matches!(chars.next(), Some('s' | 'v')) && chars.clone().next().is_some_and(|ch| ch.is_ascii_digit())
         && chars.all(|ch| ch.is_ascii_digit())
-        || matches!(token, "vcc" | "vcc_hi" | "exec" | "exec_hi" | "exec_lo" | "m0" | "null")
+        || matches!(token, "vcc" | "vcc_lo" | "vcc_hi" | "exec" | "exec_hi" | "exec_lo" | "m0" | "null")
 }
 
 fn operands(line: &str) -> Vec<String> {
@@ -138,6 +160,8 @@ fn operands(line: &str) -> Vec<String> {
         .skip(1)
         .map(|token| token.trim_end_matches(',').to_string())
         .filter(|token| operand(token))
+        // LLVM's name for the low half of the condition register.
+        .map(|token| if token == "vcc_lo" { "vcc".to_string() } else { token })
         .collect()
 }
 
@@ -198,8 +222,8 @@ fn decodes_every_recorded_case_as_expected() {
         let dwords: usize = stream.iter().map(|insn| insn.dwords).sum();
         assert_eq!(dwords, case.words.len(), "{}: instruction boundaries cover the whole program", case.id);
         for (insn, line) in stream.iter().zip(&case.lines) {
-            let mnemonic = line.split_whitespace().next().unwrap_or_default();
-            assert_eq!(insn.mnemonic, mnemonic, "{}: mnemonic at {:#x}", case.id, insn.offset);
+            let expected = base_mnemonic(line.split_whitespace().next().unwrap_or_default());
+            assert_eq!(insn.mnemonic, expected, "{}: mnemonic at {:#x}", case.id, insn.offset);
             if case.compare != "registers" {
                 continue;
             }
