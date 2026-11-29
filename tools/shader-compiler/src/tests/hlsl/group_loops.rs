@@ -140,3 +140,19 @@ fn a_mesh_loop_around_a_min_waterfall_reads_each_lane_s_own_index() {
     assert!(hlsl.contains("scc = (s52 == 0xffffffffu) ? 1u : 0u;"), "{hlsl}");
     assert!(!hlsl.contains("tb_page_read(tb_wave_tid, v40"), "{hlsl}");
 }
+
+#[test]
+fn a_mesh_program_that_votes_hides_its_lane_number() {
+    let voting = translate(&mesh(&LOOP_67)).unwrap().hlsl;
+    assert!(voting.contains("tb_page_ballot("));
+    assert!(voting.contains("void main(uint tb_index : SV_GroupIndex, uint3 group : SV_GroupID,"), "{voting}");
+    let hidden = voting.find("    uint lane = tb_index ^ (group.x >> 16u);\n    MeshLane first = evaluate(lane, group.x);\n");
+    assert!(hidden.is_some(), "{voting}");
+    // s_cbranch_scc1 in place of the VCC branch: nothing votes over the group.
+    let mut words = LOOP_67;
+    let branch = words.iter().position(|&word| word == 0xbf870001).unwrap();
+    words[branch] = 0xbf850001;
+    let plain = translate(&mesh(&words)).unwrap().hlsl;
+    assert!(!plain.contains("tb_page_ballot("), "{plain}");
+    assert!(plain.contains("void main(uint lane : SV_GroupIndex, uint3 group : SV_GroupID,"), "{plain}");
+}

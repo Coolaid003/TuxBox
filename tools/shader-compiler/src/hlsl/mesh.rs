@@ -308,9 +308,18 @@ pub(super) fn translate(
 groupshared uint2 counts;
 [outputtopology("triangle")]
 [numthreads(128, 1, 1)]
-void main(uint lane : SV_GroupIndex, uint3 group : SV_GroupID,
 "#,
     );
+    // Workaround, cause unknown: on an RTX 5090 (driver 620.70.10) some waves of a
+    // program that votes can get wrong register values while the compiler can
+    // recognise `lane >> 5`, one value for each 32 lanes that share a wave. A
+    // dispatch dimension is at most 65535, so what hides it here is zero.
+    let (index, opaque) = if wave_control {
+        ("tb_index", "    uint lane = tb_index ^ (group.x >> 16u);\n")
+    } else {
+        ("lane", "")
+    };
+    writeln!(h, "void main(uint {index} : SV_GroupIndex, uint3 group : SV_GroupID,").unwrap();
     write!(
         h,
         "          out vertices Vertex vertices[{}], out indices uint3 triangles[128]{}) {{\n",
@@ -318,6 +327,7 @@ void main(uint lane : SV_GroupIndex, uint3 group : SV_GroupID,
         if primitives { ",\n\n          out primitives Primitive attributes[128]" } else { "" }
     )
     .unwrap();
+    h.push_str(opaque);
     h.push_str(
         r#"    MeshLane first = evaluate(lane, group.x);
     if (lane == 0) counts = first.counts;
