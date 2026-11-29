@@ -188,6 +188,7 @@ def warm_recorded_pipelines(host, directory, progress=None):
     A record keeps the title's bytecode and the root signature the title supplied,
     so it outlives a translator rebuild; `_current_translations` turns those into
     the DXIL this translator emits, which is what the pipeline cache is keyed by.
+    The replay guest now rebuilds compute and graphics pipelines alike.
     Returns the replay guest's receipt, or None when there is nothing to do.
     """
     from .host import configure_pipeline_cache

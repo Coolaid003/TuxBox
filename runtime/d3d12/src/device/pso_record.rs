@@ -18,7 +18,9 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use windows::Win32::Graphics::Direct3D12::{D3D12_PIPELINE_STATE_STREAM_DESC, D3D12_SHADER_BYTECODE};
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_INPUT_LAYOUT_DESC, D3D12_PIPELINE_STATE_STREAM_DESC, D3D12_SHADER_BYTECODE, D3D12_STREAM_OUTPUT_DESC,
+};
 
 /// Pipelines kept per run. A title can create tens of thousands; the recorded
 /// set only needs to cover the ones a launch waits for.
@@ -64,11 +66,22 @@ fn trim(directory: &Path) {
     }
 }
 
+/// The parts of a graphics stream that hold addresses a replay cannot reuse.
+/// Each carries the offset of the field in the stream that has to point
+/// somewhere else, because a replay creates the root and the arrays itself.
+#[derive(Default)]
+pub(super) struct Graphics<'a> {
+    pub root: Option<(&'a [u8], usize)>,
+    pub layout: Option<(*const D3D12_INPUT_LAYOUT_DESC, usize)>,
+    pub stream_output: Option<(*const D3D12_STREAM_OUTPUT_DESC, usize)>,
+}
+
 /// Record one pipeline. `fields` are the stream's shader subobjects, as the
 /// caller found them, so their offsets are read from the pointers themselves.
 pub(super) fn capture(
     desc: &D3D12_PIPELINE_STATE_STREAM_DESC,
     fields: &[Option<*mut D3D12_SHADER_BYTECODE>; 8],
+    graphics: Graphics<'_>,
 ) {
     let Some(directory) = directory() else { return };
     static RECORDED: AtomicUsize = AtomicUsize::new(0);
@@ -103,7 +116,15 @@ pub(super) fn capture(
     if stages.is_empty() {
         return;
     }
-    let Some(name) = fingerprint(stream, &stages) else { return };
+    // The addresses in a stream differ every run, so the name leaves them out:
+    // two runs that record the same pipeline then share one record instead of
+    // filling the folder with a copy each.
+    let mut addresses: Vec<usize> = stages.iter().map(|(_, offset, _)| *offset).collect();
+    for at in [graphics.root.map(|(_, at)| at), graphics.layout.map(|(_, at)| at),
+               graphics.stream_output.map(|(_, at)| at)].into_iter().flatten() {
+        addresses.push(at);
+    }
+    let Some(name) = fingerprint(stream, &stages, &addresses) else { return };
     let folder = directory.join(&name);
     if folder.join("recipe.txt").is_file() {
         return;
@@ -120,6 +141,20 @@ pub(super) fn capture(
             std::fs::write(folder.join(&file), bytes)?;
             recipe.push_str(&format!("stage {} {offset} {} {}\n", STAGES[*index], file, bytes.len()));
         }
+        if let Some((bytes, at)) = graphics.root {
+            std::fs::write(folder.join("root.bin"), bytes)?;
+            recipe.push_str(&format!("root_at {at} {}\n", bytes.len()));
+        }
+        if let Some((layout, at)) = graphics.layout {
+            let bytes = encode_layout(layout);
+            std::fs::write(folder.join("layout.bin"), &bytes)?;
+            recipe.push_str(&format!("layout_at {at} {}\n", bytes.len()));
+        }
+        if let Some((output, at)) = graphics.stream_output {
+            let bytes = encode_stream_output(output);
+            std::fs::write(folder.join("so.bin"), &bytes)?;
+            recipe.push_str(&format!("so_at {at} {}\n", bytes.len()));
+        }
         let mut handle = std::fs::File::create(folder.join("recipe.txt"))?;
         handle.write_all(recipe.as_bytes())
     })();
@@ -131,15 +166,94 @@ pub(super) fn capture(
 }
 
 /// A name that is the same for the same pipeline and differs otherwise.
-fn fingerprint(stream: &[u8], stages: &[(usize, usize, &[u8])]) -> Option<String> {
-    let mut joined = Vec::new();
-    joined.extend_from_slice(stream);
+/// `addresses` are the pointer fields, which a replay replaces.
+fn fingerprint(stream: &[u8], stages: &[(usize, usize, &[u8])], addresses: &[usize]) -> Option<String> {
+    let mut stable = stream.to_vec();
+    for at in addresses {
+        if let Some(field) = stable.get_mut(*at..*at + size_of::<usize>()) {
+            field.fill(0);
+        }
+    }
+    let mut joined = stable;
     for (index, _, bytes) in stages {
         joined.extend_from_slice(&(*index as u32).to_le_bytes());
         joined.extend_from_slice(bytes);
     }
     let digest = super::shader_cache::source_digest(&joined)?;
     Some(digest[..16].to_owned())
+}
+
+/// The input layout, in the form a replay rebuilds: a count, then each
+/// element's semantic name followed by the fields that hold no address.
+fn encode_layout(descriptor: *const D3D12_INPUT_LAYOUT_DESC) -> Vec<u8> {
+    // SAFETY: the caller keeps the layout and its names alive until
+    // CreatePipelineState returns, and capture runs before that call.
+    let layout = unsafe { &*descriptor };
+    let elements: &[windows::Win32::Graphics::Direct3D12::D3D12_INPUT_ELEMENT_DESC] =
+        if layout.pInputElementDescs.is_null() || layout.NumElements == 0 {
+            &[]
+        } else {
+            // SAFETY: the title supplied `NumElements` entries at that address.
+            unsafe { std::slice::from_raw_parts(layout.pInputElementDescs, layout.NumElements as usize) }
+        };
+    let mut out = Vec::new();
+    out.extend_from_slice(&(elements.len() as u32).to_le_bytes());
+    for element in elements {
+        // SAFETY: a semantic name is a NUL-terminated string the title owns.
+        let name = unsafe { std::ffi::CStr::from_ptr(element.SemanticName.0.cast()) }.to_bytes();
+        push_name(&mut out, name);
+        for value in [
+            element.SemanticIndex,
+            element.Format.0 as u32,
+            element.InputSlot,
+            element.AlignedByteOffset,
+            element.InputSlotClass.0 as u32,
+            element.InstanceDataStepRate,
+        ] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// The stream-output declaration, in the same form: the entries with their
+/// names, then the buffer strides. The recorded desc keeps the rest.
+fn encode_stream_output(descriptor: *const D3D12_STREAM_OUTPUT_DESC) -> Vec<u8> {
+    // SAFETY: the caller keeps the declaration alive until CreatePipelineState
+    // returns, and capture runs before that call.
+    let output = unsafe { &*descriptor };
+    let entries = if output.pSODeclaration.is_null() || output.NumEntries == 0 {
+        &[][..]
+    } else {
+        // SAFETY: the title supplied `NumEntries` entries at that address.
+        unsafe { std::slice::from_raw_parts(output.pSODeclaration, output.NumEntries as usize) }
+    };
+    let strides = if output.pBufferStrides.is_null() || output.NumStrides == 0 {
+        &[][..]
+    } else {
+        // SAFETY: the title supplied `NumStrides` strides at that address.
+        unsafe { std::slice::from_raw_parts(output.pBufferStrides, output.NumStrides as usize) }
+    };
+    let mut out = Vec::new();
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for entry in entries {
+        out.extend_from_slice(&entry.Stream.to_le_bytes());
+        // SAFETY: a semantic name is a NUL-terminated string the title owns.
+        let name = unsafe { std::ffi::CStr::from_ptr(entry.SemanticName.0.cast()) }.to_bytes();
+        push_name(&mut out, name);
+        out.extend_from_slice(&entry.SemanticIndex.to_le_bytes());
+        out.extend_from_slice(&[entry.StartComponent, entry.ComponentCount, entry.OutputSlot]);
+    }
+    out.extend_from_slice(&(strides.len() as u32).to_le_bytes());
+    for stride in strides {
+        out.extend_from_slice(&stride.to_le_bytes());
+    }
+    out
+}
+
+fn push_name(out: &mut Vec<u8>, name: &[u8]) {
+    out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+    out.extend_from_slice(name);
 }
 
 /// Keep a created root signature's serialized bytes on disk, so a record can
@@ -207,3 +321,7 @@ pub(super) fn capture_compute_guest(
     }
     RECORDED.fetch_add(1, Ordering::Relaxed);
 }
+
+#[cfg(test)]
+#[path = "../tests/device/pso_record.rs"]
+mod tests;

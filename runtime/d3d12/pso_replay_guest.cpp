@@ -3,8 +3,11 @@
 // this guest recreates each one through the same Xbox device a title would use,
 // which is what puts it in vkd3d-proton's and the driver's caches.
 //
-// Compute recipes only: a large translated compute pipeline is what a launch
-// waits seconds for. A graphics record is counted and left alone.
+// A record holds the subobject stream the provider handed to the device, the
+// bytecode of every stage it names, and the parts of the stream that hold
+// addresses: the root signature, the input layout and the stream-output
+// declaration. Those addresses mean nothing in another process, so each record
+// also says where the field sits and keeps the data a replay rebuilds it from.
 #include "frame_cli.h"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -14,6 +17,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -43,12 +47,38 @@ std::string read_text(const fs::path& path) {
     return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
+/// The words of one recipe line.
+std::vector<std::string> words(const std::string& line) {
+    std::vector<std::string> found;
+    std::size_t at = 0;
+    while (at < line.size()) {
+        while (at < line.size() && line[at] == ' ') ++at;
+        const std::size_t end = line.find(' ', at);
+        if (at < line.size()) found.push_back(line.substr(at, end == std::string::npos ? end : end - at));
+        at = end == std::string::npos ? line.size() : end + 1;
+    }
+    return found;
+}
+
+struct Stage {
+    std::string file;
+    std::size_t offset = 0;
+};
+
 struct Recipe {
     bool compute = false;
     UINT node_mask = 0;
     UINT flags = 0;
+    std::size_t size = 0;
     std::string shader_file;
     std::string root_file;
+    std::vector<Stage> stages;
+    bool has_root_at = false;
+    std::size_t root_at = 0;
+    bool has_layout = false;
+    std::size_t layout_at = 0;
+    bool has_so = false;
+    std::size_t so_at = 0;
 };
 
 Recipe parse(const std::string& text) {
@@ -57,39 +87,127 @@ Recipe parse(const std::string& text) {
     while (at < text.size()) {
         std::size_t end = text.find('\n', at);
         if (end == std::string::npos) end = text.size();
-        std::string line = text.substr(at, end - at);
+        const std::vector<std::string> line = words(text.substr(at, end - at));
         at = end + 1;
-        std::size_t split = line.find(' ');
-        std::string key = line.substr(0, split);
-        std::string rest = split == std::string::npos ? std::string() : line.substr(split + 1);
+        if (line.empty()) continue;
+        const std::string& key = line[0];
         if (key == "compute") {
             recipe.compute = true;
-        } else if (key == "node_mask") {
-            recipe.node_mask = static_cast<UINT>(std::stoul(rest));
-        } else if (key == "flags") {
-            recipe.flags = static_cast<UINT>(std::stoul(rest));
-        } else if (key == "shader") {
-            recipe.shader_file = rest.substr(0, rest.find(' '));
-        } else if (key == "root") {
-            recipe.root_file = rest;
+        } else if (key == "node_mask" && line.size() > 1) {
+            recipe.node_mask = static_cast<UINT>(std::stoul(line[1]));
+        } else if (key == "flags" && line.size() > 1) {
+            recipe.flags = static_cast<UINT>(std::stoul(line[1]));
+        } else if (key == "size" && line.size() > 1) {
+            recipe.size = static_cast<std::size_t>(std::stoull(line[1]));
+        } else if (key == "shader" && line.size() > 1) {
+            recipe.shader_file = line[1];
+        } else if (key == "root" && line.size() > 1) {
+            recipe.root_file = line[1];
+        } else if (key == "stage" && line.size() > 3) {
+            recipe.stages.push_back({line[3], static_cast<std::size_t>(std::stoull(line[2]))});
+        } else if (key == "root_at" && line.size() > 1) {
+            recipe.has_root_at = true;
+            recipe.root_at = static_cast<std::size_t>(std::stoull(line[1]));
+        } else if (key == "layout_at" && line.size() > 1) {
+            recipe.has_layout = true;
+            recipe.layout_at = static_cast<std::size_t>(std::stoull(line[1]));
+        } else if (key == "so_at" && line.size() > 1) {
+            recipe.has_so = true;
+            recipe.so_at = static_cast<std::size_t>(std::stoull(line[1]));
         }
     }
     return recipe;
 }
 
+/// Little-endian fields of `layout.bin` and `so.bin`, in the order the provider
+/// writes them: counts first, names as a length and their bytes.
+struct Reader {
+    const unsigned char* at;
+    const unsigned char* end;
+
+    UINT u32() {
+        if (end - at < 4) throw std::runtime_error("record ends inside a number");
+        UINT value = 0;
+        std::memcpy(&value, at, 4);
+        at += 4;
+        return value;
+    }
+
+    unsigned char u8() {
+        if (at == end) throw std::runtime_error("record ends inside a byte");
+        return *at++;
+    }
+
+    std::string name() {
+        const UINT length = u32();
+        if (end - at < static_cast<std::ptrdiff_t>(length)) throw std::runtime_error("record ends inside a name");
+        std::string text(reinterpret_cast<const char*>(at), length);
+        at += length;
+        return text;
+    }
+};
+
+/// Everything a replay has to keep alive while the device reads the stream.
+struct Rebuilt {
+    std::vector<D3D12_INPUT_ELEMENT_DESC> elements;
+    std::vector<std::string> element_names;
+    std::vector<D3D12_SO_DECLARATION_ENTRY> declarations;
+    std::vector<std::string> declaration_names;
+    std::vector<UINT> strides;
+};
+
+void decode_layout(const std::vector<unsigned char>& bytes, Rebuilt& rebuilt) {
+    Reader reader{bytes.data(), bytes.data() + bytes.size()};
+    const UINT count = reader.u32();
+    rebuilt.elements.resize(count);
+    rebuilt.element_names.reserve(count);
+    for (UINT i = 0; i < count; ++i) {
+        rebuilt.element_names.push_back(reader.name());
+        D3D12_INPUT_ELEMENT_DESC& element = rebuilt.elements[i];
+        element.SemanticIndex = reader.u32();
+        element.Format = static_cast<DXGI_FORMAT>(reader.u32());
+        element.InputSlot = reader.u32();
+        element.AlignedByteOffset = reader.u32();
+        element.InputSlotClass = static_cast<D3D12_INPUT_CLASSIFICATION>(reader.u32());
+        element.InstanceDataStepRate = reader.u32();
+    }
+    for (UINT i = 0; i < count; ++i) rebuilt.elements[i].SemanticName = rebuilt.element_names[i].c_str();
+}
+
+void decode_stream_output(const std::vector<unsigned char>& bytes, Rebuilt& rebuilt) {
+    Reader reader{bytes.data(), bytes.data() + bytes.size()};
+    const UINT count = reader.u32();
+    rebuilt.declarations.resize(count);
+    rebuilt.declaration_names.reserve(count);
+    for (UINT i = 0; i < count; ++i) {
+        D3D12_SO_DECLARATION_ENTRY& entry = rebuilt.declarations[i];
+        entry.Stream = reader.u32();
+        rebuilt.declaration_names.push_back(reader.name());
+        entry.SemanticIndex = reader.u32();
+        entry.StartComponent = reader.u8();
+        entry.ComponentCount = reader.u8();
+        entry.OutputSlot = reader.u8();
+    }
+    for (UINT i = 0; i < count; ++i) rebuilt.declarations[i].SemanticName = rebuilt.declaration_names[i].c_str();
+    const UINT strides = reader.u32();
+    rebuilt.strides.resize(strides);
+    for (UINT i = 0; i < strides; ++i) rebuilt.strides[i] = reader.u32();
+}
+
+void write_field(std::vector<unsigned char>& stream, std::size_t offset, const void* value, std::size_t size) {
+    if (offset > stream.size() || stream.size() - offset < size)
+        throw std::runtime_error("a recipe offset lies outside the stream");
+    std::memcpy(stream.data() + offset, value, size);
+}
+
 struct Totals {
-    UINT built = 0;
-    UINT failed = 0;
+    UINT compute = 0;
     UINT graphics = 0;
+    UINT failed = 0;
     double ms = 0.0;
 };
 
-void replay_one(ID3D12Device* device, const fs::path& directory, Totals& totals) {
-    const Recipe recipe = parse(read_text(directory / "recipe.txt"));
-    if (!recipe.compute) {
-        ++totals.graphics;
-        return;
-    }
+void replay_compute(ID3D12Device2* device, const fs::path& directory, const Recipe& recipe, Totals& totals) {
     const std::vector<unsigned char> shader = read_bytes(directory / recipe.shader_file);
     ComPtr<ID3D12RootSignature> root;
     if (!recipe.root_file.empty()) {
@@ -111,7 +229,66 @@ void replay_one(ID3D12Device* device, const fs::path& directory, Totals& totals)
         ++totals.failed;
         return;
     }
-    ++totals.built;
+    ++totals.compute;
+}
+
+void replay_graphics(ID3D12Device2* device, const fs::path& directory, const Recipe& recipe, Totals& totals) {
+    std::vector<unsigned char> stream = read_bytes(directory / "stream.bin");
+    if (recipe.size != stream.size()) throw std::runtime_error("stream size does not match the recipe");
+    std::vector<std::vector<unsigned char>> code;
+    code.reserve(recipe.stages.size());
+    for (const Stage& stage : recipe.stages) code.push_back(read_bytes(directory / stage.file));
+    // Pointers are written once every buffer is read, so nothing moves under them.
+    for (std::size_t i = 0; i < recipe.stages.size(); ++i) {
+        D3D12_SHADER_BYTECODE bytecode{};
+        bytecode.pShaderBytecode = code[i].data();
+        bytecode.BytecodeLength = static_cast<UINT>(code[i].size());
+        write_field(stream, recipe.stages[i].offset, &bytecode, sizeof(bytecode));
+    }
+    ComPtr<ID3D12RootSignature> root;
+    if (recipe.has_root_at) {
+        const std::vector<unsigned char> bytes = read_bytes(directory / "root.bin");
+        check(device->CreateRootSignature(0, bytes.data(), bytes.size(), IID_PPV_ARGS(&root)), "root");
+        ID3D12RootSignature* address = root.Get();
+        write_field(stream, recipe.root_at, &address, sizeof(address));
+    }
+    Rebuilt rebuilt;
+    if (recipe.has_layout) {
+        decode_layout(read_bytes(directory / "layout.bin"), rebuilt);
+        const D3D12_INPUT_ELEMENT_DESC* address = rebuilt.elements.data();
+        write_field(stream, recipe.layout_at, &address, sizeof(address));
+    }
+    if (recipe.has_so) {
+        decode_stream_output(read_bytes(directory / "so.bin"), rebuilt);
+        if (recipe.so_at > stream.size() || stream.size() - recipe.so_at < sizeof(D3D12_STREAM_OUTPUT_DESC))
+            throw std::runtime_error("the stream-output field lies outside the stream");
+        auto* output = reinterpret_cast<D3D12_STREAM_OUTPUT_DESC*>(stream.data() + recipe.so_at);
+        output->pSODeclaration = rebuilt.declarations.data();
+        output->pBufferStrides = rebuilt.strides.data();
+    }
+    const D3D12_PIPELINE_STATE_STREAM_DESC desc{static_cast<UINT>(stream.size()), stream.data()};
+    ComPtr<ID3D12PipelineState> pipeline;
+    const auto start = std::chrono::steady_clock::now();
+    const HRESULT hr = device->CreatePipelineState(&desc, IID_PPV_ARGS(&pipeline));
+    totals.ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    if (FAILED(hr) || !pipeline) {
+        ++totals.failed;
+        return;
+    }
+    ++totals.graphics;
+}
+
+void replay_one(ID3D12Device2* device, const fs::path& directory, Totals& totals) {
+    const Recipe recipe = parse(read_text(directory / "recipe.txt"));
+    if (recipe.compute) {
+        replay_compute(device, directory, recipe, totals);
+        return;
+    }
+    if (recipe.size != 0) {
+        replay_graphics(device, directory, recipe, totals);
+        return;
+    }
+    ++totals.failed;
 }
 
 std::string run(const wchar_t* adapter, bool) {
@@ -123,8 +300,12 @@ std::string run(const wchar_t* adapter, bool) {
     const fs::path directory(configured);
     if (!fs::is_directory(directory)) throw std::runtime_error("TUXBOX_PIPELINE_RECIPES is not a directory");
     (void)adapter;
-    ComPtr<ID3D12Device> device;
-    check(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "device");
+    ComPtr<ID3D12Device2> device;
+    {
+        ComPtr<ID3D12Device> created;
+        check(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&created)), "device");
+        check(created.As(&device), "device2");
+    }
     DXGI_ADAPTER_DESC1 selected{};
     {
         ComPtr<IDXGIDevice> owned;
@@ -145,7 +326,7 @@ std::string run(const wchar_t* adapter, bool) {
     char receipt[256];
     std::snprintf(receipt, sizeof(receipt),
                   "d3d12-pso-replay PASS pci=%04x:%04x records=%zu compute=%u graphics=%u failed=%u driver_ms=%.0f",
-                  selected.VendorId, selected.DeviceId, records.size(), totals.built, totals.graphics,
+                  selected.VendorId, selected.DeviceId, records.size(), totals.compute, totals.graphics,
                   totals.failed, totals.ms);
     return receipt;
 }

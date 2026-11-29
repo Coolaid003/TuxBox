@@ -118,6 +118,10 @@ pub(super) unsafe fn create(
     let mut fields = [None; 8];
     let mut root_record = None;
     let mut guest_root = None;
+    // Where a replay has to put the addresses this stream holds.
+    let mut graphics_root = None;
+    let mut graphics_layout = None;
+    let mut graphics_output = None;
     let mut node_mask = 0;
     let mut seen = 0u32;
     let mut at = 0;
@@ -137,6 +141,7 @@ pub(super) unsafe fn create(
                 let root =
                     unsafe { compute::root_proxy(handle.read(), identity(device).as_raw()) }?;
                 root_record = Some(handle);
+                graphics_root = root.map(|p| (p.state.serialized(), at + offset));
                 guest_root = root.map(|p| &p.state);
                 // The guest keeps its root (and therefore this native interface)
                 // alive until CreatePipelineState returns.
@@ -189,8 +194,9 @@ pub(super) unsafe fn create(
                 unsafe { format.write(super::format::host_format(format.read())) };
             }
             7 => {
-                stream_output =
-                    unsafe { (*payload.cast::<D3D12_STREAM_OUTPUT_DESC>()).NumEntries != 0 }
+                let output = payload.cast::<D3D12_STREAM_OUTPUT_DESC>();
+                stream_output = unsafe { (*output).NumEntries != 0 };
+                graphics_output = Some((output.cast_const(), at + offset));
             }
             8 => blend = payload.cast(),
             14 if unsafe { payload.cast::<i32>().read() } == rectangle::PIPELINE_TYPE => {
@@ -209,6 +215,7 @@ pub(super) unsafe fn create(
             }
             17 => samples = unsafe { (*payload.cast::<DXGI_SAMPLE_DESC>()).Count },
             18 => node_mask = unsafe { payload.cast::<u32>().read() },
+            12 => graphics_layout = Some((payload.cast::<D3D12_INPUT_LAYOUT_DESC>().cast_const(), at + offset)),
             // Cached native Xbox PSOs are hints, specific to the console driver.
             19 => unsafe {
                 payload
@@ -629,7 +636,11 @@ pub(super) unsafe fn create(
     } else {
         // SAFETY: the stream storage, translated shaders, and guest-owned inputs
         // all stay alive throughout this synchronous call on the desktop Device2.
-        super::pso_record::capture(&native_desc, &fields);
+        super::pso_record::capture(&native_desc, &fields, super::pso_record::Graphics {
+            root: graphics_root,
+            layout: graphics_layout,
+            stream_output: graphics_output,
+        });
         crate::big_stack::run_logged(&label, || unsafe { host.CreatePipelineState(&native_desc) })
     };
     let Err(error) = &initial else {
