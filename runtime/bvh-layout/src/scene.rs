@@ -1,5 +1,5 @@
 //! A top-level scene: header, parent table, box nodes, instance records.
-use crate::{BLOCK, BOX32, Bounds, INSTANCE, NONE, Structure, header, record};
+use crate::{BLOCK, BOX32, Bounds, Frame, INSTANCE, NONE, Structure, header, record};
 
 /// `D3D12_RAYTRACING_INSTANCE_DESC`, with the structure as the title names it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -99,9 +99,10 @@ fn world_bounds(to_world: &[[f64; 4]; 3], local: &Bounds) -> Bounds {
     Bounds { min, max }
 }
 
-/// World to object as the record holds it: translation, then three rows.
+/// World to the leaves' frame as the record holds it: translation, then three
+/// rows.
 #[allow(clippy::cast_possible_truncation, reason = "f64 to f32 `as` rounds to the nearest, which is the intent")]
-fn inverse(m: &[[f64; 4]; 3]) -> Option<[f32; 12]> {
+fn to_leaves(m: &[[f64; 4]; 3], frame: &Frame) -> Option<[f32; 12]> {
     let minor = |r: usize, c: usize| {
         let (r1, r2) = ((r + 1) % 3, (r + 2) % 3);
         let (c1, c2) = ((c + 1) % 3, (c + 2) % 3);
@@ -114,9 +115,10 @@ fn inverse(m: &[[f64; 4]; 3]) -> Option<[f32; 12]> {
     let mut out = [0f32; 12];
     for row in 0..3 {
         let linear: [f64; 3] = core::array::from_fn(|col| minor(col, row) / determinant);
-        out[row] = -(0..3).map(|col| linear[col] * m[col][3]).sum::<f64>() as f32;
+        let moved = -(0..3).map(|col| linear[col] * m[col][3]).sum::<f64>();
+        out[row] = ((moved - frame.translation[row]) * frame.scale[row]) as f32;
         for col in 0..3 {
-            out[3 + 3 * row + col] = linear[col] as f32;
+            out[3 + 3 * row + col] = (linear[col] * frame.scale[row]) as f32;
         }
     }
     out.iter().all(|v| v.is_finite()).then_some(out)
@@ -128,7 +130,8 @@ fn leaf(instance: &Instance, structure: &Structure, index: u32) -> Option<Leaf> 
         return None;
     }
     let m = instance.to_world.map(|row| row.map(f64::from));
-    let to_object = inverse(&m)?;
+    let frame = Frame::new(structure.compression, &structure.bounds)?;
+    let to_object = to_leaves(&m, &frame)?;
     let bounds = world_bounds(&m, &structure.bounds);
     if !bounds.valid() {
         return None;
@@ -137,7 +140,8 @@ fn leaf(instance: &Instance, structure: &Structure, index: u32) -> Option<Leaf> 
     for (word, value) in words[record::TO_WORLD..].iter_mut().zip(instance.to_world.iter().flatten()) {
         *word = value.to_bits();
     }
-    let identity = (0..3).all(|r| (0..3).all(|c| instance.to_world[r][c] == if r == c { 1.0 } else { 0.0 }));
+    let identity =
+        !frame.scaled() && (0..3).all(|r| (0..3).all(|c| instance.to_world[r][c] == if r == c { 1.0 } else { 0.0 }));
     words[record::ID_MASK] = instance.id_and_mask;
     words[record::CONTRIBUTION_FLAGS] = instance.contribution_and_flags;
     words[record::ROOT] = structure.root | if identity { 1 << 31 } else { 0 };

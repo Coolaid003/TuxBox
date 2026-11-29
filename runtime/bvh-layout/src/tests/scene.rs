@@ -22,14 +22,23 @@ impl Heap {
 
     /// Up to four triangles, each a leaf under one box.
     fn structure(&mut self, triangles: &[Triangle]) -> Structure {
+        self.framed(triangles, 0x007f_7f7f, [1.0; 3], [0.0; 3])
+    }
+
+    /// The same, with its leaves and boxes in the frame `(v - moved) * scale`
+    /// that the compression word and the bounds say.
+    fn framed(&mut self, triangles: &[Triangle], compression: u32, scale: [f32; 3], moved: [f32; 3]) -> Structure {
+        let all = triangles.iter().fold(Bounds::EMPTY, |b, t| b.join(around(t)));
+        let triangles: Vec<Triangle> =
+            triangles.iter().map(|t| t.map(|v| core::array::from_fn(|i| (v[i] - moved[i]) * scale[i]))).collect();
+        let triangles = &triangles[..];
         assert!((1..=4).contains(&triangles.len()));
         let (leaves, root) = (2, 2 + triangles.len());
         let mut words = vec![0u32; 16 * (root + 2)];
-        let all = triangles.iter().fold(Bounds::EMPTY, |b, t| b.join(around(t)));
         words[header::ROOT] = (root as u32) << 3 | BOX32;
         words[header::NODES] = 64 * leaves as u32;
         words[header::PARENTS] = 64;
-        words[header::COMPRESSION] = 0x007f_7f7f;
+        words[header::COMPRESSION] = compression;
         words[16..32].fill(NONE);
         for slot in 0..4 {
             words[16 * root + slot] = NONE;
@@ -48,7 +57,7 @@ impl Heap {
         }
         let root = words[header::ROOT];
         let offset = self.append(&words);
-        Structure { offset, root, compression: 0x007f_7f7f, bounds: all }
+        Structure { offset, root, compression, bounds: all }
     }
 
     fn word(&self, at: u64) -> u32 {
@@ -345,12 +354,78 @@ fn structures_a_record_cannot_name_are_refused() {
         Structure { root: 0, ..good },
         Structure { root: 1 << 29 | 5, ..good },
         Structure { root: 2 << 3 | 7, ..good },
-        Structure { compression: 0x007f_7f80, ..good },
+        // Turned leaves, and scales that are no finite power of two.
+        Structure { compression: 0x017f_7f7f, ..good },
+        Structure { compression: 0x807f_007f, ..good },
+        Structure { compression: 0x80ff_7f7f, ..good },
         empty,
     ] {
         let scene = write_scene(&[instance(UNIT, 0, ADDRESS)], |_| Some(bad));
         assert_eq!((scene.active, scene.refused), (0, 1), "{bad:?}");
     }
+}
+
+/// A structure away from the origin on x, scaled by 8, 1/4 and 2, moved on
+/// the axis its bounds do not straddle.
+fn scaled(heap: &mut Heap) -> (Structure, Triangle) {
+    let t = [[5., -1., -2.], [9., -1., 1.], [5., 3., 1.]];
+    (heap.framed(&[t], 0xc080_7d82, [8., 0.25, 2.], [7., 0., 0.]), t)
+}
+
+#[test]
+fn rows_lead_into_the_frame_of_the_leaves() {
+    let mut heap = Heap::new();
+    let (s, _) = scaled(&mut heap);
+    let scene = write_scene(&[instance(at(100., 200., 300.), 0, ADDRESS)], |_| Some(s));
+    let r = &scene.words[64..96];
+    let rows: Vec<f32> = r[16..28].iter().map(|&x| f32::from_bits(x)).collect();
+    // 8 (x - 107), (y - 200) / 4, 2 (z - 300).
+    assert_eq!(rows, [-856., -50., -600., 8., 0., 0., 0., 0.25, 0., 0., 0., 2.]);
+    // Walks apply the rows only without the identity mark.
+    assert_eq!(r[record::ROOT] >> 31, 0);
+    assert_eq!(r[record::COMPRESSION], 0xc080_7d82);
+    // Object to world and the boxes stay in the spaces they were.
+    assert_eq!(f32::from_bits(r[3]), 100.);
+    assert!(f32::from_bits(scene.words[36]) <= 105. && f32::from_bits(scene.words[39]) >= 109.);
+    assert!(f32::from_bits(scene.words[39]) < 110.);
+}
+
+#[test]
+fn a_scale_the_word_does_not_enable_is_not_applied() {
+    let mut heap = Heap::new();
+    let mut s = one(&mut heap);
+    s.compression = 0x0080_7d82;
+    let scene = write_scene(&[instance(UNIT, 0, ADDRESS)], |_| Some(s));
+    assert_eq!(scene.words[64 + record::ROOT] >> 31, 1);
+    assert_eq!(f32::from_bits(scene.words[64 + 19]), 1.);
+}
+
+#[test]
+fn a_move_applies_to_axes_whose_bounds_miss_zero() {
+    let mut heap = Heap::new();
+    let mut s = one(&mut heap);
+    s.compression = 0x407f_7f7f;
+    s.bounds = Bounds { min: [-3., 2., -9.], max: [1., 6., -5.] };
+    let scene = write_scene(&[instance(UNIT, 0, ADDRESS)], |_| Some(s));
+    let rows: Vec<f32> = scene.words[64 + 16..64 + 19].iter().map(|&x| f32::from_bits(x)).collect();
+    assert_eq!(rows, [0., -4., 7.]);
+    // A translation alone keeps the identity mark: walks apply it regardless.
+    assert_eq!(scene.words[64 + record::ROOT] >> 31, 1);
+}
+
+#[test]
+fn a_walk_hits_a_turned_instance_of_a_scaled_structure_at_the_world_distance() {
+    let mut heap = Heap::new();
+    let (s, t) = scaled(&mut heap);
+    let m = [[0., -2., 0., 5.], [2., 0., 0., -3.], [0., 0., -4., 1.]];
+    let scene = write_scene(&[instance(m, 0, ADDRESS)], |_| Some(s));
+    let base = heap.append(&scene.words);
+    let centre: [f32; 3] = core::array::from_fn(|i| (t[0][i] + t[1][i] + t[2][i]) / 3.0);
+    let world: [f32; 3] = core::array::from_fn(|r| m[r][3] + dot([m[r][0], m[r][1], m[r][2]], centre));
+    let direction = [0.3, 0.2, -0.9];
+    let ray = Ray { origin: core::array::from_fn(|i| world[i] - 12.0 * direction[i]), direction, limit: 100.0 };
+    let hit = walk(&heap, base, ray, 0xff, 8).0.expect("hit");
+    assert!((hit.t - 12.0).abs() < 1e-3, "{hit:?}");
 }
 
 #[test]
