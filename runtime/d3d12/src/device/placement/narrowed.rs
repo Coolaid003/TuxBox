@@ -60,9 +60,16 @@ pub(super) fn choose(doubted: Vec<Arc<Texture>>, writes: &[Arc<Texture>], pendin
             previous.iter().enumerate().map(|(level, digest)| digest.filter(|_| level >= first)).collect()
         })
         .collect();
+    if !chosen.is_empty() {
+        BATCHES.fetch_add(1, Ordering::Relaxed);
+        CHOSEN.fetch_add(chosen.len() as u64, Ordering::Relaxed);
+    }
+    window();
     (chosen, held)
 }
 
+static BATCHES: AtomicU64 = AtomicU64::new(0);
+static CHOSEN: AtomicU64 = AtomicU64::new(0);
 static MIPS: AtomicU64 = AtomicU64::new(0);
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
 static CHANGED: AtomicU64 = AtomicU64::new(0);
@@ -134,14 +141,15 @@ fn window() {
     static NEXT: Mutex<Option<Instant>> = Mutex::new(None);
     let now = Instant::now();
     let mut next = lock(&NEXT);
-    if now < *next.get_or_insert(now + WINDOW) {
+    // The first at once, for a run that ends soon after.
+    if next.is_some_and(|next| now < next) {
         return;
     }
     *next = Some(now + WINDOW);
     drop(next);
     crate::diagnostics::log(&format!(
-        "narrowed write check: mips compared={} changed={} skipped={}, in all",
-        MIPS.load(Ordering::Relaxed), CHANGED.load(Ordering::Relaxed), SKIPPED.load(Ordering::Relaxed),
+        "narrowed write check: batches copied={} textures chosen={} mips compared={} changed={} skipped={}, in all",
+        BATCHES.load(Ordering::Relaxed), CHOSEN.load(Ordering::Relaxed), MIPS.load(Ordering::Relaxed), CHANGED.load(Ordering::Relaxed), SKIPPED.load(Ordering::Relaxed),
     ));
 }
 
