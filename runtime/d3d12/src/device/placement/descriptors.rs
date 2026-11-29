@@ -169,6 +169,18 @@ fn outside(ranges: &[Range<usize>], covered: &[Range<usize>]) -> Vec<Range<usize
 }
 
 impl<T> DescriptorMap<PlacedView<T>> {
+    /// The placed textures with a writable view in `read` outside `sampled`:
+    /// what `gather` takes as only read where a view could write it.
+    pub(crate) fn doubted(&self, sampled: &[Range<usize>], read: &[Range<usize>]) -> Vec<Arc<T>> {
+        let read = outside(&coalesce(read), &coalesce(sampled));
+        let views = lock(&self.0);
+        read.iter()
+            .flat_map(|heap| views.range(heap.clone()))
+            .filter(|(_, view)| view.writable)
+            .filter_map(|(_, view)| view.texture.upgrade())
+            .collect()
+    }
+
     pub(crate) fn set(&self, handle: usize, texture: Option<&Arc<T>>, writable: bool) {
         self.store(handle, texture.map(|t| PlacedView { texture: Arc::downgrade(t), writable }));
     }

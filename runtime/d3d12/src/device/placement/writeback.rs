@@ -178,6 +178,45 @@ impl Readback {
         self.size as u64
     }
 
+    /// Hands `f` each mip read back, laid out as title memory: the texture's
+    /// index, the texture, the level, the bytes, and which of them the image
+    /// covers when that is not all. Called as `complete` is. Stores nothing.
+    pub(super) fn images(
+        &self,
+        mut f: impl FnMut(usize, &Arc<Texture>, usize, &[u8], Option<&dyn Fn(usize) -> bool>),
+    ) -> Result<()> {
+        let mut mapped = core::ptr::null_mut();
+        let range = D3D12_RANGE { Begin: 0, End: self.size };
+        unsafe { self.parts.buffer.Map(0, Some(&range), Some(&mut mapped))? };
+        // SAFETY: as in `complete`.
+        let data = unsafe { core::slice::from_raw_parts(mapped.cast::<u8>(), self.size) };
+        let result = self.textures.iter().enumerate().try_for_each(|(index, (texture, offsets))| {
+            for (level, &offset) in offsets.iter().enumerate() {
+                let mip = &texture.mips[level];
+                let size = (mip.source.end - mip.source.start) as usize;
+                let mut tiled = Vec::new();
+                tiled.try_reserve_exact(size).map_err(|_| E_OUTOFMEMORY)?;
+                tiled.resize(size, 0u8);
+                let element = mip.element_bytes as usize;
+                let mut covered = vec![0u64; size.div_ceil(element).div_ceil(64)];
+                let linear = data.get(offset as usize..(offset + mip.bytes) as usize).ok_or(E_INVALIDARG)?;
+                let mut bytes = 0;
+                texture.layout_runs(level, |target, source| {
+                    tiled.get_mut(target.clone()).ok_or(E_INVALIDARG)?.copy_from_slice(linear.get(source).ok_or(E_INVALIDARG)?);
+                    bytes += target.len();
+                    mark_valid(&mut covered, target.start / element..target.end / element);
+                    Ok(())
+                })?;
+                let inside = |at: usize| covered[at / element / 64] >> (at / element % 64) & 1 != 0;
+                f(index, texture, level, &tiled, if bytes == size { None } else { Some(&inside) });
+            }
+            Ok(())
+        });
+        // SAFETY: no CPU writes were made to the GPU readback allocation.
+        unsafe { self.parts.buffer.Unmap(0, Some(&D3D12_RANGE::default())) };
+        result
+    }
+
     /// Called after the native fence covering every footprint has completed.
     pub(super) fn complete(&self) -> Result<()> {
         let mut mapped = core::ptr::null_mut();

@@ -8,6 +8,7 @@ mod guarded_copy;
 mod guarded_digest;
 mod guest_read;
 mod mips;
+mod narrowed;
 mod overlap;
 mod pending;
 mod publication;
@@ -871,10 +872,26 @@ pub(crate) unsafe fn submit(
         tally.add(begin, Step::Readback, writes.len() as u64, writes.iter().map(|t| t.size).sum());
         Some((worker, readback))
     };
+    let check = if narrowed::enabled() && holds.is_none() {
+        let doubted = placements.views.doubted(heaps, read_heaps);
+        let (chosen, held) = narrowed::choose(doubted, writes, &submission.writes);
+        if chosen.is_empty() {
+            None
+        } else {
+            let worker = access.worker(&device.native, &placements.memory.failed)?;
+            let kind = unsafe { queue.GetDesc() }.Type;
+            Some((writeback::Readback::record(&device.native, kind, &chosen, &worker.spares)?, held, worker))
+        }
+    } else {
+        None
+    };
     if let Some(waits) = &holds {
         held::register(reader, tick, waits);
     }
     execute()?;
+    if let Some((readback, ..)) = &check {
+        unsafe { queue.ExecuteCommandLists(&[Some(readback.list.clone())]) };
+    }
     if let Some((_, readback)) = &publication {
         // Separate ExecuteCommandLists calls allow simultaneous-access textures
         // to decay to COMMON between the guest batch and this copy.
@@ -884,6 +901,10 @@ pub(crate) unsafe fn submit(
         transfer.failed = Some(error.code());
         // A failed signal supplies no proof that the GPU released the recording.
         // Retry once to retire it, or retain it for the lifetime of a live driver.
+        if let Some((readback, ..)) = check {
+            // The GPU may still own the recording.
+            std::mem::forget(readback);
+        }
         if let Some((worker, readback)) = publication {
             if unsafe { queue.Signal(reader, tick) }.is_ok() {
                 worker.enqueue(readback, reader, tick)?;
@@ -914,6 +935,9 @@ pub(crate) unsafe fn submit(
                 tick,
             });
         }
+    }
+    if let Some((readback, held, worker)) = check {
+        worker.check(readback, held, reader, tick)?;
     }
     let begin = tally.begin();
     note_readers(textures, reader, tick);
