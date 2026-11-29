@@ -1,4 +1,6 @@
 //! GameInput v0 polling and ordered snapshots. The SDK supplies the typed COM tables.
+// Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 mod callbacks;
 mod sample;
 
@@ -118,6 +120,8 @@ impl Pool {
         Self {
             devices: std::array::from_fn(|slot| {
                 Arc::new(Object {
+                    // SAFETY: only the address of the device vtable, an immutable static abi.cpp defines;
+                    // nothing is read here.
                     table: unsafe { &gi_device_table },
                     value: Value::Device {
                         slot,
@@ -211,6 +215,7 @@ impl Pool {
             }
             self.number += 1;
             let reading = Arc::new(Object {
+                // SAFETY: only the address of the reading vtable, an immutable static abi.cpp defines.
                 table: unsafe { &gi_reading_table },
                 value: Value::Reading(Reading {
                     device: self.devices[slot].clone(),
@@ -237,19 +242,35 @@ extern "system" fn gi_time() -> u64 {
 
 // COM callers hold a live reference to this on entry. Arc owns every object
 // and the immutable vtable pointer remains at offset zero for its lifetime.
+/// # Safety
+///
+/// `this` must be an object this provider handed out, with a reference the
+/// caller holds.
 #[unsafe(no_mangle)]
 unsafe extern "system" fn gi_add(this: *const Object) -> u32 {
+    // SAFETY: COM callers hold a live reference on entry (see above), so `this` came from `Arc::into_raw` and
+    // is alive.
     unsafe { Arc::increment_strong_count(this) };
+    // SAFETY: as above; `ManuallyDrop` keeps this temporary from releasing the count it reads.
     let owned = std::mem::ManuallyDrop::new(unsafe { Arc::from_raw(this) });
     Arc::strong_count(&owned) as u32
 }
 
+/// # Safety
+///
+/// `this` must be an object this provider handed out; the caller gives up one
+/// reference it holds.
 #[unsafe(no_mangle)]
 unsafe extern "system" fn gi_release(this: *const Object) -> u32 {
+    // SAFETY: the caller gives up the reference it holds, which `Arc::into_raw` made; dropping `owned`
+    // releases it.
     let owned = unsafe { Arc::from_raw(this) };
     (Arc::strong_count(&owned) - 1) as u32
 }
 
+/// # Safety
+///
+/// `this` must be alive, and `out` null or writable.
 #[unsafe(no_mangle)]
 unsafe extern "system" fn gi_query(
     this: &Object,
@@ -259,6 +280,7 @@ unsafe extern "system" fn gi_query(
     if out.is_null() {
         return E_POINTER;
     }
+    // SAFETY: `out` was checked non-null and is the caller's writable output.
     unsafe { out.write(ptr::null()) };
     let Some(iid) = iid else { return E_POINTER };
     let kind = match this.value {
@@ -274,6 +296,8 @@ unsafe extern "system" fn gi_query(
     }) {
         return E_NOINTERFACE;
     }
+    // SAFETY: `this` is alive (the caller holds a reference) and `out` was checked non-null; the reference
+    // added is the one handed out.
     unsafe {
         gi_add(this);
         out.write(this)
@@ -283,6 +307,7 @@ unsafe extern "system" fn gi_query(
 
 static MANAGER: LazyLock<Arc<Object>> = LazyLock::new(|| {
     Arc::new(Object {
+        // SAFETY: only the address of the input vtable, an immutable static abi.cpp defines.
         table: unsafe { &gi_input_table },
         value: Value::Input(Mutex::new(Box::new(Pool::new()))),
     })
@@ -295,17 +320,24 @@ fn pool() -> &'static Mutex<Box<Pool>> {
     state
 }
 
+/// # Safety
+///
+/// `out` must be null or writable.
 #[unsafe(export_name = "GameInputCreate")]
 unsafe extern "system" fn create(out: *mut *const Object) -> i32 {
     if out.is_null() {
         return E_POINTER;
     }
+    // SAFETY: `out` was checked non-null; the caller receives a new reference to the manager.
     unsafe { out.write(Arc::into_raw(Arc::clone(&MANAGER))) };
     S_OK
 }
 
 // direction is 0 for the latest snapshot, +1/-1 for an adjacent snapshot.
 // Foreign device and reading arguments are compared by identity without dereferencing them.
+/// # Safety
+///
+/// `out` must be null or writable.
 #[unsafe(no_mangle)]
 unsafe extern "system" fn gi_read(
     this: &Object,
@@ -318,6 +350,7 @@ unsafe extern "system" fn gi_read(
     if out.is_null() {
         return E_POINTER;
     }
+    // SAFETY: `out` was checked non-null and is the caller's writable output.
     unsafe { out.write(ptr::null()) };
     let Value::Input(state) = &this.value else {
         return E_INVALIDARG;
@@ -359,6 +392,7 @@ unsafe extern "system" fn gi_read(
     let Some(reading) = found else {
         return NO_READING;
     };
+    // SAFETY: as above; the caller receives a new reference to the reading.
     unsafe { out.write(Arc::into_raw(reading.clone())) };
     S_OK
 }
@@ -380,9 +414,13 @@ extern "system" fn gi_sequence(this: &Object, kind: u32) -> u64 {
 extern "system" fn gi_timestamp(this: &Object) -> u64 {
     this.reading().timestamp
 }
+/// # Safety
+///
+/// `out` must be null or writable.
 #[unsafe(no_mangle)]
 unsafe extern "system" fn gi_device(this: &Object, out: *mut *const Object) {
     if !out.is_null() {
+        // SAFETY: `out` is non-null here and writable; the caller receives a new reference to the device.
         unsafe { out.write(Arc::into_raw(this.reading().device.clone())) };
     }
 }

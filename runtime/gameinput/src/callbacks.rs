@@ -71,6 +71,9 @@ impl Registration {
             drop(state);
             // The sample owns the device. Guest code runs outside all locks and
             // may read the manager, retain the device, or stop this registration.
+            // SAFETY: the title registered `callback` with this signature and `context`, and keeps both valid
+            // until it unregisters, which waits for a call in progress (`running`) to end; `device` stays
+            // alive in the sample for the call.
             unsafe {
                 (self.callback)(
                     self.token,
@@ -114,6 +117,11 @@ impl Registration {
     }
 }
 
+/// # Safety
+///
+/// `device` must be null or an object this provider handed out, `callback`
+/// must stay callable with `context` until the registration is stopped, and
+/// `out` must be null or writable.
 #[unsafe(no_mangle)]
 unsafe extern "system" fn gi_register_device(
     _: &Object,
@@ -126,6 +134,7 @@ unsafe extern "system" fn gi_register_device(
     out: *mut u64,
 ) -> i32 {
     if !out.is_null() {
+        // SAFETY: `out` is null or the caller's writable token output.
         unsafe { out.write(0) };
     }
     let Some(callback) = callback else {
@@ -172,6 +181,7 @@ unsafe extern "system" fn gi_register_device(
     }
     lock(&REGISTRATIONS).insert(token, reg.clone());
     if !out.is_null() {
+        // SAFETY: as above.
         unsafe { out.write(token) };
     }
     if enumeration == 2 {

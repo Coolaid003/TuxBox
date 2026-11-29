@@ -226,10 +226,12 @@ impl DesktopPad {
                 if cursor.x != anchor.x || cursor.y != anchor.y {
                     pad.rx = (pad.rx + (cursor.x - anchor.x) as f32 / 40.0).clamp(-1.0, 1.0);
                     pad.ry = (pad.ry + (anchor.y - cursor.y) as f32 / 40.0).clamp(-1.0, 1.0);
+                    // SAFETY: moves the cursor back to the anchor; takes no pointers.
                     unsafe { SetCursorPos(anchor.x, anchor.y) };
                 }
             }
         } else if let Some(anchor) = self.anchor.take() {
+            // SAFETY: as above.
             unsafe { SetCursorPos(anchor.x, anchor.y) };
         }
         pad
