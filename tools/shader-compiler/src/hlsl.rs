@@ -59,6 +59,9 @@ mod wide_atomic_test;
 #[path = "tests/hlsl/image_cmpswap.rs"]
 mod image_cmpswap;
 #[cfg(test)]
+#[path = "tests/hlsl/exec_gated_loads.rs"]
+mod exec_gated_loads_tests;
+#[cfg(test)]
 #[path = "tests/hlsl/cpu_oracle.rs"]
 mod cpu_oracle;
 #[cfg(test)]
