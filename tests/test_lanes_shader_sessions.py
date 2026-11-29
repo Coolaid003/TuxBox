@@ -100,7 +100,7 @@ class ShaderSessions(unittest.TestCase):
             sessions = Sessions()
             with mock.patch("project_tuxbox.runtime_shaders.shader_session", sessions):
                 queued = queue(lanes_bindless_compute, {"WINEPREFIX": title})
-                self.assertEqual(len(queued), 20)
+                self.assertEqual(len(queued), 22)
                 runner = SimpleNamespace(env={"WINEPREFIX": copy})
                 # Run them in another order than they were queued in.
                 for number, (_, options) in reversed(list(enumerate(queued))):
