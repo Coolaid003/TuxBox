@@ -262,7 +262,8 @@ fn masked_identity(operation: &str) -> Option<NeutralIdentity> {
         "v_or_b32" | "v_xor_b32" | "v_max_u32" => Some(NeutralIdentity::Immediate(0)),
         "v_and_b32" | "v_min_u32" => Some(NeutralIdentity::Immediate(-1)),
         "v_add_nc_u32" => Some(NeutralIdentity::Immediate(0)),
-        "v_add_f32" => Some(NeutralIdentity::Immediate(0)),
+        // +0.0 in either precision.
+        "v_add_f32" | "v_add_f16" => Some(NeutralIdentity::Immediate(0)),
         "v_min_i32" => Some(NeutralIdentity::LiteralBits(i32::MAX as u32)),
         "v_max_i32" => Some(NeutralIdentity::LiteralBits(i32::MIN as u32)),
         "v_min_f32" => Some(NeutralIdentity::LiteralBits(f32::INFINITY.to_bits())),

@@ -218,6 +218,10 @@ impl<'a> Emitter<'a> {
             "v_min_i32" => format!("asuint(min(asint({partner}), asint({acc})))"),
             "v_max_i32" => format!("asuint(max(asint({partner}), asint({acc})))"),
             "v_add_f32" => format!("asuint(asfloat({partner}) + asfloat({acc}))"),
+            // Each step rounds to half precision and clears the upper 16 bits, like
+            // v_add_f16. The f32 sum of two halves is exact unless the smaller one is
+            // far below half a half-precision ulp of the larger, so one rounding suffices.
+            "v_add_f16" => format!("tb_f16_rne(f16tof32({partner} & 0xffffu) + f16tof32({acc} & 0xffffu))"),
             "v_min_f32" => format!("asuint(min(asfloat({partner}), asfloat({acc})))"),
             "v_max_f32" => format!("asuint(max(asfloat({partner}), asfloat({acc})))"),
             _ => return Err("invalid DPP reduction operation".into()),
