@@ -201,21 +201,32 @@ impl Layout {
     /// Append the bounded color metadata plane used by the 64 KiB profile.
     pub fn append_color_metadata(&mut self, kind: u8) {
         let size = self.planes[0].color_metadata_size(kind);
-        let alignment = if kind == 2 {
-            65536
-        } else {
-            self.planes[0].metadata_block(kind).2
-        };
+        let (tile_width, tile_rows, block_bytes) = self.planes[0].metadata_block(kind);
+        let alignment = if kind == 2 { 65536 } else { block_bytes };
+        let slices = u64::from(self.planes[0].array_size());
+        let per_slice = size / slices;
         let mut metadata = Plane {
             color_plane: if kind == 2 { 9 } else { 2 },
             size,
+            slice_bytes: per_slice,
             offset: self.bytes,
             alignment,
             element_bytes: if kind == 2 { 1 } else { 0 },
             ..Plane::default()
         };
-        metadata.mips[0].size = size;
+        // The depth-compression metadata reports its tile shape, swizzle and
+        // per-slice mip size; the color-mask plane keeps the whole-plane mip
+        // size and reports only the per-slice size on the plane.
+        metadata.mips[0].size = if kind == 2 { per_slice } else { size };
         metadata.mips[0].alignment = alignment as u32;
+        if kind == 2 {
+            metadata.mips[0].pitch_elements = tile_width;
+            metadata.mips[0].padded_rows = tile_rows;
+            metadata.mips[0].padded_depth = 1;
+            metadata.mips[0].slices = 1;
+            metadata.mips[0].swizzle = 27;
+            metadata.mips[0].samples = 1;
+        }
         self.planes[1] = metadata;
         self.plane_count = 2;
         self.bytes += size;

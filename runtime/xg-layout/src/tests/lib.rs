@@ -504,14 +504,57 @@ fn depth_swizzle_is_a_bijection_on_one_tile() {
 }
 
 #[test]
-fn htile_rejects_nonzero_samples() {
+fn samples_step_by_plane_and_reject_only_the_count() {
+    // Measured from the supplied 26100 library: an HTILE plane repeats its
+    // address for every sample below the count, depth steps by four bytes and
+    // stencil by one, and only the sample count itself is out of range.
     let ds = depth(19, 64, 64, 1, 4, 0x0100_0002);
     assert_eq!(ds.samples(), 4);
-    assert!(ds.query_sample(0, 1).is_none());
+    assert_eq!(ds.query_sample(0, 1), Some(0));
+    assert_eq!(ds.query_sample(1, 1), Some(4));
+    assert_eq!(ds.query_sample(2, 1), Some(1));
+    assert!(ds.query_sample(0, 4).is_none());
     let ds = depth(19, 64, 64, 1, 4, 0x8130_0002);
     assert_eq!(ds.query_sample(0, 3), Some(12));
     assert_eq!(ds.query_sample(1, 3), Some(3));
     assert!(ds.query_sample(0, 4).is_none());
+}
+
+#[test]
+fn color_metadata_plane_reports_its_tile_and_slice() {
+    // Measured from the supplied 26100 library at 4096 x 4096 and at
+    // 1024 x 513 with eight slices. The depth-compression plane (kind 2)
+    // reports the metadata tile shape, one depth slice, swizzle 27 and one
+    // sample; the color-mask plane (kind 1) reports only its per-slice size.
+    for (format, width, height, slices, tile_width, tile_rows, kind, size, slice_bytes, mip_size) in [
+        (1u32, 4096u64, 4096u32, 1u16, 512u32, 256u32, 2u8, 1048576u64, 1048576u64, 1048576u64),
+        (28, 4096, 4096, 1, 1024, 512, 2, 262144, 262144, 262144),
+        (61, 4096, 4096, 1, 2048, 1024, 2, 65536, 65536, 65536),
+        (28, 4096, 4096, 1, 0, 0, 1, 131072, 131072, 131072),
+        (2, 1024, 513, 8, 512, 256, 2, 393216, 49152, 49152),
+        (28, 1024, 513, 8, 0, 0, 1, 65536, 8192, 65536),
+    ] {
+        let mut layout: Layout = unsafe { core::mem::zeroed() };
+        layout.planes[0] =
+            Plane::compute(&desc(format, width, height, slices, 1, TILE_4K)).expect("color plane");
+        layout.plane_count = 1;
+        layout.bytes = layout.planes[0].size;
+        layout.append_color_metadata(kind);
+        let metadata = layout.planes[1];
+        assert_eq!(metadata.size, size, "size, format {format} kind {kind}");
+        assert_eq!(metadata.slice_bytes, slice_bytes, "slice, format {format} kind {kind}");
+        assert_eq!(metadata.mips[0].size, mip_size, "mip size, format {format} kind {kind}");
+        if kind == 2 {
+            assert_eq!(metadata.mips[0].pitch_elements, tile_width);
+            assert_eq!(metadata.mips[0].padded_rows, tile_rows);
+            assert_eq!(metadata.mips[0].padded_depth, 1);
+            assert_eq!(metadata.mips[0].slices, 1);
+            assert_eq!(metadata.mips[0].swizzle, 27);
+            assert_eq!(metadata.mips[0].samples, 1);
+        } else {
+            assert_eq!(metadata.mips[0].swizzle, 0);
+        }
+    }
 }
 
 #[test]
