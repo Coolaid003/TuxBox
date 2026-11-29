@@ -93,6 +93,16 @@ fn lds_32bit_d16_multidword_addtid_append_and_permute_translate() {
 }
 
 #[test]
+fn every_lane_makes_every_read_of_a_forward_permute() {
+    let out = compute_program(&ds_insn(178, 0, 28, 1, 4, 0)); // ds_permute_b32
+    let line = out.hlsl.lines().find(|line| line.contains("[unroll]") && line.contains("WaveReadLaneAt(")).unwrap();
+    // The test of the sender's target differs between lanes, so no read may follow it.
+    let (reads, test) = line.split_once("if (").expect("the lanes a value is sent to keep it");
+    assert_eq!(reads.matches("WaveReadLaneAt(").count(), 3, "{line}");
+    assert!(!test.contains("WaveReadLaneAt("), "{line}");
+}
+
+#[test]
 fn lds_64bit_atomics_and_waveid_translate() {
     let mut words = Vec::new();
     words.extend_from_slice(&ds_insn(64, 0, 0, 1, 4, 0)); // ds_add_u64

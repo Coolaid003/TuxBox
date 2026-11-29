@@ -3,7 +3,8 @@
 
 Each synthetic wave32 program branches on a lane mask, then runs a reduction
 behind a mask branch, which the translator can only express by branching with
-the whole wave. One program also runs as a ray tracing resolve shader, whose
+the whole wave; one program, which sends values between lanes, has no branch.
+One program also runs as a ray tracing resolve shader, whose
 interleaved loops go through the block dispatcher, and once with only an EXEC
 guard before its reduction, which the dispatcher keeps as a decision of the
 wave too. Another exchanges lanes in the resolve mode. Others count the lanes
@@ -104,6 +105,14 @@ BODIES = {
 }
 
 
+# A whole program body without branches, so nothing in it votes.
+STRAIGHT_BODIES = {
+    # Lanes 2n and 2n + 1 both send to lane n. The higher one that runs wins.
+    "send": ["v_mbcnt_lo_u32_b32 v13, -1, 0", "v_lshrrev_b32_e32 v14, 1, v13", "v_lshlrev_b32_e32 v15, 2, v14",
+             COMPARE, "s_and_saveexec_b32 s10, vcc_lo", "ds_permute_b32 v10, v15, v0", "s_mov_b32 exec_lo, s10"],
+}
+
+
 # Loops that lanes leave at different times, around a lane read. Each is a
 # whole program body and needs no reduction after it.
 LANE_READ_BODIES = {
@@ -148,7 +157,7 @@ LANE_READ_BODIES = {
 
 def program(body, resolve=False, guarded=False):
     """Assembler lines and branch positions of one complete program."""
-    if body in LANE_READ_BODIES.values():
+    if body in LANE_READ_BODIES.values() or body in STRAIGHT_BODIES.values():
         return ["s_mov_b32 s12, exec_lo", *body, "s_mov_b32 exec_lo, s12", "s_endpgm"]
     # No active lane skips the reduction. A branch on VCC around it is what the
     # targeted guards refuse. One on EXEC they accept as a vote of the wave,
@@ -224,6 +233,12 @@ def model(name, active, values):
         return lane_read_model(name, active, values)
     taken = [active[i] and values[i] > LIMIT for i in lanes]
     some = any(taken)
+    if name == "send":
+        sent = [0] * len(values)
+        for i in lanes:
+            if taken[i]:
+                sent[i >> 1] = values[i]
+        return [(0, 0, sent[i] if taken[i] else 0, 0) for i in lanes]
     s20 = s21 = 0
     v10 = [0] * len(values)
     if name == "swizzle":
@@ -281,7 +296,7 @@ def model(name, active, values):
     return [(s20, s21, v10[i], total) for i in lanes]
 
 
-def instrument(hlsl, resolve=False):
+def instrument(hlsl, resolve=False, straight=False):
     if resolve:
         # This mode keeps whole masks and numbers its lanes by the host wave.
         start = "    v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z; uint tb_lane_bit = 1u << v0;"
@@ -292,7 +307,7 @@ def instrument(hlsl, resolve=False):
         start = "    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;"
         load = ("    uint input = output[gtid.x];\n    exec_lo = input >> 31;\n"
                 "    v0 = input & 0x7fffffffu; v1 = gtid.y; v2 = gtid.z;")
-        index, voted = "gtid.x", ("WaveActiveAnyTrue",)
+        index, voted = "gtid.x", ("WaveReadLaneAt" if straight else "WaveActiveAnyTrue",)
     if hlsl.count(start) != 1 or "[WaveSize(32)]" not in hlsl or not any(v in hlsl for v in voted):
         raise ValueError("fixture must branch with a whole wave32")
     hlsl = hlsl.replace(start, load)
@@ -335,7 +350,7 @@ def main(argv=None):
     with TemporaryDirectory(dir=work) as tmp:
         trial = Path(tmp)
         expected, shaders = {}, {}
-        bodies = BODIES | LANE_READ_BODIES
+        bodies = BODIES | LANE_READ_BODIES | STRAIGHT_BODIES
         for name, body, resolve in [*((name, name, False) for name in bodies), ("resolve", "dispatch", True),
                                     ("guarded", "dispatch", False), ("swizzle", "swizzle", True)]:
             lines = SWIZZLES if body == "swizzle" else bodies[body]
@@ -344,7 +359,7 @@ def main(argv=None):
                 [args.emitter.resolve(), *(["resolve"] if resolve else []), str(WIDTH),
                  *(f"{word:08x}" for word in words)], text=True, timeout=30)
             source = trial / f"{name}.hlsl"
-            source.write_text(instrument(emitted, resolve))
+            source.write_text(instrument(emitted, resolve, body in STRAIGHT_BODIES))
             blob = trial / f"{name}.cso"
             subprocess.run([args.dxc, "-T", "cs_6_6", "-E", "main", *COMPUTE_FLAGS, "-Fo", blob, source], check=True, timeout=30,
                            capture_output=True)

@@ -459,7 +459,9 @@ impl<'a> Emitter<'a> {
                 let (addr, data) = (r(&s[0])?, r(&s[1])?);
                 let off = crate::rdna2::low_word(ins.aux.imm) & 0xffff;
                 self.line(&format!("uint t{t}me = WaveGetLaneIndex(); uint t{t}dst = (({addr} + {off:#x}u) >> 2) & 31u; bool t{t}on = (exec_lo & 1u) != 0u; uint t{t}val = {data}; uint t{t} = 0u;"));
-                self.line(&format!("[unroll] for (uint t{t}k = 0u; t{t}k < 32u; ++t{t}k) {{ if (WaveReadLaneAt(t{t}on, t{t}k) && WaveReadLaneAt(t{t}dst, t{t}k) == t{t}me) t{t} = WaveReadLaneAt(t{t}val, t{t}k); }}"));
+                // Every lane makes every read. Lane k does not enter the test of the lane it
+                // sends to, so a read in there would name a lane that is not taking part.
+                self.line(&format!("[unroll] for (uint t{t}k = 0u; t{t}k < 32u; ++t{t}k) {{ bool t{t}sends = WaveReadLaneAt(t{t}on, t{t}k); uint t{t}to = WaveReadLaneAt(t{t}dst, t{t}k); uint t{t}sent = WaveReadLaneAt(t{t}val, t{t}k); if (t{t}sends && t{t}to == t{t}me) t{t} = t{t}sent; }}"));
                 self.wv(&d.ok_or("no permute destination")?, &format!("t{t}"))
             }
             Enc::Ds if m == "ds_bpermute_b32" => {
