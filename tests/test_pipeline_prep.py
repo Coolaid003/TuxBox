@@ -119,7 +119,7 @@ class RecordedTranslations(unittest.TestCase):
             folder = self.record(Path(temp), recipe="compute\nkey ../../etc/passwd\n")
             self.assertIsNone(prep._recipe_key(folder))
 
-    def test_a_graphics_record_without_title_bytecode_is_kept_as_recorded(self):
+    def test_a_graphics_record_without_title_bytecode_is_dropped(self):
         with TemporaryDirectory() as temp:
             directory = Path(temp) / "records"
             work = Path(temp) / "work"
@@ -129,9 +129,9 @@ class RecordedTranslations(unittest.TestCase):
             (folder / "recipe.txt").write_text("replayable 1\nsize 64\nstage VS 8 vs.bin 4\n",
                                                encoding="ascii")
             (folder / "vs.bin").write_bytes(b"stale")
-            staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
-            self.assertEqual((rebuilt, reused, kept, dropped), (0, 0, 1, 0))
-            self.assertTrue((staged / "graphics" / "recipe.txt").is_file())
+            staged, rebuilt, reused, dropped = prep._current_translations(directory, work, None)
+            self.assertEqual((rebuilt, reused, dropped), (0, 0, 1))
+            self.assertFalse((staged / "graphics").exists())
 
     def test_a_rebuilt_shader_uses_this_translation_s_flags(self):
         with TemporaryDirectory() as temp:
@@ -158,12 +158,12 @@ class RecordedTranslations(unittest.TestCase):
             with patch.object(prep.subprocess, "run", side_effect=translate), \
                  patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")), \
                  patch("project_tuxbox.runtime_shaders.compile_dxil", side_effect=compile_dxil):
-                staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
-            self.assertEqual((rebuilt, reused, kept, dropped), (1, 0, 0, 0))
+                staged, rebuilt, reused, dropped = prep._current_translations(directory, work, None)
+            self.assertEqual((rebuilt, reused, dropped), (1, 0, 0))
             self.assertEqual((staged / "abc" / "cs.bin").read_bytes(), b"fresh")
             self.assertEqual(calls, {"target": "cs_6_6", "request": "b" * 64, "store": None})
 
-    def test_a_refused_compile_keeps_the_recorded_shader(self):
+    def test_a_refused_compile_drops_the_record(self):
         with TemporaryDirectory() as temp:
             directory, work = Path(temp) / "records", Path(temp) / "work"
             directory.mkdir()
@@ -177,9 +177,10 @@ class RecordedTranslations(unittest.TestCase):
             with patch.object(prep.subprocess, "run", side_effect=translate), \
                  patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")), \
                  patch("project_tuxbox.runtime_shaders.compile_dxil", side_effect=ValueError("refused")):
-                staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
-            self.assertEqual((rebuilt, reused, kept, dropped), (0, 0, 1, 0))
-            self.assertEqual((staged / "abc" / "cs.bin").read_bytes(), b"stale")
+                staged, rebuilt, reused, dropped = prep._current_translations(directory, work, None)
+            self.assertEqual((rebuilt, reused, dropped), (0, 0, 1))
+            self.assertFalse((staged / "abc").exists(),
+                             "a shader an older translator wrote is not replayed")
 
     def test_records_are_translated_together_and_keep_their_own_output(self):
         with TemporaryDirectory() as temp:
@@ -202,8 +203,8 @@ class RecordedTranslations(unittest.TestCase):
             with patch.object(prep.subprocess, "run", side_effect=translate), \
                  patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")), \
                  patch("project_tuxbox.runtime_shaders.compile_dxil", side_effect=compile_dxil):
-                staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None, jobs=4)
-            self.assertEqual((rebuilt, reused, kept, dropped), (4, 0, 0, 0))
+                staged, rebuilt, reused, dropped = prep._current_translations(directory, work, None, jobs=4)
+            self.assertEqual((rebuilt, reused, dropped), (4, 0, 0))
             names = sorted((staged / name / "cs.bin").read_bytes() for name in ("one", "two", "three", "four"))
             self.assertEqual(names, [str(index).encode("ascii") for index in range(4)])
 
@@ -245,8 +246,8 @@ class RecordedTranslations(unittest.TestCase):
             with patch.object(prep.subprocess, "run", side_effect=translate), \
                  patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")), \
                  patch("project_tuxbox.runtime_shaders.compile_dxil", side_effect=compile_dxil):
-                staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
-            self.assertEqual((rebuilt, kept, dropped), (1, 0, 0))
+                staged, rebuilt, reused, dropped = prep._current_translations(directory, work, None)
+            self.assertEqual((rebuilt, dropped), (1, 0))
             self.assertEqual((staged / "gfx" / "vs.bin").read_bytes(), b"dxil-vs_6_0")
             self.assertEqual((staged / "gfx" / "ps.bin").read_bytes(), b"dxil-ps_6_0")
             self.assertTrue(all("--root" in command for command in seen),
@@ -262,26 +263,27 @@ class RecordedTranslations(unittest.TestCase):
 
             with patch.object(prep.subprocess, "run", return_value=SimpleNamespace(returncode=65)), \
                  patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")):
-                staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
-            self.assertEqual((rebuilt, kept, dropped), (0, 0, 1))
+                staged, rebuilt, reused, dropped = prep._current_translations(directory, work, None)
+            self.assertEqual((rebuilt, dropped), (0, 1))
             self.assertFalse((staged / "gfx").exists(), "a record that cannot fill any entry is not replayed")
 
-    def test_an_older_graphics_record_is_replayed_as_recorded(self):
+    def test_an_older_graphics_record_is_dropped(self):
         with TemporaryDirectory() as temp:
             directory, work = Path(temp) / "records", Path(temp) / "work"
             directory.mkdir()
             self.graphics(directory, title=False)
-            staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
-            self.assertEqual((rebuilt, kept, dropped), (0, 1, 0))
-            self.assertEqual((staged / "gfx" / "vs.bin").read_bytes(), b"DXBV")
+            staged, rebuilt, reused, dropped = prep._current_translations(directory, work, None)
+            self.assertEqual((rebuilt, dropped), (0, 1))
+            self.assertFalse((staged / "gfx").exists(),
+                             "a record without the title's bytecode cannot be rebuilt")
 
     def test_a_graphics_record_written_before_the_addresses_were_replaced_is_dropped(self):
         with TemporaryDirectory() as temp:
             directory, work = Path(temp) / "records", Path(temp) / "work"
             directory.mkdir()
             self.graphics(directory, replayable=False)
-            staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
-            self.assertEqual((rebuilt, kept, dropped), (0, 0, 1))
+            staged, rebuilt, reused, dropped = prep._current_translations(directory, work, None)
+            self.assertEqual((rebuilt, dropped), (0, 1))
             self.assertFalse((staged / "gfx").exists(),
                              "a stream holding another process's addresses is not replayed")
 
@@ -314,7 +316,7 @@ class WarmingTheTitlesCache(unittest.TestCase):
 
             with patch.object(prep, "ROOT", root), \
                  patch("project_tuxbox.host.configure_pipeline_cache"), \
-                 patch.object(prep, "_current_translations", return_value=(records, 0, 0, 0, 0)):
+                 patch.object(prep, "_current_translations", return_value=(records, 0, 0, 0)):
                 receipt = prep.warm_recorded_pipelines(Host(), records, None, title)
             self.assertEqual(seen["executable"].name, title.name)
             self.assertNotEqual(seen["executable"], replay, "the helper is not run under its own name")
@@ -343,6 +345,6 @@ class WarmingTheTitlesCache(unittest.TestCase):
 
             with patch.object(prep, "ROOT", root), \
                  patch("project_tuxbox.host.configure_pipeline_cache"), \
-                 patch.object(prep, "_current_translations", return_value=(records, 0, 0, 0, 0)):
+                 patch.object(prep, "_current_translations", return_value=(records, 0, 0, 0)):
                 prep.warm_recorded_pipelines(Host(), records)
             self.assertEqual(seen["executable"], replay)

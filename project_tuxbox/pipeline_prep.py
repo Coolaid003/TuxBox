@@ -225,12 +225,12 @@ def warm_recorded_pipelines(host, directory, progress=None, executable=None):
     with TemporaryDirectory(prefix="pso-records-") as scratch:
         from .scarlett_prep import prep_jobs
 
-        staged, rebuilt, reused, kept, dropped = _current_translations(
+        staged, rebuilt, reused, dropped = _current_translations(
             Path(directory), Path(scratch), cache_root(prefix), prep_jobs(env, report_progress))
-        if rebuilt or reused or kept or dropped:
+        if rebuilt or reused or dropped:
             report_progress(progress, "Pipeline records: "
                             f"{rebuilt} built for this translator, {reused} reused from the shader cache, "
-                            f"{kept} kept as recorded, {dropped} dropped.", 1, 1)
+                            f"{dropped} dropped.", 1, 1)
         env["TUXBOX_PIPELINE_RECIPES"] = str(staged)
         own = copy.copy(host)
         own.env = env
@@ -359,8 +359,10 @@ def _current_translations(directory, work, cache=None, jobs=1):
     Each record is a folder of its own, so the translations run together, as
     many at a time as `jobs` allows. The replay itself stays serial: it is one
     device, and the driver serialises the compiles anyway. Returns the staged
-    folder, and how many shaders were rebuilt, reused from the cache, left as
-    recorded, and dropped because no translation of them could be built.
+    folder, and how many shaders were rebuilt, reused from the cache, and dropped
+    because no translation of them could be built. Only what the rebuild produced
+    is replayed: a shader an older translator wrote fills no entry a launch asks
+    for, and asking vkd3d-proton to translate it can take the device down.
     """
     from concurrent.futures import ThreadPoolExecutor
     from . import runtime_shaders
@@ -389,14 +391,11 @@ def _current_translations(directory, work, cache=None, jobs=1):
             # A graphics record keeps the title's bytecode per stage once the
             # provider wrote one; older records hold only what the translator
             # emitted, which nothing can rebuild.
-            if _recipe_fields(record).get("title") == ["1"]:
-                if _rebuild_graphics(record, target, work, index, xshader, dxc, dxv):
-                    return "rebuilt"
-                # Replaying the title's bytecode would only fail, and replaying an
-                # older translation would fill a cache entry nothing asks for.
-                shutil.rmtree(target, ignore_errors=True)
+            if _recipe_fields(record).get("title") != ["1"]:
                 return "dropped"
-            return "kept"
+            if _rebuild_graphics(record, target, work, index, xshader, dxc, dxv):
+                return "rebuilt"
+            return "dropped"
         # Scratch files of its own, so records built together cannot collide.
         hlsl, profile = work / f"{index}.hlsl", work / f"{index}.profile"
         command = [str(xshader), str(guest)]
@@ -405,12 +404,12 @@ def _current_translations(directory, work, cache=None, jobs=1):
         done = subprocess.run([*command, "--hlsl-out", str(hlsl), "--profile-out", str(profile)],
                               capture_output=True, timeout=300)
         if done.returncode or not profile.is_file():
-            return "kept"
+            return "dropped"
         target_profile = profile.read_text().strip()
         # A compute record must translate to a compute profile; anything else is
         # not the program this record was written for.
         if not re.fullmatch(r"cs_6_[0-9]", target_profile):
-            return "kept"
+            return "dropped"
         # Build beside the record, so a refusal leaves the DXIL it was written
         # with in place rather than deleting it.
         output = work / f"{index}.cso"
@@ -426,7 +425,7 @@ def _current_translations(directory, work, cache=None, jobs=1):
                                                 _recipe_key(record), runtime_shaders.STAGE_IDS["cs"])
         except (OSError, ValueError, subprocess.SubprocessError):
             output.unlink(missing_ok=True)
-            return "kept"
+            return "dropped"
         (target / "cs.bin").write_bytes(data)
         if store:
             store.save(content, data)
@@ -436,5 +435,10 @@ def _current_translations(directory, work, cache=None, jobs=1):
                if (record / "recipe.txt").is_file()]
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         outcomes = list(pool.map(lambda pair: one(*pair), records))
-    return (staged, outcomes.count("rebuilt"), outcomes.count("reused"), outcomes.count("kept"),
-            outcomes.count("dropped"))
+    # Whatever could not be rebuilt is not replayed: its shader is either absent
+    # or was written by an older translator, and neither can fill a cache entry
+    # this launch looks up.
+    for (_, record), outcome in zip(records, outcomes):
+        if outcome == "dropped":
+            shutil.rmtree(staged / record.name, ignore_errors=True)
+    return (staged, outcomes.count("rebuilt"), outcomes.count("reused"), outcomes.count("dropped"))

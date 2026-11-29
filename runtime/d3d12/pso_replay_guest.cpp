@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <process.h>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -200,6 +201,11 @@ void write_field(std::vector<unsigned char>& stream, std::size_t offset, const v
     std::memcpy(stream.data() + offset, value, size);
 }
 
+/// The provider creates a pipeline on a thread with this much stack, because the
+/// driver's shader parser needs it: one recorded program holds 870 KiB of DXIL,
+/// and the default stack overflowed on it, taking the whole replay with it.
+constexpr unsigned STACK_BYTES = 64u << 20;
+
 struct Totals {
     UINT compute = 0;
     UINT graphics = 0;
@@ -305,14 +311,30 @@ void replay_graphics(ID3D12Device2* device, const fs::path& directory, const Rec
     ++totals.graphics;
 }
 
+/// With `TUXBOX_REPLAY_TRACE` set, name each record as it is replayed. A record
+/// whose pipeline takes the device down takes the process with it, so the last
+/// name printed is the one that did it.
+void trace(const char* stage, const fs::path& record) {
+    static const bool on = [] {
+        wchar_t value[2];
+        return GetEnvironmentVariableW(L"TUXBOX_REPLAY_TRACE", value, static_cast<DWORD>(std::size(value))) > 0;
+    }();
+    if (!on) return;
+    std::fprintf(stderr, "replay %s %s\n", stage, record.filename().string().c_str());
+    std::fflush(stderr);
+}
+
 void replay_one(ID3D12Device2* device, const fs::path& directory, Totals& totals) {
+    trace("start", directory);
     const Recipe recipe = parse(read_text(directory / "recipe.txt"));
     if (recipe.compute) {
         replay_compute(device, directory, recipe, totals);
+        trace("done", directory);
         return;
     }
     if (recipe.size != 0) {
         replay_graphics(device, directory, recipe, totals);
+        trace("done", directory);
         return;
     }
     ++totals.failed;
@@ -349,7 +371,20 @@ std::string run(const wchar_t* adapter, bool) {
             records.push_back(entry.path());
     }
     std::sort(records.begin(), records.end());
-    for (const auto& record : records) replay_one(device.Get(), record, totals);
+    struct Work {
+        ID3D12Device2* device;
+        const std::vector<fs::path>* records;
+        Totals* totals;
+    } work{device.Get(), &records, &totals};
+    unsigned id = 0;
+    const uintptr_t thread = _beginthreadex(nullptr, STACK_BYTES, [](void* argument) -> unsigned {
+        auto* work = static_cast<Work*>(argument);
+        for (const auto& record : *work->records) replay_one(work->device, record, *work->totals);
+        return 0;
+    }, &work, 0, &id);
+    if (!thread) throw std::runtime_error("cannot start the replay thread");
+    WaitForSingleObject(reinterpret_cast<HANDLE>(thread), INFINITE);
+    CloseHandle(reinterpret_cast<HANDLE>(thread));
     char receipt[320];
     std::snprintf(receipt, sizeof(receipt),
                   "d3d12-pso-replay PASS pci=%04x:%04x records=%zu compute=%u graphics=%u skipped=%u failed=%u "
