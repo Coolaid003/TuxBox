@@ -23,6 +23,7 @@ pub(super) fn width(ex: &ShaderExtract, insns: &[Insn]) -> Option<u32> {
 // Native wave32 makes per-wave branches independent without placing a
 // workgroup barrier inside a branch that another wave could skip.
 pub(super) const WAVE32: &str = r#"
+void tb_page_init(uint tid) {}
 uint2 tb_page_ballot(uint tid, bool vote) { return uint2(WaveActiveBallot(vote).x, 0u); }
 uint tb_page_read(uint tid, uint value, uint lane) { return WaveReadLaneAt(value, lane & 31u); }
 "#;

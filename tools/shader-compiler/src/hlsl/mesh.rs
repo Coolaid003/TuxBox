@@ -230,7 +230,9 @@ pub(super) fn translate(
     }
     let mut h = em.resource_decls()?;
     if wave_control {
-        h.push_str(&super::page_waves::declarations([128, 1, 1], false));
+        let lds = super::groupshared_bytes(&h)
+            .map(|n| n + 8 + if em.group_votes { 4 } else { 0 } + if swizzles { 512 } else { 0 });
+        h.push_str(&super::page_waves::declarations([128, 1, 1], false, lds));
     }
     if em.group_votes {
         h.push_str(super::group_loops::GROUP_ANY);
@@ -251,7 +253,7 @@ pub(super) fn translate(
     );
     h.push_str("MeshLane evaluate(uint lane, uint group) {\n");
     if wave_control {
-        h.push_str("    uint tb_wave_tid = lane;\n");
+        h.push_str("    uint tb_wave_tid = lane;\n    tb_page_init(tb_wave_tid);\n");
     }
     if swizzles {
         h.push_str("    uint tb_lane = lane;\n");
