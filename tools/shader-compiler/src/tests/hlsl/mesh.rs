@@ -30,6 +30,144 @@ fn launch_requires_the_packed_group_and_wave64_lane_definitions() {
     assert!(check(&wrong_group).is_err());
 }
 
+/// The same launch indices from different instructions: the wave number from a
+/// plain shift of `s3` instead of a four-bit field extract, and the group
+/// identifier from a field extract that skips its low bits instead of a shift.
+const EQUIVALENT_LAUNCH: [u32; 10] = [
+    0x9001_9803, // s_lshr_b32 s1, s3, 24
+    0xd765_0000, 0x0001_00c1, // v0 = mbcnt_lo(-1, 0)
+    0xd766_0000, 0x0002_00c1, // v0 = mbcnt_hi(-1, v0)
+    0xd746_0001, 0x0401_0c01, // v1 = (s1 << 6) + v0
+    0x7e00_0505, // s0 = readfirstlane(v5)
+    0x938a_ff00, 0x0010_0007, // s10 = s_bfe_u32(s0, offset 7, width 16)
+];
+
+/// The same indices again, with the group shift taken before the broadcast and
+/// the wave number built by a vector field extract, a shift and an add.
+const OTHER_LAUNCH: [u32; 10] = [
+    0xd765_0000, 0x0001_00c1, // v0 = mbcnt_lo(-1, 0)
+    0xd766_0000, 0x0002_00c1, // v0 = mbcnt_hi(-1, v0)
+    0xd548_0002, 0x0211_3003, // v2 = v_bfe_u32(s3, 24, 4)
+    0x3406_0486, // v3 = v2 << 6
+    0x4a02_0103, // v1 = v3 + v0
+    0x2c08_0a87, // v4 = v5 >> 7
+    0x7e14_0504, // s10 = readfirstlane(v4)
+];
+
+fn launch(words: &[u32]) -> Result<(), String> {
+    let bytes = words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
+    validate_launch(&disassemble(&bytes), 7, Opnd::Vgpr(1))
+}
+
+#[test]
+fn the_equivalent_launch_words_decode_as_named() {
+    let bytes = EQUIVALENT_LAUNCH.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
+    let names: Vec<_> = disassemble(&bytes).into_iter().map(|op| op.mnemonic).collect();
+    assert_eq!(
+        names,
+        ["s_lshr_b32", "v_mbcnt_lo_u32_b32", "v_mbcnt_hi_u32_b32", "v_lshl_add_u32", "v_readfirstlane_b32", "s_bfe_u32"]
+    );
+    let bytes = OTHER_LAUNCH.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
+    let names: Vec<_> = disassemble(&bytes).into_iter().map(|op| op.mnemonic).collect();
+    assert_eq!(
+        names,
+        [
+            "v_mbcnt_lo_u32_b32",
+            "v_mbcnt_hi_u32_b32",
+            "v_bfe_u32",
+            "v_lshlrev_b32",
+            "v_add_nc_u32",
+            "v_lshrrev_b32",
+            "v_readfirstlane_b32"
+        ]
+    );
+}
+
+#[test]
+fn launch_accepts_an_equivalent_wave_and_group_calculation() {
+    assert_eq!(launch(&EQUIVALENT_LAUNCH), Ok(()));
+    assert_eq!(launch(&OTHER_LAUNCH), Ok(()));
+    // A 256-vertex group's identifier sits eight bits up, so the field extract
+    // moves with it.
+    let mut wide = EQUIVALENT_LAUNCH;
+    wide[9] = 0x0010_0008;
+    let at_shift = |words: &[u32], shift: i64| {
+        let bytes = words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
+        validate_launch(&disassemble(&bytes), shift, Opnd::Vgpr(1))
+    };
+    assert_eq!(at_shift(&wide, 8), Ok(()));
+    // The group size and the field it is read from must agree.
+    assert!(at_shift(&EQUIVALENT_LAUNCH, 8).is_err());
+    assert!(at_shift(&wide, 7).is_err());
+}
+
+#[test]
+fn launch_refuses_calculations_that_are_not_equivalent() {
+    // A wave number shifted by one more bit is the next wave's number.
+    let mut wrong_wave = EQUIVALENT_LAUNCH;
+    wrong_wave[0] = 0x9001_9903;
+    assert!(launch(&wrong_wave).is_err());
+    // A group field one bit too high reads half the identifier.
+    let mut wrong_group = EQUIVALENT_LAUNCH;
+    wrong_group[9] = 0x0010_0008;
+    assert!(launch(&wrong_group).is_err());
+    // The packed launch value shifted by the wrong amount is not the identifier.
+    let mut wrong_shift = OTHER_LAUNCH;
+    wrong_shift[8] = 0x2c08_0a86;
+    assert!(launch(&wrong_shift).is_err());
+    // The group identifier only if the scalar broadcast is of the launch value.
+    let mut other_source = EQUIVALENT_LAUNCH;
+    other_source[7] = 0x7e00_0504; // s0 = readfirstlane(v4)
+    assert!(launch(&other_source).is_err());
+}
+
+#[test]
+fn launch_refuses_a_lane_broadcast_of_a_lane_dependent_number() {
+    // `v_readfirstlane_b32 s2, v0` gives every lane the lowest active lane's
+    // count, not its own, so the sum is the start of the lane's wave, not the
+    // logical lane index.
+    let words = [
+        0xd765_0000u32, 0x0001_00c1, // v0 = mbcnt_lo(-1, 0)
+        0x7e04_0500, // s2 = readfirstlane(v0)
+        0x9381_ff03, 0x0004_0018, // s1 = s3[27:24]
+        0xd746_0001, 0x0009_0c01, // v1 = (s1 << 6) + s2
+        0x7e00_0505, // s0 = readfirstlane(v5)
+        0x900a_8700, // s10 = s0 >> 7
+    ];
+    assert!(launch(&words).is_err());
+}
+
+#[test]
+fn launch_reads_through_a_nop_between_the_chain_steps() {
+    // The literal matcher stops at the first SOPP instruction that is not a
+    // wait. The replay reads through them, since none changes a register.
+    let mut words = EQUIVALENT_LAUNCH.to_vec();
+    words.insert(7, 0xbf80_0000); // s_nop 0
+    assert_eq!(launch(&words), Ok(()));
+}
+
+#[test]
+fn launch_refuses_a_lane_index_rewritten_after_the_prologue() {
+    let mut words = EQUIVALENT_LAUNCH.to_vec();
+    words.extend([0xbf88_0001, 0x7e02_0280]); // s_cbranch_execz +1, v1 = 0
+    assert!(launch(&words).is_err());
+}
+
+#[test]
+fn a_mesh_program_with_an_equivalent_launch_calculation_translates() {
+    use crate::hlsl::{
+        group_loops::tests::{mesh, LOOP_67},
+        translate,
+    };
+
+    // The loop-67 program with its launch prologue rewritten into the equivalent
+    // instructions above; every register ends up holding the same value.
+    let mut words = EQUIVALENT_LAUNCH.to_vec();
+    words.extend_from_slice(&LOOP_67[10..]);
+    let hlsl = translate(&mesh(&words)).expect("an equivalent launch calculation translates").hlsl;
+    assert!(hlsl.contains("MeshLane evaluate("), "{hlsl}");
+}
+
 #[test]
 fn only_uniform_values_can_bypass_a_wave_broadcast() {
     let validate = |words: &[u32]| {
