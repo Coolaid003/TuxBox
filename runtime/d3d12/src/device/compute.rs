@@ -29,6 +29,9 @@ pub(crate) struct PipelineData {
     pub(crate) null_usage: Option<std::sync::Arc<crate::diagnostics::null_usage::Tag>>,
     /// The pipeline's name in the GPU fault trace (see `diagnostics::gpu_trace`).
     pub(crate) trace_name: Option<std::sync::Arc<str>>,
+    /// A graphics pipeline using a shader named in `TUXBOX_SKIP_SHADERS`:
+    /// its draws are not recorded (see `fallback::skipped_stage`).
+    pub(crate) skip_draws: bool,
     pub(crate) compute_threads: Option<[u32; 3]>,
     /// The guest root with the literal samplers the program needs and the root
     /// leaves out; set around each dispatch (see `compute_table::sampler_root`).

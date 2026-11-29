@@ -5,7 +5,8 @@
 //! Returning a valid pipeline whose draws and dispatches have no effect keeps
 //! the title on its normal path; the failure itself is still logged with the
 //! shader hashes for preparation. Disable with `TUXBOX_NULL_PIPELINES=0`.
-//! `TUXBOX_SKIP_SHADERS` gives named compute shaders the same stand-in.
+//! `TUXBOX_SKIP_SHADERS` gives named compute shaders the same stand-in, and
+//! drops the draws of graphics pipelines that use a named shader.
 //!
 //! The shaders bind no resources, so they are compatible with any root
 //! signature. The vertex shader emits a clipped position (w = 0); the pixel
@@ -21,14 +22,30 @@ pub(super) enum Stage {
     Compute,
 }
 
-/// Guest shaders to give an empty stand-in even though they translate, named
-/// in `TUXBOX_SKIP_SHADERS` by the start of their source digest: the hex that
+/// Guest shaders to leave out even though they translate, named in
+/// `TUXBOX_SKIP_SHADERS` by the start of their source digest: the hex that
 /// `TUXBOX_TRACE_GPU_FAULT` and the pipeline labels print. Leaving a suspect
 /// out shows whether it is what hangs or faults the GPU.
+static LISTED: LazyLock<Vec<String>> =
+    LazyLock::new(|| skip_list(std::env::var("TUXBOX_SKIP_SHADERS").as_deref().unwrap_or("")));
+
 pub(super) fn skipped(source: &str) -> bool {
-    static LISTED: LazyLock<Vec<String>> =
-        LazyLock::new(|| skip_list(std::env::var("TUXBOX_SKIP_SHADERS").as_deref().unwrap_or("")));
     listed(&LISTED, source)
+}
+
+/// Whether anything is named, so pipelines that can't match skip hashing.
+pub(super) fn skipping() -> bool {
+    !LISTED.is_empty()
+}
+
+/// The first of a pipeline's stage digests that the list names.
+pub(super) fn first_listed<'a>(list: &[String], sources: &'a [String]) -> Option<&'a str> {
+    sources.iter().find(|source| listed(list, source)).map(String::as_str)
+}
+
+/// The named stage of a graphics pipeline whose draws are left out.
+pub(super) fn skipped_stage(sources: &[String]) -> Option<&str> {
+    first_listed(&LISTED, sources)
 }
 
 /// The prefixes in a comma-separated list. A prefix shorter than the eight

@@ -62,7 +62,7 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_VRAM_RESERVE_MIB` | `1536` | Video memory that sampled placed textures leave free; past it a texture gets system memory at first use. `off` keeps every texture on the card. Needs `TUXBOX_LAZY_TEXTURES` |
 | `TUXBOX_PARTIAL_MIPS` | on | A sampled 2D placed texture that the next texture starts inside gets memory only for the mips ending before it; `0` gives every texture its whole chain. Needs `TUXBOX_LAZY_TEXTURES` |
 | `TUXBOX_NULL_PIPELINES` | on | `0` fails unsupported pipelines instead of giving empty stand-ins |
-| `TUXBOX_SKIP_SHADERS` | none | Comma-separated compute shaders to give empty stand-ins even though they translate, each named by at least the first eight hex digits of its source digest, as `TUXBOX_TRACE_GPU_FAULT` prints them (`CS e8058408`). For finding which shader hangs or faults the GPU |
+| `TUXBOX_SKIP_SHADERS` | none | Comma-separated shaders to leave out even though they translate, each named by at least the first eight hex digits of its source digest, as `TUXBOX_TRACE_GPU_FAULT` prints them (`CS e8058408`, `MS af7d9fb0`). A named compute shader gets an empty stand-in; a graphics pipeline with a named stage records no draws. For finding which shader hangs or faults the GPU |
 | `TUXBOX_PROGRESS_OVERLAY` | `auto` | `always` or `0` for the progress panel |
 | `TUXBOX_PROGRESS_OVERLAY_POS` | `tr` | `tl`, `tr`, `bl` or `br` |
 | `TUXBOX_CHECK_DISPLAY` | private | The window checks sample a private Xwayland on Wayland desktops; `desktop` uses the current display. The splash check is skipped, and reported as skipped, for a GPU that presents to the private server through software |

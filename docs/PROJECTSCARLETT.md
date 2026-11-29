@@ -323,11 +323,12 @@ holding about 22 GB with no swap use on a 96 GB machine.
 
 To find what the GPU was running when it was lost, start the game with
 `TUXBOX_TRACE_GPU_FAULT=1`. The log then names the draws and dispatches that
-started and did not finish, with their shaders. To check a compute shader it
-names, start again with it left out, for example
-`TUXBOX_SKIP_SHADERS=e8058408`; several are separated by commas. Its dispatches
-then do nothing, so whatever it computes is missing from the picture. If the
-hang or fault goes away, report the shader in
+started and did not finish, with their shaders. To check a shader it names,
+start again with it left out, for example `TUXBOX_SKIP_SHADERS=e8058408` for
+`CS e8058408` or `TUXBOX_SKIP_SHADERS=af7d9fb0` for a draw with `MS af7d9fb0`;
+several are separated by commas. A left-out compute shader's dispatches do
+nothing, and draws with a left-out stage are not made, so whatever they produce
+is missing from the picture. If the hang or fault goes away, report the shader in
 [#232](https://github.com/brcly/TuxBox/issues/232).
 
 ### Earlier runs

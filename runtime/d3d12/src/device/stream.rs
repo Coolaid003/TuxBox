@@ -561,6 +561,20 @@ pub(super) unsafe fn create(
     };
     let label = stream_label(&original);
     pipeline.trace_name = crate::diagnostics::gpu_trace::name(&label);
+    if fields[5].is_none() && super::fallback::skipping() {
+        let sources: Vec<String> = original
+            .iter()
+            .flatten()
+            .filter_map(|(code, _)| shader_cache::source_digest(code))
+            .collect();
+        if let Some(source) = super::fallback::skipped_stage(&sources) {
+            pipeline.skip_draws = true;
+            crate::diagnostics::log(&format!(
+                "{label}: draws left out, {} named in TUXBOX_SKIP_SHADERS",
+                &source[..8.min(source.len())]
+            ));
+        }
+    }
     // A large translated compute program can compile for longer than any load
     // will wait. It runs on a detached, queued compile with a deadline; past
     // that the title gets the stand-in, as on the direct compute path.

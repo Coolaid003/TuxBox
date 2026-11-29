@@ -79,6 +79,19 @@ unsafe fn create_pipeline_inner(
     unsafe { ManuallyDrop::drop(&mut native_desc.pRootSignature) };
     let mut state = compute::PipelineData::default();
     state.trace_name = crate::diagnostics::gpu_trace::name(&label);
+    if super::fallback::skipping() {
+        let sources: Vec<String> = [&desc.VS, &desc.PS, &desc.DS, &desc.HS, &desc.GS]
+            .into_iter()
+            .filter_map(shader_digest)
+            .collect();
+        if let Some(source) = super::fallback::skipped_stage(&sources) {
+            state.skip_draws = true;
+            crate::diagnostics::log(&format!(
+                "{label}: draws left out, {} named in TUXBOX_SKIP_SHADERS",
+                &source[..8.min(source.len())]
+            ));
+        }
+    }
     unsafe {
         wrap_pageable(
             native,
@@ -101,10 +114,14 @@ fn graphics_label(desc: &D3D12_GRAPHICS_PIPELINE_STATE_DESC) -> String {
 }
 
 fn shader_prefix(code: &D3D12_SHADER_BYTECODE) -> Option<String> {
+    shader_digest(code).map(|hash| hash[..8].to_string())
+}
+
+fn shader_digest(code: &D3D12_SHADER_BYTECODE) -> Option<String> {
     if code.pShaderBytecode.is_null() || code.BytecodeLength == 0 {
         return None;
     }
     // SAFETY: the guest retains this bytecode until CreatePipelineState returns.
     let bytes = unsafe { core::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) };
-    super::shader_cache::source_digest(bytes).map(|hash| hash[..8].to_string())
+    super::shader_cache::source_digest(bytes)
 }
