@@ -21,7 +21,7 @@ python build.py lanes
 python tuxbox.py run --app-id Lanes build/lanes
 ```
 
-The package in `build/lanes` contains the game, three TuxBox providers and a local Scarlett manifest. The launcher defaults to Proton on x86-64 Linux and native execution on x64 Windows. Add `--backend`, `--prefix` and `--proton` to the launcher before the package path when selecting a different Linux setup. An optional guest argument `--adapter VVVV:DDDD` selects a hardware GPU by PCI IDs.
+The package in `build/lanes` contains the game, the TuxBox providers it imports and a local Scarlett manifest. The launcher defaults to Proton on x86-64 Linux and native execution on x64 Windows. Add `--backend`, `--prefix` and `--proton` to the launcher before the package path when selecting a different Linux setup. An optional guest argument `--adapter VVVV:DDDD` selects a hardware GPU by PCI IDs.
 
 ## What the game exercises
 
@@ -30,6 +30,7 @@ The package in `build/lanes` contains the game, three TuxBox providers and a loc
 | Allocate and release the game state and course | `xmem.dll` |
 | Create the guest device, dispatch the course shader, upload the board and display it with `PresentX` | `d3d12_xs.dll` |
 | Read keyboard, mouse and controller state | `GameInput.dll`, through the same factory ordinal Frosty imports |
+| Lay out textures for the self-test's `xg-texture` scenario | `xg_xs.dll` |
 
 The game also imports Windows core API sets for services such as files, timing and synchronization. The providers handle desktop graphics, the window, and host input. The game draws its mouse cursor from GameInput movement deltas. [GDK mouse readings](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/input/gameinput/structs/gameinputmousestate)
 
@@ -56,6 +57,7 @@ The game also imports Windows core API sets for services such as files, timing a
 | `dispatch-wait` | Copies a producer's word after a label wait, first at list start and then immediately after a course dispatch. Reports whether compute finished before producer submission and the word read by the CPU. |
 | `texture-readback` | `CopyMemoryToMemoryX` reads a guest texture into title memory |
 | `texture-publication` | The GPU writes a tiled guest texture several times while a compute queue waits for the last write's label. Title memory then holds each texel in its console position. The padding between texels, a page the title closed and write-watched memory past the texture are untouched. |
+| `xg-texture` | A title's texture upload: XG lays out a texture (tiled with a full mip chain down to 1x1, tiled with odd sizes, and linear), the title writes each texel at the address XG gives, and the texture is placed over that memory. A GPU copy of every mip must return each texel, so XG and the placed texture must agree on size, tiling and the mip tail. |
 | `ray-tracing-builder` | `XboxBvhBuilder` builds a structure with a size report, copies it and builds it again in a batch (needs ray tracing) |
 | `ray-tracing-guest-memory` | `XboxBvhBuilder` builds a structure and a scene in title memory that no resource names, with vertices, instance record and scratch there too, then copies the structure. A list recorded before a build over the structure, and submitted after it was recorded, still copies the structure and traces a ray through a scene of it. A scene submitted after the build over the structure ran finds no instance there, and an update in place of a structure without storage is built in full. A copy of a structure that was never built is not run, a scene of its destination finds no instance, and a query of either reports no size (needs ray tracing) |
 | `ray-tracing-packed-update` | Two compacted copies of a structure are packed one after the other in title memory, then each is updated in place, which takes no more than the copy although a full build needs more. After each update, rays through a scene of both must hit both (needs ray tracing) |

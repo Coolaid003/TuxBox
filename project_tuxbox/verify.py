@@ -33,7 +33,7 @@ SUITES = (*BASE_SUITES, "d3d12-mesh", *OPTIONAL_PROVIDERS)
 # The scenarios of `lanes.exe --selftest`, one gate each.
 LANES_SCENARIOS = ("labels", "cross-queue", "cross-queue-late", "compute-frame", "skipped-command", "copy-memory", "shared-texture",
                    "indirect-dispatch", "gpu-indirect-dispatch", "gpu-indirect-order", "mesh-signature",
-                   "dispatch-wait", "direct-copy-wait", "texture-readback", "texture-publication",
+                   "dispatch-wait", "direct-copy-wait", "texture-readback", "texture-publication", "xg-texture",
                    "ray-tracing-builder", "ray-tracing-guest-memory", "ray-tracing-packed-update", "ray-tracing-index-range", "ray-tracing-rehydrate",
                    "ray-tracing-refused-structure", "ray-tracing-reserved-scratch",
                    "thread-dimensions",
@@ -265,7 +265,7 @@ def guid_receipt(imports, provider):
 def lanes_imports(pe):
     """Check the title boundary, including imports that are resolved on first use."""
     modules = sorted({entry["module"].lower() for key in ("imports", "delay_imports") for entry in pe[key]})
-    providers = {"d3d12_xs.dll", "gameinput.dll", "xmem.dll"}
+    providers = {"d3d12_xs.dll", "gameinput.dll", "xg_xs.dll", "xmem.dll"}
     unexpected = [name for name in modules if name not in providers and not (
         name.startswith(("api-ms-win-core-", "api-ms-win-crt-")) and name.endswith(".dll"))]
     if unexpected:
@@ -1025,6 +1025,8 @@ def verify(host, output, adapter, selected=None, samples=1):
                         stage(dependency, folder)
                     if config:
                         stage(config, folder)
+                        # Lanes lays out textures with XG in its self-test.
+                        stage("lanes/xg_xs.dll", folder)
                         exe = launch_target(folder, "Lanes")
                     else:
                         exe = launch_target(exe, None)

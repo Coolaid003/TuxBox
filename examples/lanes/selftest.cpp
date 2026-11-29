@@ -2436,6 +2436,148 @@ void texture_readback(ID3D12Device* device) {
         throw std::runtime_error("texture readback differs from the uploaded texels");
 }
 
+// The XG texture computer, declared from its ABI as `runtime/xg/guest.cpp` does.
+namespace xg {
+struct Desc {
+    UINT dimension;
+    UINT64 alignment, width;
+    UINT height;
+    UINT16 slices, mips;
+    DXGI_FORMAT format;
+    UINT samples, quality, layout, flags;
+};
+static_assert(sizeof(Desc) == 56 && offsetof(Desc, width) == 16 && offsetof(Desc, layout) == 44);
+struct Layout {
+    UINT64 bytes, alignment;
+    UINT mips, planes;
+    BYTE plane[4][0x6c8];
+    BYTE tail[8];
+};
+static_assert(sizeof(Layout) == 0x1b40 && offsetof(Layout, plane) == 0x18);
+struct Computer;
+struct Methods {
+    ULONG (WINAPI* add_ref)(Computer*);
+    ULONG (WINAPI* release)(Computer*);
+    HRESULT (WINAPI* get_layout)(Computer*, Layout*);
+    void* other[3];
+    UINT64 (WINAPI* element_offset)(Computer*, UINT, UINT, UINT64, UINT, UINT, UINT, UINT*);
+};
+struct Computer { const Methods* methods; };
+}  // namespace xg
+extern "C" __declspec(dllimport) HRESULT WINAPI XGCreateTextureComputer(const xg::Desc*, xg::Computer**);
+
+// A title lays out a texture with XG, writes its texels into title memory at
+// the addresses XG gives, and places the texture there. The GPU must then see
+// every texel where the title put it. A layout that XG and the placed texture
+// disagree on (size, tiling, mip tail) shows up as wrong texels.
+void xg_texture(ID3D12Device* device) {
+    struct Case {
+        UINT width, height;
+        UINT16 mips;
+        UINT layout;
+    };
+    // Odd sizes, a full chain down to 1x1 (packed tail mips) and both linear
+    // and tiled layouts.
+    constexpr Case cases[]{{200, 120, 3, 0x105}, {64, 64, 7, 0x105}, {37, 13, 1, 0x100}};
+    char message[256];
+    for (const Case& test : cases) {
+        xg::Desc desc{};
+        desc.dimension = 3;  // Texture2D
+        desc.width = test.width;
+        desc.height = test.height;
+        desc.slices = 1;
+        desc.mips = test.mips;
+        desc.format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.samples = 1;
+        desc.layout = test.layout;
+        xg::Computer* computer = nullptr;
+        check(XGCreateTextureComputer(&desc, &computer), "XGCreateTextureComputer");
+        auto layout = std::make_unique<xg::Layout>();
+        check(computer->methods->get_layout(computer, layout.get()), "XG layout");
+        if (layout->alignment == 0 || layout->alignment > 65536 || (layout->alignment & (layout->alignment - 1)))
+            throw std::runtime_error("XG gave an alignment title memory cannot meet");
+        Memory image((layout->bytes + 65535) & ~UINT64(65535));
+        std::memset(image.base, 0, layout->bytes);
+        auto texel = [&](UINT mip, UINT x, UINT y) { return (mip << 24) ^ (y * 2654435761u) ^ (x * 40503u) ^ test.layout; };
+        for (UINT mip = 0; mip < test.mips; ++mip) {
+            const UINT w = std::max(test.width >> mip, 1u), h = std::max(test.height >> mip, 1u);
+            for (UINT y = 0; y < h; ++y)
+                for (UINT x = 0; x < w; ++x) {
+                    UINT bit = 0;
+                    const UINT64 at = computer->methods->element_offset(computer, 0, mip, x, y, 0, 0, &bit);
+                    if (at > layout->bytes - 4 || bit) {
+                        std::snprintf(message, sizeof(message), "XG address of texel (%u, %u) of mip %u: %#llx", x, y,
+                                      mip, static_cast<unsigned long long>(at));
+                        throw std::runtime_error(message);
+                    }
+                    const UINT value = texel(mip, x, y);
+                    std::memcpy(image.base + at, &value, 4);
+                }
+        }
+        computer->methods->release(computer);
+
+        D3D12_RESOURCE_DESC texture_desc{};
+        texture_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        texture_desc.Width = test.width;
+        texture_desc.Height = test.height;
+        texture_desc.DepthOrArraySize = 1;
+        texture_desc.MipLevels = test.mips;
+        texture_desc.SampleDesc.Count = 1;
+        texture_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        texture_desc.Layout = static_cast<D3D12_TEXTURE_LAYOUT>(test.layout);
+        ComPtr<ID3D12Resource> texture;
+        check(method<Place>(device, device_place)(device, image.address(), &texture_desc, D3D12_RESOURCE_STATE_COMMON,
+                                                  nullptr, IID_PPV_ARGS(&texture)), "place the XG texture");
+
+        // Copy every mip out as linear rows and compare.
+        std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(test.mips);
+        UINT64 total = 0;
+        for (UINT mip = 0; mip < test.mips; ++mip) {
+            const UINT w = std::max(test.width >> mip, 1u), h = std::max(test.height >> mip, 1u);
+            footprints[mip].Offset = total;
+            footprints[mip].Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, w, h, 1, (w * 4 + 255) & ~255u};
+            total = (total + UINT64(footprints[mip].Footprint.RowPitch) * h + 511) & ~UINT64(511);
+        }
+        auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, total, D3D12_RESOURCE_STATE_COPY_DEST);
+        Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+        compute_fixture::transition(direct.list.Get(), texture.Get(), D3D12_RESOURCE_STATE_COMMON,
+                                    D3D12_RESOURCE_STATE_COPY_SOURCE);
+        for (UINT mip = 0; mip < test.mips; ++mip) {
+            D3D12_TEXTURE_COPY_LOCATION target{}, source{};
+            source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            source.pResource = texture.Get();
+            source.SubresourceIndex = mip;
+            target.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            target.pResource = readback.Get();
+            target.PlacedFootprint = footprints[mip];
+            method<frame_abi::Copy>(direct.list.Get(), slot_copy_texture)(direct.list.Get(), &target, 0, 0, 0,
+                                                                          &source, nullptr, 0);
+        }
+        direct.submit();
+        direct.finish("XG texture copy");
+        void* mapped = nullptr;
+        D3D12_RANGE range{0, static_cast<SIZE_T>(total)};
+        check(readback->Map(0, &range, &mapped), "map the readback");
+        const BYTE* rows = static_cast<const BYTE*>(mapped);
+        for (UINT mip = 0; mip < test.mips; ++mip) {
+            const auto& f = footprints[mip];
+            for (UINT y = 0; y < f.Footprint.Height; ++y)
+                for (UINT x = 0; x < f.Footprint.Width; ++x) {
+                    UINT found;
+                    std::memcpy(&found, rows + f.Offset + UINT64(y) * f.Footprint.RowPitch + x * 4, 4);
+                    if (found != texel(mip, x, y)) {
+                        readback->Unmap(0, nullptr);
+                        std::snprintf(message, sizeof(message),
+                                      "%ux%u layout %#x mip %u texel (%u, %u): expected %#x, found %#x", test.width,
+                                      test.height, test.layout, mip, x, y, texel(mip, x, y), found);
+                        throw std::runtime_error(message);
+                    }
+                }
+        }
+        readback->Unmap(0, nullptr);
+    }
+}
+
 // `count` timed calls, in microseconds, sorted.
 template<class Timed>
 std::vector<double> timed_us(unsigned count, Timed timed) {
@@ -5369,6 +5511,7 @@ constexpr Scenario scenarios[] = {
     {L"dispatch-wait", dispatch_wait},
     {L"texture-readback", texture_readback},
     {L"texture-publication", texture_publication},
+    {L"xg-texture", xg_texture},
     {L"ray-tracing-builder", ray_tracing_builder},
     {L"ray-tracing-guest-memory", ray_tracing_guest_memory},
     {L"ray-tracing-packed-update", ray_tracing_packed_update},
@@ -5460,7 +5603,7 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"skipped-command",   L"copy-memory",      L"direct-copy-wait", L"shared-texture", L"shared-view",
                                              L"indirect-dispatch", L"gpu-indirect-dispatch", L"gpu-indirect-order",
                                              L"mesh-signature", L"mesh-signature-none",
-                                             L"dispatch-wait", L"texture-readback", L"texture-publication",
+                                             L"dispatch-wait", L"texture-readback", L"texture-publication", L"xg-texture",
                                              L"ray-tracing-builder", L"ray-tracing-guest-memory", L"ray-tracing-packed-update", L"ray-tracing-index-range",
                                              L"ray-tracing-rehydrate", L"ray-tracing-refused-structure", L"ray-tracing-reserved-scratch",
                                              L"thread-dimensions", L"descriptor-reclaim", L"unwritten-descriptors",
