@@ -113,6 +113,104 @@ pub(crate) unsafe fn pipeline<'a>(
         .ok_or(E_INVALIDARG)
 }
 
+fn sanitize_static_sampler_address(mode: D3D12_TEXTURE_ADDRESS_MODE) -> D3D12_TEXTURE_ADDRESS_MODE {
+    match mode.0 {
+        1..=5 => mode,
+        6 => D3D12_TEXTURE_ADDRESS_MODE_BORDER,
+        7 | 8 => D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE,
+        _ => D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+    }
+}
+
+/// Console-only root signature flags: the memory-based ABI (0x0100_0000) and the
+/// second compute spill area (0x0200_0000). The desktop deserializer rejects
+/// both, and neither changes what the host root binds.
+const XBOX_ROOT_FLAGS: u32 = 0x0300_0000;
+
+fn needs_root_sanitization(bytes: &[u8]) -> bool {
+    let payload = tuxbox_dxbc::Dxbc::parse(bytes)
+        .ok()
+        .and_then(|dxbc| dxbc.chunk(b"RTS0").map(|c| &bytes[c.offset..c.offset + c.size]))
+        .unwrap_or(bytes);
+    let Ok(parsed) = tuxbox_dxbc::rootsig::parse_rts0(payload) else {
+        return false;
+    };
+    let bad_samplers = parsed.static_samplers.iter().any(|s| s[1] > 5 || s[2] > 5 || s[3] > 5);
+    let console_flags = parsed.flags & XBOX_ROOT_FLAGS != 0;
+    bad_samplers || console_flags
+}
+
+/// Strip Xbox-only flags and sanitize static sampler address modes on `desc`.
+/// Returns `Some(samplers)` backing the updated `pStaticSamplers` pointer when valid.
+///
+/// # Safety
+/// If `desc.Version` is `1_0` or `1_1` with `NumStaticSamplers > 0` and non-null
+/// `pStaticSamplers`, that array must be readable for `NumStaticSamplers` entries.
+unsafe fn sanitize_root_signature_desc(
+    desc: &mut D3D12_VERSIONED_ROOT_SIGNATURE_DESC,
+) -> Option<Vec<D3D12_STATIC_SAMPLER_DESC>> {
+    let mut samplers: Vec<D3D12_STATIC_SAMPLER_DESC> = Vec::new();
+    let keep = D3D12_ROOT_SIGNATURE_FLAGS(!(XBOX_ROOT_FLAGS as i32));
+    // SAFETY: caller guarantees the active union variant matches `desc.Version`
+    // and its `pStaticSamplers` array has `NumStaticSamplers` readable entries.
+    unsafe {
+        match desc.Version {
+            D3D_ROOT_SIGNATURE_VERSION_1_0 => {
+                let s = &mut desc.Anonymous.Desc_1_0;
+                if s.NumStaticSamplers != 0 && !s.pStaticSamplers.is_null() {
+                    samplers = slice::from_raw_parts(s.pStaticSamplers, s.NumStaticSamplers as usize).to_vec();
+                }
+                s.Flags = D3D12_ROOT_SIGNATURE_FLAGS(s.Flags.0 & keep.0);
+            }
+            D3D_ROOT_SIGNATURE_VERSION_1_1 => {
+                let s = &mut desc.Anonymous.Desc_1_1;
+                if s.NumStaticSamplers != 0 && !s.pStaticSamplers.is_null() {
+                    samplers = slice::from_raw_parts(s.pStaticSamplers, s.NumStaticSamplers as usize).to_vec();
+                }
+                s.Flags = D3D12_ROOT_SIGNATURE_FLAGS(s.Flags.0 & keep.0);
+            }
+            _ => return None,
+        }
+        for sampler in &mut samplers {
+            sampler.AddressU = sanitize_static_sampler_address(sampler.AddressU);
+            sampler.AddressV = sanitize_static_sampler_address(sampler.AddressV);
+            sampler.AddressW = sanitize_static_sampler_address(sampler.AddressW);
+        }
+        if !samplers.is_empty() {
+            match desc.Version {
+                D3D_ROOT_SIGNATURE_VERSION_1_0 => desc.Anonymous.Desc_1_0.pStaticSamplers = samplers.as_ptr(),
+                _ => desc.Anonymous.Desc_1_1.pStaticSamplers = samplers.as_ptr(),
+            }
+        }
+    }
+    Some(samplers)
+}
+
+fn sanitize_root_signature(bytes: &[u8]) -> Option<Vec<u8>> {
+    if !needs_root_sanitization(bytes) {
+        return None;
+    }
+    // SAFETY: `bytes` is a valid serialized root signature blob for the duration of this call,
+    // and `_samplers` outlives `D3D12SerializeVersionedRootSignature(&desc, ...)`.
+    unsafe {
+        let mut reader = None::<ID3D12VersionedRootSignatureDeserializer>;
+        D3D12CreateVersionedRootSignatureDeserializer(
+            bytes.as_ptr().cast(),
+            bytes.len(),
+            &ID3D12VersionedRootSignatureDeserializer::IID,
+            (&raw mut reader).cast(),
+        )
+        .ok()?;
+        let reader = reader?;
+        let mut desc = *reader.GetUnconvertedRootSignatureDesc();
+        let _samplers = sanitize_root_signature_desc(&mut desc)?;
+        let mut blob = None;
+        D3D12SerializeVersionedRootSignature(&desc, &mut blob, None).ok()?;
+        let blob = blob?;
+        Some(slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()).to_vec())
+    }
+}
+
 pub(super) unsafe extern "system" fn create_root_signature(
     this: &Device,
     node: u32,
@@ -130,7 +228,9 @@ pub(super) unsafe extern "system" fn create_root_signature(
         return E_INVALIDARG;
     }
     // SAFETY: serialized signature bytes are borrowed only for this call.
-    let bytes = unsafe { slice::from_raw_parts(blob, length) };
+    let raw_bytes = unsafe { slice::from_raw_parts(blob, length) };
+    let sanitized = sanitize_root_signature(raw_bytes);
+    let bytes = sanitized.as_deref().unwrap_or(raw_bytes);
     match unsafe {
         this.native
             .CreateRootSignature::<ID3D12RootSignature>(node, bytes)

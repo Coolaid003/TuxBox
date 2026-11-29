@@ -78,11 +78,16 @@ impl<'a> Emitter<'a> {
             private_samplers: ex.root_sig.as_ref().filter(|r| matches!(ex.stage, Stage::Compute | Stage::Pixel)
                 // Literal samplers in heap-indexing compute shaders are recovered the same
                 // way; samplers read from the sampler heap stay unresolved and fail.
-                && ex.required_features.is_some_and(|flags| flags & (3 << 25) == 0 || ex.stage == Stage::Compute)
+                && ex.required_features.is_some_and(|flags| flags & (1 << 26) == 0 || ex.stage == Stage::Compute)
                 && r.static_samplers.iter().any(|s| s[11] == 32765))
                 .and_then(|r| {
-                    let recovered = tuxbox_dxbc::inline_sampler::sites(&ex.isa, if ex.stage == Stage::Pixel { 5 } else { 0 })?;
-                    (recovered.descriptors == r.static_samplers).then_some(recovered.sites)
+                    // Strict first; programs mixing literal and table/heap samplers recover their
+                    // literal sites only (the runtime's validated_private does the same).
+                    let visibility = if ex.stage == Stage::Pixel { 5 } else { 0 };
+                    let recovered = tuxbox_dxbc::inline_sampler::sites(&ex.isa, visibility)
+                        .or_else(|| tuxbox_dxbc::inline_sampler::literal_sites(&ex.isa, visibility))?;
+                    let private: Vec<[u32; 13]> = r.static_samplers.iter().filter(|s| s[11] == 32765).copied().collect();
+                    (recovered.descriptors == private).then_some(recovered.sites)
                 })
                 // A root-sig program whose literal sampler states the root does
                 // not hold take the private registers the runtime appends
@@ -101,8 +106,12 @@ impl<'a> Emitter<'a> {
                         && ex.resources.iter().any(|r| r.res_type == 1)))
                     .then(|| {
                         let visibility = if ex.stage == Stage::Pixel { 5 } else { 0 };
-                        if ex.root_sig.is_none() { tuxbox_dxbc::inline_sampler::literal_sites(&ex.isa, visibility) }
-                        else { tuxbox_dxbc::inline_sampler::sites(&ex.isa, visibility) }
+                        if ex.root_sig.is_none() {
+                            tuxbox_dxbc::inline_sampler::literal_sites(&ex.isa, visibility)
+                        } else {
+                            tuxbox_dxbc::inline_sampler::sites(&ex.isa, visibility)
+                                .or_else(|| tuxbox_dxbc::inline_sampler::literal_sites(&ex.isa, visibility))
+                        }
                     })
                     .flatten()
                     .map(|recovered| recovered.sites))
