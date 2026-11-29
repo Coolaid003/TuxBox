@@ -114,6 +114,7 @@ cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-dxbc --features 
 cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xg-layout
 cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xg
 cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xcrdapi-codec
+cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-acphal
 cargo check --locked --target x86_64-pc-windows-msvc -p tuxbox-d3d12
 ```
 
