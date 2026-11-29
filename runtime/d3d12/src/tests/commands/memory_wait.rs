@@ -308,7 +308,12 @@ fn create_hardware_device() -> Option<ComObj> {
             &mut raw,
         )
     };
-    assert!(hr.is_ok(), "D3D12XboxCreateDevice failed: {hr:?}");
+    // Plain Wine has an adapter but no D3D12 driver behind it. Skip, as the
+    // other hardware tests do when there is nothing to run on.
+    if hr.is_err() || raw.is_null() {
+        eprintln!("skipped: no hardware D3D12 device ({hr:?})");
+        return None;
+    }
     Some(ComObj(raw))
 }
 
