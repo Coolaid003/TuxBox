@@ -787,10 +787,10 @@ void mixed_lane_scenario(ID3D12Device* device) {
 // A root with two SRV tables (t0, space0; t0 to t3, space1) and one root
 // constant (b500), optionally with static samplers, for the console raster programs.
 ComPtr<ID3D12RootSignature> two_table_root(ID3D12Device* device, const D3D12_STATIC_SAMPLER_DESC* samplers,
-                                            UINT count = 1, bool original = false) {
+                                            UINT count = 1, bool original = false, UINT table_entries = 4) {
     D3D12_DESCRIPTOR_RANGE1 ranges[]{
         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0},
-        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0, 1, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0}};
+        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, table_entries, 0, 1, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0}};
     if (original) {
         ranges[1].BaseShaderRegister = 1;
         ranges[1].RegisterSpace = 2; // Physical slot 2 already names the pixel program's t3.
@@ -1600,6 +1600,7 @@ void compute_root(ID3D12Device* device) {
 // Two stores under a two-table root the provider reflects only in part, with
 // descriptor paging active (`shader_fixture.py`).
 #include "descriptor_tail.h"
+#include "mesh_descriptor_gaps.h"
 
 void compute_root_recovery(ID3D12Device* device) {
     D3D12_DESCRIPTOR_RANGE1 ranges[]{
@@ -5409,6 +5410,8 @@ constexpr Scenario scenarios[] = {
     {L"descriptor-tail-stream", descriptor_tail_stream},
     {L"descriptor-tail-raster", descriptor_tail_raster},
     {L"descriptor-tail-raster-original", descriptor_tail_raster_original},
+    {L"mesh-descriptor-empty", mesh_descriptor_empty},
+    {L"mesh-descriptor-sparse", mesh_descriptor_sparse},
     {L"bindless-compute", bindless_compute},
     {L"bindless-sampler", bindless_sampler},
     {L"bindless-sampler-only", bindless_sampler_only},
@@ -5507,7 +5510,7 @@ std::string run_selftest(const wchar_t* requested, const wchar_t* adapter) {
         // mesh-signature-none needs a host profile without mesh shaders.
         if (all && (!std::wcscmp(scenario.name, L"mesh-signature-none") || !std::wcscmp(scenario.name, L"wave64-shader") || !std::wcscmp(scenario.name, L"mixed-lane") || !std::wcscmp(scenario.name, L"raster-heap-stride") || !std::wcscmp(scenario.name, L"large-dispatch") || !std::wcscmp(scenario.name, L"compute-heap-stride") || !std::wcscmp(scenario.name, L"late-pipeline") || !std::wcscmp(scenario.name, L"raster-sampler-waterfall") || !std::wcsncmp(scenario.name, L"mesh-sampler", 12) || !std::wcsncmp(scenario.name, L"bindless-", 9)))
             continue;
-        if (all && (!std::wcscmp(scenario.name, L"raster-table-constants") || !std::wcsncmp(scenario.name, L"descriptor-tail", 15))) continue;
+        if (all && (!std::wcscmp(scenario.name, L"raster-table-constants") || !std::wcsncmp(scenario.name, L"descriptor-tail", 15) || !std::wcsncmp(scenario.name, L"mesh-descriptor-", 16))) continue;
         const auto name = narrow(scenario.name);
         try {
             auto device = create_scarlett_device(adapter, pci);

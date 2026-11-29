@@ -899,14 +899,15 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     sampler heap back through a waterfall loop, after an if/else copied it into
     vector registers; the sampled value is its position's w.
     """
-    from examples.lanes.raster_fixture import (constants_pixel, heap_stride_pixel, heap_stride_vertex, mesh, mesh_sampler_pixel, pixel,
+    from examples.lanes.raster_fixture import (constants_pixel, descriptor_gap_pixel, heap_stride_pixel, heap_stride_vertex, mesh, mesh_sampler_pixel, pixel,
                                                rootless_sampler_pixel, sampler_pixel, sampler_waterfall_vertex, vertex)
     from functools import partial
     from examples.lanes.spill_fixture import pixel as spill_pixel
 
     rootless = {hashlib.sha256(data).hexdigest()
                 for data in (vertex(), pixel(), constants_pixel(), sampler_pixel(), mesh_sampler_pixel(), rootless_sampler_pixel(),
-                             spill_pixel(), heap_stride_vertex(), heap_stride_pixel(), sampler_waterfall_vertex())}
+                             spill_pixel(), heap_stride_vertex(), heap_stride_pixel(), sampler_waterfall_vertex(),
+                             mesh(table=True), descriptor_gap_pixel())}
     mesh_key = hashlib.sha256(mesh()).hexdigest()
 
     def compiled(messages):
@@ -969,7 +970,8 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     try:
         for scenario, slots in (("raster-tables", 3), ("raster-table-constants", 3), ("lane-spill-interp", None), ("raster-samplers", RASTER_SAMPLER_SLOTS),
                                 ("mesh-samplers", MESH_SAMPLER_SLOTS), ("mesh-sampler-single", MESH_SAMPLER_SLOTS),
-                                ("mesh-sampler-rootless", MESH_SAMPLER_SLOTS), ("raster-heap-stride", None),
+                                ("mesh-sampler-rootless", MESH_SAMPLER_SLOTS), ("mesh-descriptor-empty", 1),
+                                ("mesh-descriptor-sparse", 4), ("raster-heap-stride", None),
                                 ("raster-sampler-waterfall", None)):
             if scenario in ("raster-heap-stride", "raster-table-constants"):
                 # Exercise stride-table and reflected-table binding with a paged heap.
@@ -1592,6 +1594,8 @@ GATE_LABELS = {
     "lanes-descriptor-tail-stream": "The same through compute pipeline streams",
     "lanes-descriptor-tail-raster": "A rewritten raster table's consumed prefix at the heap tail",
     "lanes-descriptor-tail-raster-original": "The same with a corroborated already-matching raster root",
+    "lanes-mesh-descriptor-empty": "A mesh-rewritten table's resource-free final pixel stage does not materialize poisoned mirror records",
+    "lanes-mesh-descriptor-sparse": "A mesh-rewritten table's final pixel stage materializes only its actual sparse mirror accesses",
     "lanes-large-dispatch": "A console compute program dispatched with more than 65,535 groups in a dimension, split with its group IDs intact",
     "lanes-late-pipeline": "A console compute program whose driver compile misses the pipeline deadline runs once the finished compile replaces its stand-in",
     "lanes-compute-heap-stride": "A root-less console compute program reads a structured buffer by thread number, through the paged stride table",

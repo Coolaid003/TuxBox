@@ -304,6 +304,19 @@ def constants_pixel():
     ])
 
 
+def descriptor_gap_pixel():
+    """Raw slot-2 load with no user-data corroboration for a reflected root.
+
+    The final portable translation maps that physical slot through the guest
+    root, unlike this original PSV's register/space. Its PSV is the contract.
+    """
+    return container(0x60, image(5, PIXEL_CODE, (), PIXEL_USED, inputs=2), [
+        (b"ISGN", signature([("SV_Position", 0, 1, 3, 0, 15, 0)])),
+        (b"OSGN", signature([("SV_Target", 0, 64, 1, 0, 1, 0)])),
+        (b"PSV0", validation(0, PIXEL_RESOURCES)),
+    ])
+
+
 def sampler_pixel():
     return container(0x60, image(5, SAMPLER_PIXEL_CODE, SAMPLER_PIXEL_USER, SAMPLER_PIXEL_USED, inputs=2), [
         (b"ISGN", signature([("SV_Position", 0, 1, 3, 0, 15, 0)])),
@@ -356,13 +369,16 @@ def heap_stride_pixel():
     ])
 
 
-def mesh():
+def mesh(table=False):
     """Synthetic NGG mesh program with guarded FP16 position (stage 13)."""
-    info = bytearray(validation(13, MESH_RESOURCES))
+    resources = (*MESH_RESOURCES, [4, 3, 20, 20]) if table else MESH_RESOURCES
+    user = (*MESH_USER, [3, 0, 1, 20, 0x101]) if table else MESH_USER
+    used = (*MESH_USED, [0x300, 0, 20, 1, 0x1_0104]) if table else MESH_USED
+    info = bytearray(validation(13, resources))
     info[31] = 2
     struct.pack_into("<HH", info, 16, 128, 128)
     struct.pack_into("<3I", info, 40, 128, 1, 1)
-    return container(0xD0065, image(2, MESH_CODE, MESH_USER, MESH_USED), [
+    return container(0xD0065, image(2, MESH_CODE, user, used), [
         (b"OSGN", signature([("SV_Position", 0, 1, 3, 0, 15, 0)])),
         (b"PSV0", info),
     ])
@@ -383,6 +399,8 @@ def header(vertex_data, pixel_data, sampler_data=None):
             + f"constexpr float raster_sampler_texels[] = {{{texels}}};\n"
             + f"constexpr float raster_sampler_linear = {SAMPLER_LINEAR!r}f, raster_sampler_point = {SAMPLER_POINT!r}f;\n"
             + array("mesh_sampler_mesh", mesh()) + array("mesh_sampler_pixel", mesh_sampler_pixel())
+            + array("mesh_descriptor_gap_mesh", mesh(table=True))
+            + array("mesh_descriptor_gap_pixel", descriptor_gap_pixel())
             + array("mesh_rootless_pixel", rootless_sampler_pixel())
             + array("heap_stride_vertex", heap_stride_vertex()) + array("heap_stride_pixel", heap_stride_pixel())
             + f"constexpr UINT heap_stride_index = {HEAP_STRIDE_INDEX}, heap_stride_bytes = {HEAP_STRIDE_BYTES}, "
