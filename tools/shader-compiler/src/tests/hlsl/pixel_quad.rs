@@ -89,9 +89,15 @@ fn straight_prefix_accepts_nop_setup_and_forward_masked_tail() {
     assert!(translated.hlsl.contains("QuadReadAcrossY(v6)"));
 }
 
-/// Prefix analysis rejects unsafe control flow, EXEC changes, and other quad exchanges.
+/// Prefix analysis rejects these prefixes, but the per-quad lowering still
+/// reproduces their exchanges without a known wave width.
 #[test]
-fn straight_prefix_refuses_unsafe_nonheap_translation() {
+fn non_straight_prefix_control_flow_still_lowers_per_quad() {
+    let per_quad = |words: &[u32]| {
+        let translated = super::super::translate(&pixel(words)).unwrap();
+        assert_eq!(translated.required_wave_size, None);
+        assert!(translated.hlsl.contains("QuadReadAcrossDiagonal("), "{}", translated.hlsl);
+    };
     for replacement in [
         0xbf840002, // SCC branch guarding part of the prefix.
         0xbf810000, // Early end before either exchange.
@@ -100,16 +106,16 @@ fn straight_prefix_refuses_unsafe_nonheap_translation() {
         let mut words = axis_words();
         words[2] = replacement;
         assert_eq!(straight_prefix(&lowered(&words)), None);
-        assert!(super::super::translate(&pixel(&words)).is_err());
+        per_quad(&words);
     }
     let mut words = axis_words();
     words[9] = 0xff0c0004; // Broadcast is outside the admitted axis permutations.
     assert_eq!(straight_prefix(&lowered(&words)), None);
-    assert!(super::super::translate(&pixel(&words)).is_err());
+    per_quad(&words);
     let mut words = axis_words();
     words.insert(17, 0xbf82fff0); // Backedge into the prefix at byte offset 8.
     assert_eq!(straight_prefix(&lowered(&words)), None);
-    assert!(super::super::translate(&pixel(&words)).is_err());
+    per_quad(&words);
 }
 
 /// FI, bank and row masks, and selectors determine axis-prefix eligibility.
@@ -126,11 +132,17 @@ fn straight_prefix_requires_fi_full_masks_and_axis_controls() {
     ] {
         let mut words = axis_words();
         words[9] = control;
-        let admitted = matches!(control, 0xff04_b104 | 0xff0c_4e04);
-        assert_eq!(straight_prefix(&lowered(&words)).is_some(), admitted, "{control:08x}");
+        let straight = matches!(control, 0xff04_b104 | 0xff0c_4e04);
+        // An FI=1 exchange is quad-local whatever its permutation, so the
+        // per-quad lowering takes the rest. A masked or FI=0 exchange is not.
+        let per_quad = matches!(control, 0xff0c_e404 | 0xff0c_1b04);
+        assert_eq!(straight_prefix(&lowered(&words)).is_some(), straight, "{control:08x}");
         let translated = super::super::translate(&pixel(&words));
-        if admitted {
-            assert_eq!(translated.unwrap().required_wave_size, None);
+        if straight || per_quad {
+            let translated = translated.unwrap();
+            assert_eq!(translated.required_wave_size, None);
+            let diagonal = translated.hlsl.contains("QuadReadAcrossDiagonal(");
+            assert_eq!(diagonal, !straight || control == 0xff0c_1b04, "{control:08x}");
         } else {
             assert!(translated.is_err(), "neighboring pixel DPP remains refused: {control:08x}");
         }
@@ -161,6 +173,69 @@ fn straight_prefix_checks_raw_and_lowered_move_provenance() {
     let mut changed = code;
     changed[at].raw.pop();
     assert_eq!(straight_prefix(&changed), None);
+}
+
+/// A prefix the straight-prefix proof rejects still lowers each exchange per quad:
+/// `QuadReadAcross*` permutes the host quad, so the host wave width does not matter.
+#[test]
+fn non_straight_prefix_lowers_quad_exchanges_per_quad() {
+    let mut words = axis_words();
+    // Diagonal permutation: outside the straight prefix's converged axis moves.
+    words[9] = 0xff0c_1b04;
+    assert_eq!(straight_prefix(&lowered(&words)), None);
+    let translated = super::super::translate(&pixel(&words)).unwrap();
+    assert_eq!(translated.required_wave_size, None);
+    assert_eq!(translated.profile, "ps_6_6");
+    let h = &translated.hlsl;
+    assert!(h.contains("QuadReadAcrossDiagonal(v4)"), "{h}");
+    assert!(h.contains("QuadReadAcrossDiagonal(v6)"), "{h}");
+    // The 2-bit per-lane selector, not a single axis read.
+    assert!(h.matches("WaveGetLaneIndex() & 3u").count() >= 2, "{h}");
+    assert!(h.contains("(27u >> (2u * q"), "{h}");
+    assert!(!h.contains("WaveReadLaneAt("), "{h}");
+}
+
+/// The per-quad admission covers quad-local exchanges only; every other lane
+/// observation keeps the wave-width refusal it had.
+#[test]
+fn per_quad_admission_covers_quad_exchanges_only() {
+    let mut words = axis_words();
+    words[9] = 0xff0c_1b04;
+    let code = lowered(&words);
+    assert!(per_quad_only(&code));
+    let at = code.iter().position(is_quad_exchange).unwrap();
+    // FI=0 reads only lanes inside EXEC, which needs a proven source mask.
+    let mut exec_checked = code.clone();
+    exec_checked[at].raw[1] &= !(1 << 18);
+    assert!(!per_quad_only(&exec_checked));
+    // A masked exchange leaves some destinations unchanged.
+    let mut masked = code.clone();
+    masked[at].raw[1] &= 0x00ff_ffff;
+    assert!(!per_quad_only(&masked));
+    // A row move crosses sixteen lanes, not four.
+    let mut row = code.clone();
+    row[at].op = super::super::OP_ROW_SHIFT_MOVE;
+    assert!(!per_quad_only(&row));
+    // A lane read returns another pixel's value.
+    let mut read = code.clone();
+    read.push(Insn {
+        offset: 0x100,
+        dwords: 2,
+        enc: Enc::Vop3,
+        op: wave_sum::READ_LANE,
+        raw: vec![0xd760_0005, 0x0001_0101],
+        mnemonic: "v_readlane_b32".into(),
+        dst: vec![Opnd::Sgpr(5)],
+        src: vec![Opnd::Vgpr(1), Opnd::ConstInt(0)],
+        aux: Default::default(),
+    });
+    assert!(!per_quad_only(&read));
+
+    // The masked exchange keeps the wave-width refusal, in the same bucket.
+    let mut words = axis_words();
+    words[9] = 0xfe0c_b104;
+    let error = super::super::translate(&pixel(&words)).err().expect("masked exchange still refused");
+    assert_eq!(error, "wave operation requires complete 32-lane compute waves");
 }
 
 /// An independent bpermute still imposes its wave-width requirement.
