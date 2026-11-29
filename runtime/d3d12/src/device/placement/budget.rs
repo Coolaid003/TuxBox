@@ -142,6 +142,7 @@ fn image(texture: &Texture, bytes: u64) -> overlap::Image {
         format: desc.Format.0,
         shape: (desc.Dimension.0, desc.Width, desc.Height, desc.DepthOrArraySize),
         mips: texture.mips.iter().map(|mip| (mip.slice, mip.level, mip.source.start, mip.source.end)).collect(),
+        missing_mips: texture.residency.left_out(),
     }
 }
 
