@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from project_tuxbox.console_cbv import configure_console_cbv, console_cbv_layer
-from project_tuxbox.host import PINNED_PROTON, SHADER_CACHE, Host, claim_package_drive, configure_mesa_shader_cache, configure_nvidia_shader_cache, configure_pipeline_cache, limit_malloc_growth, proton_installation, report_unindexed_nvidia_cache, requires_offline, seed_shader_cache, warn_scarlett_dxc
+from project_tuxbox.host import PINNED_PROTON, SHADER_CACHE, Host, claim_package_drive, configure_mesa_shader_cache, configure_nvidia_shader_cache, configure_pipeline_cache, limit_malloc_growth, path_is_tmpfs, proton_installation, report_unindexed_nvidia_cache, requires_offline, seed_shader_cache, warn_scarlett_dxc, wrap_wine_server_dir
 
 
 class ScarlettWindowsDxc(unittest.TestCase):
@@ -687,3 +687,55 @@ class NvidiaShaderCache(unittest.TestCase):
             self.assertEqual((live / "extra.bin").read_bytes(), b"new")
             self.assertFalse((cache / device).exists())
             self.assertEqual((other / "keep").read_bytes(), b"stay")
+
+
+@unittest.skipUnless(sys.platform == "linux", "Mount checks require Linux")
+class WineServerDiskMount(unittest.TestCase):
+    MOUNTS_TMPFS = "/dev/nvme0n1p1 / ext4 rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n"
+    MOUNTS_BOUND = (
+        "/dev/nvme0n1p1 / ext4 rw 0 0\n"
+        "tmpfs /tmp tmpfs rw 0 0\n"
+        "/dev/nvme0n1p1 /tmp/.wine-1000 ext4 rw 0 0\n"
+    )
+
+    def test_detects_longest_matching_mount_fstype(self):
+        self.assertTrue(path_is_tmpfs("/tmp/.wine-1000", self.MOUNTS_TMPFS))
+        self.assertFalse(path_is_tmpfs("/tmp/.wine-1000", self.MOUNTS_BOUND))
+        self.assertTrue(path_is_tmpfs("/tmp", self.MOUNTS_BOUND))
+
+    def test_wraps_command_with_bwrap_when_tmp_is_tmpfs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "prefix"
+            prefix.mkdir()
+            reports = []
+            cmd = ["/usr/bin/umu-run", "/game/app.exe"]
+            with patch("project_tuxbox.host.os.getuid", return_value=1000), \
+                 patch("project_tuxbox.host.shutil.which", return_value="/usr/bin/bwrap"), \
+                 patch("project_tuxbox.host.subprocess.run", return_value=subprocess.CompletedProcess([], 0, stderr="")) as run:
+                wrapped = wrap_wine_server_dir(cmd, prefix, {"PATH": "/usr/bin"}, reports.append, mounts_text=self.MOUNTS_TMPFS)
+            wine_server = prefix / "wine-server"
+            self.assertTrue(wine_server.is_dir())
+            self.assertEqual(wine_server.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(wrapped, [
+                "/usr/bin/bwrap", "--die-with-parent", "--dev-bind", "/", "/",
+                "--perms", "0700", "--dir", "/tmp/.wine-1000",
+                "--bind", str(wine_server), "/tmp/.wine-1000",
+                "--", *cmd,
+            ])
+            run.assert_called_once()
+            self.assertIn("bound to disk", reports[0])
+
+    def test_skips_wrapping_when_already_on_disk_or_warns_without_bwrap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "prefix"
+            prefix.mkdir()
+            cmd = ["/usr/bin/wine", "/game/app.exe"]
+            with patch("project_tuxbox.host.os.getuid", return_value=1000):
+                same = wrap_wine_server_dir(cmd, prefix, {}, mounts_text=self.MOUNTS_BOUND)
+            self.assertEqual(same, cmd)
+            reports = []
+            with patch("project_tuxbox.host.os.getuid", return_value=1000), \
+                 patch("project_tuxbox.host.shutil.which", return_value=None):
+                fallback = wrap_wine_server_dir(cmd, prefix, {}, reports.append, mounts_text=self.MOUNTS_TMPFS)
+            self.assertEqual(fallback, cmd)
+            self.assertIn("is on tmpfs; bind-mount a mode-0700 directory on disk", reports[0])

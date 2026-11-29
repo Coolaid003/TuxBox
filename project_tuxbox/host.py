@@ -398,6 +398,74 @@ def limit_malloc_growth(env):
         env.setdefault(name, value)
 
 
+def _decode_mount_path(raw):
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), raw)
+
+
+def path_is_tmpfs(path, mounts_text=None):
+    """Return True when `path` currently resolves to a tmpfs mount on Linux."""
+    if mounts_text is None:
+        try:
+            mounts_text = Path("/proc/self/mounts").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+    target = Path(os.path.normpath(str(path)))
+    best_len = -1
+    best_fstype = None
+    for line in mounts_text.splitlines():
+        fields = line.split()
+        if len(fields) < 3:
+            continue
+        mount_point = Path(os.path.normpath(_decode_mount_path(fields[1])))
+        if target == mount_point or mount_point in target.parents:
+            length = len(mount_point.as_posix())
+            if length > best_len:
+                best_len = length
+                best_fstype = fields[2]
+    return best_fstype == "tmpfs"
+
+
+def wrap_wine_server_dir(command, prefix, env, report=None, *, mounts_text=None):
+    """Bind `/tmp/.wine-<uid>` to disk inside `bwrap` when `/tmp` is tmpfs.
+
+    wineserver hardcodes `/tmp/.wine-<uid>`, ignores `TMPDIR` and rejects
+    symlinks. On Linux systems where `/tmp` is tmpfs, deleted-but-open `tmpmap-*`
+    files stay in RAM (`shmem`) and can exhaust memory during large loads (#419).
+    """
+    if sys.platform != "linux":
+        return command
+    target = f"/tmp/.wine-{os.getuid()}"
+    if not path_is_tmpfs(target, mounts_text):
+        return command
+    bwrap = shutil.which("bwrap", path=env.get("PATH"))
+    wine_server = Path(prefix) / "wine-server"
+    try:
+        wine_server.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(wine_server, 0o700)
+    except OSError as exc:
+        if report:
+            report(f"Wine server directory stays in {target}: {exc}")
+        return command
+    if bwrap:
+        mount_args = [
+            bwrap, "--die-with-parent", "--dev-bind", "/", "/",
+            "--perms", "0700", "--dir", target,
+            "--bind", str(wine_server), target,
+            "--",
+        ]
+        probe = subprocess.run([*mount_args, "true"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if probe.returncode == 0:
+            if report:
+                report(f"Wine server directory bound to disk: {wine_server} -> {target}")
+            return [*mount_args, *command]
+    if report:
+        report(
+            f"{target} is on tmpfs; bind-mount a mode-0700 directory on disk "
+            f"onto {target} if Wine tmpmap allocations fill RAM"
+        )
+    return command
+
+
 def configure_nvidia_shader_cache(env, report=None):
     """Keep this prefix's compiled GPU pipelines for the next launch.
 
@@ -652,10 +720,13 @@ class Host:
                     drive = prefix / "dosdevices/g:"
                     log.status(f"The package is not mapped to G: because {drive} is not a drive link")
         try:
+            command = [*self.command, str(executable), *arguments]
             if self.backend in ("proton", "wine"):
                 limit_malloc_growth(env)
                 configure_nvidia_shader_cache(env, log.status)
                 merge_pipeline_cache(env, executable, log.status)
+                if env.get("WINEPREFIX"):
+                    command = wrap_wine_server_dir(command, env["WINEPREFIX"], env, log.status)
             if "-nullrhi" not in (arg.lower() for arg in arguments):
                 configure_console_cbv(self.backend, env, executable, log.status)
             capture = performance_capture(self.backend, env, executable, log) if mangohud else nullcontext()
@@ -663,7 +734,7 @@ class Host:
             with capture, pipelines, runtime_shader_compiler(self.backend, env, executable, log.status), \
                  game_diagnostics(self.backend, env, executable.parent, log.stderr_bytes,
                                   log_path=log.path) as stderr:
-                return log.run([*self.command, str(executable), *arguments], cwd=executable.parent, env=env,
+                return log.run(command, cwd=executable.parent, env=env,
                                stderr_bytes=stderr)
         finally:
             if drive_prefix is not None:
