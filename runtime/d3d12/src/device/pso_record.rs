@@ -1,5 +1,7 @@
-//! `TUXBOX_RECORD_PSOS=<dir>`: write the state of each created pipeline, so a
-//! replay can warm the driver's caches without starting the title.
+//! Write the state of each created pipeline, so a replay can warm the driver's
+//! caches without starting the title. On by default, into the guest's temp
+//! directory; `TUXBOX_RECORD_PSOS=<dir>` chooses another folder and
+//! `TUXBOX_RECORD_PSOS=0` turns it off.
 //!
 //! A title creates its pipelines again every launch, and the driver compiles
 //! them again whenever their translated shaders change. vkd3d-proton and the
@@ -14,7 +16,7 @@
 //! `recipe.txt`.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::Win32::Graphics::Direct3D12::{D3D12_PIPELINE_STATE_STREAM_DESC, D3D12_SHADER_BYTECODE};
 use windows::core::Interface;
@@ -24,10 +26,43 @@ use windows::core::Interface;
 const LIMIT: usize = 512;
 const STAGES: [&str; 8] = ["VS", "PS", "DS", "HS", "GS", "CS", "AS", "MS"];
 
+/// Records kept on disk across runs. A record is only useful until the
+/// translator changes, and never useful after, so the folder is trimmed to the
+/// newest ones rather than growing for the life of a prefix.
+const KEPT_ON_DISK: usize = 256;
+
+/// Where records go: the folder named by `TUXBOX_RECORD_PSOS`, the guest's temp
+/// directory by default, or nowhere when it is `0`.
 fn directory() -> Option<PathBuf> {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| std::env::var_os("TUXBOX_RECORD_PSOS").map(PathBuf::from))
-        .clone()
+    DIR.get_or_init(|| {
+        let directory = match std::env::var_os("TUXBOX_RECORD_PSOS") {
+            Some(value) if value == "0" || value == "off" => return None,
+            Some(value) if !value.is_empty() => PathBuf::from(value),
+            _ => std::env::temp_dir().join("tuxbox_pipeline_recipes"),
+        };
+        trim(&directory);
+        Some(directory)
+    })
+    .clone()
+}
+
+/// Keep the newest records and the root-signature cache; drop the rest. Runs
+/// once per process, before the first record is written.
+fn trim(directory: &Path) {
+    let Ok(entries) = std::fs::read_dir(directory) else { return };
+    let mut records: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter(|entry| entry.file_name() != "roots")
+        .filter_map(|entry| {
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            entry.file_type().ok()?.is_dir().then(|| (modified, entry.path()))
+        })
+        .collect();
+    records.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in records.into_iter().skip(KEPT_ON_DISK) {
+        let _ = std::fs::remove_dir_all(path);
+    }
 }
 
 /// Record one pipeline. `fields` are the stream's shader subobjects, as the
