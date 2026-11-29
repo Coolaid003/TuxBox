@@ -601,3 +601,72 @@ fn index_map_follows_records_the_title_copies_with_ordinary_stores() {
     }
     drop(backing);
 }
+
+fn inline_arena(backing: &mut [u8], registry: &Arc<Registry>) -> Arc<Arena> {
+    let base = backing.as_mut_ptr() as usize;
+    let count = (backing.len() / INLINE_BYTES) as u32;
+    let arena = Arc::new(Arena {
+        base_address: base,
+        native: None,
+        registry: registry.clone(),
+        stride: 32,
+        count,
+        limit: count,
+        inline: true,
+        authored: Mutex::default(),
+        tables: Mutex::new(Tables::default()),
+        strides: Mutex::default(),
+        in_flight: Mutex::default(),
+        pins: Mutex::default(),
+    });
+    let mut entries = registry.arenas.lock().unwrap();
+    entries.insert(base, Arc::downgrade(&arena));
+    registry.count.store(entries.len(), Ordering::Release);
+    arena
+}
+
+const KEPT_AT: usize = 0x5000_0000;
+
+#[test]
+fn a_record_never_resolves_to_a_slot_being_written() {
+    let mut backing = vec![0u8; 16 * INLINE_BYTES];
+    let registry = Arc::new(Registry::default());
+    let _ = registry.history.set(Some(history::History::at(None, KEPT_AT, 32)));
+    let arena = inline_arena(&mut backing, &registry);
+    let at = arena.base();
+    arena.author(at, 1);
+    // The title copies the record, then starts to reuse the slot.
+    let record = arena.inline_record(at);
+    assert_eq!(arena.resolve_inline(record), Some(arena.cpu(at)));
+    arena.preserve(at, 1);
+    // The host now writes the new view into the slot's descriptor, up to
+    // `author`. The record's view is the kept one before and after that.
+    let kept = arena.resolve_inline(record).expect("the replaced view is kept");
+    assert!(kept.ptr >= KEPT_AT && kept.ptr < KEPT_AT + (1 << 16) * 32, "resolved to {:#x}", kept.ptr);
+    arena.author(at, 1);
+    assert_eq!(arena.resolve_inline(record), Some(kept));
+    assert_eq!(arena.resolve_inline(arena.inline_record(at)), Some(arena.cpu(at)));
+}
+
+#[test]
+fn a_view_whose_slot_is_reused_during_its_copy_is_copied_again() {
+    let mut backing = vec![0u8; 16 * INLINE_BYTES];
+    let registry = Arc::new(Registry::default());
+    let _ = registry.history.set(Some(history::History::at(None, KEPT_AT, 32)));
+    let arena = inline_arena(&mut backing, &registry);
+    let at = arena.base();
+    arena.author(at, 1);
+    let record = arena.inline_record(at);
+    let mut sources = Vec::new();
+    let copied = arena.copy_record(record, |from| {
+        if sources.is_empty() {
+            // Another thread reuses the slot between resolving and copying.
+            arena.preserve(at, 1);
+            arena.author(at, 1);
+        }
+        sources.push(from);
+    });
+    assert!(copied);
+    assert_eq!(sources, [arena.cpu(at), arena.resolve_inline(record).unwrap()]);
+    assert_ne!(sources[0], sources[1]);
+}

@@ -20,13 +20,18 @@ use windows::core::Result;
 /// when a submission reaches them.
 const KEPT: usize = 1 << 16;
 
-pub(super) struct History {
+pub(super) struct Host {
     _heap: ID3D12DescriptorHeap,
-    start: usize,
-    stride: usize,
     _imported: DescriptorRange<DescriptorBacking>,
     _placed: DescriptorRange<PlacedView>,
     _scenes: DescriptorRange<SceneView>,
+}
+
+pub(super) struct History {
+    // None only in unit tests, which have no host device.
+    _host: Option<Host>,
+    start: usize,
+    stride: usize,
     // The slot address and version whose view each ring entry holds.
     tags: Mutex<Vec<(usize, u64)>>,
 }
@@ -48,15 +53,12 @@ impl History {
         let imported = state.imported_views.heap(device, &heap, &desc, desc.Type).ok_or(E_INVALIDARG)?;
         let placed = state.placements.views.heap(device, &heap, &desc, desc.Type).ok_or(E_INVALIDARG)?;
         let scenes = state.blas.views.heap(device, &heap, &desc, desc.Type).ok_or(E_INVALIDARG)?;
-        Ok(Self {
-            _heap: heap,
-            start,
-            stride,
-            _imported: imported,
-            _placed: placed,
-            _scenes: scenes,
-            tags: Mutex::new(vec![(0, 0); KEPT]),
-        })
+        let host = Host { _heap: heap, _imported: imported, _placed: placed, _scenes: scenes };
+        Ok(Self::at(Some(host), start, stride))
+    }
+
+    pub(super) fn at(host: Option<Host>, start: usize, stride: usize) -> Self {
+        Self { _host: host, start, stride, tags: Mutex::new(vec![(0, 0); KEPT]) }
     }
 
     fn entry(&self, version: u64) -> (usize, D3D12_CPU_DESCRIPTOR_HANDLE) {
@@ -74,7 +76,9 @@ impl History {
 
 impl Arena {
     /// Keep the views about to be replaced at `count` slots from `address`
-    /// (see `History`). Call before the host writes those slots.
+    /// (see `History`), and name them there. Call before the host writes
+    /// those slots: a record of such a view must not resolve to a slot that
+    /// is being written.
     pub(in crate::device) fn preserve(&self, address: usize, count: u32) {
         if !self.inline {
             return;
@@ -97,10 +101,18 @@ impl Arena {
         let mut retired = RetiredViews::default();
         {
             let mut tags = history.tags.lock().unwrap_or_else(|e| e.into_inner());
-            for (slot, version) in replaced {
+            for &(slot, version) in &replaced {
                 let (ring, to) = history.entry(version);
                 self.copy_native_view(to, self.cpu(slot), &mut retired);
                 tags[ring] = (slot, version);
+            }
+        }
+        {
+            let mut authored = self.authored.lock().unwrap_or_else(|e| e.into_inner());
+            for (slot, version) in replaced {
+                if authored.get(&slot) == Some(&version) {
+                    authored.remove(&slot);
+                }
             }
         }
         drop(retired);

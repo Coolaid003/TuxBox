@@ -107,8 +107,9 @@ impl Arena {
                         let destination = D3D12_CPU_DESCRIPTOR_HANDLE {
                             ptr: start + slot * self.stride,
                         };
-                        if let Some(source) = self.resolve_inline(record) {
-                            self.copy_native_view(destination, source, &mut retired);
+                        if self.copy_record(record, |source| {
+                            self.copy_native_view(destination, source, &mut retired)
+                        }) {
                             materialized +=
                                 usize::from(record.source != cell || INLINE_BYTES != self.stride);
                         } else if record == InlineDescriptor::default() {

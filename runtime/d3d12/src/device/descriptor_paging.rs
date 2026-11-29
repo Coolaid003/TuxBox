@@ -615,6 +615,23 @@ impl Arena {
         self.registry.history.get()?.as_ref()?.find(record.source, record.version)
     }
 
+    /// Copy the view `record` names with `copy`, again if its slot was reused
+    /// meanwhile. `preserve` moves a version to the history before its slot
+    /// is written, so a record that still resolves to the handle copied from
+    /// named that view throughout the copy. False when the record names no
+    /// view, or none any more.
+    fn copy_record(&self, record: InlineDescriptor, mut copy: impl FnMut(D3D12_CPU_DESCRIPTOR_HANDLE)) -> bool {
+        let mut from = self.resolve_inline(record);
+        while let Some(source) = from {
+            copy(source);
+            from = self.resolve_inline(record);
+            if from == Some(source) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn copy_native_view(
         &self,
         to: D3D12_CPU_DESCRIPTOR_HANDLE,
