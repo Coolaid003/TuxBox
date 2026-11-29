@@ -17,7 +17,7 @@ Commands run and their results:
 
 ## Checks
 
-CI runs the Python unit tests, the shader compiler, DXBC, and XG layout tests, and a Windows typecheck of `tuxbox-d3d12`.
+CI runs the Python unit tests, the shader compiler, DXBC, and XG layout tests, and a Windows typecheck of every crate.
 
 If this pull request changes evidence JSON, regenerate the results table and the progress map and include both files:
 

@@ -18,7 +18,7 @@ The current focus is listed in the tracking issue. Pull requests outside it are 
 
 ## Prepare a checkout
 
-Use Python 3.10 or newer and Rust 1.95 or newer. CI uses Python 3.10 and 3.12 and Rust 1.95.0. From the repository root, install the Python dependency and the Windows target used by the D3D12 typecheck:
+Use Python 3.10 or newer and Rust 1.95 or newer. CI uses Python 3.10 and 3.12 and Rust 1.95.0. From the repository root, install the Python dependency and the Windows target used by the Windows typecheck:
 
 ```sh
 python -m pip install -r requirements.txt
@@ -117,10 +117,10 @@ cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xg-layout
 cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xg
 cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xcrdapi-codec
 cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-acphal
-cargo check --locked --target x86_64-pc-windows-msvc -p tuxbox-d3d12
+cargo check --locked --target x86_64-pc-windows-msvc --workspace --tests
 ```
 
-The D3D12 command typechecks the Windows provider. The Python tests check that `docs/progress.svg` and `docs/RESULTS.md` match the recorded evidence, and that [`docs/INSTRUCTIONS.md`](docs/SHADER_HARNESS.md#the-instruction-inventory) matches the translator's record of each instruction.
+The last command typechecks every crate and its tests for Windows, where most providers are built. The Python tests check that `docs/progress.svg` and `docs/RESULTS.md` match the recorded evidence, and that [`docs/INSTRUCTIONS.md`](docs/SHADER_HARNESS.md#the-instruction-inventory) matches the translator's record of each instruction.
 
 ## Evidence
 

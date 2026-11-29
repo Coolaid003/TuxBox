@@ -3,7 +3,10 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    # `batch/*` lets a maintainer run CI on several PRs combined before any of
+    # them reaches main: each PR's own run only saw main as it was then.
+    branches: [main, "batch/**"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -62,5 +65,8 @@ jobs:
         run: cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-acphal
       - name: Shader compiler tests
         run: cargo test --locked --target x86_64-unknown-linux-gnu --manifest-path tools/shader-compiler/Cargo.toml
-      - name: D3D12 Windows typecheck
-        run: cargo check --locked --target x86_64-pc-windows-msvc -p tuxbox-d3d12
+      # Most providers only build for Windows, so their Linux tests can't run
+      # here; typechecking every crate and its tests still catches a PR that
+      # stops one of them compiling.
+      - name: Windows typecheck of every crate
+        run: cargo check --locked --target x86_64-pc-windows-msvc --workspace --tests

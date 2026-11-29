@@ -33,8 +33,9 @@ def code_steps(python, target):
         ("XG entry point tests", [*cargo, "-p", "tuxbox-xg"]),
         ("Storage codec tests", [*cargo, "-p", "tuxbox-xcrdapi-codec"]),
         ("ACP HAL tests", [*cargo, "-p", "tuxbox-acphal"]),
-        ("D3D12 Windows typecheck", ["cargo", "check", "--locked", "--target", "x86_64-pc-windows-msvc",
-                                     "-p", "tuxbox-d3d12", "-p", "tuxbox-bvh"]),
+        # Most providers only build for Windows; typecheck every crate and its tests.
+        ("Windows typecheck", ["cargo", "check", "--locked", "--target", "x86_64-pc-windows-msvc",
+                               "--workspace", "--tests"]),
     ]
 
 
