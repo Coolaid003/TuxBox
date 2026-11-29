@@ -206,16 +206,25 @@ pub(super) unsafe extern "system" fn get(this: &Computer, plane: u32, out: *mut 
             } else if plane == 0 {
                 // The single-mip color target descriptor chooses a typed
                 // render view for typeless formats and a stored alpha for BGRX.
-                // The 0x100000 flag keeps a BGRX resource on its X format; the
-                // other single-mip 64 KiB targets use the typed view.
-                let keep_x = this.flags & 0x0010_0000 != 0 && matches!(format, 88 | 90 | 92 | 93);
-                let view_format = if last == 0 && swizzle == 27 && this.flags & 0x4 == 0 && !keep_x {
+                // For the 64 KiB placement, a render or metadata flag from
+                // 0x100000 to 0x800000 makes formats 88 and 92 report the
+                // variant that carries their stored alpha, 88. Without that flag
+                // they report the typed view, 87. Format 90 reports 87 either
+                // way, and the 16-bit pair uses 93 or 91.
+                let x_variant = this.flags & 0x00f0_0000 != 0;
+                // A UAV flag does not suppress the typed view for these four
+                // formats, unlike the other formats below.
+                let bgrx = matches!(format, 88 | 90 | 92 | 93);
+                let typed_view =
+                    last == 0 && swizzle == 27 && (bgrx || this.flags & 0x4 == 0);
+                let view_format = if typed_view {
                     match format {
                         1 | 9 | 15 | 23 | 27 | 33 | 53 | 60 => format + 1,
                         39 => 41,
                         48 => 49,
-                        88 | 90 | 92 => 87,
-                        93 => 91,
+                        88 | 92 => if x_variant { 88 } else { 87 },
+                        90 => 87,
+                        93 => if x_variant { 93 } else { 91 },
                         _ => format,
                     }
                 } else {

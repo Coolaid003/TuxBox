@@ -69,6 +69,89 @@ fn pitch_is_zero_or_at_least_the_width() {
 }
 
 #[test]
+fn bgrx_64k_view_keeps_its_x_format_for_render_targets() {
+    // Measured from the supplied 26100 Xbox XG library at 128 x 64, one mip.
+    // In the 64 KiB placement (swizzle 27) formats 88 and 92 report hw 56 with
+    // component word 0x32e, the variant carrying their stored alpha, when a
+    // render or metadata flag from 0x100000 to 0x800000 is set, and hw 56 with
+    // 0xf2e, the typed view 87, when it is not. Format 90 reports 87 either
+    // way, and the 16-bit pair uses 93 or 91 at hw 130. A UAV flag does not
+    // suppress the typed view for these formats: format 90 with flags 4 stays
+    // on the 4 KiB path and reports hw 60 at swizzle 21.
+    for (format, flags, hw, swizzle, channels) in [
+        (88u32, 0x1u32, 56u32, 27u32, 0xf2eu32),
+        (88, 0x5, 56, 27, 0xf2e),
+        (88, 0xc00001, 56, 27, 0x32e),
+        (88, 0xc00005, 56, 27, 0x32e),
+        (88, 0x100005, 56, 27, 0x32e),
+        (88, 0x200001, 56, 27, 0x32e),
+        (88, 0x300001, 56, 27, 0x32e),
+        (88, 0x300005, 56, 27, 0x32e),
+        (90, 0x1, 56, 27, 0xf2e),
+        (90, 0x100001, 56, 27, 0xf2e),
+        (90, 0xc00001, 56, 27, 0xf2e),
+        (90, 0x0, 60, 5, 0xf2e),
+        (90, 0x4, 60, 21, 0xf2e),
+        (92, 0x1, 56, 27, 0xf2e),
+        (92, 0x100001, 56, 27, 0x32e),
+        (92, 0xc00001, 56, 27, 0x32e),
+        (92, 0x0, 60, 5, 0x32e),
+        (92, 0x4, 60, 21, 0x32e),
+        (93, 0x1, 130, 27, 0xf2e),
+        (93, 0x100001, 130, 27, 0x32e),
+        (93, 0xc00001, 130, 27, 0x32e),
+        (93, 0x0, 130, 5, 0x32e),
+        (93, 0x4, 130, 21, 0x32e),
+    ] {
+        let desc = Desc {
+            dimension: 3,
+            alignment: 0,
+            width: 128,
+            height: 64,
+            slices: 1,
+            mips: 1,
+            format,
+            samples: 1,
+            quality: 0,
+            layout: 0,
+            flags,
+        };
+        let mut object = std::ptr::null_mut();
+        assert_eq!(
+            unsafe { crate::computer::create_inner(&desc, &mut object) },
+            S_OK,
+            "format {format} flags {flags:#x}"
+        );
+        let mut words = [0u32; 8];
+        assert_eq!(
+            unsafe { crate::descriptor::get(&*object, 0, &mut words) },
+            0,
+            "format {format} flags {flags:#x}"
+        );
+        assert_eq!(
+            (words[1] >> 20) & 0x1ff,
+            hw,
+            "hw format, format {format} flags {flags:#x}"
+        );
+        assert_eq!(
+            (words[3] >> 20) & 0xff,
+            swizzle,
+            "swizzle, format {format} flags {flags:#x}"
+        );
+        assert_eq!(
+            words[3] & 0xfff,
+            channels,
+            "components, format {format} flags {flags:#x}"
+        );
+        assert_eq!(
+            unsafe { crate::release(object) },
+            0,
+            "release, format {format} flags {flags:#x}"
+        );
+    }
+}
+
+#[test]
 fn depth_swizzle_is_24_for_every_stencil_flag() {
     // The 26100 library returns 24 for every depth format and flag
     // combination the guests exercise, including the stencil formats.
