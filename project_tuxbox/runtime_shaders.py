@@ -259,11 +259,9 @@ def validated_dxil(dxv, output, stage):
 def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage, *, persistent=None, optimise_for=None):
     """Compile HLSL for the requested stage and return fully validated DXIL bytes.
 
-    `optimise_for` gives a cs_6_6 program that many seconds at its ordinary flags
-    and raises where it would otherwise settle for -O0 (see `slow_shaders`).
+    `optimise_for` gives a program that many seconds at its ordinary flags and
+    raises where it would otherwise settle for -O0 (see `slow_shaders`).
     """
-    if optimise_for and target != "cs_6_6":
-        raise ValueError("only cs_6_6 programs are given a longer compile")
     entry = [] if target == "lib_6_3" else ["-E", "main"]
 
     def unoptimised(timeout):
@@ -315,6 +313,13 @@ def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage, *, persi
     # for programs of the shader compiler's block dispatcher: with the markers
     # some cost RADV minutes and more than 20 GB, so those use -O0.
     dispatched = target != "cs_6_6" and DISPATCHER in hlsl.read_bytes()
+    if optimise_for and target != "cs_6_6":
+        # The long compile of a program that ran out of time before. Block
+        # dispatcher programs stay at -O0 (above), so there is nothing to retry.
+        if dispatched:
+            raise ValueError("a block-dispatched program is compiled at -O0")
+        faster = () if target == "lib_6_3" else inlining_flags(dxc)
+        return optimised(("-disable-lifetime-markers", *faster), optimise_for)
     if target != "cs_6_6":
         # A timeout without the markers has its own marker: older slow markers
         # came from compiles that kept them, so they don't rule this one out.
@@ -402,7 +407,8 @@ def _write_session_reply(output, reply, data):
     reply.write_bytes(data)
 
 
-def compile_request(source, key, tools, cache, session, *, remember=None, persistent=None, optimise_for=None):
+def compile_request(source, key, tools, cache, session, *, remember=None, persistent=None, optimise_for=None,
+                    expected_target=None):
     linked = source.suffix == ".link"
     xshader, dxc, dxv = tools
     with TemporaryDirectory(dir=cache) as tmp:
@@ -532,6 +538,9 @@ def compile_request(source, key, tools, cache, session, *, remember=None, persis
             target_stage = STAGE_IDS[target.split("_", 1)[0]]
             if target_stage not in stages:
                 raise ValueError("compiler profile differs from requested shader stage")
+            # A long compile retries a timeout of one profile (see `slow_shaders`).
+            if expected_target is not None and target != expected_target:
+                raise ValueError(f"the program now compiles as {target}, not {expected_target}")
             # An earlier translator may have produced this exact HLSL. Reuse any
             # validated equivalent output, including the candidate and -O0 paths;
             # compiler policy changes deliberately leave warm cache entries valid.
