@@ -21,7 +21,9 @@ fn bitwise_quad_exchange_combines_the_selected_source_with_the_local_operand() {
             let mut ex = compute_extract(&[op, control, 0xbf81_0000]);
             let hlsl = super::super::translate(&ex).unwrap().hlsl;
             assert!(hlsl.contains("WaveReadLaneAt(v1,"), "{hlsl}");
-            assert!(hlsl.contains(&format!("v4 = q0 {symbol} v2;")), "{hlsl}");
+            let expected = format!("v4 = q0 {symbol} v2;");
+            let predicated = format!("v4 = select((exec_lo & 1u) != 0u, (uint)(q0 {symbol} v2), v4);");
+            assert!(hlsl.contains(&expected) || hlsl.contains(&predicated), "{hlsl}");
 
             ex.psv_threads = Some([1, 1, 1]);
             assert!(super::super::translate(&ex).is_err());
@@ -41,7 +43,9 @@ fn bitwise_quad_exchange_with_inactive_source_obeys_bound_control() {
         let ex = compute_extract(&[op, 0xff08_b101, 0xbf81_0000]);
         let zero = super::super::translate(&ex).unwrap().hlsl;
         assert!(zero.contains("WaveReadLaneAt((exec_lo & 1u) != 0u ? v1 : 0u,"), "{zero}");
-        assert!(zero.contains(&format!("v4 = q0 {symbol} v2;")), "{zero}");
+        let expected = format!("v4 = q0 {symbol} v2;");
+        let predicated = format!("v4 = select((exec_lo & 1u) != 0u, (uint)(q0 {symbol} v2), v4);");
+        assert!(zero.contains(&expected) || zero.contains(&predicated), "{zero}");
     }
 }
 
@@ -53,12 +57,13 @@ fn quad_subtractions_permute_only_the_first_operand() {
             let ex = compute_extract(&[op, control, 0xbf81_0000]);
             let hlsl = super::super::translate(&ex).unwrap().hlsl;
             assert!(hlsl.contains("WaveReadLaneAt("), "{hlsl}");
-            let write = if control == 0xff00_b101 {
-                format!("v4 = q0active ? ({expression}) : v4;")
+            let (plain, predicated) = if control == 0xff00_b101 {
+                let expr = format!("q0active ? ({expression}) : v4");
+                (format!("v4 = {expr};"), format!("v4 = select((exec_lo & 1u) != 0u, (uint)({expr}), v4);"))
             } else {
-                format!("v4 = {expression};")
+                (format!("v4 = {expression};"), format!("v4 = select((exec_lo & 1u) != 0u, (uint)({expression}), v4);"))
             };
-            assert!(hlsl.contains(&write), "{hlsl}");
+            assert!(hlsl.contains(&plain) || hlsl.contains(&predicated), "{hlsl}");
         }
     }
 }
@@ -74,12 +79,13 @@ fn quad_shifts_take_the_count_from_the_selected_lane() {
         for control in [0xff00_b101, 0xff04_b101, 0xff08_b101, 0xff0c_b101] {
             let shader = compute_extract(&[opcode, control, 0xbf81_0000]);
             let hlsl = super::super::translate(&shader).unwrap().hlsl;
-            let expected = if control == 0xff00_b101 {
-                format!("v4 = q0active ? ({value}) : v4;")
+            let (expected, predicated) = if control == 0xff00_b101 {
+                let expr = format!("q0active ? ({value}) : v4");
+                (format!("v4 = {expr};"), format!("v4 = select((exec_lo & 1u) != 0u, (uint)({expr}), v4);"))
             } else {
-                format!("v4 = {value};")
+                (format!("v4 = {value};"), format!("v4 = select((exec_lo & 1u) != 0u, (uint)({value}), v4);"))
             };
-            assert!(hlsl.contains("WaveReadLaneAt(") && hlsl.contains(&expected), "{hlsl}");
+            assert!(hlsl.contains("WaveReadLaneAt(") && (hlsl.contains(&expected) || hlsl.contains(&predicated)), "{hlsl}");
         }
     }
 }
@@ -94,7 +100,12 @@ fn quad_min_max_compare_the_peer_with_the_local_operand() {
     ] {
         let shader = compute_extract(&[opcode, 0xff0c_b101, 0xbf81_0000]);
         let hlsl = super::super::translate(&shader).unwrap().hlsl;
-        assert!(hlsl.contains("WaveReadLaneAt(v1,") && hlsl.contains(&format!("v4 = {result};")), "{hlsl}");
+        assert!(
+            hlsl.contains("WaveReadLaneAt(v1,")
+                && (hlsl.contains(&format!("v4 = {result};"))
+                    || hlsl.contains(&format!("v4 = select((exec_lo & 1u) != 0u, (uint)({result}), v4);"))),
+            "{hlsl}"
+        );
     }
 }
 
@@ -127,12 +138,13 @@ fn quad_integer_operations_permute_only_the_first_operand() {
             let ex = compute_extract(&[op, control, 0xbf81_0000]);
             let hlsl = super::super::translate(&ex).unwrap().hlsl;
             assert!(hlsl.contains("WaveReadLaneAt("), "{hlsl}");
-            let write = if control == 0xff00_b101 {
-                format!("v4 = q0active ? ({expression}) : v4;")
+            let (plain, predicated) = if control == 0xff00_b101 {
+                let expr = format!("q0active ? ({expression}) : v4");
+                (format!("v4 = {expr};"), format!("v4 = select((exec_lo & 1u) != 0u, (uint)({expr}), v4);"))
             } else {
-                format!("v4 = {expression};")
+                (format!("v4 = {expression};"), format!("v4 = select((exec_lo & 1u) != 0u, (uint)({expression}), v4);"))
             };
-            assert!(hlsl.contains(&write), "{hlsl}");
+            assert!(hlsl.contains(&plain) || hlsl.contains(&predicated), "{hlsl}");
         }
     }
 }
@@ -181,7 +193,8 @@ fn quad_fp32_arithmetic_keeps_operand_order_and_inactive_destinations() {
             } else {
                 expression.to_owned()
             };
-            assert!(hlsl.contains("WaveReadLaneAt(") && hlsl.contains(&format!("v4 = {value};")), "{hlsl}");
+            let predicated = format!("v4 = select((exec_lo & 1u) != 0u, (uint)({value}), v4);");
+            assert!(hlsl.contains("WaveReadLaneAt(") && (hlsl.contains(&format!("v4 = {value};")) || hlsl.contains(&predicated)), "{hlsl}");
         }
     }
 }
@@ -244,7 +257,12 @@ fn quad_fp32_arithmetic_modifies_each_input_before_combining() {
     ] {
         let shader = compute_extract(&[opcode, 0xff70_b101, 0xbf81_0000]);
         let hlsl = super::super::translate(&shader).unwrap().hlsl;
-        assert!(hlsl.contains(&format!("v4 = q0active ? (asuint({arithmetic})) : v4;")), "{hlsl}");
+        let expr = format!("q0active ? (asuint({arithmetic})) : v4");
+        assert!(
+            hlsl.contains(&format!("v4 = {expr};"))
+                || hlsl.contains(&format!("v4 = select((exec_lo & 1u) != 0u, (uint)({expr}), v4);")),
+            "{hlsl}"
+        );
     }
 }
 
@@ -255,7 +273,12 @@ fn quad_pack_applies_source_signs_before_rounding_each_half() {
     let hlsl = super::super::translate(&shader).unwrap().hlsl;
     let low = "tb_f16_rtz(asfloat(((q0 & 0x7fffffffu) ^ 0x80000000u)))";
     let high = "tb_f16_rtz(asfloat((v2 & 0x7fffffffu)))";
-    assert!(hlsl.contains(&format!("v4 = ({low} | ({high} << 16));")), "{hlsl}");
+    let expr = format!("({low} | ({high} << 16))");
+    assert!(
+        hlsl.contains(&format!("v4 = {expr};"))
+            || hlsl.contains(&format!("v4 = select((exec_lo & 1u) != 0u, (uint)({expr}), v4);")),
+        "{hlsl}"
+    );
 }
 
 #[test]
@@ -603,8 +626,8 @@ fn partial_register_write_preserves_only_the_other_snapshot_word() {
     ex.isa_preamble = [0, 7, 3, 1];
     let shader = super::super::translate(&ex).unwrap();
     assert_eq!(shader.required_wave_size, Some(32));
-    assert!(shader.hlsl.contains("v4 = saved_exec0.x;"));
-    assert!(shader.hlsl.contains("v5 = s29;"));
+    assert!(shader.hlsl.contains("v4 = select(tb_p, (uint)(saved_exec0.x), v4);"), "{}", shader.hlsl);
+    assert!(shader.hlsl.contains("v5 = select(tb_p, (uint)(s29), v5);"), "{}", shader.hlsl);
     assert!(!shader.hlsl.contains("saved_exec0.y;"));
 }
 
@@ -613,9 +636,10 @@ fn compute_register_writes_share_one_exec_region() {
     // v_add_nc_u32 v1, v0, v0; v_add_nc_u32 v2, v1, v1; s_endpgm
     let ex = compute_extract(&[0x4a02_0100, 0x4a04_0301, 0xbf81_0000]);
     let hlsl = super::super::translate(&ex).unwrap().hlsl;
-    assert_eq!(hlsl.matches("if (exec_lo & 1u)").count(), 1, "{hlsl}");
-    assert!(hlsl.contains("    if (exec_lo & 1u) {\n        v1 = "), "{hlsl}");
-    assert!(hlsl.contains("\n        v2 = "), "{hlsl}");
+    assert_eq!(hlsl.matches("bool tb_p = (exec_lo & 1u) != 0u;").count(), 1, "{hlsl}");
+    assert_eq!(hlsl.matches("if (exec_lo & 1u)").count(), 0, "{hlsl}");
+    assert!(hlsl.contains("        v1 = select(tb_p, "), "{hlsl}");
+    assert!(hlsl.contains("        v2 = select(tb_p, "), "{hlsl}");
 }
 
 #[test]
@@ -654,8 +678,89 @@ fn mesh_register_writes_select_instead_of_branching() {
         "    if (exec_lo & 1u) v1 = buf0.Load(v2);\n",
         "    if (exec_lo & 1u) v1 = WaveReadLaneAt(v2, 0u);\n",
         "    if (exec_lo & 1u) tb_lds_store(v1, v2);\n",
+        "    if (exec_lo & 1u) v1 = v2 / v3;\n",
+        "    if (exec_lo & 1u) v1 = v2 % v3;\n",
         "    if (exec_lo & 1u) {\n        v1 = v2;\n    }\n",
     ] {
         assert_eq!(super::select_writes(kept), kept);
+    }
+}
+
+#[test]
+fn pixel_inputs_are_coalesced_and_predicated_while_dot_methods_stay_guarded() {
+    let body = concat!(
+        "    if (exec_lo & 1u) v36 = asuint(i.i18.x);\n",
+        "    if (exec_lo & 1u) v37 = asuint(GetAttributeAtVertex(i.i14.y, 0u));\n",
+        "    if (exec_lo & 1u) v38 = i.i18;\n",
+        "    if (exec_lo & 1u) v39 = buf.i0.x;\n",
+        "    if (exec_lo & 1u) v40 = i;\n",
+        "    if (exec_lo & 1u) v41 = i.i18();\n",
+    );
+    let grouped = group(body);
+    let expected_grouped = concat!(
+        "    if (exec_lo & 1u) {\n",
+        "        v36 = asuint(i.i18.x);\n",
+        "        v37 = asuint(GetAttributeAtVertex(i.i14.y, 0u));\n",
+        "        v38 = i.i18;\n",
+        "    }\n",
+        "    if (exec_lo & 1u) v39 = buf.i0.x;\n",
+        "    if (exec_lo & 1u) v40 = i;\n",
+        "    if (exec_lo & 1u) v41 = i.i18();\n",
+    );
+    assert_eq!(grouped, expected_grouped);
+
+    let predicated = super::predicate(&grouped);
+    let expected_predicated = concat!(
+        "    { bool tb_p = (exec_lo & 1u) != 0u;\n",
+        "        v36 = select(tb_p, (uint)(asuint(i.i18.x)), v36);\n",
+        "        v37 = select(tb_p, (uint)(asuint(GetAttributeAtVertex(i.i14.y, 0u))), v37);\n",
+        "        v38 = select(tb_p, (uint)(i.i18), v38);\n",
+        "    }\n",
+        "    if (exec_lo & 1u) v39 = buf.i0.x;\n",
+        "    if (exec_lo & 1u) v40 = i;\n",
+        "    if (exec_lo & 1u) v41 = i.i18();\n",
+    );
+    assert_eq!(predicated, expected_predicated);
+}
+
+#[test]
+fn predicate_handles_blocks_absorbed_temps_single_writes_and_keeps_div_mod() {
+    let multi_with_temp = concat!(
+        "    if (exec_lo & tb_lane_bit) {\n",
+        "        uint t0 = v1 + 1u;\n",
+        "        // keep comment\n",
+        "        v2 = t0 ^ v3;\n",
+        "        tb_s0 = v2;\n",
+        "    }\n",
+    );
+    let expected_multi = concat!(
+        "    { bool tb_p = (exec_lo & tb_lane_bit) != 0u;\n",
+        "        uint t0 = v1 + 1u;\n",
+        "        // keep comment\n",
+        "        v2 = select(tb_p, (uint)(t0 ^ v3), v2);\n",
+        "        tb_s0 = select(tb_p, (uint)(v2), tb_s0);\n",
+        "    }\n",
+    );
+    assert_eq!(super::predicate(multi_with_temp), expected_multi);
+
+    // A block holding one pure write avoids an extra tb_p scope.
+    let single_block = "    if (exec_lo & 1u) {\n        // comment\n        v1 = v2 + 1u;\n    }\n";
+    assert_eq!(
+        super::predicate(single_block),
+        "        // comment\n    v1 = select((exec_lo & 1u) != 0u, (uint)(v2 + 1u), v1);\n"
+    );
+
+    // Single-line guarded pure write becomes a direct select, while / and % keep branches.
+    assert_eq!(
+        super::predicate("    if (exec_lo & 1u) v1 = v2 + v3;\n"),
+        "    v1 = select((exec_lo & 1u) != 0u, (uint)(v2 + v3), v1);\n"
+    );
+    for guarded in [
+        "    if (exec_lo & 1u) v1 = v2 / v3;\n",
+        "    if (exec_lo & 1u) v1 = v2 % v3;\n",
+        "    if (exec_lo & 1u) {\n        uint t0 = v2 / v3;\n        v1 = t0;\n    }\n",
+        "    if (exec_lo & 1u) {\n        uint t0 = v2 % v3;\n        v1 = t0;\n    }\n",
+    ] {
+        assert_eq!(super::predicate(guarded), guarded);
     }
 }

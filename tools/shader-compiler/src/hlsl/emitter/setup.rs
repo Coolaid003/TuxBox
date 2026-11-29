@@ -20,6 +20,7 @@ impl<'a> Emitter<'a> {
         });
         let ps_attrs = params::inputs(ex, &insns);
         let uses_lds64 = insns.iter().any(|i| emitter::lds64::is_lds64_atomic(&i.mnemonic));
+        let emit_isa_comments = insns.len() <= 1500 || std::env::var_os("TB_ISA_COMMENTS").is_some();
         Emitter {
             lds_tile: lds_tile::LdsTile::recognize(ex, &insns),
             packed: None,
@@ -153,6 +154,7 @@ impl<'a> Emitter<'a> {
             resolve_wave32: false,
             paired: false,
             wave32_compare_masks,
+            emit_isa_comments,
             light_grid: false,
             page_waves: false,
             wave_cull: false,

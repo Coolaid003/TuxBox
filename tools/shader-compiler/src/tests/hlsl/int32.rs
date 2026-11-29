@@ -138,7 +138,11 @@ fn signed_64_bit_multiply_add_models_null_and_vcc_carry() {
     // v_mad_i64_i32 v[10:11], null, v4, v5, v[8:9]
     let hlsl = translate(Stage::Compute, &[0xd577_7d0a, 0x0422_0b04]).unwrap();
     assert!(hlsl.contains("tb_mulhi_i32(v4, v5)") && hlsl.contains("v9 + uint("), "{hlsl}");
-    assert!(hlsl.contains("v10 = t") && hlsl.contains("v11 = t"), "{hlsl}");
+    assert!(
+        (hlsl.contains("v10 = t") && hlsl.contains("v11 = t"))
+            || (hlsl.contains("v10 = select(tb_p, (uint)(t") && hlsl.contains("v11 = select(tb_p, (uint)(t")),
+        "{hlsl}"
+    );
     // Signed carry-out into vcc_lo records signed overflow via MSB sign comparison.
     let hlsl = translate(Stage::Compute, &[0xd577_6a0a, 0x0422_0b04]).unwrap();
     assert!(hlsl.contains("vcc_lo ="), "{hlsl}");

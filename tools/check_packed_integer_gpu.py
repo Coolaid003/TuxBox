@@ -89,8 +89,17 @@ def translate(emitter,words):
 def load_input(text, reg, value, source):
     """Make a test input dynamic: the one instruction that gives `v{reg}` its
     literal `value` reads `source` instead. The translator writes predicated
-    instructions singly or grouped in a block, so only the assignment is matched."""
-    text, found = re.subn(rf"\b(v{reg} = )0x{value:x}u;", rf"\g<1>{source};", text)
+    instructions singly, grouped in a block, or as a `select`, so either form
+    is matched."""
+    pattern = (
+        rf"\b(v{reg} = )0x{value:x}u;"
+        rf"|\b(v{reg} = select\([^,]+, \(uint\)\()0x{value:x}u(\), v{reg}\);)"
+    )
+    text, found = re.subn(
+        pattern,
+        lambda m: f"{m.group(1)}{source};" if m.group(1) else f"{m.group(2)}{source}{m.group(3)}",
+        text,
+    )
     if found != 1:
         raise ValueError(f"expected one initial literal for v{reg}, found {found}")
     return text

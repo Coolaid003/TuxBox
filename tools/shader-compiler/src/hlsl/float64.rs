@@ -12,33 +12,31 @@ uint2 tb_f64_round(uint2 x, uint mode, uint fpMode) {
     // quiets a signaling NaN.
     uint e = (x.y >> 20) & 0x7ffu, sign = x.y & 0x80000000u;
     bool quietNaN = (fpMode & 0x200u) != 0u && ((x.y & 0xfffffu) | x.x) != 0u;
-    if (e == 0x7ffu) return quietNaN ? uint2(x.x, x.y | 0x80000u) : x;
+    if (e == 0x7ffu) return select(quietNaN, uint2(x.x, x.y | 0x80000u), x);
     if (e >= 1075u) return x;
     if (e == 0u && (fpMode & 0x40u) == 0u) x = uint2(0u, sign);
     bool nonzero = ((x.y & 0x7fffffffu) | x.x) != 0u;
     if (e < 1023u) {
-        bool one = mode == 1u ? (sign != 0u && nonzero) : mode == 2u ? (sign == 0u && nonzero)
-            : mode == 3u && e == 1022u && ((x.y & 0xfffffu) | x.x) != 0u;
-        return uint2(0u, sign | (one ? 0x3ff00000u : 0u));
+        bool one = select(mode == 1u, and(sign != 0u, nonzero),
+                   select(mode == 2u, and(sign == 0u, nonzero),
+                   and(and(mode == 3u, e == 1022u), ((x.y & 0xfffffu) | x.x) != 0u)));
+        return uint2(0u, sign | select(one, 0x3ff00000u, 0u));
     }
     uint f = 1075u - e;
-    uint2 mask = f >= 32u ? uint2(0xffffffffu, (1u << (f - 32u)) - 1u) : uint2((1u << f) - 1u, 0u);
-    uint2 unit = f >= 32u ? uint2(0u, 1u << (f - 32u)) : uint2(1u << f, 0u);
+    uint2 mask = select(f >= 32u, uint2(0xffffffffu, (1u << ((f - 32u) & 31u)) - 1u), uint2((1u << (f & 31u)) - 1u, 0u));
+    uint2 unit = select(f >= 32u, uint2(0u, 1u << ((f - 32u) & 31u)), uint2(1u << (f & 31u), 0u));
     uint2 frac = x & mask, t = x & ~mask;
     bool hasFrac = (frac.x | frac.y) != 0u, up = false;
-    if (mode == 1u) up = sign != 0u && hasFrac;
-    if (mode == 2u) up = sign == 0u && hasFrac;
+    if (mode == 1u) up = and(sign != 0u, hasFrac);
+    if (mode == 2u) up = and(sign == 0u, hasFrac);
     if (mode == 3u) {
-        uint2 half = f > 32u ? uint2(0u, 1u << (f - 33u)) : uint2(1u << (f - 1u), 0u);
-        bool above = frac.y > half.y || (frac.y == half.y && frac.x > half.x);
-        bool tie = frac.x == half.x && frac.y == half.y;
-        up = above || (tie && ((t.x & unit.x) | (t.y & unit.y)) != 0u);
+        uint2 half = select(f > 32u, uint2(0u, 1u << ((f - 33u) & 31u)), uint2(1u << ((f - 1u) & 31u), 0u));
+        bool above = or(frac.y > half.y, and(frac.y == half.y, frac.x > half.x));
+        bool tie = and(frac.x == half.x, frac.y == half.y);
+        up = or(above, and(tie, ((t.x & unit.x) | (t.y & unit.y)) != 0u));
     }
-    if (up) {
-        uint lo = t.x + unit.x;
-        t = uint2(lo, t.y + unit.y + (lo < t.x ? 1u : 0u));
-    }
-    return t;
+    uint lo = t.x + unit.x;
+    return select(up, uint2(lo, t.y + unit.y + uint(lo < t.x)), t);
 }
 uint tb_f64_to_i32(uint2 x, bool signedResult) {
     // Truncate; saturate out-of-range values and return 0 for NaN.
@@ -46,20 +44,21 @@ uint tb_f64_to_i32(uint2 x, bool signedResult) {
     bool neg = (x.y >> 31) != 0u;
     if (e == 0x7ffu && ((x.y & 0xfffffu) | x.x) != 0u) return 0u;
     if (e < 1023u) return 0u;
-    if (signedResult && e >= 1054u) return neg ? 0x80000000u : 0x7fffffffu;
+    if (signedResult && e >= 1054u) return select(neg, 0x80000000u, 0x7fffffffu);
     if (!signedResult && neg) return 0u;
     if (!signedResult && e >= 1055u) return 0xffffffffu;
     uint s = 52u - (e - 1023u);
     uint hi = (x.y & 0xfffffu) | 0x100000u;
-    uint v = s >= 32u ? hi >> (s - 32u) : (hi << (32u - s)) | (x.x >> s);
-    return signedResult && neg ? 0u - v : v;
+    uint v = select(s >= 32u, hi >> ((s - 32u) & 31u), (hi << ((32u - s) & 31u)) | (x.x >> (s & 31u)));
+    return select(and(signedResult, neg), 0u - v, v);
 }
 uint2 tb_i32_to_f64(uint v, bool signedInput) {
-    uint sign = 0u;
-    if (signedInput && (v >> 31) != 0u) { sign = 0x80000000u; v = 0u - v; }
+    bool isNeg = and(signedInput, (v >> 31) != 0u);
+    uint sign = select(isNeg, 0x80000000u, 0u);
+    v = select(isNeg, 0u - v, v);
     if (v == 0u) return uint2(0u, 0u);
     uint p = firstbithigh(v), rest = v ^ (1u << p), sh = 52u - p;
-    uint2 m = sh >= 32u ? uint2(0u, rest << (sh - 32u)) : uint2(rest << sh, rest >> (32u - sh));
+    uint2 m = select(sh >= 32u, uint2(0u, rest << ((sh - 32u) & 31u)), uint2(rest << (sh & 31u), rest >> ((32u - sh) & 31u)));
     return uint2(m.x, sign | ((1023u + p) << 20) | m.y);
 }
 uint2 tb_u64_shl(uint2 x, uint s) {

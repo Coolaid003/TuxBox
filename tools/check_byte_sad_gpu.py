@@ -20,7 +20,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from check_packed_integer_gpu import assemble, digest, translate
+from check_packed_integer_gpu import assemble, digest, load_input, translate
 from frosty_gpu_guest import run_gpu_guest
 
 M32 = 0xFFFFFFFF
@@ -90,9 +90,7 @@ def instrument(text, names):
         raise ValueError("unexpected compute entry")
     text = text.replace(marker, "RWStructuredBuffer<uint> output : register(u0);\n" + marker)
     for j, (reg, v) in enumerate(zip(INPUTS, INIT)):
-        text, found = re.subn(rf"\b(v{reg} = )0x{v:x}u;", rf"\g<1>output[{STRIDE}u * gid.x + {j}u];", text)
-        if found != 1:
-            raise ValueError(f"expected one initial literal for v{reg}, found {found}")
+        text = load_input(text, reg, v, f"output[{STRIDE}u * gid.x + {j}u]")
     stores = "".join(f"    output[{STRIDE}u * gid.x + {len(INIT) + i}u] = {name};\n" for i, name in enumerate(names))
     return text.rstrip()[:-1] + stores + "}\n"
 

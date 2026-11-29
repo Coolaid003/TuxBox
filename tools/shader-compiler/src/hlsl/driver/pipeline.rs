@@ -748,9 +748,10 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
         }
     })?;
     // Each guarded VGPR write would otherwise be its own branch. The region
-    // closes before anything other than pure register arithmetic, so this is
-    // the same program in every stage, with fewer blocks for DXC and dxil-spirv.
-    em.body = exec_group::group(&em.body);
+    // closes before anything other than pure register arithmetic, and pure
+    // speculable writes inside the region become `select()`s so DXC and
+    // dxil-spirv see a flat CFG without branch diamonds.
+    em.body = exec_group::predicate(&exec_group::group(&em.body));
     if hair_cluster_export {
         em.body.insert_str(0, "    uint4 hair_record = 0;\n");
         em.body.push_str(hair_cluster_export::EPILOGUE);
