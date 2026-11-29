@@ -550,7 +550,7 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
     """
     from functools import partial
     from examples.lanes.shader_fixture import (bindless_compute_shader, bindless_sampler_shader,
-                                               bindless_table_store_shader, bindless_texture_store_shader)
+                                               bindless_table_store_shader, bindless_texture_store_shader, sampler_only_shader)
 
     names = ("TUXBOX_LOG", "WINEDEBUG", "TUXBOX_SHADER_SESSION",
              "TUXBOX_DESCRIPTOR_HEAP_LIMIT", "TUXBOX_NULL_PIPELINES")
@@ -559,6 +559,7 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
         trials = [(scenario, hashlib.sha256(build()).hexdigest(), kind, limit)
                   for scenario, build in (("bindless-compute", bindless_compute_shader),
                                           ("bindless-sampler", bindless_sampler_shader),
+                                          ("bindless-sampler-only", sampler_only_shader),
                                           ("bindless-heap-read", bindless_compute_shader),
                                           ("bindless-texture-store", bindless_texture_store_shader),
                                           ("bindless-table-store", bindless_table_store_shader),
@@ -576,14 +577,14 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
             host.env.pop("TUXBOX_SHADER_SESSION", None)
             def keys(messages=messages):
                 return {m[1] for line in messages if (m := re.match(r"Compiled Xbox shader ([0-9a-f]{64})", line))}
-            def receipt(output, keys=keys, original=original):
+            def receipt(output, keys=keys, original=original, scenario=scenario):
                 compiled = keys()
                 loaded = set(re.findall(r"prepared compute shader loaded, source SHA-256 ([0-9a-f]{64})", output))
                 if original in compiled or not compiled or loaded != compiled:
                     return "expected fresh root-aware worker translation matching loaded digest"
                 # Scarlett device11_queue always uses an arena even when its
                 # descriptor count fits. Both trials must bind the paged map.
-                if "bound paged resource descriptor index map" not in output:
+                if scenario != "bindless-sampler-only" and "bound paged resource descriptor index map" not in output:
                     return "missing paged resource map bind"
                 if "substituted null " in output:
                     return "bindless compute used a stand-in"
@@ -1540,6 +1541,8 @@ GATE_LABELS = {
     "lanes-bindless-compute-constrained": "The same with fewer resident descriptors than the index it uses",
     "lanes-bindless-sampler-wide": "A direct-indexed compute program's literal sampler, added to its paged root",
     "lanes-bindless-sampler-constrained": "The same with fewer resident descriptors than the indices it uses",
+    "lanes-bindless-sampler-only-wide": "A table texture sampled with slot 66 of an independent sampler heap, against point-filtered decoys",
+    "lanes-bindless-sampler-only-constrained": "The same with a constrained resident resource heap",
     "lanes-bindless-table-compute-wide": "A direct-indexed compute program's heap UAV when its root also has a table",
     "lanes-bindless-table-compute-constrained": "The same with fewer resident descriptors than the index it uses",
     "lanes-bindless-heap-read-wide": "A direct-indexed program with no image write leaving a heap UAV texture's title memory alone",
