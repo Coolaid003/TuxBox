@@ -37,7 +37,12 @@ const STAGES: [&str; 8] = ["VS", "PS", "DS", "HS", "GS", "CS", "AS", "MS"];
 /// byte budget because one record of a large compute program can be a hundred
 /// times the size of a small one (15 KiB median, 1.6 MiB seen), so a count
 /// would evict either far too much or far too little.
-const KEPT_BYTES: u64 = 256 << 20;
+///
+/// A run reaches the count limit first: 4096 records of each kind come to a few
+/// hundred MiB, so this budget bounds what several runs leave behind. One title
+/// reached 18,000 records and 724 MiB within two runs, and every one of them is
+/// worth keeping until a translator change, which is cheap against a disk.
+const KEPT_BYTES: u64 = 1 << 30;
 /// Records written in one run, counted in bytes for the same reason.
 static WRITTEN: AtomicU64 = AtomicU64::new(0);
 
