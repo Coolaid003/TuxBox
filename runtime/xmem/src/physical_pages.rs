@@ -59,6 +59,9 @@ struct Pool {
     aperture_kinds: BTreeMap<usize, (usize, bool)>,
     // Secondary views left `PAGE_NOACCESS` until a CPU fault promotes to `SharedSection`.
     secondary_aliases: HashSet<usize>,
+    // Secondary views temporarily populated as `PAGE_READONLY` on a read fault while
+    // another alias's canonical span is held and cannot yet be promoted.
+    readonly_secondary_aliases: HashSet<usize>,
     // Only split apertures with live views are retained. An empty original
     // reservation is coalesced and may be released directly by the guest.
     apertures: BTreeMap<usize, (usize, usize)>,

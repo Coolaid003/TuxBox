@@ -5,8 +5,8 @@ use crate::physical_pages::{allocate, free, map};
 use crate::virtual_memory::virtual_alloc;
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT as M_COMMIT, MEM_PRIVATE, MEM_RESERVE as M_RESERVE, MEMORY_BASIC_INFORMATION,
-    MEM_MAPPED, PAGE_NOACCESS, VirtualQuery,
+    MEM_COMMIT as M_COMMIT, MEM_MAPPED, MEM_PRIVATE, MEM_RESERVE as M_RESERVE,
+    MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READONLY, VirtualQuery,
 };
 
 fn reserve_aperture(pages: usize) -> *mut c_void {
@@ -995,4 +995,49 @@ fn adjacent_private_views_in_separate_spans_are_not_merged() {
     assert_eq!(unsafe { map(page_at, 1, ptr::null()) }, page_at);
     assert_eq!(unsafe { free(2, tokens.as_mut_ptr()) }, 1);
     assert_ne!(unsafe { VirtualFree(cpu, 0, MEM_RELEASE) }, 0);
+}
+
+#[test]
+fn secondary_alias_read_succeeds_via_readonly_mirror_while_canonical_span_is_import_held() {
+    let _guard = crate::physical_pages::backing_mode(false);
+    let mut token = 0u64;
+    let mut count = 1usize;
+    assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, &mut token) }, 1);
+
+    let cpu1 = unsafe { virtual_alloc(ptr::null_mut(), PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    let cpu2 = unsafe { virtual_alloc(ptr::null_mut(), PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    assert!(!cpu1.is_null() && !cpu2.is_null());
+
+    assert_eq!(unsafe { map(cpu1, 1, &token) }, cpu1);
+    unsafe { cpu1.cast::<u32>().write(0x1357_2468) };
+
+    // Hold cpu1 with a real GPU import hold so eager/fault promotion hits ERROR_BUSY.
+    let (mut backing, mut hold) = (0u64, 0u64);
+    assert_eq!(
+        unsafe { acquire_physical_backing(cpu1.addr() as u64, PAGE as u64, &mut backing, &mut hold) },
+        1
+    );
+    assert_ne!(hold, 0);
+
+    assert_eq!(unsafe { map(cpu2, 1, &token) }, cpu2);
+    assert_eq!(query(cpu2.addr()).Protect, PAGE_NOACCESS);
+
+    // CPU read on the held secondary alias succeeds via PAGE_READONLY mirror while canonical stays MEM_PRIVATE.
+    assert_eq!(unsafe { cpu2.cast::<u32>().read() }, 0x1357_2468);
+    assert_eq!(query(cpu2.addr()).Protect, PAGE_READONLY);
+    assert_eq!(query(cpu1.addr()).Type, MEM_PRIVATE);
+
+    // Releasing the import hold lets the next write trap and promote both views to SharedSection.
+    release_physical_backing(hold);
+    unsafe { cpu2.cast::<u32>().write(0x2468_1357) };
+    assert_eq!(query(cpu1.addr()).Type, MEM_MAPPED);
+    assert_eq!(query(cpu2.addr()).Type, MEM_MAPPED);
+    assert_eq!(query(cpu2.addr()).Protect, PAGE_READWRITE);
+    assert_eq!(unsafe { cpu1.cast::<u32>().read() }, 0x2468_1357);
+
+    assert_eq!(unsafe { map(cpu1, 1, ptr::null()) }, cpu1);
+    assert_eq!(unsafe { map(cpu2, 1, ptr::null()) }, cpu2);
+    assert_eq!(unsafe { free(1, &token) }, 1);
+    assert_ne!(unsafe { VirtualFree(cpu1, 0, MEM_RELEASE) }, 0);
+    assert_ne!(unsafe { VirtualFree(cpu2, 0, MEM_RELEASE) }, 0);
 }
