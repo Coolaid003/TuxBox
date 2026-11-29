@@ -1590,6 +1590,8 @@ void compute_root(ID3D12Device* device) {
 
 // Two stores under a two-table root the provider reflects only in part, with
 // descriptor paging active (`shader_fixture.py`).
+#include "descriptor_tail.h"
+
 void compute_root_recovery(ID3D12Device* device) {
     D3D12_DESCRIPTOR_RANGE1 ranges[]{
         {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0},
@@ -5393,6 +5395,9 @@ constexpr Scenario scenarios[] = {
     {L"mesh-sampler-rootless", mesh_sampler_rootless},
     {L"compute-root-recovery", compute_root_recovery},
     {L"compute-root-srv", compute_root_srv},
+    {L"descriptor-tail", descriptor_tail},
+    {L"descriptor-tail-original", descriptor_tail_original},
+    {L"descriptor-tail-stream", descriptor_tail_stream},
     {L"bindless-compute", bindless_compute},
     {L"bindless-sampler", bindless_sampler},
     {L"bindless-sampler-only", bindless_sampler_only},
@@ -5467,7 +5472,7 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"xbox-shader", L"wave64-shader", L"mixed-lane",
                                              L"raster-tables", L"raster-table-constants", L"lane-spill-interp", L"wave-alloc", L"raster-samplers", L"compute-root",
                                              L"mesh-samplers", L"mesh-sampler-single", L"mesh-sampler-rootless",
-                                             L"compute-root-recovery", L"compute-root-srv", L"bindless-compute",
+                                              L"compute-root-recovery", L"compute-root-srv", L"descriptor-tail", L"descriptor-tail-original", L"descriptor-tail-stream", L"bindless-compute",
                                              L"bindless-sampler", L"bindless-sampler-only", L"bindless-heap-read", L"bindless-texture-store",
                                              L"bindless-table-store", L"bindless-heap-slot", L"bindless-table-compare",
                                              L"bindless-table-select", L"bindless-table-compute",
@@ -5491,7 +5496,7 @@ std::string run_selftest(const wchar_t* requested, const wchar_t* adapter) {
         // mesh-signature-none needs a host profile without mesh shaders.
         if (all && (!std::wcscmp(scenario.name, L"mesh-signature-none") || !std::wcscmp(scenario.name, L"wave64-shader") || !std::wcscmp(scenario.name, L"mixed-lane") || !std::wcscmp(scenario.name, L"raster-heap-stride") || !std::wcscmp(scenario.name, L"large-dispatch") || !std::wcscmp(scenario.name, L"compute-heap-stride") || !std::wcscmp(scenario.name, L"late-pipeline") || !std::wcscmp(scenario.name, L"raster-sampler-waterfall") || !std::wcsncmp(scenario.name, L"mesh-sampler", 12) || !std::wcsncmp(scenario.name, L"bindless-", 9)))
             continue;
-        if (all && !std::wcscmp(scenario.name, L"raster-table-constants")) continue;
+        if (all && (!std::wcscmp(scenario.name, L"raster-table-constants") || !std::wcsncmp(scenario.name, L"descriptor-tail", 15))) continue;
         const auto name = narrow(scenario.name);
         try {
             auto device = create_scarlett_device(adapter, pci);

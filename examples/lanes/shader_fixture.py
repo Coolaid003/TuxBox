@@ -127,6 +127,17 @@ def root_shader(offset):
     return stage_container(0x50060, image(7, root_code(offset), (), used), [(b"PSV0", psv)])
 
 
+def descriptor_tail_shader(offset=0, register=3):
+    """A table-1 raw UAV store with corroborated physical offset and register."""
+    info = bytearray(48)
+    info[24] = 5
+    struct.pack_into("<3I", info, 36, ROOT_THREADS, 1, 1)
+    psv = pack([len(info)]) + info + pack([1, 16, 7, 2, register, register])
+    user = ([3, offset // 4, 1, register, 0x105],)
+    used = ([0x303, offset // 4, register, 1, 0x1_0504],)
+    return stage_container(0x50060, image(7, root_code(offset), user, used), [(b"PSV0", psv)])
+
+
 def recovered_root_shader():
     """Two stores, one in an original table and one in an uncovered second-table slot.
 
@@ -487,6 +498,10 @@ def header():
             + f"constexpr unsigned lane_shader_expected[] = {{{lane_words}}};\n"
             + declaration("recovered_root_shader", recovered_root_shader())
             + declaration("root_srv_shader", root_srv_shader())
+            + declaration("descriptor_tail_shader", descriptor_tail_shader())
+            + declaration("descriptor_tail_wide_shader", descriptor_tail_shader(0x20))
+            + declaration("descriptor_tail_original_wide_shader", descriptor_tail_shader(0x20, 4))
+            + declaration("descriptor_tail_seven_shader", descriptor_tail_shader(0xe0, 10))
             + declaration("bindless_compute_shader", bindless_compute_shader())
             + declaration("bindless_table_compute_shader", bindless_compute_shader(table=True))
             + f"constexpr unsigned bindless_index = {BINDLESS_INDEX};\nconstexpr unsigned bindless_expected = {BINDLESS_EXPECTED:#x};\n"
