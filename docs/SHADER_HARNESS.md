@@ -107,6 +107,8 @@ The [progress map](progress.svg) counts an instruction as converted when its tra
 
 The translator must refuse an instruction it can't translate. The inventory's test fails if any instruction makes it crash.
 
+That inventory counts instruction names, so the modifier-borne formats are invisible in it: a DPP row add, a DPP8 exchange and an SDWA sub-dword read all count as the base mnemonic. [The expected instruction formats](../tools/format-stats/README.md) hand-assemble three small programs and state the count each format must hold, and `cargo test -p tuxbox-dxbc --features native-bindings` fails when the decoder counts them differently.
+
 ## What a pass does not show
 
 Recorded shaders are translated and compiled, and a sample of compute shaders is executed over generated inputs. Their outputs are compared between builds and between cards, not with a console, so a program that was already wrong stays wrong. Graphics stages are not executed. The GPU checks run synthetic programs: when you add or fix an instruction, add it to one of them, and use the coverage table to find instructions that have none. A check program holding an instruction does not prove every operand form or lane state was tested. The harness does not run or time the drivers' own pipeline builds; the [per-stage baseline](#per-stage-baseline) does, for its sample.
