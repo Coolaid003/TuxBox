@@ -12,22 +12,22 @@ Every instruction the decoder names, from [AMD's machine-readable instruction se
 
 - 1,088 instructions in 1,401 encodings.
 - 372 are used by the recorded shaders; a GPU check runs 372 of those.
-- 44 encodings have no translation, and 238 are unproven: alone they need a bound resource or a stage, and no recorded shader uses them.
+- 29 encodings have no translation, and 241 are unproven: alone they need a bound resource or a stage, and no recorded shader uses them.
 
 | Family | Encodings | Translates | Seen translating | Nothing to emit | Unproven | Not translated | Used | Used without a GPU check |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | [Scalar, two operands (SOP2)](#scalar-two-operands-sop2) | 51 | 51 | 0 | 0 | 0 | 0 | 29 | 0 |
-| [Scalar with a constant (SOPK)](#scalar-with-a-constant-sopk) | 27 | 19 | 0 | 5 | 0 | 3 | 11 | 0 |
+| [Scalar with a constant (SOPK)](#scalar-with-a-constant-sopk) | 27 | 19 | 0 | 5 | 3 | 0 | 11 | 0 |
 | [Scalar, one operand (SOP1)](#scalar-one-operand-sop1) | 65 | 49 | 0 | 2 | 13 | 1 | 24 | 0 |
 | [Scalar compare (SOPC)](#scalar-compare-sopc) | 18 | 16 | 0 | 0 | 2 | 0 | 12 | 0 |
-| [Program control (SOPP)](#program-control-sopp) | 37 | 11 | 0 | 6 | 1 | 19 | 12 | 0 |
-| [Scalar memory (SMEM)](#scalar-memory-smem) | 20 | 1 | 5 | 5 | 0 | 9 | 9 | 0 |
+| [Program control (SOPP)](#program-control-sopp) | 37 | 13 | 0 | 9 | 1 | 14 | 12 | 0 |
+| [Scalar memory (SMEM)](#scalar-memory-smem) | 20 | 3 | 5 | 5 | 0 | 7 | 9 | 0 |
 | [Vector, two operands (VOP2)](#vector-two-operands-vop2) | 50 | 50 | 0 | 0 | 0 | 0 | 38 | 0 |
-| [Vector, one operand (VOP1)](#vector-one-operand-vop1) | 81 | 78 | 0 | 1 | 0 | 2 | 41 | 0 |
+| [Vector, one operand (VOP1)](#vector-one-operand-vop1) | 81 | 78 | 0 | 3 | 0 | 0 | 41 | 0 |
 | [Vector compare (VOPC)](#vector-compare-vopc) | 190 | 190 | 0 | 0 | 0 | 0 | 61 | 0 |
-| [Vector, three operands (VOP3 and VOP3P)](#vector-three-operands-vop3-and-vop3p) | 457 | 446 | 7 | 1 | 1 | 2 | 199 | 0 |
+| [Vector, three operands (VOP3 and VOP3P)](#vector-three-operands-vop3-and-vop3p) | 457 | 446 | 7 | 3 | 1 | 0 | 199 | 0 |
 | [Interpolation (VINTRP)](#interpolation-vintrp) | 3 | 0 | 3 | 0 | 0 | 0 | 3 | 0 |
-| [Group memory (DS)](#group-memory-ds) | 123 | 115 | 0 | 0 | 0 | 8 | 17 | 0 |
+| [Group memory (DS)](#group-memory-ds) | 123 | 115 | 0 | 1 | 0 | 7 | 17 | 0 |
 | [Flat, global and scratch memory (FLAT)](#flat-global-and-scratch-memory-flat) | 57 | 0 | 5 | 0 | 52 | 0 | 5 | 0 |
 | [Untyped buffers (MUBUF)](#untyped-buffers-mubuf) | 75 | 2 | 25 | 0 | 48 | 0 | 25 | 0 |
 | [Typed buffers (MTBUF)](#typed-buffers-mtbuf) | 16 | 0 | 4 | 0 | 12 | 0 | 4 | 0 |
@@ -121,13 +121,13 @@ Most used first. Each needs a check before it can be trusted.
 | `s_getreg_b32` | 0x12 | Yes | — | — |
 | `s_setreg_b32` | 0x13 | Yes | — | — |
 | `s_setreg_imm32_b32` | 0x15 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 28,190 |
-| `s_call_b64` | 0x16 | **No** | — | — |
+| `s_call_b64` | 0x16 | Unproven: s_call_b64 targets outside the decoded instructions | — | — |
 | `s_waitcnt_vscnt` | 0x17 | Nothing to emit | AMD 1002:13c0, NVIDIA 10de:2705 | 184 |
 | `s_waitcnt_vmcnt` | 0x18 | Nothing to emit | — | — |
 | `s_waitcnt_expcnt` | 0x19 | Nothing to emit | — | — |
 | `s_waitcnt_lgkmcnt` | 0x1a | Nothing to emit | — | — |
-| `s_subvector_loop_begin` | 0x1b | **No** | — | — |
-| `s_subvector_loop_end` | 0x1c | **No** | — | — |
+| `s_subvector_loop_begin` | 0x1b | Unproven: s_subvector_loop_begin targets outside the decoded instructions | — | — |
+| `s_subvector_loop_end` | 0x1c | Unproven: s_subvector_loop_end targets outside the decoded instructions | — | — |
 
 ## Scalar, one operand (SOP1)
 
@@ -240,12 +240,12 @@ Most used first. Each needs a check before it can be trusted.
 | `s_setkill` | 0xb | **No** | — | — |
 | `s_waitcnt` | 0xc | Nothing to emit | AMD 1002:13c0, NVIDIA 10de:2705 | 44,225 |
 | `s_sethalt` | 0xd | **No** | — | — |
-| `s_sleep` | 0xe | **No** | — | — |
-| `s_setprio` | 0xf | **No** | — | — |
+| `s_sleep` | 0xe | Nothing to emit | — | — |
+| `s_setprio` | 0xf | Nothing to emit | — | — |
 | `s_sendmsg` | 0x10 | Unproven: s_sendmsg outside a geometry shader | — | — |
 | `s_sendmsghalt` | 0x11 | **No** | — | — |
 | `s_trap` | 0x12 | **No** | — | — |
-| `s_icache_inv` | 0x13 | **No** | — | — |
+| `s_icache_inv` | 0x13 | Nothing to emit | — | — |
 | `s_incperflevel` | 0x14 | **No** | — | — |
 | `s_decperflevel` | 0x15 | **No** | — | — |
 | `s_ttracedata` | 0x16 | **No** | — | — |
@@ -254,11 +254,11 @@ Most used first. Each needs a check before it can be trusted.
 | `s_cbranch_cdbgsys_or_user` | 0x19 | **No** | — | — |
 | `s_cbranch_cdbgsys_and_user` | 0x1a | **No** | — | — |
 | `s_endpgm_saved` | 0x1b | **No** | — | — |
-| `s_endpgm_ordered_ps_done` | 0x1e | **No** | — | — |
+| `s_endpgm_ordered_ps_done` | 0x1e | Yes | — | — |
 | `s_code_end` | 0x1f | Nothing to emit | — | — |
 | `s_inst_prefetch` | 0x20 | Nothing to emit | AMD 1002:13c0, NVIDIA 10de:2705 | 44,487 |
 | `s_clause` | 0x21 | Nothing to emit | — | — |
-| `s_wait_idle` | 0x22 | **No** | — | — |
+| `s_wait_idle` | 0x22 | Yes | — | — |
 | `s_waitcnt_depctr` | 0x23 | Nothing to emit | — | — |
 | `s_round_mode` | 0x24 | Yes | — | — |
 | `s_denorm_mode` | 0x25 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
@@ -281,8 +281,8 @@ Most used first. Each needs a check before it can be trusted.
 | `s_buffer_load_dwordx4` | 0xa | Yes, in recorded shaders | AMD 1002:13c0, NVIDIA 10de:2705 | 38,632 |
 | `s_buffer_load_dwordx8` | 0xb | Yes, in recorded shaders | AMD 1002:13c0, NVIDIA 10de:2705 | 25,358 |
 | `s_buffer_load_dwordx16` | 0xc | Yes, in recorded shaders | AMD 1002:13c0, NVIDIA 10de:2705 | 25,092 |
-| `s_gl1_inv` | 0x1f | **No** | — | — |
-| `s_dcache_inv` | 0x20 | **No** | — | — |
+| `s_gl1_inv` | 0x1f | Yes | — | — |
+| `s_dcache_inv` | 0x20 | Yes | — | — |
 | `s_memtime` | 0x24 | **No** | — | — |
 | `s_memrealtime` | 0x25 | **No** | — | — |
 | `s_atc_probe` | 0x26 | **No** | — | — |
@@ -374,7 +374,7 @@ Most used first. Each needs a check before it can be trusted.
 | `v_ceil_f64` | 0x18 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_rndne_f64` | 0x19 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_floor_f64` | 0x1a | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
-| `v_pipeflush` | 0x1b | **No** | — | — |
+| `v_pipeflush` | 0x1b | Nothing to emit | — | — |
 | `v_fract_f32` | 0x20 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 21,368 |
 | `v_trunc_f32` | 0x21 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 27,069 |
 | `v_ceil_f32` | 0x22 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 5,541 |
@@ -401,7 +401,7 @@ Most used first. Each needs a check before it can be trusted.
 | `v_fract_f64` | 0x3e | Yes | — | — |
 | `v_frexp_exp_i32_f32` | 0x3f | Yes | — | — |
 | `v_frexp_mant_f32` | 0x40 | Yes | — | — |
-| `v_clrexcp` | 0x41 | **No** | — | — |
+| `v_clrexcp` | 0x41 | Nothing to emit | — | — |
 | `v_movreld_b32` | 0x42 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 42 |
 | `v_movrels_b32` | 0x43 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 126 |
 | `v_movrelsd_b32` | 0x44 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
@@ -939,7 +939,7 @@ Most used first. Each needs a check before it can be trusted.
 | `v_ceil_f64` | 0x198 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_rndne_f64` | 0x199 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
 | `v_floor_f64` | 0x19a | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
-| `v_pipeflush` | 0x19b | **No** | — | — |
+| `v_pipeflush` | 0x19b | Nothing to emit | — | — |
 | `v_fract_f32` | 0x1a0 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 21,368 |
 | `v_trunc_f32` | 0x1a1 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 27,069 |
 | `v_ceil_f32` | 0x1a2 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 5,541 |
@@ -966,7 +966,7 @@ Most used first. Each needs a check before it can be trusted.
 | `v_fract_f64` | 0x1be | Yes | — | — |
 | `v_frexp_exp_i32_f32` | 0x1bf | Yes | — | — |
 | `v_frexp_mant_f32` | 0x1c0 | Yes | — | — |
-| `v_clrexcp` | 0x1c1 | **No** | — | — |
+| `v_clrexcp` | 0x1c1 | Nothing to emit | — | — |
 | `v_movreld_b32` | 0x1c2 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 42 |
 | `v_movrels_b32` | 0x1c3 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | 126 |
 | `v_movrelsd_b32` | 0x1c4 | Yes | AMD 1002:13c0, NVIDIA 10de:2705 | — |
@@ -1119,7 +1119,7 @@ Most used first. Each needs a check before it can be trusted.
 | `ds_cmpst_f32` | 0x11 | Yes | — | — |
 | `ds_min_f32` | 0x12 | Yes | — | — |
 | `ds_max_f32` | 0x13 | Yes | — | — |
-| `ds_nop` | 0x14 | **No** | — | — |
+| `ds_nop` | 0x14 | Nothing to emit | — | — |
 | `ds_add_f32` | 0x15 | Yes | — | — |
 | `ds_gws_sema_release_all` | 0x18 | **No** | — | — |
 | `ds_gws_init` | 0x19 | **No** | — | — |

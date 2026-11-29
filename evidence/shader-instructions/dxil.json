@@ -1,6 +1,6 @@
 {
  "scope": "Each instruction the translator emits a statement for, translated alone and compiled through DXC and DXV. Instruction names only; no shader bytes or translated text",
- "translator_tree": "9a088e00287040fd1ae830daeb102998accd729d",
+ "translator_tree": "49a0ed75b90047fe0f766038c7fbb8d660077db4",
  "dxc": "libdxcompiler.so: 1.9(5512-01b62ad4)(1.9.2609.5)",
  "compiled": [
   "Ds 0x0 ds_add_u32",
@@ -120,6 +120,8 @@
   "Ds 0xff ds_read_b128",
   "Mubuf 0x71 buffer_gl0_inv",
   "Mubuf 0x72 buffer_gl1_inv",
+  "Smem 0x1f s_gl1_inv",
+  "Smem 0x20 s_dcache_inv",
   "Smem 0x2a s_get_waveid_in_workgroup",
   "Sop1 0x10 s_bcnt1_i32_b64",
   "Sop1 0x13 s_ff1_i32_b32",
@@ -257,7 +259,9 @@
   "Sopk 0xe s_cmpk_le_u32",
   "Sopk 0xf s_addk_i32",
   "Sopp 0x1 s_endpgm",
+  "Sopp 0x1e s_endpgm_ordered_ps_done",
   "Sopp 0x2 s_branch",
+  "Sopp 0x22 s_wait_idle",
   "Sopp 0x24 s_round_mode",
   "Sopp 0x25 s_denorm_mode",
   "Sopp 0x4 s_cbranch_scc0",
