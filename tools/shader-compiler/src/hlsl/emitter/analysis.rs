@@ -494,6 +494,17 @@ impl<'a> Emitter<'a> {
     /// Registers read before any write in program order — i.e. the shader's entry ABI
     /// (interpolation barycentrics, fragment position, user-data SGPRs, thread ids...).
     pub(in crate::hlsl) fn live_in(&self) -> Vec<String> {
+        self.live_in_from(false)
+    }
+
+    /// `live_in` without the operands the hardware does not read: VADDR of a
+    /// buffer access with neither OFFEN nor IDXEN, and the NSA address bytes
+    /// past an image access's coordinates, which the encoding pads with v0.
+    pub(in crate::hlsl) fn read_live_in(&self) -> Vec<String> {
+        self.live_in_from(true)
+    }
+
+    fn live_in_from(&self, skip_unread: bool) -> Vec<String> {
         let mut written: BTreeSet<String> = BTreeSet::new();
         let mut live: BTreeSet<(u8, u32)> = BTreeSet::new();
         for ins in &self.insns {
@@ -509,7 +520,8 @@ impl<'a> Emitter<'a> {
                 || int16::new_half(ins)
                 || half_exact::keeps_high_half(&ins.mnemonic))
                 .then(|| ins.dst.first()).flatten();
-            for o in ins.src.iter().chain(old_dst) {
+            let sources = ins.src.iter().enumerate().filter(|&(at, _)| !(skip_unread && unread_source(ins, at)));
+            for o in sources.map(|(_, o)| o).chain(old_dst) {
                 if let Opnd::Sgpr(n) | Opnd::Vgpr(n) = o {
                     let nm = name(o).unwrap_or_default();
                     if !written.contains(&nm) {
@@ -562,5 +574,27 @@ impl<'a> Emitter<'a> {
             }
         }
         live.iter().map(|(k, n)| format!("{}{}", if *k == 1 { "v" } else { "s" }, n)).collect()
+    }
+}
+
+/// Whether source `at` of `ins` is an operand the hardware does not read.
+fn unread_source(ins: &Insn, at: usize) -> bool {
+    match ins.enc {
+        Enc::Mubuf | Enc::Mtbuf => at == 0 && ins.aux.mask & 3 == 0,
+        // NSA lists address i at source i, then the resource and sampler.
+        Enc::Mimg if ins.aux.imm2 > 0 && at + 2 < ins.src.len() => {
+            let coordinates = match ins.aux.imm {
+                0 => 1,
+                1 | 4 => 2,
+                2 | 3 | 5 | 6 => 3,
+                _ => 4,
+            };
+            match ins.mnemonic.as_str() {
+                "image_load" | "image_sample_lz" => at >= coordinates,
+                "image_load_mip" | "image_sample_l" => at > coordinates,
+                _ => false,
+            }
+        }
+        _ => false,
     }
 }

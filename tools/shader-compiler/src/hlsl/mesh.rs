@@ -2,7 +2,7 @@
 //! invocation per vertex/primitive, then asks the geometry engine to allocate
 //! export space. A desktop workgroup can service several such logical lanes.
 use super::{
-    disassemble, distinct_regs, mesh_bindings, mesh_exports, params, r, semantic, sig_type, Emitter, Param,
+    disassemble, distinct_regs, mesh_bindings, mesh_exports, mesh_min_waterfall, params, r, semantic, sig_type, Emitter, Param,
     InputInterp, Translated,
 };
 use crate::{
@@ -102,6 +102,7 @@ pub(super) fn translate(
         None
     };
     let mut own_reads = waterfall_reads(&body);
+    own_reads.extend(mesh_min_waterfall::lower(&mut body));
     let mut chosen_samplers = BTreeSet::new();
     if let Some(base) = super::mesh_sampler_heap_base(ex) {
         for (reads, image) in sampler_waterfalls(&body, base) {
@@ -143,7 +144,7 @@ pub(super) fn translate(
     // constant SGPRs `MeshLayout` already accepts.
     let heap = super::mesh_heap_base(ex);
     let samplers = super::mesh_sampler_heap_base(ex);
-    let live = em.live_in();
+    let live = em.read_live_in();
     // The decoder exposes an unused third operand (s0) on two-input VOP3 instructions.
     if let Some(reg) = live.iter().find(|reg| {
         // The launch state fills v0..v8; a higher register is simply not set yet.
@@ -761,7 +762,7 @@ fn validate_lane_ops(body: &[Insn], own: &BTreeSet<usize>, wave_control: bool, s
 }
 
 /// Instruction ranges of the program's loops, from the head to the backward branch.
-fn loops(body: &[Insn]) -> Vec<(usize, usize)> {
+pub(super) fn loops(body: &[Insn]) -> Vec<(usize, usize)> {
     body.iter()
         .enumerate()
         .filter(|(_, op)| op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some() && op.aux.imm < 0)
