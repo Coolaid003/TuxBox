@@ -250,15 +250,15 @@ def warm_recorded_pipelines(host, directory, progress=None, executable=None):
         except (OSError, subprocess.SubprocessError) as exc:
             report_progress(progress, f"Pipeline warming failed: {exc}", 1, 1)
             return None
-    lines = [line for line in (result.stdout or "").decode("utf-8", "replace").splitlines() if line.strip()]
+    lines = [line.strip() for line in (result.stdout or "").decode("utf-8", "replace").splitlines() if line.strip()]
+    # Wine prints its own banner among the guest's lines, in either order, so the
+    # receipt is the line that names the guest rather than the last one written.
+    said = next((line for line in reversed(lines) if line.startswith("d3d12-pso-replay")), "")
     if result.returncode:
-        # Wine prints its own banner on the way in, so the guest's reason is not
-        # necessarily the last line: report what it said, or the exit code.
-        said = next((line for line in reversed(lines) if "d3d12-pso-replay" in line or "failed" in line),
-                    lines[-1] if lines else "")
-        report_progress(progress, f"Pipeline warming failed ({result.returncode}): {said.strip()}", 1, 1)
+        report_progress(progress, f"Pipeline warming failed ({result.returncode}): "
+                        f"{said or (lines[-1] if lines else '')}", 1, 1)
         return None
-    return lines[-1].strip() if lines else ""
+    return said
 
 
 def _recipe_fields(record):

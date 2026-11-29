@@ -348,3 +348,29 @@ class WarmingTheTitlesCache(unittest.TestCase):
                  patch.object(prep, "_current_translations", return_value=(records, 0, 0, 0)):
                 prep.warm_recorded_pipelines(Host(), records)
             self.assertEqual(seen["executable"], replay)
+
+    def test_the_receipt_is_reported_even_when_wine_speaks_last(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            records = root / "records"
+            records.mkdir()
+            (records / "one").mkdir()
+            (records / "one" / "recipe.txt").write_text("compute\n", encoding="ascii")
+            replay = root / "build/d3d12-smoke/d3d12-pso-replay.exe"
+            replay.parent.mkdir(parents=True)
+            replay.write_bytes(b"helper")
+
+            class Host:
+                env = {"WINEPREFIX": str(root / "prefix")}
+
+                def run(self, executable, arguments, **options):
+                    return SimpleNamespace(returncode=0, stdout=(
+                        b"ntsync: up and running.\n"
+                        b"d3d12-pso-replay PASS pci=1002:7480 records=1 compute=1\n"
+                        b"wine: some trailing remark\n"))
+
+            with patch.object(prep, "ROOT", root), \
+                 patch("project_tuxbox.host.configure_pipeline_cache"), \
+                 patch.object(prep, "_current_translations", return_value=(records, 0, 0, 0)):
+                receipt = prep.warm_recorded_pipelines(Host(), records)
+            self.assertTrue(receipt.startswith("d3d12-pso-replay PASS"), receipt)
