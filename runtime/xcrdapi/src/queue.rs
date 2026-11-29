@@ -84,8 +84,9 @@ unsafe fn capture(queue_type: u64, req: *const Request) -> Result<Read, HRESULT>
     {
         return Err(E_NOTIMPL);
     }
-    // Snapshot the page array now: the title may reuse it after enqueueing.
-    // Entries still zero are read again when the request runs (`page_tokens`).
+    // Snapshot the page array now as a fallback if the title clears or frees
+    // it after enqueueing; `page_tokens` reads the array again at run time and
+    // prefers every live non-zero entry.
     let pages = if req.options & TO_PAGES != 0 {
         if req.destination.is_null() {
             return Err(E_INVALIDARG);
@@ -149,6 +150,18 @@ struct Overlapped {
     event: usize,
 }
 
+/// Combines the enqueue-time snapshot with the live page array read when a
+/// request runs. Every live non-zero token wins (a title may fill a zero
+/// array or overwrite stale tokens from a reused array after `EnqueueRequest`
+/// and before `Submit`); entries cleared to zero fall back to the snapshot.
+fn merge_page_tokens(enqueued: &[u64], live: &mut [u64]) {
+    for (now, seen) in live.iter_mut().zip(enqueued) {
+        if *now == 0 {
+            *now = *seen;
+        }
+    }
+}
+
 impl Read {
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
@@ -167,12 +180,13 @@ impl Read {
     }
 
     /// The page tokens to write. ProjectScarlett enqueues some requests before
-    /// it fills their page arrays, and fills them before it submits, so an
-    /// entry that was zero at enqueue is read again from the array now. Zero
-    /// never names a page; entries seen at enqueue are kept, as the title may
-    /// have reused the array since.
+    /// it fills their page arrays — including arrays whose memory still holds
+    /// an earlier request's non-zero tokens — and fills them before it submits.
+    /// Read the live array when the request runs and prefer every live non-zero
+    /// entry, falling back to the enqueue snapshot only when an entry was
+    /// cleared to zero or the array is no longer readable.
     fn page_tokens<'a>(&self, tokens: &'a [u64]) -> Cow<'a, [u64]> {
-        if !tokens.contains(&0) {
+        if tokens.is_empty() {
             return Cow::Borrowed(tokens);
         }
         let mut live = vec![0u64; tokens.len()];
@@ -190,12 +204,17 @@ impl Read {
         if read.is_err() || got != live.len() * size_of::<u64>() {
             return Cow::Borrowed(tokens);
         }
-        for (now, seen) in live.iter_mut().zip(tokens) {
-            if *seen != 0 {
-                *now = *seen;
-            }
+        merge_page_tokens(tokens, &mut live);
+        if live.as_slice() == tokens {
+            return Cow::Borrowed(tokens);
         }
-        if live.as_slice() != tokens {
+        let replaced = tokens
+            .iter()
+            .zip(&live)
+            .any(|(&seen, &now)| seen != 0 && now != seen);
+        if replaced {
+            diag::replaced_pages(self.dest, tokens, &live);
+        } else {
             diag::late_pages(self.dest, tokens, &live);
         }
         Cow::Owned(live)
@@ -767,3 +786,7 @@ fn write_pages(tokens: &[u64], offset: usize, data: &[u8]) -> Result<(), HRESULT
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "tests/queue.rs"]
+mod tests;
