@@ -412,9 +412,10 @@ static void run(int argc, wchar_t **argv) {
   }
   {
     // Physical-page destinations through xmem.dll. ProjectScarlett fills some
-    // page arrays after EnqueueRequest and before Submit, so an entry still
-    // zero at enqueue is read when the request runs. One seen at enqueue is
-    // kept even if the title reuses the array.
+    // page arrays after EnqueueRequest and before Submit, including reused
+    // arrays that still hold stale non-zero tokens at enqueue, so live
+    // non-zero entries are preferred when the request runs. Entries cleared to
+    // zero after EnqueueRequest fall back to the enqueue snapshot.
     HMODULE xmem = LoadLibraryW(L"xmem.dll");
     require(xmem, "load xmem.dll");
     using Allocate = BOOL(WINAPI *)(UINT64, SIZE_T *, UINT64 *);
@@ -425,11 +426,11 @@ static void run(int argc, wchar_t **argv) {
     auto map = reinterpret_cast<Map>(GetProcAddress(xmem, "XMemMapPhysicalPages"));
     auto release = reinterpret_cast<Free>(GetProcAddress(xmem, "XMemFreePhysicalPages"));
     require(allocate && map && release, "xmem page exports");
-    UINT64 tokens[2];
-    SIZE_T pages = 2;
-    require(allocate(0x20400000, &pages, tokens) && pages == 2, "allocate pages");
+    UINT64 tokens[3];
+    SIZE_T pages = 3;
+    require(allocate(0x20400000, &pages, tokens) && pages == 3, "allocate pages");
     const UINT64 to_pages = (UINT64(1) << 22) | (UINT64(1) << 21);
-    UINT64 late[1] = {0}, early[1] = {tokens[1]};
+    UINT64 late[1] = {0}, early[1] = {tokens[1]}, reused[1] = {tokens[0]};
     Request p{to_pages, late, 0x4000, 16,
               reinterpret_cast<IUnknown *>(expected.data()), 0, 16, 0, 0, nullptr};
     memory->EnqueueRequest(&p);
@@ -438,18 +439,26 @@ static void run(int argc, wchar_t **argv) {
     p.pageOffset = 0x8000;
     memory->EnqueueRequest(&p);
     early[0] = 0;
+    p.dest = reused;
+    p.pageOffset = 0xc000;
+    memory->EnqueueRequest(&p);
+    reused[0] = tokens[2];
     memory->EnqueueStatus(status.Get(), 2);
     memory->Submit();
     check(wait_status(status.Get(), 2), "page array filled after enqueue");
     auto *view = static_cast<unsigned char *>(
-        VirtualAlloc(nullptr, 2 << 16, MEM_RESERVE, PAGE_NOACCESS));
-    require(view && map(view, 2, tokens) == view, "map pages");
+        VirtualAlloc(nullptr, 3 << 16, MEM_RESERVE, PAGE_NOACCESS));
+    require(view && map(view, 3, tokens) == view, "map pages");
     require(std::equal(expected.begin(), expected.begin() + 16, view + 0x4000) &&
                 std::equal(expected.begin(), expected.begin() + 16,
-                           view + (1 << 16) + 0x8000),
+                           view + (1 << 16) + 0x8000) &&
+                std::equal(expected.begin(), expected.begin() + 16,
+                           view + (2 << 16) + 0xc000) &&
+                std::all_of(view + 0xc000, view + 0xc000 + 16,
+                            [](unsigned v) { return v == 0; }),
             "page bytes");
-    require(map(view, 2, nullptr) == view && VirtualFree(view, 0, MEM_RELEASE) &&
-                release(2, tokens),
+    require(map(view, 3, nullptr) == view && VirtualFree(view, 0, MEM_RELEASE) &&
+                release(3, tokens),
             "release pages");
   }
   {
@@ -519,7 +528,7 @@ int wmain(int argc, wchar_t **argv) {
   try {
     run(argc, argv);
     constexpr auto result =
-        "raw=16 zlib=16 guards=2 errors=2 cancellation=2 bc1=4 bc7=2 pages=2 autosubmit=64 PASS";
+        "raw=16 zlib=16 guards=2 errors=2 cancellation=2 bc1=4 bc7=2 pages=3 autosubmit=64 PASS";
     if (argc == 2 || argc == 6) {
       std::ofstream report(argv[argc - 1], std::ios::binary);
       if (argc == 6)

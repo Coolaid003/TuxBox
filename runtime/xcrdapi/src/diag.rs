@@ -180,21 +180,49 @@ pub(crate) fn tokens(tokens: &[u64]) -> String {
     format!("[{}{}]", shown.join(" "), if tokens.len() > 4 { " ..." } else { "" })
 }
 
-/// Logs a page array whose zero entries were filled after the request was
-/// enqueued: the first 16, then every 4096th.
-pub(crate) fn late_pages(array: usize, enqueued: &[u64], now: &[u64]) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static LATE: AtomicU64 = AtomicU64::new(0);
-    let n = LATE.fetch_add(1, Ordering::Relaxed);
+fn log_page_change(
+    counter: &std::sync::atomic::AtomicU64,
+    array: usize,
+    description: &str,
+    enqueued: &[u64],
+    now: &[u64],
+) {
+    let n = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if n >= 16 && !n.is_multiple_of(4096) {
         return;
     }
     crate::queue::debug(&format!(
-        "TuxBox xcrdapi: page array #{} at {array:#x} was filled after its request was enqueued: {} then, {} when it ran",
+        "TuxBox xcrdapi: page array #{} at {array:#x} {description}: {} then, {} when it ran",
         n + 1,
         tokens(enqueued),
         tokens(now)
     ));
+}
+
+/// Logs a page array whose zero entries were filled after the request was
+/// enqueued: the first 16, then every 4096th.
+pub(crate) fn late_pages(array: usize, enqueued: &[u64], now: &[u64]) {
+    static LATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    log_page_change(
+        &LATE,
+        array,
+        "was filled after its request was enqueued",
+        enqueued,
+        now,
+    );
+}
+
+/// Logs a page array whose non-zero entries changed after the request was
+/// enqueued: the first 16, then every 4096th.
+pub(crate) fn replaced_pages(array: usize, enqueued: &[u64], now: &[u64]) {
+    static REPLACED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    log_page_change(
+        &REPLACED,
+        array,
+        "replaced non-zero tokens after its request was enqueued",
+        enqueued,
+        now,
+    );
 }
 
 /// Logs the totals now, as a queue closes.
