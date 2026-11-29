@@ -138,12 +138,29 @@ pub(super) fn root_view_window(address: u64, allocation: u64, end: u64, committe
     (start <= address && address < start + span).then_some((start, span))
 }
 
+/// A buffer whose `GetGPUVirtualAddress` value is `address`. That value is a
+/// host GPU address, not title memory: widening it to the root-view window
+/// imports whatever committed range the number falls in, and NVIDIA rejects
+/// the command list (`0x80070057`) when that import is not a buffer.
+fn recorded_buffer(device: &Device, address: u64, flags: D3D12_RESOURCE_FLAGS)
+    -> Option<std::sync::Arc<TextureAddress>> {
+    device.state.texture_addresses.preceding_entries(address as usize, 8).into_iter().find(|entry| {
+        if entry.is_stale() || entry.buffer_heap.is_some() {
+            return false;
+        }
+        let host = unsafe { entry.native.GetDesc() };
+        host.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER
+            && host.Flags.0 & flags.0 == flags.0
+            && entry.offset(address) < host.Width
+    })
+}
+
 /// The host address of a root SRV or UAV at title address `address`, with up
 /// to `ROOT_VIEW_REACH` bytes behind it mapped (see `root_view_window`) in a
 /// buffer with `flags`. An address outside committed memory is resolved as
 /// before. A non-null address waits for a pending page mapping over that
 /// window before the query, so the span and any reused import are the mapping
-/// that has landed.
+/// that has landed. An address already reported for a buffer binds that buffer.
 pub(crate) unsafe fn root_view_address(device_ptr: *mut c_void, address: u64, flags: D3D12_RESOURCE_FLAGS)
     -> windows::core::Result<(Option<ID3D12Resource>, u64)> {
     use windows::Win32::Foundation::E_INVALIDARG;
@@ -154,6 +171,11 @@ pub(crate) unsafe fn root_view_address(device_ptr: *mut c_void, address: u64, fl
     if address != 0 {
         let start = address & !(ROOT_VIEW_REACH - 1);
         crate::commands::page_mapping::GPU_APERTURE.wait(start, 2 * ROOT_VIEW_REACH)?;
+    }
+    if let Some(entry) = recorded_buffer(device, address, flags) {
+        let host = unsafe { entry.native.GetGPUVirtualAddress() } + entry.offset(address);
+        device.state.command_imports.lock().unwrap_or_else(|e| e.into_inner()).keep(&entry);
+        return Ok((Some(entry.native.clone()), host));
     }
     let committed = |at: u64| {
         let mut region = MEMORY_BASIC_INFORMATION::default();
