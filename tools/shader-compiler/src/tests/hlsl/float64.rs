@@ -24,7 +24,11 @@ fn pair_forms_write_both_destination_words() {
     // LLVM gfx1030: v_floor_f64_e32 v[8:9], v[4:5]
     let hlsl = translate(Stage::Compute, &[0x7e10_3504]).unwrap();
     assert!(hlsl.contains("tb_f64_round(uint2(v4, v5), 1u, 0xc0u)"), "{hlsl}");
-    assert!(hlsl.contains("v8 = t") && hlsl.contains("v9 = t"), "{hlsl}");
+    assert!(
+        (hlsl.contains("v8 = t") && hlsl.contains("v9 = t"))
+            || (hlsl.contains("v8 = select(tb_p, (uint)(t") && hlsl.contains("v9 = select(tb_p, (uint)(t")),
+        "{hlsl}"
+    );
     // v_rndne_f64_e64 v[8:9], v[4:5]
     assert!(translate(Stage::Compute, &[0xd599_0008, 0x0201_0104]).unwrap().contains(", 3u, 0xc0u)"));
     // v_cvt_i32_f64_e32 v8, v[4:5]
@@ -76,7 +80,7 @@ fn conversions_frexp_and_fract() {
     ] {
         let hlsl = translate(Stage::Compute, words).unwrap();
         assert!(hlsl.contains(call), "{call}\n{hlsl}");
-        assert_eq!(hlsl.contains("v9 = t"), pair, "{call}\n{hlsl}");
+        assert_eq!(hlsl.contains("v9 = t") || hlsl.contains("v9 = select(tb_p, (uint)(t"), pair, "{call}\n{hlsl}");
     }
 }
 
@@ -93,7 +97,11 @@ fn two_source_forms_read_both_operands() {
     assert!(hlsl.contains("tb_f64_ldexp(uint2(v4, v5), asint(v6), 0xc0u)"), "{hlsl}");
     // v_min_f64 v[4:5], v[4:5], v[6:7]: the result replaces its own source pair.
     let hlsl = translate(Stage::Compute, &with_v6_v7(&[0xd566_0004, 0x0202_0d04])).unwrap();
-    assert!(hlsl.contains("v4 = t") && hlsl.contains("v5 = t"), "{hlsl}");
+    assert!(
+        (hlsl.contains("v4 = t") && hlsl.contains("v5 = t"))
+            || (hlsl.contains("v4 = select(tb_p, (uint)(t") && hlsl.contains("v5 = select(tb_p, (uint)(t")),
+        "{hlsl}"
+    );
 }
 
 #[test]

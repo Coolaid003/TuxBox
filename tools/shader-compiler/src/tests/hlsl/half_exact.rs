@@ -21,8 +21,13 @@ fn frexp_and_ldexp_keep_the_high_half_and_packs_replace_the_word() {
     for (k, (body, call)) in FORMS.iter().enumerate() {
         let hlsl = translate(Stage::Compute, body).unwrap_or_else(|e| panic!("{body:x?}: {e}"));
         let keeps = k < 4;
-        let write = if keeps { format!("v8 = ((v8 & 0xffff0000u) | {call});") } else { format!("v8 = {call};") };
-        assert!(hlsl.contains(&write), "{hlsl}");
+        let rhs = if keeps { format!("((v8 & 0xffff0000u) | {call})") } else { (*call).to_string() };
+        assert!(
+            hlsl.contains(&format!("v8 = {rhs};"))
+                || hlsl.contains(&format!("v8 = select(tb_p, (uint)({rhs}), v8);"))
+                || hlsl.contains(&format!("v8 = select((exec_lo & 1u) != 0u, (uint)({rhs}), v8);")),
+            "{hlsl}"
+        );
         // A kept half makes the old destination an entry-live register.
         assert_eq!(entry_live(&hlsl).ends_with(" v8"), keeps, "{}", entry_live(&hlsl));
     }

@@ -470,7 +470,9 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn, is_ps: bool, br
         // every lane shares. Each copy comes back here and is expanded for its lanes.
         return em.emit_insn_body(idx, ins, is_ps, br);
     }
-    em.line(&format!("// {:#06x} {m}", ins.offset));
+    if em.emit_isa_comments {
+        em.line(&format!("// {:#06x} {m}", ins.offset));
+    }
     em.cur_idx = idx;
     if !matches!(m, "v_readfirstlane_b32" | "v_readlane_b32") {
         for operand in ins.src.iter().chain(&ins.dst) {

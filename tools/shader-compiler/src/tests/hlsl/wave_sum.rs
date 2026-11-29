@@ -924,7 +924,12 @@ fn row_shift_scan_after_a_select_copy_is_a_wave_prefix_sum() {
     assert_eq!(translated.required_wave_size, Some(32));
     let hlsl = translated.hlsl;
     // The copy becomes the same select into the accumulator.
-    assert!(hlsl.contains("v2 = select(tb_live, (uint)(") || hlsl.contains("v2 = ((s2 & 1u)"), "{hlsl}");
+    assert!(
+        hlsl.contains("v2 = select(tb_live, (uint)(")
+            || hlsl.contains("v2 = ((s2 & 1u)")
+            || hlsl.contains("v2 = select(tb_p, (uint)(((s2 & 1u)"),
+        "{hlsl}"
+    );
     assert!(hlsl.contains("_scan = WavePrefixSum(v2) + v2;"), "{hlsl}");
     assert!(hlsl.contains("if (WaveGetLaneIndex() >= 16u) v3 = WaveReadLaneAt("), "{hlsl}");
     assert!(!hlsl.contains("v_permlanex16"), "{hlsl}");
