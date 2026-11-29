@@ -2,6 +2,7 @@ use super::*;
 
 #[path = "format_stats.rs"]
 mod format_stats;
+mod conformance;
 
 #[test]
 fn decodes_fetch_call_registers_and_gfx1013_multiply_add() {
