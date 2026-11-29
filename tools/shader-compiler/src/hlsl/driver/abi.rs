@@ -95,6 +95,29 @@ pub(in crate::hlsl) fn scc_from_mask(code: &[Insn], at: usize) -> bool {
                     | "s_cmov_b64"
             )
         {
+            let uses_mask_reg =
+                op.src.iter().any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi | Opnd::VccLo | Opnd::VccHi));
+            if !uses_mask_reg
+                && matches!(
+                    m,
+                    "s_add_u32"
+                        | "s_add_i32"
+                        | "s_addc_u32"
+                        | "s_addk_i32"
+                        | "s_sub_u32"
+                        | "s_sub_i32"
+                        | "s_subb_u32"
+                        | "s_min_u32"
+                        | "s_min_i32"
+                        | "s_max_u32"
+                        | "s_max_i32"
+                        | "s_abs_i32"
+                        | "s_bcnt1_i32_b64"
+                        | "s_bcnt1_i32_b32"
+                )
+            {
+                return false;
+            }
             return true;
         }
         // Another path may arrive here with its own SCC.
@@ -198,3 +221,7 @@ pub(in crate::hlsl) fn compute_heap_base(ex: &ShaderExtract) -> Option<u8> {
     }
     u8::try_from(loc & 0xff).ok()
 }
+
+#[cfg(test)]
+#[path = "../../tests/hlsl/abi.rs"]
+mod tests;
