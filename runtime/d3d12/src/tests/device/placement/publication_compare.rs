@@ -2,7 +2,7 @@
 //! holds it, is left alone. Every other publication stores the GPU's texels.
 use super::super::*;
 use super::{Pages, hardware_device};
-use crate::device::heap::backing::{Exports, TEST_EXPORTS};
+use crate::device::heap::backing::{Exports, NATIVE_WRITES, TEST_EXPORTS};
 use crate::device::placement::publication::QueueAccess;
 use crate::device::placement::upload::Transfer;
 use crate::device::placement::{Images, tracking};
@@ -358,4 +358,75 @@ fn the_fence_follows_skipped_and_stored_publications_in_order() {
         assert_eq!(rig.title(&texture)[at..at + 8], expected[..], "publication {tick}");
         assert_eq!(failed.load(std::sync::atomic::Ordering::Acquire), 0);
     }
+}
+
+/// A publication into plain XMem pages takes no native write, however many
+/// runs its holes make. A page that is not plain keeps it.
+#[test]
+fn plain_xmem_pages_take_a_store() {
+    for desc in [whole(), holed(), volume()] {
+        let mut expected = Vec::new();
+        for xmem in [false, true] {
+            let Some(mut rig) = Rig::new(xmem) else { return };
+            let texture = rig.texture(&desc);
+            rig.title_writes(&texture, 12);
+            rig.upload(&texture);
+            rig.title(&texture).fill(0);
+            NATIVE_WRITES.set(0);
+            assert_eq!(rig.publish(&texture, true), 1);
+            assert_eq!(NATIVE_WRITES.get(), 0);
+            if expected.is_empty() {
+                expected = rig.title(&texture).to_vec();
+            }
+            assert_eq!(rig.title(&texture), &expected[..], "a store places the bytes as the plain path does");
+        }
+        let Some(mut rig) = Rig::new(true) else { return };
+        let texture = rig.texture(&desc);
+        rig.title_writes(&texture, 12);
+        rig.upload(&texture);
+        rig.title(&texture).fill(0);
+        // Executable, so not plain: the second page of the texture.
+        let mut old = PAGE_PROTECTION_FLAGS::default();
+        let page = (rig.base + 4096) as *const core::ffi::c_void;
+        unsafe { VirtualProtect(page, 4096, PAGE_EXECUTE_READWRITE, &mut old).unwrap() };
+        NATIVE_WRITES.set(0);
+        assert_eq!(rig.publish(&texture, true), 1);
+        assert!(NATIVE_WRITES.get() > 0);
+        assert_eq!(rig.title(&texture), &expected[..]);
+        unsafe { VirtualProtect(page, 4096, PAGE_READWRITE, &mut old).unwrap() };
+    }
+}
+
+/// XMem's watch on its own memory does not stop a store. The title's watch on
+/// a reservation that XMem committed a page in does.
+#[test]
+fn a_page_under_the_titles_own_watch_keeps_the_native_write() {
+    assert!(crate::survey::install_handler());
+    TEST_EXPORTS.set(Some(Exports::new(fake_acquire, fake_release)));
+    let watch = VIRTUAL_ALLOCATION_TYPE(0x0020_0000);
+    const SIZE: usize = 65536;
+    for (extra, reserved, native) in [
+        (VIRTUAL_ALLOCATION_TYPE(0), PAGE_READWRITE, false),
+        (watch, PAGE_READWRITE, false),
+        (VIRTUAL_ALLOCATION_TYPE(0), PAGE_NOACCESS, false),
+        (watch, PAGE_NOACCESS, true),
+    ] {
+        // SAFETY: a fresh allocation, committed and released here.
+        let base = unsafe {
+            let base = VirtualAlloc(None, SIZE, MEM_RESERVE | extra, reserved);
+            assert!(!base.is_null());
+            assert_eq!(VirtualAlloc(Some(base), SIZE, MEM_COMMIT, PAGE_READWRITE), base);
+            base
+        };
+        let address = base.addr();
+        let tiled: Vec<u8> = (0..SIZE).map(|i| (i % 251) as u8 + 1).collect();
+        let mut region = query_region(address).unwrap();
+        NATIVE_WRITES.set(0);
+        publish_mip(address, &tiled, None, &mut region, None, &mut Vec::new()).unwrap();
+        assert_eq!(NATIVE_WRITES.get() != 0, native, "watch {extra:?} in a reservation of {reserved:?}");
+        // SAFETY: committed above.
+        assert_eq!(unsafe { std::slice::from_raw_parts(base.cast::<u8>(), SIZE) }, &tiled[..]);
+        unsafe { VirtualFree(base, 0, MEM_RELEASE).unwrap() };
+    }
+    TEST_EXPORTS.set(None);
 }

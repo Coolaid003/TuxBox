@@ -407,14 +407,21 @@ fn publish_mip(
     }
     // Coalesce adjacent texels in physical address order. Never write row
     // padding, partial-tile holes or neighbouring mips.
+    let mut xmem = XmemPages::of(address, size);
+    let mut write = |range: Range<usize>| {
+        if xmem.as_mut().is_some_and(|pages| pages.write(address, tiled, range.clone())) {
+            return Ok(());
+        }
+        write_mapped(address, tiled, range, region)
+    };
     match valid {
-        None => write_mapped(address, tiled, 0..size, region)?,
+        None => write(0..size)?,
         Some((valid, element)) => {
             let elements = size.div_ceil(element);
             let mut first = next_bit(valid, 0, elements, true);
             while first < elements {
                 let end = next_bit(valid, first, elements, false);
-                write_mapped(address, tiled, first * element..end * element, region)?;
+                write(first * element..end * element)?;
                 first = next_bit(valid, end, elements, true);
             }
         }
@@ -503,6 +510,70 @@ fn stores_directly(info: &MEMORY_BASIC_INFORMATION) -> bool {
         && info.Protect == PAGE_READWRITE
         && super::guarded_copy::available()
         && !watched(info.BaseAddress)
+}
+
+/// `TUXBOX_PUBLICATION_STORE=0` keeps the native write for XMem's pages.
+fn store_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| super::residency::parse(std::env::var("TUXBOX_PUBLICATION_STORE").ok().as_deref()))
+}
+
+/// One mip's pages where XMem holds their bytes, resolved once for all of its
+/// runs. `None` when they are not all XMem's and mapped.
+///
+/// The native write is a request to Wine's server for every run, even in this
+/// process. A store needs none. The watch XMem keeps on its own private memory
+/// is not for the title to read, and the publication is already noted as a
+/// write (`Texture::note_written`), so a store it records as well costs a check
+/// at most. A page committed in a reservation of the title's own can carry the
+/// title's watch, which keeps the native write as in `stores_directly`, and so
+/// do pages that are not plain read-write data.
+struct XmemPages {
+    runs: GuestRuns,
+    /// The last host region queried.
+    host: Region,
+}
+
+impl XmemPages {
+    fn of(address: usize, size: usize) -> Option<Self> {
+        if size == 0 || !store_enabled() || !super::guarded_copy::available() {
+            return None;
+        }
+        let runs = backing::guest_runs(address as u64, size).ok()??;
+        Some(Self { runs, host: (0, MEMORY_BASIC_INFORMATION::default(), false) })
+    }
+
+    /// False when a piece could not be written; the caller then writes the
+    /// whole range as it did before.
+    fn write(&mut self, address: usize, bytes: &[u8], range: Range<usize>) -> bool {
+        let (runs, host) = (&self.runs, &mut self.host);
+        let visited = runs.visit((address + range.start) as u64, range.len(), |at, offset, length| {
+            let (mut at, mut piece) = (at as usize, &bytes[range.start + offset..][..length]);
+            while !piece.is_empty() {
+                let queried = &host.1;
+                if at >= host.0 || at < queried.BaseAddress.addr() {
+                    *host = query_region(at)?;
+                }
+                let (now, rest) = piece.split_at((host.0 - at).min(piece.len()));
+                let plain = host.2 || xmem_watched(&host.1);
+                // SAFETY: the run stays mapped while `runs` holds it, and a
+                // fault on a page the title protected meanwhile is reported.
+                if !(plain && unsafe { super::guarded_copy::copy(at as *mut u8, now) }) {
+                    backing::write_host_slice(at as u64, now)?;
+                }
+                (at, piece) = (at + now.len(), rest);
+            }
+            Ok::<_, windows::core::Error>(())
+        });
+        matches!(visited, Some(Ok(())))
+    }
+}
+
+/// Whether a watched region of plain data pages is memory XMem allocated, not a
+/// page it committed in a reservation of the title's. Titles reserve with no
+/// access, XMem with the protection it commits.
+fn xmem_watched(info: &MEMORY_BASIC_INFORMATION) -> bool {
+    info.State == MEM_COMMIT && info.Protect == PAGE_READWRITE && info.AllocationProtect != PAGE_NOACCESS
 }
 
 /// Whether the region records CPU writes for GetWriteWatch. The query fails on
