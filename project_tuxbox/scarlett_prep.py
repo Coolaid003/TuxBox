@@ -19,6 +19,7 @@ from .runtime_shaders import (
 from .shader_prep import SOURCE_CACHE
 from .shader_diagnostics import normalize_refusal
 from .shader_pack import count_programs, program_digest, seed_requests
+from .slow_shaders import optimise_slow_shaders
 from .scarlett_report import aggregate, refusal_bucket, failure_bucket, expected_at_preparation
 
 
@@ -205,6 +206,7 @@ def prepare_scarlett(executable, host):
         receipt = aggregate(totals, refusal_counts, failure_counts, request_counts)
         report_progress(None, "ProjectScarlett preparation aggregate: " +
                         json.dumps(receipt, sort_keys=True, separators=(",", ":")))
+        optimise_slow_shaders(sources, tools, cache, host.env, jobs, progress, persistent=persistent)
     if unsupported:
         unknown = refusal_counts['cached_reason_unavailable']
         expected = {bucket: count for bucket, count in refusal_counts.items()

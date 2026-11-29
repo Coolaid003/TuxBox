@@ -123,8 +123,45 @@ class DxilStore:
         """Whether this request's optimised compile has timed out before."""
         return (self.root / f"{request}.{target}.slow").is_file()
 
-    def mark_slow(self, request, target):
+    def mark_slow(self, request, target, limit=None):
+        """Record a timeout. `limit` is set when the program had longer than usual."""
+        marker = self.root / f"{request}.{target}.slow"
         try:
-            (self.root / f"{request}.{target}.slow").touch()
+            if limit is None:
+                marker.touch()
+            else:
+                _publish(marker, f"{limit:.0f}\n".encode("ascii"))
+        except OSError:
+            pass
+
+    def slow_requests(self, target):
+        """The requests whose optimised compile has timed out, now or before one succeeded."""
+        return {path.name.removesuffix(f".{target}.{kind}")
+                for kind in ("slow", "optimised") for path in self.root.glob(f"*.{target}.{kind}")}
+
+    def slow_limit(self, request, target):
+        """Seconds the last timed-out compile was given; 0 for the usual limit, None without one."""
+        try:
+            text = bounded_regular(self.root / f"{request}.{target}.slow", 32)
+        except (OSError, ValueError):
+            return None
+        return int(text) if text.strip().isdigit() else 0
+
+    def optimised(self, request, target):
+        """{DXIL digest: content key} of the long compiles of this request that succeeded."""
+        try:
+            lines = bounded_regular(self.root / f"{request}.{target}.optimised", 4096).decode("ascii").split("\n")
+        except (OSError, ValueError):
+            return {}
+        return dict(line.split(" ") for line in lines if re.fullmatch(r"[a-f0-9]{64} [a-f0-9]{64}", line))
+
+    def mark_optimised(self, request, target, checksum, content):
+        """Record a finished long compile, which clears the slow marker."""
+        # The newest few: each translator build can write different HLSL.
+        kept = {**{k: v for k, v in self.optimised(request, target).items() if k != checksum}, checksum: content}
+        lines = [" ".join(item) for item in list(kept.items())[-16:]]
+        try:
+            _publish(self.root / f"{request}.{target}.optimised", ("\n".join(lines) + "\n").encode("ascii"))
+            (self.root / f"{request}.{target}.slow").unlink(missing_ok=True)
         except OSError:
             pass

@@ -244,8 +244,14 @@ def validated_dxil(dxv, output, stage):
     return data
 
 
-def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage, *, persistent=None):
-    """Compile HLSL for the requested stage and return fully validated DXIL bytes."""
+def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage, *, persistent=None, optimise_for=None):
+    """Compile HLSL for the requested stage and return fully validated DXIL bytes.
+
+    `optimise_for` gives a cs_6_6 program that many seconds at its ordinary flags
+    and raises where it would otherwise settle for -O0 (see `slow_shaders`).
+    """
+    if optimise_for and target != "cs_6_6":
+        raise ValueError("only cs_6_6 programs are given a longer compile")
     entry = [] if target == "lib_6_3" else ["-E", "main"]
     unoptimised = [dxc, "-T", target, *entry, "-O0", "-Fo", output, hlsl]
 
@@ -293,7 +299,7 @@ def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage, *, persi
             output.unlink(missing_ok=True)
     # A dispatched program whose candidate failed, or a request that timed out
     # before, goes straight to -O0 rather than spending the cap again.
-    if dispatched or (store and store.is_slow(request, target)):
+    if dispatched or (store and not optimise_for and store.is_slow(request, target)):
         run_tool(unoptimised, timeout=o0_timeout(hlsl))
         return validated_dxil(dxv, output, stage)
     # See `COMPUTE_FLAGS`. -O0 remains the fallback: the largest programs still
@@ -303,12 +309,17 @@ def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage, *, persi
         # Output that fails with the experimental option is compiled without it.
         for extra in (faster, ()) if faster else ((),):
             try:
-                return optimised((*COMPUTE_FLAGS, *extra), COMPUTE_TIMEOUT)
+                return optimised((*COMPUTE_FLAGS, *extra), optimise_for or COMPUTE_TIMEOUT)
             except subprocess.TimeoutExpired:
+                if optimise_for:
+                    raise
                 if store:
                     store.mark_slow(request, target)
                 break
-            except ValueError:
+            except ValueError as error:
+                # A compiler that was killed says nothing about the program.
+                if optimise_for and (extra == () or getattr(error, "returncode", 0) < 0):
+                    raise
                 output.unlink(missing_ok=True)
         output.unlink(missing_ok=True)
         run_tool(unoptimised, timeout=o0_timeout(hlsl))
@@ -344,7 +355,7 @@ def stride_table_retry(xshader, cooked, flags, hlsl, profile):
     return match.group(1) if match else None
 
 
-def compile_request(source, key, tools, cache, session, *, remember=None, persistent=None):
+def compile_request(source, key, tools, cache, session, *, remember=None, persistent=None, optimise_for=None):
     linked = source.suffix == ".link"
     xshader, dxc, dxv = tools
     with TemporaryDirectory(dir=cache) as tmp:
@@ -493,7 +504,7 @@ def compile_request(source, key, tools, cache, session, *, remember=None, persis
                     data = reuse_content() if store else None
                     if data is None:
                         data = compile_dxil(dxc, dxv, target, hlsl, output, store, key, target_stage,
-                                            persistent=persistent)
+                                            persistent=persistent, optimise_for=optimise_for)
                         if store:
                             store.save(content, data)
             stamp = work / "sha256"
