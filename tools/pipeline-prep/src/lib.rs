@@ -1,4 +1,6 @@
 //! Warm Frosty's profiled compute shaders through the title's app-local provider.
+// Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 
 use std::ffi::{OsStr, c_void};
 use std::fs::{self, File, OpenOptions};
@@ -324,9 +326,9 @@ fn prepare(
             ..Default::default()
         };
         let start = Instant::now();
-        // SAFETY: the descriptor borrows initialized shader bytes for the call.
-        // Release its explicit COM reference on success and failure.
+        // The descriptor's explicit COM reference is released below on success and failure.
         let result = match &host {
+            // SAFETY: the descriptor borrows initialized shader bytes for the call.
             Some(host) => unsafe {
                 host.CreateComputePipelineState::<ID3D12PipelineState>(&descriptor)
             },

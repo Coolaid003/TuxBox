@@ -15,6 +15,8 @@
 //! without the DLL still passes. With it, every case runs through both
 //! implementations and the resulting `XG_RESOURCE_LAYOUT` bytes are compared.
 //! A mismatch exits 1 and names the first differing byte.
+// Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 
 use std::env;
 use std::ffi::c_void;
@@ -118,8 +120,10 @@ impl Ours {
     }
 }
 
-fn bytes_of<T>(value: &T) -> &[u8] {
-    unsafe { std::slice::from_raw_parts(value as *const T as *const u8, size_of::<T>()) }
+fn bytes_of(value: &Plane) -> &[u8] {
+    // SAFETY: `Plane` is `repr(C)` with explicit padding fields and an asserted size, so
+    // every one of its bytes is initialised; the slice borrows it for its lifetime.
+    unsafe { std::slice::from_raw_parts((value as *const Plane).cast::<u8>(), size_of::<Plane>()) }
 }
 
 const fn desc(format: u32, width: u64, height: u32, mips: u16, slices: u16) -> Desc {
@@ -278,6 +282,8 @@ fn run_depth(name: &str, desc: &Desc, compute2d: Compute2D, totals: &mut Totals)
         pitch: 0,
     };
     let mut theirs = [0u8; LAYOUT_BYTES];
+    // SAFETY: the console's calculator reads one `Texture2DDesc` and writes a layout, for
+    // which `theirs` has `LAYOUT_BYTES`, the layout's size.
     let status = unsafe { compute2d(&request, theirs.as_mut_ptr()) };
     let depth = match DepthStencil::compute(desc) {
         Ok(depth) => depth,
@@ -362,6 +368,7 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
             swizzle_mode: swizzle_mode(desc.layout),
             pitch: 0,
         };
+        // SAFETY: as for the 2D call, with a `Texture3DDesc`.
         unsafe { compute3d(&request, theirs.as_mut_ptr()) }
     } else {
         let request = Texture2DDesc {
@@ -379,6 +386,7 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
             swizzle_mode: swizzle_mode(desc.layout),
             pitch: 0,
         };
+        // SAFETY: as above.
         unsafe { compute2d(&request, theirs.as_mut_ptr()) }
     };
 
@@ -471,11 +479,14 @@ fn main() -> ExitCode {
     let path = dir.join("xg_xs.dll");
     let mut name = path.to_string_lossy().into_owned().into_bytes();
     name.push(0);
+    // SAFETY: `name` is NUL-terminated (pushed above). Loading runs the library's
+    // initialisation, which is the point: it's the console's own XG library.
     let module = unsafe { LoadLibraryA(name.as_ptr()) };
     if module.is_null() {
         println!(
             "skipped: cannot load {} (error {})",
             path.display(),
+            // SAFETY: reads this thread's last error; no arguments.
             unsafe { GetLastError() }
         );
         return ExitCode::SUCCESS;
