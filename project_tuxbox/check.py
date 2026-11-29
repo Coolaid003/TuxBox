@@ -43,6 +43,9 @@ def host_target():
     return next(line.removeprefix("host: ") for line in info.splitlines() if line.startswith("host: "))
 
 
+SYNTHETIC_DXC = "Synthetic shaders through the runtime's DXC flags"
+
+
 def code_steps(python, target):
     cargo = ["cargo", "test", "--locked", "--target", target]
     return [
@@ -51,6 +54,8 @@ def code_steps(python, target):
                                        "--manifest-path", "tools/shader-compiler/Cargo.toml",
                                        "--target-dir", "build/shader-compiler"]),
         ("Python tests", [python, "-m", "unittest", "discover", "-s", "tests", "-q"]),
+        # Lanes' console programs through the runtime's own DXC flags, on the fast path.
+        (SYNTHETIC_DXC, [python, "tools/check_runtime_dxc.py"]),
         ("Shader compiler tests", [*cargo, "--manifest-path", "tools/shader-compiler/Cargo.toml"]),
         ("DXBC tests", [*cargo, "-p", "tuxbox-dxbc", "--features", "native-bindings"]),
         ("XG layout tests", [*cargo, "-p", "tuxbox-xg-layout"]),
@@ -188,10 +193,13 @@ def run_checks(*, gpu=True, host_options=(), baseline=None, windows_dxc=None, ru
         if name.endswith("on the GPU") and build_failed:
             results.append((name, "skipped: a build failed", 0.0))
             continue
+        native = name in ("Python tests", SYNTHETIC_DXC)
+        if name == SYNTHETIC_DXC and not find_native_dxc():
+            results.append((name, "not run: no Linux DXC", 0.0))
+            continue
         report(f"== {name}")
         started = monotonic()
-        env = (native_test_environment(target, find_native_dxc()) if name == "Python tests"
-               else os.environ.copy())
+        env = native_test_environment(target, find_native_dxc()) if native else os.environ.copy()
         passed = run(command, cwd=ROOT, env=env).returncode == 0
         build_failed |= name == "Build" and not passed
         results.append((name, "passed" if passed else "FAILED", monotonic() - started))
