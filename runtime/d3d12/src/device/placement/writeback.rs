@@ -474,7 +474,7 @@ impl TitleRuns {
         });
         Ok(match runs {
             Ok(Some(runs)) => {
-                runs.mapped(address, size) && super::guest_read::digest_runs(runs, address, size) == Some(baseline)
+                runs.mapped(address, size) && super::guest_read::digest_runs(runs.map(), address, size) == Some(baseline)
             }
             Ok(None) => snapshot(address, size, guest)? && Digest::of(guest) == baseline,
             Err(()) => false,

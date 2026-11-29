@@ -31,6 +31,7 @@
 //! then uses the address itself, as it does without the exports. Any other
 //! failure fails the import.
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicU64;
 use windows::Win32::Foundation::{
     E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_ADDRESS,
     ERROR_MORE_DATA, ERROR_NOT_FOUND, ERROR_NOT_SUPPORTED, GetLastError,
@@ -61,6 +62,10 @@ type Classify = unsafe extern "system" fn(u64, u64, *mut [u64; CLASSIFY_KINDS]) 
 pub(in super::super) const CLASSIFY_KINDS: usize = 6;
 type SetInvalidationCallback =
     unsafe extern "system" fn(Option<unsafe extern "system" fn(u64, u64)>);
+type MappingStateFn = unsafe extern "system" fn() -> *const AtomicU64;
+
+/// Low 16 bits of `TuxBoxPhysicalMappingState` count active mapping mutations.
+pub(in super::super) const MAPPING_ACTIVE_MASK: u64 = 0xffff;
 
 #[derive(Clone, Copy)]
 pub(in super::super) struct Exports {
@@ -72,12 +77,13 @@ pub(in super::super) struct Exports {
     /// `TuxBoxAcquirePhysicalAccess`: runs under a hold that XMem does not
     /// take for a host import, for the provider's own short reads and writes.
     access: Option<AcquireRuns>,
+    mapping_state: Option<MappingStateFn>,
 }
 
 impl Exports {
     #[cfg(test)]
     pub(in super::super) fn new(acquire: Acquire, release: Release) -> Self {
-        Self { acquire, acquire_runs: None, release, is_backed: None, classify: None, access: None }
+        Self { acquire, acquire_runs: None, release, is_backed: None, classify: None, access: None, mapping_state: None }
     }
 
     /// With `TuxBoxAcquirePhysicalAccess` too.
@@ -86,9 +92,25 @@ impl Exports {
         Self { access: Some(access), ..Self::with_runs(acquire, acquire_runs, release) }
     }
 
+    /// With `TuxBoxAcquirePhysicalAccess` and `TuxBoxPhysicalMappingState`.
+    #[cfg(test)]
+    pub(in super::super) fn with_access_and_state(
+        acquire: Acquire,
+        acquire_runs: AcquireRuns,
+        access: AcquireRuns,
+        release: Release,
+        mapping_state: MappingStateFn,
+    ) -> Self {
+        Self {
+            access: Some(access),
+            mapping_state: Some(mapping_state),
+            ..Self::with_runs(acquire, acquire_runs, release)
+        }
+    }
+
     #[cfg(test)]
     pub(in super::super) fn with_runs(acquire: Acquire, acquire_runs: AcquireRuns, release: Release) -> Self {
-        Self { acquire, acquire_runs: Some(acquire_runs), release, is_backed: None, classify: None, access: None }
+        Self { acquire, acquire_runs: Some(acquire_runs), release, is_backed: None, classify: None, access: None, mapping_state: None }
     }
 }
 
@@ -122,6 +144,9 @@ fn lookup() -> Option<Exports> {
             classify,
             access: GetProcAddress(module, s!("TuxBoxAcquirePhysicalAccess")).map(
                 |symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, AcquireRuns>(symbol),
+            ),
+            mapping_state: GetProcAddress(module, s!("TuxBoxPhysicalMappingState")).map(
+                |symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, MappingStateFn>(symbol),
             ),
         })
     }
@@ -306,16 +331,33 @@ fn acquired_runs(base: u64, size: u64) -> Result<Option<(Vec<BackingRun>, Hold)>
     }
 }
 
-/// A guest range resolved once to the XMem host runs that hold its bytes. The
-/// runs stay mapped to the same memory while this lives.
-pub(in super::super) struct GuestRuns {
+/// Process-wide XMem physical mapping seqlock state, if exported.
+pub(in super::super) fn mapping_state() -> Option<&'static AtomicU64> {
+    let get = exports()?.mapping_state?;
+    // SAFETY: XMem exports a static atomic whose lifetime covers D3D12.
+    let ptr = unsafe { get() };
+    (!ptr.is_null()).then(|| unsafe { &*ptr })
+}
+
+/// Resolved host backing runs covering `start..end`.
+#[derive(Clone)]
+pub(in super::super) struct RunMap {
     start: u64,
     end: u64,
     runs: Vec<BackingRun>,
-    _hold: Hold,
 }
 
-impl GuestRuns {
+impl RunMap {
+    /// Identity host mapping covering `address..address + bytes` (for non-XMem ranges).
+    pub(in super::super) fn identity(address: u64, bytes: usize) -> Result<Self> {
+        let end = address.checked_add(bytes as u64).ok_or(E_INVALIDARG)?;
+        Ok(Self {
+            start: address,
+            end,
+            runs: vec![BackingRun { address, bytes: bytes as u64 }],
+        })
+    }
+
     /// Whether every page of `address..address + bytes`, which must lie in the
     /// resolved range, is mapped.
     pub(in super::super) fn mapped(&self, address: u64, bytes: usize) -> bool {
@@ -366,12 +408,43 @@ impl GuestRuns {
     }
 }
 
+/// A guest range resolved once to the XMem host runs that hold its bytes. The
+/// runs stay mapped to the same memory while this lives.
+pub(in super::super) struct GuestRuns {
+    map: RunMap,
+    _hold: Hold,
+}
+
+impl GuestRuns {
+    pub(in super::super) fn map(&self) -> &RunMap {
+        &self.map
+    }
+
+    /// Whether every page of `address..address + bytes`, which must lie in the
+    /// resolved range, is mapped.
+    pub(in super::super) fn mapped(&self, address: u64, bytes: usize) -> bool {
+        self.map.mapped(address, bytes)
+    }
+
+    /// Visits the host pieces of `address..address + bytes`, which must lie in
+    /// the resolved range, in guest order: `f(host, offset, len)`, with
+    /// `offset` relative to `address`. Stops at the first error.
+    pub(in super::super) fn visit<E>(
+        &self,
+        address: u64,
+        bytes: usize,
+        f: impl FnMut(u64, usize, usize) -> core::result::Result<(), E>,
+    ) -> Option<core::result::Result<(), E>> {
+        self.map.visit(address, bytes, f)
+    }
+}
+
 /// Resolve the 64 KiB pages around `address..address + bytes` with one XMem
 /// call. `Ok(None)` when they are not XMem's; an error when XMem refuses them,
 /// for example because one of them is not mapped.
 pub(in super::super) fn guest_runs(address: u64, bytes: usize) -> Result<Option<GuestRuns>> {
     match guest_runs_mapped(address, bytes)? {
-        Some(runs) if runs.runs.iter().any(|run| run.address == 0) => Err(HRESULT::from_win32(ERROR_INVALID_ADDRESS.0).into()),
+        Some(runs) if runs.map.runs.iter().any(|run| run.address == 0) => Err(HRESULT::from_win32(ERROR_INVALID_ADDRESS.0).into()),
         runs => Ok(runs),
     }
 }
@@ -396,7 +469,7 @@ pub(in super::super) fn guest_runs_mapped(address: u64, bytes: usize) -> Result<
         },
         None => acquired_runs(start, end - start)?,
     };
-    Ok(runs.map(|(runs, hold)| GuestRuns { start, end, runs, _hold: hold }))
+    Ok(runs.map(|(runs, hold)| GuestRuns { map: RunMap { start, end, runs }, _hold: hold }))
 }
 
 fn visit_xmem_runs(

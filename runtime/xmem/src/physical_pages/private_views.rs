@@ -52,6 +52,7 @@ unsafe extern "system" fn secondary_alias_veh(info: *mut EXCEPTION_POINTERS) -> 
         if !pool.secondary_aliases.contains(&fault_page) {
             return 0;
         }
+        let _mutation = super::backing::MappingMutationGuard::enter();
         pool.promote_faulting_alias(fault_page)
     };
     match result {

@@ -165,6 +165,13 @@ fn same_mips(a: &[Mip], b: &[Mip]) -> bool {
     })
 }
 
+#[derive(Clone)]
+pub(super) struct CachedRuns {
+    pub(super) map: super::heap::backing::RunMap,
+    pub(super) not_xmem: bool,
+    pub(super) mapping_state: u64,
+}
+
 #[derive(Default)]
 struct Contents {
     // Each mip's guest bytes as last uploaded or published. `None` until then,
@@ -176,6 +183,8 @@ struct Contents {
     /// Reading this texture where it lies faulted, so it is read the old way
     /// until a read of every mip succeeds.
     faulted: bool,
+    /// Cached host runs valid while XMem's watch or mapping seqlock holds.
+    cached: Option<CachedRuns>,
 }
 
 /// What orders a texture's uploads against the queues that read it. Kept
@@ -195,7 +204,10 @@ struct Alias {
 }
 
 #[derive(Default)]
-struct Images(Mutex<BTreeMap<u64, Vec<Alias>>>);
+struct Images {
+    map: Mutex<BTreeMap<u64, Vec<Alias>>>,
+    generation: AtomicU64,
+}
 
 pub(crate) struct Texture {
     pub(super) native: ID3D12Resource,
@@ -222,6 +234,10 @@ pub(crate) struct Texture {
     noted: AtomicBool,
     /// `gpu_writes`' counter when the last check began.
     gpu_seen: AtomicU64,
+    /// Lock-free hints that `contents.cached` holds a reusable `RunMap`.
+    cached_xmem: AtomicBool,
+    cached_not_xmem: AtomicBool,
+    cached_not_xmem_state: AtomicU64,
 }
 
 impl Drop for Texture {
@@ -230,10 +246,15 @@ impl Drop for Texture {
         let Some(images) = self.images.upgrade() else {
             return;
         };
-        if let Entry::Occupied(mut entry) = lock(&images.0).entry(self.address) {
+        let mut map = lock(&images.map);
+        if let Entry::Occupied(mut entry) = map.entry(self.address) {
+            let before = entry.get().len();
             entry
                 .get_mut()
                 .retain(|alias| alias.texture.strong_count() != 0);
+            if entry.get().len() != before {
+                images.generation.fetch_add(1, Ordering::Release);
+            }
             if entry.get().is_empty() {
                 entry.remove();
             }
@@ -505,6 +526,9 @@ impl Texture {
             watch: OnceLock::new(),
             noted: AtomicBool::new(true),
             gpu_seen: AtomicU64::new(0),
+            cached_xmem: AtomicBool::new(false),
+            cached_not_xmem: AtomicBool::new(false),
+            cached_not_xmem_state: AtomicU64::new(0),
         }
     }
 }
@@ -580,7 +604,7 @@ impl PlacementMemory {
     fn flush(&self) -> Result<()> {
         let arrival = tracking::arrival_of_flush();
         let mut seen = std::collections::HashSet::new();
-        let textures: Vec<_> = lock(&self.images.0)
+        let textures: Vec<_> = lock(&self.images.map)
             .values()
             .flatten()
             .filter_map(|alias| alias.texture.upgrade())
@@ -642,7 +666,7 @@ impl Placements {
     /// Placed image whose guest range contains `[address, address + bytes)`.
     pub(super) fn covering(&self, address: u64, bytes: u64) -> Option<Arc<Texture>> {
         let end = address.checked_add(bytes)?;
-        let images = lock(&self.memory.images.0);
+        let images = lock(&self.memory.images.map);
         let (_, aliases) = images.range(..=address).next_back()?;
         aliases.iter().filter_map(|alias| alias.texture.upgrade()).filter(|texture| {
             texture.address <= address && end <= texture.address.saturating_add(texture.size)
@@ -668,7 +692,7 @@ impl Placements {
                 return Err(E_NOTIMPL.into());
             }
         }
-        let mut images = lock(&self.memory.images.0);
+        let mut images = lock(&self.memory.images.map);
         // An optimized clear value is a creation hint. Reopening a placed
         // texture with another hint must preserve its GPU and CPU contents.
         if let Some(texture) = Self::find_texture(&images, address, desc) {
@@ -718,6 +742,7 @@ impl Placements {
             desc: *desc,
             texture: Arc::downgrade(&texture),
         });
+        self.memory.images.generation.fetch_add(1, Ordering::Release);
         Ok(texture)
     }
 }

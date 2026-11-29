@@ -857,3 +857,47 @@ fn chunked_private_span_shares_allocation_and_scans_across_uncommitted_gap() {
     assert_eq!(unsafe { free(3, tokens.as_ptr()) }, 1);
     assert_ne!(unsafe { VirtualFree(aperture, 0, MEM_RELEASE) }, 0);
 }
+
+#[test]
+fn unmonitored_bit_marks_ranges_outside_xmem_monitoring() {
+    use super::{UNMONITORED, UNTRACKED};
+    let _serial = crate::physical_pages::backing_mode(true);
+    let pages = Pages::new(1);
+    let section_watch = Watch::new(pages.address(), PAGE as u64);
+    assert_eq!(section_watch.rearm(), REASON_SECTION);
+    assert_eq!(section_watch.cell(), UNTRACKED, "section page is monitored by watch");
+
+    let plain = unsafe { VirtualAlloc(ptr::null(), PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+    assert!(!plain.is_null());
+    let foreign_watch = Watch::new(plain as u64, PAGE as u64);
+    assert_eq!(foreign_watch.rearm(), REASON_UNMAPPED);
+    assert_eq!(
+        foreign_watch.cell() & (UNTRACKED | UNMONITORED),
+        UNTRACKED | UNMONITORED,
+        "foreign unmapped page sets UNMONITORED"
+    );
+
+    drop((section_watch, foreign_watch));
+    assert_ne!(unsafe { VirtualFree(plain, 0, MEM_RELEASE) }, 0);
+    pages.free(true);
+}
+
+#[test]
+fn multi_page_own_allocation_rearms_detects_first_and_last_and_unmaps_on_free() {
+    let _serial = crate::physical_pages::backing_mode(true);
+    let base = unsafe { virtual_alloc(ptr::null_mut(), 4 * PAGE, 0x2000_3000, 0x283, 0x2404) }.cast::<u8>();
+    assert!(!base.is_null());
+    let watch = Watch::new(base as u64, (4 * PAGE) as u64);
+    assert_eq!(watch.rearm(), 0, "multi-page own allocation should rearm via coalesced span");
+    assert!(!watch.check());
+    unsafe { base.write_volatile(0x11) };
+    assert!(watch.check(), "write to first page detected");
+    assert!(!watch.check());
+    unsafe { base.add(3 * PAGE + 17).write_volatile(0x22) };
+    assert!(watch.check(), "write to last page detected");
+    assert!(!watch.check());
+    assert_ne!(unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) }, 0);
+    assert!(watch.check());
+    assert_eq!(watch.rearm(), REASON_UNMAPPED);
+    drop(watch);
+}

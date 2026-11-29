@@ -2,7 +2,7 @@
 use super::{PAGE, Pool, shared_pages};
 use core::ptr;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
@@ -78,6 +78,7 @@ impl PrivateArena {
 impl Drop for PrivateArena {
     fn drop(&mut self) {
         if self.base != 0 {
+            let _mutation = MappingMutationGuard::enter();
             // SAFETY: `self.base` was committed via `VirtualAlloc(MEM_RESERVE | MEM_COMMIT)` above.
             let _ = unsafe { VirtualFree(self.base as _, 0, MEM_RELEASE) };
         }
@@ -140,6 +141,34 @@ fn failure(code: u32) -> i32 {
 pub(super) type BackingInvalidationCallback = unsafe extern "system" fn(u64, u64);
 
 static BACKING_INVALIDATION_CB: AtomicUsize = AtomicUsize::new(0);
+
+/// Packed mapping-mutation seqlock: low 16 bits count active mutations, upper
+/// 48 bits count half-transitions (incremented on both entry and exit).
+static MAPPING_STATE: AtomicU64 = AtomicU64::new(0);
+const MAPPING_GEN_STEP: u64 = 1 << 16;
+
+/// Marks a mapping or backing-lifetime mutation in flight for lock-free readers.
+pub(super) struct MappingMutationGuard;
+
+impl MappingMutationGuard {
+    pub(super) fn enter() -> Self {
+        MAPPING_STATE.fetch_add(MAPPING_GEN_STEP | 1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for MappingMutationGuard {
+    fn drop(&mut self) {
+        // Active count is >= 1, so adding `(1 << 16) - 1` bumps generation and decrements active count.
+        MAPPING_STATE.fetch_add(MAPPING_GEN_STEP - 1, Ordering::SeqCst);
+    }
+}
+
+/// Address of the process-wide XMem physical mapping seqlock state atomic.
+#[unsafe(export_name = "TuxBoxPhysicalMappingState")]
+pub extern "system" fn physical_mapping_state() -> *const AtomicU64 {
+    &MAPPING_STATE
+}
 
 pub(super) fn notify_backing_invalidated(vas: &[usize]) {
     let raw = BACKING_INVALIDATION_CB.load(Ordering::Acquire);
@@ -258,6 +287,7 @@ impl Pool {
         }
 
         if !unbacked.is_empty() {
+            let _mutation = MappingMutationGuard::enter();
             let (arena, base_offset) = self.allocate_arena_slots(unbacked.len())?;
             for (slot, &token) in unbacked.iter().enumerate() {
                 let page = &self.pages[&token];
@@ -334,7 +364,8 @@ impl Pool {
     }
 
     fn trace_backing_stats(&self) {
-        if !trace_backing_enabled() {
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        if !trace_backing_enabled() || (CALLS.fetch_add(1, Ordering::Relaxed) & 255) != 0 {
             return;
         }
         static LAST_LOG: Mutex<Option<Instant>> = Mutex::new(None);
@@ -481,17 +512,23 @@ impl Pool {
                 }
             }
         }
+        let has_deferred = !self.deferred_unmaps.is_empty();
         let mut released_vas = Vec::new();
         for &va in &record.pinned_views {
             if let Some(count) = self.view_holds.get_mut(&va) {
                 *count -= 1;
                 if *count == 0 {
                     self.view_holds.remove(&va);
-                    released_vas.push(va);
+                    if has_deferred && self.deferred_unmaps.contains_key(&va) {
+                        released_vas.push(va);
+                    }
                 }
             }
         }
-        self.flush_deferred_unmaps(&released_vas);
+        if !released_vas.is_empty() {
+            let _mutation = MappingMutationGuard::enter();
+            self.flush_deferred_unmaps(&released_vas);
+        }
         self.trace_backing_stats();
         Some(record.arenas)
     }
