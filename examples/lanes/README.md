@@ -47,6 +47,7 @@ The game also imports Windows core API sets for services such as files, timing a
 | `copy-memory` | `CopyMemoryToMemoryX` copies from the source to the destination |
 | `direct-copy-wait` | A direct queue waits before or after a buffer copy. The copy before the wait can finish while a second copy waits for the compute producer’s label and payload. |
 | `shared-texture` | A queue waiting on a label reads a guest texture that the queue setting the label writes |
+| `shared-view` | Two views of one guest texture address share one image; texels written through one view read back unchanged through the other |
 | `indirect-dispatch` | `ExecuteIndirect` on its Series X\|S slot matches a direct dispatch |
 | `gpu-indirect-dispatch` | A compute shader writes indirect dispatch arguments for 0, 1 and 2 groups. Check all 24 output words, including untouched guards. |
 | `gpu-indirect-order` | A compute shader rewrites dispatch arguments, and a command count, 48 times in one list, with no CPU wait before each `ExecuteIndirect` that reads them. Six cases: a transition to the indirect argument state, a transition to a combined read state, or only a UAV barrier between the write and the read, each with and without a count buffer. Every round must read the values just written. |
