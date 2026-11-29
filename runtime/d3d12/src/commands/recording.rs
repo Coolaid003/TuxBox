@@ -763,7 +763,20 @@ impl Recording {
                 .sample_tables::<COMPUTE>(heap, &mut self.sampled_heaps)
                 .is_none()
         {
-            self.sample_heap();
+            // A program that indexes the heap can reach any view in it, but its
+            // image stores, when they all trace to table slots, write only the
+            // descriptors there. Treating the whole heap as written read back
+            // every writable texture in it after each batch: gigabytes of
+            // unchanged copies in ProjectScarlett.
+            match self.bindings.written_slots::<COMPUTE>(heap) {
+                Some(written) => {
+                    for range in written {
+                        descriptors::include_range(&mut self.sampled_heaps, range);
+                    }
+                    descriptors::include_range(&mut self.read_heaps, heap.cpu.clone());
+                }
+                None => self.sample_heap(),
+            }
         }
     }
 

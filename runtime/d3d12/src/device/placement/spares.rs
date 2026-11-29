@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 
 /// How long an unused spare is kept.
 pub(super) const RETAIN: Duration = Duration::from_secs(2);
-/// The most bytes kept in spares for one queue.
-pub(super) const RETAIN_BYTES: u64 = 1 << 30;
+/// The most bytes kept in spares for one queue. Idle readback buffers sit in
+/// system memory beside the in-flight ones (`flight`); ProjectScarlett's
+/// queues kept gigabytes of them at the loading screen.
+pub(super) const RETAIN_BYTES: u64 = 256 << 20;
 /// Sizes are rounded up to an eighth of their power of two so that
 /// publications of similar size share spares.
 pub(super) fn rounded(size: u64) -> Option<u64> {

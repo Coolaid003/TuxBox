@@ -6,24 +6,24 @@ const MIB: u64 = 1 << 20;
 fn a_returned_spare_serves_the_next_publication_of_its_size() {
     let spares = Spares::default();
     let now = Instant::now();
-    assert!(spares.take(925 * MIB, now).is_none());
-    spares.put("large", rounded(925 * MIB).unwrap(), now);
-    let (item, size) = spares.take(900 * MIB, now).unwrap();
-    assert_eq!((item, size), ("large", 1024 * MIB));
-    assert!(spares.take(900 * MIB, now).is_none(), "a spare serves one publication at a time");
+    assert!(spares.take(225 * MIB, now).is_none());
+    spares.put("large", rounded(225 * MIB).unwrap(), now);
+    let (item, size) = spares.take(200 * MIB, now).unwrap();
+    assert_eq!((item, size), ("large", 256 * MIB));
+    assert!(spares.take(200 * MIB, now).is_none(), "a spare serves one publication at a time");
 }
 
 #[test]
 fn the_smallest_fitting_spare_is_taken_and_a_small_publication_leaves_a_large_one() {
     let spares = Spares::default();
     let now = Instant::now();
-    for size in [512 * MIB, MIB, 2 * MIB] {
+    for size in [128 * MIB, MIB, 2 * MIB] {
         spares.put(size, size, now);
     }
     assert_eq!(spares.take(MIB + 1, now).map(|(item, _)| item), Some(2 * MIB));
     assert_eq!(spares.take(MIB / 2, now).map(|(item, _)| item), Some(MIB));
     assert!(spares.take(MIB / 2, now).is_none());
-    assert_eq!(spares.sizes(), [512 * MIB]);
+    assert_eq!(spares.sizes(), [128 * MIB]);
 }
 
 #[test]

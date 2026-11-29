@@ -291,6 +291,26 @@ impl Bindings {
         }).collect()
     }
 
+    /// The heap ranges of the table slots the bound pipeline writes images
+    /// through: none for console code with no image store, the bound tables'
+    /// descriptors at its slots otherwise (`image_writes::table_image_writes`).
+    /// `None` when that is not known or a slot's table is not bound in `heap`;
+    /// the pipeline may then write any texture it reaches.
+    pub(super) fn written_slots<const COMPUTE: bool>(
+        &self, heap: &super::descriptors::ResourceHeap,
+    ) -> Option<Vec<std::ops::Range<usize>>> {
+        let Some(Pipeline::Regular(.., Some(slots), _)) = &self.pipeline else { return None };
+        slots.iter().map(|&(parameter, slot)| {
+            let base = if COMPUTE {
+                let Argument::Table(base) = self.compute_args.get(&parameter)? else { return None };
+                base
+            } else {
+                self.graphics_tables.get(&parameter)?
+            };
+            heap.table(base.native.ptr, &(slot..slot + 1))
+        }).collect()
+    }
+
     pub(super) fn with_reflected_table<const COMPUTE: bool>(
         &self, table: &ComputeTable, guest: &super::List, list: &ID3D12GraphicsCommandList,
         arena: Option<&Arc<crate::device::descriptor_paging::Arena>>,
