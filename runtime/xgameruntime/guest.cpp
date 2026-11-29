@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -73,6 +74,96 @@ int main(int argc, char** argv) {
     void* same{};
     CHECK(SUCCEEDED(method<ComQuery>(obj, 0)(obj, &threading, &same)) && same == obj);
     method<Ref>(same, 2)(same);
+
+    // Package identity and mounts. A title reads its identity, mounts it and
+    // resolves the path through the handle, which is the only way to find where
+    // installed content lives. A queue the runtime does not know completes at
+    // once, so this needs no task queue of its own.
+    static const GUID users_class{0x01acd177, 0x91f9, 0x4763, {0xa3, 0x8e, 0xcc, 0xbb, 0x55, 0xce, 0x32, 0xe0}};
+    static const GUID package_class{0xaf406016, 0xe850, 0x4aa8, {0xa8, 0x8d, 0x2f, 0x3d, 0xcb, 0x9d, 0xac, 0x7e}};
+    static const GUID storage_class{0xf4faf4d4, 0x2d04, 0x4fce, {0xb3, 0xe0, 0x47, 0x4a, 0x71, 0x3a, 0x3e, 0x84}};
+    static const GUID save_class{0x704c3f58, 0xe629, 0x4cc2, {0xb1, 0x97, 0x30, 0x51, 0x1b, 0x99, 0x6f, 0xe2}};
+    struct Block { void* queue; void* context; void(WINAPI* callback)(void*); size_t internal[6]; };
+    void *users{}, *package{}, *storage{}, *save{};
+    CHECK(SUCCEEDED(QueryApiImpl(&users_class, &users_class, &users)) && users);
+    CHECK(SUCCEEDED(QueryApiImpl(&package_class, &package_class, &package)) && package);
+    CHECK(SUCCEEDED(QueryApiImpl(&storage_class, &storage_class, &storage)) && storage);
+    CHECK(SUCCEEDED(QueryApiImpl(&save_class, &save_class, &save)) && save);
+
+    using AddAsync = HRESULT(WINAPI*)(void*, UINT, void*);
+    using AddResult = HRESULT(WINAPI*)(void*, void*, void**);
+    using ResultSize = HRESULT(WINAPI*)(void*, void*, size_t*);
+    using Identifier = HRESULT(WINAPI*)(void*, size_t, char*);
+    using IsPackaged = bool(WINAPI*)(void*);
+    using MountAsync = HRESULT(WINAPI*)(void*, const char*, void*);
+    using MountResult = HRESULT(WINAPI*)(void*, void*, void**);
+    using MountForPackage = HRESULT(WINAPI*)(void*, const char*, void**);
+    using PathSize = HRESULT(WINAPI*)(void*, void*, size_t*);
+    using Path = HRESULT(WINAPI*)(void*, void*, size_t, char*);
+    using CloseMount = void(WINAPI*)(void*, void*);
+    using FolderAsync = HRESULT(WINAPI*)(void*, void*, const char*, void*);
+    using FolderResult = HRESULT(WINAPI*)(void*, void*, size_t, char*);
+    using FilesQuota = HRESULT(WINAPI*)(void*, void*, const char*, std::int64_t*);
+
+    Block block{};
+    block.queue = reinterpret_cast<void*>(1);
+    CHECK(SUCCEEDED(method<AddAsync>(users, 7)(users, 0, &block)));
+    void* user{};
+    CHECK(SUCCEEDED(method<AddResult>(users, 8)(users, &block, &user)) && user);
+
+    char identity[33] = {};
+    CHECK(SUCCEEDED(method<Identifier>(package, 3)(package, sizeof(identity), identity)) && identity[0]);
+    char packaged_variable[4] = {};
+    const bool packaged = GetEnvironmentVariableA("TUXBOX_PACKAGED", packaged_variable, sizeof(packaged_variable)) == 1
+                          && packaged_variable[0] == '1';
+    CHECK(method<IsPackaged>(package, 4)(package) == packaged);
+
+    void* mount{};
+    block = Block{};
+    block.queue = reinterpret_cast<void*>(1);
+    CHECK(SUCCEEDED(method<MountAsync>(package, 37)(package, identity, &block)));
+    const HRESULT mounted = method<MountResult>(package, 38)(package, &block, &mount);
+    size_t path_size = 0;
+    if (packaged) {
+        CHECK(SUCCEEDED(mounted) && mount);
+        CHECK(SUCCEEDED(method<PathSize>(package, 24)(package, mount, &path_size)) && path_size == 4);
+        char path[4] = {};
+        CHECK(SUCCEEDED(method<Path>(package, 25)(package, mount, path_size, path)) && std::strcmp(path, "G:\\") == 0);
+        method<CloseMount>(package, 26)(package, mount);
+        CHECK(FAILED(method<PathSize>(package, 24)(package, mount, &path_size)));
+    } else {
+        CHECK(mounted == HRESULT_FROM_WIN32(ERROR_NOT_FOUND) && !mount);
+    }
+
+    // Persistent local storage mounts through the same handle table, so the
+    // handle the storage class produced resolves with the package class's path.
+    void* storage_mount{};
+    CHECK(SUCCEEDED(method<MountForPackage>(storage, 8)(storage, identity, &storage_mount)) && storage_mount);
+    char storage_path[512] = {};
+    CHECK(SUCCEEDED(method<PathSize>(package, 24)(package, storage_mount, &path_size)));
+    CHECK(path_size > 2 && path_size <= sizeof(storage_path));
+    CHECK(SUCCEEDED(method<Path>(package, 25)(package, storage_mount, path_size, storage_path)));
+    CHECK(storage_path[path_size - 1] == 0 && storage_path[path_size - 2] == '\\');
+    method<CloseMount>(package, 26)(package, storage_mount);
+    CHECK(FAILED(method<PathSize>(package, 24)(package, storage_mount, &path_size)));
+
+    // The folder API hands out a save directory and counts the shared quota.
+    const char* configuration = "00000000-0000-0000-0000-000000000000";
+    block = Block{};
+    block.queue = reinterpret_cast<void*>(1);
+    CHECK(SUCCEEDED(method<FolderAsync>(save, 30)(save, user, configuration, &block)));
+    size_t folder_size = 0;
+    CHECK(SUCCEEDED(method<ResultSize>(obj, 4)(obj, &block, &folder_size)) && folder_size > 2);
+    char folder[512] = {};
+    CHECK(folder_size <= sizeof(folder));
+    // The save APIs report a short buffer with their own code, not the Win32 one.
+    constexpr HRESULT short_buffer = static_cast<HRESULT>(0x80830007);
+    CHECK(method<FolderResult>(save, 31)(save, &block, folder_size - 1, folder) == short_buffer);
+    CHECK(SUCCEEDED(method<FolderResult>(save, 31)(save, &block, folder_size, folder)));
+    CHECK(folder[folder_size - 1] == 0 && folder[folder_size - 2] == '\\');
+    std::int64_t quota = 0;
+    CHECK(SUCCEEDED(method<FilesQuota>(save, 32)(save, user, configuration, &quota)));
+    CHECK(quota > 0 && quota <= (256LL << 20));
 
     const auto create = method<Create>(obj,12);
     const auto close = method<Close>(obj,17);

@@ -1,13 +1,14 @@
 //! Offline platform services for a single local console user.
 //!
-//! Slot numbers follow the GDK header order observed in the title's wrappers
-//! (see evidence/matrix-awakens/runtime-wrappers.csv and the runtime probe).
+//! Slot numbers come from the interfaces the console wrappers ask for, not from
+//! the header order: undocumented methods sit between the documented ones (see
+//! evidence/matrix-awakens/runtime-wrappers.csv and the runtime probe).
 //! Only behaviour a title can observe offline is modelled: one signed-in adult
 //! user with every privilege, a fully installed package, a local storage
 //! folder, no network connectivity and an SDR display.
 use super::{INVALID, OK, Object, POINTER, queue};
 use std::collections::HashMap;
-use std::ffi::c_void;
+use std::ffi::{CString, c_void};
 use std::sync::{LazyLock, Mutex};
 
 const E_PENDING: i32 = 0x8000000Au32 as i32;
@@ -16,6 +17,10 @@ const INSUFFICIENT_BUFFER: i32 = 0x8007007au32 as i32;
 const USER_ID: u64 = 0x0009_0000_0000_1001;
 const LOCAL_ID: u64 = 1;
 
+/// Serializes the tests that set the process environment.
+#[cfg(test)]
+pub(super) static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
+
 /// The single local user. A user handle is the address of this value.
 #[repr(C)]
 struct User {
@@ -23,11 +28,11 @@ struct User {
 }
 static USER: User = User { magic: 0x5458_4255_5345_5221 };
 
-fn user_handle() -> *mut c_void {
+pub(super) fn user_handle() -> *mut c_void {
     core::ptr::from_ref(&USER).cast_mut().cast()
 }
 
-fn is_user(handle: *mut c_void) -> bool {
+pub(super) fn is_user(handle: *mut c_void) -> bool {
     handle == user_handle()
 }
 
@@ -40,6 +45,7 @@ pub(super) enum Payload {
     Empty,
     User,
     SaveProvider,
+    Mount,
 }
 
 struct Operation {
@@ -341,8 +347,14 @@ pub(super) unsafe extern "system" fn package_identifier(_: &Object, size: usize,
 }
 /// XPackageIsPackagedProcess.
 pub(super) extern "system" fn package_is_packaged(_: &Object) -> bool {
-    super::report(format_args!("called package_is_packaged"));
-    // TUXBOX_PACKAGED=1 reports a packaged process (bisecting the packaged path).
+    super::report(format_args!("called package_is_packaged: {}", packaged_process()));
+    packaged_process()
+}
+/// Whether this process has an installation identity, which is what
+/// XPackageIsPackagedProcess reports. The launcher sets TUXBOX_PACKAGED for a
+/// launch whose executable resolves inside a package root, and a value set by
+/// hand wins, so a title can also be run down the loose-file path on purpose.
+fn packaged_process() -> bool {
     std::env::var_os("TUXBOX_PACKAGED").is_some_and(|v| v == "1")
 }
 // Installation monitors report a complete, launchable package. Their
@@ -446,6 +458,110 @@ pub(super) extern "system" fn package_enumerate(
     OK
 }
 
+// ---------------------------------------------------------------------------
+// Mounts. XPackageGetMountPath*, XPackageCloseMountHandle, the asynchronous
+// package mount and the persistent local storage mount all share one handle
+// table. A handle is a table key, so a closed or foreign handle is refused
+// rather than dereferenced, and closing one twice does nothing.
+
+/// Installed content is the package the launcher attaches at the drive root.
+const PACKAGE_MOUNT_PATH: &str = "G:\\";
+
+struct Mount {
+    path: CString,
+}
+
+static MOUNTS: LazyLock<Mutex<HashMap<usize, Mount>>> = LazyLock::new(Default::default);
+static NEXT_MOUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0x4D4F_0010);
+
+fn open_mount(path: &str) -> *mut c_void {
+    let Ok(path) = CString::new(path) else { return core::ptr::null_mut() };
+    let key = NEXT_MOUNT.fetch_add(0x10, std::sync::atomic::Ordering::Relaxed);
+    MOUNTS.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Mount { path });
+    key as *mut c_void
+}
+
+fn mounted_path(handle: *const c_void) -> Option<CString> {
+    if handle.is_null() {
+        return None;
+    }
+    MOUNTS.lock().unwrap_or_else(|e| e.into_inner()).get(&(handle as usize)).map(|mount| mount.path.clone())
+}
+
+/// A package identifier the title passes, as text.
+unsafe fn identifier_text(identifier: *const u8) -> Option<String> {
+    if identifier.is_null() {
+        return None;
+    }
+    unsafe { core::ffi::CStr::from_ptr(identifier.cast()) }.to_str().ok().map(str::to_owned)
+}
+
+fn is_this_package(identifier: &str) -> bool {
+    identifier.eq_ignore_ascii_case(&package_name())
+}
+
+/// XPackageMountWithUiAsync(identifier, async). Offline the only content that
+/// can be mounted is the running package, whose root the launcher already
+/// attaches; any other identifier names content that is not installed.
+pub(super) unsafe extern "system" fn package_mount(
+    _: &Object, identifier: *const u8, block: *mut c_void,
+) -> i32 {
+    super::report(format_args!("called package_mount"));
+    if block.is_null() { return INVALID; }
+    let status = match unsafe { identifier_text(identifier) } {
+        Some(name) if packaged_process() && is_this_package(&name) => OK,
+        name => {
+            super::report(format_args!("package_mount refused {name:?}: not installed"));
+            NOT_FOUND
+        }
+    };
+    unsafe { complete(block, status, 0, Payload::Mount) }
+}
+
+/// XPackageMountWithUiResult(async, mount*).
+pub(super) unsafe extern "system" fn package_mount_result(
+    _: &Object, block: *mut c_void, out: *mut *mut c_void,
+) -> i32 {
+    if out.is_null() { return POINTER; }
+    match take(block) {
+        Ok(Payload::Mount) => {
+            let handle = open_mount(PACKAGE_MOUNT_PATH);
+            if handle.is_null() { return INVALID; }
+            unsafe { out.write(handle) };
+            OK
+        }
+        Ok(_) => INVALID,
+        Err(status) => status,
+    }
+}
+
+/// XPackageGetMountPathSize(mount, pathSize*). The size includes the terminator.
+pub(super) unsafe extern "system" fn mount_path_size(_: &Object, handle: *const c_void, out: *mut usize) -> i32 {
+    if out.is_null() { return POINTER; }
+    let Some(path) = mounted_path(handle) else { return INVALID };
+    unsafe { out.write(path.as_bytes_with_nul().len()) };
+    OK
+}
+
+/// XPackageGetMountPath(mount, pathSize, path).
+pub(super) unsafe extern "system" fn mount_path(
+    _: &Object, handle: *const c_void, size: usize, out: *mut u8,
+) -> i32 {
+    let Some(path) = mounted_path(handle) else { return INVALID };
+    if out.is_null() { return POINTER; }
+    let needed = path.as_bytes_with_nul().len();
+    if size < needed { return INSUFFICIENT_BUFFER; }
+    unsafe { core::ptr::copy_nonoverlapping(path.as_ptr().cast::<u8>(), out, needed) };
+    OK
+}
+
+/// XPackageCloseMountHandle(mount). A stale handle is not an error.
+pub(super) extern "system" fn close_mount(_: &Object, handle: *const c_void) {
+    if !handle.is_null() {
+        MOUNTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(handle as usize));
+    }
+}
+
 fn gamertag_bytes(component: u32) -> Option<&'static [u8]> {
     match component {
         0 | 1 | 3 => Some(b"TuxBox\0"),
@@ -507,7 +623,7 @@ pub(super) unsafe extern "system" fn system_app_device_id(_: &Object, size: usiz
 // ---------------------------------------------------------------------------
 // XPersistentLocalStorage (class f4faf4d4)
 
-fn storage_path() -> String {
+pub(super) fn storage_path() -> String {
     let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| "C:\\users\\Public".into());
     let path = format!("{base}\\TuxBox\\PersistentLocalStorage\\{:08X}\\", title_id());
     let _ = std::fs::create_dir_all(&path);
@@ -557,6 +673,26 @@ pub(super) unsafe extern "system" fn storage_get_space_info(_: &Object, out: *mu
             total_bytes: TOTAL,
         });
     }
+    OK
+}
+
+/// XPersistentLocalStorageMountForPackage(identifier, mount*): the folder the
+/// path calls above report, handed back as the same handle the package mount
+/// produces so XPackageGetMountPath* can read it.
+pub(super) unsafe extern "system" fn storage_mount(
+    _: &Object, identifier: *const u8, out: *mut *mut c_void,
+) -> i32 {
+    if out.is_null() { return POINTER; }
+    let Some(name) = (unsafe { identifier_text(identifier) }) else { return NOT_FOUND };
+    if !is_this_package(&name) {
+        super::report(format_args!("storage_mount refused {name:?}: no persistent storage"));
+        return NOT_FOUND;
+    }
+    let path = storage_path();
+    let handle = open_mount(&path);
+    if handle.is_null() { return INVALID; }
+    unsafe { out.write(handle) };
+    super::report(format_args!("persistent local storage mounted at {path}"));
     OK
 }
 
@@ -611,6 +747,8 @@ pub(super) unsafe extern "system" fn save_initialize(
 ) -> i32 {
     if out.is_null() { return POINTER; }
     if !is_user(user) { return INVALID; }
+    let choice = super::save::use_containers();
+    if choice != OK { return choice; }
     super::report(format_args!("game save provider at {}", save_root()));
     unsafe { out.write(&raw const SAVE_PROVIDER) };
     OK
@@ -620,6 +758,8 @@ pub(super) unsafe extern "system" fn save_initialize_async(
     _: &Object, user: *mut c_void, _scid: *const u8, _sync_on_demand: bool, block: *mut c_void,
 ) -> i32 {
     if !is_user(user) { return INVALID; }
+    let choice = super::save::use_containers();
+    if choice != OK { return choice; }
     super::report(format_args!("game save provider (async) at {}", save_root()));
     unsafe { complete(block, OK, 0, Payload::SaveProvider) }
 }

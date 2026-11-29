@@ -18,3 +18,72 @@ fn place_uses_gamesave_buffer_too_small_hresult_and_writes_blobs() {
     assert_eq!(unsafe { CStr::from_ptr(record.info.name).to_str().unwrap() }, "slot1");
     assert_eq!(unsafe { core::slice::from_raw_parts(record.data, 4) }, &[1, 2, 3, 4]);
 }
+
+/// The folder API hands out a directory under the save root, counts what it holds
+/// against the shared quota, and cannot be mixed with the container API.
+#[test]
+fn files_folder_quota_and_provider_choice() {
+    let _environment = super::super::services::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let base = std::env::temp_dir().join(format!("tuxbox-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    unsafe { std::env::set_var("LOCALAPPDATA", &base) };
+    reset_save_system();
+    let system = &super::super::SYSTEM_OBJECT;
+    let user = super::super::services::user_handle();
+    let scid = c"00000000-0000-0000-0000-000000000000";
+
+    let mut block = [1usize, 0, 0, 0];
+    assert_eq!(unsafe { files_folder_async(system, user, scid.as_ptr().cast(), block.as_mut_ptr().cast()) }, OK);
+    let mut size = 0usize;
+    assert_eq!(unsafe { super::super::services::async_result_size(system, block.as_mut_ptr().cast(), &mut size) }, OK);
+    assert!(size > 0);
+    let mut folder = vec![0u8; size];
+    assert_eq!(
+        unsafe { files_folder_result(system, block.as_mut_ptr().cast(), size - 1, folder.as_mut_ptr()) },
+        PROVIDED_BUFFER_TOO_SMALL
+    );
+    assert_eq!(unsafe { files_folder_result(system, block.as_mut_ptr().cast(), size, folder.as_mut_ptr()) }, OK);
+    let folder = unsafe { CStr::from_ptr(folder.as_ptr().cast()) }.to_str().unwrap().to_owned();
+    assert!(folder.trim_end_matches('\\').ends_with(&format!("GameSaveFiles\\{}", scid.to_str().unwrap())), "{folder}");
+    assert!(std::path::Path::new(&folder).is_dir());
+
+    let mut quota = 0i64;
+    assert_eq!(unsafe { files_quota(system, user, scid.as_ptr().cast(), &mut quota) }, OK);
+    assert_eq!(quota, QUOTA);
+    std::fs::write(std::path::Path::new(&folder).join("slot1.sav"), vec![7u8; 1000]).unwrap();
+    assert_eq!(unsafe { files_quota(system, user, scid.as_ptr().cast(), &mut quota) }, OK);
+    assert_eq!(quota, QUOTA - 1000);
+
+    // A user the runtime does not know gets no folder.
+    assert_eq!(
+        unsafe { files_folder_async(system, core::ptr::null_mut(), scid.as_ptr().cast(), block.as_mut_ptr().cast()) },
+        INVALID
+    );
+    assert_eq!(unsafe { files_quota(system, core::ptr::null_mut(), scid.as_ptr().cast(), &mut quota) }, INVALID);
+
+    // Choosing the container API after the folder API is the documented mismatch.
+    let mut provider: *const u8 = core::ptr::null();
+    assert_eq!(unsafe { super::super::services::save_initialize(system, user, core::ptr::null(), false, &mut provider) },
+               PROVIDER_MISMATCH);
+    assert!(provider.is_null());
+    reset_save_system();
+    assert_eq!(unsafe { super::super::services::save_initialize(system, user, core::ptr::null(), false, &mut provider) }, OK);
+    assert_eq!(
+        unsafe { files_folder_async(system, user, scid.as_ptr().cast(), block.as_mut_ptr().cast()) },
+        PROVIDER_MISMATCH
+    );
+    reset_save_system();
+}
+
+#[test]
+fn files_folder_rejects_a_configuration_id_that_would_leave_the_root() {
+    let _environment = super::super::services::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let base = std::env::temp_dir().join(format!("tuxbox-files-escape-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    unsafe { std::env::set_var("LOCALAPPDATA", &base) };
+    let folder = files_folder(r"../..\escape");
+    let root = std::path::Path::new(&save_files_root()).canonicalize().unwrap();
+    assert!(std::path::Path::new(&folder).canonicalize().unwrap().starts_with(&root), "{folder}");
+}

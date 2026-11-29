@@ -686,6 +686,11 @@ class Host:
             warn_scarlett_dxc(executable, log.status)
         env.pop("TUXBOX_WINE_TITLE_TEMP", None)
         env.pop("TUXBOX_WINE_PACKAGE_DRIVE", None)
+        # A launch whose executable resolves inside a package reports one to the
+        # runtime, which answers XPackageIsPackagedProcess from this. A value set
+        # by hand wins, so the packaged path can be bisected.
+        if package is not None:
+            env.setdefault("TUXBOX_PACKAGED", "1")
         drive_prefix = None
         if self.backend in ("proton", "wine") and env.get("WINEPREFIX"):
             prefix = Path(env["WINEPREFIX"])
