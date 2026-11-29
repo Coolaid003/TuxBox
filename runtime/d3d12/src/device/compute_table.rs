@@ -11,6 +11,8 @@ pub(crate) struct ComputeTable {
     pub(crate) original: RootSource,
     pub(crate) layout: RootSource,
     pub(crate) lengths: Vec<u32>,
+    /// Corroborated physical records when the root retains wider declarations.
+    pub(crate) active_tables: Option<Vec<Vec<std::ops::Range<u32>>>>,
     pub(crate) accessed_views: Vec<(usize, std::ops::Range<u32>)>,
     pub(crate) index_map: Option<IndexMapBinding>,
     /// LOCAL: appended host parameters that bind the same guest table
@@ -25,6 +27,13 @@ pub(crate) struct ComputeTable {
     /// The appended root UAV that receives the heap write bitmap
     /// (u0, space32766; see `tuxbox_dxbc::heap_writes`).
     pub(crate) heap_writes: Option<u32>,
+}
+
+impl ComputeTable {
+    pub(crate) fn materialization_ranges(&self, slot: usize) -> &[std::ops::Range<u32>] {
+        self.active_tables.as_ref().and_then(|tables| tables.get(slot))
+            .map_or_else(|| self.layout.inline_ranges(slot), Vec::as_slice)
+    }
 }
 
 /// Root descriptors appended after the index map, each two of the root's 64 DWORDs.
@@ -67,8 +76,37 @@ pub(super) enum Program<'a> {
 
 pub(super) enum TableLayout {
     Unsupported,
-    Original,
+    Original(OriginalTable),
     Reflected(Arc<ComputeTable>),
+}
+
+pub(super) struct OriginalTable {
+    lengths: Vec<u32>,
+    active: Vec<Vec<std::ops::Range<u32>>>,
+    views: Vec<(usize, std::ops::Range<u32>)>,
+}
+
+impl OriginalTable {
+    fn new(lengths: Vec<u32>, views: Vec<(usize, std::ops::Range<u32>)>,
+           bindings: &[tuxbox_dxbc::compute_table::Binding]) -> Result<Self> {
+        let mut active = vec![Vec::new(); lengths.len()];
+        for binding in bindings {
+            let end = binding.slot.checked_add(1).ok_or(E_INVALIDARG)?;
+            if end > *lengths.get(binding.table as usize).ok_or(E_INVALIDARG)? {
+                return Err(E_INVALIDARG.into());
+            }
+            active.get_mut(binding.table as usize).ok_or(E_INVALIDARG)?.push(binding.slot..end);
+        }
+        Ok(Self { lengths, active, views })
+    }
+
+    pub(super) fn with_root(self, native: ID3D12RootSignature, root: &RootSource) -> Arc<ComputeTable> {
+        Arc::new(ComputeTable {
+            native, original: root.clone(), layout: root.clone(), lengths: self.lengths,
+            active_tables: Some(self.active), accessed_views: self.views, index_map: None,
+            mirrors: Vec::new(), pixel_root: None, heap_strides: None, heap_writes: None,
+        })
+    }
 }
 
 /// The program with an embedded root signature hidden from the binding reader.
@@ -447,7 +485,9 @@ fn reflected_root(
     });
     if !rewrite.contains(&true) && srv_registers.is_empty() && scalar_index.is_none()
         && rewrite_constants.is_none() && recovered_samplers.is_empty() && !extras.any() {
-        return Ok(TableLayout::Original);
+        // A root that already matches still has a consumer footprint. Its
+        // wider declaration must not force unused records to materialize.
+        return Ok(TableLayout::Original(OriginalTable::new(lengths, accessed_views, &bindings)?));
     }
 
     let bytes = original.serialized();
@@ -608,6 +648,7 @@ fn reflected_root(
             original: original.clone(),
             layout: RootSource::new(bytes),
             lengths,
+            active_tables: None,
             accessed_views,
             index_map,
             mirrors: Vec::new(),
@@ -885,6 +926,7 @@ fn append_ranges_and_map(
             original: original.clone(),
             layout: RootSource::new(bytes),
             lengths,
+            active_tables: None,
             accessed_views,
             index_map,
             mirrors: Vec::new(),

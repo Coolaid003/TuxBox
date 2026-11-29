@@ -171,43 +171,17 @@ pub(super) unsafe extern "system" fn table<const COMPUTE: bool>(
     }
     let state = &mut *state;
     let logical = base;
-    let base = if let Some(arena) = &state.descriptor_arena && arena.contains(base.ptr) {
-        let Some(Some(length)) = state.bindings.paged_layout::<COMPUTE>().and_then(|t| t.get(index as usize)) else {
-            // The draw or dispatch that needs it is skipped too.
-            super::Recording::skip("descriptor table: no paged layout", windows::Win32::Foundation::E_NOTIMPL);
-            return;
-        };
-        // The selected PSO may supply a more precise descriptor layout.
-        // Defer reading guest records until draw or dispatch.
-        match arena.gpu_table(base.ptr, *length, &[], &mut state.descriptor_leases) {
-            Ok(handle) => handle,
-            // More pins than an unsubmitted list can hold: fail the list, so
-            // Close reports E_OUTOFMEMORY (lanes `descriptor-reclaim`).
-            Err(error) if error.code() == windows::Win32::Foundation::E_OUTOFMEMORY => {
-                state.error = error.code();
-                return;
-            }
-            Err(error) => {
-                // Failing the list for any other refusal would leave its labels
-                // unwritten, and the queues that wait for them would stop for
-                // good. Skip only the work that reads this table.
-                super::Recording::skip(
-                    &format!(
-                        "descriptor table: paged table refused (slot {index}, {} descriptors from arena slot {})",
-                        length,
-                        (base.ptr - arena.base() as u64) / arena.guest_stride() as u64
-                    ),
-                    error.code(),
-                );
-                state.bindings.refuse_table::<COMPUTE>(index);
-                return;
-            }
-        }
-    } else { base };
+    // Binding consumes no records and pins no storage. The selected consumer
+    // may need less than the root declares, or be selected after this call.
+    let base = if state.descriptor_arena.as_ref().is_some_and(|arena| arena.contains(base.ptr)) {
+        None
+    } else { Some(base) };
     state.bindings.table::<COMPUTE>(index, base, logical);
-    if COMPUTE {
-        unsafe { state.native().SetComputeRootDescriptorTable(index, base) };
-    } else {
-        unsafe { state.native().SetGraphicsRootDescriptorTable(index, base) };
+    if let Some(base) = base {
+        if COMPUTE {
+            unsafe { state.native().SetComputeRootDescriptorTable(index, base) };
+        } else {
+            unsafe { state.native().SetGraphicsRootDescriptorTable(index, base) };
+        }
     }
 }

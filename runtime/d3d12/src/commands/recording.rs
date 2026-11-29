@@ -464,6 +464,30 @@ impl Recording {
         }
     }
 
+    // Deferred tables acquire their pins here rather than at binding. Pin
+    // exhaustion still fails Close; other refusals skip only this consumer,
+    // preserving the list's later work and queue-label completion.
+    fn table_refusal(&mut self, what: &str, error: HRESULT) {
+        if error == E_OUTOFMEMORY { self.error = error; }
+        else { Self::skip(what, error); }
+    }
+
+    pub(super) fn consume_tables<const COMPUTE: bool>(&mut self, what: &str) -> bool {
+        if self.descriptor_arena.is_some()
+            && let Some(gap) = self.bindings.paged_layout_gap::<COMPUTE>()
+        {
+            Self::skip(&format!("{what}: pipeline has no paged descriptor layout: {gap}"), E_NOTIMPL);
+            return false;
+        }
+        if let Err(error) = self.bindings.refresh_tables::<COMPUTE>(
+            &self.active.native, self.descriptor_arena.as_ref(), &mut self.descriptor_leases,
+        ) {
+            self.table_refusal(&format!("{what}: descriptor table refresh"), error.code());
+            return false;
+        }
+        true
+    }
+
     pub(super) fn compute_dispatch(
         &mut self,
         list: &List,
@@ -487,7 +511,7 @@ impl Recording {
                 match self.inline_scenes(list) {
                     Ok(scenes) => Some(scenes),
                     Err(error) => {
-                        Self::skip("compute dispatch: inline ray scene binding", error.code());
+                        self.table_refusal("compute dispatch: inline ray scene binding", error.code());
                         return;
                     }
                 }
@@ -527,7 +551,7 @@ impl Recording {
                 scene,
                 dispatch,
             ) {
-                Self::skip("compute dispatch with a reflected table", error.code());
+                self.table_refusal("compute dispatch with a reflected table", error.code());
             } else if let Some((root, vas, _)) = scene {
                 crate::diagnostics::log_once(&root.program.first_dispatch, || {
                     format!(
@@ -538,21 +562,7 @@ impl Recording {
             }
             return;
         }
-        if self.bindings.has_refused_table::<true>() {
-            Self::skip("compute dispatch: a bound descriptor table was refused", E_INVALIDARG);
-            return;
-        }
-        if self.descriptor_arena.is_some()
-            && let Some(gap) = self.bindings.paged_layout_gap::<true>()
-        {
-            Self::skip(&format!("compute dispatch: pipeline has no paged descriptor layout: {gap}"), E_NOTIMPL);
-            return;
-        }
-        if let Err(error) = self
-            .bindings
-            .refresh_inline_tables::<true>(self.descriptor_arena.as_ref(), &mut self.descriptor_leases)
-        {
-            Self::skip("compute dispatch: descriptor table refresh", error.code());
+        if !self.consume_tables::<true>("compute dispatch") {
             return;
         }
         self.sample_tables::<true>();
@@ -582,7 +592,7 @@ impl Recording {
             });
         });
         if let Err(error) = result {
-            Self::skip("compute dispatch: inline ray scene binding", error.code());
+            self.table_refusal("compute dispatch: inline ray scene binding", error.code());
         }
     }
 
@@ -590,7 +600,7 @@ impl Recording {
     /// them alive with the list: their GPU addresses, in private register
     /// order, and the geometry tables of a single scene.
     fn inline_scenes(&mut self, list: &List) -> windows::core::Result<(Vec<u64>, Option<[u64; 2]>)> {
-        let scene = self.bindings.scene_resource(list)?;
+        let scene = self.bindings.scene_resource(list, self.descriptor_arena.as_ref(), &mut self.descriptor_leases)?;
         let bvh: Vec<ID3D12Resource> = self.bindings.scene_root()
             .and_then(|root| root.bvh.as_ref())
             .map(|bvh| bvh.resources().into_iter().cloned().collect())
@@ -734,27 +744,13 @@ impl Recording {
                 None,
                 draw,
             ) {
-                Self::skip("draw with a reflected table", error.code());
+                self.table_refusal("draw with a reflected table", error.code());
             } else {
                 trace(self);
             }
             return;
         }
-        if self.bindings.has_refused_table::<false>() {
-            Self::skip("draw: a bound descriptor table was refused", E_INVALIDARG);
-            return;
-        }
-        if self.descriptor_arena.is_some()
-            && let Some(gap) = self.bindings.paged_layout_gap::<false>()
-        {
-            Self::skip(&format!("draw: pipeline has no paged descriptor layout: {gap}"), E_NOTIMPL);
-            return;
-        }
-        if let Err(error) = self
-            .bindings
-            .refresh_inline_tables::<false>(self.descriptor_arena.as_ref(), &mut self.descriptor_leases)
-        {
-            Self::skip("draw: descriptor table refresh", error.code());
+        if !self.consume_tables::<false>("draw") {
             return;
         }
         self.sample_tables::<false>();
