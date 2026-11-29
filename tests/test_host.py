@@ -764,3 +764,22 @@ class WineServerDiskMount(unittest.TestCase):
                 fallback = wrap_wine_server_dir(cmd, prefix, {}, reports.append, mounts_text=self.MOUNTS_TMPFS)
             self.assertEqual(fallback, cmd)
             self.assertIn("is on tmpfs; bind-mount a mode-0700 directory on disk", reports[0])
+
+    def test_skips_wrapping_when_namespaces_cannot_nest(self):
+        # AppArmor lets bwrap start on some systems but refuses namespaces to what
+        # runs inside it, which the offline launch and Proton's container need.
+        def run(command, **_):
+            inside = command[command.index("--") + 1:]
+            return subprocess.CompletedProcess(command, 0 if inside == ["true"] else 1, stderr="unshare failed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "prefix"
+            prefix.mkdir()
+            reports = []
+            cmd = ["/usr/bin/umu-run", "/game/app.exe"]
+            with patch("project_tuxbox.host.os.getuid", return_value=1000), \
+                 patch("project_tuxbox.host.shutil.which", side_effect=lambda name, path=None: f"/usr/bin/{name}"), \
+                 patch("project_tuxbox.host.subprocess.run", side_effect=run):
+                kept = wrap_wine_server_dir(cmd, prefix, {"PATH": "/usr/bin"}, reports.append, mounts_text=self.MOUNTS_TMPFS)
+        self.assertEqual(kept, cmd)
+        self.assertIn("is on tmpfs", reports[-1])
