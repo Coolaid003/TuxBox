@@ -113,6 +113,10 @@ static TABLES: [[Slot; 64]; 11] = {
     t[8][27] = service!(super::save::submit);
     t[8][28] = service!(super::save::submit_async);
     t[8][29] = service!(super::save::status_result);
+    // The folder API (XGameSaveFiles) shares the class and the quota.
+    t[8][30] = service!(super::save::files_folder_async);
+    t[8][31] = service!(super::save::files_folder_result);
+    t[8][32] = service!(super::save::files_quota);
     t[0][33] = service!(user_register_change);
     t[0][34] = service!(user_unregister_change);
     // XGame
@@ -125,6 +129,12 @@ static TABLES: [[Slot; 64]; 11] = {
     t[2][7] = service!(package_progress);
     t[2][9] = service!(package_register_progress);
     t[2][10] = service!(unregister);
+    // Mounting: sizes at 24-26, the asynchronous package mount at 37-38.
+    t[2][24] = service!(mount_path_size);
+    t[2][25] = service!(mount_path);
+    t[2][26] = service!(close_mount);
+    t[2][37] = service!(package_mount);
+    t[2][38] = service!(package_mount_result);
     // Slot 39 in this GDK (28 in older ones); identified by its callback's
     // XPackageDetails reads.
     t[2][39] = service!(package_enumerate);
@@ -132,6 +142,7 @@ static TABLES: [[Slot; 64]; 11] = {
     t[3][3] = service!(storage_get_path_size);
     t[3][4] = service!(storage_get_path);
     t[3][5] = service!(storage_get_space_info);
+    t[3][8] = service!(storage_mount);
     // XNetworking
     t[4][15] = service!(network_hint);
     t[4][16] = service!(network_register);
