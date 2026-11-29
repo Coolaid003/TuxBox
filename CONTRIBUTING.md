@@ -120,8 +120,6 @@ cargo check --locked --target x86_64-pc-windows-msvc -p tuxbox-d3d12
 
 The D3D12 command typechecks the Windows provider. The Python tests check that `docs/progress.svg` and `docs/RESULTS.md` match the recorded evidence, and that [`docs/INSTRUCTIONS.md`](docs/SHADER_HARNESS.md#the-instruction-inventory) matches the translator's record of each instruction.
 
-`tests/test_console_abi.py` checks the interface facts the game runtime models (layouts, prototypes, error codes, vtable slots and interface identities) against a console reference you supply yourself: set `TUXBOX_CONSOLE_ROOT` to a directory holding it, and the check compiles the declarations with `clang-cl` and reads the import archive; without the variable it skips. Nothing from that reference is committed.
-
 ## Evidence
 
 When a change adds or edits a receipt under `evidence/`, regenerate both views and include them in the pull request:

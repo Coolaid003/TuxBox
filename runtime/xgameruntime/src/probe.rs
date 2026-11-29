@@ -135,8 +135,8 @@ static TABLES: [[Slot; 64]; 11] = {
     t[2][26] = service!(close_mount);
     t[2][37] = service!(package_mount);
     t[2][38] = service!(package_mount_result);
-    // Slot 39 in this GDK (28 in older ones); identified by its callback's
-    // XPackageDetails reads.
+    // Slot 39 in this runtime (28 in an earlier layout); identified by its
+    // callback's XPackageDetails reads.
     t[2][39] = service!(package_enumerate);
     // XPersistentLocalStorage
     t[3][3] = service!(storage_get_path_size);

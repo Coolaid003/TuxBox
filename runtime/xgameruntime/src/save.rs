@@ -1,4 +1,4 @@
-//! XGameSave containers, updates and blobs (class 704c3f58), in GDK header order.
+//! XGameSave containers, updates and blobs (class 704c3f58), in documented order.
 //! ProjectScarlett creates, writes, commits, enumerates and reads containers through
 //! this table. Quota, delete and the remaining slots follow the header unobserved.
 use super::services::{Payload, complete, is_user, save_root, storage_path, take};
