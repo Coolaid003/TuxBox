@@ -66,7 +66,43 @@ struct Pool {
     mouse: MouseMotion,
     scan_at: u64,
     pads: [Option<Pad>; PORTS],
+    /// When each XInput port last failed a read while it held a pad (`hold`).
+    missing: [Option<u64>; PORTS],
     desktop: Option<DesktopPad>,
+}
+
+/// How long an XInput pad stays connected after its reads start failing.
+/// A read fails for a moment when the pad's driver restarts or Wine stalls
+/// under memory pressure; dropping the device then shows the title's
+/// "controller disconnected" screen.
+const GRACE: u64 = 2_000_000;
+
+/// A port's pad after a read that returned `sampled`. A pad that was there
+/// stays, released, until its reads have failed for `GRACE` microseconds.
+fn hold(sampled: Option<Pad>, held: bool, missing: &mut Option<u64>, now: u64) -> Option<Pad> {
+    match sampled {
+        Some(pad) => {
+            *missing = None;
+            Some(pad)
+        }
+        None if held => {
+            let since = *missing.get_or_insert(now);
+            (now.saturating_sub(since) < GRACE).then(Pad::default)
+        }
+        None => None,
+    }
+}
+
+/// Which device slots are connected. With the keyboard gamepad on, the title
+/// sees one controller, the virtual slot, which merges the keyboard with the
+/// first XInput pad: an XInput pad coming or going never disconnects the
+/// controller the title is using. Without it, each XInput pad is its own.
+fn connected(desktop: bool, pads: &[bool; PORTS]) -> [bool; DEVICES] {
+    std::array::from_fn(|slot| match slot {
+        0 | 1 => true,
+        VIRTUAL => desktop,
+        _ => !desktop && pads[slot - 2],
+    })
 }
 
 fn kind(slot: usize) -> u32 {
@@ -95,6 +131,7 @@ impl Pool {
             mouse: MouseMotion::default(),
             scan_at: 0,
             pads: [None; PORTS],
+            missing: [None; PORTS],
             // On by default, as documented; TUXBOX_KEYBOARD_GAMEPAD=0 leaves only XInput.
             desktop: (std::env::var_os("TUXBOX_KEYBOARD_GAMEPAD").is_none_or(|v| v != "0"))
                 .then(DesktopPad::default),
@@ -106,7 +143,7 @@ impl Pool {
         if scan || poll_pads {
             for (port, pad) in self.pads.iter_mut().enumerate() {
                 if scan || pad.is_some() {
-                    *pad = sample::gamepad(port);
+                    *pad = hold(sample::gamepad(port), pad.is_some(), &mut self.missing[port], now);
                 }
             }
             if scan {
@@ -114,21 +151,13 @@ impl Pool {
             }
         }
         let active = sample::foreground();
-        let desktop_slot = self.desktop.as_ref().map(|_| {
-            self.pads
-                .iter()
-                .position(Option::is_some)
-                .map_or(VIRTUAL, |i| i + 2)
-        });
+        let desktop_slot = self.desktop.as_ref().map(|_| VIRTUAL);
+        let connections = connected(self.desktop.is_some(), &self.pads.map(|pad| pad.is_some()));
         for (slot, device) in self.devices.iter().enumerate() {
             let Value::Device { status, .. } = &device.value else {
                 unreachable!()
             };
-            let connected = match slot {
-                0 | 1 => true,
-                VIRTUAL => desktop_slot == Some(VIRTUAL),
-                _ => self.pads[slot - 2].is_some(),
-            };
+            let connected = connections[slot];
             status.store(
                 if connected {
                     1 | (u32::from(active) << 1)
@@ -163,15 +192,12 @@ impl Pool {
                 0 => sample::keyboard(),
                 1 => self.mouse.sample(),
                 _ if desktop_slot == Some(slot) => {
-                    let pad = self
-                        .pads
-                        .get(slot - 2)
-                        .copied()
-                        .flatten()
-                        .unwrap_or_default();
+                    // The first XInput pad, merged into the one controller.
+                    let pad = self.pads.iter().flatten().next().copied().unwrap_or_default();
                     Sample::Pad(self.desktop.as_mut().unwrap().merge(pad))
                 }
                 VIRTUAL => continue,
+                _ if self.desktop.is_some() => continue,
                 _ => match self.pads[slot - 2] {
                     Some(pad) => Sample::Pad(pad),
                     None => continue,
@@ -424,3 +450,7 @@ unsafe extern "system" fn gi_pad(this: &Object, out: Option<&mut sample::Pad>) -
         false
     }
 }
+
+#[cfg(test)]
+#[path = "tests/devices.rs"]
+mod tests;
