@@ -255,6 +255,7 @@ unsafe extern "system" fn reset(
         return E_FAIL;
     }
     let native = &list.native;
+    crate::diagnostics::gpu_trace::clear_markers(ptr::from_ref(list).addr());
     let hr = unsafe {
         (native.vtable().Reset)(
             native.as_raw(),
@@ -670,7 +671,11 @@ static DEVICE11_LIST_SLOTS: Slots<149> = {
     // Scarlett's list adds InsertGpuMarker and InsertTimingMarker after
     // EndEvent (GDK d3d12_xs.h), so ExecuteIndirect moves from slot 59 to 61
     // and CopyMemoryToMemoryX (slot 62) follows it. ProjectScarlett calls it
-    // from title RVA 0x248cbc1 with a one-command signature.
+    // from title RVA 0x248cbc1 with a one-command signature. The marker
+    // entries must not keep the older table's ExecuteIndirect at 59: a title
+    // that inserts a marker would run an indirect dispatch on its event blob.
+    slots[59] = crate::slot!(markers::insert_gpu_marker);
+    slots[60] = crate::slot!(markers::insert_timing_marker);
     slots[61] = crate::slot!(execute_indirect);
     slots[101] = crate::slot!(driver_hint);
     // The entries below were traced under the older numbering (Frosty:
@@ -742,6 +747,9 @@ static QUEUE_SLOTS: Slots<64> = {
     slots[8] = crate::slot!(tiles::update);
     slots[9] = crate::slot!(tiles::copy);
     slots[10] = crate::slot!(execute);
+    slots[11] = crate::slot!(markers::queue_set_marker);
+    slots[12] = crate::slot!(markers::queue_begin_event);
+    slots[13] = crate::slot!(markers::queue_end_event);
     slots[14] = crate::slot!(queue_fence::<false>);
     slots[15] = crate::slot!(queue_fence::<true>);
     slots[16] = crate::slot!(queries::frequency);
@@ -756,10 +764,22 @@ static DEVICE11_QUEUE_SLOTS: Slots<64> = {
     slots[8] = crate::slot!(tiles::update);
     slots[9] = crate::slot!(tiles::copy);
     slots[10] = crate::slot!(execute);
+    // The Scarlett queue keeps SetMarker, BeginEvent and EndEvent at 11 to 13,
+    // adds InsertGpuMarker and InsertTimingMarker at 14 and 15, and moves
+    // Signal and Wait to 16 and 17. All five markers are title-reachable and
+    // must not abort; the three PIX capture calls at 20 to 22 report failure.
+    slots[11] = crate::slot!(markers::queue_set_marker);
+    slots[12] = crate::slot!(markers::queue_begin_event);
+    slots[13] = crate::slot!(markers::queue_end_event);
+    slots[14] = crate::slot!(markers::insert_gpu_marker);
+    slots[15] = crate::slot!(markers::insert_timing_marker);
     slots[16] = crate::slot!(queue_fence::<false>);
     slots[17] = crate::slot!(queue_fence::<true>);
     slots[18] = crate::slot!(queries::frequency);
     slots[19] = crate::slot!(queries::calibrate);
+    slots[20] = crate::slot!(markers::capture_next_frame);
+    slots[21] = crate::slot!(markers::begin_capture);
+    slots[22] = crate::slot!(markers::end_capture);
     slots[25] = crate::slot!(signal_x);
     slots[31] = crate::slot!(page_mapping::copy);
     slots[32] = crate::slot!(present);
