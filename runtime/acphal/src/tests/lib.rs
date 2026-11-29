@@ -481,3 +481,19 @@ fn apu_heap_get_state_without_a_heap() {
     }
     *APU_HEAPS.lock().unwrap() = None;
 }
+
+/// ProjectScarlett's start-up (#554): 350 XMA contexts, then one large block, from a heap it
+/// sizes for its blocks alone. A size that is already a multiple of 64 KiB works the same way.
+#[test]
+fn a_title_s_non_cached_size_is_for_its_own_blocks() {
+    for (size, block) in [(0x22_6e00, 0x22_2e00), (0x23_0000, 0x23_0000)] {
+        let mut heaps = None;
+        assert_eq!(
+            create_apu_heaps(&mut heaps, 0x1c70_0000, size, |_| Some(0x4000_0000)),
+            S_OK
+        );
+        let heap = &mut heaps.as_mut().unwrap().non_cached;
+        assert!(heap.alloc(350 * SHAPE_XMA_CONTEXT_SIZE, DEFAULT_ALIGNMENT).is_some());
+        assert!(heap.alloc(block, 0x800).is_some());
+    }
+}
