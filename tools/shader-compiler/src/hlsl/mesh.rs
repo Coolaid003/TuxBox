@@ -11,6 +11,7 @@ use crate::{
     ShaderExtract,
 };
 use std::{collections::BTreeSet, fmt::Write};
+use super::mesh_lds;
 
 /// A mesh shader may write at most 32 KiB of vertex and primitive output. DXC
 /// charges 16 bytes per packed signature row, a vertex row for every vertex,
@@ -41,7 +42,7 @@ pub(super) fn translate(
         || info.threads != [u32::from(info.vertices), 1, 1]
         || info.primitives != 128
         || info.topology != 2
-        || info.shared_bytes != 0
+        || !mesh_lds::fits(info.vertices, info.shared_bytes)
         || info.payload != 0
     {
         return Err(format!(
@@ -101,6 +102,7 @@ pub(super) fn translate(
         }
         None
     };
+    let lds = info.shared_bytes != 0;
     let mut own_reads = waterfall_reads(&body);
     own_reads.extend(mesh_min_waterfall::lower(&mut body));
     let mut chosen_samplers = BTreeSet::new();
@@ -116,7 +118,7 @@ pub(super) fn translate(
         && (body
             .iter()
             .any(|op| matches!(op.mnemonic.as_str(), "s_cbranch_vccz" | "s_cbranch_vccnz"))
-            || validate_lane_ops(&body, &own_reads, false, true).is_err_and(|e| e.starts_with("mesh broadcast")));
+            || validate_lane_ops(&body, &own_reads, false, true, lds).is_err_and(|e| e.starts_with("mesh broadcast")));
     // A swizzle exchanges values inside blocks of 32 lanes. Each of the 128
     // threads is one lane, so they can meet at barriers as compute groups do.
     let swizzles = info.vertices == 128 && body.iter().any(|op| op.mnemonic == "ds_swizzle_b32");
@@ -127,8 +129,12 @@ pub(super) fn translate(
             }
         }
     }
-    validate_lane_ops(&body, &own_reads, wave_control, swizzles)?;
+    validate_lane_ops(&body, &own_reads, wave_control, swizzles, lds)?;
+    if lds {
+        mesh_lds::validate(&body)?;
+    }
     let mut em = Emitter::new(ex, body);
+    em.reflected_lds_words = lds.then_some(info.shared_bytes / 4);
     em.compute_swizzle = swizzles;
     em.chosen_samplers = chosen_samplers;
     for op in em.insns.iter().flat_map(|ins| ins.dst.iter().chain(&ins.src)) {
@@ -363,7 +369,8 @@ fn validate_launch(body: &[Insn], group_shift: i64, lane_index: Opnd) -> Result<
     use Opnd::{ConstInt as I, Literal, Sgpr as S, Vgpr as V};
 
     fn writes(ins: &Insn, reg: Opnd) -> bool {
-        if ins.mnemonic == "v_nop" {
+        // The decoder gives an LDS write the unused destination field.
+        if ins.mnemonic == "v_nop" || mesh_lds::access(ins) == Some(true) {
             return false;
         }
         let width = match ins.enc {
@@ -661,7 +668,7 @@ fn kept_half_unread(insns: &[Insn], reg: u8, exports: &mesh_exports::MeshExports
 
 /// The logical 64-lane wave is split across desktop invocations. A first-lane
 /// broadcast can be scalarized only when its source is already uniform.
-fn validate_lane_ops(body: &[Insn], own: &BTreeSet<usize>, wave_control: bool, swizzles: bool) -> Result<(), String> {
+fn validate_lane_ops(body: &[Insn], own: &BTreeSet<usize>, wave_control: bool, swizzles: bool, lds: bool) -> Result<(), String> {
     // Flat loads read the constant tables that follow the code.
     let program_counter = body.iter().any(|op| op.mnemonic == "s_getpc_b64");
     if wave_control {
@@ -704,7 +711,9 @@ fn validate_lane_ops(body: &[Insn], own: &BTreeSet<usize>, wave_control: bool, s
             }
             continue;
         }
-        if matches!(ins.enc, Enc::Ds | Enc::Exp)
+        // Shared memory and its barriers are checked by `mesh_lds::validate`.
+        let shared = lds && (mesh_lds::access(ins).is_some() || m == "s_barrier");
+        if (matches!(ins.enc, Enc::Ds | Enc::Exp) && !shared)
             || (ins.enc == Enc::Flat && !(m.starts_with("flat_load_dword") && program_counter))
             || (ins.enc == Enc::Mimg && !image_read(m))
             || (ins.enc == Enc::Mtbuf && ins.op >= 4)
@@ -712,6 +721,7 @@ fn validate_lane_ops(body: &[Insn], own: &BTreeSet<usize>, wave_control: bool, s
             || (ins.enc == Enc::Vop1 && m.contains("lane") && m != "v_readfirstlane_b32")
             || (wave_control && !wave_mask_operands(ins) && !scalar_in_vcc(body, index))
             || (ins.enc == Enc::Sopp
+                && !shared
                 && !matches!(
                     m,
                     "s_nop"

@@ -73,4 +73,4 @@ pub(super) fn guarded(active: &[usize], vote: &str) -> String {
 
 #[cfg(test)]
 #[path = "../tests/hlsl/group_loops.rs"]
-mod tests;
+pub(crate) mod tests;

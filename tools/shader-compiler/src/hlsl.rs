@@ -109,6 +109,7 @@ mod hair_visibility_single;
 mod hair_visibility_indirect;
 mod packed_root;
 mod mesh_bindings;
+mod mesh_lds;
 mod params;
 pub(crate) use params::{flat_registers, half_inputs};
 use params::Param;

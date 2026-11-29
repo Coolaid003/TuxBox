@@ -2,6 +2,12 @@
 use super::*;
 
 impl<'a> Emitter<'a> {
+    /// Whether LDS is the group's shared memory: in compute, and in mesh
+    /// programs whose accesses `mesh_lds` checked.
+    pub(in crate::hlsl) fn group_lds(&self) -> bool {
+        self.is_cs || self.ex.stage == Stage::Mesh
+    }
+
     /// Group shared memory, ring buffer and lane exchange instructions.
     pub(in crate::hlsl) fn emit_ds(&mut self, idx: usize, ins: &Insn, is_ps: bool) -> Result<(), String> {
         let m = ins.mnemonic.as_str();
@@ -69,7 +75,7 @@ impl<'a> Emitter<'a> {
             Enc::Ds if self.is_gs && matches!(m, "ds_read_b32" | "ds_read2_b32" | "ds_write_b32" | "ds_write2_b32") => {
                 self.emit_gs_lds(ins)
             }
-            Enc::Ds if self.is_cs && matches!(m, "ds_read_b64" | "ds_read2_b64" | "ds_read2st64_b64" | "ds_write_b128" | "ds_write_b64" | "ds_write2_b64") => {
+            Enc::Ds if self.group_lds() && matches!(m, "ds_read_b64" | "ds_read2_b64" | "ds_read2st64_b64" | "ds_write_b128" | "ds_write_b64" | "ds_write2_b64") => {
                 self.uses_lds = true;
                 let t = self.tmp;
                 self.tmp += 1;
@@ -106,7 +112,7 @@ impl<'a> Emitter<'a> {
                 Ok(())
             }
             Enc::Ds
-                if self.is_cs
+                if self.group_lds()
                     && matches!(
                         m,
                         "ds_read_b32" | "ds_read2_b32" | "ds_read2st64_b32" | "ds_write_b32" | "ds_write2_b32" | "ds_write2st64_b32"
@@ -157,7 +163,7 @@ impl<'a> Emitter<'a> {
                     }
                 }
             }
-            Enc::Ds if self.is_cs && matches!(m, "ds_write_b16" | "ds_write_b16_d16_hi" | "ds_write_b8" | "ds_read_u16" | "ds_read_i16" | "ds_read_u8" | "ds_read_i8" | "ds_read_u16_d16" | "ds_read_u16_d16_hi") => {
+            Enc::Ds if self.group_lds() && matches!(m, "ds_write_b16" | "ds_write_b16_d16_hi" | "ds_write_b8" | "ds_read_u16" | "ds_read_i16" | "ds_read_u8" | "ds_read_i8" | "ds_read_u16_d16" | "ds_read_u16_d16_hi") => {
                 // Sub-word accesses to group-shared memory: tb_lds is addressed in dwords, so
                 // read-modify-write the containing dword.
                 self.uses_lds = true;

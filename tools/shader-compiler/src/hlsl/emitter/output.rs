@@ -347,7 +347,7 @@ uint tb_fmac_half(uint a, uint b, uint c) {
         }
         let lds_words = if self.micropoly_vote.is_some() {
             Some(784)
-        } else if self.is_cs && self.uses_lds {
+        } else if self.group_lds() && self.uses_lds {
             Some(self.reflected_lds_words.or_else(|| wave_cull::lds_words(self)).unwrap_or(8192))
         } else {
             None

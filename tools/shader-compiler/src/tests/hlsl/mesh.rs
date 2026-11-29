@@ -37,7 +37,7 @@ fn only_uniform_values_can_bypass_a_wave_broadcast() {
             .iter()
             .flat_map(|w| w.to_le_bytes())
             .collect::<Vec<_>>();
-        { let body = disassemble(&bytes); validate_lane_ops(&body, &waterfall_reads(&body), false, false) }
+        { let body = disassemble(&bytes); validate_lane_ops(&body, &waterfall_reads(&body), false, false, false) }
     };
     // Entry v5 holds the same packed group identifier in every lane.
     assert!(validate(&[0x7e000505]).is_ok());
@@ -54,7 +54,7 @@ fn a_scalar_add_reads_the_number_a_multiply_left_in_vcc() {
     let validate = |words: &[u32]| {
         let bytes = words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
         let body = disassemble(&bytes);
-        validate_lane_ops(&body, &waterfall_reads(&body), true, false)
+        validate_lane_ops(&body, &waterfall_reads(&body), true, false, false)
     };
     let multiply = 0x936a_0100; // s_mul_i32 vcc_lo, s0, s1
     let add = [0x8102_ff6a, 0x80]; // s_add_i32 s2, vcc_lo, 128

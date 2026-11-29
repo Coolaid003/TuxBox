@@ -16,7 +16,7 @@ impl<'a> Emitter<'a> {
                 Ok(())
             }
             Enc::Sopp if ins.op == 0x10 => self.emit_sendmsg(ins),
-            Enc::Sopp if ins.op == 0x0a && self.is_cs => {
+            Enc::Sopp if ins.op == 0x0a && self.group_lds() => {
                 if self.packed.as_ref().is_some_and(|p| p.device_sync_barriers.contains(&idx)) {
                     self.line("AllMemoryBarrierWithGroupSync();");
                 } else {
