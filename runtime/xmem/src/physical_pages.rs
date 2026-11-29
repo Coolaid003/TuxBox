@@ -733,6 +733,7 @@ pub unsafe extern "system" fn free(count: usize, tokens: *const u64) -> i32 {
         }
         live += page.aliases;
     }
+    let _mutation = backing::MappingMutationGuard::enter();
     if live > 0 {
         let mut mapped = Vec::new();
         if mapped.try_reserve_exact(live).is_err() {
@@ -824,6 +825,7 @@ pub unsafe extern "system" fn map(
         return ptr::null_mut();
     }
     let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let _mutation = backing::MappingMutationGuard::enter();
     let result = if tokens.is_null() {
         pool.unmap(at, bytes)
     } else {
@@ -923,6 +925,10 @@ pub unsafe extern "system" fn map_scatter(
     // Detach the whole previous set first so a batch can swap two exclusive
     // ordinary-reservation pages without depending on array order. Preserve
     // their contents using the same snapshot/section paths as a normal unmap.
+    if changes.is_empty() {
+        return 1;
+    }
+    let _mutation = backing::MappingMutationGuard::enter();
     let restore = |pool: &mut Pool, done: usize| -> Result<(), u32> {
         for &(at, old, _) in changes[..done].iter().rev() {
             if let Some(old) = old {

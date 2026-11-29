@@ -42,7 +42,7 @@ impl CheckPool {
     fn global() -> &'static Self {
         *POOL.get_or_init(|| {
             let target = std::thread::available_parallelism()
-                .map_or(4, |n| (n.get() / 2).clamp(2, 6));
+                .map_or(4, |n| (n.get() / 2).clamp(2, 12));
             let pool: &'static CheckPool = Box::leak(Box::new(Self {
                 workers: AtomicUsize::new(1),
                 next: AtomicUsize::new(0),
@@ -185,7 +185,7 @@ pub(super) fn check_chunk(
             }
         }
         for item in &prepared {
-            item.finish_fallback(&mut changes, scratch, spares, tally)?;
+            item.finish_fallback(&mut changes, scratch, spares, gpu, tally)?;
         }
         // Release XMem holds sequentially on the calling thread before returning.
         drop(prepared);

@@ -215,7 +215,7 @@ impl Transfer {
         #[cfg(test)]
         let parallel = false;
         if parallel {
-            for chunk in check_queue.chunks(128) {
+            for chunk in check_queue.chunks(1024) {
                 let chunk_changes = super::check_pool::check_chunk(
                     chunk,
                     gpu,

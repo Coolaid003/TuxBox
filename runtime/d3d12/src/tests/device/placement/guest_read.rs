@@ -424,7 +424,9 @@ fn memory_outside_xmem_is_read_at_its_address() {
     let first = refresh();
     assert_eq!(first.counted(Count::NotXmem).0, mips);
     assert_eq!(first.units(Step::Upload).0, mips);
-    assert_eq!(refresh().units(Step::Upload).0, 0);
+    let again = refresh();
+    assert_eq!(again.units(Step::Upload).0, 0);
+    assert_eq!(again.units(Step::Read), (0, 0), "unchanged non-XMem mips copy nothing");
     unsafe { *(address as *mut u8).add(texture.mips[0].source.start as usize) ^= 4 };
     assert_eq!(refresh().units(Step::Upload).0, 1);
     drop((texture, transfer));
@@ -566,6 +568,102 @@ fn unchanged_refresh_cost_xmem() {
         assert_eq!(unsafe { free(pages, tokens.as_ptr()) }, 1);
         unsafe { VirtualFree(aperture, 0, MEM_RELEASE).unwrap() };
     }
+}
+
+#[test]
+fn section_watched_texture_caches_runs_and_invalidates_on_watch_or_mapping_change() {
+    use super::super::tracking as d3d_tracking;
+    static TEST_STATE: AtomicU64 = AtomicU64::new(0);
+    static WATCH_CELL: AtomicU32 = AtomicU32::new(3);
+    unsafe extern "system" fn fake_mapping_state() -> *const AtomicU64 {
+        &TEST_STATE
+    }
+    unsafe extern "system" fn sec_watch(_addr: u64, _bytes: u64, cell: *mut *const AtomicU32) -> u64 {
+        WATCH_CELL.store(3, Ordering::Release);
+        unsafe { cell.write(&WATCH_CELL) };
+        1
+    }
+    unsafe extern "system" fn sec_rearm(_id: u64) -> u32 {
+        WATCH_CELL.store(2, Ordering::Release);
+        d3d_tracking::SECTION
+    }
+    unsafe extern "system" fn sec_scan() -> u32 {
+        1
+    }
+    unsafe extern "system" fn sec_note(_addr: u64, _bytes: u64) {}
+    unsafe extern "system" fn sec_unwatch(_id: u64) {}
+    struct TrackingGuard;
+    impl Drop for TrackingGuard {
+        fn drop(&mut self) {
+            d3d_tracking::TEST_EXPORTS.set(None);
+            TEST_STATE.store(0, Ordering::Release);
+        }
+    }
+
+    let Some(mut setup) = Setup::new(&chain(), 1) else { return };
+    TEST_STATE.store(0, Ordering::Release);
+    TEST_EXPORTS.set(Some(Exports::with_access_and_state(
+        fake_acquire,
+        fake_acquire_runs,
+        fake_access,
+        fake_release,
+        fake_mapping_state,
+    )));
+    d3d_tracking::TEST_EXPORTS.set(Some(d3d_tracking::Exports {
+        watch: sec_watch,
+        rearm: sec_rearm,
+        scan: sec_scan,
+        note: sec_note,
+        unwatch: sec_unwatch,
+        watch_held: None,
+    }));
+    let _tracking_guard = TrackingGuard;
+
+    let mips = setup.textures[0].mips.len() as u64;
+    let acq0 = ACQUIRED.load(Ordering::Acquire);
+    let rel0 = RELEASED.load(Ordering::Acquire);
+    let first = setup.refresh();
+    assert_eq!(first.units(Step::Upload).0, mips);
+    assert_eq!(ACQUIRED.load(Ordering::Acquire) - acq0, 1);
+    assert_eq!(RELEASED.load(Ordering::Acquire) - rel0, 1);
+
+    let acq1 = ACQUIRED.load(Ordering::Acquire);
+    let rel1 = RELEASED.load(Ordering::Acquire);
+    let second = setup.refresh();
+    assert_eq!(second.units(Step::Upload).0, 0);
+    assert_eq!(second.units(Step::Read), (0, 0));
+    assert_eq!(ACQUIRED.load(Ordering::Acquire), acq1, "cached section runs skip XMem acquire");
+    assert_eq!(RELEASED.load(Ordering::Acquire), rel1, "cached section runs skip XMem release");
+
+    let addr = setup.textures[0].address + setup.textures[0].mips[0].source.start;
+    unsafe { *setup.host_byte(addr) ^= 0x42 };
+    let mutated = setup.refresh();
+    assert_eq!(mutated.units(Step::Upload).0, 1);
+    assert_eq!(ACQUIRED.load(Ordering::Acquire), acq1, "mutation detected through cached runs without acquire");
+
+    WATCH_CELL.fetch_or(1, Ordering::AcqRel);
+    let after_written = setup.refresh();
+    assert_eq!(after_written.units(Step::Upload).0, 0);
+    assert_eq!(ACQUIRED.load(Ordering::Acquire) - acq1, 1, "WRITTEN bit invalidates cache and reacquires");
+
+    assert_eq!(setup.refresh().units(Step::Upload).0, 0);
+    let acq_bumped = ACQUIRED.load(Ordering::Acquire);
+    TEST_STATE.fetch_add(2 << 16, Ordering::Release);
+    let after_unrelated_bump = setup.refresh();
+    assert_eq!(after_unrelated_bump.units(Step::Upload).0, 0);
+    assert_eq!(
+        ACQUIRED.load(Ordering::Acquire),
+        acq_bumped,
+        "completed unrelated mapping-state bump preserves intact XMem watch cache"
+    );
+    assert!(setup.textures[0].cached_xmem.load(Ordering::Acquire));
+
+    let acq2 = ACQUIRED.load(Ordering::Acquire);
+    TEST_STATE.store(1, Ordering::Release);
+    let during_active = setup.refresh();
+    assert_eq!(during_active.units(Step::Upload).0, 0);
+    assert_eq!(ACQUIRED.load(Ordering::Acquire) - acq2, 1, "active mapping state retries uncached");
+    assert!(!super::lock(&setup.textures[0].contents).faulted, "mapping contention must not mark texture faulted");
 }
 
 #[path = "readers.rs"]

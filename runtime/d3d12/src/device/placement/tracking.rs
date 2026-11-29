@@ -226,6 +226,7 @@ pub(super) const HELD: u32 = 3;
 pub(super) const UNBACKED: u32 = 5;
 /// Tracked for CPU writes, with a page under a host import.
 pub(super) const HELD_WATCHED: u32 = 6;
+const CELL_UNMONITORED: u32 = 8;
 
 impl Watch {
     pub(super) fn new(address: u64, bytes: u64) -> Option<Self> {
@@ -251,6 +252,15 @@ impl Watch {
         }
     }
 
+    /// Whether every page in this watch is monitored by XMem (clean, held, or
+    /// `SharedSection` / `empty_aperture_page`) with no `WRITTEN` or
+    /// `UNMONITORED` flag, so cached `BackingRun`s stay valid while `WRITTEN`
+    /// remains unset.
+    pub(super) fn mapping_cacheable(&self) -> bool {
+        // SAFETY: the cell lives until this watch is dropped.
+        matches!(unsafe { &*self.cell }.load(Ordering::Acquire), 0 | 2 | 4)
+    }
+
     /// Clears the written mark. Zero when the range is tracked, or why not.
     /// The caller reads the bytes after this, never before.
     ///
@@ -262,7 +272,7 @@ impl Watch {
         // SAFETY: the cell lives until this watch is dropped.
         let raw = unsafe { &*self.cell }.load(Ordering::Acquire);
         let cached = self.last_reason.load(Ordering::Acquire);
-        if raw == CELL_UNTRACKED && matches!(cached, HELD | SECTION | UNBACKED) {
+        if (raw & !CELL_UNMONITORED) == CELL_UNTRACKED && matches!(cached, HELD | SECTION | UNBACKED) {
             return cached;
         }
         // SAFETY: the watch is live.

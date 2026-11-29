@@ -94,6 +94,11 @@ pub const UNTRACKED: u32 = 2;
 /// import, which the GPU can write. Only set where `TuxBoxWatchHeldPages`
 /// allowed it, and never together with [`UNTRACKED`].
 pub const HELD: u32 = 4;
+/// Cell bit: a page of the range is not monitored by an XMem Watch handle
+/// (unmapped outside an empty aperture page, plain XMem allocation, or
+/// unbacked/unwatched backing), so cached mappings cannot rely solely on the
+/// watch cell for invalidation. Set only alongside [`UNTRACKED`].
+pub const UNMONITORED: u32 = 8;
 
 /// Why a rearmed range is not tracked. Zero is tracked.
 pub const REASON_UNMAPPED: u32 = 1;
@@ -300,22 +305,28 @@ impl Pool {
         self.touch(token);
     }
 
-    /// Whether `at`, where XMem maps nothing, is a reserved page of one of
-    /// its apertures: no bytes are there, and only a mapping by XMem can
-    /// bring some.
-    fn empty_aperture_page(&self, at: usize) -> bool {
+    /// Empty XMem aperture span containing `at` (decommitted private view or
+    /// `PAGE_NOACCESS` placeholder reservation), clipped to the tracked range.
+    fn empty_aperture_span(&self, at: usize) -> Option<(usize, usize)> {
         use windows_sys::Win32::System::Memory::{MEM_RESERVE, PAGE_NOACCESS};
         if self.deferred_unmaps.contains_key(&at) {
-            return false;
+            return None;
         }
         // A decommitted page of a private view of ours, or a placeholder of
         // an aperture the title reserved through XMem.
-        let ours = self.private_span(at).is_some();
-        let aperture = self.aperture(at).is_some()
-            || self.aperture_kinds.range(..=at).next_back().is_some_and(|(_, &(end, _))| at < end);
-        (ours || aperture)
-            && super::shared_pages::region(at)
-                .is_ok_and(|info| info.State == MEM_RESERVE && (ours || info.AllocationProtect == PAGE_NOACCESS))
+        let ours = self.private_span(at).map(|(lo, span)| (lo, span.end));
+        let aperture = self.aperture(at).map(|(base, bytes)| (base, base + bytes)).or_else(|| {
+            self.aperture_kinds
+                .range(..=at)
+                .next_back()
+                .and_then(|(&lo, &(end, _))| (at < end).then_some((lo, end)))
+        });
+        let (range_lo, range_hi) = ours.or(aperture)?;
+        let info = super::shared_pages::region(at).ok()?;
+        let region_lo = info.BaseAddress.addr();
+        let region_hi = region_lo.saturating_add(info.RegionSize);
+        (info.State == MEM_RESERVE && (ours.is_some() || info.AllocationProtect == PAGE_NOACCESS))
+            .then(|| (region_lo.max(range_lo), region_hi.min(range_hi)))
     }
 
     /// A known writer stored into `token` without the OS seeing a CPU store.
@@ -327,30 +338,32 @@ impl Pool {
 
     /// Where a token's bytes live when the OS watches them and only CPU
     /// stores can change them.
-    /// The region XMem allocated around `at`, if it is still that allocation
-    /// and still watched.
-    fn own_region(&self, at: usize) -> Option<(usize, usize)> {
+    /// Contiguous committed write-watched span XMem allocated around `at`,
+    /// clipped to the tracked `own` allocation.
+    fn own_region_span(&self, at: usize) -> Option<(usize, usize)> {
         use windows_sys::Win32::System::Memory::MEM_COMMIT;
         let (&base, &end) = self.tracking.own.range(..=at).next_back()?;
         if at >= end || at + PAGE > end {
             return None;
         }
         let info = super::shared_pages::region(at).ok()?;
-        if info.State != MEM_COMMIT || info.AllocationBase.addr() != base || info.BaseAddress.addr() + info.RegionSize < at + PAGE {
+        let region_start = info.BaseAddress.addr();
+        let region_end = region_start.saturating_add(info.RegionSize).min(end);
+        if info.State != MEM_COMMIT || info.AllocationBase.addr() != base || region_end < at + PAGE {
             return None;
         }
         let (mut address, mut count, mut granularity) = (0usize, 1usize, 0u32);
         // SAFETY: the outputs are locals for one address. With no reset flag
         // the query changes nothing, and fails on unwatched memory.
         let watched = unsafe { GetWriteWatch(0, at as *const c_void, 4096, (&raw mut address).cast(), &mut count, &mut granularity) } == 0;
-        watched.then_some((base, end))
+        watched.then(|| (region_start.max(base), region_end))
     }
 
     /// Where a token's bytes live when the OS watches them, and whether a host
     /// import lets the GPU write them too.
     fn watch_target(&self, token: u64) -> Result<(usize, bool), u32> {
         if let Some(at) = plain_page(token) {
-            return self.own_region(at).map(|_| (at, false)).ok_or(REASON_UNMAPPED);
+            return self.own_region_span(at).map(|_| (at, false)).ok_or(REASON_UNMAPPED);
         }
         let held_watch = self.tracking.held_watch == Some(true);
         let page = self.pages.get(&token).ok_or(REASON_UNMAPPED)?;
@@ -421,27 +434,42 @@ impl Pool {
             handle.cell.fetch_or(UNTRACKED, Ordering::AcqRel);
             return Some(REASON_UNWATCHED);
         }
+        let mut own_span: Option<(usize, usize)> = None;
         tokens.extend((0..pages).map(|i| {
             let at = start + i * PAGE;
-            match self.mappings.get(&at) {
-                Some(&token) => token,
-                None if !self.tracking.own.is_empty() && self.own_region(at).is_some() => plain_token(at),
-                None => 0,
+            if let Some(&token) = self.mappings.get(&at) {
+                return token;
             }
+            if !self.tracking.own.is_empty() {
+                if !own_span.is_some_and(|(lo, hi)| at >= lo && at + PAGE <= hi) {
+                    own_span = self.own_region_span(at);
+                }
+                if own_span.is_some_and(|(lo, hi)| at >= lo && at + PAGE <= hi) {
+                    return plain_token(at);
+                }
+            }
+            0
         }));
-        let (mut reason, mut held) = (0, false);
+        let (mut reason, mut held, mut unmonitored) = (0, false, false);
         if tokens != old {
             old.retain(|token| !tokens.contains(token));
             self.tracking.detach(id, &old);
         }
         let mut page_targets: Vec<(u64, usize)> = Vec::new();
         let mut drop_tokens: Vec<u64> = Vec::new();
+        let mut empty_span: Option<(usize, usize)> = None;
         for (page, &token) in tokens.iter().enumerate() {
             if token == 0 {
                 let at = start + page * PAGE;
                 // Wait for a mapping where only XMem can bring bytes. Anything
                 // else may be memory of the title's own, which is not tracked.
-                if self.empty_aperture_page(at)
+                let is_empty = !self.deferred_unmaps.contains_key(&at) && {
+                    if !empty_span.is_some_and(|(lo, hi)| at >= lo && at + PAGE <= hi) {
+                        empty_span = self.empty_aperture_span(at);
+                    }
+                    empty_span.is_some_and(|(lo, hi)| at >= lo && at + PAGE <= hi)
+                };
+                if is_empty
                     && waiting.try_reserve(1).is_ok()
                     && self.tracking.waiting.try_reserve(1).is_ok()
                 {
@@ -449,7 +477,14 @@ impl Pool {
                     self.tracking.waiting.entry(at).or_default().push(id);
                 } else {
                     reason = reason.max(REASON_UNMAPPED);
+                    unmonitored = true;
                 }
+                continue;
+            }
+            if plain_page(token).is_some() {
+                // `own_region_span` already verified this `own` page is committed and write-watched.
+                unmonitored = true;
+                page_targets.push((token, start + page * PAGE));
                 continue;
             }
             match self.watch_target(token) {
@@ -459,6 +494,9 @@ impl Pool {
                 }
                 Err(why) => {
                     reason = reason.max(why);
+                    if matches!(why, REASON_UNBACKED | REASON_UNWATCHED) {
+                        unmonitored = true;
+                    }
                     drop_tokens.push(token);
                 }
             }
@@ -516,7 +554,7 @@ impl Pool {
         let (cell, reason) = match (reason, held) {
             (0, false) => (0, 0),
             (0, true) => (HELD, REASON_HELD_WATCHED),
-            (reason, _) => (UNTRACKED, reason),
+            (reason, _) => (UNTRACKED | if unmonitored { UNMONITORED } else { 0 }, reason),
         };
         handle.cell.store(cell, Ordering::Release);
         Some(reason)

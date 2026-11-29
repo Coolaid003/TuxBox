@@ -235,7 +235,7 @@ impl Ledger {
         };
         let mib = |bytes: Option<u64>| bytes.map_or_else(|| "unknown".into(), |b| format!("{} MiB", b >> 20));
         // Releasing an image takes this lock, so none may be dropped under it.
-        let live: Vec<_> = lock(&images.0).values().flatten().filter_map(|alias| alias.texture.upgrade()).collect();
+        let live: Vec<_> = lock(&images.map).values().flatten().filter_map(|alias| alias.texture.upgrade()).collect();
         let (textures, repeats, partial) = textures(&live);
         crate::diagnostics::log(&format!(
             "memory ledger: card {}, adapter system memory {}, upload staging {} MiB, title pages {}, process commit {}",
