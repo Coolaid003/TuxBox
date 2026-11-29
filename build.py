@@ -340,14 +340,20 @@ def build_target(tools, target, dxc, d3d12_reference=None):
             ("mesh_groups", "amplify", "as_6_5", "mesh_as", "mesh_as"),
             ("mesh_groups", "pixel", "ps_6_5", "mesh_ps", "mesh_ps"),
             ("address_uav", "main", "cs_6_0", "address_uav", "address_uav_dxil"),
+            ("cbv_reads", "main", "cs_6_0", "cbv_reads", "cbv_reads"),
+            ("cbv_reads", "main", "cs_6_0", "cbv_reads_srv", "cbv_reads_srv"),
+            ("cbv_reads", "vertex", "vs_6_0", "cbv_reads_vs", "cbv_reads_vs"),
+            ("cbv_reads", "mesh", "ms_6_5", "cbv_reads_ms", "cbv_reads_ms"),
+            ("cbv_reads", "pixel", "ps_6_0", "cbv_reads_ps", "cbv_reads_ps"),
         ):
-            payload = ["-DWITH_PAYLOAD=1"] if header == "mesh_ms_payload" else []
-            subprocess.run([dxc, "-T", profile, "-E", entry, "-O3", *payload, "-Fh", f"{header}.h",
+            defines = {"mesh_ms_payload": ["-DWITH_PAYLOAD=1"], "cbv_reads_srv": ["-DVIEW_SRV=1"]}.get(header, [])
+            subprocess.run([dxc, "-T", profile, "-E", entry, "-O3", *defines, "-Fh", f"{header}.h",
                             "-Vn", variable, str(src / f"{shader}.hlsl")], cwd=out, check=True)
         for name, source in (("tables", "table_guest.cpp"), ("indirect", "indirect_guest.cpp"),
                              ("address-uav", "address_uav_guest.cpp"),
                              ("draw", "graphics_guest.cpp"), ("mesh", "mesh_guest.cpp"),
-                             ("null-usage", "null_usage_guest.cpp"), ("root-cbv-window", "root_cbv_guest.cpp")):
+                             ("null-usage", "null_usage_guest.cpp"), ("root-cbv-window", "root_cbv_guest.cpp"),
+                             ("cbv-reads", "cbv_reads_guest.cpp")):
             obj = tools.compile(src / source, out, "/W4", "/WX", f"/I{out}")
             tools.link(out / f"d3d12-{name}.exe", obj, "d3d12_xs.lib", "dxgi.lib", "kernel32.lib")
         guest = tools.compile(src / "guest.cpp", out, f"/I{out}")

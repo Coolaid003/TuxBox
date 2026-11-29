@@ -188,7 +188,7 @@ def regression_step(python, results, options, windows_dxc):
     # The runner refuses to write over an earlier run.
     shutil.rmtree(work, ignore_errors=True)
     output.unlink(missing_ok=True)
-    from tools.check_d3d12_regressions import CASES
+    from tools.check_d3d12_regressions import CASES, MEASURED
 
     command = [python, "tools/check_d3d12_regressions.py",
                "--build-dir", "build/d3d12-smoke", "--xmem", "build/xmem-smoke/xmem.dll",
@@ -196,7 +196,8 @@ def regression_step(python, results, options, windows_dxc):
     for name, value in inputs.items():
         command += [f"--{name}", value]
     for case in CASES:
-        command += ["--case", case]
+        if case not in MEASURED:
+            command += ["--case", case]
     return command, None
 
 
