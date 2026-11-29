@@ -62,7 +62,7 @@ fn mesh(words: &[u32]) -> ShaderExtract {
         stage: Stage::Mesh, shader_model: (6, 5), required_features: None, entry: program.entry,
         isa: program.isa, isa_data: program.isa_data, isa_offset_in_fssm: program.isa_offset,
         isa_preamble: program.preamble, fssm, bitcode_stripped: true, fspx_config: None,
-        ps09_pixel_inputs: None, flat_inputs: Vec::new(), flat_outputs: Vec::new(),
+        ps09_pixel_inputs: None, flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
         psv_threads: Some([128, 1, 1]), input_sig: Vec::new(), output_sig: vec![position],
         primitive_sig: Vec::new(), has_input_sig: false, has_output_sig: true, has_root_sig: true,
         has_psv0: true, resources: Vec::new(), gs_info: None,

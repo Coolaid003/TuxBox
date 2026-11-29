@@ -4,21 +4,33 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Enc, Insn};
 use crate::{meta::SigElement, ShaderExtract};
 
+/// Components of one signature register that a half-float parameter carries from `channel`
+/// on, two to a channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Slice {
+    pub register: u32,
+    /// The register's first component in the slice.
+    pub component: usize,
+    pub channel: usize,
+    /// Components in the slice.
+    pub count: usize,
+}
+
 /// One four-channel parameter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Param {
     /// One signature register, one component per channel.
     Full(u32),
-    /// Interpolated half-float registers, two components per channel, each register starting
-    /// at its own channel.
-    Half(Vec<(u32, usize)>),
+    /// Interpolated half-float slices, two components per channel, each starting at its own
+    /// channel. A register can be split between slices.
+    Half(Vec<Slice>),
 }
 
 impl Param {
     pub fn registers(&self) -> Vec<u32> {
         match self {
             Param::Full(register) => vec![*register],
-            Param::Half(rows) => rows.iter().map(|r| r.0).collect(),
+            Param::Half(rows) => rows.iter().map(|r| r.register).collect(),
         }
     }
 
@@ -26,16 +38,21 @@ impl Param {
     pub fn channel(&self, register: u32, component: usize) -> Option<(usize, Option<bool>)> {
         match self {
             Param::Full(r) => (*r == register).then_some((component, None)),
-            Param::Half(rows) => rows.iter().find(|r| r.0 == register)
-                .map(|r| (r.1 + component / 2, Some(component % 2 != 0))),
+            Param::Half(rows) => rows.iter()
+                .find(|r| r.register == register && (r.component..r.component + r.count).contains(&component))
+                .map(|r| {
+                    let at = component - r.component;
+                    (r.channel + at / 2, Some(at % 2 != 0))
+                }),
         }
     }
 
     /// The register and component in one half of a channel.
     pub fn component(&self, channel: usize, high: bool) -> Option<(u32, usize)> {
         let Param::Half(rows) = self else { return None };
-        let (register, first) = rows.iter().rev().find(|r| r.1 <= channel)?;
-        Some((*register, (channel - first) * 2 + usize::from(high)))
+        let slice = rows.iter().rev().find(|r| r.channel <= channel)?;
+        let at = (channel - slice.channel) * 2 + usize::from(high);
+        (at < slice.count).then_some((slice.register, slice.component + at))
     }
 }
 
@@ -56,17 +73,19 @@ fn assign(elements: &[SigElement], flat: &[u32], keep: impl Fn(&SigElement) -> b
             continue;
         }
         let mask = row().fold(0u8, |m, o| m | o.mask);
-        let channels = (8 - mask.leading_zeros() as usize).div_ceil(2);
+        let count = 8 - mask.leading_zeros() as usize;
+        let channels = count.div_ceil(2);
+        let slice = |channel| Slice { register: e.register, component: 0, channel, count };
         match open {
             Some((at, used)) if used + channels <= 4 => {
                 if let Param::Half(rows) = &mut params[at] {
-                    rows.push((e.register, used));
+                    rows.push(slice(used));
                 }
                 open = (used + channels < 4).then_some((at, used + channels));
             }
             _ => {
                 open = (channels < 4).then_some((params.len(), channels));
-                params.push(Param::Half(vec![(e.register, 0)]));
+                params.push(Param::Half(vec![slice(0)]));
             }
         }
     }
@@ -89,7 +108,10 @@ pub(super) fn inputs(ex: &ShaderExtract, insns: &[Insn]) -> Vec<Param> {
         return layout;
     }
     // No layout built from the declarations explains what the program reads.
-    // Take the one its reads force, where they force one.
+    // Take the hardware's own list where it explains them, else the one the reads force.
+    if let Some(table) = hardware_inputs(ex).filter(|table| !reads.iter().any(|&r| rejects(table, sig, r))) {
+        return table;
+    }
     let count = parameter_count(ex);
     let all = assign(sig, &ex.flat_inputs, |e| e.sysval == 0);
     count.and_then(|count| forced(&all, sig, &ex.flat_inputs, count, &interpolations(insns)))
@@ -100,6 +122,53 @@ pub(super) fn inputs(ex: &ShaderExtract, insns: &[Insn]) -> Vec<Param> {
 /// The number of parameters the program's hardware state says it reads.
 fn parameter_count(ex: &ShaderExtract) -> Option<usize> {
     ex.fssm.get(0x238..).and_then(|b| b.first_chunk()).map(|b| u32::from_le_bytes(*b) as usize)
+}
+
+/// The parameters the program's hardware state lists (FSSM 1.1, eight bytes each from `0x138`):
+/// the kind (`6` an interpolant, `7` a clip distance), the first signature register, and the
+/// parameter's own number at byte 3. Bit `0x10` of byte 7 marks a half-float parameter; its
+/// slices come from packing the half-float inputs.
+fn hardware_inputs(ex: &ShaderExtract) -> Option<Vec<Param>> {
+    if ex.fssm.get(..8)? != b"FSSM\x01\x01\0\0" {
+        return None;
+    }
+    let count = parameter_count(ex).filter(|&count| count <= 32)?;
+    let mut halves = half_parameters(&ex.half_inputs).into_iter();
+    ex.fssm.get(0x138..0x138 + count * 8)?.chunks_exact(8).enumerate().map(|(n, record)| {
+        if !matches!(record[0], 6 | 7) || usize::from(record[3]) != n {
+            return None;
+        }
+        let register = u32::from(record[1]);
+        if record[7] & 0x10 == 0 {
+            return Some(Param::Full(register));
+        }
+        // The hardware drops a half-float parameter nothing reads.
+        halves.find(|rows| rows[0].register == register).map(Param::Half)
+    }).collect()
+}
+
+/// Half-float parameters for interpolated half-float input elements `(register, mask)` in
+/// declaration order. The console compiler packs elements, not registers: each takes the first
+/// parameter with room for it, so a register can be split between parameters and an element
+/// declared late can fill an earlier parameter.
+fn half_parameters(elements: &[(u32, u8)]) -> Vec<Vec<Slice>> {
+    let mut params: Vec<(Vec<Slice>, usize)> = Vec::new();
+    for &(register, mask) in elements.iter().filter(|e| e.1 != 0) {
+        let component = mask.trailing_zeros() as usize;
+        let count = 8 - mask.leading_zeros() as usize - component;
+        let channels = count.div_ceil(2);
+        let at = match params.iter().position(|(_, used)| used + channels <= 4) {
+            Some(at) => at,
+            None => {
+                params.push((Vec::new(), 0));
+                params.len() - 1
+            }
+        };
+        let (rows, used) = &mut params[at];
+        rows.push(Slice { register, component, channel: *used, count });
+        *used += channels;
+    }
+    params.into_iter().map(|(rows, _)| rows).collect()
 }
 
 /// The layout the declared signature suggests.
@@ -258,9 +327,9 @@ fn carries(params: &[Param], sig: &[SigElement], (attr, channel, half): (usize, 
     sig.iter().any(|e| e.register == register && e.rw_mask >> component & 1 != 0)
 }
 
-/// Registers whose elements the pipeline validation part marks as constant over a primitive:
-/// inputs, then outputs.
-pub(crate) fn flat_registers(psv: &[u8]) -> Option<(Vec<u32>, Vec<u32>)> {
+/// The pipeline validation part's signature elements: the number of inputs, then inputs and
+/// outputs in declaration order.
+fn psv_elements(psv: &[u8]) -> Option<(usize, Vec<&[u8]>)> {
     fn word(b: &[u8], at: usize) -> Option<usize> {
         Some(u32::from_le_bytes(*b.get(at..)?.first_chunk()?) as usize)
     }
@@ -277,16 +346,41 @@ pub(crate) fn flat_registers(psv: &[u8]) -> Option<(Vec<u32>, Vec<u32>)> {
     }
     let size = word(psv, at)?;
     at += 4;
+    let elements = (0..inputs + outputs)
+        .map(|n| psv.get(at + n.checked_mul(size)?..)?.get(..size).filter(|e| e.len() >= 14))
+        .collect::<Option<_>>()?;
+    Some((inputs, elements))
+}
+
+/// Registers whose elements the pipeline validation part marks as constant over a primitive:
+/// inputs, then outputs.
+pub(crate) fn flat_registers(psv: &[u8]) -> Option<(Vec<u32>, Vec<u32>)> {
+    let (inputs, elements) = psv_elements(psv)?;
     let mut flat = (Vec::new(), Vec::new());
-    for n in 0..inputs + outputs {
-        let e = psv.get(at + n.checked_mul(size)?..)?.get(..size)?;
-        let (rows, start, kind, mode) = (*e.get(8)?, *e.get(9)?, *e.get(11)?, *e.get(13)?);
+    for (n, e) in elements.iter().enumerate() {
+        let (rows, start, kind, mode) = (e[8], e[9], e[11], e[13]);
         if kind == 0 && mode == 1 {
             let list = if n < inputs { &mut flat.0 } else { &mut flat.1 };
             list.extend((0..u32::from(rows)).map(|r| u32::from(start) + r));
         }
     }
     Some(flat)
+}
+
+/// Interpolated half-float input elements in declaration order: each row's register and the
+/// components the element takes in it.
+pub(crate) fn half_inputs(psv: &[u8]) -> Option<Vec<(u32, u8)>> {
+    let (inputs, elements) = psv_elements(psv)?;
+    let mut halves = Vec::new();
+    for e in &elements[..inputs] {
+        let (rows, start, columns, kind, comp_type, mode) = (e[8], e[9], e[10], e[11], e[12], e[13]);
+        let (count, first) = (columns & 15, columns >> 4 & 3);
+        if kind == 0 && comp_type == 6 && mode != 1 && count != 0 && first + count <= 4 {
+            let mask = ((1u8 << count) - 1) << first;
+            halves.extend((0..u32::from(rows)).map(|r| (u32::from(start) + r, mask)));
+        }
+    }
+    Some(halves)
 }
 
 #[cfg(test)]

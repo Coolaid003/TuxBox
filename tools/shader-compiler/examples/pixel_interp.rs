@@ -42,7 +42,7 @@ fn shader(variant: &str) -> ShaderExtract {
         stage: Stage::Pixel, shader_model: (6, 6), required_features: None, bitcode_stripped: true,
         fspx_config: None, ps09_pixel_inputs: None, fssm: Vec::new(), entry: Some("main".into()),
         isa_data: isa.clone(), isa, isa_offset_in_fssm: 0, psv_threads: None, flat_inputs: Vec::new(),
-        flat_outputs: Vec::new(), isa_preamble: [0, 64, 1, 1], has_input_sig: true, has_output_sig: true,
+        flat_outputs: Vec::new(), half_inputs: Vec::new(), isa_preamble: [0, 64, 1, 1], has_input_sig: true, has_output_sig: true,
         has_psv0: false, has_root_sig: false,
         input_sig: vec![
             SigElement { name: "SV_Position".into(), index: 0, sysval: 1, comp_type: 3, register: 0, mask: 15, rw_mask: 15 },

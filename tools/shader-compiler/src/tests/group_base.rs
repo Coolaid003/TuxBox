@@ -92,6 +92,7 @@ fn compute_extract() -> ShaderExtract {
         psv_threads: None,
         flat_inputs: Vec::new(),
         flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
         isa_preamble: [0, 64, 1, 1],
         has_input_sig: false,
         has_output_sig: false,

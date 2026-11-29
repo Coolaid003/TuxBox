@@ -36,7 +36,7 @@ fn program(range_type: u32, view: Option<u32>, threads: u32, words: &[u32]) -> S
         fssm = records(&[[1, 0, 2, 5, 0x104]], &[[0x100, 0, 5, 1, 0x1_0404]]);
     }
     ShaderExtract {
-        flat_inputs: Vec::new(), flat_outputs: Vec::new(), stage: Stage::Compute, shader_model: (6, 0),
+        flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(), stage: Stage::Compute, shader_model: (6, 0),
         required_features: None, bitcode_stripped: true, fspx_config: None, ps09_pixel_inputs: None,
         fssm, entry: Some("main".into()), isa_data, isa, isa_offset_in_fssm: 0,
         psv_threads: None, isa_preamble: [0, threads, 1, 1], has_input_sig: false, has_output_sig: false,

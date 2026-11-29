@@ -13,7 +13,7 @@ fn main() {
     assert!(!words.is_empty() && words.len() <= 256 && words.last() == Some(&0xbf810000));
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     let uav = RootRange { range_type: 1, num: 1, base_register: 0, space: 0, offset_in_table: 0 };
-    let ex = ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(),
+    let ex = ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
         stage: Stage::Compute, shader_model: (6, 0), required_features: None,
         bitcode_stripped: true, fspx_config: None, ps09_pixel_inputs: None,
         fssm: Vec::new(), entry: Some("main".into()), isa_data: isa.clone(),
