@@ -25,3 +25,26 @@ fn paged_layout_gap_names_why_a_root_is_not_paged() {
     );
     assert_eq!(paged_layout_gap(None), Some("no root signature was recorded for the pipeline"));
 }
+
+#[test]
+fn a_refused_table_skips_work_until_its_slot_is_set_again() {
+    let mut bindings = Bindings::default();
+    bindings.refuse_table::<false>(2);
+    assert!(bindings.has_refused_table::<false>());
+    assert!(!bindings.has_refused_table::<true>());
+    let handle = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: 0x1000 };
+    bindings.table::<false>(3, handle, handle);
+    assert!(bindings.has_refused_table::<false>(), "another slot does not clear it");
+    bindings.table::<false>(2, handle, handle);
+    assert!(!bindings.has_refused_table::<false>());
+}
+
+#[test]
+fn new_descriptor_heaps_clear_refused_tables() {
+    let mut bindings = Bindings::default();
+    bindings.refuse_table::<false>(2);
+    bindings.refuse_table::<true>(0);
+    bindings.heaps(&[None]);
+    assert!(!bindings.has_refused_table::<false>());
+    assert!(!bindings.has_refused_table::<true>());
+}

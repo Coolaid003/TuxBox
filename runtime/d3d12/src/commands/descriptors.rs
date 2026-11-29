@@ -181,7 +181,27 @@ pub(super) unsafe extern "system" fn table<const COMPUTE: bool>(
         // Defer reading guest records until draw or dispatch.
         match arena.gpu_table(base.ptr, *length, &[], &mut state.descriptor_leases) {
             Ok(handle) => handle,
-            Err(error) => { state.error = error.code(); return; }
+            // More pins than an unsubmitted list can hold: fail the list, so
+            // Close reports E_OUTOFMEMORY (lanes `descriptor-reclaim`).
+            Err(error) if error.code() == windows::Win32::Foundation::E_OUTOFMEMORY => {
+                state.error = error.code();
+                return;
+            }
+            Err(error) => {
+                // Failing the list for any other refusal would leave its labels
+                // unwritten, and the queues that wait for them would stop for
+                // good. Skip only the work that reads this table.
+                super::Recording::skip(
+                    &format!(
+                        "descriptor table: paged table refused (slot {index}, {} descriptors from arena slot {})",
+                        length,
+                        (base.ptr - arena.base() as u64) / arena.guest_stride() as u64
+                    ),
+                    error.code(),
+                );
+                state.bindings.refuse_table::<COMPUTE>(index);
+                return;
+            }
         }
     } else { base };
     state.bindings.table::<COMPUTE>(index, base, logical);

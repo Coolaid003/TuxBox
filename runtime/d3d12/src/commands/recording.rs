@@ -536,6 +536,10 @@ impl Recording {
             }
             return;
         }
+        if self.bindings.has_refused_table::<true>() {
+            Self::skip("compute dispatch: a bound descriptor table was refused", E_INVALIDARG);
+            return;
+        }
         if self.descriptor_arena.is_some()
             && let Some(gap) = self.bindings.paged_layout_gap::<true>()
         {
@@ -728,6 +732,10 @@ impl Recording {
             } else {
                 trace(self);
             }
+            return;
+        }
+        if self.bindings.has_refused_table::<false>() {
+            Self::skip("draw: a bound descriptor table was refused", E_INVALIDARG);
             return;
         }
         if self.descriptor_arena.is_some()
