@@ -288,15 +288,17 @@ and not finished used the distant lights shaders. Which access faults isn't
 known. The picture hasn't been compared with a console's.
 [Run record](../evidence/projectscarlett-world-run.json)
 
-On November 29 an offline run on a GeForce RTX 3080 Ti with 12 GB reached the
-same opening scene, still prestreaming behind the loading art, after 1 h 58 min
-with no kernel fault. The process committed about 22 GB, and a memory log taken
-every 30 seconds showed no swap use on a
-96 GB machine. It ended in the title's own code after it continued past a
-recoverable assert; the title's crash report notes an unsignaled cross-queue
-barrier. In its last profile window texture publication took 5.8 of 6.4 seconds.
-That run used the package's own `XboxBvhBuilder.dll`, so its 24 failed compute
-pipelines don't count against TuxBox's.
+On November 29 an offline run on a GeForce RTX 3080 Ti with 12 GB drew the same
+opening scene, a dark night scene of buildings and lights, about 3.5 minutes after
+launch, then showed the story's first title card. Twenty seconds later the kernel
+logged Xid 109 (`CTX SWITCH TIMEOUT`). The GPU fault trace left two commands
+unfinished: a 32-lane compute dispatch and a compacting acceleration structure
+copy whose source had lost its storage earlier in the run.
+[Run record](../evidence/projectscarlett-world-run-rtx3080ti.json)
+
+An earlier run on the same card, with the package's own `XboxBvhBuilder.dll`,
+stayed behind the loading art for 1 h 58 min with no kernel fault, its process
+holding about 22 GB with no swap use on a 96 GB machine.
 [Run record](../evidence/projectscarlett-intro-run-rtx3080ti.json)
 
 - **Memory.** A run still needs much more than the console's. Near the world scene
