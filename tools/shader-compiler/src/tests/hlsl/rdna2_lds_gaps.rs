@@ -1,0 +1,116 @@
+use crate::{ShaderExtract, Stage};
+
+fn ds_insn(op: u32, imm: u32, vdst: u8, addr: u8, d0: u8, d1: u8) -> [u32; 2] {
+    [
+        (0x36 << 26) | ((op & 0xff) << 18) | (imm & 0xffff),
+        ((vdst as u32) << 24) | ((d1 as u32) << 16) | ((d0 as u32) << 8) | (addr as u32),
+    ]
+}
+
+fn compute_extract(words: &[u32]) -> ShaderExtract {
+    let mut isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    isa.extend_from_slice(&0xbf81_0000u32.to_le_bytes()); // s_endpgm
+    ShaderExtract {
+        flat_inputs: Vec::new(),
+        flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
+        stage: Stage::Compute,
+        shader_model: (6, 0),
+        required_features: None,
+        bitcode_stripped: true,
+        fspx_config: None,
+        ps09_pixel_inputs: None,
+        fssm: Vec::new(),
+        entry: Some("main".into()),
+        isa_data: isa.clone(),
+        isa,
+        isa_offset_in_fssm: 0,
+        psv_threads: Some([64, 1, 1]),
+        isa_preamble: [0, 64, 1, 1],
+        has_input_sig: false,
+        has_output_sig: false,
+        has_psv0: false,
+        has_root_sig: false,
+        input_sig: Vec::new(),
+        output_sig: Vec::new(),
+        resources: Vec::new(),
+        gs_info: None,
+        mesh_info: None,
+        primitive_sig: Vec::new(),
+        root_sig: None,
+    }
+}
+
+fn compute_program(words: &[u32]) -> crate::hlsl::Translated {
+    crate::hlsl::translate(&compute_extract(words)).expect("DS gap shader should translate")
+}
+
+#[test]
+fn lds_32bit_d16_multidword_addtid_append_and_permute_translate() {
+    let mut words = Vec::new();
+    words.extend_from_slice(&ds_insn(222, 0, 0, 1, 4, 0)); // ds_write_b96
+    words.extend_from_slice(&ds_insn(254, 0, 8, 1, 0, 0)); // ds_read_b96
+    words.extend_from_slice(&ds_insn(255, 0, 12, 1, 0, 0)); // ds_read_b128
+    words.extend_from_slice(&ds_insn(79, 0x0201, 0, 1, 4, 6)); // ds_write2st64_b64
+    words.extend_from_slice(&ds_insn(160, 4, 0, 1, 4, 0)); // ds_write_b8_d16_hi
+    words.extend_from_slice(&ds_insn(162, 4, 8, 1, 0, 0)); // ds_read_u8_d16
+    words.extend_from_slice(&ds_insn(163, 4, 8, 1, 0, 0)); // ds_read_u8_d16_hi
+    words.extend_from_slice(&ds_insn(164, 4, 8, 1, 0, 0)); // ds_read_i8_d16
+    words.extend_from_slice(&ds_insn(165, 4, 8, 1, 0, 0)); // ds_read_i8_d16_hi
+    words.extend_from_slice(&ds_insn(176, 8, 0, 0, 4, 0)); // ds_write_addtid_b32
+    words.extend_from_slice(&ds_insn(177, 8, 9, 0, 0, 0)); // ds_read_addtid_b32
+    words.extend_from_slice(&ds_insn(62, 12, 10, 0, 0, 0)); // ds_append
+    words.extend_from_slice(&ds_insn(61, 12, 11, 0, 0, 0)); // ds_consume
+    words.extend_from_slice(&ds_insn(1, 0, 0, 1, 4, 0)); // ds_sub_u32
+    words.extend_from_slice(&ds_insn(34, 0, 14, 1, 4, 0)); // ds_rsub_rtn_u32
+    words.extend_from_slice(&ds_insn(35, 0, 15, 1, 4, 0)); // ds_inc_rtn_u32
+    words.extend_from_slice(&ds_insn(36, 0, 16, 1, 4, 0)); // ds_dec_rtn_u32
+    words.extend_from_slice(&ds_insn(44, 0, 17, 1, 4, 5)); // ds_mskor_rtn_b32
+    words.extend_from_slice(&ds_insn(48, 0, 18, 1, 4, 5)); // ds_cmpst_rtn_b32
+    words.extend_from_slice(&ds_insn(49, 0, 19, 1, 4, 5)); // ds_cmpst_rtn_f32
+    words.extend_from_slice(&ds_insn(85, 0, 20, 1, 4, 0)); // ds_add_rtn_f32
+    words.extend_from_slice(&ds_insn(50, 0, 21, 1, 4, 0)); // ds_min_rtn_f32
+    words.extend_from_slice(&ds_insn(51, 0, 22, 1, 4, 0)); // ds_max_rtn_f32
+    words.extend_from_slice(&ds_insn(52, 0, 23, 1, 4, 5)); // ds_wrap_rtn_b32
+    words.extend_from_slice(&ds_insn(46, 0x0201, 24, 1, 4, 5)); // ds_wrxchg2_rtn_b32
+    words.extend_from_slice(&ds_insn(47, 0x0201, 26, 1, 4, 5)); // ds_wrxchg2st64_rtn_b32
+    words.extend_from_slice(&ds_insn(178, 0, 28, 1, 4, 0)); // ds_permute_b32
+
+    let out = compute_program(&words);
+    assert!(!out.typed_int64_atomics);
+    assert_eq!(out.required_wave_size, Some(32));
+    assert!(out.hlsl.contains("groupshared uint tb_lds[TB_LDS_WORDS]"));
+    assert!(out.hlsl.contains("InterlockedCompareExchange(tb_lds["));
+    assert!(out.hlsl.contains("WaveActiveCountBits("));
+    assert!(out.hlsl.contains("WaveReadLaneAt("));
+    assert!(out.hlsl.contains("tb_min("));
+    assert!(out.hlsl.contains("tb_max("));
+
+    // GDS bit (bit 17) must stay refused.
+    let gds = ds_insn(1, 0, 0, 1, 4, 0);
+    let ex = compute_extract(&[gds[0] | (1 << 17), gds[1]]);
+    assert!(crate::hlsl::translate(&ex).is_err());
+}
+
+#[test]
+fn lds_64bit_atomics_and_waveid_translate() {
+    let mut words = Vec::new();
+    words.extend_from_slice(&ds_insn(64, 0, 0, 1, 4, 0)); // ds_add_u64
+    words.extend_from_slice(&ds_insn(96, 0, 8, 1, 4, 0)); // ds_add_rtn_u64
+    words.extend_from_slice(&ds_insn(101, 0, 10, 1, 4, 0)); // ds_min_rtn_i64
+    words.extend_from_slice(&ds_insn(113, 0, 12, 1, 4, 6)); // ds_cmpst_rtn_f64
+    words.extend_from_slice(&ds_insn(114, 0, 14, 1, 4, 0)); // ds_min_rtn_f64
+    words.extend_from_slice(&ds_insn(115, 0, 16, 1, 4, 0)); // ds_max_rtn_f64
+    words.extend_from_slice(&ds_insn(111, 0x0201, 18, 1, 4, 6)); // ds_wrxchg2st64_rtn_b64
+    words.extend_from_slice(&ds_insn(126, 0, 22, 1, 4, 0)); // ds_condxchg32_rtn_b64
+    words.extend_from_slice(&ds_insn(1, 0, 0, 1, 4, 0)); // mixed 32-bit atomic ds_sub_u32
+    // s_get_waveid_in_workgroup s12 (SMEM op=42=0x2a, sdst=12 -> 0xc000_0000 | (42<<18) | (12<<6))
+    words.extend_from_slice(&[(0x3d << 26) | (42 << 18) | (12 << 6), 0]);
+
+    let out = compute_program(&words);
+    assert!(out.typed_int64_atomics);
+    assert!(out.hlsl.contains("groupshared uint64_t tb_lds64[TB_LDS_WORDS / 2u];"), "{}", out.hlsl);
+    assert!(out.hlsl.contains("tb_f64_min("), "{}", out.hlsl);
+    assert!(out.hlsl.contains("tb_f64_max("), "{}", out.hlsl);
+    assert!(out.hlsl.contains("WaveGetLaneCount()"), "{}", out.hlsl);
+}

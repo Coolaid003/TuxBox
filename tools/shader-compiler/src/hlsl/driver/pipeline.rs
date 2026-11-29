@@ -346,7 +346,7 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
         }
         Some(32)
     } else { required_wave_size };
-    let uses_bpermute = insns.iter().any(|ins| ins.mnemonic == "ds_bpermute_b32");
+    let uses_bpermute = insns.iter().any(|ins| matches!(ins.mnemonic.as_str(), "ds_bpermute_b32" | "ds_permute_b32"));
     if uses_bpermute && insns.iter().any(|ins| ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some()) {
         return Err("backward permute with scalar branches needs verified convergent control flow".into());
     }
@@ -841,7 +841,9 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
         profile,
         needs_barycentrics: !em.pulled_attrs.is_empty(),
         packed_dot_product: fspx_wave.is_some(),
-        typed_int64_atomics: !em.wide_visibility_uavs.is_empty() || em.packed.as_ref().is_some_and(|p| !p.wide_images.is_empty()),
+        typed_int64_atomics: !em.wide_visibility_uavs.is_empty()
+            || em.uses_lds64
+            || em.packed.as_ref().is_some_and(|p| !p.wide_images.is_empty()),
         required_wave_size: if em.portable_wave64 { None } else { required_wave_size },
         portable_compute_group: portable_compute_group.or((light_grid || em.portable_wave64).then(|| compute_group(ex))),
         ps_input_interp: std::mem::take(&mut em.ps_in_interp),

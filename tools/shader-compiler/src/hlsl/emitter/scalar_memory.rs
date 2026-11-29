@@ -117,6 +117,15 @@ impl<'a> Emitter<'a> {
             self.emit_buffer_count(idx)?;
             return Ok(());
         }
+        if ins.mnemonic == "s_get_waveid_in_workgroup" {
+            if !self.is_cs {
+                return Err("s_get_waveid_in_workgroup outside a compute shader".into());
+            }
+            let [tx, ty_, _] = compute_group(self.ex);
+            let dst = d.ok_or("no dst")?;
+            self.touch(&dst);
+            return self.ws(&dst, &format!("(((gtid.z * {ty_}u + gtid.y) * {tx}u + gtid.x) / WaveGetLaneCount())"));
+        }
         if !(8..=12).contains(&ins.op) {
             return Err("unsupported scalar memory instruction".into());
         }

@@ -20,6 +20,7 @@ mod output;
 mod scalar;
 mod scalar_memory;
 mod lds;
+pub(in crate::hlsl) mod lds64;
 mod interpolation;
 mod vector_exchange;
 mod vector_wide;

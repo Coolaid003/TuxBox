@@ -50,6 +50,9 @@ uint tb_quad_extrema(uint a, uint b, bool maximum, uint mode) {
         if self.insns.iter().any(|i| i.mnemonic.starts_with("v_dot")) {
             h.push_str(DOT_HELPERS);
         }
+        if self.uses_lds64 {
+            h.push_str(lds64::HELPERS);
+        }
         if self.insns.iter().any(|i| matches!(i.mnemonic.as_str(), "s_lshr_b64" | "s_ashr_i64" | "s_bfe_u64" | "s_bfe_i64")) {
             h.push_str(r#"
 uint2 tb_shr64(uint lo, uint hi, uint n, bool sign) {
@@ -370,9 +373,15 @@ uint tb_fmac_half(uint a, uint b, uint c) {
             // RDNA2 returns 0 for LDS reads past the group's allocation and drops the
             // writes. An HLSL groupshared index past the array is undefined, and NVIDIA
             // can fault on it, so every access is checked against the declared size.
-            let _ = writeln!(h, "#define TB_LDS_WORDS {words}u\ngroupshared uint tb_lds[TB_LDS_WORDS];");
-            h.push_str("uint tb_lds_load(uint byte) { uint i = byte >> 2; return i < TB_LDS_WORDS ? tb_lds[i] : 0u; }\n");
-            h.push_str("void tb_lds_store(uint byte, uint value) { uint i = byte >> 2; if (i < TB_LDS_WORDS) tb_lds[i] = value; }\n");
+            if self.uses_lds64 {
+                let _ = writeln!(h, "#define TB_LDS_WORDS {words}u\ngroupshared uint64_t tb_lds64[TB_LDS_WORDS / 2u];");
+                h.push_str("uint tb_lds_load(uint byte) { uint i = byte >> 2; if (i >= TB_LDS_WORDS) return 0u; uint64_t q = tb_lds64[i >> 1]; return ((i & 1u) != 0u) ? uint(q >> 32) : uint(q); }\n");
+                h.push_str("void tb_lds_store(uint byte, uint value) { uint i = byte >> 2; if (i < TB_LDS_WORDS) { uint qi = i >> 1; uint64_t sh = (uint64_t)((i & 1u) * 32u); uint64_t m = (uint64_t)0xffffffffu << sh; uint64_t ov, s; InterlockedOr(tb_lds64[qi], 0ULL, s); [allow_uav_condition] do { ov = s; InterlockedCompareExchange(tb_lds64[qi], ov, (ov & ~m) | ((uint64_t)value << sh), s); } while (s != ov); } }\n");
+            } else {
+                let _ = writeln!(h, "#define TB_LDS_WORDS {words}u\ngroupshared uint tb_lds[TB_LDS_WORDS];");
+                h.push_str("uint tb_lds_load(uint byte) { uint i = byte >> 2; return i < TB_LDS_WORDS ? tb_lds[i] : 0u; }\n");
+                h.push_str("void tb_lds_store(uint byte, uint value) { uint i = byte >> 2; if (i < TB_LDS_WORDS) tb_lds[i] = value; }\n");
+            }
         }
         if self.micropoly_vote.is_some() {
             h.push_str("groupshared uint tb_raster_votes[2];\n");

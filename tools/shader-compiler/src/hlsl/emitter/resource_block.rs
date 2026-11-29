@@ -536,6 +536,12 @@ impl<'a> Emitter<'a> {
                         written.insert(d + k as u16);
                     }
                 }
+                Enc::Smem if ins.mnemonic == "s_get_waveid_in_workgroup" => {
+                    if let Some(d) = ins.dst.first().and_then(sreg_num).map(u16::from) {
+                        sym.remove(&d);
+                        written.insert(d);
+                    }
+                }
                 // Only the loads read a descriptor. Scratch loads, cache controls,
                 // timers and probes share the encoding.
                 Enc::Smem if !(8..=12).contains(&ins.op) => {

@@ -338,6 +338,8 @@ struct Emitter<'a> {
     is_gs: bool,
     /// Compute shader uses LDS (groupshared memory).
     uses_lds: bool,
+    /// Shader uses 64-bit LDS atomics (`tb_lds64`).
+    uses_lds64: bool,
     /// Shader reads constant tables embedded in its code section.
     uses_code: bool,
     /// The program uses register-relative moves: VGPRs live in the `tb_v` array.
@@ -578,3 +580,7 @@ mod host_profile_tests;
 #[cfg(test)]
 #[path = "tests/hlsl/rdna2_alu_gaps.rs"]
 mod rdna2_alu_gap_tests;
+
+#[cfg(test)]
+#[path = "tests/hlsl/rdna2_lds_gaps.rs"]
+mod rdna2_lds_gap_tests;
