@@ -66,6 +66,7 @@ impl Pool {
             self.blocks[index] = Some(Block::new());
         }
         self.commits = self.commits.wrapping_add(1);
+        super::title_memory::charge(BLOCK);
         Some(index)
     }
 
@@ -80,6 +81,7 @@ impl Pool {
                 if unsafe { VirtualFree(address, BLOCK, MEM_DECOMMIT) } != 0 {
                     *block = None;
                     self.decommits = self.decommits.wrapping_add(1);
+                    super::title_memory::release(BLOCK);
                     excess -= 1;
                 }
             }

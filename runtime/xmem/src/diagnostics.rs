@@ -39,16 +39,14 @@ unsafe extern "system" fn dump(out: *mut c_char, capacity: usize) {
             perf.KernelNonpaged
         );
     }
-    let mut title = [0u64; 15];
-    if unsafe { crate::working_set_statistics(0x2000_0001, &mut title) } != 0 {
-        let _ = writeln!(
-            text,
-            "\nPARTITION CONFIG INFO: (System, Title, Tools)\n\nTitle\nCommittedPages: {}\nCommitLimit: {}\nPeakCommitment: {}",
-            title[1] >> 12,
-            title[0] >> 12,
-            title[11] >> 12
-        );
-    }
+    let snapshot = crate::title_memory::snapshot();
+    let _ = writeln!(
+        text,
+        "\nPARTITION CONFIG INFO: (System, Title, Tools)\n\nTitle\nCommittedPages: {}\nCommitLimit: {}\nPeakCommitment: {}",
+        snapshot.used >> 12,
+        snapshot.limit >> 12,
+        snapshot.peak >> 12
+    );
     if text.len() >= capacity {
         // The console formatter requests fill-on-failure with byte 0x58.
         unsafe {

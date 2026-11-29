@@ -1,6 +1,7 @@
 //! Win32 heap notifications and committed-byte counters.
 use core::{ffi::c_void, mem::size_of, ptr};
-use std::sync::RwLock;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, RwLock};
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_PARAMETER, ERROR_NO_MORE_ITEMS, GetLastError, HANDLE, SetLastError,
 };
@@ -9,6 +10,11 @@ use windows_sys::Win32::System::Memory::{
     PROCESS_HEAP_ENTRY, VirtualQuery,
 };
 use windows_sys::Win32::System::SystemServices::{PROCESS_HEAP_ENTRY_BUSY, PROCESS_HEAP_REGION};
+
+// Live title-heap allocations, so the ledger releases exactly what it charged.
+// The title heap is the process heap, which also holds memory the title and the
+// host allocated directly; those pointers are never in this map.
+static TRACKED: LazyLock<Mutex<HashMap<usize, usize>>> = LazyLock::new(Default::default);
 
 type Allocated = unsafe extern "system" fn(HANDLE, u32, usize, *mut c_void);
 type Reallocated = unsafe extern "system" fn(HANDLE, u32, *mut c_void, *mut c_void, usize);
@@ -42,6 +48,13 @@ extern "system" fn set_hooks(
 
 pub(super) fn allocate(heap: HANDLE, bytes: usize) -> *mut c_void {
     let p = unsafe { HeapAlloc(heap, 0, bytes) };
+    if !p.is_null() {
+        let mut tracked = TRACKED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(previous) = tracked.insert(p.addr(), bytes) {
+            super::title_memory::release(previous);
+        }
+        super::title_memory::charge(bytes);
+    }
     let callback = HOOKS.read().unwrap_or_else(|e| e.into_inner()).allocated;
     if let Some(callback) = callback {
         unsafe { callback(heap, 0, bytes, p) };
@@ -50,6 +63,12 @@ pub(super) fn allocate(heap: HANDLE, bytes: usize) -> *mut c_void {
 }
 
 pub(super) unsafe fn free(heap: HANDLE, p: *mut c_void) {
+    if !p.is_null() {
+        let mut tracked = TRACKED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(bytes) = tracked.remove(&p.addr()) {
+            super::title_memory::release(bytes);
+        }
+    }
     unsafe { HeapFree(heap, 0, p) };
     let callback = HOOKS.read().unwrap_or_else(|e| e.into_inner()).freed;
     if let Some(callback) = callback {

@@ -1,6 +1,6 @@
 // Exercise the single-pool desktop XMem partition profile in a fresh process.
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "xmem.h"
 #include <stdio.h>
 #include <stdint.h>
 
@@ -9,7 +9,6 @@ __declspec(dllimport) BOOL WINAPI XMemGetPhysicalMemoryLayout(UINT64*);
 __declspec(dllimport) BOOL WINAPI XMemTransferMemory(UINT, SIZE_T);
 __declspec(dllimport) BOOL WINAPI XMemAllocatePhysicalPages(UINT64, SIZE_T*, UINT64*);
 __declspec(dllimport) BOOL WINAPI XMemFreePhysicalPages(SIZE_T, const UINT64*);
-__declspec(dllimport) BOOL WINAPI XMemGetWorkingSetStatistics(UINT, UINT64*);
 #define CHECK(expr) do { if (!(expr)) {fprintf(stderr,"line %d failed (%lu)\n",__LINE__,GetLastError()); return 1;} } while(0)
 
 int wmain(int argc, wchar_t** argv) {
@@ -51,15 +50,16 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(!XMemTransferMemory(1,0) && GetLastError()==ERROR_NOT_SUPPORTED);
     CHECK(!XMemTransferMemory(2,1) && GetLastError()==ERROR_NOT_SUPPORTED);
     CHECK(!XMemTransferMemory(0,SIZE_MAX) && GetLastError()==ERROR_NOT_ENOUGH_MEMORY);
-    UINT64 before[15], after[15];
-    CHECK(XMemGetWorkingSetStatistics(0x20000001,before));
-    // Make a measurable guest budget change without allocating the bytes.
+    XMEM_WORKING_SET_STATISTICS before = {0}, after = {0};
+    CHECK(XMemGetWorkingSetStatistics(0x20000001,&before));
+    // Host headroom returned to the system does not change the title ledger.
     const SIZE_T transfer=256*1024*1024-1;
     CHECK(XMemTransferMemory(0,transfer));
-    CHECK(XMemGetWorkingSetStatistics(0x20000001,after));
-    CHECK(before[0]>after[0] && before[0]-after[0]>=transfer/2 && after[5]==after[0]);
+    CHECK(XMemGetWorkingSetStatistics(0x20000001,&after));
+    CHECK(before.GameLimit==after.GameLimit && before.GameUsed==after.GameUsed);
+    CHECK(after.GameLimit==XMEM_TITLE_LIMIT_BYTES && after.GpuOptimalBandwidthLimit==XMEM_GPU_OPTIMAL_LIMIT_BYTES);
     FILE* out=stdout;
     if (report && _wfopen_s(&out,argv[2],L"wb")) return 2;
-    fprintf(out,"xmem-partitions PASS stable_cpu_pfns=2 budget_reduced=1 ids=2 native_handles=%u\n",has_handle);
+    fprintf(out,"xmem-partitions PASS stable_cpu_pfns=2 budget_stable=1 ids=2 native_handles=%u\n",has_handle);
     return report && fclose(out);
 }

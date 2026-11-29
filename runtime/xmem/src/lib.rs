@@ -7,20 +7,16 @@ mod partitions;
 mod physical_pages;
 mod pools;
 mod shared_pages;
+mod title_memory;
 mod virtual_memory;
 
-use core::{ffi::c_void, mem::size_of, ptr};
+use core::{ffi::c_void, ptr};
 use std::sync::{LazyLock, RwLock};
 
 use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, SetLastError};
 use windows_sys::Win32::System::Memory::{
     GetProcessHeap, HeapCreate, HEAP_NO_SERIALIZE,
 };
-use windows_sys::Win32::System::ProcessStatus::{
-    K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
-};
-use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 // Series audio working memory uses 64 KiB aligned, CPU-writable pages.
 const AUDIO_PLACEMENT: u64 = 0xf081_4000;
@@ -244,66 +240,48 @@ pub unsafe extern "system" fn free_default(memory: *mut c_void, attributes: u64)
     }
 }
 
-/// Return the host-backed title memory profile requested by Frosty.
+/// Return the console title partition's memory statistics.
+///
+/// Every selector whose top nibble is `0x2` is accepted as a bitmask of the
+/// `XMEM_WORKING_SET_*` groups, matching the retail DLL. The provider zeroes the
+/// 120-byte result, fills the selected groups from one title ledger, and
+/// returns TRUE. Groups with no desktop counterpart stay zero.
 ///
 /// # Safety
-/// With selector 0x20000001, a nonnull output must point to 120 writable bytes.
+/// A nonnull output must point to 120 writable bytes.
 #[unsafe(export_name = "XMemGetWorkingSetStatistics")]
 pub unsafe extern "system" fn working_set_statistics(selector: u32, out: *mut [u64; 15]) -> i32 {
-    if selector != 0x2000_0001 || out.is_null() {
-        let error = if out.is_null() {
-            ERROR_INVALID_PARAMETER
-        } else {
-            ERROR_NOT_SUPPORTED
-        };
+    if selector & 0xF000_0000 != 0x2000_0000 {
         // SAFETY: This updates only the calling thread's error.
-        unsafe { SetLastError(error) };
+        unsafe { SetLastError(ERROR_NOT_SUPPORTED) };
         return 0;
     }
-    // SAFETY: The caller provides the complete v2 result. The console zeroes it before querying.
-    unsafe { out.write_unaligned([0; 15]) };
-    let mut memory = MEMORYSTATUSEX {
-        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: The initialized length describes the writable local buffer.
-    if unsafe { GlobalMemoryStatusEx(&mut memory) } == 0 {
+    if out.is_null() {
+        // SAFETY: This updates only the calling thread's error.
+        unsafe { SetLastError(ERROR_INVALID_PARAMETER) };
         return 0;
     }
-    let cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
-    let mut process = PROCESS_MEMORY_COUNTERS_EX {
-        cb,
-        ..Default::default()
-    };
-    // SAFETY: This pseudo-handle identifies the calling process. The EX record has the
-    // base record as its prefix; cb selects the extended size and private-commit counter.
-    if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut process).cast(), cb) } == 0 {
-        return 0;
+    let snapshot = title_memory::snapshot();
+    let mut result = [0u64; 15];
+    if selector & 0x1 != 0 {
+        // XMEM_WORKING_SET_TITLE fills every title and GPU-optimal field.
+        result[0] = snapshot.limit;
+        result[1] = snapshot.used;
+        result[5] = snapshot.gpu_limit;
+        result[6] = snapshot.gpu_used;
+        result[11] = snapshot.peak;
+        // StackUsed shares its word with the live 64 KiB physical page count.
+        // The provider does not track a guest stack high-water mark.
+        result[4] = u64::from(snapshot.physical_pages) << 32;
     }
-
-    // Desktop has no dedicated Xbox partition. Limit additional headroom to both
-    // host-available physical memory and commit available to this process.
-    // Proton may only populate PagefileUsage. Windows defines both fields as the
-    // process commit charge, including committed pages that are resident in RAM.
-    let committed = if process.PrivateUsage != 0 {
-        process.PrivateUsage
-    } else {
-        process.PagefileUsage
-    };
-    let used = (committed as u64).min(memory.ullTotalPhys);
-    let headroom = memory.ullAvailPhys.min(memory.ullAvailPageFile);
-    let budget = used.saturating_add(headroom.saturating_sub(physical_pages::relinquished())).min(memory.ullTotalPhys);
-    let mut result = [0; 15];
-    result[0] = budget;
-    result[1] = used;
-    // The console repeats these fields for a single pool. Other console-only
-    // counters stay zero on a host with no corresponding reported hardware.
-    result[5] = budget;
-    result[6] = used;
-    result[11] = (process.PeakPagefileUsage as u64).max(used);
-    // SAFETY: Same caller-provided result checked above. Publish the populated snapshot.
+    // TOOLS, KERNEL_POOL and CPU_PTE have no desktop partition to report, and
+    // the console's stack high-water mark is unavailable, so those groups and
+    // their words stay zero.
+    // SAFETY: The caller provides the complete 120-byte result.
     unsafe { out.write_unaligned(result) };
-    publish_graphics_budget(out);
+    if selector & 0x1 != 0 {
+        publish_graphics_budget(out);
+    }
     1
 }
 

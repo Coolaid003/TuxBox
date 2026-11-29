@@ -121,17 +121,14 @@ unsafe extern "system" fn free_page_statistics(output: *mut [u64; 7]) -> i32 {
     if output.is_null() {
         return failure(ERROR_INVALID_PARAMETER);
     }
-    let pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-    let available = match available_memory() {
-        Ok(bytes) => bytes.saturating_sub(relinquished()),
-        Err(error) => return failure(error),
-    };
-    let host_pages =
-        (available >> 12).saturating_sub(pool.pages.len() as u64 * (PAGE >> 12) as u64);
+    // Report the title ledger's remaining 4 KiB pages rather than host memory.
+    // Live physical tokens are already charged to the ledger.
+    let snapshot = super::title_memory::snapshot();
+    let available = snapshot.limit.saturating_sub(snapshot.used) >> 12;
     // One title memory node, regular pages only. The console repeats the node
     // counters in the second set on a single-pool system. TuxBox owns no
     // standby page list or physically contiguous large-page pool.
-    unsafe { output.write_unaligned([0, host_pages, 0, 0, host_pages, 0, 0]) };
+    unsafe { output.write_unaligned([0, available, 0, 0, available, 0, 0]) };
     1
 }
 
@@ -188,6 +185,8 @@ impl Pool {
             );
         }
         self.next = last;
+        super::title_memory::charge(count.saturating_mul(PAGE));
+        super::title_memory::add_pages(count);
         Ok(first)
     }
 
@@ -789,6 +788,8 @@ pub unsafe extern "system" fn free(count: usize, tokens: *const u64) -> i32 {
         pool.pages.remove(token);
         pool.touch(*token);
     }
+    super::title_memory::release(count.saturating_mul(PAGE));
+    super::title_memory::remove_pages(count);
     1
 }
 
