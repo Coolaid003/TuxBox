@@ -139,7 +139,7 @@ void tb_f64_unpack(uint2 x, uint mode, out uint sign, out int exp, out uint2 sig
         exp = int(e) - 1023;
     }
 }
-uint2 tb_f64_quiet(uint2 x, uint mode) { return (mode & 0x200u) != 0u ? uint2(x.x, x.y | 0x80000u) : x; }
+uint2 tb_f64_qnan(uint2 x, uint mode) { return (mode & 0x200u) != 0u ? uint2(x.x, x.y | 0x80000u) : x; }
 uint2 tb_f64_add_sub_128(uint sa, int ea, uint4 ma, uint sc, int ec, uint4 mc, uint mode) {
     int maxE = max(ea, ec);
     if (ea < maxE) ma = tb_u128_shr_sticky(ma, uint(maxE - ea));
@@ -153,8 +153,8 @@ uint2 tb_f64_add(uint2 a, uint2 b, uint mode) {
     uint sa, sb; int ea, eb; uint2 sigA, sigB; bool na, nb, ia, ib, za, zb;
     tb_f64_unpack(a, mode, sa, ea, sigA, na, ia, za);
     tb_f64_unpack(b, mode, sb, eb, sigB, nb, ib, zb);
-    if (na) return tb_f64_quiet(a, mode);
-    if (nb) return tb_f64_quiet(b, mode);
+    if (na) return tb_f64_qnan(a, mode);
+    if (nb) return tb_f64_qnan(b, mode);
     if (ia && ib) return sa == sb ? a : uint2(0u, 0xfff80000u);
     if (ia) return a;
     if (ib) return b;
@@ -169,8 +169,8 @@ uint2 tb_f64_mul(uint2 a, uint2 b, uint mode) {
     tb_f64_unpack(a, mode, sa, ea, sigA, na, ia, za);
     tb_f64_unpack(b, mode, sb, eb, sigB, nb, ib, zb);
     uint sign = sa ^ sb;
-    if (na) return tb_f64_quiet(a, mode);
-    if (nb) return tb_f64_quiet(b, mode);
+    if (na) return tb_f64_qnan(a, mode);
+    if (nb) return tb_f64_qnan(b, mode);
     if ((ia && zb) || (za && ib)) return uint2(0u, 0xfff80000u);
     if (ia || ib) return uint2(0u, sign | 0x7ff00000u);
     if (za || zb) return uint2(0u, sign);
@@ -182,9 +182,9 @@ uint2 tb_f64_fma(uint2 a, uint2 b, uint2 c, uint mode) {
     tb_f64_unpack(b, mode, sb, eb, sigB, nb, ib, zb);
     tb_f64_unpack(c, mode, sc, ec, sigC, nc, ic, zc);
     uint sp = sa ^ sb;
-    if (na) return tb_f64_quiet(a, mode);
-    if (nb) return tb_f64_quiet(b, mode);
-    if (nc) return tb_f64_quiet(c, mode);
+    if (na) return tb_f64_qnan(a, mode);
+    if (nb) return tb_f64_qnan(b, mode);
+    if (nc) return tb_f64_qnan(c, mode);
     if ((ia && zb) || (za && ib)) return uint2(0u, 0xfff80000u);
     bool ip = ia || ib;
     if (ip && ic) return sp == sc ? uint2(0u, sp | 0x7ff00000u) : uint2(0u, 0xfff80000u);
@@ -200,7 +200,7 @@ uint2 tb_f64_fma(uint2 a, uint2 b, uint2 c, uint mode) {
 uint2 tb_f64_rcp(uint2 x, uint mode) {
     uint sign; int ex; uint2 sig; bool nx, ix, zx;
     tb_f64_unpack(x, mode, sign, ex, sig, nx, ix, zx);
-    if (nx) return tb_f64_quiet(x, mode);
+    if (nx) return tb_f64_qnan(x, mode);
     if (ix) return uint2(0u, sign);
     if (zx) return uint2(0u, sign | 0x7ff00000u);
     uint2 num = uint2(0u, 0x100000u);
@@ -219,7 +219,7 @@ uint2 tb_f64_rcp(uint2 x, uint mode) {
 uint2 tb_f64_sqrt_bits(uint2 x, uint mode) {
     uint sign; int ex; uint2 sig; bool nx, ix, zx;
     tb_f64_unpack(x, mode, sign, ex, sig, nx, ix, zx);
-    if (nx) return tb_f64_quiet(x, mode);
+    if (nx) return tb_f64_qnan(x, mode);
     if (zx) return uint2(0u, sign);
     if (sign != 0u) return uint2(0u, 0xfff80000u);
     if (ix) return x;
@@ -251,7 +251,7 @@ uint2 tb_f64_sqrt_bits(uint2 x, uint mode) {
 uint2 tb_f64_rsq(uint2 x, uint mode) {
     uint sign; int ex; uint2 sig; bool nx, ix, zx;
     tb_f64_unpack(x, mode, sign, ex, sig, nx, ix, zx);
-    if (nx) return tb_f64_quiet(x, mode);
+    if (nx) return tb_f64_qnan(x, mode);
     if (zx) return uint2(0u, sign | 0x7ff00000u);
     if (sign != 0u) return uint2(0u, 0xfff80000u);
     if (ix) return uint2(0u, 0u);
