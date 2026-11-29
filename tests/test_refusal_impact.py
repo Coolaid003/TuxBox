@@ -74,8 +74,8 @@ class RefusalImpact(unittest.TestCase):
             root = Path(tmp)
             self.write_cache(
                 root,
-                "5\tstand-in\tslot62\tPS.refused=wave reduction in divergent control flow\n"
                 "4\tstand-in\tslot62\tPS.refused=wave reduction at 0x35c may execute in divergent control flow\n"
+                "5\tstand-in\tslot62\tCS.refused=wave reduction in divergent control flow\n"
                 "3\tstand-in\tslot62\tMS.refused=unrecognized mesh launch group or wave/lane register calculation\n",
                 {},
             )

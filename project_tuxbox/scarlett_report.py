@@ -8,6 +8,10 @@ import re
 import subprocess
 
 # Deliberately fixed labels, never interpolated compiler stderr.
+# Primary buckets stay stable for comparisons with earlier receipts, except that
+# this receipt splits `unrecognized DPP reduction shuffle` out of `wave_other`
+# into `wave_shuffle`. It is matched before that catch-all, so earlier receipts'
+# `wave_other` rows included those shuffles.
 REFUSALS = (
     # The prologue check names the offset; a total lowered by wave_alloc.rs does not.
     # `refusal_impact` masks offsets to `0x_` before bucketing, so accept both.
