@@ -55,6 +55,23 @@ class RepositoryHygieneTests(unittest.TestCase):
                        and "/src/tests/" not in name and not name.startswith(reporting) and vendor.search(text))
         self.assertEqual(found, [], "Choose from the host profile instead. See docs/USAGE.md")
 
+    def test_runtime_and_launcher_variables_are_documented(self):
+        # The checks and tools/ name their own variables; ENVIRONMENT.md says so.
+        guest = re.compile(r"(^|/)tests?/|(^|/)[\w-]*guest[\w-]*\.\w+$")
+        listed = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "runtime", "project_tuxbox",
+                                 "tuxbox.py", "build.py"], cwd=ROOT, check=True, capture_output=True,
+                                text=True).stdout.splitlines()
+        used = set()
+        for name in listed:
+            path = ROOT / name
+            if path.suffix in {".rs", ".py", ".c", ".h", ".cpp"} and not guest.search(name) and path.is_file():
+                used |= set(re.findall(r"\bTUXBOX_[A-Z0-9_]*[A-Z0-9]\b", path.read_text(encoding="utf-8")))
+        doc = (ROOT / "docs/ENVIRONMENT.md").read_text(encoding="utf-8")
+        named = set(re.findall(r"`(TUXBOX_[A-Z0-9_]*[A-Z0-9])`", doc))
+        prefixes = tuple(re.findall(r"`(TUXBOX_[A-Z0-9_]*_)\*`", doc))
+        missing = sorted(v for v in used if v not in named and not v.startswith(prefixes))
+        self.assertEqual(missing, [], "Add these to docs/ENVIRONMENT.md")
+
     def test_rust_tests_live_in_the_tests_folder(self):
         inline = re.compile(r"^\s*#\[cfg\(test\)\]\s*\n\s*(?:pub(?:\([^)]*\))? )?mod \w+\s*\{", re.M)
         # The reference controls are single files compiled on their own.
