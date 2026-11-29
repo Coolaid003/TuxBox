@@ -107,17 +107,99 @@ fn a_store_that_cannot_be_traced_to_a_table_slot_is_unknown() {
     assert_eq!(isa_table_image_writes(&program(&[&STORE, &[ENDPGM]]), &TABLES), None);
 }
 
+/// s_cbranch_scc0 over the next `dwords`.
+fn skip(dwords: u32) -> [u32; 1] {
+    [0xbf84_0000 | dwords]
+}
+/// s_mov_b32 s`to`, s`from`.
+fn mov(to: u32, from: u32) -> [u32; 1] {
+    [0xbe80_0300 | to << 16 | from]
+}
+/// A literal move to s9, which is dword 1 of the descriptor in s[8:15].
+const OVERWRITE: [u32; 1] = [0xbe89_0380];
+
 #[test]
-fn paths_that_disagree_about_the_descriptor_are_unknown() {
-    // s_cbranch_scc0 over the second fetch: the store sees slot 3 or slot 4.
-    let code = program(&[&TABLE_ADDRESS, &fetch(0x60), &[0xbf84_0002], &fetch(0x80), &STORE, &[ENDPGM]]);
-    assert_eq!(isa_table_image_writes(&code, &TABLES), None);
+fn paths_that_load_different_slots_name_each() {
+    // The store sees slot 3 or slot 4.
+    let code = program(&[&TABLE_ADDRESS, &fetch(0x60), &skip(2), &fetch(0x80), &STORE, &[ENDPGM]]);
+    assert_eq!(isa_table_image_writes(&code, &TABLES), Some(vec![(1, 3), (1, 4)]));
     // Both paths fetch the same slot: still that slot.
-    let code = program(&[&TABLE_ADDRESS, &fetch(0x60), &[0xbf84_0002], &fetch(0x60), &STORE, &[ENDPGM]]);
+    let code = program(&[&TABLE_ADDRESS, &fetch(0x60), &skip(2), &fetch(0x60), &STORE, &[ENDPGM]]);
     assert_eq!(isa_table_image_writes(&code, &TABLES), Some(vec![(1, 3)]));
     // Two stores through two slots name both.
     let code = program(&[&TABLE_ADDRESS, &fetch(0x60), &STORE, &fetch(0x20), &STORE, &[ENDPGM]]);
     assert_eq!(isa_table_image_writes(&code, &TABLES), Some(vec![(1, 1), (1, 3)]));
+    // Three paths, through two merges.
+    let code = program(&[&TABLE_ADDRESS, &fetch(0x60), &skip(2), &fetch(0x80), &skip(2), &fetch(0xa0), &STORE, &[ENDPGM]]);
+    assert_eq!(isa_table_image_writes(&code, &TABLES), Some(vec![(1, 3), (1, 4), (1, 5)]));
+    // A loop: the store, then a fetch, then back to the store (s_cbranch_scc0 -6).
+    let code = program(&[&TABLE_ADDRESS, &fetch(0x60), &STORE, &fetch(0x80), &[0xbf84_fffb], &[ENDPGM]]);
+    assert_eq!(isa_table_image_writes(&code, &TABLES), Some(vec![(1, 3), (1, 4)]));
+}
+
+#[test]
+fn a_merged_descriptor_is_one_only_as_a_whole() {
+    // One path overwrites a dword of its own descriptor.
+    let code = program(&[&TABLE_ADDRESS, &fetch(0x60), &skip(3), &fetch(0x80), &OVERWRITE, &STORE, &[ENDPGM]]);
+    assert_eq!(isa_table_image_writes(&code, &TABLES), None);
+    // A dword is overwritten after the merge.
+    let code = program(&[&TABLE_ADDRESS, &fetch(0x60), &skip(2), &fetch(0x80), &OVERWRITE, &STORE, &[ENDPGM]]);
+    assert_eq!(isa_table_image_writes(&code, &TABLES), None);
+    // One path holds no descriptor at all.
+    let code = program(&[&TABLE_ADDRESS, &skip(2), &fetch(0x80), &STORE, &[ENDPGM]]);
+    assert_eq!(isa_table_image_writes(&code, &TABLES), None);
+    // Dword 1 goes away and comes back: it may be another pass's.
+    let code = program(&[&TABLE_ADDRESS, &fetch(0x60), &skip(2), &fetch(0x80), &mov(40, 9), &mov(9, 40), &STORE, &[ENDPGM]]);
+    assert_eq!(isa_table_image_writes(&code, &TABLES), None);
+    // A descriptor of one load may be copied as before.
+    let code = program(&[&TABLE_ADDRESS, &fetch(0x60), &mov(40, 9), &mov(9, 40), &STORE, &[ENDPGM]]);
+    assert_eq!(isa_table_image_writes(&code, &TABLES), Some(vec![(1, 3)]));
+}
+
+/// The table's address in s[92:93], and a fetch of s[8:15] from there.
+const HIGH_ADDRESS: [u32; 2] = [0xbedc_0305, 0xbedd_0380];
+fn high_fetch(offset: u32) -> [u32; 2] {
+    [0xf40c_022e, 0xfa00_0000 | offset]
+}
+/// v_cmp_eq_u32 s`to`, 7, v23.
+fn compare(to: u32) -> [u32; 2] {
+    [0xd4c2_0000 | to, 0x0002_2e87]
+}
+
+#[test]
+fn a_32_lane_comparison_writes_one_register() {
+    let names: Vec<_> = mnemonics_of(&program(&[&HIGH_ADDRESS, &compare(91), &high_fetch(0x60), &STORE, &[ENDPGM]]));
+    assert_eq!(names, ["s_mov_b32", "s_mov_b32", "v_cmp_eq_u32", "s_load_dwordx8", "image_store", "s_endpgm"]);
+    let writes = |parts: &[&[u32]]| isa_table_image_writes(&program(parts), &TABLES);
+    // An odd destination: s91 alone, and the address in s92 stands.
+    assert_eq!(writes(&[&HIGH_ADDRESS, &compare(91), &high_fetch(0x60), &STORE, &[ENDPGM]]), Some(vec![(1, 3)]));
+    // It proves the program's other comparisons too: s92 is written, s93 is not.
+    assert_eq!(writes(&[&HIGH_ADDRESS, &compare(93), &high_fetch(0x60), &STORE, &[ENDPGM]]), None, "s93 itself");
+    assert_eq!(writes(&[&HIGH_ADDRESS, &compare(92), &compare(51), &high_fetch(0x60), &STORE, &[ENDPGM]]), None, "s92 itself");
+    assert_eq!(
+        writes(&[&[0xbedd_0305, 0xbede_0380], &compare(92), &compare(51), &[0xbedc_035d, 0xbedd_0380], &high_fetch(0x60), &STORE, &[ENDPGM]]),
+        Some(vec![(1, 3)]),
+        "a pair at s92 would have taken s93"
+    );
+    assert_eq!(
+        writes(&[&[0xbedd_0305, 0xbede_0380], &compare(92), &[0xbedc_035d, 0xbedd_0380], &high_fetch(0x60), &STORE, &[ENDPGM]]),
+        None,
+        "with nothing to prove 32 lanes it may have"
+    );
+}
+
+#[test]
+fn a_program_that_may_run_64_lanes_keeps_comparison_pairs() {
+    let writes = |parts: &[&[u32]]| isa_table_image_writes(&program(parts), &TABLES);
+    // s_mov_b64 exec, s[2:3] beside the odd destination: not one wave size.
+    assert_eq!(writes(&[&HIGH_ADDRESS, &compare(91), &[0xbefe_0402], &high_fetch(0x60), &STORE, &[ENDPGM]]), None);
+    // An odd destination only in words control never reaches.
+    let unreached = [0xbf82_0002, 0xd4c2_005b, 0x0002_2e87];
+    let spare = [0xbedd_0305, 0xbede_0380];
+    assert_eq!(
+        writes(&[&spare, &unreached, &compare(92), &[0xbedc_035d, 0xbedd_0380], &high_fetch(0x60), &STORE, &[ENDPGM]]),
+        None
+    );
 }
 
 #[test]
