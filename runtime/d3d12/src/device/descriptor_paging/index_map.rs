@@ -141,10 +141,11 @@ impl Arena {
                 let to = start.map(|start| D3D12_CPU_DESCRIPTOR_HANDLE {
                     ptr: start + resident.slots[i as usize] as usize * self.stride,
                 });
-                if let Some(from) = self.resolve_inline(record) {
+                if self.copy_record(record, |from| {
                     if let Some(to) = to {
                         self.copy_native_view(to, from, &mut retired);
                     }
+                }) {
                     refresh.copies += 1;
                 } else if record == InlineDescriptor::default() {
                     if let Some(to) = to {
