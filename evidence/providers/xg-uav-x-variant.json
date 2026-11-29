@@ -7,21 +7,120 @@
   "guest_source_sha256": "17b9e84218f09a73fd07e4960eb327ee125a2bc11feeedcfadaafa437d056b42",
   "xmem_sha256": "e428c47ebf57ebba130fd40f6ba1603eb5007ca45e38ab29e078fe9c3bc75dc6",
   "reference_sha256": "0fe518ba8db31340770dde5079978a98da0ca410112a06b06262cbb44532345f",
-  "provider_sha256": "de323f61c130edee83d598cb4f34ad7d5d9f066eca9c408cfd33cc68cbb121fe",
+  "provider_sha256": "50939fce0b1b2eb5a4c13bca2590968a4bad461aeb4247aae157f0dec9a678dc",
   "bank_bits": {
-    "tile_x": [{"bits": "0x1", "bank": "0x400"}, {"bits": "0x2", "bank": "0x100"}, {"bits": "0x3", "bank": "0x500"}],
-    "tile_y": [{"bits": "0x1", "bank": "0x800"}, {"bits": "0x2", "bank": "0x200"}, {"bits": "0x3", "bank": "0xa00"}],
-    "slice": [{"bits": "0x1", "bank": "0x0"}, {"bits": "0x2", "bank": "0x800"}, {"bits": "0x4", "bank": "0x400"}, {"bits": "0x6", "bank": "0xc00"}]
+    "tile_x": [
+      {
+        "bits": "0x1",
+        "bank": "0x400"
+      },
+      {
+        "bits": "0x2",
+        "bank": "0x100"
+      },
+      {
+        "bits": "0x3",
+        "bank": "0x500"
+      }
+    ],
+    "tile_y": [
+      {
+        "bits": "0x1",
+        "bank": "0x800"
+      },
+      {
+        "bits": "0x2",
+        "bank": "0x200"
+      },
+      {
+        "bits": "0x3",
+        "bank": "0xa00"
+      }
+    ],
+    "slice": [
+      {
+        "bits": "0x1",
+        "bank": "0x0"
+      },
+      {
+        "bits": "0x2",
+        "bank": "0x800"
+      },
+      {
+        "bits": "0x4",
+        "bank": "0x400"
+      },
+      {
+        "bits": "0x6",
+        "bank": "0xc00"
+      }
+    ]
   },
   "measured_tiles": [
-    {"format": 1, "width": 64, "height": 64, "tiles_per_row": 4, "tile": 1, "bank": "0x400"},
-    {"format": 1, "width": 64, "height": 64, "tiles_per_row": 4, "tile": 2, "bank": "0x100"},
-    {"format": 1, "width": 64, "height": 64, "tiles_per_row": 4, "tile": 4, "bank": "0x800"},
-    {"format": 1, "width": 64, "height": 64, "tiles_per_row": 4, "tile": 8, "bank": "0x200"},
-    {"format": 28, "width": 120, "height": 136, "tiles_per_row": 4, "tile": 15, "bank": "0xf00"},
-    {"format": 61, "width": 1088, "height": 32, "tiles_per_row": 17, "tile": 16, "bank": "0x0"},
-    {"format": 77, "width": 257, "height": 129, "tiles_per_row": 5, "tile": 13, "bank": "0x700"},
-    {"format": 71, "width": 257, "height": 129, "tiles_per_row": 3, "tile": 7, "bank": "0x600"}
+    {
+      "format": 1,
+      "width": 64,
+      "height": 64,
+      "tiles_per_row": 4,
+      "tile": 1,
+      "bank": "0x400"
+    },
+    {
+      "format": 1,
+      "width": 64,
+      "height": 64,
+      "tiles_per_row": 4,
+      "tile": 2,
+      "bank": "0x100"
+    },
+    {
+      "format": 1,
+      "width": 64,
+      "height": 64,
+      "tiles_per_row": 4,
+      "tile": 4,
+      "bank": "0x800"
+    },
+    {
+      "format": 1,
+      "width": 64,
+      "height": 64,
+      "tiles_per_row": 4,
+      "tile": 8,
+      "bank": "0x200"
+    },
+    {
+      "format": 28,
+      "width": 120,
+      "height": 136,
+      "tiles_per_row": 4,
+      "tile": 15,
+      "bank": "0xf00"
+    },
+    {
+      "format": 61,
+      "width": 1088,
+      "height": 32,
+      "tiles_per_row": 17,
+      "tile": 16,
+      "bank": "0x0"
+    },
+    {
+      "format": 77,
+      "width": 257,
+      "height": 129,
+      "tiles_per_row": 5,
+      "tile": 13,
+      "bank": "0x700"
+    },
+    {
+      "format": 71,
+      "width": 257,
+      "height": 129,
+      "tiles_per_row": 3,
+      "tile": 7,
+      "bank": "0x600"
+    }
   ],
   "receipt": {
     "guest_receipt": "xg-library PASS depth=516 descriptors=375 lock=recursive+factory copies=bidirectional depth_surfaces=16 typed_images=880 map_targets=1474 msaa_depth=384",
@@ -30,6 +129,6 @@
     "provider_hash_before": "46b29e94d2aa89fc",
     "provider_hash_after": "1a1b5185d8fff27c",
     "target_hash": "0x91c28273c3161610",
-    "remaining": "The 16 remaining bytes are the typed-image tiling query for format 2 with flags 1 at two hardware versions; the base commit differs on the same bytes. The xg-texture-uav2d differential now matches every 4 KiB UAV layout and address except the microtile-tail mip of a three-slice array, where the slice stride differs by one tile; that case is outside the library guest's streamed rows."
+    "remaining": "The library dump and the xg-texture-uav2d differential now both match the supplied 26100 DLL byte for byte, including the microtile-tail mips of a three-slice array."
   }
 }

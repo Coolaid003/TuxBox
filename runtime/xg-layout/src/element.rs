@@ -244,13 +244,15 @@ impl Plane {
         let tile_x = x / tile_width;
         let tile_y = y / tile_height;
         let tile = tile_y * (mip.pitch_elements / tile_width) + tile_x;
-        let mut inner = scatter(x, x_bits) + scatter(y, y_bits);
+        let inner = scatter(x, x_bits) + scatter(y, y_bits);
+        let mut address = origin + u64::from(tile * 4096 + inner);
         if mip.swizzle == 21 {
             // The UAV X variant folds the tile coordinates and the array slice
-            // into the bank bits.
-            inner ^= uav_bank(tile_x, tile_y) ^ uav_slice_bank(slice);
+            // into the bank bits of the slice-local offset, which includes the
+            // mip offset a microtile tail shares.
+            address ^= u64::from(uav_bank(tile_x, tile_y) ^ uav_slice_bank(slice));
         }
-        Some(origin + u64::from(tile * 4096 + inner))
+        Some(address)
     }
 }
 
