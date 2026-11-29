@@ -1041,7 +1041,7 @@ pub(crate) unsafe fn submit(
         } else {
             let worker = access.worker(&device.native, &placements.memory.failed)?;
             let kind = unsafe { queue.GetDesc() }.Type;
-            Some((writeback::Readback::record(&device.native, kind, &chosen, &worker.spares)?, held, worker))
+            Some((writeback::Readback::record_alone(&device.native, kind, &chosen, &worker.spares)?, held, worker))
         }
     } else {
         None

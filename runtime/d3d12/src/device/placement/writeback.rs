@@ -145,6 +145,17 @@ impl Readback {
         Self::record_with(device, kind, writers, spares, share_enabled())
     }
 
+    /// As `record`, into a buffer of its own: no queue waits for this copy to
+    /// be read, so the next readback must not copy over it.
+    pub(super) fn record_alone(
+        device: &ID3D12Device,
+        kind: D3D12_COMMAND_LIST_TYPE,
+        writers: &[Arc<Texture>],
+        spares: &Arc<Spares>,
+    ) -> Result<Self> {
+        Self::record_with(device, kind, writers, spares, false)
+    }
+
     /// With `share`, the buffer may still be in use by an earlier readback
     /// of the same queue. The caller has the queue wait for that one's
     /// publication before it executes this list.
