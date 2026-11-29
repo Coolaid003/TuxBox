@@ -69,13 +69,13 @@ Sopk 0x10 s_mulk_i32 | yes
 Sopk 0x12 s_getreg_b32 | yes
 Sopk 0x13 s_setreg_b32 | yes
 Sopk 0x15 s_setreg_imm32_b32 | yes
-Sopk 0x16 s_call_b64 | unsupported SOPK
+Sopk 0x16 s_call_b64 | s_call_b64 targets outside the decoded instructions
 Sopk 0x17 s_waitcnt_vscnt | nothing
 Sopk 0x18 s_waitcnt_vmcnt | nothing
 Sopk 0x19 s_waitcnt_expcnt | nothing
 Sopk 0x1a s_waitcnt_lgkmcnt | nothing
-Sopk 0x1b s_subvector_loop_begin | unsupported SOPK
-Sopk 0x1c s_subvector_loop_end | unsupported SOPK
+Sopk 0x1b s_subvector_loop_begin | s_subvector_loop_begin targets outside the decoded instructions
+Sopk 0x1c s_subvector_loop_end | s_subvector_loop_end targets outside the decoded instructions
 Sop1 0x3 s_mov_b32 | yes
 Sop1 0x4 s_mov_b64 | yes
 Sop1 0x5 s_cmov_b32 | yes
@@ -173,12 +173,12 @@ Sopp 0xa s_barrier | yes
 Sopp 0xb s_setkill | unsupported SOPP
 Sopp 0xc s_waitcnt | nothing
 Sopp 0xd s_sethalt | unsupported SOPP
-Sopp 0xe s_sleep | unsupported SOPP
-Sopp 0xf s_setprio | unsupported SOPP
+Sopp 0xe s_sleep | nothing
+Sopp 0xf s_setprio | nothing
 Sopp 0x10 s_sendmsg | s_sendmsg outside a geometry shader
 Sopp 0x11 s_sendmsghalt | unsupported SOPP
 Sopp 0x12 s_trap | unsupported SOPP
-Sopp 0x13 s_icache_inv | unsupported SOPP
+Sopp 0x13 s_icache_inv | nothing
 Sopp 0x14 s_incperflevel | unsupported SOPP
 Sopp 0x15 s_decperflevel | unsupported SOPP
 Sopp 0x16 s_ttracedata | unsupported SOPP
@@ -187,11 +187,11 @@ Sopp 0x18 s_cbranch_cdbguser | unsupported SOPP
 Sopp 0x19 s_cbranch_cdbgsys_or_user | unsupported SOPP
 Sopp 0x1a s_cbranch_cdbgsys_and_user | unsupported SOPP
 Sopp 0x1b s_endpgm_saved | unsupported SOPP
-Sopp 0x1e s_endpgm_ordered_ps_done | unsupported SOPP
+Sopp 0x1e s_endpgm_ordered_ps_done | yes
 Sopp 0x1f s_code_end | nothing
 Sopp 0x20 s_inst_prefetch | nothing
 Sopp 0x21 s_clause | nothing
-Sopp 0x22 s_wait_idle | unsupported SOPP
+Sopp 0x22 s_wait_idle | yes
 Sopp 0x23 s_waitcnt_depctr | nothing
 Sopp 0x24 s_round_mode | yes
 Sopp 0x25 s_denorm_mode | yes
@@ -209,8 +209,8 @@ Smem 0x9 s_buffer_load_dwordx2 | s_buffer_load: base s0 is not a buffer descript
 Smem 0xa s_buffer_load_dwordx4 | s_buffer_load: base s0 is not a buffer descriptor (None)
 Smem 0xb s_buffer_load_dwordx8 | s_buffer_load: base s0 is not a buffer descriptor (None)
 Smem 0xc s_buffer_load_dwordx16 | s_buffer_load: base s0 is not a buffer descriptor (None)
-Smem 0x1f s_gl1_inv | unsupported scalar memory instruction
-Smem 0x20 s_dcache_inv | unsupported scalar memory instruction
+Smem 0x1f s_gl1_inv | yes
+Smem 0x20 s_dcache_inv | yes
 Smem 0x24 s_memtime | unsupported scalar memory instruction
 Smem 0x25 s_memrealtime | unsupported scalar memory instruction
 Smem 0x26 s_atc_probe | unsupported scalar memory instruction
@@ -292,7 +292,7 @@ Vop1 0x17 v_trunc_f64 | yes
 Vop1 0x18 v_ceil_f64 | yes
 Vop1 0x19 v_rndne_f64 | yes
 Vop1 0x1a v_floor_f64 | yes
-Vop1 0x1b v_pipeflush | unsupported vector op
+Vop1 0x1b v_pipeflush | nothing
 Vop1 0x20 v_fract_f32 | yes
 Vop1 0x21 v_trunc_f32 | yes
 Vop1 0x22 v_ceil_f32 | yes
@@ -319,7 +319,7 @@ Vop1 0x3d v_frexp_mant_f64 | yes
 Vop1 0x3e v_fract_f64 | yes
 Vop1 0x3f v_frexp_exp_i32_f32 | yes
 Vop1 0x40 v_frexp_mant_f32 | yes
-Vop1 0x41 v_clrexcp | unsupported vector op
+Vop1 0x41 v_clrexcp | nothing
 Vop1 0x42 v_movreld_b32 | yes
 Vop1 0x43 v_movrels_b32 | yes
 Vop1 0x44 v_movrelsd_b32 | yes
@@ -847,7 +847,7 @@ Vop3 0x197 v_trunc_f64 | yes
 Vop3 0x198 v_ceil_f64 | yes
 Vop3 0x199 v_rndne_f64 | yes
 Vop3 0x19a v_floor_f64 | yes
-Vop3 0x19b v_pipeflush | unsupported vector op
+Vop3 0x19b v_pipeflush | nothing
 Vop3 0x1a0 v_fract_f32 | yes
 Vop3 0x1a1 v_trunc_f32 | yes
 Vop3 0x1a2 v_ceil_f32 | yes
@@ -874,7 +874,7 @@ Vop3 0x1bd v_frexp_mant_f64 | yes
 Vop3 0x1be v_fract_f64 | yes
 Vop3 0x1bf v_frexp_exp_i32_f32 | yes
 Vop3 0x1c0 v_frexp_mant_f32 | yes
-Vop3 0x1c1 v_clrexcp | unsupported vector op
+Vop3 0x1c1 v_clrexcp | nothing
 Vop3 0x1c2 v_movreld_b32 | yes
 Vop3 0x1c3 v_movrels_b32 | yes
 Vop3 0x1c4 v_movrelsd_b32 | yes
@@ -1017,7 +1017,7 @@ Ds 0x10 ds_cmpst_b32 | yes
 Ds 0x11 ds_cmpst_f32 | yes
 Ds 0x12 ds_min_f32 | yes
 Ds 0x13 ds_max_f32 | yes
-Ds 0x14 ds_nop | unsupported encoding
+Ds 0x14 ds_nop | nothing
 Ds 0x15 ds_add_f32 | yes
 Ds 0x18 ds_gws_sema_release_all | unsupported encoding
 Ds 0x19 ds_gws_init | unsupported encoding
