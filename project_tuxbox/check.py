@@ -31,6 +31,7 @@ def code_steps(python, target):
         ("DXBC tests", [*cargo, "-p", "tuxbox-dxbc", "--features", "native-bindings"]),
         ("XG layout tests", [*cargo, "-p", "tuxbox-xg-layout"]),
         ("Storage codec tests", [*cargo, "-p", "tuxbox-xcrdapi-codec"]),
+        ("ACP HAL tests", [*cargo, "-p", "tuxbox-acphal"]),
         ("D3D12 Windows typecheck", ["cargo", "check", "--locked", "--target", "x86_64-pc-windows-msvc",
                                      "-p", "tuxbox-d3d12", "-p", "tuxbox-bvh"]),
     ]
