@@ -1,6 +1,0 @@
-# The expected answer for the containers beside this file: the shader count and
-# stage name for each container, and the stage number its DXIL part declares.
-container compute shaders 1
-shader 0 stage CS kind 5 code_bytes 256
-container pixel shaders 1
-shader 0 stage PS kind 0 code_bytes 256

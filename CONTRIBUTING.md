@@ -31,7 +31,7 @@ A change to anything that runs on the GPU also needs the matching GPU checks, wi
 | `tools/shader-compiler/` | [Translator checks](tools/check_translator_gpu.py) and the `lanes-shader-cache`, `lanes-raster-tables`, `lanes-compute-root`, `lanes-compute-root-recovery` and `lanes-bindless-compute` suites | AMD and NVIDIA |
 | Launcher shader translation (`runtime_shaders.py`, `shader_prep.py`, `dxil_store.py`, `persistent_dxc.py`) | The same Lanes suites | AMD and NVIDIA |
 | `runtime/d3d12/` | The `lanes`, `lanes-*`, `d3d12-*`, `guest-frame` and `present` suites for what you changed, and the [D3D12 regression controls](tools/check_d3d12_regressions.py) | AMD and NVIDIA |
-| `runtime/dxbc/` | Both of the rows for the translator and `runtime/d3d12/`. The committed console container fixture is checked by the DXBC tests in `check --no-gpu` | AMD and NVIDIA |
+| `runtime/dxbc/` | Both of the rows for the translator and `runtime/d3d12/`. The DXBC tests build their own console-format containers, which `check --no-gpu` covers | AMD and NVIDIA |
 | `runtime/xmem/` | `xmem`, `lanes-selftest` and the buffer cases of the D3D12 controls | AMD and NVIDIA |
 | `runtime/xg*/` | `xg`, `xg-provider` and `d3d12-placement` | AMD and NVIDIA |
 | Another provider under `runtime/` | That provider's suite, such as `xapu`, `xgameruntime` or `xcrdapi` | Any |

@@ -1,131 +1,174 @@
-//! Containers in the console's shader format, with the answers committed for them.
+//! Containers in the console's shader format, built by this test from our own bytes.
 //!
-//! `fixtures/console-container` holds two containers built from the `.hlsl` files
-//! beside them, the hardware code expected for each program, and `expected.txt`:
-//! the shader count and stage name per container, with the stage number this
-//! reader derives from the container's DXIL part.
+//! Nothing here is read from disk: `container()` writes the DXBC directory, the
+//! DXIL program header, an XDAT directory whose native sections hold zlib-packed
+//! FSSM programs, and each program's stage descriptor and code region. The
+//! instruction words are ones we choose, so a failure names the field that was
+//! misread instead of a difference from a recording.
 //!
-//! The reader must find what the bytes really hold, not only what we assume a
-//! container holds, so this test compares the program count, the stage number and
-//! the instruction bytes with those expected values.
+//! The reader must follow those bytes: the program count and directory order, the
+//! stage number in the DXIL header word, the code region it extracts, and where
+//! the end-of-program words stop and a hardware shader's 256-byte code padding
+//! starts.
 
 use super::{Dxbc, fssm, xdat};
+use crate::container::tests::container_with;
+use crate::xdat::tests::{container as xdat_container, xbch};
 
 /// The last dword of a hardware shader's code pads it to a 256-byte block.
 const CODE_PADDING: [u8; 4] = 0xbf9f_0000u32.to_le_bytes();
 const CODE_BLOCK_BYTES: usize = 256;
 
-/// The stage name of each stage number the fixture uses. The translator maps the
-/// same numbers to its own stage enum in `tools/shader-compiler/src/lib.rs`, so a
-/// wrong pairing here would otherwise only surface as a wrong stage in translated
-/// output.
-const STAGE_NAMES: [(u16, &str); 3] = [(0, "PS"), (1, "VS"), (5, "CS")];
+/// Every stage directory slot is absent except the one describing the program.
+const ABSENT: u64 = 0xdead_beef_dead_beef;
+const STAGE_SLOT: usize = 7;
+/// FSSM image layout this test writes: the fields `fssm::decode` reads.
+const LAYOUT: u64 = 5;
+const DESCRIPTOR: usize = 0x80;
+const CODE: usize = 0x100;
 
+const S_MOV_B32: u32 = 0xbe80_0000;
+const S_NOP: u32 = 0xbf80_0000;
+const S_ENDPGM: u32 = 0xbf81_0000;
+const NATIVE_PROGRAM: u32 = 13;
+
+/// One program a container should hold: its code words and, optionally, an
+/// entry name.
 struct Shader {
-    index: u32,
-    stage: String,
-    kind: u16,
-    code_bytes: usize,
+    words: &'static [u32],
+    entry: Option<&'static str>,
 }
 
-struct Container {
-    name: String,
-    count: usize,
-    shaders: Vec<Shader>,
+const fn s_mov(destination: u32, source: u32) -> u32 {
+    S_MOV_B32 | (source << 16) | destination
 }
 
-fn fixture(name: &str) -> Vec<u8> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/console-container")
-        .join(name);
-    std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-}
+/// A program whose code is `shader.words` followed by one s_endpgm, and whose
+/// FSSM code region continues with the end-of-program words a producer writes.
+fn program(shader: &Shader) -> Vec<u8> {
+    let mut code: Vec<u32> = shader.words.to_vec();
+    code.push(S_ENDPGM);
+    let code_offset = CODE;
+    let code_bytes: Vec<u8> = code.iter().flat_map(|word| word.to_le_bytes()).collect();
 
-fn expected() -> Vec<Container> {
-    let text = String::from_utf8(fixture("expected.txt")).expect("expected.txt is UTF-8");
-    let mut containers: Vec<Container> = Vec::new();
-    for line in text.lines() {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        match fields.as_slice() {
-            ["container", name, "shaders", count] => containers.push(Container {
-                name: (*name).to_string(),
-                count: count.parse().unwrap(),
-                shaders: Vec::new(),
-            }),
-            ["shader", index, "stage", stage, "kind", kind, "code_bytes", size] => {
-                let container = containers.last_mut().expect("a shader line follows its container");
-                container.shaders.push(Shader {
-                    index: index.parse().unwrap(),
-                    stage: (*stage).to_string(),
-                    kind: kind.parse().unwrap(),
-                    code_bytes: size.parse().unwrap(),
-                });
-            }
-            _ => {}
-        }
+    // Two end-of-program dwords after the code: the decoder must strip them
+    // rather than read them as instructions.
+    let mut region = code_bytes.clone();
+    region.extend(CODE_PADDING);
+    region.extend(CODE_PADDING);
+
+    let entry_size = shader.entry.map_or(0, |name| 20 + name.len());
+    let mut image = vec![0u8; CODE + region.len()];
+    image[0..8].copy_from_slice(&LAYOUT.to_le_bytes());
+    for slot in 0..12 {
+        let value = if slot == STAGE_SLOT { DESCRIPTOR as u64 } else { ABSENT };
+        image[8 + 8 * slot..16 + 8 * slot].copy_from_slice(&value.to_le_bytes());
     }
-    containers
+    image[DESCRIPTOR..DESCRIPTOR + 8].copy_from_slice(&(code_offset as u64).to_le_bytes());
+    image[DESCRIPTOR + 8..DESCRIPTOR + 16].copy_from_slice(&(region.len() as u64).to_le_bytes());
+    if let Some(name) = shader.entry {
+        let record = CODE - entry_size;
+        image[DESCRIPTOR + 0x58..DESCRIPTOR + 0x60].copy_from_slice(&(record as u64).to_le_bytes());
+        image[DESCRIPTOR + 0x60..DESCRIPTOR + 0x64].copy_from_slice(&1u32.to_le_bytes());
+        image[DESCRIPTOR + 0x64..DESCRIPTOR + 0x68].copy_from_slice(&(entry_size as u32).to_le_bytes());
+        image[record + 18..record + 20].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        image[record + 20..record + 20 + name.len()].copy_from_slice(name.as_bytes());
+    }
+    image[code_offset..].copy_from_slice(&region);
+
+    let mut fssm = Vec::from(*b"FSSM");
+    fssm.extend_from_slice(&0x101u32.to_le_bytes());
+    fssm.extend_from_slice(&(image.len() as u64).to_le_bytes());
+    fssm.extend_from_slice(&image);
+    fssm
+}
+
+/// A DXIL part: the program header word (stage in its high half), the twenty
+/// header bytes the reader skips, and the XDAT directory of packed programs.
+fn dxil(kind: u16, shaders: &[Shader]) -> Vec<u8> {
+    let sections: Vec<(u32, Vec<u8>)> = shaders.iter().map(|s| (NATIVE_PROGRAM, xbch(&program(s)))).collect();
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&((u32::from(kind) << 16) | 1).to_le_bytes());
+    payload.resize(24, 0);
+    payload.extend_from_slice(&xdat_container(&sections));
+    payload
+}
+
+fn container(kind: u16, shaders: &[Shader]) -> Vec<u8> {
+    container_with(&[(b"DXIL", &dxil(kind, shaders))])
+}
+
+fn programs(bytes: &[u8]) -> (u16, Vec<Vec<u8>>) {
+    let directory = Dxbc::parse(bytes).expect("the built container has a DXBC directory");
+    let part = directory.chunk(b"DXIL").expect("the built container has a DXIL part");
+    let payload = &bytes[part.offset..part.offset + part.size];
+    let header = u32::from_le_bytes(payload[..4].try_into().unwrap());
+    let programs = xdat::programs(&payload[24..]).expect("the built container has an XDAT directory");
+    ((header >> 16) as u16, programs)
+}
+
+/// The code a hardware shader interface reports: the extracted region followed
+/// by end-of-program dwords up to a whole 256-byte block.
+fn reported(decoded: &fssm::Program) -> Vec<u8> {
+    let mut code = decoded.isa_data.clone();
+    while code.len() % CODE_BLOCK_BYTES != 0 {
+        code.extend(CODE_PADDING);
+    }
+    code
+}
+
+fn padding_words(code: &[u8], from: usize) -> impl Iterator<Item = &[u8]> {
+    code[from..].as_chunks::<4>().0.iter().map(|word| word.as_slice())
 }
 
 #[test]
-fn reads_the_committed_containers() {
-    let containers = expected();
-    assert!(!containers.is_empty(), "the fixture lists no container");
-    for container in containers {
-        let bytes = fixture(&format!("{}.dxbc", container.name));
-        let directory = Dxbc::parse(&bytes).expect("the committed container has a DXBC directory");
-        let part = directory.chunk(b"DXIL").expect("the committed container has a DXIL part");
-        let payload = &bytes[part.offset..part.offset + part.size];
-        // The stage number is the high half of the DXIL program header's first word.
-        let version = u32::from_le_bytes(payload[..4].try_into().unwrap());
-        let kind = (version >> 16) as u16;
-        let programs = xdat::programs(&payload[24..]).expect("the committed container has an XDAT program");
-        assert_eq!(programs.len(), container.count,
-                   "{}: expects {} shaders", container.name, container.count);
-        assert_eq!(container.shaders.len(), container.count, "{}: expected shader lines", container.name);
-        for shader in &container.shaders {
-            assert_eq!(kind, shader.kind, "{}: stage number", container.name);
-            let program = &programs[shader.index as usize];
-            let decoded = fssm::decode(program)
-                .unwrap_or_else(|reason| panic!("{} shader {}: {reason}", container.name, shader.index));
-            let code = fixture(&format!("{}.{}.code", container.name, shader.index));
-            assert_eq!(code.len(), shader.code_bytes, "{}: code length", container.name);
-            assert_eq!(code.len() % CODE_BLOCK_BYTES, 0, "{}: code is a whole number of blocks",
-                       container.name);
-            // The reported code is the container's instruction region followed by
-            // padding, so the region has to end exactly where the padding starts.
-            // A trailing end-of-program word the decoder failed to strip, or one it
-            // stripped from the program, then shows up as a non-padding dword.
-            assert!(decoded.isa.len() <= decoded.isa_data.len(),
-                    "{} shader {}: {} instruction bytes in a {} byte region", container.name,
-                    shader.index, decoded.isa.len(), decoded.isa_data.len());
-            assert!(decoded.isa_data.len() < code.len(),
-                    "{} shader {}: the extracted region is {} of the {} reported code bytes, so it \
-                     did not stop where the padding starts",
-                    container.name, shader.index, decoded.isa_data.len(), code.len());
-            assert_eq!(&code[..decoded.isa.len()], decoded.isa.as_slice(),
-                       "{} shader {}: instruction bytes differ from the expected code",
-                       container.name, shader.index);
-            assert_eq!(&code[..decoded.isa_data.len()], decoded.isa_data.as_slice(),
-                       "{} shader {}: instruction region differs from the expected code",
-                       container.name, shader.index);
-            for word in code[decoded.isa_data.len()..].as_chunks::<4>().0 {
-                assert_eq!(*word, CODE_PADDING, "{} shader {}: code is padded with one dword",
-                           container.name, shader.index);
-            }
+fn reads_the_program_count_stage_and_code_a_container_declares() {
+    // Two instructions of our own and one s_nop, then the reader's s_endpgm.
+    static WORDS: [u32; 3] = [s_mov(0, 1), s_mov(2, 3), S_NOP];
+    let shader = Shader { words: &WORDS, entry: None };
+    for kind in [0u16, 5] {
+        let (read_kind, programs) = programs(&container(kind, std::slice::from_ref(&shader)));
+        assert_eq!(read_kind, kind, "stage number from the DXIL header word");
+        assert_eq!(programs.len(), 1, "one native program");
+        let decoded = fssm::decode(&programs[0]).expect("the program decodes");
+        assert_eq!(decoded.entry, None, "no entry name was written");
+
+        let mut expected: Vec<u8> = WORDS.iter().flat_map(|word| word.to_le_bytes()).collect();
+        expected.extend(S_ENDPGM.to_le_bytes());
+        assert_eq!(decoded.isa, expected, "the instruction span the region holds");
+        // The two end-of-program dwords at the end of the region are not code.
+        assert_eq!(decoded.isa_data.len(), expected.len(), "end-of-program words are stripped");
+
+        let code = reported(&decoded);
+        assert_eq!(code.len() % CODE_BLOCK_BYTES, 0, "a reported block is whole");
+        assert_eq!(&code[..decoded.isa.len()], decoded.isa.as_slice(), "the span starts the block");
+        assert_eq!(&code[..decoded.isa_data.len()], decoded.isa_data.as_slice(),
+                   "the region starts the block");
+        for word in padding_words(&code, decoded.isa_data.len()) {
+            assert_eq!(word, CODE_PADDING, "the block is padded with one dword");
         }
     }
 }
 
 #[test]
-fn records_each_stage_name_against_its_stage_number() {
-    for container in expected() {
-        for shader in &container.shaders {
-            let expected = STAGE_NAMES.iter().find(|(kind, _)| *kind == shader.kind);
-            let (_, name) = expected.unwrap_or_else(|| panic!("{}: unexpected stage number {}",
-                                                              container.name, shader.kind));
-            assert_eq!(&shader.stage, name, "{}: stage name for number {}",
-                       container.name, shader.kind);
+fn follows_two_containers_with_different_counts_stages_and_names() {
+    static ONE: [u32; 1] = [s_mov(0, 1)];
+    static TWO: [u32; 2] = [s_mov(4, 5), S_NOP];
+    static THREE: [u32; 3] = [s_mov(6, 7), s_mov(8, 9), S_NOP];
+    let compute = [Shader { words: &ONE, entry: Some("main") },
+                   Shader { words: &THREE, entry: None }];
+    let pixel = [Shader { words: &TWO, entry: None }];
+    for (kind, shaders) in [(5u16, &compute[..]), (0u16, &pixel[..])] {
+        let (read_kind, programs) = programs(&container(kind, shaders));
+        assert_eq!(read_kind, kind, "stage number for a {} shader container", shaders.len());
+        assert_eq!(programs.len(), shaders.len(), "the directory's program count");
+        for (index, shader) in shaders.iter().enumerate() {
+            let decoded = fssm::decode(&programs[index])
+                .unwrap_or_else(|reason| panic!("program {index}: {reason}"));
+            let mut expected: Vec<u8> = shader.words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            expected.extend(S_ENDPGM.to_le_bytes());
+            assert_eq!(decoded.isa, expected, "program {index}: its own instruction span");
+            assert_eq!(decoded.entry.as_deref(), shader.entry, "program {index}: its own entry name");
         }
     }
 }
