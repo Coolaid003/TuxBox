@@ -367,11 +367,13 @@ def build_target(tools, target, dxc, d3d12_reference=None):
         subprocess.run([sys.executable, str(src / "spill_fixture.py"), "lane_spill_shader.h"], cwd=objects, check=True)
         selftest = tools.compile(src / "selftest.cpp", objects, f"/I{objects}")
         xmem, d3d, gameinput = OUTPUT / "xmem-smoke", OUTPUT / "d3d12-smoke", OUTPUT / "gameinput"
+        xg = OUTPUT / "xg-provider"
         tools.link(objects / "lanes.exe", course, screen, panel, controls, game, selftest, xmem / "xmem.lib",
-                   d3d / "d3d12_xs.lib",
+                   d3d / "d3d12_xs.lib", xg / "xg_xs.lib",
                    gameinput / "guest-gameinput.lib", "onecore_apiset.lib", "/nodefaultlib:kernel32.lib")
         for source in (objects / "lanes.exe", xmem / "xmem.dll", xmem / "tuxbox_xhttp.dll", d3d / "d3d12_xs.dll",
-                       OUTPUT / "bvh/XboxBvhBuilder.dll", gameinput / "GameInput.dll", src / "MicrosoftGame.config"):
+                       OUTPUT / "bvh/XboxBvhBuilder.dll", gameinput / "GameInput.dll", xg / "xg_xs.dll",
+                       src / "MicrosoftGame.config"):
             shutil.copyfile(source, package / source.name)
         print(package / "MicrosoftGame.config", flush=True)
 
@@ -400,7 +402,7 @@ def main():
         if args.target == "xg":
             targets = ("xmem", "xg")
         if args.target == "lanes":
-            targets = ("xmem", "d3d12", "gameinput", "lanes")
+            targets = ("xmem", "d3d12", "gameinput", "xg", "bvh", "lanes")
         dxc = find_dxc(args.dxc) if "d3d12" in targets else None
         tools = Toolchain()
         for target in targets:
