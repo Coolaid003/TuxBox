@@ -162,6 +162,19 @@ impl<'a> Emitter<'a> {
         if is_quad_exchange(ins) {
             return self.emit_quad_exchange(s, d, ins);
         }
+        if ins.op == OP_WAVE_SUM_U64 && ins.enc == Enc::Vop3 {
+            // See `wave_sum64`. Three 32-bit sums of 32 lanes cannot overflow:
+            // the low word in 16-bit halves, and the high word.
+            let (lo, hi, saved) = (r(&s[0])?, r(&s[1])?, r(&s[2])?);
+            let t = self.tmp;
+            self.tmp += 1;
+            self.line(&format!("bool t{t}on = ({saved} & 1u) != 0u;"));
+            self.line(&format!("uint t{t}a = t{t}on ? {lo} : 0u, t{t}b = t{t}on ? {hi} : 0u;"));
+            self.line(&format!("uint t{t}l = WaveActiveSum(t{t}a & 0xffffu), t{t}h = WaveActiveSum(t{t}a >> 16), t{t}w = WaveActiveSum(t{t}b);"));
+            self.line(&format!("uint t{t}lo = t{t}l + (t{t}h << 16);"));
+            self.ws(&ins.dst[0], &format!("t{t}lo"))?;
+            return self.ws(&ins.dst[1], &format!("t{t}w + (t{t}h >> 16) + (t{t}lo < t{t}l ? 1u : 0u)"));
+        }
         if ins.op == OP_WAVE_REDUCE && ins.enc == Enc::Vop3 {
             // See `lower_wave_reductions`. Every invocation computes the same value; lanes
             // that were inactive contribute the identity.

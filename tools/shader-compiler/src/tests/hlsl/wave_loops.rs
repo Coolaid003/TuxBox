@@ -9,6 +9,7 @@ mod fixture {
 enum Shape {
     Uniform,
     ReadOnlyBuffer,
+    UnwrittenUav,
     WritableBuffer,
     BypassDescriptor,
     ClobberDescriptor,
@@ -149,6 +150,9 @@ fn shader(width: u32, shape: Shape) -> ShaderExtract {
         code.extend([smov(32, 128), sop2(2, 32, 32, 129), 0xbf06_82a0]);
         code.push(branch(4, code.len(), code.len() - 2));
     }
+    if shape == Shape::WritableBuffer {
+        code.extend([0xe070_0000, 0x8005_0500]); // buffer_store_dword v5, off, s[20:23], 0
+    }
     code.push(0xbf81_0000);
 
     if resolve {
@@ -185,7 +189,7 @@ fn shader(width: u32, shape: Shape) -> ShaderExtract {
             visibility: 0,
             kind: RootParamKind::Table(vec![RootRange {
                 range_type: match shape {
-                    Shape::WritableBuffer => 1,
+                    Shape::WritableBuffer | Shape::UnwrittenUav => 1,
                     Shape::ReadOnlyBuffer => 0,
                     _ => 2,
                 },
@@ -206,6 +210,8 @@ fn accepts_full_mask_branches_and_uniform_scalar_reads() {
     for shape in [
         Shape::Uniform,
         Shape::ReadOnlyBuffer,
+        // A UAV the program never writes keeps its words for the dispatch.
+        Shape::UnwrittenUav,
         Shape::ResolveSpill,
         Shape::AliasedTable,
         Shape::HeapBuffer,

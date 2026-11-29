@@ -338,13 +338,15 @@ pub(super) fn missing_private_samplers(ex: &ShaderExtract) -> Option<std::collec
     if !ex.required_features.is_some_and(|flags| flags & (3 << 25) == 0 || ex.stage == Stage::Compute) {
         return None;
     }
-    // A root with private samplers was built by its own recovery path.
-    if root.static_samplers.is_empty()
+    // A root with private samplers was built by its own recovery path, and so
+    // is one with no static samplers whose samplers are all literals
+    // (`inline_sampler::private`). The rest match `inline_sampler::unmatched`.
+    let visibility = if ex.stage == Stage::Pixel { 5 } else { 0 };
+    if (root.static_samplers.is_empty() && tuxbox_dxbc::inline_sampler::sites(&ex.isa, visibility).is_some())
         || root.static_samplers.iter().any(|s| s[11] == 32765)
     {
         return None;
     }
-    let visibility = if ex.stage == Stage::Pixel { 5 } else { 0 };
     let sites = tuxbox_dxbc::inline_sampler::literal_sites(&ex.isa, visibility)?;
     let visible = |s: &&[u32; 13]| s[12] == 0 || s[12] == visibility;
     let first = private_sampler_base(root)?;

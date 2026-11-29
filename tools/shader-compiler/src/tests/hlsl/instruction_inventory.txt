@@ -1385,8 +1385,8 @@ Mimg 0xb2 image_sample_d_o_g16 | mimg: s8 not an image descriptor (None)
 Mimg 0xb3 image_sample_d_cl_o_g16 | mimg: s8 not an image descriptor (None)
 Mimg 0xba image_sample_c_d_o_g16 | mimg: s8 not an image descriptor (None)
 Mimg 0xbb image_sample_c_d_cl_o_g16 | mimg: s8 not an image descriptor (None)
-Mimg 0xe6 image_bvh_intersect_ray | raw BVH node intersection requires traversal translation
-Mimg 0xe7 image_bvh64_intersect_ray | raw BVH node intersection requires traversal translation
+Mimg 0xe6 image_bvh_intersect_ray | raw BVH node intersection: resource base s8 is not a scene address (None)
+Mimg 0xe7 image_bvh64_intersect_ray | raw BVH node intersection: resource base s8 is not a scene address (None)
 Mimg 0xe8 image_sample_cd_g16 | mimg: s8 not an image descriptor (None)
 Mimg 0xe9 image_sample_cd_cl_g16 | mimg: s8 not an image descriptor (None)
 Mimg 0xea image_sample_c_cd_g16 | mimg: s8 not an image descriptor (None)

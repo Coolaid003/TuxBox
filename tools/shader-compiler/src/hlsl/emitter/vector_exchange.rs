@@ -107,13 +107,14 @@ impl<'a> Emitter<'a> {
 
     /// Quad and row exchanges.
     pub(in crate::hlsl) fn emit_quad_exchange(&mut self, s: &[Opnd], d: Opnd, ins: &Insn) -> Result<(), String> {
-        if self.dispatched && (!self.pixel_wave || is_row_move(ins)) {
+        if self.dispatched && !self.whole_wave_dispatch && (!self.pixel_wave || is_row_move(ins)) {
             return Err("quad exchange in a block-dispatched program".into());
         }
         if ins.op != OP_DPP_BINARY {
             let value = format!("q{}", self.cur_idx);
             let control = ins.raw[1];
-            if control >> 24 != 0xff {
+            // DPP8 selectors fill the bits DPP16 uses for write masks.
+            if ins.op != OP_DPP8_MOVE && control >> 24 != 0xff {
                 if self.ex.stage != Stage::Compute {
                     return Err("masked DPP16 move requires a known compute wave width".into());
                 }

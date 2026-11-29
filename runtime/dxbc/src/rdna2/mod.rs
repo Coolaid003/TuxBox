@@ -176,6 +176,56 @@ pub fn instructions(isa: &[u8]) -> impl Iterator<Item = Insn> + '_ {
     })
 }
 
+/// The displacement of a PC-relative jump, from the end of its `s_getpc_b64`.
+///
+/// `seq` is the jump's last three or four instructions: `s_getpc_b64 s[n:n+1]`,
+/// `s_add_u32` or `s_sub_u32` of a constant to `sn`, for a long jump the carry
+/// into `sn+1` (`s_addc_u32` of 0 or -1, `s_subb_u32` of 0), then
+/// `s_setpc_b64 s[n:n+1]`. The compiler places out-of-range branch targets in
+/// islands past the program's end and reaches them, and returns from them,
+/// this way.
+pub fn pc_relative_jump(seq: &[Insn]) -> Option<i64> {
+    let (pc, step, carry, jump) = match seq {
+        [pc, step, carry, jump] => (pc, step, Some(carry), jump),
+        [pc, step, jump] => (pc, step, None, jump),
+        _ => return None,
+    };
+    let Some(&Opnd::Sgpr(base)) = pc.dst.first() else { return None };
+    let low = Some(&Opnd::Sgpr(base));
+    let high = Some(&Opnd::Sgpr(base.checked_add(1)?));
+    let subtract = match step.mnemonic.as_str() {
+        "s_add_u32" => false,
+        "s_sub_u32" => true,
+        _ => return None,
+    };
+    if pc.mnemonic != "s_getpc_b64" || jump.mnemonic != "s_setpc_b64" || jump.src.first() != low
+        || step.dst.first() != low || step.src.first() != low
+    {
+        return None;
+    }
+    let constant = match step.src.get(1) {
+        Some(Opnd::Literal(k)) => *k,
+        Some(Opnd::ConstInt(k)) => *k as u32,
+        _ => return None,
+    };
+    let magnitude = match carry {
+        // Without the carry the high word is unchanged: the low word must not wrap.
+        None => i64::from(constant as i32),
+        Some(carry) => {
+            if carry.dst.first() != high || carry.src.first() != high {
+                return None;
+            }
+            let word = match (carry.mnemonic.as_str(), carry.src.get(1), subtract) {
+                ("s_addc_u32", Some(Opnd::ConstInt(k @ (0 | -1))), false) => i64::from(*k),
+                ("s_subb_u32", Some(Opnd::ConstInt(0)), true) => 0,
+                _ => return None,
+            };
+            (word << 32) + i64::from(constant)
+        }
+    };
+    Some(if subtract { -magnitude } else { magnitude })
+}
+
 /// Decode the full stream for consumers that need indexed instruction access.
 pub fn disassemble(isa: &[u8]) -> Vec<Insn> {
     instructions(isa).collect()

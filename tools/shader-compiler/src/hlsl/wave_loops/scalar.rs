@@ -54,6 +54,20 @@ impl Effect {
         }
     }
 
+    /// The effect in a 32-lane program, where a VOP3B carry-out is one SGPR.
+    /// `clobbers_scalar` does not know the wave size and also counts the next
+    /// register, which only a 64-lane wave writes.
+    pub(super) fn new_wave32(op: &Insn) -> Self {
+        let mut effect = Self::new(op);
+        let carry = op.enc == Enc::Vop3 && (op.mnemonic.contains("_co_")
+            || matches!(op.mnemonic.as_str(), "v_mad_u64_u32" | "v_mad_i64_i32" | "v_div_scale_f32" | "v_div_scale_f64"));
+        let next = ((op.raw[0] >> 8) & 127) + 1;
+        if carry && next < 106 && !op.dst.iter().any(|d| matches!(d, Opnd::Sgpr(n) if u32::from(*n) == next)) {
+            effect.scalar_writes &= !(1u128 << next);
+        }
+        effect
+    }
+
     pub(super) fn writes(&self, reg: u8) -> bool {
         self.scalar_writes & (1 << reg) != 0
     }
@@ -155,6 +169,22 @@ fn fixed_buffer(em: &Emitter<'_>, flow: &Flow, effects: &[Effect], at: usize, ki
     true
 }
 
+/// Whether no store or atomic in the program can reach UAV `slot`: every
+/// memory write names another, known UAV.
+fn unwritten_uav(em: &Emitter<'_>, slot: u32) -> bool {
+    em.insns.iter().enumerate().all(|(i, op)| {
+        let write = op.enc != Enc::Ds && !op.mnemonic.starts_with("scratch_")
+            && (op.mnemonic.contains("store") || op.mnemonic.contains("atomic"));
+        if !write {
+            return true;
+        }
+        em.res.get(&i).is_some_and(|resources| !resources.is_empty() && resources.iter().all(|r| match r {
+            Res::Buf(s, true) | Res::Raw(s, true) | Res::TBuf(s, true) | Res::Uav(s, _) => *s != slot,
+            _ => false,
+        }))
+    })
+}
+
 pub(super) fn scalar_step(em: &Emitter<'_>, flow: &Flow, effects: &[Effect], i: usize) -> bool {
     let op = &em.insns[i];
     let m = op.mnemonic.as_str();
@@ -177,10 +207,20 @@ pub(super) fn scalar_step(em: &Emitter<'_>, flow: &Flow, effects: &[Effect], i: 
             if !matches!(offset, 0..=107 | 0x7d) {
                 return false;
             }
+            // A load through a buffer's own address (`descriptor_address`): the
+            // address is in scalars, which this mode keeps wave-uniform.
+            if em.pointer_loads.contains_key(&i) {
+                return true;
+            }
             match em.res.get(&i).map(Vec::as_slice) {
                 Some([Res::Cb(_)]) => fixed_buffer(em, flow, effects, i, 2),
                 Some([Res::Raw(_, false) | Res::Buf(_, false)]) => {
                     fixed_buffer(em, flow, effects, i, 0)
+                }
+                // A UAV the program never writes holds the same words for every
+                // lane during the dispatch.
+                Some([Res::Raw(slot, true) | Res::Buf(slot, true)]) => {
+                    unwritten_uav(em, *slot) && fixed_buffer(em, flow, effects, i, 1)
                 }
                 Some([Res::HeapLoad(0..=105) | Res::HeapBuffer(0..=105)]) => em.compute_heap,
                 Some([Res::CodeTbl | Res::HeapSamplerLoad(_)]) => true,
@@ -191,8 +231,17 @@ pub(super) fn scalar_step(em: &Emitter<'_>, flow: &Flow, effects: &[Effect], i: 
         Enc::Vop1 | Enc::Vop2 | Enc::Vop3 | Enc::Vopc => {
             // These scalar destinations are broadcasts, including comparison
             // and carry masks that the full-mask emitter produces with ballots.
+            // A whole-wave total (`wave_sum64`) is the same in every lane.
+            if op.op == super::super::OP_WAVE_SUM_U64 {
+                return true;
+            }
             if m == "v_readfirstlane_b32" {
                 return first_lane(op).is_some();
+            }
+            // One lane, named by a scalar, of a vector register: the same value in
+            // every host thread.
+            if m == "v_readlane_b32" {
+                return matches!(op.src[..], [Opnd::Vgpr(_), lane, ..] if scalar_value(lane));
             }
             // A validated physical lane write changes only its vector destination.
             if m == super::super::mixed_lane::WRITE_LANE {

@@ -71,6 +71,8 @@ pub fn executable_extent(program: &[u8]) -> Result<usize, String> {
     let mut terminated = false;
     while let Some(start) = pending.pop() {
         let mut block = instructions(&program[start..]);
+        // The last instructions of this block, to resolve a PC-relative jump.
+        let mut recent: Vec<crate::rdna2::Insn> = Vec::new();
         loop {
             let ins = block
                 .next()
@@ -114,9 +116,28 @@ pub fn executable_extent(program: &[u8]) -> Result<usize, String> {
                         break;
                     }
                 }
-                (Enc::Sop1, 32 | 34) => break, // indirect setpc/return
+                // A PC-relative jump continues at its island or back from it;
+                // any other setpc or return is indirect.
+                (Enc::Sop1, 32 | 34) => {
+                    recent.push(ins.clone());
+                    let n = recent.len();
+                    let target = [4, 3].into_iter().filter(|&k| k <= n).find_map(|k| {
+                        let seq = &recent[n - k..];
+                        let from = start + seq[0].offset + 4;
+                        let to = (from as i64).checked_add(crate::rdna2::pc_relative_jump(seq)?)?;
+                        usize::try_from(to).ok().filter(|&t| t < program.len() && t % 4 == 0)
+                    });
+                    if let Some(target) = target {
+                        pending.push(target);
+                    }
+                    break;
+                }
                 _ => {}
             }
+            if recent.len() == 4 {
+                recent.remove(0);
+            }
+            recent.push(ins);
         }
     }
     // Some FSSM producers mark the end of a block that transfers control

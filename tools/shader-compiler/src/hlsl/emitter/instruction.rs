@@ -50,6 +50,9 @@ impl<'a> Emitter<'a> {
         if m == ray_query::ATTR_MNEMONIC {
             return ray_query::emit_attr(self, ins);
         }
+        if ins.enc == Enc::Mimg && matches!(ins.op, 230 | 231) {
+            return super::super::bvh_node::emit(self, idx, ins);
+        }
         if m == "tb_radiance_query" {
             radiance_probe::emit(self, ins);
             return Ok(());

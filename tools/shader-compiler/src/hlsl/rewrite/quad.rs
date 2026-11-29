@@ -2,7 +2,7 @@
 use super::*;
 
 pub(in crate::hlsl) fn is_row_move(i: &Insn) -> bool {
-    i.enc == Enc::Vop1 && matches!(i.op, OP_ROW_XOR_MOVE | OP_ROW_SHARE_MOVE | OP_ROW_ROR_MOVE | OP_ROW_SHIFT_MOVE)
+    i.enc == Enc::Vop1 && matches!(i.op, OP_ROW_XOR_MOVE | OP_ROW_SHARE_MOVE | OP_ROW_ROR_MOVE | OP_ROW_SHIFT_MOVE | OP_DPP8_MOVE)
 }
 
 pub(in crate::hlsl) fn is_quad_exchange(i: &Insn) -> bool {

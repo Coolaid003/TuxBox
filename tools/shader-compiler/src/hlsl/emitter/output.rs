@@ -273,6 +273,11 @@ uint tb_fmac_half(uint a, uint b, uint c) {
                 let _ = writeln!(h, "ByteAddressBuffer raw_sbuf{slot} : register(t{}{space});", self.register_of(0, *slot));
             }
         }
+        if self.bvh_heap {
+            // The runtime's console-format copies of the title's scenes.
+            let _ = writeln!(h, "ByteAddressBuffer {} : register(t0, space901);", super::super::bvh_node::HEAP);
+            let _ = writeln!(h, "cbuffer tb_scenes : register(b0, space901) {{ uint4 tb_scene_base[{}]; }};", super::super::bvh_node::SCENES / 4);
+        }
         for (is_uav, slot) in self.sbuf.keys() {
             let space = self.space_suffix(u32::from(*is_uav), *slot);
             let (ty, nm, reg) = if *is_uav { ("RWStructuredBuffer", "ubuf", "u") } else { ("StructuredBuffer", "sbuf", "t") };

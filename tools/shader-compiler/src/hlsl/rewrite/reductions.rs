@@ -24,6 +24,16 @@ use super::*;
 /// with this shader's instruction stream.
 /// Anything in the region that does not fit this shape is refused.
 pub(in crate::hlsl) fn lower_wave_reductions(insns: &mut [Insn]) -> Result<Option<u32>, String> {
+    let sums = lower_wave_sums_u64(insns);
+    let width = lower_reductions(insns)?;
+    match (sums, width) {
+        (false, width) => Ok(width),
+        (true, None | Some(32)) => Ok(Some(32)),
+        (true, Some(_)) => Err("64-bit wave sum and a wave64 reduction in one program".into()),
+    }
+}
+
+fn lower_reductions(insns: &mut [Insn]) -> Result<Option<u32>, String> {
     for op in insns.iter_mut().filter(|op| op.enc == Enc::Vop1 && op.mnemonic == "v_mov_b32" && op.src == [Opnd::Raw(250)]) {
         let ctrl = *op.raw.get(1).ok_or("missing DPP16 move controls")?;
         let src0_reg = ctrl & 0xff;
@@ -48,6 +58,16 @@ pub(in crate::hlsl) fn lower_wave_reductions(insns: &mut [Insn]) -> Result<Optio
         op.op = opcode;
         op.src[0] = Opnd::Vgpr(src0_reg as u8);
         op.aux.imm = selector;
+    }
+    // DPP8 moves: the control word holds the source register (bits 0..7) and
+    // eight 3-bit lane selectors (bits 8..31); source code 234 sets FI.
+    for op in insns.iter_mut().filter(|op| op.enc == Enc::Vop1 && op.mnemonic == "v_mov_b32"
+        && matches!(op.src[..], [Opnd::Raw(233 | 234)]))
+    {
+        let ctrl = *op.raw.get(1).ok_or("missing DPP8 move controls")?;
+        op.op = OP_DPP8_MOVE;
+        op.src[0] = Opnd::Vgpr(ctrl as u8);
+        op.aux.imm = i64::from(ctrl >> 8);
     }
     let mut width = None;
     let mut proven_cndmasks = None;
