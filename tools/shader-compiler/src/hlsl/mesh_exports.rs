@@ -107,11 +107,12 @@ impl<'a> Sequence<'a> {
         }
     }
 
-    fn count(&mut self) -> Result<Opnd, String> {
+    /// A count's zero test. The count lies at or above `lowest`, clear of the
+    /// registers the allocation writes before its last read of the count.
+    fn count(&mut self, lowest: u8) -> Result<Opnd, String> {
         let op = self.next("s_cmp_eq_u32")?;
-        // Counts must survive the temporary mask and allocation registers s0..13.
         match op.src[..] {
-            [n @ S(14..), I(0)] if op.dst == [Scc] => Ok(n),
+            [n @ S(r), I(0)] if r >= lowest && op.dst == [Scc] => Ok(n),
             _ => Err("unsupported mesh count guard".into()),
         }
     }
@@ -120,10 +121,11 @@ impl<'a> Sequence<'a> {
 // The shader allocates one dummy vertex and one null primitive for an invalid
 // group. This is equivalent to emitting no geometry in the desktop mesh API.
 fn allocation(seq: &mut Sequence<'_>) -> Result<(Opnd, Opnd, Opnd, [Opnd; 3]), String> {
-    let vertices = seq.count()?;
+    // This form writes s[0:7] and may keep the invalid mask in s[12:13].
+    let vertices = seq.count(14)?;
     seq.write(VccLo, "v_cmp_eq_u32", &[I(0), V(1)])?;
     seq.write(S(0), "s_cselect_b64", &[I(-1), I(0)])?;
-    let primitives = seq.count()?;
+    let primitives = seq.count(14)?;
     seq.write(S(2), "s_cselect_b64", &[I(-1), I(0)])?;
     for (count, max, mask) in [(vertices, 256, S(4)), (primitives, 128, S(6))] {
         if seq.imm("s_cmpk_gt_u32", max)?.dst != [count] {
@@ -175,13 +177,14 @@ fn allocation(seq: &mut Sequence<'_>) -> Result<(Opnd, Opnd, Opnd, [Opnd; 3]), S
 }
 
 fn allocation_128(seq: &mut Sequence<'_>) -> Result<(Opnd, Opnd, Opnd, [Opnd; 3], Opnd), String> {
-    let vertices = seq.count()?;
+    // This form writes s[0:7]; a limit or invalid mask above them is checked below.
+    let vertices = seq.count(8)?;
     let limit = seq.imm("s_movk_i32", 128)?;
     let [limit @ (S(6) | S(14..))] = limit.dst[..] else {
         return Err("unsupported mesh count limit register".into());
     };
     seq.write(S(0), "s_cselect_b64", &[ExecLo, I(0)])?;
-    let primitives = seq.count()?;
+    let primitives = seq.count(8)?;
     if limit == vertices || limit == primitives {
         return Err("mesh limit overwrites an output count".into());
     }

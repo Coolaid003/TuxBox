@@ -407,6 +407,30 @@ fn separate_count_exports() -> Vec<u32> {
 }
 
 #[test]
+fn a_128_vertex_count_may_sit_just_above_the_allocation_registers() {
+    // The recorded programs keep the primitive count in s8. The allocation
+    // writes only s[0:7] before its last read of the count.
+    let recognize = |words: &[u32]| super::mesh_exports::recognize(&disassemble(&bytes(words)), 128, None);
+    let mut words = separate_count_exports();
+    for (index, from, to) in [
+        (3, 0xbf068030, 0xbf068008),  // s_cmp_eq_u32 s8, 0
+        (7, 0xbf0a3006, 0xbf0a0806),  // s_cmp_lt_u32 s6, s8
+        (22, 0x00090230, 0x00090208), // v_cndmask_b32_e64 v3, s8, 1, s[2:3]
+        (44, 0x7d880030, 0x7d880008), // v_cmp_gt_u32_e32 vcc, s8, v0
+    ] {
+        assert_eq!(words[index], from, "word {index}");
+        words[index] = to;
+    }
+    let found = recognize(&words).unwrap_or_else(|reason| panic!("{reason}"));
+    assert_eq!((found.vertices, found.primitives), (Opnd::Sgpr(46), Opnd::Sgpr(8)));
+    // s7 is the high half of the s[6:7] mask the sequence writes.
+    for (index, to) in [(3, 0xbf068007), (7, 0xbf0a0706), (22, 0x00090207), (44, 0x7d880007)] {
+        words[index] = to;
+    }
+    assert!(recognize(&words).is_err());
+}
+
+#[test]
 fn sampler_heap_binding_uses_the_reaching_pointer() {
     use tuxbox_dxbc::mesh_table::MeshTableBinding;
 
