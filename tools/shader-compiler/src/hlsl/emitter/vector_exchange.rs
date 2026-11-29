@@ -49,27 +49,57 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// A DPP8 or DPP16 row-mirror move in a wave that is kept together. Both
-    /// forms fetch only active sources here: an inactive one reads zero.
-    pub(in crate::hlsl) fn emit_lockstep_dpp_move(&mut self, d: Opnd, ins: &Insn) -> Result<(), String> {
+    /// A DPP8, quad permute or row-mirror source in a wave that is kept together.
+    /// The value each lane receives is read outside every EXEC guard.
+    fn emit_lockstep_dpp_read(&mut self, ins: &Insn) -> Result<String, String> {
         let control = *ins.raw.get(1).ok_or("lane move without its control word")?;
         let source = Opnd::Vgpr((control & 0xff) as u8);
         self.touch(&source);
         let value = r(&source)?;
         let t = self.tmp;
         self.tmp += 1;
-        let lane = format!("t{t}lane");
+        let (lane, moved) = (format!("t{t}lane"), format!("t{t}value"));
+        let mut fetch_inactive = false;
         let partner = match ins.src.first() {
             // Three selector bits for each lane of a group of eight, FI=0.
             Some(Opnd::Raw(233)) => format!("({lane} & ~7u) | (({:#x}u >> (3u * ({lane} & 7u))) & 7u)", control >> 8),
             // row_mirror with every bank and row, FI=0, BOUND_CTRL=1, no modifiers.
             Some(Opnd::Raw(250)) if control >> 8 == 0xff0940 => format!("({lane} & ~15u) | (15u - ({lane} & 15u))"),
+            // quad_perm with every bank and row, no modifiers, and FI=1 or BOUND_CTRL=1.
+            Some(Opnd::Raw(250)) if control & 0xfff3_0000 == 0xff00_0000 && control & 0x000c_0000 != 0 => {
+                fetch_inactive = control & 0x0004_0000 != 0;
+                format!("({lane} & ~3u) | (({:#x}u >> (2u * ({lane} & 3u))) & 3u)", (control >> 8) & 0xff)
+            }
             _ => return Err("whole-wave lane reads: unsupported lane move".into()),
         };
         self.line(&format!("uint {lane} = WaveGetLaneIndex(); uint t{t}src = {partner};"));
-        self.line(&format!("uint t{t}value = WaveReadLaneAt({value}, t{t}src);"));
-        self.line(&format!("if ((WaveActiveBallot((exec_lo & 1u) != 0u).x & (1u << t{t}src)) == 0u) t{t}value = 0u;"));
-        self.wv(&d, &format!("t{t}value"))
+        self.line(&format!("uint {moved} = WaveReadLaneAt({value}, t{t}src);"));
+        if !fetch_inactive {
+            self.line(&format!(
+                "if ((WaveActiveBallot((exec_lo & 1u) != 0u).x & (1u << t{t}src)) == 0u) {moved} = 0u;"
+            ));
+        }
+        Ok(moved)
+    }
+
+    /// A vector instruction whose first source comes from another lane of a wave
+    /// that is kept together: the lane is read before EXEC guards the write.
+    pub(in crate::hlsl) fn emit_lockstep_dpp(&mut self, d: Opnd, ins: &Insn) -> Result<(), String> {
+        if !matches!(ins.enc, Enc::Vop1 | Enc::Vop2) {
+            return Err("whole-wave lane reads: lane move outside a short encoding".into());
+        }
+        let value = self.emit_lockstep_dpp_read(ins)?;
+        if ins.mnemonic == "v_mov_b32" {
+            return self.wv(&d, &value);
+        }
+        // A name of its own, which no register shares.
+        const MOVED: Opnd = Opnd::Temp(60_001);
+        let mut ins = ins.clone();
+        ins.src[0] = MOVED;
+        self.line(&format!("{{ uint {} = {value};", name(&MOVED)?));
+        self.emit_vec(&ins)?;
+        self.line("}");
+        Ok(())
     }
 
     /// Read a lane within this half (`swap_row == false`) or the other half of the wave.

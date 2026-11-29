@@ -121,7 +121,8 @@ impl<'a> Emitter<'a> {
                 return Ok(());
             }
             indexed_lane::WAVE32_READ_LANE => {
-                if self.dispatched {
+                // Where every branch is the whole wave's, the dispatcher keeps it together.
+                if self.dispatched && self.lockstep.is_none() {
                     return Err("wave32 lane read in a block-dispatched program".into());
                 }
                 let value = r(&s[0])?;

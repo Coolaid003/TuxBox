@@ -138,8 +138,8 @@ impl<'a> Emitter<'a> {
         if matches!(m.as_str(), "v_interp_p1ll_f16" | "v_interp_p1lv_f16" | "v_interp_p2_f16") {
             return self.emit_f16_interp(ins);
         }
-        if lockstep::for_lane_reads() && m == "v_mov_b32" && matches!(s.first(), Some(Opnd::Raw(233 | 250))) {
-            return self.emit_lockstep_dpp_move(d, ins);
+        if lockstep::for_lane_reads() && matches!(s.first(), Some(Opnd::Raw(233 | 250))) {
+            return self.emit_lockstep_dpp(d, ins);
         }
         if ins.enc == Enc::Vop2 && ins.op == wave_sum::DPP8_EXCHANGE {
             return self.emit_dpp8_exchange(&m, s, d, ins);
@@ -734,7 +734,16 @@ impl<'a> Emitter<'a> {
                     Self::select_source(ins, a, 0)
                 )
             }
-            "v_and_b32" => format!("({a} & {b})"),
+            "v_and_b32" => match lockstep::word(self, self.cur_idx, &s[0], false) {
+                // Every lane takes part in the ballot, so it precedes the EXEC guard.
+                Some(mask) => {
+                    let t = self.tmp;
+                    self.tmp += 1;
+                    self.line(&format!("uint t{t} = {mask};"));
+                    format!("(t{t} & {b})")
+                }
+                None => format!("({a} & {b})"),
+            },
             "v_or_b32" => format!("({a} | {b})"),
             "v_xor_b32" => format!("({a} ^ {b})"),
             "v_xnor_b32" => format!("(~({a} ^ {b}))"),

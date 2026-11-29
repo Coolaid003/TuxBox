@@ -205,15 +205,15 @@ fn translate_outputs_before_key_counts(
     output_order: &[String],
     stencil_target: Option<u32>,
 ) -> Result<Translated, String> {
-    let first = translate_outputs_before_wave_sums(ex, feeds_ps, output_order, stencil_target);
+    let first = lockstep::translate_outputs(ex, feeds_ps, output_order, stencil_target);
     if first.is_ok() || ex.stage != Stage::Compute || stencil_target.is_some() {
         return first;
     }
     // Whole-wave 64-bit sums (`wave_sum64`) only for a program refused every other way.
-    with_wave_sums(|| translate_outputs_before_wave_sums(ex, feeds_ps, output_order, stencil_target)).or(first)
+    with_wave_sums(|| lockstep::translate_outputs(ex, feeds_ps, output_order, stencil_target)).or(first)
 }
 
-fn translate_outputs_before_wave_sums(
+pub(in crate::hlsl) fn translate_outputs_before_lockstep(
     ex: &ShaderExtract,
     feeds_ps: Option<&InputInterp>,
     output_order: &[String],
@@ -471,8 +471,8 @@ fn translate_outputs_once_impl(
         required_wave_size
     };
     let uses_bpermute = insns.iter().any(|ins| matches!(ins.mnemonic.as_str(), "ds_bpermute_b32" | "ds_permute_b32"));
-    if uses_bpermute && insns.iter().any(|ins| ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some()) {
-        return Err("backward permute with scalar branches needs verified convergent control flow".into());
+    if uses_bpermute && lockstep::permutes_apart(&insns) {
+        return Err(lockstep::PERMUTE_BEHIND_BRANCH.into());
     }
     let uses_quad_add = insns.iter().any(is_quad_exchange);
     let scan = if wave_cull { None } else { wave_scan::prepare(ex, &mut insns)? };

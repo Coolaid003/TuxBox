@@ -12,12 +12,16 @@
 //!
 //! A program whose lane reads sit in a loop that lanes would leave at different
 //! times is translated a second time this way ([`retry`]). The loop is then one
-//! loop for the wave, so a read reaches its lane in every iteration.
+//! loop for the wave, so a read reaches its lane in every iteration. So is one
+//! whose permutes sit behind branches ([`translate_outputs`]).
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{COUNT_LANES, Emitter, Enc, Insn, Opnd, r, ray_resolve};
+use super::{
+    COUNT_LANES, Emitter, Enc, InputInterp, Insn, Opnd, ShaderExtract, Stage, Translated, r, ray_resolve,
+    translate_outputs_before_lockstep, translate_outputs_once,
+};
 
 thread_local!(static LANE_READS: Cell<bool> = const { Cell::new(false) });
 
@@ -31,6 +35,41 @@ pub(super) fn retry<T>(run: impl FnOnce() -> T) -> T {
     let result = run();
     LANE_READS.with(|c| c.set(false));
     result
+}
+
+/// A permute whose lanes might not reach it together.
+pub(super) const PERMUTE_BEHIND_BRANCH: &str =
+    "backward permute with scalar branches needs verified convergent control flow";
+
+/// Whether a program with a permute has branches its lanes might take apart. Where every
+/// branch is the whole wave's, every lane reaches a permute that reads. One that sends stays
+/// refused: its lowering reads a lane inside a test of its own.
+pub(super) fn permutes_apart(insns: &[Insn]) -> bool {
+    let together = for_lane_reads() && insns.iter().all(|ins| ins.mnemonic != "ds_permute_b32");
+    !together && insns.iter().any(|ins| ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some())
+}
+
+/// Translate, and keep the wave together where the program was refused for reading other
+/// lanes behind branches that every lane of the wave has to take together.
+pub(super) fn translate_outputs(
+    ex: &ShaderExtract,
+    feeds_ps: Option<&InputInterp>,
+    output_order: &[String],
+    stencil_target: Option<u32>,
+) -> Result<Translated, String> {
+    let first = translate_outputs_before_lockstep(ex, feeds_ps, output_order, stencil_target);
+    if ex.stage != Stage::Compute
+        || stencil_target.is_some()
+        || !first.as_ref().is_err_and(|e| e == PERMUTE_BEHIND_BRANCH)
+    {
+        return first;
+    }
+    retry(|| translate_outputs_once(ex, feeds_ps, output_order, stencil_target)).or_else(|e| {
+        if std::env::var_os("TB_DFDEBUG").is_some() {
+            eprintln!("{e}");
+        }
+        first
+    })
 }
 
 /// Make every lane read of a 32-lane program a read by the whole wave. The
@@ -507,6 +546,12 @@ fn step(op: &Insn, state: &mut State, width: u16, ballot: &mut bool) -> Option<O
                         (name == "v_mbcnt_lo_u32_b32" && width == 1).then_some(())?;
                         *ballot = true;
                     }
+                    continue;
+                }
+                // A program asks whether another lane is active by masking the wave's
+                // mask with a bit of its own (`mask & (1 << lane)`).
+                if name == "v_and_b32" && position == 0 && class == Class::Mask && width == 1 {
+                    *ballot = true;
                     continue;
                 }
                 if selects && position == 2 { class.is_mask() } else { class.is_value() }.then_some(())?;
