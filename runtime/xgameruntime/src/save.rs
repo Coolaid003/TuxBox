@@ -1,11 +1,12 @@
-//! XGameSave containers, updates and blobs (class 704c3f58), in GDK header order.
+//! XGameSave containers, updates and blobs (class 704c3f58), in documented order.
 //! ProjectScarlett creates, writes, commits, enumerates and reads containers through
 //! this table. Quota, delete and the remaining slots follow the header unobserved.
-use super::services::{Payload, complete, save_root, take};
+use super::services::{Payload, complete, is_user, save_root, storage_path, take};
 use super::{INVALID, OK, Object, POINTER, report, save_store as store};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 const INVALID_CONTAINER_NAME: i32 = 0x80830001u32 as i32;
@@ -13,7 +14,9 @@ const WRITE_FAULT: i32 = 0x8007001du32 as i32;
 const UPDATE_TOO_BIG: i32 = 0x80830005u32 as i32;
 const PROVIDED_BUFFER_TOO_SMALL: i32 = 0x80830007u32 as i32;
 const BLOB_NOT_FOUND: i32 = 0x80830008u32 as i32;
-const QUOTA: i64 = 256 << 20;
+const PROVIDER_MISMATCH: i32 = 0x8083000fu32 as i32;
+/// Bytes one title may store, in either save system.
+const QUOTA: u64 = 256 << 20;
 
 struct Container {
     name: String,
@@ -29,6 +32,7 @@ static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::ne
 static CONTAINERS: LazyLock<Mutex<HashMap<usize, Container>>> = LazyLock::new(Default::default);
 static UPDATES: LazyLock<Mutex<HashMap<usize, Update>>> = LazyLock::new(Default::default);
 static READS: LazyLock<Mutex<HashMap<usize, Blobs>>> = LazyLock::new(Default::default);
+static FOLDERS: LazyLock<Mutex<HashMap<usize, CString>>> = LazyLock::new(Default::default);
 type Blobs = Vec<(String, Vec<u8>)>;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -109,7 +113,7 @@ pub(super) unsafe extern "system" fn enumerate_by_name(_: &Object, _p: *const u8
 pub(super) unsafe extern "system" fn quota(_: &Object, _p: *const u8, out: *mut i64) -> i32 {
     report(format_args!("save: remaining quota"));
     if out.is_null() { return POINTER; }
-    unsafe { out.write(QUOTA) };
+    unsafe { out.write(QUOTA as i64) };
     OK
 }
 pub(super) unsafe extern "system" fn quota_async(_: &Object, _p: *const u8, block: *mut c_void) -> i32 {
@@ -119,7 +123,7 @@ pub(super) unsafe extern "system" fn quota_async(_: &Object, _p: *const u8, bloc
 pub(super) unsafe extern "system" fn quota_result(_: &Object, block: *mut c_void, out: *mut i64) -> i32 {
     if out.is_null() { return POINTER; }
     match take(block) {
-        Ok(_) => { unsafe { out.write(QUOTA) }; OK }
+        Ok(_) => { unsafe { out.write(QUOTA as i64) }; OK }
         Err(e) => e,
     }
 }
@@ -235,6 +239,7 @@ pub(super) unsafe extern "system" fn read(_: &Object, container: usize, names: *
 }
 pub(super) fn cancel(block: *mut c_void) {
     lock(&READS).remove(&(block as usize));
+    lock(&FOLDERS).remove(&(block as usize));
 }
 
 /// XGameSaveReadBlobDataAsync(container, names, count, async).
@@ -327,6 +332,125 @@ pub(super) extern "system" fn submit(_: &Object, update: usize) -> i32 {
 pub(super) unsafe extern "system" fn submit_async(_: &Object, update: usize, block: *mut c_void) -> i32 {
     let result = commit(update);
     unsafe { complete(block, result, 0, Payload::Empty) }
+}
+
+// ---------------------------------------------------------------------------
+// XGameSaveFiles: a folder the title owns, beside the container store, with the
+// same quota. A process uses one save system or the other, never both.
+
+// The chosen system: 0 none, 1 containers, 2 files.
+static SAVE_SYSTEM: AtomicU8 = AtomicU8::new(0);
+const SYSTEM_CONTAINERS: u8 = 1;
+const SYSTEM_FILES: u8 = 2;
+
+fn use_system(system: u8) -> i32 {
+    match SAVE_SYSTEM.compare_exchange(0, system, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => OK,
+        Err(current) if current == system => OK,
+        Err(_) => {
+            report(format_args!("save: refused a second save system in this process"));
+            PROVIDER_MISMATCH
+        }
+    }
+}
+
+/// Called by XGameSaveInitializeProvider: the container API is in use.
+pub(super) fn use_containers() -> i32 {
+    use_system(SYSTEM_CONTAINERS)
+}
+
+#[cfg(test)]
+pub(super) fn reset_save_system() {
+    SAVE_SYSTEM.store(0, Ordering::Release);
+}
+
+fn save_files_root() -> String {
+    let path = format!("{}GameSaveFiles\\", storage_path());
+    let _ = std::fs::create_dir_all(&path);
+    path
+}
+
+/// The folder for one service configuration. The identifier is escaped, so it
+/// cannot name a directory outside the root. An empty one gets a placeholder
+/// starting with a character that escape never writes, so no configuration can
+/// claim the same folder.
+fn files_folder(configuration: &str) -> String {
+    let name = if configuration.is_empty() { ".default".to_owned() } else { store::encode(configuration) };
+    let path = format!("{}{name}\\", save_files_root());
+    let _ = std::fs::create_dir_all(&path);
+    path
+}
+
+/// Bytes stored under one folder, for the quota. Only regular files count,
+/// links are not followed, and the walk stops at a fixed depth.
+fn bytes_in(path: &std::path::Path) -> u64 {
+    bytes_in_tree(path, 0)
+}
+
+const MAX_SAVE_DEPTH: usize = 16;
+
+fn bytes_in_tree(path: &std::path::Path, depth: usize) -> u64 {
+    if depth >= MAX_SAVE_DEPTH {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(path) else { return 0 };
+    entries.flatten().map(|entry| {
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { return 0 };
+        if meta.is_file() {
+            meta.len()
+        } else if meta.is_dir() {
+            bytes_in_tree(&entry.path(), depth + 1)
+        } else {
+            0
+        }
+    }).sum()
+}
+
+/// XGameSaveFilesGetFolderWithUiAsync(user, configurationId, async).
+pub(super) unsafe extern "system" fn files_folder_async(
+    _: &Object, user: *mut c_void, configuration: *const c_char, block: *mut c_void,
+) -> i32 {
+    if block.is_null() || !is_user(user) { return INVALID; }
+    let choice = use_system(SYSTEM_FILES);
+    if choice != OK { return choice; }
+    let folder = cstring(&files_folder(&unsafe { text(configuration) }));
+    let size = folder.as_bytes_with_nul().len();
+    let key = block as usize;
+    lock(&FOLDERS).insert(key, folder);
+    let status = unsafe { complete(block, OK, size, Payload::Empty) };
+    if status != OK { lock(&FOLDERS).remove(&key); }
+    report(format_args!("save: folder {size} bytes"));
+    status
+}
+
+/// XGameSaveFilesGetFolderWithUiResult(async, folderSize, folderResult).
+pub(super) unsafe extern "system" fn files_folder_result(
+    _: &Object, block: *mut c_void, size: usize, out: *mut u8,
+) -> i32 {
+    let key = block as usize;
+    let Some(needed) = lock(&FOLDERS).get(&key).map(|folder| folder.as_bytes_with_nul().len()) else {
+        return take(block).map_or_else(|e| e, |_| INVALID);
+    };
+    if out.is_null() { return POINTER; }
+    // A short buffer leaves the result in place so the title can ask again.
+    if size < needed { return PROVIDED_BUFFER_TOO_SMALL; }
+    let Some(folder) = lock(&FOLDERS).remove(&key) else { return INVALID };
+    unsafe { core::ptr::copy_nonoverlapping(folder.as_ptr().cast::<u8>(), out, needed) };
+    let _ = take(block);
+    OK
+}
+
+/// XGameSaveFilesGetRemainingQuota(user, configurationId, remainingQuota*).
+pub(super) unsafe extern "system" fn files_quota(
+    _: &Object, user: *mut c_void, configuration: *const c_char, out: *mut i64,
+) -> i32 {
+    if out.is_null() { return POINTER; }
+    if !is_user(user) { return INVALID; }
+    let used = bytes_in(std::path::Path::new(&files_folder(&unsafe { text(configuration) })));
+    let remaining = QUOTA.saturating_sub(used);
+    report(format_args!("save: folder quota asked"));
+    unsafe { out.write(remaining as i64) };
+    OK
 }
 
 #[cfg(test)]

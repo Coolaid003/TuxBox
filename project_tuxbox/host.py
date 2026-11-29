@@ -182,7 +182,7 @@ PACKAGE_DRIVE_RECORD = "tuxbox-package-drive.json"
 
 
 def claim_package_drive(prefix, package):
-    """Record the prefix's G: links before the GDK provider replaces them with the package.
+    """Record the prefix's G: links before the runtime provider replaces them with the package.
 
     Returns False, and records nothing, when G: is not a drive link TuxBox can put back.
     """
@@ -686,11 +686,16 @@ class Host:
             warn_scarlett_dxc(executable, log.status)
         env.pop("TUXBOX_WINE_TITLE_TEMP", None)
         env.pop("TUXBOX_WINE_PACKAGE_DRIVE", None)
+        # A launch whose executable resolves inside a package reports one to the
+        # runtime, which answers XPackageIsPackagedProcess from this. A value set
+        # by hand wins, so the packaged path can be bisected.
+        if package is not None:
+            env.setdefault("TUXBOX_PACKAGED", "1")
         drive_prefix = None
         if self.backend in ("proton", "wine") and env.get("WINEPREFIX"):
             prefix = Path(env["WINEPREFIX"])
             drive = prefix / "dosdevices/t:"
-            # Proton can remove a user-configured T: during startup. Give the GDK
+            # Proton can remove a user-configured T: during startup. Give the runtime
             # provider its original target so it can reattach it after that point.
             if drive.is_dir():
                 env["TUXBOX_WINE_TITLE_TEMP"] = str(drive.resolve())
@@ -702,7 +707,7 @@ class Host:
                     log.status(f"Could not prepare the title scratch directory {storage}: {exc}")
                 else:
                     env["TUXBOX_WINE_TITLE_TEMP"] = str(storage)
-            # Xbox titles open their package files through G:, as on the console. The GDK
+            # Xbox titles open their package files through G:, as on the console. The runtime
             # provider replaces the prefix's G: with the package, so record the existing
             # links and put them back when the title exits.
             restore_package_drive(prefix, log.status)

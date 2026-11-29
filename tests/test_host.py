@@ -177,7 +177,7 @@ class SelectProton(unittest.TestCase):
             drive = dosdevices / "g:"
 
             def provider_mounts_package(*args, **kwargs):
-                # Stand in for the GDK provider's mount manager call.
+                # Stand in for the runtime provider's mount manager call.
                 if "TUXBOX_WINE_PACKAGE_DRIVE" not in kwargs["env"]:
                     return
                 drive.unlink(missing_ok=True)
@@ -238,6 +238,31 @@ class SelectProton(unittest.TestCase):
             log.run.assert_not_called()
             self.assertEqual(os.readlink(drive), "../user-g")
             self.assertFalse((prefix / "tuxbox-package-drive.json").exists())
+
+    def test_packaged_launch_reports_a_packaged_process_to_the_runtime(self):
+        # The runtime answers XPackageIsPackagedProcess from this, so a title that
+        # also reads its package identifier gets a consistent pair.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            package, exe = root / "game", root / "game/game.exe"
+            exe.parent.mkdir(parents=True)
+            exe.touch()
+            host = Host.__new__(Host)
+            host.backend, host.command = "native", [str(exe)]
+            host.env = {}
+            log = Mock()
+
+            def reported_environment(package_dir):
+                log.run.reset_mock()
+                host.run_game(exe, ["-nullrhi"], log, package=package_dir)
+                return log.run.call_args.kwargs["env"]
+
+            self.assertEqual(reported_environment(package)["TUXBOX_PACKAGED"], "1")
+            self.assertIsNone(reported_environment(None).get("TUXBOX_PACKAGED"))
+
+            # A value set by hand wins, so the packaged path can still be bisected.
+            host.env = {"TUXBOX_PACKAGED": "0"}
+            self.assertEqual(reported_environment(package)["TUXBOX_PACKAGED"], "0")
 
 
 @unittest.skipUnless(sys.platform == "linux", "Network namespaces require Linux")
