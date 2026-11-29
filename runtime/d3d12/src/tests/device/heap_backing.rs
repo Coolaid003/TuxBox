@@ -181,7 +181,12 @@ impl Region {
         self.0 as u64
     }
 
-    fn words(&self, count: usize) -> &mut [u32] {
+    fn words(&self, count: usize) -> &[u32] {
+        unsafe { core::slice::from_raw_parts(self.0.cast(), count) }
+    }
+
+    // `&mut self`: the only reference to these words while it lives.
+    fn words_mut(&mut self, count: usize) -> &mut [u32] {
         unsafe { core::slice::from_raw_parts_mut(self.0.cast(), count) }
     }
 }
@@ -268,10 +273,10 @@ fn submit(device: &ID3D12Device13, record: impl FnOnce(&ID3D12GraphicsCommandLis
 #[test]
 fn aliases_import_their_private_backing() {
     let Some(device) = hardware_device() else { return };
-    let home = Region::private(PAGE as usize);
+    let mut home = Region::private(PAGE as usize);
     let (first, second) = (Region::reserved(PAGE as usize), Region::reserved(PAGE as usize));
     let xmem = FakeXmem::install(&[(first.address(), home.address()), (second.address(), home.address())]);
-    for (i, word) in home.words(16).iter_mut().enumerate() {
+    for (i, word) in home.words_mut(16).iter_mut().enumerate() {
         *word = 0x5ec7_0000 + i as u32;
     }
 
@@ -418,15 +423,15 @@ fn scattered_backing_single_run_collapses_to_contiguous() {
 fn scattered_alias_imports_through_reserved_buffer_and_aliases_cpu_and_gpu() {
     let Some(device) = hardware_device() else { return };
     let native: ID3D12Device = device.cast().unwrap();
-    let a = Region::private(PAGE as usize);
-    let b = Region::private(PAGE as usize);
-    let c = Region::private(PAGE as usize);
+    let mut a = Region::private(PAGE as usize);
+    let mut b = Region::private(PAGE as usize);
+    let mut c = Region::private(PAGE as usize);
     let alias_abc = Region::reserved((3 * PAGE) as usize);
     let alias_bc = Region::reserved((2 * PAGE) as usize);
 
-    a.words(4).copy_from_slice(&[0xaaaa_0001, 0xaaaa_0002, 0xaaaa_0003, 0xaaaa_0004]);
-    b.words(4).copy_from_slice(&[0xbbbb_0001, 0xbbbb_0002, 0xbbbb_0003, 0xbbbb_0004]);
-    c.words(4).copy_from_slice(&[0xcccc_0001, 0xcccc_0002, 0xcccc_0003, 0xcccc_0004]);
+    a.words_mut(4).copy_from_slice(&[0xaaaa_0001, 0xaaaa_0002, 0xaaaa_0003, 0xaaaa_0004]);
+    b.words_mut(4).copy_from_slice(&[0xbbbb_0001, 0xbbbb_0002, 0xbbbb_0003, 0xbbbb_0004]);
+    c.words_mut(4).copy_from_slice(&[0xcccc_0001, 0xcccc_0002, 0xcccc_0003, 0xcccc_0004]);
 
     let xmem = FakeXmem::install_runs(&[
         (
@@ -547,7 +552,7 @@ fn scattered_alias_imports_through_reserved_buffer_and_aliases_cpu_and_gpu() {
 #[test]
 fn placed_resource_keeps_backing_hold_alive_after_imported_heap_drops() {
     let Some(device) = hardware_device() else { return };
-    let home = Region::private(PAGE as usize);
+    let mut home = Region::private(PAGE as usize);
     let guest = Region::reserved(PAGE as usize);
     let xmem = FakeXmem::install(&[(guest.address(), home.address())]);
 
@@ -695,13 +700,13 @@ fn retire_range_invalidates_imported_heap_and_prevents_cache_reuse() {
 fn scattered_imports_reuse_cached_piece_heaps() {
     let Some(device) = hardware_device() else { return };
     let native = device.clone();
-    let a = Region::private(PAGE as usize);
-    let b = Region::private(PAGE as usize);
-    let c = Region::private(PAGE as usize);
+    let mut a = Region::private(PAGE as usize);
+    let mut b = Region::private(PAGE as usize);
+    let mut c = Region::private(PAGE as usize);
     let guest_ab = Region::reserved((2 * PAGE) as usize);
     let guest_ac = Region::reserved((2 * PAGE) as usize);
 
-    a.words(4).copy_from_slice(&[0x1010_0001, 0x1010_0002, 0x1010_0003, 0x1010_0004]);
+    a.words_mut(4).copy_from_slice(&[0x1010_0001, 0x1010_0002, 0x1010_0003, 0x1010_0004]);
     let xmem = FakeXmem::install_runs(&[
         (
             guest_ab.address(),
