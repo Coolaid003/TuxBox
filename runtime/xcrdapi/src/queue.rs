@@ -952,7 +952,6 @@ impl IQueue2_Impl for Queue_Impl {
     }
 }
 
-
 pub(crate) fn debug(text: &str) {
     let line = std::ffi::CString::new(format!("{text}\n")).unwrap_or_default();
     unsafe { windows::Win32::System::Diagnostics::Debug::OutputDebugStringA(windows::core::PCSTR(line.as_ptr().cast())) };

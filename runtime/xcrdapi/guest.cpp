@@ -1,5 +1,5 @@
-// Independent console-ABI guest. The optional retail test takes a source,
-// 64-bit offset, compressed size and independently inflated reference file.
+// Independent console-ABI guest. The optional archive test takes a source
+// file, a 64-bit offset, a compressed size and an independently inflated file.
 #define WIN32_LEAN_AND_MEAN
 #include <algorithm>
 #include <array>
@@ -37,6 +37,14 @@ struct QueueInfo {
   QueueDesc desc;
   UINT16 empty, untilSubmit;
 };
+struct QueueDesc1 {
+  QueueDesc desc;
+  UINT64 options;
+};
+struct QueueInfo1 {
+  QueueDesc1 desc;
+  UINT16 empty, untilSubmit;
+};
 struct __declspec(uuid("43704f9f-27c6-4a9f-8815-d16527894df4")) XFile
     : IUnknown {
   virtual void STDMETHODCALLTYPE Close() = 0;
@@ -59,6 +67,14 @@ struct __declspec(uuid("a3f6649a-8c2c-4b3a-8b6e-10186a04b9bc")) Queue
   virtual void STDMETHODCALLTYPE RetrieveErrorRecord(void *) = 0;
   virtual void STDMETHODCALLTYPE Query(QueueInfo *) = 0;
 };
+struct __declspec(uuid("3c02cb0c-c050-4195-99a1-a1ce94ba33c5")) QueueX1
+    : Queue {
+  virtual void STDMETHODCALLTYPE EnqueueSetEvent(HANDLE) = 0;
+};
+struct __declspec(uuid("3af5c948-6297-426c-bffc-8f18959fb87b")) QueueX2
+    : QueueX1 {
+  virtual void STDMETHODCALLTYPE Query1(QueueInfo1 *) = 0;
+};
 struct __declspec(uuid("fb3b54ac-bf82-463a-b777-73195837864d")) Factory
     : IUnknown {
   virtual HRESULT STDMETHODCALLTYPE CreateQueue(const QueueDesc *, REFIID,
@@ -67,6 +83,9 @@ struct __declspec(uuid("fb3b54ac-bf82-463a-b777-73195837864d")) Factory
                                              void **) = 0;
   virtual HRESULT STDMETHODCALLTYPE CreateStatusArray(UINT32, const char *,
                                                       REFIID, void **) = 0;
+  virtual HRESULT STDMETHODCALLTYPE SetCpuAffinity(UINT64) = 0;
+  virtual void STDMETHODCALLTYPE SetDebugFlags(UINT32) = 0;
+  virtual HRESULT STDMETHODCALLTYPE SetStagingBufferSize(UINT32) = 0;
 };
 struct PriorityStats {
   UINT32 queues, peak, total, statuses, fences, pending, requests;
@@ -76,17 +95,39 @@ struct StorageStats {
   PriorityStats priorities[4];
   BYTE rest[64];
 };
-struct __declspec(uuid("62959d11-d45f-4884-a0a3-f7862ea243ae")) Factory2
+struct __declspec(uuid("c74c2a5b-1e43-46a5-a224-9116358e1118")) FactoryX1
     : Factory {
-  virtual HRESULT STDMETHODCALLTYPE SetCpuAffinity(UINT64) = 0;
-  virtual void STDMETHODCALLTYPE SetDebugFlags(UINT32) = 0;
-  virtual HRESULT STDMETHODCALLTYPE SetStagingBufferSize(UINT32) = 0;
   virtual void STDMETHODCALLTYPE GetStats(StorageStats *) = 0;
+};
+struct __declspec(uuid("62959d11-d45f-4884-a0a3-f7862ea243ae")) FactoryX2
+    : FactoryX1 {
+  virtual HRESULT STDMETHODCALLTYPE CreateQueue1(const QueueDesc1 *, REFIID,
+                                                 void **) = 0;
 };
 extern "C" __declspec(dllimport) HRESULT WINAPI DStorageGetFactory(REFIID,
                                                                    void **);
-static_assert(offsetof(Request, capacity) == 24 &&
-              offsetof(Request, offset) == 40 && offsetof(Request, tag) == 56);
+static_assert(sizeof(Request) == 72 && offsetof(Request, capacity) == 24 &&
+              offsetof(Request, offset) == 40 && offsetof(Request, tag) == 56 &&
+              offsetof(Request, name) == 64);
+
+// Every XCrd* entry point this provider declares, plus the
+// mapped-control-page lookup xmem.dll resolves. A loader resolves an import
+// table before DllMain runs; this checks the built provider, not the .def.
+// ponytail: the list repeats xcrdapi.def and the test fixture. The
+// GetProcAddress loop below catches a typo; the static_assert only catches a
+// forgotten entry.
+static const char *const provider_exports[] = {
+    "DStorageGetMappedControlPage", "XCrdBuildPath", "XCrdCloseAdapter",
+    "XCrdFindStorageDevice", "XCrdFreeDevicePathBuffer",
+    "XCrdHasInternalDeviceId", "XCrdIsInternalStorageDevice", "XCrdMount",
+    "XCrdMountContentType", "XCrdOpenAdapter", "XCrdParsePath",
+    "XCrdQueryCrdInformation", "XCrdQueryDevicePath", "XCrdQueryWriteStats",
+    "XCrdQueryXvdInformation", "XCrdStreamingQueryInformationByPath",
+    "XCrdStreamingQueryRegionInformationByPath",
+    "XCrdStreamingQueryRegionSpecifiersByPath",
+    "XCrdStreamingQueueQueryRegionListByPath", "XCrdUnmount",
+    "XCrdUnmountByPath"};
+static_assert(std::size(provider_exports) == 21);
 
 static void require(bool ok, const char *message) {
   if (!ok)
@@ -107,17 +148,46 @@ static HRESULT wait_status(Status *s, UINT i) {
 
 static void run(int argc, wchar_t **argv) {
   require(argc == 1 || argc == 2 || argc == 5 || argc == 6,
-          "expected [receipt] or source offset size oracle [receipt]");
+          "expected [receipt] or source offset size expected-file [receipt]");
   ComPtr<Factory> f, other;
   check(DStorageGetFactory(IID_PPV_ARGS(&f)), "Xbox factory");
   check(DStorageGetFactory(IID_PPV_ARGS(&other)), "repeat factory");
   require(f.Get() == other.Get(), "factory identity");
+  HMODULE provider = GetModuleHandleW(L"xcrdapi.dll");
+  require(provider != nullptr, "xcrdapi.dll is loaded");
+  for (const char *symbol : provider_exports)
+    require(GetProcAddress(provider, symbol) != nullptr, symbol);
+  ComPtr<FactoryX1> f1;
+  ComPtr<FactoryX2> f2;
+  check(f.As(&f1), "factory X1 IID");
+  check(f.As(&f2), "factory X2 IID");
   void *none = f.Get();
   require(DStorageGetFactory(__uuidof(Queue), &none) == E_NOINTERFACE && !none,
           "foreign factory IID");
   ComPtr<Queue> q;
   QueueDesc d{0, 0x80, 0, "Storage fixture"};
   check(f->CreateQueue(&d, IID_PPV_ARGS(&q)), "queue");
+  ComPtr<QueueX1> q1;
+  ComPtr<QueueX2> q2;
+  check(q.As(&q1), "queue X1 IID");
+  check(q.As(&q2), "queue X2 IID");
+  QueueInfo1 info1{};
+  q2->Query1(&info1);
+  require(info1.empty == 127 && info1.untilSubmit == 64 && info1.desc.options == 0,
+          "queue X2 query");
+  // The factory answers the extension IIDs when asked directly, and creates
+  // queues through both CreateQueue(IID) and CreateQueue1.
+  ComPtr<QueueX2> direct;
+  check(f->CreateQueue(&d, __uuidof(QueueX2),
+                       reinterpret_cast<void **>(direct.GetAddressOf())),
+        "CreateQueue with the X2 IID");
+  direct->Close();
+  QueueDesc1 d1{d, 0};
+  ComPtr<QueueX2> direct1;
+  check(f2->CreateQueue1(&d1, __uuidof(QueueX2),
+                         reinterpret_cast<void **>(direct1.GetAddressOf())),
+        "CreateQueue1 with the X2 IID");
+  direct1->Close();
   QueueInfo info{};
   q->Query(&info);
   require(info.empty == 127 && info.untilSubmit == 64 &&
@@ -138,10 +208,10 @@ static void run(int argc, wchar_t **argv) {
     file = argv[1];
     offset = std::wcstoull(argv[2], nullptr, 0);
     size = std::wcstoul(argv[3], nullptr, 0);
-    std::ifstream oracle(argv[4], std::ios::binary);
-    require(oracle.good(), "open oracle");
-    expected.assign(std::istreambuf_iterator<char>(oracle), {});
-    require(expected.size() > 16, "nonempty oracle");
+    std::ifstream inflated(argv[4], std::ios::binary);
+    require(inflated.good(), "open expected file");
+    expected.assign(std::istreambuf_iterator<char>(inflated), {});
+    require(expected.size() > 16, "nonempty expected file");
   } else {
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
     out.write(reinterpret_cast<const char *>(expected.data()), expected.size());
@@ -180,7 +250,7 @@ static void run(int argc, wchar_t **argv) {
               out.front() == 0xa5 && out.back() == 0xa5,
           "zlib bytes or guards");
   if (argc >= 5) {
-    std::printf("retail=%zu offset=%llu ", expected.size(), offset);
+    std::printf("archive=%zu offset=%llu ", expected.size(), offset);
     return;
   }
   std::fill(out.begin(), out.end(), static_cast<unsigned char>(0xa5));
@@ -489,7 +559,6 @@ static void run(int argc, wchar_t **argv) {
               0,
               0x99,
               nullptr};
-    ComPtr<Factory2> f2;
     check(f.As(&f2), "factory stats");
     memory->EnqueueRequest(&c);
     memory->EnqueueStatus(status.Get(), 2);
@@ -528,11 +597,11 @@ int wmain(int argc, wchar_t **argv) {
   try {
     run(argc, argv);
     constexpr auto result =
-        "raw=16 zlib=16 guards=2 errors=2 cancellation=2 bc1=4 bc7=2 pages=3 autosubmit=64 PASS";
+        "xcrd=21 raw=16 zlib=16 guards=2 errors=2 cancellation=2 bc1=4 bc7=2 pages=3 autosubmit=64 PASS";
     if (argc == 2 || argc == 6) {
       std::ofstream report(argv[argc - 1], std::ios::binary);
       if (argc == 6)
-        report << "retail PASS";
+        report << "archive PASS";
       else
         report << result;
       require(report.good(), "write receipt");

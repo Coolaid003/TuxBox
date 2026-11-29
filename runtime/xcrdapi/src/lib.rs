@@ -5,6 +5,7 @@ mod abi;
 mod decode;
 mod diag;
 mod queue;
+mod xcrd;
 
 use abi::*;
 use core::ffi::c_void;
