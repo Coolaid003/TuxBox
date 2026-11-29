@@ -179,8 +179,7 @@ fn hardware_parameter_table_places_split_half_elements() {
     assert_eq!(layout[2].component(0, false), Some((3, 0)));
     assert_eq!(layout[3], params::Param::Full(4));
     let hlsl = super::translate(&ex).map(|out| out.hlsl).unwrap();
-    for read in ["v16 = select(tb_p, (uint)(asuint(i.i2.w)), v16);", "v17 = select(tb_p, (uint)(asuint(i.i4.x)), v17);"]
-    {
+    for read in ["v16 = select(tb_p, asuint(i.i2.w), v16);", "v17 = select(tb_p, asuint(i.i4.x), v17);"] {
         assert!(hlsl.contains(read), "{read}: {hlsl}");
     }
 }
@@ -384,7 +383,7 @@ fn omod_scales_the_rounded_result_by_its_exponent() {
     let hlsl = translate(Stage::Compute, &[0xd507_0004, 0x1802_0501]).unwrap();
     let rhs = "asuint(tb_omod(tb_mull(asfloat(v1), asfloat(v2)), -1))";
     assert!(
-        hlsl.contains(&format!("v4 = {rhs};")) || hlsl.contains(&format!("v4 = select(tb_p, (uint)({rhs}), v4);")),
+        hlsl.contains(&format!("v4 = {rhs};")) || hlsl.contains(&format!("v4 = select(tb_p, {rhs}, v4);")),
         "{hlsl}"
     );
     assert!(hlsl.contains("float tb_omod(float x, int k) {"), "{hlsl}");
@@ -401,8 +400,7 @@ fn sdwa_f32_scales_a_full_word_without_source_modifiers() {
     let rhs = "asuint(tb_omod(asfloat(v1) * asfloat(v2), -1))";
     assert!(
         hlsl.contains(rhs)
-            && (hlsl.contains(&format!("v4 = {rhs};"))
-                || hlsl.contains(&format!("v4 = select(tb_p, (uint)({rhs}), v4);"))),
+            && (hlsl.contains(&format!("v4 = {rhs};")) || hlsl.contains(&format!("v4 = select(tb_p, {rhs}, v4);"))),
         "{hlsl}"
     );
 }
@@ -436,7 +434,7 @@ fn sdwa_integer_to_float_has_float_output_and_integer_input_modifiers() {
         assert!(
             hlsl.lines().any(|line| {
                 (line.contains("v4 = asuint(saturate(") && line.ends_with(", 2)));"))
-                    || (line.contains("v4 = select(tb_p, (uint)(asuint(saturate(") && line.ends_with(", 2)))), v4);"))
+                    || (line.contains("v4 = select(tb_p, asuint(saturate(") && line.ends_with(", 2))), v4);"))
             }),
             "{hlsl}"
         );
@@ -741,7 +739,7 @@ fn typed_buffer_16_16_16_16_uint_channels_read_16_bit_words_from_two_dwords() {
 fn ff1_b64_points_into_low_word_when_it_is_set() {
     assert_eq!(
         ff1_b64_expr("s2", "s3"),
-        "(s2 != 0u ? uint(firstbitlow(s2)) : s3 != 0u ? 32u + uint(firstbitlow(s3)) : 0xffffffffu)"
+        "select(s2 != 0u, uint(firstbitlow(s2)), select(s3 != 0u, 32u + uint(firstbitlow(s3)), 0xffffffffu))"
     );
 }
 
@@ -749,7 +747,7 @@ fn ff1_b64_points_into_low_word_when_it_is_set() {
 fn flbit_b64_checks_high_word_before_low_word() {
     assert_eq!(
         flbit_b64_expr("s2", "s3"),
-        "(s3 != 0u ? 31u - firstbithigh(s3) : s2 != 0u ? 63u - firstbithigh(s2) : ~0u)"
+        "select(s3 != 0u, 31u - firstbithigh(s3), select(s2 != 0u, 63u - firstbithigh(s2), 0xffffffffu))"
     );
 }
 
@@ -771,7 +769,7 @@ fn ff0_b32_inverts_operand_for_firstbitlow() {
 fn ff0_b64_checks_low_word_before_high_word() {
     assert_eq!(
         ff0_b64_expr("s2", "s3"),
-        "(~s2 != 0u ? uint(firstbitlow(~s2)) : ~s3 != 0u ? 32u + uint(firstbitlow(~s3)) : 0xffffffffu)"
+        "select(~s2 != 0u, uint(firstbitlow(~s2)), select(~s3 != 0u, 32u + uint(firstbitlow(~s3)), 0xffffffffu))"
     );
 }
 

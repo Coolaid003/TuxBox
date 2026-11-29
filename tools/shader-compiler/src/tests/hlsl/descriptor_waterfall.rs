@@ -51,8 +51,8 @@ fn a_wave_with_no_active_lane_reads_heap_slot_zero() {
     // Only the index word: the other descriptor words stay as read.
     assert_eq!(paired.matches("== 0u) s3").count(), 1, "{paired}");
     let single = translate(&heap_extract(&bytes(&WATERFALL))).unwrap().hlsl;
-    assert_eq!(single.matches(" == 0xffffffffu ? 0u : WaveReadLaneAt(v57, ").count(), 1, "{single}");
-    assert_eq!(single.matches(" == 0xffffffffu ? 0u : WaveReadLaneAt(").count(), 1, "{single}");
+    assert_eq!(single.matches(" == 0xffffffffu, 0u, WaveReadLaneAt(v57, ").count(), 1, "{single}");
+    assert_eq!(single.matches(" == 0xffffffffu, 0u, WaveReadLaneAt(").count(), 1, "{single}");
 }
 
 #[test]

@@ -19,7 +19,7 @@ fn mixed_fma_applies_clamp() {
 fn half_inline_constant_is_a_half_value() {
     // SRC1 = 1.0 (selector 242), read as a 16-bit source.
     let hlsl = mix(false, 242, 2);
-    assert!(hlsl.contains("mad(asfloat(v1), asfloat(0x3f800000u), asfloat(v4))"), "{hlsl}");
+    assert!(hlsl.contains("mad(asfloat(v1), 1.0f, asfloat(v4))"), "{hlsl}");
     // 1/(2*pi) (selector 248) has its own binary16 value.
     let hlsl = mix(false, 248, 2);
     assert!(hlsl.contains("asfloat(0x3e230000u)"), "{hlsl}");

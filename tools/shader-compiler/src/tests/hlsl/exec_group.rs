@@ -103,7 +103,8 @@ fn quad_shifts_take_the_count_from_the_selected_lane() {
                 let expr = format!("q0active ? ({value}) : v4");
                 (format!("v4 = {expr};"), format!("v4 = select((exec_lo & 1u) != 0u, (uint)({expr}), v4);"))
             } else {
-                (format!("v4 = {value};"), format!("v4 = select((exec_lo & 1u) != 0u, (uint)({value}), v4);"))
+                let rhs = if value.starts_with("asuint(") { value.to_owned() } else { format!("(uint)({value})") };
+                (format!("v4 = {value};"), format!("v4 = select((exec_lo & 1u) != 0u, {rhs}, v4);"))
             };
             assert!(
                 hlsl.contains("WaveReadLaneAt(") && (hlsl.contains(&expected) || hlsl.contains(&predicated)),
@@ -123,10 +124,11 @@ fn quad_min_max_compare_the_peer_with_the_local_operand() {
     ] {
         let shader = compute_extract(&[opcode, 0xff0c_b101, 0xbf81_0000]);
         let hlsl = super::super::translate(&shader).unwrap().hlsl;
+        let rhs = if result.starts_with("asuint(") { result.to_owned() } else { format!("(uint)({result})") };
         assert!(
             hlsl.contains("WaveReadLaneAt(v1,")
                 && (hlsl.contains(&format!("v4 = {result};"))
-                    || hlsl.contains(&format!("v4 = select((exec_lo & 1u) != 0u, (uint)({result}), v4);"))),
+                    || hlsl.contains(&format!("v4 = select((exec_lo & 1u) != 0u, {rhs}, v4);"))),
             "{hlsl}"
         );
     }
@@ -211,7 +213,8 @@ fn quad_fp32_arithmetic_keeps_operand_order_and_inactive_destinations() {
             let hlsl = super::super::translate(&shader).unwrap().hlsl;
             let value =
                 if control == 0xff00_b101 { format!("q0active ? ({expression}) : v4") } else { expression.to_owned() };
-            let predicated = format!("v4 = select((exec_lo & 1u) != 0u, (uint)({value}), v4);");
+            let rhs = if value.starts_with("asuint(") { value.clone() } else { format!("(uint)({value})") };
+            let predicated = format!("v4 = select((exec_lo & 1u) != 0u, {rhs}, v4);");
             assert!(
                 hlsl.contains("WaveReadLaneAt(")
                     && (hlsl.contains(&format!("v4 = {value};")) || hlsl.contains(&predicated)),
@@ -513,7 +516,7 @@ fn readfirstlane_finds_its_lane_by_ballot() {
     ex.isa_preamble = [0, 64, 1, 1];
     let hlsl = super::super::translate(&ex).unwrap().hlsl;
     assert!(hlsl.contains("WaveActiveBallot((exec_lo & 1u) != 0u)") && hlsl.contains("32u + firstbitlow("), "{hlsl}");
-    assert!(hlsl.contains("== 0xffffffffu ? 0u :"), "{hlsl}");
+    assert!(hlsl.contains("== 0xffffffffu, 0u,"), "{hlsl}");
     assert!(!hlsl.contains("WaveActiveMin("), "{hlsl}");
 }
 
@@ -625,8 +628,8 @@ fn pair_comparisons_resolve_each_half_at_its_last_write() {
     ex.isa_preamble = [0, 21, 1, 1];
     let hlsl = super::super::translate(&ex).unwrap().hlsl;
     assert!(hlsl.contains("asint(saved_exec0.y) < asint(v11)"), "{hlsl}");
-    assert!(hlsl.contains("saved_exec0.y == v11 && s28 < v10"), "{hlsl}");
-    assert!(hlsl.contains("saved_exec0.y == s31 && s28 == saved_exec3.x"), "{hlsl}");
+    assert!(hlsl.contains("and(saved_exec0.y == v11, s28 < v10)"), "{hlsl}");
+    assert!(hlsl.contains("((saved_exec0.y ^ s31) | (s28 ^ saved_exec3.x)) == 0u"), "{hlsl}");
     assert_eq!(hlsl.matches("WaveActiveBallot(").count(), 2);
 }
 
@@ -762,7 +765,7 @@ fn partial_register_write_preserves_only_the_other_snapshot_word() {
     let shader = super::super::translate(&ex).unwrap();
     assert_eq!(shader.required_wave_size, Some(32));
     assert!(shader.hlsl.contains("v4 = select(tb_p, (uint)(saved_exec0.x), v4);"), "{}", shader.hlsl);
-    assert!(shader.hlsl.contains("v5 = select(tb_p, (uint)(s29), v5);"), "{}", shader.hlsl);
+    assert!(shader.hlsl.contains("v5 = select(tb_p, s29, v5);"), "{}", shader.hlsl);
     assert!(!shader.hlsl.contains("saved_exec0.y;"));
 }
 
@@ -850,8 +853,8 @@ fn pixel_inputs_are_coalesced_and_predicated_while_dot_methods_stay_guarded() {
     let predicated = super::predicate(&grouped);
     let expected_predicated = concat!(
         "    { bool tb_p = (exec_lo & 1u) != 0u;\n",
-        "        v36 = select(tb_p, (uint)(asuint(i.i18.x)), v36);\n",
-        "        v37 = select(tb_p, (uint)(asuint(GetAttributeAtVertex(i.i14.y, 0u))), v37);\n",
+        "        v36 = select(tb_p, asuint(i.i18.x), v36);\n",
+        "        v37 = select(tb_p, asuint(GetAttributeAtVertex(i.i14.y, 0u)), v37);\n",
         "        v38 = select(tb_p, (uint)(i.i18), v38);\n",
         "    }\n",
         "    if (exec_lo & 1u) v39 = buf.i0.x;\n",
@@ -876,7 +879,7 @@ fn predicate_handles_blocks_absorbed_temps_single_writes_and_keeps_div_mod() {
         "        uint t0 = v1 + 1u;\n",
         "        // keep comment\n",
         "        v2 = select(tb_p, (uint)(t0 ^ v3), v2);\n",
-        "        tb_s0 = select(tb_p, (uint)(v2), tb_s0);\n",
+        "        tb_s0 = select(tb_p, v2, tb_s0);\n",
         "    }\n",
     );
     assert_eq!(super::predicate(multi_with_temp), expected_multi);

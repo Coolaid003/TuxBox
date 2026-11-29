@@ -121,6 +121,9 @@ impl<'a> Emitter<'a> {
 
     /// Guarded write to a VGPR (inactive lanes keep their value).
     pub(in crate::hlsl) fn wv(&mut self, dst: &Opnd, expr: &str) -> Result<(), String> {
+        if matches!(dst, Opnd::Null) {
+            return Ok(());
+        }
         self.touch(dst);
         let d = name(dst)?;
         self.line(&format!("if (exec_lo & 1u) {d} = {expr};"));
@@ -128,6 +131,9 @@ impl<'a> Emitter<'a> {
     }
 
     pub(in crate::hlsl) fn ws(&mut self, dst: &Opnd, expr: &str) -> Result<(), String> {
+        if matches!(dst, Opnd::Null) {
+            return Ok(());
+        }
         self.touch(dst);
         let d = name(dst)?;
         self.line(&format!("{d} = {expr};"));

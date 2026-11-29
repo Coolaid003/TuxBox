@@ -21,30 +21,73 @@ impl<'a> Emitter<'a> {
             | Opnd::Raw(_)
             | Opnd::Temp(_)) => hi(other),
         };
-        let n = format!("({} & 63u)", r(&s[0])?);
         self.touch(&pair_hi(&s[1]));
         let (lo, hi_e) = (r(&s[1])?, r(&pair_hi(&s[1]))?);
         let t = self.tmp;
         self.tmp += 1;
-        let (rl, rh) = match m {
-            "v_lshlrev_b64" => (
-                format!("(({n} >= 32u) ? 0u : ({lo} << ({n} & 31u)))"),
-                format!(
-                    "(({n} == 0u) ? {hi_e} : (({n} >= 32u) ? ({lo} << ({n} - 32u)) : (({hi_e} << ({n} & 31u)) | ({lo} >> (32u - ({n} & 31u))))))"
+        let (rl, rh) = if let Some(k) = const_u32(&s[0]) {
+            let sh = k & 63;
+            if sh == 0 {
+                (lo, hi_e)
+            } else {
+                match m {
+                    "v_lshlrev_b64" => {
+                        if sh == 32 {
+                            ("0u".into(), lo)
+                        } else if sh > 32 {
+                            ("0u".into(), format!("({lo} << {}u)", sh - 32))
+                        } else {
+                            (format!("({lo} << {sh}u)"), format!("(({hi_e} << {sh}u) | ({lo} >> {}u))", 32 - sh))
+                        }
+                    }
+                    "v_lshrrev_b64" => {
+                        if sh == 32 {
+                            (hi_e, "0u".into())
+                        } else if sh > 32 {
+                            (format!("({hi_e} >> {}u)", sh - 32), "0u".into())
+                        } else {
+                            (format!("(({lo} >> {sh}u) | ({hi_e} << {}u))", 32 - sh), format!("({hi_e} >> {sh}u)"))
+                        }
+                    }
+                    _ => {
+                        if sh == 32 {
+                            (hi_e.clone(), format!("asuint(asint({hi_e}) >> 31)"))
+                        } else if sh > 32 {
+                            (format!("asuint(asint({hi_e}) >> {}u)", sh - 32), format!("asuint(asint({hi_e}) >> 31)"))
+                        } else {
+                            (
+                                format!("(({lo} >> {sh}u) | ({hi_e} << {}u))", 32 - sh),
+                                format!("asuint(asint({hi_e}) >> {sh}u)"),
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            self.line(&format!(
+                "uint t{t}n = ({}) & 63u; uint t{t}k = t{t}n & 31u; uint t{t}r = (32u - t{t}k) & 31u;",
+                r(&s[0])?
+            ));
+            match m {
+                "v_lshlrev_b64" => (
+                    format!("select(t{t}n >= 32u, 0u, {lo} << t{t}k)"),
+                    format!(
+                        "select(t{t}n == 0u, {hi_e}, select(t{t}n >= 32u, {lo} << t{t}k, ({hi_e} << t{t}k) | ({lo} >> t{t}r)))"
+                    ),
                 ),
-            ),
-            "v_lshrrev_b64" => (
-                format!(
-                    "(({n} == 0u) ? {lo} : (({n} >= 32u) ? ({hi_e} >> ({n} - 32u)) : (({lo} >> ({n} & 31u)) | ({hi_e} << (32u - ({n} & 31u))))))"
+                "v_lshrrev_b64" => (
+                    format!(
+                        "select(t{t}n == 0u, {lo}, select(t{t}n >= 32u, {hi_e} >> t{t}k, ({lo} >> t{t}k) | ({hi_e} << t{t}r)))"
+                    ),
+                    format!("select(t{t}n >= 32u, 0u, {hi_e} >> t{t}k)"),
                 ),
-                format!("(({n} >= 32u) ? 0u : ({hi_e} >> ({n} & 31u)))"),
-            ),
-            _ => (
-                format!(
-                    "(({n} == 0u) ? {lo} : (({n} >= 32u) ? asuint(asint({hi_e}) >> ({n} - 32u)) : (({lo} >> ({n} & 31u)) | ({hi_e} << (32u - ({n} & 31u))))))"
+                _ => (
+                    format!(
+                        "select(t{t}n == 0u, {lo}, select(t{t}n >= 32u, asuint(asint({hi_e}) >> t{t}k), ({lo} >> t{t}k) | ({hi_e} << t{t}r)))"
+                    ),
+                    format!("select(t{t}n >= 32u, asuint(asint({hi_e}) >> 31), asuint(asint({hi_e}) >> t{t}k))"),
                 ),
-                format!("(({n} >= 32u) ? asuint(asint({hi_e}) >> 31) : asuint(asint({hi_e}) >> ({n} & 31u)))"),
-            ),
+            }
         };
         self.line(&format!("uint t{t}l = {rl}; uint t{t}h = {rh};"));
         self.wv(&d, &format!("t{t}l"))?;
@@ -68,7 +111,11 @@ impl<'a> Emitter<'a> {
             return self.ws(if m.starts_with("v_cmpx_") { &Opnd::ExecLo } else { &d }, &vote);
         }
         if m.starts_with("v_cmpx_") {
-            self.line(&format!("exec_lo = (((exec_lo & 1u) != 0u) && {c}) ? 1u : 0u; exec_hi = 0u;"));
+            if self.exec_hi_read && !self.one_word_vector_mask() {
+                self.line(&format!("exec_lo = ((exec_lo & 1u) & uint({c})); exec_hi = 0u;"));
+            } else {
+                self.line(&format!("exec_lo = ((exec_lo & 1u) & uint({c}));"));
+            }
             return Ok(());
         }
         if self.packed.as_ref().is_some_and(|p| p.ballots.contains(&self.cur_idx)) {
@@ -78,11 +125,14 @@ impl<'a> Emitter<'a> {
             self.ws(&d, &format!("t{t}ballot.x"))?;
             return self.ws(&hi(&d), &format!("t{t}ballot.y"));
         }
-        self.ws(&d, &format!("(((exec_lo & 1u) != 0u) && {c}) ? 1u : 0u"))?;
+        self.ws(&d, &format!("((exec_lo & 1u) & uint({c}))"))?;
         if self.one_word_vector_mask() {
             return Ok(());
         } // The next SGPR can hold an independent mask.
         let dh = hi(&d);
+        if matches!(dh, Opnd::VccHi) && !self.vcc_hi_read {
+            return Ok(());
+        }
         if !matches!(dh, Opnd::Null | Opnd::ConstInt(_)) {
             self.touch(&dh);
             self.ws(&dh, "0u")?;
@@ -278,7 +328,11 @@ impl<'a> Emitter<'a> {
         if self.one_word_vector_mask() {
             return Ok(());
         }
-        self.ws(&hi(&cout), "0u")
+        let ch = hi(&cout);
+        if matches!(ch, Opnd::VccHi) && !self.vcc_hi_read {
+            return Ok(());
+        }
+        self.ws(&ch, "0u")
     }
 
     /// Packed 2x f16/i16/u16, 4x i8/u8, and 8x i4/u4 dot products with accumulate.

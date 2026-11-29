@@ -24,10 +24,11 @@ uint tb_dot4_i8(uint a, uint b, uint acc) {
 uint tb_mulhi_i32(uint a, uint b) { uint h = tb_mulhi_u32(a, b); if (asint(a) < 0) h -= b; if (asint(b) < 0) h -= a; return h; }
 float tb_cubema(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); if (az >= ax && az >= ay) return 2.0 * z; if (ay >= ax) return 2.0 * y; return 2.0 * x; }
 float tb_cubesc(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); if (az >= ax && az >= ay) return z < 0.0 ? -x : x; if (ay >= ax) return x; return x < 0.0 ? z : -z; }
-float tb_cubetc(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); if (az >= ax && az >= ay) return -y; if (ay >= ax) return y < 0.0 ? -z : z; return -y; }
-float tb_cubeid(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); if (az >= ax && az >= ay) return z < 0.0 ? 5.0 : 4.0; if (ay >= ax) return y < 0.0 ? 3.0 : 2.0; return x < 0.0 ? 1.0 : 0.0; }
-float3 tb_cube_dir(float s, float t, float face) { float u = (s - 1.5) * 2.0, v = (t - 1.5) * 2.0; int f = (int)round(face); if (f == 0) return float3(1.0, -v, -u); if (f == 1) return float3(-1.0, -v, u); if (f == 2) return float3(u, 1.0, v); if (f == 3) return float3(u, -1.0, -v); if (f == 4) return float3(u, -v, 1.0); return float3(-u, -v, -1.0); }
-float tb_mull(float a, float b) { return (a == 0.0 || b == 0.0) ? 0.0 : a * b; }
+float tb_cubetc(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); return select(and(az >= ax, az >= ay), -y, select(ay >= ax, select(y < 0.0, -z, z), -y)); }
+float tb_cubeid(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); return select(and(az >= ax, az >= ay), select(z < 0.0, 5.0, 4.0), select(ay >= ax, select(y < 0.0, 3.0, 2.0), select(x < 0.0, 1.0, 0.0))); }
+float3 tb_cube_dir(float s, float t, float face) { float u = (s - 1.5) * 2.0, v = (t - 1.5) * 2.0; int f = (int)round(face); float3 r = float3(-u, -v, -1.0); r = select(f == 4, float3(u, -v, 1.0), r); r = select(f == 3, float3(u, -1.0, -v), r); r = select(f == 2, float3(u, 1.0, v), r); r = select(f == 1, float3(-1.0, -v, u), r); return select(f == 0, float3(1.0, -v, -u), r); }
+float tb_mull(float a, float b) { return select(or(a == 0.0, b == 0.0), 0.0, a * b); }
+float tb_mullc(float x, float c) { return select(x == 0.0, 0.0, x * c); }
 // A host's log2 can be exact only to an absolute error, which is far more than
 // one unit of a result close to zero. Close to 1 the logarithm comes from the
 // series of 2 atanh((x - 1) / (x + 1)), whose error is relative to the result.

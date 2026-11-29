@@ -83,21 +83,20 @@ uint tb_quad_extrema(uint a, uint b, bool maximum, uint mode) {
                 r#"
 uint2 tb_shr64(uint lo, uint hi, uint n, bool sign) {
     n &= 63u;
-    uint fill = sign ? asuint(asint(hi) >> 31) : 0u;
-    if (n == 0u) return uint2(lo, hi);
+    uint fill = select(sign, asuint(asint(hi) >> 31), 0u);
     uint k = n & 31u;
-    uint upper = sign ? asuint(asint(hi) >> k) : hi >> k;
-    return n >= 32u ? uint2(upper, fill) : uint2((lo >> k) | (hi << (32u-k)), upper);
+    uint upper = select(sign, asuint(asint(hi) >> k), hi >> k);
+    uint2 shifted = select(n >= 32u, uint2(upper, fill), uint2((lo >> k) | (hi << ((32u - k) & 31u)), upper));
+    return select(n == 0u, uint2(lo, hi), shifted);
 }
 uint2 tb_field64(uint lo, uint hi, uint control, bool sign) {
-    uint offset = control & 63u, width = min((control >> 16) & 127u, 64u-offset);
-    if (width == 0u) return uint2(0u,0u);
+    uint offset = control & 63u, width = min((control >> 16) & 127u, 64u - offset);
     uint2 v = tb_shr64(lo, hi, offset, false);
-    uint bit = width - 1u;
-    uint fill = sign && (((bit < 32u ? v.x : v.y) >> (bit & 31u)) & 1u) ? ~0u : 0u;
-    uint2 mask = uint2(width >= 32u ? ~0u : (1u << width)-1u,
-                       width == 64u ? ~0u : width <= 32u ? 0u : (1u << (width-32u))-1u);
-    return (v & mask) | (fill & ~mask);
+    uint bit = select(width == 0u, 0u, width - 1u);
+    uint fill = select(and(sign, (((select(bit < 32u, v.x, v.y) >> (bit & 31u)) & 1u) != 0u)), 0xffffffffu, 0u);
+    uint2 mask = uint2(select(width >= 32u, 0xffffffffu, (1u << (width & 31u)) - 1u),
+                       select(width == 64u, 0xffffffffu, select(width <= 32u, 0u, (1u << ((width - 32u) & 31u)) - 1u)));
+    return select(width == 0u, uint2(0u, 0u), (v & mask) | (fill & ~mask));
 }
 "#,
             );
@@ -388,20 +387,31 @@ uint tb_fmac_half(uint a, uint b, uint c) {
             let (ty, nm, reg) =
                 if *is_uav { ("RWStructuredBuffer", "ubuf", "u") } else { ("StructuredBuffer", "sbuf", "t") };
             let qualifier = if *is_uav { coherent } else { "" };
+            let words = self.sbuf_words((*is_uav, *slot)).max(1);
+            let stride = words * 4;
             let _ = writeln!(
                 h,
-                "struct TbElem_{nm}{slot} {{ uint w[{}]; }};
-{qualifier}{ty}<TbElem_{nm}{slot}> {nm}{slot} : register({reg}{}{space});",
-                self.sbuf_words((*is_uav, *slot)),
+                "struct TbElem_{nm}{slot} {{ uint w[{words}]; }};\n{qualifier}{ty}<TbElem_{nm}{slot}> {nm}{slot} : register({reg}{}{space});",
                 self.register_of(u32::from(*is_uav), *slot)
             );
             if self.sbuf_flat.contains(&(*is_uav, *slot)) {
-                // Word at a byte offset: the element stride is a property of the view, not of
-                // the shader, so it is queried.
-                let _ = writeln!(
-                    h,
-                    "uint tb_sbw_{nm}{slot}(uint off) {{ uint n, st; {nm}{slot}.GetDimensions(n, st); st = max(st, 4u); uint e = off / st; return {nm}{slot}[e].w[(off - e * st) >> 2]; }}"
-                );
+                // In DXIL, StructuredBuffer<T>::GetDimensions always folds stride to sizeof(T) = 4 * words.
+                // Specializing on `words` avoids a stack alloca, UMax, and dynamic udiv on every load at -O0.
+                if words == 1 {
+                    let _ = writeln!(h, "uint tb_sbw_{nm}{slot}(uint off) {{ return {nm}{slot}[off >> 2].w[0]; }}");
+                } else if words.is_power_of_two() {
+                    let sh = words.trailing_zeros() + 2;
+                    let mask = words - 1;
+                    let _ = writeln!(
+                        h,
+                        "uint tb_sbw_{nm}{slot}(uint off) {{ return {nm}{slot}[off >> {sh}u].w[(off >> 2) & {mask:#x}u]; }}"
+                    );
+                } else {
+                    let _ = writeln!(
+                        h,
+                        "uint tb_sbw_{nm}{slot}(uint off) {{ uint e = off / {stride}u; return {nm}{slot}[e].w[(off - e * {stride}u) >> 2]; }}"
+                    );
+                }
             }
         }
         for (is_uav, slot) in &self.tbuf {

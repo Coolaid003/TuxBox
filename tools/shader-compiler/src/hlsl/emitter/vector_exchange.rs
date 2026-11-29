@@ -12,7 +12,7 @@ impl<'a> Emitter<'a> {
         self.tmp += 1;
         self.line(&format!("uint4 t{t}b = WaveActiveBallot((exec_lo & 1u) != 0u);"));
         self.line(&format!(
-            "uint t{t} = t{t}b.x != 0u ? firstbitlow(t{t}b.x) : (t{t}b.y != 0u ? 32u + firstbitlow(t{t}b.y) : 0xffffffffu);"
+            "uint t{t} = select(t{t}b.x != 0u, firstbitlow(t{t}b.x), select(t{t}b.y != 0u, 32u + firstbitlow(t{t}b.y), 0xffffffffu));"
         ));
         format!("t{t}")
     }
@@ -23,8 +23,8 @@ impl<'a> Emitter<'a> {
         // A heap index read from a wave with no active lane becomes slot 0.
         let index = self.heap_index_reads.contains(&self.cur_idx);
         if self.resolve_wave32 {
-            let read = format!("WaveReadLaneAt({value}, exec_lo == 0u ? 0u : uint(firstbitlow(exec_lo)))");
-            return self.ws(&d, &if index { format!("exec_lo == 0u ? 0u : {read}") } else { read });
+            let read = format!("WaveReadLaneAt({value}, select(exec_lo == 0u, 0u, uint(firstbitlow(exec_lo))))");
+            return self.ws(&d, &if index { format!("select(exec_lo == 0u, 0u, {read})") } else { read });
         }
         if self.ex.stage == Stage::Mesh || (self.is_cs && compute_group(self.ex) == [1, 1, 1]) {
             return self.ws(&d, &value);
@@ -46,8 +46,8 @@ impl<'a> Emitter<'a> {
         // The lane comes from a ballot (the first-lane minimum lost an NVIDIA device).
         // A heap index read this way is 0 when the wave has no active lane.
         let t = self.first_active_lane();
-        let read = format!("WaveReadLaneAt({value}, {t} == 0xffffffffu ? 0u : {t})");
-        self.ws(&d, &if index { format!("{t} == 0xffffffffu ? 0u : {read}") } else { read })?;
+        let read = format!("WaveReadLaneAt({value}, select({t} == 0xffffffffu, 0u, {t}))");
+        self.ws(&d, &if index { format!("select({t} == 0xffffffffu, 0u, {read})") } else { read })?;
         self.line("#else");
         self.ws(&d, &value)?;
         self.line("#endif");
@@ -139,7 +139,9 @@ impl<'a> Emitter<'a> {
         let t = self.tmp;
         self.tmp += 1;
         let row_xor = if swap_row { " ^ 16u" } else { "" };
-        self.line(&format!("uint t{t}lane = WaveGetLaneIndex(); uint t{t}sel = (t{t}lane & 8u) ? {hi} : {lo};"));
+        self.line(&format!(
+            "uint t{t}lane = WaveGetLaneIndex(); uint t{t}sel = select((t{t}lane & 8u) != 0u, {hi}, {lo});"
+        ));
         self.line(&format!(
             "uint t{t}src = ((t{t}lane & ~15u){row_xor}) | ((t{t}sel >> (4u * (t{t}lane & 7u))) & 15u);"
         ));

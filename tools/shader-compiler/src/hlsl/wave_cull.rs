@@ -323,7 +323,7 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, i: &Insn, target: Option<us
                 "v_max_f32" => format!("asuint(max(asfloat(shifted{idx}), asfloat({other})))"),
                 _ => format!("(shifted{idx} + {other})"),
             };
-            em.wv(&i.dst[0], &format!("({valid} ? {result} : {other})"))?;
+            em.wv(&i.dst[0], &format!("select({valid}, {result}, {other})"))?;
         }
         _ => return super::page_waves::emit(em, idx, i, target),
     }
@@ -350,7 +350,7 @@ fn first_read(idx: usize, i: &Insn) -> Result<String, String> {
     let value = r(&i.src[0])?;
     // RDNA2 selects lane zero when EXEC is empty, even for a scalar write in compute.
     Ok(format!("uint2 first_mask{idx} = tb_page_ballot(tb_wave_tid, (exec_lo & 1u) != 0u);
-uint first_lane{idx} = first_mask{idx}.x != 0u ? uint(firstbitlow(first_mask{idx}.x)) : first_mask{idx}.y != 0u ? 32u + uint(firstbitlow(first_mask{idx}.y)) : 0u;
+uint first_lane{idx} = select(first_mask{idx}.x != 0u, uint(firstbitlow(first_mask{idx}.x)), select(first_mask{idx}.y != 0u, 32u + uint(firstbitlow(first_mask{idx}.y)), 0u));
 uint first_value{idx} = tb_page_read(tb_wave_tid, {value}, first_lane{idx});"))
 }
 
