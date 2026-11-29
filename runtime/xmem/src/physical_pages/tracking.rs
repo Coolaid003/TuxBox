@@ -82,7 +82,7 @@ use super::{PAGE, POOL, Pool};
 use core::ffi::c_void;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use windows_sys::Win32::System::Memory::{GetWriteWatch, ResetWriteWatch};
 
 /// Cell bit: a write may have reached the range since its last rearm.
@@ -136,6 +136,8 @@ struct Handle {
     pages: usize,
     /// Boxed so that its address outlives moves of the map that owns it.
     cell: Box<AtomicU32>,
+    /// True after `rearm` found every page watchable (not `UNTRACKED`).
+    tracked: bool,
     /// The token of each page at the last rearm, zero where none was mapped.
     tokens: Vec<u64>,
     /// The unmapped addresses of the range it waits on for a mapping.
@@ -158,6 +160,16 @@ struct Run {
 }
 
 #[derive(Default)]
+pub(super) struct ScanTrace {
+    calls: AtomicU64,
+    rebuilds: AtomicU64,
+    lock_ns: AtomicU64,
+    rebuild_ns: AtomicU64,
+    gww_ns: AtomicU64,
+    dirty_pages: AtomicU64,
+}
+
+#[derive(Default)]
 pub(super) struct Tracking {
     next: u64,
     handles: HashMap<u64, Handle>,
@@ -165,7 +177,7 @@ pub(super) struct Tracking {
     /// Unmapped aperture pages, and the ranges to mark when one is mapped.
     waiting: HashMap<usize, Vec<u64>>,
     /// The scan list: host page to the token whose bytes it holds.
-    targets: BTreeMap<usize, u64>,
+    pub(super) targets: BTreeMap<usize, u64>,
     /// `targets` as runs, rebuilt when `stale`.
     runs: Vec<Run>,
     run_tokens: Vec<u64>,
@@ -180,6 +192,7 @@ pub(super) struct Tracking {
     held_watch: Option<bool>,
     /// Plain memory XMem allocated with a write watch of its own: base to end.
     own: BTreeMap<usize, usize>,
+    pub(super) scan_trace: ScanTrace,
     #[cfg(test)]
     pub(super) scan_buffer: usize,
     #[cfg(test)]
@@ -187,6 +200,17 @@ pub(super) struct Tracking {
 }
 
 impl Tracking {
+    pub(super) fn take_scan_trace(&self) -> (u64, u64, u64, u64, u64, u64) {
+        (
+            self.scan_trace.calls.swap(0, Ordering::Relaxed),
+            self.scan_trace.rebuilds.swap(0, Ordering::Relaxed),
+            self.scan_trace.lock_ns.swap(0, Ordering::Relaxed),
+            self.scan_trace.rebuild_ns.swap(0, Ordering::Relaxed),
+            self.scan_trace.gww_ns.swap(0, Ordering::Relaxed),
+            self.scan_trace.dirty_pages.swap(0, Ordering::Relaxed),
+        )
+    }
+
     fn mark(&self, token: u64, bits: u32) {
         if let Some(watched) = self.watched.get(&token) {
             for id in &watched.handles {
@@ -227,13 +251,29 @@ impl Tracking {
         }
     }
 
+    fn token_has_tracked_handle(&self, token: u64) -> bool {
+        self.watched.get(&token).is_some_and(|watched| {
+            watched
+                .handles
+                .iter()
+                .any(|other| self.handles.get(other).is_some_and(|h| h.tracked))
+        })
+    }
+
     fn detach(&mut self, id: u64, tokens: &[u64]) {
         for &token in tokens {
-            let Some(watched) = self.watched.get_mut(&token) else { continue };
-            watched.handles.retain(|other| *other != id);
-            if watched.handles.is_empty() {
+            let empty = {
+                let Some(watched) = self.watched.get_mut(&token) else { continue };
+                watched.handles.retain(|other| *other != id);
+                watched.handles.is_empty()
+            };
+            if empty {
                 self.drop_target(token);
                 self.watched.remove(&token);
+            } else if self.watched.get(&token).is_some_and(|w| w.target.is_some())
+                && !self.token_has_tracked_handle(token)
+            {
+                self.drop_target(token);
             }
         }
     }
@@ -328,7 +368,7 @@ impl Pool {
                 }
             }
             PageBacking::PrivateArena { arena, offset } => {
-                let held = self.tracking.import_arenas.contains_key(&arena.base());
+                let held = self.tracking.import_arenas.contains_key(&(arena.base() + *offset));
                 if !arena.watched() {
                     Err(REASON_UNWATCHED)
                 } else if held && !held_watch {
@@ -350,7 +390,7 @@ impl Pool {
         // Nothing is known about the range until its first rearm.
         let cell = Box::new(AtomicU32::new(WRITTEN | UNTRACKED));
         let pointer: *const AtomicU32 = &*cell;
-        tracking.handles.insert(id, Handle { start, pages, cell, tokens: Vec::new(), waiting: Vec::new() });
+        tracking.handles.insert(id, Handle { start, pages, cell, tracked: false, tokens: Vec::new(), waiting: Vec::new() });
         Some((id, pointer))
     }
 
@@ -366,14 +406,17 @@ impl Pool {
     fn rearm(&mut self, id: u64) -> Option<u32> {
         let handle = self.tracking.handles.get_mut(&id)?;
         let (start, pages) = (handle.start, handle.pages);
+        let old_tracked = handle.tracked;
         let mut old = std::mem::take(&mut handle.tokens);
         let mut waiting = std::mem::take(&mut handle.waiting);
+        handle.tracked = false;
         self.tracking.stop_waiting(id, &waiting);
         waiting.clear();
         let mut tokens = Vec::new();
         if tokens.try_reserve_exact(pages).is_err() {
             // Out of memory: leave the range as it was, to be checked every time.
             let handle = self.tracking.handles.get_mut(&id)?;
+            handle.tracked = old_tracked;
             handle.tokens = old;
             handle.cell.fetch_or(UNTRACKED, Ordering::AcqRel);
             return Some(REASON_UNWATCHED);
@@ -391,6 +434,8 @@ impl Pool {
             old.retain(|token| !tokens.contains(token));
             self.tracking.detach(id, &old);
         }
+        let mut page_targets: Vec<(u64, usize)> = Vec::new();
+        let mut drop_tokens: Vec<u64> = Vec::new();
         for (page, &token) in tokens.iter().enumerate() {
             if token == 0 {
                 let at = start + page * PAGE;
@@ -407,17 +452,35 @@ impl Pool {
                 }
                 continue;
             }
-            let target = self.watch_target(token);
-            let tracking = &mut self.tracking;
+            match self.watch_target(token) {
+                Ok((host, gpu)) => {
+                    held |= gpu;
+                    page_targets.push((token, host));
+                }
+                Err(why) => {
+                    reason = reason.max(why);
+                    drop_tokens.push(token);
+                }
+            }
+        }
+        let watchable = reason == 0;
+        let tracking = &mut self.tracking;
+        if let Some(handle) = tracking.handles.get_mut(&id) {
+            handle.tracked = watchable;
+        }
+        for &token in &tokens {
+            if token == 0 {
+                continue;
+            }
             let watched = tracking.watched.entry(token).or_default();
             if !watched.handles.contains(&id) {
                 watched.handles.push(id);
             }
-            let listed = watched.target;
-            match target {
-                Ok((host, gpu)) if listed == Some(host) => held |= gpu,
-                Ok((host, gpu)) => {
-                    held |= gpu;
+        }
+        if watchable {
+            for (token, host) in page_targets {
+                let listed = tracking.watched.get(&token).and_then(|w| w.target);
+                if listed != Some(host) {
                     tracking.drop_target(token);
                     tracking.drop_target_at(host, token);
                     if let Some(watched) = tracking.watched.get_mut(&token) {
@@ -432,8 +495,15 @@ impl Pool {
                     // SAFETY: `host` is a committed page of a watched allocation.
                     unsafe { ResetWriteWatch(host as *const c_void, PAGE) };
                 }
-                Err(why) => {
-                    reason = reason.max(why);
+            }
+        } else {
+            for token in drop_tokens {
+                tracking.drop_target(token);
+            }
+            for (token, _) in page_targets {
+                if tracking.watched.get(&token).is_some_and(|w| w.target.is_some())
+                    && !tracking.token_has_tracked_handle(token)
+                {
                     tracking.drop_target(token);
                 }
             }
@@ -452,6 +522,28 @@ impl Pool {
         Some(reason)
     }
 
+    pub(super) fn scan_run_stats(&self) -> (usize, usize, usize, usize) {
+        let mut span = 0usize;
+        let mut arena = 0usize;
+        let mut own = 0usize;
+        for run in &self.tracking.runs {
+            if self.private_span(run.start).is_some() {
+                span += 1;
+            } else if self
+                .tracking
+                .targets
+                .get(&run.start)
+                .and_then(|token| self.pages.get(token))
+                .is_some_and(|p| matches!(p.backing, PageBacking::PrivateArena { .. }))
+            {
+                arena += 1;
+            } else {
+                own += 1;
+            }
+        }
+        (self.tracking.runs.len(), span, arena, own)
+    }
+
     fn rebuild_runs(&mut self) {
         let mut runs: Vec<Run> = std::mem::take(&mut self.tracking.runs);
         let mut run_tokens = std::mem::take(&mut self.tracking.run_tokens);
@@ -459,9 +551,18 @@ impl Pool {
         run_tokens.clear();
         // The end of the OS allocation the current run lies in.
         let mut limit = 0;
+        let skip_held_gap = self.tracking.held_watch != Some(true);
         for (&host, &token) in &self.tracking.targets {
             match runs.last_mut() {
-                Some(run) if host < limit && host - (run.start + run.bytes) <= BRIDGE => {
+                Some(run)
+                    if host < limit
+                        && host - (run.start + run.bytes) <= BRIDGE
+                        && (!skip_held_gap
+                            || !(run.start + run.bytes..host).step_by(PAGE).any(|gap| {
+                                self.tracking.import_views.contains_key(&gap)
+                                    || self.tracking.import_arenas.contains_key(&gap)
+                            })) =>
+                {
                     // Token zero stands for a page nobody watches.
                     run_tokens.resize(run_tokens.len() + (host - (run.start + run.bytes)) / PAGE, 0);
                     run.bytes = host + PAGE - run.start;
@@ -486,11 +587,23 @@ impl Pool {
 
     /// Rule 2: marks every range over a host page written since the last scan.
     fn scan_writes(&mut self) {
+        let trace = super::backing::trace_backing_enabled();
         if self.tracking.targets.is_empty() {
             return;
         }
+        if trace {
+            self.tracking.scan_trace.calls.fetch_add(1, Ordering::Relaxed);
+        }
         if self.tracking.stale {
+            let begin = trace.then(std::time::Instant::now);
             self.rebuild_runs();
+            if let Some(begin) = begin {
+                self.tracking.scan_trace.rebuilds.fetch_add(1, Ordering::Relaxed);
+                self.tracking
+                    .scan_trace
+                    .rebuild_ns
+                    .fetch_add(begin.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            }
         }
         let tracking = &mut self.tracking;
         #[cfg(test)]
@@ -511,6 +624,8 @@ impl Pool {
             tracking.buffer.resize(capacity, 0);
         }
         let mut buffer = std::mem::take(&mut tracking.buffer);
+        let gww_begin = trace.then(std::time::Instant::now);
+        let mut dirty_pages = 0u64;
         for run in &tracking.runs {
             let tokens = &tracking.run_tokens[run.first..run.first + run.bytes / PAGE];
             let end = run.start + run.bytes;
@@ -541,6 +656,7 @@ impl Pool {
                     }
                     break;
                 }
+                dirty_pages += count as u64;
                 let mut last = usize::MAX;
                 for &address in &buffer[..count] {
                     let page = (address - run.start) / PAGE;
@@ -555,6 +671,16 @@ impl Pool {
                 }
                 at = buffer[count - 1] + (granularity as usize).max(4096);
             }
+        }
+        if let Some(begin) = gww_begin {
+            tracking
+                .scan_trace
+                .gww_ns
+                .fetch_add(begin.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            tracking
+                .scan_trace
+                .dirty_pages
+                .fetch_add(dirty_pages, Ordering::Relaxed);
         }
         tracking.buffer = buffer;
     }
@@ -641,6 +767,13 @@ pub extern "system" fn watch_held_pages(quiet: i32) {
         for token in held {
             tracking.touch(token);
         }
+    } else {
+        // Untracked ranges over held pages wake up to rearm as `HELD`.
+        for handle in tracking.handles.values() {
+            if !handle.tracked {
+                handle.cell.fetch_or(WRITTEN, Ordering::AcqRel);
+            }
+        }
     }
 }
 
@@ -688,7 +821,15 @@ pub extern "system" fn rearm_physical_watch(watch: u64) -> u32 {
 /// ranges over them. Returns the number of host runs scanned.
 #[unsafe(export_name = "TuxBoxScanPhysicalWrites")]
 pub extern "system" fn scan_physical_writes() -> u32 {
+    let trace = super::backing::trace_backing_enabled();
+    let lock_begin = trace.then(std::time::Instant::now);
     let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(begin) = lock_begin {
+        pool.tracking
+            .scan_trace
+            .lock_ns
+            .fetch_add(begin.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
     pool.scan_writes();
     pool.tracking.runs.len() as u32
 }
