@@ -106,6 +106,9 @@ impl Plane {
             let tail_swizzle = if swizzle == 10 { 2 } else { 3 };
             mip.swizzle = if tail { tail_swizzle } else { swizzle };
             mip.packed_tail = u32::from(tail);
+            if tail {
+                mip.padding[0] = tail_offset_64k(idx as u32, tw, th);
+            }
             if !tail && swizzle == 27 {
                 mip.reserved[1] = 0x8000;
                 mip.reserved[3] = 0x8000;

@@ -33,17 +33,16 @@ staging, where they are legal.
 
 | Outcome | Cases | Detail |
 | --- | --- | --- |
-| Identical | 100 | Sizes, offsets, pitches, alignments and swizzle modes agree byte for byte |
-| One field apart | 20 | `MipTailOffsetElements` on tail mips |
+| Identical | 120 | Sizes, offsets, pitches, alignments, swizzle modes and tail element offsets agree byte for byte |
+| One field apart | 0 | |
 | Console rejects, we place | 12 | Row-major block-compressed resources with default usage |
 | Unsupported by us | 0 | |
 
 Every volume, every staging readback, every microtiled RGBA8/RGBA16F plane, every sparse
-64 KiB plane outside its mip tail and every depth-stencil surface matched without a change. The tail field is now the only
-difference observed anywhere: it appears in the 4 KiB tiled family and in the sparse 64 KiB
-family, and in both it is the last `u32` of a mip record.
+64 KiB plane and every depth-stencil surface matched without a change. The 4 KiB and sparse
+64 KiB families now also report the console's `MipTailOffsetElements` for every mip in the tail.
 
-Two differences were fixed:
+Three differences were fixed:
 
 - **Tail mip swizzle.** `XG_RESOURCE_LAYOUT` reported our internal marker `1` for mips in the
   mip tail, where the console reports `5`. `Plane::into_abi` now translates every level and the
@@ -52,6 +51,10 @@ Two differences were fixed:
   asking for a 256-byte swizzled BC texture got `E_NOTIMPL` where the console places one. The
   extents are now measured in storage elements (4x4 blocks) rather than texels; all twelve BC
   microtile cases then matched. (`block_compressed_microtiles_place`)
+- **Tail element offsets.** The console fills `MipTailOffsetElements` with the element position
+  of each image inside the shared tail; the calculator left it zero. `tail_offset_4k` and
+  `tail_offset_64k` now pack the same X/Y/Z bitfield. The byte offsets were already correct, so
+  no address moves. (`tail_offset_elements_name_the_image_in_the_tail`)
 
 One difference cannot be settled in the calculator. A row-major block-compressed resource is
 rejected by the console when the resource is a default one and placed when it is a staging
@@ -61,9 +64,17 @@ the XG entry point, which now returns the console's `E_INVALIDARG` for the defau
 (`runtime/xg/src/textures.rs`). The table therefore still lists those twelve descriptors as
 "console rejects, we place": that is the calculator's view, not the provider's.
 
-`MipTailOffsetElements` is the last field of a tail mip: the console fills it in and we leave it
-zero. Every size, offset and pitch we report for those mips already matches, so a reader that
-uses our offsets lands on the right texels. Filling the field would be fidelity, not a fix.
+`MipTailOffsetElements` is the last `u32` of a mip record. `OffsetBytes` gives the image's byte
+offset in the resource; `MipTailOffsetElements` gives its element position inside the shared
+tail. The console fills both, and so do we now.
+
+## Which library
+
+TuxBox targets the console's `xg_xs.dll`, file version `10.0.19041.7032`, with its 21 exports
+(`evidence/library-status.json`). The GDK's `26100` build exposes the same 21 shared exports and
+produces the same table for these cases; its extra exports and fourteenth vtable slot are not
+part of the console ABI. The tail packing was measured on the `26100` build, which fills the
+same field the `19041` build does.
 
 ## Known gaps in coverage
 
@@ -76,7 +87,6 @@ uses our offsets lands on the right texels. Filling the field would be fidelity,
 - **Depth request shape.** The console refused the depth descriptors the harness first sent and
   accepted them once `MiscFlags` was zero, so the harness sends that shape. What the field means
   for a depth surface is not established here.
-- **`MipTailOffsetElements`**, as described above.
 
 ## How this relates to the existing differentials
 

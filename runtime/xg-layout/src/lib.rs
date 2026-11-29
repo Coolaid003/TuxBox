@@ -30,6 +30,45 @@ fn abi_swizzle_mode(alignment: u64, swizzle: u32) -> u32 {
     }
 }
 
+/// Pack the `MipTailOffsetElements` bitfield: 11 bits of X, 11 of Y, 10 of Z.
+fn tail_offset_bits(x: u32, y: u32, z: u32) -> u32 {
+    (x & 0x7ff) | ((y & 0x7ff) << 11) | ((z & 0x3ff) << 22)
+}
+
+/// Element position of a mip image inside the shared 4 KiB mip tail.
+/// The console fills `MipTailOffsetElements` even though the byte offset
+/// already identifies the same image.
+fn tail_offset_4k(index: u32, tile_width: u32, tile_height: u32) -> u32 {
+    let (x, y) = match index {
+        0 => (tile_width / 2, 0),
+        1 => (tile_width / 4, tile_height / 2),
+        2 => (0, tile_height / 4 * 3),
+        3 => (0, tile_height / 2),
+        4 => (tile_width / 4, tile_height / 4),
+        5 => (tile_width / 4, 0),
+        6 => (0, tile_height / 4),
+        _ => (0, 0),
+    };
+    tail_offset_bits(x, y, 0)
+}
+
+/// Element position of a mip image inside the shared 64 KiB mip tail.
+fn tail_offset_64k(index: u32, tile_width: u32, tile_height: u32) -> u32 {
+    let (x, y) = match index {
+        0 => (tile_width / 2, 0),
+        1 => (0, tile_height / 2),
+        2 => (tile_width / 4, 0),
+        3 => (0, tile_height / 4),
+        4 => (tile_width / 8, 0),
+        5 => (tile_width / 16, tile_height / 8),
+        6 => (0, tile_height / 16 * 3),
+        7 => (0, tile_height / 8),
+        8 => (tile_width / 16, tile_height / 16),
+        _ => (0, 0),
+    };
+    tail_offset_bits(x, y, 0)
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Desc {
@@ -212,6 +251,7 @@ impl Plane {
                 plane.unpacked_mips = plane.unpacked_mips.min(level);
             }
             let in_tail = level >= plane.unpacked_mips;
+            let tail_index = level.saturating_sub(plane.unpacked_mips);
             let (pitch, rows, alignment, swizzle) = if linear {
                 (w.next_multiple_of(256 / element_bytes), h, 256, 0)
             } else if in_tail {
@@ -252,6 +292,14 @@ impl Plane {
                 swizzle,
                 samples: 1,
                 packed_tail: u32::from(in_tail),
+                padding: [
+                    if in_tail {
+                        tail_offset_4k(tail_index, tile_width, tile_height)
+                    } else {
+                        0
+                    },
+                    0,
+                ],
                 ..Mip::default()
             };
             if !in_tail {

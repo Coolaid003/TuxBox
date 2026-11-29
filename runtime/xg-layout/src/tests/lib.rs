@@ -107,6 +107,48 @@ fn abi_layout_reports_the_mode_for_tail_mips() {
 }
 
 #[test]
+fn tail_offset_elements_name_the_image_in_the_tail() {
+    // Measured from the supplied Xbox XG library. The console fills
+    // MipTailOffsetElements with the mip image's element position inside the
+    // shared tail, even though OffsetBytes already identifies the same image.
+    // 4 KiB tails have at most seven images for a block-compressed format;
+    // 64 KiB tails have at most nine.
+    let cases: [(Desc, &[u32]); 4] = [
+        (
+            desc(28, 256, 256, 1, 9, TILE_4K),
+            &[0x10, 0x8008, 0xc000, 0x8000, 0x4008],
+        ),
+        (
+            desc(71, 2048, 2048, 1, 12, TILE_4K),
+            &[0x10, 0x4008, 0x6000, 0x4000, 0x2008, 0x8, 0x2000],
+        ),
+        (
+            desc(28, 512, 512, 1, 10, 266),
+            &[0x40, 0x20000, 0x20, 0x10000, 0x10, 0x8008, 0xc000],
+        ),
+        (
+            desc(71, 512, 512, 1, 10, 266),
+            &[0x40, 0x10000, 0x20, 0x8000, 0x10, 0x4008, 0x6000, 0x4000, 0x2008],
+        ),
+    ];
+    for (d, expected) in cases {
+        let p = Plane::compute_sparse_64k(&d)
+            .or_else(|_| Plane::compute(&d))
+            .expect("supported descriptor");
+        let first = p.unpacked_mip_count() as usize;
+        let actual: Vec<u32> = p.mips[first..p.mip_count() as usize]
+            .iter()
+            .map(|mip| mip.padding[0])
+            .collect();
+        assert_eq!(
+            actual, expected,
+            "format {} {}x{} mips {}",
+            d.format, d.width, d.height, d.mips
+        );
+    }
+}
+
+#[test]
 fn mip_counts_and_rejection() {
     for (d, p) in planes() {
         assert_eq!(p.mip_count(), u32::from(d.mips));
