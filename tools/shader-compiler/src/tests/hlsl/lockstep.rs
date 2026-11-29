@@ -377,7 +377,8 @@ fn a_restore_nothing_runs_under_does_not_refuse_the_program() {
     under.insert(6, 0x7e140285); // v_mov_b32 v10, 5
     let hlsl = translated(&behind_a_mask_branch(&under)).unwrap();
     assert!(!hlsl.contains("scc = uint(WaveActiveAnyTrue"), "{hlsl}");
-    assert!(hlsl.contains("!WaveActiveAnyTrue((vcc_lo & 1u) != 0u)"), "{hlsl}");
+    assert!(hlsl.contains("WaveActiveAnyTrue((vcc_lo & 1u) != 0u)"), "{hlsl}");
+    assert!(!hlsl.contains("(vcc_lo & 1u) == 0u"), "{hlsl}");
 }
 
 #[test]

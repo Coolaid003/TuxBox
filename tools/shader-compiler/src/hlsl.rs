@@ -91,6 +91,7 @@ mod mesh_exports;
 mod mesh_min_waterfall;
 mod exec_group;
 mod exec_snapshot;
+mod structured_cfg;
 mod hair_cluster;
 mod hair_cluster_export;
 mod instance_cull;

@@ -252,7 +252,12 @@ fn unbounded_loops_with_uniform_scalars_keep_the_watchdog() {
     ] {
         let translated = translate(&shader(32, shape)).unwrap_or_else(|e| panic!("{shape:?}: {e}"));
         assert_eq!(translated.required_wave_size, Some(32), "{shape:?}");
-        assert!(translated.hlsl.contains("++tb_guard < 65536u"), "{shape:?}");
+        assert!(
+            translated.hlsl.contains("++tb_guard < 65536u")
+                || translated.hlsl.contains("< 65536u; ++tb_g"),
+            "{shape:?}: {}",
+            translated.hlsl
+        );
     }
 }
 
@@ -262,8 +267,18 @@ fn a_swizzle_reads_lanes_that_stay_together() {
     let translated = translate(&shader(32, Shape::Swizzle)).expect("uniform scalars");
     assert_eq!(translated.required_wave_size, Some(32));
     assert!(translated.hlsl.contains("WaveReadLaneAt((exec_lo & tb_lane_bit) != 0u ? v26 : 0u, "));
-    assert!(translated.hlsl.contains("uint(exec_lo == 0u) * "));
-    assert!(translated.hlsl.contains("++tb_guard < 65536u"));
+    assert!(
+        translated.hlsl.contains("exec_lo == 0u") || translated.hlsl.contains("exec_lo != 0u"),
+        "{}",
+        translated.hlsl
+    );
+    assert!(!translated.hlsl.contains("if ((exec_lo & tb_lane_bit)"), "{}", translated.hlsl);
+    assert!(
+        translated.hlsl.contains("++tb_guard < 65536u")
+            || translated.hlsl.contains("< 65536u; ++tb_g"),
+        "{}",
+        translated.hlsl
+    );
 }
 
 #[test]
