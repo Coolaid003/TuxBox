@@ -277,12 +277,34 @@ BINDLESS_TABLE_SLOT = 1
 BINDLESS_TABLE_EXPECTED = 0x7AB1E004
 
 
-def bindless_table_store_shader():
+#
+# With `compare` the table's address is in s[24:25] and a comparison writes its
+# 32-lane mask to s23, the register before it: an odd one, so not a pair.
+# With `select` the program takes the descriptor from slot 1 or, on a path it
+# never takes, from slot 2.
+
+
+def bindless_table_store_shader(compare=False, select=False):
     """A store to one texel of the texture at a table slot, under a root that allows heap indexing."""
-    code = [
+    slot = 0xFA000000 | 32 * BINDLESS_TABLE_SLOT
+    other = 0xFA000000 | 32 * (BINDLESS_TABLE_SLOT + 1)
+    address = [
+        0xBE980304,                           # s_mov_b32 s24, s4
+        0xBE990380,                           # s_mov_b32 s25, 0
+        0xD4C20017, 0x00020087,               # v_cmp_eq_u32 s23, 7, v0
+        0xF40C020C, slot,                     # s_load_dwordx8 s[8:15], s[24:25], slot
+    ] if compare else [
         0xBE800304,                           # s_mov_b32 s0, s4
         0xBE810380,                           # s_mov_b32 s1, 0
-        0xF40C0200, 0xFA000000 | 32 * BINDLESS_TABLE_SLOT,  # s_load_dwordx8 s[8:15], s[0:1], slot
+        0xF40C0200, slot,                     # s_load_dwordx8 s[8:15], s[0:1], slot
+    ]
+    if select:
+        address += [
+            0xBF068080,                       # s_cmp_eq_u32 0, 0
+            0xBF850002,                       # s_cbranch_scc1 over the next load
+            0xF40C0200, other,                # s_load_dwordx8 s[8:15], s[0:1], the next slot
+        ]
+    code = address + [
         0x7E0002FF, BINDLESS_TABLE_EXPECTED,  # v_mov_b32 v0, the word
         0x7E020280 | BINDLESS_STORE_TEXEL[0],  # v_mov_b32 v1, x
         0x7E040280 | BINDLESS_STORE_TEXEL[1],  # v_mov_b32 v2, y
@@ -293,12 +315,14 @@ def bindless_table_store_shader():
     info = bytearray(48)
     info[24] = 5
     struct.pack_into("<3I", info, 36, 64, 1, 1)
-    resources = ([6, 0, BINDLESS_TABLE_SLOT, BINDLESS_TABLE_SLOT],)  # PSV: typed UAV u1, space0
-    psv = pack([len(info)]) + info + pack([len(resources), 16, *resources[0]])
-    # FSSM user data: descriptor u1 at dword offset 8 of table 0 (s4). Used
+    # PSV: a typed UAV per slot the program names, u1 and with `select` u2, space0.
+    slots = [BINDLESS_TABLE_SLOT] + [BINDLESS_TABLE_SLOT + 1] * select
+    resources = [[6, 0, at, at] for at in slots]
+    psv = pack([len(info)]) + info + pack([len(resources), 16, *(word for row in resources for word in row)])
+    # FSSM user data: each descriptor at its dword offset in table 0 (s4). Used
     # resources: a typed UAV there, an eight-dword image descriptor.
-    user = ([3, 8 * BINDLESS_TABLE_SLOT, 1, BINDLESS_TABLE_SLOT, 0x004],)
-    used = ([0x303, 8 * BINDLESS_TABLE_SLOT, BINDLESS_TABLE_SLOT, 1, 0x408],)
+    user = [(3, 8 * at, 1, at, 0x004) for at in slots]
+    used = [(0x303, 8 * at, at, 1, 0x408) for at in slots]
     return stage_container(0x50066, image(7, code, user, used), [
         (b"SFI0", struct.pack("<Q", 1 << 25)),
         (b"PSV0", psv),
@@ -439,6 +463,8 @@ def header():
               f"bindless_store_x = {BINDLESS_STORE_TEXEL[0]}, bindless_store_y = {BINDLESS_STORE_TEXEL[1]}, "
               f"bindless_store_expected = {BINDLESS_STORE_EXPECTED:#x};\n"
             + declaration("bindless_table_store_shader", bindless_table_store_shader())
+            + declaration("bindless_table_compare_shader", bindless_table_store_shader(compare=True))
+            + declaration("bindless_table_select_shader", bindless_table_store_shader(select=True))
             + f"constexpr unsigned bindless_table_slot = {BINDLESS_TABLE_SLOT}, "
               f"bindless_table_expected = {BINDLESS_TABLE_EXPECTED:#x};\n"
             + declaration("group_shader", group_shader())

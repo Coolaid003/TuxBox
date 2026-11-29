@@ -4945,7 +4945,7 @@ struct GuestWords {
 // second texture whose UAV sits elsewhere in the heap: the dispatch waits for
 // a label while the title rewrites the second texture's pages, and a
 // write-back after the dispatch would replace the title's new words.
-void bindless_table_store(ID3D12Device* device) {
+void table_store(ID3D12Device* device, const unsigned char* program, size_t program_bytes, bool second_slot) {
     constexpr UINT side = GuestWords::side, pitch = side * sizeof(UINT), before = 0x11111111, after = 0x22222222;
     constexpr UINT table_start = 70, elsewhere = 100;
     constexpr UINT64 bytes = UINT64(pitch) * side;
@@ -4968,7 +4968,7 @@ void bindless_table_store(ID3D12Device* device) {
                                       IID_PPV_ARGS(&root)), "create direct-indexed table root");
     D3D12_COMPUTE_PIPELINE_STATE_DESC shader{};
     shader.pRootSignature = root.Get();
-    shader.CS = {bindless_table_store_shader, sizeof(bindless_table_store_shader)};
+    shader.CS = {program, program_bytes};
     ComPtr<ID3D12PipelineState> pipeline;
     check(method<CreateComputePipeline>(device, device_create_compute)(device, &shader, 0, nullptr,
           IID_PPV_ARGS(&pipeline)), "create translated table store pipeline");
@@ -5000,6 +5000,12 @@ void bindless_table_store(ID3D12Device* device) {
     view.Format = DXGI_FORMAT_R32_FLOAT;
     device->CreateUnorderedAccessView(stored.texture.Get(), nullptr, &view,
                                      {cpu_base + SIZE_T(table_start + bindless_table_slot) * stride});
+    // The slot of a path the program never takes: it may be written, so the
+    // provider may write it back, and nothing here looks at its memory.
+    GuestWords never(device, DXGI_FORMAT_R32_FLOAT, before);
+    if (second_slot)
+        device->CreateUnorderedAccessView(never.texture.Get(), nullptr, &view,
+                                         {cpu_base + SIZE_T(table_start + bindless_table_slot + 1) * stride});
     device->CreateUnorderedAccessView(other.texture.Get(), nullptr, &view, {cpu_base + SIZE_T(elsewhere) * stride});
 
     Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
@@ -5064,6 +5070,22 @@ void bindless_table_store(ID3D12Device* device) {
     }
 }
 
+void bindless_table_store(ID3D12Device* device) {
+    table_store(device, bindless_table_store_shader, sizeof(bindless_table_store_shader), false);
+}
+
+// The same store, with the table's address in the register after one a 32-lane
+// comparison writes its mask to. The comparison writes that one alone.
+void bindless_table_compare(ID3D12Device* device) {
+    table_store(device, bindless_table_compare_shader, sizeof(bindless_table_compare_shader), false);
+}
+
+// The same store, through slot 1 or slot 2 by the path taken. The texture
+// elsewhere in the heap is neither.
+void bindless_table_select(ID3D12Device* device) {
+    table_store(device, bindless_table_select_shader, sizeof(bindless_table_select_shader), true);
+}
+
 struct Scenario {
     const wchar_t* name;
     void (*run)(ID3D12Device*);
@@ -5113,6 +5135,8 @@ constexpr Scenario scenarios[] = {
     {L"bindless-heap-read", bindless_heap_read},
     {L"bindless-texture-store", bindless_texture_store},
     {L"bindless-table-store", bindless_table_store},
+    {L"bindless-table-compare", bindless_table_compare},
+    {L"bindless-table-select", bindless_table_select},
     {L"bindless-table-compute", bindless_table_compute},
     {L"bindless-raw-copy", bindless_raw_copy},
     {L"bindless-raw-copy-reused", bindless_raw_copy_reused},
@@ -5180,7 +5204,8 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"mesh-samplers", L"mesh-sampler-single", L"mesh-sampler-rootless",
                                              L"compute-root-recovery", L"compute-root-srv", L"bindless-compute",
                                              L"bindless-sampler", L"bindless-heap-read", L"bindless-texture-store",
-                                             L"bindless-table-store", L"bindless-table-compute",
+                                             L"bindless-table-store", L"bindless-table-compare",
+                                             L"bindless-table-select", L"bindless-table-compute",
                                              L"bindless-raw-copy", L"bindless-raw-copy-reused",
                                              L"raster-heap-stride", L"large-dispatch",
                                              L"compute-heap-stride", L"late-pipeline",
