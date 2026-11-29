@@ -68,7 +68,7 @@ fn a_pass_closed_by_xor_of_the_saved_exec_reads_each_lane_s_own_index() {
         let bytes = words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
         let body = disassemble(&bytes);
         let own = waterfall_reads(&body);
-        (own.clone(), validate_lane_ops(&body, &own, true, false))
+        (own.clone(), validate_lane_ops(&body, &own, true, false, false))
     };
     assert_eq!(reads(&XOR_WATERFALL), (BTreeSet::from([0]), Ok(())));
     // The pass must run only the lanes whose index equals the first lane's.

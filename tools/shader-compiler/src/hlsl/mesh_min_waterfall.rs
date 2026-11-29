@@ -143,3 +143,46 @@ pub(super) fn lower(body: &mut [Insn]) -> BTreeSet<usize> {
 #[cfg(test)]
 #[path = "../tests/hlsl/mesh_min_waterfall.rs"]
 pub(super) mod tests;
+
+/// First-lane reads that only select which lanes run the rest of an iteration:
+/// either `s = readfirstlane(v); cmpx_eq(s, v); ...; exec = andn2_wrexec(left); loop while exec`
+/// or `s = readfirstlane(v); m = cmp_eq(s, v); m = and_saveexec(m); ...; exec ^= m; loop while exec`.
+/// A lane runs the rest only when `s` is its own `v`, so it can read its own.
+pub(super) fn waterfall_reads(body: &[Insn]) -> BTreeSet<usize> {
+    let mut found = BTreeSet::new();
+    for (head, back) in super::mesh::loops(body) {
+        let closes = |name: &str| body[back].mnemonic == "s_cbranch_execnz" && back > head && body[back - 1].mnemonic == name;
+        let (wrexec, xor) = (closes("s_andn2_wrexec_b64"), closes("s_xor_b64") && body[back - 1].dst == [Opnd::ExecLo]);
+        if !wrexec && !xor {
+            continue;
+        }
+        for i in head..back {
+            let read = &body[i];
+            let ([s @ Opnd::Sgpr(_)], [v @ Opnd::Vgpr(_)]) = (read.dst.as_slice(), read.src.as_slice()) else { continue };
+            if read.mnemonic != "v_readfirstlane_b32" {
+                continue;
+            }
+            // Only waits, scalar loads and further reads may come before the comparison.
+            let compare = body[i + 1..back].iter().position(|op| {
+                !(op.mnemonic == "v_readfirstlane_b32" || op.mnemonic == "v_nop"
+                    || op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_none())
+                    && (op.mnemonic.starts_with("v_cmpx") || op.enc != Enc::Smem || op.src.contains(s))
+            }).map(|at| i + 1 + at);
+            let Some(at) = compare else { continue };
+            let op = &body[at];
+            if op.aux.sdwa.is_some() || op.src.len() < 2 || (op.src[..2] != [*s, *v] && op.src[..2] != [*v, *s]) {
+                continue;
+            }
+            // The saved EXEC that the close flips back must be the one saved here.
+            let save = &body[at + 1];
+            let kept = |m: &Opnd| body.get(at + 2..back - 1).is_some_and(|rest| rest.iter().all(|op| !op.dst.contains(m)));
+            if (wrexec && op.mnemonic == "v_cmpx_eq_u32")
+                || (xor && op.mnemonic == "v_cmp_eq_u32" && save.mnemonic == "s_and_saveexec_b64" && save.src == op.dst
+                    && save.dst.len() == 1 && body[back - 1].src.contains(&save.dst[0]) && kept(&save.dst[0]))
+            {
+                found.insert(i);
+            }
+        }
+    }
+    found
+}

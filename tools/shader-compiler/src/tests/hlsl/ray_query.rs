@@ -50,7 +50,7 @@ fn extract(words: &[u32], scene_register: u32) -> ShaderExtract {
         RootRange { range_type: 0, num: 1, base_register: scene_register, space: 1, offset_in_table: 0 },
         RootRange { range_type: 1, num: 1, base_register: 0, space: 0, offset_in_table: 1 },
     ];
-    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(),
+    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
         stage: Stage::Compute, shader_model: (6, 0), required_features: None,
         bitcode_stripped: true, fspx_config: None, ps09_pixel_inputs: None,
         fssm: Vec::new(), entry: Some("main".into()), isa_data: isa.clone(),

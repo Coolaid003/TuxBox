@@ -26,7 +26,7 @@ const COMPARE: u32 = 0xbf068500; // s_cmp_eq_u32 s0, 5
 fn program(words: &[&[u32]]) -> ShaderExtract {
     let isa: Vec<u8> = [&words.concat()[..], &[END]].concat().iter().flat_map(|w| w.to_le_bytes()).collect();
     let range = RootRange { range_type: 0, num: 4, base_register: 0, space: 0, offset_in_table: 0 };
-    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(),
+    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
         stage: Stage::Compute, shader_model: (6, 0), required_features: None,
         bitcode_stripped: true, fspx_config: None, ps09_pixel_inputs: None,
         fssm: Vec::new(), entry: Some("main".into()), isa_data: isa.clone(),
