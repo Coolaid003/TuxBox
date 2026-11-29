@@ -70,21 +70,22 @@ fn a_group_sum_behind_a_per_lane_branch_is_a_whole_wave_sum() {
 
 #[test]
 fn extreme_reductions_behind_a_per_lane_branch_keep_their_identity() {
-    for (operation, intrinsic, identity) in [
-        ("umin", "WaveActiveMin(v2)", "0xffffffffu"),
-        ("umax", "WaveActiveMax(v2)", "0x0u"),
-        ("smin", "WaveActiveMin(asint(v2))", "0x7fffffffu"),
-        ("smax", "WaveActiveMax(asint(v2))", "0x80000000u"),
-        ("fmin", "WaveActiveMin(asfloat(v2))", "0x7f800000u"),
-        ("fmax", "WaveActiveMax(asfloat(v2))", "0xff800000u"),
+    for (operation, intrinsic, select, identity) in [
+        ("umin", "WaveActiveMin(v2)", "? v0 : 0xffffffffu", "0xffffffffu"),
+        ("umax", "WaveActiveMax(v2)", "? v0 : 0x0u", "0x0u"),
+        ("smin", "WaveActiveMin(asint(v2))", "? v0 : v4", "0x7fffffffu"),
+        ("smax", "WaveActiveMax(asint(v2))", "? v0 : v4", "0x80000000u"),
+        ("fmin", "WaveActiveMin(asfloat(v2))", "? v0 : v4", "0x7f800000u"),
+        ("fmax", "WaveActiveMax(asfloat(v2))", "? v0 : v4", "0xff800000u"),
     ] {
         let translated = translate(&behind_a_per_lane_branch(&reduction_words(operation), true))
             .unwrap_or_else(|e| panic!("{operation}: {e}"));
         let hlsl = &translated.hlsl;
         assert!(hlsl.contains(intrinsic), "{operation}: {hlsl}");
-        // The select the guest wrote is kept, with the operation's own identity for
-        // the lanes it left inactive (a register holds it for some operations).
-        assert!(hlsl.contains("? v0 : "), "{operation}: {hlsl}");
+        // The guest's own select is kept, with the operation's identity for the
+        // lanes it left inactive: an inline constant where the compiler used one,
+        // and v4 where it filled a register instead.
+        assert!(hlsl.contains(select), "{operation}: no `{select}`: {hlsl}");
         assert!(hlsl.contains(identity), "{operation}: the identity must be {identity}: {hlsl}");
         assert!(!hlsl.contains("WaveGetLaneIndex() ^ 1u"), "{operation}: {hlsl}");
     }

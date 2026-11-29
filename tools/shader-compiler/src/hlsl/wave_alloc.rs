@@ -122,6 +122,12 @@ fn dead_from(insns: &[Insn], start: usize, r: Reg, refined: bool) -> bool {
             if ins.dst.contains(&Opnd::ExecLo) || ins.dst.contains(&Opnd::ExecHi) || m.contains("saveexec") || m.contains("wrexec")
                 || m.starts_with("v_cmpx")
             {
+                // ponytail: only the 64-bit form counts as a write every lane
+                // makes, so a 32-lane reduction refuses a scratch register a later
+                // reduction reuses. Counting `s_or_saveexec_b32 sN, -1` too would
+                // also lower programs whose reduced value steers a later reduction
+                // that the same skip guards; that value is not uniform in the host
+                // when the lanes that skipped the first reduction never wrote it.
                 whole = m == "s_or_saveexec_b64" && ins.src == [Opnd::ConstInt(-1)]
                     || m == "s_mov_b64" && ins.dst == [Opnd::ExecLo] && ins.src == [Opnd::ConstInt(-1)];
                 fresh = false;
@@ -406,58 +412,49 @@ fn prefix32(insns: &mut [Insn], a: usize) -> Option<()> {
 }
 
 /// The whole-wave intrinsic that reproduces a guest reduction the compiler
-/// lowered to a DPP permute tree, keyed by the mnemonic of each permute step.
+/// lowered to a DPP permute tree: the guest mnemonic, the suffix the rewritten
+/// instruction carries, and the HLSL that applies the intrinsic to the reduced
+/// value.
 ///
 /// A thread group runs as whole waves, the last of which may be partial, and a
 /// console lane that was inactive at the reduction contributes the identity the
 /// select before it wrote. So the intrinsic has to be the same operation, over
 /// the values the select left in every lane, and the order of the tree must not
 /// matter: integer addition is exact in any order, and min/max and bitwise logic
-/// in every type. The two float additions are left out because a float sum does
-/// depend on the order, which the console fixes and the host does not, and the
-/// half sum is left out because its own steps round to half after every add,
-/// which one intrinsic cannot reproduce.
+/// in every type. A float sum does depend on the order, which the console fixes
+/// and the host does not, and every half-precision add rounds to half, which one
+/// intrinsic cannot reproduce, so neither has a row.
+const WAVE_ACTIVE_REDUCTIONS: [(&str, &str, &str); 10] = [
+    ("v_add_nc_u32", "sum", "WaveActiveSum({})"),
+    // `WaveActiveMin`/`Max` take the type of their argument, so the unsigned
+    // overload is the console's `v_min_u32`/`v_max_u32`.
+    ("v_min_u32", "umin", "WaveActiveMin({})"),
+    ("v_max_u32", "umax", "WaveActiveMax({})"),
+    ("v_min_i32", "imin", "asuint(WaveActiveMin(asint({})))"),
+    ("v_max_i32", "imax", "asuint(WaveActiveMax(asint({})))"),
+    ("v_min_f32", "fmin", "asuint(WaveActiveMin(asfloat({})))"),
+    ("v_max_f32", "fmax", "asuint(WaveActiveMax(asfloat({})))"),
+    ("v_and_b32", "and", "WaveActiveBitAnd({})"),
+    ("v_or_b32", "or", "WaveActiveBitOr({})"),
+    ("v_xor_b32", "xor", "WaveActiveBitXor({})"),
+];
+
+/// The suffix the reduction `operation` becomes, or `None` when the host has no
+/// single intrinsic for it.
 fn wave_active_op(insns: &[Insn], operation: &str) -> Option<&'static str> {
-    // A guest floating-point mode of its own reaches the emulated extrema through
-    // `tb_quad_extrema`; the host intrinsic always keeps the default one.
-    if matches!(operation, "v_min_f32" | "v_max_f32")
-        && insns.iter().any(|i| matches!((i.enc, i.op), (Enc::Sopp, 0x24 | 0x25)))
-    {
+    // A guest floating-point mode reaches the emulated extrema through
+    // `tb_quad_extrema`, and a host intrinsic cannot follow it.
+    if matches!(operation, "v_min_f32" | "v_max_f32") && super::touches_fp_mode(insns) {
         return None;
     }
-    Some(match operation {
-        "v_add_nc_u32" => "sum",
-        "v_min_u32" => "umin",
-        "v_max_u32" => "umax",
-        "v_min_i32" => "imin",
-        "v_max_i32" => "imax",
-        "v_min_f32" => "fmin",
-        "v_max_f32" => "fmax",
-        "v_and_b32" => "and",
-        "v_or_b32" => "or",
-        "v_xor_b32" => "xor",
-        _ => return None,
-    })
+    let (_, suffix, _) = WAVE_ACTIVE_REDUCTIONS.iter().find(|(op, _, _)| *op == operation)?;
+    Some(*suffix)
 }
 
-/// The HLSL that computes the reduced value of an operation over every
-/// invocation present. `value` is the accumulator the select filled in.
-fn wave_active_expression(op: &str, value: &str) -> Option<String> {
-    Some(match op {
-        "sum" => format!("WaveActiveSum({value})"),
-        // `WaveActiveMin`/`Max` take the type of their argument: the unsigned
-        // overload is the console's `v_min_u32`/`v_max_u32`.
-        "umin" => format!("WaveActiveMin({value})"),
-        "umax" => format!("WaveActiveMax({value})"),
-        "imin" => format!("asuint(WaveActiveMin(asint({value})))"),
-        "imax" => format!("asuint(WaveActiveMax(asint({value})))"),
-        "fmin" => format!("asuint(WaveActiveMin(asfloat({value})))"),
-        "fmax" => format!("asuint(WaveActiveMax(asfloat({value})))"),
-        "and" => format!("WaveActiveBitAnd({value})"),
-        "or" => format!("WaveActiveBitOr({value})"),
-        "xor" => format!("WaveActiveBitXor({value})"),
-        _ => return None,
-    })
+/// The HLSL of the intrinsic the suffix `key` names, applied to `value`.
+fn wave_active_expression(key: &str, value: &str) -> Option<String> {
+    let (_, _, hlsl) = WAVE_ACTIVE_REDUCTIONS.iter().find(|(_, suffix, _)| *suffix == key)?;
+    Some(hlsl.replace("{}", value))
 }
 
 /// Lower a reduction region that `wave_sum` rejects on control flow into one
@@ -477,10 +474,9 @@ fn reduction_to_wave_active(
     end: usize,
     width: u32,
 ) -> Option<()> {
+    let save = if width == 32 { "s_or_saveexec_b32" } else { "s_or_saveexec_b64" };
     let saved = match insns.get(start) {
-        Some(ins) if ins.mnemonic == (if width == 32 { "s_or_saveexec_b32" } else { "s_or_saveexec_b64" })
-            && ins.dst.len() == 1 && ins.src == [Opnd::ConstInt(-1)] =>
-        {
+        Some(ins) if ins.mnemonic == save && ins.dst.len() == 1 && ins.src == [Opnd::ConstInt(-1)] => {
             let Opnd::Sgpr(s) = ins.dst[0] else { return None };
             s
         }
@@ -491,13 +487,13 @@ fn reduction_to_wave_active(
         return None;
     }
     let op = wave_active_op(insns, &dpp.mnemonic)?;
-    // The select precedes the permutes; `wave_sum::lower` verified both it and the
-    // identity it writes, including when that identity arrived in a register. Its
-    // predicate is the guest EXEC saved at `start`, directly or after the scalar
-    // AND that narrows it, so a lane the guest had inactive holds the identity.
-    let c = (start..first).rev().find(|&i| insns[i].mnemonic == "v_cndmask_b32")?;
-    let cnd = &insns[c];
-    if cnd.src.len() != 3 {
+    // The guest's own select for the lanes it left inactive sits directly before
+    // the permutes; `wave_sum::lower` verified both it and the identity it writes,
+    // including when that identity arrived in a register. Its predicate is the
+    // EXEC saved at `start`, directly or after the scalar AND that narrows it.
+    let c = first.checked_sub(1)?;
+    let cnd = insns.get(c)?;
+    if cnd.mnemonic != "v_cndmask_b32" || cnd.src.len() != 3 {
         return None;
     }
     let mask = cnd.src[2];
@@ -508,11 +504,20 @@ fn reduction_to_wave_active(
         return None;
     }
     let Opnd::Vgpr(acc) = *cnd.dst.first()? else { return None };
-    let read = insns.get(end - 1)?;
+    // The lane-0 read is the last thing the region does; the restore that puts the
+    // guest's EXEC back ends it.
+    let read = insns.get(end.checked_sub(1)?)?;
     if read.op != wave_sum::READ_LANE {
         return None;
     }
     let Opnd::Sgpr(sum) = read.dst[0] else { return None };
+    let restore = insns.get(end)?;
+    if restore.mnemonic != (if width == 32 { "s_mov_b32" } else { "s_mov_b64" })
+        || restore.dst != [Opnd::ExecLo]
+        || restore.src != [Opnd::Sgpr(saved)]
+    {
+        return None;
+    }
     // The permlanex temporary and, for the 64-lane form, the cross-half readlane
     // result are scratch: nopping the body is only safe when every later
     // instruction overwrites them before reading them, so prove they are dead
@@ -628,17 +633,17 @@ pub(super) fn emit(em: &mut Emitter, ins: &Insn) -> Result<bool, String> {
     if m != TOTAL && m != PREFIX && active.is_none() { return Ok(false); }
     let d = *ins.dst.first().ok_or("missing wave sum destination")?;
     let value = super::r(&ins.src[0])?;
-    // Every host invocation in this region runs the guest's whole-wave mode;
-    // inactive guest lanes contribute the identity selected before the reduction.
     let t = em.tmp;
     em.tmp += 1;
     if m == PREFIX {
         em.line(&format!("uint t{t} = WavePrefixSum({value});"));
         em.wv(&d, &format!("t{t}"))?;
     } else {
-        let expression = wave_active_expression(active.unwrap_or("sum"), &value)
-            .ok_or("unknown wave-active reduction")?;
-        em.line(&format!("uint t{t} = {expression};"));
+        // The select before the reduction already put the operation's identity in
+        // every lane the guest had inactive, so the intrinsic reduces exactly the
+        // lanes the console did, whether or not every host lane runs this region.
+        let Some(hlsl) = wave_active_expression(active.unwrap_or("sum"), &value) else { return Ok(false) };
+        em.line(&format!("uint t{t} = {hlsl};"));
         em.ws(&d, &format!("t{t}"))?;
     }
     Ok(true)

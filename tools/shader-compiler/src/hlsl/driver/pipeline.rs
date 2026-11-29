@@ -634,17 +634,16 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
                         if wave_alloc::lower_divergent_reductions(&mut em.insns, width).is_err() {
                             return Err(reason);
                         }
-                        // The rewritten program keeps no permute tree, so the whole
-                        // wave can now be proven to reach every reduction together.
-                        // That dispatcher branches once per wave and lets the guest
-                        // EXEC bit select the identity, which is what the console
-                        // instruction stream does.
-                        match lockstep::prove(&em.insns, width) {
-                            Some(proof) => em.lockstep = Some(proof),
-                            None => match wave_sum::check_control_flow(&em.insns, width) {
-                                Ok(guards) => em.reduction_execz_guards = guards,
-                                Err(_) => return Err(reason),
-                            },
+                        // The re-check answers as the first one did, including the
+                        // dispatcher's refusal to hold a guard's vote.
+                        let checked = wave_sum::check_control_flow(&em.insns, width).and_then(|guards| {
+                            if lockstep::instead_of_guards() && !guards.is_empty() { Err(lockstep::DISPATCHED_VOTE.into()) } else { Ok(guards) }
+                        });
+                        match checked {
+                            Ok(guards) => em.reduction_execz_guards = guards,
+                            // A program the caller can still translate without guards.
+                            Err(vote) if vote == lockstep::DISPATCHED_VOTE => return Err(vote),
+                            Err(_) => return Err(reason),
                         }
                     }
                 }

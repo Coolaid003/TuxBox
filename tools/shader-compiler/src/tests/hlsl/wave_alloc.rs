@@ -92,11 +92,9 @@ fn insn(mnemonic: &str, enc: Enc, op: u32, dst: Vec<Opnd>, src: Vec<Opnd>) -> In
         aux: Default::default() }
 }
 
-/// A marked 32-lane reduction of v0 into s7 through the masked select, with a
-/// branch on a per-lane predicate past it, so its control flow is rejected.
-fn divergent_reduction(operation: &str) -> Vec<Insn> {
-    // The identity the compiler selects for a lane the guest had inactive.
-    let identity = match operation {
+/// The identity the compiler selects for a lane the guest had inactive.
+fn identity(operation: &str) -> Opnd {
+    match operation {
         "v_add_nc_u32" | "v_or_b32" | "v_xor_b32" | "v_max_u32" => Opnd::ConstInt(0),
         "v_min_u32" | "v_and_b32" => Opnd::ConstInt(-1),
         "v_min_i32" => Opnd::Literal(i32::MAX as u32),
@@ -105,13 +103,37 @@ fn divergent_reduction(operation: &str) -> Vec<Insn> {
         "v_max_f32" => Opnd::Literal(f32::NEG_INFINITY.to_bits()),
         // A float or half sum selects zero; it has no whole-wave form.
         _ => Opnd::ConstInt(0),
+    }
+}
+
+/// Number every instruction from its place and skip the whole reduction from
+/// the branch at index 1 to the exit.
+fn patch_branch(ops: &mut [Insn]) {
+    let last = ops.len() as i64 - 1;
+    for (index, op) in ops.iter_mut().enumerate() {
+        op.offset = index * 4;
+    }
+    ops[1].aux.imm = last - 2;
+}
+
+/// A marked reduction of v0 into `sum` through the masked select, with a branch
+/// on a per-lane predicate past it, so its control flow is rejected. The 64-lane
+/// form reads its cross-half total into `high` first.
+fn marked(operation: &str, width: u32, high: u8, sum: u8) -> Vec<Insn> {
+    let (save, restore) = if width == 32 {
+        ("s_or_saveexec_b32", "s_mov_b32")
+    } else {
+        ("s_or_saveexec_b64", "s_mov_b64")
     };
+    let read = |dst, lane| insn("v_readlane_b32", Enc::Vop3, wave_sum::READ_LANE, vec![Opnd::Sgpr(dst)],
+        vec![Opnd::Vgpr(2), Opnd::ConstInt(lane)]);
     let mut ops = vec![
         // s_cbranch_vccnz past the whole reduction.
         insn("v_cmp_eq_u32", Enc::Vopc, 0, vec![Opnd::VccLo], vec![Opnd::Vgpr(1), Opnd::Vgpr(1)]),
         insn("s_cbranch_vccnz", Enc::Sopp, 7, vec![], vec![]),
-        insn("s_or_saveexec_b32", Enc::Sop1, 0, vec![Opnd::Sgpr(0)], vec![Opnd::ConstInt(-1)]),
-        insn("v_cndmask_b32", Enc::Vop2, 0, vec![Opnd::Vgpr(2)], vec![identity, Opnd::Vgpr(0), Opnd::Sgpr(0)]),
+        insn(save, Enc::Sop1, 0, vec![Opnd::Sgpr(0)], vec![Opnd::ConstInt(-1)]),
+        insn("v_cndmask_b32", Enc::Vop2, 0, vec![Opnd::Vgpr(2)],
+            vec![identity(operation), Opnd::Vgpr(0), Opnd::Sgpr(0)]),
     ];
     for step in 0..4 {
         let mut dpp = insn(operation, Enc::Vop2, wave_sum::DPP_REDUCE, vec![Opnd::Vgpr(2)], vec![Opnd::Vgpr(2)]);
@@ -122,17 +144,30 @@ fn divergent_reduction(operation: &str) -> Vec<Insn> {
         insn("v_permlanex16_b32", Enc::Vop1, 0, vec![Opnd::Vgpr(3)],
             vec![Opnd::Vgpr(2), Opnd::ConstInt(0), Opnd::ConstInt(0)]),
         insn(operation, Enc::Vop2, 0, vec![Opnd::Vgpr(2)], vec![Opnd::Vgpr(3), Opnd::Vgpr(2)]),
-        insn("v_readlane_b32", Enc::Vop3, wave_sum::READ_LANE, vec![Opnd::Sgpr(7)],
-            vec![Opnd::Vgpr(2), Opnd::ConstInt(0)]),
-        insn("s_mov_b32", Enc::Sop1, 0, vec![Opnd::ExecLo], vec![Opnd::Sgpr(0)]),
+    ]);
+    if width == 64 {
+        ops.extend([
+            read(high, 32),
+            insn(operation, Enc::Vop2, 0, vec![Opnd::Vgpr(2)], vec![Opnd::Sgpr(high), Opnd::Vgpr(2)]),
+        ]);
+    }
+    ops.extend([
+        read(sum, 0),
+        insn(restore, Enc::Sop1, 0, vec![Opnd::ExecLo], vec![Opnd::Sgpr(0)]),
         insn("s_endpgm", Enc::Sopp, 1, vec![], vec![]),
     ]);
-    for (index, op) in ops.iter_mut().enumerate() {
-        op.offset = index * 4;
-    }
-    // The branch skips every instruction of the reduction.
-    ops[1].aux.imm = 10;
+    patch_branch(&mut ops);
     ops
+}
+
+/// A 32-lane reduction whose total is also its cross-half read.
+fn divergent_reduction(operation: &str) -> Vec<Insn> {
+    marked(operation, 32, 7, 7)
+}
+
+/// A 64-lane reduction: `high` takes the upper half's total, `sum` the result.
+fn divergent_reduction64(operation: &str, high: u8, sum: u8) -> Vec<Insn> {
+    marked(operation, 64, high, sum)
 }
 
 #[test]
@@ -167,9 +202,54 @@ fn a_divergent_reduction_becomes_the_whole_wave_intrinsic_of_its_operation() {
 }
 
 #[test]
+fn a_64_lane_reduction_reads_its_cross_half_total() {
+    // The cross-half readlane writes the result register itself.
+    let mut ops = divergent_reduction64("v_min_u32", 7, 7);
+    assert!(wave_sum::check_control_flow(&ops, 64).is_err());
+    lower_divergent_reductions(&mut ops, 64).expect("same register");
+    let reduced = ops.iter().find(|i| i.mnemonic == "tb_wave_active_umin").expect("lowered");
+    assert_eq!(reduced.dst, [Opnd::Sgpr(7)]);
+    assert_eq!(reduced.src, [Opnd::Vgpr(2)]);
+    assert!(wave_sum::check_control_flow(&ops, 64).is_ok());
+
+    // A separate register the half total dies in.
+    let mut ops = divergent_reduction64("v_min_u32", 6, 7);
+    lower_divergent_reductions(&mut ops, 64).expect("dead half total");
+    assert_eq!(ops.iter().find(|i| i.mnemonic == "tb_wave_active_umin").unwrap().dst, [Opnd::Sgpr(7)]);
+
+    // Read afterwards, it has to stay.
+    let mut ops = divergent_reduction64("v_min_u32", 6, 7);
+    let end = ops.len() - 1;
+    ops.insert(end, insn("v_mov_b32", Enc::Vop2, 0, vec![Opnd::Vgpr(4)], vec![Opnd::Sgpr(6)]));
+    patch_branch(&mut ops);
+    assert!(lower_divergent_reductions(&mut ops, 64).is_err(), "the half total is live");
+}
+
+#[test]
+fn a_reduction_must_own_its_exclusive_restore_and_the_guests_select() {
+    // A 64-lane region restores the pair, a 32-lane one the low word.
+    let mut ops = divergent_reduction64("v_min_u32", 6, 7);
+    let restore = ops.iter().rposition(|i| i.mnemonic == "s_mov_b64").unwrap();
+    ops[restore].mnemonic = "s_mov_b32".into();
+    assert!(lower_divergent_reductions(&mut ops, 64).is_err(), "32-bit restore in a 64-lane region");
+
+    let mut ops = divergent_reduction("v_min_u32");
+    let save = ops.iter().position(|i| i.mnemonic == "s_or_saveexec_b32").unwrap();
+    ops[save].mnemonic = "s_or_saveexec_b64".into();
+    assert!(lower_divergent_reductions(&mut ops, 32).is_err(), "64-lane save in a 32-lane region");
+
+    // The select's predicate is the EXEC that was saved, not another lane mask.
+    let mut ops = divergent_reduction("v_min_u32");
+    let cnd = ops.iter().position(|i| i.mnemonic == "v_cndmask_b32").unwrap();
+    ops[cnd].src[2] = Opnd::Sgpr(5);
+    assert!(lower_divergent_reductions(&mut ops, 32).is_err(), "an unrelated mask");
+}
+
+#[test]
 fn floating_point_sums_keep_their_own_order_and_rounding() {
     // A float sum depends on the order of the tree, and a half sum rounds at every
-    // add, so neither is one host intrinsic. Both keep their per-lane lowering.
+    // add, so neither is one host intrinsic: both keep their per-lane lowering,
+    // which is what this lowering refuses them for.
     for operation in ["v_add_f32", "v_add_f16"] {
         let mut ops = divergent_reduction(operation);
         assert!(lower_divergent_reductions(&mut ops, 32).is_err(), "{operation}");
@@ -179,14 +259,41 @@ fn floating_point_sums_keep_their_own_order_and_rounding() {
 
 #[test]
 fn a_float_extrema_in_a_guest_floating_point_mode_is_left_alone() {
-    // `s_setreg` of the mode changes how the emulated extrema flush and round, and
-    // a host intrinsic cannot follow it.
-    let mut ops = divergent_reduction("v_min_f32");
-    ops.insert(0, insn("s_setreg_b32", Enc::Sopp, 0x25, vec![], vec![]));
-    for (index, op) in ops.iter_mut().enumerate() {
-        op.offset = index * 4;
+    // `HW_REG_MODE` is hardware register 1. Both the SOPP mode instructions and the
+    // hardware-register writes the compiler usually emits change how the emulated
+    // extrema round and flush, and a host intrinsic cannot follow either.
+    for (mnemonic, enc, op, hwreg) in [
+        ("s_round_mode", Enc::Sopp, 0x24, 0),
+        ("s_denorm_mode", Enc::Sopp, 0x25, 0),
+        ("s_setreg_b32", Enc::Sopk, 19, 1),
+        ("s_setreg_imm32_b32", Enc::Sopk, 21, 1 | 10 << 6),
+        ("s_getreg_b32", Enc::Sopk, 18, 1),
+    ] {
+        let mut ops = divergent_reduction("v_min_f32");
+        let mut mode = insn(mnemonic, enc, op, vec![], vec![]);
+        mode.raw = vec![hwreg];
+        ops.insert(0, mode);
+        patch_branch(&mut ops);
+        assert!(lower_divergent_reductions(&mut ops, 32).is_err(), "{mnemonic}");
+        assert!(!ops.iter().any(|i| i.mnemonic.starts_with(WAVE_ACTIVE)), "{mnemonic}");
     }
-    assert!(lower_divergent_reductions(&mut ops, 32).is_err());
+    // Another hardware register leaves the intrinsic in place, and so does an
+    // integer reduction, which never follows the mode.
+    for hwreg in [0, 20] {
+        let mut ops = divergent_reduction("v_min_f32");
+        let mut mode = insn("s_setreg_b32", Enc::Sopk, 19, vec![], vec![]);
+        mode.raw = vec![hwreg];
+        ops.insert(0, mode);
+        patch_branch(&mut ops);
+        lower_divergent_reductions(&mut ops, 32).unwrap_or_else(|e| panic!("hwreg {hwreg}: {e}"));
+        assert!(ops.iter().any(|i| i.mnemonic == "tb_wave_active_fmin"), "hwreg {hwreg}");
+    }
+    let mut ops = divergent_reduction("v_max_u32");
+    let mut mode = insn("s_setreg_imm32_b32", Enc::Sopk, 21, vec![], vec![]);
+    mode.raw = vec![1];
+    ops.insert(0, mode);
+    patch_branch(&mut ops);
+    lower_divergent_reductions(&mut ops, 32).expect("an integer max ignores the mode");
 }
 
 #[test]
@@ -196,8 +303,6 @@ fn a_reduction_whose_scratch_is_read_later_keeps_the_refusal() {
     let mut ops = divergent_reduction("v_min_u32");
     let end = ops.len() - 1;
     ops.insert(end, insn("v_mov_b32", Enc::Vop2, 0, vec![Opnd::Vgpr(4)], vec![Opnd::Vgpr(3)]));
-    for (index, op) in ops.iter_mut().enumerate() {
-        op.offset = index * 4;
-    }
+    patch_branch(&mut ops);
     assert!(lower_divergent_reductions(&mut ops, 32).is_err());
 }

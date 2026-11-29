@@ -317,16 +317,6 @@ fn step(op: &Insn, state: &mut State, width: u16, ballot: &mut bool) -> Option<O
             if name == super::wave_alloc::PREFIX {
                 return state.get(EXEC).is_mask().then_some(None);
             }
-            // A reduction the whole wave computes together: the select before it
-            // gave every lane the guest left inactive the identity, so every lane
-            // holds the same result.
-            if name == super::wave_alloc::TOTAL || name.starts_with(super::wave_alloc::WAVE_ACTIVE) {
-                if !state.get(EXEC).is_mask() {
-                    return None;
-                }
-                state.set(destination?, 1, Class::Uniform);
-                return Some(None);
-            }
             if name.starts_with("tb_") {
                 return None;
             }
