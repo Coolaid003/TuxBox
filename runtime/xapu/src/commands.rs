@@ -31,12 +31,20 @@ impl Completion {
         u32::from_le_bytes(self.bytes[offset..offset + 4].try_into().unwrap())
     }
 
+    /// # Safety
+    ///
+    /// `out` must be valid for writes of the completion record: 80 bytes for a
+    /// process command (kind 3), 48 bytes otherwise.
     pub(super) unsafe fn write_to(&self, out: *mut u8) -> i32 {
         // Non-process completions echo the 24-byte command header. Bytes between
         // the header and the two timing fields belong to the caller.
         if self.kind() == 3 {
+            // SAFETY: the caller provides 80 writable bytes for a process completion;
+            // `self.bytes` is a separate 80-byte array.
             unsafe { ptr::copy_nonoverlapping(self.bytes.as_ptr(), out, 80) };
         } else {
+            // SAFETY: the caller provides at least 48 writable bytes; both copies stay
+            // inside them and inside `self.bytes`.
             unsafe {
                 ptr::copy_nonoverlapping(self.bytes.as_ptr(), out, 24);
                 ptr::copy_nonoverlapping(self.bytes.as_ptr().add(36), out.add(36), 12);
@@ -49,6 +57,7 @@ impl Completion {
 fn timestamp() -> u64 {
     let mut ticks = 0;
     let mut frequency = 0;
+    // SAFETY: both calls only write the integer each is given a pointer to.
     unsafe {
         QueryPerformanceCounter(&mut ticks);
         QueryPerformanceFrequency(&mut frequency);
@@ -60,23 +69,29 @@ fn timestamp() -> u64 {
 }
 
 impl Stream {
-    // The caller supplies the packet of the size specified by its command code.
+    /// # Safety
+    ///
+    /// `input` must point to a command packet of the size its command code
+    /// specifies: at least 24 bytes, 28 for kind 1 and 64 for kind 3.
     pub(super) unsafe fn submit(
         &mut self,
         input: *const u8,
         arena: &Arena,
     ) -> Result<Completion, i32> {
+        // SAFETY: every packet starts with its 24-byte header (see `# Safety`).
         let kind = unsafe { input.cast::<u32>().read_unaligned() };
         let mut completion = Completion {
             bytes: [0; 80],
             result: 0,
         };
+        // SAFETY: as above; `completion.bytes` is a local 80-byte array.
         unsafe { ptr::copy_nonoverlapping(input, completion.bytes.as_mut_ptr(), 24) };
         match kind {
             1 => {
                 if self.decoder.is_some() {
                     return Err(ALREADY_ACTIVE);
                 }
+                // SAFETY: a kind 1 packet is at least 28 bytes.
                 let channels = unsafe { input.add(24).cast::<u32>().read_unaligned() } as usize;
                 self.decoder = Some(opus::Decoder::new(channels).map_err(|_| INVALID)?);
                 self.channels = channels;
@@ -92,6 +107,7 @@ impl Stream {
             2 | 5 => return Err(BAD_STREAM),
             3 => {
                 let decoder = self.decoder.as_mut().ok_or(BAD_STREAM)?;
+                // SAFETY: a kind 3 packet is 64 bytes.
                 let record = unsafe { input.cast::<[u8; 64]>().read_unaligned() };
                 let field =
                     |offset| u32::from_le_bytes(record[offset..][..4].try_into().unwrap()) as usize;
@@ -104,6 +120,8 @@ impl Stream {
                 if !arena.contains(packet, packet_bytes) || !arena.contains(output, capacity) {
                     return Err(INVALID);
                 }
+                // SAFETY: the arena check above puts `packet..packet + packet_bytes` inside
+                // the title's audio arena, which stays mapped while the stream runs.
                 let compressed =
                     unsafe { std::slice::from_raw_parts(packet as *const u8, packet_bytes) };
                 let decoded = (|| {
@@ -127,6 +145,9 @@ impl Stream {
                 match decoded {
                     Ok((first_sample, bytes, output_frames)) => {
                         // Decode into stream-owned PCM so overlapping guest regions are safe.
+                        // SAFETY: `bytes` is at most `capacity`, and `output..output + capacity`
+                        // was checked to lie in the arena; the source is the first `bytes` of
+                        // decoded samples from `first_sample`, inside `self.pcm`.
                         unsafe {
                             ptr::copy_nonoverlapping(
                                 self.pcm.as_ptr().add(first_sample).cast::<u8>(),

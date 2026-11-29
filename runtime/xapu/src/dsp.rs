@@ -34,6 +34,10 @@ fn clients() -> MutexGuard<'static, BTreeMap<usize, Box<Client>>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// # Safety
+///
+/// `out` must be null or writable for one `usize`. `base..base + bytes` is the
+/// title's working memory and must stay mapped until the client disconnects.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn XDspConnectWithMaximumStreamLimit(
     base: *mut c_void,
@@ -46,6 +50,7 @@ pub unsafe extern "system" fn XDspConnectWithMaximumStreamLimit(
     if out.is_null() {
         return POINTER;
     }
+    // SAFETY: non-null, and writable per the contract.
     unsafe { out.write_unaligned(0) };
     let Some(end) = base.addr().checked_add(bytes as usize) else {
         return INVALID;
@@ -80,6 +85,7 @@ pub unsafe extern "system" fn XDspConnectWithMaximumStreamLimit(
     });
     let handle = (&raw mut *client).addr();
     clients.insert(handle, client);
+    // SAFETY: as above; the message is a NUL-terminated literal.
     unsafe {
         out.write_unaligned(handle);
         OutputDebugStringA(
@@ -91,6 +97,9 @@ pub unsafe extern "system" fn XDspConnectWithMaximumStreamLimit(
     0
 }
 
+/// # Safety
+///
+/// As for [`XDspConnectWithMaximumStreamLimit`].
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn XDspConnect(
     base: *mut c_void,
@@ -98,6 +107,7 @@ pub unsafe extern "system" fn XDspConnect(
     ir_seconds: u32,
     out: *mut usize,
 ) -> i32 {
+    // SAFETY: the same contract, passed through.
     unsafe { XDspConnectWithMaximumStreamLimit(base, bytes, ir_seconds, 256, 2, out) }
 }
 #[unsafe(no_mangle)]
@@ -140,6 +150,9 @@ fn silent_spectrum(at: usize, floats: usize) -> Result<bool, i32> {
     for offset in (0..floats).step_by(buffer.len()) {
         let count = buffer.len().min(floats - offset);
         let mut read = 0;
+        // SAFETY: ReadProcessMemory checks the source range itself and fails, rather than
+        // faulting, if it isn't readable; the destination is the local buffer, `count`
+        // floats long.
         if unsafe {
             ReadProcessMemory(
                 GetCurrentProcess(),
@@ -200,6 +213,10 @@ impl Stream {
         })
     }
 
+    /// # Safety
+    ///
+    /// `seq` must be null or writable for one `u32`, and the registered
+    /// `workspace` must still be mapped.
     unsafe fn process(
         &self,
         workspace: &Range<usize>,
@@ -226,6 +243,8 @@ impl Stream {
         }) {
             return INVALID;
         }
+        // SAFETY: the check above puts `input..input + 4 * block` inside the registered
+        // workspace, 4-byte aligned.
         let input = unsafe { std::slice::from_raw_parts(command.input as *const f32, self.block) };
         if !input
             .iter()
@@ -234,6 +253,7 @@ impl Stream {
             static FIRST: Once = Once::new();
             FIRST.call_once(|| {
                 let msg = format!("TuxBox chad: non-silent CFPU2 transform type {} block {} requires coefficient layout\n\0",self.kind,self.block);
+                // SAFETY: `msg` ends with the NUL it was formatted with.
                 unsafe { OutputDebugStringA(msg.as_ptr()); }
             });
             return NOT_IMPLEMENTED;
@@ -243,11 +263,13 @@ impl Stream {
             .submitted
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1);
+        // SAFETY: `output` was checked like `input`: aligned, and its block inside the workspace.
         unsafe {
             (command.output as *mut f32).write_bytes(0, self.block);
         }
         self.status.completed.store(sequence, Ordering::Release);
         if !seq.is_null() {
+            // SAFETY: non-null, and writable per `process`'s contract.
             unsafe {
                 seq.write_unaligned(sequence);
             }
@@ -265,6 +287,10 @@ pub(crate) struct Command {
 }
 const _: () = assert!(size_of::<Command>() == 32 && size_of::<Status>() == 16);
 
+/// # Safety
+///
+/// `status` and `stream` must be null or writable for one `usize` each, and a
+/// non-null `format` must hold seven readable dwords.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn XDspActivate(
     handle: usize,
@@ -275,6 +301,7 @@ pub unsafe extern "system" fn XDspActivate(
     if status.is_null() || stream.is_null() {
         return POINTER;
     }
+    // SAFETY: both checked non-null above, and writable per the contract.
     unsafe {
         stream.write_unaligned(0);
         status.write_unaligned(0);
@@ -289,6 +316,7 @@ pub unsafe extern "system" fn XDspActivate(
     if client.streams.len() >= client.stream_limit {
         return NO_STREAM;
     }
+    // SAFETY: non-null, and seven readable dwords per the contract.
     let mut voice = match Stream::open(client, unsafe { format.read_unaligned() }) {
         Ok(voice) => Box::new(voice),
         Err(e) => return e,
@@ -296,6 +324,8 @@ pub unsafe extern "system" fn XDspActivate(
     let id = (&raw mut *voice).addr();
     let address = (&raw const voice.status).addr();
     client.streams.insert(id, voice);
+    // SAFETY: as above. `address` points into the boxed stream, which stays put until
+    // the stream is deactivated.
     unsafe {
         status.write_unaligned(address);
         stream.write_unaligned(id);
@@ -314,14 +344,22 @@ pub extern "system" fn XDspDeactivate(stream: usize) -> i32 {
         INVALID
     }
 }
+/// # Safety
+///
+/// As for [`XDspSubmitCommandWithEnvelope`].
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn XDspSubmitCommand(
     stream: usize,
     command: *const Command,
     sequence: *mut u32,
 ) -> i32 {
+    // SAFETY: the same contract, passed through.
     unsafe { XDspSubmitCommandWithEnvelope(stream, command, 0, sequence) }
 }
+/// # Safety
+///
+/// A non-null `command` must point to a readable 32-byte command record, and
+/// `sequence` must be null or writable for one `u32`.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn XDspSubmitCommandWithEnvelope(
     stream: usize,
@@ -339,6 +377,9 @@ pub unsafe extern "system" fn XDspSubmitCommandWithEnvelope(
     else {
         return INVALID;
     };
+    // SAFETY: `command` is non-null and readable per the contract; `sequence` is passed on
+    // under the same contract `process` asks for, and the client's workspace stays
+    // registered while the lock is held.
     unsafe {
         voice.process(
             &client.workspace,

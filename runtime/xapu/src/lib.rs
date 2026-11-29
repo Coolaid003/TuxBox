@@ -1,4 +1,6 @@
 //! Software implementation of the Series XAPU single-stream Opus command queue.
+// Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 mod commands;
 mod dsp;
 mod opus;
@@ -37,6 +39,7 @@ struct Arena {
 impl Arena {
     fn new(size: usize) -> Option<Self> {
         // The software queue gives each title its own page-aligned audio working memory.
+        // SAFETY: a fresh reservation at an address the system chooses; nothing else is touched.
         let base = unsafe {
             VirtualAlloc(
                 ptr::null(),
@@ -57,6 +60,7 @@ impl Arena {
 
 impl Drop for Arena {
     fn drop(&mut self) {
+        // SAFETY: `base` is the reservation `new` made, released once, here.
         unsafe { VirtualFree(self.base as *mut _, 0, MEM_RELEASE) };
     }
 }
@@ -74,6 +78,7 @@ struct Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         if self.event != 0 {
+            // SAFETY: the connection owns the event it created, and closes it once.
             unsafe { CloseHandle(self.event as *mut _) };
         }
     }
@@ -113,14 +118,17 @@ pub unsafe extern "system" fn XApuConnect(
     if handle.is_null() {
         return POINTER;
     }
+    // SAFETY: non-null, and writable per the function's contract.
     unsafe { handle.write_unaligned(0) };
     if memory.is_null() {
         return POINTER;
     }
+    // SAFETY: as above.
     unsafe { memory.write_unaligned([0; 2]) };
     if config.is_null() {
         return INVALID;
     }
+    // SAFETY: a non-null config holds six readable dwords (the contract).
     let [version, stream_count, depth, bytes, overlap, flags] = unsafe { config.read_unaligned() };
     if version != 1
         || !(1..=500).contains(&stream_count)
@@ -146,6 +154,7 @@ pub unsafe extern "system" fn XApuConnect(
         return NO_MEMORY;
     };
     let event = if flags & 8 != 0 {
+        // SAFETY: an unnamed auto-reset event with default security; no pointers are read.
         let event = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) } as usize;
         if event == 0 {
             return NO_MEMORY;
@@ -169,6 +178,8 @@ pub unsafe extern "system" fn XApuConnect(
             event,
         },
     );
+    // SAFETY: both outputs were checked non-null above and are writable per the contract;
+    // the message is a NUL-terminated literal.
     unsafe {
         memory.write_unaligned([base, event]);
         handle.write_unaligned(id);
@@ -205,6 +216,7 @@ pub unsafe extern "system" fn XApuEnqueueCommand(
     let Some(connection) = all.live.get_mut(&handle) else {
         return INVALID;
     };
+    // SAFETY: every command record starts with its 24-byte header (the contract).
     let stream = unsafe { command.add(4).cast::<u32>().read_unaligned() } as usize;
     let Some(state) = connection.streams.get_mut(stream) else {
         return BAD_STREAM;
@@ -212,6 +224,7 @@ pub unsafe extern "system" fn XApuEnqueueCommand(
     if state.pending >= connection.depth {
         return QUEUE_FULL;
     }
+    // SAFETY: the command is readable for its record type, as `submit` requires.
     let completion = match unsafe { state.submit(command, &connection.arena) } {
         Ok(completion) => completion,
         Err(status) => return status,
@@ -219,10 +232,12 @@ pub unsafe extern "system" fn XApuEnqueueCommand(
     state.pending += 1;
     connection.results.push_back(completion);
     if connection.event != 0 {
+        // SAFETY: the connection's own event handle, open until the connection drops.
         unsafe { SetEvent(connection.event as *mut _) };
     }
     connection.submitted = connection.submitted.wrapping_add(1);
     if !sequence.is_null() {
+        // SAFETY: non-null, and writable per the contract.
         unsafe { sequence.write_unaligned(connection.submitted) };
     }
     0
@@ -237,6 +252,7 @@ pub unsafe extern "system" fn XApuGetResultCount(handle: usize, received: *mut u
         return 0;
     };
     if !received.is_null() {
+        // SAFETY: non-null, and writable for one DWORD per the contract.
         unsafe { received.write_unaligned(connection.received) };
     }
     connection.results.len() as u32
@@ -261,6 +277,7 @@ pub unsafe extern "system" fn XApuDequeueResult(handle: usize, result: *mut u8) 
     if completion.kind() == 2 {
         stream.decoder = None;
     }
+    // SAFETY: the caller's output has room for this completion's record (the contract).
     let status = unsafe { completion.write_to(result) };
     connection.received = connection.received.wrapping_add(1);
     status
@@ -277,11 +294,13 @@ pub unsafe extern "system" fn XApuGetUtilization(
     if counts.is_null() {
         return POINTER;
     }
+    // SAFETY: non-null, and writable for two DWORDs per the contract.
     unsafe { counts.write_unaligned([0; 2]) };
     if !(1..=3).contains(&version) || !(1..=2).contains(&category) {
         return INVALID;
     }
     let free = MAX_STREAMS - connections().stream_count();
+    // SAFETY: as above.
     unsafe { counts.write_unaligned([free as u32, MAX_STREAMS as u32]) };
     0
 }
