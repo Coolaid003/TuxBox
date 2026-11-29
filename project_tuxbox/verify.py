@@ -1281,11 +1281,11 @@ def verify(host, output, adapter, selected=None, samples=1):
                   providers={"xmem-smoke/xmem.dll": ("XMemVirtualQuery",)})
             check("xmem-default", "xmem-smoke/xmem-smoke.exe", ["--report"],
                   re.escape("xmem-default: PASS (allocator pairs 1/6 and 2/7, ordinary and 64 KiB allocations, "
-                            "host working set v2, virtual reserve/commit)"),
+                            "title ledger working set, virtual reserve/commit)"),
                   providers={"xmem-smoke/xmem.dll": (*memory_symbols, "XMemAlloc", "XMemFree",
                                                      "XMemGetWorkingSetStatistics", "XMemVirtualAlloc")})
             check("xmem-partitions", "xmem-smoke/xmem-partitions.exe", ["--report"],
-                  r"xmem-partitions PASS stable_cpu_pfns=2 budget_reduced=1 ids=2 native_handles=[0-2]",
+                  r"xmem-partitions PASS stable_cpu_pfns=2 budget_stable=1 ids=2 native_handles=[0-2]",
                   providers={"xmem-smoke/xmem.dll": ("XMemGetPartitionHandleAndId",
                              "XMemGetPhysicalMemoryLayout", "XMemTransferMemory")})
             check("xmem-pages", "xmem-smoke/xmem-smoke.exe", ["--pages", "--report"],

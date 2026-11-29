@@ -33,47 +33,84 @@ static int app_local_provider(void)
 
 static int working_set(void)
 {
-    _Static_assert(sizeof(XMEM_TITLE_STATISTICS_V2) == 120, "v2 statistics size");
-    _Static_assert(offsetof(XMEM_TITLE_STATISTICS_V2, pool_budget) == 40, "single pool offset");
-    _Static_assert(offsetof(XMEM_TITLE_STATISTICS_V2, peak_committed) == 88, "peak offset");
+    _Static_assert(sizeof(XMEM_WORKING_SET_STATISTICS) == 120, "v2 statistics size");
+    _Static_assert(offsetof(XMEM_WORKING_SET_STATISTICS, GameAllocatedPhysicalPageCount) == 36,
+                   "physical page count offset");
+    _Static_assert(offsetof(XMEM_WORKING_SET_STATISTICS, GpuOptimalBandwidthLimit) == 40,
+                   "GPU-optimal limit offset");
+    _Static_assert(offsetof(XMEM_WORKING_SET_STATISTICS, GameUsedPeak) == 88, "peak offset");
     struct {
         UINT64 guard_before;
-        XMEM_TITLE_STATISTICS_V2 stats;
+        XMEM_WORKING_SET_STATISTICS stats;
         UINT64 guard_after;
     } output;
     memset(&output, 0xa5, sizeof output);
-    XMEM_TITLE_STATISTICS_V2 untouched = output.stats;
+    XMEM_WORKING_SET_STATISTICS untouched = output.stats;
     REQUIRE(!XMemGetWorkingSetStatistics(0x10000001u, &output.stats));
     REQUIRE(GetLastError() == ERROR_NOT_SUPPORTED && !memcmp(&output.stats, &untouched, sizeof untouched));
-    REQUIRE(!XMemGetWorkingSetStatistics(XMEM_TITLE_WORKING_SET_V2, NULL));
+    REQUIRE(!XMemGetWorkingSetStatistics(XMEM_WORKING_SET_TITLE, NULL));
     REQUIRE(GetLastError() == ERROR_INVALID_PARAMETER);
 
-    // As in the title, read real process-wide values, including memory acquired outside XMem.
-    const SIZE_T size = 8u << 20;
-    volatile BYTE *pages = VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    REQUIRE(pages);
-    for (SIZE_T i = 0; i < size; i += 4096) pages[i] = 0x35;
-    REQUIRE(XMemGetWorkingSetStatistics(XMEM_TITLE_WORKING_SET_V2, &output.stats));
-    MEMORYSTATUSEX host = {0};
-    host.dwLength = sizeof host;
-    PROCESS_MEMORY_COUNTERS_EX process = {0};
-    process.cb = sizeof process;
-    REQUIRE(GlobalMemoryStatusEx(&host));
-    REQUIRE(K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&process, sizeof process));
+    // The selector is a bitmask of groups, not one exact word.
+    memset(&output, 0xa5, sizeof output);
+    REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_ALL, &output.stats));
     REQUIRE(output.guard_before == 0xa5a5a5a5a5a5a5a5ULL && output.guard_after == output.guard_before);
-    REQUIRE(output.stats.physical_budget <= host.ullTotalPhys && output.stats.physical_budget >= output.stats.committed);
-    REQUIRE(output.stats.pool_budget == output.stats.physical_budget && output.stats.pool_committed == output.stats.committed);
-    REQUIRE(output.stats.committed >= size && output.stats.peak_committed >= output.stats.committed);
-    // The driver may charge a few pages between the two independent snapshots.
-    UINT64 commit = process.PrivateUsage ? process.PrivateUsage : process.PagefileUsage;
-    UINT64 expected = commit < host.ullTotalPhys ? commit : host.ullTotalPhys;
-    UINT64 drift = expected > output.stats.committed ? expected - output.stats.committed : output.stats.committed - expected;
-    REQUIRE(drift < 2u * 1024 * 1024);
+    REQUIRE(output.stats.GameLimit == XMEM_TITLE_LIMIT_BYTES);
+    REQUIRE(output.stats.GameUsed <= output.stats.GameLimit);
+    REQUIRE(output.stats.GameUsedPeak >= output.stats.GameUsed);
+    // The GPU-optimal class is a subset of the title budget, not the same number.
+    REQUIRE(output.stats.GpuOptimalBandwidthLimit < output.stats.GameLimit);
+    REQUIRE(output.stats.GpuOptimalBandwidthUsed <= output.stats.GpuOptimalBandwidthLimit);
+    REQUIRE(!output.stats.ToolsLimit && !output.stats.ToolsUsed);
+    REQUIRE(!output.stats.ToolsGpuOptimalBandwidthLimit && !output.stats.ToolsGpuOptimalBandwidthUsed);
+    REQUIRE(!output.stats.StackUsed && !output.stats.KernelPoolUsed && !output.stats.KernelPoolLimit);
+    REQUIRE(!output.stats.DirectStorageUsed && !output.stats.FramePreserveBufferSize);
+    REQUIRE(!output.stats.GpuPageTableSize && !output.stats.CpuPageTableSize);
     BYTE zero[32] = {0};
     REQUIRE(!memcmp(output.stats.reserved1, zero, sizeof output.stats.reserved1));
-    REQUIRE(!memcmp(output.stats.reserved2, zero, sizeof output.stats.reserved2));
-    REQUIRE(!memcmp(output.stats.reserved3, zero, sizeof output.stats.reserved3));
-    REQUIRE(VirtualFree((void*)pages, 0, MEM_RELEASE));
+
+    // A combined selector fills both groups; an unselected group stays zero.
+    REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_TITLE | XMEM_WORKING_SET_STACK, &output.stats));
+    REQUIRE(output.stats.GameLimit == XMEM_TITLE_LIMIT_BYTES);
+    REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_STACK, &output.stats));
+    REQUIRE(!output.stats.GameLimit && !output.stats.GameUsed && !output.stats.GpuOptimalBandwidthLimit);
+
+    // The ledger follows the allocations the provider hands out, not the host process.
+    REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_TITLE, &output.stats));
+    UINT64 used = output.stats.GameUsed;
+    const SIZE_T block_size = 1u << 20;
+    BYTE *block = XMemAllocDefault(block_size, 0x08000000);
+    REQUIRE(block);
+    REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_TITLE, &output.stats));
+    REQUIRE(output.stats.GameUsed == used + block_size);
+    REQUIRE(output.stats.GameUsedPeak >= output.stats.GameUsed);
+    XMemFreeDefault(block, 0x08000000);
+    REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_TITLE, &output.stats));
+    REQUIRE(output.stats.GameUsed == used);
+
+    // The free-page query reports the ledger's remaining 4 KiB pages, not host RAM.
+    UINT64 counts[7] = {0};
+    REQUIRE(XMemGetFreePageStatistics(counts));
+    REQUIRE(!counts[0] && !counts[2] && !counts[3]);
+    REQUIRE(counts[1] == (output.stats.GameLimit - output.stats.GameUsed) >> 12);
+    REQUIRE(counts[1] <= output.stats.GameLimit >> 12);
+    REQUIRE(!memcmp(&counts[1], &counts[4], 3 * sizeof(UINT64)));
+
+    // Live 64 KiB physical pages are charged and counted by the same ledger.
+    UINT32 pages = output.stats.GameAllocatedPhysicalPageCount;
+    SIZE_T tokens_count = 3;
+    UINT64 tokens[3] = {0};
+    REQUIRE(XMemAllocatePhysicalPages(0x20400000, &tokens_count, tokens) && tokens_count == 3);
+    REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_TITLE, &output.stats));
+    REQUIRE(output.stats.GameAllocatedPhysicalPageCount == pages + 3);
+    REQUIRE(output.stats.GameUsed == used + 3 * 65536);
+    UINT64 charged[7] = {0};
+    REQUIRE(XMemGetFreePageStatistics(charged));
+    REQUIRE(counts[1] - charged[1] == 3 * 16);
+    REQUIRE(XMemFreePhysicalPages(tokens_count, tokens));
+    REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_TITLE, &output.stats));
+    REQUIRE(output.stats.GameAllocatedPhysicalPageCount == pages);
+    REQUIRE(output.stats.GameUsed == used);
     return 0;
 }
 
@@ -496,21 +533,23 @@ static int heap_diagnostics(void)
     REQUIRE(page_counts[0] == page_counts[8] && page_counts[8] == 0x1122334455667788ULL);
     REQUIRE(!page_counts[1] && page_counts[2] && !page_counts[3] && !page_counts[4]);
     REQUIRE(!memcmp(&page_counts[2], &page_counts[5], 3 * sizeof(UINT64)));
+    // The free-page query reports the title ledger, not host memory.
+    XMEM_WORKING_SET_STATISTICS stats = {0};
+    REQUIRE(XMemGetWorkingSetStatistics(XMEM_WORKING_SET_TITLE, &stats));
+    REQUIRE(page_counts[2] == (stats.GameLimit - stats.GameUsed) >> 12);
+    REQUIRE(page_counts[2] <= stats.GameLimit >> 12);
     MEMORYSTATUSEX host = {0};
     host.dwLength = sizeof host;
     REQUIRE(GlobalMemoryStatusEx(&host));
-    UINT64 observed = page_counts[2] << 12;
     UINT64 available = min(host.ullAvailPhys, host.ullAvailPageFile);
-    UINT64 drift = observed > available ? observed - available : available - observed;
-    REQUIRE(drift < 64ull * 1024 * 1024);
     if (available >= (2ull << 30)) {
         // Empty CPU tokens claim physical budget without touching 512 MiB of RAM.
         SIZE_T n = 8192;
         UINT64 *tokens = calloc(n, sizeof *tokens);
         REQUIRE(tokens && XMemAllocatePhysicalPages(0x20400000, &n, tokens) && n == 8192);
-        UINT64 charged[7];
+        UINT64 charged[7] = {0};
         REQUIRE(XMemGetFreePageStatistics(charged));
-        REQUIRE(charged[1] + 65536 < page_counts[2]);
+        REQUIRE(page_counts[2] - charged[1] == 8192 * 16);
         REQUIRE(XMemFreePhysicalPages(n, tokens));
         free(tokens);
     }
@@ -520,7 +559,11 @@ static int heap_diagnostics(void)
     MEMORY_BASIC_INFORMATION view;
     REQUIRE(VirtualQuery(*history, &view, sizeof view) == sizeof view && view.Protect == PAGE_READONLY);
     for (int retry = 0; retry < 30 && !((const volatile UINT64 *)*history)[15]; ++retry) Sleep(100);
-    REQUIRE((*history)[0] >= (*history)[1] && (*history)[1] && (*history)[15] && (*history)[16]);
+    // Both rows carry the same ledger limit; the host's own memory is not reported.
+    REQUIRE((*history)[0] == XMEM_TITLE_LIMIT_BYTES && (*history)[15] == XMEM_TITLE_LIMIT_BYTES);
+    REQUIRE((*history)[1] <= (*history)[0] && (*history)[16] <= (*history)[15]);
+    // The GPU-optimal split is the provider's inferred value, not a console measurement.
+    REQUIRE((*history)[5] == XMEM_GPU_OPTIMAL_LIMIT_BYTES && (*history)[20] == XMEM_GPU_OPTIMAL_LIMIT_BYTES);
     XMemSetWin32HeapTrackingHooks(on_heap_alloc, NULL, on_heap_free);
     void *p = XMemAllocDefault(73, 0);
     REQUIRE(p && tracked_allocation == p);
@@ -542,6 +585,8 @@ static int heap_diagnostics(void)
     char dump[4096], small[] = "123456789";
     XMemDumpMemoryStats(dump, sizeof dump);
     REQUIRE(strstr(dump, "SYSTEM PERFORMANCE INFO") && strstr(dump, "CommittedPages: "));
+    // The diagnostic dump prints the ledger's title limit in 4 KiB pages.
+    REQUIRE(strstr(dump, "CommitLimit: 3407872"));
     XMemDumpMemoryStats(small + 1, 5);
     REQUIRE(!memcmp(small, "1XXXX\0""789", sizeof small));
     return 0;
@@ -879,7 +924,7 @@ int wmain(int argc, wchar_t **argv)
     REQUIRE(!allocation_pair(XMemAlloc, XMemFree));
     REQUIRE(!allocation_pair(XMemAllocDefault, XMemFreeDefault));
 
-    const char result[] = "xmem-default: PASS (allocator pairs 1/6 and 2/7, ordinary and 64 KiB allocations, host working set v2, virtual reserve/commit)\n";
+    const char result[] = "xmem-default: PASS (allocator pairs 1/6 and 2/7, ordinary and 64 KiB allocations, title ledger working set, virtual reserve/commit)\n";
     if (report) {
         int wrote = fputs(result, report);
         if (fclose(report) || wrote == EOF) return 2;

@@ -1,5 +1,6 @@
 //! Desktop title memory shares the process partition. CPU physical-page
-//! allocations and working-set queries observe memory relinquished to the OS.
+//! allocations draw on host memory; working-set queries report the provider's
+//! title ledger, and memory relinquished to the OS only raises the host guard.
 use core::{mem::size_of, ptr};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Win32::Foundation::{

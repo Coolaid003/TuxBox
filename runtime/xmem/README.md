@@ -15,7 +15,7 @@ The packaged D3D12 drivers also use 16-byte-aligned process heap allocations for
 
 Callers must supply the original attributes when releasing a live allocation. A zero-byte request returns null. Unknown attribute words return null with `ERROR_NOT_SUPPORTED`. For ordinary heap attributes, a null free is forwarded to the host heap; its console-specific error behavior remains unverified.
 
-Frosty requests `XMemGetWorkingSetStatistics` (ordinal 16) with selector `0x20000001` during static initialization. Its 120-byte result uses the process commit counters and host-available memory to estimate a title budget. The guest checks the result against host measurements after touching an 8 MiB allocation.
+Frosty requests `XMemGetWorkingSetStatistics` (ordinal 16) with selector `0x20000001` during static initialization. The provider answers every selector whose top nibble is 2 as the console's group bitmask. Its 120-byte result reports one process-wide title ledger: a 13,312 MiB limit, the memory the provider has handed to the title, a high-water peak, the live 64 KiB physical page count and an inferred 10,240 MiB GPU-optimal subset. The guest checks the limit, combined selectors, allocation and physical-page accounting.
 
 Frosty's CPU binned allocator calls `XMemVirtualAlloc` (ordinal 31) with profile 1. The fourth argument selects the profile and the fifth supplies page protection. The provider maps reservation, commit and top-down placement to Windows. The guest checks that a committed page is writable and its reserved neighbors remain inaccessible. Console-specific GPU page flags still need a separate implementation. [Virtual memory provider](src/virtual_memory.rs)
 
@@ -29,7 +29,7 @@ Allocator options control validation, direct allocation tags, heap notifications
 
 ## Allocation pools and diagnostics
 
-CPU allocation pools commit and retain memory in 4 MiB blocks. Setting hysteresis changes how many free blocks a pool keeps. Preallocation fills that cache, and allocation statistics report its size, high-water extent, commits and decommits. The free-page query reports the ordinary CPU backing available to the physical-page allocator. The guest-facing history page retains eight working-set samples at half-second intervals. [Provider and reference controls](../../evidence/providers/xmem-pools-diagnostics.json)
+CPU allocation pools commit and retain memory in 4 MiB blocks. Setting hysteresis changes how many free blocks a pool keeps. Preallocation fills that cache, and allocation statistics report its size, high-water extent, commits and decommits. The free-page query reports the title ledger's remaining pages in the console's seven-word shape. The guest-facing history page retains eight working-set samples at half-second intervals from the same ledger. [Provider and reference controls](../../evidence/providers/xmem-pools-diagnostics.json)
 
 ## HTTP callbacks
 

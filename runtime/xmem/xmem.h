@@ -39,19 +39,40 @@ typedef struct XMEM_OPTION { UINT32 id; UINT32 reserved; UINT64 value; } XMEM_OP
 __declspec(dllimport) void WINAPI XMemSetOption(const XMEM_OPTION *option);
 __declspec(dllimport) BOOL WINAPI XMemResumeWriteWatch(void);
 
-// Selector used by the Frosty retail executable. The v2 result spans 120 bytes.
-#define XMEM_TITLE_WORKING_SET_V2 0x20000001u
-typedef struct XMEM_TITLE_STATISTICS_V2 {
-    UINT64 physical_budget;
-    UINT64 committed;
-    BYTE reserved1[24];
-    UINT64 pool_budget;
-    UINT64 pool_committed;
-    BYTE reserved2[32];
-    UINT64 peak_committed;
-    BYTE reserved3[24];
-} XMEM_TITLE_STATISTICS_V2;
-__declspec(dllimport) BOOL WINAPI XMemGetWorkingSetStatistics(UINT flags, XMEM_TITLE_STATISTICS_V2 *stats);
+// Working-set selectors and the 120-byte result from the 26100 xmem.h.
+#define XMEM_WORKING_SET_TITLE 0x20000001u
+#define XMEM_WORKING_SET_TOOLS 0x20000002u
+#define XMEM_WORKING_SET_STACK 0x20000004u
+#define XMEM_WORKING_SET_KERNEL_POOL 0x20000008u
+#define XMEM_WORKING_SET_CPU_PTE 0x20000010u
+#define XMEM_WORKING_SET_ALL 0x2000001Fu
+// The console's Advanced title budget: 13,312 MiB.
+#define XMEM_TITLE_LIMIT_BYTES 13958643712ULL
+// The provider's inferred GPU-optimal subset, not a console measurement.
+#define XMEM_GPU_OPTIMAL_LIMIT_BYTES 10737418240ULL
+typedef struct XMEM_WORKING_SET_STATISTICS {
+    UINT64 GameLimit;
+    UINT64 GameUsed;
+    UINT64 ToolsLimit;
+    UINT64 ToolsUsed;
+    UINT32 StackUsed;
+    UINT32 GameAllocatedPhysicalPageCount;
+    UINT64 GpuOptimalBandwidthLimit;
+    UINT64 GpuOptimalBandwidthUsed;
+    UINT64 ToolsGpuOptimalBandwidthLimit;
+    UINT64 ToolsGpuOptimalBandwidthUsed;
+    UINT32 KernelPoolUsed;
+    UINT32 KernelPoolLimit;
+    UINT32 DirectStorageUsed;
+    UINT32 FramePreserveBufferSize;
+    UINT64 GameUsedPeak;
+    UINT32 GpuPageTableSize;
+    UINT32 CpuPageTableSize;
+    UINT64 reserved1[2];
+} XMEM_WORKING_SET_STATISTICS;
+typedef XMEM_WORKING_SET_STATISTICS XMEM_TITLE_STATISTICS_V2;
+__declspec(dllimport) BOOL WINAPI XMemGetWorkingSetStatistics(UINT flags,
+                                                              XMEM_WORKING_SET_STATISTICS *stats);
 
 __declspec(dllimport) void *WINAPI XMemVirtualAlloc(void *address, SIZE_T bytes, DWORD allocation_type,
                                                   UINT64 profile, DWORD protection);

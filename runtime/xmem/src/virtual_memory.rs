@@ -1,6 +1,6 @@
 //! CPU virtual memory requests observed in Frosty's binned allocator.
 use core::{ffi::c_void, ptr};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE, SetLastError};
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
@@ -12,7 +12,8 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::SystemServices::{MEM_TOP_DOWN, MEM_WRITE_WATCH};
 
 // Guest graphics placements have the same host protection as ordinary heaps.
-static PLACEMENTS: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Default::default);
+// The extent is kept so the title ledger can release exactly what it charged.
+static PLACEMENTS: LazyLock<Mutex<HashMap<usize, usize>>> = LazyLock::new(Default::default);
 
 pub(super) fn allocate_placement(bytes: usize, alignment: usize) -> *mut c_void {
     let mut bases = PLACEMENTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -35,19 +36,28 @@ pub(super) fn allocate_placement(bytes: usize, alignment: usize) -> *mut c_void 
     };
     let base = unsafe { VirtualAlloc2(windows_sys::Win32::System::Threading::GetCurrentProcess(),
         ptr::null(), extent, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE, &raw mut param, 1) };
-    if !base.is_null() { bases.insert(base.addr()); }
+    if !base.is_null() {
+        bases.insert(base.addr(), extent);
+        super::title_memory::charge(extent);
+        super::title_memory::charge_optimal(extent);
+    }
     base
 }
 
 pub(super) unsafe fn free_placement(base: *mut c_void) {
     use windows_sys::Win32::System::Memory::{VirtualFree, MEM_RELEASE};
     let mut bases = PLACEMENTS.lock().unwrap_or_else(|e| e.into_inner());
-    if unsafe { VirtualFree(base, 0, MEM_RELEASE) } != 0 { bases.remove(&base.addr()); }
+    if unsafe { VirtualFree(base, 0, MEM_RELEASE) } != 0
+        && let Some(extent) = bases.remove(&base.addr())
+    {
+        super::title_memory::release(extent);
+        super::title_memory::release_optimal(extent);
+    }
 }
 
 // Direct CPU allocations own their tag until XMemFreeDefault releases them.
 #[derive(Clone, Copy)]
-struct DirectAllocation { extent: usize, tag: u64 }
+struct DirectAllocation { extent: usize, tag: u64, optimal: bool }
 static DIRECT: LazyLock<Mutex<HashMap<usize, DirectAllocation>>> = LazyLock::new(Default::default);
 
 fn direct_tag() -> u64 {
@@ -60,13 +70,26 @@ fn direct_tag() -> u64 {
     (super::make_tag(fourcc) >> 40) | (u64::from(fourcc.swap_bytes()) << 32)
 }
 
-fn remember_direct(allocations: &mut HashMap<usize, DirectAllocation>, base: *mut c_void, extent: usize) {
+fn remember_direct(
+    allocations: &mut HashMap<usize, DirectAllocation>,
+    base: *mut c_void,
+    extent: usize,
+    optimal: bool,
+) {
     if !base.is_null() {
-        allocations.insert(base.addr(), DirectAllocation { extent, tag: direct_tag() });
+        allocations.insert(base.addr(), DirectAllocation { extent, tag: direct_tag(), optimal });
+        super::title_memory::charge(extent);
+        if optimal {
+            super::title_memory::charge_optimal(extent);
+        }
     }
 }
 
 pub(super) fn allocate_direct(bytes: usize) -> *mut c_void {
+    allocate_direct_class(bytes, false)
+}
+
+fn allocate_direct_class(bytes: usize, optimal: bool) -> *mut c_void {
     let Some(extent) = bytes.checked_next_multiple_of(4096) else {
         unsafe { SetLastError(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY) };
         return ptr::null_mut();
@@ -77,7 +100,7 @@ pub(super) fn allocate_direct(bytes: usize) -> *mut c_void {
         return ptr::null_mut();
     }
     let base = unsafe { VirtualAlloc(ptr::null(), extent, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
-    remember_direct(&mut allocations, base, extent);
+    remember_direct(&mut allocations, base, extent, optimal);
     base
 }
 
@@ -113,7 +136,7 @@ pub(super) fn allocate_device_pages(bytes: usize, attributes: u64) -> *mut c_voi
         return ptr::null_mut();
     };
     if !below_4gb && alignment <= 0x10000 {
-        return allocate_direct(extent);
+        return allocate_direct_class(extent, true);
     }
     use windows_sys::Win32::System::Memory::{
         MEM_ADDRESS_REQUIREMENTS, MEM_EXTENDED_PARAMETER, MEM_EXTENDED_PARAMETER_0,
@@ -144,15 +167,21 @@ pub(super) fn allocate_device_pages(bytes: usize, attributes: u64) -> *mut c_voi
             1,
         )
     };
-    remember_direct(&mut allocations, base, extent);
+    remember_direct(&mut allocations, base, extent, true);
     base
 }
 
 pub(super) fn release_direct(base: *mut c_void) -> bool {
     use windows_sys::Win32::System::Memory::{VirtualFree, MEM_RELEASE};
     let mut allocations = DIRECT.lock().unwrap_or_else(|e| e.into_inner());
-    if !allocations.contains_key(&base.addr()) { return false; }
-    if unsafe { VirtualFree(base, 0, MEM_RELEASE) } != 0 { allocations.remove(&base.addr()); }
+    let Some(allocation) = allocations.get(&base.addr()).copied() else { return false; };
+    if unsafe { VirtualFree(base, 0, MEM_RELEASE) } != 0 {
+        allocations.remove(&base.addr());
+        super::title_memory::release(allocation.extent);
+        if allocation.optimal {
+            super::title_memory::release_optimal(allocation.extent);
+        }
+    }
     true
 }
 
@@ -293,7 +322,7 @@ pub unsafe extern "system" fn virtual_query(
     let ordinary_protect = matches!(area.AllocationProtect & !PAGE_GUARD,
         PAGE_READONLY | PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE);
     let writable_private = current && area.Type == MEM_PRIVATE && area.AllocationProtect == PAGE_READWRITE
-        && !PLACEMENTS.lock().unwrap_or_else(|e| e.into_inner()).contains(&area.AllocationBase.addr())
+        && !PLACEMENTS.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&area.AllocationBase.addr())
         && !super::pools::is_arena(area.AllocationBase.addr());
     let cpu_private = area.Type == MEM_PRIVATE && (ordinary_protect || writable_private);
     let free = area.State == MEM_FREE && area.Protect == PAGE_NOACCESS;
