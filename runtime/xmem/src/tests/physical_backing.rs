@@ -3,14 +3,11 @@ use core::ffi::c_void;
 use crate::physical_pages::copy_mappings::{Batch, PageRange, copy_page_mappings};
 use crate::physical_pages::{allocate, free, map};
 use crate::virtual_memory::virtual_alloc;
-use std::sync::Mutex;
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT as M_COMMIT, MEM_PRIVATE, MEM_RESERVE as M_RESERVE, MEMORY_BASIC_INFORMATION,
-    PAGE_NOACCESS, VirtualQuery,
+    MEM_MAPPED, PAGE_NOACCESS, VirtualQuery,
 };
-
-static SERIAL: Mutex<()> = Mutex::new(());
 
 fn reserve_aperture(pages: usize) -> *mut c_void {
     unsafe { virtual_alloc(ptr::null_mut(), pages * PAGE, 0x2040_2000, 0x23, 0x2404) }
@@ -24,7 +21,7 @@ fn query(addr: usize) -> MEMORY_BASIC_INFORMATION {
 
 #[test]
 fn cpu_view_is_private_and_acquired_directly_while_foreign_is_not_found() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::physical_pages::backing_mode(false);
     let plain = unsafe { VirtualAlloc(ptr::null(), PAGE, M_RESERVE | M_COMMIT, PAGE_READWRITE) };
     assert!(!plain.is_null());
     let (mut addr, mut hold) = (0u64, 0u64);
@@ -66,7 +63,7 @@ fn cpu_view_is_private_and_acquired_directly_while_foreign_is_not_found() {
 
 #[test]
 fn gpu_alias_resolves_to_held_cpu_view_even_after_cpu_unmap_and_free() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 2];
     let mut count = 2usize;
     assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
@@ -107,7 +104,7 @@ fn gpu_alias_resolves_to_held_cpu_view_even_after_cpu_unmap_and_free() {
 
 #[test]
 fn gpu_alias_only_and_conflicting_runs_allocate_private_arena_and_split_runs() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 3];
     let mut count = 3usize;
     assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
@@ -201,7 +198,7 @@ fn gpu_alias_only_and_conflicting_runs_allocate_private_arena_and_split_runs() {
 
 #[test]
 fn mapping_second_cpu_view_promotes_token_from_private_to_shared_section() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;
     let mut count = 1usize;
     assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, &mut token) }, 1);
@@ -234,7 +231,7 @@ fn mapping_second_cpu_view_promotes_token_from_private_to_shared_section() {
 fn partial_unmap_of_contiguous_private_span_preserves_live_siblings_and_holds() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 4];
     let mut count = 4usize;
     assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
@@ -303,7 +300,7 @@ fn partial_unmap_of_contiguous_private_span_preserves_live_siblings_and_holds() 
 
 #[test]
 fn copy_page_mappings_can_unmap_and_remap_inside_contiguous_private_span() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 3];
     let mut count = 3usize;
     assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
@@ -354,7 +351,7 @@ fn copy_page_mappings_can_unmap_and_remap_inside_contiguous_private_span() {
 
 #[test]
 fn gpu_pool_then_plain_cpu_view_upgrades_backing_and_keeps_mem_private() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 4];
     let mut count = 4usize;
     assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
@@ -411,7 +408,7 @@ fn gpu_pool_then_plain_cpu_view_upgrades_backing_and_keeps_mem_private() {
 
 #[test]
 fn remapping_held_deferred_slot_as_secondary_alias_keeps_page_readwrite() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 2];
     let mut count = 2usize;
     assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
@@ -449,7 +446,7 @@ fn remapping_held_deferred_slot_as_secondary_alias_keeps_page_readwrite() {
 
 #[test]
 fn deferred_unmapped_held_page_returns_invalid_address_not_not_found() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;
     let mut count = 1usize;
     assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, &mut token) }, 1);
@@ -494,7 +491,7 @@ fn deferred_unmapped_held_page_returns_invalid_address_not_not_found() {
 
 #[test]
 fn resolve_backings_does_not_coalesce_across_private_view_and_shared_section() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 2];
     let mut count = 2usize;
     assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
@@ -542,7 +539,7 @@ fn resolve_backings_does_not_coalesce_across_private_view_and_shared_section() {
 
 #[test]
 fn unheld_private_arena_adopts_new_cpu_view_without_section_promotion() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;
     let mut count = 1usize;
     assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, &mut token) }, 1);
@@ -602,7 +599,7 @@ fn held_private_arena_promotion_notifies_invalidation_and_keeps_hold_live() {
         EVENTS.lock().unwrap().push((address, bytes));
     }
 
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::physical_pages::backing_mode(false);
     EVENTS.lock().unwrap().clear();
     set_backing_invalidation_callback(Some(record));
 
@@ -668,7 +665,7 @@ fn held_private_arena_promotion_notifies_invalidation_and_keeps_hold_live() {
 
 #[test]
 fn is_physical_backed_does_not_allocate_private_arena_for_unbacked_gpu_alias() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;
     let mut count = 1usize;
     assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, &mut token) }, 1);
@@ -717,7 +714,7 @@ fn is_physical_backed_does_not_allocate_private_arena_for_unbacked_gpu_alias() {
 
 #[test]
 fn classify_counts_pages_by_backing_and_hold_without_changing_them() {
-    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::physical_pages::backing_mode(false);
     let classify = |at: *mut c_void, pages: usize| {
         let mut kinds = [0u64; CLASSIFY_KINDS];
         let ok = unsafe { classify_physical_range(at.addr() as u64, (pages * PAGE) as u64, &mut kinds) };
@@ -766,4 +763,37 @@ fn classify_counts_pages_by_backing_and_hold_without_changing_them() {
     for at in [a, b, gpu] {
         assert_ne!(unsafe { VirtualFree(at, 0, MEM_RELEASE) }, 0);
     }
+}
+
+#[test]
+fn second_mapping_of_a_held_page_is_the_same_memory_with_section_backing() {
+    let _guard = crate::physical_pages::backing_mode(true);
+    let mut token = 0u64;
+    let mut count = 1usize;
+    assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, &mut token) }, 1);
+    let a = reserve_aperture(1);
+    let b = reserve_aperture(1);
+    assert_eq!(unsafe { map(a, 1, &token) }, a);
+    assert_eq!(query(a.addr()).Type, MEM_MAPPED);
+    unsafe { a.cast::<u32>().write(0xdead_beef) };
+
+    // A host import holds the page before the title maps it again.
+    let (mut backing, mut hold) = (0u64, 0u64);
+    assert_eq!(
+        unsafe { acquire_physical_backing(a.addr() as u64, PAGE as u64, &mut backing, &mut hold) },
+        1
+    );
+    assert_eq!(unsafe { map(b, 1, &token) }, b);
+    assert_eq!(query(b.addr()).Type, MEM_MAPPED);
+    assert_ne!(query(b.addr()).Protect, PAGE_NOACCESS, "the second mapping needs no promotion");
+    assert_eq!(unsafe { b.cast::<u32>().read() }, 0xdead_beef);
+    unsafe { b.cast::<u32>().write(0xcafe_babe) };
+    assert_eq!(unsafe { a.cast::<u32>().read() }, 0xcafe_babe);
+    release_physical_backing(hold);
+
+    assert_eq!(unsafe { map(a, 1, ptr::null()) }, a);
+    assert_eq!(unsafe { map(b, 1, ptr::null()) }, b);
+    assert_eq!(unsafe { free(1, &token) }, 1);
+    assert_ne!(unsafe { VirtualFree(a, 0, MEM_RELEASE) }, 0);
+    assert_ne!(unsafe { VirtualFree(b, 0, MEM_RELEASE) }, 0);
 }

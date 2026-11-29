@@ -392,6 +392,7 @@ impl Pool {
     fn map_cpu_page(&mut self, at: usize, token: u64) -> Result<bool, u32> {
         match self.pages[&token].backing {
             PageBacking::SharedSection => self.map_shared_page(at, token),
+            PageBacking::Unbacked if sections_only() => self.map_shared_page(at, token),
             _ => self.map_private_page(at, token, false),
         }
     }
@@ -403,8 +404,13 @@ impl Pool {
         self.mappings
             .try_reserve(tokens.len())
             .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
-        if self.map_private_contiguous(address, tokens, false)? { return Ok(()); }
-        if tokens.iter().all(|t| matches!(self.pages[t].backing, PageBacking::SharedSection))
+        let sections = sections_only();
+        if !sections && self.map_private_contiguous(address, tokens, false)? { return Ok(()); }
+        if tokens.iter().all(|t| match self.pages[t].backing {
+            PageBacking::SharedSection => true,
+            PageBacking::Unbacked => sections,
+            _ => false,
+        })
             && self.map_contiguous(address, tokens)?
         {
             return Ok(());
@@ -956,4 +962,37 @@ pub unsafe extern "system" fn map_scatter(
         }
     }
     1
+}
+
+/// Whether newly mapped physical pages are backed by their shared section.
+///
+/// Every mapping of a physical page is the same memory, and a title reads
+/// and writes through whichever mapping it likes. With section backing a
+/// second mapping needs no promotion, so a host import's hold can never
+/// leave it inaccessible (#456). `TUXBOX_XMEM_PRIVATE_VIEWS=1` restores
+/// private backing with lazy promotion of second mappings.
+pub(super) fn sections_only() -> bool {
+    match SECTIONS.load(Ordering::Relaxed) {
+        SECTIONS_ON => true,
+        SECTIONS_OFF => false,
+        _ => {
+            let private = std::env::var_os("TUXBOX_XMEM_PRIVATE_VIEWS").is_some_and(|v| v != "0");
+            SECTIONS.store(if private { SECTIONS_OFF } else { SECTIONS_ON }, Ordering::Relaxed);
+            !private
+        }
+    }
+}
+
+const SECTIONS_ON: u8 = 1;
+const SECTIONS_OFF: u8 = 2;
+static SECTIONS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Tests choose the backing mode they check and hold this guard for as long
+/// as they map pages, since the mode is process-wide.
+#[cfg(test)]
+pub(crate) fn backing_mode(sections: bool) -> std::sync::MutexGuard<'static, ()> {
+    static MODE: Mutex<()> = Mutex::new(());
+    let guard = MODE.lock().unwrap_or_else(|e| e.into_inner());
+    SECTIONS.store(if sections { SECTIONS_ON } else { SECTIONS_OFF }, Ordering::Relaxed);
+    guard
 }
