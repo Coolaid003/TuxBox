@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from build import Toolchain
+from build import Toolchain, gameinput_includes
 from project_tuxbox.host import Host
 from project_tuxbox.inspect import digest
 
@@ -63,7 +63,7 @@ def main():
         directory = Path(tmp)
         exe = directory / "controller_guest.exe"
         shutil.copy2(args.provider, directory / "GameInput.dll")
-        obj = tools.compile(source, directory, "/W4", "/WX")
+        obj = tools.compile(source, directory, "/W4", "/WX", includes=gameinput_includes())
         tools.link(exe, obj, "user32.lib", "xinput.lib", "kernel32.lib", "/subsystem:windows", "/entry:wmainCRTStartup")
         report = directory / "states.txt"
         script = '''

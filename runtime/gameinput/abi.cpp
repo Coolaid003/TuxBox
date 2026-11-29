@@ -1,8 +1,5 @@
-// Use the SDK's complete vtables to retain the exact v0 signature of every slot.
-#define CINTERFACE
-#define NOMINMAX
-#include <windows.h>
-#include <GameInput.h>
+// Fill the v0 tables the declaration in console_abi.h pins, slot for slot.
+#include <console_abi.h>
 #include <array>
 #include <type_traits>
 
@@ -30,15 +27,12 @@ bool gi_mouse(IGameInputReading*, GameInputMouseState*);
 bool gi_pad(IGameInputReading*, GameInputGamepadState*);
 }
 
-static_assert(sizeof(GameInputMouseState) == 40 && sizeof(GameInputKeyState) == 12 &&
-              sizeof(GameInputGamepadState) == 28);
-
 namespace {
 template<class T> HRESULT query(T* self, REFIID iid, void** out) { return gi_query(self, iid, out); }
 template<class T> ULONG add(T* self) { return gi_add(self); }
 template<class T> ULONG release(T* self) { return gi_release(self); }
 
-// An unsupported SDK operation returns the correct type and clears interface outputs.
+// An operation the provider does not serve returns the declared type and clears interface outputs.
 template<class T> void clear_interface(T) {}
 template<class T> void clear_interface(T** out) { if (out) *out = nullptr; }
 template<class Signature> struct Unavailable;
@@ -117,7 +111,7 @@ constexpr IGameInputVtbl input_table() {
     UNAVAILABLE(t, GetTemporalReading);
     UNAVAILABLE(t, RegisterReadingCallback);
     t.RegisterDeviceCallback = gi_register_device;
-    UNAVAILABLE(t, RegisterSystemButtonCallback);
+    UNAVAILABLE(t, RegisterGuideButtonCallback);
     UNAVAILABLE(t, RegisterKeyboardLayoutCallback);
     t.StopCallback = gi_stop;
     t.UnregisterCallback = gi_unregister;

@@ -11,6 +11,8 @@ Use an x86-64 PC with Python 3.10 or newer, Rust 1.95 or newer with Cargo, and t
 - **Nix** users can run `nix develop` (or `direnv allow`) for a shell with these Linux tools. The Windows SDK still needs `cargo xwin cache xwin --xwin-arch x86_64` once. The shell also provides GE-Proton11-14 and sets `PROTONPATH` to it, so the launcher uses it without a Steam install; pass `--proton "$PROTONPATH"` to `tuxbox.py check` for the GPU checks. On NixOS, prefix the GPU checks with `tuxbox-fhs` (`tuxbox-fhs python tuxbox.py check ...`), which supplies the system libraries that Proton's Wine expects.
 - **Windows** needs Visual Studio Build Tools with the C++ tools and Windows SDK. Run the commands in an **x64 Native Tools Command Prompt**.
 
+`build.py lanes` also builds the GameInput provider from [`console_abi.h`](../../runtime/gameinput/console_abi.h), so the Lanes package and every other target come from this repository alone.
+
 ## Build and play
 
 Run these commands from the project folder.

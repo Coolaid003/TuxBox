@@ -1,4 +1,4 @@
-#include <GameInput.h>
+#include <console_abi.h>
 #include <cstdio>
 #include <stdexcept>
 #include <windows.h>

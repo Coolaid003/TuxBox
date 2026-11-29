@@ -27,6 +27,8 @@ rustup target add x86_64-pc-windows-msvc
 
 Building Lanes or a provider needs the desktop compiler and Proton setup in the [Lanes build requirements](examples/lanes/README.md#build-requirements).
 
+The GameInput provider is compiled against [`runtime/gameinput/console_abi.h`](runtime/gameinput/console_abi.h), which declares the record and the interface tables TuxBox serves. Every size and offset is pinned by a `static_assert`, so nothing outside this repository is needed for the build and the layout cannot drift silently.
+
 ## Test what your change touches
 
 A change is merged when the checks relevant to it pass. You don't have to run suites your change can't affect. Every change that touches code runs the [code checks](#code-checks):

@@ -25,6 +25,23 @@ def xwin_root():
     return Path(os.environ.get("XWIN_SDK_ROOT", cache / "cargo-xwin/xwin")).expanduser().resolve()
 
 
+def gameinput_includes():
+    """The declaration the provider and its guests compile against.
+
+    The v0 record and tables are published by this repository, so a checkout builds the provider
+    without any header from outside the tree.
+    """
+    return (ROOT / "runtime/gameinput",)
+
+
+def gameinput_import_library(tools):
+    """The import library a guest links against; it needs only the .def, not the declaration."""
+    src, out = ROOT / "runtime/gameinput", OUTPUT / "gameinput"
+    out.mkdir(parents=True, exist_ok=True)
+    subprocess.run([tools.linker, "/lib", "/nologo", "/machine:x64", f"/def:{src / 'guest-imports.def'}",
+                    "/out:guest-gameinput.lib"], cwd=out, check=True)
+
+
 def require_tool(name):
     executable = shutil.which(str(name))
     if executable is None:
@@ -53,12 +70,18 @@ class Toolchain:
             self.libraries = [f"/libpath:{sdk / part}" for part in
                               ("crt/lib/x86_64", "sdk/lib/ucrt/x86_64", "sdk/lib/um/x86_64")]
 
-    def compile(self, source, directory, *extra):
+    def include_flags(self, path):
+        return ["-imsvc", str(path)] if self.compiler[0] != "cl" else [f"/I{path}"]
+
+    def compile(self, source, directory, *extra, includes=()):
         language = ["/std:c11"] if source.suffix == ".c" else ["/std:c++17", "/EHsc"]
         obj = source.stem + ".obj"
         directory.mkdir(parents=True, exist_ok=True)
+        # `includes` come before the toolchain's own directories so a target can pin the header
+        # that defines its ABI.
+        before = [flag for path in includes for flag in self.include_flags(path)]
         subprocess.run([require_tool(self.compiler[0]), *self.compiler[1:], "/nologo", "/c", "/O2", "/MT", "/Brepro", "/utf-8",
-                        *language, *self.includes, *extra, *(["-Wno-cast-function-type"] if self.compiler[0] == "clang-cl" else []), f"/Fo{obj}", str(source)],
+                        *language, *before, *self.includes, *extra, *(["-Wno-cast-function-type"] if self.compiler[0] == "clang-cl" else []), f"/Fo{obj}", str(source)],
                        cwd=directory, check=True)
         return obj
 
@@ -161,8 +184,8 @@ def d3d12_exports(src, out, reference):
         if reference is not None:
             slot = ordinals.get(name)
             if slot is None:
-                # The frame ABI guest imports the device IID. Additional SDK IDs
-                # vary with the GDK build. D3D12ZeroMemoryX is Series-specific.
+                # The frame ABI guest imports the device IID. Additional interface IDs
+                # vary between supplied DLLs. D3D12ZeroMemoryX is Series-specific.
                 if (flags == ["DATA"] and name != "IID_ID3D12Device") or name in {
                         "D3D12ZeroMemoryX", "GetFrameBufferPreserveMemorySizeBytes", "D3D12ConfigureVirtualMemoryX"}:
                     continue
@@ -335,13 +358,13 @@ def build_target(tools, target, dxc, d3d12_reference=None):
                    "dxgi.lib", "kernel32.lib")
     elif target == "gameinput":
         src, out = ROOT / "runtime/gameinput", OUTPUT / "gameinput"
+        includes = gameinput_includes()
         archive = tools.rust_library("tuxbox-gameinput")
-        abi = tools.compile(src / "abi.cpp", out, "/W4", "/WX")
+        abi = tools.compile(src / "abi.cpp", out, "/W4", "/WX", includes=includes)
         tools.link(out / "GameInput.dll", abi, archive, "user32.lib", "xinput.lib", *RUST_STD_LIBS,
                    exports=src / "GameInput.def")
-        subprocess.run([tools.linker, "/lib", "/nologo", "/machine:x64", f"/def:{src / 'guest-imports.def'}",
-                        "/out:guest-gameinput.lib"], cwd=out, check=True)
-        guest = tools.compile(src / "guest.cpp", out, "/W4", "/WX")
+        gameinput_import_library(tools)
+        guest = tools.compile(src / "guest.cpp", out, "/W4", "/WX", includes=includes)
         tools.link(out / "gameinput-control.exe", guest, "guest-gameinput.lib", "user32.lib", "kernel32.lib")
     elif target == "lanes":
         src = ROOT / "examples/lanes"
@@ -359,7 +382,7 @@ def build_target(tools, target, dxc, d3d12_reference=None):
         course = tools.compile(src / "course.cpp", objects, f"/I{objects}")
         screen = tools.compile(src / "screen.cpp", objects)
         panel = tools.compile(src / "panel.cpp", objects)
-        controls = tools.compile(src / "input.cpp", objects)
+        controls = tools.compile(src / "input.cpp", objects, includes=gameinput_includes())
         game = tools.compile(src / "game.cpp", objects)
         subprocess.run([sys.executable, str(src / "shader_fixture.py"), "xbox_shader.h"], cwd=objects, check=True)
         subprocess.run([sys.executable, str(src / "raster_fixture.py"), "raster_shader.h"], cwd=objects, check=True)
@@ -368,6 +391,8 @@ def build_target(tools, target, dxc, d3d12_reference=None):
         selftest = tools.compile(src / "selftest.cpp", objects, f"/I{objects}")
         xmem, d3d, gameinput = OUTPUT / "xmem-smoke", OUTPUT / "d3d12-smoke", OUTPUT / "gameinput"
         xg = OUTPUT / "xg-provider"
+        # The import library needs only the .def, so Lanes links without the provider sources.
+        gameinput_import_library(tools)
         tools.link(objects / "lanes.exe", course, screen, panel, controls, game, selftest, xmem / "xmem.lib",
                    d3d / "d3d12_xs.lib", xg / "xg_xs.lib",
                    gameinput / "guest-gameinput.lib", "onecore_apiset.lib", "/nodefaultlib:kernel32.lib")

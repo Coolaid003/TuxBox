@@ -133,6 +133,8 @@ All are off by default. Capture variables write the game's data to disk, so don'
 
 `TUXBOX_XSHADER` selects the shader compiler for launcher preparation and `DXC` selects the DirectX Shader Compiler. A launch never builds the translator: it uses this binary when set, otherwise the one the build produced, and refuses with a message when there is none. `python build.py all` compiles it from the sources. `TUXBOX_XSHADER_COVERAGE` names a file to which the compiler appends the instructions of every program it emits; the [shader harness](SHADER_HARNESS.md) sets it for its GPU checks. `TUXBOX_BLESS_PROFILES`, `TUXBOX_ORACLE_*`, `TUXBOX_TEST_*` and the probe and replay variables in `tools/` belong to individual checks. `TUXBOX_PROVIDER`, `TUXBOX_SHADER_SESSION` and `TUXBOX_WINE_*` are internal; don't set them.
 
+No variable selects the GameInput declaration. The provider and its guests compile against [`runtime/gameinput/console_abi.h`](../runtime/gameinput/console_abi.h), which this repository publishes.
+
 
 Cold shader requests that translate to identical HLSL and the same target
 profile share a single DXC compilation across launcher processes using the
