@@ -381,7 +381,7 @@ unsafe fn create_pipeline_x_inner(
     // A split dispatch runs the program on its pipeline root with the group
     // base appended. A ray-query program's scene root is not extended.
     let mut group_base = translation.as_ref().filter(|_| scene_root.is_none()).map(|_| {
-        let root = reflected.as_ref().map(|t| t.layout.clone()).or(sampler_layout)
+        let root = reflected.as_ref().map(|t| t.layout.clone()).or(sampler_layout.clone())
             .or_else(|| root.map(|r| r.state.clone()))
             .unwrap_or_else(|| RootSource::new(bytes));
         let waves = super::host_profile::wave_range(this);
@@ -390,6 +390,15 @@ unsafe fn create_pipeline_x_inner(
     let source = super::shader_cache::source_digest(bytes);
     let label = compute_compile_label(source.as_deref(), translation.as_ref().map(|t| t.request.as_str()), code.len());
     let original_label = compute_compile_label(source.as_deref(), None, bytes.len());
+    // The root this pipeline is created with, which is the one its shader was
+    // translated against. Recording the title's root instead described a shader
+    // the driver then could not bind: `dxil-spirv: Failed to remap`.
+    let pipeline_root: Option<&[u8]> = scene_root
+        .as_ref()
+        .map(|root| &root.serialized[..])
+        .or_else(|| reflected.as_ref().map(|table| table.layout.serialized()))
+        .or_else(|| sampler_layout.as_ref().map(|layout| layout.serialized()))
+        .or_else(|| root.map(|program| program.state.serialized()));
     let mut host = D3D12_COMPUTE_PIPELINE_STATE_DESC {
         pRootSignature: ManuallyDrop::new(
             scene_root
@@ -461,7 +470,7 @@ unsafe fn create_pipeline_x_inner(
         super::pso_record::capture_compute_guest(
             bytes,
             code,
-            root.map(|program| program.state.serialized()),
+            pipeline_root,
             translation.as_ref().map(|t| t.request.as_str()),
             desc.NodeMask,
             desc.Flags.0,

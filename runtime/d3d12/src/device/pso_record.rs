@@ -355,9 +355,14 @@ pub(super) fn note_root_signature(bytes: &[u8]) {
 }
 
 /// Record one compute pipeline as the title asked for it: its own bytecode and
-/// the root signature the title supplied. Neither changes when the translator
+/// the root the pipeline is created with. Neither changes when the translator
 /// does, so a replay compiled by a later build still matches the cache a launch
 /// looks up. Preparation translates these with whatever translator is current.
+///
+/// `root` is the root the device is given, not the one the title supplied: a
+/// reflected table layout, a private scene root or a sampler root declares the
+/// slots the translated program binds, and a record holding the title's root
+/// instead describes a program the driver cannot bind ("Failed to remap").
 pub(super) fn capture_compute_guest(
     guest: &[u8],
     translated: &[u8],
