@@ -41,7 +41,7 @@ enum SceneLocation {
 }
 
 impl SceneLocation {
-    unsafe fn resolve(self, owner: &IUnknown) -> Result<(ID3D12Resource, u64)> {
+    unsafe fn resolve(self, owner: &IUnknown) -> Result<crate::device::blas::SceneView> {
         unsafe {
             match self {
                 Self::Table(cpu) => crate::device::blas::inline_scene(owner, cpu),
@@ -53,7 +53,7 @@ impl SceneLocation {
 
 #[derive(PartialEq)]
 pub(super) struct SceneCheck {
-    locations: Vec<SceneLocation>,
+    locations: Vec<(SceneLocation, crate::device::blas::SceneView)>,
     /// One native scene per private scene register, in register order.
     pub(super) scenes: Vec<(ID3D12Resource, u64)>,
     pub(super) geometry: Option<[(ID3D12Resource, u64); 2]>,
@@ -61,13 +61,15 @@ pub(super) struct SceneCheck {
 
 impl SceneCheck {
     pub(super) fn recheck_on_submit(&self) -> bool {
-        self.locations.iter().any(|l| matches!(l, SceneLocation::Table(_))) || self.geometry.is_some()
+        !self.locations.is_empty() || self.geometry.is_some()
     }
 
     pub(super) fn validate(&self, list: &super::List) -> Result<()> {
         let owner = list.parent.as_ref().ok_or(E_INVALIDARG)?;
-        for (location, scene) in self.locations.iter().zip(&self.scenes) {
-            if unsafe { location.resolve(owner)? } != *scene {
+        for ((location, recorded), scene) in self.locations.iter().zip(&self.scenes) {
+            if unsafe { location.resolve(owner)? } != *recorded
+                || unsafe { recorded.submitted_address(owner)? } != scene.1
+            {
                 return Err(E_INVALIDARG.into());
             }
         }
@@ -510,8 +512,9 @@ impl Bindings {
                     SceneLocation::Address(*address)
                 }
             };
-            scenes.push(unsafe { location.resolve(owner)? });
-            locations.push(location);
+            let view = unsafe { location.resolve(owner)? };
+            scenes.push(unsafe { view.resolve(owner)? });
+            locations.push((location, view));
         }
         let geometry = match (scene.program.triangle_geometry, scenes.as_slice()) {
             (false, _) => None,

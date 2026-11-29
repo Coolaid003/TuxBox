@@ -62,8 +62,9 @@ impl Fixture {
 
     fn capture(&self) -> SceneCheck {
         let location = SceneLocation::Address(self.address());
-        let scene = unsafe { location.resolve(&self.owner) }.unwrap();
-        SceneCheck { locations: vec![location], scenes: vec![scene], geometry: None }
+        let view = unsafe { location.resolve(&self.owner) }.unwrap();
+        let scene = unsafe { view.resolve(&self.owner) }.unwrap();
+        SceneCheck { locations: vec![(location, view)], scenes: vec![scene], geometry: None }
     }
 }
 
