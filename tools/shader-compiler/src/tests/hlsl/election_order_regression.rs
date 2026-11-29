@@ -87,3 +87,69 @@ fn lane_spill_padding_is_not_a_use_of_the_elected_lane() {
     assert!(verify_lane_election(&mut program(Opnd::Sgpr(0), Opnd::ConstInt(0)), 1, false).is_err());
     assert!(verify_lane_election(&mut program(Opnd::Sgpr(2), Opnd::Sgpr(0)), 1, false).is_err());
 }
+
+fn decoded(words: &[u32]) -> Vec<Insn> {
+    crate::rdna2::disassemble(&words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>())
+}
+
+#[test]
+fn one_word_neighbours_of_the_elected_lane_are_not_uses() {
+    let program = |neighbour: u32| decoded(&[
+        0xd765_0001, 0x0001_00c1, // v_mbcnt_lo_u32_b32 v1, -1, 0
+        0xd766_0001, 0x0002_02c1, // v_mbcnt_hi_u32_b32 v1, -1, v1
+        0xbe84_147e,              // s_ff1_i32_b64 s4, exec
+        neighbour,
+        0xd766_0002, 0x0002_0403, // v_mbcnt_hi_u32_b32 v2, s3, v2
+        0x7d24_0204,              // v_cmpx_eq_i32 s4, v1
+        0xbf81_0000,              // s_endpgm
+    ]);
+    // `s_cselect_b32 s3` and the 32-bit mask s3 leave the elected lane in s4 alone.
+    let mut ops = program(0x8503_8081);
+    assert_eq!(ops[3].mnemonic, "s_cselect_b32");
+    assert!(verify_lane_election(&mut ops, 2, false).is_ok());
+    // `s_cselect_b64 s[3:4]` writes it.
+    let mut ops = program(0x8583_8081);
+    assert_eq!(ops[3].mnemonic, "s_cselect_b64");
+    assert!(verify_lane_election(&mut ops, 2, false).is_err());
+    // Carry-out s2 is the pair s[2:3]. The elected lane in s4 is not in it.
+    // llvm-mc: v_add_co_u32 v5, s2, v1, v2 -> 0xd70f0205, 0x02020501.
+    let mut ops = decoded(&[
+        0xd765_0001, 0x0001_00c1, 0xd766_0001, 0x0002_02c1, 0xbe84_147e,
+        0xd70f_0205, 0x0202_0501,
+        0x7d24_0204, 0xbf81_0000,
+    ]);
+    assert_eq!(ops[3].mnemonic, "v_add_co_u32");
+    assert!(verify_lane_election(&mut ops, 2, false).is_ok());
+    // Carry-out s3 is the pair s[3:4], which includes the elected lane.
+    // The SDST field is bits 14:8; LLVM rejects an odd `s[3:4]` operand.
+    let mut ops = decoded(&[
+        0xd765_0001, 0x0001_00c1, 0xd766_0001, 0x0002_02c1, 0xbe84_147e,
+        0xd70f_0305, 0x0202_0501,
+        0x7d24_0204, 0xbf81_0000,
+    ]);
+    assert_eq!(ops[3].mnemonic, "v_add_co_u32");
+    assert!(verify_lane_election(&mut ops, 2, false).is_err());
+}
+
+#[test]
+fn counted_compare_mask_is_found_past_the_election_cmpx() {
+    let mut ops = decoded(&[
+        0xd765_0001, 0x0001_00c1, // v_mbcnt_lo_u32_b32 v1, -1, 0
+        0xd766_0001, 0x0002_02c1, // v_mbcnt_hi_u32_b32 v1, -1, v1
+        0x7d8a_0680,              // v_cmp_ne_u32 vcc, 0, v3
+        0xbe80_147e,              // s_ff1_i32_b64 s0, exec
+        0x7d24_0200,              // v_cmpx_eq_i32 s0, v1 (writes EXEC only)
+        0xbe84_106a,              // s_bcnt1_i32_b64 s4, vcc
+        0x7e00_0204,              // v_mov_b32 v0, s4
+        0xbf81_0000,              // s_endpgm
+    ]);
+    assert_eq!(ops[4].mnemonic, "v_cmpx_eq_i32");
+    assert!(verify_lane_election(&mut ops, 3, false).is_ok());
+    assert_eq!(ops[5].mnemonic, COUNT_LANES);
+    // Without a compare before the election, VCC holds no counted predicate.
+    let mut ops = decoded(&[
+        0xd765_0001, 0x0001_00c1, 0xd766_0001, 0x0002_02c1,
+        0xbe80_147e, 0x7d24_0200, 0xbe84_106a, 0x7e00_0204, 0xbf81_0000,
+    ]);
+    assert!(verify_lane_election(&mut ops, 2, false).is_err());
+}
