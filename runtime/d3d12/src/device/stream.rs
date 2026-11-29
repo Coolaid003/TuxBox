@@ -118,6 +118,10 @@ pub(super) unsafe fn create(
     let mut fields = [None; 8];
     let mut root_record = None;
     let mut guest_root = None;
+    // Where a replay has to put the addresses this stream holds.
+    let mut graphics_root = None;
+    let mut graphics_layout = None;
+    let mut graphics_output = None;
     let mut node_mask = 0;
     let mut seen = 0u32;
     let mut at = 0;
@@ -137,6 +141,7 @@ pub(super) unsafe fn create(
                 let root =
                     unsafe { compute::root_proxy(handle.read(), identity(device).as_raw()) }?;
                 root_record = Some(handle);
+                graphics_root = root.map(|p| (p.state.serialized(), at + offset));
                 guest_root = root.map(|p| &p.state);
                 // The guest keeps its root (and therefore this native interface)
                 // alive until CreatePipelineState returns.
@@ -189,8 +194,9 @@ pub(super) unsafe fn create(
                 unsafe { format.write(super::format::host_format(format.read())) };
             }
             7 => {
-                stream_output =
-                    unsafe { (*payload.cast::<D3D12_STREAM_OUTPUT_DESC>()).NumEntries != 0 }
+                let output = payload.cast::<D3D12_STREAM_OUTPUT_DESC>();
+                stream_output = unsafe { (*output).NumEntries != 0 };
+                graphics_output = Some((output.cast_const(), at + offset));
             }
             8 => blend = payload.cast(),
             14 if unsafe { payload.cast::<i32>().read() } == rectangle::PIPELINE_TYPE => {
@@ -209,6 +215,7 @@ pub(super) unsafe fn create(
             }
             17 => samples = unsafe { (*payload.cast::<DXGI_SAMPLE_DESC>()).Count },
             18 => node_mask = unsafe { payload.cast::<u32>().read() },
+            12 => graphics_layout = Some((payload.cast::<D3D12_INPUT_LAYOUT_DESC>().cast_const(), at + offset)),
             // Cached native Xbox PSOs are hints, specific to the console driver.
             19 => unsafe {
                 payload
@@ -441,6 +448,33 @@ pub(super) unsafe fn create(
             for (i, source) in [vertex, pixel].into_iter().enumerate() {
                 rooted[i] = shader_cache::raster_with_root(source, root.payload());
             }
+            // Which code each raster stage of this pipeline was built from: a
+            // variant grafted onto the pipeline root, or the stage's own code.
+            // A "Failed to remap" from dxil-spirv means the code in use names a
+            // resource the root does not carry, so say which code that was.
+            if crate::diagnostics::logging() {
+                let digests = [(vertex, rooted[0].as_deref()), (pixel, rooted[1].as_deref())]
+                    .map(|(own, grafted)| {
+                        let code = grafted.unwrap_or(own);
+                        let digest = shader_cache::source_digest(code).unwrap_or_default();
+                        let tag = if grafted.is_some() { "(rooted)" } else { "(own)" };
+                        format!("{}{tag}", &digest[..12.min(digest.len())])
+                    });
+                let root_digest = shader_cache::source_digest(root.payload()).unwrap_or_default();
+                let key = format!(
+                    "VS {} PS {} root={}",
+                    digests[0],
+                    digests[1],
+                    &root_digest[..12.min(root_digest.len())]
+                );
+                static REPORTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+                let mut seen = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
+                if seen.len() < 32 && !seen.contains(&key) {
+                    seen.push(key.clone());
+                    drop(seen);
+                    crate::diagnostics::log(&format!("raster root pairing: {key}"));
+                }
+            }
         }
     }
     for (i, variant) in rooted.iter().enumerate() {
@@ -561,6 +595,20 @@ pub(super) unsafe fn create(
     };
     let label = stream_label(&original);
     pipeline.trace_name = crate::diagnostics::gpu_trace::name(&label);
+    if fields[5].is_none() && super::fallback::skipping() {
+        let sources: Vec<String> = original
+            .iter()
+            .flatten()
+            .filter_map(|(code, _)| shader_cache::source_digest(code))
+            .collect();
+        if let Some(source) = super::fallback::skipped_stage(&sources) {
+            pipeline.skip_draws = true;
+            crate::diagnostics::log(&format!(
+                "{label}: draws left out, {} named in TUXBOX_SKIP_SHADERS",
+                &source[..8.min(source.len())]
+            ));
+        }
+    }
     // A large translated compute program can compile for longer than any load
     // will wait. It runs on a detached, queued compile with a deadline; past
     // that the title gets the stand-in, as on the direct compute path.
@@ -600,8 +648,28 @@ pub(super) unsafe fn create(
             }
         }
     } else {
+        // When concurrent threads submit PSO variants sharing a large stage,
+        // serialize on that stage's digest so the first compile warms the
+        // driver's cache before peers enter CreatePipelineState.
+        let stage_lock = largest_heavy_stage_lock(&stages);
+        let _stage_guard = stage_lock.as_ref().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
         // SAFETY: the stream storage, translated shaders, and guest-owned inputs
         // all stay alive throughout this synchronous call on the desktop Device2.
+        // The title's bytecode per stage, where the runtime kept it: a stage
+        // this pass generated (a mesh program, the screen-rectangle geometry)
+        // has none, and keeps the bytes the stream now holds.
+        let guest = original.map(|stage| stage.map(|(code, _)| code));
+        // Mesh and amplification stages hold the program this runtime generated,
+        // not the title's, so a record keeps those bytes as they are.
+        let guest = [guest[0], guest[1], guest[2], guest[3], guest[4], guest[5], None, None];
+        let rooted = [rooted[0].is_some(), rooted[1].is_some()];
+        super::pso_record::capture(&native_desc, &fields, super::pso_record::Graphics {
+            root: graphics_root,
+            layout: graphics_layout,
+            stream_output: graphics_output,
+            guest,
+            rooted,
+        });
         crate::big_stack::run_logged(&label, || unsafe { host.CreatePipelineState(&native_desc) })
     };
     let Err(error) = &initial else {
@@ -824,6 +892,7 @@ pub(super) unsafe extern "system" fn create_pipeline(
     iid: *const GUID,
     out: Out,
 ) -> HRESULT {
+    let started = std::time::Instant::now();
     // The progress panel counts one pipeline per call from the title.
     let building = crate::progress::building();
     crate::failures::begin();
@@ -831,7 +900,7 @@ pub(super) unsafe extern "system" fn create_pipeline(
     let status = unsafe { create_pipeline_inner(device, desc, iid, out) };
     building.finish(status.is_ok());
     // SAFETY: the guest shaders noted above stay readable for this whole call.
-    unsafe { super::record_pipeline("slot86", status) };
+    unsafe { super::record_pipeline("slot86", status, started) };
     status
 }
 
@@ -921,3 +990,48 @@ fn raster_root_diagnostic(payload: &[u8], reason: &str) {
         crate::diagnostics::log_once(&std::sync::Once::new(), || line);
     }
 }
+
+const HEAVY_STAGE_BYTES: usize = 128 * 1024;
+
+struct HeavyStageLocks {
+    map: std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<std::sync::Mutex<()>>>>,
+    prune_at: usize,
+}
+
+impl HeavyStageLocks {
+    fn new(prune_at: usize) -> Self {
+        Self {
+            map: std::sync::Mutex::new(std::collections::HashMap::new()),
+            prune_at,
+        }
+    }
+
+    fn lock_for_digest(&self, digest: String) -> std::sync::Arc<std::sync::Mutex<()>> {
+        use std::sync::{Arc, Mutex, Weak};
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = map.get(&digest).and_then(Weak::upgrade) {
+            return existing;
+        }
+        if map.len() >= self.prune_at {
+            map.retain(|_, entry| entry.strong_count() > 0);
+        }
+        let lock = Arc::new(Mutex::new(()));
+        map.insert(digest, Arc::downgrade(&lock));
+        lock
+    }
+}
+
+fn largest_heavy_stage_lock(stages: &[Vec<u8>]) -> Option<std::sync::Arc<std::sync::Mutex<()>>> {
+    static LOCKS: std::sync::LazyLock<HeavyStageLocks> =
+        std::sync::LazyLock::new(|| HeavyStageLocks::new(1024));
+    let largest = stages
+        .iter()
+        .filter(|code| code.len() >= HEAVY_STAGE_BYTES)
+        .max_by_key(|code| code.len())?;
+    let digest = shader_cache::sha256(largest)?;
+    Some(LOCKS.lock_for_digest(digest))
+}
+
+#[cfg(test)]
+#[path = "../tests/device/stream_locks.rs"]
+mod stage_lock_tests;

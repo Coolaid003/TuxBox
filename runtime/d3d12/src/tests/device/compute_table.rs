@@ -26,6 +26,21 @@ fn root(flags: u32, kinds: &[u32]) -> RootSig {
 }
 
 #[test]
+fn ordinary_single_table_raster_constants_take_the_corroborated_path() {
+    assert!(corroborated_raster_root(&root(1, &[TABLE, CONSTANTS])));
+    assert!(corroborated_raster_root(&root(0, &[TABLE, CONSTANTS, CONSTANTS])));
+    // Bare-table roots keep the existing path that can read their reflection
+    // without user-data records. Heap-indexed roots keep scalar-index recovery.
+    assert!(!corroborated_raster_root(&root(0, &[TABLE])));
+    assert!(!corroborated_raster_root(&root(0x400, &[TABLE, CONSTANTS])));
+    assert!(!corroborated_raster_root(&root(0x800, &[TABLE, CONSTANTS])));
+    assert!(!corroborated_raster_root(&root(0, &[TABLE, ROOT_SRV])));
+    assert!(!corroborated_raster_root(&root(0, &[TABLE, CONSTANTS, TABLE])));
+    // Existing multi-table roots retain descriptor and constant tails.
+    assert!(corroborated_raster_root(&root(0, &[TABLE, TABLE, ROOT_SRV, CONSTANTS])));
+}
+
+#[test]
 fn bindless_compute_roots_have_no_tables_and_index_the_heap() {
     assert!(bindless_compute_root(&root(0x400, &[CONSTANTS])));
     assert!(bindless_compute_root(&root(0x400, &[CONSTANTS, ROOT_SRV])));

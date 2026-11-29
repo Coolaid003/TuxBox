@@ -190,10 +190,15 @@ pub(super) fn note(address: u64, bytes: u64) {
     }
 }
 
+/// Cell bit: a page of the range cannot be tracked, with no write or state
+/// change since the last `rearm`.
+const CELL_UNTRACKED: u32 = 2;
+
 /// XMem's watch on one texture's guest range.
 pub(super) struct Watch {
     id: u64,
     cell: *const AtomicU32,
+    last_reason: AtomicU32,
     unwatch: Unwatch,
     rearm: Rearm,
 }
@@ -221,6 +226,7 @@ pub(super) const HELD: u32 = 3;
 pub(super) const UNBACKED: u32 = 5;
 /// Tracked for CPU writes, with a page under a host import.
 pub(super) const HELD_WATCHED: u32 = 6;
+const CELL_UNMONITORED: u32 = 8;
 
 impl Watch {
     pub(super) fn new(address: u64, bytes: u64) -> Option<Self> {
@@ -228,7 +234,13 @@ impl Watch {
         let mut cell = core::ptr::null();
         // SAFETY: `cell` is a writable output.
         let id = unsafe { (exports.watch)(address, bytes, &mut cell) };
-        (id != 0 && !cell.is_null()).then_some(Self { id, cell, unwatch: exports.unwatch, rearm: exports.rearm })
+        (id != 0 && !cell.is_null()).then_some(Self {
+            id,
+            cell,
+            last_reason: AtomicU32::new(0),
+            unwatch: exports.unwatch,
+            rearm: exports.rearm,
+        })
     }
 
     pub(super) fn state(&self) -> State {
@@ -240,11 +252,33 @@ impl Watch {
         }
     }
 
+    /// Whether every page in this watch is monitored by XMem (clean, held, or
+    /// `SharedSection` / `empty_aperture_page`) with no `WRITTEN` or
+    /// `UNMONITORED` flag, so cached `BackingRun`s stay valid while `WRITTEN`
+    /// remains unset.
+    pub(super) fn mapping_cacheable(&self) -> bool {
+        // SAFETY: the cell lives until this watch is dropped.
+        matches!(unsafe { &*self.cell }.load(Ordering::Acquire), 0 | 2 | 4)
+    }
+
     /// Clears the written mark. Zero when the range is tracked, or why not.
     /// The caller reads the bytes after this, never before.
+    ///
+    /// When the range is already `UNTRACKED` without `WRITTEN` for an
+    /// XMem-managed reason (`HELD`, `SECTION`, or `UNBACKED`), any state change
+    /// that could make it watchable sets `WRITTEN`, so a redundant XMem `rearm`
+    /// call can be skipped.
     pub(super) fn rearm(&self) -> u32 {
+        // SAFETY: the cell lives until this watch is dropped.
+        let raw = unsafe { &*self.cell }.load(Ordering::Acquire);
+        let cached = self.last_reason.load(Ordering::Acquire);
+        if (raw & !CELL_UNMONITORED) == CELL_UNTRACKED && matches!(cached, HELD | SECTION | UNBACKED) {
+            return cached;
+        }
         // SAFETY: the watch is live.
-        unsafe { (self.rearm)(self.id) }
+        let reason = unsafe { (self.rearm)(self.id) };
+        self.last_reason.store(reason, Ordering::Release);
+        reason
     }
 }
 

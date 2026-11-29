@@ -29,6 +29,9 @@ pub(crate) struct PipelineData {
     pub(crate) null_usage: Option<std::sync::Arc<crate::diagnostics::null_usage::Tag>>,
     /// The pipeline's name in the GPU fault trace (see `diagnostics::gpu_trace`).
     pub(crate) trace_name: Option<std::sync::Arc<str>>,
+    /// A graphics pipeline using a shader named in `TUXBOX_SKIP_SHADERS`:
+    /// its draws are not recorded (see `fallback::skipped_stage`).
+    pub(crate) skip_draws: bool,
     pub(crate) compute_threads: Option<[u32; 3]>,
     /// The guest root with the literal samplers the program needs and the root
     /// leaves out; set around each dispatch (see `compute_table::sampler_root`).
@@ -110,6 +113,104 @@ pub(crate) unsafe fn pipeline<'a>(
         .ok_or(E_INVALIDARG)
 }
 
+fn sanitize_static_sampler_address(mode: D3D12_TEXTURE_ADDRESS_MODE) -> D3D12_TEXTURE_ADDRESS_MODE {
+    match mode.0 {
+        1..=5 => mode,
+        6 => D3D12_TEXTURE_ADDRESS_MODE_BORDER,
+        7 | 8 => D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE,
+        _ => D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+    }
+}
+
+/// Console-only root signature flags: the memory-based ABI (0x0100_0000) and the
+/// second compute spill area (0x0200_0000). The desktop deserializer rejects
+/// both, and neither changes what the host root binds.
+const XBOX_ROOT_FLAGS: u32 = 0x0300_0000;
+
+fn needs_root_sanitization(bytes: &[u8]) -> bool {
+    let payload = tuxbox_dxbc::Dxbc::parse(bytes)
+        .ok()
+        .and_then(|dxbc| dxbc.chunk(b"RTS0").map(|c| &bytes[c.offset..c.offset + c.size]))
+        .unwrap_or(bytes);
+    let Ok(parsed) = tuxbox_dxbc::rootsig::parse_rts0(payload) else {
+        return false;
+    };
+    let bad_samplers = parsed.static_samplers.iter().any(|s| s[1] > 5 || s[2] > 5 || s[3] > 5);
+    let console_flags = parsed.flags & XBOX_ROOT_FLAGS != 0;
+    bad_samplers || console_flags
+}
+
+/// Strip Xbox-only flags and sanitize static sampler address modes on `desc`.
+/// Returns `Some(samplers)` backing the updated `pStaticSamplers` pointer when valid.
+///
+/// # Safety
+/// If `desc.Version` is `1_0` or `1_1` with `NumStaticSamplers > 0` and non-null
+/// `pStaticSamplers`, that array must be readable for `NumStaticSamplers` entries.
+unsafe fn sanitize_root_signature_desc(
+    desc: &mut D3D12_VERSIONED_ROOT_SIGNATURE_DESC,
+) -> Option<Vec<D3D12_STATIC_SAMPLER_DESC>> {
+    let mut samplers: Vec<D3D12_STATIC_SAMPLER_DESC> = Vec::new();
+    let keep = D3D12_ROOT_SIGNATURE_FLAGS(!(XBOX_ROOT_FLAGS as i32));
+    // SAFETY: caller guarantees the active union variant matches `desc.Version`
+    // and its `pStaticSamplers` array has `NumStaticSamplers` readable entries.
+    unsafe {
+        match desc.Version {
+            D3D_ROOT_SIGNATURE_VERSION_1_0 => {
+                let s = &mut desc.Anonymous.Desc_1_0;
+                if s.NumStaticSamplers != 0 && !s.pStaticSamplers.is_null() {
+                    samplers = slice::from_raw_parts(s.pStaticSamplers, s.NumStaticSamplers as usize).to_vec();
+                }
+                s.Flags = D3D12_ROOT_SIGNATURE_FLAGS(s.Flags.0 & keep.0);
+            }
+            D3D_ROOT_SIGNATURE_VERSION_1_1 => {
+                let s = &mut desc.Anonymous.Desc_1_1;
+                if s.NumStaticSamplers != 0 && !s.pStaticSamplers.is_null() {
+                    samplers = slice::from_raw_parts(s.pStaticSamplers, s.NumStaticSamplers as usize).to_vec();
+                }
+                s.Flags = D3D12_ROOT_SIGNATURE_FLAGS(s.Flags.0 & keep.0);
+            }
+            _ => return None,
+        }
+        for sampler in &mut samplers {
+            sampler.AddressU = sanitize_static_sampler_address(sampler.AddressU);
+            sampler.AddressV = sanitize_static_sampler_address(sampler.AddressV);
+            sampler.AddressW = sanitize_static_sampler_address(sampler.AddressW);
+        }
+        if !samplers.is_empty() {
+            match desc.Version {
+                D3D_ROOT_SIGNATURE_VERSION_1_0 => desc.Anonymous.Desc_1_0.pStaticSamplers = samplers.as_ptr(),
+                _ => desc.Anonymous.Desc_1_1.pStaticSamplers = samplers.as_ptr(),
+            }
+        }
+    }
+    Some(samplers)
+}
+
+fn sanitize_root_signature(bytes: &[u8]) -> Option<Vec<u8>> {
+    if !needs_root_sanitization(bytes) {
+        return None;
+    }
+    // SAFETY: `bytes` is a valid serialized root signature blob for the duration of this call,
+    // and `_samplers` outlives `D3D12SerializeVersionedRootSignature(&desc, ...)`.
+    unsafe {
+        let mut reader = None::<ID3D12VersionedRootSignatureDeserializer>;
+        D3D12CreateVersionedRootSignatureDeserializer(
+            bytes.as_ptr().cast(),
+            bytes.len(),
+            &ID3D12VersionedRootSignatureDeserializer::IID,
+            (&raw mut reader).cast(),
+        )
+        .ok()?;
+        let reader = reader?;
+        let mut desc = *reader.GetUnconvertedRootSignatureDesc();
+        let _samplers = sanitize_root_signature_desc(&mut desc)?;
+        let mut blob = None;
+        D3D12SerializeVersionedRootSignature(&desc, &mut blob, None).ok()?;
+        let blob = blob?;
+        Some(slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()).to_vec())
+    }
+}
+
 pub(super) unsafe extern "system" fn create_root_signature(
     this: &Device,
     node: u32,
@@ -127,7 +228,9 @@ pub(super) unsafe extern "system" fn create_root_signature(
         return E_INVALIDARG;
     }
     // SAFETY: serialized signature bytes are borrowed only for this call.
-    let bytes = unsafe { slice::from_raw_parts(blob, length) };
+    let raw_bytes = unsafe { slice::from_raw_parts(blob, length) };
+    let sanitized = sanitize_root_signature(raw_bytes);
+    let bytes = sanitized.as_deref().unwrap_or(raw_bytes);
     match unsafe {
         this.native
             .CreateRootSignature::<ID3D12RootSignature>(node, bytes)
@@ -170,6 +273,7 @@ pub(super) unsafe extern "system" fn create_pipeline_x(
     iid: *const GUID,
     out: Out,
 ) -> HRESULT {
+    let started = std::time::Instant::now();
     // The progress panel counts one pipeline per call from the title.
     let building = crate::progress::building();
     crate::failures::begin();
@@ -181,7 +285,7 @@ pub(super) unsafe extern "system" fn create_pipeline_x(
     let status = unsafe { create_pipeline_x_inner(this, desc, extension_count, _extensions, iid, out) };
     building.finish(status.is_ok());
     // SAFETY: the guest shaders noted above stay readable for this whole call.
-    unsafe { super::record_pipeline("slot62", status) };
+    unsafe { super::record_pipeline("slot62", status, started) };
     status
 }
 
@@ -381,7 +485,7 @@ unsafe fn create_pipeline_x_inner(
     // A split dispatch runs the program on its pipeline root with the group
     // base appended. A ray-query program's scene root is not extended.
     let mut group_base = translation.as_ref().filter(|_| scene_root.is_none()).map(|_| {
-        let root = reflected.as_ref().map(|t| t.layout.clone()).or(sampler_layout)
+        let root = reflected.as_ref().map(|t| t.layout.clone()).or(sampler_layout.clone())
             .or_else(|| root.map(|r| r.state.clone()))
             .unwrap_or_else(|| RootSource::new(bytes));
         let waves = super::host_profile::wave_range(this);
@@ -390,6 +494,15 @@ unsafe fn create_pipeline_x_inner(
     let source = super::shader_cache::source_digest(bytes);
     let label = compute_compile_label(source.as_deref(), translation.as_ref().map(|t| t.request.as_str()), code.len());
     let original_label = compute_compile_label(source.as_deref(), None, bytes.len());
+    // The root this pipeline is created with, which is the one its shader was
+    // translated against. Recording the title's root instead described a shader
+    // the driver then could not bind: `dxil-spirv: Failed to remap`.
+    let pipeline_root: Option<&[u8]> = scene_root
+        .as_ref()
+        .map(|root| &root.serialized[..])
+        .or_else(|| reflected.as_ref().map(|table| table.layout.serialized()))
+        .or_else(|| sampler_layout.as_ref().map(|layout| layout.serialized()))
+        .or_else(|| root.map(|program| program.state.serialized()));
     let mut host = D3D12_COMPUTE_PIPELINE_STATE_DESC {
         pRootSignature: ManuallyDrop::new(
             scene_root
@@ -442,7 +555,7 @@ unsafe fn create_pipeline_x_inner(
                 crate::diagnostics::log(&format!("{name} waits for one of {slots} large compile slots"));
             });
             job.compiling();
-            let result = owned_compile(device, signature, shader, node_mask, flags);
+            let result = named_compile(&name, device, signature, shader, node_mask, flags);
             if let Ok(pipeline) = &result {
                 slot.fill(pipeline.clone());
             }
@@ -454,6 +567,19 @@ unsafe fn create_pipeline_x_inner(
     // the dispatch that precedes the account-picker draws was dropped.
     // Large translated programs are the exception: the driver can take longer
     // than any load will wait, so they get the deadline and a stand-in too.
+    // Record what the title asked for, not what this translator emitted: the
+    // record then survives a translator rebuild (see pso_record). A program this
+    // translator refused has no pipeline to warm, so it is not recorded.
+    if translation.is_some() {
+        super::pso_record::capture_compute_guest(
+            bytes,
+            code,
+            pipeline_root,
+            translation.as_ref().map(|t| t.request.as_str()),
+            desc.NodeMask,
+            desc.Flags.0,
+        );
+    }
     let mut native = if translation.is_some() && !crate::compile_gate::is_large(code.len()) {
         static WAIT: std::sync::Once = std::sync::Once::new();
         crate::diagnostics::log_once(&WAIT, || {
@@ -464,8 +590,9 @@ unsafe fn create_pipeline_x_inner(
         let shader = code.to_vec();
         let node_mask = desc.NodeMask;
         let flags = desc.Flags;
+        let name = label.clone();
         crate::big_stack::run_logged(&label, move || {
-            owned_compile(device, signature, shader, node_mask, flags)
+            named_compile(&name, device, signature, shader, node_mask, flags)
         })
     } else {
         match compile(code, &label) {
@@ -548,6 +675,24 @@ pub(super) fn large_deferred(
 /// The guest descriptor can be released as soon as the caller returns. A
 /// deadline does that while the driver is still compiling, so the bytes and
 /// the root signature in that descriptor must not be the ones the driver reads.
+/// [`owned_compile`], naming a rejected pipeline on the compiling thread. The
+/// driver logs its reason (a dxil-spirv binding it cannot remap, say) on that
+/// thread just before, so the two lines can be paired.
+fn named_compile(
+    label: &str,
+    device: ID3D12Device,
+    root: Option<ID3D12RootSignature>,
+    shader: Vec<u8>,
+    node_mask: u32,
+    flags: D3D12_PIPELINE_STATE_FLAGS,
+) -> windows::core::Result<ID3D12PipelineState> {
+    let result = owned_compile(device, root, shader, node_mask, flags);
+    if let Err(error) = &result {
+        crate::diagnostics::log(&format!("{label} rejected by the driver: {:#010x}", error.code().0));
+    }
+    result
+}
+
 pub(super) fn owned_compile(
     device: ID3D12Device,
     root: Option<ID3D12RootSignature>,

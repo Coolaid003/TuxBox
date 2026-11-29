@@ -711,12 +711,13 @@ pub(crate) unsafe fn publish_built(owner: &IUnknown, address: u64) {
 }
 
 /// Make scene instances that name `address` inactive after the build there
-/// was refused, if a title's own memory holds it.
+/// was refused, if a title's own memory holds it. The storage a copy would
+/// otherwise read is returned, for the recording list to keep.
 ///
 /// # Safety
 /// The owner must identify the list's controlling TuxBox device.
-pub(crate) unsafe fn publish_refused(owner: &IUnknown, address: u64, reason: &str) {
-    unsafe { guest(owner) }.state.blas.publish_refused(address, reason);
+pub(crate) unsafe fn publish_refused(owner: &IUnknown, address: u64, reason: &str) -> Option<Released> {
+    unsafe { guest(owner) }.state.blas.publish_refused(address, reason)
 }
 
 /// Storage for a structure the host builds in place of one the title holds

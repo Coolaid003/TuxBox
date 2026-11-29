@@ -45,20 +45,55 @@ def cooked_shader(pak, record):
     return cooked
 
 
-def shader_compiler():
+def shader_compiler(*, build=False):
+    """The translator binary. A launch never builds it and needs no Rust.
+
+    `build=True` compiles it from the sources and is what `build.py all` uses.
+    Otherwise the binary this checkout already built is used, or `TUXBOX_XSHADER`
+    when a script pins one. A tree without a built translator is told to run the
+    build script rather than compiling during play, which would change the binary
+    and with it the runtime cache fingerprint.
+    """
+    if build:
+        return _compile_translator()
     override = os.environ.get("TUXBOX_XSHADER")
     if override:
         xshader = shutil.which(override)
         if not xshader:
             raise ValueError(f"TUXBOX_XSHADER executable was not found: {override}")
-    else:
-        info = subprocess.check_output(["rustc", "-vV"], text=True)
-        target = next(line.removeprefix("host: ") for line in info.splitlines() if line.startswith("host: "))
-        output = ROOT / "build/shader-compiler"
-        run_tool(["cargo", "build", "--release", "--locked", "--target", target,
-                  "--manifest-path", ROOT / "tools/shader-compiler/Cargo.toml", "--target-dir", output])
-        xshader = output / target / "release/xshader"
-    return Path(xshader)
+        return Path(xshader)
+    built = built_translator()
+    if built is None:
+        raise ValueError("the shader translator is not built: run python build.py all")
+    return built
+
+
+def built_translator(root=None):
+    """The translator this checkout built, or None. Never runs cargo."""
+    root = Path(root) if root is not None else ROOT / "build/shader-compiler"
+    found = sorted(root.glob("*/release/xshader"))
+    if not found:
+        return None
+    xshader = found[0]
+    sources = ROOT / "tools/shader-compiler/src"
+    newest = max((path.stat().st_mtime for path in sources.rglob("*.rs")), default=0)
+    if newest > xshader.stat().st_mtime:
+        print(
+            f"warning: {xshader} is older than the translator sources; run python build.py all",
+            file=sys.stderr,
+        )
+    return xshader
+
+
+def _compile_translator():
+    info = subprocess.check_output(["rustc", "-vV"], text=True)
+    target = next(line.removeprefix("host: ") for line in info.splitlines() if line.startswith("host: "))
+    output = ROOT / "build/shader-compiler"
+    # A workspace member, so its dependencies resolve with everything else; the
+    # host target is named because the workspace's providers build for Windows.
+    run_tool(["cargo", "build", "--release", "--locked", "--package", "tuxbox-xshader",
+              "--target", target, "--target-dir", output])
+    return output / target / "release/xshader"
 
 
 def compiler_tools():

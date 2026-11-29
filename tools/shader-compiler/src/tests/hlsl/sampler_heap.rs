@@ -375,6 +375,61 @@ fn sampling_a_root_uav_slot_names_the_mismatched_root() {
     assert!(reason.contains("image_sample_lz reads table UAV u7"), "{reason}");
 }
 
+fn compute_sampler_only() -> ShaderExtract {
+    // Texture from table 0; sampler slot 66 from the independent sampler heap.
+    // Copy its entry pointer before the texture descriptor overwrites s7.
+    let words = [
+        0xbe940307u32, 0xbe950380, // s20 = s7; s21 = 0
+        0xf408050a, 0xfa000420, // s[20:23] = samplers[s20:21] + 66 * 16
+        0xf40c0102, 0xfa000020, // s[4:11] = table[s4:5] + 32
+        0xf09c0108, 0x00a10704, // v7 = image_sample_lz(v4, s[4:11], s[20:23])
+        0xbf810000,
+    ];
+    let mut ex = sampled_table_slot(0);
+    ex.stage = Stage::Compute;
+    ex.shader_model = (6, 6);
+    ex.required_features = Some(1 << 26);
+    ex.psv_threads = Some([64, 1, 1]);
+    ex.isa_preamble = [0, 64, 1, 1];
+    ex.isa = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    ex.isa_data = ex.isa.clone();
+    ex.fssm = fssm(&[[6, 0, 1, 0, 7]], &[]);
+    ex.resources = vec![PsvResource { res_type: 3, space: 0, lower: 7, upper: 7 }];
+    let root = ex.root_sig.as_mut().unwrap();
+    root.flags = 0x800;
+    root.static_samplers.clear();
+    root.num_static_samplers = 0;
+    ex
+}
+
+#[test]
+fn compute_sampler_heap_does_not_require_a_resource_heap() {
+    let out = super::super::translate(&compute_sampler_only()).unwrap();
+    assert_eq!(out.profile, "cs_6_6", "SamplerDescriptorHeap requires shader model 6.6 even for a constant index");
+    assert!(out.hlsl.contains("SamplerState samp66 = SamplerDescriptorHeap[66];"), "{}", out.hlsl);
+    assert!(!out.hlsl.contains("register(s66"), "a heap index is not a static sampler register");
+    assert!(out.hlsl.contains("tex7.SampleLevel(samp66"));
+    assert!(!out.hlsl.contains("ResourceDescriptorHeap"));
+}
+
+#[test]
+fn independent_compute_sampler_heap_needs_its_feature_flag_and_unique_user_row() {
+    let original = compute_sampler_only();
+    let base = |ex: &ShaderExtract| super::super::Emitter::new(ex, crate::rdna2::disassemble(&ex.isa)).sampler_heap_base;
+    assert_eq!(base(&original), Some(7));
+    let mut ex = original.clone();
+    ex.required_features = Some(0);
+    assert_eq!(base(&ex), None);
+    ex = original.clone();
+    ex.root_sig.as_mut().unwrap().flags = 0;
+    assert_eq!(base(&ex), None);
+    for rows in [vec![], vec![[6, 0, 1, 0, 7], [6, 0, 1, 0, 9]]] {
+        ex = original.clone();
+        ex.fssm = fssm(&rows, &[]);
+        assert_eq!(base(&ex), None, "{rows:?}");
+    }
+}
+
 #[test]
 fn a_literal_sampler_takes_the_private_static_the_runtime_appends() {
     // Texture from the resource heap; linear clamped sampler words built from literals.
@@ -462,6 +517,54 @@ fn a_missing_literal_sampler_binds_the_private_register() {
     let em = super::super::Emitter::new(&ex, insns.clone());
     assert_eq!(em.private_samplers.len(), 1);
     assert!(em.private_samplers.values().all(|&r| r == 6), "{:?}", em.private_samplers);
+
+    // If the root already holds a console-equivalent state (e.g. MaxLOD 16.0 or
+    // Xbox address mode 6) matching the unbounded literal words, no extra private
+    // sampler is appended.
+    words[4] = 0xb014_0152;
+    words[6] = 0x00ff_f000;
+    let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    ex.isa = isa.clone();
+    ex.isa_data = isa;
+    let mut clamp16 = [0x15, 3, 3, 6, 0, 1, 1, 0, 0, 16.0_f32.to_bits(), 5, 1, 0];
+    ex.root_sig.as_mut().unwrap().static_samplers = vec![clamp16];
+    let em = super::super::Emitter::new(&ex, crate::rdna2::disassemble(&ex.isa));
+    assert!(em.private_samplers.is_empty(), "{:?}", em.private_samplers);
+    clamp16[9] = 12.0_f32.to_bits();
+    ex.root_sig.as_mut().unwrap().static_samplers = vec![clamp16];
+    let em = super::super::Emitter::new(&ex, crate::rdna2::disassemble(&ex.isa));
+    assert_eq!(em.private_samplers.len(), 1);
+}
+
+#[test]
+fn mixed_pixel_program_with_resource_heap_recovers_literal_private_samplers() {
+    // First image_sample uses literal words into s[20:23]; second reads s[24:27]
+    // (non-literal table/heap sampler). ResourceDescriptorHeapIndexing (1 << 25) is
+    // allowed, and space-32765 private samplers are recovered via literal_sites().
+    let mut words = SAMPLE[..4].to_vec();
+    words.extend([0xb0140092, 0xbe9503ff, 0x00c00000, 0xbe9603ff, 0x18500000, 0xbe970380]);
+    words.extend(&SAMPLE[6..8]);
+    words.extend([0xf0800108, 0x00c10804]); // second sample with non-literal s[24:27]
+    words.push(0xbf810000);
+    let mut ex = pixel(&words);
+    ex.required_features = Some(1 << 25);
+    let mut private_linear = [0x15, 3, 3, 3, 0, 1, 1, 0, 0, 12.0_f32.to_bits(), 0, 32765, 5];
+    let guest_static = [0, 1, 1, 1, 0, 1, 1, 0, 0, 12.0_f32.to_bits(), 4, 1, 0];
+    ex.root_sig = Some(crate::meta::RootSig {
+        version: 2,
+        flags: 0x400,
+        params: Vec::new(),
+        num_static_samplers: 2,
+        static_samplers: vec![guest_static, private_linear],
+    });
+    let em = super::super::Emitter::new(&ex, crate::rdna2::disassemble(&ex.isa));
+    assert_eq!(em.private_samplers.get(&40), Some(&0));
+    assert!(!em.private_samplers.contains_key(&48));
+    // Mismatched private sampler descriptor cancels private binding.
+    private_linear[0] = 0;
+    ex.root_sig.as_mut().unwrap().static_samplers = vec![guest_static, private_linear];
+    let em = super::super::Emitter::new(&ex, crate::rdna2::disassemble(&ex.isa));
+    assert!(em.private_samplers.is_empty(), "{:?}", em.private_samplers);
 }
 
 #[test]
@@ -678,4 +781,31 @@ fn pixel_heap_buffer_reads_the_view_the_stride_table_names() {
     lane.insert(0, 0x7e040505); // s2 = readfirstlane(v5)
     let reason = refusal(&with_heap_strides(pixel(&lane)));
     assert!(reason.contains("heap buffer in a pixel shader at a lane's index"), "{reason}");
+}
+
+#[test]
+fn compute_programs_indexing_only_the_sampler_heap_read_it() {
+    // CS_BatchReadback's shape: the class-6 base in s7 is copied to s20 and
+    // slot 66 (0x420 / 16) is loaded from it.
+    let mut ex = sampled_table_slot(0);
+    let words = [
+        0xbe940307u32, // s_mov_b32 s20, s7
+        0xbe950380,    // s_mov_b32 s21, 0
+        0xf40c0104, 0xfa000020, // s[4:11] = table[s8:9] + 0x20
+        0xf408050a, 0xfa000420, // s[20:23] = samplers[s20:21] + 0x420
+        0xf09c0308, 0x00a10704, // v[7:8] = image_sample_lz(v4, s[4:11], s[20:23])
+        0xbf810000,
+    ];
+    ex.isa = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    ex.isa_data = ex.isa.clone();
+    ex.stage = Stage::Compute;
+    ex.required_features = Some(1 << 26);
+    ex.fssm = fssm(&[[6, 0, 1, 0, 7]], &[]);
+    ex.resources.clear();
+    let root = ex.root_sig.as_mut().unwrap();
+    (root.flags, root.static_samplers, root.num_static_samplers) = (0x800, vec![], 0);
+    let out = super::super::translate(&ex).unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(out.profile, "cs_6_6", "SamplerDescriptorHeap needs a compute SM6.6 profile even for a constant index");
+    assert!(out.hlsl.contains("SamplerState samp66 = SamplerDescriptorHeap[66];"), "{}", out.hlsl);
+    assert!(!out.hlsl.contains("register(s66"), "{}", out.hlsl);
 }

@@ -1,7 +1,10 @@
 """Warm Frosty's profiled compute pipelines through the title's D3D12 provider."""
+import copy
 import hashlib
 import json
 import os
+import re
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -9,10 +12,19 @@ from tempfile import TemporaryDirectory
 
 from .inspect import digest
 from .prep_progress import report_progress
-from .shader_prep import ROOT
+from .shader_prep import ROOT, SOURCE_CACHE
 
 
 HELPER = ROOT / "tools/pipeline-prep"
+# What the build reads to decide the helper is current, and where it leaves it.
+HELPER_SOURCES = (ROOT / "Cargo.toml", ROOT / "Cargo.lock", ROOT / ".cargo/config.toml")
+HELPER_BUILD = ROOT / "build/pipeline-prep"
+
+
+def helper_digest():
+    """A digest of everything the pipeline helper is built from."""
+    inputs = [*HELPER_SOURCES, HELPER / "Cargo.toml", *sorted((HELPER / "src").rglob("*.rs"))]
+    return hashlib.sha256("".join(digest(path) for path in inputs).encode("ascii")).hexdigest()
 COMPUTE_PIPELINES = {("global", 379), ("global", 2227), ("global", 3333), ("global", 2696), ("global", 856),
                      ("material", 37635), ("material", 15458)}
 # These pipeline keys occur in the title's v1.0 cache on the TuxBox provider.
@@ -86,19 +98,28 @@ def still_cached(current, recorded):
 
 
 def helper_binary(work, filename, source_id):
-    from build import RUST_STD_LIBS, Toolchain
+    """The pipeline helper under the name vkd3d keys a cache directory by.
 
-    # vkd3d keys custom cache directories by the Windows executable basename.
+    The build produces one binary; a title needs it under its own executable's
+    name, so it is copied rather than linked here. Linking would put cargo and
+    the Windows linker on a player's machine for preparation to work.
+    """
+    built = HELPER_BUILD / "pipeline-prep.exe"
+    recorded = HELPER_BUILD / "source"
+    try:
+        current = recorded.read_text(encoding="ascii").strip() == helper_digest()
+    except OSError:
+        current = False
+    if not built.is_file() or not current:
+        raise ValueError("the pipeline helper is not built for these sources: run python build.py all")
     # The separate helper directory keeps the retail image untouched.
     output = work / source_id / filename
     if not output.is_file():
-        output.parent.mkdir(exist_ok=True)
+        output.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=work) as temp:
-            stage = Path(temp)
-            tools = Toolchain()
-            worker = tools.rust_library("tuxbox-pipeline-prep", target_dir=work / "cargo")
-            tools.link(stage / filename, worker, "/entry:wmainCRTStartup", "d3d12.lib", *RUST_STD_LIBS)
-            os.replace(stage / filename, output)
+            staging = Path(temp) / filename
+            shutil.copyfile(built, staging)
+            os.replace(staging, output)
     return output
 
 
@@ -178,3 +199,332 @@ def prepare_pipelines(executable, host, plan, cache, progress=None, *, standalon
             os.replace(pending, state)
         report_progress(progress, f"Frosty compute pipelines ready: {len(records)} created.",
                         len(records), len(records))
+
+
+def cache_root(prefix):
+    """The runtime cache this launch is writing, or None.
+
+    The DXIL store hangs off the fingerprint directory of the translator in use,
+    not off the cache root: `DxilStore.for_cache` reads `dxil-identity` there and
+    shares one store between every translator that compiled with the same tools.
+    """
+    if not prefix:
+        return None
+    from .runtime_shaders import runtime_caches
+
+    runtime = Path(prefix) / SOURCE_CACHE.parent / "runtime"
+    if not runtime.is_dir():
+        return None
+    folders = runtime_caches(runtime)
+    return folders[0] if folders else None
+
+
+def warm_recorded_pipelines(host, directory, progress=None, executable=None):
+    """Create the pipelines a run recorded, so the driver compiles them now.
+
+    A record keeps the title's bytecode and the root signature the title supplied,
+    so it outlives a translator rebuild; `_current_translations` turns those into
+    the DXIL this translator emits, which is what the pipeline cache is keyed by.
+    The replay guest now rebuilds compute and graphics pipelines alike.
+    `executable` is the title about to run: vkd3d-proton names its pipeline
+    cache after the executable, so the replay runs as a copy under that name and
+    the entries it creates are the ones this launch will read. Returns the replay
+    guest's receipt, or None when there is nothing to do.
+    """
+    from .host import configure_pipeline_cache
+
+    replay = ROOT / "build/d3d12-smoke/d3d12-pso-replay.exe"
+    if not replay.is_file():
+        return None
+    env = dict(host.env)
+    prefix = env.get("WINEPREFIX")
+    if prefix:
+        configure_pipeline_cache(env, Path(prefix))
+    # Staged beside the records rather than in the system temporary directory: a
+    # prefix's records run to hundreds of megabytes, and /tmp can be a tmpfs with
+    # a fraction of the room.
+    with TemporaryDirectory(prefix=".pso-records-", dir=Path(directory).parent) as scratch:
+        from .scarlett_prep import prep_jobs
+
+        staged, rebuilt, reused, kept, dropped = _current_translations(
+            Path(directory), Path(scratch), cache_root(prefix), prep_jobs(env, report_progress))
+        if rebuilt or reused or kept or dropped:
+            report_progress(progress, "Pipeline records: "
+                            f"{rebuilt} built for this translator, {reused} reused from the shader cache, "
+                            f"{kept} replayed as recorded (this build's translation), "
+                            f"{dropped} dropped.", 1, 1)
+        env["TUXBOX_PIPELINE_RECIPES"] = str(staged)
+        own = copy.copy(host)
+        own.env = env
+        # vkd3d-proton appends the executable's name to its cache path, so a
+        # helper called d3d12-pso-replay.exe fills a cache file no launch reads.
+        # The copy costs nothing and takes the name of the title about to run.
+        guest = replay
+        if executable is not None:
+            guest = Path(scratch) / Path(executable).name
+            shutil.copyfile(replay, guest)
+        report = Path(directory).parent / "pso-replay.json"
+        said = Path(scratch) / "replay.log"
+        # A file, not a pipe: the wineserver a guest starts keeps a pipe open, so
+        # reading one would wait for output that has already been written.
+        try:
+            result = own.run(guest, ["--report", str(report)], timeout=3600, output=said)
+        except (OSError, subprocess.SubprocessError) as exc:
+            report_progress(progress, f"Pipeline warming failed: {exc}", 1, 1)
+            return None
+    lines = [line.strip() for line in (result.stdout or "").decode("utf-8", "replace").splitlines() if line.strip()]
+    # Wine prints its own banner among the guest's lines, in either order, so the
+    # receipt is the line that names the guest rather than the last one written.
+    said = next((line for line in reversed(lines) if line.startswith("d3d12-pso-replay")), "")
+    if result.returncode:
+        report_progress(progress, f"Pipeline warming failed ({result.returncode}): "
+                        f"{said or (lines[-1] if lines else '')}", 1, 1)
+        return None
+    if not said:
+        # The guest writes the same receipt to its report, and Proton's wrapper
+        # does not always pass the child's stdout through to us.
+        try:
+            said = next((line.strip() for line in report.read_text().splitlines()
+                         if line.startswith("d3d12-pso-replay")), "")
+        except OSError:
+            said = ""
+    return said
+
+
+def _recipe_fields(record):
+    """The recipe as a mapping of field name to the rest of its line."""
+    fields = {}
+    for line in (record / "recipe.txt").read_text(encoding="ascii").splitlines():
+        name, _, rest = line.partition(" ")
+        fields.setdefault(name, []).append(rest.strip())
+    return fields
+
+
+def _recipe_key(record):
+    """The shader-cache key the provider compiled `record` with, if it wrote one."""
+    for line in (record / "recipe.txt").read_text(encoding="ascii").splitlines():
+        name, _, value = line.partition(" ")
+        if name == "key" and re.fullmatch(r"[a-f0-9]{64}", value.strip()):
+            return value.strip()
+    return None
+
+
+def _replayable(record):
+    """Whether anything can be replayed from this record.
+
+    A compute record needs the title's bytecode, which preparation translates.
+    A graphics record needs the recorder to have replaced its stream's addresses,
+    and either the title's bytecode or the translation written beside it. Decided
+    before copying: a prefix can hold thousands of records nothing can use, and
+    copying each one first is what filled the disk.
+    """
+    if (record / "guest.bin").is_file():
+        return True
+    fields = _recipe_fields(record)
+    if fields.get("replayable") != ["1"]:
+        return False
+    if fields.get("title") == ["1"]:
+        return True
+    return bool(fields.get("translated"))
+
+
+def _stage_roots(record, staged):
+    """Copy the root signatures a record names beside the staged copy.
+
+    A graphics record can name its root as `../roots/<digest>.bin`, relative to
+    the folder the provider wrote. The replay reads it from the staged folder, so
+    the roots it names have to travel with the records.
+    """
+    for line in (record / "recipe.txt").read_text(encoding="ascii").splitlines():
+        name, _, rest = line.partition(" ")
+        if name != "root":
+            continue
+        source = (record / rest.split()[0]).resolve()
+        # A root inside the record (`root.bin`) is copied with it; one named
+        # `../roots/<digest>.bin` is shared and has to be brought along.
+        if not source.is_file() or source.parent == record.resolve():
+            continue
+        target = staged / "roots" / source.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.is_file():
+            shutil.copyfile(source, target)
+
+
+def _recorded_translation(record, target):
+    """Put the translation the record was written with back in place.
+
+    A graphics record keeps its stage files as the title's bytecode and the
+    translator's output beside them. Preparation overwrites the stage files when
+    it can rebuild them; when it cannot, the recorded output is what the build
+    that wrote the record compiled, which is what a launch of that build uses.
+    """
+    fields = _recipe_fields(record)
+    recorded = fields.get("translated", [])
+    if not recorded:
+        return False
+    for declaration in recorded:
+        stage, file = declaration.split()[:2]
+        source = record / file
+        if not source.is_file():
+            return False
+    for declaration in recorded:
+        stage, file = declaration.split()[:2]
+        shutil.copyfile(record / file, target / f"{stage.lower()}.bin")
+    return True
+
+
+def _rebuild_graphics(record, target, work, index, xshader, dxc, dxv):
+    """Translate each stage of a graphics record again, with this translator.
+
+    The record keeps the title's bytecode and the root the pipeline used, which
+    is what a launch translates against. Where the runtime grafted something a
+    command-line translation cannot reproduce (a stencil variant, the screen
+    rectangle's generated geometry, a linked pixel program), the rebuilt bytes
+    differ from the launch's, and the replay then fills a cache entry nothing
+    asks for. A stage that cannot be translated at all leaves the record unable
+    to fill any entry, so it is dropped instead: returning False does that.
+    """
+    from . import runtime_shaders
+
+    fields = _recipe_fields(record)
+    rooted = set(fields.get("rooted", [""])[0].split())
+    root = record / "root.bin"
+    for declaration in fields.get("stage", []):
+        parts = declaration.split()
+        name, file = parts[0], parts[2]
+        source = record / file
+        hlsl, profile = work / f"{index}-{name.lower()}.hlsl", work / f"{index}-{name.lower()}.profile"
+        command = [str(xshader), str(source)]
+        if root.is_file() and name in rooted:
+            command += ["--root", str(root)]
+        done = subprocess.run([*command, "--hlsl-out", str(hlsl), "--profile-out", str(profile)],
+                              capture_output=True, timeout=300)
+        if done.returncode or not profile.is_file():
+            return False
+        target_profile = profile.read_text().strip()
+        stage = target_profile.split("_", 1)[0]
+        if stage not in runtime_shaders.STAGE_IDS:
+            return False
+        output = work / f"{index}-{name.lower()}.cso"
+        output.unlink(missing_ok=True)
+        try:
+            data = runtime_shaders.compile_dxil(dxc, dxv, target_profile, hlsl, output, None, None,
+                                                runtime_shaders.STAGE_IDS[stage])
+        except (OSError, ValueError, subprocess.SubprocessError):
+            output.unlink(missing_ok=True)
+            return False
+        (target / file).write_bytes(data)
+    return True
+
+
+def _current_translations(directory, work, cache=None, jobs=1):
+    """Copy the records into `work`, replacing each compute shader with the DXIL
+    this translation produces.
+
+    A record keeps the title's bytecode and its root, so what it needs is the
+    program the runtime would compile for that pair today. `compile_dxil` is the
+    runtime's own entry point, so the flags, the slow markers keyed by `key` and
+    the -O0 fallback are the ones a launch would take; that is what makes the
+    replay build the same pipeline the launch looks up, rather than a similar
+    one under a different cache key.
+
+    Each record is a folder of its own, so the translations run together, as
+    many at a time as `jobs` allows. The replay itself stays serial: it is one
+    device, and the driver serialises the compiles anyway. Returns the staged
+    folder, and how many shaders were rebuilt, reused from the cache, and dropped
+    because no translation of them could be built. Only what the rebuild produced
+    is replayed: a shader an older translator wrote fills no entry a launch asks
+    for, and asking vkd3d-proton to translate it can take the device down.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from . import runtime_shaders
+    from .shader_prep import compiler_tools
+
+    from functools import lru_cache
+
+    # Looked up at the first record that needs translating: a folder of records
+    # that are all dropped needs no translator.
+    tools = lru_cache(maxsize=1)(compiler_tools)
+    store = runtime_shaders.DxilStore.for_cache(cache) if cache else None
+    staged = work / "records"
+    staged.mkdir(parents=True, exist_ok=True)
+
+    def one(index, record):
+        """Rebuild one record in place; return which of the three outcomes it was."""
+        if not _replayable(record):
+            return "dropped"
+        target = staged / record.name
+        shutil.copytree(record, target, dirs_exist_ok=True)
+        _stage_roots(record, staged)
+        guest, root = record / "guest.bin", record / "root.bin"
+        if not guest.is_file():
+            # A graphics stream holds addresses that the recorder replaced, and
+            # a record written before it did keeps whatever the process that
+            # wrote it had there. Replaying one asks the device to follow a
+            # pointer into another process's memory, so only a marked record is
+            # staged at all.
+            if _recipe_fields(record).get("replayable") != ["1"]:
+                shutil.rmtree(target, ignore_errors=True)
+                return "dropped"
+            # A graphics record keeps the title's bytecode per stage once the
+            # provider wrote one; older records hold only what the translator
+            # emitted, which nothing can rebuild.
+            if _recipe_fields(record).get("title") != ["1"]:
+                return "dropped"
+            if _rebuild_graphics(record, target, work, index, *tools()):
+                return "rebuilt"
+            # The runtime grafts more into a raster stage than a command line can
+            # (a stencil variant, a linked pixel program, the screen rectangle's
+            # geometry). This build recorded what it produced, so replay that: it
+            # fills the cache a launch of the same build looks up.
+            if _recorded_translation(record, target):
+                return "kept"
+            return "dropped"
+        # Scratch files of its own, so records built together cannot collide.
+        hlsl, profile = work / f"{index}.hlsl", work / f"{index}.profile"
+        xshader, dxc, dxv = tools()
+        command = [str(xshader), str(guest)]
+        if root.is_file():
+            command += ["--root", str(root)]
+        done = subprocess.run([*command, "--hlsl-out", str(hlsl), "--profile-out", str(profile)],
+                              capture_output=True, timeout=300)
+        if done.returncode or not profile.is_file():
+            return "dropped"
+        target_profile = profile.read_text().strip()
+        # A compute record must translate to a compute profile; anything else is
+        # not the program this record was written for.
+        if not re.fullmatch(r"cs_6_[0-9]", target_profile):
+            return "dropped"
+        # Build beside the record, so a refusal leaves the DXIL it was written
+        # with in place rather than deleting it.
+        output = work / f"{index}.cso"
+        output.unlink(missing_ok=True)
+        accepted = lambda blob: runtime_shaders.portable_stage(blob) == runtime_shaders.STAGE_IDS["cs"]
+        content = store.key_file(hlsl, target_profile) if store else None
+        data = store.fetch(content, output, accept=accepted) if store else None
+        if data is not None:
+            (target / "cs.bin").write_bytes(data)
+            return "reused"
+        try:
+            data = runtime_shaders.compile_dxil(dxc, dxv, target_profile, hlsl, output, store,
+                                                _recipe_key(record), runtime_shaders.STAGE_IDS["cs"])
+        except (OSError, ValueError, subprocess.SubprocessError):
+            output.unlink(missing_ok=True)
+            return "dropped"
+        (target / "cs.bin").write_bytes(data)
+        if store:
+            store.save(content, data)
+        return "rebuilt"
+
+    records = [(index, record) for index, record in enumerate(sorted(directory.iterdir()))
+               if (record / "recipe.txt").is_file()]
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        outcomes = list(pool.map(lambda pair: one(*pair), records))
+    # Whatever could not be rebuilt is not replayed: its shader is either absent
+    # or was written by an older translator, and neither can fill a cache entry
+    # this launch looks up.
+    for (_, record), outcome in zip(records, outcomes):
+        if outcome == "dropped":
+            shutil.rmtree(staged / record.name, ignore_errors=True)
+    return (staged, outcomes.count("rebuilt"), outcomes.count("reused"), outcomes.count("kept"),
+            outcomes.count("dropped"))

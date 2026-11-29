@@ -7,8 +7,8 @@ the whole wave. One program also runs as a ray tracing resolve shader, whose
 interleaved loops go through the block dispatcher, and once with only an EXEC
 guard before its reduction, which the dispatcher keeps as a decision of the
 wave too. Another exchanges lanes in the resolve mode. Others count the lanes
-of a mask, find its first, retire lanes with a write to EXEC, and read the lane
-a mask elects. Two more read a lane inside a loop that lanes leave at different
+of a mask, find its first, retire lanes with a write to EXEC, read the lane
+a mask elects, and read the PC. Two more read a lane inside a loop that lanes leave at different
 times: a sum for each distinct key, and a read of lanes that have already left.
 The reference models the console: one program counter per wave,
 shared scalar registers and per-lane vector writes under EXEC. Only the
@@ -97,6 +97,10 @@ BODIES = {
     # The first running lane, and the value that lane holds.
     "first": ["s_and_b32 s11, s12, exec_lo", "s_ff1_i32_b32 s11, s11", "v_readlane_b32 s21, v0, s11",
               "s_mov_b32 s20, s11"],
+    # The PC, the same number in every lane, with a mask in s0, the source field
+    # the decoder gives s_getpc_b64. Consecutive reads are an instruction apart.
+    "pc": ["s_mov_b32 s0, exec_lo", "s_getpc_b64 s[10:11]", "s_getpc_b64 s[22:23]", "s_sub_u32 s20, s22, s10",
+           "s_add_u32 s21, s11, s23", "v_mov_b32_e32 v10, s20"],
 }
 
 
@@ -265,6 +269,9 @@ def model(name, active, values):
     elif name == "stale":
         s20 = 4
         v10 = [4 if active[i] else 0 for i in lanes]
+    elif name == "pc":
+        s20 = 4
+        v10 = [4 if active[i] else 0 for i in lanes]
     elif name == "first":
         s20 = active.index(True) if any(active) else 0xffffffff
         s21 = values[s20 & (WIDTH - 1)]
@@ -280,13 +287,13 @@ def instrument(hlsl, resolve=False):
         start = "    v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z; uint tb_lane_bit = 1u << v0;"
         load = (start + "\n    uint tb_io = v0; uint input = output[tb_io];\n"
                 "    exec_lo = WaveActiveBallot((input >> 31) != 0u).x; v0 = input & 0x7fffffffu;")
-        index, voted = "tb_io", "exec_lo == 0u"
+        index, voted = "tb_io", ("exec_lo == 0u", "exec_lo != 0u")
     else:
         start = "    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;"
         load = ("    uint input = output[gtid.x];\n    exec_lo = input >> 31;\n"
                 "    v0 = input & 0x7fffffffu; v1 = gtid.y; v2 = gtid.z;")
-        index, voted = "gtid.x", "WaveActiveAnyTrue"
-    if hlsl.count(start) != 1 or "[WaveSize(32)]" not in hlsl or voted not in hlsl:
+        index, voted = "gtid.x", ("WaveActiveAnyTrue",)
+    if hlsl.count(start) != 1 or "[WaveSize(32)]" not in hlsl or not any(v in hlsl for v in voted):
         raise ValueError("fixture must branch with a whole wave32")
     hlsl = hlsl.replace(start, load)
     stores = []
@@ -343,14 +350,15 @@ def main(argv=None):
                            capture_output=True)
             subprocess.run([args.dxv, blob], check=True, timeout=30, capture_output=True)
             shaders[name] = dict(hlsl_sha256=digest(source), dxil_sha256=digest(blob),
-                                 dispatched="tb_pc" in emitted)
+                                 dispatched="tb_pc" in emitted,
+                                 structured="[loop] for (uint tb_g" in emitted)
             for case, mask, values in inputs():
                 label_ = f"{name}_{case}"
                 seed, expected[label_] = seed_and_expected(body, mask, values)
                 (trial / f"{label_}.seed").write_bytes(seed)
                 (trial / f"{label_}.cso").hardlink_to(blob)
-        if not all(shaders[name]["dispatched"] for name in ("dispatch", "resolve", "guarded")):
-            raise ValueError("the interleaved fixture must use the block dispatcher")
+        if not all(shaders[name]["dispatched"] or shaders[name]["structured"] for name in ("dispatch", "resolve", "guarded")):
+            raise ValueError("the interleaved fixture must use the block dispatcher or structured CFG")
         (trial / "cases.txt").write_text("".join(f"{name} 0 uint 1\n" for name in expected))
         exe, status, fields = run_gpu_guest(
             ROOT / "tools/reference/independent-shaders/compute.cpp", "lockstep.exe", trial, work,

@@ -10,10 +10,14 @@ use windows::core::{IUnknown, Result};
 
 #[derive(Default)]
 pub(super) struct Bindings {
+    /// Root table slots, as (compute, slot), whose paged table was refused.
+    /// A draw or dispatch is skipped while one of them is bound.
+    refused_tables: std::collections::HashSet<(bool, u32)>,
     pub(super) pipeline: Option<Pipeline>,
     pub(super) draw_trace: Option<Arc<crate::diagnostics::RasterDraw>>,
     pub(super) null_usage: Option<Arc<crate::diagnostics::null_usage::Tag>>,
     pub(super) trace_name: Option<Arc<str>>,
+    pub(super) skip_draws: bool,
     heaps: Vec<Option<ID3D12DescriptorHeap>>,
     compute: Option<ID3D12RootSignature>,
     layout: Option<RootSource>,
@@ -129,6 +133,7 @@ impl Bindings {
             draw_trace: initial.and_then(|(_, state)| state.draw_trace.clone()),
             null_usage: initial.and_then(|(_, state)| state.null_usage.clone()),
             trace_name: initial.and_then(|(_, state)| state.trace_name.clone()),
+            skip_draws: initial.is_some_and(|(_, state)| state.skip_draws),
             ..Default::default()
         }
     }
@@ -140,6 +145,7 @@ impl Bindings {
     ) {
         if self.compute.as_ref() != root {
             self.compute_args.clear();
+            self.refused_tables.retain(|&(compute, _)| !compute);
             self.layout = layout.cloned();
             self.compute = root.cloned();
         }
@@ -149,6 +155,7 @@ impl Bindings {
         if self.graphics.as_ref() != root {
             self.graphics_layout = layout.cloned();
             self.graphics_tables.clear();
+            self.refused_tables.retain(|&(compute, _)| compute);
             self.graphics_constants.clear();
             self.graphics_buffers.clear();
             self.graphics = root.cloned();
@@ -160,6 +167,7 @@ impl Bindings {
             self.compute_args
                 .retain(|_, arg| !matches!(arg, Argument::Table(_)));
             self.graphics_tables.clear();
+            self.refused_tables.clear();
             self.heaps.clear();
             self.heaps.extend_from_slice(heaps);
         }
@@ -171,12 +179,23 @@ impl Bindings {
         base: D3D12_GPU_DESCRIPTOR_HANDLE,
         logical: D3D12_GPU_DESCRIPTOR_HANDLE,
     ) {
+        self.refused_tables.remove(&(COMPUTE, slot));
         let table = DescriptorTable { native: base, logical };
         if COMPUTE {
             self.arg(slot, Argument::Table(table));
         } else {
             self.graphics_tables.insert(slot, table);
         }
+    }
+
+    /// The table set for `slot` was refused: work that reads it is skipped
+    /// until the slot is set again, or the root signature or heaps change.
+    pub(super) fn refuse_table<const COMPUTE: bool>(&mut self, slot: u32) {
+        self.refused_tables.insert((COMPUTE, slot));
+    }
+
+    pub(super) fn has_refused_table<const COMPUTE: bool>(&self) -> bool {
+        self.refused_tables.iter().any(|&(compute, _)| compute == COMPUTE)
     }
 
     pub(super) fn buffer<const COMPUTE: bool>(&mut self, slot: u32, view: BufferView) {
@@ -388,6 +407,9 @@ impl Bindings {
                     for &va in scenes.iter().chain(geometry.iter().flatten()) {
                         list.SetComputeRootShaderResourceView(slot, va);
                         slot += 1;
+                    }
+                    if let Some(bvh) = &root.bvh {
+                        bvh.bind(list, root.bvh_slot());
                     }
                 }
                 if let Some((slot, address)) = bitmap {
@@ -666,6 +688,9 @@ impl Bindings {
             for &va in scenes.iter().chain(geometry.iter().flatten()) {
                 host.SetComputeRootShaderResourceView(slot, va);
                 slot += 1;
+            }
+            if let Some(bvh) = &root.bvh {
+                bvh.bind(host, root.bvh_slot());
             }
             dispatch();
             host.SetComputeRootSignature(self.compute.as_ref());

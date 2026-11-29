@@ -341,6 +341,98 @@ fn pages_under_an_import_hold_are_untracked_until_it_is_released() {
 }
 
 #[test]
+fn untracked_ranges_do_not_put_their_unheld_pages_on_the_scan_list() {
+    let _serial = crate::physical_pages::backing_mode(false);
+    let pages = Pages::new(3);
+    let import = acquire(false, pages.address(), PAGE as u64);
+    let mixed = Watch::new(pages.address(), 2 * PAGE as u64);
+    let sibling = Watch::new(pages.address() + PAGE as u64, PAGE as u64);
+    assert_eq!(mixed.rearm(), REASON_HELD);
+    {
+        let pool = POOL.lock().unwrap();
+        assert!(!pool.tracking.targets.contains_key(&(pages.cpu as usize)));
+        assert!(!pool.tracking.targets.contains_key(&(pages.cpu as usize + PAGE)));
+    }
+    // Another tracked range sharing page 1 still puts page 1 on the scan list while alive.
+    assert_eq!(sibling.rearm(), 0);
+    assert!(POOL.lock().unwrap().tracking.targets.contains_key(&(pages.cpu as usize + PAGE)));
+    drop(sibling);
+    assert!(!POOL.lock().unwrap().tracking.targets.contains_key(&(pages.cpu as usize + PAGE)));
+    // Once the hold is released, `mixed` wakes up and starts scanning both pages.
+    release_physical_backing(import);
+    assert_ne!(mixed.cell() & WRITTEN, 0);
+    assert_eq!(mixed.rearm(), 0);
+    {
+        let pool = POOL.lock().unwrap();
+        assert!(pool.tracking.targets.contains_key(&(pages.cpu as usize)));
+        assert!(pool.tracking.targets.contains_key(&(pages.cpu as usize + PAGE)));
+    }
+    pages.write(PAGE + 5);
+    assert!(mixed.check(), "unheld page is scanned once range becomes tracked");
+    drop(mixed);
+    pages.free(true);
+}
+
+#[test]
+fn held_pages_are_not_bridged_when_host_does_not_watch_held_pages() {
+    let _serial = crate::physical_pages::backing_mode(false);
+    let pages = Pages::new(3);
+    let import = acquire(false, pages.address() + PAGE as u64, PAGE as u64);
+    let first = Watch::new(pages.address(), PAGE as u64);
+    let last = Watch::new(pages.address() + 2 * PAGE as u64, PAGE as u64);
+    assert_eq!((first.rearm(), last.rearm()), (0, 0));
+    scan_physical_writes();
+    {
+        let pool = POOL.lock().unwrap();
+        let own: Vec<_> = pool
+            .tracking
+            .runs
+            .iter()
+            .filter(|r| r.start >= pages.cpu as usize && r.start < pages.cpu as usize + 3 * PAGE)
+            .map(|r| ((r.start - pages.cpu as usize) / PAGE, r.bytes / PAGE))
+            .collect();
+        assert_eq!(own, [(0, 1), (2, 1)], "gap with held page is not bridged");
+    }
+    release_physical_backing(import);
+    drop((first, last));
+    pages.free(true);
+}
+
+#[test]
+fn arena_slab_shares_allocation_and_tracks_holds_per_page() {
+    let _serial = crate::physical_pages::backing_mode(false);
+    let a = Pages::new(2);
+    let b = Pages::new(2);
+    let gpu_a = aperture(2);
+    let gpu_b = aperture(2);
+    let range = PageRange { mode: 0, source: 0, count: 2 };
+    assert_eq!(unsafe { copy_page_mappings(1, &Batch { destination: gpu_a as usize, count: 1, ranges: &range }, a.cpu as usize, 2) }, 0);
+    assert_eq!(unsafe { copy_page_mappings(1, &Batch { destination: gpu_b as usize, count: 1, ranges: &range }, b.cpu as usize, 2) }, 0);
+    a.unmap();
+    b.unmap();
+    let (hold_a, arena_a) = acquire_at(false, gpu_a as u64, 2 * PAGE as u64);
+    let (hold_b, arena_b) = acquire_at(false, gpu_b as u64, 2 * PAGE as u64);
+    assert!(arena_a != arena_b);
+    let watch_a = Watch::new(gpu_a as u64, 2 * PAGE as u64);
+    let watch_b = Watch::new(gpu_b as u64, 2 * PAGE as u64);
+    assert_eq!((watch_a.rearm(), watch_b.rearm()), (REASON_HELD, REASON_HELD));
+    // Releasing range B's hold makes B watchable even while A's hold stays live.
+    release_physical_backing(hold_b);
+    assert_eq!(watch_b.rearm(), 0);
+    assert_eq!(watch_b.cell(), 0);
+    assert_eq!(watch_a.rearm(), REASON_HELD);
+    release_physical_backing(hold_a);
+    drop((watch_a, watch_b));
+    let unmap = PageRange { mode: 2, source: 0, count: 2 };
+    assert_eq!(unsafe { copy_page_mappings(1, &Batch { destination: gpu_a as usize, count: 1, ranges: &unmap }, a.cpu as usize, 2) }, 0);
+    assert_eq!(unsafe { copy_page_mappings(1, &Batch { destination: gpu_b as usize, count: 1, ranges: &unmap }, b.cpu as usize, 2) }, 0);
+    assert_ne!(unsafe { VirtualFree(gpu_a.cast(), 0, MEM_RELEASE) }, 0);
+    assert_ne!(unsafe { VirtualFree(gpu_b.cast(), 0, MEM_RELEASE) }, 0);
+    a.free(false);
+    b.free(false);
+}
+
+#[test]
 fn section_backed_and_foreign_pages_are_untracked_and_unmapped_ones_wait() {
     let _serial = crate::physical_pages::backing_mode(false);
     let pages = Pages::new(2);
@@ -568,6 +660,7 @@ fn held_pages_keep_their_cpu_watch_where_the_host_allows_it() {
     assert_eq!(held.cell(), UNTRACKED);
     // The host's imports leave the write watch alone.
     watch_held_pages(1);
+    assert_ne!(held.cell() & WRITTEN, 0, "untracked held range wakes to rearm");
     assert_eq!(held.rearm(), REASON_HELD_WATCHED);
     assert_eq!(held.cell(), HELD, "no CPU write; the GPU's are the provider's to know");
     for _ in 0..3 {
@@ -712,4 +805,99 @@ fn scan_cost() {
     for pages in mappings {
         pages.free(true);
     }
+}
+
+#[test]
+fn chunked_private_span_shares_allocation_and_scans_across_uncommitted_gap() {
+    let _serial = crate::physical_pages::backing_mode(false);
+    let aperture = super::super::shared_pages::reserve(ptr::null(), 16 * PAGE);
+    assert!(!aperture.is_null());
+    let mut tokens = [0u64; 3];
+    let mut count = 3usize;
+    assert_eq!(unsafe { allocate(FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
+    let slot = |index: usize| unsafe { aperture.cast::<u8>().add(index * PAGE) };
+    // Map three separate non-contiguous 64 KiB pages into one 16-page placeholder aperture.
+    for (token_idx, page_idx) in [0usize, 4, 15].into_iter().enumerate() {
+        let va = slot(page_idx).cast();
+        assert_eq!(unsafe { map(va, 1, &tokens[token_idx]) }, va);
+    }
+    assert_eq!(POOL.lock().unwrap().private_views.len(), 1, "single chunked PrivateSpan covers all 3 sparse pages");
+    let watch0 = Watch::new(slot(0).addr() as u64, PAGE as u64);
+    let watch4 = Watch::new(slot(4).addr() as u64, PAGE as u64);
+    assert_eq!(watch0.rearm(), 0);
+    assert_eq!(watch4.rearm(), 0);
+    // Pages 0 and 4 are within BRIDGE (8 pages) inside the same chunked allocation,
+    // separated by uncommitted `MEM_RESERVE` placeholder pages 1..4.
+    let runs = scan_physical_writes();
+    assert!(runs >= 1);
+    {
+        let pool = POOL.lock().unwrap();
+        let span_runs = pool
+            .tracking
+            .runs
+            .iter()
+            .filter(|r| r.start >= aperture.addr() && r.start < aperture.addr() + 16 * PAGE)
+            .count();
+        assert_eq!(span_runs, 1, "chunked PrivateSpan bridges uncommitted gap as one scan run");
+    }
+    assert_eq!(watch0.cell(), 0);
+    assert_eq!(watch4.cell(), 0);
+    unsafe { slot(4).add(123).write(0x5a) };
+    scan_physical_writes();
+    assert_eq!(watch0.cell(), 0);
+    assert!(watch4.look());
+    drop(watch0);
+    drop(watch4);
+    for page_idx in [0usize, 4, 15] {
+        let va = slot(page_idx).cast();
+        assert_eq!(unsafe { map(va, 1, ptr::null()) }, va);
+    }
+    assert!(POOL.lock().unwrap().private_views.is_empty());
+    assert!(POOL.lock().unwrap().apertures.is_empty());
+    assert_eq!(unsafe { free(3, tokens.as_ptr()) }, 1);
+    assert_ne!(unsafe { VirtualFree(aperture, 0, MEM_RELEASE) }, 0);
+}
+
+#[test]
+fn unmonitored_bit_marks_ranges_outside_xmem_monitoring() {
+    use super::{UNMONITORED, UNTRACKED};
+    let _serial = crate::physical_pages::backing_mode(true);
+    let pages = Pages::new(1);
+    let section_watch = Watch::new(pages.address(), PAGE as u64);
+    assert_eq!(section_watch.rearm(), REASON_SECTION);
+    assert_eq!(section_watch.cell(), UNTRACKED, "section page is monitored by watch");
+
+    let plain = unsafe { VirtualAlloc(ptr::null(), PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+    assert!(!plain.is_null());
+    let foreign_watch = Watch::new(plain as u64, PAGE as u64);
+    assert_eq!(foreign_watch.rearm(), REASON_UNMAPPED);
+    assert_eq!(
+        foreign_watch.cell() & (UNTRACKED | UNMONITORED),
+        UNTRACKED | UNMONITORED,
+        "foreign unmapped page sets UNMONITORED"
+    );
+
+    drop((section_watch, foreign_watch));
+    assert_ne!(unsafe { VirtualFree(plain, 0, MEM_RELEASE) }, 0);
+    pages.free(true);
+}
+
+#[test]
+fn multi_page_own_allocation_rearms_detects_first_and_last_and_unmaps_on_free() {
+    let _serial = crate::physical_pages::backing_mode(true);
+    let base = unsafe { virtual_alloc(ptr::null_mut(), 4 * PAGE, 0x2000_3000, 0x283, 0x2404) }.cast::<u8>();
+    assert!(!base.is_null());
+    let watch = Watch::new(base as u64, (4 * PAGE) as u64);
+    assert_eq!(watch.rearm(), 0, "multi-page own allocation should rearm via coalesced span");
+    assert!(!watch.check());
+    unsafe { base.write_volatile(0x11) };
+    assert!(watch.check(), "write to first page detected");
+    assert!(!watch.check());
+    unsafe { base.add(3 * PAGE + 17).write_volatile(0x22) };
+    assert!(watch.check(), "write to last page detected");
+    assert!(!watch.check());
+    assert_ne!(unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) }, 0);
+    assert!(watch.check());
+    assert_eq!(watch.rearm(), REASON_UNMAPPED);
+    drop(watch);
 }

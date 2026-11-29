@@ -1,15 +1,15 @@
 //! Prepared desktop replacements for stripped Xbox shader containers.
 //! The host publishes a validated translation under the SHA-256 of all bytes
 //! in the original guest shader. Portable input never opens the cache.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 mod compile;
 mod narrow_waves;
 pub(super) use narrow_waves::narrow_wave_variant;
 
-use std::fmt::Write as _;
 use std::fs::File;
 use std::io::Read;
-use std::sync::{LazyLock, Mutex, Once};
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex, Once, OnceLock, RwLock};
 use crate::diagnostics::{Seen, Sighting};
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL};
 use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
@@ -17,7 +17,7 @@ use windows::core::HRESULT;
 
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Stage {
     Pixel,
     Vertex,
@@ -173,14 +173,117 @@ fn shader_code(data: &[u8]) -> Option<(Stage, ShaderCode)> {
     }
 }
 
-fn read_portable(directory: &str, source: &str, stage: Stage) -> Option<Vec<u8>> {
-    let path = std::env::temp_dir()
-        .join("tuxbox_shader_cache")
-        .join(directory)
-        .join(format!("{source}.cso"));
-    let bytes = read_portable_file(&path, stage)?;
+const MAX_CACHED_SHADERS: usize = 4_096;
+const MAX_CACHED_BYTES: usize = 256 * 1024 * 1024;
+const MAX_CACHED_ENTRY_BYTES: usize = 16 * 1024 * 1024;
+
+type PortableGroup = (&'static str, Stage);
+
+struct PortableCache {
+    entries: HashMap<PortableGroup, HashMap<Arc<str>, Arc<Vec<u8>>>>,
+    insertion_order: VecDeque<(PortableGroup, Arc<str>)>,
+    total_bytes: usize,
+    max_shaders: usize,
+    max_bytes: usize,
+    max_entry_bytes: usize,
+}
+
+impl Default for PortableCache {
+    fn default() -> Self {
+        Self::with_limits(MAX_CACHED_SHADERS, MAX_CACHED_BYTES, MAX_CACHED_ENTRY_BYTES)
+    }
+}
+
+impl PortableCache {
+    fn with_limits(max_shaders: usize, max_bytes: usize, max_entry_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            insertion_order: VecDeque::new(),
+            total_bytes: 0,
+            max_shaders,
+            max_bytes,
+            max_entry_bytes,
+        }
+    }
+
+    fn get(&self, directory: &'static str, stage: Stage, source: &str) -> Option<Arc<Vec<u8>>> {
+        self.entries
+            .get(&(directory, stage))
+            .and_then(|group| group.get(source))
+            .cloned()
+    }
+
+    fn insert(
+        &mut self,
+        directory: &'static str,
+        stage: Stage,
+        source: &str,
+        bytes: Arc<Vec<u8>>,
+    ) -> Arc<Vec<u8>> {
+        let capacity = bytes.capacity();
+        if capacity > self.max_entry_bytes || self.max_shaders == 0 || capacity > self.max_bytes {
+            return bytes;
+        }
+        let group = (directory, stage);
+        if let Some(existing) = self.entries.get(&group).and_then(|map| map.get(source)) {
+            return Arc::clone(existing);
+        }
+        // Evict only the oldest entries needed to admit this shader; warm hits remain read-only.
+        while self.insertion_order.len() >= self.max_shaders
+            || self.total_bytes + capacity > self.max_bytes
+        {
+            let Some((old_group, oldest)) = self.insertion_order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self
+                .entries
+                .get_mut(&old_group)
+                .and_then(|map| map.remove(&oldest))
+            {
+                self.total_bytes -= removed.capacity();
+            }
+        }
+        self.total_bytes += capacity;
+        let key = Arc::<str>::from(source);
+        self.insertion_order.push_back((group, Arc::clone(&key)));
+        self.entries
+            .entry(group)
+            .or_default()
+            .insert(key, Arc::clone(&bytes));
+        bytes
+    }
+}
+
+fn cache_root() -> &'static PathBuf {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| std::env::temp_dir().join("tuxbox_shader_cache"))
+}
+
+fn portable_cache() -> &'static RwLock<PortableCache> {
+    static CACHE: OnceLock<RwLock<PortableCache>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(PortableCache::default()))
+}
+
+fn portable_shader(directory: &'static str, source: &str, stage: Stage) -> Option<Arc<Vec<u8>>> {
+    {
+        let cache = portable_cache().read().unwrap_or_else(|e| e.into_inner());
+        if let Some(bytes) = cache.get(directory, stage, source) {
+            crate::progress::record(source, crate::progress::Shader::Cached);
+            return Some(bytes);
+        }
+    }
+    let path = cache_root().join(directory).join(format!("{source}.cso"));
+    let loaded = Arc::new(read_portable_file(&path, stage)?);
+    let stored = {
+        let mut cache = portable_cache().write().unwrap_or_else(|e| e.into_inner());
+        cache.insert(directory, stage, source, loaded)
+    };
     crate::progress::record(source, crate::progress::Shader::Cached);
-    Some(bytes)
+    Some(stored)
+}
+
+fn read_portable(directory: &'static str, source: &str, stage: Stage) -> Option<Vec<u8>> {
+    portable_shader(directory, source, stage).map(|bytes| (*bytes).clone())
 }
 
 fn read_portable_file(path: &std::path::Path, stage: Stage) -> Option<Vec<u8>> {
@@ -218,7 +321,7 @@ fn program_part(shader: &[u8]) -> Option<&[u8]> {
     shader.get(part.offset..part.offset.checked_add(part.size)?)
 }
 
-fn sha256(bytes: &[u8]) -> Option<String> {
+pub(super) fn sha256(bytes: &[u8]) -> Option<String> {
     if bytes.len() > MAX_BYTES {
         return None;
     }
@@ -228,9 +331,11 @@ fn sha256(bytes: &[u8]) -> Option<String> {
     unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut digest) }
         .ok()
         .ok()?;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut source = String::with_capacity(64);
     for byte in digest {
-        write!(source, "{byte:02x}").ok()?;
+        source.push(char::from(HEX[usize::from(byte >> 4)]));
+        source.push(char::from(HEX[usize::from(byte & 15)]));
     }
     Some(source)
 }
@@ -266,7 +371,7 @@ pub(super) fn link_on_demand(
 /// when one exists, otherwise its pipeline-root variant (see `mesh_stage`).
 pub(super) fn mesh_link_source(shader: &[u8], root: Option<&[u8]>) -> Vec<u8> {
     if let Some(source) = source_digest(shader)
-        && read_portable("by_source", &source, Stage::Mesh).is_some()
+        && portable_shader("by_source", &source, Stage::Mesh).is_some()
     {
         return shader.to_vec();
     }
@@ -582,3 +687,7 @@ fn translate_keyed(shader: &[u8], stage: Stage, source: &str) -> Option<Vec<u8>>
     }
     translation
 }
+
+#[cfg(test)]
+#[path = "../tests/device/shader_cache/portable.rs"]
+mod portable_tests;

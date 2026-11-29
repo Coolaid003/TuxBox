@@ -945,6 +945,7 @@ impl Worker {
                             // for as long as there is one.
                             let mut look_at = STALL;
                             let mut held_reported = false;
+                            let mut released = false;
                             while !job.segment.reached() {
                                 unsafe {
                                     job.device.GetDeviceRemovedReason()?;
@@ -961,6 +962,7 @@ impl Worker {
                                             job.segment.target,
                                             job.segment.word.value(),
                                         );
+                                        released = true;
                                         break;
                                     }
                                     // The list that writes the value is recorded, or
@@ -979,6 +981,17 @@ impl Worker {
                                     look_at.saturating_sub(elapsed),
                                 );
                             }
+                            let held_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                            crate::diagnostics::frame_breakdown::memory_wait(held_ns, released, || {
+                                format!(
+                                    "queue type {} waiting for {:#x} {} {:#x}{}",
+                                    job.kind,
+                                    job.segment.address,
+                                    job.segment.comparison.symbol(),
+                                    job.segment.target,
+                                    if released { ", released without it" } else { "" }
+                                )
+                            });
                         }
                         unsafe {
                             job.fence.Signal(job.release_val)?;

@@ -291,7 +291,7 @@ pub(in super::super) unsafe extern "system" fn address_srv(
     };
     let owner = placed.clone().map(|texture| DescriptorBacking::Placed { _texture: texture })
         .or_else(|| imported.as_ref().or(existing.as_ref()).cloned()
-            .map(|address| DescriptorBacking::Registered { _address: address }));
+            .map(|address| DescriptorBacking::Registered { _address: address, _counter: None }));
     device.state.imported_views.store(handle.ptr, owner);
     device.state.blas.views.store(handle.ptr, None);
     device.state.placements.views.set(handle.ptr, placed.as_ref(), false);
@@ -374,7 +374,7 @@ pub(in super::super) unsafe extern "system" fn address_uav(
         view.Format = raw;
     }
     crate::diagnostics::display::texture_view(handle.ptr, None, None);
-    device.state.imported_views.store(handle.ptr, Some(DescriptorBacking::Registered { _address: entry.clone() }));
+    device.state.imported_views.store(handle.ptr, Some(DescriptorBacking::Registered { _address: entry.clone(), _counter: None }));
     device.state.blas.views.store(handle.ptr, None);
     device.state.placements.views.set(handle.ptr, None, true);
     if byte_view {

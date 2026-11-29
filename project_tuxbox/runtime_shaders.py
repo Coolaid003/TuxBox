@@ -235,6 +235,18 @@ def inlining_flags(dxc):
     return (INLINING_FLAG,) if INLINING_FLAG.encode("ascii") in listed.stdout else ()
 
 
+O0_FLAGS = ("-O0", "-opt-disable", "debug-nops")
+NO_LOCATIONS = "-fdisable-loc-tracking"
+# Past 1 MiB at -O0, DXC's source-location tracking adds compile time and memory
+# without helping validated release DXIL; diagnostic retries re-enable it.
+LARGE_HLSL_NO_LOC_BYTES = 1 << 20
+
+
+def o0_flags(hlsl_size):
+    """DXC flags for an unoptimised (-O0) compile."""
+    return (*O0_FLAGS, NO_LOCATIONS) if hlsl_size >= LARGE_HLSL_NO_LOC_BYTES else O0_FLAGS
+
+
 def validated_dxil(dxv, output, stage):
     """Return bounded, stage-correct output bytes after DXV accepts the file."""
     run_tool([dxv, output], timeout=10)
@@ -247,13 +259,36 @@ def validated_dxil(dxv, output, stage):
 def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage, *, persistent=None, optimise_for=None):
     """Compile HLSL for the requested stage and return fully validated DXIL bytes.
 
-    `optimise_for` gives a cs_6_6 program that many seconds at its ordinary flags
-    and raises where it would otherwise settle for -O0 (see `slow_shaders`).
+    `optimise_for` gives a program that many seconds at its ordinary flags and
+    raises where it would otherwise settle for -O0 (see `slow_shaders`).
     """
-    if optimise_for and target != "cs_6_6":
-        raise ValueError("only cs_6_6 programs are given a longer compile")
     entry = [] if target == "lib_6_3" else ["-E", "main"]
-    unoptimised = [dxc, "-T", target, *entry, "-O0", "-Fo", output, hlsl]
+
+    def unoptimised(timeout):
+        try:
+            hlsl_size = hlsl.stat().st_size
+        except OSError:
+            hlsl_size = 0
+        flags = o0_flags(hlsl_size)
+        if persistent is not None and persistent.compile(dxc, hlsl, output, target, flags, timeout=timeout):
+            try:
+                return validated_dxil(dxv, output, stage)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                persistent.report(f"Persistent DXC output rejected, using the CLI: {error}")
+                output.unlink(missing_ok=True)
+        try:
+            run_tool([dxc, "-T", target, *entry, *flags, "-Fo", output, hlsl], timeout=timeout)
+        except ToolFailure:
+            output.unlink(missing_ok=True)
+            if NO_LOCATIONS in flags:
+                try:
+                    run_tool([dxc, "-T", target, *entry, *O0_FLAGS, "-Fo", output, hlsl], timeout=timeout)
+                except ToolFailure:
+                    output.unlink(missing_ok=True)
+                    run_tool([dxc, "-T", target, *entry, "-O0", "-Fo", output, hlsl], timeout=timeout)
+            else:
+                run_tool([dxc, "-T", target, *entry, "-O0", "-Fo", output, hlsl], timeout=timeout)
+        return validated_dxil(dxv, output, stage)
 
     def optimised(flags, timeout):
         """One optimised compile: by the session's DXC helper when it has one,
@@ -278,13 +313,19 @@ def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage, *, persi
     # for programs of the shader compiler's block dispatcher: with the markers
     # some cost RADV minutes and more than 20 GB, so those use -O0.
     dispatched = target != "cs_6_6" and DISPATCHER in hlsl.read_bytes()
+    if optimise_for and target != "cs_6_6":
+        # The long compile of a program that ran out of time before. Block
+        # dispatcher programs stay at -O0 (above), so there is nothing to retry.
+        if dispatched:
+            raise ValueError("a block-dispatched program is compiled at -O0")
+        faster = () if target == "lib_6_3" else inlining_flags(dxc)
+        return optimised(("-disable-lifetime-markers", *faster), optimise_for)
     if target != "cs_6_6":
         # A timeout without the markers has its own marker: older slow markers
         # came from compiles that kept them, so they don't rule this one out.
         timed_out = f"{target}.unmarked"
         if store and not dispatched and store.is_slow(request, timed_out):
-            run_tool(unoptimised, timeout=o0_timeout(hlsl))
-            return validated_dxil(dxv, output, stage)
+            return unoptimised(o0_timeout(hlsl))
         try:
             faster = () if target == "lib_6_3" else inlining_flags(dxc)
             return optimised(("-disable-lifetime-markers", *faster), 15)
@@ -293,15 +334,13 @@ def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage, *, persi
                 store.mark_slow(request, target)
                 store.mark_slow(request, timed_out)
             output.unlink(missing_ok=True)
-            run_tool(unoptimised, timeout=o0_timeout(hlsl))
-            return validated_dxil(dxv, output, stage)
+            return unoptimised(o0_timeout(hlsl))
         except ValueError:
             output.unlink(missing_ok=True)
     # A dispatched program whose candidate failed, or a request that timed out
     # before, goes straight to -O0 rather than spending the cap again.
     if dispatched or (store and not optimise_for and store.is_slow(request, target)):
-        run_tool(unoptimised, timeout=o0_timeout(hlsl))
-        return validated_dxil(dxv, output, stage)
+        return unoptimised(o0_timeout(hlsl))
     # See `COMPUTE_FLAGS`. -O0 remains the fallback: the largest programs still
     # compile that way when the optimiser fails or runs out of time.
     if target == "cs_6_6":
@@ -322,16 +361,14 @@ def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage, *, persi
                     raise
                 output.unlink(missing_ok=True)
         output.unlink(missing_ok=True)
-        run_tool(unoptimised, timeout=o0_timeout(hlsl))
-        return validated_dxil(dxv, output, stage)
+        return unoptimised(o0_timeout(hlsl))
     try:
         return optimised((), 15)
     except subprocess.TimeoutExpired:
         if store:
             store.mark_slow(request, target)
         output.unlink(missing_ok=True)
-        run_tool(unoptimised, timeout=o0_timeout(hlsl))
-    return validated_dxil(dxv, output, stage)
+    return unoptimised(o0_timeout(hlsl))
 
 
 def stride_table_retry(xshader, cooked, flags, hlsl, profile):
@@ -355,7 +392,23 @@ def stride_table_retry(xshader, cooked, flags, hlsl, profile):
     return match.group(1) if match else None
 
 
-def compile_request(source, key, tools, cache, session, *, remember=None, persistent=None, optimise_for=None):
+def _write_session_reply(output, reply, data):
+    """Clone the private, validated output when the filesystem supports CoW."""
+    if len(data) >= 65536 and output is not None:
+        import fcntl
+        clone = getattr(fcntl, "FICLONE", None)
+        if clone is not None:
+            try:
+                with output.open("rb") as src, reply.open("wb") as dst:
+                    fcntl.ioctl(dst.fileno(), clone, src.fileno())
+                return
+            except OSError:
+                pass
+    reply.write_bytes(data)
+
+
+def compile_request(source, key, tools, cache, session, *, remember=None, persistent=None, optimise_for=None,
+                    expected_target=None):
     linked = source.suffix == ".link"
     xshader, dxc, dxv = tools
     with TemporaryDirectory(dir=cache) as tmp:
@@ -366,17 +419,8 @@ def compile_request(source, key, tools, cache, session, *, remember=None, persis
                 raise ValueError("linked shader request must be a directory")
             producer_hash, pixel_hash, dxil_hash = key.split("_")
             cooked = work / "producer.dxbc"
-            source_data = verified_input(source / "producer.dxbc", producer_hash)
-            cooked.write_bytes(source_data)
-            pixel = work / "pixel.dxbc"
-            pixel.write_bytes(verified_input(source / "pixel.dxbc", pixel_hash))
-            pixel_code = verified_input(source / "pixel.cso", dxil_hash)
-            if not portable_pixel(pixel_code):
-                raise ValueError("pixel order requires a portable pixel DXIL container")
-            order = work / "pixel.cso"
-            order.write_bytes(pixel_code)
-            flags = ["--link-pixel", pixel, "--pixel-order", order]
-            inputs = (cooked, pixel, order)
+            guest_input = source / "producer.dxbc"
+            source_hash = producer_hash
         else:
             cooked = work / "input.dxbc"
             if source.suffix == ".stencil":
@@ -387,8 +431,25 @@ def compile_request(source, key, tools, cache, session, *, remember=None, persis
                 flags = ["--wave32-host"]
             else:
                 source_hash = key
-            source_data = verified_input(source, source_hash)
-            cooked.write_bytes(source_data)
+            guest_input = source
+
+        source_data = verified_input(guest_input, source_hash)
+        expected_stage = container_stage(source_data, portable=False)
+        cooked.write_bytes(source_data)
+        del source_data
+
+        if linked:
+            pixel = work / "pixel.dxbc"
+            pixel.write_bytes(verified_input(source / "pixel.dxbc", pixel_hash))
+            pixel_code = verified_input(source / "pixel.cso", dxil_hash)
+            if not portable_pixel(pixel_code):
+                raise ValueError("pixel order requires a portable pixel DXIL container")
+            order = work / "pixel.cso"
+            order.write_bytes(pixel_code)
+            del pixel_code
+            flags = ["--link-pixel", pixel, "--pixel-order", order]
+            inputs = (cooked, pixel, order)
+        else:
             inputs = (cooked,)
 
         if remember:
@@ -400,16 +461,14 @@ def compile_request(source, key, tools, cache, session, *, remember=None, persis
         reply = work / "reply"
         stages = ({1, 2, 13} if linked else {0} if source.suffix == ".stencil"
                   else {STAGE_IDS["cs"]} if source.suffix == ".wave32" else set(STAGE_IDS.values()))
-        expected_stage = container_stage(source_data, portable=False)
         if expected_stage is not None:
             stages &= {expected_stage}
-        del source_data
         def reuse():
             cached = cache_snapshot(dest, checksum, stages)
             if cached is not None:
                 # Prelaunch hits need no temporary DXIL copy.
                 if session is not None:
-                    reply.write_bytes(cached)
+                    _write_session_reply(dest, reply, cached)
                     os.replace(reply, session / dest.name)
                 return True
             if exact_marker(refusal, key.encode("ascii")):
@@ -479,6 +538,9 @@ def compile_request(source, key, tools, cache, session, *, remember=None, persis
             target_stage = STAGE_IDS[target.split("_", 1)[0]]
             if target_stage not in stages:
                 raise ValueError("compiler profile differs from requested shader stage")
+            # A long compile retries a timeout of one profile (see `slow_shaders`).
+            if expected_target is not None and target != expected_target:
+                raise ValueError(f"the program now compiles as {target}, not {expected_target}")
             # An earlier translator may have produced this exact HLSL. Reuse any
             # validated equivalent output, including the candidate and -O0 paths;
             # compiler policy changes deliberately leave warm cache entries valid.
@@ -486,7 +548,7 @@ def compile_request(source, key, tools, cache, session, *, remember=None, persis
             content = store.key_file(hlsl, target) if store else None
             def reuse_content():
                 data = store.fetch(content, output, accept=lambda blob: portable_stage(blob) == target_stage) if store else None
-                if data is not None and portable_stage(data) == target_stage:
+                if data is not None:
                     return data
                 output.unlink(missing_ok=True)
                 return None
@@ -510,7 +572,7 @@ def compile_request(source, key, tools, cache, session, *, remember=None, persis
             stamp = work / "sha256"
             stamp.write_text(hashlib.sha256(data).hexdigest())
             if session is not None:
-                reply.write_bytes(data)
+                _write_session_reply(output, reply, data)
             os.replace(output, dest)
             os.replace(stamp, checksum)
             if session is not None:
@@ -692,11 +754,13 @@ def snapshot_compiler_cache(xshader, cache_root, *, dxc_helper=None):
         version += b"\npersistent-dxc:" + digest(dxc_helper).encode("ascii")
     # Outputs built with other compiler flags must not be reused.
     fingerprint = hashlib.sha256(version + repr(sorted(VARIANTS.items())).encode("ascii"))
-    for tool in tools:
-        fingerprint.update(bytes.fromhex(digest(Path(tool))))
+    compiler_digests = tuple(bytes.fromhex(digest(Path(tool))) for tool in (dxc, dxv))
+    fingerprint.update(bytes.fromhex(digest(Path(xshader))))
+    for tool_digest in compiler_digests:
+        fingerprint.update(tool_digest)
     cache = cache_root / "runtime" / fingerprint.hexdigest()
     cache.mkdir(parents=True, exist_ok=True)
-    write_identity(cache, version, dxc, dxv)
+    write_identity(cache, version, dxc, dxv, compiler_digests=compiler_digests)
     # Claim this build's cache before evicting, so a concurrent launch on
     # another branch cannot remove it while it compiles. Both steps also run
     # during prelaunch preparation; the claim is shared with the live worker.
@@ -736,15 +800,18 @@ def runtime_jobs(env, report):
 def ordered_requests(directory):
     """Mix ordinary, linked and stencil requests in publication order."""
     entries = []
-    for source in directory.iterdir():
-        if source.suffix not in REQUEST_PATTERNS:
-            continue
-        try:
-            timestamp = source.lstat().st_mtime_ns
-        except FileNotFoundError:
-            continue
-        entries.append((timestamp, source.name, source))
-    return [source for _, _, source in sorted(entries)]
+    with os.scandir(directory) as scan:
+        for entry in scan:
+            _, suffix = os.path.splitext(entry.name)
+            if suffix not in REQUEST_PATTERNS:
+                continue
+            try:
+                timestamp = entry.stat(follow_symlinks=False).st_mtime_ns
+            except FileNotFoundError:
+                continue
+            entries.append((timestamp, entry.name, Path(entry.path)))
+    entries.sort()
+    return [source for _, _, source in entries]
 
 
 def _serve_requests(session, stop, report, xshader, wait, archive, jobs=1, *, persistent=None, wake=None):

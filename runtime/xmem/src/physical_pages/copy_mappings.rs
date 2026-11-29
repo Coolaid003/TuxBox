@@ -285,6 +285,10 @@ pub(super) unsafe extern "system" fn copy_page_mappings(
         array(batches, count).and_then(|batches| {
             let mut pool = super::POOL.lock().unwrap_or_else(|e| e.into_inner());
             let updates = pool.plan_batch(batches, source, pages)?;
+            if updates.is_empty() {
+                return Ok(());
+            }
+            let _mutation = super::backing::MappingMutationGuard::enter();
             pool.update_aliases(&updates)
         })
     };

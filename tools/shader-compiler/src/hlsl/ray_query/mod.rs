@@ -1,14 +1,16 @@
-//! Lower the compiler's inline RDNA2 BVH64 ray-query loops to native ray
-//! queries.
+//! Lower the compiler's inline RDNA2 BVH64 and BVH32 ray-query loops to
+//! native ray queries.
 //!
 //! The console compiler turns an HLSL `RayQuery` with one `Proceed()` and no
-//! candidate shader code into one loop around `image_bvh64_intersect_ray`: a
-//! shared-memory node stack, an instance-node branch that transforms the ray,
-//! and a triangle test that either takes the first hit or keeps the nearest.
-//! That loop is recognised by its structure, not by program, and replaced by a
-//! single query instruction. The scene is the title's acceleration structure
-//! the loop's descriptor names; it is read from the runtime's private scene
-//! space, like `scarlett_rays`, which runs first and keeps its programs.
+//! candidate shader code into one loop around `image_bvh64_intersect_ray` or
+//! two `image_bvh_intersect_ray`s: a node stack, an instance-node branch that
+//! transforms the ray, and a triangle test that either takes the first hit or
+//! keeps the nearest. That loop is recognised by its structure, not by program,
+//! and replaced by a single query instruction. The scene is the title's
+//! acceleration structure the loop's descriptor names; it is read from the
+//! runtime's private scene space, like `scarlett_rays`, which runs first and
+//! keeps its programs.
+mod bvh32;
 use super::{Emitter, Enc, Insn, Opnd, ShaderExtract, Stage};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -412,6 +414,7 @@ struct Planned {
     back_idx: usize,
     query: InlineQuery,
     dead_offsets: Vec<usize>,
+    root_loads: Vec<usize>,
     post_attrs: Vec<PostFlatEdit>,
 }
 
@@ -483,17 +486,20 @@ fn plan_bvh64(ops: &[Insn], back_edges: &[(usize, usize)], bvh_idx: usize, plann
             attrs: BTreeSet::new(),
         },
         dead_offsets: setup.dead_offsets,
+        root_loads: Vec::new(),
         post_attrs: Vec::new(),
     })
 }
 
 fn nop(op: &mut Insn) {
+    op.dwords = 1;
     op.enc = Enc::Sopp;
     op.op = 0;
     op.mnemonic = "s_nop".into();
     op.src = Vec::new();
     op.dst = Vec::new();
     op.aux = Default::default();
+    op.raw = vec![0xbf80_0000];
 }
 
 /// Replaces each recognised walk with one query instruction and each
@@ -502,7 +508,9 @@ pub(super) fn prepare(ex: &ShaderExtract, ops: &mut Vec<Insn>) -> Prepared {
     let mut prepared = Prepared::default();
     if ex.stage != Stage::Compute
         || !ex.resources.iter().any(|r| r.res_type == 4)
-        || !ops.iter().any(|op| op.mnemonic == "image_bvh64_intersect_ray")
+        || !ops
+            .iter()
+            .any(|op| matches!(op.mnemonic.as_str(), "image_bvh64_intersect_ray" | "image_bvh_intersect_ray"))
     {
         return prepared;
     }
@@ -521,6 +529,7 @@ pub(super) fn prepare(ex: &ShaderExtract, ops: &mut Vec<Insn>) -> Prepared {
             planned.push(p);
         }
     }
+    planned.extend(bvh32::plan(ops, &planned));
     if planned.is_empty() {
         return prepared;
     }
@@ -566,20 +575,25 @@ pub(super) fn prepare(ex: &ShaderExtract, ops: &mut Vec<Insn>) -> Prepared {
                 PostFlatEdit::Nop(idx) => nop(&mut ops[idx]),
                 PostFlatEdit::Attr(idx, attr) => {
                     let op = &mut ops[idx];
+                    op.dwords = 1;
                     op.enc = Enc::Vop1;
                     op.op = 0;
                     op.mnemonic = ATTR_MNEMONIC.into();
                     op.src = Vec::new();
                     op.dst = vec![Opnd::Vgpr(attr.dst)];
+                    op.aux = Default::default();
+                    op.raw = vec![0x7e00_0080];
                     prepared.attrs.insert(op.offset, attr);
                 }
             }
         }
     }
     let mut dead_offsets: BTreeSet<usize> = BTreeSet::new();
+    let mut root_loads: BTreeSet<usize> = BTreeSet::new();
     planned.sort_by_key(|p| p.head_idx);
     for p in planned.into_iter().rev() {
         dead_offsets.extend(p.dead_offsets);
+        root_loads.extend(p.root_loads);
         let q = p.query;
         let mut src: Vec<Opnd> = q.origin.iter().chain(&q.direction).chain([&q.tmax]).map(|&r| Opnd::Vgpr(r)).collect();
         src.extend([q.tmin, q.instance_mask].into_iter().filter(|o| matches!(o, Opnd::Vgpr(_) | Opnd::Sgpr(_))));
@@ -593,13 +607,32 @@ pub(super) fn prepare(ex: &ShaderExtract, ops: &mut Vec<Insn>) -> Prepared {
         dst.extend(q.incomplete.map(Opnd::Vgpr));
         let mut pseudo = ops[p.head_idx].clone();
         pseudo.offset = q.entry_offset;
+        pseudo.dwords = 1;
         pseudo.enc = Enc::Vop1;
+        pseudo.op = 0;
         pseudo.mnemonic = MNEMONIC.into();
         pseudo.src = src;
         pseudo.dst = dst;
+        pseudo.aux = Default::default();
+        pseudo.raw = vec![0x7e00_0080];
         ops.splice(p.head_idx..=p.back_idx, std::iter::once(pseudo));
         prepared.captures.entry(q.scene_capture_offset).or_default().push((q.scene_sgpr, q.entry_offset));
         prepared.queries.insert(q.entry_offset, q);
+    }
+    for op in ops.iter_mut() {
+        if root_loads.contains(&op.offset) {
+            let dst_reg = match op.dst.first() {
+                Some(Opnd::Sgpr(r)) if *r <= 105 => u32::from(*r),
+                _ => 0,
+            };
+            op.dwords = 1;
+            op.enc = Enc::Sop1;
+            op.op = 3;
+            op.mnemonic = "s_mov_b32".into();
+            op.src = vec![Opnd::ConstInt(1)];
+            op.aux = Default::default();
+            op.raw = vec![0xbe80_0381 | (dst_reg << 16)];
+        }
     }
     ops.retain(|op| !dead_offsets.contains(&op.offset));
     prepared
@@ -748,5 +781,5 @@ pub(super) fn emit(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
 }
 
 #[cfg(test)]
-#[path = "../tests/hlsl/ray_query.rs"]
+#[path = "../../tests/hlsl/ray_query.rs"]
 mod tests;

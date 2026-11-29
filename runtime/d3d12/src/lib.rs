@@ -56,9 +56,20 @@ const PROFILE_20002: [u32; 16] = [
     0,
     0,
 ];
+// DWORDs in the 0x20004 create-device record. D3D12 SDK 2.4 (GDK 26100)
+// appends `AmplificationShaderIndirectArgsBufferSize` and
+// `AmplificationShaderPayloadBufferSize` at offsets 72 and 76 to the 72-byte
+// SDK 2.0 record. GTA6 1.0.2.1 zeroes both.
+const RECORD_20004_DWORDS: usize = 20;
+// DWORDs the factory compares. A caller compiled against SDK 2.0 passes only 72
+// bytes, so bytes 72..80 lie outside its record and are never read: the two
+// amplification-shader ring sizes are absent rather than zero there, and TuxBox
+// allocates no such rings to size from them.
+const RECORD_20004_COMPARED: usize = 18;
 // The 0x20004 wrapper sets the SDK version and three default-size fields.
-// Frosty's direct Xbox factory call also sets word 9 to one.
-const PROFILE_20004_DEFAULT: [u32; 18] = [
+// Frosty's direct Xbox factory call also sets word 9 to one. Words 18 and 19
+// are the SDK 2.4 amplification-shader ring sizes, which GTA6 leaves zero.
+const PROFILE_20004_DEFAULT: [u32; RECORD_20004_DWORDS] = [
     0x20004,
     0,
     u32::MAX,
@@ -77,7 +88,28 @@ const PROFILE_20004_DEFAULT: [u32; 18] = [
     0,
     0,
     0,
+    0,
+    0,
 ];
+
+/// Whether the compared prefix of a `0x20004` record is one the factory serves.
+///
+/// Both records are complete SDK 2.4 records, but only the 18 DWORDs an SDK 2.0
+/// caller also supplies are compared. The release record and the default record
+/// differ in their command-queue ring size and scratch sizes; word 9 is a `BOOL`
+/// that the release record sets.
+fn accepts_20004(record: &[u32; RECORD_20004_COMPARED]) -> bool {
+    let mut compared = *record;
+    let mode = compared[9];
+    compared[9] = 0;
+    let retail = [
+        0x20004, 0, 0x100000, 0, 0, 0, 0, 0, compared[8], 0, 1, 0, 0, 0, 0, 0x20, 0, 0, 0, 0,
+    ];
+    mode <= 1
+        && (compared[..] == PROFILE_20004_DEFAULT[..RECORD_20004_COMPARED]
+            || (compared[8] <= 1 && compared[..] == retail[..RECORD_20004_COMPARED]))
+}
+
 const PROCESS_DEBUG_FLAGS_MASK: u32 = 0x83f0_0001;
 static PROCESS_DEBUG_FLAGS: AtomicU32 = AtomicU32::new(0);
 
@@ -103,8 +135,10 @@ pub extern "system" fn get_process_debug_flags() -> u32 {
 /// A non-null adapter must be a live DXGI adapter. Non-null IID and output
 /// pointers must denote a readable GUID and writable pointer respectively.
 /// A non-null parameter record must have a readable version DWORD. Version
-/// 0x20002 requires 64 readable bytes and 0x20004 requires 72. Inputs must
-/// remain valid throughout the call and must not overlap the output pointer.
+/// 0x20002 requires 64 readable bytes and 0x20004 requires the 72 bytes both
+/// SDK 2.0 and SDK 2.4 define; the SDK 2.4 amplification-shader sizes past them
+/// are not read. Inputs must remain valid throughout the call and must not
+/// overlap the output pointer.
 #[unsafe(export_name = "D3D12XboxCreateDevice")]
 pub unsafe extern "system" fn create_device(
     adapter: *mut c_void,
@@ -135,15 +169,11 @@ pub unsafe extern "system" fn create_device(
         // SAFETY: The caller provides a complete record for the selected version.
         0x20002 => (unsafe { params.cast::<[u32; 16]>().read_unaligned() }) == PROFILE_20002,
         0x20004 => {
-            // SAFETY: This version defines an 18-DWORD record.
-            let mut record = unsafe { params.cast::<[u32; 18]>().read_unaligned() };
-            let mode = record[9];
-            record[9] = 0;
-            let retail = [
-                0x20004, 0, 0x100000, 0, 0, 0, 0, 0,
-                record[8], 0, 1, 0, 0, 0, 0, 0x20, 0, 0,
-            ];
-            mode <= 1 && (record == PROFILE_20004_DEFAULT || (record[8] <= 1 && record == retail))
+            // SAFETY: SDK 2.0 and SDK 2.4 both define these 18 DWORDs. The
+            // version DWORD already matched, so the caller passed a 0x20004
+            // record and not an unknown one.
+            let record = unsafe { params.cast::<[u32; RECORD_20004_COMPARED]>().read_unaligned() };
+            accepts_20004(&record)
         }
         _ => false,
     };
@@ -205,3 +235,7 @@ extern "C" fn install_on_attach() {
 #[used]
 #[unsafe(link_section = ".CRT$XCU")]
 static INSTALL_VEH_INIT: extern "C" fn() = install_on_attach;
+
+#[cfg(test)]
+#[path = "tests/factory_profile.rs"]
+mod tests;

@@ -15,6 +15,8 @@ pub(super) struct Image {
     pub(super) shape: (i32, u64, u32, u16),
     /// Each subresource's slice, level and title range.
     pub(super) mips: Vec<(u32, u32, u64, u64)>,
+    /// Title bytes left out of the image's backing (partial mips).
+    pub(super) missing_mips: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -27,8 +29,12 @@ pub(super) enum Kind {
     Subset,
     /// The same start, holding something else.
     OtherAtAddress,
-    /// A start inside an earlier image's range.
+    /// A start inside an earlier image's range, mapped whole.
     Inside,
+    /// A start inside an earlier image's range, with large mips left out of
+    /// its backing. These are the partial-mip images: the large mips do not
+    /// exist in guest memory, so their adapter memory is not a redundant copy.
+    InsidePartial,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -93,7 +99,10 @@ pub(super) fn classify(images: &mut [Image]) -> Report {
     for group in images.chunk_by(|a, b| a.address == b.address) {
         for (index, image) in group.iter().enumerate() {
             let found = if index == 0 {
-                (image.address < end).then_some((Kind::Inside, None))
+                (image.address < end).then_some((
+                    if image.missing_mips != 0 { Kind::InsidePartial } else { Kind::Inside },
+                    None,
+                ))
             } else {
                 group[..index]
                     .iter()
@@ -120,12 +129,13 @@ impl Report {
             format!("{count} ({} MiB)", bytes >> 20)
         };
         format!(
-            "cast {}, reinterpreted {}, subset {}, other at address {}, inside {}",
+            "cast {}, reinterpreted {}, subset {}, other at address {}, inside {} ({} via partial mips)",
             kind(Kind::Cast),
             kind(Kind::Reinterpreted),
             kind(Kind::Subset),
             kind(Kind::OtherAtAddress),
             kind(Kind::Inside),
+            kind(Kind::InsidePartial),
         )
     }
 

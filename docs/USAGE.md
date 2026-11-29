@@ -62,7 +62,7 @@ Add `--overlay` before the game path to draw TuxBox's own panel over the game. I
 python tuxbox.py run --overlay --app-id Lanes build/lanes
 ```
 
-`TUXBOX_OVERLAY_POS` sets the corner (top left by default), and `TUXBOX_FRAME_LOG` writes every frame time to a CSV file. [Environment variables](ENVIRONMENT.md) has both. The overlay's own cost and its behaviour on Windows haven't been measured.
+`TUXBOX_OVERLAY_POS` sets the corner (top left by default), and `TUXBOX_FRAME_LOG` writes every frame time to a CSV file, with where each frame's time went; `python tools/frame_report.py` ranks the slow stretches of a run and their causes. [Environment variables](ENVIRONMENT.md) has both. The overlay's own cost and its behaviour on Windows haven't been measured.
 
 ## Game logs
 

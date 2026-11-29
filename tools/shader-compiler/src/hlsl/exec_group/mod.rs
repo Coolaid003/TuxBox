@@ -7,14 +7,17 @@
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fmt::Write;
 
+mod predicate;
+pub(super) use predicate::predicate;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Guard {
+pub(super) enum Guard {
     ExecLo1u,
     ExecLoLaneBit,
 }
 
 impl Guard {
-    fn expr(self) -> &'static str {
+    pub(super) fn expr(self) -> &'static str {
         match self {
             Self::ExecLo1u => "exec_lo & 1u",
             Self::ExecLoLaneBit => "exec_lo & tb_lane_bit",
@@ -22,7 +25,7 @@ impl Guard {
     }
 }
 
-enum LineKind<'a> {
+pub(super) enum LineKind<'a> {
     Guarded {
         indent: &'a str,
         guard: Guard,
@@ -56,12 +59,12 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn is_vgpr_name(s: &str) -> bool {
+pub(super) fn is_vgpr_name(s: &str) -> bool {
     s.strip_prefix('v')
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit()))
 }
 
-fn is_sdwa_temp(s: &str) -> bool {
+pub(super) fn is_sdwa_temp(s: &str) -> bool {
     s.strip_prefix("tb_s")
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit()))
 }
@@ -262,6 +265,7 @@ fn is_pure_intrinsic(token: &str) -> bool {
             | "dot4add_i8packed"
             | "dot4add_u8packed"
             | "select"
+            | "GetAttributeAtVertex"
     )
 }
 
@@ -411,7 +415,7 @@ fn has_valid_dots(expr: &str) -> bool {
             p = end;
             continue;
         }
-        // Component swizzle (`.x`, `.xyzw`) on an expression/register; never method calls.
+        // Pixel input field (`i.i18`) or component swizzle (`.x`, `.xyzw`); never method calls.
         if p == 0 || !is_ident_byte(bytes[p - 1]) {
             return false;
         }
@@ -419,9 +423,14 @@ fn has_valid_dots(expr: &str) -> bool {
         while end < bytes.len() && is_ident_byte(bytes[end]) {
             end += 1;
         }
-        let swizzle = &bytes[p + 1..end];
-        if !(1..=4).contains(&swizzle.len())
-            || !swizzle.iter().all(|c| matches!(c, b'x' | b'y' | b'z' | b'w'))
+        let field = &expr[p + 1..end];
+        let pixel_attr = ((p == 1 && bytes[0] == b'i')
+            || (p >= 2 && bytes[p - 1] == b'i' && !is_ident_byte(bytes[p - 2])))
+            && is_indexed_reg(field, 'i');
+        let swizzle = field.as_bytes();
+        if !pixel_attr
+            && (!(1..=4).contains(&swizzle.len())
+                || !swizzle.iter().all(|c| matches!(c, b'x' | b'y' | b'z' | b'w')))
         {
             return false;
         }
@@ -437,7 +446,11 @@ fn has_valid_dots(expr: &str) -> bool {
     true
 }
 
-fn is_pure_expr(expr: &str) -> bool {
+pub(super) fn speculable(expr: &str) -> bool {
+    !expr.contains('/') && !expr.contains('%')
+}
+
+pub(super) fn is_pure_expr(expr: &str) -> bool {
     let expr = expr.trim();
     if expr.is_empty()
         || expr.contains(['[', ']', ';', '{', '}', '\\', '#', '"', '\''])
@@ -484,14 +497,14 @@ fn is_pure_expr(expr: &str) -> bool {
             if !callable {
                 return false;
             }
-        } else if !cast && !is_scalar_value_ident(token) {
+        } else if !cast && !is_scalar_value_ident(token) && !(token == "i" && bytes.get(i) == Some(&b'.')) {
             return false;
         }
     }
     true
 }
 
-fn parse_guarded(line: &str) -> Option<LineKind<'_>> {
+pub(super) fn parse_guarded(line: &str) -> Option<LineKind<'_>> {
     let trimmed = line.trim_start_matches(' ');
     let indent = &line[..line.len() - trimmed.len()];
     let (guard, stmt) = if let Some(rest) = trimmed.strip_prefix("if (exec_lo & 1u) ") {
@@ -562,7 +575,7 @@ fn find_top_level_assign(item: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn parse_temp_decl(line: &str) -> Option<LineKind<'_>> {
+pub(super) fn parse_temp_decl(line: &str) -> Option<LineKind<'_>> {
     let trimmed = line.trim_start_matches(' ');
     let indent = &line[..line.len() - trimmed.len()];
     if trimmed.contains("//")
@@ -856,7 +869,7 @@ pub(super) fn select_writes(body: &str) -> String {
     for line in body.split_inclusive('\n') {
         let raw = line.trim_end_matches(['\n', '\r']);
         let written = match parse_guarded(raw) {
-            Some(LineKind::Guarded { indent, guard, stmt, expr }) => stmt.split_once(" = ").map(|(dest, _)| {
+            Some(LineKind::Guarded { indent, guard, stmt, expr }) if speculable(expr) => stmt.split_once(" = ").map(|(dest, _)| {
                 format!("{indent}{dest} = select(({}) != 0u, {expr}, {dest});", guard.expr())
             }),
             _ => None,
@@ -1091,9 +1104,9 @@ pub(super) fn group(body: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "../tests/hlsl/exec_group.rs"]
+#[path = "../../tests/hlsl/exec_group.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "../tests/hlsl/exec_group_wave32.rs"]
+#[path = "../../tests/hlsl/exec_group_wave32.rs"]
 mod wave32_intrinsic_tests;

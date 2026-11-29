@@ -464,12 +464,12 @@ fn real_translate_coalesces_wave32_and_wave64_intrinsics_and_temps() {
     let t32 = translate(&synthetic_resolve_wave32(&wave32_words)).expect("translate wave32");
     assert_eq!(t32.required_wave_size, Some(32));
     assert_eq!(
-        t32.hlsl.matches("if (exec_lo & tb_lane_bit) {").count(),
+        t32.hlsl.matches("bool tb_p = (exec_lo & tb_lane_bit) != 0u;").count(),
         1,
-        "expected all wave32 intrinsics and dead temps in 1 block:\n{}",
+        "expected all wave32 intrinsics and dead temps in 1 predicated block:\n{}",
         t32.hlsl
     );
-    assert_eq!(t32.hlsl.matches("if (exec_lo & tb_lane_bit)").count(), 1);
+    assert_eq!(t32.hlsl.matches("if (exec_lo & tb_lane_bit)").count(), 0);
     assert_eq!(t32.hlsl.matches("if (exec_lo & 1u)").count(), 0);
 
     let mut wave64_words = vec![0x7e02_0281, 0x7e04_02f2];
@@ -481,12 +481,12 @@ fn real_translate_coalesces_wave32_and_wave64_intrinsics_and_temps() {
     wave64_words.push(0xbf81_0000);
     let t64 = translate(&synthetic_wave64(&wave64_words)).expect("translate wave64");
     assert_eq!(
-        t64.hlsl.matches("if (exec_lo & 1u) {").count(),
+        t64.hlsl.matches("bool tb_p = (exec_lo & 1u) != 0u;").count(),
         1,
-        "expected all wave64 intrinsics and dead temps in 1 block:\n{}",
+        "expected all wave64 intrinsics and dead temps in 1 predicated block:\n{}",
         t64.hlsl
     );
-    assert_eq!(t64.hlsl.matches("if (exec_lo & 1u)").count(), 1);
+    assert_eq!(t64.hlsl.matches("if (exec_lo & 1u)").count(), 0);
 }
 
 #[test]

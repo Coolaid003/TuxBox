@@ -165,9 +165,16 @@ fn counters_another_instruction_uses_keep_the_refusal() {
     // buffer_load_format_x v20, v3, s[8:11], idxen: the same UAV, read after the loop.
     let load = [0xe000_2000, 0x8002_1403];
     let shader = fixture::shader(64, &fixture::words(true, Valid::Inside, false, &load));
-    // Without the rewrite the program keeps the refusal it had.
-    let error = crate::hlsl::translate(&shader).err().expect("refused");
-    assert!(error.contains("inside non-uniform loop"), "{error}");
+    // The paired path can execute the original loop now, without replacing
+    // grouped adds with one add per lane. Explicitly test the rewrite's refusal
+    // so this negative control cannot accidentally pass through that route.
+    let insns = disassemble(&shader.isa);
+    let error = with_key_counts(&insns, || crate::hlsl::translate(&shader))
+        .expect("eligible count loop").err().expect("shared-counter rewrite refused");
+    assert!(error.contains("counters in u0 are used elsewhere"), "{error}");
+    let original = crate::hlsl::translate(&shader).expect("paired execution of the original loop");
+    assert_eq!(original.required_wave_size, Some(32));
+    assert_eq!(original.hlsl, crate::hlsl::translate_paired_wave64(&shader).unwrap().hlsl);
 }
 
 

@@ -38,7 +38,7 @@ fn high_half_pixel_attribute_does_not_read_the_spill_vgpr() {
     for statement in [
         "tb_s10000 = s5;",
         "s6 = tb_s10000;",
-        "v0 = (s6 + v41);",
+        "v0 = select((exec_lo & 1u) != 0u, (uint)((s6 + v41)), v0);",
         "tb_f16_rne(i.i1.y)",
     ] {
         assert!(hlsl.contains(statement), "{statement}: {hlsl}");
@@ -154,7 +154,10 @@ fn hardware_parameter_table_places_split_half_elements() {
     assert_eq!(layout[2].component(0, false), Some((3, 0)));
     assert_eq!(layout[3], params::Param::Full(4));
     let hlsl = super::translate(&ex).map(|out| out.hlsl).unwrap();
-    for read in ["v16 = asuint(i.i2.w);", "v17 = asuint(i.i4.x);"] {
+    for read in [
+        "v16 = select(tb_p, (uint)(asuint(i.i2.w)), v16);",
+        "v17 = select(tb_p, (uint)(asuint(i.i4.x)), v17);",
+    ] {
         assert!(hlsl.contains(read), "{read}: {hlsl}");
     }
 }
@@ -170,7 +173,7 @@ fn vector_add_sub_can_discard_the_carry_destination() {
         (0xd529_7d04, 0x01aa_0501), (0xd52a_7d04, 0x01aa_0501),
     ] {
         let hlsl = translate(Stage::Compute, &[opcode, sources]).unwrap();
-        assert!(hlsl.contains("v4 = t"), "{hlsl}");
+        assert!(hlsl.contains("v4 = t") || hlsl.contains("v4 = select(tb_p, (uint)(t"), "{hlsl}");
         assert!(!hlsl.lines().any(|line| {
             let stmt = line.trim_start();
             stmt.starts_with("vcc_lo =") || stmt.starts_with("vcc_hi =") || stmt.starts_with("nul =")
@@ -362,7 +365,12 @@ fn omod_scales_the_rounded_result_by_its_exponent() {
     // gfx1030: v_mul_legacy_f32_e64 v4, v1, v2 div:2. Written as `(a * b) * 0.5`,
     // the scale moved into the product, so 2 * MAX came back as MAX, not infinity.
     let hlsl = translate(Stage::Compute, &[0xd507_0004, 0x1802_0501]).unwrap();
-    assert!(hlsl.contains("v4 = asuint(tb_omod(tb_mull(asfloat(v1), asfloat(v2)), -1));"), "{hlsl}");
+    let rhs = "asuint(tb_omod(tb_mull(asfloat(v1), asfloat(v2)), -1))";
+    assert!(
+        hlsl.contains(&format!("v4 = {rhs};"))
+            || hlsl.contains(&format!("v4 = select(tb_p, (uint)({rhs}), v4);")),
+        "{hlsl}"
+    );
     assert!(hlsl.contains("float tb_omod(float x, int k) {"), "{hlsl}");
     // Without OMOD the helper is left out.
     let plain = translate(Stage::Compute, &[0xd507_0004, 0x0002_0501]).unwrap();
@@ -374,7 +382,13 @@ fn sdwa_f32_scales_a_full_word_without_source_modifiers() {
     use super::float64::tests::translate;
     // gfx1030: v_mul_f32_sdwa v4, v1, v2 div:2 (all selectors DWORD).
     let hlsl = translate(Stage::Compute, &[0x1008_04f9, 0x0606_d601]).unwrap();
-    assert!(hlsl.contains("v4 = asuint(tb_omod(asfloat(v1) * asfloat(v2), -1))"), "{hlsl}");
+    let rhs = "asuint(tb_omod(asfloat(v1) * asfloat(v2), -1))";
+    assert!(
+        hlsl.contains(rhs)
+            && (hlsl.contains(&format!("v4 = {rhs};"))
+                || hlsl.contains(&format!("v4 = select(tb_p, (uint)({rhs}), v4);"))),
+        "{hlsl}"
+    );
 }
 
 #[test]
@@ -401,8 +415,11 @@ fn sdwa_integer_to_float_has_float_output_and_integer_input_modifiers() {
     for opcode in [0x7e08_0af9, 0x7e08_0cf9, 0x7e08_1cf9, 0x7e08_22f9,
                    0x7e08_24f9, 0x7e08_26f9, 0x7e08_28f9] {
         let hlsl = translate(Stage::Compute, &[opcode, sdwa]).unwrap();
-        assert!(hlsl.lines().any(|line| line.contains("v4 = asuint(saturate(")
-            && line.ends_with(", 2)));")), "{hlsl}");
+        assert!(hlsl.lines().any(|line| {
+            (line.contains("v4 = asuint(saturate(") && line.ends_with(", 2)));"))
+                || (line.contains("v4 = select(tb_p, (uint)(asuint(saturate(")
+                    && line.ends_with(", 2)))), v4);"))
+        }), "{hlsl}");
         // SRC0_NEG is invalid for an integer input.
         let error = translate(Stage::Compute, &[opcode, sdwa | (1 << 20)]).unwrap_err();
         assert!(error.contains("unsupported SDWA neg/abs"), "{error}");
@@ -1105,5 +1122,69 @@ fn global_data_share_accesses_are_refused() {
         assert!(float64::tests::translate(Stage::Compute, &words).is_ok(), "{words:x?}");
         let error = float64::tests::translate(Stage::Compute, &[words[0] | 1 << 17, words[1]]).unwrap_err();
         assert!(error.contains("GDS is unsupported"), "{error}");
+    }
+}
+
+#[test]
+fn isa_comments_emitted_on_small_shaders_and_elided_on_large_shaders() {
+    let nop = |idx: usize| Insn {
+        offset: idx * 4,
+        dwords: 1,
+        enc: Enc::Sopp,
+        op: 0,
+        raw: vec![0xbf80_0000],
+        mnemonic: "s_nop".into(),
+        dst: Vec::new(),
+        src: Vec::new(),
+        aux: crate::rdna2::InsnAux::default(),
+    };
+    let end = |idx: usize| Insn { op: 1, mnemonic: "s_endpgm".into(), ..nop(idx) };
+    let mut small: Vec<Insn> = (0..4).map(nop).collect();
+    small.push(end(4));
+    let mut large: Vec<Insn> = (0..1505).map(nop).collect();
+    large.push(end(1505));
+
+    let ex = ShaderExtract {
+        flat_inputs: Vec::new(),
+        half_inputs: Vec::new(),
+        flat_outputs: Vec::new(),
+        stage: Stage::Compute,
+        shader_model: (6, 0),
+        required_features: None,
+        bitcode_stripped: true,
+        fspx_config: None,
+        ps09_pixel_inputs: None,
+        fssm: Vec::new(),
+        entry: Some("main".into()),
+        isa_data: Vec::new(),
+        isa: Vec::new(),
+        isa_offset_in_fssm: 0,
+        psv_threads: None,
+        isa_preamble: [0, 64, 1, 1],
+        has_input_sig: false,
+        has_output_sig: false,
+        has_psv0: false,
+        has_root_sig: false,
+        input_sig: Vec::new(),
+        output_sig: Vec::new(),
+        resources: Vec::new(),
+        gs_info: None,
+        mesh_info: None,
+        primitive_sig: Vec::new(),
+        root_sig: None,
+    };
+
+    let mut em_small = Emitter::new(&ex, small);
+    em_small.emit_body(false).unwrap();
+    if std::env::var_os("TB_ISA_COMMENTS").is_none() {
+        assert!(em_small.emit_isa_comments);
+        assert!(em_small.body.contains("// 0x0000 s_nop"), "{}", em_small.body);
+    }
+
+    let mut em_large = Emitter::new(&ex, large);
+    if std::env::var_os("TB_ISA_COMMENTS").is_none() {
+        assert!(!em_large.emit_isa_comments);
+        em_large.emit_body(false).unwrap();
+        assert!(!em_large.body.contains("// 0x0000 s_nop"), "{}", em_large.body);
     }
 }

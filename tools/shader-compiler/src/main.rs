@@ -225,6 +225,7 @@ fn run() -> Result<(), Error> {
     let mut stencil_target = None;
     let mut wave32_host = false;
     let mut stride_table = false;
+    let mut root_override: Option<PathBuf> = None;
     while let Some(argument) = args.next() {
         if argument == "--stride-table" {
             if std::mem::replace(&mut stride_table, true) {
@@ -245,6 +246,12 @@ fn run() -> Result<(), Error> {
                 .ok_or("--stencil-target requires a render target index")?;
             if stencil_target.replace(index).is_some() {
                 return Err("duplicate --stencil-target".into());
+            }
+            continue;
+        }
+        if argument == "--root" {
+            if root_override.replace(PathBuf::from(args.next().ok_or("missing root path")?)).is_some() {
+                return Err("duplicate --root".into());
             }
             continue;
         }
@@ -296,16 +303,31 @@ fn run() -> Result<(), Error> {
         println!("entry={name}");
         return Ok(());
     }
-    let mut shader = extract(&source_bytes)?;
+    let root_bytes = match &root_override {
+        Some(path) => Some(read(path)?),
+        None => None,
+    };
+    let mut shader = tuxbox_xshader::extract_with_root(&source_bytes, root_bytes.as_deref())?;
     // A root ending with the runtime's group base is a split dispatch's variant.
     let group_base = tuxbox_xshader::group_base::take(&mut shader);
-    let (hlsl, model) = translate(
+    let translate_shader = || translate(
         &shader,
         consumer.as_deref(),
         pixel_order.as_deref(),
         stencil_target,
         wave32_host,
-    )?;
+    );
+    let (mut hlsl, mut model) = translate_shader()?;
+    // Structured control flow clones short tails, which can grow a program
+    // that is already near the budget past it. The block dispatcher form of
+    // the same program is then the one to keep.
+    if hlsl.len() > MAX_HLSL_BYTES {
+        if let Ok((flat, flat_model)) = tuxbox_xshader::hlsl::structured_cfg::without(translate_shader) {
+            if flat.len() < hlsl.len() {
+                (hlsl, model) = (flat, flat_model);
+            }
+        }
+    }
     let hlsl = if group_base {
         tuxbox_xshader::group_base::offset(&hlsl).map_err(Error::Unsupported)?
     } else {

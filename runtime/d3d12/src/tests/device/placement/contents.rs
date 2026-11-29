@@ -1,5 +1,30 @@
 use super::Digest;
 use super::digest::Hasher;
+use super::{Mip, same_mips};
+use windows::Win32::Graphics::Direct3D12::*;
+
+fn mip(source: u64, end: u64) -> Mip {
+    Mip {
+        slice: 0,
+        level: 0,
+        source: source..end,
+        footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(),
+        elements: 4,
+        element_bytes: 256,
+        rows: 2,
+        bytes: 512,
+    }
+}
+
+#[test]
+fn same_mips_only_match_identical_plans() {
+    assert!(same_mips(&[mip(0, 512)], &[mip(0, 512)]));
+    assert!(!same_mips(&[mip(0, 512)], &[mip(1, 512)]));
+    assert!(!same_mips(&[mip(0, 512), mip(512, 1024)], &[mip(0, 512)]));
+    let mut moved = mip(0, 512);
+    moved.elements = 8;
+    assert!(!same_mips(&[mip(0, 512)], &[moved]));
+}
 
 #[test]
 fn a_change_to_any_one_byte_is_noticed() {
@@ -96,7 +121,7 @@ fn a_guarded_digest_of_guest_memory_equals_the_digest_of_a_copy() {
     unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE).unwrap() };
 }
 
-fn hardware_device() -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Device> {
+pub(super) fn hardware_device() -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Device> {
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
     use windows::Win32::Graphics::Direct3D12::D3D12CreateDevice;
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};

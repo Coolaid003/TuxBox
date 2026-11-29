@@ -183,7 +183,9 @@ pub(super) fn sampler_root(
         D3D12SerializeVersionedRootSignature(&desc, &mut blob, None)?;
         let blob = blob.ok_or(E_POINTER)?;
         let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
-        Ok(Some((device.CreateRootSignature(node, bytes)?, RootSource::new(bytes))))
+        let native = device.CreateRootSignature(node, bytes)?;
+        super::pso_record::note_root_signature(bytes);
+        Ok(Some((native, RootSource::new(bytes))))
     }
 }
 
@@ -291,14 +293,12 @@ fn reflected_root(
             recovered_samplers = literal_samplers(pixel, 0, &signature);
             Some(Vec::new())
         }
-        // Several leading tables (each read from s8 + N), then any root descriptors and
-        // constants, which pass through unchanged. Every descriptor must be confirmed
-        // by the user-data layout of both stages.
-        (Program::Raster { vertex, pixel }, params)
-            if tuxbox_dxbc::compute_table::leading_tables(&signature) > 1
-                && params[tuxbox_dxbc::compute_table::leading_tables(&signature)..].iter().all(|p| {
-                    matches!(p.kind, RootParamKind::Constants { .. } | RootParamKind::Descriptor { .. })
-                }) =>
+        // Leading tables (each read from s8 + N), then root descriptors and
+        // constants. A single ordinary table may also have a constant tail.
+        // Every descriptor must be confirmed by the user-data layout of both
+        // stages; the tail parameters pass through unchanged.
+        (Program::Raster { vertex, pixel }, _)
+            if corroborated_raster_root(&signature) =>
         {
             let get = |shader: &[u8], stage| tuxbox_dxbc::compute_table::root_bindings(&layout_view(shader), stage, &signature);
             // These roots took the guest root before. Anything the stages disagree
@@ -602,6 +602,7 @@ fn reflected_root(
         let bytes =
             std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
         let native = device.CreateRootSignature(node, bytes)?;
+        super::pso_record::note_root_signature(bytes);
         Ok(TableLayout::Reflected(Arc::new(ComputeTable {
             native,
             original: original.clone(),
@@ -614,6 +615,20 @@ fn reflected_root(
             heap_strides,
             heap_writes,
         })))
+    }
+}
+
+/// The raster root shapes whose bindings must be confirmed by both stages.
+fn corroborated_raster_root(signature: &tuxbox_dxbc::rootsig::RootSig) -> bool {
+    let leading = tuxbox_dxbc::compute_table::leading_tables(signature);
+    let tail = &signature.params[leading..];
+    if leading > 1 {
+        tail.iter().all(|p| matches!(p.kind, RootParamKind::Constants { .. } | RootParamKind::Descriptor { .. }))
+    } else {
+        // Bare-table roots keep their existing reflection fallback. Heap-direct
+        // roots keep scalar heap-index recovery in the branch below.
+        leading == 1 && signature.flags & 0xc00 == 0 && !tail.is_empty()
+            && tail.iter().all(|p| matches!(p.kind, RootParamKind::Constants { .. }))
     }
 }
 
@@ -864,6 +879,7 @@ fn append_ranges_and_map(
         let blob = blob.ok_or(E_POINTER)?;
         let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
         let native = device.CreateRootSignature(node, bytes)?;
+        super::pso_record::note_root_signature(bytes);
         Ok(TableLayout::Reflected(Arc::new(ComputeTable {
             native,
             original: original.clone(),

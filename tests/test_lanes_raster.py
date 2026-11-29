@@ -73,9 +73,19 @@ class RasterFixtureTests(unittest.TestCase):
             self.assertEqual(bytes(int(value) for value in values.split(",")), data)
         for name, data in (("heap_stride_vertex", raster_fixture.heap_stride_vertex()),
                            ("heap_stride_pixel", raster_fixture.heap_stride_pixel()),
+                           ("raster_constants_pixel", raster_fixture.constants_pixel()),
                            ("waterfall_vertex", raster_fixture.sampler_waterfall_vertex())):
             values = re.search(rf"{name}\[\] = \{{([0-9,]+)\}};", text).group(1)
             self.assertEqual(bytes(int(value) for value in values.split(",")), data)
+
+    def test_single_table_pixel_reads_four_corroborated_root_constants(self):
+        found = parts(raster_fixture.constants_pixel())
+        self.assertNotIn(b"RTS0", found)
+        program = fssm(found[b"DXIL"])
+        self.assertEqual(rows(program, 0xe8, 0xf8), [[3, 16, 1, 3, 8], [0, 0, 4, 500, 0x109]])
+        self.assertEqual(rows(program, 0xf0, 0xfc), [[0x300, 16, 3, 1, 0x0804], [2, 0, 500, 0, 0x10904]])
+        for register in range(9, 13):
+            self.assertIn(0x3A000000 | register, raster_fixture.CONSTANTS_PIXEL_CODE)
 
     def test_heap_stride_program_takes_the_resource_heap_and_no_root(self):
         found = parts(raster_fixture.heap_stride_vertex())
@@ -180,7 +190,7 @@ class RasterGateTests(unittest.TestCase):
                 # The guest runs with the settings in force when it was queued.
                 with around(SimpleNamespace(env=dict(env))):
                     calls[name] = {"arguments": arguments, "stale": [path.exists() for path in stale],
-                                   "problem": log_check, "mesh": mesh_cso.exists()}
+                                   "problem": log_check, "mesh": mesh_cso.exists(), "env": dict(seen["env"])}
                 return {}
 
             with mock.patch("project_tuxbox.runtime_shaders.shader_session", session), \
@@ -196,7 +206,7 @@ class RasterGateTests(unittest.TestCase):
 
     def test_reflected_draw_passes_and_cleans_its_entries(self):
         seen, _ = self.run_gate(self.TRACE, ["a" * 64, "b" * 64])
-        self.assertEqual(seen["calls"], ["lanes-raster-tables", "lanes-lane-spill-interp", "lanes-raster-samplers", "lanes-mesh-samplers", "lanes-mesh-sampler-single",
+        self.assertEqual(seen["calls"], ["lanes-raster-tables", "lanes-raster-table-constants", "lanes-lane-spill-interp", "lanes-raster-samplers", "lanes-mesh-samplers", "lanes-mesh-sampler-single",
                                          "lanes-mesh-sampler-rootless", "lanes-raster-heap-stride",
                                          "lanes-raster-sampler-waterfall"])
         self.assertEqual(seen["arguments"][:2], ["--selftest", "raster-tables"])
@@ -231,6 +241,16 @@ class RasterGateTests(unittest.TestCase):
         # The two-table trace names another pipeline.
         self.assertIn("did not create", self.run_gate(self.TRACE, [], "raster-samplers")[0]["problem"])
 
+    def test_single_table_constants_draw_requires_reflection_with_a_paged_heap(self):
+        output = "created raster pipeline with 3 reflected FSSM descriptor slots\n"
+        seen, _ = self.run_gate(output, [], "raster-table-constants")
+        self.assertIsNone(seen["problem"])
+        self.assertEqual(seen["arguments"][:2], ["--selftest", "raster-table-constants"])
+        self.assertEqual(seen["env"]["TUXBOX_DESCRIPTOR_HEAP_LIMIT"], "64")
+        self.assertIn("did not create", self.run_gate("", [], "raster-table-constants")[0]["problem"])
+        key = hashlib.sha256(raster_fixture.constants_pixel()).hexdigest()
+        self.assertIn("without its root", self.run_gate(output, [key], "raster-table-constants")[0]["problem"])
+
     def test_mesh_draw_requires_both_runtime_translations(self):
         mesh, pixel = "a"*64, "b"*64
         mesh_trace = ("created Xbox mesh pipeline (680-byte stream, amplification=false)\n"
@@ -241,7 +261,7 @@ class RasterGateTests(unittest.TestCase):
         self.assertEqual(seen["arguments"][:2], ["--selftest", "mesh-samplers"])
         self.assertIsNone(seen["problem"])
         self.assertFalse(seen["mesh"])
-        self.assertEqual(seen["calls"], ["lanes-raster-tables", "lanes-lane-spill-interp", "lanes-raster-samplers", "lanes-mesh-samplers", "lanes-mesh-sampler-single",
+        self.assertEqual(seen["calls"], ["lanes-raster-tables", "lanes-raster-table-constants", "lanes-lane-spill-interp", "lanes-raster-samplers", "lanes-mesh-samplers", "lanes-mesh-sampler-single",
                                          "lanes-mesh-sampler-rootless", "lanes-raster-heap-stride",
                                          "lanes-raster-sampler-waterfall"])
         self.assertEqual(seen["left"], ["title.cso"])

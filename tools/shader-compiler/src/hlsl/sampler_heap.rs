@@ -361,7 +361,7 @@ pub(super) fn missing_private_samplers(ex: &ShaderExtract) -> Option<std::collec
     let visible = |s: &&[u32; 13]| s[12] == 0 || s[12] == visibility;
     let first = private_sampler_base(root)?;
     let missing: Vec<usize> = sites.descriptors.iter().enumerate()
-        .filter(|(_, desc)| !root.static_samplers.iter().filter(visible).any(|s| s[..10] == desc[..10]))
+        .filter(|(_, desc)| !root.static_samplers.iter().filter(visible).any(|s| tuxbox_dxbc::inline_sampler::same_state(desc, s)))
         .map(|(i, _)| i)
         .collect();
     if missing.is_empty() || first.checked_add(missing.len() as u32).is_none() {

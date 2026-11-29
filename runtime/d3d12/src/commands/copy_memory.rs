@@ -8,10 +8,12 @@
 //! footprint, so texture bytes are exchanged in that linear layout. A guest
 //! that expects tiled bytes from a raw copy is not reproduced.
 
+use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use windows::core::Result;
-use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL};
+use windows::core::{Interface, Result};
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 
@@ -358,6 +360,36 @@ fn texture_layout(
     }
 }
 
+/// Record a buffer-to-buffer copy destination range and report whether `from`
+/// overlaps an unbarriered prior write on this enhanced-barrier command list.
+fn track_address_copy(
+    writes: &mut HashMap<usize, Range<u64>>,
+    to_key: usize,
+    to_offset: u64,
+    from_key: usize,
+    from_offset: u64,
+    bytes: u64,
+) -> Result<bool> {
+    let source_end = from_offset.saturating_add(bytes);
+    let needs_barrier = writes
+        .get(&from_key)
+        .is_some_and(|range| from_offset < range.end && range.start < source_end);
+    if needs_barrier {
+        writes.clear();
+    }
+    // Bounding disjoint writes may order an extra copy, while keeping one entry per resource.
+    let end = to_offset.saturating_add(bytes);
+    writes.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
+    writes
+        .entry(to_key)
+        .and_modify(|range| {
+            range.start = range.start.min(to_offset);
+            range.end = range.end.max(end);
+        })
+        .or_insert(to_offset..end);
+    Ok(needs_barrier)
+}
+
 fn record_copy(
     state: &mut super::Recording,
     device: &ID3D12Device,
@@ -370,6 +402,31 @@ fn record_copy(
     match (destination, source) {
         (Buffer { resource: to, offset: to_offset }, Buffer { resource: from, offset: from_offset }) => {
             super::raytracing::retain(state, &[&to, &from])?;
+            if let Some(api) = state.enhanced_barriers().cloned()
+                && track_address_copy(
+                    &mut state.active.address_copy_writes,
+                    to.as_raw().addr(),
+                    to_offset,
+                    from.as_raw().addr(),
+                    from_offset,
+                    bytes,
+                )?
+            {
+                let dependency = D3D12_GLOBAL_BARRIER {
+                    SyncBefore: D3D12_BARRIER_SYNC_COPY,
+                    SyncAfter: D3D12_BARRIER_SYNC_COPY,
+                    AccessBefore: D3D12_BARRIER_ACCESS_COPY_DEST,
+                    AccessAfter: D3D12_BARRIER_ACCESS_COPY_SOURCE,
+                };
+                // SAFETY: `api` is an open enhanced-barrier command list and `dependency` is a single global barrier.
+                unsafe {
+                    api.Barrier(&[D3D12_BARRIER_GROUP {
+                        Type: D3D12_BARRIER_TYPE_GLOBAL,
+                        NumBarriers: 1,
+                        Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &dependency },
+                    }])
+                };
+            }
             if to == from {
                 // One buffer cannot be both ends of a desktop copy.
                 let staging = staging_buffer(device, bytes)?;

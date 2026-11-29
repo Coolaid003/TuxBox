@@ -100,7 +100,7 @@ class ShaderSessions(unittest.TestCase):
             sessions = Sessions()
             with mock.patch("project_tuxbox.runtime_shaders.shader_session", sessions):
                 queued = queue(lanes_bindless_compute, {"WINEPREFIX": title})
-                self.assertEqual(len(queued), 22)
+                self.assertEqual(len(queued), 24)
                 runner = SimpleNamespace(env={"WINEPREFIX": copy})
                 # Run them in another order than they were queued in.
                 for number, (_, options) in reversed(list(enumerate(queued))):
@@ -115,6 +115,11 @@ class ShaderSessions(unittest.TestCase):
                 with self.subTest(gate=row["gate"]):
                     self.assertIsNone(options["log_check"](output(number)))
                     self.assertIsNotNone(options["log_check"](output((number + 1) % len(queued))))
+                    without_map = f"prepared compute shader loaded, source SHA-256 {number:064x}\n"
+                    if row["gate"].startswith("lanes-bindless-sampler-only-"):
+                        self.assertIsNone(options["log_check"](without_map))
+                    else:
+                        self.assertIsNotNone(options["log_check"](without_map))
 
 
 if __name__ == "__main__":

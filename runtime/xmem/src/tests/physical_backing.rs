@@ -797,3 +797,51 @@ fn second_mapping_of_a_held_page_is_the_same_memory_with_section_backing() {
     assert_ne!(unsafe { VirtualFree(a, 0, MEM_RELEASE) }, 0);
     assert_ne!(unsafe { VirtualFree(b, 0, MEM_RELEASE) }, 0);
 }
+
+#[test]
+fn mapping_state_seqlock_tracks_active_and_completed_mutations() {
+    let _guard = crate::physical_pages::backing_mode(true);
+    let state = unsafe { &*super::physical_mapping_state() };
+    let initial = state.load(std::sync::atomic::Ordering::Acquire);
+    assert_eq!(initial & 0xffff, 0, "no active mutation at rest");
+
+    {
+        let _outer = super::MappingMutationGuard::enter();
+        let during_outer = state.load(std::sync::atomic::Ordering::Acquire);
+        assert_eq!(during_outer & 0xffff, 1);
+        assert!(during_outer > initial);
+        {
+            let _inner = super::MappingMutationGuard::enter();
+            let during_inner = state.load(std::sync::atomic::Ordering::Acquire);
+            assert_eq!(during_inner & 0xffff, 2);
+            assert!(during_inner > during_outer);
+        }
+        assert_eq!(state.load(std::sync::atomic::Ordering::Acquire) & 0xffff, 1);
+    }
+    let after_guard = state.load(std::sync::atomic::Ordering::Acquire);
+    assert_eq!(after_guard & 0xffff, 0);
+    assert_eq!((after_guard - initial) >> 16, 4);
+
+    let mut token = 0u64;
+    let mut count = 1usize;
+    assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, &mut token) }, 1);
+    let aperture = reserve_aperture(1);
+    assert!(!aperture.is_null());
+
+    let before_map = state.load(std::sync::atomic::Ordering::Acquire);
+    assert_eq!(unsafe { map(aperture, 1, &token) }, aperture);
+    let after_map = state.load(std::sync::atomic::Ordering::Acquire);
+    assert_eq!(after_map & 0xffff, 0);
+    assert!(after_map > before_map);
+
+    assert_eq!(unsafe { map(aperture, 1, ptr::null()) }, aperture);
+    let after_unmap = state.load(std::sync::atomic::Ordering::Acquire);
+    assert_eq!(after_unmap & 0xffff, 0);
+    assert!(after_unmap > after_map);
+
+    assert_eq!(unsafe { free(1, &token) }, 1);
+    let after_free = state.load(std::sync::atomic::Ordering::Acquire);
+    assert_eq!(after_free & 0xffff, 0);
+    assert!(after_free > after_unmap);
+    assert_ne!(unsafe { VirtualFree(aperture, 0, MEM_RELEASE) }, 0);
+}

@@ -15,9 +15,12 @@ need exactly these rules. MODE[9:0], as the instructions here read it:
 | 9 | IEEE: NaN results quieted, min and max of a signaling NaN give it quieted, and OMOD off |
 
 rdna2() is the plain instruction; form() adds the VOP3 modifiers of
-check_float_forms.py, with rules of their own in FORM_RULES.
+check_float_forms.py, with rules of their own in FORM_RULES. approx() and
+within() are the approximate instructions of check_approx.py.
 """
+from decimal import Decimal, localcontext
 from fractions import Fraction
+from functools import lru_cache
 import math
 from pathlib import Path
 import sys
@@ -197,3 +200,227 @@ def form(label, s0, s1, s2, mode, rules=tuple(FORM_RULES), base=rdna2):
         out = base(name, s0, s1, s2, mode)
     out = scaled(out, omod, mode, rules)
     return clamped(out, mode, F32, rules) if clamp else out
+
+
+# ----- The approximate instructions (check_approx.py) -----
+#
+# The ISA document gives these only a precision bound. What the card does:
+#
+# - The f16 forms are correctly rounded to nearest even, whatever MODE's rounding field
+#   says, and follow its f16 denormal controls (bits 6 and 7). v_sin_f16 and v_cos_f16
+#   round the card's f32 sine instead, so they miss where the exact value lies close to a
+#   midpoint (SINE_F16_MISSES).
+# - The f32 forms are not correctly rounded and match no simple model. approx() gives the
+#   word where the card's is fixed (a NaN, infinity, zero, flushed or invalid source, or an
+#   exact result) and None otherwise; within() then holds the word to the measured bound.
+#   Except v_sin_f32 they ignore the f32 denormal controls and flush both ways.
+# - v_ldexp_f32 is exact: the source scaled, then rounded and flushed as MODE says.
+
+APPROX32 = ("v_rcp_f32", "v_rcp_iflag_f32", "v_rsq_f32", "v_sqrt_f32", "v_log_f32", "v_exp_f32",
+            "v_sin_f32", "v_cos_f32")
+APPROX16 = ("v_rcp_f16", "v_rsq_f16", "v_sqrt_f16", "v_log_f16", "v_exp_f16", "v_sin_f16", "v_cos_f16")
+# f16 angles (and their negatives) where v_sin_f16 or v_cos_f16 gives the f16 one above the
+# correctly rounded one in magnitude: what rounding the card's f32 result to f16 gives.
+SINE_F16_MISSES = {"v_sin_f16": (0x10d4, 0x1220, 0x12fb, 0x16c3, 0x1880, 0x1986, 0x37f7),
+                   "v_cos_f16": (0x33ee, 0x3409)}
+# The f32 sine and cosine are bound absolutely: within 2^-22 of the exact value.
+TRIG_BOUND = Fraction(1, 1 << 22)
+DIGITS = 60
+
+
+def _decimal(q):
+    return Decimal(q.numerator) / Decimal(q.denominator)
+
+
+def _pi():
+    """pi by Machin's formula, to DIGITS + 20 digits."""
+    with localcontext() as ctx:
+        ctx.prec = DIGITS + 20
+
+        def atan_inverse(n):
+            total, power, k = Decimal(0), Decimal(1) / n, 0
+            while power > Decimal(10) ** -(DIGITS + 25):
+                total += power / (2 * k + 1) * (-1 if k & 1 else 1)
+                power /= n * n
+                k += 1
+            return total
+        return 16 * atan_inverse(5) - 4 * atan_inverse(239)
+
+
+PI = _pi()
+
+
+def _series(y, first):
+    """sin (first = 1) or cos (first = 0) of a Decimal y below 1, as a Fraction."""
+    with localcontext() as ctx:
+        ctx.prec = DIGITS + 10
+        term, total, k = (y if first else Decimal(1)), Decimal(0), first
+        while abs(term) > Decimal(10) ** -(DIGITS + 5) * (abs(y) if first else 1):
+            total += term
+            term = -term * y * y / ((k + 1) * (k + 2))
+            k += 2
+        return Fraction(total)
+
+
+def turn_sine(t):
+    """sin(2 pi t) of an exact t in [0, 1): exact at zeros and extremes, else to DIGITS digits."""
+    if t >= Fraction(1, 2):
+        return -turn_sine(t - Fraction(1, 2))
+    if t > Fraction(1, 4):
+        t = Fraction(1, 2) - t
+    if t == 0:
+        return Fraction(0)
+    if t == Fraction(1, 4):
+        return Fraction(1)
+    with localcontext() as ctx:
+        ctx.prec = DIGITS + 10
+        if t > Fraction(1, 8):
+            return _series(2 * PI * _decimal(Fraction(1, 4) - t), 0)
+        return _series(2 * PI * _decimal(t), 1)
+
+
+def _root(q):
+    """sqrt of a positive Fraction: exact for a square, else within 2^-200 and never a midpoint."""
+    n, d = q.numerator, q.denominator
+    rn, rd = math.isqrt(n), math.isqrt(d)
+    if rn * rn == n and rd * rd == d:
+        return Fraction(rn, rd)
+    return (math.isqrt((n << 400) // d) + Fraction(1, 2)) / (1 << 200)
+
+
+def _log2(q):
+    n, d = q.numerator, q.denominator
+    if n & (n - 1) == 0 and d & (d - 1) == 0:
+        return Fraction(n.bit_length() - d.bit_length())
+    with localcontext() as ctx:
+        ctx.prec = DIGITS
+        return Fraction((Decimal(n).ln() - Decimal(d).ln()) / Decimal(2).ln())
+
+
+def _exp2(q):
+    whole = math.floor(q)
+    if q == whole:
+        return Fraction(2) ** whole
+    with localcontext() as ctx:
+        ctx.prec = DIGITS
+        return Fraction((_decimal(q - whole) * Decimal(2).ln()).exp()) * Fraction(2) ** whole
+
+
+@lru_cache(maxsize=1 << 18)
+def exact(name, value):
+    """The exact result, signed, of an approximate instruction for a finite source value in
+    its domain (nonzero for rcp, positive for rsq, sqrt and log); angles are in turns."""
+    base = name.split("_")[1]
+    if base == "rcp":
+        return 1 / value
+    if base == "sqrt":
+        return _root(value)
+    if base == "rsq":
+        return 1 / _root(value)
+    if base == "log":
+        return _log2(value)
+    if base == "exp":
+        return _exp2(value)
+    t = value - math.floor(value)
+    return turn_sine(t) if base == "sin" else turn_sine((t + Fraction(1, 4)) % 1)
+
+
+def _special(base, x, fmt):
+    """The result word where the source alone fixes it (an infinity, a zero, or outside the
+    domain), else None."""
+    sign, infinity, _ = ieee.fields(fmt)
+    nan, one = ieee.default_nan(fmt) | sign, ieee.encode(False, Fraction(1), Env(fmt))
+    negative, magnitude = ieee.decode(x, fmt)
+    if magnitude is None:
+        return {"rcp": x & sign, "rsq": nan if negative else 0, "sqrt": nan if negative else infinity,
+                "log": nan if negative else infinity, "exp": 0 if negative else infinity,
+                "sin": nan, "cos": nan}[base]
+    if magnitude == 0:
+        return {"rcp": x | infinity, "rsq": x | infinity, "sqrt": x, "log": sign | infinity, "exp": one,
+                "sin": x, "cos": one}[base]
+    if negative and base in ("rsq", "sqrt", "log"):
+        return nan
+    return None
+
+
+def approx(name, s0, s1, s2, mode):
+    """The result word of an approximate instruction, sources as approx.hip gives them, or
+    None where an f32 form's word is fixed only to the bound of within()."""
+    quieting = bool(mode >> 9 & 1)
+    half = name in APPROX16
+    fmt = F16 if half else F32
+    x = s0 & 0xffff if half else s0
+    if ieee.is_nan(x, fmt):
+        out = ieee.quiet(x, fmt) if quieting else x
+    elif name == "v_ldexp_f32":
+        env32 = envs(mode)[0]
+        x = x if env32.keep_in else ieee.flushed(x)
+        negative, magnitude = ieee.decode(x)
+        if magnitude is None or magnitude == 0:
+            return x
+        # Past +-400 every source overflows or underflows alike.
+        k = max(-400, min(400, s1 - (s1 >> 31 << 32)))
+        return ieee.encode(negative, magnitude * Fraction(2) ** k, env32)
+    else:
+        base = name.split("_")[1]
+        keep_in, keep_out = ((mode >> 6 & 1, mode >> 7 & 1) if half else
+                             (mode >> 4 & 1, mode >> 5 & 1) if base == "sin" else (0, 0))
+        x = x if keep_in else ieee.flushed(x, fmt)
+        out = _special(base, x, fmt)
+        if out is None:
+            out = _rounded(name, base, x, fmt, bool(keep_out))
+    return (s2 & 0xffff0000) | out if half and out is not None else out
+
+
+@lru_cache(maxsize=1 << 17)
+def _rounded(name, base, x, fmt, keep_out):
+    """The result for a finite nonzero source in the domain, where the card's is fixed.
+    MODE reaches it only through `keep_out`, so every other MODE value reuses the answer:
+    the cache holds one f16 form's two tables."""
+    sign = ieee.fields(fmt)[0]
+    negative, magnitude = ieee.decode(x, fmt)
+    if base in ("sin", "cos"):
+        # sin is odd and cos even, bit for bit; a zero result is +0.
+        odd = negative and base == "sin"
+        result = exact(name, magnitude)
+        if result == 0:
+            return 0
+        if fmt == F16:
+            out = ieee.encode(result < 0, abs(result), Env(F16, keep_out=keep_out))
+            if x & 0x7fff in SINE_F16_MISSES[name]:
+                out += 1
+            return out ^ (sign if odd else 0)
+        if abs(result) == 1:
+            return ieee.encode(odd != (result < 0), Fraction(1))
+        if not keep_out and abs(result) < Fraction(2) ** -126 * (1 - Fraction(1, 1 << 20)):
+            return sign if odd else 0
+        return None
+    if base == "exp" and magnitude >= 160:
+        # Far past both thresholds; computing 2^x would only take memory.
+        return 0 if negative else ieee.fields(fmt)[1]
+    result = exact(name, -magnitude if negative else magnitude)
+    if fmt == F16:
+        return ieee.encode(result < 0, abs(result), Env(F16, keep_out=keep_out))
+    if abs(result) >= Fraction(2) ** 128:
+        return 0x7f800000 | (sign if result < 0 else 0)
+    if abs(result) < Fraction(2) ** -126:
+        return sign if result < 0 else 0
+    word = ieee.encode(result < 0, abs(result))
+    return word if ieee.decode(word)[1] == abs(result) else None
+
+
+def within(name, s0, word, mode):
+    """Whether `word` is within the measured bound of an f32 approximate instruction's exact
+    result, for a source where approx() gives None: one of the two floats either side of it,
+    or for sine and cosine within TRIG_BOUND with the sign of the exact value."""
+    x = s0 if name == "v_sin_f32" and mode >> 4 & 1 else ieee.flushed(s0)
+    negative, magnitude = ieee.decode(x)
+    result = exact(name, -magnitude if negative else magnitude)
+    got_negative, got = ieee.decode(word)
+    if got is None or ieee.is_nan(word):
+        return False
+    if name in ("v_sin_f32", "v_cos_f32"):
+        value = -got if got_negative else got
+        return abs(value - result) <= TRIG_BOUND and (got == 0 or got_negative == (result < 0))
+    down = ieee.encode(result < 0, abs(result), Env(F32, ieee.TOWARD_ZERO))
+    return word in (down, down + 1)

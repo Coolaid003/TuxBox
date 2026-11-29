@@ -82,6 +82,8 @@ An offline launch also stops umu-run from updating the Steam Runtime. If the run
 
 The game log goes to the terminal only. Add `--log-file build/scarlett.log` to keep it, `--overlay` to see frame times and memory use over the game, and `--mangohud` to record frame times with MangoHud, all before the package path. The prefix defaults to `~/.local/share/project-tuxbox/prefixes/GE-Proton11-14-x86_64`. Pass `--prefix` to use another one.
 
+On Linux distributions where `/tmp` is `tmpfs`, `wineserver` still places `/tmp/.wine-$UID` there (it ignores `TMPDIR` and rejects symlinks), so open `tmpmap-*` files stay in RAM (`shmem`). When `bwrap` is available, `tuxbox.py run` automatically binds `<prefix>/wine-server` (mode `0700`) over `/tmp/.wine-$UID` to keep those mappings on disk; if `bwrap` cannot wrap the launch, bind-mount a mode-`0700` disk directory onto `/tmp/.wine-$UID`.
+
 ## Shader preparation
 
 TuxBox records each shader the game requests in the prefix. A normal launch translates requests as they arrive and doesn't wait for the recorded set. Pass `--prepare-only` to compile every recorded request without starting the game, and the next launch reuses those translations. Place the option before the package path. [Preparation results](../evidence/projectscarlett-shader-preparation.json)
@@ -183,9 +185,12 @@ Linux. It never modifies the game's own image.
 
 ### Preparation speed and coverage
 
-Launch-time preparation runs one compiler job per available core, up to 32. Set
+Launch-time preparation runs one compiler job per available core, up to 32
+and at most one per 1.5 GiB of free memory (`MemAvailable`). Set
 `TUXBOX_SHADER_PREP_JOBS` to a value from 1 to 32 to change it; more jobs use
-more memory.
+more memory. Warm preparation skips unchanged requests whose output and
+checksum file timestamps match `.prep-verified.json`; set
+`TUXBOX_SHADER_PREP_VERIFY=1` to re-verify every entry.
 
 A translator update starts a new runtime cache, but most shaders still translate
 to the same HLSL. TuxBox keeps each validated DXIL under
@@ -264,8 +269,10 @@ Each helper handles one request at a time and stays open for the session.
 The worker retries once if a helper exits during compilation and falls
 back to the command line if the helper cannot build a program or validation
 fails. A compile that runs out of time is treated as a slow command line
-compile. Each newly compiled result still passes DXV before publication. `-O0`
-compiles always use the command line. The cache identity includes the helper
+compile. `-O0` compiles also run through the helper with `-opt-disable debug-nops`
+(`-fdisable-loc-tracking` past 1 MiB) and a `-simplifycfg` pass, falling back to
+the command line when needed. Each newly compiled result still passes DXV before
+publication. The cache identity includes the helper
 binary, so turning it on or off compiles into a separate cache.
 
 For a synthetic comparison, run the worker benchmark described above
@@ -294,6 +301,12 @@ and not finished used the distant lights shaders. Which access faults isn't
 known. The picture hasn't been compared with a console's.
 [Run record](../evidence/projectscarlett-world-run.json)
 
+On November 29 an offline run on the same RTX 4070 Ti SUPER reached the
+prologue, with frames of about 10 seconds, and ended after about nine minutes on
+the game's own breakpoint (exit code 5) with no GPU fault. The game's crash log
+named an unsignaled cross-queue barrier on its graphics queue. There is no run
+record for it yet.
+
 On November 29 an offline run on a GeForce RTX 3080 Ti with 12 GB drew the same
 opening scene, a dark night scene of buildings and lights, about 3.5 minutes after
 launch, then showed the story's first title card. Twenty seconds later the kernel
@@ -314,20 +327,26 @@ holding about 22 GB with no swap use on a 96 GB machine.
   skips mips a texture doesn't hold](FOCUS.md#memory). Close other programs that
   use much memory, including virtual machines, and clear large temporary files
   if `/tmp` is held in memory.
-- **Speed.** Frame times in the world have not been investigated.
+- **Speed.** Frames in the world take about 10 seconds. Reading back the whole
+  descriptor heap after each batch has been fixed; the rest of the time hasn't
+  been traced. [Where to improve](FOCUS.md#gpu-faults-and-speed)
 - **Missing effects.** Some shaders are still unsupported, and large compute
   pipelines can receive empty stand-ins. Expect missing or wrong rendering.
+  Ray traced shadows, indirect light and reflections that walk the console's
+  structures see empty scenes for now, so their rays all miss
+  ([#382](https://github.com/brcly/TuxBox/issues/382)).
   [Shader coverage](SHADERS.md#projectscarlett-refusals)
 - **Not yet verified:** input and audio during play, any AMD card for the changes
   of November 28, and Windows.
 
 To find what the GPU was running when it was lost, start the game with
 `TUXBOX_TRACE_GPU_FAULT=1`. The log then names the draws and dispatches that
-started and did not finish, with their shaders. To check a compute shader it
-names, start again with it left out, for example
-`TUXBOX_SKIP_SHADERS=e8058408`; several are separated by commas. Its dispatches
-then do nothing, so whatever it computes is missing from the picture. If the
-hang or fault goes away, report the shader in
+started and did not finish, with their shaders. To check a shader it names,
+start again with it left out, for example `TUXBOX_SKIP_SHADERS=e8058408` for
+`CS e8058408` or `TUXBOX_SKIP_SHADERS=af7d9fb0` for a draw with `MS af7d9fb0`;
+several are separated by commas. A left-out compute shader's dispatches do
+nothing, and draws with a left-out stage are not made, so whatever they produce
+is missing from the picture. If the hang or fault goes away, report the shader in
 [#232](https://github.com/brcly/TuxBox/issues/232).
 
 ### Earlier runs

@@ -398,6 +398,74 @@ def limit_malloc_growth(env):
         env.setdefault(name, value)
 
 
+def _decode_mount_path(raw):
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), raw)
+
+
+def path_is_tmpfs(path, mounts_text=None):
+    """Return True when `path` currently resolves to a tmpfs mount on Linux."""
+    if mounts_text is None:
+        try:
+            mounts_text = Path("/proc/self/mounts").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+    target = Path(os.path.normpath(str(path)))
+    best_len = -1
+    best_fstype = None
+    for line in mounts_text.splitlines():
+        fields = line.split()
+        if len(fields) < 3:
+            continue
+        mount_point = Path(os.path.normpath(_decode_mount_path(fields[1])))
+        if target == mount_point or mount_point in target.parents:
+            length = len(mount_point.as_posix())
+            if length > best_len:
+                best_len = length
+                best_fstype = fields[2]
+    return best_fstype == "tmpfs"
+
+
+def wrap_wine_server_dir(command, prefix, env, report=None, *, mounts_text=None):
+    """Bind `/tmp/.wine-<uid>` to disk inside `bwrap` when `/tmp` is tmpfs.
+
+    wineserver hardcodes `/tmp/.wine-<uid>`, ignores `TMPDIR` and rejects
+    symlinks. On Linux systems where `/tmp` is tmpfs, deleted-but-open `tmpmap-*`
+    files stay in RAM (`shmem`) and can exhaust memory during large loads (#419).
+    """
+    if sys.platform != "linux":
+        return command
+    target = f"/tmp/.wine-{os.getuid()}"
+    if not path_is_tmpfs(target, mounts_text):
+        return command
+    bwrap = shutil.which("bwrap", path=env.get("PATH"))
+    wine_server = Path(prefix) / "wine-server"
+    try:
+        wine_server.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(wine_server, 0o700)
+    except OSError as exc:
+        if report:
+            report(f"Wine server directory stays in {target}: {exc}")
+        return command
+    if bwrap:
+        mount_args = [
+            bwrap, "--die-with-parent", "--dev-bind", "/", "/",
+            "--perms", "0700", "--dir", target,
+            "--bind", str(wine_server), target,
+            "--",
+        ]
+        probe = subprocess.run([*mount_args, "true"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if probe.returncode == 0:
+            if report:
+                report(f"Wine server directory bound to disk: {wine_server} -> {target}")
+            return [*mount_args, *command]
+    if report:
+        report(
+            f"{target} is on tmpfs; bind-mount a mode-0700 directory on disk "
+            f"onto {target} if Wine tmpmap allocations fill RAM"
+        )
+    return command
+
+
 def configure_nvidia_shader_cache(env, report=None):
     """Keep this prefix's compiled GPU pipelines for the next launch.
 
@@ -496,6 +564,21 @@ def configure_pipeline_cache(env, prefix):
     env["VKD3D_SHADER_CACHE_PATH"] = str(cache)
 
 
+def _kill_tree(process):
+    """Kill a guest and everything it forked, so nothing is left to poison a later run."""
+    import signal
+    for descendant in _descendant_pids(process.pid):
+        try:
+            os.kill(descendant, signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        process.kill()
+    except OSError:
+        pass
+    process.wait()
+
+
 class Host:
     def __init__(self, backend, proton, prefix, offline=False):
         if platform.machine().lower() not in {"amd64", "x86_64"}:
@@ -563,28 +646,38 @@ class Host:
         self.env["UMU_RUNTIME_UPDATE"] = "0"
         self.offline = True
 
-    def run(self, executable, arguments, *, timeout=None, capture=False):
+    def run(self, executable, arguments, *, timeout=None, capture=False, output=None):
+        """Run a guest and return what it printed.
+
+        `capture` reads it through a pipe, which is wrong for a guest that leaves
+        a wineserver behind: the server inherits the pipe and never closes it, so
+        waiting for the end of the output blocks after the guest has exited.
+        `output` is a file instead, which always ends.
+        """
+        if output is not None and capture:
+            raise ValueError("capture and output are alternatives")
+        command = [*self.command, str(executable), *arguments]
+        if output is not None:
+            with open(output, "wb") as sink:
+                process = subprocess.Popen(command, cwd=executable.parent, env=self.env,
+                                           start_new_session=True, stdout=sink, stderr=subprocess.STDOUT)
+                try:
+                    process.wait(timeout=timeout)
+                    return subprocess.CompletedProcess(command, process.returncode, Path(output).read_bytes())
+                except subprocess.TimeoutExpired:
+                    _kill_tree(process)
+                    raise subprocess.TimeoutExpired(command, timeout)
         options = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT} if capture else {}
         # umu-run/proton forks wineserver, winedevice and the guest; “test” the whole
         # tree so a timed-out check cannot leave processes behind that poison later runs.
-        process = subprocess.Popen([*self.command, str(executable), *arguments], cwd=executable.parent,
-                                   env=self.env, start_new_session=True, **options)
+        process = subprocess.Popen(command, cwd=executable.parent, env=self.env,
+                                   start_new_session=True, **options)
         try:
             stdout, _ = process.communicate(timeout=timeout) if options else process.communicate(timeout=timeout)
-            return subprocess.CompletedProcess([*self.command, str(executable), *arguments], process.returncode, stdout)
+            return subprocess.CompletedProcess(command, process.returncode, stdout)
         except subprocess.TimeoutExpired:
-            import signal
-            for descendant in _descendant_pids(process.pid):
-                try:
-                    os.kill(descendant, signal.SIGKILL)
-                except OSError:
-                    pass
-            try:
-                process.kill()
-            except OSError:
-                pass
-            process.wait()
-            raise subprocess.TimeoutExpired([*self.command, str(executable), *arguments], timeout)
+            _kill_tree(process)
+            raise subprocess.TimeoutExpired(command, timeout)
 
     def run_game(self, executable, arguments, log, *, package=None, mangohud=False, profile_pipelines=False):
         env = self.env.copy()
@@ -627,10 +720,13 @@ class Host:
                     drive = prefix / "dosdevices/g:"
                     log.status(f"The package is not mapped to G: because {drive} is not a drive link")
         try:
+            command = [*self.command, str(executable), *arguments]
             if self.backend in ("proton", "wine"):
                 limit_malloc_growth(env)
                 configure_nvidia_shader_cache(env, log.status)
                 merge_pipeline_cache(env, executable, log.status)
+                if env.get("WINEPREFIX"):
+                    command = wrap_wine_server_dir(command, env["WINEPREFIX"], env, log.status)
             if "-nullrhi" not in (arg.lower() for arg in arguments):
                 configure_console_cbv(self.backend, env, executable, log.status)
             capture = performance_capture(self.backend, env, executable, log) if mangohud else nullcontext()
@@ -638,7 +734,7 @@ class Host:
             with capture, pipelines, runtime_shader_compiler(self.backend, env, executable, log.status), \
                  game_diagnostics(self.backend, env, executable.parent, log.stderr_bytes,
                                   log_path=log.path) as stderr:
-                return log.run([*self.command, str(executable), *arguments], cwd=executable.parent, env=env,
+                return log.run(command, cwd=executable.parent, env=env,
                                stderr_bytes=stderr)
         finally:
             if drive_prefix is not None:

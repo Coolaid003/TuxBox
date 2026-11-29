@@ -139,6 +139,57 @@ unsafe extern "system" {
         got: *mut u32,
         overlapped: *mut Overlapped,
     ) -> i32;
+    fn GetOverlappedResult(
+        file: *mut c_void,
+        overlapped: *const Overlapped,
+        transferred: *mut u32,
+        wait: i32,
+    ) -> i32;
+}
+
+fn create_overlapped_event() -> Option<OwnedHandle> {
+    unsafe {
+        CreateEventW(None, true, false, None)
+            .ok()
+            .map(|h| OwnedHandle::from_raw_handle(h.0))
+    }
+}
+
+unsafe fn read_file_chunk_raw(
+    file: &FileRead,
+    offset: u64,
+    output: *mut u8,
+    size: usize,
+    ov_event: Option<&OwnedHandle>,
+) -> Result<usize, HRESULT> {
+    let event_raw = if file.overlapped {
+        ov_event.map_or(0usize, |h| {
+            let _ = unsafe { ResetEvent(HANDLE(h.as_raw_handle())) };
+            h.as_raw_handle() as usize
+        })
+    } else {
+        0usize
+    };
+    let mut ov = Overlapped {
+        offset,
+        event: event_raw,
+        ..Default::default()
+    };
+    let mut got = 0u32;
+    let raw_handle = file.file.as_raw_handle();
+    let success = unsafe { ReadFile(raw_handle, output, size as u32, &mut got, &mut ov) };
+    if success == 0 {
+        let err = unsafe { GetLastError() };
+        if file.overlapped && err == ERROR_IO_PENDING {
+            let waited = unsafe { GetOverlappedResult(raw_handle, &ov, &mut got, 1) };
+            if waited == 0 {
+                return Err(HRESULT::from_win32(unsafe { GetLastError() }.0));
+            }
+        } else {
+            return Err(HRESULT::from_win32(err.0));
+        }
+    }
+    Ok(got as usize)
 }
 
 #[repr(C)]
@@ -220,9 +271,65 @@ impl Read {
         Cow::Owned(live)
     }
 
-    fn execute(&self) -> Result<(), HRESULT> {
+    fn write_decoded_output(&self, output: &[u8]) -> Result<(), HRESULT> {
         if self.is_cancelled() {
             return Ok(());
+        }
+        if let Some((tokens, offset)) = &self.pages {
+            let tokens = self.page_tokens(tokens);
+            return write_pages(&tokens, *offset, output).map_err(|hr| {
+                self.failure(
+                    "pages",
+                    hr,
+                    &format!(
+                        "{} bytes, array {:#x}, tokens at run {}",
+                        output.len(),
+                        self.dest,
+                        diag::tokens(&tokens)
+                    ),
+                )
+            });
+        }
+        // The title's own memory, written with a plain store. Memory the
+        // title has not committed, or has released, would fault the whole
+        // process there; an undecoded read into it fails in ReadFile.
+        match unwritable(self.dest, output.len()) {
+            Some((false, gap)) => {
+                return Err(self.failure(
+                    "destination",
+                    HRESULT::from_win32(ERROR_NOACCESS.0),
+                    &format!("{} bytes at {:#x}: {gap}", output.len(), self.dest),
+                ));
+            }
+            // Committed but protected: whoever closed the pages may open
+            // them on the store, so say what was seen and go on.
+            Some((true, gap)) => {
+                static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                if SEEN.fetch_add(1, Ordering::Relaxed) < 16 {
+                    debug(&format!("TuxBox xcrdapi: storing {} bytes at {:#x} although {gap}", output.len(), self.dest));
+                }
+            }
+            None => {}
+        }
+        unsafe {
+            core::ptr::copy_nonoverlapping(output.as_ptr(), self.dest as *mut u8, output.len())
+        };
+        note_write(self.dest, output.len());
+        Ok(())
+    }
+
+    fn execute(&self, ov_event: Option<&OwnedHandle>) -> Result<(), HRESULT> {
+        if self.is_cancelled() {
+            return Ok(());
+        }
+        // Fast path for continuation slices of an already-inflated multi-slice
+        // zlib chunk before issuing a disk read.
+        if self.options & DECODED == decode::ZLIB
+            && let Source::File(file, file_offset) = &self.source
+            && let Some(output) =
+                decode::zlib_continuation(file.backing.id, *file_offset, self.size, self.capacity)
+        {
+            return self.write_decoded_output(&output);
         }
         // The title's staging size bounds one compressed read. Keep the limit,
         // but decode into a per-request buffer so reads can run in parallel.
@@ -250,33 +357,24 @@ impl Read {
         };
         match &self.source {
             Source::File(file, offset) => {
-                // A synchronous Win32 handle with an explicit 64-bit OVERLAPPED
-                // offset makes each read atomic w.r.t. concurrent offset reads.
-                let mut ov = Overlapped {
-                    offset: *offset,
-                    ..Default::default()
-                };
-                let mut got = 0;
                 {
                     let mut stats = storage_stats();
                     stats.pending_reads += 1;
                     stats.total_reads = stats.total_reads.saturating_add(1);
                 }
-                let success = unsafe {
-                    ReadFile(
-                        file.file.as_raw_handle(),
-                        target,
-                        self.size as u32,
-                        &mut got,
-                        &mut ov,
-                    )
-                };
-                let result = if success == 0 {
-                    Err(HRESULT::from_win32(unsafe { GetLastError() }.0))
-                } else if got as usize != self.size {
-                    Err(HRESULT::from_win32(ERROR_HANDLE_EOF.0))
-                } else {
-                    Ok(())
+                let mut got = 0usize;
+                let result = match unsafe {
+                    read_file_chunk_raw(file, *offset, target, self.size, ov_event)
+                } {
+                    Ok(n) => {
+                        got = n;
+                        if n != self.size {
+                            Err(HRESULT::from_win32(ERROR_HANDLE_EOF.0))
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    Err(hr) => Err(hr),
                 };
                 let mut stats = storage_stats();
                 stats.pending_reads -= 1;
@@ -294,7 +392,27 @@ impl Read {
                 stats.pending_decodes += 1;
                 stats.total_decodes = stats.total_decodes.saturating_add(1);
             }
-            let output = decode::run(compressed, self.options, self.capacity, self.intermediate);
+            let output = match &self.source {
+                Source::File(file, file_offset) => {
+                    let mut read_at = |off: u64, buf: &mut [u8]| {
+                        unsafe { read_file_chunk_raw(file, off, buf.as_mut_ptr(), buf.len(), ov_event) }.ok()
+                    };
+                    decode::run(
+                        compressed,
+                        self.options,
+                        self.capacity,
+                        self.intermediate,
+                        Some(decode::FileSource {
+                            file_id: file.backing.id,
+                            offset: *file_offset,
+                            read_at: &mut read_at,
+                        }),
+                    )
+                }
+                Source::Memory(_) => {
+                    decode::run(compressed, self.options, self.capacity, self.intermediate, None)
+                }
+            };
             {
                 let mut stats = storage_stats();
                 stats.pending_decodes -= 1;
@@ -305,19 +423,7 @@ impl Read {
             let output = output
                 .map_err(|why| self.failure("decode", HRESULT::from_win32(ERROR_INVALID_DATA.0), &why))?;
             // A request cancelled while it ran may have lost its destination.
-            if self.is_cancelled() {
-                return Ok(());
-            }
-            if let Some((tokens, offset)) = &self.pages {
-                let tokens = self.page_tokens(tokens);
-                return write_pages(&tokens, *offset, &output).map_err(|hr| {
-                    self.failure("pages", hr, &format!("{} bytes, array {:#x}, tokens at run {}", output.len(), self.dest, diag::tokens(&tokens)))
-                });
-            }
-            unsafe {
-                core::ptr::copy_nonoverlapping(output.as_ptr(), self.dest as *mut u8, output.len())
-            };
-            note_write(self.dest, output.len());
+            return self.write_decoded_output(&output);
         } else if let Some((tokens, offset)) = &self.pages {
             if self.is_cancelled() {
                 return Ok(());
@@ -370,6 +476,7 @@ fn signal_error(shared: &Shared, entry: &Entry, hr: HRESULT) {
 
 fn consume(shared: &Shared) {
     let mut last_error = S_OK;
+    let ov_event = create_overlapped_event();
     loop {
         let mut state = lock(&shared.state);
         while state.ready == 0 && !state.closed {
@@ -399,9 +506,9 @@ fn consume(shared: &Shared) {
             }
             drop(state);
             let results = if batch.len() > 1 {
-                execute_reads(shared, &batch)
+                execute_reads(shared, &batch, ov_event.as_ref())
             } else {
-                vec![run_entry(shared, &batch[0], &mut last_error)]
+                vec![run_entry(shared, &batch[0], &mut last_error, ov_event.as_ref())]
             };
             for (entry, result) in batch.iter().zip(results) {
                 finish(shared, entry, result, &mut last_error);
@@ -414,14 +521,14 @@ fn consume(shared: &Shared) {
             continue;
         }
         drop(state);
-        let result = run_entry(shared, &entry, &mut last_error);
+        let result = run_entry(shared, &entry, &mut last_error, ov_event.as_ref());
         finish(shared, &entry, result, &mut last_error);
         lock(&shared.state).processing = false;
         shared.changed.notify_all();
     }
 }
 
-fn read_stats(shared: &Shared, req: &Read) -> Result<(), HRESULT> {
+fn read_stats(shared: &Shared, req: &Read, ov_event: Option<&OwnedHandle>) -> Result<(), HRESULT> {
     {
         let mut stats = storage_stats();
         let p = &mut stats.priorities[shared.priority];
@@ -430,28 +537,130 @@ fn read_stats(shared: &Shared, req: &Read) -> Result<(), HRESULT> {
         p.source_bytes = p.source_bytes.saturating_add(req.size as u64);
         p.destination_bytes = p.destination_bytes.saturating_add(req.capacity as u64);
     }
-    let result = req.execute();
+    let result = req.execute(ov_event);
     storage_stats().priorities[shared.priority].pending -= 1;
     result
 }
 
-fn execute_reads(shared: &Shared, batch: &[Entry]) -> Vec<Result<(), HRESULT>> {
-    static WORKERS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
-        std::env::var("TUXBOX_STORAGE_THREADS").ok().and_then(|v| v.parse().ok())
-            .unwrap_or_else(|| thread::available_parallelism().map_or(4, |n| n.get().min(8)))
-            .max(1)
-    });
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let results: Vec<Mutex<Result<(), HRESULT>>> = batch.iter().map(|_| Mutex::new(Ok(()))).collect();
-    thread::scope(|scope| {
-        for _ in 0..(*WORKERS).min(batch.len()) {
-            scope.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(Entry::Read(req)) = batch.get(i) else { break };
-                *lock(&results[i]) = read_stats(shared, req);
-            });
+struct ReadBatch {
+    shared: *const Shared,
+    batch: *const [Entry],
+    batch_len: usize,
+    results: *const [Mutex<Result<(), HRESULT>>],
+    next: std::sync::atomic::AtomicUsize,
+    active: Mutex<usize>,
+    done: Condvar,
+}
+unsafe impl Send for ReadBatch {}
+unsafe impl Sync for ReadBatch {}
+
+impl ReadBatch {
+    fn run_all(&self, ov_event: Option<&OwnedHandle>) {
+        // SAFETY: `ReadBatch` outlives all workers via `active` + `done` barrier in `execute_reads`.
+        let shared = unsafe { &*self.shared };
+        let batch = unsafe { &*self.batch };
+        let results = unsafe { &*self.results };
+        loop {
+            let i = self.next.fetch_add(1, Ordering::Relaxed);
+            let Some(Entry::Read(req)) = batch.get(i) else { break };
+            *lock(&results[i]) = read_stats(shared, req, ov_event);
         }
+    }
+}
+
+struct ReadPool {
+    threads: usize,
+    queue: Mutex<VecDeque<Arc<ReadBatch>>>,
+    wake: Condvar,
+}
+
+fn read_pool() -> &'static Arc<ReadPool> {
+    static POOL: OnceLock<Arc<ReadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::env::var("TUXBOX_STORAGE_THREADS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| thread::available_parallelism().map_or(4, |n| n.get().min(8)))
+            .max(1);
+        let pool = Arc::new(ReadPool {
+            threads,
+            queue: Mutex::new(VecDeque::new()),
+            wake: Condvar::new(),
+        });
+        for i in 0..threads.saturating_sub(1) {
+            let pool_ref = Arc::clone(&pool);
+            let _ = thread::Builder::new()
+                .name(format!("xcrdapi-read-{i}"))
+                .spawn(move || {
+                    let ov_event = create_overlapped_event();
+                    loop {
+                        let batch = {
+                            let mut q = lock(&pool_ref.queue);
+                            loop {
+                                if let Some(b) = q.front() {
+                                    if b.next.load(Ordering::Relaxed) >= b.batch_len {
+                                        q.pop_front();
+                                        continue;
+                                    }
+                                    let mut active = lock(&b.active);
+                                    *active += 1;
+                                    break Arc::clone(b);
+                                }
+                                q = pool_ref.wake.wait(q).unwrap_or_else(|e| e.into_inner());
+                            }
+                        };
+                        batch.run_all(ov_event.as_ref());
+                        {
+                            let mut q = lock(&pool_ref.queue);
+                            q.retain(|b| !Arc::ptr_eq(b, &batch) || b.next.load(Ordering::Relaxed) < b.batch_len);
+                        }
+                        let mut active = lock(&batch.active);
+                        *active -= 1;
+                        if *active == 0 {
+                            batch.done.notify_all();
+                        }
+                    }
+                });
+        }
+        pool
+    })
+}
+
+fn execute_reads(shared: &Shared, batch: &[Entry], ov_event: Option<&OwnedHandle>) -> Vec<Result<(), HRESULT>> {
+    let results: Vec<Mutex<Result<(), HRESULT>>> = batch.iter().map(|_| Mutex::new(Ok(()))).collect();
+    let pool = read_pool();
+    if pool.threads <= 1 {
+        for (i, entry) in batch.iter().enumerate() {
+            if let Entry::Read(req) = entry {
+                *lock(&results[i]) = read_stats(shared, req, ov_event);
+            }
+        }
+        return results.into_iter().map(|r| r.into_inner().unwrap_or_else(|e| e.into_inner())).collect();
+    }
+    let job = Arc::new(ReadBatch {
+        shared,
+        batch,
+        batch_len: batch.len(),
+        results: results.as_slice(),
+        next: std::sync::atomic::AtomicUsize::new(0),
+        active: Mutex::new(0),
+        done: Condvar::new(),
     });
+    {
+        let mut q = lock(&pool.queue);
+        q.push_back(Arc::clone(&job));
+        pool.wake.notify_all();
+    }
+    job.run_all(ov_event);
+    {
+        let mut q = lock(&pool.queue);
+        q.retain(|b| !Arc::ptr_eq(b, &job));
+    }
+    let mut active = lock(&job.active);
+    while *active > 0 {
+        active = job.done.wait(active).unwrap_or_else(|e| e.into_inner());
+    }
+    drop(active);
     results.into_iter().map(|r| r.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
 }
 
@@ -479,10 +688,10 @@ fn finish(shared: &Shared, entry: &Entry, result: Result<(), HRESULT>, last_erro
     }
 }
 
-fn run_entry(shared: &Shared, entry: &Entry, last_error: &mut HRESULT) -> Result<(), HRESULT> {
+fn run_entry(shared: &Shared, entry: &Entry, last_error: &mut HRESULT, ov_event: Option<&OwnedHandle>) -> Result<(), HRESULT> {
     {
         let result = match entry {
-            Entry::Read(req) => read_stats(shared, req),
+            Entry::Read(req) => read_stats(shared, req, ov_event),
             Entry::Status(values, i) => {
                 let mut stats = storage_stats();
                 let p = &mut stats.priorities[shared.priority];
@@ -703,7 +912,7 @@ impl IQueue_Impl for Queue_Impl {
     }
 }
 
-impl IQueue2_Impl for Queue_Impl {
+impl IQueue1_Impl for Queue_Impl {
     unsafe fn EnqueueSetEvent(&self, event: *mut c_void) {
         use std::os::windows::io::BorrowedHandle;
         let entry = if event.is_null() || event as isize == -1 {
@@ -720,6 +929,9 @@ impl IQueue2_Impl for Queue_Impl {
         };
         self.enqueue(entry);
     }
+}
+
+impl IQueue2_Impl for Queue_Impl {
     unsafe fn Query1(&self, info: *mut QueueInfo1) {
         if info.is_null() {
             return;
@@ -744,6 +956,46 @@ impl IQueue2_Impl for Queue_Impl {
 pub(crate) fn debug(text: &str) {
     let line = std::ffi::CString::new(format!("{text}\n")).unwrap_or_default();
     unsafe { windows::Win32::System::Diagnostics::Debug::OutputDebugStringA(windows::core::PCSTR(line.as_ptr().cast())) };
+}
+
+/// The first part of `[address, address + bytes)` that is not committed and
+/// writable, described for the log, with whether it is committed. None when a
+/// store can write the whole range.
+fn unwritable(address: usize, bytes: usize) -> Option<(bool, String)> {
+    use windows::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, VirtualQuery};
+    let Some(end) = address.checked_add(bytes) else {
+        return Some((false, "the range wraps".to_owned()));
+    };
+    let mut at = address;
+    while at < end {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        let got = unsafe {
+            VirtualQuery(Some(at as *const c_void), &mut info, size_of::<MEMORY_BASIC_INFORMATION>())
+        };
+        if got == 0 {
+            return Some((false, format!("no memory information at {at:#x}")));
+        }
+        let region_end = (info.BaseAddress as usize).saturating_add(info.RegionSize);
+        let committed = info.State == MEM_COMMIT;
+        // PAGE_READWRITE, PAGE_WRITECOPY and their executable forms.
+        let writable = committed
+            && info.Protect.0 & PAGE_GUARD.0 == 0
+            && matches!(info.Protect.0 & 0xff, 0x04 | 0x08 | 0x40 | 0x80);
+        if !writable || region_end <= at {
+            return Some((
+                committed && region_end > at,
+                format!(
+                    "{:#x} bytes from offset {:#x} are not writable (state {:#x}, protection {:#x})",
+                    region_end.min(end).saturating_sub(at),
+                    at - address,
+                    info.State.0,
+                    info.Protect.0
+                ),
+            ));
+        }
+        at = region_end;
+    }
+    None
 }
 
 /// Tells XMem that a request wrote `bytes` at `address`, so that a placed

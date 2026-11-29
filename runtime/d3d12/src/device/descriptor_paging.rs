@@ -108,7 +108,7 @@ impl TableEntry {
 }
 
 fn unpin(pins: &AtomicU32) {
-    let previous = pins.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(1)));
+    let previous = pins.try_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(1)));
     debug_assert!(previous.is_ok_and(|n| n > 0));
 }
 

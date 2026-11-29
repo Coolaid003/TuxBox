@@ -210,14 +210,18 @@ class Card:
         return spv
 
     def run(self, spv, lanes, words):
+        raw, lines = self.run_raw(spv, b"".join(struct.pack("<3I", *lane) for lane in lanes), len(lanes), words)
+        return list(struct.unpack(f"<{len(raw) // 4}I", raw)), lines
+
+    def run_raw(self, spv, records, lanes, words):
+        """The output bytes and the disassembly for `lanes` input records of three words."""
         given, taken = self.work / "inputs.bin", self.work / "outputs.bin"
-        given.write_bytes(b"".join(struct.pack("<3I", *lane) for lane in lanes))
+        given.write_bytes(records)
         env = {**os.environ, "RADV_DEBUG": "shaders,nocache", "MESA_SHADER_CACHE_DISABLE": "true"}
         done = subprocess.run([str(self.runner), str(self.device), str(spv), str(given), str(taken),
-                               str(len(lanes) * words), str(len(lanes))],
+                               str(lanes * words), str(lanes)],
                               check=True, capture_output=True, text=True, env=env)
-        raw = taken.read_bytes()
-        return list(struct.unpack(f"<{len(raw) // 4}I", raw)), compute_disassembly(done.stdout + done.stderr)
+        return taken.read_bytes(), compute_disassembly(done.stdout + done.stderr)
 
 
 def lines_of(words, per_lane):

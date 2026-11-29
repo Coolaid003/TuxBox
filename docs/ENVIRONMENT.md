@@ -47,13 +47,14 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | --- | --- | --- |
 | `TUXBOX_RUNTIME_SHADERS` | on | `0` stops translating shaders during play |
 | `TUXBOX_RUNTIME_SHADER_JOBS` | half the CPU cores, at least 2 where there are two, at most 32 | Compiler jobs during play, 1 to 32 |
-| `TUXBOX_SHADER_PREP_JOBS` | one per CPU core, at most 32 | Compiler jobs for ProjectScarlett preparation |
+| `TUXBOX_SHADER_PREP_JOBS` | one per CPU core, at most 32 and one per 1.5 GiB of free memory | Compiler jobs for ProjectScarlett preparation |
+| `TUXBOX_SHADER_PREP_VERIFY` | off | `1` forces ProjectScarlett preparation to re-verify every cached request instead of skipping entries whose stat stamps match `.prep-verified.json` |
 | `TUXBOX_OPTIMISE_SECONDS` | `600` | Seconds `--prepare-only` gives each compute program that was compiled without optimisation; `0` leaves them as they are |
 | `TUXBOX_OPTIMISE_TOTAL_SECONDS` | `1800` | Seconds after which it starts no more of them; the rest wait for the next preparation |
 | `TUXBOX_SHADER_PREP` | `chase` | Frosty preparation: `0`, `1`, `menu` or `chase` |
 | `TUXBOX_SHADER_PREP_UI` | on for ProjectScarlett | `1` shows a desktop progress window |
 | `TUXBOX_SCARLETT_SEED_PACK` | off | `1` prepares every shader in `shaders.rpf` |
-| `TUXBOX_LARGE_COMPILES` | `4` | Large compute pipelines compiling at once; `0` removes the limit |
+| `TUXBOX_LARGE_COMPILES` | Automatic (1–4) | Large compute pipelines compiling at once; the automatic policy uses available memory, reserving 2 GiB plus 2 GiB per compile, and always permits one compile. If the memory query fails, use four. An explicit number overrides the policy; `0` removes the limit. |
 | `TUXBOX_LARGE_COMPILE_BYTES` | `524288` | Translated compute DXIL size from which a compile is large: it takes one of those slots and gets the pipeline deadline. Tests lower it |
 | `TUXBOX_TRACE_PIPELINE_REQUESTS` | `0` | With diagnostic logging enabled, also log start and completion of short slot-62 compute pipeline attempts, including the selected shader cache request key and byte size |
 | `TUXBOX_PIPELINE_DEADLINE` | `20` | Seconds, whole or fractional, before a large compile gets an empty stand-in, which the finished compile later replaces; `0` waits |
@@ -62,14 +63,16 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_VRAM_RESERVE_MIB` | `1536` | Video memory that sampled placed textures leave free; past it a texture gets system memory at first use. `off` keeps every texture on the card. Needs `TUXBOX_LAZY_TEXTURES` |
 | `TUXBOX_PARTIAL_MIPS` | on | A sampled 2D placed texture that the next texture starts inside gets memory only for the mips ending before it; `0` gives every texture its whole chain. Needs `TUXBOX_LAZY_TEXTURES` |
 | `TUXBOX_NULL_PIPELINES` | on | `0` fails unsupported pipelines instead of giving empty stand-ins |
-| `TUXBOX_SKIP_SHADERS` | none | Comma-separated compute shaders to give empty stand-ins even though they translate, each named by at least the first eight hex digits of its source digest, as `TUXBOX_TRACE_GPU_FAULT` prints them (`CS e8058408`). For finding which shader hangs or faults the GPU |
+| `TUXBOX_SKIP_SHADERS` | none | Comma-separated shaders to leave out even though they translate, each named by at least the first eight hex digits of its source digest, as `TUXBOX_TRACE_GPU_FAULT` prints them (`CS e8058408`, `MS af7d9fb0`). A named compute shader gets an empty stand-in; a graphics pipeline with a named stage records no draws. For finding which shader hangs or faults the GPU |
 | `TUXBOX_PROGRESS_OVERLAY` | `auto` | `always` or `0` for the progress panel |
 | `TUXBOX_PROGRESS_OVERLAY_POS` | `tr` | `tl`, `tr`, `bl` or `br` |
 | `TUXBOX_CHECK_DISPLAY` | private | The window checks sample a private Xwayland on Wayland desktops; `desktop` uses the current display. The splash check is skipped, and reported as skipped, for a GPU that presents to the private server through software |
 | `TUXBOX_CHECK_JOBS` | half the CPU threads, at most 8 | GPU checks run at once: the translator, the D3D12 controls and most Lanes and fixture gates |
 | `TUXBOX_OVERLAY` | off | `1` shows the [performance panel](USAGE.md#performance-overlay) (`run --overlay`) |
 | `TUXBOX_OVERLAY_POS` | `tl` | `tl`, `tr`, `bl` or `br` |
-| `TUXBOX_FRAME_LOG` | off | File to write each frame's time to, as CSV; the game must be able to write it |
+| `TUXBOX_OVERLAY_LANG` | `en` | Language for the progress and performance panels (`en` or `es`) |
+| `TUXBOX_FRAME_LOG` | off | File to write each frame's time to, as CSV; the game must be able to write it. Each row also adds up where the frame went: time the title's threads spent submitting work (and of that, the submission lock, placed-texture refresh and host submit), in queue signal and wait calls, creating pipelines, and waiting to present, plus how long GPU queues were held at title memory waits that ended in the frame and how many were released by the timeout. Submission and pipeline time is also given for the thread that presents alone, since other threads' work overlaps the frame. `python tools/frame_report.py <file>` summarises it |
+| `TUXBOX_HITCH_MS` | `250` | With `TUXBOX_FRAME_LOG` and `TUXBOX_LOG`, frames at least this long are logged with their largest parts, the longest pipeline creation and the longest memory wait |
 | `TUXBOX_ASYNC_PRESENT` | off | `1` calls the swap chain's `Present` on a thread of its own, so a vsync wait no longer holds up the title's other submissions on its queue. At most one frame waits to be shown; a failed present is returned by the next PresentX, and DXGI status codes such as occlusion are not returned |
 | `TUXBOX_KEEP_TITLE_WATCHDOG` | off | `1` leaves ProjectScarlett's hang watchdog running while TuxBox holds a title thread |
 | `TUXBOX_KEYBOARD_GAMEPAD` | on | `0` leaves only physical XInput controllers |
@@ -119,13 +122,15 @@ All are off by default. Capture variables write the game's data to disk, so don'
 | `TUXBOX_XG_TRACE` | XG address calculations |
 | `TUXBOX_XCRD_LOG` | DirectStorage requests counted by option word (zlib, BCPack mode, swizzle, page and memory flags) with their sizes, every five seconds and when a queue closes. Requests with options the provider can't handle are logged once per option word without it |
 | `TUXBOX_WAVE_DEBUG` | Why the translator didn't mask a wave reduction |
+| `TB_ISA_COMMENTS` | Keep the comment naming each console instruction in translated HLSL of more than 1,500 instructions, which leaves it out to save size (any value) |
 | `TUXBOX_CAPTURE_SHADER_INPUTS`, `TUXBOX_CAPTURE_RASTER_ROOTS`, `TUXBOX_CAPTURE_RAY_ROOTS` | Folder for shader inputs and root data |
 | `TUXBOX_CAPTURE_BLAS` | Folder for acceleration structure inputs |
+| `TUXBOX_RECORD_PSOS` | Created pipeline states, for replay during preparation: the title's own shader bytecode, the root signature bytes, and for a graphics stream the subobject stream, the input layout and the stream-output declaration a replay rebuilds. The translated DXIL is not recorded, because preparation rebuilds it with the current translator. Written to `tuxbox_pipeline_recipes` in the guest's temp folder by default, at most 4096 per kind and 1 GiB per run, trimmed to the newest 1 GiB on disk (one large compute program can be a hundred times a small one, so the budget is bytes); `<dir>` chooses another folder and `0` turns it off. Preparation replays that folder by default, rebuilding a compute record's shader with the current translator, and `TUXBOX_PIPELINE_RECIPES` names another folder |
 | `TUXBOX_CAPTURE_RASTER_PAIR`, `TUXBOX_CAPTURE_DRAW_READBACK` | Selected draws and their output |
 
 ## Build and test tools
 
-`TUXBOX_XSHADER` selects the shader compiler for launcher preparation and `DXC` selects the DirectX Shader Compiler. `TUXBOX_XSHADER_COVERAGE` names a file to which the compiler appends the instructions of every program it emits; the [shader harness](SHADER_HARNESS.md) sets it for its GPU checks. `TUXBOX_BLESS_PROFILES`, `TUXBOX_ORACLE_*`, `TUXBOX_TEST_*` and the probe and replay variables in `tools/` belong to individual checks. `TUXBOX_PROVIDER`, `TUXBOX_SHADER_SESSION` and `TUXBOX_WINE_*` are internal; don't set them.
+`TUXBOX_XSHADER` selects the shader compiler for launcher preparation and `DXC` selects the DirectX Shader Compiler. A launch never builds the translator: it uses this binary when set, otherwise the one the build produced, and refuses with a message when there is none. `python build.py all` compiles it from the sources. `TUXBOX_XSHADER_COVERAGE` names a file to which the compiler appends the instructions of every program it emits; the [shader harness](SHADER_HARNESS.md) sets it for its GPU checks. `TUXBOX_BLESS_PROFILES`, `TUXBOX_ORACLE_*`, `TUXBOX_TEST_*` and the probe and replay variables in `tools/` belong to individual checks. `TUXBOX_PROVIDER`, `TUXBOX_SHADER_SESSION` and `TUXBOX_WINE_*` are internal; don't set them.
 
 
 Cold shader requests that translate to identical HLSL and the same target

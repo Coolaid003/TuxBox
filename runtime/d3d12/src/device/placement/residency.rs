@@ -9,9 +9,8 @@
 //! the image first. Only the mips the title holds are mapped (see `mips`); a
 //! read of another returns zero.
 use super::{Images, Texture, budget, lock, mips};
-use std::sync::atomic::AtomicBool;
-use std::sync::{Mutex, OnceLock};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Result;
 
@@ -24,15 +23,21 @@ pub(super) struct Held {
     _heaps: Vec<ID3D12Heap>,
 }
 
+#[derive(Clone)]
 pub(super) enum Residency {
     /// Created with its own memory.
     Committed,
-    /// Reserved; `backing` is set once tiles are mapped.
+    /// Reserved; `backing` is set once tiles are mapped. Held by views of the
+    /// same image, which share the backing they map.
     Reserved {
         tiles: u32,
-        backing: Mutex<Option<Backing>>,
+        backing: Arc<Mutex<Option<Backing>>>,
         /// Set once GPU work writes the image, which then needs every mip.
-        whole: AtomicBool,
+        whole: Arc<AtomicBool>,
+        /// Cached first mapped mip (`u32::MAX` while unbacked).
+        mapped_first: Arc<AtomicU32>,
+        /// `Images::generation` when `first_needed` last showed no growth needed.
+        checked_gen: Arc<AtomicU64>,
     },
 }
 
@@ -161,7 +166,16 @@ pub(super) fn reserve(
     }
     CREATED_BYTES.fetch_add(u64::from(tiles) * TILE, Ordering::Relaxed);
     report("reservation", CREATED.fetch_add(1, Ordering::Relaxed) + 1);
-    Some((native, Residency::Reserved { tiles, backing: Mutex::default(), whole: AtomicBool::new(false) }))
+    Some((
+        native,
+        Residency::Reserved {
+            tiles,
+            backing: Arc::new(Mutex::default()),
+            whole: Arc::new(AtomicBool::new(false)),
+            mapped_first: Arc::new(AtomicU32::new(u32::MAX)),
+            checked_gen: Arc::new(AtomicU64::new(u64::MAX)),
+        },
+    ))
 }
 
 /// A heap of `bytes` for a reserved image, on the card or in system memory.
@@ -250,7 +264,31 @@ impl Residency {
     /// Ask for every mip from the next mapping on.
     pub(super) fn need_whole(&self) {
         if let Self::Reserved { whole, .. } = self {
-            whole.store(true, Ordering::Relaxed);
+            whole.store(true, Ordering::Release);
+        }
+    }
+
+    /// Fast lock-free check whether this image could need tile mapping at `images_gen`.
+    pub(super) fn needs_check(&self, images_gen: u64) -> bool {
+        match self {
+            Self::Committed => false,
+            Self::Reserved { mapped_first, whole, checked_gen, .. } => {
+                let first = mapped_first.load(Ordering::Acquire);
+                if first == 0 {
+                    return false;
+                }
+                if first == u32::MAX || whole.load(Ordering::Acquire) {
+                    return true;
+                }
+                checked_gen.load(Ordering::Acquire) != images_gen
+            }
+        }
+    }
+
+    /// Record that `first_needed` at `images_gen` required no additional tile mapping.
+    pub(super) fn mark_checked(&self, images_gen: u64) {
+        if let Self::Reserved { checked_gen, .. } = self {
+            checked_gen.store(images_gen, Ordering::Release);
         }
     }
 
@@ -261,14 +299,6 @@ impl Residency {
             Self::Reserved { backing, whole, .. } => lock(backing).as_ref().is_none_or(|backing| {
                 backing.first != 0 && (first < backing.first || whole.load(Ordering::Relaxed))
             }),
-        }
-    }
-
-    /// Whether a mapping could still give this image memory.
-    fn incomplete(&self) -> bool {
-        match self {
-            Self::Committed => false,
-            Self::Reserved { backing, .. } => lock(backing).as_ref().is_none_or(|backing| backing.first != 0),
         }
     }
 
@@ -284,7 +314,7 @@ impl Residency {
         first: u32,
         room: &mut budget::Room,
     ) -> Result<bool> {
-        let Self::Reserved { tiles: total, backing, whole } = self else {
+        let Self::Reserved { tiles: total, backing, whole, mapped_first, checked_gen } = self else {
             return Ok(false);
         };
         let first = if whole.load(Ordering::Relaxed) { 0 } else { first };
@@ -305,6 +335,8 @@ impl Residency {
         if tiles == 0 {
             if let Some(backing) = backing.as_mut() {
                 backing.first = first;
+                mapped_first.store(first, Ordering::Release);
+                checked_gen.store(u64::MAX, Ordering::Release);
             }
             return Ok(false);
         }
@@ -357,6 +389,8 @@ impl Residency {
                 report("first use", BACKED.fetch_add(1, Ordering::Relaxed) + 1);
             }
         }
+        mapped_first.store(first, Ordering::Release);
+        checked_gen.store(u64::MAX, Ordering::Release);
         if system {
             budget::spilled(bytes);
         }
@@ -390,30 +424,34 @@ impl super::upload::Transfer {
         if let Some(error) = self.failed {
             return Err(error.into());
         }
+        let generation = images.generation.load(Ordering::Acquire);
+        if !textures.iter().any(|texture| texture.residency.needs_check(generation)) {
+            return Ok(());
+        }
         let out_of_memory = |_| windows::core::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY);
         let mut wanted = Vec::new();
         wanted.try_reserve(textures.len()).map_err(out_of_memory)?;
         {
-            let images = lock(&images.0);
-            wanted.extend(
-                textures
-                    .iter()
-                    .filter(|texture| texture.residency.incomplete())
-                    .map(|texture| (texture, mips::first_needed(&images, texture))),
-            );
+            let images_map = lock(&images.map);
+            let generation = images.generation.load(Ordering::Acquire);
+            for texture in textures {
+                if !texture.residency.needs_check(generation) {
+                    continue;
+                }
+                let first = mips::first_needed(&images_map, texture);
+                if texture.residency.can_grow(first) {
+                    wanted.push((texture, first));
+                } else {
+                    texture.residency.mark_checked(generation);
+                }
+            }
         }
         if wanted.is_empty() {
             return Ok(());
         }
         let mut mapped = Vec::new();
         mapped.try_reserve(wanted.len()).map_err(out_of_memory)?;
-        // Images whose title still holds only their small mips ask every time,
-        // so the adapter is queried only when one of them can grow.
-        let mut room = if wanted.iter().any(|(texture, first)| texture.residency.can_grow(*first)) {
-            self.meter.get_or_insert_with(|| budget::Meter::new(device)).room()
-        } else {
-            return Ok(());
-        };
+        let mut room = self.meter.get_or_insert_with(|| budget::Meter::new(device)).room();
         // A failure still has to cover the mappings queued before it.
         let result = wanted.into_iter().try_for_each(|(texture, first)| {
             let flags = texture.desc.Flags;

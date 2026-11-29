@@ -40,6 +40,7 @@ mod deferred;
 mod compute_scene;
 mod compute_split;
 mod compute_table;
+mod pso_record;
 mod mesh_table;
 pub(crate) mod depth;
 mod descriptor_copy;
@@ -67,7 +68,7 @@ pub(crate) mod stencil;
 mod stream;
 mod title_memory;
 mod views;
-pub(crate) use heap::sync_shadow_imports;
+pub(crate) use heap::{has_shadow_imports, sync_shadow_imports};
 
 /// Read title memory as the title's CPU sees it. A page of XMem physical
 /// memory can be mapped at several addresses, and the address a title gives
@@ -434,7 +435,12 @@ unsafe extern "system" fn release_device(this: *mut Device) -> u32 {
 ///
 /// # Safety
 /// The guest shaders given to `failures::stage` must still be readable.
-pub(super) unsafe fn record_pipeline(path: &str, status: HRESULT) {
+pub(super) unsafe fn record_pipeline(path: &str, status: HRESULT, started: std::time::Instant) {
+    let ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    // SAFETY: forwarded from the caller, before `finish` lets the stages go.
+    crate::diagnostics::frame_breakdown::pipeline(ns, || {
+        format!("{path} {}", unsafe { crate::failures::describe(shader_cache::source_digest) })
+    });
     // SAFETY: forwarded from the caller.
     let started = unsafe { crate::failures::finish(path, status.0, shader_cache::source_digest) };
     if let Some(file) = started {

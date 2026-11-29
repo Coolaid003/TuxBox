@@ -16,6 +16,7 @@ pub mod image_writes;
 pub mod inline_sampler;
 #[cfg(feature = "native-bindings")]
 pub mod mesh_table;
+pub mod pso_recipe;
 mod raster;
 pub mod ray;
 pub mod rootsig;

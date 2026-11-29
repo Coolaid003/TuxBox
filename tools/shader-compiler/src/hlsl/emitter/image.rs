@@ -16,6 +16,75 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
+    /// A 32-bit image atomic on a uint texel. `target` is the HLSL texel lvalue;
+    /// vdata carries the operand (and the compare value for cmpswap) in, and the
+    /// previous texel value out when GLC is set.
+    fn emit_uint_image_atomic(&mut self, ins: &Insn, target: &str, vd: u8) -> Result<(), String> {
+        let glc = ins.raw[0] & (1 << 13) != 0;
+        let value = Opnd::Vgpr(vd);
+        self.touch(&value);
+        let t = self.tmp;
+        self.tmp += 1;
+        let val = r(&value)?;
+        if matches!(ins.mnemonic.as_str(), "image_atomic_cmpswap" | "image_atomic_fcmpswap") {
+            if ins.aux.mask != 3 {
+                return Err(format!("{} needs a 32-bit uint UAV (DMASK=3)", ins.mnemonic));
+            }
+            let cmp = Opnd::Vgpr(vd.checked_add(1).ok_or("atomic register pair overflow")?);
+            self.touch(&cmp);
+            let cmp_r = r(&cmp)?;
+            self.line(&format!("uint t{t} = 0u;"));
+            if ins.mnemonic == "image_atomic_cmpswap" {
+                self.line(&format!("if (exec_lo & 1u) InterlockedCompareExchange({target}, {cmp_r}, {val}, t{t});"));
+            } else {
+                self.line(&format!(
+                    "if (exec_lo & 1u) {{ uint old{t}; InterlockedOr({target}, 0u, t{t}); [allow_uav_condition] do {{ old{t} = t{t}; uint nxt{t} = (asfloat(old{t}) == asfloat({cmp_r})) ? {val} : old{t}; InterlockedCompareExchange({target}, old{t}, nxt{t}, t{t}); }} while (t{t} != old{t}); }}"
+                ));
+            }
+        } else {
+            if ins.aux.mask != 1 {
+                return Err("image atomic requires a verified two-word binding for DMASK=3 or DMASK=1 for one word".into());
+            }
+            self.line(&format!("uint t{t} = 0u;"));
+            match ins.mnemonic.as_str() {
+                // No native form on a uint texel: compare-exchange until the replaced value is the one used.
+                "image_atomic_smin" | "image_atomic_smax" | "image_atomic_inc" | "image_atomic_dec"
+                | "image_atomic_fmin" | "image_atomic_fmax" => {
+                    let old = format!("old{t}");
+                    let next = match ins.mnemonic.as_str() {
+                        "image_atomic_inc" => format!("{old} >= {val} ? 0u : {old} + 1u"),
+                        "image_atomic_dec" => format!("({old} == 0u || {old} > {val}) ? {val} : {old} - 1u"),
+                        "image_atomic_smin" => format!("asuint(min(asint({old}), asint({val})))"),
+                        "image_atomic_smax" => format!("asuint(max(asint({old}), asint({val})))"),
+                        "image_atomic_fmin" => format!("asuint(tb_min(asfloat({old}), asfloat({val})))"),
+                        _ => format!("asuint(tb_max(asfloat({old}), asfloat({val})))"),
+                    };
+                    self.line(&format!(
+                        "if (exec_lo & 1u) {{ uint {old}; InterlockedOr({target}, 0u, t{t}); [allow_uav_condition] do {{ {old} = t{t}; InterlockedCompareExchange({target}, {old}, {next}, t{t}); }} while (t{t} != {old}); }}"
+                    ));
+                }
+                op => {
+                    let (func, arg) = match op {
+                        "image_atomic_add" => ("InterlockedAdd", val),
+                        "image_atomic_sub" => ("InterlockedAdd", format!("(0u - {val})")),
+                        "image_atomic_umin" => ("InterlockedMin", val),
+                        "image_atomic_umax" => ("InterlockedMax", val),
+                        "image_atomic_and" => ("InterlockedAnd", val),
+                        "image_atomic_or" => ("InterlockedOr", val),
+                        "image_atomic_xor" => ("InterlockedXor", val),
+                        "image_atomic_swap" => ("InterlockedExchange", val),
+                        other => return Err(format!("{other} unsupported")),
+                    };
+                    self.line(&format!("if (exec_lo & 1u) {func}({target}, {arg}, t{t});"));
+                }
+            }
+        }
+        if glc {
+            self.wv(&value, &format!("t{t}"))?;
+        }
+        Ok(())
+    }
+
     pub(in crate::hlsl) fn emit_mimg(&mut self, idx: usize, ins: &Insn) -> Result<(), String> {
         if self.packed.as_ref().is_some_and(|p| p.wide_images.contains(&idx)) {
             return packed_root::ps09_raster::emit_wide_image(self, ins, "wide_u10");
@@ -42,26 +111,9 @@ impl<'a> Emitter<'a> {
             _ => return Err("bad vaddr".into()),
         };
         let addr_reg = |i: usize| -> Opnd { if nsa > 0 { ins.src[i] } else { Opnd::Vgpr(vaddr + i as u8) } };
-        // Texel-addressed ops (no sampler): image_load / image_store, on SRVs or UAVs.
-        let atomic = match ins.mnemonic.as_str() {
-            "image_atomic_add" => Some("InterlockedAdd"),
-            "image_atomic_sub" => Some("sub"),
-            "image_atomic_umin" => Some("InterlockedMin"),
-            "image_atomic_umax" => Some("InterlockedMax"),
-            "image_atomic_and" => Some("InterlockedAnd"),
-            "image_atomic_or" => Some("InterlockedOr"),
-            "image_atomic_xor" => Some("InterlockedXor"),
-            "image_atomic_swap" => Some("InterlockedExchange"),
-            "image_atomic_cmpswap" => Some("InterlockedCompareExchange"),
-            "image_atomic_smin" => Some("smin"),
-            "image_atomic_smax" => Some("smax"),
-            "image_atomic_inc" => Some("inc"),
-            "image_atomic_dec" => Some("dec"),
-            "image_atomic_fcmpswap" => Some("fcmpswap"),
-            "image_atomic_fmin" => Some("fmin"),
-            "image_atomic_fmax" => Some("fmax"),
-            _ => None,
-        };
+        // Texel-addressed ops (no sampler): image_load / image_store / image_atomic, on SRVs or UAVs.
+        let atomic = heap_image_atomic(&ins.mnemonic)
+            || matches!(ins.mnemonic.as_str(), "image_atomic_fcmpswap" | "image_atomic_fmin" | "image_atomic_fmax");
         let heap_load = match rs.first().copied() {
             Some(Res::HeapTexture(src, dim)) if matches!(ins.mnemonic.as_str(), "image_load" | "image_load_mip") => Some((src, dim)),
             _ => None,
@@ -149,10 +201,38 @@ impl<'a> Emitter<'a> {
             }
             return Ok(());
         }
+        if let (Some(Res::HeapTexture(src, dim)), true) = (rs.first().copied(), heap_image_atomic(&ins.mnemonic)) {
+            if d16 {
+                return Err("D16 image atomic unsupported".into());
+            }
+            let (ncoord, view) = match dim {
+                0 => (1, HeapView::Tex1DRwScalarUint),
+                1 => (2, HeapView::Tex2DRwScalarUint),
+                2 => (3, HeapView::Tex3DRwScalarUint),
+                4 => (2, HeapView::Tex1DArrayRwScalarUint),
+                5 => (3, HeapView::Tex2DArrayRwScalarUint),
+                _ => return Err(format!("heap image atomic dim {dim} unsupported")),
+            };
+            let mut c = vec![];
+            for i in 0..ncoord {
+                let o = addr_reg(if a16 { i / 2 } else { i });
+                self.touch(&o);
+                c.push(if a16 {
+                    format!("(({} >> {}u) & 0xffffu)", r(&o)?, 16 * (i % 2))
+                } else {
+                    r(&o)?
+                });
+            }
+            let coord_expr = if ncoord == 1 { c[0].clone() } else { format!("uint{ncoord}({})", c.join(", ")) };
+            let Opnd::Vgpr(vd) = ins.dst[0] else { return Err("bad vdata".into()) };
+            let tex = self.bind_heap(view, src);
+            return self.emit_uint_image_atomic(ins, &format!("{tex}[{coord_expr}]"), vd);
+        }
         if let Some((src, dim)) = heap_load {
             let seen = self.heap_load_ty.get(&idx).copied();
-            let uint = self.compute_heap && seen == Some([false, true, false]) && dim == 1 && !d16;
-            if !uint && self.pixel_heap && seen != Some([true, false, false]) {
+            let uint = self.compute_heap && seen == Some([false, true, false]) && !d16;
+            let int = self.compute_heap && seen == Some([false, false, true]) && !d16;
+            if !(uint || int) && self.pixel_heap && seen != Some([true, false, false]) {
                 return Err("heap texel load of an unknown component type in a pixel shader".into());
             }
             if self.ex.stage == Stage::Vertex && seen.is_some_and(|seen| seen[1] || seen[2]) {
@@ -160,10 +240,14 @@ impl<'a> Emitter<'a> {
             }
             // Texel load through a heap image descriptor (compute heap). Unless every use of
             // the texel takes an integer, a float view is assumed.
-            let (view, ncoord) = match dim {
-                1 if uint => (HeapView::Tex2DUint, 2),
-                0 => (HeapView::Tex1D, 1), 1 => (HeapView::Tex2D, 2), 2 => (HeapView::Tex3D, 3),
-                4 => (HeapView::Tex1DArray, 2), 5 => (HeapView::Tex2DArray, 3),
+            let (view, ncoord) = match (dim, uint, int) {
+                (0, true, _) => (HeapView::Tex1DUint, 1), (0, _, true) => (HeapView::Tex1DInt, 1),
+                (1, true, _) => (HeapView::Tex2DUint, 2), (1, _, true) => (HeapView::Tex2DInt, 2),
+                (2, true, _) => (HeapView::Tex3DUint, 3), (2, _, true) => (HeapView::Tex3DInt, 3),
+                (4, true, _) => (HeapView::Tex1DArrayUint, 2), (4, _, true) => (HeapView::Tex1DArrayInt, 2),
+                (5, true, _) => (HeapView::Tex2DArrayUint, 3), (5, _, true) => (HeapView::Tex2DArrayInt, 3),
+                (0, ..) => (HeapView::Tex1D, 1), (1, ..) => (HeapView::Tex2D, 2), (2, ..) => (HeapView::Tex3D, 3),
+                (4, ..) => (HeapView::Tex1DArray, 2), (5, ..) => (HeapView::Tex2DArray, 3),
                 _ => return Err(format!("heap texture load dim {dim} unsupported")),
             };
             let mut c = vec![];
@@ -184,7 +268,7 @@ impl<'a> Emitter<'a> {
             let t = self.tmp;
             self.tmp += 1;
             let tex = self.bind_heap(view, src);
-            let (ty, cast) = if uint { ("uint4", "") } else { ("float4", "asuint") };
+            let (ty, cast) = if uint { ("uint4", "") } else if int { ("int4", "(uint)") } else { ("float4", "asuint") };
             // A lane outside EXEC reads nothing: its coordinates can hold any value.
             self.line(&format!("{ty} t{t} = ({ty})0; if (exec_lo & 1u) t{t} = {tex}.Load(int{}({}));", c.len(), c.join(", ")));
             if d16 {
@@ -200,7 +284,7 @@ impl<'a> Emitter<'a> {
             }
             return Ok(());
         }
-        if atomic.is_some() || matches!(ins.mnemonic.as_str(), "image_load" | "image_load_mip" | "image_store" | "image_store_mip") {
+        if atomic || matches!(ins.mnemonic.as_str(), "image_load" | "image_load_mip" | "image_store" | "image_store_mip") {
             let with_mip = ins.mnemonic == "image_load_mip";
             let (slot, dim, is_uav) = match rs.first() {
                 Some(Res::Tex(t, d)) => (*t, *d, false),
@@ -249,12 +333,17 @@ impl<'a> Emitter<'a> {
             // One-channel integer stores unpack the low and high halves. Atomics and
             // multi-channel uint stores still have no specified 16-bit conversion.
             let int_d16_store = store && (ity.is_some() || (as_uint && ins.aux.mask == 1));
-            if d16 && !uint_zero && !int_d16_store && (as_uint || ity.is_some() || ins.mnemonic.starts_with("image_atomic_")) {
+            // Integer loads saturate to their 16-bit domain before packing.
+            let int_d16_load = !store && !atomic && ity.is_some();
+            if d16 && !uint_zero && !int_d16_store && !int_d16_load
+                && (as_uint || ity.is_some() || ins.mnemonic.starts_with("image_atomic_"))
+            {
                 return Err("D16 image access to an integer-typed image unsupported".into());
             }
-            if let Some(func) = atomic {
+            if atomic {
                 // Image atomics → Interlocked* on a RWTexture<uint> texel; vdata carries the
                 // operand in and the previous value out.
+                let target = format!("uav{slot}[uint{ncoord}({})]", c.join(", "));
                 if matches!(ins.mnemonic.as_str(), "image_atomic_cmpswap" | "image_atomic_fcmpswap") {
                     // 32-bit CMPSWAP (RDNA2 ISA, image atomics): DMASK 0x3 selects DATA[0], the
                     // value stored, and DATA[1], the value compared. GLC returns the texel's
@@ -269,31 +358,10 @@ impl<'a> Emitter<'a> {
                     if ins.aux.mask == 0xf {
                         return Err(format!("64-bit {} (DMASK 0xf) unsupported", ins.mnemonic));
                     }
-                    if ins.aux.mask != 3 {
-                        return Err(format!("{} DMASK {:#x} unsupported", ins.mnemonic, ins.aux.mask));
-                    }
                     if dim == 6 {
                         return Err(format!("{} on a multisampled image unsupported", ins.mnemonic));
                     }
-                    let src = Opnd::Vgpr(vd);
-                    let cmp = Opnd::Vgpr(vd.checked_add(1).ok_or("atomic register pair overflow")?);
-                    self.touch(&src);
-                    self.touch(&cmp);
-                    let t = self.tmp;
-                    self.tmp += 1;
-                    self.line(&format!("uint t{t} = 0u;"));
-                    if ins.mnemonic == "image_atomic_cmpswap" {
-                        self.line(&format!("if (exec_lo & 1u) {func}(uav{slot}[uint{ncoord}({})], {}, {}, t{t});", c.join(", "), r(&cmp)?, r(&src)?));
-                    } else {
-                        self.line(&format!(
-                            "if (exec_lo & 1u) {{ uint t{t}o; InterlockedOr(uav{slot}[uint{ncoord}({})], 0u, t{t}); [allow_uav_condition] do {{ t{t}o = t{t}; uint t{t}n = (asfloat(t{t}o) == asfloat({})) ? {} : t{t}o; InterlockedCompareExchange(uav{slot}[uint{ncoord}({})], t{t}o, t{t}n, t{t}); }} while (t{t} != t{t}o); }}",
-                            c.join(", "), r(&cmp)?, r(&src)?, c.join(", ")
-                        ));
-                    }
-                    if ins.raw[0] & (1 << 13) != 0 {
-                        self.wv(&src, &format!("t{t}"))?;
-                    }
-                    return Ok(());
+                    return self.emit_uint_image_atomic(ins, &target, vd);
                 }
                 if ins.aux.mask == 3 && as_uint && dim == 1 {
                     let visibility = matches!(self.ex.stage, Stage::Pixel | Stage::Compute)
@@ -311,35 +379,7 @@ impl<'a> Emitter<'a> {
                 if !as_uint {
                     return Err("image atomic on a non-UAV table".into());
                 }
-                let o = Opnd::Vgpr(vd);
-                self.touch(&o);
-                let t = self.tmp;
-                self.tmp += 1;
-                self.line(&format!("uint t{t} = 0u;"));
-                let coord = format!("uav{slot}[uint{ncoord}({})]", c.join(", "));
-                let val = r(&o)?;
-                match func {
-                    "sub" => self.line(&format!("if (exec_lo & 1u) InterlockedAdd({coord}, (0u - {val}), t{t});")),
-                    "smin" | "smax" | "inc" | "dec" | "fmin" | "fmax" => {
-                        let old = format!("t{t}o");
-                        let next = match func {
-                            "smin" => format!("asuint(min(asint({old}), asint({val})))"),
-                            "smax" => format!("asuint(max(asint({old}), asint({val})))"),
-                            "inc" => format!("({old} >= {val} ? 0u : ({old} + 1u))"),
-                            "dec" => format!("(({old} == 0u || {old} > {val}) ? {val} : ({old} - 1u))"),
-                            "fmin" => format!("asuint(tb_min(asfloat({old}), asfloat({val})))"),
-                            _ => format!("asuint(tb_max(asfloat({old}), asfloat({val})))"),
-                        };
-                        self.line(&format!(
-                            "if (exec_lo & 1u) {{ uint {old}; InterlockedOr({coord}, 0u, t{t}); [allow_uav_condition] do {{ {old} = t{t}; InterlockedCompareExchange({coord}, {old}, {next}, t{t}); }} while (t{t} != {old}); }}"
-                        ));
-                    }
-                    _ => self.line(&format!("if (exec_lo & 1u) {func}({coord}, {val}, t{t});")),
-                }
-                if ins.raw[0] & (1 << 13) != 0 { // GLC requests the old value in VDATA.
-                    self.wv(&o, &format!("t{t}"))?;
-                }
-                return Ok(());
+                return self.emit_uint_image_atomic(ins, &target, vd);
             }
             if store && as_uint {
                 let value = if d16 {
@@ -437,6 +477,9 @@ impl<'a> Emitter<'a> {
                 self.line(&format!("{ety} t{t} = ({ety})0; if (exec_lo & 1u) t{t} = {e};"));
                 let chans: Vec<String> = (0..4).filter(|ch| (ins.aux.mask >> ch) & 1 != 0).map(|ch| format!("t{t}.{}", XYZW[ch])).collect();
                 if d16 {
+                    if let Some(ty) = ity {
+                        return self.write_integer_d16(vd, &chans, ty == 2);
+                    }
                     return self.write_d16(vd, &chans);
                 }
                 for (n, x) in chans.iter().enumerate() {
@@ -874,6 +917,30 @@ impl<'a> Emitter<'a> {
                 self.wv(&dst, &format!("asuint(t{t}.{})", XYZW[ch]))?;
                 n += 1;
             }
+        }
+        Ok(())
+    }
+
+    /// D16 keeps the image format's integer type, saturates each component to
+    /// its 16-bit domain and packs enabled components low half first. An odd
+    /// trailing component leaves the high half of its destination unchanged.
+    fn write_integer_d16(&mut self, vd: u8, vals: &[String], signed: bool) -> Result<(), String> {
+        let narrow = |value: &str| if signed {
+            format!("(asuint(clamp({value}, -32768, 32767)) & 0xffffu)")
+        } else {
+            format!("min({value}, 65535u)")
+        };
+        for (index, pair) in vals.chunks(2).enumerate() {
+            let dst = Opnd::Vgpr(vd.checked_add(index as u8).ok_or("D16 register range overflow")?);
+            let lo = narrow(&pair[0]);
+            let value = match pair.get(1) {
+                Some(hi) => format!("({lo} | ({} << 16))", narrow(hi)),
+                None => {
+                    self.touch(&dst);
+                    format!("({lo} | ({} & 0xffff0000u))", r(&dst)?)
+                }
+            };
+            self.wv(&dst, &value)?;
         }
         Ok(())
     }

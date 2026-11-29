@@ -279,8 +279,17 @@ fn full_mask_program(em: &Emitter<'_>) -> bool {
         && !em.indexed_lane
         && em.vote_uses.is_empty()
         && !em.insns.iter().any(|op| {
+            // Ray-query and attribute pseudo-ops execute per-lane writing only VGPRs
+            // under the lane-mask guard and keep scalar/control-flow state uniform.
             (op.mnemonic.starts_with("tb_")
-                && !matches!(op.mnemonic.as_str(), ray_resolve::READ_LANE | super::mixed_lane::WRITE_LANE | "tb_wave_sum_u64"))
+                && !matches!(
+                    op.mnemonic.as_str(),
+                    ray_resolve::READ_LANE
+                        | super::mixed_lane::WRITE_LANE
+                        | "tb_wave_sum_u64"
+                        | super::ray_query::MNEMONIC
+                        | super::ray_query::ATTR_MNEMONIC
+                ))
                 // Group memory writes only vector registers, so it leaves scalars and masks
                 // whole; `lds_order` orders a wave's exchanges through it. Lane exchanges
                 // through it and the global data share are not part of this proof.

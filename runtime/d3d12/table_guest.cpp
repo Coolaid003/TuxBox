@@ -53,8 +53,8 @@ ComPtr<ID3D12RootSignature> root_signature(ID3D12Device* device) {
 
 std::string run(const wchar_t* requested, bool) {
     DXGI_ADAPTER_DESC1 selected{};
-    constexpr std::array<UINT, 18> creation{
-        0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0};
+    constexpr std::array<UINT, 20> creation{
+        0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     auto device = create_device(requested, selected, creation.data());
     // SetUAVs reads the device mode byte when choosing the descriptor-copy path.
     if (reinterpret_cast<const BYTE*>(device.Get())[0x18] != 1)

@@ -407,7 +407,7 @@ pub(in crate::hlsl) fn lower_lane_spills(insns: &mut [Insn], wave32: bool, group
     Ok(())
 }
 
-/// Resolve local PC transfers when GETPC and a constant add form one basic block.
+/// Resolve local PC transfers when GETPC and constant arithmetic form one basic block.
 pub(in crate::hlsl) fn lower_local_pc_transfers(insns: &mut [Insn]) -> Result<(), String> {
     if !insns.iter().any(|i| {
         matches!(
@@ -468,16 +468,20 @@ pub(in crate::hlsl) fn lower_local_pc_transfers(insns: &mut [Insn]) -> Result<()
         entries.insert(target);
         local.push((i, target, 2));
     }
-    // Long jumps carry the add into the high word: GETPC, S_ADD_U32 lo, S_ADDC_U32 hi
-    // with 0 or -1, SETPC. The 64-bit offset is (high << 32) + lo. A sequence whose
-    // target or entry cannot be proven is left as it was.
+    // Long jumps carry or borrow into the high word: GETPC, ADD/ADDC or SUB/SUBB,
+    // SETPC. With a high word of 0 or -1 the signed offset is (high << 32) + lo;
+    // subtraction negates that complete offset, not just its low word. A sequence
+    // whose target or entry cannot be proven is left as it was.
     for (i, seq) in insns.windows(4).enumerate() {
         let [pc, add, carry, jump] = seq else { unreachable!() };
         let Some(&Opnd::Sgpr(base)) = pc.dst.first() else { continue };
+        let subtract = match (add.mnemonic.as_str(), carry.mnemonic.as_str()) {
+            ("s_add_u32", "s_addc_u32") => false,
+            ("s_sub_u32", "s_subb_u32") => true,
+            _ => continue,
+        };
         if !matches!(jump.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64")
             || pc.mnemonic != "s_getpc_b64"
-            || add.mnemonic != "s_add_u32"
-            || carry.mnemonic != "s_addc_u32"
             || add.dst.first() != pc.dst.first()
             || add.src.first() != pc.dst.first()
             || carry.dst.first() != Some(&Opnd::Sgpr(base.wrapping_add(1)))
@@ -495,7 +499,8 @@ pub(in crate::hlsl) fn lower_local_pc_transfers(insns: &mut [Insn]) -> Result<()
             Some(Opnd::ConstInt(k @ (0 | -1))) => *k,
             _ => continue,
         };
-        let target = pc.offset as i64 + 4 + (high << 32) + i64::from(low);
+        let displacement = (high << 32) + i64::from(low);
+        let target = pc.offset as i64 + 4 + if subtract { -displacement } else { displacement };
         let entered = [add, carry, jump].iter().any(|x| entries.contains(&(x.offset as i64)));
         if entered || !insns.iter().any(|x| x.offset as i64 == target) {
             continue;

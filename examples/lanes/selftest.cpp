@@ -434,6 +434,66 @@ void shared_texture(ID3D12Device* device) {
     if (!matched) throw std::runtime_error("the reader did not see the writer's texels");
 }
 
+// Two views of one guest texture address share one image. Write texels through
+// the first view and read them back through the second.
+void shared_view(ID3D12Device* device) {
+    constexpr UINT width = 256, height = 256, pitch = 256;
+    constexpr UINT64 bytes = UINT64(pitch) * height;
+    Memory memory(4 * 65536);
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = width;
+    desc.Height = height;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R8_UNORM;
+    desc.Layout = static_cast<D3D12_TEXTURE_LAYOUT>(0x105);
+    ComPtr<ID3D12Resource> texture_a;
+    check(method<Place>(device, device_place)(device, memory.address(), &desc,
+                                              D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&texture_a)),
+          "place guest texture (first view)");
+    auto desc_b = desc;
+    desc_b.Format = DXGI_FORMAT_R8_UINT;
+    ComPtr<ID3D12Resource> texture_b;
+    check(method<Place>(device, device_place)(device, memory.address(), &desc_b,
+                                              D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&texture_b)),
+          "place guest texture (second view)");
+
+    auto upload = buffer(device, D3D12_HEAP_TYPE_UPLOAD, bytes, D3D12_RESOURCE_STATE_GENERIC_READ);
+    auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, bytes, D3D12_RESOURCE_STATE_COPY_DEST);
+    std::vector<BYTE> expected(bytes);
+    for (size_t i = 0; i < bytes; ++i) expected[i] = static_cast<BYTE>(i * 13 + i / pitch);
+    compute_fixture::upload(upload.Get(), expected.data(), bytes);
+
+    D3D12_TEXTURE_COPY_LOCATION image_a{}, image_b{}, linear{};
+    image_a.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    image_a.pResource = texture_a.Get();
+    image_b.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    image_b.pResource = texture_b.Get();
+    linear.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    linear.PlacedFootprint.Footprint = {DXGI_FORMAT_R8_UNORM, width, height, 1, pitch};
+
+    Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    // Write texels through the first view.
+    linear.pResource = upload.Get();
+    method<frame_abi::Copy>(direct.list.Get(), slot_copy_texture)(
+        direct.list.Get(), &image_a, 0, 0, 0, &linear, nullptr, 0);
+    // Read them back through the second view.
+    linear.pResource = readback.Get();
+    linear.PlacedFootprint.Footprint = {DXGI_FORMAT_R8_UINT, width, height, 1, pitch};
+    method<frame_abi::Copy>(direct.list.Get(), slot_copy_texture)(
+        direct.list.Get(), &linear, 0, 0, 0, &image_b, nullptr, 0);
+    direct.submit();
+    direct.finish("reading a shared guest texture through the second view");
+    D3D12_RANGE range{0, static_cast<SIZE_T>(bytes)}, empty{};
+    void* mapped{};
+    check(readback->Map(0, &range, &mapped), "map texture readback");
+    const bool matched = std::memcmp(mapped, expected.data(), bytes) == 0;
+    readback->Unmap(0, &empty);
+    if (!matched) throw std::runtime_error("the second view read different texels than the first wrote");
+}
+
 // A console shader reaches the GPU through the translation cache. The provider
 // substitutes an empty pipeline when no translation exists, so `verify` also
 // checks that it reports loading the translated one.
@@ -778,7 +838,8 @@ std::vector<UINT> draw_console_raster(ID3D12Device* device, ID3D12RootSignature*
                                       DXGI_FORMAT format, ID3D12DescriptorHeap* view_heap,
                                       std::initializer_list<UINT> tables, D3D12_SHADER_BYTECODE mesh = {},
                                       D3D12_SHADER_BYTECODE vertex = {raster_vertex, sizeof(raster_vertex)},
-                                      ID3D12DescriptorHeap* sampler_heap = nullptr) {
+                                      ID3D12DescriptorHeap* sampler_heap = nullptr,
+                                      std::initializer_list<UINT> constants = {}) {
     ComPtr<ID3D12PipelineState> pipeline;
     if (mesh.BytecodeLength) {
         frame_abi::MeshPipelineStream parts;
@@ -823,6 +884,8 @@ std::vector<UINT> draw_console_raster(ID3D12Device* device, ID3D12RootSignature*
     UINT parameter = 0;
     for (const UINT view : tables)
         method<SetTable>(list, slot_graphics_table)(list, parameter++, {gpu_base + UINT64(view) * stride});
+    if (constants.size())
+        method<SetConstants>(list, 40)(list, parameter, UINT(constants.size()), constants.begin(), 0);
     method<SetTargets>(list, slot_targets)(list, 1, &rtv, FALSE, nullptr);
     const D3D12_VIEWPORT viewport{0, 0, float(side), float(side), 0, 1};
     const D3D12_RECT scissor{0, 0, LONG(side), LONG(side)};
@@ -947,6 +1010,56 @@ void raster_tables(ID3D12Device* device) {
             std::snprintf(message, sizeof(message), "texel %u,%u: expected %#x, found %#x", x, y,
                           raster_expected, found);
         throw std::runtime_error(message);
+    }
+}
+
+// One ordinary SRV table followed by four b500 constants. The descriptor's
+// physical slot names t3 space2, not the root's t2 space1, so the root must be
+// reflected without losing parameter 1 or requiring heap-direct flags.
+void raster_table_constants(ID3D12Device* device) {
+    D3D12_DESCRIPTOR_RANGE1 range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0, 1,
+        D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0};
+    D3D12_ROOT_PARAMETER1 parameters[2]{};
+    parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[0].DescriptorTable = {1, &range};
+    parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    parameters[1].Constants = {500, 0, 4};
+    D3D12_VERSIONED_ROOT_SIGNATURE_DESC signature{D3D_ROOT_SIGNATURE_VERSION_1_1};
+    signature.Desc_1_1 = {2, parameters, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    ComPtr<ID3DBlob> serialized;
+    check(D3D12SerializeVersionedRootSignature(&signature, &serialized, nullptr), "serialize table/constants root");
+    ComPtr<ID3D12RootSignature> root;
+    check(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
+                                      IID_PPV_ARGS(&root)), "create table/constants root");
+    constexpr UINT views = 128, view_bytes = 256;
+    std::vector<UINT> words(views * view_bytes / 4);
+    for (UINT i = 0; i < views; ++i)
+        words[i * view_bytes / 4] = i == 2 || i == 122 ? raster_expected : raster_decoy | i;
+    auto data = buffer(device, D3D12_HEAP_TYPE_UPLOAD, words.size() * 4, D3D12_RESOURCE_STATE_GENERIC_READ);
+    compute_fixture::upload(data.Get(), words.data(), words.size() * 4);
+    D3D12_DESCRIPTOR_HEAP_DESC heap_desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, views,
+                                        D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 1};
+    ComPtr<ID3D12DescriptorHeap> heap;
+    check(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)), "create table/constants heap");
+    const UINT stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    const SIZE_T cpu = method<frame_abi::CpuHandle>(heap.Get(), 9)(heap.Get());
+    for (UINT i = 0; i < views; ++i) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.Format = DXGI_FORMAT_R32_TYPELESS;
+        view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view.Buffer = {UINT64(i) * view_bytes / 4, view_bytes / 4, 0, D3D12_BUFFER_SRV_FLAG_RAW};
+        device->CreateShaderResourceView(data.Get(), &view, {cpu + SIZE_T(i) * stride});
+    }
+    for (UINT base : {0u, 120u}) {
+        const std::initializer_list<UINT> constants{0x11u + base, 0x102u, 0x10404u, 0x10080808u};
+        UINT expected = raster_expected;
+        for (UINT word : constants) expected ^= word;
+        const auto texels = draw_console_raster(device, root.Get(),
+            {raster_constants_pixel, sizeof(raster_constants_pixel)}, DXGI_FORMAT_R32_UINT, heap.Get(),
+            {base}, {}, {raster_vertex, sizeof(raster_vertex)}, nullptr, constants);
+        for (UINT found : texels)
+            if (found != expected) throw std::runtime_error("table/constants descriptor or root word was lost");
     }
 }
 
@@ -3712,7 +3825,7 @@ void ray_tracing_refused_structure(ID3D12Device* device) {
     auto round = [](UINT64 bytes, UINT64 unit) { return (bytes + unit - 1) / unit * unit; };
     const UINT64 slot = round(bottom_size.ResultDataMaxSizeInBytes, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
     const UINT64 structure_at = round(scratch_at + bottom_size.ScratchDataSizeInBytes, 65536);
-    const UINT64 total = round(structure_at + 2 * slot, 65536);
+    const UINT64 total = round(structure_at + 3 * slot, 65536);
     auto* memory = static_cast<BYTE*>(VirtualAlloc(nullptr, total, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
     if (!memory) throw std::runtime_error("allocate title memory");
     struct Release {
@@ -3723,6 +3836,7 @@ void ray_tracing_refused_structure(ID3D12Device* device) {
     std::memcpy(memory + vertex_at, vertices, sizeof(vertices));
     std::memcpy(memory + index_at, indices, sizeof(indices));
     const UINT64 structures[2]{base + structure_at, base + structure_at + slot};
+    const UINT64 copied = base + structure_at + 2 * slot;
     for (int i = 0; i < 2; ++i) {
         geometry[i].Triangles.VertexBuffer = {base + vertex_at + i * sizeof(vertices[0]), 3 * sizeof(float)};
         geometry[i].Triangles.IndexBuffer = base + index_at;
@@ -3765,7 +3879,7 @@ void ray_tracing_refused_structure(ID3D12Device* device) {
     compute_fixture::upload(probe_buffer.Get(), probes, sizeof(probes));
     constexpr UINT64 result_bytes = 2 * sizeof(Hit);
     auto results = gpu_buffer(result_bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, 2 * result_bytes, D3D12_RESOURCE_STATE_COPY_DEST);
+    auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, 3 * result_bytes, D3D12_RESOURCE_STATE_COPY_DEST);
 
     D3D12_ROOT_PARAMETER params[3]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -3835,17 +3949,32 @@ void ray_tracing_refused_structure(ID3D12Device* device) {
     direct.submit();
     direct.finish("a refused rebuild and the scene after it");
     expect_value(label, 0, 25, "write after the second scene");
+    direct.reopen();
+    // A copy of the structure whose build was refused has nothing to copy.
+    instances[0].AccelerationStructure = copied;
+    auto copied_records = buffer(device, D3D12_HEAP_TYPE_UPLOAD, sizeof(instances), D3D12_RESOURCE_STATE_GENERIC_READ);
+    compute_fixture::upload(copied_records.Get(), instances, sizeof(instances));
+    top.InstanceDescs = copied_records->GetGPUVirtualAddress();
+    builder.entry<Builder::CopyStructure>(5)(builder.object, list, copied, structures[0],
+                                             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE);
+    unordered_barrier(list);
+    pass(0, nullptr, nullptr, 2 * result_bytes);
+    direct.write64(label.address(), 26);
+    direct.submit();
+    direct.finish("a copy of the refused structure and the scene after it");
+    expect_value(label, 0, 26, "write after the third scene");
 
-    Hit found[4]{};
-    D3D12_RANGE range{0, static_cast<SIZE_T>(2 * result_bytes)}, empty{};
+    Hit found[6]{};
+    D3D12_RANGE range{0, static_cast<SIZE_T>(3 * result_bytes)}, empty{};
     void* mapped{};
     check(readback->Map(0, &range, &mapped), "map ray results");
     std::memcpy(found, mapped, sizeof(found));
     readback->Unmap(0, &empty);
-    const UINT expected[4]{7, 9, ~0u, 9};
-    const char* what[4]{"the first structure", "the second structure", "the refused rebuild",
-                        "the second structure after the refusal"};
-    for (int i = 0; i < 4; ++i) {
+    const UINT expected[6]{7, 9, ~0u, 9, ~0u, 9};
+    const char* what[6]{"the first structure", "the second structure", "the refused rebuild",
+                        "the second structure after the refusal", "the copy of the refused rebuild",
+                        "the second structure after the copy"};
+    for (int i = 0; i < 6; ++i) {
         if (found[i].instance != expected[i]) {
             char message[160];
             std::snprintf(message, sizeof(message), "ray onto %s: expected instance %d, found %d", what[i],
@@ -4720,10 +4849,18 @@ void bindless_raw_copy_reused(ID3D12Device* device) { bindless_raw_copy_with(dev
 // declare, and stores the value through a heap UAV (`shader_fixture.py`). The
 // provider must add that state to the root it builds. The sample lies a quarter
 // of the way between the texels, so a point filter reads another value.
-void bindless_sampler(ID3D12Device* device) {
+void compute_sampler(ID3D12Device* device, bool sampler_only) {
+    D3D12_DESCRIPTOR_RANGE1 ranges[2]{};
+    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0};
+    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 1};
+    D3D12_ROOT_PARAMETER1 table{};
+    table.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    table.DescriptorTable = {2, ranges};
     D3D12_VERSIONED_ROOT_SIGNATURE_DESC signature{};
     signature.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
-    signature.Desc_1_1 = {0, nullptr, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED};
+    signature.Desc_1_1 = {sampler_only ? 1u : 0u, sampler_only ? &table : nullptr, 0, nullptr,
+                         sampler_only ? D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED
+                                      : D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED};
     ComPtr<ID3DBlob> serialized;
     check(D3D12SerializeVersionedRootSignature(&signature, &serialized, nullptr), "serialize bindless sampler root");
     ComPtr<ID3D12RootSignature> root;
@@ -4731,7 +4868,8 @@ void bindless_sampler(ID3D12Device* device) {
                                       IID_PPV_ARGS(&root)), "create bindless sampler root");
     D3D12_COMPUTE_PIPELINE_STATE_DESC shader{};
     shader.pRootSignature = root.Get();
-    shader.CS = {bindless_sampler_shader, sizeof(bindless_sampler_shader)};
+    shader.CS = sampler_only ? D3D12_SHADER_BYTECODE{sampler_only_shader, sizeof(sampler_only_shader)}
+                            : D3D12_SHADER_BYTECODE{bindless_sampler_shader, sizeof(bindless_sampler_shader)};
     ComPtr<ID3D12PipelineState> pipeline;
     check(method<CreateComputePipeline>(device, device_create_compute)(device, &shader, 0, nullptr,
           IID_PPV_ARGS(&pipeline)), "create translated bindless sampler pipeline");
@@ -4752,27 +4890,48 @@ void bindless_sampler(ID3D12Device* device) {
     check(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)), "create bindless sampler heap");
     const UINT stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     const SIZE_T cpu_base = method<frame_abi::CpuHandle>(heap.Get(), 9)(heap.Get());
+    const UINT texture_slot = sampler_only ? 0u : bindless_texture;
+    const UINT output_slot = sampler_only ? 1u : bindless_output;
     D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
     srv.Format = DXGI_FORMAT_R32_FLOAT;
     srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srv.Texture2D.MipLevels = 1;
-    device->CreateShaderResourceView(texture.Get(), &srv, {cpu_base + SIZE_T(bindless_texture) * stride});
+    device->CreateShaderResourceView(texture.Get(), &srv, {cpu_base + SIZE_T(texture_slot) * stride});
     D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
     view.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
     view.Format = DXGI_FORMAT_R32_TYPELESS;
     view.Buffer.NumElements = count;
     view.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-    device->CreateUnorderedAccessView(output.Get(), nullptr, &view, {cpu_base + SIZE_T(bindless_output) * stride});
+    device->CreateUnorderedAccessView(output.Get(), nullptr, &view, {cpu_base + SIZE_T(output_slot) * stride});
+    ComPtr<ID3D12DescriptorHeap> samplers;
+    if (sampler_only) {
+        D3D12_DESCRIPTOR_HEAP_DESC sampler_desc{D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 128,
+                                               D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+        check(device->CreateDescriptorHeap(&sampler_desc, IID_PPV_ARGS(&samplers)), "create independent sampler heap");
+        const UINT sampler_stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+        const SIZE_T sampler_base = method<frame_abi::CpuHandle>(samplers.Get(), 9)(samplers.Get());
+        D3D12_SAMPLER_DESC sampler{};
+        sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        sampler.MaxAnisotropy = 1;
+        sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+        sampler.MaxLOD = D3D12_FLOAT32_MAX;
+        for (UINT i = 0; i < sampler_desc.NumDescriptors; ++i) {
+            sampler.Filter = i == sampler_only_slot ? D3D12_FILTER_MIN_MAG_MIP_LINEAR : D3D12_FILTER_MIN_MAG_MIP_POINT;
+            device->CreateSampler(&sampler, {sampler_base + SIZE_T(i) * sampler_stride});
+        }
+    }
 
     Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
     auto list = direct.list.Get();
     list->CopyBufferRegion(output.Get(), 0, seed.Get(), 0, bytes);
     compute_fixture::transition(list, output.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    ID3D12DescriptorHeap* heaps[]{heap.Get()};
-    method<BindHeaps>(list, slot_bind_heaps)(list, 1, heaps);
+    ID3D12DescriptorHeap* heaps[]{heap.Get(), samplers.Get()};
+    method<BindHeaps>(list, slot_bind_heaps)(list, sampler_only ? 2u : 1u, heaps);
     method<SetRoot>(list, slot_compute_root)(list, root.Get());
+    if (sampler_only)
+        method<SetTable>(list, slot_compute_table)(list, 0, {method<GpuHandle>(heap.Get(), 10)(heap.Get())});
     list->SetPipelineState(pipeline.Get());
     list->Dispatch(1, 1, 1);
     compute_fixture::transition(list, output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -4799,6 +4958,9 @@ void bindless_sampler(ID3D12Device* device) {
     if (!std::equal(got.begin() + 1, got.end(), words.begin() + 1))
         throw std::runtime_error("bindless sampler guard words differ");
 }
+
+void bindless_sampler(ID3D12Device* device) { compute_sampler(device, false); }
+void bindless_sampler_only(ID3D12Device* device) { compute_sampler(device, true); }
 
 // What the two heap-texture scenarios share: a zero-parameter direct-indexed
 // root, a console compute program under it, and a guest texture whose only
@@ -5198,6 +5360,7 @@ constexpr Scenario scenarios[] = {
     {L"copy-memory", copy_memory},
     {L"direct-copy-wait", direct_copy_wait},
     {L"shared-texture", shared_texture},
+    {L"shared-view", shared_view},
     {L"indirect-dispatch", indirect_dispatch},
     {L"gpu-indirect-dispatch", gpu_indirect_dispatch},
     {L"gpu-indirect-order", gpu_indirect_order},
@@ -5220,6 +5383,7 @@ constexpr Scenario scenarios[] = {
     {L"wave64-shader", wave64_shader_scenario},
     {L"mixed-lane", mixed_lane_scenario},
     {L"raster-tables", raster_tables},
+    {L"raster-table-constants", raster_table_constants},
     {L"lane-spill-interp", lane_spill_interp},
     {L"wave-alloc", wave_alloc_scenario},
     {L"raster-samplers", raster_samplers},
@@ -5231,6 +5395,7 @@ constexpr Scenario scenarios[] = {
     {L"compute-root-srv", compute_root_srv},
     {L"bindless-compute", bindless_compute},
     {L"bindless-sampler", bindless_sampler},
+    {L"bindless-sampler-only", bindless_sampler_only},
     {L"bindless-heap-read", bindless_heap_read},
     {L"bindless-texture-store", bindless_texture_store},
     {L"bindless-table-store", bindless_table_store},
@@ -5292,7 +5457,7 @@ std::string narrow(const wchar_t* text) {
 }
 
 const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue",      L"cross-queue-late", L"compute-frame",
-                                             L"skipped-command",   L"copy-memory",      L"direct-copy-wait", L"shared-texture",
+                                             L"skipped-command",   L"copy-memory",      L"direct-copy-wait", L"shared-texture", L"shared-view",
                                              L"indirect-dispatch", L"gpu-indirect-dispatch", L"gpu-indirect-order",
                                              L"mesh-signature", L"mesh-signature-none",
                                              L"dispatch-wait", L"texture-readback", L"texture-publication",
@@ -5300,10 +5465,10 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"ray-tracing-rehydrate", L"ray-tracing-refused-structure", L"ray-tracing-reserved-scratch",
                                              L"thread-dimensions", L"descriptor-reclaim", L"unwritten-descriptors",
                                              L"xbox-shader", L"wave64-shader", L"mixed-lane",
-                                             L"raster-tables", L"lane-spill-interp", L"wave-alloc", L"raster-samplers", L"compute-root",
+                                             L"raster-tables", L"raster-table-constants", L"lane-spill-interp", L"wave-alloc", L"raster-samplers", L"compute-root",
                                              L"mesh-samplers", L"mesh-sampler-single", L"mesh-sampler-rootless",
                                              L"compute-root-recovery", L"compute-root-srv", L"bindless-compute",
-                                             L"bindless-sampler", L"bindless-heap-read", L"bindless-texture-store",
+                                             L"bindless-sampler", L"bindless-sampler-only", L"bindless-heap-read", L"bindless-texture-store",
                                              L"bindless-table-store", L"bindless-heap-slot", L"bindless-table-compare",
                                              L"bindless-table-select", L"bindless-table-compute",
                                              L"bindless-raw-copy", L"bindless-raw-copy-reused",
@@ -5326,6 +5491,7 @@ std::string run_selftest(const wchar_t* requested, const wchar_t* adapter) {
         // mesh-signature-none needs a host profile without mesh shaders.
         if (all && (!std::wcscmp(scenario.name, L"mesh-signature-none") || !std::wcscmp(scenario.name, L"wave64-shader") || !std::wcscmp(scenario.name, L"mixed-lane") || !std::wcscmp(scenario.name, L"raster-heap-stride") || !std::wcscmp(scenario.name, L"large-dispatch") || !std::wcscmp(scenario.name, L"compute-heap-stride") || !std::wcscmp(scenario.name, L"late-pipeline") || !std::wcscmp(scenario.name, L"raster-sampler-waterfall") || !std::wcsncmp(scenario.name, L"mesh-sampler", 12) || !std::wcsncmp(scenario.name, L"bindless-", 9)))
             continue;
+        if (all && !std::wcscmp(scenario.name, L"raster-table-constants")) continue;
         const auto name = narrow(scenario.name);
         try {
             auto device = create_scarlett_device(adapter, pci);

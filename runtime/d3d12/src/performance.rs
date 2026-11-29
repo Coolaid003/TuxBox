@@ -42,7 +42,7 @@ impl Monitor {
         let log = std::env::var_os("TUXBOX_FRAME_LOG").and_then(|path| {
             let opened = File::create(&path).and_then(|file| {
                 let mut log = BufWriter::new(file);
-                writeln!(log, "elapsed_ms,frametime_ms")?;
+                writeln!(log, "elapsed_ms,frametime_ms,{}", crate::diagnostics::frame_breakdown::COLUMNS)?;
                 Ok(log)
             });
             if let Err(error) = &opened {
@@ -95,13 +95,18 @@ impl Monitor {
             let microseconds = u32::try_from((now - previous).as_micros()).unwrap_or(u32::MAX);
             self.frames.push(microseconds);
             if let Some(log) = &mut self.log {
-                let _ = writeln!(
-                    log,
-                    "{},{:.3}",
-                    (now - self.started).as_millis(),
-                    f64::from(microseconds) / 1000.0
-                );
+                use crate::diagnostics::frame_breakdown as breakdown;
+                let parts = breakdown::take();
+                let elapsed = (now - self.started).as_millis();
+                let frame_ms = f64::from(microseconds) / 1000.0;
+                let _ = writeln!(log, "{elapsed},{frame_ms:.3},{}", parts.columns());
+                if frame_ms >= breakdown::hitch_ms() {
+                    crate::diagnostics::log(&parts.summary(elapsed, frame_ms));
+                }
             }
+        } else if self.log.is_some() {
+            // Whatever came before the first present belongs to no frame.
+            drop(crate::diagnostics::frame_breakdown::take());
         }
         if let Ok(latest) = self.latest.try_lock()
             && latest.0 + 1 > self.sample

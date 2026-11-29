@@ -94,6 +94,26 @@ pub(crate) fn stage(name: &'static str, code: *const u8, bytes: usize) {
     }
 }
 
+/// The guest shaders of the pipeline this thread is creating, as stage names
+/// and short digests (`CS 1a2b3c4d`), with the translations it looked up.
+///
+/// # Safety
+/// Every pointer given to `stage` since `begin` must still be readable.
+pub(crate) unsafe fn describe(digest: impl Fn(&[u8]) -> Option<String>) -> String {
+    let mut parts: Vec<String> = STAGES.with_borrow(|stages| {
+        stages.iter().map(|&(name, code, bytes)| {
+            // SAFETY: the caller keeps the guest shader readable until here.
+            let code = unsafe { std::slice::from_raw_parts(code as *const u8, bytes) };
+            let digest = digest(code).unwrap_or_else(|| "unknown".into());
+            format!("{name} {}", digest.get(..8).unwrap_or(&digest))
+        }).collect()
+    });
+    if STAND_IN.get() {
+        parts.push("stand-in".into());
+    }
+    if parts.is_empty() { "no shader".into() } else { parts.join(" ") }
+}
+
 /// The pipeline being created on this thread was given an empty stand-in.
 pub(crate) fn stand_in() {
     STAND_IN.set(true);

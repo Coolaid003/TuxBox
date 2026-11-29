@@ -108,8 +108,8 @@ std::string run(const wchar_t* requested, bool negative) {
 }
 std::string layout(const wchar_t* requested, bool) {
     DXGI_ADAPTER_DESC1 selected{};
-    constexpr std::array<UINT,18> scarlett{
-        0x20004,0,UINT_MAX,0,0,0,UINT_MAX,UINT_MAX,0,1,0,0,0,0,0,0,0,0};
+    constexpr std::array<UINT,20> scarlett{
+        0x20004,0,UINT_MAX,0,0,0,UINT_MAX,UINT_MAX,0,1,0,0,0,0,0,0,0,0,0,0};
     auto device=create_device(requested,selected,scarlett.data(),__uuidof(ID3D12Device11));
     using Layout = HRESULT (WINAPI*)(ID3D12Device*, UINT64, const D3D12_RESOURCE_DESC*,
         D3D12_BARRIER_LAYOUT,const D3D12_CLEAR_VALUE*,REFIID,void**);
@@ -173,8 +173,8 @@ std::string layout(const wchar_t* requested, bool) {
 }
 std::string remap(const wchar_t* requested, bool) {
     DXGI_ADAPTER_DESC1 selected{};
-    constexpr std::array<UINT,18> scarlett{
-        0x20004,0,UINT_MAX,0,0,0,UINT_MAX,UINT_MAX,0,1,0,0,0,0,0,0,0,0};
+    constexpr std::array<UINT,20> scarlett{
+        0x20004,0,UINT_MAX,0,0,0,UINT_MAX,UINT_MAX,0,1,0,0,0,0,0,0,0,0,0,0};
     auto device=create_device(requested,selected,scarlett.data(),__uuidof(ID3D12Device11));
     auto module=LoadLibraryW(L"xmem.dll");
     if(!module)throw std::runtime_error("load xmem");

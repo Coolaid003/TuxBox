@@ -22,6 +22,7 @@ pub(super) unsafe extern "system" fn pipeline(list: &List, object: *mut c_void) 
     state.bindings.pipeline = Some(super::compute_bindings::Pipeline::Ray(native.clone()));
     state.bindings.draw_trace = None;
     state.bindings.null_usage = None;
+    state.bindings.skip_draws = false;
     unsafe {
         host.SetPipelineState1(native);
     }
@@ -64,6 +65,10 @@ pub(super) unsafe extern "system" fn dispatch(list: &List, desc: *const D3D12_DI
         })
     {
         state.error = E_INVALIDARG;
+        return;
+    }
+    if state.bindings.has_refused_table::<true>() {
+        super::Recording::skip("ray dispatch: a bound descriptor table was refused", E_INVALIDARG);
         return;
     }
     state.sample_heap();

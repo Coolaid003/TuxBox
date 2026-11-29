@@ -179,8 +179,8 @@ Sopp 0x10 s_sendmsg | s_sendmsg outside a geometry shader
 Sopp 0x11 s_sendmsghalt | unsupported SOPP
 Sopp 0x12 s_trap | unsupported SOPP
 Sopp 0x13 s_icache_inv | nothing
-Sopp 0x14 s_incperflevel | unsupported SOPP
-Sopp 0x15 s_decperflevel | unsupported SOPP
+Sopp 0x14 s_incperflevel | nothing
+Sopp 0x15 s_decperflevel | nothing
 Sopp 0x16 s_ttracedata | unsupported SOPP
 Sopp 0x17 s_cbranch_cdbgsys | unsupported SOPP
 Sopp 0x18 s_cbranch_cdbguser | unsupported SOPP

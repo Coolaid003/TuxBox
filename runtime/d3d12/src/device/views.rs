@@ -137,9 +137,57 @@ fn desktop_cbv_bytes(guest: u32) -> u32 {
 #[derive(Clone)]
 pub(crate) enum DescriptorBacking {
     ConstantBuffer { _address: Option<std::sync::Arc<TextureAddress>> },
-    Registered { _address: std::sync::Arc<TextureAddress> },
+    Registered {
+        _address: std::sync::Arc<TextureAddress>,
+        _counter: Option<std::sync::Arc<TextureAddress>>,
+    },
     BufferAlias { native: ID3D12Resource, original: std::sync::Arc<TextureAddress> },
     Placed { _texture: std::sync::Arc<super::placement::Texture> },
+    Resource {
+        _native: ID3D12Resource,
+        _depth: Option<ID3D12Resource>,
+        _counter: Option<ID3D12Resource>,
+    },
+}
+
+pub(super) fn view_backing(
+    proxy: Option<&super::Resource>,
+    native: Option<&ID3D12Resource>,
+    counter_proxy: Option<&super::Resource>,
+    counter_native: Option<&ID3D12Resource>,
+) -> Option<DescriptorBacking> {
+    if let Some(proxy) = proxy {
+        return match &proxy.state.backing {
+            super::Backing::Placed(texture) => Some(DescriptorBacking::Placed {
+                _texture: std::sync::Arc::clone(texture),
+            }),
+            super::Backing::Addressed(address, _) => {
+                let counter = counter_proxy.and_then(|c| match &c.state.backing {
+                    super::Backing::Addressed(addr, _) => Some(std::sync::Arc::clone(addr)),
+                    _ => None,
+                });
+                Some(DescriptorBacking::Registered {
+                    _address: std::sync::Arc::clone(address),
+                    _counter: counter,
+                })
+            }
+            super::Backing::Depth(pair) => Some(DescriptorBacking::Resource {
+                _native: proxy.native.clone(),
+                _depth: Some(pair.image.clone()),
+                _counter: counter_native.cloned(),
+            }),
+            _ => Some(DescriptorBacking::Resource {
+                _native: proxy.native.clone(),
+                _depth: None,
+                _counter: counter_native.cloned(),
+            }),
+        };
+    }
+    native.map(|native| DescriptorBacking::Resource {
+        _native: native.clone(),
+        _depth: None,
+        _counter: counter_native.cloned(),
+    })
 }
 
 pub(crate) unsafe fn clear_buffer_alias(

@@ -28,6 +28,8 @@ class Tools:
 
     def __init__(self):
         self.seconds, self.calls, self.failure = {}, [], None
+        # The profile the translator reports and the stage of the DXIL it gives.
+        self.profile, self.stage = "cs_6_6", 5
         self.lock = threading.Lock()
 
     def run(self, args, *, timeout=None):
@@ -35,7 +37,7 @@ class Tools:
         if tool == "xshader":
             outputs = {name: Path(args[args.index(name) + 1]) for name in ("--hlsl-out", "--profile-out")}
             outputs["--hlsl-out"].write_bytes(b"hlsl of " + Path(args[1]).read_bytes()[:9])
-            outputs["--profile-out"].write_text("cs_6_6")
+            outputs["--profile-out"].write_text(self.profile)
         elif tool == "dxc":
             hlsl = Path(args[-1]).read_bytes()
             name = hlsl[-9:]
@@ -48,7 +50,7 @@ class Tools:
                 if self.seconds.get(name, 1) > timeout:
                     raise subprocess.TimeoutExpired("dxc", timeout)
             form = b"-O0 wide" * 20 if "-O0" in flags else b"-O1"
-            Path(args[args.index("-Fo") + 1]).write_bytes(portable_program(5, form + name))
+            Path(args[args.index("-Fo") + 1]).write_bytes(portable_program(self.stage, form + name))
 
 
 @unittest.skipUnless(sys.platform == "linux", "preparation uses Linux file locks")
@@ -66,7 +68,7 @@ class Fixture(unittest.TestCase):
         self.output = quiet.start()
         self.addCleanup(quiet.stop)
         for name, value in (("run_tool", self.tools.run), ("inlining_flags", lambda dxc: ()),
-                            ("container_stage", lambda data, portable: 5)):
+                            ("container_stage", lambda data, portable: self.tools.stage)):
             started = patch.object(runtime_shaders, name, value)
             started.start()
             self.addCleanup(started.stop)
@@ -162,6 +164,21 @@ class Optimise(Fixture):
         marker.write_bytes(b"not a number")
         self.assertEqual(self.optimise(), Counter(optimised=1))
 
+    def test_a_marked_pixel_program_gets_its_own_flags_and_a_longer_limit(self):
+        # Every profile but cs_6_6 has 15 s for its optimised compile, so a busy
+        # preparation marks pixel, vertex and mesh programs too.
+        self.tools.profile, self.tools.stage = "ps_6_6", 0
+        slow = self.program("slow", 30)
+        self.compile(slow)
+        self.assertEqual(self.form(slow), "-O0")
+        self.assertTrue(self.store.is_slow(slow.stem, "ps_6_6"))
+        self.tools.calls.clear()
+        self.assertEqual(self.optimise(), Counter(optimised=1))
+        self.assertEqual(self.form(slow), "-O1")
+        self.assertEqual(self.tools.calls, [(b"slow.....", ("-T", "-E", "-disable-lifetime-markers"), 600)])
+        self.assertFalse(self.store.is_slow(slow.stem, "ps_6_6"))
+        self.assertEqual(self.optimise(), Counter())
+
     def test_other_targets_and_missing_outputs_are_left_alone(self):
         slow = self.program("slow", 300)
         self.store.mark_slow(slow.stem, TARGET)
@@ -177,7 +194,7 @@ class Optimise(Fixture):
             (self.cache / f"{source.stem}.sha256").write_text(digest(data))
             self.store.mark_slow(source.stem, TARGET)
         waiting = slow_shaders.pending_requests(self.sources(), self.cache, self.store, 600)
-        self.assertEqual(waiting, [names[1], names[2], names[0]])
+        self.assertEqual(waiting, [(names[i], TARGET) for i in (1, 2, 0)])
 
     def test_a_damaged_output_is_not_taken_for_current(self):
         slow = self.program("slow", 300)
@@ -341,7 +358,7 @@ class Limits(Fixture):
             self.assertEqual(slow_shaders.compile_jobs(jobs, memory), expected)
 
     def test_no_program_starts_after_the_total(self):
-        waiting = [self.program(name) for name in ("a", "b", "c")]
+        waiting = [(self.program(name), TARGET) for name in ("a", "b", "c")]
         clock, started = [0.0], []
 
         def one(source, *args):
@@ -351,7 +368,7 @@ class Limits(Fixture):
 
         with patch.object(slow_shaders, "optimise", one), patch.object(slow_shaders, "monotonic", lambda: clock[0]):
             outcomes = slow_shaders.optimise_all(waiting, None, self.cache, self.store, 600, 1800, 1, None, None)
-        self.assertEqual(started, waiting[:2])
+        self.assertEqual(started, [source for source, _ in waiting[:2]])
         self.assertEqual(outcomes, Counter(optimised=2))
         self.assertIn("1 left for the next preparation", self.output.getvalue())
 
@@ -359,7 +376,7 @@ class Limits(Fixture):
         for name in ("a", "b"):
             self.compile(self.program(name, 300))
         self.optimise()
-        self.assertIn("Optimising slow compute shaders · 0/2 · at most 30 min left", self.output.getvalue())
+        self.assertIn("Optimising slow shaders · 0/2 · at most 30 min left", self.output.getvalue())
         self.assertIn("· 1/2 · about 1 min left", self.output.getvalue())
         self.assertIn("2 optimised, 0 still too slow for 600s, 0 failed, 0 left", self.output.getvalue())
 

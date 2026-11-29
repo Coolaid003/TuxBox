@@ -44,7 +44,15 @@ python tools/native_rdna2/check_float_forms.py --work build/native-rdna2-float-f
 
 [Example receipt](../../evidence/native-rdna2-float-forms.json) · [What it found](../../docs/CONSOLE_REFERENCE.md#clamp-and-omod)
 
-`host.c` looks for a gfx1030 agent. Other RDNA2 parts (gfx1031 to gfx1036, such as the RX 6700 XT) have the same instruction set, and HSA reports them as gfx1030 when `HSA_OVERRIDE_GFX_VERSION=10.3.0` is set. `check_float.py` and `check_float_forms.py` read each GPU's `gfx_target_version` from `/sys/class/kfd/kfd/topology/nodes` and set it for their runs when no gfx1030 is present, and the receipt says so. Set it yourself for the other scripts.
+`approx.hip` and `check_approx.py` do the same for the instructions the ISA document specifies only to a precision bound: `v_rcp_f32`, `v_rcp_iflag_f32`, `v_rsq_f32`, `v_sqrt_f32`, `v_log_f32`, `v_exp_f32`, `v_sin_f32`, `v_cos_f32`, the f16 forms of the first seven, and `v_ldexp_f32`. They reuse `check_float.py`'s runner and the kernel body of `float.hip`. The inputs are in `approx_inputs.py`: a fixed f32 set (edge values, every power of two and its neighbors, values around 1, exact squares, the exp thresholds, eighth and sixteenth turns, large angles and a seeded random block), every exponent that matters for ldexp, all 65,536 halves, and dense sweeps of every float in one or two binades, which run under the combinations of the MODE bits that matter. The model is `rdna2_float.approx()`: exact for the f16 forms and ldexp, and for the f32 forms exact where the card's word is fixed and held to `rdna2_float.within()`'s bound elsewhere. The receipt keeps hashes, error statistics, a special-case table and the words of a fixed subset under MODE `0xc0`. `tests/test_native_rdna2_approx.py` checks the model against it without a GPU. A full run took five minutes on an RX 6700 XT, most of it measuring the sweeps; `--no-sweeps` and `--only` shorten it:
+
+```
+python tools/native_rdna2/check_approx.py --work build/native-rdna2-approx --output build/native-rdna2-approx.json
+```
+
+[Example receipt](../../evidence/native-rdna2-approx.json) · [What it found](../../docs/CONSOLE_REFERENCE.md#the-approximate-instructions)
+
+`host.c` looks for a gfx1030 agent. Other RDNA2 parts (gfx1031 to gfx1036, such as the RX 6700 XT) have the same instruction set, and HSA reports them as gfx1030 when `HSA_OVERRIDE_GFX_VERSION=10.3.0` is set. `check_float.py`, `check_float_forms.py` and `check_approx.py` read each GPU's `gfx_target_version` from `/sys/class/kfd/kfd/topology/nodes` and set it for their runs when no gfx1030 is present, and the receipt says so. Set it yourself for the other scripts.
 
 `vulkan_float.py` takes another route, which needs no ROCm: GLSL compute shaders compiled by the card's Vulkan driver (RADV), run by the headless runner `vulkan.c`, for the float arithmetic family under each SPIR-V float mode. It refuses to record unless the driver's disassembly holds the instruction, and saves the raw output words, which `tests/test_native_rdna2_vulkan.py` compares with an exact IEEE-754 model and with the models of `tools/check_basic_alu_gpu.py`, with no GPU:
 
@@ -53,3 +61,11 @@ python tools/native_rdna2/vulkan_float.py verify
 ```
 
 [Receipt](../../evidence/native-rdna2-vulkan-float.json). It is a second, independent witness for the same family: the instructions as the driver's own compiler emits them, under the float modes a Vulkan shader can ask for.
+
+`vulkan_approx.py` does the same for the approximate instructions, over `check_approx.py`'s inputs and sweeps, and keeps the instructions the driver put between the shader's load and its store: a multiply by 1/(2π) before a sine or cosine, and under `DenormPreserve` a scaling of denormal sources around `v_rcp_f32`, `v_rsq_f32`, `v_sqrt_f32` and `v_log_f32`. The receipt keeps a hash of each run's words and the words of the f32 forms; `tests/test_native_rdna2_vulkan_approx.py` sets the hashes against those of the ROCm receipt and models the sequences, with no GPU. `--words DIR` also saves every run's raw words, to compare two cards, and `--not-rdna2` records on a card of another generation. A full run took 14 seconds on an RX 6700 XT:
+
+```
+python tools/native_rdna2/vulkan_approx.py verify
+```
+
+[Receipt](../../evidence/native-rdna2-vulkan-approx.json)

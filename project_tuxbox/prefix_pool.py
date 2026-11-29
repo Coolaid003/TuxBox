@@ -10,7 +10,7 @@ from queue import Queue
 import shutil
 
 # Caches a copy does without: they are large and each prefix fills its own.
-CACHES = ("shadercache", "tuxbox_shader_cache")
+CACHES = ("shadercache", "tuxbox_shader_cache", "tuxbox_pipeline_recipes")
 
 
 def moved(env, old, new):

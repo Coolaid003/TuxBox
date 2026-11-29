@@ -2,7 +2,7 @@
 
 mod async_present;
 mod compose;
-mod overlay;
+pub(crate) mod overlay;
 mod splash;
 mod window;
 use async_present::PresentThread;
@@ -237,6 +237,7 @@ impl SwapChain {
             let next_value = self.next.checked_add(1).ok_or(E_FAIL)?;
             // The previous frame's present has to return before the chain is
             // asked for its next buffer. Its failure ends this frame.
+            let waiting = std::time::Instant::now();
             if let Some(worker) = &self.worker {
                 worker.wait()?;
             }
@@ -246,6 +247,9 @@ impl SwapChain {
                 .get_mut(index as usize)
                 .ok_or(DXGI_ERROR_INVALID_CALL)?;
             wait_for(&self.fence, frame.retire)?;
+            crate::diagnostics::frame_breakdown::present_wait(
+                u64::try_from(waiting.elapsed().as_nanos()).unwrap_or(u64::MAX),
+            );
             let buffer = self.chain.GetBuffer(index)?;
             if let Some(monitor) = &mut self.monitor {
                 monitor.frame();

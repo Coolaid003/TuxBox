@@ -32,7 +32,9 @@ impl<'a> Emitter<'a> {
         let m = ins.mnemonic.as_str();
         let s = &ins.src;
         let d = ins.dst.first().cloned();
-        self.line(&format!("// {:#06x} {m}", ins.offset));
+        if self.emit_isa_comments {
+            self.line(&format!("// {:#06x} {m}", ins.offset));
+        }
         self.cur_idx = idx;
         if let Some(&site) = self.exec_snapshots.sites.get(&idx) {
             if site.emit(self, idx, ins)? { return Ok(()); }

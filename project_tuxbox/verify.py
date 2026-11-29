@@ -550,7 +550,7 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
     """
     from functools import partial
     from examples.lanes.shader_fixture import (bindless_compute_shader, bindless_sampler_shader,
-                                               bindless_table_store_shader, bindless_texture_store_shader)
+                                               bindless_table_store_shader, bindless_texture_store_shader, sampler_only_shader)
 
     names = ("TUXBOX_LOG", "WINEDEBUG", "TUXBOX_SHADER_SESSION",
              "TUXBOX_DESCRIPTOR_HEAP_LIMIT", "TUXBOX_NULL_PIPELINES")
@@ -559,6 +559,7 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
         trials = [(scenario, hashlib.sha256(build()).hexdigest(), kind, limit)
                   for scenario, build in (("bindless-compute", bindless_compute_shader),
                                           ("bindless-sampler", bindless_sampler_shader),
+                                          ("bindless-sampler-only", sampler_only_shader),
                                           ("bindless-heap-read", bindless_compute_shader),
                                           ("bindless-texture-store", bindless_texture_store_shader),
                                           ("bindless-table-store", bindless_table_store_shader),
@@ -576,14 +577,14 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
             host.env.pop("TUXBOX_SHADER_SESSION", None)
             def keys(messages=messages):
                 return {m[1] for line in messages if (m := re.match(r"Compiled Xbox shader ([0-9a-f]{64})", line))}
-            def receipt(output, keys=keys, original=original):
+            def receipt(output, keys=keys, original=original, scenario=scenario):
                 compiled = keys()
                 loaded = set(re.findall(r"prepared compute shader loaded, source SHA-256 ([0-9a-f]{64})", output))
                 if original in compiled or not compiled or loaded != compiled:
                     return "expected fresh root-aware worker translation matching loaded digest"
                 # Scarlett device11_queue always uses an arena even when its
                 # descriptor count fits. Both trials must bind the paged map.
-                if "bound paged resource descriptor index map" not in output:
+                if scenario != "bindless-sampler-only" and "bound paged resource descriptor index map" not in output:
                     return "missing paged resource map bind"
                 if "substituted null " in output:
                     return "bindless compute used a stand-in"
@@ -852,13 +853,13 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     sampler heap back through a waterfall loop, after an if/else copied it into
     vector registers; the sampled value is its position's w.
     """
-    from examples.lanes.raster_fixture import (heap_stride_pixel, heap_stride_vertex, mesh, mesh_sampler_pixel, pixel,
+    from examples.lanes.raster_fixture import (constants_pixel, heap_stride_pixel, heap_stride_vertex, mesh, mesh_sampler_pixel, pixel,
                                                rootless_sampler_pixel, sampler_pixel, sampler_waterfall_vertex, vertex)
     from functools import partial
     from examples.lanes.spill_fixture import pixel as spill_pixel
 
     rootless = {hashlib.sha256(data).hexdigest()
-                for data in (vertex(), pixel(), sampler_pixel(), mesh_sampler_pixel(), rootless_sampler_pixel(),
+                for data in (vertex(), pixel(), constants_pixel(), sampler_pixel(), mesh_sampler_pixel(), rootless_sampler_pixel(),
                              spill_pixel(), heap_stride_vertex(), heap_stride_pixel(), sampler_waterfall_vertex())}
     mesh_key = hashlib.sha256(mesh()).hexdigest()
 
@@ -869,7 +870,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     def refused(messages):
         return {match[1] for line in messages if (match := re.match(r"Xbox shader ([0-9a-f]{64}):", line))}
 
-    def expect_reflected(messages, slots, mesh_pipeline=False):
+    def expect_reflected(messages, slots, mesh_pipeline=False, multi_table=True):
         def problem(output):
             if "substituted null " in output:
                 return "the provider substituted a stand-in pipeline"
@@ -877,7 +878,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
                 if "created Xbox mesh pipeline" not in output:
                     return "the provider did not create the mesh pipeline"
             # +debugstr escapes the quotes of the logged map.
-            elif not re.search(r'multi-table raster roots after 1 pipelines: \{\\?"reflected\\?": 1\}', output):
+            elif multi_table and not re.search(r'multi-table raster roots after 1 pipelines: \{\\?"reflected\\?": 1\}', output):
                 return "the provider did not reflect the two-table root"
             if f"created raster pipeline with {slots} reflected FSSM descriptor slots" not in output:
                 return "the provider did not create the pipeline under the reflected root"
@@ -920,13 +921,17 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     for name in ("TUXBOX_SHADER_SESSION", "TUXBOX_RASTER_ROOT_FALLBACK"):
         host.env.pop(name, None)
     try:
-        for scenario, slots in (("raster-tables", 3), ("lane-spill-interp", None), ("raster-samplers", RASTER_SAMPLER_SLOTS),
+        for scenario, slots in (("raster-tables", 3), ("raster-table-constants", 3), ("lane-spill-interp", None), ("raster-samplers", RASTER_SAMPLER_SLOTS),
                                 ("mesh-samplers", MESH_SAMPLER_SLOTS), ("mesh-sampler-single", MESH_SAMPLER_SLOTS),
                                 ("mesh-sampler-rootless", MESH_SAMPLER_SLOTS), ("raster-heap-stride", None),
                                 ("raster-sampler-waterfall", None)):
-            if scenario == "raster-heap-stride":
-                # The stride table exists only for a paged heap.
+            if scenario in ("raster-heap-stride", "raster-table-constants"):
+                # Exercise stride-table and reflected-table binding with a paged heap.
                 host.env["TUXBOX_DESCRIPTOR_HEAP_LIMIT"] = "64"
+            elif saved["TUXBOX_DESCRIPTOR_HEAP_LIMIT"] is None:
+                host.env.pop("TUXBOX_DESCRIPTOR_HEAP_LIMIT", None)
+            else:
+                host.env["TUXBOX_DESCRIPTOR_HEAP_LIMIT"] = saved["TUXBOX_DESCRIPTOR_HEAP_LIMIT"]
             messages = []
             check(f"lanes-{scenario}", "lanes/lanes.exe", ["--selftest", scenario, *gpu_args, "--report"],
                   rf"lanes-selftest PASS pci={pci} scenario={scenario} passed=1",
@@ -935,7 +940,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
                   config="lanes/MicrosoftGame.config", device_factory="xbox",
                   log_check=partial(expect_strides, messages) if scenario == "raster-heap-stride"
                   else partial(expect_translated, messages) if slots is None
-                  else expect_reflected(messages, slots, scenario.startswith("mesh-")),
+                  else expect_reflected(messages, slots, scenario.startswith("mesh-"), scenario != "raster-table-constants"),
                   around=lambda runner, messages=messages: worker_session(
                       runner, messages, lambda: rootless | {mesh_key} | compiled(messages) | refused(messages)))
     finally:
@@ -1236,7 +1241,7 @@ def verify(host, output, adapter, selected=None, samples=1):
         if "guest-frame" in selected:
             check("guest-factories", "d3d12-smoke/d3d12-factory.exe", [*gpu_args, "--report"],
                   rf"xbox-factory PASS pci={pci} adapter={'selected' if adapter else 'default'} "
-                  r"profile=0x20004 queues=2 fences=2 flag-masks=4 dxgi=2",
+                  r"profile=0x20004 queues=2 fences=2 flag-masks=4 dxgi=2 records=72,80",
                   providers={"d3d12-smoke/d3d12_xs.dll": ("D3D12XboxCreateDevice", "D3D12CreateDevice",
                              "D3D12XboxSetProcessDebugFlags", "D3D12XboxGetProcessDebugFlags")}, device_factory="xbox")
             check("guest-command-list", "d3d12-smoke/xbox-frame.exe", [*gpu_args, "--report"],
@@ -1522,6 +1527,7 @@ GATE_LABELS = {
     "lanes-wave-shader-narrow": "A 64-lane console shader translated for 32-lane waves while the game runs",
     "lanes-wave-shader-host": "A 64-lane console shader with the translation this graphics card needs",
     "lanes-raster-tables": "Console raster programs drawn under the root reflected from their two descriptor tables",
+    "lanes-raster-table-constants": "An ordinary table and four root constants, reflected together and checked over 512 pixels with paging",
     "lanes-shader-cache-wave-alloc": "A wave32 masked DPP exclusive prefix lowered to WavePrefixSum and loaded by the provider",
     "lanes-shader-cache-mixed-lane": "An EXEC-independent lane write and a dynamic lane read in a Wave32 compute shader",
     "lanes-lane-spill-interp": "A console pixel program with a lane-spill area and an f16 interpolator selector of the same number",
@@ -1540,6 +1546,8 @@ GATE_LABELS = {
     "lanes-bindless-compute-constrained": "The same with fewer resident descriptors than the index it uses",
     "lanes-bindless-sampler-wide": "A direct-indexed compute program's literal sampler, added to its paged root",
     "lanes-bindless-sampler-constrained": "The same with fewer resident descriptors than the indices it uses",
+    "lanes-bindless-sampler-only-wide": "A table texture sampled with slot 66 of an independent sampler heap, against point-filtered decoys",
+    "lanes-bindless-sampler-only-constrained": "The same with a constrained resident resource heap",
     "lanes-bindless-table-compute-wide": "A direct-indexed compute program's heap UAV when its root also has a table",
     "lanes-bindless-table-compute-constrained": "The same with fewer resident descriptors than the index it uses",
     "lanes-bindless-heap-read-wide": "A direct-indexed program with no image write leaving a heap UAV texture's title memory alone",

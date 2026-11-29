@@ -249,6 +249,37 @@ pub(super) fn map_private_range_protect(
     Err(error)
 }
 
+/// Replaces a placeholder with reserved (uncommitted) private memory so
+/// individual 64 KiB pages can be committed on demand inside one OS
+/// allocation. With `watch`, asks the OS to record writes (`MEM_WRITE_WATCH`).
+pub(super) fn reserve_private_range(
+    address: usize,
+    bytes: usize,
+    watch: bool,
+) -> Result<bool, u32> {
+    let allocate = |flag| unsafe {
+        VirtualAlloc2(
+            GetCurrentProcess(),
+            address as _,
+            bytes,
+            MEM_RESERVE | MEM_REPLACE_PLACEHOLDER | flag,
+            PAGE_READWRITE,
+            ptr::null_mut(),
+            0,
+        )
+    };
+    let flag = watch_flag(watch);
+    if !allocate(flag).is_null() {
+        return Ok(flag != 0);
+    }
+    let error = unsafe { GetLastError() };
+    if flag != 0 && !allocate(0).is_null() {
+        watch_refused();
+        return Ok(false);
+    }
+    Err(error)
+}
+
 pub(super) fn unmap_private_range(address: usize, bytes: usize) -> Result<(), u32> {
     if unsafe { VirtualFree(address as _, bytes, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) } == 0 {
         Err(unsafe { GetLastError() })

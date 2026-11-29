@@ -36,6 +36,120 @@ pub(crate) fn log_once(site: &Once, detail: impl FnOnce() -> String) {
     site.call_once(|| log(&detail()));
 }
 
+/// Ensure a fence has actually reached `target` even if a reused event wakes early.
+fn wait_until_fence_reached<E>(
+    target: u64,
+    mut completed: impl FnMut() -> u64,
+    mut wait_once: impl FnMut() -> core::result::Result<(), E>,
+    mut on_early_wakeup: impl FnMut(u64),
+) -> core::result::Result<(), E> {
+    loop {
+        if completed() >= target {
+            return Ok(());
+        }
+        wait_once()?;
+        let after = completed();
+        if after >= target {
+            return Ok(());
+        }
+        on_early_wakeup(after);
+    }
+}
+
+/// One auto-reset completion event per serial worker, reused after each wait.
+pub(crate) struct WorkerFenceWait(Option<std::os::windows::io::OwnedHandle>);
+
+impl WorkerFenceWait {
+    pub(crate) fn new() -> Self {
+        use std::os::windows::io::FromRawHandle;
+        use windows::Win32::System::Threading::CreateEventW;
+        let event = if logging() {
+            unsafe {
+                CreateEventW(None, false, false, None)
+                    .ok()
+                    .map(|h| std::os::windows::io::OwnedHandle::from_raw_handle(h.0))
+            }
+        } else {
+            None
+        };
+        Self(event)
+    }
+
+    pub(crate) fn wait(
+        &self,
+        worker: &str,
+        fence: &windows::Win32::Graphics::Direct3D12::ID3D12Fence,
+        target: u64,
+    ) -> windows::core::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows::Win32::System::Threading::{ResetEvent, WaitForSingleObject};
+        use windows::core::Interface;
+        if unsafe { fence.GetCompletedValue() } >= target {
+            return Ok(());
+        }
+        let mut logged_early = false;
+        let Some(event) = &self.0 else {
+            return wait_until_fence_reached(
+                target,
+                || unsafe { fence.GetCompletedValue() },
+                || unsafe { fence.SetEventOnCompletion(target, HANDLE::default()) },
+                |after| {
+                    if !logged_early {
+                        logged_early = true;
+                        log(&format!(
+                            "GPU worker fence early wakeup worker={worker} fence={:p} target={target} completed={after}; retrying",
+                            fence.as_raw()
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                },
+            );
+        };
+        let handle = HANDLE(event.as_raw_handle());
+        let mut logged_stall = false;
+        wait_until_fence_reached(
+            target,
+            || unsafe { fence.GetCompletedValue() },
+            || unsafe {
+                let _ = ResetEvent(handle);
+                fence.SetEventOnCompletion(target, handle)?;
+                loop {
+                    let status = WaitForSingleObject(handle, 3000);
+                    if status == WAIT_OBJECT_0 {
+                        return Ok(());
+                    }
+                    if status == WAIT_TIMEOUT {
+                        let current = fence.GetCompletedValue();
+                        if current >= target {
+                            return Ok(());
+                        }
+                        if !logged_stall {
+                            logged_stall = true;
+                            log(&format!(
+                                "GPU worker fence stalled worker={worker} fence={:p} target={target} completed={current}",
+                                fence.as_raw()
+                            ));
+                        }
+                        continue;
+                    }
+                    return Err(windows::core::Error::from_win32());
+                }
+            },
+            |after| {
+                if !logged_early {
+                    logged_early = true;
+                    log(&format!(
+                        "GPU worker fence early wakeup worker={worker} fence={:p} target={target} completed={after}; retrying",
+                        fence.as_raw()
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            },
+        )
+    }
+}
+
 /// Whether a keyed diagnostic should print. `Full` is returned once, for the
 /// first new key past the cap, so truncation is visible in the log.
 #[derive(Debug, PartialEq)]
@@ -303,6 +417,7 @@ pub(crate) fn watch(kind: &str, start: u64, len: u64, detail: impl FnOnce() -> S
 
 /// With `TUXBOX_TRACE_PRESENT`, count GPU writes aimed at display resources
 /// (created with ALLOW_DISPLAY) so a black presented image can be attributed.
+pub(crate) mod frame_breakdown;
 pub(crate) mod gpu_trace;
 pub(crate) mod null_usage;
 

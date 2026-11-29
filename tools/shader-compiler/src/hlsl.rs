@@ -73,6 +73,9 @@ mod cpu_oracle;
 #[path = "tests/hlsl/heap_resinfo.rs"]
 mod heap_resinfo;
 #[cfg(test)]
+#[path = "tests/hlsl/heap_atomics.rs"]
+mod heap_atomics;
+#[cfg(test)]
 #[path = "tests/hlsl/heap_writes.rs"]
 mod heap_writes;
 #[cfg(test)]
@@ -91,6 +94,7 @@ mod mesh_exports;
 mod mesh_min_waterfall;
 mod exec_group;
 mod exec_snapshot;
+pub mod structured_cfg;
 mod hair_cluster;
 mod hair_cluster_export;
 mod instance_cull;
@@ -419,6 +423,10 @@ struct Emitter<'a> {
     /// Each host thread runs two lanes of a console wave64 (see `paired_wave64`).
     paired: bool,
     wave32_compare_masks: bool,
+    /// Emit per-instruction `// 0xXXXX <mnemonic>` comments. Enabled for small shaders
+    /// (<= 1500 insns) or when `TB_ISA_COMMENTS` is set; omitted on large shaders so
+    /// HLSL size stays compact for DXC.
+    emit_isa_comments: bool,
     light_grid: bool,
     page_waves: bool,
     wave_cull: bool,
@@ -535,6 +543,21 @@ enum HeapView {
     Tex2DArrayRw,
     Tex2DArrayRwUint,
     Tex2DArrayRwInt,
+    // Integer texel loads and scalar-uint image atomics.
+    Tex1DUint,
+    Tex1DInt,
+    Tex2DInt,
+    Tex3DUint,
+    Tex3DInt,
+    Tex1DArrayUint,
+    Tex1DArrayInt,
+    Tex2DArrayUint,
+    Tex2DArrayInt,
+    Tex1DRwScalarUint,
+    Tex2DRwScalarUint,
+    Tex3DRwScalarUint,
+    Tex1DArrayRwScalarUint,
+    Tex2DArrayRwScalarUint,
 }
 
 impl HeapView {
@@ -568,6 +591,20 @@ impl HeapView {
             HeapView::Tex2DArrayRw => "RWTexture2DArray<float4>",
             HeapView::Tex2DArrayRwUint => "RWTexture2DArray<uint4>",
             HeapView::Tex2DArrayRwInt => "RWTexture2DArray<int4>",
+            HeapView::Tex1DUint => "Texture1D<uint4>",
+            HeapView::Tex1DInt => "Texture1D<int4>",
+            HeapView::Tex2DInt => "Texture2D<int4>",
+            HeapView::Tex3DUint => "Texture3D<uint4>",
+            HeapView::Tex3DInt => "Texture3D<int4>",
+            HeapView::Tex1DArrayUint => "Texture1DArray<uint4>",
+            HeapView::Tex1DArrayInt => "Texture1DArray<int4>",
+            HeapView::Tex2DArrayUint => "Texture2DArray<uint4>",
+            HeapView::Tex2DArrayInt => "Texture2DArray<int4>",
+            HeapView::Tex1DRwScalarUint => "RWTexture1D<uint>",
+            HeapView::Tex2DRwScalarUint => "RWTexture2D<uint>",
+            HeapView::Tex3DRwScalarUint => "RWTexture3D<uint>",
+            HeapView::Tex1DArrayRwScalarUint => "RWTexture1DArray<uint>",
+            HeapView::Tex2DArrayRwScalarUint => "RWTexture2DArray<uint>",
         }
     }
 
@@ -601,9 +638,34 @@ impl HeapView {
             HeapView::Tex2DArrayRw => "rwt2a",
             HeapView::Tex2DArrayRwUint => "rwt2au",
             HeapView::Tex2DArrayRwInt => "rwt2ai",
+            HeapView::Tex1DUint => "t1u",
+            HeapView::Tex1DInt => "t1i",
+            HeapView::Tex2DInt => "t2i",
+            HeapView::Tex3DUint => "t3u",
+            HeapView::Tex3DInt => "t3i",
+            HeapView::Tex1DArrayUint => "t1au",
+            HeapView::Tex1DArrayInt => "t1ai",
+            HeapView::Tex2DArrayUint => "t2au",
+            HeapView::Tex2DArrayInt => "t2ai",
+            HeapView::Tex1DRwScalarUint => "rwt1su",
+            HeapView::Tex2DRwScalarUint => "rwt2su",
+            HeapView::Tex3DRwScalarUint => "rwt3su",
+            HeapView::Tex1DArrayRwScalarUint => "rwt1asu",
+            HeapView::Tex2DArrayRwScalarUint => "rwt2asu",
         };
         format!("tb_heap_{tag}_{sgpr}")
     }
+}
+
+/// The 32-bit RDNA2 image atomics that lower to `Interlocked*` on a uint texel.
+fn heap_image_atomic(mnemonic: &str) -> bool {
+    matches!(
+        mnemonic,
+        "image_atomic_add" | "image_atomic_sub" | "image_atomic_umin" | "image_atomic_umax"
+            | "image_atomic_smin" | "image_atomic_smax" | "image_atomic_and" | "image_atomic_or"
+            | "image_atomic_xor" | "image_atomic_swap" | "image_atomic_cmpswap"
+            | "image_atomic_inc" | "image_atomic_dec"
+    )
 }
 
 /// Distance between the names of resources that share a register in different spaces.

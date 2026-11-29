@@ -15,6 +15,7 @@ pub(super) unsafe extern "system" fn create_pipeline(
     iid: *const GUID,
     out: Out,
 ) -> HRESULT {
+    let started = std::time::Instant::now();
     // The progress panel counts one pipeline per call from the title.
     let building = crate::progress::building();
     crate::failures::begin();
@@ -28,7 +29,7 @@ pub(super) unsafe extern "system" fn create_pipeline(
     let status = unsafe { create_pipeline_inner(this, desc, extension_count, _extensions, iid, out) };
     building.finish(status.is_ok());
     // SAFETY: the guest shaders noted above stay readable for this whole call.
-    unsafe { super::record_pipeline("slot60", status) };
+    unsafe { super::record_pipeline("slot60", status, started) };
     status
 }
 
@@ -67,6 +68,10 @@ unsafe fn create_pipeline_inner(
     let mut native_desc = unsafe { core::ptr::read(desc) };
     native_desc.pRootSignature = ManuallyDrop::new(root.cloned());
     super::format::host_targets(&mut native_desc.RTVFormats, &mut native_desc.DSVFormat);
+    let count = (native_desc.NumRenderTargets as usize).min(8);
+    if let Some(blend) = super::format::host_blend(&native_desc.BlendState, &native_desc.RTVFormats[..count]) {
+        native_desc.BlendState = blend;
+    }
     let label = graphics_label(desc);
     let native = if native_desc.PrimitiveTopologyType.0 == rectangle::PIPELINE_TYPE {
         crate::big_stack::run_logged(&label, || unsafe { rectangle::create_pipeline(&this.native, &mut native_desc) })
@@ -79,6 +84,19 @@ unsafe fn create_pipeline_inner(
     unsafe { ManuallyDrop::drop(&mut native_desc.pRootSignature) };
     let mut state = compute::PipelineData::default();
     state.trace_name = crate::diagnostics::gpu_trace::name(&label);
+    if super::fallback::skipping() {
+        let sources: Vec<String> = [&desc.VS, &desc.PS, &desc.DS, &desc.HS, &desc.GS]
+            .into_iter()
+            .filter_map(shader_digest)
+            .collect();
+        if let Some(source) = super::fallback::skipped_stage(&sources) {
+            state.skip_draws = true;
+            crate::diagnostics::log(&format!(
+                "{label}: draws left out, {} named in TUXBOX_SKIP_SHADERS",
+                &source[..8.min(source.len())]
+            ));
+        }
+    }
     unsafe {
         wrap_pageable(
             native,
@@ -101,10 +119,14 @@ fn graphics_label(desc: &D3D12_GRAPHICS_PIPELINE_STATE_DESC) -> String {
 }
 
 fn shader_prefix(code: &D3D12_SHADER_BYTECODE) -> Option<String> {
+    shader_digest(code).map(|hash| hash[..8].to_string())
+}
+
+fn shader_digest(code: &D3D12_SHADER_BYTECODE) -> Option<String> {
     if code.pShaderBytecode.is_null() || code.BytecodeLength == 0 {
         return None;
     }
     // SAFETY: the guest retains this bytecode until CreatePipelineState returns.
     let bytes = unsafe { core::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) };
-    super::shader_cache::source_digest(bytes).map(|hash| hash[..8].to_string())
+    super::shader_cache::source_digest(bytes)
 }

@@ -136,6 +136,7 @@ pub(super) struct Transfer {
     pub(super) meter: Option<Meter>,
     // Kept between submissions so a steady stream of changes does not allocate.
     changes: Vec<Change>,
+    check_queue: Vec<Arc<Texture>>,
     spares: ByteSpares,
     offsets: Vec<u64>,
     reader_waits: Vec<(ID3D12Fence, u64)>,
@@ -159,6 +160,7 @@ impl Transfer {
             scratch: Default::default(),
             meter: None,
             changes: Vec::new(),
+            check_queue: Vec::new(),
             spares: ByteSpares::default(),
             offsets: Vec::new(),
             reader_waits: Vec::new(),
@@ -200,19 +202,49 @@ impl Transfer {
         tally.add(begin, Step::Scan, scanned.unwrap_or(0).into(), 0);
         // What the GPU wrote is asked as of here.
         let gpu = super::gpu_writes::begin();
+        let mut check_queue = std::mem::take(&mut self.check_queue);
+        check_queue.clear();
         for texture in textures {
             if scanned.is_some() && texture.unwritten(gpu, tally) {
                 continue;
             }
-            let found = changes.len();
-            texture.changed(&mut changes, &mut self.scratch, &mut self.spares, gpu, tally)?;
-            bytes += changes[found..].iter().map(|change: &Change| change.bytes.len()).sum::<usize>();
-            // All of a texture's mips stay in one upload.
-            if bytes >= BATCH_BYTES {
-                self.upload(device, &mut changes, tally)?;
-                bytes = 0;
+            check_queue.push(texture.clone());
+        }
+        #[cfg(not(test))]
+        let parallel = check_queue.len() >= 32;
+        #[cfg(test)]
+        let parallel = false;
+        if parallel {
+            for chunk in check_queue.chunks(1024) {
+                let chunk_changes = super::check_pool::check_chunk(
+                    chunk,
+                    gpu,
+                    tally,
+                    &mut self.scratch,
+                    &mut self.spares,
+                )?;
+                bytes += chunk_changes.iter().map(|c| c.bytes.len()).sum::<usize>();
+                changes.extend(chunk_changes);
+                // All of a texture's mips stay in one upload.
+                if bytes >= BATCH_BYTES {
+                    self.upload(device, &mut changes, tally)?;
+                    bytes = 0;
+                }
+            }
+        } else {
+            for texture in &check_queue {
+                let found = changes.len();
+                texture.changed(&mut changes, &mut self.scratch, &mut self.spares, gpu, tally)?;
+                bytes += changes[found..].iter().map(|change: &Change| change.bytes.len()).sum::<usize>();
+                // All of a texture's mips stay in one upload.
+                if bytes >= BATCH_BYTES {
+                    self.upload(device, &mut changes, tally)?;
+                    bytes = 0;
+                }
             }
         }
+        check_queue.clear();
+        self.check_queue = check_queue;
         self.upload(device, &mut changes, tally)?;
         self.changes = changes;
         Ok(())

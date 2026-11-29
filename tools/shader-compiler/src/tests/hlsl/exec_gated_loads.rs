@@ -97,3 +97,29 @@ fn typed_buffer_loads_read_only_for_lanes_in_exec() {
     assert!(em.body.contains("stb0["), "{}", em.body);
     assert_eq!(reads_outside_exec(&em.body, "stb0["), Vec::<String>::new(), "{}", em.body);
 }
+
+#[test]
+fn d16_loads_of_integer_images_saturate_and_preserve_the_odd_high_half() {
+    // image_load v[0:1], v[4:5], s[8:15] dmask:0x7 dim:SQ_RSRC_IMG_2D d16
+    let ex = compute_extract(&[0xf0000708, 0x80020004, END]);
+    for (ty, element) in [(1, "uint4"), (2, "int4")] {
+        let mut em = Emitter::new(&ex, disassemble(&ex.isa));
+        em.res.insert(0, vec![Res::Tex(0, 1)]);
+        em.tex.insert(0, 1);
+        em.img_ty.insert((false, 0), ty);
+        let op = em.insns[0].clone();
+        em.emit_mimg(0, &op).unwrap();
+        let body = &em.body;
+        assert!(body.contains(&format!("{element} t0 = ({element})0; if (exec_lo & 1u) t0 = tex0.Load(")), "{body}");
+        assert_eq!(reads_outside_exec(body, "tex0.Load("), Vec::<String>::new(), "{body}");
+        // Two saturated channels per register, low half first. An odd trailing
+        // channel preserves its destination's original high half.
+        if ty == 2 {
+            assert!(body.contains("v0 = ((asuint(clamp(t0.x, -32768, 32767)) & 0xffffu) | ((asuint(clamp(t0.y, -32768, 32767)) & 0xffffu) << 16));"), "{body}");
+            assert!(body.contains("v1 = ((asuint(clamp(t0.z, -32768, 32767)) & 0xffffu) | (v1 & 0xffff0000u));"), "{body}");
+        } else {
+            assert!(body.contains("v0 = (min(t0.x, 65535u) | (min(t0.y, 65535u) << 16));"), "{body}");
+            assert!(body.contains("v1 = (min(t0.z, 65535u) | (v1 & 0xffff0000u));"), "{body}");
+        }
+    }
+}

@@ -17,6 +17,18 @@ use std::collections::BTreeSet;
 
 use super::*;
 
+#[cfg(test)]
+#[path = "../tests/hlsl/paired_readlane_loop.rs"]
+mod readlane_tests;
+
+#[cfg(test)]
+#[path = "../tests/hlsl/paired_row_scan.rs"]
+mod row_scan_tests;
+
+#[cfg(test)]
+#[path = "../tests/hlsl/paired_half_reduction.rs"]
+mod half_reduction_tests;
+
 /// Translate a wave64 compute program for hosts with 32-lane waves.
 pub fn translate_paired_wave64(ex: &ShaderExtract) -> Result<Translated, String> {
     let first = paired_once(ex);
@@ -103,14 +115,138 @@ fn console_wave64(insns: &[Insn]) -> bool {
 ///   reduction over the whole wave reads the lanes that never start.
 /// - A lane exchange inside a loop needs every thread to take the loop in step.
 ///   Here a 64-lane console wave already branches as one.
+/// - A constant lane read in a non-uniform loop needs the same wave-local PC.
+///   Group barriers must remain unconditional and outside all backward spans.
 pub(super) fn takes_over(ex: &ShaderExtract, reason: &str) -> bool {
     if ex.stage != Stage::Compute { return false; }
     let threads = compute_group(ex).into_iter().try_fold(1u32, u32::checked_mul).unwrap_or(0);
     match reason {
         "wave operation requires complete 64-lane compute waves" => threads == HALF_WAVE,
         "compute swizzle inside a loop" => threads != 0 && threads % 64 == 0 && console_wave64(&disassemble(&ex.isa)),
+        _ if reason.starts_with("v_readlane_b32 at ") && reason.contains(": inside non-uniform loop (")
+            && reason.ends_with("; barrier/wave read cannot be proven convergent") => whole_wave_safe(ex, threads, false),
+        _ if reason.starts_with("wave reduction at ") && reason.ends_with(": unrecognized DPP reduction shuffle") => {
+            row_scan_safe(ex, threads) || half_reduction_safe(ex, threads, reason)
+        }
+        // A binary16 add rounds after each tree level. A float32 wave sum is
+        // not equivalent; preserve the original adds and lane exchanges.
+        _ if reason.starts_with("wave reduction at ") && reason.ends_with(": unsupported reduction op v_add_f16") => {
+            whole_wave_safe(ex, threads, false)
+        }
         _ => false,
     }
+}
+
+/// A half-add tree may reach a shuffle refusal rather than an unsupported-op
+/// refusal. Only the reported half-add instruction selects the exact paired
+/// interpreter, with the same wave-width and group-barrier proof as before.
+fn half_reduction_safe(ex: &ShaderExtract, threads: u32, reason: &str) -> bool {
+    let Some(at) = reason.strip_prefix("wave reduction at 0x")
+        .and_then(|tail| tail.split_once(':'))
+        .and_then(|(hex, _)| usize::from_str_radix(hex, 16).ok()) else { return false; };
+    disassemble(&ex.isa).iter().any(|ins| ins.offset == at && ins.enc == Enc::Vop2
+        && ins.mnemonic == "v_add_f16" && matches!(ins.src.first(), Some(Opnd::Raw(233 | 234 | 250))))
+        && whole_wave_safe(ex, threads, false)
+}
+
+/// No group rendezvous is needed for a paired wave's scalar lane reads. Do not
+/// confuse that with a proof that arbitrary *group* barriers converge: require
+/// each original barrier to be on the straight path, with no branch over it and
+/// no back edge enclosing it. Keep partial waves, mixed widths, indirect PC
+/// transfers and unproved read encodings on their existing refusal paths.
+fn whole_wave_safe(ex: &ShaderExtract, threads: u32, split_exec: bool) -> bool {
+    if threads == 0 || threads > 1024 || threads % 64 != 0
+        || ex.fspx_config.is_some_and(|cfg| cfg[4] == 0x100001) {
+        return false;
+    }
+    let insns = disassemble(&ex.isa);
+    if !(console_wave64(&insns) || split_exec && split_exec_wave64(&insns))
+        || insns.last().is_none_or(|i| i.mnemonic != "s_endpgm")
+        || insns.iter().any(|i| !i.is_complete()) {
+        return false;
+    }
+    let last_barrier = insns.iter().rposition(|i| i.mnemonic == "s_barrier");
+    let mut reads = 0;
+    for (index, ins) in insns.iter().enumerate() {
+        if matches!(ins.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_rfe_b64"
+            | "s_cbranch_i_fork" | "s_cbranch_g_fork" | "s_join_b64" | "v_writelane_b32")
+            || (ins.mnemonic == "s_endpgm" && last_barrier.is_some_and(|barrier| index < barrier)) {
+            return false;
+        }
+        if ins.mnemonic != "v_readlane_b32" { continue; }
+        reads += 1;
+        if ins.enc != Enc::Vop3 || ins.op != 0x360
+            || !matches!(ins.dst.as_slice(), [Opnd::Vgpr(0..=105) | Opnd::Sgpr(0..=105)])
+            || !matches!(ins.src.as_slice(), [Opnd::Vgpr(_), Opnd::ConstInt(0..=63), ..])
+            || ins.aux.sdwa.is_some() || ins.aux.imm != 0 || ins.aux.imm2 != 0 || ins.aux.mask != 0 {
+            return false;
+        }
+    }
+    if reads == 0 { return false; }
+    let end = insns.last().map_or(0, |i| i.offset + i.dwords * 4);
+    let offsets: BTreeSet<_> = insns.iter().map(|i| i.offset).chain([end]).collect();
+    let barriers: Vec<_> = insns.iter().filter(|i| i.mnemonic == "s_barrier").map(|i| i.offset).collect();
+    let mut loops = Vec::new();
+    for ins in &insns {
+        if ins.enc != Enc::Sopp || Emitter::branch_cond(ins.op).is_none() { continue; }
+        let Ok(to) = usize::try_from(branch_pc(ins)) else { return false; };
+        if !offsets.contains(&to) { return false; }
+        if barriers.iter().any(|&at| if to <= ins.offset {
+            to <= at && at <= ins.offset
+        } else { ins.offset < at && at < to }) {
+            return false;
+        }
+        if to <= ins.offset { loops.push((to, ins.offset)); }
+    }
+    // Interleaved loops require a block dispatcher. Its group-barrier schedule
+    // is not established by the straight-path proof above.
+    loops.sort_unstable_by_key(|&(head, tail)| (head, std::cmp::Reverse(tail)));
+    let mut stack = Vec::new();
+    for (head, tail) in loops {
+        while stack.last().is_some_and(|&end| end < head) { stack.pop(); }
+        if stack.last().is_some_and(|&end| tail > end) { return false; }
+        stack.push(tail);
+    }
+    true
+}
+
+/// A wave64 compiler may set a mask with adjacent low/high word moves rather
+/// than one b64 move. Both halves are explicit constants and no branch may
+/// enter between them. This is not a wave32 save-EXEC, predicate or partial
+/// mask calculation: all of those still make the width unproved here.
+fn split_exec_wave64(insns: &[Insn]) -> bool {
+    let touches = |i: &Insn| i.mnemonic.starts_with("s_") && (i.mnemonic.contains("saveexec")
+        || i.mnemonic.contains("wrexec") || i.dst.iter().chain(&i.src).any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi)));
+    if !insns.iter().any(|i| touches(i) && i.mnemonic.ends_with("_b64"))
+        || insns.iter().any(|i| i.enc == Enc::Vop3 && i.mnemonic.starts_with("v_cmp_")
+            && matches!(i.dst.as_slice(), [Opnd::Sgpr(n)] if n & 1 != 0)) {
+        return false;
+    }
+    let entries: BTreeSet<_> = insns.iter().filter(|i| i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some())
+        .map(branch_pc).collect();
+    let constant_move = |i: &Insn, destination: Opnd| i.enc == Enc::Sop1 && i.mnemonic == "s_mov_b32"
+        && i.dst == [destination] && matches!(i.src.as_slice(), [Opnd::ConstInt(_) | Opnd::Literal(_)]);
+    let mut paired = BTreeSet::new();
+    for (index, low) in insns.iter().enumerate() {
+        if constant_move(low, Opnd::ExecLo) && insns.get(index+1).is_some_and(|high| {
+            constant_move(high, Opnd::ExecHi) && !entries.contains(&(high.offset as i64))
+        }) {
+            paired.extend([index, index+1]);
+        }
+    }
+    insns.iter().enumerate().all(|(index, i)| !touches(i) || !i.mnemonic.ends_with("_b32") || paired.contains(&index))
+}
+
+/// The one-lane path recognizes wave32 row scans, but not this wave64 form.
+/// Do not replace it with a sum: run all four row-shift instructions, its mask
+/// changes and later lane reads exactly in the existing paired interpreter.
+fn row_scan_safe(ex: &ShaderExtract, threads: u32) -> bool {
+    let insns = disassemble(&ex.isa);
+    let rows = insns.windows(4).any(|ops| ops.iter().zip([1, 2, 4, 8]).all(|(op, step)| {
+        op.enc == Enc::Vop2 && op.mnemonic == "v_add_nc_u32" && op.src.first() == Some(&Opnd::Raw(250))
+            && op.raw.get(1).is_some_and(|control| (control >> 8) & 0x1ff == 0x110+step)
+    }));
+    rows && whole_wave_safe(ex, threads, true)
 }
 
 /// A branch on a lane mask tests the whole console mask.
@@ -470,7 +606,9 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn, is_ps: bool, br
         // every lane shares. Each copy comes back here and is expanded for its lanes.
         return em.emit_insn_body(idx, ins, is_ps, br);
     }
-    em.line(&format!("// {:#06x} {m}", ins.offset));
+    if em.emit_isa_comments {
+        em.line(&format!("// {:#06x} {m}", ins.offset));
+    }
     em.cur_idx = idx;
     if !matches!(m, "v_readfirstlane_b32" | "v_readlane_b32") {
         for operand in ins.src.iter().chain(&ins.dst) {

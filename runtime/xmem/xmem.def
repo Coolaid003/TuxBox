@@ -43,6 +43,7 @@ EXPORTS
     TuxBoxCopyPageMappings PRIVATE
     TuxBoxIsPhysicalBacked PRIVATE
     TuxBoxNotePhysicalWrite PRIVATE
+    TuxBoxPhysicalMappingState PRIVATE
     TuxBoxPhysicalPageBytes PRIVATE
     TuxBoxRearmPhysicalWatch PRIVATE
     TuxBoxReleasePhysicalBacking PRIVATE

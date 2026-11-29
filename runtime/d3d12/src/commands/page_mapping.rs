@@ -342,22 +342,25 @@ impl Registry {
         if end == address {
             return;
         }
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let retired: Vec<usize> = state
-            .imports
-            .iter()
-            .filter(|(_, (import, _))| import.start < end && address < import.end)
-            .map(|(&key, _)| key)
-            .collect();
-        for key in retired {
-            if let Some((_, live)) = state.imports.remove(&key) {
-                live.store(false, Ordering::Release);
+        let _ = self.after_pending(address, bytes, |state| {
+            let retired: Vec<usize> = state
+                .imports
+                .iter()
+                .filter(|(_, (import, _))| import.start < end && address < import.end)
+                .map(|(&key, _)| key)
+                .collect();
+            for key in retired {
+                if let Some((_, live)) = state.imports.remove(&key) {
+                    live.store(false, Ordering::Release);
+                }
             }
-        }
+            Ok(())
+        });
     }
 
-    fn apply(&self, mappings: &Mappings) -> Result<()> {
+    fn apply(&self, mappings: &Mappings, exclude: Option<&Arc<Pending>>) -> Result<()> {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = exclude;
         mappings.apply(&mut state.imports)
     }
 }
@@ -377,14 +380,15 @@ impl Worker {
         std::thread::Builder::new()
             .name("TuxBox page mappings".into())
             .spawn(move || {
+                let ready = crate::diagnostics::WorkerFenceWait::new();
                 for job in jobs {
                     let fence = &job.pending.fence;
-                    let result = unsafe { fence.SetEventOnCompletion(1, HANDLE::default()) }
+                    let result = ready.wait("page_mapping", fence, 1)
                         .and_then(|()| {
                             if unsafe { fence.GetCompletedValue() } == u64::MAX {
                                 Err(E_FAIL.into())
                             } else {
-                                GPU_APERTURE.apply(&job.mappings)
+                                GPU_APERTURE.apply(&job.mappings, Some(&job.pending))
                             }
                         });
                     if let Err(e) = result {
@@ -424,8 +428,14 @@ pub(super) unsafe extern "system" fn copy(
         let mappings = unsafe { Mappings::read(count, batches, source, pages)? };
         if !*submitted {
             // A queue used exclusively for page mappings has no GPU work to
-            // drain. Bind the new pages before a caller can create a resource.
-            return GPU_APERTURE.apply(&mappings);
+            // drain. Bind the new pages before a caller can create a resource,
+            // but only after any in-flight batch that still touches them.
+            for span in mappings.spans.iter() {
+                if span.start < span.end {
+                    let _ = GPU_APERTURE.after_pending(span.start, span.end - span.start, |_| Ok(()));
+                }
+            }
+            return GPU_APERTURE.apply(&mappings, None);
         }
         let device: ID3D12Device = {
             let mut object = None;
@@ -446,7 +456,19 @@ pub(super) unsafe extern "system" fn copy(
             queue.native.Signal(&fence, 1)?;
         }
         if unsafe { fence.GetCompletedValue() } == 1 {
-            return GPU_APERTURE.apply(&mappings);
+            for span in mappings.spans.iter() {
+                if span.start < span.end {
+                    let _ = GPU_APERTURE.after_pending(span.start, span.end - span.start, |_| Ok(()));
+                }
+            }
+            return GPU_APERTURE.apply(&mappings, None);
+        }
+        // Wait for any in-flight batch that still touches these spans before
+        // registering a new one, so a remap never replaces pages the GPU reads.
+        for span in mappings.spans.iter() {
+            if span.start < span.end {
+                let _ = GPU_APERTURE.after_pending(span.start, span.end - span.start, |_| Ok(()));
+            }
         }
         let pending = Arc::new(Pending {
             spans: mappings.spans.clone(),

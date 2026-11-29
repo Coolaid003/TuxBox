@@ -1,7 +1,6 @@
 """Keep Xbox constant-buffer offsets addressable on Linux D3D12 hosts."""
 from pathlib import Path
 import re
-import subprocess
 
 from .shader_prep import ROOT, matching_tuxbox_provider
 
@@ -15,13 +14,23 @@ def prepend(env, key, value, separator):
 
 
 def console_cbv_layer(env):
+    """The layer's folder, which the build produces.
+
+    Building it here would mean a launch needs a C compiler and the Vulkan
+    headers, and would change what it loads depending on when the sources were
+    last written. A missing or stale layer therefore stops the launch with the
+    step that builds it, as the translator does.
+    """
     layer = ROOT / "build/frosty-cbv-layer"
     sources = ROOT / "tools/reference/cbv-layer"
     build = ROOT / "tools/build_frosty_cbv_layer.sh"
     newest_source = max(path.stat().st_mtime_ns for path in (build, sources / "frosty.json", sources / "layer.c"))
-    if any(not path.is_file() or path.stat().st_mtime_ns < newest_source
-           for path in (layer / "frosty.json", layer / "frosty_cbv.so")):
-        subprocess.run([build, layer], env=env, check=True)
+    stale = [path for path in (layer / "frosty.json", layer / "frosty_cbv.so")
+             if not path.is_file() or path.stat().st_mtime_ns < newest_source]
+    if stale:
+        raise ValueError(
+            "the constant-buffer layer is not built for these sources: "
+            f"run {build.relative_to(ROOT)} {layer.relative_to(ROOT)} (python build.py all does it)")
     return str(layer)
 
 

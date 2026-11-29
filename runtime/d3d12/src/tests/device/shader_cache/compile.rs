@@ -57,3 +57,61 @@ fn waiting_ends_when_the_limit_passes() {
     });
     assert_eq!((reply, looks), (None, 1));
 }
+
+#[test]
+fn runtime_cache_evicts_fifo_and_isolates_stages() {
+    let mut cache = RuntimeCache::with_limits(2, 64, 32, 2);
+
+    let mut b1 = Vec::with_capacity(16);
+    b1.extend_from_slice(b"ps-one");
+    cache.remember_translation(Stage::Pixel, "k1", b1);
+    assert!(matches!(cache.lookup(Stage::Pixel, "k1"), Some(RuntimeHit::Translation(_))));
+    assert!(cache.lookup(Stage::Compute, "k1").is_none());
+
+    let mut b2 = Vec::with_capacity(24);
+    b2.extend_from_slice(b"cs-two");
+    cache.remember_translation(Stage::Compute, "k2", b2);
+    assert_eq!(cache.total_bytes, 40);
+
+    // Evicts oldest (k1) when inserting k3 past the entry/byte budget.
+    let mut b3 = Vec::with_capacity(32);
+    b3.extend_from_slice(b"cs-three");
+    cache.remember_translation(Stage::Compute, "k3", b3);
+    assert!(cache.lookup(Stage::Pixel, "k1").is_none());
+    assert!(matches!(cache.lookup(Stage::Compute, "k2"), Some(RuntimeHit::Translation(_))));
+    assert!(matches!(cache.lookup(Stage::Compute, "k3"), Some(RuntimeHit::Translation(_))));
+    assert_eq!(cache.total_bytes, 56);
+
+    // Oversized entry is skipped without clearing cached translations.
+    let huge = Vec::with_capacity(48);
+    cache.remember_translation(Stage::Pixel, "huge", huge);
+    assert!(cache.lookup(Stage::Pixel, "huge").is_none());
+    assert!(matches!(cache.lookup(Stage::Compute, "k2"), Some(RuntimeHit::Translation(_))));
+
+    // Refusal ring evicts oldest entries one at a time while preserving recent ones.
+    cache.remember_refusal("r1");
+    cache.remember_refusal("r2");
+    cache.remember_refusal("r3");
+    assert!(cache.lookup(Stage::Vertex, "r1").is_none());
+    assert!(matches!(cache.lookup(Stage::Vertex, "r2"), Some(RuntimeHit::Refused)));
+    assert!(matches!(cache.lookup(Stage::Vertex, "r3"), Some(RuntimeHit::Refused)));
+}
+
+#[test]
+fn publish_translation_writes_atomically_and_cleans_pending_on_error() {
+    let dir = std::env::temp_dir().join(format!("tuxbox-publish-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let pending = dir.join("entry.tmp");
+    let result = dir.join("entry.cso");
+    assert!(publish_translation(&pending, &result, b"compiled"));
+    assert_eq!(fs::read(&result).unwrap(), b"compiled");
+    assert!(!pending.exists());
+
+    // Renaming over an existing directory fails and removes the pending temp file.
+    let dir_target = dir.join("blocked");
+    fs::create_dir_all(&dir_target).unwrap();
+    assert!(!publish_translation(&pending, &dir_target, b"ignored"));
+    assert!(!pending.exists());
+
+    fs::remove_dir_all(&dir).unwrap();
+}

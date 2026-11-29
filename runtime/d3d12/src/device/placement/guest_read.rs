@@ -13,12 +13,12 @@
 //! a page faults. A texture whose pages
 //! are not XMem's, that XMem refuses, or whose read faulted is read the old way
 //! until a read of all of it succeeds again.
-use super::super::heap::backing::{self, GuestRuns, Unread};
+use super::super::heap::backing::{self, GuestRuns, MAPPING_ACTIVE_MASK, RunMap, Unread};
 use super::digest::{Digest, Hasher};
-use super::{Mip, Texture, gpu_writes, guarded_copy, lock, tracking, upload};
+use super::{CachedRuns, Mip, Texture, gpu_writes, guarded_copy, lock, tracking, upload};
 use crate::submit_profile::{Count, Step, Tally};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
 use windows::Win32::Foundation::{E_OUTOFMEMORY, ERROR_INVALID_ADDRESS};
 use windows::core::{HRESULT, Result};
 
@@ -31,12 +31,12 @@ pub(super) struct Scratch {
 
 /// Digests `address..address + bytes` where `runs` maps it. `None` when a page
 /// faulted.
-pub(super) fn digest_runs(runs: &GuestRuns, address: u64, bytes: usize) -> Option<Digest> {
+pub(super) fn digest_runs(runs: &RunMap, address: u64, bytes: usize) -> Option<Digest> {
     let mut hasher = Hasher::new();
     let visited = runs.visit(address, bytes, |host, _, len| {
-        // SAFETY: the run stays mapped while `runs` holds it, and the caller
-        // checked that the handler is installed; a fault on a page the title
-        // protected is reported, not raised.
+        // SAFETY: the run stays mapped while `runs` holds it or `mapping_state`
+        // validates it, and the caller checked that the handler is installed; a
+        // fault on a page the title protected is reported, not raised.
         unsafe { hasher.update_guest(host as *const u8, len) }.then_some(()).ok_or(())
     })?;
     visited.ok().map(|()| hasher.finish())
@@ -44,7 +44,7 @@ pub(super) fn digest_runs(runs: &GuestRuns, address: u64, bytes: usize) -> Optio
 
 /// Copies `address..address + output.len()` out of title memory. False when a
 /// page faulted.
-fn copy_runs(runs: &GuestRuns, address: u64, output: &mut [u8]) -> bool {
+fn copy_runs(runs: &RunMap, address: u64, output: &mut [u8]) -> bool {
     let bytes = output.len();
     let copied = runs.visit(address, bytes, |host, offset, len| {
         // SAFETY: as in `digest_runs`; `output` is ours.
@@ -236,83 +236,180 @@ impl Texture {
             }
         }
     }
+}
 
-    /// Queues an upload of every mip whose guest bytes differ from the digest
-    /// last uploaded or published.
-    pub(super) fn changed(
+/// Batches `Step::Digest` timing across consecutive unchanged mips of one texture.
+struct DigestBatch {
+    begin: Option<u64>,
+    units: u64,
+    bytes: u64,
+}
+
+impl DigestBatch {
+    fn start(tally: &Tally) -> Self {
+        Self { begin: tally.begin(), units: 0, bytes: 0 }
+    }
+
+    fn record(&mut self, bytes: u64) {
+        self.units += 1;
+        self.bytes += bytes;
+    }
+
+    fn flush(&mut self, tally: &mut Tally) {
+        if self.units != 0 || self.bytes != 0 {
+            tally.add(self.begin.take(), Step::Digest, self.units, self.bytes);
+            self.units = 0;
+            self.bytes = 0;
+        }
+    }
+}
+
+impl Texture {
+    fn clear_cached(&self, contents: &mut super::Contents) {
+        contents.cached = None;
+        self.cached_xmem.store(false, Ordering::Release);
+        self.cached_not_xmem.store(false, Ordering::Release);
+    }
+
+    fn watch_cacheable(&self) -> bool {
+        self.watch.get().and_then(|w| w.as_ref()).is_some_and(tracking::Watch::mapping_cacheable)
+    }
+
+    /// Reads and digests mips `start_level..` in place against `runs`, storing
+    /// changed uploads into `changes` and unmapped mip indices into `unmapped`.
+    /// Returns `Ok(Some(fault_level))` if a mip faulted.
+    #[allow(clippy::too_many_arguments)]
+    fn check_mips_speculative(
         self: &Arc<Self>,
+        runs: &RunMap,
+        previous: &[Option<Digest>],
+        start_level: usize,
+        hit_count: Count,
+        changes: &mut Vec<upload::Change>,
+        unmapped: &mut Vec<usize>,
+        spares: &mut upload::ByteSpares,
+        tally: &mut Tally,
+    ) -> Result<Option<usize>> {
+        let mut digest_batch = DigestBatch::start(tally);
+        for (level, mip) in self.mips.iter().enumerate().skip(start_level) {
+            let address = self.address + mip.source.start;
+            let size = (mip.source.end - mip.source.start) as usize;
+            if !runs.mapped(address, size) {
+                tally.note(Count::UnreadUnmapped, 1, size as u64);
+                unmapped.push(level);
+                continue;
+            }
+            let digest = digest_runs(runs, address, size);
+            digest_batch.record(size as u64);
+            let Some(digest) = digest else {
+                digest_batch.flush(tally);
+                return Ok(Some(level));
+            };
+            tally.note(hit_count, 1, size as u64);
+            if previous[level] == Some(digest) {
+                continue;
+            }
+            digest_batch.flush(tally);
+            let begin = tally.begin();
+            let mut bytes = spares.take(size)?;
+            bytes.resize(size, 0);
+            let copied = copy_runs(runs, address, &mut bytes);
+            tally.add(begin, Step::Read, 1, size as u64);
+            if !copied {
+                return Ok(Some(level));
+            }
+            // The title may have written the mip since it was digested:
+            // keep the digest of what is uploaded.
+            let begin = tally.begin();
+            let digest = Digest::of(&bytes);
+            tally.add(begin, Step::Digest, 1, size as u64);
+            digest_batch.begin = tally.begin();
+            if previous[level] != Some(digest) {
+                changes.push(upload::Change { texture: self.clone(), level, bytes, digest });
+            }
+        }
+        digest_batch.flush(tally);
+        Ok(None)
+    }
+
+    /// Reads and digests mips `start_level..` in place with a held or unguarded `RunMap`.
+    fn check_mips_in_place(
+        self: &Arc<Self>,
+        runs: &RunMap,
+        contents: &mut super::Contents,
+        start_level: usize,
+        hit_count: Count,
+        changes: &mut Vec<upload::Change>,
+        spares: &mut upload::ByteSpares,
+        tally: &mut Tally,
+    ) -> Result<Option<usize>> {
+        let mut unmapped = Vec::new();
+        let fault = self.check_mips_speculative(
+            runs,
+            &contents.previous,
+            start_level,
+            hit_count,
+            changes,
+            &mut unmapped,
+            spares,
+            tally,
+        )?;
+        for level in unmapped {
+            contents.previous[level] = None;
+        }
+        Ok(fault)
+    }
+
+    fn try_cache_resolved(
+        &self,
+        runs: &RunMap,
+        not_xmem: bool,
+        mapping_state: Option<&'static AtomicU64>,
+    ) {
+        let Some(state) = mapping_state else {
+            return;
+        };
+        if !not_xmem {
+            if !self.watch_cacheable() {
+                return;
+            }
+            let mut contents = lock(&self.contents);
+            if contents.faulted || !self.watch_cacheable() {
+                return;
+            }
+            contents.cached = Some(CachedRuns { map: runs.clone(), not_xmem: false, mapping_state: 0 });
+            self.cached_not_xmem.store(false, Ordering::Release);
+            self.cached_xmem.store(true, Ordering::Release);
+        } else {
+            let s = state.load(Ordering::Acquire);
+            if (s & MAPPING_ACTIVE_MASK) != 0 {
+                return;
+            }
+            let mut contents = lock(&self.contents);
+            if contents.faulted {
+                return;
+            }
+            contents.cached = Some(CachedRuns { map: runs.clone(), not_xmem: true, mapping_state: s });
+            self.cached_xmem.store(false, Ordering::Release);
+            self.cached_not_xmem_state.store(s, Ordering::Release);
+            self.cached_not_xmem.store(true, Ordering::Release);
+        }
+    }
+
+    /// Reads and digests mips `start_level..` via the XMem `read_guest` fallback path.
+    fn check_fallback_mips(
+        self: &Arc<Self>,
+        contents: &mut super::Contents,
+        start_level: usize,
+        fallback: Count,
         changes: &mut Vec<upload::Change>,
         scratch: &mut Scratch,
         spares: &mut upload::ByteSpares,
-        gpu: u64,
         tally: &mut Tally,
-    ) -> Result<()> {
-        let mut contents = lock(&self.contents);
-        if tally.is_on() {
-            self.note_profile(tally);
-        }
-        let mut check = self.begin_check(gpu, tally);
-        let found = changes.len();
-        let begin = tally.begin();
-        let span = self.mip_span();
-        let resolved = match span {
-            Some(span) if !contents.faulted && guarded_copy::available() => {
-                Some(backing::guest_runs_mapped(self.address + span.start, (span.end - span.start) as usize))
-            }
-            _ => None,
-        };
-        tally.add(begin, Step::Resolve, u64::from(resolved.is_some()), 0);
-        let (runs, fallback) = match resolved {
-            Some(Ok(Some(runs))) => (Some(runs), Count::Faulted),
-            Some(Ok(None)) => (None, Count::NotXmem),
-            Some(Err(_)) => (None, Count::Refused),
-            None => (None, Count::Faulted),
-        };
+    ) -> Result<bool> {
         let mut all_read = true;
-        // Mips without memory are left for the mapping that gives them some.
-        // Only single-slice chains leave any out, so the index is the level.
-        let held = self.residency.first() as usize;
-        for (level, mip) in self.mips.iter().enumerate().skip(held) {
-            let address = self.address + mip.source.start;
+        for (level, mip) in self.mips.iter().enumerate().skip(start_level) {
             let size = (mip.source.end - mip.source.start) as usize;
-            if let Some(runs) = &runs {
-                if !runs.mapped(address, size) {
-                    // The title has mapped no page for part of this mip, as it
-                    // leaves the large mips of a streamed texture. There is
-                    // nothing to read or upload, and XMem marks the texture's
-                    // watch when a page arrives, so the check can still settle.
-                    tally.note(Count::UnreadUnmapped, 1, size as u64);
-                    contents.previous[level] = None;
-                    continue;
-                }
-                let begin = tally.begin();
-                let digest = digest_runs(runs, address, size);
-                tally.add(begin, Step::Digest, 1, size as u64);
-                if let Some(digest) = digest {
-                    tally.note(Count::InPlace, 1, size as u64);
-                    if contents.previous[level] == Some(digest) {
-                        continue;
-                    }
-                    let begin = tally.begin();
-                    let mut bytes = spares.take(size)?;
-                    bytes.resize(size, 0);
-                    let copied = copy_runs(runs, address, &mut bytes);
-                    tally.add(begin, Step::Read, 1, size as u64);
-                    if copied {
-                        // The title may have written the mip since it was
-                        // digested: keep the digest of what is uploaded.
-                        let begin = tally.begin();
-                        let digest = Digest::of(&bytes);
-                        tally.add(begin, Step::Digest, 1, size as u64);
-                        if contents.previous[level] != Some(digest) {
-                            changes.push(upload::Change { texture: self.clone(), level, bytes, digest });
-                        }
-                        continue;
-                    }
-                }
-                // A page faulted: read this texture the old way from now on.
-                contents.faulted = true;
-            }
             tally.note(fallback, 1, size as u64);
             let begin = tally.begin();
             let read = self.read_mip(mip, &mut scratch.copy, tally)?;
@@ -332,13 +429,593 @@ impl Texture {
                 changes.push(upload::Change { texture: self.clone(), level, bytes: owned, digest });
             }
         }
-        if runs.is_none() && all_read {
+        Ok(all_read)
+    }
+
+    /// Resolves and rearms on the calling thread for `CheckPool`.
+    /// Returns `Some(PreparedInPlace)` when mips can be digested in parallel
+    /// without XMem locks, or handles the fallback path inline and returns `None`.
+    pub(super) fn prepare_parallel(
+        self: &Arc<Self>,
+        changes: &mut Vec<upload::Change>,
+        scratch: &mut Scratch,
+        spares: &mut upload::ByteSpares,
+        gpu: u64,
+        tally: &mut Tally,
+    ) -> Result<Option<PreparedInPlace>> {
+        if tally.is_on() {
+            self.note_profile(tally);
+        }
+        let in_place_ok = guarded_copy::available();
+        let mapping_state = backing::mapping_state();
+        if in_place_ok
+            && let Some(state) = mapping_state
+            && self.cached_xmem.load(Ordering::Acquire)
+            && self.watch_cacheable()
+        {
+            let begin = tally.begin();
+            let mut check = self.begin_check(gpu, tally);
+            let still_cacheable = self.watch_cacheable();
+            tally.add(begin, Step::Resolve, 1, 0);
+            if still_cacheable {
+                check.settled = true;
+                return Ok(Some(PreparedInPlace::cached(Arc::clone(self), state)));
+            }
+        }
+        if in_place_ok
+            && let Some(state) = mapping_state
+            && self.cached_not_xmem.load(Ordering::Acquire)
+        {
+            let s = state.load(Ordering::Acquire);
+            if (s & MAPPING_ACTIVE_MASK) == 0 && s == self.cached_not_xmem_state.load(Ordering::Acquire) {
+                let begin = tally.begin();
+                let mut check = self.begin_check(gpu, tally);
+                check.settled = true;
+                tally.add(begin, Step::Resolve, 1, 0);
+                return Ok(Some(PreparedInPlace::cached(Arc::clone(self), state)));
+            }
+        }
+
+        let mut check = self.begin_check(gpu, tally);
+        let faulted = {
+            let mut contents = lock(&self.contents);
+            self.clear_cached(&mut contents);
+            contents.faulted
+        };
+        let begin = tally.begin();
+        let span = self.mip_span();
+        let resolved = match span.as_ref() {
+            Some(span) if !faulted && in_place_ok => {
+                Some(backing::guest_runs_mapped(self.address + span.start, (span.end - span.start) as usize))
+            }
+            _ => None,
+        };
+        tally.add(begin, Step::Resolve, u64::from(resolved.is_some()), 0);
+        let fallback = match resolved {
+            Some(Ok(Some(runs))) => {
+                self.try_cache_resolved(runs.map(), false, mapping_state);
+                check.settled = true;
+                return Ok(Some(PreparedInPlace::held(Arc::clone(self), runs)));
+            }
+            Some(Ok(None)) => {
+                if let Some(span) = span
+                    && !faulted
+                    && in_place_ok
+                    && let Ok(identity) = RunMap::identity(self.address + span.start, (span.end - span.start) as usize)
+                {
+                    self.try_cache_resolved(&identity, true, mapping_state);
+                    check.settled = true;
+                    return Ok(Some(PreparedInPlace::not_xmem(Arc::clone(self), identity, mapping_state)));
+                }
+                Count::NotXmem
+            }
+            Some(Err(_)) => Count::Refused,
+            None => Count::Faulted,
+        };
+        let mut contents = lock(&self.contents);
+        let found = changes.len();
+        let held = self.residency.first() as usize;
+        let all_read = self.check_fallback_mips(
+            &mut contents,
+            held,
+            fallback,
+            changes,
+            scratch,
+            spares,
+            tally,
+        )?;
+        if all_read {
+            contents.faulted = false;
+        }
+        check.settled = all_read && changes.len() == found;
+        Ok(None)
+    }
+
+    /// Queues an upload of every mip whose guest bytes differ from the digest
+    /// last uploaded or published.
+    pub(super) fn changed(
+        self: &Arc<Self>,
+        changes: &mut Vec<upload::Change>,
+        scratch: &mut Scratch,
+        spares: &mut upload::ByteSpares,
+        gpu: u64,
+        tally: &mut Tally,
+    ) -> Result<()> {
+        self.check_sequential(changes, scratch, spares, gpu, tally, true)
+    }
+
+    fn check_sequential(
+        self: &Arc<Self>,
+        changes: &mut Vec<upload::Change>,
+        scratch: &mut Scratch,
+        spares: &mut upload::ByteSpares,
+        gpu: u64,
+        tally: &mut Tally,
+        allow_cache: bool,
+    ) -> Result<()> {
+        if tally.is_on() {
+            self.note_profile(tally);
+        }
+        let in_place_ok = guarded_copy::available();
+        let mapping_state = backing::mapping_state();
+        let held = self.residency.first() as usize;
+
+        if allow_cache
+            && in_place_ok
+            && let Some(state) = mapping_state
+            && (self.cached_xmem.load(Ordering::Acquire) || self.cached_not_xmem.load(Ordering::Acquire))
+        {
+            let s1 = state.load(Ordering::Acquire);
+            if (s1 & MAPPING_ACTIVE_MASK) == 0 {
+                let mut check = self.begin_check(gpu, tally);
+                let mut contents = lock(&self.contents);
+                let valid = if !contents.faulted
+                    && let Some(cached) = contents.cached.as_ref()
+                {
+                    if cached.not_xmem {
+                        cached.mapping_state == s1
+                    } else {
+                        self.watch_cacheable()
+                    }
+                } else {
+                    false
+                };
+                if valid {
+                    let contents = &mut *contents;
+                    let cached = contents.cached.as_ref().expect("validated cached runs");
+                    let cached_not_xmem = cached.not_xmem;
+                    let hit_count = if cached_not_xmem { Count::NotXmem } else { Count::InPlace };
+                    let mut local_changes = Vec::new();
+                    let mut unmapped = Vec::new();
+                    let fault = self.check_mips_speculative(
+                        &cached.map,
+                        &contents.previous,
+                        held,
+                        hit_count,
+                        &mut local_changes,
+                        &mut unmapped,
+                        spares,
+                        tally,
+                    )?;
+                    fence(Ordering::Acquire);
+                    let s2 = state.load(Ordering::Acquire);
+                    let unaffected = s2 == s1
+                        || (!cached_not_xmem
+                            && fault.is_none()
+                            && (s2 & MAPPING_ACTIVE_MASK) == 0
+                            && self.watch_cacheable());
+                    if unaffected {
+                        for level in unmapped {
+                            contents.previous[level] = None;
+                        }
+                        let had_changes = !local_changes.is_empty();
+                        changes.extend(local_changes);
+                        let Some(level) = fault else {
+                            check.settled = !had_changes;
+                            return Ok(());
+                        };
+                        contents.faulted = true;
+                        self.clear_cached(contents);
+                        let all_read = self.check_fallback_mips(
+                            contents,
+                            level,
+                            Count::Faulted,
+                            changes,
+                            scratch,
+                            spares,
+                            tally,
+                        )?;
+                        check.settled = all_read && !had_changes;
+                        return Ok(());
+                    }
+                    if cached_not_xmem || !self.watch_cacheable() {
+                        self.clear_cached(contents);
+                    }
+                } else {
+                    self.clear_cached(&mut contents);
+                }
+                // Falling through to the uncached path runs a fresh `begin_check`.
+                check.settled = true;
+            }
+        }
+
+        let mut check = self.begin_check(gpu, tally);
+        let found = changes.len();
+        let begin = tally.begin();
+        let span = self.mip_span();
+        let mut contents = lock(&self.contents);
+        self.clear_cached(&mut contents);
+        let resolved = match span.as_ref() {
+            Some(span) if !contents.faulted && in_place_ok => {
+                Some(backing::guest_runs_mapped(self.address + span.start, (span.end - span.start) as usize))
+            }
+            _ => None,
+        };
+        tally.add(begin, Step::Resolve, u64::from(resolved.is_some()), 0);
+        let (runs, fallback, hit_count) = match resolved {
+            Some(Ok(Some(runs))) => {
+                let mut cache_xmem = false;
+                if mapping_state.is_some() && !contents.faulted && self.watch_cacheable() {
+                    contents.cached = Some(CachedRuns { map: runs.map().clone(), not_xmem: false, mapping_state: 0 });
+                    cache_xmem = true;
+                }
+                self.cached_xmem.store(cache_xmem, Ordering::Release);
+                (Some(runs), Count::Faulted, Count::InPlace)
+            }
+            Some(Ok(None)) => {
+                if let Some(span) = span
+                    && !contents.faulted
+                    && in_place_ok
+                    && let Ok(identity) = RunMap::identity(self.address + span.start, (span.end - span.start) as usize)
+                {
+                    let mut s_cached = None;
+                    if let Some(state) = mapping_state {
+                        let s = state.load(Ordering::Acquire);
+                        if (s & MAPPING_ACTIVE_MASK) == 0 {
+                            contents.cached = Some(CachedRuns { map: identity.clone(), not_xmem: true, mapping_state: s });
+                            s_cached = Some(s);
+                        }
+                    }
+                    if let Some(s) = s_cached {
+                        self.cached_not_xmem_state.store(s, Ordering::Release);
+                        self.cached_not_xmem.store(true, Ordering::Release);
+                    }
+                    if let Some(level) = self.check_mips_in_place(
+                        &identity,
+                        &mut contents,
+                        held,
+                        Count::NotXmem,
+                        changes,
+                        spares,
+                        tally,
+                    )? {
+                        contents.faulted = true;
+                        self.clear_cached(&mut contents);
+                        let all_read = self.check_fallback_mips(
+                            &mut contents,
+                            level,
+                            Count::NotXmem,
+                            changes,
+                            scratch,
+                            spares,
+                            tally,
+                        )?;
+                        check.settled = all_read && changes.len() == found;
+                        return Ok(());
+                    }
+                    check.settled = changes.len() == found;
+                    return Ok(());
+                }
+                (None, Count::NotXmem, Count::NotXmem)
+            }
+            Some(Err(_)) => (None, Count::Refused, Count::InPlace),
+            None => (None, Count::Faulted, Count::InPlace),
+        };
+        if let Some(runs) = runs {
+            if let Some(level) = self.check_mips_in_place(
+                runs.map(),
+                &mut contents,
+                held,
+                hit_count,
+                changes,
+                spares,
+                tally,
+            )? {
+                // A page faulted: read the remaining mips and future checks
+                // the old way until a full fallback read succeeds.
+                contents.faulted = true;
+                self.clear_cached(&mut contents);
+                let all_read = self.check_fallback_mips(
+                    &mut contents,
+                    level,
+                    fallback,
+                    changes,
+                    scratch,
+                    spares,
+                    tally,
+                )?;
+                check.settled = all_read && changes.len() == found;
+                return Ok(());
+            }
+            check.settled = changes.len() == found;
+            return Ok(());
+        }
+        let all_read = self.check_fallback_mips(
+            &mut contents,
+            held,
+            fallback,
+            changes,
+            scratch,
+            spares,
+            tally,
+        )?;
+        if all_read {
             contents.faulted = false;
         }
         // Only a check that read every mip and found each as it was uploaded
         // lets the watch speak for the texture. One that queued an upload is
         // repeated at the next use, which then finds what was uploaded.
         check.settled = all_read && changes.len() == found;
+        Ok(())
+    }
+}
+
+enum PreparedSource {
+    Held(GuestRuns),
+    NotXmem {
+        map: RunMap,
+        state: Option<&'static AtomicU64>,
+    },
+    Cached {
+        state: &'static AtomicU64,
+    },
+}
+
+/// A texture resolved for in-place `CheckPool` checking on worker threads.
+/// Holds an `Arc<Texture>` and optional `GuestRuns` hold until Phase 3 drops it.
+pub(super) struct PreparedInPlace {
+    texture: Arc<Texture>,
+    source: PreparedSource,
+    settled: AtomicBool,
+    fallback_from: AtomicUsize,
+    retry_sequential: AtomicBool,
+    had_changes: AtomicBool,
+}
+
+impl Drop for PreparedInPlace {
+    fn drop(&mut self) {
+        if !self.settled.load(Ordering::Acquire) {
+            self.texture.noted.store(true, Ordering::Release);
+        }
+    }
+}
+
+impl PreparedInPlace {
+    fn held(texture: Arc<Texture>, runs: GuestRuns) -> Self {
+        Self::new(texture, PreparedSource::Held(runs))
+    }
+
+    fn not_xmem(texture: Arc<Texture>, map: RunMap, state: Option<&'static AtomicU64>) -> Self {
+        Self::new(texture, PreparedSource::NotXmem { map, state })
+    }
+
+    fn cached(texture: Arc<Texture>, state: &'static AtomicU64) -> Self {
+        Self::new(texture, PreparedSource::Cached { state })
+    }
+
+    fn new(texture: Arc<Texture>, source: PreparedSource) -> Self {
+        Self {
+            texture,
+            source,
+            settled: AtomicBool::new(false),
+            fallback_from: AtomicUsize::new(usize::MAX),
+            retry_sequential: AtomicBool::new(false),
+            had_changes: AtomicBool::new(false),
+        }
+    }
+
+    /// Digests (and copies if changed) all mips of this texture without
+    /// acquiring XMem locks.
+    pub(super) fn check_in_place(
+        &self,
+        changes: &mut Vec<upload::Change>,
+        spares: &mut upload::ByteSpares,
+        tally: &mut Tally,
+    ) -> Result<()> {
+        let held = self.texture.residency.first() as usize;
+        match &self.source {
+            PreparedSource::Held(runs) => {
+                let mut contents = lock(&self.texture.contents);
+                let found = changes.len();
+                if let Some(level) = self.texture.check_mips_in_place(
+                    runs.map(),
+                    &mut contents,
+                    held,
+                    Count::InPlace,
+                    changes,
+                    spares,
+                    tally,
+                )? {
+                    contents.faulted = true;
+                    self.texture.clear_cached(&mut contents);
+                    self.had_changes.store(changes.len() > found, Ordering::Release);
+                    self.fallback_from.store(level, Ordering::Release);
+                    return Ok(());
+                }
+                if changes.len() == found {
+                    self.settled.store(true, Ordering::Release);
+                }
+            }
+            PreparedSource::NotXmem { map, state: None } => {
+                let mut contents = lock(&self.texture.contents);
+                let found = changes.len();
+                if let Some(level) = self.texture.check_mips_in_place(
+                    map,
+                    &mut contents,
+                    held,
+                    Count::NotXmem,
+                    changes,
+                    spares,
+                    tally,
+                )? {
+                    contents.faulted = true;
+                    self.texture.clear_cached(&mut contents);
+                    self.had_changes.store(changes.len() > found, Ordering::Release);
+                    self.fallback_from.store(level, Ordering::Release);
+                    return Ok(());
+                }
+                if changes.len() == found {
+                    self.settled.store(true, Ordering::Release);
+                }
+            }
+            PreparedSource::NotXmem { map, state: Some(state) } => {
+                let s1 = state.load(Ordering::Acquire);
+                if (s1 & MAPPING_ACTIVE_MASK) != 0 {
+                    self.retry_sequential.store(true, Ordering::Release);
+                    return Ok(());
+                }
+                let mut contents = lock(&self.texture.contents);
+                if contents.faulted {
+                    self.texture.clear_cached(&mut contents);
+                    self.retry_sequential.store(true, Ordering::Release);
+                    return Ok(());
+                }
+                let mut local_changes = Vec::new();
+                let mut unmapped = Vec::new();
+                let fault = self.texture.check_mips_speculative(
+                    map,
+                    &contents.previous,
+                    held,
+                    Count::NotXmem,
+                    &mut local_changes,
+                    &mut unmapped,
+                    spares,
+                    tally,
+                )?;
+                self.finish_seqlocked(&mut contents, state, s1, true, fault, local_changes, unmapped, changes);
+            }
+            PreparedSource::Cached { state } => {
+                let s1 = state.load(Ordering::Acquire);
+                if (s1 & MAPPING_ACTIVE_MASK) != 0 {
+                    self.retry_sequential.store(true, Ordering::Release);
+                    return Ok(());
+                }
+                let mut contents = lock(&self.texture.contents);
+                let valid = if !contents.faulted
+                    && let Some(cached) = contents.cached.as_ref()
+                {
+                    if cached.not_xmem {
+                        cached.mapping_state == s1
+                    } else {
+                        self.texture.watch_cacheable()
+                    }
+                } else {
+                    false
+                };
+                if !valid {
+                    self.texture.clear_cached(&mut contents);
+                    self.retry_sequential.store(true, Ordering::Release);
+                    return Ok(());
+                }
+                let (not_xmem, local_changes, unmapped, fault) = {
+                    let contents_ref = &*contents;
+                    let cached = contents_ref.cached.as_ref().expect("validated cached runs");
+                    let hit_count = if cached.not_xmem { Count::NotXmem } else { Count::InPlace };
+                    let mut local_changes = Vec::new();
+                    let mut unmapped = Vec::new();
+                    let fault = self.texture.check_mips_speculative(
+                        &cached.map,
+                        &contents_ref.previous,
+                        held,
+                        hit_count,
+                        &mut local_changes,
+                        &mut unmapped,
+                        spares,
+                        tally,
+                    )?;
+                    (cached.not_xmem, local_changes, unmapped, fault)
+                };
+                self.finish_seqlocked(&mut contents, state, s1, not_xmem, fault, local_changes, unmapped, changes);
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_seqlocked(
+        &self,
+        contents: &mut super::Contents,
+        state: &AtomicU64,
+        s1: u64,
+        not_xmem: bool,
+        fault: Option<usize>,
+        local_changes: Vec<upload::Change>,
+        unmapped: Vec<usize>,
+        changes: &mut Vec<upload::Change>,
+    ) {
+        fence(Ordering::Acquire);
+        let s2 = state.load(Ordering::Acquire);
+        if s2 != s1 {
+            let unaffected =
+                !not_xmem && fault.is_none() && (s2 & MAPPING_ACTIVE_MASK) == 0 && self.texture.watch_cacheable();
+            if !unaffected {
+                if not_xmem || !self.texture.watch_cacheable() {
+                    self.texture.clear_cached(contents);
+                }
+                self.retry_sequential.store(true, Ordering::Release);
+                return;
+            }
+        }
+        for level in unmapped {
+            contents.previous[level] = None;
+        }
+        let had_changes = !local_changes.is_empty();
+        changes.extend(local_changes);
+        if let Some(level) = fault {
+            contents.faulted = true;
+            self.texture.clear_cached(contents);
+            self.had_changes.store(had_changes, Ordering::Release);
+            self.fallback_from.store(level, Ordering::Release);
+            return;
+        }
+        if !had_changes {
+            self.settled.store(true, Ordering::Release);
+        }
+    }
+
+    /// Completes any stale-cache retry or mip range that faulted during parallel
+    /// in-place digesting via sequential XMem access on the calling thread.
+    pub(super) fn finish_fallback(
+        &self,
+        changes: &mut Vec<upload::Change>,
+        scratch: &mut Scratch,
+        spares: &mut upload::ByteSpares,
+        gpu: u64,
+        tally: &mut Tally,
+    ) -> Result<()> {
+        if self.retry_sequential.load(Ordering::Acquire) {
+            self.texture.check_sequential(changes, scratch, spares, gpu, tally, false)?;
+            self.settled.store(true, Ordering::Release);
+            return Ok(());
+        }
+        let start_level = self.fallback_from.load(Ordering::Acquire);
+        if start_level == usize::MAX {
+            return Ok(());
+        }
+        let mut contents = lock(&self.texture.contents);
+        let found = changes.len();
+        let all_read = self.texture.check_fallback_mips(
+            &mut contents,
+            start_level,
+            Count::Faulted,
+            changes,
+            scratch,
+            spares,
+            tally,
+        )?;
+        if all_read && !self.had_changes.load(Ordering::Acquire) && changes.len() == found {
+            self.settled.store(true, Ordering::Release);
+        }
         Ok(())
     }
 }

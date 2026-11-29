@@ -280,13 +280,13 @@ impl Buffers {
 
     /// A build at `address` in a title's own memory was refused. Publish no
     /// structure there: instances that name it become inactive instead of
-    /// reaching storage nothing was built into, or the guest address.
-    pub(super) fn publish_refused(&self, address: u64, reason: &str) {
-        let Ok(pool) = self.structure_pool(address) else { return };
-        if pool.native.is_some() {
-            return;
-        }
+    /// reaching storage nothing was built into, or the guest address. The
+    /// storage goes as with `withdraw`: a copy or an update of the structure,
+    /// or a query of its size, would read it as one that was built.
+    pub(super) fn publish_refused(&self, address: u64, reason: &str) -> Option<Released> {
+        let pool = self.structure_pool(address).ok().filter(|pool| pool.native.is_none())?;
         publish_locked(&pool, address, 0, None);
+        let released = withdraw(self, address);
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let count = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
         if count <= 16 || count.is_power_of_two() {
@@ -294,6 +294,7 @@ impl Buffers {
                 "acceleration structure build at {address:#x} refused ({reason}, #{count}); scene instances that use it are inactive"
             ));
         }
+        released
     }
 }
 

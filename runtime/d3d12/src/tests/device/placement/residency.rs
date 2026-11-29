@@ -233,3 +233,36 @@ fn gpu_an_image_holds_its_small_mips_and_grows_to_the_whole_chain() {
     assert!(matches(0));
     assert!(matches(2), "growing kept the small mip");
 }
+
+#[test]
+fn gpu_residency_generation_check_skips_unchanged_and_rechecks_after_advance_or_need_whole() {
+    let Some(device) = hardware_device() else { return };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Width: SIDE.into(),
+        Height: SIDE,
+        DepthOrArraySize: 1,
+        MipLevels: 12,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS,
+        ..Default::default()
+    };
+    let queue: ID3D12CommandQueue =
+        unsafe { device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()) }.unwrap();
+    let Some((native, residency)) = reserve(&device, &desc, None) else { return };
+    assert!(residency.needs_check(0), "unbacked reserved image needs check");
+
+    let mut room = Room(None);
+    assert!(residency.map(&device, &queue, &native, desc.Flags, 2, &mut room).unwrap());
+    wait(&device, &queue);
+    assert!(residency.needs_check(0), "partially mapped image checks until generation marked");
+    residency.mark_checked(0);
+    assert!(!residency.needs_check(0), "same generation is skipped without images lock");
+    assert!(residency.needs_check(1), "new images generation forces recheck");
+
+    residency.mark_checked(1);
+    assert!(!residency.needs_check(1));
+    residency.need_whole();
+    assert!(residency.needs_check(1), "need_whole forces check regardless of generation");
+}

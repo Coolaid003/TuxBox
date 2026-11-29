@@ -12,7 +12,11 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, EXCEPTION_POINTERS,
 };
-use windows_sys::Win32::System::Memory::{MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE};
+use windows_sys::Win32::System::Memory::{MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READWRITE};
+
+/// Aligned placeholder chunk reserved per `PrivateSpan` (4 MiB = 64 pages)
+/// so individual 64 KiB mappings share one OS allocation and write-watch VMA.
+const PRIVATE_SPAN_CHUNK: usize = 64 * PAGE;
 
 #[derive(Clone, Copy)]
 enum SlotRole {
@@ -48,6 +52,7 @@ unsafe extern "system" fn secondary_alias_veh(info: *mut EXCEPTION_POINTERS) -> 
         if !pool.secondary_aliases.contains(&fault_page) {
             return 0;
         }
+        let _mutation = super::backing::MappingMutationGuard::enter();
         pool.promote_faulting_alias(fault_page)
     };
     match result {
@@ -79,6 +84,61 @@ fn protect_runs(pages: &mut [usize], protect: u32) -> Result<(), u32> {
 }
 
 impl Pool {
+    fn private_span_bounds(
+        &self,
+        start: usize,
+        end: usize,
+        info: &MEMORY_BASIC_INFORMATION,
+    ) -> (usize, usize) {
+        let region_lo = info.BaseAddress.addr();
+        let region_hi = region_lo + info.RegionSize;
+        let aligned_lo = (start & !(PRIVATE_SPAN_CHUNK - 1)).max(region_lo);
+        let aligned_hi = end
+            .checked_next_multiple_of(PRIVATE_SPAN_CHUNK)
+            .map_or(region_hi, |hi| hi.min(region_hi));
+        if aligned_lo < aligned_hi
+            && self.private_views.range(aligned_lo..aligned_hi).next().is_none()
+            && self.views.range(aligned_lo..aligned_hi).next().is_none()
+            && !self
+                .private_views
+                .range(..=aligned_lo)
+                .next_back()
+                .is_some_and(|(_, s)| s.end > aligned_lo)
+            && !self
+                .views
+                .range(..=aligned_lo)
+                .next_back()
+                .is_some_and(|(_, &hi)| hi > aligned_lo)
+            && !self
+                .deferred_unmaps
+                .keys()
+                .any(|&va| va >= aligned_lo && va < aligned_hi)
+        {
+            (aligned_lo, aligned_hi)
+        } else {
+            (start, end)
+        }
+    }
+
+    fn allocate_private_span_and_commit(
+        chunk_lo: usize,
+        chunk_bytes: usize,
+        start: usize,
+        bytes: usize,
+        protect: u32,
+        watch: bool,
+    ) -> Result<bool, u32> {
+        if chunk_lo == start && chunk_bytes == bytes {
+            return shared_pages::map_private_range_protect(start, bytes, protect, watch);
+        }
+        let watched = shared_pages::reserve_private_range(chunk_lo, chunk_bytes, watch)?;
+        if let Err(e) = shared_pages::commit_private_range_protect(start, bytes, protect) {
+            let _ = shared_pages::unmap_private_range(chunk_lo, chunk_bytes);
+            return Err(e);
+        }
+        Ok(watched)
+    }
+
     pub(super) fn populate_page_bytes(
         &self,
         token: u64,
@@ -121,7 +181,9 @@ impl Pool {
         let page = &self.pages[&token];
         match &page.backing {
             PageBacking::Unbacked => SlotRole::Canonical,
-            PageBacking::PrivateArena { arena, .. } if !self.arena_has_hold(arena.base()) => {
+            PageBacking::PrivateArena { arena, offset }
+                if !self.arena_page_has_hold(arena.base() + *offset) =>
+            {
                 SlotRole::Canonical
             }
             PageBacking::PrivateView(old_va) if is_cpu && !page.backing_is_cpu => {
@@ -258,7 +320,9 @@ impl Pool {
                 self.touch(token);
                 return Ok(Vec::new());
             }
-            PageBacking::PrivateArena { arena, .. } => self.arena_has_hold(arena.base()),
+            PageBacking::PrivateArena { arena, offset } => {
+                self.arena_page_has_hold(arena.base() + *offset)
+            }
             PageBacking::PrivateView(_) => false,
         };
         let mut all_vas: Vec<usize> = self
@@ -409,16 +473,25 @@ impl Pool {
             info.AllocationBase.addr(),
             info.BaseAddress.addr() + info.RegionSize - info.AllocationBase.addr(),
         ));
-        if let Err(e) = shared_pages::isolate_page(at, &info) {
+        let (chunk_lo, chunk_hi) = self.private_span_bounds(at, at + PAGE, &info);
+        let chunk_bytes = chunk_hi - chunk_lo;
+        if let Err(e) = shared_pages::isolate_range(chunk_lo, chunk_bytes, &info) {
             return if existing.is_some() { Err(e) } else { Ok(false) };
         }
-        let watched = match shared_pages::map_private_range_protect(at, PAGE, protect, super::tracking::enabled()) {
+        let watched = match Self::allocate_private_span_and_commit(
+            chunk_lo,
+            chunk_bytes,
+            at,
+            PAGE,
+            protect,
+            super::tracking::enabled(),
+        ) {
             Ok(watched) => watched,
             Err(e) => {
                 if existing.is_some() {
                     return Err(e);
                 }
-                if extent == PAGE {
+                if chunk_lo == base && chunk_bytes == extent {
                     return Ok(false);
                 }
                 shared_pages::coalesce(base, extent)?;
@@ -428,7 +501,7 @@ impl Pool {
         if !matches!(role, SlotRole::SecondaryAlias)
             && let Err(e) = self.populate_page_bytes(token, at as *mut u8, false)
         {
-            let _ = shared_pages::unmap_private_range(at, PAGE);
+            let _ = shared_pages::unmap_private_range(chunk_lo, chunk_bytes);
             if existing.is_none() {
                 let _ = shared_pages::coalesce(base, extent);
             }
@@ -444,15 +517,15 @@ impl Pool {
             ensure_secondary_alias_veh();
         }
         self.private_views.insert(
-            at,
+            chunk_lo,
             PrivateSpan {
-                end: at + PAGE,
+                end: chunk_hi,
                 mapped: 1,
                 deferred: 0,
                 watched,
             },
         );
-        self.apertures.entry(base).or_insert((extent, 0)).1 += 1;
+        self.apertures.entry(base).or_insert((extent, 0)).1 += chunk_bytes / PAGE;
         self.apply_slot_role(at, token, role);
         Ok(true)
     }
@@ -597,19 +670,28 @@ impl Pool {
             return Ok(false);
         }
         let raw_base = info.AllocationBase.addr();
-        let (base, extent) = self
-            .aperture(start)
-            .unwrap_or((raw_base, info.BaseAddress.addr() + info.RegionSize - raw_base));
-        if shared_pages::isolate_range(start, bytes, &info).is_err() {
+        let existing = self.aperture(start);
+        let (base, extent) =
+            existing.unwrap_or((raw_base, info.BaseAddress.addr() + info.RegionSize - raw_base));
+        let (chunk_lo, chunk_hi) = self.private_span_bounds(start, end, &info);
+        let chunk_bytes = chunk_hi - chunk_lo;
+        if shared_pages::isolate_range(chunk_lo, chunk_bytes, &info).is_err() {
             return Ok(false);
         }
-        let watched = match shared_pages::map_private_range_protect(start, bytes, base_protect, super::tracking::enabled()) {
+        let watched = match Self::allocate_private_span_and_commit(
+            chunk_lo,
+            chunk_bytes,
+            start,
+            bytes,
+            base_protect,
+            super::tracking::enabled(),
+        ) {
             Ok(watched) => watched,
             Err(e) => {
-                if self.aperture(start).is_none() && start == base && bytes == extent {
+                if existing.is_none() && chunk_lo == base && chunk_bytes == extent {
                     return Ok(false);
                 }
-                if self.aperture(start).is_none() {
+                if existing.is_none() {
                     shared_pages::coalesce(base, extent)?;
                 }
                 return Err(e);
@@ -621,8 +703,8 @@ impl Pool {
                     continue;
                 }
                 if let Err(e) = self.populate_page_bytes(token, (start + i * PAGE) as *mut u8, false) {
-                    let _ = shared_pages::unmap_private_range(start, bytes);
-                    if self.aperture(start).is_none() {
+                    let _ = shared_pages::unmap_private_range(chunk_lo, chunk_bytes);
+                    if existing.is_none() {
                         let _ = shared_pages::coalesce(base, extent);
                     }
                     return Err(e);
@@ -639,15 +721,15 @@ impl Pool {
             ensure_secondary_alias_veh();
         }
         self.private_views.insert(
-            start,
+            chunk_lo,
             PrivateSpan {
-                end,
+                end: chunk_hi,
                 mapped: tokens.len(),
                 deferred: 0,
                 watched,
             },
         );
-        self.apertures.entry(base).or_insert((extent, 0)).1 += tokens.len();
+        self.apertures.entry(base).or_insert((extent, 0)).1 += chunk_bytes / PAGE;
         for (i, &token) in tokens.iter().enumerate() {
             self.apply_slot_role(start + i * PAGE, token, roles[i]);
         }

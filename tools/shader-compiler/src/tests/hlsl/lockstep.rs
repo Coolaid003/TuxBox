@@ -185,6 +185,11 @@ fn unused_source_fields_are_not_reads() {
         let name = op.mnemonic.clone();
         assert!(prove(&program(vec![mask(), op]), 32).is_some(), "{name}");
     }
+    // The decoder gives s_getpc_b64 its empty source field, s0. The PC is one
+    // number for the whole wave, so code can offset it to load its own constants.
+    let pc = insn("s_getpc_b64", Enc::Sop1, 0x1f, vec![Opnd::Sgpr(2)], vec![Opnd::Sgpr(0)]);
+    let offset = scalar("s_add_u32", 2, vec![Opnd::Sgpr(2), Opnd::Literal(0x19e0)]);
+    assert!(prove(&program(vec![mask(), pc, offset]), 32).is_some());
     for op in [
         spare("v_fma_f32", Enc::Vop3, vec![Opnd::Vgpr(3)]),
         spare("image_sample", Enc::Mimg, vec![Opnd::Vgpr(3)]),
@@ -372,7 +377,8 @@ fn a_restore_nothing_runs_under_does_not_refuse_the_program() {
     under.insert(6, 0x7e140285); // v_mov_b32 v10, 5
     let hlsl = translated(&behind_a_mask_branch(&under)).unwrap();
     assert!(!hlsl.contains("scc = uint(WaveActiveAnyTrue"), "{hlsl}");
-    assert!(hlsl.contains("!WaveActiveAnyTrue((vcc_lo & 1u) != 0u)"), "{hlsl}");
+    assert!(hlsl.contains("WaveActiveAnyTrue((vcc_lo & 1u) != 0u)"), "{hlsl}");
+    assert!(!hlsl.contains("(vcc_lo & 1u) == 0u"), "{hlsl}");
 }
 
 #[test]

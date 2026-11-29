@@ -11,6 +11,9 @@ from unittest.mock import Mock, call, patch
 
 from project_tuxbox.dxil_store import COMPUTE_FLAGS
 from project_tuxbox.runtime_shaders import (COMPUTE_TIMEOUT,
+                                            LARGE_HLSL_NO_LOC_BYTES,
+                                            NO_LOCATIONS,
+                                            O0_FLAGS,
                                             O0_TIMEOUT,
                                             O0_TIMEOUT_MAX,
                                             ShaderRefused,
@@ -786,3 +789,52 @@ class RuntimeShaderLinks(unittest.TestCase):
         self.assertEqual([entry[0] for entry in calls], [b"original", b"original", b"rebuilt"])
         self.assertEqual(calls[0][1], calls[1][1])
         self.assertNotEqual(calls[1][1], calls[2][1])
+
+    def test_o0_uses_opt_disable_and_large_no_loc_with_fallbacks(self):
+        small = self.cache / "small.hlsl"
+        small.write_bytes(b"compute shader")
+        large = self.cache / "large.hlsl"
+        large.write_bytes(b"compute shader\n" + b" " * LARGE_HLSL_NO_LOC_BYTES)
+        output = self.cache / "out.cso"
+        dxil = portable_program(5, b"dispatched")
+        store = Mock()
+        store.is_slow.return_value = True
+
+        # Persistent DXC handles -O0 directly with O0_FLAGS (+ NO_LOCATIONS when large).
+        persistent = Mock()
+        seen_persistent = []
+
+        def persistent_ok(dxc, hlsl, out, target, flags, *, timeout):
+            seen_persistent.append(tuple(flags))
+            out.write_bytes(dxil)
+            return True
+
+        persistent.compile.side_effect = persistent_ok
+        with patch("project_tuxbox.runtime_shaders.run_tool") as tool:
+            self.assertEqual(compile_dxil("dxc", "dxv", "cs_6_0", small, output, store, "req", 5,
+                                          persistent=persistent), dxil)
+            self.assertEqual(compile_dxil("dxc", "dxv", "cs_6_0", large, output, store, "req", 5,
+                                          persistent=persistent), dxil)
+        self.assertEqual(seen_persistent, [O0_FLAGS, (*O0_FLAGS, NO_LOCATIONS)])
+        self.assertEqual([c.args[0][0] for c in tool.call_args_list], ["dxv", "dxv"])
+
+        # CLI fallback strips NO_LOCATIONS first, then -opt-disable debug-nops if unsupported.
+        cli_dxc = []
+
+        def run_cli(args, *, timeout):
+            if args[0] == "dxc":
+                cli_dxc.append(list(args))
+                if NO_LOCATIONS in args:
+                    raise ToolFailure("dxc", 1, "unknown flag -fdisable-loc-tracking")
+                if "-opt-disable" in args:
+                    raise ToolFailure("dxc", 1, "unknown flag -opt-disable")
+                args[args.index("-Fo") + 1].write_bytes(dxil)
+
+        output.unlink(missing_ok=True)
+        with patch("project_tuxbox.runtime_shaders.run_tool", side_effect=run_cli):
+            self.assertEqual(compile_dxil("dxc", "dxv", "cs_6_0", large, output, store, "req", 5), dxil)
+        self.assertEqual(len(cli_dxc), 3)
+        self.assertIn(NO_LOCATIONS, cli_dxc[0])
+        self.assertNotIn(NO_LOCATIONS, cli_dxc[1])
+        self.assertIn("-opt-disable", cli_dxc[1])
+        self.assertEqual([a for a in cli_dxc[2] if str(a).startswith("-O") or a == "-opt-disable"], ["-O0"])

@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from project_tuxbox.console_cbv import configure_console_cbv, console_cbv_layer
-from project_tuxbox.host import PINNED_PROTON, SHADER_CACHE, Host, claim_package_drive, configure_mesa_shader_cache, configure_nvidia_shader_cache, configure_pipeline_cache, limit_malloc_growth, proton_installation, report_unindexed_nvidia_cache, requires_offline, seed_shader_cache, warn_scarlett_dxc
+from project_tuxbox.host import PINNED_PROTON, SHADER_CACHE, Host, claim_package_drive, configure_mesa_shader_cache, configure_nvidia_shader_cache, configure_pipeline_cache, limit_malloc_growth, path_is_tmpfs, proton_installation, report_unindexed_nvidia_cache, requires_offline, seed_shader_cache, warn_scarlett_dxc, wrap_wine_server_dir
 
 
 class ScarlettWindowsDxc(unittest.TestCase):
@@ -425,7 +425,13 @@ class ConsoleConstantBuffers(unittest.TestCase):
             configure_console_cbv("proton", env, self.exe, self.log.status)
             self.assertEqual(env["VK_INSTANCE_LAYERS"], "VK_LAYER_TUXBOX_console_cbv")
 
-    def test_rebuilds_missing_or_outdated_layer(self):
+    def test_a_missing_or_outdated_layer_names_the_build_that_makes_it(self):
+        """A launch loads the layer; it must not compile it.
+
+        Building here would need a C compiler and the Vulkan headers on the
+        player's machine, and would change what a launch loads depending on when
+        the sources were last written.
+        """
         sources = self.root / "tools/reference/cbv-layer"
         sources.mkdir(parents=True)
         script = self.root / "tools/build_frosty_cbv_layer.sh"
@@ -434,20 +440,19 @@ class ConsoleConstantBuffers(unittest.TestCase):
         for path in (script, sources / "layer.c", sources / "frosty.json"):
             path.touch()
             os.utime(path, (10, 10))
-        env = {"CC": "clang"}
-        with patch("project_tuxbox.console_cbv.ROOT", self.root), \
-             patch("project_tuxbox.console_cbv.subprocess.run") as build:
-            self.assertEqual(console_cbv_layer(env), self.layer)
-            build.assert_called_once_with([script, layer], env=env, check=True)
-            build.reset_mock()
+        with patch("project_tuxbox.console_cbv.ROOT", self.root):
+            with self.assertRaises(ValueError) as missing:
+                console_cbv_layer({})
             for path in (layer / "frosty.json", layer / "frosty_cbv.so"):
                 path.touch()
                 os.utime(path, (20, 20))
-            console_cbv_layer(env)
-            build.assert_not_called()
+            self.assertEqual(console_cbv_layer({}), self.layer)
             os.utime(sources / "layer.c", (30, 30))
-            console_cbv_layer(env)
-            build.assert_called_once_with([script, layer], env=env, check=True)
+            with self.assertRaises(ValueError) as outdated:
+                console_cbv_layer({})
+        for raised in (missing, outdated):
+            self.assertIn("build_frosty_cbv_layer.sh", str(raised.exception))
+            self.assertIn("python build.py all", str(raised.exception))
 
 
 class PipelineCache(unittest.TestCase):
@@ -682,3 +687,55 @@ class NvidiaShaderCache(unittest.TestCase):
             self.assertEqual((live / "extra.bin").read_bytes(), b"new")
             self.assertFalse((cache / device).exists())
             self.assertEqual((other / "keep").read_bytes(), b"stay")
+
+
+@unittest.skipUnless(sys.platform == "linux", "Mount checks require Linux")
+class WineServerDiskMount(unittest.TestCase):
+    MOUNTS_TMPFS = "/dev/nvme0n1p1 / ext4 rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n"
+    MOUNTS_BOUND = (
+        "/dev/nvme0n1p1 / ext4 rw 0 0\n"
+        "tmpfs /tmp tmpfs rw 0 0\n"
+        "/dev/nvme0n1p1 /tmp/.wine-1000 ext4 rw 0 0\n"
+    )
+
+    def test_detects_longest_matching_mount_fstype(self):
+        self.assertTrue(path_is_tmpfs("/tmp/.wine-1000", self.MOUNTS_TMPFS))
+        self.assertFalse(path_is_tmpfs("/tmp/.wine-1000", self.MOUNTS_BOUND))
+        self.assertTrue(path_is_tmpfs("/tmp", self.MOUNTS_BOUND))
+
+    def test_wraps_command_with_bwrap_when_tmp_is_tmpfs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "prefix"
+            prefix.mkdir()
+            reports = []
+            cmd = ["/usr/bin/umu-run", "/game/app.exe"]
+            with patch("project_tuxbox.host.os.getuid", return_value=1000), \
+                 patch("project_tuxbox.host.shutil.which", return_value="/usr/bin/bwrap"), \
+                 patch("project_tuxbox.host.subprocess.run", return_value=subprocess.CompletedProcess([], 0, stderr="")) as run:
+                wrapped = wrap_wine_server_dir(cmd, prefix, {"PATH": "/usr/bin"}, reports.append, mounts_text=self.MOUNTS_TMPFS)
+            wine_server = prefix / "wine-server"
+            self.assertTrue(wine_server.is_dir())
+            self.assertEqual(wine_server.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(wrapped, [
+                "/usr/bin/bwrap", "--die-with-parent", "--dev-bind", "/", "/",
+                "--perms", "0700", "--dir", "/tmp/.wine-1000",
+                "--bind", str(wine_server), "/tmp/.wine-1000",
+                "--", *cmd,
+            ])
+            run.assert_called_once()
+            self.assertIn("bound to disk", reports[0])
+
+    def test_skips_wrapping_when_already_on_disk_or_warns_without_bwrap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "prefix"
+            prefix.mkdir()
+            cmd = ["/usr/bin/wine", "/game/app.exe"]
+            with patch("project_tuxbox.host.os.getuid", return_value=1000):
+                same = wrap_wine_server_dir(cmd, prefix, {}, mounts_text=self.MOUNTS_BOUND)
+            self.assertEqual(same, cmd)
+            reports = []
+            with patch("project_tuxbox.host.os.getuid", return_value=1000), \
+                 patch("project_tuxbox.host.shutil.which", return_value=None):
+                fallback = wrap_wine_server_dir(cmd, prefix, {}, reports.append, mounts_text=self.MOUNTS_TMPFS)
+            self.assertEqual(fallback, cmd)
+            self.assertIn("is on tmpfs; bind-mount a mode-0700 directory on disk", reports[0])

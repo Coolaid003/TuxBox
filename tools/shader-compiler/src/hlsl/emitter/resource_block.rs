@@ -735,8 +735,19 @@ impl<'a> Emitter<'a> {
                             && matches!(dim, 0 | 1 | 2 | 4 | 5)
                             && self.compute_heap
                             && matches!(self.ex.stage, Stage::Compute | Stage::Pixel);
-                        if !load && !store && !lod && !size && (!(ins.mnemonic.starts_with("image_sample")
-                            || matches!(ins.mnemonic.as_str(), "image_gather4_lz" | "image_gather4_lz_o")) || !(matches!(dim, 1 | 5) || cube)) {
+                        // 32-bit image atomics on a UAV in the heap: a scalar uint view.
+                        let atomic = heap_image_atomic(&ins.mnemonic)
+                            && matches!(dim, 0 | 1 | 2 | 4 | 5)
+                            && self.compute_heap
+                            && matches!(self.ex.stage, Stage::Compute | Stage::Pixel);
+                        // Sampling and gathers: 2D and 2D arrays always; the other dimensions
+                        // and every gather variant when the heap is lowered directly.
+                        let sampled = (ins.mnemonic.starts_with("image_sample")
+                            && (matches!(dim, 1 | 5) || cube || (self.compute_heap && matches!(dim, 0 | 2 | 4))))
+                            || (matches!(ins.mnemonic.as_str(), "image_gather4_lz" | "image_gather4_lz_o")
+                                && (matches!(dim, 1 | 5) || cube))
+                            || (ins.mnemonic.starts_with("image_gather4") && self.compute_heap && matches!(dim, 1 | 5));
+                        if !load && !store && !atomic && !lod && !size && !sampled {
                             return Err(format!("unsupported direct heap texture operation {} dim {dim}", ins.mnemonic));
                         }
                         tex_res.push((0, Res::HeapTexture(rs, dim)));
@@ -768,6 +779,7 @@ impl<'a> Emitter<'a> {
                                     if offset % 16 != 0 {
                                         return Err("unaligned sampler heap offset".into());
                                     }
+                                    self.uses_heap_sampler = true;
                                     self.heap_sampler_slots.insert(offset / 16);
                                     samp_res.push((((table as u32) << 24) | offset, Res::Samp(offset / 16)));
                                     continue;

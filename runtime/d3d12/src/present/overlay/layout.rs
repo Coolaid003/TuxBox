@@ -1,9 +1,43 @@
-//! Geometry, pixel packing and bar animation for the progress panel. Pure
+//! Geometry, pixel packing and bar animation for the overlay panels. Pure
 //! functions with no platform calls.
 
-pub(super) const BASE_WIDTH: u32 = 380;
-pub(super) const BASE_HEIGHT: u32 = 128;
+/// Shared typography and spacing metrics at 1080p (scale = 1).
+pub(super) const ACCENT_STRIP: u32 = 3;
+pub(super) const PAD: u32 = 12;
+pub(super) const TOP_PAD: u32 = 10;
+pub(super) const LINE_HEIGHT: u32 = 18;
+pub(super) const FONT_HEIGHT: u32 = 14;
+/// Conservative monospace cell width at `FONT_HEIGHT` across Windows and Wine.
+pub(super) const CELL_WIDTH: u32 = 8;
+/// Vertical offset added below the title line for the header divider.
+pub(super) const HEADER_GAP: u32 = 5;
+
+pub(crate) const PROGRESS_COLUMNS: u32 = 54;
+pub(crate) const PERF_COLUMNS: u32 = 42;
+
+pub(super) const BASE_WIDTH: u32 = panel_width_for(PROGRESS_COLUMNS);
+pub(super) const BASE_HEIGHT: u32 = panel_height_for(5, 32 + HEADER_GAP);
 const MARGIN: u32 = 16;
+
+/// Minimum panel width at 1080p that fits `columns` fixed-pitch characters
+/// without clipping on either Windows or Wine.
+pub(super) const fn panel_width_for(columns: u32) -> u32 {
+    ACCENT_STRIP + 2 * PAD + columns * CELL_WIDTH
+}
+
+/// Minimum panel height at 1080p for `lines` rows of text plus `footer` pixels.
+pub(super) const fn panel_height_for(lines: u32, footer: u32) -> u32 {
+    TOP_PAD + lines * LINE_HEIGHT + footer
+}
+
+/// Filled width on a `track`-pixel progress bar for `done` out of `total`.
+pub(super) fn progress_fill(track: u32, done: u32, total: u32) -> u32 {
+    if total == 0 || track == 0 {
+        return 0;
+    }
+    let clamped = done.min(total);
+    ((u64::from(clamped) * u64::from(track)) / u64::from(total)) as u32
+}
 
 /// Whole-number scale so the panel reads the same at 1080p and 4K.
 pub(super) fn scale_for(height: u32) -> u32 {
