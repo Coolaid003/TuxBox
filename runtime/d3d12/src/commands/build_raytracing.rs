@@ -218,8 +218,14 @@ fn translate(
     {
         return Err(E_INVALIDARG.into());
     }
+    let in_place = update && desc.SourceAccelerationStructureData == desc.DestAccelerationStructureData;
     let relocated = unsafe {
-        blas::build_destination(owner, desc.DestAccelerationStructureData, info.ResultDataMaxSizeInBytes)
+        blas::build_destination(
+            owner,
+            desc.DestAccelerationStructureData,
+            info.ResultDataMaxSizeInBytes,
+            in_place,
+        )
     }?;
     if let Some((target, released)) = relocated {
         if info.ResultDataMaxSizeInBytes > unsafe { target.GetDesc() }.Width {

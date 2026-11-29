@@ -55,6 +55,14 @@ pub(super) fn overlapping(extents: &BTreeMap<u64, u64>, start: u64, bytes: u64) 
         .collect()
 }
 
+/// The space an update in place takes at `address`. `bytes` is the host's size
+/// for a full build, which only bounds it: the title updates a structure where
+/// it lies, so the result takes what the structure already reserves there. For
+/// a compacted copy that is less, and the title packs the next one after it.
+pub(super) fn updated_extent(extents: &BTreeMap<u64, u64>, address: u64, bytes: u64) -> u64 {
+    extents.get(&address).map_or(bytes, |&reserved| reserved.min(bytes))
+}
+
 impl Buffers {
     /// The structure pool covering `address`, adding one for a committed guest
     /// allocation that no registered resource covers.
