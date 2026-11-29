@@ -199,6 +199,47 @@ pub(super) fn retain(recording: &Recording, resources: &[&ID3D12Resource]) -> Re
     Ok(())
 }
 
+/// Why a copy cannot be given to the host.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Unbuilt {
+    /// The source is in title memory and has no storage: it was never built,
+    /// or a structure was since built over it. The host would read whatever
+    /// its own buffers hold at the title's address as a structure, and a
+    /// compaction of that need not end.
+    Source,
+    /// The destination is in title memory, and the source is no structure of
+    /// the provider's that could give its size. The host would write to its
+    /// own buffers at the title's address.
+    Destination,
+}
+
+/// Decide whether a copy can run, given whether each side has storage of the
+/// provider's and whether it is in title memory, where nothing else can hold a
+/// structure for the host.
+fn unbuilt(source: (bool, bool), destination: (bool, bool)) -> Option<Unbuilt> {
+    match (source, destination) {
+        ((true, _), _) => None,
+        ((false, true), _) => Some(Unbuilt::Source),
+        (_, (false, true)) => Some(Unbuilt::Destination),
+        _ => None,
+    }
+}
+
+fn note_unbuilt_copy(why: Unbuilt, source: u64, destination: u64, mode: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE) {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if count <= 64 || count.is_power_of_two() {
+        crate::diagnostics::log(&format!(
+            "AS copy mode {} of {source:#x} to {destination:#x} not run (#{count}): {}",
+            mode.0,
+            match why {
+                Unbuilt::Source => "the source in title memory has no storage",
+                Unbuilt::Destination => "no storage for the destination in title memory",
+            }
+        ));
+    }
+}
+
 fn record(
     state: &mut Recording,
     host: &ID3D12GraphicsCommandList4,
@@ -231,6 +272,17 @@ fn record(
             let destination_as = resolve(destination, "destination")?;
             if source == destination {
                 return Err(E_INVALIDARG.into());
+            }
+            let title = |address| unsafe { blas::published_when_recorded(owner, address) };
+            if let Some(why) = unbuilt(
+                (source_as.is_some(), title(source)),
+                (destination_as.is_some(), title(destination)),
+            ) {
+                note_unbuilt_copy(why, source, destination, mode);
+                // What the destination held is written over on the console. A
+                // scene submitted after this list finds no structure there.
+                let released = unsafe { blas::withdraw(owner, destination) };
+                return release(state, released.into_iter().collect());
             }
             let (src, dst, capacity) = if let Some(backing) = source_as {
                 let (dst, va, released) = unsafe { blas::copy_dest(owner, destination, &backing) }?;
@@ -374,6 +426,30 @@ pub(super) fn validate_size_output(
     Ok(())
 }
 
+/// Consecutive sizes a query writes.
+#[derive(Debug, PartialEq)]
+enum Sizes {
+    /// The host's, for structures it has,
+    Host(Vec<u64>),
+    /// ... and zeroes, for structures that were never built.
+    Zero(u32),
+}
+
+/// Split a query at the structures there is nothing to ask about (`None`).
+/// Each part comes with its first place in the output.
+fn runs(sources: &[Option<u64>]) -> Vec<(usize, Sizes)> {
+    let mut first = 0;
+    sources
+        .chunk_by(|a, b| a.is_some() == b.is_some())
+        .map(|run| {
+            let at = first;
+            first += run.len();
+            let natives: Vec<u64> = run.iter().flatten().copied().collect();
+            (at, if natives.is_empty() { Sizes::Zero(run.len() as u32) } else { Sizes::Host(natives) })
+        })
+        .collect()
+}
+
 // FD3D12RayTracingCompactionRequestHandler::Update passes a destination,
 // count and array of BLAS GPU addresses to Xbox list slot 118 (RVA 0x57a95d5).
 pub(super) unsafe extern "system" fn postbuild(
@@ -405,7 +481,7 @@ pub(super) unsafe extern "system" fn postbuild(
         {
             return Err(E_INVALIDARG.into());
         }
-        let mut patched = Vec::new();
+        let mut patched: Vec<Option<u64>> = Vec::new();
         patched
             .try_reserve_exact(sources.len())
             .map_err(|_| E_OUTOFMEMORY)?;
@@ -417,10 +493,15 @@ pub(super) unsafe extern "system" fn postbuild(
             let native = if let Some(target) = unsafe { blas::resolve(owner, guest) }? {
                 retain(&state, &[&target])?;
                 unsafe { target.GetGPUVirtualAddress() }
+            } else if unsafe { blas::published_when_recorded(owner, guest) } {
+                // Title memory without storage: there is no structure to ask
+                // the host about, as in `unbuilt`.
+                patched.push(None);
+                continue;
             } else {
                 guest
             };
-            patched.push(native);
+            patched.push(Some(native));
             state
                 .scene_commands
                 .push(SceneCommand::Source { guest, native });
@@ -434,20 +515,44 @@ pub(super) unsafe extern "system" fn postbuild(
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
         )?;
         state.record_write(desc.DestBuffer, u64::from(count).saturating_mul(8));
-        let label = crate::diagnostics::gpu_trace::enabled().then(|| {
-            std::sync::Arc::<str>::from(format!(
-                "count={count} dst={:#x} first_src={:#x}",
-                output.DestBuffer,
-                patched.first().copied().unwrap_or(0)
-            ))
-        });
-        crate::diagnostics::gpu_trace::around(
-            &host,
-            host.as_raw().addr(),
-            "postbuild_as",
-            label.as_ref(),
-            || unsafe { host.EmitRaytracingAccelerationStructurePostbuildInfo(&output, &patched) },
-        );
+        let buffer = output.DestBuffer;
+        for (first, run) in runs(&patched) {
+            output.DestBuffer = buffer + first as u64 * 8;
+            match run {
+                Sizes::Host(natives) => {
+                    let label = crate::diagnostics::gpu_trace::enabled().then(|| {
+                        std::sync::Arc::<str>::from(format!(
+                            "count={} dst={:#x} first_src={:#x}",
+                            natives.len(),
+                            output.DestBuffer,
+                            natives[0]
+                        ))
+                    });
+                    crate::diagnostics::gpu_trace::around(
+                        &host,
+                        host.as_raw().addr(),
+                        "postbuild_as",
+                        label.as_ref(),
+                        || unsafe { host.EmitRaytracingAccelerationStructurePostbuildInfo(&output, &natives) },
+                    );
+                }
+                Sizes::Zero(count) => {
+                    let zero: Vec<_> = (0..u64::from(count) * 2)
+                        .map(|word| D3D12_WRITEBUFFERIMMEDIATE_PARAMETER { Dest: output.DestBuffer + word * 4, Value: 0 })
+                        .collect();
+                    // The title's barrier after a query is for an unordered
+                    // access write; this one is a copy.
+                    let after = D3D12_RESOURCE_BARRIER {
+                        Type: D3D12_RESOURCE_BARRIER_TYPE_ALIASING,
+                        ..Default::default()
+                    };
+                    unsafe {
+                        host.WriteBufferImmediate(zero.len() as u32, zero.as_ptr(), None);
+                        host.ResourceBarrier(&[after]);
+                    }
+                }
+            }
+        }
         Ok(())
     })();
     if let Err(error) = result {
@@ -462,3 +567,6 @@ pub(super) unsafe extern "system" fn postbuild(
 #[cfg(test)]
 #[path = "../tests/commands/replaced_source.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "../tests/commands/unbuilt_copy.rs"]
+mod unbuilt_copy_tests;
