@@ -496,7 +496,15 @@ pub(in super::super) fn classify_range(address: u64, bytes: u64) -> Option<[u64;
     (unsafe { classify(address, bytes, &mut kinds) } != 0).then_some(kinds)
 }
 
-fn write_host_slice(host_addr: u64, slice: &[u8]) -> Result<()> {
+#[cfg(test)]
+thread_local! {
+    /// How often the calling test's thread took the operating system's write.
+    pub(in super::super) static NATIVE_WRITES: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+pub(in super::super) fn write_host_slice(host_addr: u64, slice: &[u8]) -> Result<()> {
+    #[cfg(test)]
+    NATIVE_WRITES.set(NATIVE_WRITES.get() + 1);
     let mut written = 0usize;
     unsafe {
         WriteProcessMemory(

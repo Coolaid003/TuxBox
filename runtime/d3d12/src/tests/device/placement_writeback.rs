@@ -205,7 +205,7 @@ fn a_finished_readback_lends_its_buffer_and_list_to_the_next() {
     let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
     let mut buffers = Vec::new();
     for tick in 1..=3 {
-        let readback = Readback::record(&device, D3D12_COMMAND_LIST_TYPE_DIRECT, &[texture.clone()], &spares).unwrap();
+        let readback = Readback::record_with(&device, D3D12_COMMAND_LIST_TYPE_DIRECT, &[texture.clone()], &spares, false).unwrap();
         buffers.push(readback.parts.buffer.as_raw().addr());
         unsafe {
             queue.ExecuteCommandLists(&[Some(readback.list.clone())]);
@@ -216,5 +216,8 @@ fn a_finished_readback_lends_its_buffer_and_list_to_the_next() {
         readback.recycle();
     }
     assert_eq!(buffers, [buffers[0]; 3], "each readback after the first takes the finished one's buffer");
-    assert_eq!(spares.sizes().len(), 1);
+    assert_eq!(spares.parts.sizes().len(), 1);
 }
+
+#[path = "placement/publication_compare.rs"]
+mod compare;

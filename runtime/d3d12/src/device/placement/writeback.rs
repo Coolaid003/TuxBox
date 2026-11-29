@@ -1,7 +1,10 @@
 //! Publish the GPU's texels to the original Xbox pages before the guest fence.
-use super::{Digest, Texture, committed, lock};
+use super::digest::Hasher;
+use super::{Contents, Digest, Mip, Texture, committed, lock};
+use crate::device::heap::backing::{self, GuestRuns};
+use crate::submit_profile::{Step, Tally};
 use core::{mem::ManuallyDrop, ops::Range};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use windows::Win32::Foundation::{
     E_ACCESSDENIED, E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, HANDLE, NTSTATUS,
 };
@@ -27,56 +30,109 @@ unsafe extern "system" {
 pub(super) struct Parts {
     allocator: ID3D12CommandAllocator,
     list: ID3D12GraphicsCommandList,
-    buffer: ID3D12Resource,
+    buffer: Arc<ID3D12Resource>,
 }
 
-pub(super) type Spares = super::spares::Spares<Parts>;
+/// One queue's reusable readback parts.
+#[derive(Default)]
+pub(super) struct Spares {
+    /// Whole parts, when each publication has a buffer of its own.
+    parts: super::spares::Spares<Parts>,
+    /// Recordings without a buffer, when publications share them.
+    lists: super::spares::Spares<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)>,
+    live: super::spares::Live<ID3D12Resource>,
+}
+
+/// A recording has no size of its own.
+const LIST: u64 = 1;
+
+/// `TUXBOX_READBACK_SHARE=0` gives each publication in flight its own buffer.
+fn share_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| super::residency::parse(std::env::var("TUXBOX_READBACK_SHARE").ok().as_deref()))
+}
 
 pub(super) struct Readback {
     pub(super) list: ID3D12CommandList,
     parts: Parts,
     capacity: u64,
     spares: Arc<Spares>,
+    share: bool,
     size: usize,
     // One footprint offset per mip (including array slices) in the readback buffer.
     textures: Vec<(Arc<Texture>, Vec<u64>)>,
 }
 
 impl Parts {
-    fn new(device: &ID3D12Device, kind: D3D12_COMMAND_LIST_TYPE, size: u64) -> Result<Self> {
-        let desc = D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-            Width: size,
-            Height: 1,
-            DepthOrArraySize: 1,
-            MipLevels: 1,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-            ..Default::default()
-        };
-        let buffer = committed(
-            device,
-            crate::device::charges::Category::TextureReadback,
-            D3D12_HEAP_TYPE_READBACK,
-            &desc,
-            D3D12_RESOURCE_STATE_COPY_DEST,
-            None,
-        )?;
-        // SAFETY: the new allocator and command list belong to this device.
-        let allocator = unsafe { device.CreateCommandAllocator(kind)? };
-        let list = unsafe { device.CreateCommandList(0, kind, &allocator, None)? };
-        Ok(Self { allocator, list, buffer })
+    /// Recordable parts over a spare or shared buffer, or over a new one,
+    /// with the buffer's size and whether it is new.
+    fn get(
+        device: &ID3D12Device, kind: D3D12_COMMAND_LIST_TYPE, size: u64, spares: &Spares, share: bool,
+    ) -> Result<(Self, u64, bool)> {
+        let now = std::time::Instant::now();
+        if share {
+            let (allocator, list) = match spares.lists.take(LIST, now).and_then(|(parts, _)| reopen(parts)) {
+                Some(parts) => parts,
+                None => recording(device, kind)?,
+            };
+            if let Some((buffer, capacity)) = spares.live.share(size, now) {
+                return Ok((Self { allocator, list, buffer }, capacity, false));
+            }
+            let buffer = Arc::new(readback_buffer(device, size)?);
+            spares.live.add(&buffer, size, now);
+            return Ok((Self { allocator, list, buffer }, size, true));
+        }
+        if let Some((Parts { allocator, list, buffer }, capacity)) = spares.parts.take(size, now)
+            && let Some((allocator, list)) = reopen((allocator, list))
+        {
+            return Ok((Self { allocator, list, buffer }, capacity, false));
+        }
+        let buffer = Arc::new(readback_buffer(device, size)?);
+        let (allocator, list) = recording(device, kind)?;
+        Ok((Self { allocator, list, buffer }, size, true))
     }
+}
 
-    /// Reopen a spare for recording. Its last copy has completed on the GPU.
-    fn reopen(self) -> Option<Self> {
-        unsafe { self.allocator.Reset() }.ok()?;
-        unsafe { self.list.Reset(&self.allocator, None) }.ok()?;
-        Some(self)
-    }
+fn readback_buffer(device: &ID3D12Device, size: u64) -> Result<ID3D12Resource> {
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: size,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        ..Default::default()
+    };
+    committed(
+        device,
+        crate::device::charges::Category::TextureReadback,
+        D3D12_HEAP_TYPE_READBACK,
+        &desc,
+        D3D12_RESOURCE_STATE_COPY_DEST,
+        None,
+    )
+}
+
+fn recording(
+    device: &ID3D12Device, kind: D3D12_COMMAND_LIST_TYPE,
+) -> Result<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)> {
+    // SAFETY: the new allocator and command list belong to this device.
+    let allocator = unsafe { device.CreateCommandAllocator(kind)? };
+    let list = unsafe { device.CreateCommandList(0, kind, &allocator, None)? };
+    Ok((allocator, list))
+}
+
+/// Reopen a spare for recording. Its last copy has completed on the GPU.
+fn reopen(
+    (allocator, list): (ID3D12CommandAllocator, ID3D12GraphicsCommandList),
+) -> Option<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)> {
+    unsafe { allocator.Reset() }.ok()?;
+    unsafe { list.Reset(&allocator, None) }.ok()?;
+    Some((allocator, list))
 }
 
 impl Readback {
@@ -85,6 +141,19 @@ impl Readback {
         kind: D3D12_COMMAND_LIST_TYPE,
         writers: &[Arc<Texture>],
         spares: &Arc<Spares>,
+    ) -> Result<Self> {
+        Self::record_with(device, kind, writers, spares, share_enabled())
+    }
+
+    /// With `share`, the buffer may still be in use by an earlier readback
+    /// of the same queue. The caller has the queue wait for that one's
+    /// publication before it executes this list.
+    fn record_with(
+        device: &ID3D12Device,
+        kind: D3D12_COMMAND_LIST_TYPE,
+        writers: &[Arc<Texture>],
+        spares: &Arc<Spares>,
+        share: bool,
     ) -> Result<Self> {
         let mut total = 0u64;
         let mut textures = Vec::new();
@@ -104,14 +173,7 @@ impl Readback {
             .filter(|&n| n <= isize::MAX as usize)
             .ok_or(E_OUTOFMEMORY)?;
         let capacity = super::spares::rounded(total).ok_or(E_OUTOFMEMORY)?;
-        let spare = spares
-            .take(capacity, std::time::Instant::now())
-            .and_then(|(parts, capacity)| Some((parts.reopen()?, capacity)));
-        let created = spare.is_none();
-        let (parts, capacity) = match spare {
-            Some(spare) => spare,
-            None => (Parts::new(device, kind, capacity)?, capacity),
-        };
+        let (parts, capacity, created) = Parts::get(device, kind, capacity, spares, share)?;
         if super::readback_stats::enabled() {
             super::readback_stats::recorded(
                 kind,
@@ -139,7 +201,7 @@ impl Readback {
                     },
                 };
                 let mut dst = D3D12_TEXTURE_COPY_LOCATION {
-                    pResource: ManuallyDrop::new(Some(buffer.clone())),
+                    pResource: ManuallyDrop::new(Some(ID3D12Resource::clone(buffer))),
                     Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                     Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
                         PlacedFootprint: footprint,
@@ -162,6 +224,7 @@ impl Readback {
             parts,
             capacity,
             spares: spares.clone(),
+            share,
             size,
             textures,
         })
@@ -170,7 +233,14 @@ impl Readback {
     /// Keep the buffer and recording for the queue's next publication. The
     /// native fence covering this list has completed.
     pub(super) fn recycle(self) {
-        self.spares.put(self.parts, self.capacity, std::time::Instant::now());
+        let now = std::time::Instant::now();
+        if self.share {
+            let Parts { allocator, list, buffer } = self.parts;
+            self.spares.lists.put((allocator, list), LIST, now);
+            self.spares.live.done(buffer, now);
+        } else {
+            self.spares.parts.put(self.parts, self.capacity, now);
+        }
     }
 
     /// Bytes read back.
@@ -180,6 +250,15 @@ impl Readback {
 
     /// Called after the native fence covering every footprint has completed.
     pub(super) fn complete(&self) -> Result<()> {
+        let mut tally = Tally::new();
+        let result = self.publish(compare_enabled(), &mut tally);
+        tally.finish();
+        result
+    }
+
+    /// With `compare`, a mip is left alone when the GPU's texels and title
+    /// memory are both as its last publication left them.
+    fn publish(&self, compare: bool, tally: &mut Tally) -> Result<()> {
         let mut mapped = core::ptr::null_mut();
         let range = D3D12_RANGE {
             Begin: 0,
@@ -195,6 +274,12 @@ impl Readback {
         let stats = super::readback_stats::enabled();
         let result = self.textures.iter().try_for_each(|(texture, offsets)| {
             let mut state = lock(&texture.contents);
+            if state.published.is_empty() {
+                state.published.try_reserve_exact(texture.mips.len()).map_err(|_| E_OUTOFMEMORY)?;
+                state.published.resize(texture.mips.len(), None);
+            }
+            let mut title = TitleRuns::default();
+            let mut wrote = false;
             for (level, &offset) in offsets.iter().enumerate() {
                 let mip = &texture.mips[level];
                 let size = (mip.source.end - mip.source.start) as usize;
@@ -206,12 +291,34 @@ impl Readback {
                 // the guest can commit backing after creating the texture.
                 if region.0 - address >= size && !mapped_region(&region.1) {
                     state.previous[level] = None;
+                    wrote = true;
                     if stats {
                         let key = Arc::as_ptr(texture).addr();
                         super::readback_stats::published(key, size as u64, super::readback_stats::Outcome::Unmapped);
                     }
                     continue;
                 }
+                let linear = data
+                    .get(offset as usize..(offset + mip.bytes) as usize)
+                    .ok_or(E_INVALIDARG)?;
+                let texels = if compare {
+                    let begin = tally.begin();
+                    let texels = digest_rows(mip, linear).ok_or(E_INVALIDARG)?;
+                    let same = title.hold(texture, level, &state, texels, &mut guest)?;
+                    tally.add(begin, Step::Compare, 1, size as u64);
+                    if same {
+                        if stats {
+                            super::readback_stats::published(
+                                Arc::as_ptr(texture).addr(), size as u64, super::readback_stats::Outcome::Skipped);
+                        }
+                        continue;
+                    }
+                    Some(texels)
+                } else {
+                    None
+                };
+                wrote = true;
+                let begin = tally.begin();
                 tiled.clear();
                 tiled.try_reserve_exact(size).map_err(|_| E_OUTOFMEMORY)?;
                 tiled.resize(size, 0u8);
@@ -227,9 +334,6 @@ impl Readback {
                     valid.try_reserve_exact(words).map_err(|_| E_OUTOFMEMORY)?;
                     valid.resize(words, 0u64);
                 }
-                let linear = data
-                    .get(offset as usize..(offset + mip.bytes) as usize)
-                    .ok_or(E_INVALIDARG)?;
                 texture.layout_runs(level, |target, source| {
                     tiled
                         .get_mut(target.clone())
@@ -240,22 +344,103 @@ impl Readback {
                     }
                     Ok(())
                 })?;
+                tally.add(begin, Step::Retile, 1, size as u64);
                 let valid = (!dense).then(|| (&valid[..], element));
+                let begin = tally.begin();
                 let (baseline, outcome) =
                     publish_mip(address, &tiled, valid, &mut region, state.previous[level], &mut guest)?;
+                tally.add(begin, Step::Store, 1, size as u64);
                 state.previous[level] = baseline;
+                state.published[level] = texels.zip(baseline);
                 if stats {
                     super::readback_stats::published(Arc::as_ptr(texture).addr(), size as u64, outcome);
                 }
             }
             // These writes did not come from the title. The next use of any
             // texture over this memory checks it against the digest kept here.
-            texture.note_written();
+            if wrote {
+                texture.note_written();
+            }
             Ok(())
         });
         // SAFETY: no CPU writes were made to the GPU readback allocation.
         unsafe { self.parts.buffer.Unmap(0, Some(&D3D12_RANGE::default())) };
         result
+    }
+}
+
+/// `TUXBOX_PUBLICATION_COMPARE=0` re-tiles and publishes every mip read back.
+fn compare_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| super::residency::parse(std::env::var("TUXBOX_PUBLICATION_COMPARE").ok().as_deref()))
+}
+
+/// The digest of the texels in a mip's rows. The padding between rows is not
+/// written by the copy and keeps what the buffer last held.
+fn digest_rows(mip: &Mip, linear: &[u8]) -> Option<Digest> {
+    let row = mip.elements as usize * mip.element_bytes as usize;
+    let pitch = mip.footprint.Footprint.RowPitch as usize;
+    let rows = mip.rows as usize * mip.footprint.Footprint.Depth as usize;
+    if row == pitch {
+        return Some(Digest::of(linear.get(..row * rows)?));
+    }
+    let mut hasher = Hasher::new();
+    for y in 0..rows {
+        hasher.update(linear.get(y * pitch..y * pitch + row)?);
+    }
+    Some(hasher.finish())
+}
+
+/// The title memory of one texture, resolved when the first mip needs it.
+#[derive(Default)]
+struct TitleRuns(Option<std::result::Result<Option<GuestRuns>, ()>>);
+
+impl TitleRuns {
+    /// Whether the mip reads back `texels` as at its last publication and
+    /// title memory still holds what that publication left there.
+    ///
+    /// The baseline of a publication is the digest of a whole mip that holds
+    /// these texels, so title memory with that digest holds them too, and
+    /// publishing them again would store the bytes that are already there. An
+    /// upload that has since replaced the baseline, a title store, or another
+    /// texture's publication makes one of the comparisons fail.
+    fn hold(
+        &mut self, texture: &Texture, level: usize, state: &Contents, texels: Digest, guest: &mut Vec<u8>,
+    ) -> Result<bool> {
+        let Some((published, baseline)) = state.published[level] else { return Ok(false) };
+        if published != texels || state.previous[level] != Some(baseline) {
+            return Ok(false);
+        }
+        let mip = &texture.mips[level];
+        let size = (mip.source.end - mip.source.start) as usize;
+        let address = texture.address + mip.source.start;
+        let runs = self.0.get_or_insert_with(|| {
+            if !super::guarded_copy::available() {
+                return Ok(None);
+            }
+            let start = texture.mips.iter().map(|mip| mip.source.start).min().unwrap_or(0);
+            let end = texture.mips.iter().map(|mip| mip.source.end).max().unwrap_or(0);
+            backing::guest_runs_mapped(texture.address + start, (end - start) as usize).map_err(|_| ())
+        });
+        Ok(match runs {
+            Ok(Some(runs)) => {
+                runs.mapped(address, size) && super::guest_read::digest_runs(runs, address, size) == Some(baseline)
+            }
+            Ok(None) => snapshot(address, size, guest)? && Digest::of(guest) == baseline,
+            Err(()) => false,
+        })
+    }
+}
+
+/// Replace the elements of `guest` that are `valid` by those of `tiled`.
+fn overlay(guest: &mut [u8], tiled: &[u8], valid: &[u64], element: usize) {
+    let elements = tiled.len().div_ceil(element);
+    let mut first = next_bit(valid, 0, elements, true);
+    while first < elements {
+        let end = next_bit(valid, first, elements, false);
+        let range = first * element..(end * element).min(tiled.len());
+        guest[range.clone()].copy_from_slice(&tiled[range]);
+        first = next_bit(valid, end, elements, true);
     }
 }
 
@@ -289,14 +474,21 @@ fn publish_mip(
     }
     // Coalesce adjacent texels in physical address order. Never write row
     // padding, partial-tile holes or neighbouring mips.
+    let mut xmem = XmemPages::of(address, size);
+    let mut write = |range: Range<usize>| {
+        if xmem.as_mut().is_some_and(|pages| pages.write(address, tiled, range.clone())) {
+            return Ok(());
+        }
+        write_mapped(address, tiled, range, region)
+    };
     match valid {
-        None => write_mapped(address, tiled, 0..size, region)?,
+        None => write(0..size)?,
         Some((valid, element)) => {
             let elements = size.div_ceil(element);
             let mut first = next_bit(valid, 0, elements, true);
             while first < elements {
                 let end = next_bit(valid, first, elements, false);
-                write_mapped(address, tiled, first * element..end * element, region)?;
+                write(first * element..end * element)?;
                 first = next_bit(valid, end, elements, true);
             }
         }
@@ -304,10 +496,14 @@ fn publish_mip(
     // upload::refresh compares the entire physical mip. A whole mip now holds
     // the GPU's bytes, and a CPU write landing after this publication is the
     // title's, to be uploaded. A mip with holes takes its padding from guest
-    // memory.
-    let baseline = match whole {
-        Some(digest) => Some(digest),
-        None => snapshot(address as u64, size, guest)?.then(|| Digest::of(guest)),
+    // memory, and no more: a title write over the GPU's elements is not part
+    // of what was published.
+    let baseline = match valid {
+        None => whole,
+        Some((valid, element)) => snapshot(address as u64, size, guest)?.then(|| {
+            overlay(guest, tiled, valid, element);
+            Digest::of(guest)
+        }),
     };
     let outcome = if baseline.is_some() && baseline == previous { Outcome::Rewritten } else { Outcome::Changed };
     Ok((baseline, outcome))
@@ -381,6 +577,70 @@ fn stores_directly(info: &MEMORY_BASIC_INFORMATION) -> bool {
         && info.Protect == PAGE_READWRITE
         && super::guarded_copy::available()
         && !watched(info.BaseAddress)
+}
+
+/// `TUXBOX_PUBLICATION_STORE=0` keeps the native write for XMem's pages.
+fn store_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| super::residency::parse(std::env::var("TUXBOX_PUBLICATION_STORE").ok().as_deref()))
+}
+
+/// One mip's pages where XMem holds their bytes, resolved once for all of its
+/// runs. `None` when they are not all XMem's and mapped.
+///
+/// The native write is a request to Wine's server for every run, even in this
+/// process. A store needs none. The watch XMem keeps on its own private memory
+/// is not for the title to read, and the publication is already noted as a
+/// write (`Texture::note_written`), so a store it records as well costs a check
+/// at most. A page committed in a reservation of the title's own can carry the
+/// title's watch, which keeps the native write as in `stores_directly`, and so
+/// do pages that are not plain read-write data.
+struct XmemPages {
+    runs: GuestRuns,
+    /// The last host region queried.
+    host: Region,
+}
+
+impl XmemPages {
+    fn of(address: usize, size: usize) -> Option<Self> {
+        if size == 0 || !store_enabled() || !super::guarded_copy::available() {
+            return None;
+        }
+        let runs = backing::guest_runs(address as u64, size).ok()??;
+        Some(Self { runs, host: (0, MEMORY_BASIC_INFORMATION::default(), false) })
+    }
+
+    /// False when a piece could not be written; the caller then writes the
+    /// whole range as it did before.
+    fn write(&mut self, address: usize, bytes: &[u8], range: Range<usize>) -> bool {
+        let (runs, host) = (&self.runs, &mut self.host);
+        let visited = runs.visit((address + range.start) as u64, range.len(), |at, offset, length| {
+            let (mut at, mut piece) = (at as usize, &bytes[range.start + offset..][..length]);
+            while !piece.is_empty() {
+                let queried = &host.1;
+                if at >= host.0 || at < queried.BaseAddress.addr() {
+                    *host = query_region(at)?;
+                }
+                let (now, rest) = piece.split_at((host.0 - at).min(piece.len()));
+                let plain = host.2 || xmem_watched(&host.1);
+                // SAFETY: the run stays mapped while `runs` holds it, and a
+                // fault on a page the title protected meanwhile is reported.
+                if !(plain && unsafe { super::guarded_copy::copy(at as *mut u8, now) }) {
+                    backing::write_host_slice(at as u64, now)?;
+                }
+                (at, piece) = (at + now.len(), rest);
+            }
+            Ok::<_, windows::core::Error>(())
+        });
+        matches!(visited, Some(Ok(())))
+    }
+}
+
+/// Whether a watched region of plain data pages is memory XMem allocated, not a
+/// page it committed in a reservation of the title's. Titles reserve with no
+/// access, XMem with the protection it commits.
+fn xmem_watched(info: &MEMORY_BASIC_INFORMATION) -> bool {
+    info.State == MEM_COMMIT && info.Protect == PAGE_READWRITE && info.AllocationProtect != PAGE_NOACCESS
 }
 
 /// Whether the region records CPU writes for GetWriteWatch. The query fails on
