@@ -10,6 +10,8 @@ The launcher shows compilation progress and reuses the cache on later runs. Afte
 
 On Linux, each prefix keeps its GPU caches in its `shadercache` folder: vkd3d-proton's pipeline cache and, on NVIDIA, the driver cache. TuxBox asks the NVIDIA driver not to trim its cache, with a 4 GiB limit. A larger cache file stopped being indexed, so every launch compiled the same pipelines again. A launch reports a cache file that has outgrown its index and leaves the file in place. [Environment variables](ENVIRONMENT.md) lists these and the other settings.
 
+A compute program whose optimised compile takes over a minute, which a busy machine causes too, is compiled without optimisation instead. That form runs, but it can take vkd3d-proton and the driver minutes to turn into a pipeline. After preparing the recorded shaders, `--prepare-only` gives each such program a longer optimised compile and replaces the unoptimised one, including those from earlier versions. The progress line shows how many there are and the time left. An interrupted preparation continues with the rest next time. A program that is still too slow is tried again only with a higher limit. [Limits](ENVIRONMENT.md#behaviour)
+
 ## Project Scarlett graphics trials
 
 On Linux, put `--graphics-menu` before the game path to choose the packaged settings or experimental Series S mode. Use `--graphics-profile series-s` to select it from a script. Series S mode uses Bubblewrap and a temporary copy of the Wine prefix. The copy is discarded at exit.

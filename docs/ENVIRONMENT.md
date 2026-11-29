@@ -48,6 +48,8 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_RUNTIME_SHADERS` | on | `0` stops translating shaders during play |
 | `TUXBOX_RUNTIME_SHADER_JOBS` | half the CPU cores, at least 2 where there are two, at most 32 | Compiler jobs during play, 1 to 32 |
 | `TUXBOX_SHADER_PREP_JOBS` | one per CPU core, at most 32 | Compiler jobs for ProjectScarlett preparation |
+| `TUXBOX_OPTIMISE_SECONDS` | `600` | Seconds `--prepare-only` gives each compute program that was compiled without optimisation; `0` leaves them as they are |
+| `TUXBOX_OPTIMISE_TOTAL_SECONDS` | `1800` | Seconds after which it starts no more of them; the rest wait for the next preparation |
 | `TUXBOX_SHADER_PREP` | `chase` | Frosty preparation: `0`, `1`, `menu` or `chase` |
 | `TUXBOX_SHADER_PREP_UI` | on for ProjectScarlett | `1` shows a desktop progress window |
 | `TUXBOX_SCARLETT_SEED_PACK` | off | `1` prepares every shader in `shaders.rpf` |
