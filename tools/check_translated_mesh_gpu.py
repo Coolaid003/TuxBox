@@ -22,7 +22,7 @@ from tools.frosty_gpu_guest import run_gpu_guest
 SRC = ROOT / "tools/reference/mesh"
 COUNTS = (3, 67, 128, 0, 129)
 CASES = tuple(f"{name}-{count}" for count in COUNTS for name in ("plain", "swizzle")) + ("bad-index", "half-3", "half-67", "half-128",
-                                                                                         "loop-3", "loop-67", "loop-128")
+                                                                                         "loop-3", "loop-67", "loop-128", "lds-128")
 
 # The two 64-lane waves of a group run a loop over remaining lanes 1 and 9
 # times. Its exit votes over the wave, and on a 32-lane host that vote meets
@@ -46,7 +46,7 @@ v_add_f32 v21, s49, v21
 s_cmp_eq_u32 s20, 0"""
 
 
-def program(count, swizzle=False, bad_index=False, half=False, loop=False):
+def program(count, swizzle=False, bad_index=False, half=False, loop=False, lds=False):
     first = {67: 64, 128: 125}.get(count, 0)
     src = (SRC / "translated_shared_count.s").read_text()
     src = "\n".join(line for line in src.splitlines() if not line.startswith("//"))
@@ -74,6 +74,20 @@ def program(count, swizzle=False, bad_index=False, half=False, loop=False):
         src = src.replace("exp pos0 v21,v22,v23,v24 done", "exp pos0 v7,v22,v23,v24 done")
     if loop:
         src = src.replace("s_cmp_eq_u32 s20, 0", LOOP)
+    if lds:
+        # Lane 0 reads what lane 64 wrote. The two lanes are different waves of
+        # the 128-wide group, so a missing barrier leaves the triangle degenerate.
+        exchange = """v_xor_b32 v50, 64, v1
+v_lshlrev_b32 v51, 2, v50
+ds_write_b32 v51, v1
+s_waitcnt lgkmcnt(0)
+s_barrier
+v_lshlrev_b32 v51, 2, v1
+ds_read_b32 v60, v51
+s_waitcnt lgkmcnt(0)
+"""
+        src = src.replace("v_lshl_add_u32 v1, s1, 6, v0\n", "v_lshl_add_u32 v1, s1, 6, v0\n" + exchange)
+        src = src.replace("v_cmp_eq_u32 vcc, 0, v1", "v_cmp_eq_u32 vcc, 64, v60")
     return src + "\n"
 
 
@@ -94,8 +108,9 @@ def assemble(llvm, src):
     return words
 
 
-def shader(words):
+def shader(words, shared_bytes=0):
     info = bytearray(48)
+    struct.pack_into("<I", info, 0, shared_bytes)
     info[24], info[27] = 13, 2
     struct.pack_into("<HH", info, 12, 128, 128)
     struct.pack_into("<3I", info, 36, 128, 1, 1)
@@ -129,8 +144,10 @@ def main():
             bad = case == "bad-index"
             count = 3 if bad else int(case.split("-")[1])
             source = trial / (case + ".dxbc")
+            lds = case.startswith("lds")
             source.write_bytes(shader(assemble(a.llvm_mc, program(count, case.startswith("swizzle"), bad, case.startswith("half"),
-                                                                  case.startswith("loop")))))
+                                                                  case.startswith("loop"), lds)),
+                                      512 if lds else 0))
             hlsl = trial / (case + ".hlsl")
             profile = trial / (case + ".profile")
             dxil = trial / (case + ".cso")
