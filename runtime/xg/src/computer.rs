@@ -81,7 +81,11 @@ fn color_4k(desc: &Desc) -> Result<Plane, i32> {
     let mut tiled = *desc;
     tiled.layout = 261;
     tiled.flags &= !0x0030_0004;
-    Plane::compute(&tiled)
+    let mut plane = Plane::compute(&tiled)?;
+    if desc.flags & 0x4 != 0 {
+        plane.select_uav_x();
+    }
+    Ok(plane)
 }
 
 pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) -> i32 {

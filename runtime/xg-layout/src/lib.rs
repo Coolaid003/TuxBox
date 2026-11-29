@@ -374,6 +374,15 @@ impl Plane {
         Ok(plane)
     }
 
+    /// Mark a 4 KiB plane as the UAV X variant: every active level reports
+    /// swizzle 21 and its tile index rotates the bank bits.
+    pub fn select_uav_x(&mut self) {
+        let levels = self.mip_count() as usize;
+        for mip in &mut self.mips[..levels] {
+            mip.swizzle = 21;
+        }
+    }
+
     /// Set the bank mask and bank stride for the version-4 Scarlett profile.
     /// The layout ABI exposes both fields and address queries use them to
     /// select the matching XOR equation. A 64 KiB mip tail stores its own

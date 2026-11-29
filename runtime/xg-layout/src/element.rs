@@ -241,7 +241,25 @@ impl Plane {
                 16 => (16, 16, &[6, 7, 9, 11], &[4, 5, 8, 10]),
                 _ => return None,
             };
-        let tile = (y / tile_height) * (mip.pitch_elements / tile_width) + x / tile_width;
-        Some(origin + u64::from(tile * 4096 + scatter(x, x_bits) + scatter(y, y_bits)))
+        let tile_x = x / tile_width;
+        let tile_y = y / tile_height;
+        let tile = tile_y * (mip.pitch_elements / tile_width) + tile_x;
+        let mut inner = scatter(x, x_bits) + scatter(y, y_bits);
+        if mip.swizzle == 21 {
+            // The UAV X variant folds the tile coordinates and the array slice
+            // into the bank bits.
+            inner ^= uav_bank(tile_x, tile_y) ^ uav_slice_bank(slice);
+        }
+        Some(origin + u64::from(tile * 4096 + inner))
     }
+}
+
+/// Bank bits the 4 KiB UAV X variant rotates the tile coordinates into.
+fn uav_bank(tile_x: u32, tile_y: u32) -> u32 {
+    ((tile_x & 1) << 10) | ((tile_x & 2) << 7) | ((tile_y & 1) << 11) | ((tile_y & 2) << 8)
+}
+
+/// Bank bits the 4 KiB UAV X variant rotates the array slice into.
+fn uav_slice_bank(slice: u32) -> u32 {
+    ((slice & 2) << 10) | ((slice & 4) << 8)
 }

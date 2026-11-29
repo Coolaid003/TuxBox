@@ -239,6 +239,54 @@ fn uav_only_shape_the_64k_profiles_cannot_hold_keeps_4k() {
 }
 
 #[test]
+fn uav_4k_layout_uses_the_x_variant() {
+    // Measured from the supplied 26100 library. A 4 KiB UAV plane reports
+    // swizzle 21 on every active level, and its linear tile index rotates bank
+    // bits 10, 8, 11 and 9. The shape is 4 x 4 tiles, so the sampled tiles are
+    // 1, 2, 4 and 5.
+    let desc = Desc {
+        dimension: 3,
+        alignment: 0,
+        width: 128,
+        height: 128,
+        slices: 1,
+        mips: 1,
+        format: 28,
+        samples: 1,
+        quality: 0,
+        layout: 0,
+        flags: 0x4,
+    };
+    let mut object = std::ptr::null_mut();
+    assert_eq!(unsafe { crate::computer::create_inner(&desc, &mut object) }, S_OK);
+    let mut layout: Layout = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { crate::get_layout(&*object, &mut layout) }, S_OK);
+    assert_eq!(layout.planes[0].image_extent().2, 21);
+    for (x, y, expected) in [
+        (0u64, 0u32, 0u64),
+        (32, 0, 5120),
+        (64, 0, 8448),
+        (0, 32, 18432),
+        (32, 32, 23552),
+    ] {
+        let address =
+            unsafe { crate::addressing::element_offset(&*object, 0, 0, x, y, 0, 0, std::ptr::null_mut()) };
+        assert_eq!(address, expected, "address at ({x}, {y})");
+    }
+    assert_eq!(unsafe { crate::release(object) }, 0);
+
+    // Three array slices: slice 2 rotates bank bit 11, so its base address adds
+    // 0x800 on top of the slice stride.
+    let desc = Desc { slices: 3, ..desc };
+    let mut object = std::ptr::null_mut();
+    assert_eq!(unsafe { crate::computer::create_inner(&desc, &mut object) }, S_OK);
+    let address =
+        unsafe { crate::addressing::element_offset(&*object, 0, 0, 0, 0, 2, 0, std::ptr::null_mut()) };
+    assert_eq!(address, 2 * 65536 + 0x800);
+    assert_eq!(unsafe { crate::release(object) }, 0);
+}
+
+#[test]
 fn depth_swizzle_is_24_for_every_stencil_flag() {
     // The 26100 library returns 24 for every depth format and flag
     // combination the guests exercise, including the stencil formats.
