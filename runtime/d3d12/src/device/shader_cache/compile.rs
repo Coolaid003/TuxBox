@@ -1,12 +1,12 @@
 //! Submit unprofiled console shaders to the running launcher's compiler.
 use super::{Stage, read_portable_file, source_digest};
 use crate::progress::{self, Shader};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, RwLock};
 
 mod request_locks;
 use request_locks::RequestLocks;
@@ -112,6 +112,153 @@ pub(super) fn refusal_reason(key: &str) -> Option<String> {
     fs::read_to_string(cache.join(format!("{key}.reason"))).ok()
 }
 
+const MAX_RUNTIME_SHADERS: usize = 16_384;
+const MAX_RUNTIME_BYTES: usize = 512 * 1024 * 1024;
+const MAX_RUNTIME_ENTRY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_REFUSALS: usize = 32_768;
+
+enum RuntimeHit {
+    Translation(Arc<Vec<u8>>),
+    Refused,
+}
+
+struct RuntimeCache {
+    translations: HashMap<Stage, HashMap<Arc<str>, Arc<Vec<u8>>>>,
+    insertion_order: VecDeque<(Stage, Arc<str>)>,
+    total_bytes: usize,
+    refusals: HashSet<Arc<str>>,
+    refusal_order: VecDeque<Arc<str>>,
+    max_shaders: usize,
+    max_bytes: usize,
+    max_entry_bytes: usize,
+    max_refusals: usize,
+}
+
+impl Default for RuntimeCache {
+    fn default() -> Self {
+        Self::with_limits(
+            MAX_RUNTIME_SHADERS,
+            MAX_RUNTIME_BYTES,
+            MAX_RUNTIME_ENTRY_BYTES,
+            MAX_REFUSALS,
+        )
+    }
+}
+
+impl RuntimeCache {
+    fn with_limits(
+        max_shaders: usize,
+        max_bytes: usize,
+        max_entry_bytes: usize,
+        max_refusals: usize,
+    ) -> Self {
+        Self {
+            translations: HashMap::new(),
+            insertion_order: VecDeque::new(),
+            total_bytes: 0,
+            refusals: HashSet::new(),
+            refusal_order: VecDeque::new(),
+            max_shaders,
+            max_bytes,
+            max_entry_bytes,
+            max_refusals,
+        }
+    }
+
+    fn lookup(&self, stage: Stage, key: &str) -> Option<RuntimeHit> {
+        if let Some(bytes) = self.translations.get(&stage).and_then(|entries| entries.get(key)) {
+            return Some(RuntimeHit::Translation(Arc::clone(bytes)));
+        }
+        self.refusals.contains(key).then_some(RuntimeHit::Refused)
+    }
+
+    fn remember_translation(&mut self, stage: Stage, key: &str, bytes: Vec<u8>) {
+        let capacity = bytes.capacity();
+        if capacity > self.max_entry_bytes || self.max_shaders == 0 || capacity > self.max_bytes {
+            return;
+        }
+        if self
+            .translations
+            .get(&stage)
+            .is_some_and(|entries| entries.contains_key(key))
+        {
+            return;
+        }
+        while self.insertion_order.len() >= self.max_shaders
+            || self.total_bytes + capacity > self.max_bytes
+        {
+            let Some((old_stage, oldest)) = self.insertion_order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self
+                .translations
+                .get_mut(&old_stage)
+                .and_then(|entries| entries.remove(&oldest))
+            {
+                self.total_bytes -= removed.capacity();
+            }
+        }
+        self.total_bytes += capacity;
+        let key: Arc<str> = Arc::from(key);
+        self.insertion_order.push_back((stage, Arc::clone(&key)));
+        self.translations
+            .entry(stage)
+            .or_default()
+            .insert(key, Arc::new(bytes));
+    }
+
+    fn remember_refusal(&mut self, key: &str) {
+        if self.max_refusals == 0 || self.refusals.contains(key) {
+            return;
+        }
+        if self.refusals.len() >= self.max_refusals
+            && let Some(oldest) = self.refusal_order.pop_front()
+        {
+            self.refusals.remove(&oldest);
+        }
+        let key = Arc::<str>::from(key);
+        self.refusal_order.push_back(Arc::clone(&key));
+        self.refusals.insert(key);
+    }
+}
+
+fn runtime_cache() -> &'static RwLock<RuntimeCache> {
+    static CACHE: OnceLock<RwLock<RuntimeCache>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(RuntimeCache::default()))
+}
+
+fn runtime_lookup(stage: Stage, key: &str) -> Option<RuntimeHit> {
+    runtime_cache()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .lookup(stage, key)
+}
+
+fn remember_translation(stage: Stage, key: &str, bytes: Vec<u8>) {
+    runtime_cache()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .remember_translation(stage, key, bytes);
+}
+
+fn remember_refusal(key: &str) {
+    runtime_cache()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .remember_refusal(key);
+}
+
+fn publish_translation(pending: &Path, result: &Path, bytes: &[u8]) -> bool {
+    if fs::write(pending, bytes)
+        .and_then(|()| fs::rename(pending, result))
+        .is_ok()
+    {
+        return true;
+    }
+    let _ = fs::remove_file(pending);
+    false
+}
+
 fn cached_refusal(cache: &Path, key: &str) -> bool {
     if !CACHED.of(cache).contains(&format!("{key}.unsupported")) {
         return false;
@@ -189,6 +336,17 @@ fn request(
     extension: &str,
     submit: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> Option<Vec<u8>> {
+    match runtime_lookup(stage, key) {
+        Some(RuntimeHit::Translation(bytes)) => {
+            progress::record(key, Shader::Cached);
+            return Some((*bytes).clone());
+        }
+        Some(RuntimeHit::Refused) => {
+            progress::record(key, Shader::Unsupported);
+            return None;
+        }
+        None => {}
+    }
     let dir = session()?;
     let name = format!("{key}.cso");
     let result = dir.join(&name);
@@ -197,6 +355,7 @@ fn request(
         if known { read_portable_file(&result, stage) } else { None }
     };
     if let Some(bytes) = reply() {
+        remember_translation(stage, key, bytes.clone());
         progress::record(key, Shader::Cached);
         return Some(bytes);
     }
@@ -208,7 +367,19 @@ fn request(
     static LOCKS: LazyLock<RequestLocks> = LazyLock::new(RequestLocks::default);
     let lock = LOCKS.for_key(key);
     let _guard = lock.lock().unwrap_or_else(|error| error.into_inner());
+    match runtime_lookup(stage, key) {
+        Some(RuntimeHit::Translation(bytes)) => {
+            progress::record(key, Shader::Cached);
+            return Some((*bytes).clone());
+        }
+        Some(RuntimeHit::Refused) => {
+            progress::record(key, Shader::Unsupported);
+            return None;
+        }
+        None => {}
+    }
     if let Some(bytes) = reply() {
+        remember_translation(stage, key, bytes.clone());
         progress::record(key, Shader::Cached);
         return Some(bytes);
     }
@@ -216,10 +387,15 @@ fn request(
     let pending = dir.join(format!("{key}.{}.tmp", std::process::id()));
     if let Some(cache) = compiler_cache(dir) {
         if let Some(bytes) = cached_translation(cache, key, stage) {
+            if publish_translation(&pending, &result, &bytes) {
+                REPLIES.of(dir).insert(name);
+            }
+            remember_translation(stage, key, bytes.clone());
             progress::record(key, Shader::Cached);
             return Some(bytes);
         }
         if cached_refusal(cache, key) {
+            remember_refusal(key);
             progress::record(key, Shader::Unsupported);
             return None;
         }
@@ -235,6 +411,7 @@ fn request(
         // and the existence check. Avoid compiling that request twice.
         if let Some(bytes) = read_portable_file(&result, stage) {
             REPLIES.of(dir).insert(name);
+            remember_translation(stage, key, bytes.clone());
             progress::record(key, Shader::Translated);
             return Some(bytes);
         }
@@ -261,6 +438,7 @@ fn request(
     match reply {
         Some(Some(bytes)) => {
             REPLIES.of(dir).insert(name);
+            remember_translation(stage, key, bytes.clone());
             progress::record(key, Shader::Translated);
             Some(bytes)
         }
@@ -269,6 +447,7 @@ fn request(
             if let Some(cache) = compiler_cache(dir) {
                 CACHED.of(cache).insert(format!("{key}.unsupported"));
             }
+            remember_refusal(key);
             progress::record(key, Shader::Unsupported);
             None
         }
