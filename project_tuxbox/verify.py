@@ -1523,6 +1523,9 @@ def verify(host, output, adapter, selected=None, samples=1):
               "host": platform.system(), "os_release": platform.release(), "cpu": cpu_model(),
               "machine": platform.machine(), "backend": host.backend,
               "provider": host.version, "binaries_sha256": builds, "checks": cases}
+    # The commit the binaries were built from, so attached results can be matched to a pull request.
+    from .check import source_state
+    report["source"] = source_state()
     if present_display:
         report["present_display"] = present_display
     if skipped:

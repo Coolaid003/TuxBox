@@ -14,6 +14,30 @@ import sys
 from time import monotonic
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def source_state(run=subprocess.run):
+    """The commit the checks ran on, and whether the tree had changes it doesn't contain."""
+    def git(*args):
+        result = run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+        return result.stdout if result.returncode == 0 else None
+    commit, status = git("rev-parse", "HEAD"), git("status", "--porcelain", "--untracked-files=no")
+    if commit is None or status is None:
+        return {"commit": None, "dirty": None}
+    return {"commit": commit.strip(), "dirty": bool(status.strip())}
+
+
+def evidence_line(state, adapter, results):
+    """One line for a pull request: what was tested, where, and the outcome."""
+    commit = (state.get("commit") or "an unknown commit")[:12]
+    tree = {False: ", no uncommitted changes", True: " with uncommitted changes"}.get(state.get("dirty"), "")
+    where = f"GPU {adapter}" if adapter else "no GPU checks"
+    passed = sum(result == "passed" for _, result, _ in results)
+    not_run = sum(result.startswith(("not run", "skipped")) for _, result, _ in results)
+    failed = len(results) - passed - not_run
+    return f"Evidence: TuxBox check of {commit}{tree}, {where}: {passed} passed, {failed} failed, {not_run} not run"
+
+
 def host_target():
     info = subprocess.check_output(["rustc", "-vV"], text=True)
     return next(line.removeprefix("host: ") for line in info.splitlines() if line.startswith("host: "))
@@ -205,4 +229,9 @@ def run_checks(*, gpu=True, host_options=(), baseline=None, windows_dxc=None, ru
         if skipped:
             for line in skipped:
                 report(f"Did not run: {line}. On Linux a change needs these too.")
+    options = list(host_options)
+    adapter = options[options.index("--adapter") + 1] if gpu and "--adapter" in options[:-1] else (
+        "default adapter" if gpu else None)
+    report("")
+    report(evidence_line(source_state(), adapter, results))
     return 1 if failed else 0

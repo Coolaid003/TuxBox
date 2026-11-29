@@ -66,6 +66,34 @@ class CheckCommandTests(unittest.TestCase):
         self.assertIn("tools/check_translator_gpu.py", translator)
         self.assertEqual(translator[translator.index("--adapter") + 1], "10de:2705")
 
+    def test_the_report_ends_with_evidence_naming_the_commit_it_tested(self):
+        # A reviewer compares this line with the pull request's head commit.
+        state = {"commit": "0123456789abcdef" * 2 + "01234567", "dirty": False}
+        options = ["--proton", "/proton", "--prefix", "/prefix", "--adapter", "10de:2705"]
+        with mock.patch.object(check, "source_state", return_value=state):
+            code, _, report = self.run_checks(host_options=options, windows_dxc="/dxc")
+        self.assertEqual(code, 0)
+        evidence = report.splitlines()[-1]
+        self.assertTrue(evidence.startswith("Evidence: TuxBox check of 0123456789ab, no uncommitted changes, "
+                                            "GPU 10de:2705: "), evidence)
+        self.assertRegex(evidence, r": \d+ passed, 0 failed, 0 not run$")
+
+    def test_evidence_says_when_the_tree_had_uncommitted_changes_or_no_gpu(self):
+        state = {"commit": "f" * 40, "dirty": True}
+        with mock.patch.object(check, "source_state", return_value=state):
+            _, _, report = self.run_checks(gpu=False, failing=("unittest",))
+        evidence = report.splitlines()[-1]
+        self.assertIn("ffffffffffff with uncommitted changes, no GPU checks:", evidence)
+        self.assertIn(" 1 failed,", evidence)
+
+    def test_source_state_reads_the_commit_and_whether_the_tree_is_clean(self):
+        def git(command, **_):
+            out = {"rev-parse": "abc123\n", "status": " M build.py\n"}[command[1]]
+            return SimpleNamespace(returncode=0, stdout=out)
+        self.assertEqual(check.source_state(run=git), {"commit": "abc123", "dirty": True})
+        self.assertEqual(check.source_state(run=lambda *a, **k: SimpleNamespace(returncode=128, stdout="")),
+                         {"commit": None, "dirty": None})
+
     def test_without_a_gpu_says_the_change_is_not_ready(self):
         code, commands, report = self.run_checks(gpu=False)
         self.assertEqual(code, 0)

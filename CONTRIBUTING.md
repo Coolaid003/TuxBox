@@ -88,7 +88,7 @@ A change to what the translator emits for 64-lane programs also shows in a [reco
 
 With the same options it runs the [shader translator checks](tools/check_translator_gpu.py): synthetic console programs translated, run on the GPU and compared word for word with a reference model. They also need `llvm-mc` from LLVM. When you add or fix an instruction, add it to one of these checks. The [shader harness](docs/SHADER_HARNESS.md) compares a translator change with `main` over recorded shaders, runs these checks on each card and lists instructions that no check covers.
 
-Put the commands you ran, their results, and your GPU, driver and backend in the pull request. Pass `--backend`, `--proton`, `--prefix` or `--adapter` as for `tuxbox.py run`. Results are saved in `build/check/results.json`.
+Put the commands you ran, their results, and your GPU, driver and backend in the pull request. Pass `--backend`, `--proton`, `--prefix` or `--adapter` as for `tuxbox.py run`. Results are saved in `build/check/results.json`, with the commit they were built from. The check ends with an `Evidence:` line naming that commit, whether the tree had uncommitted changes, the card, and how many checks passed; paste it into the pull request for each card, from a run on the pull request's head commit.
 
 If your change adds or fixes behaviour, add or extend a Lanes scenario that fails without it. If it cannot be exercised from Lanes, say why in the pull request.
 

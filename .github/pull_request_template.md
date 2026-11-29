@@ -10,6 +10,11 @@ Run the [checks relevant to this change](../CONTRIBUTING.md#test-what-your-chang
 
 GPU, driver and backend:
 
+The `Evidence:` line `tuxbox.py check` prints last, one per card (it names the commit it tested; run it on this pull request's head):
+
+```text
+```
+
 Commands run and their results:
 
 ```text
