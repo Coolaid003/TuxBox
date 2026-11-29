@@ -86,6 +86,15 @@ impl Mappings {
     }
 }
 
+/// Storage a recording took from a structure in a title's own memory, for a
+/// new structure written over it. Lists recorded before still use it.
+pub(crate) struct Released {
+    /// The title's address of the structure that held the storage.
+    pub(crate) guest: u64,
+    pub(crate) native: u64,
+    pub(crate) storage: ID3D12Resource,
+}
+
 pub(super) struct Registration {
     buffer: Arc<Buffer>,
     index: Weak<Index>,
@@ -123,6 +132,9 @@ impl Drop for Registration {
                     index.remove(&(self.buffer.kind, self.buffer.start));
                 }
             }
+        }
+        if self.buffer.kind == Kind::Structure {
+            lock(&self.buffer.mappings).dirty();
         }
     }
 }
@@ -175,11 +187,34 @@ impl Buffers {
             .entry((kind, start))
             .or_default()
             .push(buffer.clone());
+        if kind == Kind::Structure {
+            // The fixup table leaves this range out of the unbacked ones.
+            lock(&self.mappings).dirty();
+        }
         Some(Registration {
             buffer,
             index: Arc::downgrade(&self.index),
             geometry: Arc::downgrade(&self.geometry),
         })
+    }
+
+    /// Title memory that holds structures only through private storage: the
+    /// guest-memory pools, less any registered structure resource inside one.
+    /// An instance naming an address there that no mapping covers would make
+    /// the host traverse raw title memory. Sorted [start, end) ranges.
+    fn unbacked_ranges(&self) -> Vec<(u64, u64)> {
+        let pools: Vec<_> = lock(&self.guest_pools)
+            .values()
+            .map(|pool| (pool.start, pool.start.saturating_add(pool.bytes)))
+            .collect();
+        let registered: Vec<_> = lock(&self.index)
+            .iter()
+            .filter(|((kind, _), _)| *kind == Kind::Structure)
+            .flat_map(|(_, group)| group)
+            .filter(|buf| buf.native.is_some())
+            .map(|buf| (buf.start, buf.start.saturating_add(buf.bytes)))
+            .collect();
+        subtract(pools, &registered)
     }
 
     fn find(&self, address: u64, kind: Kind) -> Result<Arc<Buffer>> {
@@ -201,6 +236,28 @@ impl Buffers {
         }
         Ok(result)
     }
+}
+
+/// `pools` less `registered`, sorted and merged.
+fn subtract(mut pools: Vec<(u64, u64)>, registered: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    pools.sort_unstable();
+    let mut ranges: Vec<(u64, u64)> = Vec::with_capacity(pools.len());
+    for (start, end) in pools {
+        match ranges.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => ranges.push((start, end)),
+        }
+    }
+    for &(cut_start, cut_end) in registered {
+        ranges = ranges
+            .into_iter()
+            .flat_map(|(start, end)| {
+                [(start, end.min(cut_start)), (start.max(cut_end), end)]
+            })
+            .filter(|(start, end)| start < end)
+            .collect();
+    }
+    ranges
 }
 
 /// # Safety
@@ -287,6 +344,21 @@ pub(crate) unsafe fn has_relocations(owner: &IUnknown) -> bool {
 /// while the original guest AS resource is alive.
 pub(crate) unsafe fn relocated(owner: &IUnknown) -> Arc<[(u64, u64)]> {
     lock(&unsafe { guest(owner) }.state.blas.mappings).snapshot()
+}
+
+/// Whether an instance naming `address` would make the host traverse title
+/// memory that holds no structure: it lies in a guest-memory pool and no
+/// mapping covers it.
+///
+/// # Safety
+/// The owner must identify the controlling guest device.
+pub(crate) unsafe fn unbacked(owner: &IUnknown, address: u64, relocated: &[(u64, u64)]) -> bool {
+    relocated.binary_search_by_key(&address, |&(guest, _)| guest).is_err()
+        && unsafe { guest(owner) }
+            .state
+            .blas
+            .find(address, Kind::Structure)
+            .is_ok_and(|pool| pool.native.is_none())
 }
 
 /// Return the address visible to commands at this point in submission order.
@@ -388,6 +460,11 @@ pub(crate) unsafe fn publish_destination(
             }
         }
     }
+    publish_address(&mut mappings, address, native);
+}
+
+/// Make `address` resolve to `native` for the commands submitted from here on.
+fn publish_address(mappings: &mut Mappings, address: u64, native: u64) {
     let old = mappings.addresses.get(&address).copied();
     if old.unwrap_or(address) == native {
         return;
@@ -399,6 +476,29 @@ pub(crate) unsafe fn publish_destination(
         mappings.addresses.insert(address, native);
     }
     mappings.dirty();
+}
+
+/// Withdraw the structure at `address` when the list that writes a new
+/// structure over it is submitted, unless a later recording has since given
+/// the address other storage.
+///
+/// # Safety
+/// The owner must identify the controlling guest device.
+pub(crate) unsafe fn publish_release(owner: &IUnknown, address: u64, native: u64) {
+    if unsafe { submitted_address(owner, address) } == native {
+        unsafe { publish_destination(owner, address, address, None) };
+    }
+}
+
+/// Keep `address` resolving to the storage a list recorded for it, after a
+/// later recording gave the address new storage. Commands submitted before
+/// that recording's list still mean the structure the storage holds. Its size
+/// is still the one last submitted.
+///
+/// # Safety
+/// The owner must identify the controlling guest device.
+pub(crate) unsafe fn publish_recorded(owner: &IUnknown, address: u64, native: u64) {
+    publish_address(&mut lock(&unsafe { guest(owner) }.state.blas.mappings), address, native);
 }
 
 /// # Safety
@@ -430,7 +530,7 @@ pub(crate) unsafe fn build_destination(
     owner: &IUnknown,
     address: u64,
     bytes: u64,
-) -> Result<Option<ID3D12Resource>> {
+) -> Result<Option<(ID3D12Resource, Vec<Released>)>> {
     let device = unsafe { guest(owner) };
     let registry = &device.state.blas;
     let pool = match registry.structure_pool(address) {
@@ -439,10 +539,11 @@ pub(crate) unsafe fn build_destination(
         Err(error) => return Err(error),
     };
     if pool.native.is_some() {
-        return Ok(lock(&pool.targets).get(&address).and_then(Clone::clone));
+        let storage = lock(&pool.targets).get(&address).and_then(Clone::clone);
+        return Ok(storage.map(|storage| (storage, Vec::new())));
     }
     guest_memory::target(&device.native, registry, &pool, address, bytes, bytes)
-        .map(|(storage, _)| Some(storage))
+        .map(|(storage, _, released)| Some((storage, released)))
 }
 
 /// Storage for a structure the host builds in place of one the title holds
@@ -459,7 +560,7 @@ pub(crate) unsafe fn replacement_destination(
     address: u64,
     extent: u64,
     capacity: u64,
-) -> Result<(ID3D12Resource, u64)> {
+) -> Result<(ID3D12Resource, u64, Vec<Released>)> {
     let device = unsafe { guest(owner) };
     let registry = &device.state.blas;
     let pool = registry.structure_pool_in(address, true)?;
@@ -619,6 +720,7 @@ pub(crate) struct Rebuilt {
     pub source: ID3D12Resource,
     pub destination: ID3D12Resource,
     pub destination_address: u64,
+    pub released: Vec<Released>,
 }
 
 // Failed inputs are bounded, opt-in diagnostics for examining additional console
@@ -688,7 +790,7 @@ pub(crate) unsafe fn deserialize(owner: &IUnknown, src: u64, dst: u64) -> Result
         .build(&triangles)
         .inspect_err(|e| failure(src, dst, "native build", e.code(), Some(&snapshot)))?;
     drop(builder);
-    let (destination, destination_address) =
+    let (destination, destination_address, released) =
         target(&device.native, registry, &buffer, dst, guest_bytes, compacted)
             .inspect_err(|e| failure(src, dst, "placement", e.code(), Some(&snapshot)))?;
     static TRACE: LazyLock<bool> =
@@ -718,6 +820,7 @@ pub(crate) unsafe fn deserialize(owner: &IUnknown, src: u64, dst: u64) -> Result
         source,
         destination,
         destination_address,
+        released,
     })
 }
 
@@ -728,7 +831,7 @@ fn target(
     address: u64,
     guest_bytes: u64,
     bytes: u64,
-) -> Result<(ID3D12Resource, u64)> {
+) -> Result<(ID3D12Resource, u64, Vec<Released>)> {
     let Some(native) = &buffer.native else {
         // A copy's result size is unknown while recording; reserve only the
         // structure alignment so no live neighbour is released.
@@ -746,11 +849,11 @@ fn target(
         }
         // A pool address can be repopulated with a different cooked mesh.
         // Keep its native address stable for previously recorded consumers.
-        return Ok((existing.clone(), unsafe { existing.GetGPUVirtualAddress() }));
+        return Ok((existing.clone(), unsafe { existing.GetGPUVirtualAddress() }, Vec::new()));
     }
     if bytes <= guest_bytes {
         targets.insert(address, None);
-        return Ok((native.clone(), address));
+        return Ok((native.clone(), address, Vec::new()));
     }
     // A committed buffer already consumes whole placement-alignment units.
     // Expose that space for later meshes reusing the same guest address.
@@ -760,7 +863,7 @@ fn target(
     let resource = rebuild::as_buffer(device, capacity)?;
     let host = unsafe { resource.GetGPUVirtualAddress() };
     targets.insert(address, Some(resource.clone()));
-    Ok((resource, host))
+    Ok((resource, host, Vec::new()))
 }
 
 /// # Safety
@@ -769,7 +872,7 @@ pub(crate) unsafe fn copy_dest(
     owner: &IUnknown,
     dst: u64,
     source: &ID3D12Resource,
-) -> Result<(ID3D12Resource, u64)> {
+) -> Result<(ID3D12Resource, u64, Vec<Released>)> {
     let device = unsafe { guest(owner) };
     let registry = &device.state.blas;
     let buffer = registry.structure_pool(dst)?;
@@ -779,7 +882,7 @@ pub(crate) unsafe fn copy_dest(
     if buffer.native.is_some()
         && let Some(backing) = lock(&buffer.targets).get(&dst).and_then(Clone::clone)
     {
-        return Ok((backing.clone(), unsafe { backing.GetGPUVirtualAddress() }));
+        return Ok((backing.clone(), unsafe { backing.GetGPUVirtualAddress() }, Vec::new()));
     }
     target(
         &device.native,
@@ -842,3 +945,7 @@ pub(crate) unsafe fn default_instances(
         buffer.bytes - (address - buffer.start),
     ))
 }
+
+#[cfg(test)]
+#[path = "../tests/device/blas/unbacked_ranges.rs"]
+mod tests;

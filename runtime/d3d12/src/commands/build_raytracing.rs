@@ -130,6 +130,11 @@ impl Instances {
             let address = u64::from_le_bytes((*field).try_into().unwrap());
             if let Ok(index) = relocated.binary_search_by_key(&address, |&(guest, _)| guest) {
                 field.copy_from_slice(&relocated[index].1.to_le_bytes());
+            } else if unsafe { blas::unbacked(owner, address, &relocated) } {
+                // No structure is published there, and the host would
+                // traverse raw title memory. A null structure makes the
+                // instance inactive.
+                field.copy_from_slice(&0u64.to_le_bytes());
             }
         }
         let mut dest = core::ptr::null_mut();
@@ -157,6 +162,28 @@ type Translated = (
     Vec<D3D12_RAYTRACING_GEOMETRY_DESC>,
 );
 
+/// The address an update reads, given the storage its source had before the
+/// destination was placed. A source in title memory without storage was never
+/// built: 0, since reading fresh storage as a structure sends the driver
+/// outside it (RADV finds parent links before an offset it reads from there).
+fn update_source(guest: u64, storage: Option<u64>, title_memory: bool) -> u64 {
+    match storage {
+        Some(native) => native,
+        None if title_memory => 0,
+        None => guest,
+    }
+}
+
+fn note_unbuilt_update(native: u64) {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if count <= 16 || count.is_power_of_two() {
+        crate::diagnostics::log(&format!(
+            "update of a structure in title memory without storage built in full at {native:#x} (#{count})"
+        ));
+    }
+}
+
 fn translate(
     state: &mut Recording,
     owner: &IUnknown,
@@ -171,11 +198,17 @@ fn translate(
             .ok_or(E_NOTIMPL)?
             .GetRaytracingAccelerationStructurePrebuildInfo(&desc.Inputs, &mut info)
     };
-    let scratch = if desc
+    // The destination can get new storage below. An update must not read that:
+    // take the source's storage first.
+    let source = match desc.SourceAccelerationStructureData {
+        0 => None,
+        address => unsafe { blas::resolve(owner, address) }?,
+    };
+    let update = desc
         .Inputs
         .Flags
-        .contains(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE)
-    {
+        .contains(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE);
+    let scratch = if update {
         info.UpdateScratchDataSizeInBytes
     } else {
         info.ScratchDataSizeInBytes
@@ -188,25 +221,38 @@ fn translate(
     let relocated = unsafe {
         blas::build_destination(owner, desc.DestAccelerationStructureData, info.ResultDataMaxSizeInBytes)
     }?;
-    if let Some(target) = relocated {
+    if let Some((target, released)) = relocated {
         if info.ResultDataMaxSizeInBytes > unsafe { target.GetDesc() }.Width {
             return Err(E_NOTIMPL.into());
         }
         retain(state, &[&target])?;
+        super::raytracing::release(state, released)?;
         desc.DestAccelerationStructureData = unsafe { target.GetGPUVirtualAddress() };
     }
-    desc.ScratchAccelerationStructureData = guest_addresses::native(
-        state,
-        owner,
-        desc.ScratchAccelerationStructureData,
-        scratch,
-        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-    )?;
-    if desc.SourceAccelerationStructureData != 0
-        && let Some(source) = unsafe { blas::resolve(owner, desc.SourceAccelerationStructureData) }?
-    {
-        retain(state, &[&source])?;
-        desc.SourceAccelerationStructureData = unsafe { source.GetGPUVirtualAddress() };
+    if let Some(source) = &source {
+        retain(state, &[source])?;
+    }
+    let source_native = source.map(|source| unsafe { source.GetGPUVirtualAddress() });
+    let title_memory = update
+        && unsafe { blas::published_when_recorded(owner, desc.SourceAccelerationStructureData) };
+    desc.SourceAccelerationStructureData =
+        update_source(desc.SourceAccelerationStructureData, source_native, title_memory);
+    if update && desc.SourceAccelerationStructureData == 0 {
+        // Nothing to update. The inputs describe the whole structure, so a
+        // full build gives what the update would; it needs more scratch.
+        desc.Inputs.Flags.0 &= !D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE.0;
+        let private = unsafe { blas::scratch_buffer(owner, info.ScratchDataSizeInBytes)? };
+        retain(state, &[&private])?;
+        desc.ScratchAccelerationStructureData = unsafe { private.GetGPUVirtualAddress() };
+        note_unbuilt_update(desc.DestAccelerationStructureData);
+    } else {
+        desc.ScratchAccelerationStructureData = guest_addresses::native(
+            state,
+            owner,
+            desc.ScratchAccelerationStructureData,
+            scratch,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        )?;
     }
     if desc.Inputs.Type != D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL {
         let geometry = guest_addresses::geometry(state, owner, &desc.Inputs)?;
@@ -457,7 +503,7 @@ unsafe fn record_builds(
                 continue;
             }
         };
-        if entry.build.SourceAccelerationStructureData != 0 {
+        if build.SourceAccelerationStructureData != 0 {
             state.scene_commands.push(SceneCommand::Source {
                 guest: entry.build.SourceAccelerationStructureData,
                 native: build.SourceAccelerationStructureData,
@@ -489,3 +535,7 @@ unsafe fn record_builds(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/commands/update_source.rs"]
+mod update_source_tests;

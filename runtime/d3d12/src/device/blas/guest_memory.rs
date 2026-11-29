@@ -6,7 +6,7 @@
 //! without native storage: every structure in it is built into private
 //! device-local storage and published under its guest address, like an
 //! oversized structure in a registered pool.
-use super::{Buffer, Buffers, Kind, lock, rebuild};
+use super::{Buffer, Buffers, Kind, Released, lock, rebuild};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -95,6 +95,8 @@ impl Buffers {
         index.entry((Kind::Structure, start)).or_default().push(pool.clone());
         drop(index);
         drop(pools);
+        // The fixup table's unbacked ranges now include this allocation.
+        lock(&self.mappings).dirty();
         note_pool(start, bytes);
         Ok(pool)
     }
@@ -112,9 +114,13 @@ fn note_pool(start: u64, bytes: u64) {
 
 /// Private storage of at least `capacity` bytes for a structure written into
 /// a guest-memory pool at `address`, where the title reserved `extent` bytes.
-/// Storage too small for a rewrite is replaced; recorded commands retain the
-/// old one until they complete. An extent never covers more than the title
-/// reserved, so a live neighbour is never released.
+/// Storage too small for a rewrite is replaced. An extent never covers more
+/// than the title reserved, so a live neighbour is never released.
+///
+/// The storage this takes from the structure at `address` and from the older
+/// structures the new one covers is returned. Lists recorded earlier and
+/// submitted later still use it, so the recording list keeps it alive, and
+/// only that list's submission withdraws the older structures' addresses.
 pub(super) fn target(
     device: &ID3D12Device,
     registry: &Buffers,
@@ -122,7 +128,7 @@ pub(super) fn target(
     address: u64,
     extent: u64,
     capacity: u64,
-) -> Result<(ID3D12Resource, u64)> {
+) -> Result<(ID3D12Resource, u64, Vec<Released>)> {
     if pool.native.is_some() || extent == 0 || capacity == 0 {
         return Err(E_INVALIDARG.into());
     }
@@ -134,18 +140,10 @@ pub(super) fn target(
             .get(&address)
             .and_then(Clone::clone)
             .filter(|existing| unsafe { existing.GetDesc() }.Width >= capacity);
-        let overwritten = overlapping(&extents, address, extent);
-        if !overwritten.is_empty() {
-            let mut mappings = lock(&pool.mappings);
-            for other in overwritten {
-                extents.remove(&other);
-                mappings.previous.remove(&other);
-                if mappings.addresses.remove(&other).is_some() {
-                    mappings.dirty();
-                }
-                if let Some(Some(old)) = targets.remove(&other) {
-                    evicted.push(old);
-                }
+        for other in overlapping(&extents, address, extent) {
+            extents.remove(&other);
+            if let Some(Some(old)) = targets.remove(&other) {
+                evicted.push((other, old));
             }
         }
         let resource = match reusable {
@@ -156,9 +154,10 @@ pub(super) fn target(
                     .ok_or(E_INVALIDARG)?;
                 let resource = rebuild::as_buffer(device, width)?;
                 if let Some(Some(old)) = targets.insert(address, Some(resource.clone())) {
-                    evicted.push(old);
+                    evicted.push((address, old));
                 }
                 note_storage(width as i64);
+                note_range("placed", address, &resource);
                 resource
             }
         };
@@ -176,13 +175,35 @@ pub(super) fn target(
     };
     if !evicted.is_empty() {
         let mut geometry = lock(&registry.geometry);
-        for old in &evicted {
+        for (guest, old) in &evicted {
+            note_range("taken from", *guest, old);
             geometry.forget(pool, unsafe { old.GetGPUVirtualAddress() });
             note_storage(-(unsafe { old.GetDesc() }.Width as i64));
         }
     }
     let native = unsafe { resource.GetGPUVirtualAddress() };
-    Ok((resource, native))
+    let released = evicted
+        .into_iter()
+        .map(|(guest, storage)| Released {
+            guest,
+            native: unsafe { storage.GetGPUVirtualAddress() },
+            storage,
+        })
+        .collect();
+    Ok((resource, native, released))
+}
+
+/// With TUXBOX_TRACE_RAYTRACING=1, the host range of each structure's storage,
+/// to match against a GPU page fault. Storage taken from a structure stays
+/// alive until the lists that use it complete.
+fn note_range(event: &str, guest: u64, storage: &ID3D12Resource) {
+    static TRACE: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("TUXBOX_TRACE_RAYTRACING").as_deref() == Ok("1"));
+    if *TRACE {
+        let start = unsafe { storage.GetGPUVirtualAddress() };
+        let end = start + unsafe { storage.GetDesc() }.Width;
+        crate::diagnostics::log(&format!("AS storage {start:#x}..{end:#x} {event} {guest:#x}"));
+    }
 }
 
 /// Total private storage held for guest-memory structures, logged as it grows.
