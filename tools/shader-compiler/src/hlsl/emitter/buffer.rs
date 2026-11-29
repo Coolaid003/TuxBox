@@ -464,10 +464,7 @@ impl<'a> Emitter<'a> {
             return Ok(());
         }
         let resolved = self.res.get(&idx).and_then(|v| v.first()).copied();
-        if let Some(Res::HeapRaw(src)) = resolved {
-            if ins.mnemonic.contains("_atomic_") {
-                return Err("atomic through a heap descriptor unsupported".into());
-            }
+        if let (Some(Res::HeapRaw(src)), false) = (resolved, ins.mnemonic.contains("_atomic_")) {
             if ins.mnemonic.starts_with("buffer_load_format_") && ins.aux.mask & 2 != 0 {
                 return self.heap_typed_load(idx, ins, src);
             }
@@ -485,7 +482,7 @@ impl<'a> Emitter<'a> {
             // Buffer atomics → HLSL Interlocked* on the UAV element. With GLC set the
             // pre-operation value is returned in vdata.
             let (offen, idxen, glc) = (ins.aux.mask & 1 != 0, ins.aux.mask & 2 != 0, ins.aux.mask & 4 != 0);
-            let raw = matches!(resolved, Some(Res::Raw(_, true)));
+            let raw = matches!(resolved, Some(Res::Raw(_, true) | Res::HeapRaw(_)));
             let scalar_only = !offen && !idxen && matches!(resolved, Some(Res::Buf(_, true))) && matches!(ins.src[2], Opnd::Sgpr(_));
             if (offen && idxen) || !(raw || scalar_only || self.zero_buffer_offset(ins)) {
                 return Err("atomic MUBUF addressing unsupported".into());
@@ -495,10 +492,11 @@ impl<'a> Emitter<'a> {
             let index = if idxen { r(&ins.src[0])? } else { "0u".to_string() };
             let receiver = match resolved {
                 Some(Res::Raw(slot, true)) => format!("raw_ubuf{slot}."),
+                Some(Res::HeapRaw(src)) => format!("{}.", self.bind_heap(HeapView::RawRw, src)),
                 _ => String::new(),
             };
             let target = match (resolved, offen) {
-                (Some(Res::Raw(_, true)), _) => self.raw_address(ins)?,
+                (Some(Res::Raw(_, true) | Res::HeapRaw(_)), _) => self.raw_address(ins)?,
                 (Some(Res::Buf(slot, true)), false) if scalar_only => {
                     let nwords = self.sbuf_words((true, slot));
                     let w = format!("(({} + {:#x}u) >> 2)", r(&ins.src[2])?, ins.aux.imm as u32);
