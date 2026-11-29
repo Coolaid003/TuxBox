@@ -10,7 +10,7 @@
 //! read of another returns zero.
 use super::{Images, Texture, budget, lock, mips};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Result;
@@ -24,15 +24,17 @@ pub(super) struct Held {
     _heaps: Vec<ID3D12Heap>,
 }
 
+#[derive(Clone)]
 pub(super) enum Residency {
     /// Created with its own memory.
     Committed,
-    /// Reserved; `backing` is set once tiles are mapped.
+    /// Reserved; `backing` is set once tiles are mapped. Held by views of the
+    /// same image, which share the backing they map.
     Reserved {
         tiles: u32,
-        backing: Mutex<Option<Backing>>,
+        backing: Arc<Mutex<Option<Backing>>>,
         /// Set once GPU work writes the image, which then needs every mip.
-        whole: AtomicBool,
+        whole: Arc<AtomicBool>,
     },
 }
 
@@ -161,7 +163,7 @@ pub(super) fn reserve(
     }
     CREATED_BYTES.fetch_add(u64::from(tiles) * TILE, Ordering::Relaxed);
     report("reservation", CREATED.fetch_add(1, Ordering::Relaxed) + 1);
-    Some((native, Residency::Reserved { tiles, backing: Mutex::default(), whole: AtomicBool::new(false) }))
+    Some((native, Residency::Reserved { tiles, backing: Arc::new(Mutex::default()), whole: Arc::new(AtomicBool::new(false)) }))
 }
 
 /// A heap of `bytes` for a reserved image, on the card or in system memory.

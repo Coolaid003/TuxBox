@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct3D12::*;
+use windows::core::Interface;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
@@ -142,6 +143,7 @@ fn image(texture: &Texture, bytes: u64) -> overlap::Image {
         format: desc.Format.0,
         shape: (desc.Dimension.0, desc.Width, desc.Height, desc.DepthOrArraySize),
         mips: texture.mips.iter().map(|mip| (mip.slice, mip.level, mip.source.start, mip.source.end)).collect(),
+        missing_mips: texture.residency.left_out(),
     }
 }
 
@@ -151,7 +153,10 @@ fn textures(live: &[Arc<Texture>]) -> (String, overlap::Report, String) {
     let mut guest = Vec::new();
     let mut backed = Vec::new();
     let mut partial = Tally::default();
+    // Two views of one native image count once: its memory is shared.
+    let mut seen = std::collections::HashSet::new();
     for texture in live {
+        if !seen.insert(texture.native.as_raw().addr()) { continue }
         let left_out = texture.residency.left_out();
         if left_out != 0 {
             partial.add(left_out);

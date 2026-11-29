@@ -434,6 +434,66 @@ void shared_texture(ID3D12Device* device) {
     if (!matched) throw std::runtime_error("the reader did not see the writer's texels");
 }
 
+// Two views of one guest texture address share one image. Write texels through
+// the first view and read them back through the second.
+void shared_view(ID3D12Device* device) {
+    constexpr UINT width = 256, height = 256, pitch = 256;
+    constexpr UINT64 bytes = UINT64(pitch) * height;
+    Memory memory(4 * 65536);
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = width;
+    desc.Height = height;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R8_UNORM;
+    desc.Layout = static_cast<D3D12_TEXTURE_LAYOUT>(0x105);
+    ComPtr<ID3D12Resource> texture_a;
+    check(method<Place>(device, device_place)(device, memory.address(), &desc,
+                                              D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&texture_a)),
+          "place guest texture (first view)");
+    auto desc_b = desc;
+    desc_b.Format = DXGI_FORMAT_R8_UINT;
+    ComPtr<ID3D12Resource> texture_b;
+    check(method<Place>(device, device_place)(device, memory.address(), &desc_b,
+                                              D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&texture_b)),
+          "place guest texture (second view)");
+
+    auto upload = buffer(device, D3D12_HEAP_TYPE_UPLOAD, bytes, D3D12_RESOURCE_STATE_GENERIC_READ);
+    auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, bytes, D3D12_RESOURCE_STATE_COPY_DEST);
+    std::vector<BYTE> expected(bytes);
+    for (size_t i = 0; i < bytes; ++i) expected[i] = static_cast<BYTE>(i * 13 + i / pitch);
+    compute_fixture::upload(upload.Get(), expected.data(), bytes);
+
+    D3D12_TEXTURE_COPY_LOCATION image_a{}, image_b{}, linear{};
+    image_a.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    image_a.pResource = texture_a.Get();
+    image_b.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    image_b.pResource = texture_b.Get();
+    linear.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    linear.PlacedFootprint.Footprint = {DXGI_FORMAT_R8_UNORM, width, height, 1, pitch};
+
+    Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    // Write texels through the first view.
+    linear.pResource = upload.Get();
+    method<frame_abi::Copy>(direct.list.Get(), slot_copy_texture)(
+        direct.list.Get(), &image_a, 0, 0, 0, &linear, nullptr, 0);
+    // Read them back through the second view.
+    linear.pResource = readback.Get();
+    linear.PlacedFootprint.Footprint = {DXGI_FORMAT_R8_UINT, width, height, 1, pitch};
+    method<frame_abi::Copy>(direct.list.Get(), slot_copy_texture)(
+        direct.list.Get(), &linear, 0, 0, 0, &image_b, nullptr, 0);
+    direct.submit();
+    direct.finish("reading a shared guest texture through the second view");
+    D3D12_RANGE range{0, static_cast<SIZE_T>(bytes)}, empty{};
+    void* mapped{};
+    check(readback->Map(0, &range, &mapped), "map texture readback");
+    const bool matched = std::memcmp(mapped, expected.data(), bytes) == 0;
+    readback->Unmap(0, &empty);
+    if (!matched) throw std::runtime_error("the second view read different texels than the first wrote");
+}
+
 // A console shader reaches the GPU through the translation cache. The provider
 // substitutes an empty pipeline when no translation exists, so `verify` also
 // checks that it reports loading the translated one.
@@ -5214,6 +5274,7 @@ constexpr Scenario scenarios[] = {
     {L"copy-memory", copy_memory},
     {L"direct-copy-wait", direct_copy_wait},
     {L"shared-texture", shared_texture},
+    {L"shared-view", shared_view},
     {L"indirect-dispatch", indirect_dispatch},
     {L"gpu-indirect-dispatch", gpu_indirect_dispatch},
     {L"gpu-indirect-order", gpu_indirect_order},
@@ -5308,7 +5369,7 @@ std::string narrow(const wchar_t* text) {
 }
 
 const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue",      L"cross-queue-late", L"compute-frame",
-                                             L"skipped-command",   L"copy-memory",      L"direct-copy-wait", L"shared-texture",
+                                             L"skipped-command",   L"copy-memory",      L"direct-copy-wait", L"shared-texture", L"shared-view",
                                              L"indirect-dispatch", L"gpu-indirect-dispatch", L"gpu-indirect-order",
                                              L"mesh-signature", L"mesh-signature-none",
                                              L"dispatch-wait", L"texture-readback", L"texture-publication",

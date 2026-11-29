@@ -39,7 +39,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use tuxbox_xg_layout::{Desc, Plane};
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER};
 use windows::Win32::Graphics::Direct3D12::*;
-use windows::core::{HRESULT, Result};
+use windows::core::{HRESULT, Interface, Result};
 
 /// Passes on whether this device's imports leave the OS write watch alone
 /// (`host_profile::quiet_imports`), which decides whether a placed texture
@@ -122,6 +122,17 @@ fn committed(
     Ok(native)
 }
 
+/// A texture's geometry: the size it occupies, the alignment it needs, and the
+/// subresources it describes. Views of the same subresources share a Planned.
+struct Planned {
+    size: u64,
+    alignment: u64,
+    pitch: Option<u64>,
+    plane: Option<Plane>,
+    host: D3D12_RESOURCE_DESC,
+    mips: Vec<Mip>,
+}
+
 struct Mip {
     slice: u32,
     level: u32,
@@ -131,6 +142,27 @@ struct Mip {
     element_bytes: u32,
     rows: u32,
     bytes: u64,
+}
+
+/// Whether two computed plans describe the same subresources, which is what
+/// lets two textures share one native image. The format is deliberately
+/// ignored: the views differ in format by definition, and a compatible view
+/// of the same subresources is exactly what the sharing is for.
+fn same_mips(a: &[Mip], b: &[Mip]) -> bool {
+    if a.len() != b.len() { return false; }
+    a.iter().zip(b).all(|(x, y)| {
+        let footprint = |f: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT| {
+            (f.Offset, f.Footprint.Width, f.Footprint.Height, f.Footprint.Depth, f.Footprint.RowPitch)
+        };
+        x.slice == y.slice
+            && x.level == y.level
+            && x.source == y.source
+            && footprint(&x.footprint) == footprint(&y.footprint)
+            && x.elements == y.elements
+            && x.element_bytes == y.element_bytes
+            && x.rows == y.rows
+            && x.bytes == y.bytes
+    })
 }
 
 #[derive(Default)]
@@ -294,13 +326,8 @@ impl Texture {
         readback_stats::note(&self.sources, source);
     }
 
-    fn new(
-        device: &ID3D12Device,
-        images: &Arc<Images>,
-        address: u64,
-        desc: &D3D12_RESOURCE_DESC,
-        clear: Option<&D3D12_CLEAR_VALUE>,
-    ) -> Result<Arc<Self>> {
+    /// Everything the first texture and the aliased views of it share.
+    fn plan(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> Result<Planned> {
         let pitch = nv12_pitch(desc);
         let plane = if pitch.is_some() { None } else { Some(color_plane(desc)?) };
         let luma_bytes = pitch.unwrap_or_default() * u64::from(desc.Height);
@@ -308,19 +335,6 @@ impl Texture {
         let (size, alignment, count) = plane.as_ref().map_or(
             (luma_bytes + luma_bytes / 2, 256, 2),
             |p| (p.size, p.alignment, if volume { p.mip_count() } else { p.mip_count() * p.array_size() }));
-        if address == 0
-            || !address.is_multiple_of(alignment)
-            || !crate::exports::placement_fits(address, size)
-        {
-            static RANGE: std::sync::Once = std::sync::Once::new();
-            crate::diagnostics::log_once(&RANGE, || format!(
-                "placed texture range at {address:#x}: size={size:#x} alignment={alignment:#x} fits={} {}x{} format={} layout={:#x}",
-                crate::exports::placement_fits(address, size), desc.Width, desc.Height, desc.Format.0, desc.Layout.0));
-            return Err(E_INVALIDARG.into());
-        }
-        crate::diagnostics::watch("placed texture", address, size, || format!(
-            "{}x{}x{} format={} layout={:#x} flags={:#x} mips={}", desc.Width, desc.Height,
-            desc.DepthOrArraySize, desc.Format.0, desc.Layout.0, desc.Flags.0, desc.MipLevels));
         // A simultaneous-access texture implicitly promotes on first use and
         // decays to COMMON after ExecuteCommandLists, including copy-queue uploads.
         let host = D3D12_RESOURCE_DESC {
@@ -329,23 +343,6 @@ impl Texture {
             Flags: D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS
                 | (desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)),
             ..*desc
-        };
-        // Images that need castable formats or two planes keep committed memory.
-        let reserved = if pitch.is_none() && !super::allocation::needs_packed_uav_cast(device, host.Format, host.Flags) {
-            residency::reserve(device, &host, clear)
-        } else {
-            None
-        };
-        let (native, residency) = match reserved {
-            Some(reserved) => reserved,
-            None => (committed(
-                device,
-                crate::device::charges::Category::Placement,
-                D3D12_HEAP_TYPE_DEFAULT,
-                &host,
-                D3D12_RESOURCE_STATE_COMMON,
-                clear,
-            )?, residency::Residency::Committed),
         };
         let mut mips = Vec::with_capacity(count as usize);
         for index in 0..count {
@@ -398,14 +395,103 @@ impl Texture {
                 bytes,
             });
         }
+        Ok(Planned { size, alignment, pitch, plane, host, mips })
+    }
+
+    fn new(
+        device: &ID3D12Device,
+        images: &Arc<Images>,
+        address: u64,
+        desc: &D3D12_RESOURCE_DESC,
+        clear: Option<&D3D12_CLEAR_VALUE>,
+    ) -> Result<Arc<Self>> {
+        let plan = Self::plan(device, desc)?;
+        Self::validate(address, &plan, desc)?;
+        crate::diagnostics::watch("placed texture", address, plan.size, || format!(
+            "{}x{}x{} format={} layout={:#x} flags={:#x} mips={}", desc.Width, desc.Height,
+            desc.DepthOrArraySize, desc.Format.0, desc.Layout.0, desc.Flags.0, desc.MipLevels));
+        // Images that need castable formats or two planes keep committed memory.
+        let reserved = if plan.pitch.is_none() && !super::allocation::needs_packed_uav_cast(device, plan.host.Format, plan.host.Flags) {
+            residency::reserve(device, &plan.host, clear)
+        } else {
+            None
+        };
+        let (native, residency) = match reserved {
+            Some(reserved) => reserved,
+            None => (committed(
+                device,
+                crate::device::charges::Category::Placement,
+                D3D12_HEAP_TYPE_DEFAULT,
+                &plan.host,
+                D3D12_RESOURCE_STATE_COMMON,
+                clear,
+            )?, residency::Residency::Committed),
+        };
+        Ok(Arc::new(Self::filled(
+            native, residency, *desc, address, plan.plane, plan.size, plan.mips,
+            Arc::downgrade(images),
+        )))
+    }
+
+    /// A view onto an existing texture that describes the same subresources.
+    /// The view keeps its own description, which names its own format, while
+    /// the native image, backing and charge stay with the original.
+    fn shared(
+        images: &Arc<Images>,
+        address: u64,
+        desc: &D3D12_RESOURCE_DESC,
+        plan: Planned,
+        existing: &Arc<Self>,
+    ) -> Result<Arc<Self>> {
+        if plan.size != existing.size || !same_mips(&existing.mips, &plan.mips) {
+            return Err(E_INVALIDARG.into());
+        }
+        Self::validate(address, &plan, desc)?;
+        Ok(Arc::new(Self::filled(
+            existing.native.clone(),
+            existing.residency.clone(),
+            *desc,
+            address,
+            plan.plane,
+            plan.size,
+            plan.mips,
+            Arc::downgrade(images),
+        )))
+    }
+
+    fn validate(address: u64, plan: &Planned, desc: &D3D12_RESOURCE_DESC) -> Result<()> {
+        if address == 0
+            || !address.is_multiple_of(plan.alignment)
+            || !crate::exports::placement_fits(address, plan.size)
+        {
+            static RANGE: std::sync::Once = std::sync::Once::new();
+            crate::diagnostics::log_once(&RANGE, || format!(
+                "placed texture range at {address:#x}: size={:#x} alignment={:#x} fits={} {}x{} format={} layout={:#x}",
+                plan.size, plan.alignment, crate::exports::placement_fits(address, plan.size),
+                desc.Width, desc.Height, desc.Format.0, desc.Layout.0));
+            return Err(E_INVALIDARG.into());
+        }
+        Ok(())
+    }
+
+    fn filled(
+        native: ID3D12Resource,
+        residency: residency::Residency,
+        desc: D3D12_RESOURCE_DESC,
+        address: u64,
+        plane: Option<Plane>,
+        size: u64,
+        mips: Vec<Mip>,
+        images: std::sync::Weak<Images>,
+    ) -> Self {
         let contents = Mutex::new(Contents {
             previous: vec![None; mips.len()],
             ..Default::default()
         });
-        Ok(Arc::new(Self {
+        Self {
             native,
             residency,
-            desc: *desc,
+            desc,
             address,
             plane,
             size,
@@ -413,13 +499,13 @@ impl Texture {
             mips,
             contents,
             order: Default::default(),
-            images: Arc::downgrade(images),
+            images,
             sources: AtomicU8::new(0),
             profiled: AtomicU64::new(0),
             watch: OnceLock::new(),
             noted: AtomicBool::new(true),
             gpu_seen: AtomicU64::new(0),
-        }))
+        }
     }
 }
 
@@ -493,10 +579,12 @@ pub(crate) fn flush_cpu_writes() {
 impl PlacementMemory {
     fn flush(&self) -> Result<()> {
         let arrival = tracking::arrival_of_flush();
+        let mut seen = std::collections::HashSet::new();
         let textures: Vec<_> = lock(&self.images.0)
             .values()
             .flatten()
             .filter_map(|alias| alias.texture.upgrade())
+            .filter(|texture| seen.insert(texture.native.as_raw().addr()))
             .collect();
         self.flush_textures(textures, arrival)
     }
@@ -585,6 +673,39 @@ impl Placements {
         // texture with another hint must preserve its GPU and CPU contents.
         if let Some(texture) = Self::find_texture(&images, address, desc) {
             return Ok(texture);
+        }
+        // Views of the same subresources at the same address share one native
+        // image. The first view owns it; a later one points at it, keeping its
+        // own description (which names its own format).
+        let plan = Texture::plan(device, desc)?;
+        let existing = images.get(&address).and_then(|aliases| {
+            aliases
+                .iter()
+                .filter_map(|alias| alias.texture.upgrade())
+                .find(|alias| alias.size == plan.size && same_mips(&alias.mips, &plan.mips))
+        });
+        if let Some(existing) = existing {
+            // A view that shares nothing with the existing image degrades to its
+            // own memory rather than failing the title.
+            let shared_texture = Texture::shared(&self.memory.images, address, desc, plan, &existing);
+            match shared_texture {
+                Ok(texture) => {
+                    self.memory.device.get_or_init(|| {
+                        let mut registry = lock(&FLUSH_DEVICES);
+                        registry.retain(|device| device.strong_count() != 0);
+                        registry.push(Arc::downgrade(&self.memory));
+                        device.clone()
+                    });
+                    images.entry(address).or_default().push(Alias {
+                        desc: *desc,
+                        texture: Arc::downgrade(&texture),
+                    });
+                    return Ok(texture);
+                }
+                Err(error) => {
+                    crate::diagnostics::log(&format!("placed texture view not shared: {error}"));
+                }
+            }
         }
         let texture = Texture::new(device, &self.memory.images, address, desc, clear)?;
         self.memory.device.get_or_init(|| {

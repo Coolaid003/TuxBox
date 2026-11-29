@@ -1,6 +1,10 @@
 use super::{Image, Kind, classify, family};
 
 fn image(address: u64, bytes: u64, format: i32, width: u64, mips: u32) -> Image {
+    image_with(address, bytes, format, width, mips, 0)
+}
+
+fn image_with(address: u64, bytes: u64, format: i32, width: u64, mips: u32, missing_mips: u64) -> Image {
     Image {
         address,
         size: bytes,
@@ -8,6 +12,7 @@ fn image(address: u64, bytes: u64, format: i32, width: u64, mips: u32) -> Image 
         format,
         shape: (3, width, 64, 1),
         mips: (0..mips).map(|level| (0, level, u64::from(level) * 16, u64::from(level + 1) * 16)).collect(),
+        missing_mips,
     }
 }
 
@@ -38,6 +43,18 @@ fn each_repeat_is_counted_by_its_kind() {
     }
     assert_eq!(report.pairs[&(28, 29)], 90);
     assert!(report.top_pairs(1).starts_with("28/29 "));
+}
+
+#[test]
+fn partial_mips_inside_are_counted_separately() {
+    let mut images = [
+        image(0, 100, 28, 64, 3),
+        image_with(50, 40, 28, 64, 3, 20), // partial mips
+        image(60, 30, 28, 64, 3),          // whole
+    ];
+    let report = classify(&mut images);
+    assert_eq!(report.kinds[&Kind::InsidePartial], (1, 40));
+    assert_eq!(report.kinds[&Kind::Inside], (1, 30));
 }
 
 #[test]
