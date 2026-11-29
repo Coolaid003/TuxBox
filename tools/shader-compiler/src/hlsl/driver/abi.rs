@@ -31,6 +31,18 @@ pub(in crate::hlsl) fn mesh_sampler_heap_base(ex: &ShaderExtract) -> Option<u8> 
     compute_user_sgpr(ex, 6)?.checked_add(8)
 }
 
+/// Compute programs that index only the sampler heap (SFI0 bit 26, root flag
+/// `SAMPLER_HEAP_DIRECTLY_INDEXED` 0x800) receive its base in the user SGPR of
+/// their one FSSM class-6 row, as those that also index the resource heap do.
+pub(in crate::hlsl) fn compute_sampler_heap_base(ex: &ShaderExtract) -> Option<u8> {
+    if ex.stage != Stage::Compute || ex.required_features? & (1 << 26) == 0
+        || ex.root_sig.as_ref().is_some_and(|root| root.flags & 0x800 == 0)
+    {
+        return None;
+    }
+    compute_user_sgpr(ex, 6)
+}
+
 /// Whether an instruction uses SCC.
 pub(in crate::hlsl) fn reads_scc(ins: &Insn) -> bool {
     ins.src.contains(&Opnd::Scc)

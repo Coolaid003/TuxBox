@@ -679,3 +679,29 @@ fn pixel_heap_buffer_reads_the_view_the_stride_table_names() {
     let reason = refusal(&with_heap_strides(pixel(&lane)));
     assert!(reason.contains("heap buffer in a pixel shader at a lane's index"), "{reason}");
 }
+
+#[test]
+fn compute_programs_indexing_only_the_sampler_heap_read_it() {
+    // CS_BatchReadback's shape: the class-6 base in s7 is copied to s20 and
+    // slot 66 (0x420 / 16) is loaded from it.
+    let mut ex = sampled_table_slot(0);
+    let words = [
+        0xbe940307u32, // s_mov_b32 s20, s7
+        0xbe950380,    // s_mov_b32 s21, 0
+        0xf40c0104, 0xfa000020, // s[4:11] = table[s8:9] + 0x20
+        0xf408050a, 0xfa000420, // s[20:23] = samplers[s20:21] + 0x420
+        0xf09c0308, 0x00a10704, // v[7:8] = image_sample_lz(v4, s[4:11], s[20:23])
+        0xbf810000,
+    ];
+    ex.isa = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    ex.isa_data = ex.isa.clone();
+    ex.stage = Stage::Compute;
+    ex.required_features = Some(1 << 26);
+    ex.fssm = fssm(&[[6, 0, 1, 0, 7]], &[]);
+    ex.resources.clear();
+    let root = ex.root_sig.as_mut().unwrap();
+    (root.flags, root.static_samplers, root.num_static_samplers) = (0x800, vec![], 0);
+    let out = super::super::translate(&ex).unwrap_or_else(|why| panic!("{why}"));
+    assert!(out.hlsl.contains("SamplerState samp66 = SamplerDescriptorHeap[66];"), "{}", out.hlsl);
+    assert!(!out.hlsl.contains("register(s66"), "{}", out.hlsl);
+}

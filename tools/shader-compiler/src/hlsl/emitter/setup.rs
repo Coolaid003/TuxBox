@@ -57,7 +57,8 @@ impl<'a> Emitter<'a> {
             uses_heap_sampler: false,
             resource_heap_base: sampler_heap::resource_base(ex).or_else(|| compute_heap_base(ex)).or_else(|| pixel_heap_base(ex, 5)),
             compute_heap: sampler_heap::resource_base(ex).is_none() && (compute_heap_base(ex).is_some() || pixel_heap_base(ex, 5).is_some()),
-            sampler_heap_base: compute_heap_base(ex).and_then(|_| compute_user_sgpr(ex, 6)).or_else(|| pixel_heap_base(ex, 6)),
+            sampler_heap_base: compute_heap_base(ex).and_then(|_| compute_user_sgpr(ex, 6))
+                .or_else(|| compute_sampler_heap_base(ex)).or_else(|| pixel_heap_base(ex, 6)),
             pixel_heap: pixel_heap_base(ex, 5).is_some() || pixel_heap_base(ex, 6).is_some(),
             table_samplers: BTreeSet::new(),
             heap_load_ty: HashMap::new(),
