@@ -3,7 +3,7 @@ use core::{ffi::c_void, mem::size_of, ptr};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, RwLock};
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_PARAMETER, ERROR_NO_MORE_ITEMS, GetLastError, HANDLE, SetLastError,
+    ERROR_INVALID_PARAMETER, ERROR_NO_MORE_ITEMS, HANDLE,
 };
 use windows_sys::Win32::System::Memory::{
     HeapAlloc, HeapFree, HeapLock, HeapUnlock, HeapWalk, MEMORY_BASIC_INFORMATION,
@@ -123,10 +123,10 @@ unsafe extern "system" {
 #[unsafe(export_name = "XMemGetWin32HeapStatistics")]
 unsafe extern "system" fn statistics(heap: HANDLE, out: *mut [usize; 2]) -> i32 {
     if heap.is_null() || out.is_null() {
-        unsafe { SetLastError(ERROR_INVALID_PARAMETER) };
+        crate::set_last_error(ERROR_INVALID_PARAMETER);
         return 0;
     }
-    let previous_error = unsafe { GetLastError() };
+    let previous_error = crate::last_error();
     let mut native = NativeStats::default();
     let mut query = ExtendedQuery {
         process: unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() },
@@ -162,7 +162,7 @@ unsafe extern "system" fn statistics(heap: HANDLE, out: *mut [usize; 2]) -> i32 
     let mut totals = [0; 2];
     let error = loop {
         if unsafe { HeapWalk(heap, &mut entry) } == 0 {
-            let error = unsafe { GetLastError() };
+            let error = crate::last_error();
             break if error == ERROR_NO_MORE_ITEMS {
                 0
             } else {
@@ -184,20 +184,18 @@ unsafe extern "system" fn statistics(heap: HANDLE, out: *mut [usize; 2]) -> i32 
                 )
             } == 0
             {
-                break unsafe { GetLastError() };
+                break crate::last_error();
             }
             totals[1] += info.RegionSize;
         }
     };
     unsafe { HeapUnlock(heap) };
     if error != 0 {
-        unsafe { SetLastError(error) };
+        crate::set_last_error(error);
         return 0;
     }
-    unsafe {
-        ptr::write_unaligned(out, totals);
-        SetLastError(previous_error);
-    }
+    unsafe { ptr::write_unaligned(out, totals) };
+    crate::set_last_error(previous_error);
     1
 }
 
@@ -213,7 +211,7 @@ const HEAP_TAG_BYTES: usize = 8;
 #[unsafe(export_name = "XMemSetWin32HeapName")]
 pub unsafe extern "system" fn set_heap_name(heap: HANDLE, name: *const u8, bytes: usize) -> i32 {
     if name.is_null() && bytes != 0 {
-        unsafe { SetLastError(ERROR_INVALID_PARAMETER) };
+        crate::set_last_error(ERROR_INVALID_PARAMETER);
         return 0;
     }
     let mut tag = [0u8; HEAP_TAG_BYTES];
@@ -246,7 +244,7 @@ pub unsafe extern "system" fn get_heap_name(
     written: *mut usize,
 ) -> i32 {
     if bytes == 0 {
-        unsafe { SetLastError(ERROR_INVALID_PARAMETER) };
+        crate::set_last_error(ERROR_INVALID_PARAMETER);
         return 0;
     }
     let mut tag = [0u8; HEAP_TAG_BYTES];

@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::sync::{LazyLock, Mutex};
 use windows_sys::Win32::Foundation::{
     ERROR_BAD_LENGTH, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, ERROR_NOT_SUPPORTED,
-    SetLastError,
 };
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
@@ -36,7 +35,7 @@ impl Pool {
         if !super::options::can_demote_pages() {
             // Our reserved arena commits ordinary host pages. A strict pool
             // cannot silently satisfy this request with smaller backing pages.
-            unsafe { SetLastError(ERROR_NOT_SUPPORTED) };
+            crate::set_last_error(ERROR_NOT_SUPPORTED);
             return None;
         }
         let index = self
@@ -45,7 +44,7 @@ impl Pool {
             .position(Option::is_none)
             .unwrap_or(self.blocks.len());
         if index == ARENA / BLOCK {
-            unsafe { SetLastError(ERROR_NOT_ENOUGH_MEMORY) };
+            crate::set_last_error(ERROR_NOT_ENOUGH_MEMORY);
             return None;
         }
         if self.base == 0 {
@@ -122,7 +121,7 @@ pub(super) fn unload() {
 
 fn pool(kind: u32, large: i32) -> Option<std::sync::MutexGuard<'static, Pool>> {
     if kind >= 16 {
-        unsafe { SetLastError(ERROR_INVALID_PARAMETER) };
+        crate::set_last_error(ERROR_INVALID_PARAMETER);
         return None;
     }
     super::options::initialize_pool();
@@ -135,7 +134,7 @@ extern "system" fn get_hysteresis(kind: u32, large: i32) -> usize {
     let Some(pool) = pool(kind, large) else {
         return usize::MAX;
     };
-    unsafe { SetLastError(0) };
+    crate::set_last_error(0);
     pool.target.wrapping_shl(22) as usize
 }
 
@@ -146,7 +145,7 @@ extern "system" fn set_hysteresis(kind: u32, large: i32, bytes: usize) -> i32 {
     };
     pool.target = (bytes.wrapping_add(BLOCK - 1) >> 22) as u32;
     pool.trim();
-    unsafe { SetLastError(0) };
+    crate::set_last_error(0);
     1
 }
 
@@ -157,14 +156,14 @@ extern "system" fn preallocate(kind: u32, large: i32) -> i32 {
     };
     for _ in pool.empty_blocks()..pool.target as usize {
         if kind != 0 {
-            unsafe { SetLastError(ERROR_NOT_SUPPORTED) };
+            crate::set_last_error(ERROR_NOT_SUPPORTED);
             return 0;
         }
         if pool.commit().is_none() {
             return 0;
         }
     }
-    unsafe { SetLastError(0) };
+    crate::set_last_error(0);
     1
 }
 
@@ -181,7 +180,7 @@ struct Statistics {
 #[unsafe(export_name = "XMemGetAllocationStatistics")]
 unsafe extern "system" fn statistics(kind: u32, large: i32, out: *mut Statistics) -> i32 {
     if out.is_null() || unsafe { out.cast::<u32>().read_unaligned() } != 32 {
-        unsafe { SetLastError(ERROR_BAD_LENGTH) };
+        crate::set_last_error(ERROR_BAD_LENGTH);
         return 0;
     }
     let Some(pool) = pool(kind, large) else {
@@ -193,8 +192,8 @@ unsafe extern "system" fn statistics(kind: u32, large: i32, out: *mut Statistics
         (&raw mut (*out).cached).write_unaligned((pool.empty_blocks() * BLOCK) as u64);
         (&raw mut (*out).commits).write_unaligned(pool.commits);
         (&raw mut (*out).decommits).write_unaligned(pool.decommits);
-        SetLastError(0);
     }
+    crate::set_last_error(0);
     1
 }
 

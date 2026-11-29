@@ -3,7 +3,7 @@ use core::{ffi::c_void, ptr};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use windows_sys::Win32::Foundation::{ERROR_INVALID_ADDRESS, GetLastError, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{ERROR_INVALID_ADDRESS, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEM_COMMIT, MEM_DECOMMIT,
     MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE,
@@ -87,7 +87,7 @@ impl Section {
             h = create(SEC_RESERVE);
         }
         if h.is_null() {
-            return Err(unsafe { GetLastError() });
+            return Err(crate::last_error());
         }
         // Commit the SEC_RESERVE mapping BEFORE publishing `self.handle` so no
         // concurrent thread can observe an uncommitted handle while commit_whole runs,
@@ -118,12 +118,12 @@ impl Section {
             )
         };
         if view.Value.is_null() {
-            return Err(unsafe { GetLastError() });
+            return Err(crate::last_error());
         }
         if !committed
             && unsafe { VirtualAlloc(view.Value, bytes, MEM_COMMIT, PAGE_READWRITE) }.is_null()
         {
-            let err = unsafe { GetLastError() };
+            let err = crate::last_error();
             unmap(address)?;
             return Err(err);
         }
@@ -141,12 +141,12 @@ impl Section {
             MapViewOfFile(handle, FILE_MAP_WRITE, (base >> 32) as u32, base as u32, span)
         };
         if view.Value.is_null() {
-            return Err(unsafe { GetLastError() });
+            return Err(crate::last_error());
         }
         if !committed
             && unsafe { VirtualAlloc(view.Value, span, MEM_COMMIT, PAGE_READWRITE) }.is_null()
         {
-            let err = unsafe { GetLastError() };
+            let err = crate::last_error();
             unsafe { UnmapViewOfFile(view) };
             return Err(err);
         }
@@ -169,7 +169,7 @@ impl Section {
             )
         };
         if view.Value.is_null() {
-            return Err(unsafe { GetLastError() });
+            return Err(crate::last_error());
         }
         unsafe {
             ptr::copy_nonoverlapping(view.Value.cast(), dest, PAGE);
@@ -196,7 +196,7 @@ pub(super) fn unmap(address: usize) -> Result<(), u32> {
         Value: address as _,
     };
     if unsafe { UnmapViewOfFile2(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER) } == 0 {
-        Err(unsafe { GetLastError() })
+        Err(crate::last_error())
     } else {
         Ok(())
     }
@@ -239,7 +239,7 @@ pub(super) fn map_private_range_protect(
     if !allocate(flag).is_null() {
         return Ok(flag != 0);
     }
-    let error = unsafe { GetLastError() };
+    let error = crate::last_error();
     // A refused replacement leaves the placeholder as it was.
     if flag != 0 && !allocate(0).is_null() {
         watch_refused();
@@ -271,7 +271,7 @@ pub(super) fn reserve_private_range(
     if !allocate(flag).is_null() {
         return Ok(flag != 0);
     }
-    let error = unsafe { GetLastError() };
+    let error = crate::last_error();
     if flag != 0 && !allocate(0).is_null() {
         watch_refused();
         return Ok(false);
@@ -281,7 +281,7 @@ pub(super) fn reserve_private_range(
 
 pub(super) fn unmap_private_range(address: usize, bytes: usize) -> Result<(), u32> {
     if unsafe { VirtualFree(address as _, bytes, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) } == 0 {
-        Err(unsafe { GetLastError() })
+        Err(crate::last_error())
     } else {
         Ok(())
     }
@@ -293,7 +293,7 @@ pub(super) fn commit_private_range_protect(
     protect: u32,
 ) -> Result<(), u32> {
     if unsafe { VirtualAlloc(address as _, bytes, MEM_COMMIT, protect) }.is_null() {
-        Err(unsafe { GetLastError() })
+        Err(crate::last_error())
     } else {
         Ok(())
     }
@@ -306,7 +306,7 @@ pub(super) fn protect_private_range(
 ) -> Result<(), u32> {
     let mut ignored = 0u32;
     if unsafe { VirtualProtect(address as _, bytes, protect, &mut ignored) } == 0 {
-        Err(unsafe { GetLastError() })
+        Err(crate::last_error())
     } else {
         Ok(())
     }
@@ -314,7 +314,7 @@ pub(super) fn protect_private_range(
 
 pub(super) fn decommit_private_range(address: usize, bytes: usize) -> Result<(), u32> {
     if unsafe { VirtualFree(address as _, bytes, MEM_DECOMMIT) } == 0 {
-        Err(unsafe { GetLastError() })
+        Err(crate::last_error())
     } else {
         Ok(())
     }
@@ -330,7 +330,7 @@ pub(super) fn region(address: usize) -> Result<MEMORY_BASIC_INFORMATION, u32> {
         )
     } == 0
     {
-        return Err(unsafe { GetLastError() });
+        return Err(crate::last_error());
     }
     Ok(info)
 }
@@ -350,7 +350,7 @@ pub(super) fn isolate_range(address: usize, bytes: usize, info: &MEMORY_BASIC_IN
     if (info.AllocationBase.addr() != address || info.RegionSize != bytes)
         && unsafe { VirtualFree(address as _, bytes, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) } == 0
     {
-        return Err(unsafe { GetLastError() });
+        return Err(crate::last_error());
     }
     Ok(())
 }
@@ -360,7 +360,7 @@ pub(super) fn coalesce(base: usize, bytes: usize) -> Result<(), u32> {
         return Ok(());
     }
     if unsafe { VirtualFree(base as _, bytes, MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS) } == 0 {
-        Err(unsafe { GetLastError() })
+        Err(crate::last_error())
     } else {
         Ok(())
     }

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_ADDRESS, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NOT_ENOUGH_MEMORY,
-    ERROR_NOT_FOUND, ERROR_NOT_SUPPORTED, GetLastError, SetLastError,
+    ERROR_NOT_FOUND, ERROR_NOT_SUPPORTED,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
 use windows_sys::Win32::System::Memory::{
@@ -41,16 +41,16 @@ impl PrivateArena {
         let mut base = allocate(flag);
         let watched = flag != 0 && !base.is_null();
         if base.is_null() && flag != 0 {
-            let error = unsafe { GetLastError() };
+            let error = crate::last_error();
             base = allocate(0);
             if base.is_null() {
-                unsafe { SetLastError(error) };
+                crate::set_last_error(error);
             } else {
                 shared_pages::watch_refused();
             }
         }
         if base.is_null() {
-            return Err(match unsafe { GetLastError() } {
+            return Err(match crate::last_error() {
                 0 => ERROR_NOT_ENOUGH_MEMORY,
                 error => error,
             });
@@ -134,7 +134,7 @@ pub(super) struct HoldRecord {
 }
 
 fn failure(code: u32) -> i32 {
-    unsafe { SetLastError(code) };
+    crate::set_last_error(code);
     0
 }
 

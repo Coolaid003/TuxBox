@@ -86,11 +86,7 @@ pub(super) fn realloc_notifications(value: u32) {
         }
     }
     // Desktop XMem has no heap-reallocation export of its own.
-    unsafe {
-        windows_sys::Win32::Foundation::SetLastError(
-            windows_sys::Win32::Foundation::ERROR_NOT_SUPPORTED,
-        )
-    };
+    crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_SUPPORTED);
 }
 
 pub(super) fn set_page_policy(disable_demotion: bool) {

@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use windows_sys::Win32::Foundation::{
     ERROR_BUSY, ERROR_INVALID_ADDRESS, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY,
-    ERROR_NOT_SUPPORTED, GetLastError, SetLastError,
+    ERROR_NOT_SUPPORTED,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Memory::{
@@ -85,7 +85,7 @@ fn available_memory() -> Result<u64, u32> {
         ..Default::default()
     };
     if unsafe { GlobalMemoryStatusEx(&mut info) } == 0 {
-        return Err(unsafe { GetLastError() });
+        return Err(crate::last_error());
     }
     Ok(info.ullAvailPhys.min(info.ullAvailPageFile))
 }
@@ -150,7 +150,7 @@ pub(super) fn relinquish(bytes: u64) -> Result<(), u32> {
 
 fn failure(code: u32) -> i32 {
     // SAFETY: this sets the calling thread's last-error code.
-    unsafe { SetLastError(code) };
+    crate::set_last_error(code);
     0
 }
 
@@ -488,7 +488,7 @@ impl Pool {
             }
             // SAFETY: caller owns the reserved range exclusively during this operation.
             if unsafe { VirtualAlloc(at as _, PAGE, MEM_COMMIT, PAGE_READWRITE) }.is_null() {
-                let err = unsafe { GetLastError() };
+                let err = crate::last_error();
                 for prior in 0..i {
                     let prev = address + prior * PAGE;
                     if !matches!(self.deferred_unmaps.get(&prev), Some(DeferredKind::LegacyCommit)) {
@@ -587,14 +587,14 @@ impl Pool {
                 )
             } == 0
             {
-                return Err(unsafe { GetLastError() });
+                return Err(crate::last_error());
             }
         }
         for at in (address..address + bytes).step_by(PAGE) {
             if self.has_hold(at, at + PAGE) {
                 self.deferred_unmaps.insert(at, DeferredKind::LegacyCommit);
             } else if unsafe { VirtualFree(at as _, PAGE, MEM_DECOMMIT) } == 0 {
-                return Err(unsafe { GetLastError() });
+                return Err(crate::last_error());
             }
             let token = self
                 .mappings

@@ -49,6 +49,18 @@ static ALLOCATION_HOOKS: LazyLock<RwLock<Option<AllocationHooks>>> = LazyLock::n
     RwLock::new(hooks)
 });
 
+/// The calling thread's last Win32 error code.
+fn last_error() -> u32 {
+    // SAFETY: GetLastError only reads the calling thread's error code.
+    unsafe { windows_sys::Win32::Foundation::GetLastError() }
+}
+
+/// Set the calling thread's last Win32 error code, as the title reads it.
+fn set_last_error(code: u32) {
+    // SAFETY: SetLastError only writes the calling thread's error code.
+    unsafe { SetLastError(code) }
+}
+
 /// Return this provider's host-backed title heap handle.
 #[unsafe(export_name = "XMemGetTitleHeap")]
 pub extern "system" fn get_title_heap() -> *mut c_void {
@@ -62,18 +74,18 @@ pub extern "system" fn get_title_heap() -> *mut c_void {
 pub extern "system" fn create_win32_heap(flags: u64, base: *mut c_void) -> *mut c_void {
     let mode = flags & !0x8000;
     if mode > 7 {
-        unsafe { SetLastError(ERROR_INVALID_PARAMETER) };
+        crate::set_last_error(ERROR_INVALID_PARAMETER);
         return ptr::null_mut();
     }
     if mode & 2 != 0 && (mode != 2 || base.is_null() || (base as usize) & 0xfff != 0) {
-        unsafe { SetLastError(ERROR_INVALID_PARAMETER) };
+        crate::set_last_error(ERROR_INVALID_PARAMETER);
         return ptr::null_mut();
     }
     let host_flags = match mode {
         0 => HEAP_NO_SERIALIZE,
         4 => 0,
         _ => {
-            unsafe { SetLastError(ERROR_NOT_SUPPORTED) };
+            crate::set_last_error(ERROR_NOT_SUPPORTED);
             return ptr::null_mut();
         }
     };
@@ -117,7 +129,7 @@ pub unsafe extern "system" fn free(memory: *mut c_void, attributes: u64) {
     let hooks = *ALLOCATION_HOOKS.read().unwrap_or_else(|e| e.into_inner());
     match hooks {
         Some(AllocationHooks { release: Some(release), .. }) => unsafe { release(memory, attributes) },
-        Some(_) => unsafe { SetLastError(ERROR_INVALID_PARAMETER) },
+        Some(_) => crate::set_last_error(ERROR_INVALID_PARAMETER),
         None => unsafe { free_default(memory, attributes) },
     }
 }
@@ -179,11 +191,11 @@ fn alloc_default_inner(bytes: usize, attributes: u64) -> *mut c_void {
             // Page-size selector 1 uses 64 KiB extents. A fresh host virtual
             // reservation already satisfies the requested (at most 64 KiB) alignment.
             if !options::can_demote_pages() {
-                unsafe { SetLastError(ERROR_NOT_SUPPORTED) };
+                crate::set_last_error(ERROR_NOT_SUPPORTED);
                 return ptr::null_mut();
             }
             let Some(extent) = bytes.checked_next_multiple_of(0x10000) else {
-                unsafe { SetLastError(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY) };
+                crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
                 return ptr::null_mut();
             };
             virtual_memory::allocate_direct(extent)
@@ -206,8 +218,7 @@ fn alloc_default_inner(bytes: usize, attributes: u64) -> *mut c_void {
                 let line = format!("TuxBox xmem: unsupported XMemAllocDefault attributes={attributes:#x} bytes={bytes}\0");
                 unsafe { windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA(line.as_ptr()) };
             });
-            // SAFETY: SetLastError accepts this Windows error code and only updates thread-local state.
-            unsafe { SetLastError(ERROR_NOT_SUPPORTED) };
+            crate::set_last_error(ERROR_NOT_SUPPORTED);
             ptr::null_mut()
         }
     }
@@ -236,7 +247,7 @@ pub unsafe extern "system" fn free_default(memory: *mut c_void, attributes: u64)
         attr if pools::cpu_attributes(attr) && (virtual_memory::release_direct(memory) || pools::release(memory.addr())) => {}
         attr if device_memory(attr) && virtual_memory::release_direct(memory) => {}
         // SAFETY: Recording an unsupported attribute does not access the caller's allocation.
-        _ => unsafe { SetLastError(ERROR_NOT_SUPPORTED) },
+        _ => crate::set_last_error(ERROR_NOT_SUPPORTED),
     }
 }
 
@@ -253,12 +264,12 @@ pub unsafe extern "system" fn free_default(memory: *mut c_void, attributes: u64)
 pub unsafe extern "system" fn working_set_statistics(selector: u32, out: *mut [u64; 15]) -> i32 {
     if selector & 0xF000_0000 != 0x2000_0000 {
         // SAFETY: This updates only the calling thread's error.
-        unsafe { SetLastError(ERROR_NOT_SUPPORTED) };
+        crate::set_last_error(ERROR_NOT_SUPPORTED);
         return 0;
     }
     if out.is_null() {
         // SAFETY: This updates only the calling thread's error.
-        unsafe { SetLastError(ERROR_INVALID_PARAMETER) };
+        crate::set_last_error(ERROR_INVALID_PARAMETER);
         return 0;
     }
     let snapshot = title_memory::snapshot();

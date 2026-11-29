@@ -5,7 +5,7 @@ use core::{mem::size_of, ptr};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_OBJECT_NOT_FOUND, HANDLE,
-    OBJ_CASE_INSENSITIVE, OBJ_INHERIT, RtlNtStatusToDosError, SetLastError, UNICODE_STRING,
+    OBJ_CASE_INSENSITIVE, OBJ_INHERIT, RtlNtStatusToDosError, UNICODE_STRING,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
@@ -14,7 +14,7 @@ const PAGE_SHIFT: u32 = 12;
 pub(super) const TITLE_PAGE_STRIDE: u64 = 65536 >> PAGE_SHIFT;
 
 fn failure(e: u32) -> i32 {
-    unsafe { SetLastError(e) };
+    crate::set_last_error(e);
     0
 }
 

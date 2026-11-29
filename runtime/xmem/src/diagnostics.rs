@@ -1,14 +1,14 @@
 //! Guest memory diagnostics for a single desktop title partition.
 use core::{ffi::c_char, mem::size_of};
 use std::fmt::Write;
-use windows_sys::Win32::Foundation::{ERROR_OBJECT_NOT_FOUND, FILETIME, SetLastError};
+use windows_sys::Win32::Foundation::{ERROR_OBJECT_NOT_FOUND, FILETIME};
 use windows_sys::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
 use windows_sys::Win32::System::Threading::GetSystemTimes;
 
 #[unsafe(export_name = "XMemIsToolsMemAvailable")]
 extern "system" fn tools_memory_available() -> i32 {
     // The retail check forwards an absent tools partition to xbthunk.
-    unsafe { SetLastError(ERROR_OBJECT_NOT_FOUND) };
+    crate::set_last_error(ERROR_OBJECT_NOT_FOUND);
     0
 }
 

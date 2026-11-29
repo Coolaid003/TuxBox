@@ -2,7 +2,7 @@
 use core::{ffi::c_void, ptr};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
-use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE, SetLastError};
+use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE};
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
 use windows_sys::Win32::System::Memory::{
     GetWriteWatch, MEM_COMMIT, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READWRITE,
@@ -18,7 +18,7 @@ static PLACEMENTS: LazyLock<Mutex<HashMap<usize, usize>>> = LazyLock::new(Defaul
 pub(super) fn allocate_placement(bytes: usize, alignment: usize) -> *mut c_void {
     let mut bases = PLACEMENTS.lock().unwrap_or_else(|e| e.into_inner());
     if bases.try_reserve(1).is_err() {
-        unsafe { SetLastError(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY) };
+        crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
         return ptr::null_mut();
     }
     use windows_sys::Win32::System::Memory::{
@@ -26,7 +26,7 @@ pub(super) fn allocate_placement(bytes: usize, alignment: usize) -> *mut c_void 
         MEM_EXTENDED_PARAMETER_1, MemExtendedParameterAddressRequirements, VirtualAlloc2,
     };
     let Some(extent) = bytes.checked_next_multiple_of(alignment) else {
-        unsafe { SetLastError(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY) };
+        crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
         return ptr::null_mut();
     };
     let mut requirements = MEM_ADDRESS_REQUIREMENTS { Alignment: alignment, ..Default::default() };
@@ -91,12 +91,12 @@ pub(super) fn allocate_direct(bytes: usize) -> *mut c_void {
 
 fn allocate_direct_class(bytes: usize, optimal: bool) -> *mut c_void {
     let Some(extent) = bytes.checked_next_multiple_of(4096) else {
-        unsafe { SetLastError(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY) };
+        crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
         return ptr::null_mut();
     };
     let mut allocations = DIRECT.lock().unwrap_or_else(|e| e.into_inner());
     if allocations.try_reserve(1).is_err() {
-        unsafe { SetLastError(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY) };
+        crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
         return ptr::null_mut();
     }
     let base = unsafe { VirtualAlloc(ptr::null(), extent, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
@@ -115,7 +115,7 @@ pub(super) fn allocate_device_pages(bytes: usize, attributes: u64) -> *mut c_voi
     let graphics = matches!(kind, 1..=6 | 10..=12);
     let physical = matches!(kind, 7..=9);
     if (!graphics && !physical) || page_code > 2 {
-        unsafe { SetLastError(ERROR_INVALID_PARAMETER) };
+        crate::set_last_error(ERROR_INVALID_PARAMETER);
         return ptr::null_mut();
     }
     let mut page = match page_code {
@@ -132,7 +132,7 @@ pub(super) fn allocate_device_pages(bytes: usize, attributes: u64) -> *mut c_voi
     }
     alignment = alignment.max(page).max(0x10000);
     let Some(extent) = bytes.checked_next_multiple_of(alignment) else {
-        unsafe { SetLastError(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY) };
+        crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
         return ptr::null_mut();
     };
     if !below_4gb && alignment <= 0x10000 {
@@ -144,7 +144,7 @@ pub(super) fn allocate_device_pages(bytes: usize, attributes: u64) -> *mut c_voi
     };
     let mut allocations = DIRECT.lock().unwrap_or_else(|e| e.into_inner());
     if allocations.try_reserve(1).is_err() {
-        unsafe { SetLastError(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY) };
+        crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
         return ptr::null_mut();
     }
     let mut requirements = MEM_ADDRESS_REQUIREMENTS {
@@ -219,7 +219,7 @@ static WATCH_STATE: Mutex<WatchState> = Mutex::new(WatchState {
 pub unsafe extern "system" fn set_option(option: *const XmemOption) {
     use std::sync::atomic::Ordering::Release;
     if option.is_null() {
-        unsafe { SetLastError(ERROR_INVALID_PARAMETER) };
+        crate::set_last_error(ERROR_INVALID_PARAMETER);
         return;
     }
     let id = unsafe { option.cast::<u32>().read_unaligned() };
@@ -307,7 +307,7 @@ pub unsafe extern "system" fn virtual_query(
 ) -> i32 {
     use windows_sys::Win32::System::Memory::{MEM_FREE, MEM_IMAGE, MEM_PRIVATE, VirtualQueryEx};
     if information.is_null() {
-        unsafe { SetLastError(ERROR_INVALID_PARAMETER) };
+        crate::set_last_error(ERROR_INVALID_PARAMETER);
         return 0;
     }
     let mut area = MEMORY_BASIC_INFORMATION::default();
@@ -327,7 +327,7 @@ pub unsafe extern "system" fn virtual_query(
     let cpu_private = area.Type == MEM_PRIVATE && (ordinary_protect || writable_private);
     let free = area.State == MEM_FREE && area.Protect == PAGE_NOACCESS;
     if !(free || area.Type == MEM_IMAGE || cpu_private) {
-        unsafe { SetLastError(ERROR_NOT_SUPPORTED) };
+        crate::set_last_error(ERROR_NOT_SUPPORTED);
         return 0;
     }
     let Some(title_id) = super::partitions::title_partition_id() else { return 0 };
@@ -341,11 +341,11 @@ pub unsafe extern "system" fn virtual_query(
         let mut address = ptr::null_mut();
         let mut count = 1;
         let mut granularity = 0;
-        let previous = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+        let previous = crate::last_error();
         if unsafe { GetWriteWatch(0, area.BaseAddress, 4096, &mut address, &mut count, &mut granularity) } == 0 {
             state |= 1 << 21;
         }
-        unsafe { SetLastError(previous) };
+        crate::set_last_error(previous);
     }
     // The guest ABI clears the partition-id slot and all padding. Build the
     // record in place so a Rust struct copy cannot leave padding unspecified.
@@ -412,10 +412,10 @@ unsafe fn virtual_alloc_inner(
         let watch = super::physical_pages::tracking::plain_watch_flag();
         let mut base = unsafe { VirtualAlloc(address, bytes, MEM_RESERVE | MEM_COMMIT | watch, PAGE_READWRITE) };
         if base.is_null() && watch != 0 {
-            let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+            let error = crate::last_error();
             base = unsafe { VirtualAlloc(address, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
             if base.is_null() {
-                unsafe { SetLastError(error) };
+                crate::set_last_error(error);
             } else {
                 super::physical_pages::tracking::plain_watch_refused();
             }
@@ -437,7 +437,7 @@ unsafe fn virtual_alloc_inner(
         // CPU physical pages and the GPU-only NOACCESS aperture both
         // acquire backing later. A Windows placeholder supports both.
         let Some(extent) = bytes.checked_next_multiple_of(super::shared_pages::PAGE) else {
-            unsafe { SetLastError(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY) };
+            crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
             return ptr::null_mut();
         };
         let base = super::shared_pages::reserve(address, extent);
@@ -494,7 +494,7 @@ unsafe fn virtual_alloc_inner(
         );
         unsafe { OutputDebugStringA(description.as_ptr()) };
         // SAFETY: The error code is written to the current thread.
-        unsafe { SetLastError(ERROR_NOT_SUPPORTED) };
+        crate::set_last_error(ERROR_NOT_SUPPORTED);
         return ptr::null_mut();
     }
 
