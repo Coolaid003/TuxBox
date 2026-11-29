@@ -29,6 +29,15 @@ pub(super) fn run_start(insns: &[Insn], at: usize) -> usize {
 /// instruction reads, and a field it does not read is zero, which decodes as
 /// s0. Returns whether source `at` is such a field.
 pub(super) fn unused_field(ins: &Insn, at: usize, register: u8) -> bool {
+    // The three-operand form of a 16-bit interpolation keeps the attribute and
+    // channel in the first source field: whatever register number it decodes
+    // as, it is not a register read.
+    if ins.enc == Enc::Vop3
+        && at == 0
+        && matches!(ins.mnemonic.as_str(), "v_interp_p1ll_f16" | "v_interp_p1lv_f16" | "v_interp_p2_f16")
+    {
+        return true;
+    }
     if ins.enc != Enc::Vop3 || register != 0 {
         return false;
     }
