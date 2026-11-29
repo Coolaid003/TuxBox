@@ -671,10 +671,22 @@ fn translate_outputs_once_impl(
         return Err("conflicting wave widths for ballot and reduction".into());
     }
     let register_wave_size = em.packed.as_ref().and_then(|plan| plan.register_wave_size);
+    em.straight_pixel_quad =
+        (ex.stage == Stage::Pixel && !em.pixel_heap).then(|| pixel_quad::straight_prefix(&em.insns)).flatten();
+    // A prefix the straight-prefix proof rejects still lowers each quad exchange
+    // through `emit_pixel_quad_exchange`. A desktop pixel shader cannot request the
+    // console's wave width, so admit that lowering whenever the exchanges are the
+    // only lane-crossing operations the program has.
+    let per_quad_pixel = ex.stage == Stage::Pixel
+        && !em.pixel_heap
+        && em.straight_pixel_quad.is_none()
+        && required_wave_size.is_none()
+        && wave_alloc_width.is_none()
+        && pixel_quad::per_quad_only(&em.insns);
     // A pixel is a wave of its own here (see `v_readfirstlane_b32`), so a reduction
     // yields that pixel's value.
     em.pixel_wave = ex.stage == Stage::Pixel
-        && em.pixel_heap
+        && (em.pixel_heap || per_quad_pixel)
         && scan_width.is_none()
         && register_wave_size.is_none()
         && em.insns.iter().all(|i| {
@@ -692,8 +704,6 @@ fn translate_outputs_once_impl(
                         | "v_add_f32"
                 )
         });
-    em.straight_pixel_quad =
-        (ex.stage == Stage::Pixel && !em.pixel_heap).then(|| pixel_quad::straight_prefix(&em.insns)).flatten();
     let required_wave_size = if em.pixel_wave { None } else { required_wave_size };
     let required_wave_size = required_wave_size
         .or(scan_width)
@@ -1164,6 +1174,7 @@ fn translate_outputs_once_impl(
         || em.resource_heap_base.is_some()
         || em.pixel_heap
         || em.straight_pixel_quad.is_some()
+        || em.pixel_wave
     {
         "ps_6_6"
     } else if probe_trace || em.mask_ballots.is_some() || !em.ray_queries.is_empty() {

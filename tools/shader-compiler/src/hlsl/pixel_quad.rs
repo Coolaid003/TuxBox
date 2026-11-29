@@ -3,7 +3,34 @@
 //!
 //! Boundaries: this module admits the straight-prefix optimization only when
 //! decoded instructions and raw DPP16 fields prove converged axis moves.
-use super::{Emitter, Enc, Insn, OP_QUAD_MOVE, Opnd, is_quad_exchange, writes_scalar};
+use super::{Emitter, Enc, Insn, OP_QUAD_MOVE, Opnd, is_quad_exchange, is_row_move, wave_sum, writes_scalar};
+
+/// Whether every lane-crossing operation in `code` is a quad exchange that
+/// `emit_pixel_quad_exchange` lowers from the host quad alone.
+///
+/// A quad exchange with FI=1 reads the partner lane whatever EXEC says, and the
+/// lowering reproduces that with `QuadReadAcross*` over the host quad, so it needs
+/// no known wave width. Anything else in the program that observes another lane
+/// (a reduction, a lane read, a 16-lane permute, a row move, a masked exchange)
+/// keeps its own wave-width requirement.
+pub(super) fn per_quad_only(code: &[Insn]) -> bool {
+    let quad_local = |ins: &Insn| {
+        // FI=1: the source is read regardless of EXEC, as `QuadReadAcross*` does.
+        // The full row/bank masks leave every destination written.
+        ins.raw.get(1).is_some_and(|control| control >> 24 == 0xff && control & (1 << 18) != 0)
+    };
+    code.iter().any(is_quad_exchange)
+        && code.iter().all(|ins| {
+            if is_quad_exchange(ins) { !is_row_move(ins) && quad_local(ins) } else { !observes_other_lanes(ins) }
+        })
+}
+
+/// Operations whose `pixel_wave` emission yields this lane's own value.
+fn observes_other_lanes(ins: &Insn) -> bool {
+    (ins.enc == Enc::Vop2 && ins.op == wave_sum::DPP_REDUCE)
+        || (ins.enc == Enc::Vop3 && ins.op == wave_sum::READ_LANE)
+        || matches!(ins.mnemonic.as_str(), "v_permlane16_b32" | "v_permlanex16_b32")
+}
 
 /// Return the entry WQM index for converged FI=1 axis swaps in a straight prefix.
 /// Raw DPP16 fields and lowered operands must agree before bypassing wave lane reads.
