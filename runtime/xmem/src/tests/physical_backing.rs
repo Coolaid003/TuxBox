@@ -5,8 +5,8 @@ use crate::physical_pages::{allocate, free, map};
 use crate::virtual_memory::virtual_alloc;
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT as M_COMMIT, MEM_PRIVATE, MEM_RESERVE as M_RESERVE, MEMORY_BASIC_INFORMATION,
-    MEM_MAPPED, PAGE_NOACCESS, VirtualQuery,
+    MEM_COMMIT as M_COMMIT, MEM_MAPPED, MEM_PRIVATE, MEM_RESERVE as M_RESERVE,
+    MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READONLY, VirtualQuery,
 };
 
 fn reserve_aperture(pages: usize) -> *mut c_void {
@@ -844,4 +844,200 @@ fn mapping_state_seqlock_tracks_active_and_completed_mutations() {
     assert_eq!(after_free & 0xffff, 0);
     assert!(after_free > after_unmap);
     assert_ne!(unsafe { VirtualFree(aperture, 0, MEM_RELEASE) }, 0);
+}
+
+#[test]
+fn second_cpu_aperture_mapping_eagerly_promotes_unheld_page_to_section() {
+    let _guard = crate::physical_pages::backing_mode(false);
+    let mut token = 0u64;
+    let mut count = 1usize;
+    assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, &mut token) }, 1);
+
+    let cpu1 = unsafe { virtual_alloc(ptr::null_mut(), PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    let cpu2 = unsafe { virtual_alloc(ptr::null_mut(), PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    assert!(!cpu1.is_null() && !cpu2.is_null());
+
+    assert_eq!(unsafe { map(cpu1, 1, &token) }, cpu1);
+    assert_eq!(query(cpu1.addr()).Type, MEM_PRIVATE);
+    unsafe { cpu1.cast::<u32>().write(0x1122_aabb) };
+
+    // Mapping a second CPU aperture (0x21) eagerly promotes the unheld page to SharedSection.
+    assert_eq!(unsafe { map(cpu2, 1, &token) }, cpu2);
+    assert_eq!(query(cpu1.addr()).Type, MEM_MAPPED);
+    assert_eq!(query(cpu1.addr()).Protect, PAGE_READWRITE);
+    assert_eq!(query(cpu2.addr()).Type, MEM_MAPPED);
+    assert_eq!(query(cpu2.addr()).Protect, PAGE_READWRITE);
+    assert_eq!(unsafe { cpu2.cast::<u32>().read() }, 0x1122_aabb);
+    unsafe { cpu2.cast::<u32>().write(0x3344_ccdd) };
+    assert_eq!(unsafe { cpu1.cast::<u32>().read() }, 0x3344_ccdd);
+
+    // A later host import hold on cpu1 does not break access through cpu2.
+    let (mut backing, mut hold) = (0u64, 0u64);
+    assert_eq!(
+        unsafe { acquire_physical_backing(cpu1.addr() as u64, PAGE as u64, &mut backing, &mut hold) },
+        1
+    );
+    assert_eq!(unsafe { cpu2.cast::<u32>().read() }, 0x3344_ccdd);
+    unsafe { cpu2.cast::<u32>().write(0x5566_eeff) };
+    assert_eq!(unsafe { cpu1.cast::<u32>().read() }, 0x5566_eeff);
+    release_physical_backing(hold);
+
+    assert_eq!(unsafe { map(cpu1, 1, ptr::null()) }, cpu1);
+    assert_eq!(unsafe { map(cpu2, 1, ptr::null()) }, cpu2);
+    assert_eq!(unsafe { free(1, &token) }, 1);
+    assert_ne!(unsafe { VirtualFree(cpu1, 0, MEM_RELEASE) }, 0);
+    assert_ne!(unsafe { VirtualFree(cpu2, 0, MEM_RELEASE) }, 0);
+}
+
+#[test]
+fn transient_access_hold_does_not_block_secondary_alias_promotion() {
+    let _guard = crate::physical_pages::backing_mode(false);
+    let mut token = 0u64;
+    let mut count = 1usize;
+    assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, &mut token) }, 1);
+
+    let cpu1 = unsafe { virtual_alloc(ptr::null_mut(), PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    let cpu2 = unsafe { virtual_alloc(ptr::null_mut(), PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    assert!(!cpu1.is_null() && !cpu2.is_null());
+
+    assert_eq!(unsafe { map(cpu1, 1, &token) }, cpu1);
+    unsafe { cpu1.cast::<u32>().write(0x7788_99aa) };
+
+    // Hold cpu1 transiently via TuxBoxAcquirePhysicalAccess (not a GPU import).
+    let mut run = BackingRun { address: 0, bytes: 0 };
+    let mut run_count = 1u32;
+    let mut access_hold = 0u64;
+    assert_eq!(
+        unsafe {
+            acquire_physical_access(
+                cpu1.addr() as u64,
+                PAGE as u64,
+                &mut run,
+                &mut run_count,
+                &mut access_hold,
+            )
+        },
+        1
+    );
+    assert_ne!(access_hold, 0);
+
+    // While transiently held, mapping cpu2 leaves cpu2 as a PAGE_NOACCESS secondary alias.
+    assert_eq!(unsafe { map(cpu2, 1, &token) }, cpu2);
+    assert_eq!(query(cpu2.addr()).Protect, PAGE_NOACCESS);
+
+    // Release the transient access hold asynchronously; VEH must retry and promote both cleanly.
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        release_physical_backing(access_hold);
+    });
+
+    assert_eq!(unsafe { cpu2.cast::<u32>().read() }, 0x7788_99aa);
+    unsafe { cpu2.cast::<u32>().write(0xabcd_ef01) };
+    releaser.join().unwrap();
+
+    assert_eq!(query(cpu1.addr()).Type, MEM_MAPPED);
+    assert_eq!(query(cpu2.addr()).Type, MEM_MAPPED);
+    assert_eq!(unsafe { cpu1.cast::<u32>().read() }, 0xabcd_ef01);
+
+    assert_eq!(unsafe { map(cpu1, 1, ptr::null()) }, cpu1);
+    assert_eq!(unsafe { map(cpu2, 1, ptr::null()) }, cpu2);
+    assert_eq!(unsafe { free(1, &token) }, 1);
+    assert_ne!(unsafe { VirtualFree(cpu1, 0, MEM_RELEASE) }, 0);
+    assert_ne!(unsafe { VirtualFree(cpu2, 0, MEM_RELEASE) }, 0);
+}
+
+#[test]
+fn adjacent_private_views_in_separate_spans_are_not_merged() {
+    const SPAN_CHUNK: usize = 64 * PAGE;
+    let _guard = crate::physical_pages::backing_mode(false);
+    let mut tokens = [0u64; 2];
+    let mut count = 2usize;
+    assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
+
+    let cpu = unsafe { virtual_alloc(ptr::null_mut(), 3 * SPAN_CHUNK, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    assert!(!cpu.is_null());
+    let boundary = (cpu.addr() + PAGE).next_multiple_of(SPAN_CHUNK);
+    let page_before = (boundary - PAGE) as *mut c_void;
+    let page_at = boundary as *mut c_void;
+    assert!(boundary + PAGE <= cpu.addr() + 3 * SPAN_CHUNK);
+
+    assert_eq!(unsafe { map(page_before, 1, &tokens[0]) }, page_before);
+    assert_eq!(unsafe { map(page_at, 1, &tokens[1]) }, page_at);
+    assert_ne!(query(page_before.addr()).AllocationBase, query(page_at.addr()).AllocationBase);
+
+    let (mut backing, mut hold) = (0u64, 0u64);
+    assert_eq!(
+        unsafe { acquire_physical_backing(page_before.addr() as u64, (2 * PAGE) as u64, &mut backing, &mut hold) },
+        0
+    );
+    assert_eq!(unsafe { GetLastError() }, ERROR_NOT_SUPPORTED);
+
+    let mut runs = [BackingRun { address: 0, bytes: 0 }; 4];
+    let mut run_count = runs.len() as u32;
+    assert_eq!(
+        unsafe {
+            acquire_physical_backing_runs(
+                page_before.addr() as u64,
+                (2 * PAGE) as u64,
+                runs.as_mut_ptr(),
+                &mut run_count,
+                &mut hold,
+            )
+        },
+        1
+    );
+    assert_eq!(run_count, 2);
+    assert_eq!(runs[0], BackingRun { address: page_before.addr() as u64, bytes: PAGE as u64 });
+    assert_eq!(runs[1], BackingRun { address: page_at.addr() as u64, bytes: PAGE as u64 });
+    release_physical_backing(hold);
+
+    assert_eq!(unsafe { map(page_before, 1, ptr::null()) }, page_before);
+    assert_eq!(unsafe { map(page_at, 1, ptr::null()) }, page_at);
+    assert_eq!(unsafe { free(2, tokens.as_mut_ptr()) }, 1);
+    assert_ne!(unsafe { VirtualFree(cpu, 0, MEM_RELEASE) }, 0);
+}
+
+#[test]
+fn secondary_alias_read_succeeds_via_readonly_mirror_while_canonical_span_is_import_held() {
+    let _guard = crate::physical_pages::backing_mode(false);
+    let mut token = 0u64;
+    let mut count = 1usize;
+    assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, &mut token) }, 1);
+
+    let cpu1 = unsafe { virtual_alloc(ptr::null_mut(), PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    let cpu2 = unsafe { virtual_alloc(ptr::null_mut(), PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    assert!(!cpu1.is_null() && !cpu2.is_null());
+
+    assert_eq!(unsafe { map(cpu1, 1, &token) }, cpu1);
+    unsafe { cpu1.cast::<u32>().write(0x1357_2468) };
+
+    // Hold cpu1 with a real GPU import hold so eager/fault promotion hits ERROR_BUSY.
+    let (mut backing, mut hold) = (0u64, 0u64);
+    assert_eq!(
+        unsafe { acquire_physical_backing(cpu1.addr() as u64, PAGE as u64, &mut backing, &mut hold) },
+        1
+    );
+    assert_ne!(hold, 0);
+
+    assert_eq!(unsafe { map(cpu2, 1, &token) }, cpu2);
+    assert_eq!(query(cpu2.addr()).Protect, PAGE_NOACCESS);
+
+    // CPU read on the held secondary alias succeeds via PAGE_READONLY mirror while canonical stays MEM_PRIVATE.
+    assert_eq!(unsafe { cpu2.cast::<u32>().read() }, 0x1357_2468);
+    assert_eq!(query(cpu2.addr()).Protect, PAGE_READONLY);
+    assert_eq!(query(cpu1.addr()).Type, MEM_PRIVATE);
+
+    // Releasing the import hold lets the next write trap and promote both views to SharedSection.
+    release_physical_backing(hold);
+    unsafe { cpu2.cast::<u32>().write(0x2468_1357) };
+    assert_eq!(query(cpu1.addr()).Type, MEM_MAPPED);
+    assert_eq!(query(cpu2.addr()).Type, MEM_MAPPED);
+    assert_eq!(query(cpu2.addr()).Protect, PAGE_READWRITE);
+    assert_eq!(unsafe { cpu1.cast::<u32>().read() }, 0x2468_1357);
+
+    assert_eq!(unsafe { map(cpu1, 1, ptr::null()) }, cpu1);
+    assert_eq!(unsafe { map(cpu2, 1, ptr::null()) }, cpu2);
+    assert_eq!(unsafe { free(1, &token) }, 1);
+    assert_ne!(unsafe { VirtualFree(cpu1, 0, MEM_RELEASE) }, 0);
+    assert_ne!(unsafe { VirtualFree(cpu2, 0, MEM_RELEASE) }, 0);
 }

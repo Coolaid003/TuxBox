@@ -10,9 +10,11 @@ use windows_sys::Win32::Foundation::{
     EXCEPTION_ACCESS_VIOLATION,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    AddVectoredExceptionHandler, EXCEPTION_POINTERS,
+    AddVectoredExceptionHandler, EXCEPTION_POINTERS, OutputDebugStringA,
 };
-use windows_sys::Win32::System::Memory::{MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READWRITE};
+use windows_sys::Win32::System::Memory::{
+    MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
+};
 
 /// Aligned placeholder chunk reserved per `PrivateSpan` (4 MiB = 64 pages)
 /// so individual 64 KiB mappings share one OS allocation and write-watch VMA.
@@ -46,22 +48,53 @@ unsafe extern "system" fn secondary_alias_veh(info: *mut EXCEPTION_POINTERS) -> 
     if rec.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || rec.NumberParameters < 2 {
         return 0;
     }
+    let write = rec.ExceptionInformation[0] != 0;
     let fault_page = rec.ExceptionInformation[1] & !(PAGE - 1);
-    let result = {
-        let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-        if !pool.secondary_aliases.contains(&fault_page) {
+    const MAX_TRANSIENT_RETRIES: u32 = 50;
+    for attempt in 0..=MAX_TRANSIENT_RETRIES {
+        let retry_transient = {
+            let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+            if !pool.secondary_aliases.contains(&fault_page) {
+                return 0;
+            }
+            let result = {
+                let _mutation = super::backing::MappingMutationGuard::enter();
+                pool.promote_faulting_alias(fault_page)
+            };
+            match result {
+                Ok(invalidated) => {
+                    drop(pool);
+                    super::backing::notify_backing_invalidated(&invalidated);
+                    return -1;
+                }
+                Err(ERROR_BUSY) => {
+                    if attempt < MAX_TRANSIENT_RETRIES
+                        && pool.is_transient_promotion_hold(fault_page)
+                    {
+                        true
+                    } else if !write && pool.mirror_readonly_secondary_alias(fault_page).is_ok() {
+                        return -1;
+                    } else {
+                        pool.log_veh_failure(fault_page, write, ERROR_BUSY);
+                        false
+                    }
+                }
+                Err(err) => {
+                    pool.log_veh_failure(fault_page, write, err);
+                    false
+                }
+            }
+        };
+        if !retry_transient {
             return 0;
         }
-        let _mutation = super::backing::MappingMutationGuard::enter();
-        pool.promote_faulting_alias(fault_page)
-    };
-    match result {
-        Ok(invalidated) => {
-            super::backing::notify_backing_invalidated(&invalidated);
-            -1
+        if attempt < 10 {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        Err(_) => 0,
     }
+    0
 }
 
 fn protect_runs(pages: &mut [usize], protect: u32) -> Result<(), u32> {
@@ -198,26 +231,42 @@ impl Pool {
 
     pub(super) fn clear_page_mapping(&mut self, at: usize, save_bytes: bool) {
         self.secondary_aliases.remove(&at);
+        self.readonly_secondary_aliases.remove(&at);
         let Some(token) = self.mappings.remove(&at) else {
             return;
         };
         let was_gpu = self.gpu_aliases.remove(&at);
-        let page = self.pages.get_mut(&token).expect("mapping owns a live page");
-        if matches!(page.backing, PageBacking::PrivateView(view_va) if view_va == at) {
-            if save_bytes {
-                let mut saved = Vec::new();
-                if saved.try_reserve_exact(PAGE).is_ok() {
-                    saved.resize(PAGE, 0);
-                    unsafe { ptr::copy_nonoverlapping(at as *const u8, saved.as_mut_ptr(), PAGE) };
-                    page.saved = saved;
+        let mut stale_readonly = Vec::new();
+        {
+            let page = self.pages.get_mut(&token).expect("mapping owns a live page");
+            if matches!(page.backing, PageBacking::PrivateView(view_va) if view_va == at) {
+                if save_bytes {
+                    let mut saved = Vec::new();
+                    if saved.try_reserve_exact(PAGE).is_ok() {
+                        saved.resize(PAGE, 0);
+                        unsafe { ptr::copy_nonoverlapping(at as *const u8, saved.as_mut_ptr(), PAGE) };
+                        page.saved = saved;
+                    }
+                }
+                page.backing = PageBacking::Unbacked;
+                page.backing_is_cpu = false;
+                if !self.readonly_secondary_aliases.is_empty() {
+                    stale_readonly = self
+                        .readonly_secondary_aliases
+                        .iter()
+                        .copied()
+                        .filter(|va| self.mappings.get(va) == Some(&token))
+                        .collect();
                 }
             }
-            page.backing = PageBacking::Unbacked;
-            page.backing_is_cpu = false;
+            page.aliases -= 1;
+            if !was_gpu {
+                page.cpu_views -= 1;
+            }
         }
-        page.aliases -= 1;
-        if !was_gpu {
-            page.cpu_views -= 1;
+        for va in stale_readonly {
+            self.readonly_secondary_aliases.remove(&va);
+            let _ = shared_pages::protect_private_range(va, PAGE, PAGE_NOACCESS);
         }
         self.touch(token);
     }
@@ -248,6 +297,7 @@ impl Pool {
             let mut masked = Vec::new();
             for (i, va) in (r_lo..r_hi).step_by(PAGE).enumerate() {
                 if self.secondary_aliases.contains(&va) {
+                    self.readonly_secondary_aliases.remove(&va);
                     masked.push(va);
                 } else {
                     unsafe {
@@ -298,28 +348,144 @@ impl Pool {
         Ok(())
     }
 
-    fn promote_faulting_alias(&mut self, fault_page: usize) -> Result<Vec<usize>, u32> {
-        let token = *self.mappings.get(&fault_page).ok_or(ERROR_INVALID_ADDRESS)?;
-        if !self.secondary_aliases.contains(&fault_page) {
-            return Err(ERROR_INVALID_ADDRESS);
+    pub(super) fn has_import_hold(&self, start: usize, end: usize) -> bool {
+        (start..end)
+            .step_by(PAGE)
+            .any(|va| self.tracking.import_views.get(&va).copied().unwrap_or(0) > 0)
+    }
+
+    fn is_transient_promotion_hold(&self, fault_page: usize) -> bool {
+        let Some(&token) = self.mappings.get(&fault_page) else {
+            return false;
+        };
+        let mut blocked_by_view_hold = false;
+        for (&va, &t) in &self.mappings {
+            if t != token {
+                continue;
+            }
+            if let Some((lo, span)) = self.private_span(va) {
+                if self.has_import_hold(lo, span.end)
+                    || (lo..span.end).step_by(PAGE).any(|p| self.deferred_unmaps.contains_key(&p))
+                {
+                    return false;
+                }
+                if self.has_hold(lo, span.end) {
+                    blocked_by_view_hold = true;
+                }
+            }
         }
-        let was_held_arena = match &self.pages[&token].backing {
-            PageBacking::SharedSection => {
-                self.secondary_aliases.remove(&fault_page);
-                return Ok(Vec::new());
+        blocked_by_view_hold
+    }
+
+    fn blocking_promotion_span(&self, token: u64) -> Option<(usize, usize, usize, bool, bool, bool, usize)> {
+        for (&va, &t) in &self.mappings {
+            if t != token {
+                continue;
             }
-            PageBacking::Unbacked => {
-                shared_pages::protect_private_range(fault_page, PAGE, PAGE_READWRITE)?;
-                self.populate_page_bytes(token, fault_page as *mut u8, true)?;
-                self.secondary_aliases.remove(&fault_page);
-                let is_cpu = self.is_cpu_aperture(fault_page);
-                let page = self.pages.get_mut(&token).expect("validated token");
-                page.backing = PageBacking::PrivateView(fault_page);
-                page.backing_is_cpu = is_cpu;
-                page.saved = Vec::new();
-                self.touch(token);
-                return Ok(Vec::new());
+            if let Some((lo, span)) = self.private_span(va) {
+                let def = (lo..span.end)
+                    .step_by(PAGE)
+                    .filter(|p| self.deferred_unmaps.contains_key(p))
+                    .count();
+                let span_held = self.has_hold(lo, span.end);
+                if span_held || def != 0 {
+                    let page_import_held = self.has_import_hold(va, va + PAGE);
+                    let span_import_held = self.has_import_hold(lo, span.end);
+                    return Some((va, lo, span.end, page_import_held, span_import_held, span_held, def));
+                }
             }
+        }
+        None
+    }
+
+    fn format_blocker(blocker: Option<(usize, usize, usize, bool, bool, bool, usize)>) -> String {
+        match blocker {
+            Some((va, lo, end, p_imp, s_imp, s_held, def)) => format!(
+                "{va:#x}@{lo:#x}..{end:#x}(page_imp={p_imp},span_imp={s_imp},span_held={s_held},def={def})"
+            ),
+            None => "none".into(),
+        }
+    }
+
+    fn log_readonly_fallback(&self, fault_page: usize, token: u64) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static LOGGED: AtomicU32 = AtomicU32::new(0);
+        if LOGGED.fetch_add(1, Ordering::Relaxed) >= 64 {
+            return;
+        }
+        let blocker = Self::format_blocker(self.blocking_promotion_span(token));
+        let msg = format!(
+            "TuxBox xmem: secondary alias {fault_page:#x} read mirrored as PAGE_READONLY (token={token:#x}, blocker={blocker})\n\0"
+        );
+        // SAFETY: `msg` is nul-terminated.
+        unsafe { OutputDebugStringA(msg.as_ptr()) };
+    }
+
+    /// Populate an unheld secondary alias as `PAGE_READONLY` when a CPU read
+    /// hits `ERROR_BUSY` because another alias's canonical span cannot yet
+    /// promote. Keeping `fault_page` in `secondary_aliases` ensures any future
+    /// CPU write still traps into `secondary_alias_veh` to promote to section.
+    fn mirror_readonly_secondary_alias(&mut self, fault_page: usize) -> Result<(), u32> {
+        let token = *self.mappings.get(&fault_page).ok_or(ERROR_INVALID_ADDRESS)?;
+        if !self.secondary_aliases.contains(&fault_page)
+            || self.private_span(fault_page).is_none()
+            || self.has_import_hold(fault_page, fault_page + PAGE)
+        {
+            return Err(ERROR_BUSY);
+        }
+        if self.readonly_secondary_aliases.contains(&fault_page) {
+            return Ok(());
+        }
+        shared_pages::protect_private_range(fault_page, PAGE, PAGE_READWRITE)?;
+        if let Err(err) = self.populate_page_bytes(token, fault_page as *mut u8, true) {
+            let _ = shared_pages::protect_private_range(fault_page, PAGE, PAGE_NOACCESS);
+            return Err(err);
+        }
+        if let Err(err) = shared_pages::protect_private_range(fault_page, PAGE, PAGE_READONLY) {
+            let _ = shared_pages::protect_private_range(fault_page, PAGE, PAGE_NOACCESS);
+            return Err(err);
+        }
+        self.readonly_secondary_aliases.insert(fault_page);
+        self.log_readonly_fallback(fault_page, token);
+        Ok(())
+    }
+
+    fn log_veh_failure(&self, fault_page: usize, write: bool, err: u32) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static LOGGED: AtomicU32 = AtomicU32::new(0);
+        if LOGGED.fetch_add(1, Ordering::Relaxed) >= 64 {
+            return;
+        }
+        let token = self.mappings.get(&fault_page).copied().unwrap_or(0);
+        let (span_desc, span_import_held, span_held, deferred) =
+            if let Some((lo, span)) = self.private_span(fault_page) {
+                let def = (lo..span.end)
+                    .step_by(PAGE)
+                    .filter(|p| self.deferred_unmaps.contains_key(p))
+                    .count();
+                (
+                    format!("{lo:#x}..{:#x}", span.end),
+                    self.has_import_hold(lo, span.end),
+                    self.has_hold(lo, span.end),
+                    def,
+                )
+            } else {
+                ("none".into(), false, false, 0)
+            };
+        let page_import_held = self.has_import_hold(fault_page, fault_page + PAGE);
+        let page_held = self.has_hold(fault_page, fault_page + PAGE);
+        let blocker = Self::format_blocker(self.blocking_promotion_span(token));
+        let msg = format!(
+            "TuxBox xmem: secondary alias {fault_page:#x} fault not promoted (err={err}, write={write}, token={token:#x}, span={span_desc}, page_import_held={page_import_held}, span_import_held={span_import_held}, page_held={page_held}, span_held={span_held}, deferred={deferred}, blocker={blocker})\n\0"
+        );
+        // SAFETY: `msg` is nul-terminated.
+        unsafe { OutputDebugStringA(msg.as_ptr()) };
+    }
+
+    pub(super) fn promote_token_to_section(&mut self, token: u64) -> Result<Vec<usize>, u32> {
+        let was_held_arena = match &self.pages.get(&token).ok_or(ERROR_INVALID_PARAMETER)?.backing {
+            PageBacking::SharedSection => return Ok(Vec::new()),
+            PageBacking::Unbacked => return Err(ERROR_INVALID_ADDRESS),
             PageBacking::PrivateArena { arena, offset } => {
                 self.arena_page_has_hold(arena.base() + *offset)
             }
@@ -360,6 +526,7 @@ impl Pool {
             let page = &self.pages[&token];
             page.section.map(page.offset, va)?;
             self.secondary_aliases.remove(&va);
+            self.readonly_secondary_aliases.remove(&va);
         }
         let page = self.pages.get_mut(&token).expect("token validated");
         page.has_section_data = true;
@@ -368,6 +535,56 @@ impl Pool {
         page.backing_is_cpu = false;
         self.touch(token);
         Ok(if was_held_arena { all_vas } else { Vec::new() })
+    }
+
+    pub(super) fn eager_promote_dual_cpu_aliases(
+        &mut self,
+        address: usize,
+        tokens: &[u64],
+    ) -> Vec<usize> {
+        let mut invalidated = Vec::new();
+        for (i, &token) in tokens.iter().enumerate() {
+            let at = address + i * PAGE;
+            if self.is_cpu_aperture(at)
+                && self.pages.get(&token).is_some_and(|p| {
+                    p.backing_is_cpu && !matches!(p.backing, PageBacking::SharedSection)
+                })
+                && let Ok(inv) = self.promote_token_to_section(token)
+            {
+                invalidated.extend(inv);
+            }
+        }
+        invalidated
+    }
+
+    fn promote_faulting_alias(&mut self, fault_page: usize) -> Result<Vec<usize>, u32> {
+        let token = *self.mappings.get(&fault_page).ok_or(ERROR_INVALID_ADDRESS)?;
+        if !self.secondary_aliases.contains(&fault_page) {
+            return Err(ERROR_INVALID_ADDRESS);
+        }
+        match &self.pages[&token].backing {
+            PageBacking::SharedSection => {
+                self.secondary_aliases.remove(&fault_page);
+                self.readonly_secondary_aliases.remove(&fault_page);
+                Ok(Vec::new())
+            }
+            PageBacking::Unbacked => {
+                shared_pages::protect_private_range(fault_page, PAGE, PAGE_READWRITE)?;
+                self.populate_page_bytes(token, fault_page as *mut u8, true)?;
+                self.secondary_aliases.remove(&fault_page);
+                self.readonly_secondary_aliases.remove(&fault_page);
+                let is_cpu = self.is_cpu_aperture(fault_page);
+                let page = self.pages.get_mut(&token).expect("validated token");
+                page.backing = PageBacking::PrivateView(fault_page);
+                page.backing_is_cpu = is_cpu;
+                page.saved = Vec::new();
+                self.touch(token);
+                Ok(Vec::new())
+            }
+            PageBacking::PrivateArena { .. } | PageBacking::PrivateView(_) => {
+                self.promote_token_to_section(token)
+            }
+        }
     }
 
     fn apply_slot_role(&mut self, at: usize, token: u64, role: SlotRole) {

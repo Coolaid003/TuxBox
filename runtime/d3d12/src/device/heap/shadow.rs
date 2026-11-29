@@ -610,6 +610,27 @@ pub(super) fn open_shadow_legacy(
     Ok(Arc::new(ImportedHeap::shadowed(native, pin, shadow, backing)?))
 }
 
+pub(super) fn open_shadow_piece(
+    device: &ID3D12Device13,
+    address: u64,
+    size: u64,
+    pin_live: Arc<AtomicBool>,
+    parent: &Arc<super::BackingGuard>,
+    source: &'static str,
+) -> Result<windows::Win32::Graphics::Direct3D12::ID3D12Heap> {
+    let len = usize::try_from(size).map_err(|_| E_INVALIDARG)?;
+    let shadow = ShadowPages::new(address, len, pin_live)?;
+    let native = unsafe { device.OpenExistingHeapFromAddress1(shadow.ptr(), shadow.size) }.map_err(|e| {
+        trace_import_failure(source, "scattered-shadow", size, e.code());
+        e
+    })?;
+    let guard = super::BackingGuard::with_parent(Arc::clone(&shadow), parent);
+    super::attach_heap_guard(&native, &guard)?;
+    register(&shadow);
+    log_first_mirror();
+    Ok(native)
+}
+
 #[cfg(test)]
 #[path = "../../tests/device/heap_shadow.rs"]
 mod tests;

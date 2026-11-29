@@ -49,9 +49,10 @@ const IMPORTED_HEAP: GUID = GUID::from_u128(0xc2a3c751_1d00_470c_8efd_5da145efd1
 const IMPORTED_BACKING: GUID = GUID::from_u128(0x8e4b912c_7a3f_4d9e_b512_6c8a0f3d2e19);
 const COMMITTED: GUID = GUID::from_u128(0x071c1ab8_fb96_4e54_b08a_a8ad2ddf7cfa);
 
-struct BackingGuard {
+pub(super) struct BackingGuard {
     _shadow: Option<Arc<shadow::ShadowPages>>,
     _backing: Option<backing::Hold>,
+    _parent: Option<Arc<BackingGuard>>,
 }
 
 impl BackingGuard {
@@ -62,7 +63,15 @@ impl BackingGuard {
         if shadow.is_none() && backing.is_none() {
             return None;
         }
-        Some(Arc::new(Self { _shadow: shadow, _backing: backing }))
+        Some(Arc::new(Self { _shadow: shadow, _backing: backing, _parent: None }))
+    }
+
+    fn with_parent(shadow: Arc<shadow::ShadowPages>, parent: &Arc<BackingGuard>) -> Arc<Self> {
+        Arc::new(Self {
+            _shadow: Some(shadow),
+            _backing: None,
+            _parent: Some(Arc::clone(parent)),
+        })
     }
 }
 

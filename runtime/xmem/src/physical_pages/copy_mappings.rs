@@ -80,7 +80,6 @@ impl Pool {
         // remap and retires the overlapping imports after it, so release the
         // view now; a section cannot map over it.
         if token.is_some()
-            && super::sections_only()
             && matches!(self.deferred_unmaps.get(&at), Some(DeferredKind::SectionPlaceholder))
             && let Some((base, extent)) = self.aperture(at)
             && shared_pages::unmap(at).is_ok()
@@ -96,7 +95,7 @@ impl Pool {
                     // import of the alias resolves the token's backing anyway,
                     // so it takes a private copy like any other GPU alias.
                     pool.map_shared_page(at, token)?
-                        || (super::sections_only() && pool.map_private_page(at, token, true)?)
+                        || pool.map_private_page(at, token, true)?
                 } else {
                     pool.map_private_page(at, token, true)?
                 };

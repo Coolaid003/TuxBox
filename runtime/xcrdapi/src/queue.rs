@@ -1,5 +1,6 @@
 use super::*;
 use std::sync::atomic::AtomicBool;
+use crate::access::{BackingRun, acquire_physical_access, copy_to_runs};
 use crate::{decode, diag};
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -290,30 +291,17 @@ impl Read {
                 )
             });
         }
-        // The title's own memory, written with a plain store. Memory the
-        // title has not committed, or has released, would fault the whole
-        // process there; an undecoded read into it fails in ReadFile.
-        match unwritable(self.dest, output.len()) {
-            Some((false, gap)) => {
-                return Err(self.failure(
-                    "destination",
-                    HRESULT::from_win32(ERROR_NOACCESS.0),
-                    &format!("{} bytes at {:#x}: {gap}", output.len(), self.dest),
-                ));
-            }
-            // Committed but protected: whoever closed the pages may open
-            // them on the store, so say what was seen and go on.
-            Some((true, gap)) => {
-                static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                if SEEN.fetch_add(1, Ordering::Relaxed) < 16 {
-                    debug(&format!("TuxBox xcrdapi: storing {} bytes at {:#x} although {gap}", output.len(), self.dest));
-                }
-            }
-            None => {}
+        if let Some((runs, lead, hold)) = acquire_physical_access(self.dest, output.len()) {
+            self.check_runs_writable(&runs, lead, output.len())?;
+            // SAFETY: `hold` keeps every resolved backing mapped while `output` is copied.
+            unsafe { copy_to_runs(self.dest, &runs, lead, output) };
+            drop(hold);
+        } else {
+            self.check_unwritable(self.dest, output.len())?;
+            unsafe {
+                core::ptr::copy_nonoverlapping(output.as_ptr(), self.dest as *mut u8, output.len())
+            };
         }
-        unsafe {
-            core::ptr::copy_nonoverlapping(output.as_ptr(), self.dest as *mut u8, output.len())
-        };
         note_write(self.dest, output.len());
         Ok(())
     }
@@ -343,6 +331,11 @@ impl Read {
         let mut local = Vec::new();
         let compressed = &mut local;
         let mut plain = Vec::new();
+        let plain_access = if self.options & DECODED == 0 && self.pages.is_none() {
+            acquire_physical_access(self.dest, self.size)
+        } else {
+            None
+        };
         let target = if self.options & DECODED != 0 {
             compressed
                 .try_reserve_exact(self.size)
@@ -352,6 +345,14 @@ impl Read {
             plain.try_reserve_exact(self.size).map_err(|_| self.failure("buffer", E_OUTOFMEMORY, ""))?;
             plain.resize(self.size, 0);
             plain.as_mut_ptr()
+        } else if let Some((runs, lead, _)) = &plain_access {
+            if runs.len() == 1 && runs[0].address != 0 {
+                (runs[0].address as usize + lead) as *mut u8
+            } else {
+                plain.try_reserve_exact(self.size).map_err(|_| self.failure("buffer", E_OUTOFMEMORY, ""))?;
+                plain.resize(self.size, 0);
+                plain.as_mut_ptr()
+            }
         } else {
             self.dest as *mut u8
         };
@@ -433,6 +434,17 @@ impl Read {
                 self.failure("pages", hr, &format!("{} bytes, array {:#x}, tokens at run {}", plain.len(), self.dest, diag::tokens(&tokens)))
             });
         } else {
+            if let Some((runs, lead, _)) = &plain_access
+                && !(runs.len() == 1 && runs[0].address != 0)
+            {
+                if self.is_cancelled() {
+                    return Ok(());
+                }
+                self.check_runs_writable(runs, *lead, self.size)?;
+                // SAFETY: `plain_access` keeps every resolved backing mapped across the copy.
+                unsafe { copy_to_runs(self.dest, runs, *lead, &plain) };
+            }
+            drop(plain_access);
             // The file was read, or the memory copied, straight to the destination.
             note_write(self.dest, self.size);
         }
@@ -1036,6 +1048,57 @@ fn write_pages(tokens: &[u64], offset: usize, data: &[u8]) -> Result<(), HRESULT
         return Err(HRESULT::from_win32(unsafe { GetLastError() }.0));
     }
     Ok(())
+}
+
+impl Read {
+    fn check_unwritable(&self, address: usize, bytes: usize) -> Result<(), HRESULT> {
+        // The title's own memory, written with a plain store. Memory the
+        // title has not committed, or has released, would fault the whole
+        // process there; an undecoded read into it fails in ReadFile.
+        match unwritable(address, bytes) {
+            Some((false, gap)) => Err(self.failure(
+                "destination",
+                HRESULT::from_win32(ERROR_NOACCESS.0),
+                &format!("{bytes} bytes at {address:#x}: {gap}"),
+            )),
+            // Committed but protected: whoever closed the pages may open
+            // them on the store, so say what was seen and go on.
+            Some((true, gap)) => {
+                static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                if SEEN.fetch_add(1, Ordering::Relaxed) < 16 {
+                    debug(&format!("TuxBox xcrdapi: storing {bytes} bytes at {address:#x} although {gap}"));
+                }
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn check_runs_writable(
+        &self,
+        runs: &[BackingRun],
+        mut skip: usize,
+        total: usize,
+    ) -> Result<(), HRESULT> {
+        let mut done = 0usize;
+        for run in runs {
+            if done >= total {
+                break;
+            }
+            let run_bytes = run.bytes as usize;
+            if skip >= run_bytes {
+                skip -= run_bytes;
+                continue;
+            }
+            let chunk = (run_bytes - skip).min(total - done);
+            if run.address == 0 {
+                self.check_unwritable(self.dest + done, chunk)?;
+            }
+            done += chunk;
+            skip = 0;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

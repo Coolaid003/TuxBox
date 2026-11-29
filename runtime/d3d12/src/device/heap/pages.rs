@@ -48,14 +48,28 @@ impl PagePools {
         token
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn import_piece(
         &self,
         device: &ID3D12Device13,
         address: u64,
         bytes: u64,
         guard: &Arc<BackingGuard>,
+        pin_live: Arc<std::sync::atomic::AtomicBool>,
         source: &'static str,
+        mirror: bool,
     ) -> windows::core::Result<Arc<PieceHeap>> {
+        if mirror {
+            let native = super::shadow::open_shadow_piece(
+                device,
+                address,
+                bytes,
+                pin_live,
+                guard,
+                source,
+            )?;
+            return Ok(Arc::new(PieceHeap { native }));
+        }
         let open = || -> windows::core::Result<Arc<PieceHeap>> {
             let native = unsafe { device.OpenExistingHeapFromAddress1(address as _, bytes as usize) }
                 .map_err(|error| {

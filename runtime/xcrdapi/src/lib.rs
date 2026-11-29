@@ -2,6 +2,7 @@
 //! streams and BCPack (BC1, BC3, BC4, BC5, BC6H, BC7).
 #![allow(non_snake_case)]
 mod abi;
+mod access;
 mod decode;
 mod diag;
 mod queue;
