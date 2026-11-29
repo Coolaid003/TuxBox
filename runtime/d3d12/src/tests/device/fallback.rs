@@ -22,3 +22,12 @@ fn a_listed_prefix_matches_only_digests_that_start_with_it() {
     assert!(!super::listed(&list, "0e8058408c0ffee"));
     assert!(!super::listed(&[], "e8058408c0ffee"));
 }
+
+#[test]
+fn the_first_named_stage_of_a_pipeline_is_found() {
+    let list = super::skip_list("af7d9fb0");
+    let stages = ["d1333f3f00".to_string(), "af7d9fb0aa".to_string()];
+    assert_eq!(super::first_listed(&list, &stages), Some("af7d9fb0aa"));
+    assert_eq!(super::first_listed(&list, &stages[..1]), None);
+    assert_eq!(super::first_listed(&[], &stages), None);
+}

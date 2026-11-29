@@ -623,6 +623,10 @@ impl Recording {
         rasterizes: bool,
         draw: impl FnOnce(&ID3D12GraphicsCommandList),
     ) {
+        // A pipeline with a shader named in TUXBOX_SKIP_SHADERS draws nothing.
+        if self.bindings.skip_draws {
+            return;
+        }
         // Unlike a dispatch or a copy, a draw is not taken as a writer of
         // indirect arguments: a barrier before each indirect draw would end
         // the host's render pass every time.

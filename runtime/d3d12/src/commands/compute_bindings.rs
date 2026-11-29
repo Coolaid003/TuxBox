@@ -17,6 +17,7 @@ pub(super) struct Bindings {
     pub(super) draw_trace: Option<Arc<crate::diagnostics::RasterDraw>>,
     pub(super) null_usage: Option<Arc<crate::diagnostics::null_usage::Tag>>,
     pub(super) trace_name: Option<Arc<str>>,
+    pub(super) skip_draws: bool,
     heaps: Vec<Option<ID3D12DescriptorHeap>>,
     compute: Option<ID3D12RootSignature>,
     layout: Option<RootSource>,
@@ -132,6 +133,7 @@ impl Bindings {
             draw_trace: initial.and_then(|(_, state)| state.draw_trace.clone()),
             null_usage: initial.and_then(|(_, state)| state.null_usage.clone()),
             trace_name: initial.and_then(|(_, state)| state.trace_name.clone()),
+            skip_draws: initial.is_some_and(|(_, state)| state.skip_draws),
             ..Default::default()
         }
     }
