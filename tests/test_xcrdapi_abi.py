@@ -6,7 +6,7 @@ table before `DllMain`, so one missing name stops either DLL from loading at
 all. The expected names are pinned in `fixtures/xcrdapi-26100-imports.json`
 together with the SHA-256 of the retail binaries they were read from.
 
-Set `XGDK_ROOT` to a local console reference to re-read the retail binaries
+Set `TUXBOX_CONSOLE_ROOT` to a local console reference to re-read the retail binaries
 and check the pinned hashes and import counts against them. Without it, and a
 Windows compiler for the layout translation unit, those live checks skip and the
 pinned interface facts are what is enforced. The reference material itself stays
@@ -31,7 +31,7 @@ BUILT = ROOT / "build/xcrdapi/xcrdapi.dll"
 
 # The 26100 runtime surface TuxBox implements. These are interface names, not a
 # dump of a retail binary: the full import lists are read from a local console
-# reference when XGDK_ROOT is set.
+# reference when TUXBOX_CONSOLE_ROOT is set.
 REQUIRED = {
     "DStorageGetFactory",
     "DStorageGetMappedControlPage",
@@ -106,9 +106,9 @@ def read_export_table(executable, binary):
 
 
 def reference_root():
-    root = os.environ.get("XGDK_ROOT")
+    root = os.environ.get("TUXBOX_CONSOLE_ROOT")
     if not root:
-        raise unittest.SkipTest("set XGDK_ROOT to a local console reference to check the 26100 layout")
+        raise unittest.SkipTest("set TUXBOX_CONSOLE_ROOT to a local console reference to check the 26100 layout")
     return Path(root)
 
 

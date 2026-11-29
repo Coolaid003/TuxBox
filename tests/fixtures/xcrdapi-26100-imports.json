@@ -1,5 +1,5 @@
 {
-  "description": "Interface facts for the 26100 XCRDAPI surface: the IIDs the 26100 header declares, and the hashes and import counts of the retail binaries that consume them. The reference files themselves stay out of this repository; the full import lists are read from a local installation when XGDK_ROOT is set.",
+  "description": "Interface facts for the 26100 XCRDAPI surface: the IIDs the 26100 header declares, and the hashes and import counts of the retail binaries that consume them. The reference files themselves stay out of this repository; the full import lists are read from a local installation when TUXBOX_CONSOLE_ROOT is set.",
   "interfaces": {
     "source": "xbox/include/gen9/dstorage_xs.h DECLARE_INTERFACE_IID_",
     "IDStorageFactoryX1": "c74c2a5b-1e43-46a5-a224-9116358e1118",
