@@ -101,7 +101,7 @@ class ProgressMapTests(unittest.TestCase):
             self.write_instruction_evidence(root)
             graphic = render_map(root)
             # s_add_u32 compiled alone; v_add_f32 and v_sub_f32 ran in a GPU check.
-            self.assertIn(">3/1,085<", graphic)
+            self.assertIn(">3/1,088<", graphic)
             self.assertIn("Used in recorded shaders", graphic)
             self.assertNotIn("Example 1.0", graphic)
             # Of the four used, three are converted, and one ran on both vendors.
@@ -167,10 +167,10 @@ class ProgressMapTests(unittest.TestCase):
                 {"name": "codec.dll", "export_coverage": {"total": 1000, "verified": []}}]}))
             dest = self.write_instruction_evidence(root)
             graphic = render_map(root)
-            # (1/2 + 3/1,085) / 2
+            # (1/2 + 3/1,088) / 2
             self.assertIn(">25.1%<", graphic)
             self.assertIn("Library behaviors · 1/2 verified (50.0%)", graphic)
-            self.assertIn("RDNA 2 instructions · 3/1,085 (0.3%)", graphic)
+            self.assertIn("RDNA 2 instructions · 3/1,088 (0.3%)", graphic)
             (dest / "dxil.json").unlink()
             self.assertIn("RDNA 2 instructions · Unmeasured", render_map(root))
             self.assertNotIn(">25.1%<", render_map(root))

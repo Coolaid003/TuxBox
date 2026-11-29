@@ -77,3 +77,16 @@ fn checks_literal_length_encoded_in_second_dword() {
     }
     assert!(instructions(&bytes).next().unwrap().is_complete());
 }
+
+#[test]
+fn smem_immediate_offset_is_signed_21_bit() {
+    // s_load_dword s5, s[2:3], -4 with SOFFSET null: OFFSET = 0x1ffffc.
+    let first: u32 = 0xf400_0141;
+    for (field, expected) in [(0x1f_fffc_u32, -4i64), (0x12345, 0x12345), (0x10_0000, -0x10_0000)] {
+        let second = 0xfa00_0000 | field;
+        let bytes = [first.to_le_bytes(), second.to_le_bytes()].concat();
+        let ins = &disassemble(&bytes)[0];
+        assert_eq!(ins.mnemonic, "s_load_dword");
+        assert_eq!(ins.aux.imm, expected, "{field:#x}");
+    }
+}

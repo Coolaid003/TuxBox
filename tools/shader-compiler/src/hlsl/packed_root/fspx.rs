@@ -13,7 +13,8 @@ fn raw(insns: &[Insn], words: &[&[u32]]) -> bool {
 
 fn fixed_load(i: &Insn, encoding: u32) -> Option<u32> {
     match i.raw[..] {
-        [op, offset] if op == encoding && offset & 0xffe0_0003 == 0xfa00_0000 => {
+        // Bit 20 is the sign of the 21-bit SMEM offset; negative offsets are unsupported here.
+        [op, offset] if op == encoding && offset & 0xfff0_0003 == 0xfa00_0000 => {
             Some(offset & 0x1f_ffff)
         }
         _ => None,

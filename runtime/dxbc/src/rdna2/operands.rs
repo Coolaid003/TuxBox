@@ -108,7 +108,8 @@ pub(super) fn decode_operands(enc: Enc, raw: &[u32]) -> (Vec<Opnd>, Vec<Opnd>, I
             (Vec::new(), Vec::new())
         }
         Enc::Smem => {
-            aux.imm = i64::from(second & 0x1f_ffff);
+            // RDNA2 ISA ENC_SMEM OFFSET [52:32]: a 21-bit signed byte offset.
+            aux.imm = i64::from(((second & 0x1f_ffff) << 11) as i32 >> 11);
             (
                 vec![source((first >> 6) & 127, 0)],
                 vec![Opnd::Sgpr(((first & 63) * 2) as u8)],

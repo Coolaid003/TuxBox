@@ -97,7 +97,8 @@ fn smem(
     let [op, offset] = i.raw[..] else {
         return Err("invalid SMEM length".into());
     };
-    if offset & 0xffe0_0003 != 0xfa00_0000 || op & 0x0003_e000 != 0 {
+    // Bit 20 is the sign of the 21-bit SMEM offset; negative offsets are unsupported here.
+    if offset & 0xfff0_0003 != 0xfa00_0000 || op & 0x0003_e000 != 0 {
         return Err("unsupported SMEM addressing".into());
     }
     let off = offset & 0x1f_ffff;

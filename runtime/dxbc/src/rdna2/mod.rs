@@ -159,6 +159,9 @@ pub fn instructions(isa: &[u8]) -> impl Iterator<Item = Insn> + '_ {
             || format!("{enc:?}<{op:#x}>").to_ascii_lowercase(),
             str::to_owned,
         );
+        // Note: VOPC V_CMPX_* decodes with VCC as its destination although
+        // GFX10 writes only EXEC. Translator passes rely on that shape and the
+        // emitter writes EXEC; changing it here needs those passes audited.
         let (dst, src, aux) = operands::decode_operands(enc, &raw);
         let offset = cursor * 4;
         cursor += dwords;

@@ -69,7 +69,7 @@ pub(super) fn lookup(enc: Enc, opcode: u32) -> Option<&'static str> {
 """
 
 
-def read_opcodes(xml_path, digest):
+def read_opcodes(xml_path, digest, global_only):
     content = xml_path.read_bytes()
     if hashlib.sha256(content).hexdigest() != digest:
         raise ValueError(f"{xml_path} differs from the pinned AMD specification")
@@ -78,6 +78,11 @@ def read_opcodes(xml_path, digest):
         name = instruction.findtext("InstructionName").lower()
         for entry in instruction.findall("./InstructionEncodings/InstructionEncoding"):
             encoding = entry.findtext("EncodingName")
+            if encoding == "ENC_FLAT_GLBL":
+                # Global-only opcodes (e.g. GFX10.3 global_atomic_csub) have no
+                # ENC_FLAT name; add them below where FLAT leaves the code free.
+                global_only[int(entry.findtext("Opcode"))] = name
+                continue
             if encoding not in FAMILIES:
                 continue
             opcode = int(entry.findtext("Opcode"))
@@ -95,8 +100,11 @@ def main():
     args = parser.parse_args()
 
     codes = {}
+    global_only = {}
     for filename, digest in reversed(SPECS.items()):
-        codes.update(read_opcodes(args.directory / filename, digest))
+        codes.update(read_opcodes(args.directory / filename, digest, global_only))
+    for opcode, name in global_only.items():
+        codes.setdefault(("Flat", opcode), name)
     by_name = defaultdict(list)
     for (family, opcode), name in sorted(codes.items()):
         by_name[name].append(f"({family}, {opcode})")

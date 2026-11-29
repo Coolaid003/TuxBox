@@ -10,9 +10,9 @@ Every instruction the decoder names, from [AMD's machine-readable instruction se
 
 ## Summary
 
-- 1,085 instructions in 1,398 encodings.
+- 1,088 instructions in 1,401 encodings.
 - 372 are used by the recorded shaders; a GPU check runs 372 of those.
-- 206 encodings have no translation, and 186 are unproven: alone they need a bound resource or a stage, and no recorded shader uses them.
+- 209 encodings have no translation, and 186 are unproven: alone they need a bound resource or a stage, and no recorded shader uses them.
 
 | Family | Encodings | Translates | Seen translating | Nothing to emit | Unproven | Not translated | Used | Used without a GPU check |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -28,7 +28,7 @@ Every instruction the decoder names, from [AMD's machine-readable instruction se
 | [Vector, three operands (VOP3 and VOP3P)](#vector-three-operands-vop3-and-vop3p) | 457 | 421 | 7 | 1 | 1 | 27 | 199 | 0 |
 | [Interpolation (VINTRP)](#interpolation-vintrp) | 3 | 0 | 3 | 0 | 0 | 0 | 3 | 0 |
 | [Group memory (DS)](#group-memory-ds) | 123 | 40 | 0 | 0 | 0 | 83 | 17 | 0 |
-| [Flat, global and scratch memory (FLAT)](#flat-global-and-scratch-memory-flat) | 54 | 0 | 5 | 0 | 0 | 49 | 5 | 0 |
+| [Flat, global and scratch memory (FLAT)](#flat-global-and-scratch-memory-flat) | 57 | 0 | 5 | 0 | 0 | 52 | 5 | 0 |
 | [Untyped buffers (MUBUF)](#untyped-buffers-mubuf) | 75 | 2 | 25 | 0 | 48 | 0 | 25 | 0 |
 | [Typed buffers (MTBUF)](#typed-buffers-mtbuf) | 16 | 0 | 4 | 0 | 12 | 0 | 4 | 0 |
 | [Images (MIMG)](#images-mimg) | 130 | 0 | 21 | 0 | 109 | 0 | 21 | 0 |
@@ -1235,6 +1235,8 @@ Most used first. Each needs a check before it can be trusted.
 | `flat_load_dwordx2` | 0xd | Yes, in recorded shaders | AMD 1002:13c0, NVIDIA 10de:2705 | 537 |
 | `flat_load_dwordx4` | 0xe | Yes, in recorded shaders | AMD 1002:13c0, NVIDIA 10de:2705 | 21 |
 | `flat_load_dwordx3` | 0xf | Yes, in recorded shaders | AMD 1002:13c0, NVIDIA 10de:2705 | 26 |
+| `global_load_dword_addtid` | 0x16 | **No** | — | — |
+| `global_store_dword_addtid` | 0x17 | **No** | — | — |
 | `flat_store_byte` | 0x18 | **No** | — | — |
 | `flat_store_byte_d16_hi` | 0x19 | **No** | — | — |
 | `flat_store_short` | 0x1a | **No** | — | — |
@@ -1253,6 +1255,7 @@ Most used first. Each needs a check before it can be trusted.
 | `flat_atomic_cmpswap` | 0x31 | **No** | — | — |
 | `flat_atomic_add` | 0x32 | **No** | — | — |
 | `flat_atomic_sub` | 0x33 | **No** | — | — |
+| `global_atomic_csub` | 0x34 | **No** | — | — |
 | `flat_atomic_smin` | 0x35 | **No** | — | — |
 | `flat_atomic_umin` | 0x36 | **No** | — | — |
 | `flat_atomic_smax` | 0x37 | **No** | — | — |
