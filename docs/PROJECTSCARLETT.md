@@ -270,8 +270,8 @@ The worker retries once if a helper exits during compilation and falls
 back to the command line if the helper cannot build a program or validation
 fails. A compile that runs out of time is treated as a slow command line
 compile. `-O0` compiles also run through the helper with `-opt-disable debug-nops`
-(`-fdisable-loc-tracking` past 1 MiB) and a `-simplifycfg` pass, falling back to
-the command line when needed. Each newly compiled result still passes DXV before
+(`-fdisable-loc-tracking` past 1 MiB) and `-simplifycfg` and `-loop-simplify`
+passes, falling back to the command line when needed. Each newly compiled result still passes DXV before
 publication. The cache identity includes the helper
 binary, so turning it on or off compiles into a separate cache.
 

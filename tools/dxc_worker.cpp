@@ -169,10 +169,12 @@ struct Dxc {
                                       nullptr), "optimise");
         if (is_o0) {
             // -O0 retains tens of thousands of trivial jump/join blocks on translated
-            // CFGs; `-simplifycfg` collapses them cleanly before DXIL assembly.
-            LPCWSTR simplify[] = {L"-simplifycfg"};
+            // CFGs; `-simplifycfg` collapses them cleanly before DXIL assembly. It can
+            // leave a loop with several blocks that return to its header, which sends
+            // dxil-spirv into endless recursion; `-loop-simplify` gives it one again.
+            LPCWSTR simplify[] = {L"-simplifycfg", L"-loop-simplify"};
             CComPtr<IDxcBlob> simplified;
-            check(optimizer->RunOptimizer(optimised, simplify, 1, &simplified, nullptr), "simplifycfg");
+            check(optimizer->RunOptimizer(optimised, simplify, 2, &simplified, nullptr), "simplifycfg");
             optimised = simplified;
         }
         CComPtr<IDxcBlob> bytecode;
