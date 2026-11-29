@@ -121,7 +121,7 @@ All are off by default. Capture variables write the game's data to disk, so don'
 | `TUXBOX_WAVE_DEBUG` | Why the translator didn't mask a wave reduction |
 | `TUXBOX_CAPTURE_SHADER_INPUTS`, `TUXBOX_CAPTURE_RASTER_ROOTS`, `TUXBOX_CAPTURE_RAY_ROOTS` | Folder for shader inputs and root data |
 | `TUXBOX_CAPTURE_BLAS` | Folder for acceleration structure inputs |
-| `TUXBOX_RECORD_PSOS` | Created pipeline states, for replay during preparation: the subobject stream or compute shader, each stage's bytecode, and the root signature bytes. Written to `tuxbox_pipeline_recipes` in the guest's temp folder by default, keeping the newest 256; `<dir>` chooses another folder and `0` turns it off. Preparation replays them only when `TUXBOX_PIPELINE_RECIPES` names the folder |
+| `TUXBOX_RECORD_PSOS` | Created pipeline states, for replay during preparation: the subobject stream or compute shader, each stage's bytecode, and the root signature bytes. Written to `tuxbox_pipeline_recipes` in the guest's temp folder by default, keeping the newest 256; `<dir>` chooses another folder and `0` turns it off. Preparation replays that folder by default, and `TUXBOX_PIPELINE_RECIPES` names another |
 | `TUXBOX_CAPTURE_RASTER_PAIR`, `TUXBOX_CAPTURE_DRAW_READBACK` | Selected draws and their output |
 
 ## Build and test tools
