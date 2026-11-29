@@ -12,7 +12,7 @@ Every instruction the decoder names, from [AMD's machine-readable instruction se
 
 - 1,088 instructions in 1,401 encodings.
 - 372 are used by the recorded shaders; a GPU check runs 372 of those.
-- 29 encodings have no translation, and 241 are unproven: alone they need a bound resource or a stage, and no recorded shader uses them.
+- 27 encodings have no translation, and 241 are unproven: alone they need a bound resource or a stage, and no recorded shader uses them.
 
 | Family | Encodings | Translates | Seen translating | Nothing to emit | Unproven | Not translated | Used | Used without a GPU check |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -20,7 +20,7 @@ Every instruction the decoder names, from [AMD's machine-readable instruction se
 | [Scalar with a constant (SOPK)](#scalar-with-a-constant-sopk) | 27 | 19 | 0 | 5 | 3 | 0 | 11 | 0 |
 | [Scalar, one operand (SOP1)](#scalar-one-operand-sop1) | 65 | 49 | 0 | 2 | 13 | 1 | 24 | 0 |
 | [Scalar compare (SOPC)](#scalar-compare-sopc) | 18 | 16 | 0 | 0 | 2 | 0 | 12 | 0 |
-| [Program control (SOPP)](#program-control-sopp) | 37 | 13 | 0 | 9 | 1 | 14 | 12 | 0 |
+| [Program control (SOPP)](#program-control-sopp) | 37 | 13 | 0 | 11 | 1 | 12 | 12 | 0 |
 | [Scalar memory (SMEM)](#scalar-memory-smem) | 20 | 3 | 5 | 5 | 0 | 7 | 9 | 0 |
 | [Vector, two operands (VOP2)](#vector-two-operands-vop2) | 50 | 50 | 0 | 0 | 0 | 0 | 38 | 0 |
 | [Vector, one operand (VOP1)](#vector-one-operand-vop1) | 81 | 78 | 0 | 3 | 0 | 0 | 41 | 0 |
@@ -246,8 +246,8 @@ Most used first. Each needs a check before it can be trusted.
 | `s_sendmsghalt` | 0x11 | **No** | — | — |
 | `s_trap` | 0x12 | **No** | — | — |
 | `s_icache_inv` | 0x13 | Nothing to emit | — | — |
-| `s_incperflevel` | 0x14 | **No** | — | — |
-| `s_decperflevel` | 0x15 | **No** | — | — |
+| `s_incperflevel` | 0x14 | Nothing to emit | — | — |
+| `s_decperflevel` | 0x15 | Nothing to emit | — | — |
 | `s_ttracedata` | 0x16 | **No** | — | — |
 | `s_cbranch_cdbgsys` | 0x17 | **No** | — | — |
 | `s_cbranch_cdbguser` | 0x18 | **No** | — | — |

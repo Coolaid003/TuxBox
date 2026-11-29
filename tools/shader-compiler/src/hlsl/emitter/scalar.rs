@@ -15,6 +15,9 @@ impl<'a> Emitter<'a> {
                 self.line(&format!("tb_fp_mode = (tb_fp_mode & ~{:#x}u) | {:#x}u;", 15 << shift, (ins.raw[0] & 15) << shift));
                 Ok(())
             }
+            // Performance counters are guest-only: emitting nothing keeps
+            // the modeled state unchanged.
+            Enc::Sopp if matches!(ins.mnemonic.as_str(), "s_incperflevel" | "s_decperflevel") => Ok(()),
             Enc::Sopp if ins.op == 0x10 => self.emit_sendmsg(ins),
             Enc::Sopp if ins.op == 0x0a && self.group_lds() => {
                 if self.packed.as_ref().is_some_and(|p| p.device_sync_barriers.contains(&idx)) {
