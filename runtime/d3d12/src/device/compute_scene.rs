@@ -315,6 +315,9 @@ impl BvhHeap {
 pub(crate) struct SceneRoot {
     pub(crate) program: Arc<InlineProgram>,
     pub(crate) native: ID3D12RootSignature,
+    /// The bytes `native` was created from, which is the root this pipeline is
+    /// recorded with: a replay has to hand the driver the same one.
+    pub(crate) serialized: Arc<[u8]>,
     pub(crate) original: RootSource,
     /// Where each title scene is bound, in private register order.
     pub(crate) sources: Arc<[SceneSource]>,
@@ -600,6 +603,7 @@ pub(super) fn private_root(
         let bytes =
             core::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
         Ok(Some(SceneRoot {
+            serialized: base.bytes.clone(),
             program,
             native: device.CreateRootSignature(node_mask, bytes)?,
             original,

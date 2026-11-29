@@ -158,7 +158,8 @@ fn a_changes_bytes_are_lent_to_the_next_change() {
     spares.put(again);
     // A small change leaves a much larger buffer for a large one.
     assert!(spares.take(4096).unwrap().capacity() < MIP);
-    assert_eq!(spares.take(MIP).unwrap().as_ptr(), at);
+    let reused = spares.take(MIP).unwrap();
+    assert_eq!(reused.as_ptr(), at);
     for _ in 0..40 {
         spares.put(Vec::with_capacity(MIP));
     }

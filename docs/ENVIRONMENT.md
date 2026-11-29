@@ -124,11 +124,12 @@ All are off by default. Capture variables write the game's data to disk, so don'
 | `TB_ISA_COMMENTS` | Keep the comment naming each console instruction in translated HLSL of more than 1,500 instructions, which leaves it out to save size (any value) |
 | `TUXBOX_CAPTURE_SHADER_INPUTS`, `TUXBOX_CAPTURE_RASTER_ROOTS`, `TUXBOX_CAPTURE_RAY_ROOTS` | Folder for shader inputs and root data |
 | `TUXBOX_CAPTURE_BLAS` | Folder for acceleration structure inputs |
+| `TUXBOX_RECORD_PSOS` | Created pipeline states, for replay during preparation: the title's own shader bytecode, the root signature bytes, and for a graphics stream the subobject stream, the input layout and the stream-output declaration a replay rebuilds. The translated DXIL is not recorded, because preparation rebuilds it with the current translator. Written to `tuxbox_pipeline_recipes` in the guest's temp folder by default, at most 4096 per kind and 1 GiB per run, trimmed to the newest 1 GiB on disk (one large compute program can be a hundred times a small one, so the budget is bytes); `<dir>` chooses another folder and `0` turns it off. Preparation replays that folder by default, rebuilding a compute record's shader with the current translator, and `TUXBOX_PIPELINE_RECIPES` names another folder |
 | `TUXBOX_CAPTURE_RASTER_PAIR`, `TUXBOX_CAPTURE_DRAW_READBACK` | Selected draws and their output |
 
 ## Build and test tools
 
-`TUXBOX_XSHADER` selects the shader compiler for launcher preparation and `DXC` selects the DirectX Shader Compiler. `TUXBOX_XSHADER_COVERAGE` names a file to which the compiler appends the instructions of every program it emits; the [shader harness](SHADER_HARNESS.md) sets it for its GPU checks. `TUXBOX_BLESS_PROFILES`, `TUXBOX_ORACLE_*`, `TUXBOX_TEST_*` and the probe and replay variables in `tools/` belong to individual checks. `TUXBOX_PROVIDER`, `TUXBOX_SHADER_SESSION` and `TUXBOX_WINE_*` are internal; don't set them.
+`TUXBOX_XSHADER` selects the shader compiler for launcher preparation and `DXC` selects the DirectX Shader Compiler. A launch never builds the translator: it uses this binary when set, otherwise the one the build produced, and refuses with a message when there is none. `python build.py all` compiles it from the sources. `TUXBOX_XSHADER_COVERAGE` names a file to which the compiler appends the instructions of every program it emits; the [shader harness](SHADER_HARNESS.md) sets it for its GPU checks. `TUXBOX_BLESS_PROFILES`, `TUXBOX_ORACLE_*`, `TUXBOX_TEST_*` and the probe and replay variables in `tools/` belong to individual checks. `TUXBOX_PROVIDER`, `TUXBOX_SHADER_SESSION` and `TUXBOX_WINE_*` are internal; don't set them.
 
 
 Cold shader requests that translate to identical HLSL and the same target

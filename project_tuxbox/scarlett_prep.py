@@ -17,7 +17,7 @@ from .prep_progress import ProgramPhase, desktop_progress, report_progress
 from .runtime_shaders import (
     MAX_SHADER_BYTES, REQUEST_PATTERNS, ShaderRefused, compile_request, snapshot_compiler_cache,
 )
-from .shader_prep import SOURCE_CACHE
+from .shader_prep import GUEST_TEMP, SOURCE_CACHE
 from .shader_diagnostics import normalize_refusal
 from .shader_pack import count_programs, program_digest, seed_requests
 from .slow_shaders import optimise_slow_shaders
@@ -365,6 +365,19 @@ def prepare_scarlett(executable, host):
         report_progress(None, "ProjectScarlett preparation aggregate: " +
                         json.dumps(receipt, sort_keys=True, separators=(",", ":")))
         optimise_slow_shaders(sources, tools, cache, host.env, jobs, progress, persistent=persistent)
+        # Pipelines the last runs recorded are built now. Without a folder of its
+        # own the provider writes them to the guest's temp directory, so that is
+        # where preparation looks unless TUXBOX_PIPELINE_RECIPES says otherwise.
+        recorded = host.env.get("TUXBOX_PIPELINE_RECIPES")
+        if not recorded:
+            prefix = host.env.get("WINEPREFIX")
+            if prefix:
+                recorded = str(Path(prefix) / GUEST_TEMP / "tuxbox_pipeline_recipes")
+        if recorded and Path(recorded).is_dir():
+            from .pipeline_prep import warm_recorded_pipelines
+            warmed = warm_recorded_pipelines(host, Path(recorded), progress, executable)
+            if warmed:
+                report_progress(None, f"ProjectScarlett pipelines: {warmed}")
     if unsupported:
         unknown = refusal_counts['cached_reason_unavailable']
         expected = {bucket: count for bucket, count in refusal_counts.items()

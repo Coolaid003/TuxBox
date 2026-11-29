@@ -275,6 +275,8 @@ def build_target(tools, target, dxc, d3d12_reference=None):
                              ("frame-events", "frame_event_guest.cpp")):
             obj = tools.compile(src / source, out, "/W4", "/WX")
             tools.link(out / f"d3d12-{name}.exe", obj, "d3d12_xs.lib", "kernel32.lib", "dxgi.lib")
+        replay = tools.compile(src / "pso_replay_guest.cpp", out, "/W4", "/WX")
+        tools.link(out / "d3d12-pso-replay.exe", replay, "d3d12.lib", "kernel32.lib", "dxgi.lib")
         factory = tools.compile(src / "factory_guest.cpp", out, "/W4", "/WX")
         tools.link(out / "d3d12-factory.exe", factory, "d3d12_xs.lib", "kernel32.lib", "dxgi.lib")
         frame = tools.compile(src / "frame_guest.cpp", out, "/W4", "/WX")
@@ -403,6 +405,24 @@ def main():
         tools = Toolchain()
         for target in targets:
             build_target(tools, target, dxc, args.d3d12_reference)
+        # "all" also builds what the launcher loads, so a launch needs no Rust
+        # and no C compiler and never compiles during play.
+        if args.target == "all":
+            from project_tuxbox.shader_prep import shader_compiler
+            print("translator:", shader_compiler(build=True))
+            layer = OUTPUT / "frosty-cbv-layer"
+            subprocess.run([str(ROOT / "tools/build_frosty_cbv_layer.sh"), str(layer)], check=True)
+            print("layer:", layer)
+            # Frosty's pipeline helper. Its name is chosen per title (vkd3d keys a
+            # cache directory by the executable's basename), so the build makes
+            # one binary and preparation copies it under the name it needs.
+            from project_tuxbox.pipeline_prep import HELPER_SOURCES, helper_digest
+            helper = OUTPUT / "pipeline-prep"
+            helper.mkdir(parents=True, exist_ok=True)
+            worker = tools.rust_library("tuxbox-pipeline-prep", target_dir=OUTPUT / "cargo")
+            tools.link(helper / "pipeline-prep.exe", worker, "/entry:wmainCRTStartup", "d3d12.lib", *RUST_STD_LIBS)
+            (helper / "source").write_text(helper_digest() + "\n", encoding="ascii")
+            print("pipeline helper:", helper / "pipeline-prep.exe")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Build failed: {error}\n")
     return 0

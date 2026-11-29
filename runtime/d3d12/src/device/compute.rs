@@ -384,7 +384,7 @@ unsafe fn create_pipeline_x_inner(
     // A split dispatch runs the program on its pipeline root with the group
     // base appended. A ray-query program's scene root is not extended.
     let mut group_base = translation.as_ref().filter(|_| scene_root.is_none()).map(|_| {
-        let root = reflected.as_ref().map(|t| t.layout.clone()).or(sampler_layout)
+        let root = reflected.as_ref().map(|t| t.layout.clone()).or(sampler_layout.clone())
             .or_else(|| root.map(|r| r.state.clone()))
             .unwrap_or_else(|| RootSource::new(bytes));
         let waves = super::host_profile::wave_range(this);
@@ -393,6 +393,15 @@ unsafe fn create_pipeline_x_inner(
     let source = super::shader_cache::source_digest(bytes);
     let label = compute_compile_label(source.as_deref(), translation.as_ref().map(|t| t.request.as_str()), code.len());
     let original_label = compute_compile_label(source.as_deref(), None, bytes.len());
+    // The root this pipeline is created with, which is the one its shader was
+    // translated against. Recording the title's root instead described a shader
+    // the driver then could not bind: `dxil-spirv: Failed to remap`.
+    let pipeline_root: Option<&[u8]> = scene_root
+        .as_ref()
+        .map(|root| &root.serialized[..])
+        .or_else(|| reflected.as_ref().map(|table| table.layout.serialized()))
+        .or_else(|| sampler_layout.as_ref().map(|layout| layout.serialized()))
+        .or_else(|| root.map(|program| program.state.serialized()));
     let mut host = D3D12_COMPUTE_PIPELINE_STATE_DESC {
         pRootSignature: ManuallyDrop::new(
             scene_root
@@ -457,6 +466,19 @@ unsafe fn create_pipeline_x_inner(
     // the dispatch that precedes the account-picker draws was dropped.
     // Large translated programs are the exception: the driver can take longer
     // than any load will wait, so they get the deadline and a stand-in too.
+    // Record what the title asked for, not what this translator emitted: the
+    // record then survives a translator rebuild (see pso_record). A program this
+    // translator refused has no pipeline to warm, so it is not recorded.
+    if translation.is_some() {
+        super::pso_record::capture_compute_guest(
+            bytes,
+            code,
+            pipeline_root,
+            translation.as_ref().map(|t| t.request.as_str()),
+            desc.NodeMask,
+            desc.Flags.0,
+        );
+    }
     let mut native = if translation.is_some() && !crate::compile_gate::is_large(code.len()) {
         static WAIT: std::sync::Once = std::sync::Once::new();
         crate::diagnostics::log_once(&WAIT, || {

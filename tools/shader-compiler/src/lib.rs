@@ -192,8 +192,31 @@ fn native_dxil(body: &[u8]) -> Result<NativeProgram, String> {
     })
 }
 
+/// The serialized root signature inside `bytes`: a DXBC container with an RTS0
+/// chunk, or a bare RTS0 payload.
+fn root_payload(bytes: &[u8]) -> Result<&[u8], String> {
+    if bytes.get(..4) != Some(b"DXBC") {
+        return Ok(bytes);
+    }
+    let container = Dxbc::parse(bytes)?;
+    container
+        .chunk(b"RTS0")
+        .map(|chunk| &bytes[chunk.offset..chunk.offset + chunk.size])
+        .ok_or_else(|| "the root signature container has no RTS0 chunk".to_string())
+}
+
 /// Extracts the native stage and the metadata used to compile and link it.
 pub fn extract(bytes: &[u8]) -> Result<ShaderExtract, String> {
+    extract_with_root(bytes, None)
+}
+
+/// As [`extract`], with `root` standing in for the container's own RTS0.
+///
+/// A title can pair a program with a root other than the one it was compiled
+/// with, and the runtime grafts that root in before translating. A record of a
+/// pipeline keeps the title's bytecode and its root apart, so a replay passes
+/// the root here instead of rewriting the container.
+pub fn extract_with_root(bytes: &[u8], root: Option<&[u8]>) -> Result<ShaderExtract, String> {
     let container = Dxbc::parse(bytes)?;
     let part = |tag: &[u8; 4]| {
         container
@@ -228,7 +251,11 @@ pub fn extract(bytes: &[u8]) -> Result<ShaderExtract, String> {
     } else {
         Vec::new()
     };
-    let root = part(b"RTS0");
+    let embedded = part(b"RTS0");
+    let root = match root {
+        Some(bytes) => Some(root_payload(bytes)?),
+        None => embedded,
+    };
     let (flat_inputs, flat_outputs) = validation.and_then(hlsl::flat_registers).unwrap_or_default();
     let half_inputs = validation.and_then(hlsl::half_inputs).unwrap_or_default();
     Ok(ShaderExtract {
