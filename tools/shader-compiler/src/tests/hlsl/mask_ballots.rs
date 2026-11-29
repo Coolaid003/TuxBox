@@ -240,8 +240,8 @@ fn branches_on_exec_and_vcc_are_decided_by_the_whole_wave() {
     // s_cbranch_execz (or vccz) over s_mov_b32 s22, 2; s_mov_b32 exec_lo, s20; v_mov_b32 v10, s22
     let words = |branch: u32| [0xbe8c_037e, 0x7d82_00ff, 1000, 0xbe94_3c6a, branch, 0xbe96_0382, 0xbefe_0314, 0x7e14_0216, 0xbf81_0000u32];
     for (branch, whole, lane) in [
-        (0xbf88_0001, "!WaveActiveAnyTrue((exec_lo & 1u) != 0u)", "(exec_lo & 1u) == 0u"),
-        (0xbf86_0001, "!WaveActiveAnyTrue((vcc_lo & 1u) != 0u)", "(vcc_lo & 1u) == 0u"),
+        (0xbf88_0001, "WaveActiveAnyTrue((exec_lo & 1u) != 0u)", "if ((exec_lo & 1u) != 0u)"),
+        (0xbf86_0001, "WaveActiveAnyTrue((vcc_lo & 1u) != 0u)", "if ((vcc_lo & 1u) != 0u)"),
     ] {
         // A partial wave keeps each lane's own decision, which is then the same.
         for (threads, wave) in [([64, 1, 1], true), ([16, 1, 1], false)] {
@@ -275,9 +275,9 @@ fn a_loop_ends_when_the_whole_wave_says_so() {
         ex.isa_data = ex.isa.clone();
         ex.psv_threads = Some(threads);
         let shader = translate(&ex).unwrap();
-        let entered = if wave { "!WaveActiveAnyTrue((exec_lo & 1u) != 0u)" } else { "(exec_lo & 1u) == 0u" };
+        let entered = if wave { "WaveActiveAnyTrue((exec_lo & 1u) != 0u)" } else { "if ((exec_lo & 1u) != 0u)" };
         assert!(shader.hlsl.contains(entered), "{}", shader.hlsl);
-        let latch = if wave { "tb_c5 = (!WaveActiveAnyTrue((vcc_lo & 1u) != 0u));" } else { "tb_c5 = ((vcc_lo & 1u) == 0u);" };
+        let latch = if wave { "if (!WaveActiveAnyTrue((vcc_lo & 1u) != 0u))" } else { "if ((vcc_lo & 1u) == 0u)" };
         assert!(shader.hlsl.contains(latch), "{}", shader.hlsl);
     }
 }

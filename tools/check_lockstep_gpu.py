@@ -287,13 +287,13 @@ def instrument(hlsl, resolve=False):
         start = "    v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z; uint tb_lane_bit = 1u << v0;"
         load = (start + "\n    uint tb_io = v0; uint input = output[tb_io];\n"
                 "    exec_lo = WaveActiveBallot((input >> 31) != 0u).x; v0 = input & 0x7fffffffu;")
-        index, voted = "tb_io", "exec_lo == 0u"
+        index, voted = "tb_io", ("exec_lo == 0u", "exec_lo != 0u")
     else:
         start = "    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;"
         load = ("    uint input = output[gtid.x];\n    exec_lo = input >> 31;\n"
                 "    v0 = input & 0x7fffffffu; v1 = gtid.y; v2 = gtid.z;")
-        index, voted = "gtid.x", "WaveActiveAnyTrue"
-    if hlsl.count(start) != 1 or "[WaveSize(32)]" not in hlsl or voted not in hlsl:
+        index, voted = "gtid.x", ("WaveActiveAnyTrue",)
+    if hlsl.count(start) != 1 or "[WaveSize(32)]" not in hlsl or not any(v in hlsl for v in voted):
         raise ValueError("fixture must branch with a whole wave32")
     hlsl = hlsl.replace(start, load)
     stores = []
@@ -350,14 +350,15 @@ def main(argv=None):
                            capture_output=True)
             subprocess.run([args.dxv, blob], check=True, timeout=30, capture_output=True)
             shaders[name] = dict(hlsl_sha256=digest(source), dxil_sha256=digest(blob),
-                                 dispatched="tb_pc" in emitted)
+                                 dispatched="tb_pc" in emitted,
+                                 structured="[loop] for (uint tb_g" in emitted)
             for case, mask, values in inputs():
                 label_ = f"{name}_{case}"
                 seed, expected[label_] = seed_and_expected(body, mask, values)
                 (trial / f"{label_}.seed").write_bytes(seed)
                 (trial / f"{label_}.cso").hardlink_to(blob)
-        if not all(shaders[name]["dispatched"] for name in ("dispatch", "resolve", "guarded")):
-            raise ValueError("the interleaved fixture must use the block dispatcher")
+        if not all(shaders[name]["dispatched"] or shaders[name]["structured"] for name in ("dispatch", "resolve", "guarded")):
+            raise ValueError("the interleaved fixture must use the block dispatcher or structured CFG")
         (trial / "cases.txt").write_text("".join(f"{name} 0 uint 1\n" for name in expected))
         exe, status, fields = run_gpu_guest(
             ROOT / "tools/reference/independent-shaders/compute.cpp", "lockstep.exe", trial, work,

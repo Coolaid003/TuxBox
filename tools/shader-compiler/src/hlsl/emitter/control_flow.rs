@@ -71,15 +71,34 @@ impl<'a> Emitter<'a> {
         // compiled-shader cache key) differ between runs.
         let mut loops: Vec<(usize, usize)> = heads.iter().map(|(&l, &b)| (l, b)).collect();
         loops.sort_unstable();
+        let group_size = compute_group(self.ex).into_iter().fold(1u32, u32::saturating_mul);
+        let lds_waits = if self.is_cs && (2..=64).contains(&group_size) {
+            lds_order::exchange_waits(&self.insns, &loops)
+        } else {
+            BTreeSet::new()
+        };
+        let restored_waits = if self.is_cs && group_size == 64 {
+            lds_order::restored_write_waits(&self.insns, &loops)
+        } else {
+            BTreeSet::new()
+        };
         for &(l1, b1) in &loops {
             for &(l2, b2) in &loops {
                 let disjoint = b1 < l2 || b2 < l1;
                 let nested = (l1 <= l2 && b2 <= b1) || (l2 <= l1 && b1 <= b2);
                 if !(disjoint || nested) {
-                    // Interleaved loops cannot be expressed as nested do/while: fall back
-                    // to the general block dispatcher.
+                    // Interleaved loops cannot be expressed as nested do/while: try structured
+                    // emission on reducible CFGs, falling back to the block dispatcher.
                     if self.insns.iter().any(is_quad_exchange) && !self.pixel_wave && !self.whole_wave_dispatch {
                         return Err("DPP quad exchange with interleaved loops".into());
+                    }
+                    let can_structure_exchange = !self.insns.iter().any(is_quad_exchange)
+                        || (self.whole_wave_dispatch && !self.pixel_wave);
+                    if can_structure_exchange
+                        && self.structured_cfg_eligible(&lds_waits, &restored_waits, true)
+                        && crate::hlsl::structured_cfg::try_emit(self, is_ps, 0)?
+                    {
+                        return Ok(());
                     }
                     return self.emit_body_dispatch(is_ps, 0);
                 }
@@ -88,6 +107,12 @@ impl<'a> Emitter<'a> {
             // `while`: jump straight to the condition) is handled by the skip flags: the
             // flag stays set on the first iteration, so everything before the label is
             // skipped, and in-body flags are cleared at the bottom of each iteration.
+        }
+        if (!target.is_empty() || !back.is_empty())
+            && self.structured_cfg_eligible(&lds_waits, &restored_waits, false)
+            && crate::hlsl::structured_cfg::try_emit(self, is_ps, 0)?
+        {
+            return Ok(());
         }
         let labels: BTreeSet<usize> = target.values().copied().collect();
         // The earliest forward branch to each label: a label is pending at `i` when
@@ -126,17 +151,6 @@ impl<'a> Emitter<'a> {
         if insns.iter().any(|op| op.mnemonic == "tb_view_occluded") {
             self.line("bool hidden = false; uint hidden_id = 0u, hidden_view = 0u;");
         }
-        let group_size = compute_group(self.ex).into_iter().fold(1u32, u32::saturating_mul);
-        let lds_waits = if self.is_cs && (2..=64).contains(&group_size) {
-            lds_order::exchange_waits(&insns, &loops)
-        } else {
-            BTreeSet::new()
-        };
-        let restored_waits = if self.is_cs && group_size == 64 {
-            lds_order::restored_write_waits(&insns, &loops)
-        } else {
-            BTreeSet::new()
-        };
         let mut open = false;
         let mut cur: Vec<usize> = vec![];
         let mut prior_lds_write = None;
@@ -371,6 +385,47 @@ impl<'a> Emitter<'a> {
             self.end_guard(&mut open);
         }
         Ok(())
+    }
+
+    fn structured_cfg_eligible(
+        &self,
+        lds_waits: &BTreeSet<usize>,
+        restored_waits: &BTreeSet<usize>,
+        allow_quad_exchange: bool,
+    ) -> bool {
+        !self.single_wave32
+            && !self.paired
+            && !self.portable_wave64
+            && self.lockstep.is_none()
+            && !self.wave_cull
+            && !self.light_grid
+            && !self.page_waves
+            && !self.hoist_wave_exchanges
+            && !self.compute_swizzle
+            && !self.indexed_lane
+            && self.view_cull.is_none()
+            && self.micropoly_vote.is_none()
+            && self.reduction_execz_guards.is_empty()
+            && self.wave_bounded_latches.is_empty()
+            && self.exec_snapshots.sites.is_empty()
+            && lds_waits.is_empty()
+            && restored_waits.is_empty()
+            && !self.packed.as_ref().is_some_and(|p| !p.device_sync_before.is_empty())
+            && !self.insns.iter().any(|op| {
+                (!allow_quad_exchange && is_quad_exchange(op))
+                    || matches!(
+                        op.mnemonic.as_str(),
+                        "tb_first_exec_lane"
+                            | "tb_indexed_readlane"
+                            | "tb_radiance_query"
+                            | "tb_reflection_far_query"
+                            | "tb_view_occluded"
+                    )
+                    || op.mnemonic == crate::hlsl::scarlett_rays::MNEMONIC
+                    || op.mnemonic == crate::hlsl::ray_query::MNEMONIC
+                    || op.mnemonic == crate::hlsl::ray_query::ATTR_MNEMONIC
+                    || (self.is_cs && op.mnemonic == "s_barrier")
+            })
     }
 
     /// The rendezvous emitted at `i` outside every guest branch guard.

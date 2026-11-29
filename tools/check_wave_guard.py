@@ -48,12 +48,15 @@ def instrument(hlsl, width=32, mode='all', variant='original', group=None):
         label = "tb_skip == 23u"
         if variant != "original":
             end, label = "0x009c", "tb_skip == 25u"
+        if "tb_skip" not in hlsl:
+            label = "tb_skipped != 0u"
         stores = (
             "    output[32u + gtid.x] = first;\n"
             "    output[64u + gtid.x] = s7;\n"
             f"    output[96u + gtid.x] = uint({label});\n"
             "    output[128u + gtid.x] = exec_lo & 1u;\n"
         )
+    structured_guard = width == 32 and "tb_skip" not in hlsl
     replacements = {
         "    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;": (
             index_decl + f"    uint input = output[{index}];\n"
@@ -61,9 +64,13 @@ def instrument(hlsl, width=32, mode='all', variant='original', group=None):
             "    v0 = input & 0x7fffffffu; v1 = gtid.y; v2 = gtid.z;"
         ),
         f"    // {compare} {'s_cmp_eq_u32' if variant == 'original' else 's_mov_b32'}":
-            f"    uint first = s7;\n    // {compare} {'s_cmp_eq_u32' if variant == 'original' else 's_mov_b32'}",
+            f"    uint first = s7;\n"
+            + ("    uint tb_skipped = 1u;\n" if structured_guard else "")
+            + f"    // {compare} {'s_cmp_eq_u32' if variant == 'original' else 's_mov_b32'}",
         f"    // {end} s_endpgm": stores + f"    // {end} s_endpgm",
     }
+    if structured_guard:
+        replacements["    if (scc == 0u) {"] = "    if (scc == 0u) {\n      tb_skipped = 0u;"
     for original, replacement in replacements.items():
         if hlsl.count(original) != 1:
             raise ValueError(f"unexpected fixture: {original}")
