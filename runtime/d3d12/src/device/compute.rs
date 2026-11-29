@@ -460,6 +460,7 @@ unsafe fn create_pipeline_x_inner(
         bytes,
         code,
         root.map(|program| program.state.serialized()),
+        translation.as_ref().map(|t| t.request.as_str()),
         desc.NodeMask,
         desc.Flags.0,
     );

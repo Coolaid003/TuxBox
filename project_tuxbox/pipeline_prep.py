@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 import subprocess
@@ -11,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 from .inspect import digest
 from .prep_progress import report_progress
-from .shader_prep import ROOT
+from .shader_prep import ROOT, SOURCE_CACHE
 
 
 HELPER = ROOT / "tools/pipeline-prep"
@@ -201,9 +202,12 @@ def warm_recorded_pipelines(host, directory, progress=None):
     if prefix:
         configure_pipeline_cache(env, Path(prefix))
     with TemporaryDirectory(prefix="pso-records-") as scratch:
-        staged, translated = _current_translations(Path(directory), Path(scratch))
-        if translated:
-            report_progress(progress, f"Pipeline records: {translated} translated with this compiler", 1, 1)
+        cache = Path(prefix) / SOURCE_CACHE.parent if prefix else None
+        staged, rebuilt, reused, kept = _current_translations(Path(directory), Path(scratch), cache)
+        if rebuilt or reused or kept:
+            report_progress(progress, "Pipeline records: "
+                            f"{rebuilt} built for this translator, {reused} reused from the shader cache, "
+                            f"{kept} kept as recorded.", 1, 1)
         env["TUXBOX_PIPELINE_RECIPES"] = str(staged)
         own = copy.copy(host)
         own.env = env
@@ -220,16 +224,35 @@ def warm_recorded_pipelines(host, directory, progress=None):
     return line
 
 
-def _current_translations(directory, work):
-    """Copy the records into `work`, replacing each compute shader with this
-    translator's DXIL. A record without the title's bytecode keeps the DXIL it
-    was written with, which is why the copy is only as good as that run."""
+def _recipe_key(record):
+    """The shader-cache key the provider compiled `record` with, if it wrote one."""
+    for line in (record / "recipe.txt").read_text(encoding="ascii").splitlines():
+        name, _, value = line.partition(" ")
+        if name == "key" and re.fullmatch(r"[a-f0-9]{64}", value.strip()):
+            return value.strip()
+    return None
+
+
+def _current_translations(directory, work, cache=None):
+    """Copy the records into `work`, replacing each compute shader with the DXIL
+    this translation produces.
+
+    A record keeps the title's bytecode and its root, so what it needs is the
+    program the runtime would compile for that pair today. `compile_dxil` is the
+    runtime's own entry point, so the flags, the slow markers keyed by `key` and
+    the -O0 fallback are the ones a launch would take; that is what makes the
+    replay build the same pipeline the launch looks up, rather than a similar
+    one under a different cache key. Returns the staged folder, and how many
+    shaders were rebuilt, reused from the cache, and left as recorded.
+    """
+    from . import runtime_shaders
     from .shader_prep import compiler_tools
 
-    xshader, dxc, _ = compiler_tools()
+    xshader, dxc, dxv = compiler_tools()
+    store = runtime_shaders.DxilStore.for_cache(cache) if cache else None
     staged = work / "records"
     staged.mkdir(parents=True, exist_ok=True)
-    translated = 0
+    rebuilt = reused = kept = 0
     for record in sorted(directory.iterdir()):
         if not (record / "recipe.txt").is_file():
             continue
@@ -237,6 +260,9 @@ def _current_translations(directory, work):
         shutil.copytree(record, target, dirs_exist_ok=True)
         guest, root = record / "guest.bin", record / "root.bin"
         if not guest.is_file():
+            # A graphics record holds the translated stages, not the title's own
+            # bytecode, so it cannot be rebuilt without re-recording it.
+            kept += 1
             continue
         hlsl, profile = work / "shader.hlsl", work / "profile"
         command = [str(xshader), str(guest)]
@@ -245,15 +271,35 @@ def _current_translations(directory, work):
         done = subprocess.run([*command, "--hlsl-out", str(hlsl), "--profile-out", str(profile)],
                               capture_output=True, timeout=300)
         if done.returncode or not profile.is_file():
+            kept += 1
             continue
         target_profile = profile.read_text().strip()
-        flags = ["-O1"] if target_profile == "cs_6_6" else ["-O3"]
-        output = target / "cs.bin"
-        built = subprocess.run(
-            [str(dxc), "-T", target_profile, "-E", "main", *flags,
-             "-disable-lifetime-markers", "-fnew-inlining-behavior", str(hlsl), "-Fo", str(output)],
-            capture_output=True, timeout=600,
-        )
-        if built.returncode == 0 and output.is_file():
-            translated += 1
-    return staged, translated
+        # A compute record must translate to a compute profile; anything else is
+        # not the program this record was written for.
+        if not re.fullmatch(r"cs_6_[0-9]", target_profile):
+            kept += 1
+            continue
+        key = _recipe_key(record)
+        # Build beside the record, so a refusal leaves the DXIL it was written
+        # with in place rather than deleting it.
+        output = work / "shader.cso"
+        output.unlink(missing_ok=True)
+        content = store.key_file(hlsl, target_profile) if store else None
+        data = store.fetch(content, output, accept=lambda blob: runtime_shaders.portable_stage(blob)
+                           == runtime_shaders.STAGE_IDS["cs"]) if store else None
+        if data is not None:
+            (target / "cs.bin").write_bytes(data)
+            reused += 1
+            continue
+        try:
+            data = runtime_shaders.compile_dxil(dxc, dxv, target_profile, str(hlsl), str(output), store, key,
+                                                runtime_shaders.STAGE_IDS["cs"])
+        except (OSError, ValueError, subprocess.SubprocessError):
+            output.unlink(missing_ok=True)
+            kept += 1
+            continue
+        (target / "cs.bin").write_bytes(data)
+        if store:
+            store.save(content, data)
+        rebuilt += 1
+    return staged, rebuilt, reused, kept

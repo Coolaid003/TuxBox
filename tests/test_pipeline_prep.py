@@ -90,3 +90,89 @@ class PipelineCache(unittest.TestCase):
                 self.assertEqual(env["__GL_SHADER_DISK_CACHE_PATH"], temp)
                 self.assertEqual(env["__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"], "1")
             self.assertNotIn("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP", host.env)
+
+
+class RecordedTranslations(unittest.TestCase):
+    """Preparation rebuilds a record with the runtime's own compile, not a guess."""
+
+    def record(self, root, name="abc", recipe="compute\nroot root.bin 4\n"):
+        folder = root / name
+        folder.mkdir()
+        (folder / "recipe.txt").write_text(recipe, encoding="ascii")
+        (folder / "guest.bin").write_bytes(b"DXBC" + bytes(28))
+        (folder / "root.bin").write_bytes(b"RTS0")
+        (folder / "cs.bin").write_bytes(b"stale")
+        return folder
+
+    def test_the_provider_s_key_names_the_shader_cache_entry(self):
+        with TemporaryDirectory() as temp:
+            folder = self.record(Path(temp), recipe="compute\nkey " + "a" * 64 + "\n")
+            self.assertEqual(prep._recipe_key(folder), "a" * 64)
+
+    def test_a_recipe_without_a_key_falls_back_to_compiling(self):
+        with TemporaryDirectory() as temp:
+            folder = self.record(Path(temp), recipe="compute\nroot root.bin 4\n")
+            self.assertIsNone(prep._recipe_key(folder))
+
+    def test_a_malformed_key_is_ignored(self):
+        with TemporaryDirectory() as temp:
+            folder = self.record(Path(temp), recipe="compute\nkey ../../etc/passwd\n")
+            self.assertIsNone(prep._recipe_key(folder))
+
+    def test_a_graphics_record_is_kept_but_not_rebuilt(self):
+        with TemporaryDirectory() as temp:
+            directory = Path(temp) / "records"
+            work = Path(temp) / "work"
+            directory.mkdir()
+            folder = directory / "graphics"
+            folder.mkdir()
+            (folder / "recipe.txt").write_text("size 64\nstage VS 8 vs.bin 4\n", encoding="ascii")
+            (folder / "vs.bin").write_bytes(b"stale")
+            staged, rebuilt, reused, kept = prep._current_translations(directory, work, None)
+            self.assertEqual((rebuilt, reused, kept), (0, 0, 1))
+            self.assertTrue((staged / "graphics" / "recipe.txt").is_file())
+
+    def test_a_rebuilt_shader_uses_this_translation_s_flags(self):
+        with TemporaryDirectory() as temp:
+            directory, work = Path(temp) / "records", Path(temp) / "work"
+            directory.mkdir()
+            self.record(directory, recipe="compute\nkey " + "b" * 64 + "\n")
+            calls = {}
+
+            def translate(command, **options):
+                hlsl = Path(command[command.index("--hlsl-out") + 1])
+                hlsl.write_text("void main(){}", encoding="utf-8")
+                profile = Path(command[command.index("--profile-out") + 1])
+                profile.write_text("cs_6_6", encoding="utf-8")
+                return SimpleNamespace(returncode=0)
+
+            def compile_dxil(dxc, dxv, target, hlsl, output, store, request, stage):
+                calls.update(target=target, request=request, store=store)
+                Path(output).write_bytes(b"fresh")
+                return b"fresh"
+
+            with patch.object(prep.subprocess, "run", side_effect=translate), \
+                 patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")), \
+                 patch("project_tuxbox.runtime_shaders.compile_dxil", side_effect=compile_dxil):
+                staged, rebuilt, reused, kept = prep._current_translations(directory, work, None)
+            self.assertEqual((rebuilt, reused, kept), (1, 0, 0))
+            self.assertEqual((staged / "abc" / "cs.bin").read_bytes(), b"fresh")
+            self.assertEqual(calls, {"target": "cs_6_6", "request": "b" * 64, "store": None})
+
+    def test_a_refused_compile_keeps_the_recorded_shader(self):
+        with TemporaryDirectory() as temp:
+            directory, work = Path(temp) / "records", Path(temp) / "work"
+            directory.mkdir()
+            self.record(directory)
+
+            def translate(command, **options):
+                Path(command[command.index("--hlsl-out") + 1]).write_text("void main(){}", encoding="utf-8")
+                Path(command[command.index("--profile-out") + 1]).write_text("cs_6_6", encoding="utf-8")
+                return SimpleNamespace(returncode=0)
+
+            with patch.object(prep.subprocess, "run", side_effect=translate), \
+                 patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")), \
+                 patch("project_tuxbox.runtime_shaders.compile_dxil", side_effect=ValueError("refused")):
+                staged, rebuilt, reused, kept = prep._current_translations(directory, work, None)
+            self.assertEqual((rebuilt, reused, kept), (0, 0, 1))
+            self.assertEqual((staged / "abc" / "cs.bin").read_bytes(), b"stale")

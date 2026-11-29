@@ -280,6 +280,7 @@ pub(super) fn capture_compute_guest(
     guest: &[u8],
     translated: &[u8],
     root: Option<&[u8]>,
+    request: Option<&str>,
     node_mask: u32,
     flags: i32,
 ) {
@@ -311,6 +312,12 @@ pub(super) fn capture_compute_guest(
         if let Some(root) = root {
             std::fs::write(folder.join("root.bin"), root)?;
             recipe.push_str(&format!("root root.bin {}\n", root.len()));
+        }
+        // The key this pipeline's own compile used. Preparation can then ask the
+        // shader cache for the exact DXIL a launch will feed the driver, and the
+        // same slow markers, instead of guessing which flags produced it.
+        if let Some(request) = request {
+            recipe.push_str(&format!("key {request}\n"));
         }
         let mut handle = std::fs::File::create(folder.join("recipe.txt"))?;
         handle.write_all(recipe.as_bytes())
