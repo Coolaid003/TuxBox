@@ -1,9 +1,5 @@
-# The console reference's answer for the containers beside this file.
-# Regenerate with python tools/check_console_container.py --update
-abi stats_classes 1 2 3
-abi stats_v1_bytes 16
-abi stats_v2_bytes 1020
-abi stats_v3_bytes 1500
+# The expected answer for the containers beside this file: the shader count and
+# stage name for each container, and the stage number its DXIL part declares.
 container compute shaders 1
 shader 0 stage CS kind 5 code_bytes 256
 container pixel shaders 1

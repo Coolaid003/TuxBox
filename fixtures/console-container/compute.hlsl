@@ -1,6 +1,6 @@
 // One compute program whose console container records a single native stage.
-// The reference compiler needs the root signature the stage was built against,
-// so it is supplied as the RS define that -rootsig-define names.
+// The stage was built against the root signature `RS` names, which a container
+// carries in its own record.
 #define RS "RootFlags(0), UAV(u0)"
 
 RWStructuredBuffer<uint> output : register(u0);
