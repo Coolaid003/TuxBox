@@ -441,7 +441,8 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
     if matches!(ex.stage, Stage::Vertex | Stage::Geometry) {
         em.out_interp = feeds_ps.cloned().unwrap_or_default();
     }
-    em.vreg_array = em.insns.iter().any(|i| i.mnemonic.starts_with("v_movrel"));
+    em.vreg_array = em.insns.iter().any(|i| i.mnemonic.starts_with("v_movrel") || i.mnemonic == "v_swaprel_b32");
+    em.sreg_array = em.insns.iter().any(|i| i.mnemonic.starts_with("s_movrel"));
     for count in 0..em.insns.len() {
         if em.insns[count].mnemonic != COUNT_LANES { continue; }
         let mask = em.insns[count].src[0];

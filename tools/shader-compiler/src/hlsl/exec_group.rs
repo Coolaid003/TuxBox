@@ -319,6 +319,13 @@ fn is_pure_tb_helper(token: &str) -> bool {
             | "tb_f64_round"
             | "tb_f64_to_i32"
             | "tb_i32_to_f64"
+            | "tb_dot2_f16"
+            | "tb_dot2_i16"
+            | "tb_dot2_u16"
+            | "tb_dot4_i8_sat"
+            | "tb_dot4_u8"
+            | "tb_dot8_i4"
+            | "tb_dot8_u4"
     )
 }
 

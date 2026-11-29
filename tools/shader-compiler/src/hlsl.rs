@@ -342,6 +342,8 @@ struct Emitter<'a> {
     uses_code: bool,
     /// The program uses register-relative moves: VGPRs live in the `tb_v` array.
     vreg_array: bool,
+    /// The program uses scalar register-relative moves: SGPRs live in `tb_s`.
+    sreg_array: bool,
     /// Interned candidate lists `(table, offset)` for `Sym::Multi`.
     multi_sets: Vec<Vec<(u8, u32)>>,
     /// Image ops whose texture and/or sampler is one of several descriptors.
@@ -572,3 +574,7 @@ mod reduction_execz_regression;
 #[cfg(test)]
 #[path = "tests/hlsl/host_profiles.rs"]
 mod host_profile_tests;
+
+#[cfg(test)]
+#[path = "tests/hlsl/rdna2_alu_gaps.rs"]
+mod rdna2_alu_gap_tests;

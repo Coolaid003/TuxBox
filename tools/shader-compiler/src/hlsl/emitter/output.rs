@@ -47,6 +47,9 @@ uint tb_quad_extrema(uint a, uint b, bool maximum, uint mode) {
         if self.insns.iter().any(|i| float64::handles(&i.mnemonic)) {
             h.push_str(float64::HELPERS);
         }
+        if self.insns.iter().any(|i| i.mnemonic.starts_with("v_dot")) {
+            h.push_str(DOT_HELPERS);
+        }
         if self.insns.iter().any(|i| matches!(i.mnemonic.as_str(), "s_lshr_b64" | "s_ashr_i64" | "s_bfe_u64" | "s_bfe_i64")) {
             h.push_str(r#"
 uint2 tb_shr64(uint lo, uint hi, uint n, bool sign) {
@@ -146,6 +149,7 @@ uint tb_fmac_half(uint a, uint b, uint c) {
     /// defined as an element of it, so `VGPR[n + M0]` is a plain dynamic index.
     pub(in crate::hlsl) fn reg_decls(&self) -> String {
         let is_v = |r: &str| r.len() > 1 && r.starts_with('v') && r[1..].bytes().all(|b| b.is_ascii_digit());
+        let is_s = |r: &str| r.len() > 1 && r.starts_with('s') && r[1..].bytes().all(|b| b.is_ascii_digit());
         let mut out = String::new();
         // The VCC and other special registers are always declared by the header,
         // so never repeat them here.
@@ -154,7 +158,11 @@ uint tb_fmac_half(uint a, uint b, uint c) {
         ];
         let scalars: Vec<String> =
             self.regs.iter()
-                .filter(|r| !ALWAYS_DECLARED.contains(&r.as_str()) && !(self.vreg_array && is_v(r)))
+                .filter(|r| {
+                    !ALWAYS_DECLARED.contains(&r.as_str())
+                        && !(self.vreg_array && is_v(r))
+                        && !(self.sreg_array && is_s(r))
+                })
                 .map(|r| {
                 if r == "tb_fp_mode" { format!("{r} = 0xc0u") } else { format!("{r} = 0u") }
             }).collect();
@@ -165,6 +173,12 @@ uint tb_fmac_half(uint a, uint b, uint c) {
             out.push_str("\n    uint tb_v[256] = (uint[256])0;");
             for n in 0..256 {
                 out.push_str(&format!("\n#define v{n} tb_v[{n}]"));
+            }
+        }
+        if self.sreg_array {
+            out.push_str("\n    uint tb_s[128] = (uint[128])0;");
+            for n in 0..106 {
+                out.push_str(&format!("\n#define s{n} tb_s[{n}]"));
             }
         }
         out

@@ -110,6 +110,7 @@ impl<'a> Emitter<'a> {
             uses_lds: false,
             uses_code: false,
             vreg_array: false,
+            sreg_array: false,
             multi_sets: Vec::new(),
             uav_uint: BTreeSet::new(),
             wide_visibility_uavs: BTreeSet::new(),

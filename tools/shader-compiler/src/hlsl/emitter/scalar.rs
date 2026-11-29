@@ -430,6 +430,58 @@ impl<'a> Emitter<'a> {
             }
             // Return from a vertex shader chained in front of a geometry shader: the
             // program ends here (it is followed directly by s_endpgm).
+            "s_movrels_b32" | "s_movrels_b64" | "s_movreld_b32" | "s_movreld_b64" | "s_movrelsd_2_b32" => {
+                if !self.sreg_array {
+                    return Err("scalar register-relative move outside SGPR-array mode".into());
+                }
+                let Opnd::Sgpr(dn) = d else {
+                    return Err("scalar register-relative move with non-SGPR destination".into());
+                };
+                self.touch(&d);
+                let wide = m.ends_with("_b64");
+                let t = self.tmp;
+                self.tmp += 1;
+                match m {
+                    "s_movrels_b32" | "s_movrels_b64" => {
+                        let Opnd::Sgpr(sn) = s[0] else {
+                            return Err("s_movrels with non-SGPR source".into());
+                        };
+                        if wide {
+                            self.touch(&hi(&d));
+                            self.line(&format!(
+                                "uint t{t}0 = tb_s[({sn}u + m0) & 127u]; uint t{t}1 = tb_s[({sn}u + m0 + 1u) & 127u];"
+                            ));
+                            self.ws(&d, &format!("t{t}0"))?;
+                            self.ws(&hi(&d), &format!("t{t}1"))
+                        } else {
+                            self.line(&format!("uint t{t} = tb_s[({sn}u + m0) & 127u];"));
+                            self.ws(&d, &format!("t{t}"))
+                        }
+                    }
+                    "s_movreld_b32" | "s_movreld_b64" => {
+                        if wide {
+                            self.touch(&hi(&s[0]));
+                            let ah = r(&hi(&s[0]))?;
+                            self.line(&format!("uint t{t}0 = {a}; uint t{t}1 = {ah};"));
+                            self.line(&format!(
+                                "tb_s[({dn}u + m0) & 127u] = t{t}0; tb_s[({dn}u + m0 + 1u) & 127u] = t{t}1;"
+                            ));
+                        } else {
+                            self.line(&format!("uint t{t} = {a}; tb_s[({dn}u + m0) & 127u] = t{t};"));
+                        }
+                        Ok(())
+                    }
+                    _ => {
+                        let Opnd::Sgpr(sn) = s[0] else {
+                            return Err("s_movrelsd_2 with non-SGPR source".into());
+                        };
+                        self.line(&format!(
+                            "uint t{t} = tb_s[({sn}u + (m0 & 0x3ffu)) & 127u]; tb_s[({dn}u + ((m0 >> 16) & 0x3ffu)) & 127u] = t{t};"
+                        ));
+                        Ok(())
+                    }
+                }
+            }
             "s_setpc_b64" if self.ex.stage == Stage::Vertex && idx + 2 >= self.insns.len() => {
                 self.line("// (return to the chained stage)");
                 Ok(())

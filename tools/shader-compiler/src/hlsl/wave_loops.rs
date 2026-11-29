@@ -332,7 +332,7 @@ pub(super) fn bounded_latches(em: &Emitter<'_>) -> Option<BTreeSet<usize>> {
     if let Some(last) = code.iter().rposition(|op| {
         matches!(
             op.mnemonic.as_str(),
-            "v_readfirstlane_b32" | ray_resolve::READ_LANE | "v_permlanex16_b32"
+            "v_readfirstlane_b32" | ray_resolve::READ_LANE | "v_permlane16_b32" | "v_permlanex16_b32"
         ) || op.mnemonic.starts_with("v_cmp")
             || op.mnemonic.contains("_co_")
     }) {
