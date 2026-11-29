@@ -164,6 +164,8 @@ fn check_chunk_reuses_cached_runs_and_retries_active_mapping_state() {
         return;
     };
     static TEST_STATE: AtomicU64 = AtomicU64::new(0);
+    // Boxed so each cell keeps its address while the vector grows: the provider holds pointers to them.
+    #[allow(clippy::vec_box)]
     static CELLS: std::sync::Mutex<Vec<Box<AtomicU32>>> = std::sync::Mutex::new(Vec::new());
     unsafe extern "system" fn fake_mapping_state() -> *const AtomicU64 {
         &TEST_STATE

@@ -210,7 +210,7 @@ impl Frame {
             ("present wait", self.get(Part::PresentWait), 0),
             ("fence calls", self.get(Part::Fence), 0),
         ];
-        parts.sort_by(|a, b| b.1.cmp(&a.1));
+        parts.sort_by_key(|part| std::cmp::Reverse(part.1));
         let mut line = format!(
             "slow frame at {:.1}s: {frame_ms:.0} ms; presenting thread: pipelines {:.0} ms, submits {:.0} ms, present wait {:.0} ms; all title threads in TuxBox:",
             at_ms as f64 / 1000.0,

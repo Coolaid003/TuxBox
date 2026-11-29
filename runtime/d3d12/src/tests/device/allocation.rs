@@ -694,7 +694,7 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
             let f: CreateComputePsoFn = vtable_slot(proxy_ptr, 62);
             f(proxy_ptr, &desc, 0, ptr::null(), &ID3D12PipelineState::IID, &mut out)
         };
-        core::mem::forget(desc.pRootSignature);
+        // `desc.pRootSignature` is a `ManuallyDrop`, so the borrowed reference is not released.
         assert!(hr.is_ok(), "CreateComputePipelineStateX failed: {hr:?}");
         unsafe { IUnknown::from_raw(out) }
     };

@@ -79,6 +79,9 @@ impl SceneCheck {
     }
 }
 
+// Not boxed: a pipeline is set on every compute bind, and boxing would allocate
+// there, while only one of these exists per command list.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Pipeline {
     /// The last two fields are `PipelineData::image_writes` and `group_base`.
     Regular(ID3D12PipelineState, Option<SceneRoot>, Option<Arc<ComputeTable>>, Option<Arc<ComputeTable>>, Option<[u32; 3]>, Option<ID3D12RootSignature>, Option<Arc<[(u32, u32)]>>, Option<Arc<GroupBase>>),
@@ -390,10 +393,8 @@ impl Bindings {
                 // constants and descriptors, then substitute each reflected table.
                 self.apply_compute_args(list, bases);
                 if let Some((root, scenes, geometry)) = scene {
-                    let mut slot = root.appended;
-                    for &va in scenes.iter().chain(geometry.iter().flatten()) {
+                    for (slot, &va) in (root.appended..).zip(scenes.iter().chain(geometry.iter().flatten())) {
                         list.SetComputeRootShaderResourceView(slot, va);
-                        slot += 1;
                     }
                     if let Some(bvh) = &root.bvh {
                         bvh.bind(list, root.bvh_slot());
@@ -703,10 +704,8 @@ impl Bindings {
             self.apply_compute_args(host, &[]);
             // Private root SRVs follow the title's parameters: scenes in
             // register order, then the geometry tables of a single scene.
-            let mut slot = root.appended;
-            for &va in scenes.iter().chain(geometry.iter().flatten()) {
+            for (slot, &va) in (root.appended..).zip(scenes.iter().chain(geometry.iter().flatten())) {
                 host.SetComputeRootShaderResourceView(slot, va);
-                slot += 1;
             }
             if let Some(bvh) = &root.bvh {
                 bvh.bind(host, root.bvh_slot());

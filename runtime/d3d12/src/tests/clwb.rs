@@ -177,7 +177,7 @@ fn rejects_non_clwb_and_malformed_encodings() {
 fn decision_handles_cpu_capabilities_and_concurrent_retry() {
     let clwb_bytes = [0x66, 0x41, 0x0F, 0xAE, 0x31];
     let patched_bytes = [0x66, 0x41, 0x0F, 0xAE, 0x39];
-    let rip = 0x14000_1000;
+    let rip = 0x1_4000_1000;
 
     // CPU with native CLWB never intercepts.
     let with_clwb = CpuCacheFeatures { clwb: true, clflushopt: true };

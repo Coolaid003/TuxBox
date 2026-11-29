@@ -1,6 +1,8 @@
 //! Emit the synthetic loop-around-the-exchange compute DS_SWIZZLE_B32 program.
 use tuxbox_xshader::{hlsl, ShaderExtract, Stage};
 
+// The fixture is shared by several programs, and each uses only some of its shaders.
+#[allow(dead_code)]
 mod fixture {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/compute_swizzle_fixture.rs"));
 }

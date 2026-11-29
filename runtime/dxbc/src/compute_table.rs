@@ -458,7 +458,7 @@ fn slot_binding(
     let mut used = records(program)?.filter(|row| {
         row[1] == dword_offset && row[2] == register && (row[4] >> 8) == user_location
     });
-    let Some([class, _, _, shape, location]) = used.next() else { return None };
+    let [class, _, _, shape, location] = used.next()?;
     if used.next().is_some() {
         return None;
     }

@@ -538,10 +538,10 @@ fn unchanged_refresh_cost_xmem() {
     let module = unsafe { LoadLibraryW(&HSTRING::from(path.as_os_str())) }.expect("load xmem.dll");
     let (virtual_alloc, allocate, map, free): (VirtualAllocFn, AllocateFn, MapFn, FreeFn) = unsafe {
         (
-            core::mem::transmute(GetProcAddress(module, s!("XMemVirtualAlloc")).unwrap()),
-            core::mem::transmute(GetProcAddress(module, s!("XMemAllocatePhysicalPages")).unwrap()),
-            core::mem::transmute(GetProcAddress(module, s!("XMemMapPhysicalPages")).unwrap()),
-            core::mem::transmute(GetProcAddress(module, s!("XMemFreePhysicalPages")).unwrap()),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, VirtualAllocFn>(GetProcAddress(module, s!("XMemVirtualAlloc")).unwrap()),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, AllocateFn>(GetProcAddress(module, s!("XMemAllocatePhysicalPages")).unwrap()),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, MapFn>(GetProcAddress(module, s!("XMemMapPhysicalPages")).unwrap()),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, FreeFn>(GetProcAddress(module, s!("XMemFreePhysicalPages")).unwrap()),
         )
     };
     let mut transfer = Transfer::new(&device).unwrap();

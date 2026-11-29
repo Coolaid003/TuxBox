@@ -22,7 +22,7 @@ fn analytics_class_serves_the_144_byte_record() {
     assert_eq!(core::mem::offset_of!(Info, family), 16);
     assert_eq!(core::mem::offset_of!(Info, form), 80);
 
-    assert_eq!(unsafe { super::super::InitializeApiImpl(10003, 7032) }, 0);
+    assert_eq!(super::super::InitializeApiImpl(10003, 7032), 0);
     let mut iface: *mut c_void = ptr::null_mut();
     assert_eq!(
         unsafe { super::super::QueryApiImpl(&CLASS, &CLASS, &mut iface) },

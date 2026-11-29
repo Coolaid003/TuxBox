@@ -36,8 +36,8 @@ fn physical_access_exports() -> Option<(AcquireAccess, ReleaseBacking)> {
         let acquire = GetProcAddress(module, windows::core::s!("TuxBoxAcquirePhysicalAccess"))?;
         let release = GetProcAddress(module, windows::core::s!("TuxBoxReleasePhysicalBacking"))?;
         Some((
-            core::mem::transmute::<_, AcquireAccess>(acquire),
-            core::mem::transmute::<_, ReleaseBacking>(release),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, AcquireAccess>(acquire),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, ReleaseBacking>(release),
         ))
     })
 }

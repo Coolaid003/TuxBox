@@ -122,7 +122,7 @@ impl MipAddresses {
         let element = self.element as usize;
         let row_bytes = self.width as usize * element;
         let run_bytes = self.run as usize * element;
-        let whole = if N == 0 { 0 } else { row_bytes / N };
+        let whole = row_bytes.checked_div(N).unwrap_or(0);
         for (y, &row) in self.rows.iter().enumerate() {
             let Some(output) = y.checked_mul(pitch).and_then(|start| linear.get_mut(start..start.checked_add(row_bytes)?)) else {
                 return false;

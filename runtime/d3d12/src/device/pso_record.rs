@@ -79,7 +79,7 @@ fn trim_to(directory: &Path, budget: u64) {
         })
         .map(|(modified, path, _)| (modified, path.clone(), size(&path)))
         .collect();
-    records.sort_by(|a, b| b.0.cmp(&a.0));
+    records.sort_by_key(|record| std::cmp::Reverse(record.0));
     let mut kept = 0u64;
     for (_, path, bytes) in records {
         kept += bytes;

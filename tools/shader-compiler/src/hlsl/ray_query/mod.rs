@@ -362,6 +362,7 @@ pub(super) enum PostFlatEdit {
 /// - `CommittedInstanceContributionToHitGroupIndex()`: `| 52`, load
 /// - `CommittedInstanceID()`: `| 48`, load
 /// - `CommittedInstanceIndex()`: `| 112`, load
+///
 /// Only the loads are replaced, so interleaved code and offsets stay.
 pub(super) fn find_postloop_attrs(ops: &[Insn], after_loop: usize, max_limit: usize, query_offset: usize) -> Vec<PostFlatEdit> {
     let limit = ops.len().min(after_loop + 260).min(max_limit);

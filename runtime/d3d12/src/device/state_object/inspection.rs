@@ -29,7 +29,7 @@ fn blob(size: usize) -> Result<ID3DBlob> {
             let module =
                 LoadLibraryExW(w!("d3dcompiler_47.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
                     .ok()?;
-            Some(core::mem::transmute::<_, Create>(GetProcAddress(
+            Some(core::mem::transmute::<unsafe extern "system" fn() -> isize, Create>(GetProcAddress(
                 module,
                 s!("D3DCreateBlob"),
             )?))

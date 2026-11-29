@@ -138,7 +138,7 @@ impl Output {
         }
     }
 
-    fn from_registers(self, first: usize) -> Option<String> {
+    fn expression(self, first: usize) -> Option<String> {
         let lanes = match self {
             Self::Uint | Self::Float => 1,
             Self::Float3 => 3,
@@ -431,7 +431,7 @@ impl Usage {
                 match (ins.op, table) {
                     (8, 3) if ins.aux.mask == 15 => {
                         self.outputs.insert(index);
-                        let value = self.output(index)?.from_registers(usize::from(data))?;
+                        let value = self.output(index)?.expression(usize::from(data))?;
                         Some((format!("target{index}[{xy}] = {value};"), None))
                     }
                     (0, 0) if ins.aux.mask != 0 => {

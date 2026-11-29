@@ -459,13 +459,13 @@ fn uniform_scalar_chain(insns: &[Insn], end: usize, operand: Opnd, previous_read
         let ins = &insns[index];
         if matches!(ins.mnemonic.as_str(), "s_nop" | "s_waitcnt") { continue; }
         let [Opnd::Sgpr(dst @ 0..=105)] = ins.dst.as_slice() else { return None };
-        let ordinary = match (ins.enc, ins.mnemonic.as_str(), ins.src.len()) {
-            (Enc::Sop1, "s_mov_b32", 1) => true,
-            (Enc::Sop2, "s_add_u32" | "s_add_i32" | "s_sub_u32" | "s_sub_i32"
-                | "s_and_b32" | "s_or_b32" | "s_xor_b32"
-                | "s_lshl_b32" | "s_lshr_b32", 2) => true,
-            _ => false,
-        };
+        let ordinary = matches!(
+            (ins.enc, ins.mnemonic.as_str(), ins.src.len()),
+            (Enc::Sop1, "s_mov_b32", 1)
+                | (Enc::Sop2, "s_add_u32" | "s_add_i32" | "s_sub_u32" | "s_sub_i32"
+                    | "s_and_b32" | "s_or_b32" | "s_xor_b32"
+                    | "s_lshl_b32" | "s_lshr_b32", 2)
+        );
         if !ordinary { return None; }
         if needed.remove(dst) {
             for source in &ins.src {

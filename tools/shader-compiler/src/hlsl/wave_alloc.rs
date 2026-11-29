@@ -191,7 +191,7 @@ fn cndmask_at(insns: &[Insn], a: usize, saved: u8) -> Option<(usize, Opnd)> {
             c += 1;
         }
     }
-    let Some(cnd) = insns.get(c) else { return None };
+    let cnd = insns.get(c)?;
     if cnd.mnemonic != "v_cndmask_b32" {
         return None;
     }

@@ -97,7 +97,6 @@ enum Ours {
     Microtile,
     Sparse64k,
     Depth,
-    Multisampled,
     Volume4k,
     VolumeLinear,
 }
@@ -109,7 +108,6 @@ impl Ours {
             Self::Microtile => Plane::compute_microtile(desc),
             Self::Sparse64k => Plane::compute_sparse_64k(desc),
             Self::Depth => Err(E_NOTIMPL),
-            Self::Multisampled => Plane::compute_64k_color(desc),
             Self::Volume4k => Plane::compute_4k_volume(desc),
             Self::VolumeLinear => Plane::compute_linear_volume(desc),
         }
@@ -482,10 +480,18 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    let (compute2d, compute3d): (Compute2D, Compute3D) = unsafe {
+    // SAFETY: `module` is a loaded library; a missing export comes back null.
+    let found = |name: &core::ffi::CStr| unsafe { GetProcAddress(module, name.as_ptr().cast()) };
+    let (address2d, address3d) = (found(c"XGComputeTexture2DLayout"), found(c"XGComputeTexture3DLayout"));
+    if address2d.is_null() || address3d.is_null() {
+        println!("skipped: {} does not export the XG layout calculators", path.display());
+        return ExitCode::SUCCESS;
+    }
+    // SAFETY: both addresses are non-null exports with the signatures `Compute2D` and `Compute3D` declare.
+    let (compute2d, compute3d) = unsafe {
         (
-            std::mem::transmute(GetProcAddress(module, b"XGComputeTexture2DLayout\0".as_ptr())),
-            std::mem::transmute(GetProcAddress(module, b"XGComputeTexture3DLayout\0".as_ptr())),
+            std::mem::transmute::<*mut c_void, Compute2D>(address2d),
+            std::mem::transmute::<*mut c_void, Compute3D>(address3d),
         )
     };
 

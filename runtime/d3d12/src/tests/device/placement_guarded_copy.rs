@@ -70,8 +70,7 @@ fn a_fault_in_the_destination_fails_the_copy() {
 
 #[test]
 fn only_a_fault_at_the_store_is_recovered() {
-    let mut context = CONTEXT::default();
-    context.Rip = copies_into_writable_pages as fn() as usize as u64;
+    let mut context = CONTEXT { Rip: copies_into_writable_pages as fn() as usize as u64, ..Default::default() };
     let before = context.Rip;
     assert!(!recover(&mut context));
     assert_eq!(context.Rip, before);

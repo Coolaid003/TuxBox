@@ -638,7 +638,6 @@ impl Pool {
         let Some(&first_token) = live_runs
             .first()
             .and_then(|&(a, _)| self.mappings.get(&a))
-            .or_else(|| None)
         else {
             if shared_pages::unmap(lo).is_ok() {
                 for va in (lo..hi).step_by(PAGE) {

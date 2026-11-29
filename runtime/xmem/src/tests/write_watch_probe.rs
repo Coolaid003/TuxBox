@@ -34,7 +34,7 @@ fn dirty(base: *mut c_void, bytes: usize, reset: bool) -> Option<Vec<usize>> {
 }
 
 /// One GetWriteWatch call into a caller's buffer, so that timing it leaves out the allocation.
-fn scan<'a>(base: *mut c_void, bytes: usize, reset: bool, pages: &'a mut [*mut c_void]) -> Option<&'a [*mut c_void]> {
+fn scan(base: *mut c_void, bytes: usize, reset: bool, pages: &mut [*mut c_void]) -> Option<&[*mut c_void]> {
     let mut count = pages.len().min(bytes / HOST_PAGE);
     let mut granularity = 0u32;
     let flags = if reset { WRITE_WATCH_FLAG_RESET } else { 0 };

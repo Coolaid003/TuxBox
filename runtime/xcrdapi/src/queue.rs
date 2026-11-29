@@ -1019,7 +1019,7 @@ fn note_write(address: usize, bytes: usize) {
         use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
         let module = GetModuleHandleW(windows::core::w!("xmem.dll")).ok()?;
         let proc = GetProcAddress(module, windows::core::s!("TuxBoxNotePhysicalWrite"))?;
-        Some(core::mem::transmute::<_, Note>(proc))
+        Some(core::mem::transmute::<unsafe extern "system" fn() -> isize, Note>(proc))
     });
     if let Some(note) = note
         && bytes != 0
@@ -1037,7 +1037,7 @@ fn write_pages(tokens: &[u64], offset: usize, data: &[u8]) -> Result<(), HRESULT
         use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
         let module = GetModuleHandleW(windows::core::w!("xmem.dll")).ok()?;
         let proc = GetProcAddress(module, windows::core::s!("TuxBoxWritePhysicalPages"))?;
-        Some(core::mem::transmute::<_, Write>(proc))
+        Some(core::mem::transmute::<unsafe extern "system" fn() -> isize, Write>(proc))
     });
     let Some(write) = write else {
         debug("TuxBox xcrdapi: xmem.dll has no TuxBoxWritePhysicalPages; page destinations fail");

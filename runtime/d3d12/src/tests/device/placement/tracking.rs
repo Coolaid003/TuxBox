@@ -552,12 +552,12 @@ fn watched_refresh_with_xmem() {
     let module = unsafe { LoadLibraryW(&HSTRING::from(path.as_os_str())) }.expect("load xmem.dll");
     let (virtual_alloc, allocate, map, free, acquire, release): (VirtualAllocFn, AllocateFn, MapFn, FreeFn, AcquireFn, ReleaseFn) = unsafe {
         (
-            core::mem::transmute(GetProcAddress(module, s!("XMemVirtualAlloc")).unwrap()),
-            core::mem::transmute(GetProcAddress(module, s!("XMemAllocatePhysicalPages")).unwrap()),
-            core::mem::transmute(GetProcAddress(module, s!("XMemMapPhysicalPages")).unwrap()),
-            core::mem::transmute(GetProcAddress(module, s!("XMemFreePhysicalPages")).unwrap()),
-            core::mem::transmute(GetProcAddress(module, s!("TuxBoxAcquirePhysicalBackingRuns")).unwrap()),
-            core::mem::transmute(GetProcAddress(module, s!("TuxBoxReleasePhysicalBacking")).unwrap()),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, VirtualAllocFn>(GetProcAddress(module, s!("XMemVirtualAlloc")).unwrap()),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, AllocateFn>(GetProcAddress(module, s!("XMemAllocatePhysicalPages")).unwrap()),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, MapFn>(GetProcAddress(module, s!("XMemMapPhysicalPages")).unwrap()),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, FreeFn>(GetProcAddress(module, s!("XMemFreePhysicalPages")).unwrap()),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, AcquireFn>(GetProcAddress(module, s!("TuxBoxAcquirePhysicalBackingRuns")).unwrap()),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, ReleaseFn>(GetProcAddress(module, s!("TuxBoxReleasePhysicalBacking")).unwrap()),
         )
     };
     let desc = chain();

@@ -147,13 +147,11 @@ impl<'a> Emitter<'a> {
                 let raw = raw.filter(|_| !compr).ok_or("half-float parameter fed by a packed export")?;
                 let mut lines = vec![];
                 for (ei, e) in osig.iter().enumerate().filter(|(_, e)| e.sysval == 0 && param.registers().contains(&e.register)) {
-                    let mut k = 0;
-                    for c in (0..4usize).filter(|c| e.mask >> c & 1 != 0) {
+                    for (k, c) in (0..4usize).filter(|c| e.mask >> c & 1 != 0).enumerate() {
                         let (chan, high) = param.channel(e.register, c).ok_or("unmapped half-float parameter")?;
                         let shift = if high == Some(true) { 16 } else { 0 };
                         let swizzle = if e.mask.count_ones() == 1 { String::new() } else { format!(".{}", XYZW[k]) };
                         lines.push(format!("if (exec_lo & 1u) o.o{ei}{swizzle} = f16tof32(({} >> {shift}) & 0xffffu);", raw[chan]));
-                        k += 1;
                     }
                 }
                 for l in lines { self.line(&l); }

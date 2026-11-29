@@ -1,6 +1,8 @@
 //! Emit a synthetic compute DS_SWIZZLE_B32 via the actual RDNA2 translator.
 use tuxbox_xshader::{ShaderExtract, Stage, hlsl};
 
+// The fixture is shared by several programs, and each uses only some of its shaders.
+#[allow(dead_code)]
 mod fixture {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/compute_swizzle_fixture.rs"));
 }

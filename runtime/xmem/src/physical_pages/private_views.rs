@@ -243,8 +243,9 @@ impl Pool {
                 if save_bytes {
                     let mut saved = Vec::new();
                     if saved.try_reserve_exact(PAGE).is_ok() {
-                        saved.resize(PAGE, 0);
-                        unsafe { ptr::copy_nonoverlapping(at as *const u8, saved.as_mut_ptr(), PAGE) };
+                        // SAFETY: `at` is this page's private view, mapped and readable for `PAGE`
+                        // bytes until it is released below.
+                        saved.extend_from_slice(unsafe { core::slice::from_raw_parts(at as *const u8, PAGE) });
                         page.saved = saved;
                     }
                 }

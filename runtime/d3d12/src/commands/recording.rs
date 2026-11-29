@@ -247,7 +247,7 @@ impl GraphicsState {
             let mut device: Option<ID3D12Device> = None;
             let created = unsafe { native.GetDevice(&mut device) }
                 .ok()
-                .and_then(|()| device)
+                .and(device)
                 .and_then(|dev| RenderTargetSnapshot::new(dev).ok());
             self.render_targets = created;
         }
