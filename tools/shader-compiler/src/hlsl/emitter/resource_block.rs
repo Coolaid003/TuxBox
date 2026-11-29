@@ -701,7 +701,7 @@ impl<'a> Emitter<'a> {
                         // The heap does not name a view's component type. Sampling needs a
                         // float view; a texel load does not (see `heap_load_ty`).
                         let cube = self.compute_heap && dim == 3;
-                        let size = self.compute_heap && dim == 1 && ins.mnemonic == "image_get_resinfo";
+                        let size = self.compute_heap && matches!(dim, 0..=5) && ins.mnemonic == "image_get_resinfo";
                         let lod = self.pixel_heap && dim == 1 && ins.mnemonic == "image_get_lod";
                         // A texel store passes its registers on unconverted, whatever the view.
                         let store = ins.mnemonic == "image_store" && dim == 1 && self.compute_heap
