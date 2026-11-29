@@ -67,3 +67,21 @@ fn pitch_is_zero_or_at_least_the_width() {
         assert_eq!(texture_3d_plane(&desc_3d(pitch)).err(), Some(E_INVALIDARG), "3D pitch {pitch}");
     }
 }
+
+#[test]
+fn depth_swizzle_is_24_for_every_stencil_flag() {
+    // The 26100 library returns 24 for every depth format and flag
+    // combination the guests exercise, including the stencil formats.
+    for format in [19u32, 20, 22, 44, 45, 47, 62, 118, 119, 120] {
+        for (compressed, tiled) in [(0u32, 0u32), (1, 0), (0, 1), (1, 1)] {
+            let mut out = 0u32;
+            let mode = unsafe {
+                crate::swizzle::optimal_depth_swizzle(
+                    format, 37, 13, 1, 1, 4, compressed, tiled, &mut out,
+                )
+            };
+            assert_eq!(mode, 24, "format {format} flags {compressed}/{tiled}");
+            assert_eq!(out, 24, "format {format} flags {compressed}/{tiled}");
+        }
+    }
+}
