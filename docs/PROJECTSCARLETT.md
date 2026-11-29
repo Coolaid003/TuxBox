@@ -82,6 +82,8 @@ An offline launch also stops umu-run from updating the Steam Runtime. If the run
 
 The game log goes to the terminal only. Add `--log-file build/scarlett.log` to keep it, `--overlay` to see frame times and memory use over the game, and `--mangohud` to record frame times with MangoHud, all before the package path. The prefix defaults to `~/.local/share/project-tuxbox/prefixes/GE-Proton11-14-x86_64`. Pass `--prefix` to use another one.
 
+On Linux distributions where `/tmp` is `tmpfs`, `wineserver` still places `/tmp/.wine-$UID` there (it ignores `TMPDIR` and rejects symlinks), so open `tmpmap-*` files stay in RAM (`shmem`). When `bwrap` is available, `tuxbox.py run` automatically binds `<prefix>/wine-server` (mode `0700`) over `/tmp/.wine-$UID` to keep those mappings on disk; if `bwrap` cannot wrap the launch, bind-mount a mode-`0700` disk directory onto `/tmp/.wine-$UID`.
+
 ## Shader preparation
 
 TuxBox records each shader the game requests in the prefix. A normal launch translates requests as they arrive and doesn't wait for the recorded set. Pass `--prepare-only` to compile every recorded request without starting the game, and the next launch reuses those translations. Place the option before the package path. [Preparation results](../evidence/projectscarlett-shader-preparation.json)
