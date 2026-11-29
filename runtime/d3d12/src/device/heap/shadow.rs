@@ -37,6 +37,8 @@ pub(super) struct ShadowPages {
     size: usize,
     pin_live: Arc<AtomicBool>,
     state: Mutex<ShadowState>,
+    /// The copy and its baseline, both host memory (`charges`).
+    _charge: crate::device::charges::Charge,
 }
 
 struct AllocGuard(usize);
@@ -92,6 +94,7 @@ impl ShadowPages {
                 baseline,
                 retired: false,
             }),
+            _charge: crate::device::charges::host(crate::device::charges::Category::Shadow, 2 * size as u64),
         }))
     }
 

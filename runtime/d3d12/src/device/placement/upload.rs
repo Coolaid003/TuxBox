@@ -319,6 +319,7 @@ impl Transfer {
         };
         let buffer = committed(
             device,
+            crate::device::charges::Category::TextureUpload,
             D3D12_HEAP_TYPE_UPLOAD,
             &desc,
             D3D12_RESOURCE_STATE_GENERIC_READ,

@@ -193,7 +193,9 @@ fn heap(device: &ID3D12Device, bytes: u64, system: bool) -> Result<ID3D12Heap> {
     let mut created: Option<ID3D12Heap> = None;
     // SAFETY: D3D12 only borrows the description during creation.
     unsafe { device.CreateHeap(&desc, &mut created)? };
-    created.ok_or_else(|| windows::Win32::Foundation::E_POINTER.into())
+    let created: ID3D12Heap = created.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?;
+    crate::device::charges::heap(&created, crate::device::charges::Category::Residency);
+    Ok(created)
 }
 
 /// The tile shapes of an image's unpacked mips and the packed tail's tiles.

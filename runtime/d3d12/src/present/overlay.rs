@@ -224,6 +224,7 @@ fn create_upload(device: &ID3D12Device, pitch: u32, height: u32) -> Result<Uploa
             &mut buffer,
         )?;
         let buffer = buffer.ok_or(E_POINTER)?;
+        crate::device::charges::committed(device, &buffer, &heap, crate::device::charges::Category::Present);
         buffer.Map(0, None, Some(&mut mapped))?;
         if mapped.is_null() {
             return Err(E_POINTER.into());

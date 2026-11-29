@@ -183,6 +183,7 @@ pub(super) unsafe extern "system" fn create(
     let Some(native) = native else {
         return E_POINTER;
     };
+    super::charges::heap(&native, super::charges::Category::TitleHeap);
     // GetDesc reflects the size and alignment the driver actually granted.
     let actual = unsafe { native.GetDesc() };
     unsafe { wrap_pageable(Ok(native), &HEAP, device, actual, out) }
@@ -504,7 +505,9 @@ impl RenderHeaps {
         };
         let mut native = None;
         unsafe { device.CreateHeap(&desc, &mut native)? };
-        let heap = Arc::new(RenderHeap { native: native.ok_or(E_POINTER)?, end: stop });
+        let native: ID3D12Heap = native.ok_or(E_POINTER)?;
+        super::charges::heap(&native, super::charges::Category::RenderHeap);
+        let heap = Arc::new(RenderHeap { native, end: stop });
         heaps.insert(start, heap.clone());
         Ok((heap, address - start))
     }
@@ -710,6 +713,7 @@ pub(super) unsafe extern "system" fn committed_layout(
         return error.code();
     }
     let Some(native) = native else { return E_POINTER; };
+    super::charges::committed(&device.native, &native, heap, super::charges::Category::TitleCommitted);
     if flags.contains(D3D12_HEAP_FLAG_ALLOW_DISPLAY) {
         crate::diagnostics::display::mark_resource(native.as_raw());
     }

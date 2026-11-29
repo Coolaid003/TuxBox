@@ -89,6 +89,7 @@ fn create(device: &ID3D12Device) -> windows::core::Result<Ring> {
         )?;
     }
     let buffer = buffer.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?;
+    crate::device::charges::committed(device, &buffer, &heap, crate::device::charges::Category::Diagnostics);
     let mut mapped = core::ptr::null_mut();
     // SAFETY: the mapping lasts as long as the ring, which is never dropped.
     unsafe { buffer.Map(0, None, Some(&mut mapped))? };

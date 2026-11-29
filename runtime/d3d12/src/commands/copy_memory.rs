@@ -148,7 +148,9 @@ fn staging_buffer(device: &ID3D12Device, bytes: u64) -> Result<ID3D12Resource> {
             &mut native,
         )?;
     }
-    native.ok_or_else(|| E_FAIL.into())
+    let native: ID3D12Resource = native.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+    crate::device::charges::committed(device, &native, &heap, crate::device::charges::Category::Staging);
+    Ok(native)
 }
 
 /// The staging buffer was promoted to a copy destination by its first copy.

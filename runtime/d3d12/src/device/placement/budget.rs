@@ -240,6 +240,22 @@ impl Ledger {
             mib(title_pages()),
             mib(committed_bytes()),
         ));
+        // What the provider holds, by category, as video/system MiB (objects).
+        let [video, system] = crate::device::charges::totals();
+        let mut line = format!(
+            "allocation ledger: provider heap {} MiB, driver video {} MiB, system {} MiB:",
+            crate::heap_meter::held() >> 20, video >> 20, system >> 20
+        );
+        for part in crate::device::charges::text().split(", ") {
+            if line.len() + part.len() > 240 {
+                crate::diagnostics::log(&line);
+                line = "allocation ledger (cont.):".into();
+            }
+            line.push(' ');
+            line.push_str(part);
+        }
+        crate::diagnostics::log(&line);
+        crate::diagnostics::log(&super::regions::text());
         crate::diagnostics::log(&format!("texture ledger: {textures}"));
         crate::diagnostics::log(&format!("overlap ledger: {}", repeats.text()));
         crate::diagnostics::log(&format!("overlap formats: {}", repeats.top_pairs(8)));

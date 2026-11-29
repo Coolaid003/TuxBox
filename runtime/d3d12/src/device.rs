@@ -33,6 +33,7 @@ use crate::proxy::{Proxy, Slot, Slots, allocate, check_output, child_slots, obje
 pub(crate) mod allocation;
 pub(crate) mod fallback;
 pub(crate) mod blas;
+pub(crate) mod charges;
 pub(crate) mod compute;
 pub(crate) mod late_pipeline;
 mod deferred;

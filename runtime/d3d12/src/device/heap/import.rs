@@ -272,7 +272,9 @@ pub(super) fn device_buffer(device: &Device, desc: &D3D12_RESOURCE_DESC, state: 
     };
     let mut native = None;
     unsafe { device.native.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &host, state, None, &mut native)? };
-    native.ok_or(E_POINTER.into())
+    let native: ID3D12Resource = native.ok_or(windows::core::Error::from(E_POINTER))?;
+    crate::device::charges::committed(&device.native, &native, &heap, crate::device::charges::Category::ImportCopy);
+    Ok(native)
 }
 
 // A late commitment must return the heap as well as the resource. The

@@ -59,6 +59,7 @@ impl Parts {
         };
         let buffer = committed(
             device,
+            crate::device::charges::Category::TextureReadback,
             D3D12_HEAP_TYPE_READBACK,
             &desc,
             D3D12_RESOURCE_STATE_COPY_DEST,

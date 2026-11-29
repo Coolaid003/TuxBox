@@ -384,6 +384,7 @@ pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
     }
     if let Some(native) = native.as_ref() {
         heap::mark_committed(native, flags);
+        super::charges::committed(&this.native, native, &host_heap, super::charges::Category::TitleCommitted);
     }
     if linear_readback {
         return unsafe { depth::wrap::<true>(this, heap, desc, None, initial, native, out) };

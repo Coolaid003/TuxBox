@@ -12,6 +12,7 @@ mod diagnostics;
 mod exports;
 mod failures;
 mod guids;
+mod heap_meter;
 mod performance;
 mod present;
 mod private_driver;

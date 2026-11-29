@@ -455,6 +455,7 @@ pub(crate) mod sampler {
                 D3D12_RESOURCE_STATE_COPY_DEST, None, &mut buffer).ok()?;
         }
         let buffer = buffer?;
+        crate::device::charges::committed(&device, &buffer, &heap, crate::device::charges::Category::Present);
         let barrier = |before, after| D3D12_RESOURCE_BARRIER {
             Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
             Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,

@@ -8,6 +8,7 @@ mod mips;
 mod overlap;
 mod publication;
 mod readback_stats;
+mod regions;
 mod residency;
 mod spares;
 mod upload;
@@ -44,6 +45,7 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn committed(
     device: &ID3D12Device,
+    category: crate::device::charges::Category,
     kind: D3D12_HEAP_TYPE,
     desc: &D3D12_RESOURCE_DESC,
     initial: D3D12_RESOURCE_STATES,
@@ -88,7 +90,9 @@ fn committed(
             )?;
         }
     }
-    native.ok_or_else(|| E_POINTER.into())
+    let native: ID3D12Resource = native.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
+    crate::device::charges::committed(device, &native, &heap, category);
+    Ok(native)
 }
 
 struct Mip {
@@ -283,6 +287,7 @@ impl Texture {
             Some(reserved) => reserved,
             None => (committed(
                 device,
+                crate::device::charges::Category::Placement,
                 D3D12_HEAP_TYPE_DEFAULT,
                 &host,
                 D3D12_RESOURCE_STATE_COMMON,
