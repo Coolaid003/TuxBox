@@ -21,6 +21,10 @@ use super::*;
 #[path = "../tests/hlsl/paired_readlane_loop.rs"]
 mod readlane_tests;
 
+#[cfg(test)]
+#[path = "../tests/hlsl/paired_row_scan.rs"]
+mod row_scan_tests;
+
 /// Translate a wave64 compute program for hosts with 32-lane waves.
 pub fn translate_paired_wave64(ex: &ShaderExtract) -> Result<Translated, String> {
     let first = paired_once(ex);
@@ -116,7 +120,10 @@ pub(super) fn takes_over(ex: &ShaderExtract, reason: &str) -> bool {
         "wave operation requires complete 64-lane compute waves" => threads == HALF_WAVE,
         "compute swizzle inside a loop" => threads != 0 && threads % 64 == 0 && console_wave64(&disassemble(&ex.isa)),
         _ if reason.starts_with("v_readlane_b32 at ") && reason.contains(": inside non-uniform loop (")
-            && reason.ends_with("; barrier/wave read cannot be proven convergent") => whole_wave_safe(ex, threads),
+            && reason.ends_with("; barrier/wave read cannot be proven convergent") => whole_wave_safe(ex, threads, false),
+        _ if reason.starts_with("wave reduction at ") && reason.ends_with(": unrecognized DPP reduction shuffle") => {
+            row_scan_safe(ex, threads)
+        }
         _ => false,
     }
 }
@@ -126,13 +133,13 @@ pub(super) fn takes_over(ex: &ShaderExtract, reason: &str) -> bool {
 /// each original barrier to be on the straight path, with no branch over it and
 /// no back edge enclosing it. Keep partial waves, mixed widths, indirect PC
 /// transfers and unproved read encodings on their existing refusal paths.
-fn whole_wave_safe(ex: &ShaderExtract, threads: u32) -> bool {
+fn whole_wave_safe(ex: &ShaderExtract, threads: u32, split_exec: bool) -> bool {
     if threads == 0 || threads > 1024 || threads % 64 != 0
         || ex.fspx_config.is_some_and(|cfg| cfg[4] == 0x100001) {
         return false;
     }
     let insns = disassemble(&ex.isa);
-    if !console_wave64(&insns)
+    if !(console_wave64(&insns) || split_exec && split_exec_wave64(&insns))
         || insns.last().is_none_or(|i| i.mnemonic != "s_endpgm")
         || insns.iter().any(|i| !i.is_complete()) {
         return false;
@@ -180,6 +187,45 @@ fn whole_wave_safe(ex: &ShaderExtract, threads: u32) -> bool {
         stack.push(tail);
     }
     true
+}
+
+/// A wave64 compiler may set a mask with adjacent low/high word moves rather
+/// than one b64 move. Both halves are explicit constants and no branch may
+/// enter between them. This is not a wave32 save-EXEC, predicate or partial
+/// mask calculation: all of those still make the width unproved here.
+fn split_exec_wave64(insns: &[Insn]) -> bool {
+    let touches = |i: &Insn| i.mnemonic.starts_with("s_") && (i.mnemonic.contains("saveexec")
+        || i.mnemonic.contains("wrexec") || i.dst.iter().chain(&i.src).any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi)));
+    if !insns.iter().any(|i| touches(i) && i.mnemonic.ends_with("_b64"))
+        || insns.iter().any(|i| i.enc == Enc::Vop3 && i.mnemonic.starts_with("v_cmp_")
+            && matches!(i.dst.as_slice(), [Opnd::Sgpr(n)] if n & 1 != 0)) {
+        return false;
+    }
+    let entries: BTreeSet<_> = insns.iter().filter(|i| i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some())
+        .map(branch_pc).collect();
+    let constant_move = |i: &Insn, destination: Opnd| i.enc == Enc::Sop1 && i.mnemonic == "s_mov_b32"
+        && i.dst == [destination] && matches!(i.src.as_slice(), [Opnd::ConstInt(_) | Opnd::Literal(_)]);
+    let mut paired = BTreeSet::new();
+    for (index, low) in insns.iter().enumerate() {
+        if constant_move(low, Opnd::ExecLo) && insns.get(index+1).is_some_and(|high| {
+            constant_move(high, Opnd::ExecHi) && !entries.contains(&(high.offset as i64))
+        }) {
+            paired.extend([index, index+1]);
+        }
+    }
+    insns.iter().enumerate().all(|(index, i)| !touches(i) || !i.mnemonic.ends_with("_b32") || paired.contains(&index))
+}
+
+/// The one-lane path recognizes wave32 row scans, but not this wave64 form.
+/// Do not replace it with a sum: run all four row-shift instructions, its mask
+/// changes and later lane reads exactly in the existing paired interpreter.
+fn row_scan_safe(ex: &ShaderExtract, threads: u32) -> bool {
+    let insns = disassemble(&ex.isa);
+    let rows = insns.windows(4).any(|ops| ops.iter().zip([1, 2, 4, 8]).all(|(op, step)| {
+        op.enc == Enc::Vop2 && op.mnemonic == "v_add_nc_u32" && op.src.first() == Some(&Opnd::Raw(250))
+            && op.raw.get(1).is_some_and(|control| (control >> 8) & 0x1ff == 0x110+step)
+    }));
+    rows && whole_wave_safe(ex, threads, true)
 }
 
 /// A branch on a lane mask tests the whole console mask.

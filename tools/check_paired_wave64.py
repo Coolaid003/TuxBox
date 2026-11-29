@@ -91,6 +91,21 @@ def masked_readlane_loop_program():
             ('label', 'done'), 's_barrier', 'v_mov_b32_e32 v11, s21']
 
 
+def row_scan64_program():
+    """A masked exclusive prefix scan with split low/high EXEC mask moves."""
+    return ['s_or_saveexec_b64 s[10:11], -1', 'v_cndmask_b32_e64 v12, 0, v0, s[10:11]',
+            'v_mov_b32_e32 v10, v12',
+            'v_add_nc_u32_dpp v10, v10, v10 row_shr:1 row_mask:0xf bank_mask:0xf bound_ctrl:1',
+            *[f'v_add_nc_u32_dpp v10, v10, v10 row_shr:{n} row_mask:0xf bank_mask:0xf' for n in (2, 4, 8)],
+            'v_mov_b32_e32 v11, 0x76543210',
+            's_mov_b32 exec_lo, 0xffff0000', 's_mov_b32 exec_hi, 0xffff0000',
+            'v_permlanex16_b32 v11, v10, -1, -1 op_sel:[1,0]', 'v_add_nc_u32_e32 v10, v11, v10',
+            'v_readlane_b32 s20, v10, 31', 's_mov_b32 exec_lo, 0', 's_mov_b32 exec_hi, -1',
+            'v_add_nc_u32_e32 v10, s20, v10', 's_mov_b32 exec_lo, -1', 's_mov_b32 exec_hi, -1',
+            'v_sub_nc_u32_e32 v10, v10, v12', 'v_readlane_b32 s21, v10, 63',
+            's_mov_b64 exec, s[10:11]', 'v_mov_b32_e32 v11, v12']
+
+
 PROGRAMS = {
     'compare': ['v_cmp_lt_u32_e32 vcc, 0x3e8, v0', 's_bcnt1_i32_b64 s20, vcc', 's_ff1_i32_b64 s21, vcc',
                 'v_cndmask_b32_e32 v10, 5, v0, vcc', 'v_cmp_lt_u32_e64 s[30:31], v1, v0',
@@ -432,7 +447,8 @@ def step(w, text):
             if not (rows >> (l >> 4)) & (banks >> (l & 3)) & 1 or not (valid or zero): continue
             a = first[source] if valid else 0
         x = [o[l] for o in others]
-        results[l] = {'v_mov_b32': lambda: a, 'v_add_nc_u32': lambda: a + x[0], 'v_and_b32': lambda: a & x[0],
+        results[l] = {'v_mov_b32': lambda: a, 'v_add_nc_u32': lambda: a + x[0], 'v_sub_nc_u32': lambda: a - x[0],
+                      'v_and_b32': lambda: a & x[0],
                       'v_or_b32': lambda: a | x[0], 'v_xor_b32': lambda: a ^ x[0], 'v_max_u32': lambda: max(a, x[0]),
                       'v_lshlrev_b32': lambda: x[0] << (a & 31), 'v_lshrrev_b32': lambda: x[0] >> (a & 31),
                       'v_cndmask_b32': lambda: x[0] if (select >> l) & 1 else a,
@@ -528,6 +544,22 @@ def readlane_loop_reference(data, limit):
              trips if word >> 31 else 0x76543210, last, trips] for word in data]
 
 
+def row_scan64_reference(data):
+    """Exclusive sums from the input, without interpreting DPP or EXEC moves.
+
+    The permute leaves each upper row's preceding-row total in v11. Its other
+    lanes keep their sentinel, until the final masked move writes active lanes.
+    All arithmetic wraps at 32 bits, including the two scalar lane readbacks.
+    """
+    values = [word & 0x7fffffff if word >> 31 else 0 for word in data]
+    prefix = [0]
+    for value in values:
+        prefix.append((prefix[-1] + value) & M32)
+    return [[prefix[lane], values[lane] if word >> 31 else
+             (sum(values[lane//32*32:lane//32*32+16]) & M32 if lane & 16 else 0x76543210),
+             prefix[32], prefix[63]] for lane, word in enumerate(data)]
+
+
 def instrument(hlsl, threads, own_threads=False):
     start = re.search(r'^    s\d+ = gid\.x; s\d+ = gid\.y; s\d+ = gid\.z;\n', hlsl, re.M)
     assert start and '[WaveSize(32)]' in hlsl, 'unexpected prologue'
@@ -584,7 +616,9 @@ def selected():
                's_endpgm', ('label', 'exit'), 's_add_u32 s20, s20, 200'], 256)]
     masked = [(f'auto_readlane_masked_x{threads//64}', masked_readlane_loop_program(), threads)
               for threads in (64, 128, 256)]
-    return single + four + half + quads + automatic + long + early + masked
+    scans = [(f'auto_row_scan{"_console" if console else ""}_x{threads//64}', row_scan64_program(), threads)
+             for console in (False, True) for threads in (64, 128, 256)]
+    return single + four + half + quads + automatic + long + early + masked + scans
 
 
 def main(argv=None):
@@ -593,8 +627,8 @@ def main(argv=None):
                  "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--adapter", required=True)
-    parser.add_argument("--only", choices=['automatic', 'long'],
-                        help="Run automatic selection or the loop longer than 65536 iterations")
+    parser.add_argument("--only", choices=['automatic', 'long', 'row-scan'],
+                        help="Run automatic selection, the long loop, or exclusive scans")
     args = parser.parse_args(argv)
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -604,16 +638,26 @@ def main(argv=None):
         expected, shaders, cases = {}, {}, []
         for name, body, threads in selected():
             automatic = name.startswith('auto_')
+            scan = name.startswith('auto_row_scan')
+            if args.only == 'row-scan' and not scan:
+                continue
             if args.only == 'long' and name != 'auto_readlane_long_x1':
                 continue
             if args.only == 'automatic' and not automatic:
                 continue
             shape = QUAD_GROUPS.get(name)
             items = body if shape else START + body
+            native = words_of(args.llvm_mc, items)
+            if name.startswith('auto_row_scan_console_'):
+                # Console OP_SEL[3] does not select another source or change the
+                # fetch-inactive flag; LLVM cannot spell this console bit.
+                sites = [i for i, word in enumerate(native) if word == 0xd778080b]
+                assert len(sites) == 1, 'unexpected scan permute encoding'
+                native[sites[0]] |= 0x4000
             emitted = subprocess.check_output(
                 [args.emitter.resolve(), *(["auto"] if automatic else []), *(["heap"] if name.startswith("heap_") else []),
                  f"{shape[0]}x{shape[1]}" if shape else str(threads),
-                 *(f"{w:08x}" for w in words_of(args.llvm_mc, items))],
+                 *(f"{w:08x}" for w in native)],
                 text=True, timeout=60)
             source, blob = trial / f"{name}.hlsl", trial / f"{name}.cso"
             source.write_text(instrument(emitted, threads, own_threads=bool(shape)))
@@ -621,7 +665,8 @@ def main(argv=None):
                            check=True, timeout=60, capture_output=True)
             subprocess.run([args.dxv, blob], check=True, timeout=60, capture_output=True)
             shaders[name] = dict(hlsl_sha256=digest(source), dxil_sha256=digest(blob),
-                                 selection='normal translate' if automatic else 'explicit paired API')
+                                 selection='normal translate' if automatic else 'explicit paired API',
+                                 reference='exclusive sum of inputs' if scan else 'console instruction model')
             data = inputs(rng)
             if automatic:
                 # Adjacent waves have different lane-63 bounds, including
@@ -632,13 +677,16 @@ def main(argv=None):
                         for lane in range(64):
                             index = wave*64+lane
                             data[index] = (data[index] & 0x7fffffff) | ((masks[wave] >> lane & 1) << 31)
-                    data[wave*64+63] = (data[wave*64+63] & 0x80000000) | (wave % 8)
+                    if name.startswith('auto_readlane_'):
+                        data[wave*64+63] = (data[wave*64+63] & 0x80000000) | (wave % 8)
             # Every lane publishes before any reads in the shared memory program.
             if name.startswith("shared"):
                 data = [word | 0x80000000 for word in data]
             (trial / f"{name}.input").write_bytes(struct.pack(f"<{len(data)}I", *data))
             waves = max(threads, 64) // 64
-            if name == 'auto_readlane_long_x1':
+            if scan:
+                expected[name] = [row_scan64_reference(data[w*64:w*64+64]) for w in range(WAVES)]
+            elif name == 'auto_readlane_long_x1':
                 expected[name] = [readlane_loop_reference(data[w*64:w*64+64], 65545) for w in range(WAVES)]
             elif automatic:
                 expected[name] = [wave for first in range(0, WAVES, waves)

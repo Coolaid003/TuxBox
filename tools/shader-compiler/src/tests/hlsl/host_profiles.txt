@@ -1,3 +1,6 @@
+split-exec-row-scan-two-waves any-host cs_6_6 waves=32 cfa484dcd96a0ffa
+split-exec-row-scan-two-waves wave32-host cs_6_6 waves=32 cfa484dcd96a0ffa
+split-exec-row-scan-two-waves two-lanes cs_6_6 waves=32 cfa484dcd96a0ffa
 readlane-loop-two-waves any-host cs_6_6 waves=32 fa2eda26b9654afd
 readlane-loop-two-waves wave32-host cs_6_6 waves=32 fa2eda26b9654afd
 readlane-loop-two-waves two-lanes cs_6_6 waves=32 fa2eda26b9654afd
