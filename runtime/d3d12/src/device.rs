@@ -40,6 +40,7 @@ mod deferred;
 mod compute_scene;
 mod compute_split;
 mod compute_table;
+mod pso_record;
 mod mesh_table;
 pub(crate) mod depth;
 mod descriptor_copy;

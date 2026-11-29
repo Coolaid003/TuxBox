@@ -555,6 +555,7 @@ pub(super) fn owned_compile(
     node_mask: u32,
     flags: D3D12_PIPELINE_STATE_FLAGS,
 ) -> windows::core::Result<ID3D12PipelineState> {
+    super::pso_record::capture_compute(&shader, root.as_ref(), node_mask, flags.0);
     let mut descriptor = D3D12_COMPUTE_PIPELINE_STATE_DESC {
         pRootSignature: ManuallyDrop::new(root),
         CS: D3D12_SHADER_BYTECODE {

@@ -441,6 +441,33 @@ pub(super) unsafe fn create(
             for (i, source) in [vertex, pixel].into_iter().enumerate() {
                 rooted[i] = shader_cache::raster_with_root(source, root.payload());
             }
+            // Which code each raster stage of this pipeline was built from: a
+            // variant grafted onto the pipeline root, or the stage's own code.
+            // A "Failed to remap" from dxil-spirv means the code in use names a
+            // resource the root does not carry, so say which code that was.
+            if crate::diagnostics::logging() {
+                let digests = [(vertex, rooted[0].as_deref()), (pixel, rooted[1].as_deref())]
+                    .map(|(own, grafted)| {
+                        let code = grafted.unwrap_or(own);
+                        let digest = shader_cache::source_digest(code).unwrap_or_default();
+                        let tag = if grafted.is_some() { "(rooted)" } else { "(own)" };
+                        format!("{}{tag}", &digest[..12.min(digest.len())])
+                    });
+                let root_digest = shader_cache::source_digest(root.payload()).unwrap_or_default();
+                let key = format!(
+                    "VS {} PS {} root={}",
+                    digests[0],
+                    digests[1],
+                    &root_digest[..12.min(root_digest.len())]
+                );
+                static REPORTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+                let mut seen = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
+                if seen.len() < 32 && !seen.contains(&key) {
+                    seen.push(key.clone());
+                    drop(seen);
+                    crate::diagnostics::log(&format!("raster root pairing: {key}"));
+                }
+            }
         }
     }
     for (i, variant) in rooted.iter().enumerate() {
@@ -602,6 +629,7 @@ pub(super) unsafe fn create(
     } else {
         // SAFETY: the stream storage, translated shaders, and guest-owned inputs
         // all stay alive throughout this synchronous call on the desktop Device2.
+        super::pso_record::capture(&native_desc, &fields);
         crate::big_stack::run_logged(&label, || unsafe { host.CreatePipelineState(&native_desc) })
     };
     let Err(error) = &initial else {

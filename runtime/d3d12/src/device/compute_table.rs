@@ -183,7 +183,10 @@ pub(super) fn sampler_root(
         D3D12SerializeVersionedRootSignature(&desc, &mut blob, None)?;
         let blob = blob.ok_or(E_POINTER)?;
         let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
-        Ok(Some((device.CreateRootSignature(node, bytes)?, RootSource::new(bytes))))
+        let native = device.CreateRootSignature(node, bytes)?;
+        super::pso_record::note_root_signature(&native, bytes);
+        super::pso_record::note_root_signature(&native, bytes);
+        Ok(Some((native, RootSource::new(bytes))))
     }
 }
 
@@ -602,6 +605,7 @@ fn reflected_root(
         let bytes =
             std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
         let native = device.CreateRootSignature(node, bytes)?;
+        super::pso_record::note_root_signature(&native, bytes);
         Ok(TableLayout::Reflected(Arc::new(ComputeTable {
             native,
             original: original.clone(),
@@ -864,6 +868,7 @@ fn append_ranges_and_map(
         let blob = blob.ok_or(E_POINTER)?;
         let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
         let native = device.CreateRootSignature(node, bytes)?;
+        super::pso_record::note_root_signature(&native, bytes);
         Ok(TableLayout::Reflected(Arc::new(ComputeTable {
             native,
             original: original.clone(),
