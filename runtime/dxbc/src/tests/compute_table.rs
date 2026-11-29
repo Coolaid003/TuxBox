@@ -217,6 +217,47 @@ fn multi_table_raster_raw_view_keeps_the_shader_register() {
 }
 
 #[test]
+fn single_table_raster_constants_name_their_root_parameter() {
+    let root = tables_then(&[
+        RootParamKind::Table(vec![RootRange {
+            range_type: 0, num: 4, base_register: 0, space: 1, offset_in_table: 0,
+        }]),
+        RootParamKind::Constants { register: 500, space: 0, num32: 4 },
+    ]);
+    // The raw view is in table 0 (s8), while four constants arrive in s9-s12
+    // from parameter 1. They are not descriptors in parameter 0's table.
+    let user = [[3, 8, 1, 7, 0x008], [0, 0, 4, 500, 0x109]];
+    let used = [[0x300, 8, 7, 1, 0x0804], [2, 0, 500, 0, 0x1_0904]];
+    let resources = [[4, 2, 7, 7], [2, 0, 500, 500]];
+    let pixel = raster_shader(0, &user, &used, &resources);
+    let expected = vec![Binding { table: 0, kind: 0, register: 7, space: 2, slot: 1 }];
+    assert_eq!(root_bindings(&pixel, 0, &root), Some(expected.clone()));
+    let vertex = raster_shader(1, &[], &[], &[]);
+    assert_eq!(root_bindings(&vertex, 1, &root).zip(root_bindings(&pixel, 0, &root))
+        .and_then(|(v, p)| merge_raster_bindings(v, p)), Some(expected));
+}
+
+#[test]
+fn single_table_raster_constants_still_require_their_user_data_record() {
+    let root = tables_then(&[RootParamKind::Table(Vec::new()),
+        RootParamKind::Constants { register: 500, space: 0, num32: 4 }]);
+    let used = [[2, 0, 500, 0, 0x1_0904]];
+    let resources = [[2, 0, 500, 500]];
+    let shader = |user: &[[u32; 5]]| raster_shader(0, user, &used, &resources);
+    assert_eq!(root_bindings(&shader(&[[0, 0, 4, 500, 0x109]]), 0, &root), Some(Vec::new()));
+    for wrong in [vec![], vec![[0, 0, 3, 500, 0x109]], vec![[0, 0, 4, 500, 0x108]],
+                  vec![[0, 0, 4, 501, 0x109]]] {
+        assert_eq!(root_bindings(&shader(&wrong), 0, &root), None);
+    }
+    let mut not_constants = root.clone();
+    not_constants.params[1].kind = RootParamKind::Table(Vec::new());
+    assert_eq!(root_bindings(&shader(&[[0, 0, 4, 500, 0x109]]), 0, &not_constants), None);
+    let mut not_shared = root.clone();
+    not_shared.params[1].visibility = 5;
+    assert_eq!(root_bindings(&shader(&[[0, 0, 4, 500, 0x109]]), 0, &not_shared), None);
+}
+
+#[test]
 fn same_register_at_two_slots_fails_closed() {
     let image = program(
         &[[3, 0xc8, 1, 28, 0x105], [3, 0xd0, 1, 28, 0x105]],

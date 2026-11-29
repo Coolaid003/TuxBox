@@ -56,6 +56,23 @@ PIXEL_RESOURCES = ([4, 2, 3, 3],)
 EXPECTED = 0x7AB1E001
 DECOY = 0xD0000000
 
+# One table in s8, followed by four root constants in s9-s12. The pixel value
+# depends on the descriptor and every constant; none may be dropped when the
+# provider reflects the table into the program's register space.
+CONSTANTS_PIXEL_CODE = (
+    0xBE800308, 0xBE810380,          # table 0 pointer in s[0:1]
+    0xF4080100, 0xFA000040,         # s_load_dwordx4 s[4:7], s[0:1], 0x40
+    0xBF8CC07F,
+    0xE0300000, 0x80010000,         # buffer_load_dword v0, off, s[4:7], 0
+    0xBF8C3F70,
+    0x3A000009, 0x3A00000A,         # v_xor_b32 v0, s9/s10, v0
+    0x3A00000B, 0x3A00000C,         # v_xor_b32 v0, s11/s12, v0
+    0xF8001801, 0x00000000, 0xBF810000,
+)
+CONSTANTS_PIXEL_USER = ([3, 16, 1, 3, 0x008], [0, 0, 4, 500, 0x109])
+CONSTANTS_PIXEL_USED = ([0x300, 16, 3, 1, 0x0804], [2, 0, 500, 0, 0x1_0904])
+CONSTANTS_PIXEL_RESOURCES = ([4, 2, 3, 3], [2, 0, 500, 500])
+
 # gfx1030, checked with `llvm-mc -mcpu=gfx1030 -show-encoding`.
 SAMPLER_PIXEL_CODE = (
     0xBE800309,              # s_mov_b32 s0, s9          table 1 pointer
@@ -279,6 +296,14 @@ def pixel():
     ])
 
 
+def constants_pixel():
+    return container(0x60, image(5, CONSTANTS_PIXEL_CODE, CONSTANTS_PIXEL_USER, CONSTANTS_PIXEL_USED, inputs=2), [
+        (b"ISGN", signature([("SV_Position", 0, 1, 3, 0, 15, 0)])),
+        (b"OSGN", signature([("SV_Target", 0, 64, 1, 0, 1, 0)])),
+        (b"PSV0", validation(0, CONSTANTS_PIXEL_RESOURCES)),
+    ])
+
+
 def sampler_pixel():
     return container(0x60, image(5, SAMPLER_PIXEL_CODE, SAMPLER_PIXEL_USER, SAMPLER_PIXEL_USED, inputs=2), [
         (b"ISGN", signature([("SV_Position", 0, 1, 3, 0, 15, 0)])),
@@ -352,6 +377,7 @@ def header(vertex_data, pixel_data, sampler_data=None):
                         for value in (x, y, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0))
     return ("// Generated from raster_fixture.py.\n"
             + array("raster_vertex", vertex_data) + array("raster_pixel", pixel_data)
+            + array("raster_constants_pixel", constants_pixel())
             + f"constexpr UINT raster_expected = {EXPECTED:#x}, raster_decoy = {DECOY:#x};\n"
             + array("raster_sampler_pixel", sampler_data)
             + f"constexpr float raster_sampler_texels[] = {{{texels}}};\n"

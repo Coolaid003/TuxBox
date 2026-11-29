@@ -153,7 +153,10 @@ fn read_bindings(
         };
         // Root constants name their parameter the same way; the user-data check
         // below confirms that parameter's register and SGPR.
-        let raster_constants = multi_table.is_some() && class == 2;
+        // The parameter index is encoded for a single table followed by root
+        // constants too. It is not part of the descriptor-table index, and the
+        // user-data check below still confirms the parameter, SGPR and size.
+        let raster_constants = root.is_some() && stage <= 1 && class == 2;
         // A root SRV: its 64-bit address arrives in two SGPRs, and the record
         // names its root parameter the same way (as mesh_table reads it). A
         // compute root can carry one after its tables; the user-data check
