@@ -70,6 +70,8 @@ The game also imports Windows core API sets for services such as files, timing a
 | `bindless-raw-copy-reused` | The same when the title writes another view into the CPU heap slot it copied from before it submits: the copy keeps the view it was given; not part of `all` |
 | `bindless-compute`, `bindless-sampler` | Direct-indexed console compute programs through the paged resource index map ([compute roots](#compute-roots)); not part of `all` |
 | `bindless-table-store` | A program under a direct-indexed root that stores through one descriptor table slot: that texture is published, and another UAV texture elsewhere in the heap keeps the title's memory ([compute roots](#compute-roots)); not part of `all` |
+| `bindless-table-compare` | The same store with the table's address in the register after a 32-lane comparison's mask |
+| `bindless-table-select` | The same store through one of two table slots, by the path the program takes |
 | `bindless-heap-read`, `bindless-texture-store` | A guest texture with a UAV in the heap of a direct-indexed program. A program with no image write must leave the texture's title memory alone, and a store to it must be published ([compute roots](#compute-roots)); not part of `all` |
 | `wave64-shader` | A console shader that sums across 64-lane waves, translated while the game runs; not part of `all` |
 | `mixed-lane` | A first-active-lane selector reads a value written to an EXEC-masked lane, then readback verifies that the VGPR still holds the other lanes’ values. Requires the live shader compiler and runs separately from `all`. |

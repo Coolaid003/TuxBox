@@ -92,3 +92,19 @@ fn written_copied_and_overwritten_descriptors_follow_the_heap() {
     map.set(slot(20), Some(&a), false);
     assert_eq!(gather(&map, &all, &[heap(20)]), (vec![], vec![]));
 }
+
+#[test]
+fn a_writable_view_in_what_is_only_read_is_doubted() {
+    let views = DescriptorMap::<PlacedView<u32>>::default();
+    let textures: Vec<_> = (0..4u32).map(Arc::new).collect();
+    views.set(0x10, Some(&textures[0]), true);
+    views.set(0x20, Some(&textures[1]), false);
+    views.set(0x30, Some(&textures[2]), true);
+    views.set(0x90, Some(&textures[3]), true);
+    let doubted = |sampled: &[std::ops::Range<usize>], read: &[std::ops::Range<usize>]| -> Vec<u32> {
+        views.doubted(sampled, read).iter().map(|texture| **texture).collect()
+    };
+    assert_eq!(doubted(&[], &[0x10..0x40]), [0, 2], "a readable view cannot write");
+    assert_eq!(doubted(&[0x30..0x31], &[0x10..0x40]), [0], "a written one is not in doubt");
+    assert!(doubted(&[0x10..0x40], &[]).is_empty());
+}

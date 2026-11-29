@@ -11,6 +11,8 @@ struct Job {
     readback: Readback,
     ready: ID3D12Fence,
     tick: u64,
+    /// A copy to compare and not to publish (`narrowed`).
+    check: Option<super::narrowed::Held>,
 }
 
 pub(super) struct Worker {
@@ -21,10 +23,21 @@ pub(super) struct Worker {
 
 impl Worker {
     pub(super) fn enqueue(&self, readback: Readback, ready: &ID3D12Fence, tick: u64) -> Result<()> {
+        self.send(readback, ready, tick, None)
+    }
+
+    /// Has a copy compared with what its textures `held`. The worker's fence
+    /// reaches `tick` once more when it is done, which nothing waits for.
+    pub(super) fn check(&self, readback: Readback, held: super::narrowed::Held, ready: &ID3D12Fence, tick: u64) -> Result<()> {
+        self.send(readback, ready, tick, Some(held))
+    }
+
+    fn send(&self, readback: Readback, ready: &ID3D12Fence, tick: u64, check: Option<super::narrowed::Held>) -> Result<()> {
         let job = Job {
             readback,
             ready: ready.clone(),
             tick,
+            check,
         };
         // Losing the worker is fatal to this queue. Keep the recording alive
         // until the driver retires the already-issued work.
@@ -99,6 +112,9 @@ impl QueueAccess {
                             "fence signaled UINT64_MAX (device lost)",
                         );
                         remember(Err(E_FAIL.into()));
+                    } else if let Some(held) = &job.check {
+                        super::narrowed::complete(&job.readback, held);
+                        job.readback.recycle();
                     } else {
                         let bytes = job.readback.bytes();
                         let result = crate::submit_profile::publication(bytes, || job.readback.complete());
