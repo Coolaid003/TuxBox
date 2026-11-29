@@ -29,6 +29,7 @@ TuxBox is a compatibility layer that runs Xbox Series X|S games on Linux and Win
 - A patch to a title's own code applies only when the bytes match the exact build, and the comment explains the fault it fixes.
 - Rust files stay under 1,200 lines, and tests go in the crate's `src/tests/`.
 - Match the code around you. Don't reformat or refactor what your change doesn't need.
+- For Rust, follow the [rust-skills](https://github.com/leonardomso/rust-skills) rules (MIT). Install them with `npx skills add leonardomso/rust-skills`, or clone the repository into your agent's skills folder as its README describes; the maintainers' agents use the same set. Where a rule conflicts with this file, this file wins: match the code around you, keep the 1,200-line limit, and don't refactor code your change doesn't need.
 
 ## Checking your work
 

@@ -2,7 +2,7 @@
 
 TuxBox is licensed under the Apache License 2.0. A contribution in a pull request is licensed under the same terms. Third-party materials keep their own terms. [License](LICENSE) · [Third-party notices](docs/REFERENCES.md#shader-compiler-attribution)
 
-Open pull requests against `main`. [Source layout](docs/SOURCE_LAYOUT.md) explains where code goes. If you use an AI coding agent, point it at [AGENTS.md](AGENTS.md).
+Open pull requests against `main`. [Source layout](docs/SOURCE_LAYOUT.md) explains where code goes. If you use an AI coding agent, point it at [AGENTS.md](AGENTS.md), and give it the [Rust skill](https://github.com/leonardomso/rust-skills) AGENTS.md names (`npx skills add leonardomso/rust-skills`), so its Rust follows the same rules as everyone else's.
 
 ## Before you open a pull request
 
