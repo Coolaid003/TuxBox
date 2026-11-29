@@ -31,6 +31,20 @@ unsafe impl Send for Track {}
 
 static TRACKS: Mutex<Vec<Track>> = Mutex::new(Vec::new());
 
+/// Each tracked queue with operations still to complete on the GPU, and the
+/// fence value those operations reach.
+pub(crate) fn pending_fences() -> Vec<(ID3D12Fence, u64)> {
+    let tracks = TRACKS.lock().unwrap_or_else(|e| e.into_inner());
+    tracks
+        .iter()
+        .filter_map(|track| {
+            // SAFETY: each private progress fence stays alive in TRACKS.
+            let done = unsafe { track.progress.GetCompletedValue() };
+            (done < track.mark && done != u64::MAX).then(|| (track.progress.clone(), track.mark))
+        })
+        .collect()
+}
+
 /// Arm a shared wake event on every queue that has uncompleted operations.
 pub(super) fn arm_progress_wake(event: windows::Win32::Foundation::HANDLE) {
     let mut tracks = TRACKS.lock().unwrap_or_else(|e| e.into_inner());

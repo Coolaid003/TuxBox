@@ -141,6 +141,7 @@ pub(super) fn target(
     if pool.native.is_some() || extent == 0 || capacity == 0 {
         return Err(E_INVALIDARG.into());
     }
+    registry.retired.reap();
     let mut evicted = Vec::new();
     let resource = {
         let mut targets = lock(&pool.targets);
@@ -172,7 +173,12 @@ pub(super) fn target(
         };
         extents.insert(address, extent);
         if publish {
-            publish_locked(pool, address, unsafe { resource.GetGPUVirtualAddress() });
+            publish_locked(
+                pool,
+                address,
+                unsafe { resource.GetGPUVirtualAddress() },
+                Some(&resource),
+            );
         }
         resource
     };
@@ -230,9 +236,25 @@ fn note_range(event: &str, guest: u64, storage: &ID3D12Resource) {
 // is submitted. A scene can be submitted before the list that builds one of
 // its structures, when that list waits for a title fence; its instances must
 // still reach this storage, never the guest address.
-fn publish_locked(pool: &Buffer, address: u64, native: u64) {
+fn publish_locked(
+    pool: &Buffer,
+    address: u64,
+    native: u64,
+    storage: Option<&ID3D12Resource>,
+) {
     let mut mappings = lock(&pool.mappings);
-    if mappings.addresses.insert(address, native) != Some(native) {
+    let addr_changed = mappings.addresses.insert(address, native) != Some(native);
+    let res_changed = match storage {
+        Some(resource) => {
+            let changed = mappings.resources.get(&address) != Some(resource);
+            if changed {
+                mappings.resources.insert(address, resource.clone());
+            }
+            changed
+        }
+        None => mappings.resources.remove(&address).is_some(),
+    };
+    if addr_changed || res_changed {
         mappings.dirty();
     }
 }
@@ -247,7 +269,12 @@ impl Buffers {
         }
         let storage = lock(&pool.targets).get(&address).and_then(Clone::clone);
         if let Some(storage) = storage {
-            publish_locked(&pool, address, unsafe { storage.GetGPUVirtualAddress() });
+            publish_locked(
+                &pool,
+                address,
+                unsafe { storage.GetGPUVirtualAddress() },
+                Some(&storage),
+            );
         }
     }
 
@@ -259,7 +286,7 @@ impl Buffers {
         if pool.native.is_some() {
             return;
         }
-        publish_locked(&pool, address, 0);
+        publish_locked(&pool, address, 0, None);
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let count = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
         if count <= 16 || count.is_power_of_two() {

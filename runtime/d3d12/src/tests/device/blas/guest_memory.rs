@@ -56,3 +56,66 @@ fn an_update_in_place_of_a_full_build_keeps_its_extent() {
 fn an_update_of_an_unknown_structure_is_bounded_by_a_full_build() {
     assert_eq!(updated_extent(&BTreeMap::new(), 0x1000, 0xd200), 0xd200);
 }
+
+#[test]
+fn tlas_dependencies_replace_retire_and_roll_back() {
+    let mut deps = BTreeMap::new();
+    let mut previous = Vec::new();
+    let mut retired = Vec::new();
+    super::super::lifetime::replace_tlas_dep(
+        &mut deps,
+        &mut previous,
+        &mut retired,
+        0x5000,
+        Some(10u32),
+    );
+    assert_eq!(deps.get(&0x5000), Some(&10));
+    assert!(retired.is_empty());
+
+    super::super::lifetime::replace_tlas_dep(
+        &mut deps,
+        &mut previous,
+        &mut retired,
+        0x5000,
+        Some(20u32),
+    );
+    assert_eq!(deps.get(&0x5000), Some(&20));
+    assert_eq!(retired, vec![10]);
+
+    super::super::lifetime::replace_tlas_dep(&mut deps, &mut previous, &mut retired, 0x5000, None);
+    assert_eq!(deps.get(&0x5000), None);
+    assert_eq!(retired, vec![10, 20]);
+
+    super::super::lifetime::rollback_tlas_deps(&mut deps, previous);
+    assert_eq!(deps.get(&0x5000), None);
+
+    let mut previous = Vec::new();
+    let mut retired = Vec::new();
+    deps.insert(0x6000, 1u32);
+    super::super::lifetime::replace_tlas_dep(
+        &mut deps,
+        &mut previous,
+        &mut retired,
+        0x6000,
+        Some(2u32),
+    );
+    assert_eq!(retired, vec![1]);
+    super::super::lifetime::rollback_tlas_deps(&mut deps, previous);
+    assert_eq!(deps.get(&0x6000), Some(&1));
+}
+
+#[test]
+fn tlas_dependencies_copy_and_roll_back() {
+    let mut deps = BTreeMap::new();
+    deps.insert(0x5000, 42u32);
+    deps.insert(0x6000, 99u32);
+    let mut previous = Vec::new();
+    let mut retired = Vec::new();
+
+    super::super::lifetime::copy_tlas_dep(&mut deps, &mut previous, &mut retired, 0x5000, 0x6000);
+    assert_eq!(deps.get(&0x6000), Some(&42));
+    assert_eq!(retired, vec![99]);
+
+    super::super::lifetime::rollback_tlas_deps(&mut deps, previous);
+    assert_eq!(deps.get(&0x6000), Some(&99));
+}

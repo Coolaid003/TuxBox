@@ -274,9 +274,9 @@ pub unsafe extern "system" fn rehydrate(
             .and_then(|(storage, native, released)| {
                 retain(&state, &[&storage])?;
                 super::super::raytracing::release(&mut state, released)?;
-                Ok(native)
+                Ok((storage, native))
             });
-        let native = match placed {
+        let (storage, native) = match placed {
             Ok(placed) => placed,
             Err(error) => {
                 skip(entry, "destination", error.code());
@@ -312,6 +312,7 @@ pub unsafe extern "system" fn rehydrate(
         state.scene_commands.push(SceneCommand::Native {
             guest,
             native,
+            storage: Some(storage),
             bytes: plan.result,
             // SAFETY: the title's descriptions are live for this call.
             build: unsafe { blas::NativeBuild::record(owner, guest, native, &entry.Inputs) },

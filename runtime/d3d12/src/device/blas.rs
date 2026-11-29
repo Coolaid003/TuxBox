@@ -12,6 +12,7 @@ use windows::core::{IUnknown, Interface, Result};
 mod guest_memory;
 mod inline_geometry;
 pub(crate) mod instance_fixup;
+mod lifetime;
 mod native_normals;
 mod scene_view;
 pub(crate) use inline_geometry::{
@@ -61,16 +62,22 @@ impl Buffer {
 #[derive(Default)]
 struct Mappings {
     addresses: BTreeMap<u64, u64>,
+    resources: BTreeMap<u64, ID3D12Resource>,
+    tlas_deps: BTreeMap<u64, Arc<[ID3D12Resource]>>,
     // Only addresses changed while preparing the current queue batch.
-    previous: BTreeMap<u64, Option<u64>>,
+    previous: BTreeMap<u64, (Option<u64>, Option<ID3D12Resource>)>,
     previous_sizes: Vec<(Weak<Buffer>, u64, Option<u64>)>,
+    previous_tlas_deps: Vec<(u64, Option<Arc<[ID3D12Resource]>>)>,
+    pending_retire_snapshots: Vec<Arc<[ID3D12Resource]>>,
     snapshot: Option<Arc<[(u64, u64)]>>,
+    keep: Option<Arc<[ID3D12Resource]>>,
     table: Option<instance_fixup::Table>,
 }
 
 impl Mappings {
     fn dirty(&mut self) {
         self.snapshot = None;
+        self.keep = None;
         self.table = None;
     }
 
@@ -82,6 +89,12 @@ impl Mappings {
                     .map(|(&guest, &native)| (guest, native))
                     .collect()
             })
+            .clone()
+    }
+
+    fn keep(&mut self) -> Arc<[ID3D12Resource]> {
+        self.keep
+            .get_or_insert_with(|| self.resources.values().cloned().collect())
             .clone()
     }
 }
@@ -99,6 +112,7 @@ pub(super) struct Registration {
     buffer: Arc<Buffer>,
     index: Weak<Index>,
     geometry: Weak<Mutex<inline_geometry::Geometry>>,
+    retired: Weak<lifetime::RetirementQueue>,
 }
 
 pub(crate) fn is_structure(resource: &super::Resource) -> bool {
@@ -111,6 +125,8 @@ pub(crate) fn is_structure(resource: &super::Resource) -> bool {
 
 impl Drop for Registration {
     fn drop(&mut self) {
+        let mut evicted = Vec::new();
+        let mut evicted_snapshots = Vec::new();
         if self.buffer.kind == Kind::Structure {
             if let Some(geo) = self.geometry.upgrade() {
                 lock(&geo).release(&self.buffer);
@@ -120,8 +136,26 @@ impl Drop for Registration {
             for (&address, backing) in targets.iter() {
                 mappings.previous.remove(&address);
                 if backing.is_some() && mappings.addresses.remove(&address).is_some() {
+                    mappings.resources.remove(&address);
                     mappings.dirty();
                 }
+                if let Some(res) = backing {
+                    evicted.push(res.clone());
+                }
+            }
+            let end = self.buffer.start.saturating_add(self.buffer.bytes);
+            let stale_tlas: Vec<u64> = mappings
+                .tlas_deps
+                .range(self.buffer.start..end)
+                .map(|(&addr, _)| addr)
+                .collect();
+            for addr in stale_tlas {
+                if let Some(snap) = mappings.tlas_deps.remove(&addr) {
+                    evicted_snapshots.push(snap);
+                }
+            }
+            if let Some(native) = &self.buffer.native {
+                evicted.push(native.clone());
             }
         }
         if let Some(index) = self.index.upgrade() {
@@ -135,6 +169,10 @@ impl Drop for Registration {
         }
         if self.buffer.kind == Kind::Structure {
             lock(&self.buffer.mappings).dirty();
+        }
+        if let Some(retired) = self.retired.upgrade() {
+            retired.retire_resources(evicted);
+            retired.retire_snapshots(evicted_snapshots);
         }
     }
 }
@@ -150,6 +188,7 @@ pub(super) struct Buffers {
     mappings: Arc<Mutex<Mappings>>,
     submission: Mutex<()>,
     guest_pools: Mutex<BTreeMap<u64, Arc<Buffer>>>,
+    retired: Arc<lifetime::RetirementQueue>,
 }
 
 impl Buffers {
@@ -195,6 +234,7 @@ impl Buffers {
             buffer,
             index: Arc::downgrade(&self.index),
             geometry: Arc::downgrade(&self.geometry),
+            retired: Arc::downgrade(&self.retired),
         })
     }
 
@@ -401,6 +441,7 @@ pub(crate) unsafe fn published_when_recorded(owner: &IUnknown, address: u64) -> 
 }
 
 pub(crate) struct MappingSubmission<'a> {
+    blas: &'a Buffers,
     mappings: &'a Mutex<Mappings>,
     _submission: MutexGuard<'a, ()>,
 }
@@ -410,6 +451,7 @@ pub(crate) struct MappingSubmission<'a> {
 pub(crate) unsafe fn begin_submission(owner: &IUnknown) -> MappingSubmission<'_> {
     let registry = &unsafe { guest(owner) }.state.blas;
     MappingSubmission {
+        blas: registry,
         mappings: &registry.mappings,
         _submission: lock(&registry.submission),
     }
@@ -417,9 +459,15 @@ pub(crate) unsafe fn begin_submission(owner: &IUnknown) -> MappingSubmission<'_>
 
 impl MappingSubmission<'_> {
     pub(crate) fn commit(self) {
-        let mut maps = lock(self.mappings);
-        maps.previous.clear();
-        maps.previous_sizes.clear();
+        let retired_snapshots = {
+            let mut maps = lock(self.mappings);
+            maps.previous.clear();
+            maps.previous_sizes.clear();
+            maps.previous_tlas_deps.clear();
+            std::mem::take(&mut maps.pending_retire_snapshots)
+        };
+        self.blas.retired.retire_snapshots(retired_snapshots);
+        self.blas.retired.reap();
     }
 }
 
@@ -437,15 +485,25 @@ impl Drop for MappingSubmission<'_> {
             }
         }
         if !maps.previous.is_empty() {
-            for (address, old) in std::mem::take(&mut maps.previous) {
+            for (address, (old, old_res)) in std::mem::take(&mut maps.previous) {
                 if let Some(native) = old {
                     maps.addresses.insert(address, native);
                 } else {
                     maps.addresses.remove(&address);
                 }
+                if let Some(resource) = old_res {
+                    maps.resources.insert(address, resource);
+                } else {
+                    maps.resources.remove(&address);
+                }
             }
             maps.dirty();
         }
+        if !maps.previous_tlas_deps.is_empty() {
+            let prev = std::mem::take(&mut maps.previous_tlas_deps);
+            lifetime::rollback_tlas_deps(&mut maps.tlas_deps, prev);
+        }
+        maps.pending_retire_snapshots.clear();
     }
 }
 
@@ -456,6 +514,7 @@ pub(crate) unsafe fn publish_destination(
     owner: &IUnknown,
     address: u64,
     native: u64,
+    storage: Option<&ID3D12Resource>,
     bytes: Option<u64>,
 ) {
     let registry = &unsafe { guest(owner) }.state.blas;
@@ -475,20 +534,33 @@ pub(crate) unsafe fn publish_destination(
             }
         }
     }
-    publish_address(&mut mappings, address, native);
+    publish_address(&mut mappings, address, native, storage);
 }
 
 /// Make `address` resolve to `native` for the commands submitted from here on.
-fn publish_address(mappings: &mut Mappings, address: u64, native: u64) {
+fn publish_address(
+    mappings: &mut Mappings,
+    address: u64,
+    native: u64,
+    storage: Option<&ID3D12Resource>,
+) {
     let old = mappings.addresses.get(&address).copied();
-    if old.unwrap_or(address) == native {
+    let old_res = mappings.resources.get(&address).cloned();
+    let same_res = old_res.as_ref() == storage;
+    if old.unwrap_or(address) == native && same_res {
         return;
     }
-    mappings.previous.entry(address).or_insert(old);
+    mappings.previous.entry(address).or_insert((old, old_res));
     if address == native {
         mappings.addresses.remove(&address);
+        mappings.resources.remove(&address);
     } else {
         mappings.addresses.insert(address, native);
+        if let Some(res) = storage {
+            mappings.resources.insert(address, res.clone());
+        } else {
+            mappings.resources.remove(&address);
+        }
     }
     mappings.dirty();
 }
@@ -501,7 +573,8 @@ fn publish_address(mappings: &mut Mappings, address: u64, native: u64) {
 /// The owner must identify the controlling guest device.
 pub(crate) unsafe fn publish_release(owner: &IUnknown, address: u64, native: u64) {
     if unsafe { submitted_address(owner, address) } == native {
-        unsafe { publish_destination(owner, address, address, None) };
+        unsafe { publish_destination(owner, address, address, None, None) };
+        unsafe { bind_tlas_dependencies(owner, address, false) };
     }
 }
 
@@ -512,8 +585,67 @@ pub(crate) unsafe fn publish_release(owner: &IUnknown, address: u64, native: u64
 ///
 /// # Safety
 /// The owner must identify the controlling guest device.
-pub(crate) unsafe fn publish_recorded(owner: &IUnknown, address: u64, native: u64) {
-    publish_address(&mut lock(&unsafe { guest(owner) }.state.blas.mappings), address, native);
+pub(crate) unsafe fn publish_recorded(
+    owner: &IUnknown,
+    address: u64,
+    native: u64,
+    storage: Option<&ID3D12Resource>,
+) {
+    publish_address(
+        &mut lock(&unsafe { guest(owner) }.state.blas.mappings),
+        address,
+        native,
+        storage,
+    );
+}
+
+/// Pin the current private BLAS storage snapshot to `tlas` while it remains live,
+/// or clear `tlas`'s snapshot when `pin_current` is false, retiring any prior
+/// snapshot on submission commit.
+///
+/// # Safety
+/// The owner must identify the controlling guest device.
+pub(crate) unsafe fn bind_tlas_dependencies(owner: &IUnknown, tlas: u64, pin_current: bool) {
+    let mut maps = lock(&unsafe { guest(owner) }.state.blas.mappings);
+    let next = pin_current.then(|| maps.keep()).filter(|keep| !keep.is_empty());
+    let Mappings {
+        tlas_deps,
+        previous_tlas_deps,
+        pending_retire_snapshots,
+        ..
+    } = &mut *maps;
+    lifetime::replace_tlas_dep(
+        tlas_deps,
+        previous_tlas_deps,
+        pending_retire_snapshots,
+        tlas,
+        next,
+    );
+}
+
+/// Propagate `source_guest`'s pinned BLAS snapshot to `dest_guest` on TLAS copy.
+///
+/// # Safety
+/// The owner must identify the controlling guest device.
+pub(crate) unsafe fn copy_tlas_dependencies(
+    owner: &IUnknown,
+    source_guest: u64,
+    dest_guest: u64,
+) {
+    let mut maps = lock(&unsafe { guest(owner) }.state.blas.mappings);
+    let Mappings {
+        tlas_deps,
+        previous_tlas_deps,
+        pending_retire_snapshots,
+        ..
+    } = &mut *maps;
+    lifetime::copy_tlas_dep(
+        tlas_deps,
+        previous_tlas_deps,
+        pending_retire_snapshots,
+        source_guest,
+        dest_guest,
+    );
 }
 
 /// # Safety
@@ -681,6 +813,7 @@ pub(crate) struct Input {
     upload: Upload,
     snapshot: Mutex<(Vec<u8>, inline_geometry::Normals, u64)>,
     source: ID3D12Resource,
+    destination: ID3D12Resource,
     guest_destination: u64,
     native_destination: u64,
     guest_capacity: u64,
@@ -697,12 +830,15 @@ impl Input {
         let (bytes, _) = self.upload.snapshot(self.guest_capacity)?;
         let registry = &unsafe { guest(owner) }.state.blas;
         let pool = registry.find(self.guest_destination, Kind::Structure)?;
+        let storage = (self.native_destination != self.guest_destination).then_some(&self.destination);
         if previous.0 == bytes {
             unsafe {
+                bind_tlas_dependencies(owner, self.guest_destination, false);
                 publish_destination(
                     owner,
                     self.guest_destination,
                     self.native_destination,
+                    storage,
                     Some(previous.2),
                 )
             };
@@ -743,10 +879,12 @@ impl Input {
         drop(builder_guard);
         let normals = Arc::new(inline_geometry::decoded(&triangles));
         unsafe {
+            bind_tlas_dependencies(owner, self.guest_destination, false);
             publish_destination(
                 owner,
                 self.guest_destination,
                 self.native_destination,
+                storage,
                 Some(compacted),
             )
         };
@@ -853,6 +991,7 @@ pub(crate) unsafe fn deserialize(owner: &IUnknown, src: u64, dst: u64) -> Result
             upload,
             snapshot: Mutex::new((snapshot, normals, compacted)),
             source: source.clone(),
+            destination: destination.clone(),
             guest_destination: dst,
             native_destination: destination_address,
             guest_capacity: guest_bytes,

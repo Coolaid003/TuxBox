@@ -2859,6 +2859,62 @@ void ray_tracing_guest_memory(ID3D12Device* device) {
     if (found[0].instance != 0 || std::fabs(found[0].distance - 5.f) > 1e-3f || found[1].instance != ~0u)
         throw std::runtime_error("a scene over an update of a structure without storage missed its triangle");
 
+    // Evict the BLAS from a disposable queue whose list & allocator are then
+    // destroyed, then reopen `earlier` (dropping its retained build refs) and
+    // re-trace the live scene without rebuilding it: the TLAS-pinned BLAS
+    // snapshot must still keep the triangle hittable until `scene_storage` is rebuilt.
+    {
+        Queue overwrite(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+        build.SourceAccelerationStructureData = 0;
+        build.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE;
+        build.DestAccelerationStructureData =
+            base + bottom_offset - D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT;
+        builder.entry<Builder::Build>(3)(builder.object, overwrite.list.Get(), &build, 0, nullptr);
+        overwrite.write64(label.address(), 26);
+        overwrite.submit();
+        overwrite.finish("overwrite evicting a BLAS while a live scene still references it");
+        expect_value(label, 0, 26, "write after overwriting queue finishes");
+    }
+
+    earlier.reopen();
+    compute_fixture::transition(first_list, hits.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    query.trace(first_list, scene_storage->GetGPUVirtualAddress(), hits->GetGPUVirtualAddress(),
+                probe_buffer->GetGPUVirtualAddress(), 2);
+    compute_fixture::transition(first_list, hits.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                D3D12_RESOURCE_STATE_COPY_SOURCE);
+    first_list->CopyBufferRegion(hits_readback.Get(), 0, hits.Get(), 0, sizeof(RayQuery::Hit) * 2);
+    earlier.write64(label.address(), 27);
+    earlier.submit();
+    earlier.finish("tracing a live scene whose BLAS was evicted after all prior build lists were dropped");
+    expect_value(label, 0, 27, "write after tracing live scene with evicted BLAS");
+    check(hits_readback->Map(0, &hit_range, &hit_data), "map the TLAS-pinned ray results");
+    std::memcpy(found, hit_data, sizeof(found));
+    hits_readback->Unmap(0, &empty);
+    if (found[0].instance != 0 || std::fabs(found[0].distance - 5.f) > 1e-3f || found[1].instance != ~0u)
+        throw std::runtime_error("TLAS-pinned BLAS snapshot did not survive overwriting queue destruction");
+
+    // Rebuilding the scene retires the old snapshot and observes the withdrawn BLAS as inactive.
+    earlier.reopen();
+    compute_fixture::transition(first_list, hits.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    builder.entry<Builder::Build>(3)(builder.object, first_list, &scene, 0, nullptr);
+    unordered_barrier(first_list);
+    query.trace(first_list, scene_storage->GetGPUVirtualAddress(), hits->GetGPUVirtualAddress(),
+                probe_buffer->GetGPUVirtualAddress(), 2);
+    compute_fixture::transition(first_list, hits.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                D3D12_RESOURCE_STATE_COPY_SOURCE);
+    first_list->CopyBufferRegion(hits_readback.Get(), 0, hits.Get(), 0, sizeof(RayQuery::Hit) * 2);
+    earlier.write64(label.address(), 28);
+    earlier.submit();
+    earlier.finish("rebuilding scene after TLAS-pinned BLAS eviction");
+    expect_value(label, 0, 28, "write after rebuilt scene");
+    check(hits_readback->Map(0, &hit_range, &hit_data), "map the rebuilt scene ray results");
+    std::memcpy(found, hit_data, sizeof(found));
+    hits_readback->Unmap(0, &empty);
+    if (found[0].instance != ~0u || found[1].instance != ~0u)
+        throw std::runtime_error("rebuilt scene still hit an evicted BLAS");
+
     // A copy of a structure that was never built, over the one just built. The
     // host has nothing to copy, so the copy must not reach it: at the source's
     // address its own buffers can hold anything. The destination is written
