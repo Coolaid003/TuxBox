@@ -90,6 +90,11 @@ pub mod record {
     pub const WORDS: usize = 32;
 }
 
+/// The compression word of a structure whose leaves are in its object space.
+/// With any other the leaves have their own frame, which a record's world to
+/// object rows have to include; that is not written yet.
+pub const UNCOMPRESSED: u32 = 0x007f_7f7f;
+
 /// An axis-aligned box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bounds {
@@ -126,7 +131,7 @@ pub struct Structure {
     pub offset: u64,
     /// The header's root node pointer.
     pub root: u32,
-    /// The header's compression word.
+    /// The header's compression word. Scenes refuse any but `UNCOMPRESSED`.
     pub compression: u32,
     /// Object-space bounds that hold every triangle as it is now.
     pub bounds: Bounds,
@@ -143,6 +148,7 @@ impl Structure {
             && matches!(self.root & 7, 0 | 4 | 5)
             && self.root >> 3 != 0
             && self.root < 1 << 29
+            && self.compression == UNCOMPRESSED
             && self.bounds.valid()
     }
 }

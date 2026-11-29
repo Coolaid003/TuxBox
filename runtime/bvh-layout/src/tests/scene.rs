@@ -345,6 +345,7 @@ fn structures_a_record_cannot_name_are_refused() {
         Structure { root: 0, ..good },
         Structure { root: 1 << 29 | 5, ..good },
         Structure { root: 2 << 3 | 7, ..good },
+        Structure { compression: 0x007f_7f80, ..good },
         empty,
     ] {
         let scene = write_scene(&[instance(UNIT, 0, ADDRESS)], |_| Some(bad));
