@@ -304,7 +304,12 @@ known. The picture hasn't been compared with a console's.
 
 To find what the GPU was running when it was lost, start the game with
 `TUXBOX_TRACE_GPU_FAULT=1`. The log then names the draws and dispatches that
-started and did not finish, with their shaders.
+started and did not finish, with their shaders. To check a compute shader it
+names, start again with it left out, for example
+`TUXBOX_SKIP_SHADERS=e8058408`; several are separated by commas. Its dispatches
+then do nothing, so whatever it computes is missing from the picture. If the
+hang or fault goes away, report the shader in
+[#232](https://github.com/brcly/TuxBox/issues/232).
 
 ### Earlier runs
 

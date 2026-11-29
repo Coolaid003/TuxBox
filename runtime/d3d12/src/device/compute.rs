@@ -222,6 +222,13 @@ unsafe fn create_pipeline_x_inner(
     // SAFETY: the guest retains its shader bytes until this synchronous call returns.
     let bytes =
         unsafe { slice::from_raw_parts(desc.CS.pShaderBytecode.cast(), desc.CS.BytecodeLength) };
+    if let Some(source) = super::shader_cache::source_digest(bytes)
+        && super::fallback::skipped(&source)
+    {
+        crate::diagnostics::log(&format!("CS {} left out: named in TUXBOX_SKIP_SHADERS", &source[..8.min(source.len())]));
+        let threads = tuxbox_dxbc::shader_compute_threads(bytes);
+        return unsafe { null_compute(this, root.map(|p| &p.native), desc, threads, None, out) }.unwrap_or(E_NOTIMPL);
+    }
     use super::compute_table::{Program, TableLayout};
     let layout = match root.map(|r| super::compute_table::reflected(
         &this.native, &r.state, Program::Compute(bytes), desc.NodeMask,

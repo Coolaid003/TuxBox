@@ -5,6 +5,7 @@
 //! Returning a valid pipeline whose draws and dispatches have no effect keeps
 //! the title on its normal path; the failure itself is still logged with the
 //! shader hashes for preparation. Disable with `TUXBOX_NULL_PIPELINES=0`.
+//! `TUXBOX_SKIP_SHADERS` gives named compute shaders the same stand-in.
 //!
 //! The shaders bind no resources, so they are compatible with any root
 //! signature. The vertex shader emits a clipped position (w = 0); the pixel
@@ -18,6 +19,31 @@ pub(super) enum Stage {
     Vertex,
     Pixel,
     Compute,
+}
+
+/// Guest shaders to give an empty stand-in even though they translate, named
+/// in `TUXBOX_SKIP_SHADERS` by the start of their source digest: the hex that
+/// `TUXBOX_TRACE_GPU_FAULT` and the pipeline labels print. Leaving a suspect
+/// out shows whether it is what hangs or faults the GPU.
+pub(super) fn skipped(source: &str) -> bool {
+    static LISTED: LazyLock<Vec<String>> =
+        LazyLock::new(|| skip_list(std::env::var("TUXBOX_SKIP_SHADERS").as_deref().unwrap_or("")));
+    listed(&LISTED, source)
+}
+
+/// The prefixes in a comma-separated list. A prefix shorter than the eight
+/// digits the labels print would leave out shaders nobody named, so it is
+/// ignored, as is anything that is not hex.
+pub(super) fn skip_list(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(|entry| entry.trim().to_ascii_lowercase())
+        .filter(|entry| (8..=64).contains(&entry.len()) && entry.bytes().all(|b| b.is_ascii_hexdigit()))
+        .collect()
+}
+
+pub(super) fn listed(list: &[String], source: &str) -> bool {
+    list.iter().any(|prefix| source.starts_with(prefix.as_str()))
 }
 
 pub(super) fn enabled() -> bool {
