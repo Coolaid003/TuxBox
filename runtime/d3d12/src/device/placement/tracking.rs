@@ -190,6 +190,8 @@ pub(super) fn note(address: u64, bytes: u64) {
     }
 }
 
+/// Cell bit: a write may have reached this watched range since the last rearm.
+const CELL_WRITTEN: u32 = 1;
 /// Cell bit: a page of the range cannot be tracked, with no write or state
 /// change since the last `rearm`.
 const CELL_UNTRACKED: u32 = 2;
@@ -261,24 +263,26 @@ impl Watch {
         matches!(unsafe { &*self.cell }.load(Ordering::Acquire), 0 | 2 | 4)
     }
 
-    /// Clears the written mark. Zero when the range is tracked, or why not.
-    /// The caller reads the bytes after this, never before.
+    /// Clears the written mark. Returns `(reason, was_written)`: zero reason
+    /// when the range is tracked (or why not), and whether `WRITTEN` was set
+    /// before clearing. The caller reads the bytes after this, never before.
     ///
     /// When the range is already `UNTRACKED` without `WRITTEN` for an
     /// XMem-managed reason (`HELD`, `SECTION`, or `UNBACKED`), any state change
     /// that could make it watchable sets `WRITTEN`, so a redundant XMem `rearm`
     /// call can be skipped.
-    pub(super) fn rearm(&self) -> u32 {
+    pub(super) fn rearm(&self) -> (u32, bool) {
         // SAFETY: the cell lives until this watch is dropped.
         let raw = unsafe { &*self.cell }.load(Ordering::Acquire);
+        let written = (raw & CELL_WRITTEN) != 0;
         let cached = self.last_reason.load(Ordering::Acquire);
         if (raw & !CELL_UNMONITORED) == CELL_UNTRACKED && matches!(cached, HELD | SECTION | UNBACKED) {
-            return cached;
+            return (cached, false);
         }
         // SAFETY: the watch is live.
         let reason = unsafe { (self.rearm)(self.id) };
         self.last_reason.store(reason, Ordering::Release);
-        reason
+        (reason, written)
     }
 }
 
