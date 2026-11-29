@@ -120,6 +120,7 @@ All are off by default. Capture variables write the game's data to disk, so don'
 | `TUXBOX_XG_TRACE` | XG address calculations |
 | `TUXBOX_XCRD_LOG` | DirectStorage requests counted by option word (zlib, BCPack mode, swizzle, page and memory flags) with their sizes, every five seconds and when a queue closes. Requests with options the provider can't handle are logged once per option word without it |
 | `TUXBOX_WAVE_DEBUG` | Why the translator didn't mask a wave reduction |
+| `TB_ISA_COMMENTS` | Keep the comment naming each console instruction in translated HLSL of more than 1,500 instructions, which leaves it out to save size (any value) |
 | `TUXBOX_CAPTURE_SHADER_INPUTS`, `TUXBOX_CAPTURE_RASTER_ROOTS`, `TUXBOX_CAPTURE_RAY_ROOTS` | Folder for shader inputs and root data |
 | `TUXBOX_CAPTURE_BLAS` | Folder for acceleration structure inputs |
 | `TUXBOX_CAPTURE_RASTER_PAIR`, `TUXBOX_CAPTURE_DRAW_READBACK` | Selected draws and their output |

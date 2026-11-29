@@ -299,6 +299,12 @@ and not finished used the distant lights shaders. Which access faults isn't
 known. The picture hasn't been compared with a console's.
 [Run record](../evidence/projectscarlett-world-run.json)
 
+On November 29 an offline run on the same RTX 4070 Ti SUPER reached the
+prologue, with frames of about 10 seconds, and ended after about nine minutes on
+the game's own breakpoint (exit code 5) with no GPU fault. The game's crash log
+named an unsignaled cross-queue barrier on its graphics queue. There is no run
+record for it yet.
+
 On November 29 an offline run on a GeForce RTX 3080 Ti with 12 GB drew the same
 opening scene, a dark night scene of buildings and lights, about 3.5 minutes after
 launch, then showed the story's first title card. Twenty seconds later the kernel
@@ -319,9 +325,14 @@ holding about 22 GB with no swap use on a 96 GB machine.
   skips mips a texture doesn't hold](FOCUS.md#memory). Close other programs that
   use much memory, including virtual machines, and clear large temporary files
   if `/tmp` is held in memory.
-- **Speed.** Frame times in the world have not been investigated.
+- **Speed.** Frames in the world take about 10 seconds. Reading back the whole
+  descriptor heap after each batch has been fixed; the rest of the time hasn't
+  been traced. [Where to improve](FOCUS.md#gpu-faults-and-speed)
 - **Missing effects.** Some shaders are still unsupported, and large compute
   pipelines can receive empty stand-ins. Expect missing or wrong rendering.
+  Ray traced shadows, indirect light and reflections that walk the console's
+  structures see empty scenes for now, so their rays all miss
+  ([#382](https://github.com/brcly/TuxBox/issues/382)).
   [Shader coverage](SHADERS.md#projectscarlett-refusals)
 - **Not yet verified:** input and audio during play, any AMD card for the changes
   of November 28, and Windows.
