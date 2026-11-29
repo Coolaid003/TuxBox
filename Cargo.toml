@@ -21,6 +21,21 @@ rust-version = "1.95"
 publish = false
 license = "Apache-2.0"
 
+[workspace.lints.clippy]
+# Every crate inherits these (`[lints] workspace = true`); CI denies the rest of
+# clippy's default groups. Each allowance says why.
+# FFI entry points and emitter helpers mirror the parameter lists of the APIs they implement.
+too_many_arguments = "allow"
+type_complexity = "allow"
+# `&[0..n]` is a list holding one range, which several APIs take.
+single_range_in_vec_init = "allow"
+# Decoders and emitters index several arrays in step, where an index loop reads clearer.
+needless_range_loop = "allow"
+# Separate branches with the same result name separate hardware cases.
+if_same_then_else = "allow"
+# To do: `chunks_exact(N)` to `as_chunks::<N>()` needs each of its 35 sites changed by hand.
+chunks_exact_to_as_chunks = "allow"
+
 [workspace.dependencies]
 windows = "0.61.3"
 windows-sys = "0.61.2"

@@ -22,7 +22,7 @@ Commands run and their results:
 
 ## Checks
 
-CI runs the Python unit tests, the shader compiler, DXBC, and XG layout tests, and a Windows typecheck of every crate.
+CI runs the Python unit tests, the shader compiler, DXBC, and XG layout tests, a Windows typecheck of every crate, and clippy.
 
 If this pull request changes evidence JSON, regenerate the results table and the progress map and include both files:
 

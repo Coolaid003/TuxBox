@@ -118,9 +118,10 @@ cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xg
 cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xcrdapi-codec
 cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-acphal
 cargo check --locked --target x86_64-pc-windows-msvc --workspace --tests
+cargo clippy --locked --target x86_64-pc-windows-msvc --workspace --all-targets -- -D warnings
 ```
 
-The last command typechecks every crate and its tests for Windows, where most providers are built. The Python tests check that `docs/progress.svg` and `docs/RESULTS.md` match the recorded evidence, and that [`docs/INSTRUCTIONS.md`](docs/SHADER_HARNESS.md#the-instruction-inventory) matches the translator's record of each instruction.
+The `cargo check` command typechecks every crate and its tests for Windows, where most providers are built. Clippy runs its default lint groups and fails on any warning; the few lints the project allows are listed, each with its reason, under `[workspace.lints.clippy]` in `Cargo.toml`. Allow a lint at a single site, with a comment saying why, only when the code is right as written. The Python tests check that `docs/progress.svg` and `docs/RESULTS.md` match the recorded evidence, and that [`docs/INSTRUCTIONS.md`](docs/SHADER_HARNESS.md#the-instruction-inventory) matches the translator's record of each instruction.
 
 ## Evidence
 

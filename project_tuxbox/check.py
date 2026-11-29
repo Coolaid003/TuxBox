@@ -124,6 +124,9 @@ def code_steps(python, target):
         # Most providers only build for Windows; typecheck every crate and its tests.
         ("Windows typecheck", ["cargo", "check", "--locked", "--target", "x86_64-pc-windows-msvc",
                                "--workspace", "--tests"]),
+        # Clippy's default groups, less the allowances in Cargo.toml's [workspace.lints].
+        ("Clippy", ["cargo", "clippy", "--locked", "--target", "x86_64-pc-windows-msvc", "--workspace",
+                    "--all-targets", "--", "-D", "warnings"]),
     ]
 
 

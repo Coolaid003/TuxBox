@@ -12,3 +12,6 @@ native-bindings = ["dep:miniz_oxide"]
 
 [dependencies]
 miniz_oxide = { version = "0.8", optional = true }
+
+[lints]
+workspace = true

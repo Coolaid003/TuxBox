@@ -8,3 +8,6 @@ license.workspace = true
 
 [dependencies]
 tuxbox-xg-layout = { path = "../../runtime/xg-layout" }
+
+[lints]
+workspace = true

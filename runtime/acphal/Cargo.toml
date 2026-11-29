@@ -11,3 +11,6 @@ crate-type = ["staticlib"]
 
 [dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_Memory"] }
+
+[lints]
+workspace = true

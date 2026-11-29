@@ -15,3 +15,6 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Wdk_Foundatio
 [dev-dependencies]
 # The write watch probe reads a file straight into a watched page.
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_IO"] }
+
+[lints]
+workspace = true

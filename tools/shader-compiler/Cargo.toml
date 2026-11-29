@@ -16,3 +16,5 @@ path = "src/main.rs"
 [dependencies]
 tuxbox-dxbc = { path = "../../runtime/dxbc", features = ["native-bindings"] }
 
+[lints]
+workspace = true
