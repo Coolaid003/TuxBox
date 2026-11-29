@@ -6,10 +6,10 @@
 #include <cstdio>
 #include <cstring>
 
-struct Desc { uint32_t size, reserved04, flags, reserved0c, options; };
+struct Desc { uint32_t byte_width, usage, bind_flags, cpu_access, misc_flags, structure_byte_stride; };
 using Compute = HRESULT (WINAPI*)(const Desc*, void*);
 struct Result { int32_t hr; uint8_t before[32], layout[0x1b40], after[32]; };
-static_assert(sizeof(Desc) == 20 && sizeof(Result) == 0x1b84);
+static_assert(sizeof(Desc) == 24 && sizeof(Result) == 0x1b84);
 
 int main() {
     HMODULE dll = LoadLibraryA("xg_subject.dll");
@@ -32,23 +32,23 @@ int main() {
     };
     const uint32_t sizes[] = {0, 1, 33, 65535, 65536, 65537, 0xffffffffu};
     for (uint32_t size : sizes) {
-        Desc d{size, 0, 0, 0, 0};
+        Desc d{size, 0, 0, 0, 0, 0};
         if (!run(d)) return 4;
         for (unsigned bit = 0; bit < 32; ++bit) {
-            d.flags = 1u << bit;
+            d.bind_flags = 1u << bit;
             if (!run(d)) return 5;
-            d.flags = 0; d.options = 1u << bit;
+            d.bind_flags = 0; d.misc_flags = 1u << bit;
             if (!run(d)) return 6;
-            d.options = 0;
+            d.misc_flags = 0;
         }
     }
     uint32_t rng = 0x925a1f31;
     for (unsigned i = 0; i < 512; ++i) {
         auto next = [&] { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return rng; };
-        Desc d{sizes[next() % 7], next(), next() & 0x6ffu, next(), next() & 0x0c7a92f5u};
+        Desc d{sizes[next() % 7], next(), next() & 0x6ffu, next(), next() & 0x0c7a92f5u, next()};
         if (!run(d)) return 7;
     }
-    Desc valid{1, 0, 0, 0, 0};
+    Desc valid{1, 0, 0, 0, 0, 0};
     Result untouched;
     std::memset(&untouched, 0xa5, sizeof(untouched));
     HRESULT no_desc = compute(nullptr, untouched.layout);

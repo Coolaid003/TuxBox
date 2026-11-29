@@ -21,6 +21,7 @@ mod tiling;
 #[path = "tests/lib.rs"]
 mod tests;
 
+use core::ffi::c_void;
 use core::ptr;
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::alloc::{Layout as Allocation, alloc};
@@ -42,14 +43,16 @@ pub struct Computer {
     image: descriptor::Image,
 }
 
-/// Buffer layout descriptor consumed by the Xbox XG library.
+/// Buffer layout descriptor consumed by the Xbox XG library. This is the
+/// 24-byte `XG_BUFFER_DESC` of the 26100 SDK.
 #[repr(C)]
 pub struct BufferDesc {
-    size: u32,
-    reserved_04: u32,
-    flags: u32,
-    reserved_0c: u32,
-    options: u32,
+    byte_width: u32,
+    usage: u32,
+    bind_flags: u32,
+    cpu_access: u32,
+    misc_flags: u32,
+    structure_byte_stride: u32,
 }
 
 #[repr(C)]
@@ -74,17 +77,17 @@ unsafe extern "system" fn compute_buffer_layout(desc: *const BufferDesc, out: *m
         return E_INVALIDARG;
     }
     let desc = unsafe { &*desc };
-    if desc.size == 0
-        || desc.flags & 0xffff_f900 != 0
-        || desc.options & 0xf385_6d0a != 0
-        || (desc.options & 0x0400_0000 != 0 && desc.size & 0xffff != 0)
+    if desc.byte_width == 0
+        || desc.bind_flags & 0xffff_f900 != 0
+        || desc.misc_flags & 0xf385_6d0a != 0
+        || (desc.misc_flags & 0x0400_0000 != 0 && desc.byte_width & 0xffff != 0)
     {
         return E_INVALIDARG;
     }
     unsafe {
         out.write_bytes(0, 1);
-        (*out).bytes = u64::from(desc.size);
-        (*out).alignment = if desc.options & 0x0c00_0000 != 0 {
+        (*out).bytes = u64::from(desc.byte_width);
+        (*out).alignment = if desc.misc_flags & 0x0c00_0000 != 0 {
             65536
         } else {
             4
@@ -314,4 +317,68 @@ pub unsafe extern "system" fn create_bvh_computer(
     }
     unsafe { out.write(core::ptr::null_mut()) };
     if device.is_null() { E_INVALIDARG } else { E_NOTIMPL }
+}
+
+/// The CPU BVH computer is not implemented either; clear the output and
+/// report the same unavailable status as the device form.
+///
+/// # Safety
+/// A nonnull output must point to a writable interface pointer.
+#[unsafe(export_name = "XGCreateBVHComputer")]
+pub unsafe extern "system" fn create_bvh_computer_cpu(
+    out: *mut *mut core::ffi::c_void,
+) -> i32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    unsafe { out.write(core::ptr::null_mut()) };
+    E_NOTIMPL
+}
+
+/// A surface decode is a DCC operation this provider does not implement.
+///
+/// # Safety
+/// The pointers are only inspected for null; no guest memory is read or written.
+#[unsafe(export_name = "XGDecodeDCCSurface")]
+unsafe extern "system" fn decode_dcc_surface(
+    _count: u32,
+    _blocks: u32,
+    _format: u32,
+    _swizzle: u32,
+    _options: *const u32,
+    _offset: u64,
+    _size: u64,
+    _source: *const c_void,
+    _keys: *const c_void,
+    _dest: *mut c_void,
+) -> i32 {
+    E_NOTIMPL
+}
+
+/// DirectStorage texture shuffling is not implemented.
+///
+/// # Safety
+/// The pointers are only inspected for null; no guest memory is read or written.
+#[unsafe(export_name = "XGShuffleTextureBufferForDirectStorage")]
+unsafe extern "system" fn shuffle_texture_buffer(
+    _source: *const c_void,
+    _dest: *mut c_void,
+    _size: usize,
+    _format: u32,
+    _mode: *mut u32,
+) -> i32 {
+    E_NOTIMPL
+}
+
+/// Descriptor validation is not implemented.
+///
+/// # Safety
+/// The descriptor pointer is only inspected for null.
+#[unsafe(export_name = "XGValidateDescriptor")]
+unsafe extern "system" fn validate_descriptor(
+    _count: u32,
+    _descriptor: *const u32,
+    _flags: u32,
+) -> i32 {
+    E_NOTIMPL
 }
