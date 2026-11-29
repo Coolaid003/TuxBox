@@ -47,15 +47,40 @@
 //!
 //! Copied back after every batch:
 //!
-//! - a texture XMem will not close: section-backed pages, pages under a host
-//!   import, pages with no CPU view, unmapped mips, memory that is not XMem's;
-//! - a texture that shares a 64 KiB page with another live placed texture,
-//!   which the provider reads from those pages;
+//! - a texture XMem will not close: section-backed pages, pages with no CPU
+//!   view, unmapped mips, memory that is not XMem's;
+//! - a texture over bytes an imported buffer covers, which the GPU reads with
+//!   no CPU access, and any texture over imported pages where the host's
+//!   imports do not outlive their closing (`host_profile::closable_imports`);
+//! - a texture with bytes in common with another live placed texture, whose
+//!   contents the provider reads from those bytes;
 //! - a texture whose pages were looked at [`STRIKES`] times while owned. A
 //!   title that reads a texture's memory every frame is better served by the
 //!   copy after each batch;
 //! - NV12 planes;
-//! - everything, with `TUXBOX_GPU_OWNED=0`.
+//! - everything, unless `TUXBOX_GPU_OWNED=1`.
+//!
+//! # Pages shared with something else
+//!
+//! A closed page can hold bytes of other textures, and of imported buffers.
+//!
+//! The provider refreshes and publishes the other textures around the guard
+//! (`backing::texture_runs`), by XMem's comparison of physical bytes: the
+//! owned texture is asked for only when its own bytes are concerned. The GPU
+//! uses the buffers through their import, which a closed page does not stop on
+//! the hosts where this is allowed, and reads only the bytes a buffer covers,
+//! which are not the texture's. This is the rule `gpu_writes` keeps too, and
+//! what the texture's owner has to hold: a shader that reads through an
+//! address past the end of its buffer is not promised the texture's texels.
+//!
+//! # Who may wait for the GPU
+//!
+//! A look waits for the texture's last write. That batch may itself wait for a
+//! publication worker, which needs the `own` of every texture in its job. So a
+//! look waits without `own`, and a worker never waits: it brings an owned
+//! texture up to date only when its last write is done (`on_worker`), and
+//! otherwise stores around the guard. The owned texture is published later and
+//! was written by the GPU no earlier than the worker's batch.
 //!
 //! `publish` runs on whichever thread needs the pages, possibly inside a
 //! fault and possibly while that thread holds XMem's pool lock or the
@@ -66,7 +91,7 @@ use super::writeback::{Readback, Spares};
 use super::{Digest, Images, Texture, lock};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
@@ -97,6 +122,25 @@ fn wait(fence: &ID3D12Fence, value: u64) {
     }
 }
 
+/// Waits for `fence` to reach `value`, and says whether it did.
+///
+/// A batch that left a texture owned was not behind a label wait when it was
+/// submitted, so the GPU gets to it without the title's help. Should the title
+/// hold its queue some other way, this thread may be the one that lets it go:
+/// give up rather than hang it.
+fn wait_for(fence: &ID3D12Fence, value: u64) -> bool {
+    let begin = std::time::Instant::now();
+    // SAFETY: the fence is a live COM object.
+    while unsafe { fence.GetCompletedValue() } < value {
+        if begin.elapsed() > PATIENCE {
+            count(Tally::TimedOut, 1);
+            return false;
+        }
+        wait(fence, value);
+    }
+    true
+}
+
 /// XMem's cell bit for a guard that lost a page.
 const LOST: u32 = 1;
 
@@ -105,6 +149,7 @@ type Store = unsafe extern "system" fn(u64, u64, *mut u8, usize, *const [u64; 2]
 type Open = unsafe extern "system" fn(u64);
 type Pages = unsafe extern "system" fn(u64) -> u64;
 type Callback = unsafe extern "system" fn(u64, u32);
+type GuardHeld = unsafe extern "system" fn(i32);
 type SetCallback = unsafe extern "system" fn(Option<Callback>);
 
 /// XMem's guard exports.
@@ -114,10 +159,12 @@ pub(in super::super) struct Exports {
     pub(in super::super) store: Store,
     pub(in super::super) open: Open,
     pub(in super::super) pages: Pages,
+    /// `TuxBoxGuardHeldPages`.
+    pub(in super::super) guard_held: GuardHeld,
 }
 
 fn lookup() -> Option<Exports> {
-    if std::env::var("TUXBOX_GPU_OWNED").as_deref() == Ok("0") {
+    if std::env::var("TUXBOX_GPU_OWNED").as_deref() != Ok("1") {
         return None;
     }
     // SAFETY: the names and signatures are XMem's guard exports.
@@ -129,7 +176,11 @@ fn lookup() -> Option<Exports> {
             store: core::mem::transmute::<Symbol, Store>(GetProcAddress(module, s!("TuxBoxStoreGuardedBytes"))?),
             open: core::mem::transmute::<Symbol, Open>(GetProcAddress(module, s!("TuxBoxOpenGuard"))?),
             pages: core::mem::transmute::<Symbol, Pages>(GetProcAddress(module, s!("TuxBoxGuardedPages"))?),
+            guard_held: core::mem::transmute::<Symbol, GuardHeld>(GetProcAddress(module, s!("TuxBoxGuardHeldPages"))?),
         };
+        // What works around a closed page.
+        GetProcAddress(module, s!("TuxBoxAcquirePhysicalBeside"))?;
+        GetProcAddress(module, s!("TuxBoxCopyClosedBytes"))?;
         let set = core::mem::transmute::<Symbol, SetCallback>(GetProcAddress(module, s!("TuxBoxSetGuardCallback"))?);
         set(Some(guard_callback));
         Some(exports)
@@ -153,8 +204,31 @@ fn exports() -> Option<Exports> {
 }
 
 /// Whether textures can be owned at all on this host.
-pub(super) fn enabled() -> bool {
+pub(in super::super) fn enabled() -> bool {
     exports().is_some()
+}
+
+/// Tells XMem whether pages under a host import may be closed: whether this
+/// host's imports outlive that. Only asked where textures can be owned, and
+/// XMem is only told when the answer is new.
+pub(in super::super) fn held_pages_closable(closable: impl FnOnce() -> bool) {
+    static TOLD: AtomicU32 = AtomicU32::new(0);
+    let Some(exports) = exports() else { return };
+    let closable = closable();
+    if TOLD.swap(1 + u32::from(closable), Ordering::AcqRel) != 1 + u32::from(closable) {
+        // SAFETY: the export takes a flag.
+        unsafe { (exports.guard_held)(closable.into()) };
+    }
+}
+
+thread_local! {
+    static WORKER: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Marks the calling thread as a publication worker, which must not wait for
+/// the GPU on an owned texture's behalf.
+pub(super) fn on_worker() {
+    WORKER.set(true);
 }
 
 /// What happened, since the process started. `TuxBoxPlacementOwnership`
@@ -181,7 +255,7 @@ pub(crate) enum Tally {
     PublishedTime,
     /// Why a written texture was copied back: XMem refused its pages,
     Refused,
-    /// ... another placed texture shares a page with it,
+    /// ... another placed texture has bytes in common with it,
     Shared,
     /// ... its pages were looked at too often,
     Struck,
@@ -191,8 +265,8 @@ pub(crate) enum Tally {
     /// Copies back dropped because their texture was still owned when its
     /// batch, one with a label wait, was done.
     Kept,
-    /// Textures left open because the title wrote them while they were being
-    /// closed.
+    /// Textures copied back because the title wrote them while they were being
+    /// closed, or something was waiting to look at them.
     Raced,
     /// Owned textures whose last write did not finish in time to be read back.
     TimedOut,
@@ -206,13 +280,38 @@ pub(crate) enum Tally {
     RefusedForeign,
     /// The bytes a copy back reads for the refused textures.
     RefusedBytes,
+    /// More of XMem's reasons: a page is in a reservation of the title's own,
+    RefusedOwn,
+    /// ... has no CPU view, only a backing for the GPU,
+    RefusedNoView,
+    /// ... is under a host import that reaches the texture's bytes,
+    RefusedImported,
+    /// ... or something else.
+    RefusedOther,
+    /// The bytes behind `Shared`, `Struck` and each reason.
+    SharedBytes,
+    StruckBytes,
+    UnmappedBytes,
+    SectionBytes,
+    HeldBytes,
+    ForeignBytes,
+    OwnBytes,
+    NoViewBytes,
+    ImportedBytes,
+    OtherBytes,
+    /// Of `Owned`, textures that share a page with another placed texture.
+    Beside,
 }
 
-pub(crate) const TALLIES: usize = 21;
+pub(crate) const TALLIES: usize = 36;
 const TALLY_NAMES: [&str; TALLIES] = [
     "owned", "owned-bytes", "eager", "eager-bytes", "faulted", "acquired", "settled", "published-bytes", "published-ns",
     "refused", "shared", "struck", "held", "kept", "raced", "timed-out",
     "refused-unmapped", "refused-section", "refused-held", "refused-foreign", "refused-bytes",
+    "refused-own", "refused-no-view", "refused-imported", "refused-other",
+    "shared-bytes", "struck-bytes", "refused-unmapped-bytes", "refused-section-bytes", "refused-held-bytes",
+    "refused-foreign-bytes", "refused-own-bytes", "refused-no-view-bytes", "refused-imported-bytes", "refused-other-bytes",
+    "beside",
 ];
 static TALLY: [AtomicU64; TALLIES] = [const { AtomicU64::new(0) }; TALLIES];
 static REPORTED: [AtomicU64; TALLIES] = [const { AtomicU64::new(0) }; TALLIES];
@@ -254,12 +353,43 @@ pub(crate) fn window_lines() -> Vec<String> {
     };
     use Tally::*;
     vec![
-        line("owned:", &[Owned, OwnedBytes, Kept, Faulted, Acquired, Settled, PublishedBytes, PublishedTime, Raced, TimedOut]),
+        line("owned:", &[Owned, OwnedBytes, Beside, Kept, Faulted, Acquired, Settled, PublishedBytes, PublishedTime, Raced, TimedOut]),
         line("copied back:", &[
-            Eager, EagerBytes, Held, Shared, Struck, Refused, RefusedBytes, RefusedUnmapped, RefusedSection, RefusedHeld,
-            RefusedForeign,
+            Eager, EagerBytes, Held, Shared, SharedBytes, Struck, StruckBytes, Refused, RefusedBytes, RefusedUnmapped,
+            UnmappedBytes, RefusedSection, SectionBytes, RefusedHeld, HeldBytes, RefusedImported, ImportedBytes,
+            RefusedForeign, ForeignBytes, RefusedOwn, OwnBytes, RefusedNoView, NoViewBytes, RefusedOther, OtherBytes,
         ]),
     ]
+}
+
+/// How other placed textures lie to a texture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Relation {
+    /// No other has bytes in its pages.
+    Alone,
+    /// Another has bytes in its pages, and none has any of its bytes.
+    Beside,
+    /// Another has some of its bytes.
+    Aliased,
+}
+
+/// `range` widened to 64 KiB pages.
+fn pages(range: &core::ops::Range<u64>) -> core::ops::Range<u64> {
+    range.start & !0xffff..range.end.next_multiple_of(0x10000)
+}
+
+/// How textures at `others` lie to one at `bytes`.
+pub(super) fn relation(bytes: &core::ops::Range<u64>, others: impl Iterator<Item = core::ops::Range<u64>>) -> Relation {
+    let (pages_of, mut relation) = (pages(bytes), Relation::Alone);
+    for other in others {
+        if super::overlaps(&other, bytes) {
+            return Relation::Aliased;
+        }
+        if super::overlaps(&pages(&other), &pages_of) {
+            relation = Relation::Beside;
+        }
+    }
+    relation
 }
 
 /// Why a texture is being brought up to date.
@@ -283,6 +413,9 @@ pub(super) struct Own {
     /// How often the texture's pages were looked at while it was owned, or
     /// written while they were being closed.
     strikes: u32,
+    /// How many threads wait for the last write to bring the memory up to
+    /// date. A batch meanwhile is not left owned, or they might wait for ever.
+    looking: u32,
 }
 
 struct Cell(*const AtomicU32);
@@ -325,7 +458,7 @@ impl Owner {
 /// What a device's placed textures share for ownership.
 #[derive(Default)]
 pub(super) struct Shared {
-    /// Counts the textures made and dropped, which is when `alone` can change.
+    /// Counts the textures made and dropped, which is when `relation` can change.
     pub(super) generation: AtomicU64,
     /// The most pages one texture covers, in bytes.
     pub(super) widest: AtomicU64,
@@ -376,11 +509,15 @@ fn looks() -> Option<&'static std::sync::mpsc::Sender<Look>> {
         .as_ref()
 }
 
-/// XMem needs the pages of `cookie`: `reason` is 0 for a CPU fault and 1 for a
-/// provider's acquire.
+/// XMem needs the pages of `cookie`: `reason` is 0 for a CPU fault, 1 for a
+/// provider's acquire, and 2 for this provider's own work on the texture's
+/// bytes, which XMem lets go on around the guard if it stays closed.
 unsafe extern "system" fn guard_callback(cookie: u64, reason: u32) {
     let texture = OWNED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|owned| owned.get(&cookie).cloned());
     let Some(texture) = texture else { return };
+    if reason == 2 && WORKER.get() {
+        return texture.publish_if_written(Trigger::Acquire);
+    }
     if reason != 0 {
         return texture.publish(Trigger::Acquire);
     }
@@ -411,26 +548,37 @@ pub(super) fn sweep() {
 impl Texture {
     /// The texture's range widened to 64 KiB pages: what a guard closes.
     pub(super) fn pages(&self) -> core::ops::Range<u64> {
-        self.address & !0xffff..(self.address + self.size).next_multiple_of(0x10000)
+        pages(&self.range())
     }
 
-    /// Whether no other live placed texture has bytes in this one's pages.
-    fn alone(self: &Arc<Self>, images: &Images) -> bool {
+    /// How other live placed textures lie to this one's bytes and pages.
+    fn relation(self: &Arc<Self>, images: &Images) -> Relation {
         // Zero is "not worked out yet".
         let generation = images.1.generation.load(Ordering::Acquire) + 1;
-        let cached = self.alone.load(Ordering::Acquire);
-        if cached >> 1 == generation {
-            return cached & 1 != 0;
+        let cached = self.relation.load(Ordering::Acquire);
+        if cached >> 2 == generation {
+            return match cached & 3 {
+                0 => Relation::Alone,
+                1 => Relation::Beside,
+                _ => Relation::Aliased,
+            };
         }
         let pages = self.pages();
         let widest = images.1.widest.load(Ordering::Acquire);
-        let alone = !lock(&images.0)
+        // The references outlive the lock: dropping a last one takes it.
+        let others: Vec<Arc<Texture>> = lock(&images.0)
             .range(pages.start.saturating_sub(widest)..pages.end)
             .flat_map(|(_, aliases)| aliases)
             .filter_map(|alias| alias.texture.upgrade())
-            .any(|other| !Arc::ptr_eq(&other, self) && super::overlaps(&other.pages(), &pages));
-        self.alone.store(generation << 1 | u64::from(alone), Ordering::Release);
-        alone
+            .filter(|other| !Arc::ptr_eq(other, self))
+            .collect();
+        let relation = relation(&self.range(), others.iter().map(|other| other.range()));
+        self.relation.store(generation << 2 | relation as u64, Ordering::Release);
+        relation
+    }
+
+    fn copy_bytes(&self) -> u64 {
+        self.mips.iter().map(|mip| mip.bytes).sum()
     }
 
     /// Whether this batch leaves the texture on the GPU. Closes its pages when
@@ -443,21 +591,30 @@ impl Texture {
         }
         if self.struck.load(Ordering::Acquire) {
             count(Tally::Struck, 1);
+            count(Tally::StruckBytes, self.copy_bytes());
             return false;
         }
-        if !self.alone(images) {
+        let relation = self.relation(images);
+        if relation == Relation::Aliased {
             count(Tally::Shared, 1);
+            count(Tally::SharedBytes, self.copy_bytes());
             return false;
         }
         let mut own = lock(&self.own);
-        if let Some(cell) = &own.cell {
-            // SAFETY: the cell lives while the guard does.
-            if unsafe { &*cell.0 }.load(Ordering::Acquire) & LOST == 0 {
-                return true;
-            }
-            self.publish_locked(&mut own, Trigger::Settle);
+        if own.lost() {
+            drop(own);
+            own = self.publish_when_written(Trigger::Settle);
         }
-        self.close(&mut own, exports)
+        if own.looking != 0 {
+            // Its copy is recorded, for whoever finds the pages open by then.
+            count(Tally::Raced, 1);
+            return false;
+        }
+        let owned = own.cell.is_some() || self.close(&mut own, exports);
+        if owned && relation == Relation::Beside {
+            count(Tally::Beside, 1);
+        }
+        owned
     }
 
     fn close(self: &Arc<Self>, own: &mut Own, exports: Exports) -> bool {
@@ -466,14 +623,20 @@ impl Texture {
         let refused = unsafe { (exports.guard)(self.address, self.size, self.cookie, &mut cell) };
         if refused != 0 || cell.is_null() {
             count(Tally::Refused, 1);
-            count(Tally::RefusedBytes, self.mips.iter().map(|mip| mip.bytes).sum());
-            match refused {
-                1 => count(Tally::RefusedUnmapped, 1),
-                2 => count(Tally::RefusedSection, 1),
-                3 => count(Tally::RefusedHeld, 1),
-                6 => count(Tally::RefusedForeign, 1),
-                _ => {}
-            }
+            let copied = self.copy_bytes();
+            let (reason, bytes) = match refused {
+                1 => (Tally::RefusedUnmapped, Tally::UnmappedBytes),
+                2 => (Tally::RefusedSection, Tally::SectionBytes),
+                3 => (Tally::RefusedHeld, Tally::HeldBytes),
+                4 => (Tally::RefusedOwn, Tally::OwnBytes),
+                5 => (Tally::RefusedNoView, Tally::NoViewBytes),
+                6 => (Tally::RefusedForeign, Tally::ForeignBytes),
+                9 => (Tally::RefusedImported, Tally::ImportedBytes),
+                _ => (Tally::RefusedOther, Tally::OtherBytes),
+            };
+            count(Tally::RefusedBytes, copied);
+            count(reason, 1);
+            count(bytes, copied);
             return false;
         }
         own.cell = Some(Cell(cell));
@@ -543,6 +706,10 @@ impl Texture {
             return;
         }
         count(Tally::Settled, 1);
+        // The batch may wait for a worker that needs this texture.
+        drop(own);
+        wait_for(reader, tick);
+        let _own = lock(&self.own);
         if let Err(error) = self.read_back(reader, tick, false) {
             crate::diagnostics::recording_error(format_args!(
                 "placed texture at {:#x} could not be copied back after its batch: {:?}",
@@ -558,22 +725,50 @@ impl Texture {
         if !self.owned.load(Ordering::Acquire) {
             return false;
         }
-        let mut own = lock(&self.own);
-        match &own.cell {
-            // SAFETY: the cell lives while the guard does.
-            Some(cell) if unsafe { &*cell.0 }.load(Ordering::Acquire) & LOST == 0 => true,
-            Some(_) => {
-                self.publish_locked(&mut own, Trigger::Settle);
-                false
-            }
-            None => false,
+        let own = lock(&self.own);
+        if own.lost() {
+            drop(own);
+            drop(self.publish_when_written(Trigger::Settle));
+            return false;
         }
+        own.cell.is_some()
     }
 
     /// Brings the title's memory up to date and opens it.
     pub(super) fn publish(self: &Arc<Self>, trigger: Trigger) {
+        drop(self.publish_when_written(trigger));
+    }
+
+    /// `publish` once the texture's last write is done. The wait holds no
+    /// lock: the write may sit behind a publication worker that needs `own`.
+    fn publish_when_written(self: &Arc<Self>, trigger: Trigger) -> MutexGuard<'_, Own> {
         let mut own = lock(&self.own);
+        own.looking += 1;
+        while let Some((reader, tick)) = own.written.clone() {
+            // SAFETY: the fence is a live COM object.
+            if unsafe { reader.GetCompletedValue() } >= tick {
+                break;
+            }
+            drop(own);
+            let done = wait_for(&reader, tick);
+            own = lock(&self.own);
+            if !done {
+                break;
+            }
+        }
+        own.looking -= 1;
         self.publish_locked(&mut own, trigger);
+        own
+    }
+
+    /// `publish` for a caller that must not wait for the GPU: only when there
+    /// is nothing to wait for.
+    fn publish_if_written(self: &Arc<Self>, trigger: Trigger) {
+        let mut own = lock(&self.own);
+        // SAFETY: the fence is a live COM object.
+        if own.written.as_ref().is_none_or(|(reader, tick)| unsafe { reader.GetCompletedValue() } >= *tick) {
+            self.publish_locked(&mut own, trigger);
+        }
     }
 
     fn publish_locked(self: &Arc<Self>, own: &mut Own, trigger: Trigger) {
@@ -647,6 +842,10 @@ impl Texture {
     /// `tick`, waits for that, and stores it: through the guard when the
     /// pages are closed. The caller holds `own`.
     fn read_back(self: &Arc<Self>, reader: &ID3D12Fence, tick: u64, guarded: bool) -> Result<u64> {
+        // SAFETY: the fence is a live COM object.
+        if unsafe { reader.GetCompletedValue() } < tick {
+            return Err(windows::core::HRESULT::from_win32(windows::Win32::Foundation::ERROR_TIMEOUT.0).into());
+        }
         let images = self.images.upgrade().ok_or(E_FAIL)?;
         let mut device = None;
         // SAFETY: the image is live, and so is its device.
@@ -668,19 +867,11 @@ impl Texture {
             }
             (readback, owner.fence.clone(), owner.next)
         };
-        // The batch was not behind a label wait when it was submitted, so the
-        // GPU gets to it without the title's help. Should the title hold its
-        // queue some other way, this thread may be the one that lets it go:
-        // give up rather than hang it.
-        let begin = std::time::Instant::now();
-        while unsafe { fence.GetCompletedValue() } < value {
-            if begin.elapsed() > PATIENCE {
-                count(Tally::TimedOut, 1);
-                // The GPU still owns the recording.
-                std::mem::forget(readback);
-                return Err(windows::core::HRESULT::from_win32(windows::Win32::Foundation::ERROR_TIMEOUT.0).into());
-            }
-            wait(&fence, value);
+        // The batch is done, so this is only as long as the copy takes.
+        if !wait_for(&fence, value) {
+            // The GPU still owns the recording.
+            std::mem::forget(readback);
+            return Err(windows::core::HRESULT::from_win32(windows::Win32::Foundation::ERROR_TIMEOUT.0).into());
         }
         // A lost device completes every fence, with nothing copied.
         if unsafe { fence.GetCompletedValue() } == u64::MAX {
@@ -705,6 +896,12 @@ impl Texture {
 }
 
 impl Own {
+    /// Whether the guard lost a page.
+    fn lost(&self) -> bool {
+        // SAFETY: the cell lives while the guard does.
+        self.cell.as_ref().is_some_and(|cell| unsafe { &*cell.0 }.load(Ordering::Acquire) & LOST != 0)
+    }
+
     /// The fence value of the write a look waits for.
     #[cfg(test)]
     pub(super) fn waits_for(&self) -> Option<u64> {

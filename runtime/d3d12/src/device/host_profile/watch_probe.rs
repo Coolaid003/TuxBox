@@ -26,7 +26,7 @@ use windows::core::{Interface, Result};
 const BYTES: usize = 65536;
 const MEM_WRITE_WATCH: VIRTUAL_ALLOCATION_TYPE = VIRTUAL_ALLOCATION_TYPE(0x0020_0000);
 /// A driver that never finishes a 16-byte copy must not hang the title.
-const WAIT_MILLISECONDS: u32 = 5000;
+pub(super) const WAIT_MILLISECONDS: u32 = 5000;
 
 /// True only when the probe ran to its end and the import stayed quiet.
 pub(super) fn run(device: &ID3D12Device) -> bool {
@@ -66,12 +66,29 @@ fn buffer() -> D3D12_RESOURCE_DESC {
     }
 }
 
-fn committed(device: &ID3D12Device, kind: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATES) -> Result<ID3D12Resource> {
+pub(super) fn committed(device: &ID3D12Device, kind: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATES) -> Result<ID3D12Resource> {
     let properties = D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() };
     let mut resource: Option<ID3D12Resource> = None;
     // SAFETY: a plain 16-byte buffer.
     unsafe { device.CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &buffer(), state, None, &mut resource)? };
     resource.ok_or_else(|| windows::Win32::Foundation::E_POINTER.into())
+}
+
+/// An unnamed manual-reset event.
+pub(super) struct Event(pub(super) HANDLE);
+
+impl Event {
+    pub(super) fn new() -> Result<Self> {
+        // SAFETY: an unnamed manual-reset event.
+        Ok(Self(unsafe { CreateEventW(None, true, false, None)? }))
+    }
+}
+
+impl Drop for Event {
+    fn drop(&mut self) {
+        // SAFETY: this holds the only copy of the handle.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
 }
 
 fn probe(device: &ID3D12Device, memory: *mut c_void, abandoned: &mut bool) -> Result<bool> {
@@ -95,15 +112,7 @@ fn probe(device: &ID3D12Device, memory: *mut c_void, abandoned: &mut bool) -> Re
         let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
         (queue, allocator, list, fence)
     };
-    struct Event(HANDLE);
-    impl Drop for Event {
-        fn drop(&mut self) {
-            // SAFETY: this holds the only copy of the handle.
-            let _ = unsafe { CloseHandle(self.0) };
-        }
-    }
-    // SAFETY: an unnamed manual-reset event.
-    let event = Event(unsafe { CreateEventW(None, true, false, None)? });
+    let event = Event::new()?;
     // SAFETY: both buffers hold 16 bytes, and neither is in the import.
     let commands = unsafe {
         fence.SetEventOnCompletion(1, event.0)?;

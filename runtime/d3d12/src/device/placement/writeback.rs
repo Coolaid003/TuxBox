@@ -248,6 +248,7 @@ fn publish_texture(texture: &Arc<Texture>, offsets: &[u64], data: &[u8], guarded
         if let Some(region) = &region
             && region.0 - address >= size
             && !mapped_region(&region.1)
+            && !super::super::heap::backing::closed_beside(address as u64, size)
         {
             state.previous[level] = None;
             if stats {
@@ -379,7 +380,7 @@ pub(super) fn snapshot(address: u64, size: usize, output: &mut Vec<u8>) -> Resul
     output.clear();
     output.try_reserve_exact(size).map_err(|_| E_OUTOFMEMORY)?;
     output.resize(size, 0);
-    if !super::super::heap::backing::read_guest_bytes(address, output) {
+    if super::super::heap::backing::read_texture(address, output).is_err() {
         output.clear();
         return Ok(false);
     }
@@ -466,7 +467,7 @@ fn write_mapped(
     region: &mut Region,
 ) -> Result<()> {
     if let Some(addr) = base.checked_add(range.start)
-        && let Some(result) = super::super::heap::backing::try_write_xmem_bytes(addr as u64, &bytes[range.start..range.end])
+        && let Some(result) = super::super::heap::backing::try_write_texture(addr as u64, &bytes[range.start..range.end])
     {
         return result;
     }

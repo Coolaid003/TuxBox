@@ -52,6 +52,12 @@ unsafe extern "system" fn fake_pages(cookie: u64) -> u64 {
     CLOSED.lock().unwrap().iter().filter(|guard| guard.0 == cookie).count() as u64
 }
 
+static HELD_ALLOWED: AtomicU32 = AtomicU32::new(u32::MAX);
+
+unsafe extern "system" fn fake_guard_held(allow: i32) {
+    HELD_ALLOWED.store(allow as u32, Ordering::Release);
+}
+
 /// A `Setup` whose textures XMem can close.
 struct Guarded(Setup);
 
@@ -61,7 +67,7 @@ impl Guarded {
         CLOSED.lock().unwrap().clear();
         REFUSE.store(0, Ordering::Release);
         STORED.store(0, Ordering::Release);
-        ownership::TEST_EXPORTS.set(Some(Exports { guard: fake_guard, store: fake_store, open: fake_open, pages: fake_pages }));
+        ownership::TEST_EXPORTS.set(Some(Exports { guard: fake_guard, store: fake_store, open: fake_open, pages: fake_pages, guard_held: fake_guard_held }));
         Some(Self(setup))
     }
 
@@ -184,4 +190,47 @@ fn a_copy_back_is_dropped_for_a_texture_that_is_still_owned() {
     assert_eq!(waits_for(&texture), Some(9));
     assert_eq!(count(Owned::Kept), kept + 2);
     assert!(texture.settle());
+}
+
+#[test]
+fn a_texture_with_neighbours_on_its_pages_can_be_owned_and_one_with_aliases_cannot() {
+    use ownership::{Relation, relation};
+    let texture = 0x1_0010_0000u64..0x1_0010_a000;
+    let of = |others: &[std::ops::Range<u64>]| relation(&texture, others.iter().cloned());
+    assert_eq!(of(&[]), Relation::Alone);
+    assert_eq!(of(&[0x1_0011_0000..0x1_0012_0000, 0x1_000f_0000..0x1_0010_0000]), Relation::Alone);
+    assert_eq!(of(&[0x1_0010_a000..0x1_0010_b000]), Relation::Beside);
+    assert_eq!(of(&[0x1_0010_f000..0x1_0020_0000]), Relation::Beside);
+    assert_eq!(of(&[0x1_0010_a000..0x1_0010_b000, 0x1_0010_9fff..0x1_0010_a000]), Relation::Aliased);
+    assert_eq!(of(&[0x1_000f_0000..0x1_0020_0000]), Relation::Aliased);
+}
+
+#[test]
+fn a_look_waits_for_the_last_write_without_holding_the_texture() {
+    let Some(mut guarded) = Guarded::new(&desc(256, DXGI_FORMAT_R8G8B8A8_UNORM, 0x105, 1), 1) else { return };
+    let Setup { device, images, transfer, textures, .. } = &mut guarded.0;
+    transfer.back(device, images, textures).unwrap();
+    guarded.0.refresh();
+    let texture = guarded.0.textures[0].clone();
+    let running = guarded.reached(0);
+    assert!(texture.own(&guarded.0.images));
+    texture.written(&running, 1);
+    let look = std::thread::spawn({
+        let texture = texture.clone();
+        move || {
+            ownership::TEST_EXPORTS.set(Some(Exports {
+                guard: fake_guard, store: fake_store, open: fake_open, pages: fake_pages, guard_held: fake_guard_held,
+            }));
+            texture.publish(Trigger::Fault);
+        }
+    });
+    // The batch waits for a publication worker, which needs the texture.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let begin = std::time::Instant::now();
+    assert!(matches!(lock(&texture.own).eager_route(&guarded.reached(1), 1), Route::Keep));
+    assert!(begin.elapsed() < std::time::Duration::from_secs(1), "the worker waited for the look");
+    assert!(!texture.own(&guarded.0.images), "a batch meanwhile does not move the write the look waits for");
+    unsafe { running.Signal(1) }.unwrap();
+    look.join().unwrap();
+    assert_eq!(guarded.closed(), 0);
 }

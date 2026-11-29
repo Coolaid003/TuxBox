@@ -51,13 +51,13 @@ const COMMITTED: GUID = GUID::from_u128(0x071c1ab8_fb96_4e54_b08a_a8ad2ddf7cfa);
 
 struct BackingGuard {
     _shadow: Option<Arc<shadow::ShadowPages>>,
-    _backing: Option<backing::Hold>,
+    _backing: Option<Arc<backing::Hold>>,
 }
 
 impl BackingGuard {
     fn new(
         shadow: Option<Arc<shadow::ShadowPages>>,
-        backing: Option<backing::Hold>,
+        backing: Option<Arc<backing::Hold>>,
     ) -> Option<Arc<Self>> {
         if shadow.is_none() && backing.is_none() {
             return None;

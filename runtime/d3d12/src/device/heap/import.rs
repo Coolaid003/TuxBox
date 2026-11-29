@@ -33,6 +33,9 @@ pub(in super::super) struct ImportedHeap {
     pub(super) _pin: ImportPin,
     // The host memory the heap was imported from (or mirrors).
     memory: u64,
+    // The hold on that memory, to name the bytes of it buffers cover. `None`
+    // leaves the hold counting as all of its pages.
+    hold: Option<super::backing::HoldName>,
 }
 
 impl ImportedHeap {
@@ -41,10 +44,11 @@ impl ImportedHeap {
         pin: ImportPin,
         backing: super::backing::Backing,
     ) -> windows::core::Result<Self> {
+        let hold = backing.name();
         if let Some(guard) = BackingGuard::new(None, backing.hold) {
             attach_heap_guard(&native, &guard)?;
         }
-        Ok(Self { native, piece_heaps: Vec::new(), _pin: pin, memory: backing.address })
+        Ok(Self { native, piece_heaps: Vec::new(), _pin: pin, memory: backing.address, hold })
     }
 
     pub(super) fn shadowed(
@@ -56,7 +60,7 @@ impl ImportedHeap {
         if let Some(guard) = BackingGuard::new(Some(shadow), backing.hold) {
             attach_heap_guard(&native, &guard)?;
         }
-        Ok(Self { native, piece_heaps: Vec::new(), _pin: pin, memory: backing.address })
+        Ok(Self { native, piece_heaps: Vec::new(), _pin: pin, memory: backing.address, hold: None })
     }
 
     pub(super) fn scattered(
@@ -69,6 +73,16 @@ impl ImportedHeap {
             piece_heaps,
             _pin: pin,
             memory: 0,
+            hold: None,
+        }
+    }
+
+    /// Names `bytes` bytes from `offset` as ones a buffer on this heap covers.
+    fn covers(&self, offset: u64, bytes: u64) {
+        if let Some(hold) = self.hold
+            && super::super::placement::ownership::enabled()
+        {
+            hold.covers(offset, bytes);
         }
     }
 
@@ -98,7 +112,7 @@ pub(super) fn import_scattered_buffer(
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
     // Declare `guard` before `piece_heaps`, `heaps`, and `resource` so error drops
     // release `resource`, then `heaps`/`piece_heaps`, and local `guard` last.
-    let guard = BackingGuard::new(None, Some(hold)).expect("hold present");
+    let guard = BackingGuard::new(None, Some(Arc::new(hold))).expect("hold present");
     let granularity = u64::from(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);
     if offset != 0
         || runs.len() < 2
@@ -174,6 +188,7 @@ pub(in super::super) fn import_buffer_with_heap(
     // this host's imports leave the write watch alone. Say so before the
     // import takes its hold.
     super::super::placement::held_pages_watchable(|| super::super::host_profile::quiet_imports(device));
+    super::super::placement::ownership::held_pages_closable(|| super::super::host_profile::closable_imports(device));
     let import = import_buffer(device, address, desc, state, source)?;
     // The GPU can write this memory with no CPU store for a write watch to
     // see, so a placed texture over these bytes goes by the provider's
@@ -250,6 +265,9 @@ fn import_buffer(
     // A host whose GPU cannot read the guest's section views gets a mirrored copy.
     let mirror = super::super::host_profile::needs_mirror(super::super::host_profile::section_import(device))
         && super::shadow::contains_mapped_pages(memory, size);
+    // A cached import is used under its first hold. This one stays until that
+    // one covers the new buffer, so the GPU never reads pages nothing holds.
+    let new_hold = backing.hold.clone();
     // A guest can place thousands of tiny resources in one multi-GiB XMem
     // reservation. Pin only the pages needed by this resource on the adapter.
     let heap = if let Ok(sized) = device.native.cast::<ID3D12Device13>() {
@@ -274,6 +292,8 @@ fn import_buffer(
     let mut resource = None;
     unsafe { device.native.CreatePlacedResource(&heap.native, offset, &host_desc, state, None, &mut resource)? };
     let resource: ID3D12Resource = resource.ok_or(E_POINTER)?;
+    heap.covers(offset, host_desc.Width);
+    drop(new_hold);
     // Placed resources borrow their heap. Keep the imported CPU allocation's
     // heap alive through the final native resource reference (including views).
     attach_import(&resource, &heap)?;
@@ -398,6 +418,7 @@ impl ImportedHeap {
             || start.checked_add(info.SizeInBytes).is_none_or(|end| end > unsafe { self.native.GetDesc() }.SizeInBytes) {
             return Err(E_INVALIDARG.into());
         }
+        self.covers(start, desc.Width);
         let mut alias = None;
         unsafe { device.CreatePlacedResource(&self.native, start, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut alias)? };
         let alias = alias.ok_or(E_POINTER)?;

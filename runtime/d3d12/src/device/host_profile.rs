@@ -6,6 +6,7 @@
 //! exercise a path meant for another, for example `wave=32` or
 //! `wave=32-64;section-import=substituted;mesh=none`, or `cpu-view-heap=262144`
 //! to refuse larger CPU-only view heaps as a driver may.
+mod closed_probe;
 mod section_probe;
 mod watch_probe;
 
@@ -120,6 +121,7 @@ pub(crate) struct Probes {
     mesh: OnceLock<bool>,
     rays: OnceLock<bool>,
     quiet_imports: OnceLock<bool>,
+    closable_imports: OnceLock<bool>,
     reported: OnceLock<()>,
 }
 
@@ -203,6 +205,20 @@ pub(super) fn quiet_imports(device: &Device) -> bool {
             if quiet { "leave" } else { "disturb" }
         ));
         quiet
+    })
+}
+
+/// Whether the GPU goes on using an import of game memory whose pages are
+/// closed to the CPU. Only asked of a host whose submissions leave imports
+/// alone: on another, the question itself would fail a submission.
+pub(super) fn closable_imports(device: &Device) -> bool {
+    *device.state.host.closable_imports.get_or_init(|| {
+        let closable = quiet_imports(device) && closed_probe::run(&device.native);
+        crate::diagnostics::log(&format!(
+            "host imports {} game memory closed to the CPU",
+            if closable { "outlive" } else { "are not tried on" }
+        ));
+        closable
     })
 }
 

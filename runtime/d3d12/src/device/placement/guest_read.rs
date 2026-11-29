@@ -33,7 +33,24 @@ pub(super) struct Scratch {
 /// faulted.
 fn digest_runs(runs: &GuestRuns, address: u64, bytes: usize) -> Option<Digest> {
     let mut hasher = Hasher::new();
+    let mut page = Vec::new();
     let visited = runs.visit(address, bytes, |host, _, len| {
+        if runs.closed() {
+            // Some pages are only reached through XMem. Copy a page at a time.
+            let mut at = 0;
+            while at < len {
+                let here = host + at as u64;
+                let piece = (65536 - (here & 0xffff) as usize).min(len - at);
+                page.resize(65536, 0);
+                // SAFETY: as below.
+                runs.read_pieces(here, &mut page[..piece], |host, data| {
+                    unsafe { guarded_copy::read(data, host as *const u8) }.then_some(()).ok_or(())
+                })?;
+                hasher.update(&page[..piece]);
+                at += piece;
+            }
+            return Ok(());
+        }
         // SAFETY: the run stays mapped while `runs` holds it, and the caller
         // checked that the handler is installed; a fault on a page the title
         // protected is reported, not raised.
@@ -47,8 +64,10 @@ fn digest_runs(runs: &GuestRuns, address: u64, bytes: usize) -> Option<Digest> {
 fn copy_runs(runs: &GuestRuns, address: u64, output: &mut [u8]) -> bool {
     let bytes = output.len();
     let copied = runs.visit(address, bytes, |host, offset, len| {
-        // SAFETY: as in `digest_runs`; `output` is ours.
-        unsafe { guarded_copy::read(&mut output[offset..offset + len], host as *const u8) }.then_some(()).ok_or(())
+        runs.read_pieces(host, &mut output[offset..offset + len], |host, data| {
+            // SAFETY: as in `digest_runs`; `output` is ours.
+            unsafe { guarded_copy::read(data, host as *const u8) }.then_some(()).ok_or(())
+        })
     });
     matches!(copied, Some(Ok(())))
 }
@@ -226,7 +245,7 @@ impl Texture {
             copy.resize(size, 0);
         }
         let bytes = &mut copy[..size];
-        match backing::read_guest(self.address + mip.source.start, bytes) {
+        match backing::read_texture(self.address + mip.source.start, bytes) {
             Ok(()) => Ok(Some(&*bytes)),
             Err(unread) => {
                 if tally.is_on() {
@@ -257,7 +276,7 @@ impl Texture {
         let span = self.mip_span();
         let resolved = match span {
             Some(span) if !contents.faulted && guarded_copy::available() => {
-                Some(backing::guest_runs_mapped(self.address + span.start, (span.end - span.start) as usize))
+                Some(backing::texture_runs(self.address + span.start, (span.end - span.start) as usize))
             }
             _ => None,
         };

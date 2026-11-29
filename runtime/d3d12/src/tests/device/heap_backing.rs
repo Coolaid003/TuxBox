@@ -851,3 +851,147 @@ fn write_watch_import_probe() {
         unsafe { VirtualFree(base, 0, MEM_RELEASE).unwrap() };
     }
 }
+
+/// Ownership of textures switched on for the calling thread, with exports that
+/// own nothing.
+struct Ownership;
+
+impl Ownership {
+    fn install() -> Self {
+        use super::super::super::placement::ownership;
+        unsafe extern "system" fn guard(_: u64, _: u64, _: u64, _: *mut *const std::sync::atomic::AtomicU32) -> u32 { 3 }
+        unsafe extern "system" fn store(_: u64, _: u64, _: *mut u8, _: usize, _: *const [u64; 2], _: usize) -> i32 { 0 }
+        unsafe extern "system" fn open(_: u64) {}
+        unsafe extern "system" fn pages(_: u64) -> u64 { 0 }
+        unsafe extern "system" fn guard_held(_: i32) {}
+        ownership::TEST_EXPORTS.set(Some(ownership::Exports { guard, store, open, pages, guard_held }));
+        Self
+    }
+}
+
+impl Drop for Ownership {
+    fn drop(&mut self) {
+        super::super::super::placement::ownership::TEST_EXPORTS.set(None);
+    }
+}
+
+/// Pieces copied through a page that is closed.
+static CLOSED_COPIES: AtomicU64 = AtomicU64::new(0);
+/// What the fake beside was asked for.
+static ASKED: Mutex<Option<(u64, u64)>> = Mutex::new(None);
+
+unsafe extern "system" fn fake_beside(address: u64, bytes: u64, runs: *mut BackingRun, count: *mut u32, hold: *mut u64) -> i32 {
+    *ASKED.lock().unwrap() = Some((address, bytes));
+    let start = address & !0xffff;
+    let end = (address + bytes).next_multiple_of(PAGE);
+    if unsafe { fake_acquire_runs(start, end - start, runs, count, hold) } != 0 { 2 } else { 0 }
+}
+
+unsafe extern "system" fn fake_copy_closed(host: u64, data: *mut u8, len: usize, write: i32) -> i32 {
+    use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, PAGE_PROTECTION_FLAGS, VirtualProtect, VirtualQuery};
+    let page = (host & !0xffff) as *const core::ffi::c_void;
+    assert!(len as u64 <= PAGE - (host & 0xffff), "a piece stays in one page");
+    let mut info = MEMORY_BASIC_INFORMATION::default();
+    assert_ne!(unsafe { VirtualQuery(Some(page), &mut info, size_of_val(&info)) }, 0);
+    if info.Protect != PAGE_NOACCESS {
+        return 0;
+    }
+    let mut old = PAGE_PROTECTION_FLAGS::default();
+    unsafe {
+        VirtualProtect(page, PAGE as usize, PAGE_READWRITE, &mut old).unwrap();
+        if write != 0 {
+            core::ptr::copy_nonoverlapping(data, host as *mut u8, len);
+        } else {
+            core::ptr::copy_nonoverlapping(host as *const u8, data, len);
+        }
+        VirtualProtect(page, PAGE as usize, PAGE_NOACCESS, &mut old).unwrap();
+    }
+    CLOSED_COPIES.fetch_add(1, Ordering::AcqRel);
+    1
+}
+
+#[test]
+fn a_texture_beside_an_owned_one_is_read_and_written_around_its_closed_page() {
+    use windows::Win32::System::Memory::{PAGE_PROTECTION_FLAGS, VirtualProtect};
+    let memory = unsafe { VirtualAlloc(None, 3 * PAGE as usize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as u64;
+    assert_ne!(memory, 0);
+    unsafe { core::ptr::write_bytes(memory as *mut u8, 0x21, 3 * PAGE as usize) };
+    let mut old = PAGE_PROTECTION_FLAGS::default();
+    // The first page also holds the end of a texture the GPU owns.
+    unsafe { VirtualProtect(memory as *const _, PAGE as usize, PAGE_NOACCESS, &mut old) }.unwrap();
+    let guest = 0x7_2000_0000u64;
+    let pieces = vec![BackingRun { address: memory, bytes: 2 * PAGE }, BackingRun { address: memory + 2 * PAGE, bytes: PAGE }];
+    let _xmem = FakeXmem::install_runs(&[(guest, pieces)]);
+    let exports = TEST_EXPORTS.get().unwrap();
+    let mut bytes = vec![0u8; PAGE as usize + 0x2000];
+    let at = guest + 0xf000;
+    *ASKED.lock().unwrap() = None;
+    // With no texture owned anywhere the pages are the title's to close.
+    TEST_EXPORTS.set(Some(exports.with_beside(fake_beside, fake_copy_closed)));
+    assert!(read_texture(at, &mut bytes).is_err());
+    assert_eq!(*ASKED.lock().unwrap(), None);
+
+    let _ownership = Ownership::install();
+    CLOSED_COPIES.store(0, Ordering::Release);
+    read_texture(at, &mut bytes).unwrap();
+    assert!(bytes.iter().all(|&byte| byte == 0x21));
+    assert_eq!(*ASKED.lock().unwrap(), Some((at, bytes.len() as u64)), "XMem is asked about the texture's own bytes");
+    assert_eq!(CLOSED_COPIES.load(Ordering::Acquire), 1, "and only the closed page goes through it");
+    assert!(closed_beside(at, bytes.len()));
+    let written: Vec<u8> = (0..bytes.len()).map(|index| (index * 31) as u8).collect();
+    try_write_texture(at, &written).unwrap().unwrap();
+    assert_eq!(CLOSED_COPIES.load(Ordering::Acquire), 2);
+    read_texture(at, &mut bytes).unwrap();
+    assert_eq!(bytes, written);
+    unsafe { VirtualProtect(memory as *const _, PAGE as usize, PAGE_READWRITE, &mut old) }.unwrap();
+    let whole = unsafe { core::slice::from_raw_parts(memory as *const u8, 3 * PAGE as usize) };
+    assert_eq!(&whole[0xf000..0xf000 + written.len()], &written[..]);
+    assert!(whole[..0xf000].iter().chain(&whole[0xf000 + written.len()..]).all(|&byte| byte == 0x21));
+    // A page that opened since needs no help.
+    read_texture(at, &mut bytes).unwrap();
+    assert_eq!(CLOSED_COPIES.load(Ordering::Acquire), 3);
+    assert_eq!(bytes, written);
+    assert_eq!(ACQUIRED.load(Ordering::Acquire), RELEASED.load(Ordering::Acquire), "every hold is released");
+    let _ = unsafe { VirtualFree(memory as *mut _, 0, MEM_RELEASE) };
+}
+
+#[test]
+fn a_texture_beside_an_owned_one_keeps_its_unmapped_pages_unwritten() {
+    let memory = unsafe { VirtualAlloc(None, PAGE as usize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as u64;
+    let guest = 0x7_3000_0000u64;
+    let pieces = vec![BackingRun { address: 0, bytes: PAGE }, BackingRun { address: memory, bytes: PAGE }];
+    let _xmem = FakeXmem::install_runs(&[(guest, pieces)]);
+    let exports = TEST_EXPORTS.get().unwrap();
+    TEST_EXPORTS.set(Some(exports.with_beside(fake_beside, fake_copy_closed)));
+    let _ownership = Ownership::install();
+    let mut bytes = vec![0x77u8; 2 * PAGE as usize];
+    assert_eq!(read_texture(guest, &mut bytes.clone()), Err(Unread::Xmem(HRESULT::from_win32(ERROR_INVALID_ADDRESS.0))));
+    bytes[PAGE as usize..].fill(0x78);
+    try_write_texture(guest, &bytes).unwrap().unwrap();
+    assert!(unsafe { core::slice::from_raw_parts(memory as *const u8, PAGE as usize) }.iter().all(|&byte| byte == 0x78));
+    let _ = unsafe { VirtualFree(memory as *mut _, 0, MEM_RELEASE) };
+}
+
+#[test]
+fn an_imports_hold_is_named_with_the_bytes_its_buffers_cover() {
+    static NOTED: Mutex<Vec<(u64, u64, u64)>> = Mutex::new(Vec::new());
+    unsafe extern "system" fn note(hold: u64, offset: u64, bytes: u64) {
+        NOTED.lock().unwrap().push((hold, offset, bytes));
+    }
+    let _xmem = FakeXmem::install(&[(0x7_4000_0000, 0x9_0000_0000)]);
+    TEST_EXPORTS.set(Some(TEST_EXPORTS.get().unwrap().with_note_import(note)));
+    let first = acquire(0x7_4000_0000, PAGE).unwrap();
+    let name = first.name().unwrap();
+    name.covers(0x40, 0x100);
+    // A cached import goes on under its first hold, which covers the new
+    // buffer before the new hold is released.
+    let second = acquire(0x7_4000_0000, PAGE).unwrap();
+    let kept = second.hold.clone();
+    drop(second);
+    assert_eq!(RELEASED.load(Ordering::Acquire), 0);
+    name.covers(0x200, 0x10);
+    drop(kept);
+    assert_eq!(RELEASED.load(Ordering::Acquire), 1);
+    assert_eq!(*NOTED.lock().unwrap(), [(1, 0x40, 0x100), (1, 0x200, 0x10)]);
+    drop(first);
+}

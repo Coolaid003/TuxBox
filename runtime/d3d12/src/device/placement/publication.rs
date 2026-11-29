@@ -67,6 +67,7 @@ impl QueueAccess {
         std::thread::Builder::new()
             .name("TuxBox texture readback".into())
             .spawn(move || {
+                super::ownership::on_worker();
                 let remember = |result: Result<()>| {
                     if let Err(cause) = result {
                         for slot in [&error, &failed] {

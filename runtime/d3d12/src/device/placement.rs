@@ -183,9 +183,9 @@ pub(crate) struct Texture {
     owned: AtomicBool,
     /// The title looks at the memory too often for the texture to be owned.
     struck: AtomicBool,
-    /// Whether no other placed texture shares a page with this one, with the
-    /// generation of `Images` it was worked out for.
-    alone: AtomicU64,
+    /// How other placed textures lie to this one (`ownership::Relation`), with
+    /// the generation of `Images` it was worked out for.
+    relation: AtomicU64,
     /// Names the texture to XMem's guard.
     cookie: u64,
 }
@@ -421,7 +421,7 @@ impl Texture {
             own: Default::default(),
             owned: AtomicBool::new(false),
             struck: AtomicBool::new(false),
-            alone: AtomicU64::new(0),
+            relation: AtomicU64::new(0),
             cookie: ownership::cookie(),
         }))
     }
