@@ -1,6 +1,6 @@
 """Check the runtime's console ABI facts against a locally supplied SDK.
 
-Set ``XGDK_ROOT`` to a directory holding the console headers (and, optionally,
+Set ``TUXBOX_CONSOLE_ROOT`` to a directory holding the console headers (and, optionally,
 the import archive a title links): the checks skip without it. With it, the
 header declarations the runtime models are compiled with clang-cl, so sizes,
 field offsets, prototypes and error codes are measured rather than assumed, and
@@ -88,7 +88,7 @@ static_assert(std::is_same_v<decltype(&XGameSaveFilesGetRemainingQuota),
 
 
 def reference_root():
-    value = os.environ.get("XGDK_ROOT")
+    value = os.environ.get("TUXBOX_CONSOLE_ROOT")
     return Path(value).expanduser() if value else None
 
 
@@ -134,7 +134,7 @@ class ReferenceAbiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.root = reference_root()
         if cls.root is None:
-            raise unittest.SkipTest("set XGDK_ROOT to a local console reference")
+            raise unittest.SkipTest("set TUXBOX_CONSOLE_ROOT to a local console reference")
 
     def test_headers_match_the_layouts_prototypes_and_error_code_the_runtime_models(self):
         header = find(self.root, "XPackage.h")
