@@ -43,16 +43,22 @@ fn bindless_compute_roots_have_no_tables_and_index_the_heap() {
 
 #[test]
 fn tabled_compute_roots_that_index_the_heap_take_the_index_map() {
-    assert!(heap_indexed_tabled_root(&root(0x400, &[TABLE]), false));
-    assert!(heap_indexed_tabled_root(&root(0x400, &[TABLE, TABLE, CONSTANTS]), false));
-    assert!(!heap_indexed_tabled_root(&root(0, &[TABLE]), false));
+    assert!(heap_indexed_tabled_root(&root(0x400, &[TABLE]), Extras::default()));
+    assert!(heap_indexed_tabled_root(&root(0x400, &[TABLE, TABLE, CONSTANTS]), Extras::default()));
+    assert!(!heap_indexed_tabled_root(&root(0, &[TABLE]), Extras::default()));
     // 15 constant parameters of four and two tables leave exactly the map's
     // two DWORDs; a third table leaves one.
     let full = |extra: &[u32]| root(0x400, &[&[CONSTANTS; 15][..], extra].concat());
-    assert!(heap_indexed_tabled_root(&full(&[TABLE, TABLE]), false));
-    assert!(!heap_indexed_tabled_root(&full(&[TABLE, TABLE, TABLE]), false));
+    assert!(heap_indexed_tabled_root(&full(&[TABLE, TABLE]), Extras::default()));
+    assert!(!heap_indexed_tabled_root(&full(&[TABLE, TABLE, TABLE]), Extras::default()));
     // Appending both the index map (2 DWORDs) and the stride table (2 DWORDs)
     // requires 4 free DWORDs (budget <= 60).
-    assert!(heap_indexed_tabled_root(&full(&[]), true));
-    assert!(!heap_indexed_tabled_root(&full(&[TABLE]), true));
+    let strides = Extras { strides: true, heap_writes: false };
+    assert!(heap_indexed_tabled_root(&full(&[]), strides));
+    assert!(!heap_indexed_tabled_root(&full(&[TABLE]), strides));
+    // The heap write bitmap is appended only where it fits: asking for it
+    // never keeps a root from the index map.
+    let bitmap = Extras { strides: false, heap_writes: true };
+    assert!(heap_indexed_tabled_root(&full(&[TABLE, TABLE]), bitmap));
+    assert!(heap_indexed_tabled_root(&full(&[]), Extras { strides: true, heap_writes: true }));
 }

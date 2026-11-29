@@ -317,6 +317,7 @@ impl Bindings {
         leases: &mut crate::device::descriptor_paging::DescriptorLeases,
         heap: Option<&super::descriptors::ResourceHeap>, reads: &mut Vec<std::ops::Range<usize>>,
         heap_reads: &mut Vec<std::ops::Range<usize>>,
+        heap_writes: &mut Option<super::heap_writes::HeapWrites>,
         resources: &crate::device::MediaResources,
         scene: Option<(&SceneRoot, &[u64], Option<[u64; 2]>)>, dispatch: impl FnOnce(),
     ) -> Result<()> {
@@ -343,7 +344,13 @@ impl Bindings {
         // through a known table descriptor. Then the rest of the heap is only
         // read, and only the textures at those descriptors need publishing.
         let written = self.written_views(table, heap, bases);
-        let whole_heap = if written.is_some() { &mut *heap_reads } else { &mut *reads };
+        // A translation with the heap write bitmap names the slots it stored
+        // through: the heap is read, and only those textures are published.
+        let bitmap = match table.heap_writes {
+            Some(slot) => Some((slot, super::heap_writes::HeapWrites::bind(heap_writes, list, heap, arena, resources)?)),
+            None => None,
+        };
+        let whole_heap = if written.is_some() || bitmap.is_some() { &mut *heap_reads } else { &mut *reads };
         let index_map = if let Some(binding) = table.index_map {
             // Global indices originate in shader data. Any resident SRV can
             // sample placed textures and needs the usual pre-submit upload.
@@ -383,6 +390,9 @@ impl Bindings {
                         slot += 1;
                     }
                 }
+                if let Some((slot, address)) = bitmap {
+                    list.SetComputeRootUnorderedAccessView(slot, address);
+                }
                 if let Some((slot, address)) = strides {
                     list.SetComputeRootShaderResourceView(slot, address);
                     static IDENTITY: std::sync::Once = std::sync::Once::new();
@@ -416,6 +426,9 @@ impl Bindings {
                         let base = bases.get(host as usize).copied().flatten().unwrap_or(bound.native);
                         list.SetGraphicsRootDescriptorTable(host, base);
                     }
+                }
+                if let Some((slot, address)) = bitmap {
+                    list.SetGraphicsRootUnorderedAccessView(slot, address);
                 }
                 if let Some((slot, address)) = strides {
                     list.SetGraphicsRootShaderResourceView(slot, address);

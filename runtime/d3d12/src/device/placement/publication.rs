@@ -1,5 +1,6 @@
 //! Publish finished GPU copies on a per-queue thread. A native queue wait
 //! places that CPU publication before the title's next fence signal.
+use super::heap_writes::{Deferred, Pool};
 use super::writeback::Readback;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
@@ -7,8 +8,11 @@ use windows::Win32::Foundation::{E_FAIL, E_OUTOFMEMORY, HANDLE, S_OK};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Result;
 
+/// One batch's publication: the textures it read back itself, and those its
+/// heap write bitmaps name, published before one signal of `published`.
 struct Job {
-    readback: Readback,
+    readback: Option<Readback>,
+    deferred: Option<Deferred>,
     ready: ID3D12Fence,
     tick: u64,
     /// A copy to compare and not to publish (`narrowed`).
@@ -18,23 +22,31 @@ struct Job {
 pub(super) struct Worker {
     pub(super) published: ID3D12Fence,
     pub(super) spares: Arc<super::writeback::Spares>,
+    /// Bitmap readbacks whose copies have completed.
+    pub(super) bitmaps: Pool,
     sender: mpsc::Sender<Job>,
 }
 
 impl Worker {
-    pub(super) fn enqueue(&self, readback: Readback, ready: &ID3D12Fence, tick: u64) -> Result<()> {
-        self.send(readback, ready, tick, None)
+    pub(super) fn enqueue(
+        &self, readback: Option<Readback>, deferred: Option<Deferred>, ready: &ID3D12Fence, tick: u64,
+    ) -> Result<()> {
+        self.send(readback, deferred, ready, tick, None)
     }
 
     /// Has a copy compared with what its textures `held`. The worker's fence
     /// reaches `tick` once more when it is done, which nothing waits for.
     pub(super) fn check(&self, readback: Readback, held: super::narrowed::Held, ready: &ID3D12Fence, tick: u64) -> Result<()> {
-        self.send(readback, ready, tick, Some(held))
+        self.send(Some(readback), None, ready, tick, Some(held))
     }
 
-    fn send(&self, readback: Readback, ready: &ID3D12Fence, tick: u64, check: Option<super::narrowed::Held>) -> Result<()> {
+    fn send(
+        &self, readback: Option<Readback>, deferred: Option<Deferred>, ready: &ID3D12Fence, tick: u64,
+        check: Option<super::narrowed::Held>,
+    ) -> Result<()> {
         let job = Job {
             readback,
+            deferred,
             ready: ready.clone(),
             tick,
             check,
@@ -77,6 +89,7 @@ impl QueueAccess {
         let error = self.error.clone();
         let failed = failed.clone();
         let (sender, jobs) = mpsc::channel::<Job>();
+        let native = device.clone();
         std::thread::Builder::new()
             .name("TuxBox texture readback".into())
             .spawn(move || {
@@ -96,6 +109,10 @@ impl QueueAccess {
                         ));
                     }
                 };
+                // The worker's copy queue and its readback parts, for the
+                // textures heap write bitmaps name (see `heap_writes`).
+                let mut copier = None;
+                let copy_spares = Arc::<super::writeback::Spares>::default();
                 for job in jobs {
                     if unsafe { job.ready.GetCompletedValue() } < job.tick
                         && unsafe { job.ready.SetEventOnCompletion(job.tick, HANDLE::default()) }
@@ -112,18 +129,29 @@ impl QueueAccess {
                             "fence signaled UINT64_MAX (device lost)",
                         );
                         remember(Err(E_FAIL.into()));
-                    } else if let Some(held) = &job.check {
-                        super::narrowed::complete(&job.readback, held);
-                        job.readback.recycle();
+                    } else if let Some(held) = job.check.as_ref() {
+                        if let Some(readback) = job.readback {
+                            super::narrowed::complete(&readback, held);
+                            readback.recycle();
+                        }
                     } else {
-                        let bytes = job.readback.bytes();
-                        let result = crate::submit_profile::publication(bytes, || job.readback.complete());
-                        job.readback.recycle();
-                        if result.is_ok() {
-                            static FIRST_PUBLICATION: std::sync::Once = std::sync::Once::new();
-                            crate::diagnostics::log_once(&FIRST_PUBLICATION, || {
-                                "completed GPU writeback for a guest-backed placed texture".into()
-                            });
+                        let mut result = Ok(());
+                        if let Some(readback) = job.readback {
+                            let bytes = readback.bytes();
+                            result = crate::submit_profile::publication(bytes, || readback.complete());
+                            readback.recycle();
+                            if result.is_ok() {
+                                static FIRST_PUBLICATION: std::sync::Once = std::sync::Once::new();
+                                crate::diagnostics::log_once(&FIRST_PUBLICATION, || {
+                                    "completed GPU writeback for a guest-backed placed texture".into()
+                                });
+                            }
+                        }
+                        if let Some(deferred) = job.deferred {
+                            let named = deferred.publish(&native, &mut copier, &copy_spares);
+                            if result.is_ok() {
+                                result = named;
+                            }
                         }
                         remember(result);
                     }
@@ -133,6 +161,6 @@ impl QueueAccess {
                 }
             })
             .map_err(|_| E_OUTOFMEMORY)?;
-        Ok(self.worker.get_or_init(|| Worker { published, spares: Arc::default(), sender }))
+        Ok(self.worker.get_or_init(|| Worker { published, spares: Arc::default(), bitmaps: Pool::default(), sender }))
     }
 }

@@ -4,6 +4,7 @@ mod budget;
 mod descriptors;
 mod digest;
 pub(crate) mod gpu_writes;
+mod heap_writes;
 mod guarded_copy;
 mod guarded_digest;
 mod guest_read;
@@ -57,6 +58,15 @@ pub(crate) fn supported_state(state: D3D12_RESOURCE_STATES, flags: D3D12_RESOURC
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// A committed buffer in default memory, in COMMON, charged to `category`.
+pub(crate) fn charged_buffer(
+    device: &ID3D12Device,
+    category: crate::device::charges::Category,
+    desc: &D3D12_RESOURCE_DESC,
+) -> Result<ID3D12Resource> {
+    committed(device, category, D3D12_HEAP_TYPE_DEFAULT, desc, D3D12_RESOURCE_STATE_COMMON, None)
 }
 
 fn committed(
@@ -739,6 +749,7 @@ pub(crate) unsafe fn submit(
     writes: &mut Vec<Arc<Texture>>,
     heaps: &[Range<usize>],
     read_heaps: &[Range<usize>],
+    bitmaps: &[crate::commands::heap_writes::Use],
     holds: Option<held::Waits>,
     tally: &mut Tally,
     execute: impl FnOnce() -> Result<()>,
@@ -764,6 +775,20 @@ pub(crate) unsafe fn submit(
         return execute();
     }
     unique(textures);
+    // The writable views of heaps whose draws record their image stores in a
+    // bitmap: each may be written. A texture this batch writes anyway is read
+    // back with the others.
+    let mut candidates = Vec::new();
+    if !bitmaps.is_empty() {
+        let ranges: Vec<Range<usize>> = bitmaps.iter().flat_map(|used| used.heaps.iter().map(|heap| heap.range.clone())).collect();
+        placements.views.writable(&ranges, &mut candidates);
+        let written: std::collections::HashSet<*const Texture> = writes.iter().map(Arc::as_ptr).collect();
+        candidates.retain(|(_, texture)| !written.contains(&Arc::as_ptr(texture)));
+    }
+    // What this batch may write, for the waits and records a write takes.
+    let mut may_write: Vec<Arc<Texture>> = writes.clone();
+    may_write.extend(candidates.iter().map(|(_, texture)| texture.clone()));
+    unique(&mut may_write);
     let considered = textures.iter().map(|t| t.size).sum();
     tally.add(begin, Step::Gather, textures.len() as u64, considered);
     // Distinct images over the same guest memory cannot be ordered inside one
@@ -842,7 +867,7 @@ pub(crate) unsafe fn submit(
     tally.add(begin, Step::Waits, 0, 0);
     let transfer = &mut submission.transfer;
     // Every image this batch reads, writes or copies gets its memory first.
-    for texture in writes.iter() {
+    for texture in may_write.iter() {
         texture.residency.need_whole();
     }
     transfer.back(&device.native, &placements.memory.images, textures)?;
@@ -854,30 +879,41 @@ pub(crate) unsafe fn submit(
         unsafe { queue.Wait(&transfer.fence, required)? };
         crate::commands::queue_trace::waited(queue, "wait for texture uploads", &transfer.fence, required);
     }
-    for (fence, value) in other_readers(writes, reader) {
+    for (fence, value) in other_readers(&may_write, reader) {
         waits_issued += 1;
         unsafe { queue.Wait(&fence, value)? };
         crate::commands::queue_trace::waited(queue, "wait for another queue's texture reads", &fence, value);
     }
     tally.add(begin, Step::Waits, waits_issued, 0);
     let tick = transfer.tick()?;
-    let publication = if writes.is_empty() {
+    let publication = if may_write.is_empty() {
         None
     } else {
         submission
             .writes
-            .try_reserve(writes.len())
+            .try_reserve(may_write.len())
             .map_err(|_| E_OUTOFMEMORY)?;
         let begin = tally.begin();
         let worker = access.worker(&device.native, &placements.memory.failed)?;
-        let readback =
-            writeback::Readback::record(&device.native, unsafe { queue.GetDesc() }.Type, writes, &worker.spares)?;
+        let kind = unsafe { queue.GetDesc() }.Type;
+        let readback = if writes.is_empty() {
+            None
+        } else {
+            Some(writeback::Readback::record(&device.native, kind, writes, &worker.spares)?)
+        };
+        let deferred = if candidates.is_empty() {
+            None
+        } else {
+            candidates.sort_unstable_by_key(|(handle, _)| *handle);
+            Some(heap_writes::Deferred::record(&device.native, kind, bitmaps, candidates, &worker.bitmaps)?)
+        };
         tally.add(begin, Step::Readback, writes.len() as u64, writes.iter().map(|t| t.size).sum());
-        Some((worker, readback))
+        Some((worker, readback, deferred))
     };
     let check = if narrowed::enabled() && holds.is_none() {
         let doubted = placements.views.doubted(heaps, read_heaps);
-        let (chosen, held) = narrowed::choose(doubted, writes, &submission.writes);
+        // Textures a heap write bitmap may name are published, not doubted.
+        let (chosen, held) = narrowed::choose(doubted, &may_write, &submission.writes);
         if chosen.is_empty() {
             None
         } else {
@@ -895,10 +931,15 @@ pub(crate) unsafe fn submit(
     if let Some((readback, ..)) = &check {
         unsafe { queue.ExecuteCommandLists(&[Some(readback.list.clone())]) };
     }
-    if let Some((_, readback)) = &publication {
+    if let Some((_, readback, deferred)) = &publication {
         // Separate ExecuteCommandLists calls allow simultaneous-access textures
         // to decay to COMMON between the guest batch and this copy.
-        unsafe { queue.ExecuteCommandLists(&[Some(readback.list.clone())]) };
+        if let Some(readback) = readback {
+            unsafe { queue.ExecuteCommandLists(&[Some(readback.list.clone())]) };
+        }
+        if let Some(deferred) = deferred {
+            unsafe { queue.ExecuteCommandLists(&[Some(deferred.list.clone())]) };
+        }
     }
     if let Err(error) = unsafe { queue.Signal(reader, tick) } {
         transfer.failed = Some(error.code());
@@ -908,17 +949,17 @@ pub(crate) unsafe fn submit(
             // The GPU may still own the recording.
             std::mem::forget(readback);
         }
-        if let Some((worker, readback)) = publication {
+        if let Some((worker, readback, deferred)) = publication {
             if unsafe { queue.Signal(reader, tick) }.is_ok() {
-                worker.enqueue(readback, reader, tick)?;
+                worker.enqueue(readback, deferred, reader, tick)?;
             } else if unsafe { device.native.GetDeviceRemovedReason() }.is_ok() {
-                std::mem::forget(readback);
+                std::mem::forget((readback, deferred));
             }
         }
         return Err(error);
     }
-    if let Some((worker, readback)) = publication {
-        if let Err(error) = worker.enqueue(readback, reader, tick) {
+    if let Some((worker, readback, deferred)) = publication {
+        if let Err(error) = worker.enqueue(readback, deferred, reader, tick) {
             transfer.failed = Some(error.code());
             return Err(error);
         }
@@ -931,7 +972,7 @@ pub(crate) unsafe fn submit(
             return Err(error);
         }
         crate::commands::queue_trace::waited(queue, "wait for this batch's texture publication", &worker.published, tick);
-        for texture in writes.iter() {
+        for texture in may_write.iter() {
             submission.writes.push(PendingWrite {
                 texture: Arc::downgrade(texture),
                 range: texture.range(),

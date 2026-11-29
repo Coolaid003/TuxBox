@@ -22,6 +22,35 @@ pub(crate) struct ComputeTable {
     /// The appended root SRV that receives the resource heap's buffer stride
     /// table (t1, space32766; see `descriptor_paging::strides`).
     pub(crate) heap_strides: Option<u32>,
+    /// The appended root UAV that receives the heap write bitmap
+    /// (u0, space32766; see `tuxbox_dxbc::heap_writes`).
+    pub(crate) heap_writes: Option<u32>,
+}
+
+/// Root descriptors appended after the index map, each two of the root's 64 DWORDs.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Extras {
+    /// The resource heap's buffer stride table.
+    strides: bool,
+    /// The heap write bitmap.
+    heap_writes: bool,
+}
+
+impl Extras {
+    fn any(self) -> bool {
+        self.strides || self.heap_writes
+    }
+}
+
+/// Whether the program has an image store that no table slot accounts for
+/// (`image_writes::table_image_writes`): its translation then records the heap
+/// slots it stores through in the bitmap.
+fn untraced_image_stores(program: &Program<'_>) -> bool {
+    let untraced = |code: &[u8]| tuxbox_dxbc::image_writes::table_image_writes(code).is_none();
+    match program {
+        Program::Compute(shader) => untraced(shader),
+        Program::Raster { pixel, .. } => untraced(pixel),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -164,7 +193,8 @@ pub(super) fn reflected(
     program: Program<'_>,
     node: u32,
 ) -> Result<TableLayout> {
-    reflected_root(device, original, program, node, false)
+    let heap_writes = untraced_image_stores(&program);
+    reflected_root(device, original, program, node, Extras { strides: false, heap_writes })
 }
 
 /// The reflected root with the resource heap's buffer stride table appended,
@@ -175,7 +205,8 @@ pub(super) fn reflected_with_strides(
     program: Program<'_>,
     node: u32,
 ) -> Result<TableLayout> {
-    reflected_root(device, original, program, node, true)
+    let heap_writes = untraced_image_stores(&program);
+    reflected_root(device, original, program, node, Extras { strides: true, heap_writes })
 }
 
 fn reflected_root(
@@ -183,7 +214,7 @@ fn reflected_root(
     original: &RootSource,
     program: Program<'_>,
     node: u32,
-    strides: bool,
+    extras: Extras,
 ) -> Result<TableLayout> {
     let Ok(signature) = parse_rts0(original.payload()) else {
         return Ok(TableLayout::Unsupported);
@@ -202,7 +233,7 @@ fn reflected_root(
         // CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED. The program picks descriptors by heap
         // index, so it needs no table layout, only the guest-to-host index map
         // once descriptors are paged.
-        (Program::Compute(shader), _) if bindless_compute_root(&signature) && heap_indexed_tabled_root(&signature, strides) => {
+        (Program::Compute(shader), _) if bindless_compute_root(&signature) && heap_indexed_tabled_root(&signature, extras) => {
             // Compute never reads the scalar word; it only marks the map.
             scalar_index = Some((0, 0));
             index_map_visibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -222,15 +253,15 @@ fn reflected_root(
             let extended = !simple && leading >= 1 && params[leading..].iter()
                 .all(|p| matches!(p.kind, RootParamKind::Constants { .. } | RootParamKind::Descriptor { .. }));
             if !simple && !extended {
-                if heap_indexed_tabled_root(&signature, strides) {
-                    return append_corroborated_ranges(device, original, shader, &signature, node, strides);
+                if heap_indexed_tabled_root(&signature, extras) {
+                    return append_corroborated_ranges(device, original, shader, &signature, node, extras);
                 }
                 return Ok(TableLayout::Unsupported);
             }
             // The program can still pick resources by heap index. Without the
             // map the root stays the guest's and its dispatch is skipped once
             // descriptors are paged.
-            if heap_indexed_tabled_root(&signature, strides) {
+            if heap_indexed_tabled_root(&signature, extras) {
                 scalar_index = Some((0, 0));
                 index_map_visibility = D3D12_SHADER_VISIBILITY_ALL;
             }
@@ -254,7 +285,7 @@ fn reflected_root(
                 checked.or_else(|| tuxbox_dxbc::compute_table::bindings(&layout_view(shader), 5))
             }
         }
-        (Program::Raster { pixel, .. }, _) if bindless_compute_root(&signature) && heap_indexed_tabled_root(&signature, strides) => {
+        (Program::Raster { pixel, .. }, _) if bindless_compute_root(&signature) && heap_indexed_tabled_root(&signature, extras) => {
             scalar_index = Some((0, 0));
             index_map_visibility = D3D12_SHADER_VISIBILITY_ALL;
             recovered_samplers = literal_samplers(pixel, 0, &signature);
@@ -275,13 +306,13 @@ fn reflected_root(
             let Some(bindings) = get(vertex, 1).zip(get(pixel, 0))
                 .and_then(|(v, p)| tuxbox_dxbc::compute_table::merge_raster_bindings(v, p))
             else {
-                if heap_indexed_tabled_root(&signature, strides) {
-                    return append_index_map_only(device, original, &signature, node, strides);
+                if heap_indexed_tabled_root(&signature, extras) {
+                    return append_index_map_only(device, original, &signature, node, extras);
                 }
                 return Ok(TableLayout::Unsupported);
             };
             corroborated_raster = true;
-            if heap_indexed_tabled_root(&signature, strides) {
+            if heap_indexed_tabled_root(&signature, extras) {
                 scalar_index = Some((0, 0));
                 index_map_visibility = D3D12_SHADER_VISIBILITY_ALL;
             }
@@ -306,7 +337,7 @@ fn reflected_root(
                 capture_stage_root(pixel, original);
                 if signature.flags & 0x400 != 0 { scalar_index = Some(index); }
             }
-            if scalar_index.is_none() && heap_indexed_tabled_root(&signature, strides) {
+            if scalar_index.is_none() && heap_indexed_tabled_root(&signature, extras) {
                 scalar_index = Some((0, 0));
                 index_map_visibility = D3D12_SHADER_VISIBILITY_ALL;
             }
@@ -327,8 +358,8 @@ fn reflected_root(
             let checked = ordinary.then(|| both_stages(true)).flatten();
             corroborated_raster = checked.is_some();
             let Some((mut bindings, pixel_bindings)) = checked.or_else(|| both_stages(false)) else {
-                if heap_indexed_tabled_root(&signature, strides) {
-                    return append_index_map_only(device, original, &signature, node, strides);
+                if heap_indexed_tabled_root(&signature, extras) {
+                    return append_index_map_only(device, original, &signature, node, extras);
                 }
                 return Ok(TableLayout::Unsupported);
             };
@@ -350,14 +381,14 @@ fn reflected_root(
             bindings.sort_by_key(|r| r.slot);
             Some(bindings)
         }
-        (Program::Raster { .. }, _) if heap_indexed_tabled_root(&signature, strides) => {
-            return append_index_map_only(device, original, &signature, node, strides);
+        (Program::Raster { .. }, _) if heap_indexed_tabled_root(&signature, extras) => {
+            return append_index_map_only(device, original, &signature, node, extras);
         }
         _ => return Ok(TableLayout::Unsupported),
     };
     let Some(bindings) = bindings else {
         if let Program::Compute(shader) = program {
-            return append_corroborated_ranges(device, original, shader, &signature, node, strides);
+            return append_corroborated_ranges(device, original, shader, &signature, node, extras);
         }
         return Ok(TableLayout::Unsupported);
     };
@@ -415,7 +446,7 @@ fn reflected_root(
             Some(RootParamKind::Constants { register, space, .. }) if (*register, *space) == (c.register, c.space))
     });
     if !rewrite.contains(&true) && srv_registers.is_empty() && scalar_index.is_none()
-        && rewrite_constants.is_none() && recovered_samplers.is_empty() && !strides {
+        && rewrite_constants.is_none() && recovered_samplers.is_empty() && !extras.any() {
         return Ok(TableLayout::Original);
     }
 
@@ -511,6 +542,7 @@ fn reflected_root(
             });
             desc.Anonymous.Desc_1_1.NumParameters = parameters.len() as u32;
         }
+        let strides = extras.strides;
         let heap_strides = strides.then_some(parameters.len() as u32);
         if strides {
             // Like the index map: a root SRV, never a guest-addressable descriptor.
@@ -521,6 +553,26 @@ fn reflected_root(
                     Descriptor: D3D12_ROOT_DESCRIPTOR1 {
                         ShaderRegister: 1,
                         RegisterSpace: 32766,
+                        Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                    },
+                },
+            });
+            desc.Anonymous.Desc_1_1.NumParameters = parameters.len() as u32;
+        }
+        // Only with room left: without it the program keeps publishing every
+        // writable texture in the heap, as it does without the bitmap.
+        let room = native_dword_cost(&parameters).saturating_add(2) <= 64;
+        let heap_writes = (extras.heap_writes && room).then_some(parameters.len() as u32);
+        if heap_writes.is_some() {
+            // Written by the translated program, read back after the batch:
+            // a root UAV, never a guest-addressable descriptor.
+            parameters.push(D3D12_ROOT_PARAMETER1 {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_UAV,
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+                Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                    Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                        ShaderRegister: tuxbox_dxbc::heap_writes::REGISTER,
+                        RegisterSpace: tuxbox_dxbc::heap_writes::SPACE,
                         Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
                     },
                 },
@@ -560,6 +612,7 @@ fn reflected_root(
             mirrors: Vec::new(),
             pixel_root: None,
             heap_strides,
+            heap_writes,
         })))
     }
 }
@@ -577,6 +630,31 @@ fn bindless_compute_root(signature: &tuxbox_dxbc::rootsig::RootSig) -> bool {
     signature.flags & 0x400 != 0 && cost.is_some_and(|cost| cost <= 62)
 }
 
+/// The root UAV that receives the heap write bitmap, visible to `visibility`.
+pub(super) fn heap_writes_parameter(visibility: D3D12_SHADER_VISIBILITY) -> D3D12_ROOT_PARAMETER1 {
+    D3D12_ROOT_PARAMETER1 {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_UAV,
+        ShaderVisibility: visibility,
+        Anonymous: D3D12_ROOT_PARAMETER1_0 {
+            Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                ShaderRegister: tuxbox_dxbc::heap_writes::REGISTER,
+                RegisterSpace: tuxbox_dxbc::heap_writes::SPACE,
+                Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+            },
+        },
+    }
+}
+
+/// What built root parameters cost of the root's 64 DWORDs.
+pub(super) fn native_dword_cost(parameters: &[D3D12_ROOT_PARAMETER1]) -> u32 {
+    parameters.iter().fold(0u32, |cost, p| cost.saturating_add(match p.ParameterType {
+        D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE => 1,
+        // SAFETY: the type tag selects the constants member.
+        D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS => unsafe { p.Anonymous.Constants.Num32BitValues },
+        _ => 2,
+    }))
+}
+
 fn root_dword_cost(signature: &tuxbox_dxbc::rootsig::RootSig) -> u32 {
     signature.params.iter().fold(0u32, |cost, p| cost.saturating_add(match p.kind {
         RootParamKind::Table(_) => 1,
@@ -589,8 +667,10 @@ fn root_dword_cost(signature: &tuxbox_dxbc::rootsig::RootSig) -> u32 {
 /// bindless root it takes the index map, if its root SRV still fits: a table
 /// costs one DWORD of 64, a root descriptor two. When `strides` is true, two
 /// additional DWORDs are reserved for the heap stride table (`t1, space32766`).
-fn heap_indexed_tabled_root(signature: &tuxbox_dxbc::rootsig::RootSig, strides: bool) -> bool {
-    let limit = if strides { 60 } else { 62 };
+fn heap_indexed_tabled_root(signature: &tuxbox_dxbc::rootsig::RootSig, extras: Extras) -> bool {
+    // The heap write bitmap is optional and appended only where it still fits,
+    // so it never keeps a root from the index map.
+    let limit = if extras.strides { 60 } else { 62 };
     signature.flags & 0x400 != 0 && root_dword_cost(signature) <= limit
 }
 
@@ -604,19 +684,21 @@ fn append_corroborated_ranges(
     shader: &[u8],
     signature: &tuxbox_dxbc::rootsig::RootSig,
     node: u32,
-    strides: bool,
+    extras: Extras,
 ) -> Result<TableLayout> {
     if signature.version != 2 {
         return Ok(TableLayout::Unsupported);
     }
     let extra = tuxbox_dxbc::compute_table::missing_root_descriptors(shader, signature);
-    let append_map = heap_indexed_tabled_root(signature, strides);
-    let append_strides =
-        strides && root_dword_cost(signature).saturating_add(if append_map { 2 } else { 0 }) <= 62;
+    let append_map = heap_indexed_tabled_root(signature, extras);
+    // Each appended descriptor only if it still fits after the index map.
+    let used = root_dword_cost(signature).saturating_add(if append_map { 2 } else { 0 });
+    let strides = extras.strides && used <= 62;
+    let heap_writes = extras.heap_writes && used.saturating_add(2 * u32::from(strides)) <= 62;
     if extra.is_empty() && !append_map {
         return Ok(TableLayout::Unsupported);
     }
-    append_ranges_and_map(device, original, &extra, signature, node, append_map, append_strides)
+    append_ranges_and_map(device, original, &extra, signature, node, append_map, Extras { strides, heap_writes })
 }
 
 /// Keep all finite guest descriptor tables as-is and append the resource heap
@@ -626,12 +708,12 @@ fn append_index_map_only(
     original: &RootSource,
     signature: &tuxbox_dxbc::rootsig::RootSig,
     node: u32,
-    strides: bool,
+    extras: Extras,
 ) -> Result<TableLayout> {
-    if signature.version != 2 || !heap_indexed_tabled_root(signature, strides) {
+    if signature.version != 2 || !heap_indexed_tabled_root(signature, extras) {
         return Ok(TableLayout::Unsupported);
     }
-    append_ranges_and_map(device, original, &[], signature, node, true, strides)
+    append_ranges_and_map(device, original, &[], signature, node, true, extras)
 }
 
 fn append_ranges_and_map(
@@ -641,8 +723,9 @@ fn append_ranges_and_map(
     signature: &tuxbox_dxbc::rootsig::RootSig,
     node: u32,
     append_map: bool,
-    strides: bool,
+    extras: Extras,
 ) -> Result<TableLayout> {
+    let strides = extras.strides;
     let bytes = original.serialized();
     unsafe {
         let mut reader = None::<ID3D12VersionedRootSignatureDeserializer>;
@@ -755,6 +838,26 @@ fn append_ranges_and_map(
             });
             desc.Anonymous.Desc_1_1.NumParameters = parameters.len() as u32;
         }
+        // Only with room left: without it the program keeps publishing every
+        // writable texture in the heap, as it does without the bitmap.
+        let room = native_dword_cost(&parameters).saturating_add(2) <= 64;
+        let heap_writes = (extras.heap_writes && room).then_some(parameters.len() as u32);
+        if heap_writes.is_some() {
+            // Written by the translated program, read back after the batch:
+            // a root UAV, never a guest-addressable descriptor.
+            parameters.push(D3D12_ROOT_PARAMETER1 {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_UAV,
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+                Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                    Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                        ShaderRegister: tuxbox_dxbc::heap_writes::REGISTER,
+                        RegisterSpace: tuxbox_dxbc::heap_writes::SPACE,
+                        Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                    },
+                },
+            });
+            desc.Anonymous.Desc_1_1.NumParameters = parameters.len() as u32;
+        }
         desc.Anonymous.Desc_1_1.pParameters = parameters.as_ptr();
         let mut blob = None;
         D3D12SerializeVersionedRootSignature(&desc, &mut blob, None)?;
@@ -771,6 +874,7 @@ fn append_ranges_and_map(
             mirrors: Vec::new(),
             pixel_root: None,
             heap_strides,
+            heap_writes,
         })))
     }
 }

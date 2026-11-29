@@ -43,6 +43,7 @@ mod compute_bindings;
 mod depth;
 mod enhanced;
 mod descriptors;
+pub(crate) mod heap_writes;
 mod graphics;
 mod indirect_order;
 mod copy_memory;
@@ -104,6 +105,8 @@ struct Recording {
     /// Shader-visible ranges whose placed textures are read and never written,
     /// whatever kind of view names them.
     read_heaps: Vec<Range<usize>>,
+    /// The bitmap draws through a heap record their image stores in.
+    heap_writes: Option<heap_writes::HeapWrites>,
     phase: ListState,
     error: HRESULT,
     /// `RecordingGuard` has logged the current error.
@@ -295,6 +298,7 @@ unsafe extern "system" fn reset(
         state.scalar_descriptors.clear();
         state.sampled_heaps.clear();
         state.read_heaps.clear();
+        heap_writes::HeapWrites::reset(&mut state.heap_writes);
         state.error = S_OK;
     }
     hr
@@ -819,6 +823,7 @@ pub(crate) unsafe fn wrap_command_list(
             scalar_descriptors: Default::default(),
             sampled_heaps: Vec::new(),
             read_heaps: Vec::new(),
+            heap_writes: None,
             media: compact.then(|| media::Recording::new(allocator)),
             phase: ListState::Fresh(allocator.native.clone(), initial.map(|(pipeline, _)| pipeline.clone())),
             error: S_OK,
