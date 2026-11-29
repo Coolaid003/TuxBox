@@ -1,4 +1,4 @@
-//! Xbox Game Runtime entry points used by the statically linked GDK wrappers.
+//! Xbox Game Runtime entry points used by the statically linked console wrappers.
 //! The queue vtable is mapped in evidence/matrix-awakens/runtime-wrappers.csv.
 mod probe;
 mod queue;
@@ -54,7 +54,7 @@ extern "system" fn UninitializeApiImpl() {
 #[unsafe(no_mangle)]
 unsafe extern "system" fn XErrorReport(_error: i32, message: *const c_char) {
     if !message.is_null() {
-        // The GDK error message is a borrowed, NUL-terminated ANSI string.
+        // The runtime's error message is a borrowed, NUL-terminated ANSI string.
         unsafe { OutputDebugStringA(message.cast()) };
     }
 }

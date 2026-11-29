@@ -177,7 +177,7 @@ class SelectProton(unittest.TestCase):
             drive = dosdevices / "g:"
 
             def provider_mounts_package(*args, **kwargs):
-                # Stand in for the GDK provider's mount manager call.
+                # Stand in for the runtime provider's mount manager call.
                 if "TUXBOX_WINE_PACKAGE_DRIVE" not in kwargs["env"]:
                     return
                 drive.unlink(missing_ok=True)

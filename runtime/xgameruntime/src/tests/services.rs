@@ -2,7 +2,7 @@ use super::*;
 use core::ffi::c_void;
 
 #[test]
-fn package_progress_writes_full_32_byte_gdkx_layout() {
+fn package_progress_writes_the_full_32_byte_layout() {
     let mut buf = [0xAAu8; 32];
     unsafe { package_progress(&super::super::SYSTEM_OBJECT, core::ptr::null(), buf.as_mut_ptr()) };
     let parsed = unsafe { buf.as_ptr().cast::<PackageInstallationProgress>().read_unaligned() };
@@ -15,7 +15,7 @@ fn package_progress_writes_full_32_byte_gdkx_layout() {
 }
 
 #[test]
-fn gamertag_components_and_hdr_and_storage_info_match_gdkx() {
+fn gamertag_components_and_hdr_and_storage_info_match_the_declared_layout() {
     assert_eq!(gamertag_bytes(0), Some(&b"TuxBox\0"[..]));
     assert_eq!(gamertag_bytes(1), Some(&b"TuxBox\0"[..]));
     assert_eq!(gamertag_bytes(2), Some(&b"\0"[..]));
