@@ -94,7 +94,12 @@ fn size(folder: &Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(folder) else { return 0 };
     entries
         .flatten()
-        .filter_map(|entry| entry.metadata().ok()?.is_file().then_some(entry.metadata().ok()?.len()))
+        .filter_map(|entry| {
+            // One `stat` per file: this runs for every record, on the thread
+            // that creates pipelines.
+            let metadata = entry.metadata().ok()?;
+            metadata.is_file().then_some(metadata.len())
+        })
         .sum()
 }
 
@@ -255,6 +260,11 @@ pub(super) fn capture(
 /// A name that is the same for the same pipeline and differs otherwise.
 /// `addresses` are the pointer fields, which a replay replaces.
 fn fingerprint(stream: &[u8], stages: &[(usize, usize, &[u8])], addresses: &[usize]) -> Option<String> {
+    // `addresses` are the pointer-sized fields a replay replaces, and they come
+    // from the same walk that records them: each is the offset of a
+    // `D3D12_SHADER_BYTECODE`, a root handle or a rebuilt descriptor. Zeroing
+    // anything else would let two different pipelines share a name, so a new
+    // caller must pass offsets of pointer fields only.
     let mut stable = stream.to_vec();
     for at in addresses {
         if let Some(field) = stable.get_mut(*at..*at + size_of::<usize>()) {

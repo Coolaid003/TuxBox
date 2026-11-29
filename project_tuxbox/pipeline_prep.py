@@ -252,7 +252,8 @@ def warm_recorded_pipelines(host, directory, progress=None, executable=None):
         if rebuilt or reused or kept or dropped:
             report_progress(progress, "Pipeline records: "
                             f"{rebuilt} built for this translator, {reused} reused from the shader cache, "
-                            f"{kept} replayed as recorded, {dropped} dropped.", 1, 1)
+                            f"{kept} replayed as recorded (this build's translation), "
+                            f"{dropped} dropped.", 1, 1)
         env["TUXBOX_PIPELINE_RECIPES"] = str(staged)
         own = copy.copy(host)
         own.env = env
