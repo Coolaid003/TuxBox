@@ -517,6 +517,54 @@ fn a_missing_literal_sampler_binds_the_private_register() {
     let em = super::super::Emitter::new(&ex, insns.clone());
     assert_eq!(em.private_samplers.len(), 1);
     assert!(em.private_samplers.values().all(|&r| r == 6), "{:?}", em.private_samplers);
+
+    // If the root already holds a console-equivalent state (e.g. MaxLOD 16.0 or
+    // Xbox address mode 6) matching the unbounded literal words, no extra private
+    // sampler is appended.
+    words[4] = 0xb014_0152;
+    words[6] = 0x00ff_f000;
+    let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    ex.isa = isa.clone();
+    ex.isa_data = isa;
+    let mut clamp16 = [0x15, 3, 3, 6, 0, 1, 1, 0, 0, 16.0_f32.to_bits(), 5, 1, 0];
+    ex.root_sig.as_mut().unwrap().static_samplers = vec![clamp16];
+    let em = super::super::Emitter::new(&ex, crate::rdna2::disassemble(&ex.isa));
+    assert!(em.private_samplers.is_empty(), "{:?}", em.private_samplers);
+    clamp16[9] = 12.0_f32.to_bits();
+    ex.root_sig.as_mut().unwrap().static_samplers = vec![clamp16];
+    let em = super::super::Emitter::new(&ex, crate::rdna2::disassemble(&ex.isa));
+    assert_eq!(em.private_samplers.len(), 1);
+}
+
+#[test]
+fn mixed_pixel_program_with_resource_heap_recovers_literal_private_samplers() {
+    // First image_sample uses literal words into s[20:23]; second reads s[24:27]
+    // (non-literal table/heap sampler). ResourceDescriptorHeapIndexing (1 << 25) is
+    // allowed, and space-32765 private samplers are recovered via literal_sites().
+    let mut words = SAMPLE[..4].to_vec();
+    words.extend([0xb0140092, 0xbe9503ff, 0x00c00000, 0xbe9603ff, 0x18500000, 0xbe970380]);
+    words.extend(&SAMPLE[6..8]);
+    words.extend([0xf0800108, 0x00c10804]); // second sample with non-literal s[24:27]
+    words.push(0xbf810000);
+    let mut ex = pixel(&words);
+    ex.required_features = Some(1 << 25);
+    let mut private_linear = [0x15, 3, 3, 3, 0, 1, 1, 0, 0, 12.0_f32.to_bits(), 0, 32765, 5];
+    let guest_static = [0, 1, 1, 1, 0, 1, 1, 0, 0, 12.0_f32.to_bits(), 4, 1, 0];
+    ex.root_sig = Some(crate::meta::RootSig {
+        version: 2,
+        flags: 0x400,
+        params: Vec::new(),
+        num_static_samplers: 2,
+        static_samplers: vec![guest_static, private_linear],
+    });
+    let em = super::super::Emitter::new(&ex, crate::rdna2::disassemble(&ex.isa));
+    assert_eq!(em.private_samplers.get(&40), Some(&0));
+    assert!(!em.private_samplers.contains_key(&48));
+    // Mismatched private sampler descriptor cancels private binding.
+    private_linear[0] = 0;
+    ex.root_sig.as_mut().unwrap().static_samplers = vec![guest_static, private_linear];
+    let em = super::super::Emitter::new(&ex, crate::rdna2::disassemble(&ex.isa));
+    assert!(em.private_samplers.is_empty(), "{:?}", em.private_samplers);
 }
 
 #[test]
