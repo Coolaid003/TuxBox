@@ -117,7 +117,9 @@ pub(crate) fn submit_stage(stage: crate::submit_profile::Stage, ns: u64) {
         Stage::Placement => Part::Placement,
         Stage::Host => Part::HostSubmit,
         Stage::Fence => Part::Fence,
-        Stage::Pin | Stage::Commit | Stage::Gap => return,
+        // Inside the batch's own time, which `Batch` already counts.
+        Stage::Pin | Stage::Commit | Stage::Shadow => return,
+        Stage::Gap => return,
     };
     add(part, ns);
 }
