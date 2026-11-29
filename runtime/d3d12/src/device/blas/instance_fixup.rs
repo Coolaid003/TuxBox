@@ -213,7 +213,19 @@ impl Instances {
             );
             host.SetComputeRootUnorderedAccessView(2, instances.output.GetGPUVirtualAddress());
             host.SetComputeRoot32BitConstants(3, 2, bounds.as_ptr().cast(), 0);
-            host.Dispatch(x, groups.div_ceil(x), 1);
+            let label = crate::diagnostics::gpu_trace::enabled().then(|| {
+                std::sync::Arc::<str>::from(format!(
+                    "count={count} src={address:#x} dst={:#x}",
+                    instances.output.GetGPUVirtualAddress()
+                ))
+            });
+            crate::diagnostics::gpu_trace::around(
+                host,
+                host.as_raw().addr(),
+                "instance_fixup",
+                label.as_ref(),
+                || host.Dispatch(x, groups.div_ceil(x), 1),
+            );
             instances.barrier(host, true);
         }
         Ok(instances)

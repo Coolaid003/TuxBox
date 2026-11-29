@@ -6,7 +6,7 @@
 //! A fault stops the second from landing, and the memory outlives the device.
 //! The driver may not report the loss before a title gives up, so the report is
 //! also written when no marker has changed for a while.
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -50,6 +50,15 @@ struct Ring {
 }
 
 static RING: OnceLock<Option<Ring>> = OnceLock::new();
+static REPORTED_LOST: AtomicBool = AtomicBool::new(false);
+
+/// Report unfinished draws and dispatches immediately when device loss is
+/// observed on a submission or publication thread, before the title aborts.
+pub(crate) fn flush_on_device_lost(why: &str) {
+    if enabled() && !REPORTED_LOST.swap(true, Ordering::AcqRel) {
+        let _ = report(why, true);
+    }
+}
 
 impl Ring {
     /// The two marker words of the slot `id` uses.
@@ -116,14 +125,14 @@ fn watch(device: ID3D12Device) {
             std::thread::sleep(Duration::from_secs(1));
             // SAFETY: the thread holds a reference on the device.
             if let Err(error) = unsafe { watched.0.GetDeviceRemovedReason() } {
-                report(&format!("device lost ({:#010x})", error.code().0));
+                flush_on_device_lost(&format!("device lost ({:#010x})", error.code().0));
                 return;
             }
             let Some(Some(ring)) = RING.get() else { continue };
             let now = ring.fingerprint();
             quiet = if now == last { quiet + 1 } else { 0 };
             last = now;
-            if quiet == QUIET && reports < QUIET_REPORTS && report(&format!("no marker changed for {QUIET}s")) {
+            if quiet == QUIET && reports < QUIET_REPORTS && report(&format!("no marker changed for {QUIET}s"), false) {
                 reports += 1;
             }
         }
@@ -194,11 +203,17 @@ pub(crate) fn unfinished(ids: impl Iterator<Item = u32>, slot: impl Fn(u32) -> (
 }
 
 /// Name the unfinished commands. Returns whether there were any.
-fn report(why: &str) -> bool {
+fn report(why: &str, always_log: bool) -> bool {
     let Some(Some(ring)) = RING.get() else { return false };
     let commands = ring.commands.lock().unwrap_or_else(|e| e.into_inner());
     let found = unfinished(commands.iter().map(|command| command.id), |id| ring.slot(id));
     if found.is_empty() {
+        if always_log {
+            crate::diagnostics::log(&format!(
+                "GPU fault trace: {why}; 0 unfinished commands of {} recorded",
+                ring.next.load(Ordering::Relaxed).saturating_sub(1)
+            ));
+        }
         return false;
     }
     crate::diagnostics::log(&format!(

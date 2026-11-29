@@ -511,7 +511,54 @@ unsafe fn record_builds(
         }
         state.record_unknown_write();
         unsafe {
-            host.BuildRaytracingAccelerationStructure(&build, (!outputs.is_empty()).then_some(outputs.as_slice()));
+            let label = crate::diagnostics::gpu_trace::enabled().then(|| {
+                use core::fmt::Write;
+                let mut text = format!(
+                    "type={} flags={:#x} count={} guest_dst={:#x} native_dst={:#x} src={:#x} scratch={:#x}",
+                    build.Inputs.Type.0,
+                    build.Inputs.Flags.0,
+                    build.Inputs.NumDescs,
+                    entry.build.DestAccelerationStructureData,
+                    build.DestAccelerationStructureData,
+                    build.SourceAccelerationStructureData,
+                    build.ScratchAccelerationStructureData
+                );
+                if build.Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL {
+                    for (i, geo) in _geometry.iter().take(6).enumerate() {
+                        if geo.Type == D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES {
+                            let t = geo.Anonymous.Triangles;
+                            let _ = write!(
+                                text,
+                                " g{i}(vb={:#x} vc={} vs={} vf={} ib={:#x} ic={} if={})",
+                                t.VertexBuffer.StartAddress,
+                                t.VertexCount,
+                                t.VertexBuffer.StrideInBytes,
+                                t.VertexFormat.0,
+                                t.IndexBuffer,
+                                t.IndexCount,
+                                t.IndexFormat.0
+                            );
+                        } else if geo.Type == D3D12_RAYTRACING_GEOMETRY_TYPE_PROCEDURAL_PRIMITIVE_AABBS {
+                            let a = geo.Anonymous.AABBs;
+                            let _ = write!(
+                                text,
+                                " g{i}(aabb={:#x} c={} s={})",
+                                a.AABBs.StartAddress,
+                                a.AABBCount,
+                                a.AABBs.StrideInBytes
+                            );
+                        }
+                    }
+                }
+                std::sync::Arc::<str>::from(text)
+            });
+            crate::diagnostics::gpu_trace::around(
+                &host,
+                core::ptr::from_ref(list).addr(),
+                "build_as",
+                label.as_ref(),
+                || host.BuildRaytracingAccelerationStructure(&build, (!outputs.is_empty()).then_some(outputs.as_slice())),
+            );
             let guest_va = entry.build.DestAccelerationStructureData;
             let native_va = build.DestAccelerationStructureData;
             let command =

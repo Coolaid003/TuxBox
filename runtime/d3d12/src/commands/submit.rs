@@ -321,6 +321,17 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
         },
     );
     if let Err(error) = result {
+        let mut dev: Option<ID3D12Device> = None;
+        if unsafe { queue.native.GetDevice(&mut dev) }.is_ok()
+            && let Some(dev) = dev
+            && let Err(reason) = unsafe { dev.GetDeviceRemovedReason() }
+        {
+            crate::diagnostics::gpu_trace::flush_on_device_lost(&format!(
+                "queue submit failed ({:#010x}, reason {:#010x})",
+                error.0,
+                reason.code().0
+            ));
+        }
         unsafe { forget_label_writes(queue, guest) };
         reject(queue, error);
     } else if let Some((token, flags)) = frame {

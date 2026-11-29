@@ -95,6 +95,9 @@ impl QueueAccess {
                         }
                     }
                     if unsafe { job.ready.GetCompletedValue() } == u64::MAX {
+                        crate::diagnostics::gpu_trace::flush_on_device_lost(
+                            "fence signaled UINT64_MAX (device lost)",
+                        );
                         remember(Err(E_FAIL.into()));
                     } else {
                         let bytes = job.readback.bytes();
