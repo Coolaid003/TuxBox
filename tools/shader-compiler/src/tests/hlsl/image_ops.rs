@@ -97,10 +97,6 @@ const CASES: &[Case] = &[
     ("atomic-umin", "uint", "v12", "0x10", words!(set(0, 2), set(1, 4), set(3, 0x10), [0xf054_0108, 0x0002_0704], [0xf000_0f08, 0x0002_0c04])),
     ("atomic-umax", "uint", "v12", "0xffff", words!(set(0, 2), set(1, 4), set(3, 0xffff), [0xf05c_0108, 0x0002_0704], [0xf000_0f08, 0x0002_0c04])),
     ("atomic-add", "uint", "v12", "0x1047", words!(set(0, 2), set(1, 4), set(3, 5), [0xf044_0108, 0x0002_0704], [0xf000_0f08, 0x0002_0c04])),
-    // image_load v12, v[4:5] dmask:0x1 d16 of an integer image: the texel's low half.
-    // v_and_b32 v12, 0xffff, v12 uses it as an integer, which types the image.
-    ("load-d16-uint", "uint", "v12", "0x1042",
-     words!(set(0, 2), set(1, 4), [0xf000_0108, 0x8002_0c04], [0x3618_18ff, 0xffff])),
 ];
 
 fn program(kind: &str, words: &[u32]) -> ShaderExtract {
@@ -134,6 +130,55 @@ fn image_ops_for_the_gpu_check() {
             assert!(hlsl.contains(&format!("{register} = ")), "{name} never writes {register}: {hlsl}");
         }
         text.push_str(&format!("//// {name} {kind} {results} | {expected}\n{hlsl}\n"));
+    }
+    println!("BEGIN_HLSL\n{text}END_HLSL");
+}
+
+/// Integer image formats retain their type with D16 (RDNA2 ISA, Table 41).
+/// Saturation and odd-count high-half preservation follow the external gfx1036
+/// report XCL-BT-028 at https://github.com/xcl-dev/xcl/issues/1489. These tests
+/// compare the translation with that rule, not a local RDNA2 measurement.
+/// A maintainer independently confirmed both behaviors on gfx1036 hardware:
+/// https://github.com/brcly/TuxBox/pull/480#issuecomment-7257697184.
+#[test]
+fn integer_d16_images_for_the_gpu_check() {
+    let mut text = String::new();
+    for signed in [false, true] {
+        for (dim, mip) in [(1u32, false), (1, true), (2, false), (2, true)] {
+            for mask in [1u32, 2, 3, 7, 10, 15] {
+                let kind = match (signed, dim) {
+                    (false, 1) => "d16-uint", (true, 1) => "d16-sint",
+                    (false, _) => "d16-uint3d", (true, _) => "d16-sint3d",
+                };
+                let level = u32::from(mip);
+                let (x, y) = if mip { (1, 2) } else { (2, 4) };
+                let words = [set(0, x).as_slice(), &set(1, y), &set(2, if dim == 2 { 1 } else { level }), &set(3, level),
+                    &set(8, 0xcafe_5678), &set(9, 0xbeef_1234), &set(10, 0x1357_2468),
+                    &[0xf000_0000 | (dim << 3) | (level << 18) | (mask << 8), 0x8002_0c04],
+                    // A typed integer use corroborates the SRV declaration;
+                    // it does not modify the packed results read back below.
+                    &[if signed { 0x3028_1880 } else { 0x2c28_1880 }]].concat();
+                let shader = program(kind, &words);
+                let hlsl = super::translate(&shader).unwrap_or_else(|why| panic!("{kind} mip={mip} mask={mask}: {why}")).hlsl;
+                let ty = if signed { "int4" } else { "uint4" };
+                let dimensions = if dim == 2 { 3 } else { 2 };
+                assert!(hlsl.contains(&format!("Texture{dimensions}D<{ty}> tex1")), "{hlsl}");
+                let base = i32::try_from(100*level + 10*y + x + if dim == 2 { 1000 } else { 0 }).unwrap();
+                let channels = if signed {
+                    [-40000-base, -32768, base, 40000+base].map(|v| (v.clamp(-32768, 32767) as u32) & 0xffff)
+                } else {
+                    [100000+base as u32, 65535, 0x1234+base as u32, 0]
+                        .map(|v| v.min(65535))
+                };
+                let selected: Vec<_> = (0..4).filter(|ch| mask >> ch & 1 != 0).map(|ch| channels[ch]).collect();
+                let mut expected = [0xcafe_5678u32, 0xbeef_1234, 0x1357_2468];
+                for (index, pair) in selected.chunks(2).enumerate() {
+                    expected[index] = pair[0] | pair.get(1).map_or(expected[index] & 0xffff_0000, |hi| hi << 16);
+                }
+                let expected = expected.map(|word| format!("{word:#x}")).join(" ");
+                text.push_str(&format!("//// {kind}-m{level}-mask{mask:x} {kind} v12 v13 v14 | {expected}\n{hlsl}\n"));
+            }
+        }
     }
     println!("BEGIN_HLSL\n{text}END_HLSL");
 }

@@ -249,7 +249,7 @@ impl<'a> Emitter<'a> {
             // One-channel integer stores unpack the low and high halves. Atomics and
             // multi-channel uint stores still have no specified 16-bit conversion.
             let int_d16_store = store && (ity.is_some() || (as_uint && ins.aux.mask == 1));
-            // Loads declared with the integer type keep each channel's low half.
+            // Integer loads saturate to their 16-bit domain before packing.
             let int_d16_load = !store && atomic.is_none() && ity.is_some();
             if d16 && !uint_zero && !int_d16_store && !int_d16_load
                 && (as_uint || ity.is_some() || ins.mnemonic.starts_with("image_atomic_"))
@@ -440,10 +440,10 @@ impl<'a> Emitter<'a> {
                 };
                 self.line(&format!("{ety} t{t} = ({ety})0; if (exec_lo & 1u) t{t} = {e};"));
                 let chans: Vec<String> = (0..4).filter(|ch| (ins.aux.mask >> ch) & 1 != 0).map(|ch| format!("t{t}.{}", XYZW[ch])).collect();
-                if d16 && ity.is_some() {
-                    return self.write_d16_int(vd, &chans);
-                }
                 if d16 {
+                    if let Some(ty) = ity {
+                        return self.write_integer_d16(vd, &chans, ty == 2);
+                    }
                     return self.write_d16(vd, &chans);
                 }
                 for (n, x) in chans.iter().enumerate() {
@@ -885,6 +885,30 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
+    /// D16 keeps the image format's integer type, saturates each component to
+    /// its 16-bit domain and packs enabled components low half first. An odd
+    /// trailing component leaves the high half of its destination unchanged.
+    fn write_integer_d16(&mut self, vd: u8, vals: &[String], signed: bool) -> Result<(), String> {
+        let narrow = |value: &str| if signed {
+            format!("(asuint(clamp({value}, -32768, 32767)) & 0xffffu)")
+        } else {
+            format!("min({value}, 65535u)")
+        };
+        for (index, pair) in vals.chunks(2).enumerate() {
+            let dst = Opnd::Vgpr(vd.checked_add(index as u8).ok_or("D16 register range overflow")?);
+            let lo = narrow(&pair[0]);
+            let value = match pair.get(1) {
+                Some(hi) => format!("({lo} | ({} << 16))", narrow(hi)),
+                None => {
+                    self.touch(&dst);
+                    format!("({lo} | ({} & 0xffff0000u))", r(&dst)?)
+                }
+            };
+            self.wv(&dst, &value)?;
+        }
+        Ok(())
+    }
+
     /// D16 image result: `vals` (float expressions) converted to f16 (round to nearest
     /// even) and packed two per VGPR from `vd`, low half first (ISA Table 41, D16 / DMASK).
     /// With an odd count the high half of the last VGPR is written as 0.
@@ -893,20 +917,6 @@ impl<'a> Emitter<'a> {
             let lo = format!("tb_f16_rne({})", pair[0]);
             let e = match pair.get(1) {
                 Some(hi) => format!("({lo} | (tb_f16_rne({hi}) << 16))"),
-                None => lo,
-            };
-            self.wv(&Opnd::Vgpr(vd + k as u8), &e)?;
-        }
-        Ok(())
-    }
-
-    /// D16 integer image result: the low 16 bits of each of `vals`, packed as
-    /// [`Self::write_d16`] packs halves. A 16-bit or narrower integer format loses nothing.
-    fn write_d16_int(&mut self, vd: u8, vals: &[String]) -> Result<(), String> {
-        for (k, pair) in vals.chunks(2).enumerate() {
-            let lo = format!("(((uint){}) & 0xffffu)", pair[0]);
-            let e = match pair.get(1) {
-                Some(hi) => format!("({lo} | ((((uint){hi}) & 0xffffu) << 16))"),
                 None => lo,
             };
             self.wv(&Opnd::Vgpr(vd + k as u8), &e)?;

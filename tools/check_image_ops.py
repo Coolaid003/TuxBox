@@ -76,7 +76,11 @@ guest = replace(guest, "D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE
     // `uint` is a writable R32_UINT image; `float` and `compare` are read through a sampler.
     const bool writable = image_kind == "uint", compared = image_kind == "compare";
     const bool size_query = image_kind.rfind("resinfo", 0) == 0;
-    if (!writable && !compared && image_kind != "float" && !size_query)
+    const bool integer_read = image_kind == "d16-uint" || image_kind == "d16-sint" ||
+        image_kind == "d16-uint3d" || image_kind == "d16-sint3d";
+    const bool signed_read = image_kind == "d16-sint" || image_kind == "d16-sint3d";
+    const bool three_d = image_kind == "d16-uint3d" || image_kind == "d16-sint3d";
+    if (!writable && !compared && !integer_read && image_kind != "float" && !size_query)
         throw std::runtime_error("invalid image kind " + image_kind);
     D3D12_DESCRIPTOR_RANGE range[]{{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0},
         {writable ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV : D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, 1}};
@@ -93,9 +97,9 @@ guest = replace(guest, "    D3D12_COMMAND_QUEUE_DESC qd{};", """    // An 8 by 8
     const UINT16 levels = writable ? 1 : 2;
     const UINT channels = (writable || compared) ? 1 : 4;
     D3D12_RESOURCE_DESC image_desc{};
-    image_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    image_desc.Dimension = three_d ? D3D12_RESOURCE_DIMENSION_TEXTURE3D : D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     image_desc.Width = image_desc.Height = 8;
-    image_desc.DepthOrArraySize = 1;
+    image_desc.DepthOrArraySize = three_d ? 4 : 1;
     D3D12_SHADER_RESOURCE_VIEW_DESC image_view{};
     image_view.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
     image_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -128,7 +132,8 @@ guest = replace(guest, "    D3D12_COMMAND_QUEUE_DESC qd{};", """    // An 8 by 8
         image_view.Texture2DArray.ArraySize = 4;
     }
     image_desc.MipLevels = levels;
-    image_desc.Format = writable ? DXGI_FORMAT_R32_UINT : compared ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT;
+    image_desc.Format = writable ? DXGI_FORMAT_R32_UINT : compared ? DXGI_FORMAT_R32_FLOAT :
+        integer_read ? (signed_read ? DXGI_FORMAT_R32G32B32A32_SINT : DXGI_FORMAT_R32G32B32A32_UINT) : DXGI_FORMAT_R32G32B32A32_FLOAT;
     image_desc.SampleDesc = {1, 0};
     image_desc.Flags = writable ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
     D3D12_HEAP_PROPERTIES image_heap{};
@@ -144,12 +149,21 @@ guest = replace(guest, "    D3D12_COMMAND_QUEUE_DESC qd{};", """    // An 8 by 8
         BYTE *mapped{};
         check(image_seed->Map(0, nullptr, reinterpret_cast<void **>(&mapped)), "map image");
         for (UINT level = 0; level < levels; ++level)
+            for (UINT z = 0; z < footprints[level].Footprint.Depth; ++z)
             for (UINT y = 0; y < footprints[level].Footprint.Height; ++y)
                 for (UINT x = 0; x < footprints[level].Footprint.Width; ++x) {
-                    BYTE *at = mapped + footprints[level].Offset + y * footprints[level].Footprint.RowPitch + x * channels * 4;
+                    BYTE *at = mapped + footprints[level].Offset +
+                        (z * footprints[level].Footprint.Height + y) * footprints[level].Footprint.RowPitch + x * channels * 4;
                     if (writable) {
                         const UINT word = 0x1000u + 16u * y + x;
                         std::memcpy(at, &word, 4);
+                    } else if (integer_read) {
+                        const INT base = static_cast<INT>(1000u * z + 100u * level + 10u * y + x);
+                        const UINT texel[4]{signed_read ? static_cast<UINT>(-40000-base) : 100000u+base,
+                            signed_read ? static_cast<UINT>(-32768) : 65535u,
+                            signed_read ? static_cast<UINT>(base) : 0x1234u+base,
+                            signed_read ? static_cast<UINT>(40000+base) : 0u};
+                        std::memcpy(at, texel, sizeof(texel));
                     } else {
                         // Red is 100 level + 10 y + x; the other channels follow from it.
                         const float red = 100.0f * level + 10.0f * y + x;
