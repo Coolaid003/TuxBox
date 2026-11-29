@@ -414,6 +414,37 @@ fn a_move_applies_to_axes_whose_bounds_miss_zero() {
 }
 
 #[test]
+fn the_root_word_says_what_the_stored_rows_are() {
+    let mut heap = Heap::new();
+    let (s, _) = scaled(&mut heap);
+    let bits = |scene: Scene| scene.words[64 + record::ROOT] >> 30;
+    // Scaled.
+    assert_eq!(bits(write_scene(&[instance(at(1., 2., 3.), 0, ADDRESS)], |_| Some(s))), 0b01);
+    // Scaled, and the instance undoes it: the stored rows are the identity.
+    let undone = [[8., 0., 0., 4.], [0., 0.25, 0., 5.], [0., 0., 2., 6.]];
+    assert_eq!(bits(write_scene(&[instance(undone, 0, ADDRESS)], |_| Some(s))), 0b11);
+    // Neither, and the plain identity.
+    let plain = one(&mut heap);
+    let turned = [[0., -1., 0., 0.], [1., 0., 0., 0.], [0., 0., 1., 0.]];
+    assert_eq!(bits(write_scene(&[instance(turned, 0, ADDRESS)], |_| Some(plain))), 0b00);
+    assert_eq!(bits(write_scene(&[instance(UNIT, 0, ADDRESS)], |_| Some(plain))), 0b10);
+    // The root itself stays in the bits a walk keeps.
+    let root = write_scene(&[instance(undone, 0, ADDRESS)], |_| Some(s)).words[64 + record::ROOT];
+    assert_eq!(root & 0x3fff_ffff, s.root);
+}
+
+#[test]
+fn the_middle_of_the_bounds_is_rounded_as_the_leaves_were() {
+    let mut heap = Heap::new();
+    let mut s = one(&mut heap);
+    s.compression = 0x407f_7f7f;
+    // 8,388,609.5 exactly; 8,388,610 once the sum is a float.
+    s.bounds = Bounds { min: [1., -1., -1.], max: [16_777_218., 1., 1.] };
+    let scene = write_scene(&[instance(at(-8_388_610., 0., 0.), 0, ADDRESS)], |_| Some(s));
+    assert_eq!(f32::from_bits(scene.words[64 + record::TO_OBJECT]), 0.0);
+}
+
+#[test]
 fn a_walk_hits_a_turned_instance_of_a_scaled_structure_at_the_world_distance() {
     let mut heap = Heap::new();
     let (s, t) = scaled(&mut heap);

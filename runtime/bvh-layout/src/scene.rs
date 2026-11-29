@@ -140,11 +140,10 @@ fn leaf(instance: &Instance, structure: &Structure, index: u32) -> Option<Leaf> 
     for (word, value) in words[record::TO_WORLD..].iter_mut().zip(instance.to_world.iter().flatten()) {
         *word = value.to_bits();
     }
-    let identity =
-        !frame.scaled() && (0..3).all(|r| (0..3).all(|c| instance.to_world[r][c] == if r == c { 1.0 } else { 0.0 }));
+    let identity = to_object[3..] == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
     words[record::ID_MASK] = instance.id_and_mask;
     words[record::CONTRIBUTION_FLAGS] = instance.contribution_and_flags;
-    words[record::ROOT] = structure.root | if identity { 1 << 31 } else { 0 };
+    words[record::ROOT] = structure.root | u32::from(identity) << 31 | u32::from(frame.scaled()) << 30;
     words[record::PAGE] = u32::try_from(structure.offset >> 8).expect("a reachable offset has 32 bits");
     for (word, value) in words[record::TO_OBJECT..].iter_mut().zip(to_object) {
         *word = value.to_bits();

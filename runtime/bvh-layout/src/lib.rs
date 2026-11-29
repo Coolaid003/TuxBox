@@ -77,6 +77,7 @@ pub mod record {
     pub const CONTRIBUTION_FLAGS: usize = 13;
     /// The structure's root node pointer; bit 31 marks 3x3 rows that are
     /// the identity, for which walks apply only the translation.
+    /// Bit 30 marks a scaled frame; walks mask it out.
     pub const ROOT: usize = 14;
     /// The structure's offset in the node buffer, over 256.
     pub const PAGE: usize = 15;
@@ -152,7 +153,8 @@ impl Frame {
                 frame.scale[axis] = f64::from(f32::from_bits(exponent << 23));
             }
             if compression >> 30 & 1 != 0 && (lo > 0.0 || hi < 0.0) {
-                frame.translation[axis] = (f64::from(lo) + f64::from(hi)) * 0.5;
+                // In floats, as the leaves were moved by it.
+                frame.translation[axis] = f64::from((lo + hi) * 0.5);
             }
         }
         Some(frame)
