@@ -86,3 +86,118 @@ fn operands_beside_the_scratch_do_not_keep_it_alive() {
 
 /// Instructions in `SCAN`.
 const SCAN_INSNS: usize = 19;
+
+fn insn(mnemonic: &str, enc: Enc, op: u32, dst: Vec<Opnd>, src: Vec<Opnd>) -> Insn {
+    Insn { offset: 0, dwords: 1, enc, op, raw: vec![0], mnemonic: mnemonic.into(), dst, src,
+        aux: Default::default() }
+}
+
+/// A marked 32-lane reduction of v0 into s7 through the masked select, with a
+/// branch on a per-lane predicate past it, so its control flow is rejected.
+fn divergent_reduction(operation: &str) -> Vec<Insn> {
+    // The identity the compiler selects for a lane the guest had inactive.
+    let identity = match operation {
+        "v_add_nc_u32" | "v_or_b32" | "v_xor_b32" | "v_max_u32" => Opnd::ConstInt(0),
+        "v_min_u32" | "v_and_b32" => Opnd::ConstInt(-1),
+        "v_min_i32" => Opnd::Literal(i32::MAX as u32),
+        "v_max_i32" => Opnd::Literal(i32::MIN as u32),
+        "v_min_f32" => Opnd::Literal(f32::INFINITY.to_bits()),
+        "v_max_f32" => Opnd::Literal(f32::NEG_INFINITY.to_bits()),
+        // A float or half sum selects zero; it has no whole-wave form.
+        _ => Opnd::ConstInt(0),
+    };
+    let mut ops = vec![
+        // s_cbranch_vccnz past the whole reduction.
+        insn("v_cmp_eq_u32", Enc::Vopc, 0, vec![Opnd::VccLo], vec![Opnd::Vgpr(1), Opnd::Vgpr(1)]),
+        insn("s_cbranch_vccnz", Enc::Sopp, 7, vec![], vec![]),
+        insn("s_or_saveexec_b32", Enc::Sop1, 0, vec![Opnd::Sgpr(0)], vec![Opnd::ConstInt(-1)]),
+        insn("v_cndmask_b32", Enc::Vop2, 0, vec![Opnd::Vgpr(2)], vec![identity, Opnd::Vgpr(0), Opnd::Sgpr(0)]),
+    ];
+    for step in 0..4 {
+        let mut dpp = insn(operation, Enc::Vop2, wave_sum::DPP_REDUCE, vec![Opnd::Vgpr(2)], vec![Opnd::Vgpr(2)]);
+        dpp.aux.imm = step;
+        ops.push(dpp);
+    }
+    ops.extend([
+        insn("v_permlanex16_b32", Enc::Vop1, 0, vec![Opnd::Vgpr(3)],
+            vec![Opnd::Vgpr(2), Opnd::ConstInt(0), Opnd::ConstInt(0)]),
+        insn(operation, Enc::Vop2, 0, vec![Opnd::Vgpr(2)], vec![Opnd::Vgpr(3), Opnd::Vgpr(2)]),
+        insn("v_readlane_b32", Enc::Vop3, wave_sum::READ_LANE, vec![Opnd::Sgpr(7)],
+            vec![Opnd::Vgpr(2), Opnd::ConstInt(0)]),
+        insn("s_mov_b32", Enc::Sop1, 0, vec![Opnd::ExecLo], vec![Opnd::Sgpr(0)]),
+        insn("s_endpgm", Enc::Sopp, 1, vec![], vec![]),
+    ]);
+    for (index, op) in ops.iter_mut().enumerate() {
+        op.offset = index * 4;
+    }
+    // The branch skips every instruction of the reduction.
+    ops[1].aux.imm = 10;
+    ops
+}
+
+#[test]
+fn a_divergent_reduction_becomes_the_whole_wave_intrinsic_of_its_operation() {
+    for (operation, mnemonic, hlsl) in [
+        ("v_add_nc_u32", TOTAL, "WaveActiveSum(v2)"),
+        ("v_min_u32", "tb_wave_active_umin", "WaveActiveMin(v2)"),
+        ("v_max_u32", "tb_wave_active_umax", "WaveActiveMax(v2)"),
+        ("v_min_i32", "tb_wave_active_imin", "asuint(WaveActiveMin(asint(v2)))"),
+        ("v_max_i32", "tb_wave_active_imax", "asuint(WaveActiveMax(asint(v2)))"),
+        ("v_min_f32", "tb_wave_active_fmin", "asuint(WaveActiveMin(asfloat(v2)))"),
+        ("v_max_f32", "tb_wave_active_fmax", "asuint(WaveActiveMax(asfloat(v2)))"),
+        ("v_and_b32", "tb_wave_active_and", "WaveActiveBitAnd(v2)"),
+        ("v_or_b32", "tb_wave_active_or", "WaveActiveBitOr(v2)"),
+        ("v_xor_b32", "tb_wave_active_xor", "WaveActiveBitXor(v2)"),
+    ] {
+        let mut ops = divergent_reduction(operation);
+        assert!(wave_sum::check_control_flow(&ops, 32).is_err(), "{operation} must be divergent");
+        lower_divergent_reductions(&mut ops, 32).unwrap_or_else(|e| panic!("{operation}: {e}"));
+        // The lane-0 read became the reduction, and the accumulator survived with
+        // the values the select gave the inactive lanes.
+        let reduced = ops.iter().find(|i| i.mnemonic == mnemonic).unwrap_or_else(|| {
+            panic!("{operation}: no {mnemonic} in {:?}", ops.iter().map(|i| &i.mnemonic).collect::<Vec<_>>())
+        });
+        assert_eq!(reduced.dst, [Opnd::Sgpr(7)], "{operation}");
+        assert_eq!(reduced.src, [Opnd::Vgpr(2)], "{operation}");
+        assert_eq!(ops[3].mnemonic, "v_cndmask_b32", "{operation}: the select is kept");
+        assert_eq!(wave_active_expression(mnemonic.strip_prefix(WAVE_ACTIVE).unwrap_or("sum"), "v2").as_deref(),
+            Some(hlsl), "{operation}");
+        assert!(wave_sum::check_control_flow(&ops, 32).is_ok(), "{operation}: no region left");
+    }
+}
+
+#[test]
+fn floating_point_sums_keep_their_own_order_and_rounding() {
+    // A float sum depends on the order of the tree, and a half sum rounds at every
+    // add, so neither is one host intrinsic. Both keep their per-lane lowering.
+    for operation in ["v_add_f32", "v_add_f16"] {
+        let mut ops = divergent_reduction(operation);
+        assert!(lower_divergent_reductions(&mut ops, 32).is_err(), "{operation}");
+        assert!(!ops.iter().any(|i| i.mnemonic.starts_with(WAVE_ACTIVE) || i.mnemonic == TOTAL), "{operation}");
+    }
+}
+
+#[test]
+fn a_float_extrema_in_a_guest_floating_point_mode_is_left_alone() {
+    // `s_setreg` of the mode changes how the emulated extrema flush and round, and
+    // a host intrinsic cannot follow it.
+    let mut ops = divergent_reduction("v_min_f32");
+    ops.insert(0, insn("s_setreg_b32", Enc::Sopp, 0x25, vec![], vec![]));
+    for (index, op) in ops.iter_mut().enumerate() {
+        op.offset = index * 4;
+    }
+    assert!(lower_divergent_reductions(&mut ops, 32).is_err());
+}
+
+#[test]
+fn a_reduction_whose_scratch_is_read_later_keeps_the_refusal() {
+    // The permute temporary holds a partial sum afterwards, so nopping it would
+    // change what a later instruction reads.
+    let mut ops = divergent_reduction("v_min_u32");
+    let end = ops.len() - 1;
+    ops.insert(end, insn("v_mov_b32", Enc::Vop2, 0, vec![Opnd::Vgpr(4)], vec![Opnd::Vgpr(3)]));
+    for (index, op) in ops.iter_mut().enumerate() {
+        op.offset = index * 4;
+    }
+    assert!(lower_divergent_reductions(&mut ops, 32).is_err());
+}

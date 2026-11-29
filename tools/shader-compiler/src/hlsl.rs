@@ -697,6 +697,10 @@ mod election_order_regression;
 mod reduction_execz_regression;
 
 #[cfg(test)]
+#[path = "tests/hlsl/divergent_reduction.rs"]
+mod divergent_reduction;
+
+#[cfg(test)]
 #[path = "tests/hlsl/host_profiles.rs"]
 mod host_profile_tests;
 

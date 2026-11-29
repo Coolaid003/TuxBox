@@ -626,18 +626,25 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
                 match lockstep::prove(&em.insns, width) {
                     Some(proof) => em.lockstep = Some(proof),
                     None => {
-                        // Lockstep cannot prove this program; lower the totals that
-                        // wave_sum rejects on control flow to WaveActiveSum, a
-                        // whole-wave op that is safe in divergent control flow, and
-                        // re-validate the reductions that remain. When the new
-                        // lowering cannot prove the program, fall back to the
-                        // previous behaviour: reject with the wave_sum reason.
-                        if wave_alloc::lower_problematic_totals(&mut em.insns, width).is_err() {
+                        // Lockstep cannot prove this program; lower every reduction
+                        // region it rejects on control flow to the whole-wave
+                        // intrinsic that computes it, and re-validate what remains.
+                        // When the new lowering cannot prove the program, fall back
+                        // to the previous behaviour: reject with the wave_sum reason.
+                        if wave_alloc::lower_divergent_reductions(&mut em.insns, width).is_err() {
                             return Err(reason);
                         }
-                        match wave_sum::check_control_flow(&em.insns, width) {
-                            Ok(guards) => em.reduction_execz_guards = guards,
-                            Err(_) => return Err(reason),
+                        // The rewritten program keeps no permute tree, so the whole
+                        // wave can now be proven to reach every reduction together.
+                        // That dispatcher branches once per wave and lets the guest
+                        // EXEC bit select the identity, which is what the console
+                        // instruction stream does.
+                        match lockstep::prove(&em.insns, width) {
+                            Some(proof) => em.lockstep = Some(proof),
+                            None => match wave_sum::check_control_flow(&em.insns, width) {
+                                Ok(guards) => em.reduction_execz_guards = guards,
+                                Err(_) => return Err(reason),
+                            },
                         }
                     }
                 }
