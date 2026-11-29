@@ -1,0 +1,49 @@
+{
+  "description": "Symbols the GDK 26100 retail runtime binaries import from XCRDAPI.dll, and interface facts read from the 26100 headers. Import lists were extracted with llvm-readobj --coff-imports. The hashes pin the exact binaries the lists came from.",
+  "interfaces": {
+    "source": "xbox/include/gen9/dstorage_xs.h DECLARE_INTERFACE_IID_",
+    "IDStorageFactoryX1": "c74c2a5b-1e43-46a5-a224-9116358e1118",
+    "IDStorageFactoryX2": "62959d11-d45f-4884-a0a3-f7862ea243ae",
+    "IDStorageQueueX1": "3c02cb0c-c050-4195-99a1-a1ce94ba33c5",
+    "IDStorageQueueX2": "3af5c948-6297-426c-bffc-8f18959fb87b"
+  },
+  "binaries": [
+    {
+      "name": "xgameruntime.dll",
+      "path": "GXDK/gameKit/symbols/xgameruntime.dll",
+      "sha256": "200fdae818df7835f623c6cb08bfd3c49fd4ce281b64a50a51d9408d8f0e4274",
+      "module": "XCRDAPI.dll",
+      "symbols": [
+        "XCrdBuildPath",
+        "XCrdCloseAdapter",
+        "XCrdFindStorageDevice",
+        "XCrdFreeDevicePathBuffer",
+        "XCrdHasInternalDeviceId",
+        "XCrdIsInternalStorageDevice",
+        "XCrdMount",
+        "XCrdMountContentType",
+        "XCrdOpenAdapter",
+        "XCrdParsePath",
+        "XCrdQueryCrdInformation",
+        "XCrdQueryDevicePath",
+        "XCrdQueryWriteStats",
+        "XCrdQueryXvdInformation",
+        "XCrdStreamingQueryInformationByPath",
+        "XCrdStreamingQueryRegionInformationByPath",
+        "XCrdStreamingQueryRegionSpecifiersByPath",
+        "XCrdStreamingQueueQueryRegionListByPath",
+        "XCrdUnmount",
+        "XCrdUnmountByPath"
+      ]
+    },
+    {
+      "name": "xmem.dll",
+      "path": "GXDK/gameKit/symbols/xmem.dll",
+      "sha256": "4933df1b9e37a68e95b581384a9aaa9b4c2a7eabf808934f9b7f18d1c10e8efc",
+      "module": "XCRDAPI.dll",
+      "symbols": [
+        "DStorageGetMappedControlPage"
+      ]
+    }
+  ]
+}

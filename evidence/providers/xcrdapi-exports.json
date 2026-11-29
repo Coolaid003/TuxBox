@@ -1,0 +1,96 @@
+{
+  "scope": "XCRDAPI export surface for the GDK 26100 runtime DLLs, and the DirectStorage X1/X2 interfaces and 72-byte DSTORAGE_REQUEST.",
+  "source": "runtime/xcrdapi",
+  "host_kernel": "7.3.3-200.fc44.x86_64",
+  "provider_sha256": "b37a690a74ed6c40ea4aca5d16554d6daaaebddcaeb047ae4a98c5d7295d5ce2",
+  "guest_sha256": "65fb58986b2b51a9ed8a401bf8f815ac96363a7dcd31bb964d69699feca2e0c4",
+  "exports": {
+    "DStorageGetFactory": 1,
+    "DStorageGetMappedControlPage": 1,
+    "XCrdBuildPath": 1,
+    "XCrdCloseAdapter": 1,
+    "XCrdFindStorageDevice": 1,
+    "XCrdFreeDevicePathBuffer": 1,
+    "XCrdHasInternalDeviceId": 1,
+    "XCrdIsInternalStorageDevice": 1,
+    "XCrdMount": 1,
+    "XCrdMountContentType": 1,
+    "XCrdOpenAdapter": 1,
+    "XCrdParsePath": 1,
+    "XCrdQueryCrdInformation": 1,
+    "XCrdQueryDevicePath": 1,
+    "XCrdQueryWriteStats": 1,
+    "XCrdQueryXvdInformation": 1,
+    "XCrdStreamingQueryInformationByPath": 1,
+    "XCrdStreamingQueryRegionInformationByPath": 1,
+    "XCrdStreamingQueryRegionSpecifiersByPath": 1,
+    "XCrdStreamingQueueQueryRegionListByPath": 1,
+    "XCrdUnmount": 1,
+    "XCrdUnmountByPath": 1
+  },
+  "retail_import_sources": [
+    {
+      "binary": "GDK 26100 GXDK/gameKit/symbols/xgameruntime.dll",
+      "sha256": "200fdae818df7835f623c6cb08bfd3c49fd4ce281b64a50a51d9408d8f0e4274",
+      "module": "XCRDAPI.dll",
+      "symbols": 20
+    },
+    {
+      "binary": "GDK 26100 GXDK/gameKit/symbols/xmem.dll",
+      "sha256": "4933df1b9e37a68e95b581384a9aaa9b4c2a7eabf808934f9b7f18d1c10e8efc",
+      "module": "XCRDAPI.dll",
+      "symbols": 1
+    }
+  ],
+  "interfaces": {
+    "IDStorageFactoryX1": "c74c2a5b-1e43-46a5-a224-9116358e1118",
+    "IDStorageFactoryX2": "62959d11-d45f-4884-a0a3-f7862ea243ae",
+    "IDStorageQueueX1": "3c02cb0c-c050-4195-99a1-a1ce94ba33c5",
+    "IDStorageQueueX2": "3af5c948-6297-426c-bffc-8f18959fb87b"
+  },
+  "request_layout": {
+    "source": "GDK 26100 xbox/include/gen9/dstorage_xs.h DSTORAGE_REQUEST",
+    "size": 72,
+    "name_offset": 64
+  },
+  "signature_evidence": {
+    "method": "llvm-objdump -d on the retail binaries; registers set immediately before each call to the XCRDAPI import address table. No XCrd* declaration exists in any GDK 26100 header.",
+    "calls": [
+      {"symbol": "XCrdUnmount", "sites": ["0x1800d3eb0", "0x1800d3f3c"], "shape": "(adapter, mount), result tested as HRESULT"},
+      {"symbol": "XCrdOpenAdapter", "sites": ["0x1800d3e83", "0x1800d43d8", "0x1800f5f44"], "shape": "(void** adapter), rcx is a cleared slot, result tested as HRESULT"},
+      {"symbol": "XCrdFindStorageDevice", "sites": ["0x1800f5fbc"], "shape": "(adapter, 16-byte id, u32* out), result tested as HRESULT"},
+      {"symbol": "XCrdBuildPath", "sites": ["0x1800d4160", "0x1800d47c5", "0x1800f6136"], "shape": "(void** path, u32 device, wide path, 0), result tested as HRESULT"},
+      {"symbol": "XCrdMount", "sites": ["0x1800d4889", "0x1800d4980"], "shape": "(void** mount, adapter, wide path, 0x40), result compared with 0x80070020"},
+      {"symbol": "XCrdUnmountByPath", "sites": ["0x1800d4906"], "shape": "(adapter, wide path), result unchecked"},
+      {"symbol": "XCrdQueryDevicePath", "sites": ["0x1800d41a5", "0x1800d4a4d", "0x1800d4be6"], "shape": "(void** path, mount), result tested as HRESULT"},
+      {"symbol": "XCrdCloseAdapter", "sites": ["0x1800d506d", "0x1800f3201"], "shape": "(adapter); PDB names long XCrdCloseAdapter(void*)"},
+      {"symbol": "XCrdFreeDevicePathBuffer", "sites": ["0x1800d3e50", "0x1800d44c7"], "shape": "(buffer or null); PDB names long XCrdFreeDevicePathBuffer(void*)"},
+      {"symbol": "XCrdQueryXvdInformation", "sites": ["0x1800d4411", "0x1800f3ef6"], "shape": "(adapter, wide path, u32 class, buffer, u32 size), result tested as HRESULT"},
+      {"symbol": "XCrdQueryCrdInformation", "sites": ["0x1800f6877", "0x1800f6ec8"], "shape": "(adapter, u32 device, u32 class, buffer, u32 size), result tested as HRESULT"},
+      {"symbol": "XCrdQueryWriteStats", "sites": ["0x1800f3dab"], "shape": "(handle, 0, 32-byte buffer), result tested as HRESULT"},
+      {"symbol": "XCrdMountContentType", "sites": ["0x1800f6cf3"], "shape": "(void** mount, adapter, wide path, 0x22, u32), result tested as HRESULT"},
+      {"symbol": "XCrdIsInternalStorageDevice", "sites": ["0x1800f5f2c"], "shape": "(16-byte id, u32* out), result tested with testl/jne, not js: boolean"},
+      {"symbol": "XCrdParsePath", "sites": ["0x1800f6b22"], "shape": "(wide path, record), result tested as HRESULT"},
+      {"symbol": "XCrdStreamingQueryInformationByPath", "sites": ["0x1800f371f"], "shape": "(record, object, wide path, 0), result tested as HRESULT"},
+      {"symbol": "XCrdStreamingQueueQueryRegionListByPath", "sites": ["0x1800f3b00"], "shape": "(region buffer, u32* count, adapter, wide path, u32, 0), result tested as HRESULT"},
+      {"symbol": "XCrdStreamingQueryRegionInformationByPath", "sites": ["0x1800f394d"], "shape": "(0x30-byte records, adapter, wide path, u32, u32* written), result tested as HRESULT"},
+      {"symbol": "XCrdStreamingQueryRegionSpecifiersByPath", "sites": ["0x1800f3c54"], "shape": "(0x188-byte records, u32* written, adapter, wide path, u32), result tested as HRESULT"},
+      {"symbol": "XCrdHasInternalDeviceId", "sites": ["0x1800f6ee3"], "shape": "(u32 device, 0), result tested with testl/cmovne: boolean"},
+      {"symbol": "DStorageGetMappedControlPage", "sites": ["xmem.dll 0x1800042cc"], "shape": "(void** page), result tested with testl/js; the success path reads DWORD +0x40c"}
+    ]
+  },
+  "checks": [
+    "python -m unittest tests.test_xcrdapi_abi: the export table covers all 21 GDK 26100 imports, the fixture matches the pinned retail binaries and their import tables, the four IIDs match the 26100 header, and layout_check.cpp compiles against that header",
+    "python build.py xcrdapi and python build.py xmem",
+    "python tuxbox.py verify --only xcrdapi --backend wine: factory and queue answer the X1/X2 IIDs, CreateQueue and CreateQueue1 accept the X2 IID, Query1 reports the queue, GetProcAddress finds all 21 exports, and the existing read/decode suite still passes (receipt xcrd=21)",
+    "python tuxbox.py check --no-gpu: all code checks passed"
+  ],
+  "undetermined": [
+    "No XCrd* prototype ships in the GDK. The exported signatures are the register shapes at the 26100 xgameruntime.dll call sites; XCrdCloseAdapter and XCrdFreeDevicePathBuffer are also pinned by demangled PDB names as long(void*).",
+    "XCrdIsInternalStorageDevice and XCrdHasInternalDeviceId are tested as booleans (testl/jne, testl/cmovne), not HRESULTs. TuxBox exposes no XCRD device, so both return FALSE.",
+    "XCrdBuildPath, XCrdMount, XCrdMountContentType, XCrdQueryDevicePath and XCrdParsePath return E_NOTIMPL and clear their output pointer; callers take their existing logged failure path.",
+    "XCrdQueryXvdInformation, XCrdQueryCrdInformation, XCrdQueryWriteStats and the four XCrdStreaming* queries return E_NOTIMPL. Their output record layouts are not described by any shipped header and are left untouched.",
+    "DStorageGetMappedControlPage returns E_NOTIMPL with a null output; xmem.dll then skips the field driven by the page's +0x40c DWORD.",
+    "The retail 26100 xcrdapi.dll exports 112 further XCrd* names that neither runtime DLL imports. They have no prototype or caller in the reviewed binaries and are not exported by this change."
+  ]
+}
