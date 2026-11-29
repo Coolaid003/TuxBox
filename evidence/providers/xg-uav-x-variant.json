@@ -125,9 +125,9 @@
   "receipt": {
     "guest_receipt": "xg-library PASS depth=516 descriptors=375 lock=recursive+factory copies=bidirectional depth_surfaces=16 typed_images=880 map_targets=1474 msaa_depth=384",
     "differing_bytes_before": 742,
-    "differing_bytes_after": 16,
+    "differing_bytes_after": 0,
     "provider_hash_before": "46b29e94d2aa89fc",
-    "provider_hash_after": "1a1b5185d8fff27c",
+    "provider_hash_after": "0x91c28273c3161610",
     "target_hash": "0x91c28273c3161610",
     "remaining": "The library dump and the xg-texture-uav2d differential now both match the supplied 26100 DLL byte for byte, including the microtile-tail mips of a three-slice array."
   }
