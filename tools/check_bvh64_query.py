@@ -25,7 +25,7 @@ WORDS = 16
 def instrument(hlsl):
     initial = "    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;"
     if hlsl.count(initial) != 1 or "tbScarlettScene1" not in hlsl or "CommittedRayT" not in hlsl:
-        raise ValueError("unexpected BVH64 walk")
+        raise ValueError("unexpected BVH walk")
     ray = ("    v0 = gtid.x;\n"
            "    v1 = asuint(0.25f); v2 = asuint(0.25f); v3 = asuint(-1.0f);\n"
            "    v4 = 0u; v5 = 0u; v6 = asuint(1.0f);")
