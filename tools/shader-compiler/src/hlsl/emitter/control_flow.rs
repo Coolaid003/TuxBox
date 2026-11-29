@@ -2,6 +2,9 @@
 use super::*;
 use crate::hlsl::coverage;
 
+// A runaway-translation ceiling, not a measured bound on valid guest work.
+const PAIRED_ITERATION_LIMIT: u32 = 1 << 24;
+
 impl<'a> Emitter<'a> {
     /// Control flow.
     ///
@@ -351,13 +354,17 @@ impl<'a> Emitter<'a> {
                 let exits = labels.range(i + 1..).next().is_some();
                 // A mesh loop without a rendezvous may leave early by itself:
                 // the group loops keep their own count.
-                let guard = if (self.wave_cull && self.ex.stage != Stage::Mesh) || self.light_grid || probe_trace
+                // Paired work can legitimately exceed 65536 passes. Keep a much
+                // higher watchdog so a translation bug still bounds a runaway.
+                let guard = if self.paired {
+                    format!(" && ++tb_guard < {PAIRED_ITERATION_LIMIT}u")
+                } else if (self.wave_cull && self.ex.stage != Stage::Mesh) || self.light_grid || probe_trace
                     || self.wave_bounded_latches.contains(&i)
                     || self.packed.as_ref().is_some_and(|p| p.copy_backedges.contains(&i) || p.bounded_backedges.contains(&i))
                 {
-                    ""
+                    String::new()
                 } else {
-                    " && ++tb_guard < 65536u"
+                    " && ++tb_guard < 65536u".into()
                 };
                 if view_cull.is_some_and(|p| p.back == ins.offset) {
                     // The guest iterates cb0[12] views. Retired lanes must
@@ -621,7 +628,11 @@ impl<'a> Emitter<'a> {
         leaders.extend(&barriers);
         let starts: Vec<usize> = leaders.into_iter().filter(|&s| s < n).collect();
         self.loop_depth = 0;
-        if entry == 0 {
+        if self.paired {
+            // A nonzero entry may follow structured code with its own tb_guard.
+            self.line(&format!("uint tb_pc = {entry}u; uint tb_dispatch_guard = 0u;"));
+            self.line(&format!("[loop] while (tb_pc != {n}u && tb_dispatch_guard++ < {PAIRED_ITERATION_LIMIT}u) {{"));
+        } else if entry == 0 {
             self.line("uint tb_pc = 0u; uint tb_guard = 0u;");
             self.line(&format!("[loop] while (tb_pc != {n}u && tb_guard++ < 1000000u) {{"));
         } else {
