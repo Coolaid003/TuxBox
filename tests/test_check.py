@@ -136,3 +136,68 @@ class CheckCommandTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChangedFiles(unittest.TestCase):
+    """`check --changed` runs what the CONTRIBUTING table asks for the changed files."""
+
+    def test_documentation_alone_needs_no_gpu_checks(self):
+        self.assertEqual(check.gpu_plan(["docs/FOCUS.md", "README.md", "evidence/providers/xg.json"]), ([], False, False))
+
+    def test_the_translator_needs_its_gpu_checks_and_the_shader_lanes_suites(self):
+        suites, translator, regressions = check.gpu_plan(["tools/shader-compiler/src/hlsl.rs"])
+        self.assertTrue(translator)
+        self.assertFalse(regressions)
+        self.assertEqual(suites, sorted(check.SHADER_LANES))
+
+    def test_launcher_shader_translation_needs_the_shader_lanes_suites_only(self):
+        self.assertEqual(check.gpu_plan(["project_tuxbox/dxil_store.py"]), (sorted(check.SHADER_LANES), False, False))
+
+    def test_d3d12_needs_its_suites_and_the_regression_controls(self):
+        suites, translator, regressions = check.gpu_plan(["runtime/d3d12/src/device.rs"])
+        self.assertTrue(regressions)
+        self.assertFalse(translator)
+        self.assertIn("d3d12-placement", suites)
+        self.assertIn("lanes-selftest", suites)
+        self.assertIn("present", suites)
+
+    def test_a_provider_needs_its_own_suite(self):
+        self.assertEqual(check.gpu_plan(["runtime/xgameruntime/src/save.rs"]), (["xgameruntime"], False, False))
+        self.assertEqual(check.gpu_plan(["runtime/xg-layout/src/lib.rs"]), (["d3d12-placement", "xg", "xg-provider"],
+                                                                        False, False))
+
+    def test_a_translator_check_script_runs_the_translator_checks(self):
+        self.assertEqual(check.gpu_plan(["tools/check_basic_alu_gpu.py"]), ([], True, False))
+
+    def test_anything_the_table_does_not_cover_runs_the_full_check(self):
+        for path in ("build.py", "project_tuxbox/verify.py", "project_tuxbox/host.py", "tools/check_translator_gpu.py",
+                     "runtime/unknown/src/lib.rs"):
+            with self.subTest(path=path):
+                self.assertIsNone(check.gpu_plan([path, "docs/FOCUS.md"]))
+
+    def test_a_changed_run_passes_only_the_planned_suites_to_verify(self):
+        commands = []
+        run = lambda command, **_: commands.append(command) or SimpleNamespace(returncode=0)
+        lines = []
+        with mock.patch.object(check, "host_target", return_value="x86_64-unknown-linux-gnu"), \
+                mock.patch.object(check, "find_native_dxc", return_value=None), \
+                mock.patch.object(check, "changed_paths", return_value=["runtime/xmem/src/heap.rs"]), \
+                mock.patch.object(check, "source_state", return_value={"commit": "a" * 40, "dirty": False}):
+            code = check.run_checks(run=run, report=lines.append, changed="origin/main",
+                                    host_options=["--backend", "proton"])
+        self.assertEqual(code, 0)
+        verify = next(c for c in commands if "verify" in c)
+        self.assertEqual([verify[i + 1] for i, word in enumerate(verify) if word == "--only"], ["lanes-selftest", "xmem"])
+        self.assertIn("runtime/xmem/src/heap.rs", "\n".join(lines))
+
+    def test_a_documentation_change_skips_the_gpu_build(self):
+        commands = []
+        run = lambda command, **_: commands.append(command) or SimpleNamespace(returncode=0)
+        lines = []
+        with mock.patch.object(check, "host_target", return_value="x86_64-unknown-linux-gnu"), \
+                mock.patch.object(check, "find_native_dxc", return_value=None), \
+                mock.patch.object(check, "changed_paths", return_value=["docs/FOCUS.md"]), \
+                mock.patch.object(check, "source_state", return_value={"commit": "a" * 40, "dirty": False}):
+            check.run_checks(run=run, report=lines.append, changed="origin/main")
+        self.assertFalse(any("build.py" in c or "verify" in c for c in commands))
+        self.assertIn("need no GPU checks", "\n".join(lines))

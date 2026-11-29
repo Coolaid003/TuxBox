@@ -45,6 +45,65 @@ def host_target():
 
 SYNTHETIC_DXC = "Synthetic shaders through the runtime's DXC flags"
 
+# The GPU checks CONTRIBUTING's "Test what your change touches" table asks for
+# each kind of change; `check --changed` follows it, and runs everything for a
+# change it doesn't cover.
+SHADER_LANES = ("lanes-shader-cache", "lanes-raster-tables", "lanes-compute-root", "lanes-compute-root-recovery",
+                "lanes-bindless-compute")
+LAUNCHER_SHADERS = ("project_tuxbox/runtime_shaders.py", "project_tuxbox/shader_prep.py",
+                    "project_tuxbox/dxil_store.py", "project_tuxbox/persistent_dxc.py")
+
+
+def gpu_plan(paths):
+    """(verify suites, translator GPU checks, D3D12 regression controls) for the changed `paths`,
+    or None when one of them needs the full check."""
+    from .verify import SUITES
+    sys.path.insert(0, str(ROOT))
+    from tools.check_translator_gpu import CHECKS
+
+    lanes = {suite for suite in SUITES if suite.startswith("lanes")}
+    d3d12 = {suite for suite in SUITES if suite.startswith("d3d12")} | lanes | {"guest-frame", "present"}
+    translator_tools = {f"tools/{check.tool}.py" for check in CHECKS.values()}
+    suites, translator, regressions = set(), False, False
+    for path in paths:
+        provider = path.split("/")[1] if path.startswith("runtime/") and path.count("/") > 1 else None
+        if path.startswith(("docs/", "evidence/", "licenses/")) or ("/" not in path and path.endswith(".md")):
+            continue
+        if path.startswith("tests/"):
+            continue  # the code checks run them
+        if path.startswith("tools/shader-compiler/") or path in translator_tools:
+            translator = True
+            suites |= set(SHADER_LANES) if path.startswith("tools/shader-compiler/") else set()
+        elif path in LAUNCHER_SHADERS:
+            suites |= set(SHADER_LANES)
+        elif provider == "d3d12":
+            suites |= d3d12
+            regressions = True
+        elif provider == "dxbc":
+            translator, regressions = True, True
+            suites |= d3d12 | set(SHADER_LANES)
+        elif provider == "xmem":
+            suites |= {"xmem", "lanes-selftest"}
+            regressions = True
+        elif provider == "xg" or (provider or "").startswith("xg-"):
+            suites |= {"xg", "xg-provider", "d3d12-placement"}
+        elif provider in SUITES:
+            suites.add(provider)
+        elif path.startswith("examples/lanes/"):
+            suites |= lanes
+        else:
+            return None
+    return sorted(suites), translator, regressions
+
+
+def changed_paths(base, run=subprocess.run):
+    """Files changed since `base`'s merge base with HEAD, committed or not, and new untracked files."""
+    def git(*args):
+        return run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split("\n")
+    merge_base = git("merge-base", "HEAD", base)[0].strip()
+    names = git("diff", "--name-only", merge_base) + git("ls-files", "--others", "--exclude-standard")
+    return sorted({name.strip() for name in names if name.strip()})
+
 
 def code_steps(python, target):
     cargo = ["cargo", "test", "--locked", "--target", target]
@@ -175,7 +234,7 @@ def compare_benchmarks(baseline, current):
 
 
 def run_checks(*, gpu=True, host_options=(), baseline=None, windows_dxc=None, run=subprocess.run,
-               report=print):
+               report=print, changed=None):
     """Run the steps in order and return a process exit code.
 
     Every step runs even after a failure, except that the GPU check is skipped
@@ -185,8 +244,24 @@ def run_checks(*, gpu=True, host_options=(), baseline=None, windows_dxc=None, ru
     output.parent.mkdir(parents=True, exist_ok=True)
     target = host_target()
     steps = code_steps(sys.executable, target)
-    if gpu:
-        steps += gpu_steps(sys.executable, output, list(host_options))
+    plan = None
+    if gpu and changed:
+        paths = changed_paths(changed)
+        plan = gpu_plan(paths)
+        report(f"Changed since {changed}: {', '.join(paths) or 'nothing'}")
+        if plan is None:
+            report("Some of these need the full check; running everything.")
+        elif not any(plan):
+            report("These changes need no GPU checks (CONTRIBUTING, \"Test what your change touches\").")
+        else:
+            report(f"GPU checks for them: suites {', '.join(plan[0]) or 'none'}; translator checks "
+                   f"{'yes' if plan[1] else 'no'}; D3D12 regression controls {'yes' if plan[2] else 'no'}.")
+    if gpu and (plan is None or any(plan)):
+        options = list(host_options)
+        if plan is not None:
+            options += [word for suite in plan[0] for word in ("--only", suite)]
+        steps += gpu_steps(sys.executable, output, options) if plan is None or plan[0] else [
+            ("Build", [sys.executable, "build.py"])]
     results = []
     build_failed = False
     for name, command in steps:
@@ -204,8 +279,10 @@ def run_checks(*, gpu=True, host_options=(), baseline=None, windows_dxc=None, ru
         build_failed |= name == "Build" and not passed
         results.append((name, "passed" if passed else "FAILED", monotonic() - started))
     skipped = []
-    if gpu:
+    if gpu and (plan is None or any(plan)):
         for name in ("D3D12 regression controls", "Shader translator on the GPU"):
+            if plan is not None and not plan[2 if name.startswith("D3D12") else 1]:
+                continue
             if build_failed:
                 command, reason = None, "a build failed"
             elif name.startswith("D3D12"):

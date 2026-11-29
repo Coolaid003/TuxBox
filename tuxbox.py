@@ -146,6 +146,9 @@ def main():
                       help="directory holding Microsoft's x64 dxcompiler.dll and dxil.dll, "
                            "for the Linux D3D12 regression controls")
     gate.add_argument("--adapter", help="select a hardware graphics adapter by PCI vendor:device")
+    gate.add_argument("--changed", nargs="?", const="origin/main", metavar="BASE",
+                      help="run only the GPU checks CONTRIBUTING's table asks for the files changed since BASE "
+                           "(default origin/main); anything the table doesn't cover runs every check")
     for cmd in (run, check, gate):
         cmd.add_argument("--backend", choices=("native", "proton", "wine"))
         cmd.add_argument("--proton", help="installed Valve or GE-Proton directory")
@@ -163,7 +166,8 @@ def main():
             if getattr(args, name) is not None:
                 options += [f"--{name}", str(getattr(args, name))]
         dxc = args.windows_dxc.expanduser().resolve() if args.windows_dxc else None
-        return run_checks(gpu=not args.no_gpu, host_options=options, baseline=args.baseline, windows_dxc=dxc)
+        return run_checks(gpu=not args.no_gpu, host_options=options, baseline=args.baseline, windows_dxc=dxc,
+                          changed=args.changed)
     if args.command == "status":
         # The tables are redirected into Markdown files, which are UTF-8 whatever the console's code page.
         sys.stdout.reconfigure(encoding="utf-8")

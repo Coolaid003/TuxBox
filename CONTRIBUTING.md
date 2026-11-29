@@ -37,7 +37,7 @@ A change is merged when the checks relevant to it pass. You don't have to run su
 python tuxbox.py check --no-gpu
 ```
 
-A change to anything that runs on the GPU also needs the matching GPU checks, with [Lanes](examples/lanes/README.md), the project's own test game, where it applies:
+A change to anything that runs on the GPU also needs the matching GPU checks, with [Lanes](examples/lanes/README.md), the project's own test game, where it applies. `python tuxbox.py check --changed` runs the ones this table asks for, from the files your branch changes against `origin/main`, and the full check when a file isn't covered here:
 
 | What changed | GPU checks to run | Cards |
 | --- | --- | --- |
