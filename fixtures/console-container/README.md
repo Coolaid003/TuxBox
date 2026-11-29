@@ -21,7 +21,7 @@ which the tests also require.
 ## Regenerate
 
 ```sh
-XGDK_ROOT=<installation> python tools/check_console_container.py --update
+TUXBOX_CONSOLE_ROOT=<installation> python tools/check_console_container.py --update
 ```
 
 The tool compiles the two shaders, reads each container through the declared
@@ -31,5 +31,5 @@ derives it from the container's DXIL part and refuses a stage name that
 contradicts it. Without `--update` the tool compiles and reads them again and
 reports every difference with what is recorded, so a changed reference is
 visible rather than silently adopted. It changes nothing and reports a skip when
-`XGDK_ROOT` is unset; no file from the installation, and no path into it,
+`TUXBOX_CONSOLE_ROOT` is unset; no file from the installation, and no path into it,
 belongs in this repository.

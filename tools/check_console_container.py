@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Compare this project's console container reader with a local console reference.
 
-The installation named by XGDK_ROOT supplies a compiler and the header that
+The installation named by TUXBOX_CONSOLE_ROOT supplies a compiler and the header that
 declares the console container interfaces. This tool builds the shaders in
 fixtures/console-container with that compiler, reads each container through the
 declared interfaces, and compares the shader count, stage name and hardware code
-with the values recorded beside the containers. Without XGDK_ROOT it reports
+with the values recorded beside the containers. Without TUXBOX_CONSOLE_ROOT it reports
 that it skipped, so no reference is needed to build or test this project; a
-XGDK_ROOT that is not a directory is an error, not a skip.
+TUXBOX_CONSOLE_ROOT that is not a directory is an error, not a skip.
 
 The interfaces used, as the installed header declares them:
 
@@ -57,13 +57,13 @@ CODE_PADDING_BYTES = 256
 
 
 def reference():
-    """The installation named by XGDK_ROOT, or None and why there is none to use."""
-    root = os.environ.get("XGDK_ROOT")
+    """The installation named by TUXBOX_CONSOLE_ROOT, or None and why there is none to use."""
+    root = os.environ.get("TUXBOX_CONSOLE_ROOT")
     if not root:
         return None, None
     path = Path(root).expanduser()
     if not path.is_dir():
-        return None, f"XGDK_ROOT is not a directory: {root}"
+        return None, f"TUXBOX_CONSOLE_ROOT is not a directory: {root}"
     return path, None
 
 
@@ -247,13 +247,13 @@ def main(argv=None):
         if problem:
             print(f"error {problem}", file=sys.stderr)
             return 1
-        print("skipped: set XGDK_ROOT to a local console reference", file=sys.stderr)
+        print("skipped: set TUXBOX_CONSOLE_ROOT to a local console reference", file=sys.stderr)
         return 0
     header, compilers = installed(root)
     if header is None or not compilers:
         missing = " or ".join(name for name, found in (("interface header", header),
                                                        ("compiler", compilers)) if not found)
-        print(f"skipped: XGDK_ROOT has no {missing}", file=sys.stderr)
+        print(f"skipped: TUXBOX_CONSOLE_ROOT has no {missing}", file=sys.stderr)
         return 0
 
     host = Host(None, args.proton, args.prefix)

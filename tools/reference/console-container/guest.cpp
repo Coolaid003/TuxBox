@@ -1,6 +1,6 @@
 // Read console shader containers through the interfaces their header declares.
 //
-// The installation named by XGDK_ROOT ships a header that declares a container
+// The installation named by TUXBOX_CONSOLE_ROOT ships a header that declares a container
 // object loading a shader blob, a hardware shader reporting its stage name and
 // code, and the per-shader statistics layouts. This guest uses those
 // declarations as they are, so every size, class value and interface id below

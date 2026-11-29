@@ -27,7 +27,7 @@ def answer():
 
 
 class FakeReference:
-    """Stands in for the compiler and reader that XGDK_ROOT would supply."""
+    """Stands in for the compiler and reader that TUXBOX_CONSOLE_ROOT would supply."""
 
     def __init__(self, work):
         self.work = work
@@ -65,25 +65,25 @@ class ConsoleContainerTests(unittest.TestCase):
     def test_skips_when_no_local_reference_is_named(self):
         message = io.StringIO()
         with patch.dict(os.environ, {}, clear=False), redirect_stderr(message):
-            os.environ.pop("XGDK_ROOT", None)
+            os.environ.pop("TUXBOX_CONSOLE_ROOT", None)
             self.assertEqual(main([]), 0)
-        self.assertIn("set XGDK_ROOT to a local console reference", message.getvalue())
+        self.assertIn("set TUXBOX_CONSOLE_ROOT to a local console reference", message.getvalue())
 
     def test_a_reference_that_is_not_a_directory_is_an_error(self):
         with TemporaryDirectory() as folder:
             named = Path(folder) / "not-a-directory"
             named.write_bytes(b"")
             message = io.StringIO()
-            with patch.dict(os.environ, {"XGDK_ROOT": str(named)}), redirect_stderr(message):
+            with patch.dict(os.environ, {"TUXBOX_CONSOLE_ROOT": str(named)}), redirect_stderr(message):
                 self.assertEqual(main([]), 1)
             self.assertIn(str(named), message.getvalue())
 
     def test_a_directory_without_a_reference_in_it_skips_with_what_is_missing(self):
         with TemporaryDirectory() as folder:
             message = io.StringIO()
-            with patch.dict(os.environ, {"XGDK_ROOT": folder}), redirect_stderr(message):
+            with patch.dict(os.environ, {"TUXBOX_CONSOLE_ROOT": folder}), redirect_stderr(message):
                 self.assertEqual(main([]), 0)
-            self.assertIn("XGDK_ROOT has no interface header or compiler", message.getvalue())
+            self.assertIn("TUXBOX_CONSOLE_ROOT has no interface header or compiler", message.getvalue())
 
     def test_a_failed_attempt_leaves_the_next_one_usable(self):
         with TemporaryDirectory() as folder:
