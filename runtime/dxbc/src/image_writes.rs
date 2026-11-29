@@ -142,36 +142,42 @@ fn lane_mask(op: &rdna2::Insn) -> Option<u8> {
     carry.then(|| ((op.raw[0] >> 8) & 127) as u8)
 }
 
-/// Whether the program is proved to run 32 lanes, so that a lane mask takes
-/// one scalar register.
+/// How many lanes the program's waves have, where its code settles it.
 ///
-/// A 64-lane mask takes a pair of registers that starts at an even one, so a
-/// comparison with an odd destination can only belong to a 32-lane program,
-/// and a program runs one wave size throughout. Only instructions control
-/// reaches count. The program must also use EXEC as one word everywhere.
-fn one_word_masks(ops: &[rdna2::Insn], successors: &[(Option<usize>, Option<usize>)]) -> bool {
-    let wide = |op: &rdna2::Insn| {
-        op.dst.iter().chain(&op.src).any(|operand| {
-            matches!(operand, rdna2::Opnd::ExecHi | rdna2::Opnd::VccHi)
-                || matches!(operand, rdna2::Opnd::ExecLo | rdna2::Opnd::VccLo) && op.mnemonic.ends_with("_b64")
-        }) || op.mnemonic.ends_with("_saveexec_b64")
-    };
+/// 32: a 64-lane mask takes a pair of registers that starts at an even one, so
+/// a comparison with an odd destination can only belong to a 32-lane program,
+/// and a program runs one wave size throughout. The program must also use EXEC
+/// and VCC as one word everywhere.
+///
+/// 64: the program keeps EXEC in two words, as the translator's `lane_slots`
+/// tells one, and no comparison says otherwise.
+///
+/// Only instructions control reaches count.
+fn lanes(ops: &[rdna2::Insn], successors: &[(Option<usize>, Option<usize>)]) -> Option<usize> {
+    use rdna2::Opnd::{ExecHi, ExecLo, VccHi, VccLo};
     let mut reached = vec![false; ops.len()];
     let mut pending = vec![0];
-    let mut odd = false;
+    let (mut odd, mut exec_pair, mut vcc_pair) = (false, false, false);
     while let Some(index) = pending.pop() {
         if std::mem::replace(&mut reached[index], true) {
             continue;
         }
         let op = &ops[index];
-        if wide(op) {
-            return false;
+        let wide = op.mnemonic.ends_with("_b64");
+        for operand in op.dst.iter().chain(&op.src) {
+            exec_pair |= matches!(operand, ExecHi) || wide && matches!(operand, ExecLo);
+            vcc_pair |= matches!(operand, VccHi) || wide && matches!(operand, VccLo);
         }
+        exec_pair |= op.mnemonic.ends_with("_saveexec_b64");
         odd |= op.enc == Enc::Vop3 && op.mnemonic.starts_with("v_cmp_") && lane_mask(op).is_some_and(|register| register % 2 != 0);
         let (next, target) = successors[index];
         pending.extend([next, target].into_iter().flatten());
     }
-    odd
+    match (odd, exec_pair, vcc_pair) {
+        (true, false, false) => Some(32),
+        (false, true, _) => Some(64),
+        _ => None,
+    }
 }
 
 /// What a scalar register holds, as far as the trace below can tell.
@@ -185,6 +191,69 @@ enum Value {
     Unknown,
 }
 
+/// The registers a store is traced through: the scalar ones, then the lanes of
+/// each vector register that only holds spilled scalars.
+type State = Vec<Value>;
+
+/// The most lanes a wave has.
+const LANES: usize = 64;
+
+/// The most vector registers an image instruction writes: one for each channel
+/// of its mask, and a status word it may ask for.
+fn image_width(op: &rdna2::Insn) -> u8 {
+    let word = op.raw[0];
+    let four = ["gather4", "msaa", "bvh"].iter().any(|name| op.mnemonic.contains(name));
+    let channels = if four { 4 } else { ((word >> 8 & 15).count_ones() as u8).max(1) };
+    // TFE and LWE.
+    channels + u8::from(word >> 16 & 3 != 0)
+}
+
+/// Vector registers that nothing but `v_writelane_b32` writes. A compiler
+/// keeps the scalars it has no room for in their lanes, and reads them back
+/// with `v_readlane_b32`; neither looks at EXEC.
+fn spill_registers(ops: &[rdna2::Insn]) -> Vec<u8> {
+    use rdna2::Opnd::Vgpr;
+    if ops.iter().any(|op| op.mnemonic.contains("movrel") || op.mnemonic.contains("gpr_idx") || op.mnemonic.contains("swap")) {
+        return Vec::new();
+    }
+    let mut spills: Vec<u8> = ops
+        .iter()
+        .filter(|op| op.mnemonic == "v_writelane_b32")
+        .filter_map(|op| match op.dst[..] { [Vgpr(register)] => Some(register), _ => None })
+        .collect();
+    spills.sort_unstable();
+    spills.dedup();
+    for op in ops {
+        // The last two write a scalar register, whatever operand names it.
+        if matches!(op.mnemonic.as_str(), "v_writelane_b32" | "v_readlane_b32" | "v_readfirstlane_b32") {
+            continue;
+        }
+        let width = match op.enc {
+            // One register, or a pair where a 64-bit type is named.
+            Enc::Vop1 | Enc::Vop2 | Enc::Vop3 | Enc::Vopc | Enc::Vinterp if !op.mnemonic.contains("qsad") => {
+                1 + u8::from(op.mnemonic.contains("64"))
+            }
+            Enc::Mimg => image_width(op),
+            // Stores name what they read here, which is taken as written too.
+            _ => 16,
+        };
+        for operand in &op.dst {
+            if let Vgpr(first) = *operand {
+                spills.retain(|&register| !(first..=first.saturating_add(width - 1)).contains(&register));
+            }
+        }
+    }
+    spills
+}
+
+/// Where a lane select names in the state of `spills`, for a constant lane of
+/// a spill register.
+fn spilled(spills: &[u8], register: Option<&rdna2::Opnd>, lane: Option<&rdna2::Opnd>) -> Option<usize> {
+    let (Some(&rdna2::Opnd::Vgpr(register)), Some(&rdna2::Opnd::ConstInt(lane))) = (register, lane) else { return None };
+    let lane = usize::try_from(lane).ok().filter(|lane| *lane < LANES)?;
+    Some(REGISTERS + spills.iter().position(|spill| *spill == register)? * LANES + lane)
+}
+
 /// Where a descriptor held in eight registers came from.
 enum Origin {
     Slot(TableSlot),
@@ -196,8 +265,11 @@ enum Origin {
 }
 
 /// The origin of the descriptor whose eight dwords `state` holds at `register`.
-fn descriptor_at(state: &[Value; REGISTERS], register: usize) -> Option<u16> {
+fn descriptor_at(state: &[Value], register: usize) -> Option<u16> {
     let Value::Descriptor(origin, 0) = *state.get(register)? else { return None };
+    if register + 8 > REGISTERS {
+        return None;
+    }
     (1..8u8)
         .all(|part| state.get(register + usize::from(part)) == Some(&Value::Descriptor(origin, part)))
         .then_some(origin)
@@ -207,15 +279,13 @@ fn descriptor_at(state: &[Value; REGISTERS], register: usize) -> Option<u16> {
 /// `known` on the paths seen so far and hold `state` on another. `merges` are
 /// the origins made for merges, by place and register.
 fn merge(
-    known: &[Value; REGISTERS],
-    state: &[Value; REGISTERS],
+    known: &[Value],
+    state: &[Value],
     index: usize,
     origins: &mut Vec<Origin>,
     merges: &mut BTreeMap<(usize, usize), u16>,
-) -> Option<Box<[Value; REGISTERS]>> {
-    let mut merged = Box::new(std::array::from_fn(|register| {
-        if known[register] == state[register] { known[register] } else { Value::Unknown }
-    }));
+) -> Option<State> {
+    let mut merged: State = known.iter().zip(state).map(|(known, state)| if known == state { *known } else { Value::Unknown }).collect();
     for register in 0..REGISTERS - 7 {
         let (Some(a), Some(b)) = (descriptor_at(known, register), descriptor_at(state, register)) else { continue };
         if a == b {
@@ -238,6 +308,14 @@ fn merge(
         }
     }
     Some(merged)
+}
+
+/// What a copy of `value` is known to be.
+fn copied(origins: &[Origin], value: Value) -> Value {
+    match value {
+        Value::Descriptor(origin, _) if matches!(origins[usize::from(origin)], Origin::Either(_)) => Value::Unknown,
+        value => value,
+    }
 }
 
 /// The slots `origin` can be.
@@ -294,13 +372,13 @@ fn stage_table_image_writes(isa: &[u8], tables: &[(u8, u32)], vertex: bool) -> O
         let next = (name != "s_branch" && name != "s_endpgm").then_some(index + 1).filter(|next| *next < ops.len());
         successors.push((next, target));
     }
-    let narrow = one_word_masks(&ops, &successors);
+    let lanes = lanes(&ops, &successors);
     for op in &ops {
         // s_setreg writes a hardware register; the scalar it names is its source.
         clobbers.push(if op.mnemonic.starts_with("s_setreg") {
             Vec::new()
         } else {
-            let mask = lane_mask(op).filter(|_| narrow);
+            let mask = lane_mask(op).filter(|_| lanes == Some(32));
             (0..REGISTERS as u8)
                 .filter(|&register| rdna2::clobbers_scalar(op, register) && mask.is_none_or(|mask| mask == register))
                 .collect::<Vec<_>>()
@@ -308,8 +386,11 @@ fn stage_table_image_writes(isa: &[u8], tables: &[(u8, u32)], vertex: bool) -> O
     }
     let mut origins: Vec<Origin> = Vec::new();
     let mut merges = BTreeMap::new();
-    let mut entry: Vec<Option<Box<[Value; REGISTERS]>>> = vec![None; ops.len()];
-    entry[0] = Some(Box::new(std::array::from_fn(|register| Value::Entry(register as u8))));
+    let spills = spill_registers(&ops);
+    let mut entry: Vec<Option<State>> = vec![None; ops.len()];
+    let mut start: State = (0..REGISTERS).map(|register| Value::Entry(register as u8)).collect();
+    start.resize(REGISTERS + spills.len() * LANES, Value::Unknown);
+    entry[0] = Some(start);
     let mut pending = vec![0usize];
     let mut stored = BTreeSet::new();
     while let Some(index) = pending.pop() {
@@ -323,14 +404,38 @@ fn stage_table_image_writes(isa: &[u8], tables: &[(u8, u32)], vertex: bool) -> O
         match (op.mnemonic.as_str(), op.dst.first(), op.src.first()) {
             ("s_mov_b32", Some(&rdna2::Opnd::Sgpr(to)), Some(source)) if usize::from(to) < REGISTERS => {
                 state[usize::from(to)] = match *source {
-                    rdna2::Opnd::Sgpr(from) => match read(from) {
-                        Value::Descriptor(origin, _) if matches!(origins[usize::from(origin)], Origin::Either(_)) => Value::Unknown,
-                        value => value,
-                    },
+                    rdna2::Opnd::Sgpr(from) => copied(&origins, read(from)),
                     rdna2::Opnd::ConstInt(value) => u32::try_from(value).map_or(Value::Unknown, Value::Constant),
                     rdna2::Opnd::Literal(value) => Value::Constant(value),
                     _ => Value::Unknown,
                 };
+            }
+            ("v_writelane_b32", Some(&rdna2::Opnd::Vgpr(register)), Some(source)) => {
+                if let Some(spill) = spills.iter().position(|spill| *spill == register) {
+                    let value = match *source {
+                        rdna2::Opnd::Sgpr(from) => copied(&origins, read(from)),
+                        rdna2::Opnd::ConstInt(value) => u32::try_from(value).map_or(Value::Unknown, Value::Constant),
+                        rdna2::Opnd::Literal(value) => Value::Constant(value),
+                        _ => Value::Unknown,
+                    };
+                    match spilled(&spills, op.dst.first(), op.src.get(1)) {
+                        // A 32-lane wave takes the lane modulo 32. Unless the
+                        // wave has 64, only the last write of such a pair
+                        // stands, if it is one.
+                        Some(at) => {
+                            if lanes != Some(64) {
+                                state[REGISTERS + ((at - REGISTERS) ^ (LANES / 2))] = Value::Unknown;
+                            }
+                            state[at] = value;
+                        }
+                        None => state[REGISTERS + spill * LANES..][..LANES].fill(Value::Unknown),
+                    }
+                }
+            }
+            ("v_readlane_b32", Some(&rdna2::Opnd::Vgpr(to)), Some(register)) if usize::from(to) < REGISTERS => {
+                if let Some(at) = spilled(&spills, Some(register), op.src.get(1)) {
+                    state[usize::from(to)] = before[at];
+                }
             }
             ("s_load_dwordx8", Some(&rdna2::Opnd::Sgpr(to)), Some(&rdna2::Opnd::Sgpr(base)))
                 if usize::from(to) + 8 <= REGISTERS =>

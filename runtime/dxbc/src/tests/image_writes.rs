@@ -202,6 +202,62 @@ fn a_program_that_may_run_64_lanes_keeps_comparison_pairs() {
     );
 }
 
+/// v_writelane_b32 v`to`, s`from`, `lane` and v_readlane_b32 s`to`, v`from`, `lane`.
+fn spill(to: u32, from: u32, lane: u32) -> [u32; 2] {
+    [0xd761_0000 | to, (0x80 + lane) << 9 | from]
+}
+fn reload(to: u32, from: u32, lane: u32) -> [u32; 2] {
+    [0xd760_0000 | to, (0x80 + lane) << 9 | 0x100 | from]
+}
+/// s_mov_b32 s0, 0: the table address's low half is gone.
+const LOSE: [u32; 1] = [0xbe80_0380];
+
+#[test]
+fn an_address_spilled_to_a_lane_and_back_is_the_address() {
+    let names = mnemonics_of(&program(&[&TABLE_ADDRESS, &spill(111, 0, 4), &LOSE, &reload(0, 111, 4), &[ENDPGM]]));
+    assert_eq!(names, ["s_mov_b32", "s_mov_b32", "v_writelane_b32", "s_mov_b32", "v_readlane_b32", "s_endpgm"]);
+    // `mid` runs between the spill to lane 4 and the reload.
+    let writes = |mid: &[u32], lane: u32| {
+        isa_table_image_writes(
+            &program(&[&TABLE_ADDRESS, &spill(111, 0, 4), &LOSE, mid, &reload(0, 111, lane), &fetch(0x60), &STORE, &[ENDPGM]]),
+            &TABLES,
+        )
+    };
+    assert_eq!(writes(&[], 4), Some(vec![(1, 3)]));
+    assert_eq!(writes(&[], 5), None, "another lane");
+    // Another spill to the same register, another lane: both stand.
+    assert_eq!(writes(&spill(111, 9, 5), 4), Some(vec![(1, 3)]));
+    assert_eq!(writes(&spill(111, 9, 4), 4), None, "its own lane is written again");
+    assert_eq!(writes(&spill(111, 9, 36), 4), None, "lane 36 is lane 4 of a 32-lane wave");
+    // s_mov_b64 exec, s[2:3]: EXEC takes two words, so the wave has 64 lanes.
+    let pair = [&[0xbefe_0402][..], &spill(111, 9, 36)].concat();
+    assert_eq!(writes(&pair, 4), Some(vec![(1, 3)]), "lane 36 is its own");
+    // An odd comparison beside it: the program is neither.
+    let mixed = [&pair[..], &compare(51)].concat();
+    assert_eq!(writes(&mixed, 4), None);
+    // v_writelane_b32 v111, s9, m0: some lane.
+    assert_eq!(writes(&[0xd761_006f, 0x7c << 9 | 9], 4), None);
+    // A vector write to the register, or one that may reach it.
+    assert_eq!(writes(&[0x7ede_0280], 4), None, "v_mov_b32 v111, 0");
+    assert_eq!(writes(&[0x7edc_0280], 4), Some(vec![(1, 3)]), "v_mov_b32 v110, 0 ends before it");
+    assert_eq!(mnemonics(&[0x7edc_0880, ENDPGM])[0], "v_cvt_f64_i32");
+    assert_eq!(writes(&[0x7edc_0880], 4), None, "v_cvt_f64_i32 v[110:111], 0");
+    // image_load with its first register v108: as many as its mask has channels.
+    assert_eq!(writes(&[0xf000_0f08, 0x0002_6c01], 4), None, "v[108:111]");
+    assert_eq!(writes(&[0xf000_0708, 0x0002_6c01], 4), Some(vec![(1, 3)]), "v[108:110]");
+    assert_eq!(writes(&[0xf001_0708, 0x0002_6c01], 4), None, "v[108:110] and a status word");
+    // image_gather4 writes four whatever its mask.
+    assert_eq!(writes(&[0xf100_0108, 0x0002_6c01], 4), None);
+    // v_movreld_b32 writes the register M0 picks.
+    assert_eq!(writes(&[0x7e00_8480], 4), None);
+}
+
+#[test]
+fn a_path_that_did_not_spill_leaves_the_lane_unknown() {
+    let code = program(&[&TABLE_ADDRESS, &skip(2), &spill(111, 0, 4), &LOSE, &reload(0, 111, 4), &fetch(0x60), &STORE, &[ENDPGM]]);
+    assert_eq!(isa_table_image_writes(&code, &TABLES), None);
+}
+
 #[test]
 fn a_container_that_is_not_console_code_is_unknown() {
     assert_eq!(table_image_writes(&[]), None);
