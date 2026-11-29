@@ -109,3 +109,50 @@ pub(crate) fn host_layout(layout: D3D12_BARRIER_LAYOUT) -> D3D12_BARRIER_LAYOUT 
 pub(super) fn host_initial_layout(desc: &D3D12_RESOURCE_DESC, layout: D3D12_BARRIER_LAYOUT) -> D3D12_BARRIER_LAYOUT {
     if unbacked_uav(desc) { host_layout(layout) } else { layout }
 }
+
+/// Integer render-target formats: D3D12 cannot blend into them.
+fn integer_target(format: DXGI_FORMAT) -> bool {
+    matches!(
+        format,
+        DXGI_FORMAT_R32G32B32A32_UINT | DXGI_FORMAT_R32G32B32A32_SINT
+            | DXGI_FORMAT_R32G32B32_UINT | DXGI_FORMAT_R32G32B32_SINT
+            | DXGI_FORMAT_R16G16B16A16_UINT | DXGI_FORMAT_R16G16B16A16_SINT
+            | DXGI_FORMAT_R32G32_UINT | DXGI_FORMAT_R32G32_SINT
+            | DXGI_FORMAT_R10G10B10A2_UINT
+            | DXGI_FORMAT_R8G8B8A8_UINT | DXGI_FORMAT_R8G8B8A8_SINT
+            | DXGI_FORMAT_R16G16_UINT | DXGI_FORMAT_R16G16_SINT
+            | DXGI_FORMAT_R32_UINT | DXGI_FORMAT_R32_SINT
+            | DXGI_FORMAT_R8G8_UINT | DXGI_FORMAT_R8G8_SINT
+            | DXGI_FORMAT_R16_UINT | DXGI_FORMAT_R16_SINT
+            | DXGI_FORMAT_R8_UINT | DXGI_FORMAT_R8_SINT
+    )
+}
+
+/// The blend state with blending off on integer render targets, or None when
+/// no target needs it. The console ignores blending there and titles leave it
+/// on, while host drivers/vkd3d-proton refuse such pipelines with E_INVALIDARG.
+/// A shared description is split so other targets keep theirs.
+pub(super) fn host_blend(blend: &D3D12_BLEND_DESC, formats: &[DXGI_FORMAT]) -> Option<D3D12_BLEND_DESC> {
+    let per_target = blend.IndependentBlendEnable.as_bool();
+    let blends = |i: usize| blend.RenderTarget[if per_target { i } else { 0 }].BlendEnable.as_bool();
+    let count = formats.len().min(8);
+    if !(0..count).any(|i| integer_target(formats[i]) && blends(i)) {
+        return None;
+    }
+    let mut host = *blend;
+    if !per_target {
+        host.IndependentBlendEnable = true.into();
+        host.RenderTarget = [blend.RenderTarget[0]; 8];
+    }
+    for (i, &format) in formats.iter().enumerate().take(count) {
+        if integer_target(format) {
+            host.RenderTarget[i].BlendEnable = false.into();
+            host.RenderTarget[i].LogicOpEnable = false.into();
+        }
+    }
+    Some(host)
+}
+
+#[cfg(test)]
+#[path = "../tests/device/format.rs"]
+mod tests;

@@ -380,9 +380,10 @@ impl Worker {
         std::thread::Builder::new()
             .name("TuxBox page mappings".into())
             .spawn(move || {
+                let ready = crate::diagnostics::WorkerFenceWait::new();
                 for job in jobs {
                     let fence = &job.pending.fence;
-                    let result = unsafe { fence.SetEventOnCompletion(1, HANDLE::default()) }
+                    let result = ready.wait("page_mapping", fence, 1)
                         .and_then(|()| {
                             if unsafe { fence.GetCompletedValue() } == u64::MAX {
                                 Err(E_FAIL.into())

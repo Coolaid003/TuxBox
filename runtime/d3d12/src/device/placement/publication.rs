@@ -4,7 +4,7 @@ use super::heap_writes::{Deferred, Pool};
 use super::writeback::Readback;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
-use windows::Win32::Foundation::{E_FAIL, E_OUTOFMEMORY, HANDLE, S_OK};
+use windows::Win32::Foundation::{E_FAIL, E_OUTOFMEMORY, S_OK};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Result;
 
@@ -113,16 +113,13 @@ impl QueueAccess {
                 // textures heap write bitmaps name (see `heap_writes`).
                 let mut copier = None;
                 let copy_spares = Arc::<super::writeback::Spares>::default();
+                let ready = crate::diagnostics::WorkerFenceWait::new();
                 for job in jobs {
-                    if unsafe { job.ready.GetCompletedValue() } < job.tick
-                        && unsafe { job.ready.SetEventOnCompletion(job.tick, HANDLE::default()) }
-                            .is_err()
-                    {
-                        // Event registration can run out of OS resources. The
-                        // recording still belongs to the GPU until this fence.
-                        while unsafe { job.ready.GetCompletedValue() } < job.tick {
-                            std::thread::sleep(std::time::Duration::from_millis(2));
-                        }
+                    let _ = ready.wait("texture_readback", &job.ready, job.tick);
+                    // Event registration can fail or wake spuriously. Never complete
+                    // readback or release the pool buffer while the GPU still owns it.
+                    while unsafe { job.ready.GetCompletedValue() } < job.tick {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
                     }
                     if unsafe { job.ready.GetCompletedValue() } == u64::MAX {
                         crate::diagnostics::gpu_trace::flush_on_device_lost(

@@ -68,6 +68,10 @@ unsafe fn create_pipeline_inner(
     let mut native_desc = unsafe { core::ptr::read(desc) };
     native_desc.pRootSignature = ManuallyDrop::new(root.cloned());
     super::format::host_targets(&mut native_desc.RTVFormats, &mut native_desc.DSVFormat);
+    let count = (native_desc.NumRenderTargets as usize).min(8);
+    if let Some(blend) = super::format::host_blend(&native_desc.BlendState, &native_desc.RTVFormats[..count]) {
+        native_desc.BlendState = blend;
+    }
     let label = graphics_label(desc);
     let native = if native_desc.PrimitiveTopologyType.0 == rectangle::PIPELINE_TYPE {
         crate::big_stack::run_logged(&label, || unsafe { rectangle::create_pipeline(&this.native, &mut native_desc) })

@@ -71,7 +71,10 @@ pub(in super::super) unsafe extern "system" fn srv(
     } else {
         unsafe { device.native.CreateShaderResourceView(alias.as_ref().map(|(native, _)| native).or(resource), Some(desc), handle) };
     }
-    device.state.imported_views.store(handle.ptr, alias.map(|(native, original)| DescriptorBacking::BufferAlias { native, original }));
+    let backing = alias
+        .map(|(native, original)| DescriptorBacking::BufferAlias { native, original })
+        .or_else(|| view_backing(proxy, resource, None, None));
+    device.state.imported_views.store(handle.ptr, backing);
 }
 
 pub(in super::super) unsafe extern "system" fn uav(
@@ -128,10 +131,9 @@ pub(in super::super) unsafe extern "system" fn uav(
     } else { desc };
     device.state.placements.views.set(handle.ptr, placed, true);
     device.state.blas.views.store(handle.ptr, None);
-    device.state.imported_views.store(handle.ptr, uav_alias.as_ref().map(|(alias, original)|
-        DescriptorBacking::BufferAlias { native: alias.clone(), original: original.clone() }));
     let buffer = unsafe { view_resource(device, object, desc, handle) };
     let buffer = uav_alias.as_ref().map(|(alias, _)| alias).or(buffer);
+    let counter_proxy = unsafe { super::super::resource_proxy(counter, owner) };
     let counter = if counter.is_null() {
         None
     } else {
@@ -166,9 +168,18 @@ pub(in super::super) unsafe extern "system" fn uav(
             guest.Format.0, guest.Width, guest.Height, guest.DepthOrArraySize, guest.Flags.0,
             view.Format.0, view.ViewDimension.0
         ));
+        device.state.imported_views.store(handle.ptr, None);
         unsafe { device.native.CreateUnorderedAccessView(None, None, Some(view), handle) };
         return;
     }
+    let backing = uav_alias
+        .as_ref()
+        .map(|(alias, original)| DescriptorBacking::BufferAlias {
+            native: alias.clone(),
+            original: original.clone(),
+        })
+        .or_else(|| view_backing(proxy, buffer, counter_proxy, counter));
+    device.state.imported_views.store(handle.ptr, backing);
     if let Some(pair) = unsafe { super::super::resource_proxy(object, identity(device).as_raw()) }
         .and_then(|r| r.state.depth())
     {
@@ -193,6 +204,7 @@ pub(in super::super) unsafe extern "system" fn uav(
                 Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV::default() },
                 ..*view
             };
+            device.state.imported_views.store(handle.ptr, None);
             unsafe { device.native.CreateUnorderedAccessView(None, None, Some(&null), handle) };
             return;
         }
