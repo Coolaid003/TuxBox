@@ -302,6 +302,19 @@ SEQUENCES = {
     "s_setpc_b64": (["v_mov_b32_e32 {0}, v5", "s_getpc_b64 s[20:21]", "s_add_u32 s20, s20, 16",
                      "s_addc_u32 s21, s21, 0", "s_setpc_b64 s[20:21]", "v_mov_b32_e32 {0}, v4", "s_nop 0"],
                     lambda a, b, c: [b]),
+    # SUB/SUBB of a negative offset must jump forward, not fall through the decoy.
+    "s_setpc_b64@subtract-forward": (["v_mov_b32_e32 {0}, v5", "s_getpc_b64 s[20:21]",
+                     "s_sub_u32 s20, s20, -16", "s_subb_u32 s21, s21, -1", "s_setpc_b64 s[20:21]",
+                     "v_mov_b32_e32 {0}, v4", "s_nop 0"], lambda a, b, c: [b]),
+    # The dynamic counter controls 1..8 loop iterations. Padding makes the
+    # displacement 68 bytes, forcing a two-dword literal in S_SUB_U32. The exit
+    # skips five dwords, including that literal, rather than four instructions.
+    "s_setpc_b64@subtract-backward": (["v_readfirstlane_b32 s22, v4", "s_and_b32 s22, s22, 7",
+                     "s_add_u32 s22, s22, 1", "v_mov_b32_e32 {0}, v5", "v_add_nc_u32 {0}, {0}, v6"]
+                     + ["s_nop 0"] * 12 + ["s_sub_u32 s22, s22, 1", "s_cmp_eq_u32 s22, 0",
+                     "s_cbranch_scc1 5", "s_getpc_b64 s[20:21]", "s_sub_u32 s20, s20, 68",
+                     "s_subb_u32 s21, s21, 0", "s_setpc_b64 s[20:21]", "s_nop 0"],
+                     lambda a, b, c: [(b + c * ((a & 7) + 1)) & M]),
     # The count is the first source; the value is the pair in the next two.
     "v_lshlrev_b64": (["v_lshlrev_b64 v[{0n}:{1n}], v4, v[5:6]"],
                       lambda a, b, c: list(halves64((b | c << 32) << (a & 63)))),
