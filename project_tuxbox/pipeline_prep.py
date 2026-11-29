@@ -1,4 +1,5 @@
 """Warm Frosty's profiled compute pipelines through the title's D3D12 provider."""
+import copy
 import hashlib
 import json
 import os
@@ -178,3 +179,37 @@ def prepare_pipelines(executable, host, plan, cache, progress=None, *, standalon
             os.replace(pending, state)
         report_progress(progress, f"Frosty compute pipelines ready: {len(records)} created.",
                         len(records), len(records))
+
+
+def warm_recorded_pipelines(host, directory, progress=None):
+    """Create the pipelines a run recorded, so the driver compiles them now.
+
+    The records come from `TUXBOX_RECORD_PSOS`. They hold translated DXIL and the
+    serialized root signature, which is exactly what the provider hands the host,
+    so the replay compiles them against vkd3d-proton with the same pipeline cache
+    a launch uses. Returns the guest's receipt, or None when there is nothing to
+    do on this host.
+    """
+    from .host import configure_pipeline_cache
+
+    replay = ROOT / "build/d3d12-smoke/d3d12-pso-replay.exe"
+    if not replay.is_file():
+        return None
+    env = dict(host.env)
+    prefix = env.get("WINEPREFIX")
+    if prefix:
+        configure_pipeline_cache(env, Path(prefix))
+    report = Path(directory).parent / "pso-replay.json"
+    # `Host.run` uses its own env, so hand it a copy carrying the cache path.
+    own = copy.copy(host)
+    own.env = env
+    try:
+        result = own.run(replay, ["--report", str(report)], timeout=3600, capture=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        report_progress(progress, f"Pipeline warming failed: {exc}", 1, 1)
+        return None
+    line = (result.stdout or "").strip().splitlines()[-1:] or [""]
+    if result.returncode:
+        report_progress(progress, f"Pipeline warming failed: {line[0]}", 1, 1)
+        return None
+    return line[0]

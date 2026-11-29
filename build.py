@@ -275,6 +275,8 @@ def build_target(tools, target, dxc, d3d12_reference=None):
                              ("frame-events", "frame_event_guest.cpp")):
             obj = tools.compile(src / source, out, "/W4", "/WX")
             tools.link(out / f"d3d12-{name}.exe", obj, "d3d12_xs.lib", "kernel32.lib", "dxgi.lib")
+        replay = tools.compile(src / "pso_replay_guest.cpp", out, "/W4", "/WX")
+        tools.link(out / "d3d12-pso-replay.exe", replay, "d3d12.lib", "kernel32.lib", "dxgi.lib")
         factory = tools.compile(src / "factory_guest.cpp", out, "/W4", "/WX")
         tools.link(out / "d3d12-factory.exe", factory, "d3d12_xs.lib", "kernel32.lib", "dxgi.lib")
         frame = tools.compile(src / "frame_guest.cpp", out, "/W4", "/WX")

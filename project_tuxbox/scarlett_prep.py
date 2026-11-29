@@ -207,6 +207,14 @@ def prepare_scarlett(executable, host):
         report_progress(None, "ProjectScarlett preparation aggregate: " +
                         json.dumps(receipt, sort_keys=True, separators=(",", ":")))
         optimise_slow_shaders(sources, tools, cache, host.env, jobs, progress, persistent=persistent)
+        # Pipelines a run recorded are built now, so the title does not wait for
+        # the driver to compile them.
+        recorded = host.env.get("TUXBOX_PIPELINE_RECIPES")
+        if recorded and Path(recorded).is_dir():
+            from .pipeline_prep import warm_recorded_pipelines
+            warmed = warm_recorded_pipelines(host, Path(recorded), progress)
+            if warmed:
+                report_progress(None, f"ProjectScarlett pipelines: {warmed}")
     if unsupported:
         unknown = refusal_counts['cached_reason_unavailable']
         expected = {bucket: count for bucket, count in refusal_counts.items()
