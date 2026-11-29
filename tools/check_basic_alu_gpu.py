@@ -425,8 +425,25 @@ def distance(got, want):
     return abs((got & 0x7fffffff) - (want.bits & 0x7fffffff))
 
 
-def matches(got, want):
-    return got == want if isinstance(want, int) else want.matches(got)
+def matches(got, want, nvidia=False):
+    if isinstance(want, int):
+        return got == want
+    return want.matches(got, nvidia) if isinstance(want, Native) else want.matches(got)
+
+
+def count_tolerated(tolerated, name, got, want, nvidia=False):
+    """Count a result that passed by a named tolerance in `tolerated`, the receipt's {name: {reason: count}}."""
+    reason = tolerated_as(got, want, nvidia)
+    if reason:
+        reasons = tolerated.setdefault(name, {})
+        reasons[reason] = reasons.get(reason, 0) + 1
+
+
+def tolerated_as(got, want, nvidia=False):
+    """The name of the tolerance a result passed by, or None for the reference itself or a mismatch."""
+    if not isinstance(want, (Native, Either)):
+        return None
+    return (want.reason(got, nvidia) if isinstance(want, Native) else want.reason(got)) or None
 
 
 def fused(a, b, c):
@@ -560,6 +577,16 @@ NAN_SOURCE = "another NaN source"
 # the console's do is not known (CONSOLE_REFERENCE.md, "The DX9 multiply forms").
 ROUNDED_TWICE = "console rounding unknown: rounded twice"
 ROUNDED_ONCE = "console rounding unknown: rounded once"
+# Both NVIDIA names, NVIDIA_NAN here and NVIDIA_DENORMAL below, are accepted only for an
+# adapter whose id starts with NVIDIA_VENDOR (main() takes it from --adapter), so every AMD
+# result stays exact. The prefix is spelled as the other checks spell it:
+# `adapter.lower().startswith("10de:")`. Both were measured on one RTX 3090 (driver
+# 615.78.08) by a contributor (PR #446); no maintainer NVIDIA run yet.
+NVIDIA_VENDOR = "10de:"
+# SPIR-V leaves NaN bits to the host. An NVIDIA host returned the canonical NaN, 0x7fffffff
+# (0x7fff for an f16 result), whatever the sources' sign and payload, where RADV returns the
+# reference's word or, for NAN_SOURCE, another source's.
+NVIDIA_NAN = "NVIDIA host: canonical NaN"
 
 
 def flush(bits, mode=MODE):
@@ -571,21 +598,33 @@ class Native:
     """The word RDNA 2 computes, bit for bit, and the named ways a result may differ.
     `tolerances` are (reason, words) pairs; a result in one passes and is counted."""
 
-    def __init__(self, bits, tolerances=()):
-        self.bits, self.tolerances = bits, tuple((reason, frozenset(words)) for reason, words in tolerances if words)
+    def __init__(self, bits, tolerances=(), nvidia=(), half=False):
+        """`nvidia` are the (reason, words) pairs only an NVIDIA host may give. Where the
+        reference or one of the lane's named words is a NaN of the result's width, the
+        canonical NaN joins them last, so a name already given wins."""
+        self.bits, self.half = bits, half
+        self.tolerances = tuple((reason, frozenset(words)) for reason, words in tolerances if words)
+        self.named_nvidia = tuple((reason, frozenset(words)) for reason, words in nvidia if words)
+        canonical = 0x7fff if half else 0x7fffffff
+        nan = (lambda w: w < 0x10000 and ieee_float.is_nan(w, ieee_float.F16)) if half else is_nan
+        words = [bits, *(w for _, ws in (*self.tolerances, *self.named_nvidia) for w in ws)]
+        self.nvidia = self.named_nvidia + (((NVIDIA_NAN, frozenset({canonical})),)
+                                           if canonical != bits and any(map(nan, words)) else ())
 
-    def reason(self, got):
+    def reason(self, got, nvidia=False):
         """None for the reference itself, a tolerance's name, or False for a mismatch."""
         if got == self.bits:
             return None
-        return next((reason for reason, words in self.tolerances if got in words), False)
+        pairs = (*self.tolerances, *(self.nvidia if nvidia else ()))
+        return next((reason for reason, words in pairs if got in words), False)
 
-    def matches(self, got):
-        return self.reason(got) is not False
+    def matches(self, got, nvidia=False):
+        return self.reason(got, nvidia) is not False
 
     def __repr__(self):
         return f"{self.bits:#010x}" + "".join(f" or {reason} {sorted(map(hex, words))}"
-                                               for reason, words in self.tolerances)
+                                               for reason, words in self.tolerances) \
+            + "".join(f" or {reason} on NVIDIA {sorted(map(hex, words))}" for reason, words in self.nvidia)
 
 
 def nan_sources(bits, sources, half=False):
@@ -605,8 +644,11 @@ def native(name, sources=lambda a, b, c: (a, b, c), read=3):
         bits = rdna2(name, x, y, z, MODE)
         if not read:
             return bits
-        nans = nan_sources(bits, (x, y, z)[:read], half=name == "v_fma_mixlo_f16")
-        return Native(bits, [(NAN_SOURCE, [w for w in nans if w != bits])])
+        half = name == "v_fma_mixlo_f16"
+        nans = nan_sources(bits, (x, y, z)[:read], half=half)
+        kept = rdna2(name, x, y, z, MODE | 0x30) if name in KEEPS_DENORMAL else bits
+        return Native(bits, [(NAN_SOURCE, [w for w in nans if w != bits])],
+                      [(NVIDIA_DENORMAL, [kept])] if kept != bits else (), half)
     model.native = True
     return model
 
@@ -632,8 +674,8 @@ def rounded_twice(legacy, x, y, z):
     return rdna2("v_add_f32", rdna2("v_mul_legacy_f32" if legacy else "v_mul_f32", x, y, 0, MODE), z, 0, MODE)
 
 
-# Faults of the translation that the native reference exposes on the RX 6700 XT,
-# each modelled exactly. They are not the console's behavior and not host
+# Faults of the translation that the native reference exposes on the RX 6700 XT or an
+# NVIDIA host, each modelled exactly. They are not the console's behavior and not host
 # limits: each has a translator fix (docs/CONSOLE_REFERENCE.md, "The ALU check's
 # models"). The receipt counts them under `tolerated`.
 # The translator writes the fused multiply-adds as HLSL mad, which DXC emits as
@@ -643,6 +685,12 @@ MAD_ROUNDED_TWICE = "translator fault: mad rounded twice"
 # v_mac_legacy_f32 is written as v_mac_f32's a * b + c, without the DX9 rule
 # that a zero times anything is +0, which v_mad_legacy_f32 keeps.
 LEGACY_RULE_DROPPED = "translator fault: v_mac_legacy_f32 without the DX9 rule"
+# The translator writes HLSL min, max, ceil and floor without flushing their f32 sources
+# (vector.rs), and the 3090 read a denormal as it is where RADV flushes it. The console flushes.
+# Only the 3090 gave it, so it is an NVIDIA-only word of those instructions, accepted only
+# where `nvidia` is set from --adapter (see NVIDIA_VENDOR).
+NVIDIA_DENORMAL = "translator fault on NVIDIA: a denormal source read as it is"
+KEEPS_DENORMAL = ("v_min_f32", "v_max_f32", "v_floor_f32", "v_ceil_f32")
 
 
 def translator_fault(model, reason, words):
@@ -650,7 +698,7 @@ def translator_fault(model, reason, words):
     def faulty(a, b, c):
         want = model(a, b, c)
         extra = [w for w in words(a, b, c) if w != want.bits]
-        return Native(want.bits, [*want.tolerances, (reason, extra)])
+        return Native(want.bits, [*want.tolerances, (reason, extra)], want.named_nvidia, want.half)
     faulty.native = True
     return faulty
 
@@ -1405,6 +1453,7 @@ def main():
         if status or fields.get("adapter") != a.adapter:
             raise RuntimeError(f"guest failed: {status} {fields}")
         wrong, worst, worst_input, alternatives, tolerated = {}, {}, {}, set(), {}
+        nvidia = a.adapter.lower().startswith(NVIDIA_VENDOR)
         for label, chunk in chunks.items():
             observed = struct.unpack("<384I", (trial / (label + ".bin")).read_bytes())
             wanted = expected[label]
@@ -1418,10 +1467,8 @@ def main():
                     worst_input[name] = f"{wanted[96 + STRIDE * lane]:#010x}"
                 if isinstance(want_word, Float) and got_word != want_word.bits and got_word in want_word.also:
                     alternatives.add(name)
-                if isinstance(want_word, (Native, Either)) and want_word.reason(got_word):
-                    reasons = tolerated.setdefault(name, {})
-                    reasons[want_word.reason(got_word)] = reasons.get(want_word.reason(got_word), 0) + 1
-                if matches(got_word, want_word):
+                count_tolerated(tolerated, name, got_word, want_word, nvidia)
+                if matches(got_word, want_word, nvidia):
                     continue
                 wrong.setdefault(name, {"shader": label, "inputs": list(wanted[96 + STRIDE * lane:99 + STRIDE * lane]),
                                         "got": got_word, "wanted": repr(want_word)})
