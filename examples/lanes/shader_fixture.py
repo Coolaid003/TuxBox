@@ -380,10 +380,10 @@ def heap_stride_compute_shader():
 # The `late-pipeline` program: each of 64 threads runs its index through a
 # chain of LATE_STEPS dependent `v_xor_b32`, `v_mul_u32_u24` and
 # `v_add_nc_u32` with literals, which DXC cannot fold, and stores the result as
-# word tid of u0. The chain makes the DXIL larger than the provider's large
-# compile size (512 KiB), so under a short pipeline deadline the program gets a
-# stand-in and its compile finishes later.
-LATE_STEPS = 60000
+# word tid of u0. `verify` makes every translated program a large compile, and
+# the chain keeps the driver compiling far past its 10 ms deadline, so the
+# program gets a stand-in and its compile finishes later.
+LATE_STEPS = 8000
 
 
 def late_shader():

@@ -671,9 +671,12 @@ def lanes_late_pipeline(host, check, gpu_args, pci, memory_symbols):
     # and the drivers' disk caches out of this gate.
     caches = dict(VKD3D_SHADER_CACHE_PATH="0", __GL_SHADER_DISK_CACHE="0", MESA_SHADER_CACHE_DISABLE="true")
     names = ("TUXBOX_LOG", "WINEDEBUG", "TUXBOX_SHADER_SESSION", "TUXBOX_NULL_PIPELINES", "TUXBOX_PIPELINE_DEADLINE",
-             *caches)
+             "TUXBOX_LARGE_COMPILE_BYTES", *caches)
     saved = {name: host.env.get(name) for name in names}
-    host.env.update(TUXBOX_LOG="1", WINEDEBUG="-all,+debugstr", TUXBOX_PIPELINE_DEADLINE="0.01", **caches)
+    # Every translated program takes the large compiles' path, so this one
+    # misses the deadline with a compile of seconds, not minutes.
+    host.env.update(TUXBOX_LOG="1", WINEDEBUG="-all,+debugstr", TUXBOX_PIPELINE_DEADLINE="0.01",
+                    TUXBOX_LARGE_COMPILE_BYTES="0", **caches)
     host.env.pop("TUXBOX_SHADER_SESSION", None)
     host.env.pop("TUXBOX_NULL_PIPELINES", None)
     try:

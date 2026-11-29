@@ -77,3 +77,12 @@ fn slot_count_comes_from_the_environment_value() {
     assert_eq!(parse_slots(Some("many")), DEFAULT_SLOTS);
     assert_eq!(parse_slots(Some("-1")), DEFAULT_SLOTS);
 }
+
+#[test]
+fn large_size_comes_from_the_environment_value() {
+    assert_eq!(parse_size(None), LARGE_BYTES);
+    assert_eq!(parse_size(Some(" 4096 ")), 4096);
+    assert_eq!(parse_size(Some("0")), 0);
+    assert_eq!(parse_size(Some("big")), LARGE_BYTES);
+    assert_eq!(parse_size(Some("-1")), LARGE_BYTES);
+}
