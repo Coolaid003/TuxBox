@@ -13,6 +13,8 @@ pub(crate) enum Stage {
     Batch,
     /// Waiting for the queue's submission lock.
     Lock,
+    /// Copying CPU writes into shadow heaps on hosts that cannot import section views.
+    Shadow,
     /// Pinning each list's descriptor leases.
     Pin,
     /// Settling placement dependencies before the host submit.
@@ -285,10 +287,11 @@ struct StepCell {
     max_bytes: AtomicU64,
 }
 
-const STAGES: usize = 8;
+const STAGES: usize = 9;
 const NAMES: [&str; STAGES] = [
     "batch",
     "lock",
+    "shadow",
     "pin",
     "placement",
     "host",

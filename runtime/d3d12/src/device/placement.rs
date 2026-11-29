@@ -23,10 +23,11 @@ mod upload;
 mod waits;
 mod writeback;
 pub(crate) use descriptors::{DescriptorMap, DescriptorRange, HeapViews, PlacedView, Views};
+pub(in crate::device) use digest::{Digest, Hasher};
+pub(in crate::device) use guarded_copy::{available as guarded_copy_available, read as guarded_copy_read};
 pub(crate) use guarded_copy::recover as recover_guarded_copy;
 pub(crate) use publication::QueueAccess;
 pub(crate) use readback_stats::Source as WriteSource;
-use digest::Digest;
 use waits::Timeline;
 
 use super::Device;
