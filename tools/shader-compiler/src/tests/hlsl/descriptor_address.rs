@@ -91,6 +91,48 @@ fn a_scalar_load_through_a_scene_base_reads_the_console_copy() {
     assert!(!hlsl.contains("raw_sbuf3"), "{hlsl}");
 }
 
+/// The same program under a root that numbers the scene's slot 234, while the
+/// shader's own metadata calls it t356 of space 1 and `row` says the metadata
+/// places it in that slot.
+fn renumbered_root(row: bool) -> ShaderExtract {
+    let mut ex = scalar_read(&[]);
+    let RootParamKind::Table(ranges) = &mut ex.root_sig.as_mut().unwrap().params[0].kind else { unreachable!() };
+    ranges[0].base_register = 231;
+    ex.resources = vec![
+        PsvResource { res_type: 4, space: 1, lower: 355, upper: 355 },
+        PsvResource { res_type: 4, space: 1, lower: 356, upper: 356 },
+    ];
+    let mut fssm = vec![0u8; 0x100];
+    fssm[..8].copy_from_slice(b"FSSM\x01\x01\0\0");
+    fssm[0xf0..0xf8].copy_from_slice(&0xf0u64.to_le_bytes());
+    fssm[0xfc..0x100].copy_from_slice(&u32::from(row).to_le_bytes());
+    if row {
+        // An SRV at dword 24 of the table in s[4:5].
+        fssm.extend([0x300u32, 24, 356, 0, 4 << 8 | 4].iter().flat_map(|w| w.to_le_bytes()));
+    }
+    let length = (fssm.len() - 16) as u32;
+    fssm[8..12].copy_from_slice(&length.to_le_bytes());
+    ex.fssm = fssm;
+    ex
+}
+
+#[test]
+fn a_scene_the_root_numbers_differently_keeps_its_own_base() {
+    let hlsl = translate(&renumbered_root(true)).unwrap().hlsl;
+    for line in ["s8 = tb_scene_base[0].y;", "tb_bvh_heap.Load(t"] {
+        assert!(hlsl.contains(line), "{line}: {hlsl}");
+    }
+}
+
+#[test]
+fn a_raw_buffer_that_is_no_scene_does_not_read_the_console_copy() {
+    // Nothing says what is in the slot, so it is not taken for a scene at the
+    // start of the node buffer.
+    if let Ok(out) = translate(&renumbered_root(false)) {
+        assert!(!out.hlsl.contains("tb_bvh_heap"), "{}", out.hlsl);
+    }
+}
+
 #[test]
 fn a_flat_load_through_a_scene_base_reads_the_console_copy() {
     let ex = program(&[&DESCRIPTOR, &LOW, &HIGH, &COPY_ADDRESS, &ADD_OFFSET, &FLAT_LOAD, &[WAIT, KEEP_VECTOR]]);
