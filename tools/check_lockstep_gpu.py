@@ -7,8 +7,8 @@ the whole wave. One program also runs as a ray tracing resolve shader, whose
 interleaved loops go through the block dispatcher, and once with only an EXEC
 guard before its reduction, which the dispatcher keeps as a decision of the
 wave too. Another exchanges lanes in the resolve mode. Others count the lanes
-of a mask, find its first, retire lanes with a write to EXEC, and read the lane
-a mask elects. Two more read a lane inside a loop that lanes leave at different
+of a mask, find its first, retire lanes with a write to EXEC, read the lane
+a mask elects, and read the PC. Two more read a lane inside a loop that lanes leave at different
 times: a sum for each distinct key, and a read of lanes that have already left.
 The reference models the console: one program counter per wave,
 shared scalar registers and per-lane vector writes under EXEC. Only the
@@ -97,6 +97,10 @@ BODIES = {
     # The first running lane, and the value that lane holds.
     "first": ["s_and_b32 s11, s12, exec_lo", "s_ff1_i32_b32 s11, s11", "v_readlane_b32 s21, v0, s11",
               "s_mov_b32 s20, s11"],
+    # The PC, the same number in every lane, with a mask in s0, the source field
+    # the decoder gives s_getpc_b64. Consecutive reads are an instruction apart.
+    "pc": ["s_mov_b32 s0, exec_lo", "s_getpc_b64 s[10:11]", "s_getpc_b64 s[22:23]", "s_sub_u32 s20, s22, s10",
+           "s_add_u32 s21, s11, s23", "v_mov_b32_e32 v10, s20"],
 }
 
 
@@ -263,6 +267,9 @@ def model(name, active, values):
         s20, s21 = 9 * any(others), sum(others)
         v10 = [5 if taken[i] else 6 if others[i] else 0 for i in lanes]
     elif name == "stale":
+        s20 = 4
+        v10 = [4 if active[i] else 0 for i in lanes]
+    elif name == "pc":
         s20 = 4
         v10 = [4 if active[i] else 0 for i in lanes]
     elif name == "first":

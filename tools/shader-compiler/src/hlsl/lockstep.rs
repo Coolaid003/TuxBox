@@ -246,6 +246,12 @@ fn step(op: &Insn, state: &mut State, width: u16, ballot: &mut bool) -> Option<O
             }
             let size = wide(name);
             let destination = op.dst.first().and_then(register);
+            // The PC is the same number in every lane. The source field the decoder
+            // lists is unused.
+            if name == "s_getpc_b64" {
+                state.set(destination?, 2, Class::Uniform);
+                return Some(None);
+            }
             let mut inputs = op.src.iter().fold(Class::Constant, |class, source| class.join(state.read(source, size)));
             // SOPK arithmetic and compares read the register they name.
             if op.enc == Enc::Sopk && !name.starts_with("s_movk") && !name.starts_with("s_getreg") {
