@@ -26,6 +26,8 @@ pub struct BackingRun {
 pub(super) struct PrivateArena {
     base: usize,
     bytes: usize,
+    /// The OS records writes to this allocation (`MEM_WRITE_WATCH`).
+    watched: bool,
 }
 
 impl PrivateArena {
@@ -33,8 +35,20 @@ impl PrivateArena {
         if bytes == 0 || !bytes.is_multiple_of(PAGE) {
             return Err(ERROR_INVALID_PARAMETER);
         }
+        let flag = shared_pages::watch_flag(super::tracking::enabled());
         // SAFETY: `ptr::null()` asks the OS for a private anonymous region.
-        let base = unsafe { VirtualAlloc(ptr::null(), bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        let allocate = |flag| unsafe { VirtualAlloc(ptr::null(), bytes, MEM_RESERVE | MEM_COMMIT | flag, PAGE_READWRITE) };
+        let mut base = allocate(flag);
+        let watched = flag != 0 && !base.is_null();
+        if base.is_null() && flag != 0 {
+            let error = unsafe { GetLastError() };
+            base = allocate(0);
+            if base.is_null() {
+                unsafe { SetLastError(error) };
+            } else {
+                shared_pages::watch_refused();
+            }
+        }
         if base.is_null() {
             return Err(match unsafe { GetLastError() } {
                 0 => ERROR_NOT_ENOUGH_MEMORY,
@@ -44,6 +58,7 @@ impl PrivateArena {
         Ok(Arc::new(Self {
             base: base.addr(),
             bytes,
+            watched,
         }))
     }
 
@@ -53,6 +68,10 @@ impl PrivateArena {
 
     pub(super) fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    pub(super) fn watched(&self) -> bool {
+        self.watched
     }
 }
 
@@ -94,6 +113,12 @@ pub(super) enum DeferredKind {
 pub(super) struct HoldRecord {
     pub(super) arenas: Vec<Arc<PrivateArena>>,
     pub(super) pinned_views: Vec<usize>,
+    /// The pages resolved. Kept for an import, whose release they hear of.
+    pub(super) tokens: Vec<u64>,
+    /// A host import may live as long as this hold, so the GPU can write the
+    /// memory with no CPU store. False for a short read or write by a caller
+    /// that notes its own writes.
+    pub(super) import: bool,
 }
 
 fn failure(code: u32) -> i32 {
@@ -202,6 +227,7 @@ impl Pool {
                     arena: Arc::clone(&arena),
                     offset: slot * PAGE,
                 };
+                self.touch(token);
             }
         }
 
@@ -244,7 +270,8 @@ impl Pool {
             }
             last_origin = Some(origin);
         }
-        Ok((runs, HoldRecord { arenas, pinned_views }))
+        let tokens = guest_tokens.into_iter().map(|(_, token)| token).collect();
+        Ok((runs, HoldRecord { arenas, pinned_views, tokens, import: true }))
     }
 
     fn trace_backing_stats(&self) {
@@ -296,7 +323,31 @@ impl Pool {
         unsafe { OutputDebugStringA(msg.as_ptr()) };
     }
 
-    pub(super) fn commit_hold(&mut self, record: HoldRecord) -> Result<u64, u32> {
+    pub(super) fn commit_hold(&mut self, mut record: HoldRecord) -> Result<u64, u32> {
+        if !record.import {
+            record.tokens = Vec::new();
+        }
+        if record.import {
+            let tracking = &mut self.tracking;
+            tracking
+                .import_views
+                .try_reserve(record.pinned_views.len())
+                .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+            tracking
+                .import_arenas
+                .try_reserve(record.arenas.len())
+                .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+            for &va in &record.pinned_views {
+                *tracking.import_views.entry(va).or_insert(0) += 1;
+            }
+            for arena in &record.arenas {
+                *tracking.import_arenas.entry(arena.base()).or_insert(0) += 1;
+            }
+            // The GPU can now write these pages without a CPU store.
+            for index in 0..record.tokens.len() {
+                self.touch(record.tokens[index]);
+            }
+        }
         self.next_hold += 1;
         let id = self.next_hold;
         self.holds
@@ -321,6 +372,30 @@ impl Pool {
 
     pub(super) fn release_hold(&mut self, id: u64) -> Option<Vec<Arc<PrivateArena>>> {
         let record = self.holds.remove(&id)?;
+        if record.import {
+            // A watch over these pages is checked once more, and its rearm
+            // finds them free of the import.
+            for token in &record.tokens {
+                self.touch(*token);
+            }
+            let tracking = &mut self.tracking;
+            for va in &record.pinned_views {
+                if let Some(count) = tracking.import_views.get_mut(va) {
+                    *count -= 1;
+                    if *count == 0 {
+                        tracking.import_views.remove(va);
+                    }
+                }
+            }
+            for arena in &record.arenas {
+                if let Some(count) = tracking.import_arenas.get_mut(&arena.base()) {
+                    *count -= 1;
+                    if *count == 0 {
+                        tracking.import_arenas.remove(&arena.base());
+                    }
+                }
+            }
+        }
         for arena in &record.arenas {
             let base = arena.base();
             if let Some(count) = self.arena_holds.get_mut(&base) {
@@ -552,6 +627,84 @@ pub unsafe extern "system" fn acquire_physical_backing_runs(
     count: *mut u32,
     hold: *mut u64,
 ) -> i32 {
+    unsafe { acquire_runs(address, bytes, runs, count, hold, true) }
+}
+
+/// `TuxBoxAcquirePhysicalBackingRuns` for a caller that reads or writes the
+/// memory itself and releases the hold straight away. Two things differ.
+///
+/// Write watches over the pages stay tracked, which a hold for a host import
+/// ends: a caller that writes through this hold calls
+/// `TuxBoxNotePhysicalWrite` afterwards.
+///
+/// A range with unmapped pages is not refused, as long as one page is mapped:
+/// a stretch with nothing mapped comes back as a run whose address is zero. A
+/// title leaves the large mips of a streamed texture unmapped, and the rest of
+/// the texture is still there to read.
+///
+/// # Safety
+/// As `TuxBoxAcquirePhysicalBackingRuns`.
+#[unsafe(export_name = "TuxBoxAcquirePhysicalAccess")]
+pub unsafe extern "system" fn acquire_physical_access(
+    address: u64,
+    bytes: u64,
+    runs: *mut BackingRun,
+    count: *mut u32,
+    hold: *mut u64,
+) -> i32 {
+    unsafe { acquire_runs(address, bytes, runs, count, hold, false) }
+}
+
+impl Pool {
+    /// `resolve_backings` over the mapped stretches of a range, with a run at
+    /// address zero for each stretch where nothing is mapped.
+    fn resolve_mapped_backings(&mut self, address: usize, bytes: usize) -> Result<(Vec<BackingRun>, HoldRecord), u32> {
+        let whole = self.resolve_backings(address, bytes);
+        if !matches!(whole, Err(ERROR_INVALID_ADDRESS)) {
+            return whole;
+        }
+        let end = address + bytes;
+        let mut runs: Vec<BackingRun> = Vec::new();
+        let mut record = HoldRecord { arenas: Vec::new(), pinned_views: Vec::new(), tokens: Vec::new(), import: false };
+        let mut at = address;
+        while at < end {
+            let mapped = self.mappings.contains_key(&at);
+            let mut stop = at + PAGE;
+            while stop < end && self.mappings.contains_key(&stop) == mapped {
+                stop += PAGE;
+            }
+            if mapped {
+                let (found, part) = self.resolve_backings(at, stop - at)?;
+                runs.try_reserve(found.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+                runs.extend(found);
+                record.arenas.extend(part.arenas);
+                record.pinned_views.extend(part.pinned_views);
+            } else {
+                runs.try_reserve(1).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+                runs.push(BackingRun { address: 0, bytes: (stop - at) as u64 });
+            }
+            at = stop;
+        }
+        if runs.iter().all(|run| run.address == 0) {
+            return Err(ERROR_INVALID_ADDRESS);
+        }
+        // Two stretches can share a pinned view or an arena; count each once.
+        record.pinned_views.sort_unstable();
+        record.pinned_views.dedup();
+        record.arenas.sort_unstable_by_key(|arena| arena.base());
+        record.arenas.dedup_by_key(|arena| arena.base());
+        Ok((runs, record))
+    }
+}
+
+unsafe fn acquire_runs(
+    address: u64,
+    bytes: u64,
+    runs: *mut BackingRun,
+    count: *mut u32,
+    hold: *mut u64,
+    import: bool,
+) -> i32 {
     if count.is_null() || hold.is_null() {
         return failure(ERROR_INVALID_PARAMETER);
     }
@@ -559,10 +712,12 @@ pub unsafe extern "system" fn acquire_physical_backing_runs(
         return failure(ERROR_INVALID_PARAMETER);
     };
     let mut pool = super::POOL.lock().unwrap_or_else(|e| e.into_inner());
-    let (resolved, record) = match pool.resolve_backings(addr, len) {
+    let resolved = if import { pool.resolve_backings(addr, len) } else { pool.resolve_mapped_backings(addr, len) };
+    let (resolved, mut record) = match resolved {
         Ok(ok) => ok,
         Err(error) => return failure(error),
     };
+    record.import = import;
     let needed = match u32::try_from(resolved.len()) {
         Ok(n) => n,
         Err(_) => return failure(ERROR_INVALID_PARAMETER),
@@ -612,6 +767,55 @@ pub unsafe extern "system" fn is_physical_backed(address: u64, bytes: u64) -> i3
     }
     let pool = super::POOL.lock().unwrap_or_else(|e| e.into_inner());
     i32::from((addr..end).step_by(PAGE).all(|va| pool.mappings.contains_key(&va)))
+}
+
+/// Bytes of `address..address+bytes` by backing, in the order of
+/// [`CLASSIFY_KINDS`]: pages with a private CPU view, a private arena, a shared
+/// section or no backing yet, pages XMem does not map there, and how many of the
+/// backed pages are under a hold (a host import or a transient read).
+pub const CLASSIFY_KINDS: usize = 6;
+
+/// Read-only classification of a guest range for profiling. Fails with
+/// `ERROR_NOT_FOUND` when no page of the range is XMem's.
+///
+/// # Safety
+/// `output` must be a writable array of [`CLASSIFY_KINDS`] `u64`s.
+#[unsafe(export_name = "TuxBoxClassifyPhysicalRange")]
+pub unsafe extern "system" fn classify_physical_range(address: u64, bytes: u64, output: *mut [u64; CLASSIFY_KINDS]) -> i32 {
+    let (Ok(addr), Ok(len)) = (usize::try_from(address), usize::try_from(bytes)) else {
+        return failure(ERROR_INVALID_PARAMETER);
+    };
+    if output.is_null() || len == 0 {
+        return failure(ERROR_INVALID_PARAMETER);
+    }
+    let start = addr & !(PAGE - 1);
+    let Some(end) = addr.checked_add(len).and_then(|end| end.checked_next_multiple_of(PAGE)) else {
+        return failure(ERROR_INVALID_PARAMETER);
+    };
+    let mut kinds = [0u64; CLASSIFY_KINDS];
+    let pool = super::POOL.lock().unwrap_or_else(|e| e.into_inner());
+    for va in (start..end).step_by(PAGE) {
+        let Some(page) = pool.mappings.get(&va).and_then(|token| pool.pages.get(token)) else {
+            kinds[4] += PAGE as u64;
+            continue;
+        };
+        let (kind, held) = match &page.backing {
+            PageBacking::PrivateView(view) => (0, pool.view_holds.contains_key(view)),
+            PageBacking::PrivateArena { arena, .. } => (1, pool.arena_has_hold(arena.base())),
+            PageBacking::SharedSection => (2, pool.view_holds.contains_key(&va)),
+            PageBacking::Unbacked => (3, false),
+        };
+        kinds[kind] += PAGE as u64;
+        if held {
+            kinds[5] += PAGE as u64;
+        }
+    }
+    drop(pool);
+    if kinds[4] == (end - start) as u64 {
+        return failure(ERROR_NOT_FOUND);
+    }
+    unsafe { output.write_unaligned(kinds) };
+    1
 }
 
 /// Register or clear the callback notified when lazy section promotion retires

@@ -3,14 +3,19 @@ mod addresses;
 mod budget;
 mod descriptors;
 mod digest;
+pub(crate) mod gpu_writes;
 mod guarded_copy;
+mod guarded_digest;
+mod guest_read;
 mod mips;
 mod overlap;
+mod pending;
 mod publication;
 mod readback_stats;
 mod regions;
 mod residency;
 mod spares;
+mod tracking;
 mod upload;
 mod waits;
 mod writeback;
@@ -19,16 +24,26 @@ pub(crate) use guarded_copy::recover as recover_guarded_copy;
 pub(crate) use publication::QueueAccess;
 pub(crate) use readback_stats::Source as WriteSource;
 use digest::Digest;
+use waits::Timeline;
 
 use super::Device;
+use crate::submit_profile::{Step, Tally};
+use std::sync::atomic::AtomicU64;
 use core::{ffi::c_void, ops::Range};
 use std::collections::{BTreeMap, btree_map::Entry};
-use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use tuxbox_xg_layout::{Desc, Plane};
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::{HRESULT, Result};
+
+/// Passes on whether this device's imports leave the OS write watch alone
+/// (`host_profile::quiet_imports`), which decides whether a placed texture
+/// over imported pages can be left unchecked.
+pub(super) fn held_pages_watchable(quiet: impl FnOnce() -> bool) {
+    tracking::watch_held_pages(quiet);
+}
 
 pub(crate) fn supported_state(state: D3D12_RESOURCE_STATES, flags: D3D12_RESOURCE_FLAGS) -> bool {
     let allowed = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
@@ -111,6 +126,18 @@ struct Contents {
     // Each mip's guest bytes as last uploaded or published. `None` until then,
     // so a first upload of zeros is still observed.
     previous: Vec<Option<Digest>>,
+    /// Reading this texture where it lies faulted, so it is read the old way
+    /// until a read of every mip succeeds.
+    faulted: bool,
+}
+
+/// What orders a texture's uploads against the queues that read it. Kept
+/// apart from `Contents`: the publication worker holds a texture's contents
+/// for as long as it takes to write the texture back to title memory, a
+/// second for a large batch, and every submission looks at the order of every
+/// texture it views.
+#[derive(Default)]
+struct Order {
     uploaded: u64,
     readers: Vec<(ID3D12Fence, u64)>,
 }
@@ -133,10 +160,21 @@ pub(crate) struct Texture {
     mips: Vec<Mip>,
     addresses: Box<[addresses::Slot]>,
     contents: Mutex<Contents>,
+    order: Mutex<Order>,
     images: Weak<Images>,
     /// Why batches since the last readback counted this texture as written,
     /// kept only for `TUXBOX_LOG`.
     sources: AtomicU8,
+    /// The profile window in which this texture's backing was last counted.
+    profiled: AtomicU64,
+    /// XMem's write watch on the mips, made at the first refresh. `None`
+    /// inside when XMem has none to give.
+    watch: OnceLock<Option<tracking::Watch>>,
+    /// The texture must be checked whatever its watch says: the provider wrote
+    /// its memory, or its last check did not find every mip as uploaded.
+    noted: AtomicBool,
+    /// `gpu_writes`' counter when the last check began.
+    gpu_seen: AtomicU64,
 }
 
 impl Drop for Texture {
@@ -359,53 +397,14 @@ impl Texture {
             addresses: mips.iter().map(|_| addresses::Slot::new()).collect(),
             mips,
             contents,
+            order: Default::default(),
             images: Arc::downgrade(images),
             sources: AtomicU8::new(0),
+            profiled: AtomicU64::new(0),
+            watch: OnceLock::new(),
+            noted: AtomicBool::new(true),
+            gpu_seen: AtomicU64::new(0),
         }))
-    }
-
-    /// Reads a mip into the front of `scratch`. The scratch buffer only
-    /// grows, so the bytes an earlier read left in it are read over rather
-    /// than zeroed again for every texture checked.
-    fn read_mip<'a>(&self, mip: &Mip, scratch: &'a mut Vec<u8>) -> Result<Option<&'a [u8]>> {
-        let size = (mip.source.end - mip.source.start) as usize;
-        if scratch.len() < size {
-            scratch.try_reserve_exact(size - scratch.len()).map_err(|_| E_OUTOFMEMORY)?;
-            scratch.resize(size, 0);
-        }
-        let bytes = &mut scratch[..size];
-        Ok(super::heap::backing::read_guest_bytes(self.address + mip.source.start, bytes).then_some(&*bytes))
-    }
-
-    fn changed(
-        self: &Arc<Self>,
-        changes: &mut Vec<upload::Change>,
-        scratch: &mut Vec<u8>,
-        spares: &mut upload::ByteSpares,
-    ) -> Result<()> {
-        let mut contents = lock(&self.contents);
-        // Mips without memory are left for the mapping that gives them some.
-        // Only single-slice chains leave any out, so the index is the level.
-        let held = self.residency.first() as usize;
-        for (level, mip) in self.mips.iter().enumerate().skip(held) {
-            let Some(bytes) = self.read_mip(mip, scratch)? else {
-                contents.previous[level] = None;
-                continue;
-            };
-            let digest = Digest::of(bytes);
-            if contents.previous[level] != Some(digest) {
-                // Only a changed mip is copied out of the scratch buffer.
-                let mut owned = spares.take(bytes.len())?;
-                owned.extend_from_slice(bytes);
-                changes.push(upload::Change {
-                    texture: self.clone(),
-                    level,
-                    bytes: owned,
-                    digest,
-                });
-            }
-        }
-        Ok(())
     }
 }
 
@@ -460,6 +459,7 @@ struct PlacementMemory {
 static FLUSH_DEVICES: Mutex<Vec<Weak<PlacementMemory>>> = Mutex::new(Vec::new());
 
 pub(crate) fn flush_cpu_writes() {
+    crate::submit_profile::flush_call();
     unsafe { windows::Win32::System::Threading::FlushProcessWriteBuffers() };
     let live: Vec<_> = {
         let mut registry = lock(&FLUSH_DEVICES);
@@ -477,18 +477,29 @@ pub(crate) fn flush_cpu_writes() {
 
 impl PlacementMemory {
     fn flush(&self) -> Result<()> {
+        let arrival = tracking::arrival_of_flush();
         let textures: Vec<_> = lock(&self.images.0)
             .values()
             .flatten()
             .filter_map(|alias| alias.texture.upgrade())
             .collect();
-        self.flush_textures(textures)
+        self.flush_textures(textures, arrival)
     }
 
-    fn flush_textures(&self, mut textures: Vec<Arc<Texture>>) -> Result<()> {
+    fn flush_textures(&self, textures: Vec<Arc<Texture>>, arrival: tracking::Arrival) -> Result<()> {
         let Some(device) = self.device.get() else {
             return Ok(());
         };
+        let mut tally = Tally::new();
+        let begin = tally.begin();
+        let count = textures.len() as u64;
+        let result = self.flush_locked(device, textures, arrival, &mut tally);
+        tally.add(begin, Step::Flush, count, 0);
+        tally.finish();
+        result
+    }
+
+    fn flush_locked(&self, device: &ID3D12Device, mut textures: Vec<Arc<Texture>>, arrival: tracking::Arrival, tally: &mut Tally) -> Result<()> {
         let mut slot = lock(&self.submissions);
         HRESULT(self.failed.load(Ordering::Acquire)).ok()?;
         let submissions = match slot.as_mut() {
@@ -501,20 +512,23 @@ impl PlacementMemory {
         };
         // The CPU shadow of any pending GPU write is stale until publication.
         // This includes other layouts that alias the same guest pages.
-        textures.retain(|texture| {
-            !submissions.writes.iter().any(|write| {
-                overlaps(&texture.range(), &write.range)
-                    && unsafe { write.published.GetCompletedValue() } < write.tick
-            })
-        });
+        submissions.writes.retain(|write| unsafe { write.published.GetCompletedValue() } < write.tick);
+        if !submissions.writes.is_empty() {
+            let unpublished = pending::Overlaps::new(submissions.writes.iter().map(|write| &write.range));
+            textures.retain(|texture| unpublished.of(&texture.range()).next().is_none());
+        }
         submissions.transfer.back(device, &self.images, &textures)?;
-        submissions.transfer.refresh(device, &textures)
+        submissions.transfer.refresh(device, &textures, arrival, tally)
     }
 }
 
 impl Placements {
     pub(super) fn finish_cpu_write(&self, texture: &Arc<Texture>) -> Result<()> {
-        self.memory.flush_textures(vec![texture.clone()])
+        // The title wrote through the pointer Map gave it. Other layouts over
+        // the same memory hear of it too.
+        texture.note_written();
+        // The note alone has the texture checked: no scan is needed for it.
+        self.memory.flush_textures(vec![texture.clone()], tracking::Arrival::Noted)
     }
 
     fn find_texture(images: &BTreeMap<u64, Vec<Alias>>, address: u64, desc: &D3D12_RESOURCE_DESC) -> Option<Arc<Texture>> {
@@ -593,6 +607,14 @@ impl Texture {
         // The entire range was checked during construction.
         self.address..self.address + self.size
     }
+
+    /// A known writer wrote this texture's guest memory. Call it after the
+    /// write: every texture over that memory is then checked at its next use,
+    /// whatever its write watch saw.
+    fn note_written(&self) {
+        self.noted.store(true, Ordering::Release);
+        tracking::note(self.address, self.size);
+    }
 }
 
 /// Queue work that sits behind a title fence label wait. Another queue must not
@@ -650,6 +672,53 @@ fn overlaps(a: &Range<u64>, b: &Range<u64>) -> bool {
     a.start < b.end && b.start < a.end
 }
 
+/// The latest upload any of `textures` waits for.
+fn latest_upload(textures: &[Arc<Texture>]) -> u64 {
+    textures.iter().map(|texture| lock(&texture.order).uploaded).max().unwrap_or(0)
+}
+
+/// Notes that `reader` reads `textures` until it reaches `tick`.
+fn note_readers(textures: &[Arc<Texture>], reader: &ID3D12Fence, tick: u64) {
+    // A handful of queues read tens of thousands of textures: ask each fence
+    // how far it has got once, not once per texture.
+    let mut reached: Vec<(ID3D12Fence, u64)> = Vec::new();
+    for texture in textures {
+        let mut order = lock(&texture.order);
+        order.readers.retain(|(fence, value)| {
+            if fence.same(reader) {
+                return false;
+            }
+            let completed = match reached.iter().find(|(known, _)| known.same(fence)) {
+                Some((_, completed)) => *completed,
+                None => {
+                    let completed = unsafe { fence.GetCompletedValue() };
+                    reached.push((fence.clone(), completed));
+                    completed
+                }
+            };
+            completed < *value
+        });
+        order.readers.push((reader.clone(), tick));
+    }
+}
+
+/// What a batch of the queue with fence `reader` waits for before it writes
+/// `writes`: the other queues' reads of them that are still to finish.
+fn other_readers(writes: &[Arc<Texture>], reader: &ID3D12Fence) -> Vec<(ID3D12Fence, u64)> {
+    let mut reader_waits = Vec::new();
+    for texture in writes {
+        for (fence, value) in &lock(&texture.order).readers {
+            if !fence.same(reader)
+                && unsafe { fence.GetCompletedValue() } < *value
+                && !held::blocked(fence, *value)
+            {
+                waits::include(&mut reader_waits, fence, *value);
+            }
+        }
+    }
+    reader_waits
+}
+
 fn unique(textures: &mut Vec<Arc<Texture>>) {
     textures.sort_unstable_by_key(Arc::as_ptr);
     textures.dedup_by(|a, b| Arc::ptr_eq(a, b));
@@ -667,11 +736,13 @@ pub(crate) unsafe fn submit(
     heaps: &[Range<usize>],
     read_heaps: &[Range<usize>],
     holds: Option<held::Waits>,
+    tally: &mut Tally,
     execute: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let device = unsafe { &*device.cast::<Device>() };
     let placements = &device.state.placements;
     placements.memory.ledger.report(&device.native, &placements.memory.images);
+    let begin = tally.begin();
     let first = writes.len();
     placements.views.gather(heaps, read_heaps, textures, writes);
     for texture in &writes[first..] {
@@ -685,9 +756,12 @@ pub(crate) unsafe fn submit(
     // A batch with label waits is tracked even without textures, since this
     // queue's later work sits behind it.
     if textures.is_empty() && holds.is_none() {
+        tally.add(begin, Step::Gather, 0, 0);
         return execute();
     }
     unique(textures);
+    let considered = textures.iter().map(|t| t.size).sum();
+    tally.add(begin, Step::Gather, textures.len() as u64, considered);
     // Distinct images over the same guest memory cannot be ordered inside one
     // submission. Each is refreshed from guest memory and the writer publishes
     // afterwards, so a pass that really reads data another pass wrote in this
@@ -704,6 +778,7 @@ pub(crate) unsafe fn submit(
         }
     }
 
+    let arrival = tracking::arrival();
     let mut slot = lock(&placements.memory.submissions);
     HRESULT(placements.memory.failed.load(Ordering::Acquire)).ok()?;
     let submission = match slot.as_mut() {
@@ -714,6 +789,7 @@ pub(crate) unsafe fn submit(
         }),
     };
     let reader = access.reader(&device.native)?;
+    let begin = tally.begin();
     submission
         .writes
         .retain(|w| unsafe { w.published.GetCompletedValue() } < w.tick);
@@ -722,13 +798,12 @@ pub(crate) unsafe fn submit(
         .try_reserve(textures.len())
         .map_err(|_| E_OUTOFMEMORY)?;
     let mut publication_waits = Vec::new();
+    let mut waits_issued = 0;
+    let unpublished = pending::Overlaps::new(submission.writes.iter().map(|write| &write.range));
     for texture in textures.iter() {
         let mut pending = false;
-        for write in submission
-            .writes
-            .iter()
-            .filter(|w| overlaps(&texture.range(), &w.range))
-        {
+        let range = texture.range();
+        for write in unpublished.of(&range).map(|index| &submission.writes[index]) {
             if Arc::as_ptr(texture) != write.texture.as_ptr() {
                 // Another image wrote this memory and has not published it yet.
                 // Refreshing now would read the old guest bytes, and waiting
@@ -753,41 +828,34 @@ pub(crate) unsafe fn submit(
         }
     }
 
+    tally.add(begin, Step::Pending, refresh.len() as u64, refresh.iter().map(|t| t.size).sum());
+    let begin = tally.begin();
     for (fence, value) in publication_waits {
+        waits_issued += 1;
         unsafe { queue.Wait(&fence, value)? };
         crate::commands::queue_trace::waited(queue, "wait for an earlier texture publication", &fence, value);
     }
+    tally.add(begin, Step::Waits, 0, 0);
     let transfer = &mut submission.transfer;
     // Every image this batch reads, writes or copies gets its memory first.
     for texture in writes.iter() {
         texture.residency.need_whole();
     }
     transfer.back(&device.native, &placements.memory.images, textures)?;
-    transfer.refresh(&device.native, &refresh)?;
-    let required = textures
-        .iter()
-        .map(|t| lock(&t.contents).uploaded)
-        .max()
-        .unwrap_or(0);
+    transfer.refresh(&device.native, &refresh, arrival, tally)?;
+    let begin = tally.begin();
+    let required = latest_upload(textures);
     if unsafe { transfer.fence.GetCompletedValue() } < required {
+        waits_issued += 1;
         unsafe { queue.Wait(&transfer.fence, required)? };
         crate::commands::queue_trace::waited(queue, "wait for texture uploads", &transfer.fence, required);
     }
-    let mut reader_waits = Vec::new();
-    for texture in writes.iter() {
-        for (fence, value) in &lock(&texture.contents).readers {
-            if fence != reader
-                && unsafe { fence.GetCompletedValue() } < *value
-                && !held::blocked(fence, *value)
-            {
-                waits::include(&mut reader_waits, fence, *value);
-            }
-        }
-    }
-    for (fence, value) in reader_waits {
+    for (fence, value) in other_readers(writes, reader) {
+        waits_issued += 1;
         unsafe { queue.Wait(&fence, value)? };
         crate::commands::queue_trace::waited(queue, "wait for another queue's texture reads", &fence, value);
     }
+    tally.add(begin, Step::Waits, waits_issued, 0);
     let tick = transfer.tick()?;
     let publication = if writes.is_empty() {
         None
@@ -796,9 +864,11 @@ pub(crate) unsafe fn submit(
             .writes
             .try_reserve(writes.len())
             .map_err(|_| E_OUTOFMEMORY)?;
+        let begin = tally.begin();
         let worker = access.worker(&device.native, &placements.memory.failed)?;
         let readback =
             writeback::Readback::record(&device.native, unsafe { queue.GetDesc() }.Type, writes, &worker.spares)?;
+        tally.add(begin, Step::Readback, writes.len() as u64, writes.iter().map(|t| t.size).sum());
         Some((worker, readback))
     };
     if let Some(waits) = &holds {
@@ -845,13 +915,9 @@ pub(crate) unsafe fn submit(
             });
         }
     }
-    for texture in textures {
-        let mut state = lock(&texture.contents);
-        state
-            .readers
-            .retain(|(f, v)| f != reader && unsafe { f.GetCompletedValue() } < *v);
-        state.readers.push((reader.clone(), tick));
-    }
+    let begin = tally.begin();
+    note_readers(textures, reader, tick);
+    tally.add(begin, Step::Readers, textures.len() as u64, 0);
     Ok(())
 }
 

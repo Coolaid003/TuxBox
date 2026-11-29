@@ -20,7 +20,7 @@ use windows::core::Interface;
 const PAGE: u64 = 65536;
 
 // The fake XMem below is process-wide state.
-static SERIAL: Mutex<()> = Mutex::new(());
+use super::TEST_SERIAL as SERIAL;
 // (guest page, backing) pairs the fake resolves; anything else is not XMem's.
 static MAP: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 static RUNS_MAP: Mutex<Vec<(u64, Vec<BackingRun>)>> = Mutex::new(Vec::new());
@@ -105,21 +105,20 @@ impl FakeXmem {
 
     fn install(map: &[(u64, u64)]) -> Self {
         let guard = Self::reset_state(map, &[]);
-        *TEST_EXPORTS.lock().unwrap() = Some(Exports::new(fake_acquire, fake_release));
+        TEST_EXPORTS.set(Some(Exports::new(fake_acquire, fake_release)));
         Self(guard)
     }
 
     fn install_runs(runs: &[(u64, Vec<BackingRun>)]) -> Self {
         let guard = Self::reset_state(&[], runs);
-        *TEST_EXPORTS.lock().unwrap() =
-            Some(Exports::with_runs(fake_acquire, fake_acquire_runs, fake_release));
+        TEST_EXPORTS.set(Some(Exports::with_runs(fake_acquire, fake_acquire_runs, fake_release)));
         Self(guard)
     }
 }
 
 impl Drop for FakeXmem {
     fn drop(&mut self) {
-        *TEST_EXPORTS.lock().unwrap() = None;
+        TEST_EXPORTS.set(None);
         MAP.lock().unwrap().clear();
         RUNS_MAP.lock().unwrap().clear();
     }
@@ -787,7 +786,7 @@ fn try_write_xmem_bytes_skips_unmapped_xmem_pages_without_failing() {
         unsafe { SetLastError(ERROR_INVALID_ADDRESS) };
         0
     }
-    *TEST_EXPORTS.lock().unwrap() = Some(Exports::new(partial_acquire, fake_release));
+    TEST_EXPORTS.set(Some(Exports::new(partial_acquire, fake_release)));
 
     let mut payload = vec![0x11u8; (2 * PAGE) as usize];
     payload[PAGE as usize..].fill(0x22);
@@ -795,4 +794,60 @@ fn try_write_xmem_bytes_skips_unmapped_xmem_pages_without_failing() {
     assert!(backing.words((PAGE as usize) / 4).iter().all(|&w| w == 0x1111_1111));
     assert_eq!(RELEASED.load(Ordering::Acquire), ACQUIRED.load(Ordering::Acquire));
     drop(xmem);
+}
+
+/// Can watched memory (`MEM_WRITE_WATCH`) be imported as a heap, as XMem's
+/// private views would be with write tracking, and does a GPU write through
+/// the import show in the watch? Run with `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn write_watch_import_probe() {
+    use windows::Win32::System::Memory::{GetWriteWatch, ResetWriteWatch, VIRTUAL_ALLOCATION_TYPE};
+    let Some(device) = hardware_device() else {
+        println!("no hardware adapter");
+        return;
+    };
+    const BYTES: usize = 1 << 20;
+    let watch = VIRTUAL_ALLOCATION_TYPE(0x0020_0000);
+    let dirty = |base: *mut core::ffi::c_void| {
+        let mut pages = vec![core::ptr::null_mut(); BYTES / 4096];
+        let (mut count, mut granularity) = (pages.len(), 0u32);
+        let status = unsafe { GetWriteWatch(0, base, BYTES, Some(pages.as_mut_ptr()), Some(&mut count), Some(&mut granularity)) };
+        (status == 0).then_some(count)
+    };
+    for written in [true, false] {
+        let base = unsafe { VirtualAlloc(None, BYTES, MEM_RESERVE | MEM_COMMIT | watch, PAGE_READWRITE) };
+        assert!(!base.is_null());
+        if written {
+            unsafe { core::ptr::write_bytes(base.cast::<u8>(), 0x11, BYTES) };
+        }
+        unsafe { ResetWriteWatch(base, BYTES) };
+        let what = if written { "written then reset" } else { "never written, reset" };
+        match unsafe { device.OpenExistingHeapFromAddress::<ID3D12Heap>(base) } {
+            Err(error) => println!("import of watched memory ({what}): refused, {error}"),
+            Ok(heap) => {
+                println!("import of watched memory ({what}): ok; dirty pages after import {:?}", dirty(base));
+                let target = placed(&device, &heap);
+                let upload = committed(&device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+                let mut mapped = core::ptr::null_mut();
+                unsafe { upload.Map(0, None, Some(&mut mapped)) }.unwrap();
+                unsafe { core::ptr::write_bytes(mapped.cast::<u8>(), 0x77, PAGE as usize) };
+                unsafe { ResetWriteWatch(base, BYTES) };
+                println!("  reset while imported: dirty pages {:?}", dirty(base));
+                // A submission that does not use the import.
+                let other = committed(&device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+                submit(&device, |list| unsafe { list.CopyBufferRegion(&other, 0, &upload, 0, PAGE) });
+                println!("  after a submission that does not use it: dirty pages {:?}", dirty(base));
+                unsafe { ResetWriteWatch(base, BYTES) };
+                submit(&device, |list| unsafe { list.CopyBufferRegion(&target, 0, &upload, 0, PAGE) });
+                let seen = unsafe { *base.cast::<u8>().add(100) };
+                println!("  GPU write of 64 KiB through the import: CPU sees {seen:#x}; dirty pages {:?}", dirty(base));
+                unsafe { ResetWriteWatch(base, BYTES) };
+                unsafe { base.cast::<u8>().add(5 * 4096).write_volatile(1) };
+                println!("  then one CPU write: dirty pages {:?}", dirty(base));
+                drop((target, heap));
+            }
+        }
+        unsafe { VirtualFree(base, 0, MEM_RELEASE).unwrap() };
+    }
 }

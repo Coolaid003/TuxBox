@@ -36,12 +36,20 @@ EXPORTS
     XMemTransferMemory @34
     XMemVirtualAlloc @35
     XMemVirtualQuery @36
+    TuxBoxAcquirePhysicalAccess PRIVATE
     TuxBoxAcquirePhysicalBacking PRIVATE
     TuxBoxAcquirePhysicalBackingRuns PRIVATE
+    TuxBoxClassifyPhysicalRange PRIVATE
     TuxBoxCopyPageMappings PRIVATE
     TuxBoxIsPhysicalBacked PRIVATE
+    TuxBoxNotePhysicalWrite PRIVATE
     TuxBoxPhysicalPageBytes PRIVATE
+    TuxBoxRearmPhysicalWatch PRIVATE
     TuxBoxReleasePhysicalBacking PRIVATE
+    TuxBoxScanPhysicalWrites PRIVATE
     TuxBoxSetBackingInvalidationCallback PRIVATE
+    TuxBoxUnwatchPhysicalRange PRIVATE
     TuxBoxValidatePinnedPageMappings PRIVATE
+    TuxBoxWatchHeldPages PRIVATE
+    TuxBoxWatchPhysicalRange PRIVATE
     TuxBoxWritePhysicalPages PRIVATE

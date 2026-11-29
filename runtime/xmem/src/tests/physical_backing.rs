@@ -714,3 +714,56 @@ fn is_physical_backed_does_not_allocate_private_arena_for_unbacked_gpu_alias() {
         assert_ne!(unsafe { VirtualFree(a, 0, MEM_RELEASE) }, 0);
     }
 }
+
+#[test]
+fn classify_counts_pages_by_backing_and_hold_without_changing_them() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let classify = |at: *mut c_void, pages: usize| {
+        let mut kinds = [0u64; CLASSIFY_KINDS];
+        let ok = unsafe { classify_physical_range(at.addr() as u64, (pages * PAGE) as u64, &mut kinds) };
+        (ok, kinds.map(|bytes| bytes / PAGE as u64))
+    };
+    let plain = unsafe { VirtualAlloc(ptr::null(), PAGE, M_RESERVE | M_COMMIT, PAGE_READWRITE) };
+    assert_eq!(classify(plain, 1).0, 0);
+    assert_eq!(unsafe { GetLastError() }, ERROR_NOT_FOUND);
+    assert_ne!(unsafe { VirtualFree(plain, 0, MEM_RELEASE) }, 0);
+
+    let mut tokens = [0u64; 2];
+    let mut count = 2usize;
+    assert_eq!(unsafe { allocate(super::super::FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
+    let a = reserve_aperture(3);
+    let b = reserve_aperture(1);
+    let gpu = reserve_aperture(1);
+    assert_eq!(unsafe { map(a, 2, tokens.as_ptr()) }, a);
+    // Two private views and a page XMem does not map.
+    assert_eq!(classify(a, 3), (1, [2, 0, 0, 0, 1, 0]));
+
+    let (mut backing, mut hold) = (0u64, 0u64);
+    assert_eq!(unsafe { acquire_physical_backing(a.addr() as u64, PAGE as u64, &mut backing, &mut hold) }, 1);
+    assert_eq!(classify(a, 2), (1, [2, 0, 0, 0, 0, 1]));
+    release_physical_backing(hold);
+
+    // A second CPU view promotes the second page to a section on first access.
+    let second = unsafe { a.cast::<u8>().add(PAGE) };
+    assert_eq!(unsafe { map(b, 1, &tokens[1]) }, b);
+    unsafe { b.cast::<u32>().write(7) };
+    assert_eq!(classify(a, 2), (1, [1, 0, 1, 0, 0, 0]));
+    assert_eq!(unsafe { second.cast::<u32>().read() }, 7);
+
+    // A GPU alias of a token without a CPU view has no backing until acquired,
+    // and classifying it does not create one.
+    let range = PageRange { mode: 0, source: 0, count: 1 };
+    let batch = Batch { destination: gpu.addr(), count: 1, ranges: &range };
+    assert_eq!(unsafe { copy_page_mappings(1, &batch, a.addr(), 1) }, 0);
+    assert_eq!(unsafe { map(a, 1, ptr::null()) }, a);
+    assert_eq!(classify(gpu, 1), (1, [0, 0, 0, 1, 0, 0]));
+    assert_eq!(classify(gpu, 1), (1, [0, 0, 0, 1, 0, 0]));
+
+    assert_eq!(unsafe { map(gpu, 1, ptr::null()) }, gpu);
+    assert_eq!(unsafe { map(b, 1, ptr::null()) }, b);
+    assert_eq!(unsafe { map(second.cast(), 1, ptr::null()) }, second.cast());
+    assert_eq!(unsafe { free(2, tokens.as_ptr()) }, 1);
+    for at in [a, b, gpu] {
+        assert_ne!(unsafe { VirtualFree(at, 0, MEM_RELEASE) }, 0);
+    }
+}

@@ -418,6 +418,8 @@ impl super::upload::Transfer {
         let result = wanted.into_iter().try_for_each(|(texture, first)| {
             let flags = texture.desc.Flags;
             if texture.residency.map(device, &self.queue, &texture.native, flags, first, &mut room)? {
+                // Newly mapped mips hold nothing yet, whatever the write watch says.
+                texture.noted.store(true, Ordering::Release);
                 mapped.push(texture);
             }
             Ok(())
@@ -433,8 +435,8 @@ impl super::upload::Transfer {
             return Err(error);
         }
         for texture in mapped {
-            let mut contents = lock(&texture.contents);
-            contents.uploaded = contents.uploaded.max(tick);
+            let mut order = lock(&texture.order);
+            order.uploaded = order.uploaded.max(tick);
         }
         result
     }

@@ -87,11 +87,18 @@ pub(super) unsafe extern "system" fn execute(queue: &Queue, count: u32, lists: *
 }
 
 pub(super) unsafe fn execute_batch(queue: &Queue, count: u32, lists: *const *mut c_void, frame: Option<(u64,u32)>) {
-    let mut submitted = queue
-        .state
-        .submission
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let kind = queue.state.kind.0;
+    let timer = crate::submit_profile::batch_start(kind, count);
+    unsafe { execute_locked(queue, count, lists, frame) };
+    crate::submit_profile::batch_end(kind, timer);
+}
+
+unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, frame: Option<(u64,u32)>) {
+    use crate::submit_profile::{Stage, start, time};
+    let kind = queue.state.kind.0;
+    let mut submitted = time(kind, Stage::Lock, || {
+        queue.state.submission.lock().unwrap_or_else(|e| e.into_inner())
+    });
     *submitted = true;
     let dropped = queue.state.placement.error.load(Ordering::Acquire) < 0;
     if count == 0 || (dropped && lists.is_null()) {
@@ -164,8 +171,7 @@ pub(super) unsafe fn execute_batch(queue: &Queue, count: u32, lists: *const *mut
                     return Err(E_INVALIDARG);
                 }
             }
-            pending
-                .pin_from(&state.descriptor_leases)
+            time(kind, Stage::Pin, || pending.pin_from(&state.descriptor_leases))
                 .map_err(|e| e.code())?;
             memory_wait::note_list(
                 ptr::from_ref(list).addr(),
@@ -217,7 +223,9 @@ pub(super) unsafe fn execute_batch(queue: &Queue, count: u32, lists: *const *mut
             let holds = (!splits.is_empty())
                 .then(|| placement::held::Waits::new(splits.len().into()));
             let waits = holds.clone();
-            unsafe {
+            let placement = start();
+            let mut tally = crate::submit_profile::Tally::new();
+            let result = unsafe {
                 placement::submit(
                     parent(&queue.parent),
                     &queue.native,
@@ -227,7 +235,9 @@ pub(super) unsafe fn execute_batch(queue: &Queue, count: u32, lists: *const *mut
                     &shader_views,
                     &read_views.borrow(),
                     holds,
+                    &mut tally,
                     || {
+                        placement.stop(kind, Stage::Placement);
                         let pending_waits = memory_wait::PendingWaits::new(waits, splits.len());
                         // Placement dependencies are settled. Publish scene writes and
                         // snapshot each instance table in recorded order across lists.
@@ -248,7 +258,7 @@ pub(super) unsafe fn execute_batch(queue: &Queue, count: u32, lists: *const *mut
                         } else {
                             None
                         };
-                        memory_wait::submit(queue, host, splits, pending_waits)?;
+                        time(kind, Stage::Host, || memory_wait::submit(queue, host, splits, pending_waits))?;
                         if let Some(rf) = retire {
                             let val = rf.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
                             let val = if val == u64::MAX { 1 } else { val };
@@ -258,10 +268,12 @@ pub(super) unsafe fn execute_batch(queue: &Queue, count: u32, lists: *const *mut
                                 pending.disarm();
                                 return Err(error);
                             }
-                            pending.commit(
-                                device::descriptor_paging::RetireFence::Native(rf.fence.clone()),
-                                val,
-                            );
+                            time(kind, Stage::Commit, || {
+                                pending.commit(
+                                    device::descriptor_paging::RetireFence::Native(rf.fence.clone()),
+                                    val,
+                                )
+                            });
                         }
                         let progress = queue_trace::note(
                             &queue.native,
@@ -280,6 +292,8 @@ pub(super) unsafe fn execute_batch(queue: &Queue, count: u32, lists: *const *mut
                                     (rf.fence.clone(), val)
                                 }
                             };
+                            let recorded = batch_writes.recorded();
+                            placement::gpu_writes::submitted(recorded.named, recorded.lost, recorded.unknown, &fence, value);
                             memory_wait::label_writes_submitted(label_writes.take(), &queue.native, &fence, value);
                             memory_wait::record_in_flight_writes(device_key, fence, value, batch_writes);
                         }
@@ -301,8 +315,9 @@ pub(super) unsafe fn execute_batch(queue: &Queue, count: u32, lists: *const *mut
                         Ok(())
                     },
                 )
-            }
-            .map_err(|error| error.code())
+            };
+            tally.finish();
+            result.map_err(|error| error.code())
         },
     );
     if let Err(error) = result {
@@ -322,6 +337,13 @@ pub(super) unsafe extern "system" fn queue_fence<const WAIT: bool>(
     fence: *mut c_void,
     value: u64,
 ) -> HRESULT {
+    let kind = queue.state.kind.0;
+    crate::submit_profile::time(kind, crate::submit_profile::Stage::Fence, || unsafe {
+        queue_fence_locked::<WAIT>(queue, fence, value)
+    })
+}
+
+unsafe fn queue_fence_locked<const WAIT: bool>(queue: &Queue, fence: *mut c_void, value: u64) -> HRESULT {
     let mut submitted = queue
         .state
         .submission

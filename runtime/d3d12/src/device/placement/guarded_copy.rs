@@ -3,7 +3,8 @@
 //! The title owns these pages, so a check made before a store can be stale by
 //! the time the store runs. A fault inside the copy is therefore turned into a
 //! failed copy by the provider's vectored exception handler, which resumes at
-//! `tuxbox_guarded_copy_fault` when the faulting instruction is the store.
+//! `tuxbox_guarded_copy_fault` when the faulting instruction is the copy.
+//! The same routine reads guest pages, where the fault is on the load.
 use windows::Win32::System::Diagnostics::Debug::CONTEXT;
 
 // Windows x64: rcx = destination, rdx = source, r8 = length. RSI and RDI are
@@ -55,11 +56,22 @@ pub(super) unsafe fn copy(destination: *mut u8, source: &[u8]) -> bool {
     unsafe { tuxbox_guarded_copy(destination, source.as_ptr(), source.len()) != 0 }
 }
 
+/// Copy guest bytes at `source` into `destination`. Returns false, with part
+/// of `destination` possibly written, when a source page could not be read.
+///
+/// # Safety
+/// `destination` must be writable for its whole length. `source` may be any
+/// address: it is the guest's, and the handler reports a fault on it.
+pub(super) unsafe fn read(destination: &mut [u8], source: *const u8) -> bool {
+    // SAFETY: the routine touches only the two ranges and volatile registers.
+    unsafe { tuxbox_guarded_copy(destination.as_mut_ptr(), source, destination.len()) != 0 }
+}
+
 /// Called by the vectored exception handler for a memory fault. Resumes a
-/// faulting guarded copy at its failure return.
+/// faulting guarded copy or guarded digest at its failure return.
 pub(crate) fn recover(context: &mut CONTEXT) -> bool {
     if context.Rip != (&raw const tuxbox_guarded_copy_store).addr() as u64 {
-        return false;
+        return super::guarded_digest::recover(context);
     }
     context.Rip = (&raw const tuxbox_guarded_copy_fault).addr() as u64;
     true

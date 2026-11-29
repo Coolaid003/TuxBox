@@ -173,6 +173,11 @@ impl Readback {
         self.spares.put(self.parts, self.capacity, std::time::Instant::now());
     }
 
+    /// Bytes read back.
+    pub(super) fn bytes(&self) -> u64 {
+        self.size as u64
+    }
+
     /// Called after the native fence covering every footprint has completed.
     pub(super) fn complete(&self) -> Result<()> {
         let mut mapped = core::ptr::null_mut();
@@ -243,6 +248,9 @@ impl Readback {
                     super::readback_stats::published(Arc::as_ptr(texture).addr(), size as u64, outcome);
                 }
             }
+            // These writes did not come from the title. The next use of any
+            // texture over this memory checks it against the digest kept here.
+            texture.note_written();
             Ok(())
         });
         // SAFETY: no CPU writes were made to the GPU readback allocation.

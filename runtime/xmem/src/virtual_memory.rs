@@ -240,6 +240,10 @@ pub unsafe extern "system" fn get_write_watch(
         // The console returns ERROR_CANTOPEN (1003) without modifying outputs.
         return 1003;
     }
+    // A watch XMem keeps for the D3D12 provider is not the title's to read.
+    if super::physical_pages::tracking::provider_watched(base.addr()) {
+        return windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+    }
     // The console forwards all six arguments to the host when not suspended.
     unsafe { GetWriteWatch(flags, base, bytes, addresses, count, granularity) }
 }
@@ -254,6 +258,9 @@ pub unsafe extern "system" fn get_write_watch(
 pub unsafe extern "system" fn reset_write_watch(base: *const c_void, bytes: usize) -> u32 {
     if WATCH_STATE.lock().unwrap_or_else(|e| e.into_inner()).suspended {
         return 1003;
+    }
+    if super::physical_pages::tracking::provider_watched(base.addr()) {
+        return windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
     }
     unsafe { windows_sys::Win32::System::Memory::ResetWriteWatch(base, bytes) }
 }
@@ -343,7 +350,12 @@ pub unsafe extern "system" fn virtual_alloc(
     profile: u64,
     protect: u32,
 ) -> *mut c_void {
-    let result = unsafe { virtual_alloc_inner(address, bytes, allocation_type, profile, protect) };
+    let mut provider_watch = false;
+    let result = unsafe { virtual_alloc_inner(address, bytes, allocation_type, profile, protect, &mut provider_watch) };
+    // A commit inside an existing reservation leaves the records alone.
+    if !result.is_null() && allocation_type & MEM_RESERVE != 0 {
+        super::physical_pages::tracking::allocated(result.addr(), bytes, provider_watch);
+    }
     super::diagnostics::watch("XMemVirtualAlloc", result as usize, bytes, || format!(
         "requested={address:p} type={allocation_type:#x} profile={profile:#x} protect={protect:#x}"));
     result
@@ -355,6 +367,7 @@ unsafe fn virtual_alloc_inner(
     allocation_type: u32,
     profile: u64,
     protect: u32,
+    provider_watch: &mut bool,
 ) -> *mut c_void {
     // GTA's startup heap requests a single committed read/write range with
     // console page and cache attributes. Back its CPU accesses with ordinary
@@ -365,7 +378,22 @@ unsafe fn virtual_alloc_inner(
             | (0x181, 0x2040_3000, PAGE_READWRITE)
             | (7, 0x2040_3000, 0x30004))
     {
-        return unsafe { VirtualAlloc(address, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        // The D3D12 provider reads textures the title places here. A write
+        // watch of XMem's own lets it skip the ones the title has not written.
+        let watch = super::physical_pages::tracking::plain_watch_flag();
+        let mut base = unsafe { VirtualAlloc(address, bytes, MEM_RESERVE | MEM_COMMIT | watch, PAGE_READWRITE) };
+        if base.is_null() && watch != 0 {
+            let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+            base = unsafe { VirtualAlloc(address, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+            if base.is_null() {
+                unsafe { SetLastError(error) };
+            } else {
+                super::physical_pages::tracking::plain_watch_refused();
+            }
+        } else if !base.is_null() && watch != 0 {
+            *provider_watch = true;
+        }
+        return base;
     }
     if (profile, allocation_type, protect) == (0x283, 0x2040_1000, 0x42404) {
         return unsafe { VirtualAlloc(address, bytes, MEM_COMMIT, PAGE_READWRITE) };

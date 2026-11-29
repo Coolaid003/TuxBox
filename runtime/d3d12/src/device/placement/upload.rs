@@ -2,6 +2,7 @@
 use super::budget::Meter;
 use super::residency::Held;
 use super::{Digest, Texture, committed, lock};
+use crate::submit_profile::{Step, Tally};
 use core::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{collections::VecDeque, sync::Arc};
@@ -130,7 +131,7 @@ pub(super) struct Transfer {
     pub(super) failed: Option<HRESULT>,
     pending: VecDeque<(u64, Pending)>,
     idle: Vec<Upload>,
-    scratch: Vec<u8>,
+    scratch: super::guest_read::Scratch,
     /// The adapter's memory, asked before images are backed.
     pub(super) meter: Option<Meter>,
     // Kept between submissions so a steady stream of changes does not allocate.
@@ -155,7 +156,7 @@ impl Transfer {
             failed: None,
             pending: VecDeque::new(),
             idle: Vec::new(),
-            scratch: Vec::new(),
+            scratch: Default::default(),
             meter: None,
             changes: Vec::new(),
             spares: ByteSpares::default(),
@@ -182,6 +183,8 @@ impl Transfer {
         &mut self,
         device: &ID3D12Device,
         textures: &[Arc<Texture>],
+        arrival: super::tracking::Arrival,
+        tally: &mut Tally,
     ) -> Result<()> {
         if let Some(error) = self.failed {
             return Err(error.into());
@@ -189,22 +192,33 @@ impl Transfer {
         let mut changes = std::mem::take(&mut self.changes);
         changes.clear();
         let mut bytes = 0;
+        // One question to XMem per refresh: which watched textures did the OS
+        // see written? The answer lands in each texture's watch. `arrival` is
+        // `tracking::arrival()` from before this refresh waited for its turn.
+        let begin = tally.begin();
+        let scanned = if textures.is_empty() { None } else { super::tracking::scan_since(arrival) };
+        tally.add(begin, Step::Scan, scanned.unwrap_or(0).into(), 0);
+        // What the GPU wrote is asked as of here.
+        let gpu = super::gpu_writes::begin();
         for texture in textures {
+            if scanned.is_some() && texture.unwritten(gpu, tally) {
+                continue;
+            }
             let found = changes.len();
-            texture.changed(&mut changes, &mut self.scratch, &mut self.spares)?;
+            texture.changed(&mut changes, &mut self.scratch, &mut self.spares, gpu, tally)?;
             bytes += changes[found..].iter().map(|change: &Change| change.bytes.len()).sum::<usize>();
             // All of a texture's mips stay in one upload.
             if bytes >= BATCH_BYTES {
-                self.upload(device, &mut changes)?;
+                self.upload(device, &mut changes, tally)?;
                 bytes = 0;
             }
         }
-        self.upload(device, &mut changes)?;
+        self.upload(device, &mut changes, tally)?;
         self.changes = changes;
         Ok(())
     }
 
-    fn upload(&mut self, device: &ID3D12Device, changes: &mut Vec<Change>) -> Result<()> {
+    fn upload(&mut self, device: &ID3D12Device, changes: &mut Vec<Change>, tally: &mut Tally) -> Result<()> {
         let completed = unsafe { self.fence.GetCompletedValue() };
         while self
             .pending
@@ -218,6 +232,15 @@ impl Transfer {
         if changes.is_empty() {
             return Ok(());
         }
+        let begin = tally.begin();
+        let uploaded = changes.iter().map(|c| c.texture.mips[c.level].bytes).sum();
+        let result = self.submit_upload(device, changes, tally);
+        tally.add(begin, Step::Upload, 0, uploaded);
+        result
+    }
+
+    fn submit_upload(&mut self, device: &ID3D12Device, changes: &mut Vec<Change>, tally: &mut Tally) -> Result<()> {
+        tally.count(Step::Upload, changes.len() as u64, 0);
         if crate::diagnostics::display::trace_views() {
             for change in changes.iter() {
                 let desc = change.texture.desc;
@@ -231,14 +254,14 @@ impl Transfer {
                 }
             }
         }
-        let upload = self.record(device, changes)?;
+        let upload = self.record(device, changes, tally)?;
         let mut reader_waits = std::mem::take(&mut self.reader_waits);
         reader_waits.clear();
         for mips in changes.chunk_by(|a, b| Arc::ptr_eq(&a.texture, &b.texture)) {
             // A guest may use a different queue on each submission. Order
             // replacement writes after every outstanding reader of this texture.
-            let contents = lock(&mips[0].texture.contents);
-            for (fence, value) in &contents.readers {
+            let order = lock(&mips[0].texture.order);
+            for (fence, value) in &order.readers {
                 if unsafe { fence.GetCompletedValue() } < *value
                     && !super::held::blocked(fence, *value)
                 {
@@ -262,12 +285,11 @@ impl Transfer {
             return Err(error);
         }
         for change in changes.drain(..) {
-            {
-                let mut state = lock(&change.texture.contents);
-                state.previous[change.level] = Some(change.digest);
-                state.uploaded = tick;
-                state.readers.clear();
-            }
+            lock(&change.texture.contents).previous[change.level] = Some(change.digest);
+            let mut order = lock(&change.texture.order);
+            order.uploaded = tick;
+            order.readers.clear();
+            drop(order);
             self.spares.put(change.bytes);
         }
         Ok(())
@@ -360,7 +382,7 @@ impl Drop for Transfer {
 }
 
 impl Transfer {
-    fn record(&mut self, device: &ID3D12Device, changes: &[Change]) -> Result<Upload> {
+    fn record(&mut self, device: &ID3D12Device, changes: &[Change], tally: &mut Tally) -> Result<Upload> {
         let alignment = u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
         let mut total = 0u64;
         let offsets = &mut self.offsets;
@@ -394,7 +416,9 @@ impl Transfer {
             .iter()
             .zip(self.offsets.iter().copied())
             .try_for_each(|(change, offset)| {
+                let begin = tally.begin();
                 change.detile(&mut output[offset as usize..])?;
+                tally.add(begin, Step::Detile, 1, change.bytes.len() as u64);
                 let texture = &change.texture;
                 let mut footprint = texture.mips[change.level].footprint;
                 footprint.Offset = offset;

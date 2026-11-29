@@ -21,6 +21,7 @@ const FLAGS: u64 = 0x2040_0000;
 mod backing;
 mod copy_mappings;
 mod private_views;
+pub(crate) mod tracking;
 use backing::{DeferredKind, HoldRecord, PageBacking};
 
 struct Page {
@@ -40,6 +41,8 @@ pub(super) struct PrivateSpan {
     pub(super) end: usize,
     pub(super) mapped: usize,
     pub(super) deferred: usize,
+    /// The OS records writes to this allocation (`MEM_WRITE_WATCH`).
+    pub(super) watched: bool,
 }
 
 #[derive(Default)]
@@ -64,6 +67,7 @@ struct Pool {
     view_holds: HashMap<usize, usize>,
     arena_holds: HashMap<usize, usize>,
     deferred_unmaps: HashMap<usize, DeferredKind>,
+    tracking: tracking::Tracking,
 }
 
 static POOL: LazyLock<Mutex<Pool>> = LazyLock::new(|| Mutex::new(Pool::default()));
@@ -275,6 +279,7 @@ impl Pool {
         page.backing = PageBacking::SharedSection;
         self.mappings.insert(at, token);
         self.apertures.entry(base).or_insert((extent, 0)).1 += 1;
+        self.mapped_at(at, token);
         Ok(true)
     }
 
@@ -310,6 +315,7 @@ impl Pool {
             p.has_section_data = true;
             p.backing = PageBacking::SharedSection;
             self.mappings.insert(start + i * PAGE, token);
+            self.mapped_at(start + i * PAGE, token);
         }
         Ok(true)
     }
@@ -500,6 +506,7 @@ impl Pool {
             page.mapped = true;
             page.backing = PageBacking::PrivateView(at);
             self.mappings.insert(at, *token);
+            self.mapped_at(at, *token);
         }
         Ok(())
     }
@@ -585,6 +592,7 @@ impl Pool {
             if matches!(page.backing, PageBacking::PrivateView(v) if v == at) {
                 page.backing = PageBacking::Unbacked;
             }
+            self.touch(token);
         }
         Ok(())
     }
@@ -637,6 +645,8 @@ pub unsafe extern "system" fn write_pages(tokens: *const u64, count: usize, offs
             }
             page.has_section_data = true;
         }
+        // Wherever the bytes went, every watch over this page must look again.
+        pool.note_write(token);
         done += chunk;
         index += 1;
         within = 0;
@@ -770,6 +780,7 @@ pub unsafe extern "system" fn free(count: usize, tokens: *const u64) -> i32 {
     }
     for token in tokens {
         pool.pages.remove(token);
+        pool.touch(*token);
     }
     1
 }

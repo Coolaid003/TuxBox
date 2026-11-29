@@ -1,0 +1,717 @@
+use super::super::backing::{
+    BackingRun, acquire_physical_access, acquire_physical_backing_runs, release_physical_backing,
+};
+use super::super::copy_mappings::{Batch, PageRange, copy_page_mappings};
+use super::super::{FLAGS, allocate, free, map, write_pages};
+use super::*;
+use crate::virtual_memory::virtual_alloc;
+use core::ptr;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Storage::FileSystem::{
+    CREATE_ALWAYS, CreateFileW, DeleteFileW, FILE_ATTRIBUTE_TEMPORARY, OPEN_EXISTING, ReadFile, WriteFile,
+};
+use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
+use windows_sys::Win32::System::Memory::{
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+};
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+// The scan is process-wide, and one test changes its buffer size.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// Physical pages mapped one after another in a CPU aperture.
+struct Pages {
+    cpu: *mut u8,
+    tokens: Vec<u64>,
+}
+
+impl Pages {
+    fn unmapped(count: usize) -> Self {
+        let mut tokens = vec![0u64; count];
+        let mut allocated = count;
+        assert_eq!(unsafe { allocate(FLAGS, &mut allocated, tokens.as_mut_ptr()) }, 1);
+        let cpu = aperture(count);
+        Self { cpu, tokens }
+    }
+
+    fn new(count: usize) -> Self {
+        let pages = Self::unmapped(count);
+        pages.map();
+        pages
+    }
+
+    fn map(&self) {
+        assert_eq!(unsafe { map(self.cpu.cast(), self.tokens.len(), self.tokens.as_ptr()) }, self.cpu.cast());
+    }
+
+    fn unmap(&self) {
+        assert_eq!(unsafe { map(self.cpu.cast(), self.tokens.len(), ptr::null()) }, self.cpu.cast());
+    }
+
+    fn address(&self) -> u64 {
+        self.cpu as u64
+    }
+
+    fn write(&self, offset: usize) {
+        // SAFETY: the tests write inside their mapped pages.
+        unsafe { self.cpu.add(offset).write_volatile(self.cpu.add(offset).read_volatile().wrapping_add(1)) };
+    }
+
+    /// Unmaps and frees the pages. Release every hold on them first.
+    fn free(self, mapped: bool) {
+        if mapped {
+            self.unmap();
+        }
+        assert_eq!(unsafe { free(self.tokens.len(), self.tokens.as_ptr()) }, 1);
+        assert_ne!(unsafe { VirtualFree(self.cpu.cast(), 0, MEM_RELEASE) }, 0);
+    }
+}
+
+fn aperture(pages: usize) -> *mut u8 {
+    let base = unsafe { virtual_alloc(ptr::null_mut(), pages * PAGE, 0x2040_2000, 0x23, 0x2404) };
+    assert!(!base.is_null());
+    base.cast()
+}
+
+/// A watch as the D3D12 provider holds one for a texture.
+struct Watch {
+    id: u64,
+    cell: *const AtomicU32,
+}
+
+impl Watch {
+    fn new(address: u64, bytes: u64) -> Self {
+        let mut cell = ptr::null();
+        let id = unsafe { watch_physical_range(address, bytes, &mut cell) };
+        assert_ne!(id, 0);
+        Self { id, cell }
+    }
+
+    fn cell(&self) -> u32 {
+        unsafe { &*self.cell }.load(Ordering::Acquire)
+    }
+
+    fn rearm(&self) -> u32 {
+        rearm_physical_watch(self.id)
+    }
+
+    /// What a batch does: scan, then look. True when the range has to be read,
+    /// in which case it has been rearmed for that read.
+    fn check(&self) -> bool {
+        scan_physical_writes();
+        self.look()
+    }
+
+    /// The per-range part of a batch, after its scan.
+    fn look(&self) -> bool {
+        if self.cell() == 0 {
+            return false;
+        }
+        self.rearm();
+        true
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        unwatch_physical_range(self.id);
+    }
+}
+
+#[test]
+fn unwritten_ranges_stay_clean_and_a_write_to_any_page_marks_its_ranges() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let pages = Pages::new(8);
+    let base = pages.address();
+    // Small textures sharing the first page, one over pages 1 to 4 that starts
+    // and ends inside a page, and one over the rest.
+    let small: Vec<_> = (0..16).map(|i| Watch::new(base + i * 4096, 4096)).collect();
+    let middle = Watch::new(base + PAGE as u64 + 100, 3 * PAGE as u64 + 1);
+    let last = Watch::new(base + 5 * PAGE as u64, 3 * PAGE as u64);
+    let all = || small.iter().chain([&middle, &last]);
+    for watch in all() {
+        assert_eq!(watch.cell(), WRITTEN | UNTRACKED, "nothing is known before the first rearm");
+        assert_eq!(watch.rearm(), 0, "a private view is tracked");
+        assert_eq!(watch.cell(), 0);
+    }
+    for _ in 0..100 {
+        scan_physical_writes();
+        assert!(all().all(|watch| watch.cell() == 0), "no write, no mark");
+    }
+    // First byte, last byte, and both sides of a host page and a 64 KiB page boundary.
+    let cases: [(usize, &Watch); 8] = [
+        (PAGE + 100, &middle),
+        (4 * PAGE + 100, &middle),
+        (4 * PAGE + 101, &middle),
+        (2 * PAGE - 1, &middle),
+        (2 * PAGE, &middle),
+        (PAGE + 4095, &middle),
+        (5 * PAGE, &last),
+        (8 * PAGE - 1, &last),
+    ];
+    for (offset, expected) in cases {
+        pages.write(offset);
+        scan_physical_writes();
+        for watch in [&middle, &last] {
+            let hit = ptr::eq(expected, watch);
+            assert_eq!(watch.cell(), if hit { WRITTEN } else { 0 }, "write at {offset:#x}");
+            assert_eq!(watch.look(), hit);
+        }
+        assert!(small.iter().all(|watch| watch.cell() == 0));
+        assert!(!middle.check() && !last.check(), "one write marks once");
+    }
+    // XMem tracks 64 KiB pages, so every range on a written page is marked.
+    pages.write(5 * 4096);
+    scan_physical_writes();
+    assert!(small.iter().all(|watch| watch.cell() == WRITTEN));
+    // Each range is rearmed on its own.
+    assert!(small[0].look());
+    assert_eq!(small[0].cell(), 0);
+    assert_eq!(small[1].cell(), WRITTEN);
+    assert!(small.iter().skip(1).all(|watch| watch.look()));
+    assert!(all().all(|watch| !watch.check()));
+    drop((small, middle, last));
+    pages.free(true);
+}
+
+#[test]
+fn kernel_writes_into_a_range_mark_it() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let pages = Pages::new(2);
+    let watch = Watch::new(pages.address(), 2 * PAGE as u64);
+    assert_eq!(watch.rearm(), 0);
+    assert!(!watch.check());
+    // A file read straight into the page, as a title streams a texture.
+    let name: Vec<u16> = "tuxbox-physical-tracking.bin\0".encode_utf16().collect();
+    let data = vec![0x5au8; 8192];
+    let mut moved = 0u32;
+    unsafe {
+        let file = CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE, 0, ptr::null(), CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, ptr::null_mut());
+        assert_ne!(file, INVALID_HANDLE_VALUE);
+        assert_ne!(WriteFile(file, data.as_ptr(), data.len() as u32, &mut moved, ptr::null_mut()), 0);
+        CloseHandle(file);
+        let file = CreateFileW(name.as_ptr(), GENERIC_READ, 0, ptr::null(), OPEN_EXISTING, 0, ptr::null_mut());
+        assert_ne!(file, INVALID_HANDLE_VALUE);
+        assert_ne!(ReadFile(file, pages.cpu.add(PAGE + 4096).cast(), data.len() as u32, &mut moved, ptr::null_mut()), 0);
+        CloseHandle(file);
+        DeleteFileW(name.as_ptr());
+    }
+    assert_eq!(moved, 8192);
+    assert_eq!(unsafe { pages.cpu.add(PAGE + 4096).read() }, 0x5a);
+    assert!(watch.check(), "ReadFile into the range");
+    assert!(!watch.check());
+    // WriteProcessMemory, as the provider publishes GPU writes to title memory.
+    let mut written = 0usize;
+    assert_ne!(
+        unsafe { WriteProcessMemory(GetCurrentProcess(), pages.cpu.add(77).cast(), data.as_ptr().cast(), 100, &mut written) },
+        0
+    );
+    assert!(watch.check(), "WriteProcessMemory into the range");
+    assert!(!watch.check());
+    drop(watch);
+    pages.free(true);
+}
+
+#[test]
+fn a_write_during_the_check_is_seen_by_the_next_one() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let pages = Pages::new(1);
+    let watch = Watch::new(pages.address(), PAGE as u64);
+    assert_eq!(watch.rearm(), 0);
+    let value = || unsafe { pages.cpu.add(40).read_volatile() };
+    // Between the scan and the rearm: the caller reads it now, and the next scan reports it again.
+    pages.write(40);
+    scan_physical_writes();
+    pages.write(40);
+    assert!(watch.look());
+    assert_eq!(value(), 2);
+    assert!(watch.check(), "a write after the scan is reported by the next");
+    // After the rearm, while the caller reads.
+    assert!(!watch.check());
+    pages.write(40);
+    scan_physical_writes();
+    assert_eq!(watch.cell(), WRITTEN);
+    assert_eq!(watch.rearm(), 0);
+    let read = value();
+    pages.write(40);
+    assert_eq!(watch.cell(), 0, "the mark arrives with a scan");
+    assert!(watch.check(), "a write during the read");
+    assert_ne!(read, value());
+    assert!(!watch.check());
+
+    // The same against a thread that writes whenever it likes. Each check
+    // reads the counter only when the watch says so. Once the writer stops,
+    // what was last read must be what is there.
+    let stop = AtomicBool::new(false);
+    let counter = pages.cpu as usize + 4096 * 3;
+    let mut seen = unsafe { (counter as *const u64).read_volatile() };
+    let (mut reads, mut checks) = (0u64, 0u64);
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let mut value = 0u64;
+            let mut spin = 0u32;
+            while !stop.load(Ordering::Relaxed) {
+                value += 1;
+                unsafe { (counter as *mut u64).write_volatile(value) };
+                // Vary the gap so that writes land at every point of a check.
+                spin = spin.wrapping_mul(1664525).wrapping_add(1013904223);
+                for _ in 0..spin >> 22 {
+                    std::hint::spin_loop();
+                }
+                if spin & 0xff == 0 {
+                    std::thread::yield_now();
+                }
+            }
+        });
+        let start = Instant::now();
+        while start.elapsed().as_millis() < 1500 {
+            checks += 1;
+            if watch.check() {
+                seen = unsafe { (counter as *const u64).read_volatile() };
+                reads += 1;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        writer.join().unwrap();
+    });
+    while watch.check() {
+        seen = unsafe { (counter as *const u64).read_volatile() };
+    }
+    let last = unsafe { (counter as *const u64).read_volatile() };
+    println!("{checks} checks, {reads} read the range, {last} writes");
+    assert!(reads > 100 && last > 100, "the writer and the checks ran together");
+    assert_eq!(seen, last, "the last write was read");
+    drop(watch);
+    pages.free(true);
+}
+
+fn acquire(access: bool, address: u64, bytes: u64) -> u64 {
+    acquire_at(access, address, bytes).0
+}
+
+/// A hold, and where the first page's bytes live.
+fn acquire_at(access: bool, address: u64, bytes: u64) -> (u64, *mut u8) {
+    let mut runs = [BackingRun { address: 0, bytes: 0 }; 8];
+    let (mut count, mut hold) = (8u32, 0u64);
+    let acquired = if access {
+        unsafe { acquire_physical_access(address, bytes, runs.as_mut_ptr(), &mut count, &mut hold) }
+    } else {
+        unsafe { acquire_physical_backing_runs(address, bytes, runs.as_mut_ptr(), &mut count, &mut hold) }
+    };
+    assert_eq!(acquired, 1);
+    (hold, runs[0].address as *mut u8)
+}
+
+#[test]
+fn pages_under_an_import_hold_are_untracked_until_it_is_released() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let pages = Pages::new(4);
+    let held = Watch::new(pages.address() + PAGE as u64, PAGE as u64);
+    let other = Watch::new(pages.address() + 3 * PAGE as u64, PAGE as u64);
+    assert_eq!((held.rearm(), other.rearm()), (0, 0));
+    // A read by the provider itself does not end tracking.
+    let access = acquire(true, pages.address(), 4 * PAGE as u64);
+    assert_eq!((held.cell(), other.cell()), (0, 0));
+    release_physical_backing(access);
+    assert!(!held.check() && !other.check());
+    // A host import can be written by the GPU, which no scan sees. The range
+    // says so at once, with no scan and no rearm in between.
+    let import = acquire(false, pages.address(), 2 * PAGE as u64);
+    assert_ne!(held.cell(), 0);
+    assert_eq!(other.cell(), 0);
+    for _ in 0..3 {
+        assert!(held.check(), "checked every time while held");
+        assert_eq!(held.cell(), UNTRACKED);
+        assert!(!other.check());
+    }
+    assert_eq!(held.rearm(), REASON_HELD);
+    // A second import of the same pages, and the release of the first.
+    let second = acquire(false, pages.address() + PAGE as u64, PAGE as u64);
+    release_physical_backing(import);
+    assert_eq!(held.rearm(), REASON_HELD);
+    release_physical_backing(second);
+    assert!(held.check(), "the check after the release still reads");
+    assert_eq!(held.cell(), 0);
+    assert!(!held.check());
+    pages.write(PAGE + 5);
+    assert!(held.check(), "tracked again");
+    drop((held, other));
+    pages.free(true);
+}
+
+#[test]
+fn section_backed_and_foreign_pages_are_untracked_and_unmapped_ones_wait() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let pages = Pages::new(2);
+    let watch = Watch::new(pages.address(), 2 * PAGE as u64);
+    assert_eq!(watch.rearm(), 0);
+    // A second CPU view of page 1 is a secondary alias until it is touched,
+    // which promotes the page to a section with two writable views.
+    let second = aperture(1);
+    assert_eq!(unsafe { map(second.cast(), 1, &pages.tokens[1]) }, second.cast());
+    assert_eq!(watch.rearm(), 0, "an untouched alias cannot be written through");
+    assert!(!watch.check());
+    unsafe { second.add(9).write_volatile(1) };
+    assert_ne!(watch.cell(), 0, "promotion marks the range at once");
+    assert_eq!(watch.rearm(), REASON_SECTION);
+    for _ in 0..3 {
+        assert!(watch.check());
+        assert_eq!(watch.cell(), UNTRACKED);
+    }
+    assert_eq!(unsafe { map(second.cast(), 1, ptr::null()) }, second.cast());
+    // An unmapped aperture page has no bytes. The range is marked the moment
+    // the mapping goes, and again when one arrives; in between it rests.
+    let fresh = Pages::new(2);
+    let mapped = Watch::new(fresh.address(), 2 * PAGE as u64);
+    assert_eq!(mapped.rearm(), 0);
+    fresh.unmap();
+    assert_ne!(mapped.cell(), 0);
+    assert_eq!(mapped.rearm(), 0, "nothing mapped, nothing to write");
+    assert!(!mapped.check());
+    fresh.map();
+    assert_eq!(mapped.cell(), WRITTEN, "a mapping arrived");
+    assert!(mapped.check());
+    assert!(!mapped.check());
+    fresh.write(PAGE + 1);
+    assert!(mapped.check());
+    // Half unmapped inside the same allocation, as a streamed texture whose
+    // large mips are not resident: the mapped half is still tracked.
+    let half = unsafe { fresh.cpu.add(PAGE) }.cast();
+    assert_eq!(unsafe { map(half, 1, ptr::null()) }, half);
+    assert!(mapped.check());
+    assert_eq!(mapped.cell(), 0);
+    fresh.write(77);
+    assert!(mapped.check(), "a write to the mapped half");
+    assert!(!mapped.check());
+    // A read of the range resolves the mapped half and names the hole.
+    let mut runs = [BackingRun { address: 0, bytes: 0 }; 4];
+    let (mut count, mut hold) = (4u32, 0u64);
+    assert_eq!(unsafe { acquire_physical_access(fresh.address(), 2 * PAGE as u64, runs.as_mut_ptr(), &mut count, &mut hold) }, 1);
+    assert_eq!(count, 2);
+    assert_eq!(runs[0], BackingRun { address: fresh.address(), bytes: PAGE as u64 });
+    assert_eq!(runs[1], BackingRun { address: 0, bytes: PAGE as u64 });
+    release_physical_backing(hold);
+    count = 4;
+    assert_eq!(unsafe { acquire_physical_backing_runs(fresh.address(), 2 * PAGE as u64, runs.as_mut_ptr(), &mut count, &mut hold) }, 0, "an import needs every page");
+    assert_eq!(mapped.cell(), 0);
+    // Another page mapped into the hole marks the range, and is tracked.
+    let other = Pages::unmapped(1);
+    assert_eq!(unsafe { map(half, 1, other.tokens.as_ptr()) }, half);
+    assert_eq!(mapped.cell(), WRITTEN);
+    assert!(mapped.check());
+    fresh.write(2 * PAGE - 1);
+    assert!(mapped.check(), "a page committed again is still watched");
+    assert_eq!(unsafe { map(half, 1, ptr::null()) }, half);
+    assert_eq!(unsafe { map(half, 1, &fresh.tokens[1]) }, half);
+    assert!(mapped.check() && !mapped.check());
+    // Memory XMem does not map is never tracked.
+    let plain = unsafe { VirtualAlloc(ptr::null(), PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+    let foreign = Watch::new(plain as u64, PAGE as u64);
+    assert_eq!(foreign.rearm(), REASON_UNMAPPED);
+    assert!(foreign.check() && foreign.check());
+    // A page committed inside a reservation of the title's own has no write watch.
+    let legacy = unsafe { VirtualAlloc(ptr::null(), PAGE, MEM_RESERVE, PAGE_NOACCESS) };
+    let token = Pages::unmapped(1);
+    assert_eq!(unsafe { map(legacy, 1, token.tokens.as_ptr()) }, legacy);
+    let own = Watch::new(legacy as u64, PAGE as u64);
+    assert_eq!(own.rearm(), REASON_UNWATCHED);
+    assert!(own.check() && own.check());
+    assert_eq!(unsafe { map(legacy, 1, ptr::null()) }, legacy);
+    drop((watch, mapped, foreign, own));
+    unsafe {
+        VirtualFree(plain, 0, MEM_RELEASE);
+        VirtualFree(legacy, 0, MEM_RELEASE);
+        VirtualFree(second.cast(), 0, MEM_RELEASE);
+    }
+    token.free(false);
+    other.free(false);
+    fresh.free(true);
+    pages.free(true);
+}
+
+#[test]
+fn gpu_only_pages_are_tracked_in_their_arena_and_page_writes_mark_them() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let pages = Pages::new(2);
+    // A GPU alias of both pages, then no CPU view: the bytes have no home yet.
+    let gpu = aperture(2);
+    let range = PageRange { mode: 0, source: 0, count: 2 };
+    let batch = Batch { destination: gpu as usize, count: 1, ranges: &range };
+    assert_eq!(unsafe { copy_page_mappings(1, &batch, pages.cpu as usize, 2) }, 0);
+    let watch = Watch::new(gpu as u64, 2 * PAGE as u64);
+    assert_eq!(watch.rearm(), 0, "tracked at the CPU view");
+    pages.unmap();
+    assert_ne!(watch.cell(), 0, "the bytes moved");
+    assert_eq!(watch.rearm(), REASON_UNBACKED);
+    // The provider's read gives them a private arena.
+    let access = acquire(true, gpu as u64, 2 * PAGE as u64);
+    release_physical_backing(access);
+    assert!(watch.check());
+    assert_eq!(watch.cell(), 0, "an arena is watched");
+    assert!(!watch.check());
+    // A CPU store into the arena, which is not at the range's own address.
+    let (access, arena) = acquire_at(true, gpu as u64, 2 * PAGE as u64);
+    assert_ne!(arena, gpu);
+    unsafe { arena.add(12).write_volatile(3) };
+    release_physical_backing(access);
+    assert_eq!(watch.cell(), 0);
+    assert!(watch.check(), "the OS reports a store into the arena");
+    assert!(!watch.check());
+    // A storage request writes the pages by token, at an offset.
+    let data = [7u8; 300];
+    assert_eq!(unsafe { write_pages(pages.tokens.as_ptr(), 2, PAGE - 100, data.as_ptr(), data.len()) }, 1);
+    assert_eq!(watch.cell(), WRITTEN, "a page write is noted without a scan");
+    assert!(watch.check());
+    assert!(!watch.check());
+    // A writer the OS does not see says so itself.
+    note_physical_write(gpu as u64 + PAGE as u64 + 3, 1);
+    assert_eq!(watch.cell(), WRITTEN);
+    assert!(watch.look() && !watch.check());
+    note_physical_write(pages.address(), PAGE as u64);
+    assert_eq!(watch.cell(), 0, "no page is mapped at the old CPU view");
+    // The alias moves to other pages: the range now names their bytes.
+    let others = Pages::new(2);
+    let batch = Batch { destination: gpu as usize, count: 1, ranges: &range };
+    assert_eq!(unsafe { copy_page_mappings(1, &batch, others.cpu as usize, 2) }, 0);
+    assert_ne!(watch.cell(), 0, "a remap marks the range");
+    assert!(watch.check());
+    assert_eq!(watch.cell(), 0);
+    others.write(PAGE + 17);
+    assert!(watch.check(), "a write to the new pages");
+    assert_eq!(unsafe { write_pages(pages.tokens.as_ptr(), 2, 0, data.as_ptr(), data.len()) }, 1);
+    assert!(!watch.check(), "the old pages are no longer the range's");
+    drop(watch);
+    let unmap = PageRange { mode: 2, source: 0, count: 2 };
+    let batch = Batch { destination: gpu as usize, count: 1, ranges: &unmap };
+    assert_eq!(unsafe { copy_page_mappings(1, &batch, others.cpu as usize, 2) }, 0);
+    assert_ne!(unsafe { VirtualFree(gpu.cast(), 0, MEM_RELEASE) }, 0);
+    others.free(true);
+    pages.free(false);
+}
+
+#[test]
+fn a_scan_with_a_full_buffer_still_reports_every_written_page() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let pages = Pages::new(6);
+    let watches: Vec<_> = (0..6).map(|i| Watch::new(pages.address() + (i * PAGE) as u64, PAGE as u64)).collect();
+    assert!(watches.iter().all(|watch| watch.rearm() == 0));
+    scan_physical_writes();
+    POOL.lock().unwrap().tracking.scan_buffer = 8;
+    // Every host page of pages 1 to 5: 80 written pages through 8 slots.
+    for offset in (PAGE..6 * PAGE).step_by(4096) {
+        pages.write(offset);
+    }
+    let before = POOL.lock().unwrap().tracking.scan_calls;
+    scan_physical_writes();
+    let calls = POOL.lock().unwrap().tracking.scan_calls - before;
+    POOL.lock().unwrap().tracking.scan_buffer = 0;
+    assert!(calls >= 10, "{calls} calls");
+    assert_eq!(watches[0].cell(), 0);
+    assert!(watches[1..].iter().all(|watch| watch.cell() == WRITTEN));
+    assert!(watches[1..].iter().all(|watch| watch.look()));
+    assert!(watches.iter().all(|watch| !watch.check()), "and every page was reset");
+    drop(watches);
+    pages.free(true);
+}
+
+#[test]
+fn watched_pages_of_one_allocation_are_scanned_as_one_run_across_small_gaps() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // 40 pages in one mapping: textures on pages 0, 2 and 7, then one on
+    // page 30, with an unmapped page among those nobody watches.
+    let pages = Pages::new(40);
+    let page = |index: usize| pages.address() + (index * PAGE) as u64;
+    let hole = unsafe { pages.cpu.add(4 * PAGE) }.cast();
+    assert_eq!(unsafe { map(hole, 1, ptr::null()) }, hole);
+    let watches: Vec<_> = [0usize, 2, 7, 30].iter().map(|&index| Watch::new(page(index), PAGE as u64)).collect();
+    assert!(watches.iter().all(|watch| watch.rearm() == 0));
+    let own_runs = || {
+        scan_physical_writes();
+        let pool = POOL.lock().unwrap();
+        let inside = |run: &&Run| run.start >= pages.cpu as usize && run.start < pages.cpu as usize + 40 * PAGE;
+        pool.tracking.runs.iter().filter(inside).map(|run| ((run.start - pages.cpu as usize) / PAGE, run.bytes / PAGE)).collect::<Vec<_>>()
+    };
+    assert_eq!(own_runs(), [(0, 8), (30, 1)], "one call for the near pages, one for the far one");
+    assert!(watches.iter().all(|watch| watch.cell() == 0));
+    // Writes to the pages between are reported to nobody.
+    for index in [1, 3, 5, 6, 8, 29] {
+        pages.write(index * PAGE + 9);
+    }
+    scan_physical_writes();
+    assert!(watches.iter().all(|watch| watch.cell() == 0));
+    // Each watched page still hears of its own writes, and only those.
+    for (at, index) in [0usize, 2, 7, 30].into_iter().enumerate() {
+        pages.write(index * PAGE + PAGE - 1);
+        scan_physical_writes();
+        for (other, watch) in watches.iter().enumerate() {
+            assert_eq!(watch.cell(), if other == at { WRITTEN } else { 0 }, "write to page {index}");
+        }
+        assert!(watches[at].look());
+    }
+    assert!(watches.iter().all(|watch| !watch.check()));
+    drop(watches);
+    assert_eq!(unsafe { map(hole, 1, &pages.tokens[4]) }, hole);
+    pages.free(true);
+}
+
+#[test]
+fn held_pages_keep_their_cpu_watch_where_the_host_allows_it() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(POOL.lock().unwrap().tracking.held_watch, None, "this test alone decides it");
+    let pages = Pages::new(3);
+    let held = Watch::new(pages.address(), PAGE as u64);
+    let free = Watch::new(pages.address() + 2 * PAGE as u64, PAGE as u64);
+    assert_eq!((held.rearm(), free.rearm()), (0, 0));
+    let import = acquire(false, pages.address(), 2 * PAGE as u64);
+    assert_eq!(held.rearm(), REASON_HELD, "untracked until the provider has probed the host");
+    assert_eq!(held.cell(), UNTRACKED);
+    // The host's imports leave the write watch alone.
+    watch_held_pages(1);
+    assert_eq!(held.rearm(), REASON_HELD_WATCHED);
+    assert_eq!(held.cell(), HELD, "no CPU write; the GPU's are the provider's to know");
+    for _ in 0..3 {
+        scan_physical_writes();
+        assert_eq!((held.cell(), free.cell()), (HELD, 0));
+    }
+    pages.write(100);
+    scan_physical_writes();
+    assert_eq!(held.cell(), HELD | WRITTEN, "a CPU write to a held page");
+    assert_eq!(held.rearm(), REASON_HELD_WATCHED);
+    assert_eq!(held.cell(), HELD);
+    note_physical_write(pages.address() + 5, 1);
+    assert_eq!(held.cell(), HELD | WRITTEN);
+    held.rearm();
+    // A range that comes under a hold says so at once.
+    let later = acquire(false, pages.address() + 2 * PAGE as u64, PAGE as u64);
+    assert_ne!(free.cell(), 0);
+    assert_eq!(free.rearm(), REASON_HELD_WATCHED);
+    release_physical_backing(later);
+    release_physical_backing(import);
+    assert_eq!((held.rearm(), free.rearm()), (0, 0));
+    assert_eq!((held.cell(), free.cell()), (0, 0));
+    // Another device whose imports are not quiet ends it for good.
+    let import = acquire(false, pages.address(), PAGE as u64);
+    assert_eq!(held.rearm(), REASON_HELD_WATCHED);
+    watch_held_pages(0);
+    assert_ne!(held.cell() & WRITTEN, 0, "the range is told at once");
+    assert_eq!(held.rearm(), REASON_HELD);
+    watch_held_pages(1);
+    assert_eq!(held.rearm(), REASON_HELD);
+    release_physical_backing(import);
+    drop((held, free));
+    pages.free(true);
+}
+
+#[test]
+fn plain_memory_xmem_allocates_itself_is_tracked_until_the_title_frees_it() {
+    use crate::virtual_memory::{get_write_watch, reset_write_watch};
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // The committed graphics range a title places textures in directly.
+    let base = unsafe { virtual_alloc(ptr::null_mut(), 4 * PAGE, 0x2000_3000, 0x283, 0x2404) }.cast::<u8>();
+    assert!(!base.is_null());
+    let watch = Watch::new(base as u64 + PAGE as u64, 2 * PAGE as u64);
+    assert_eq!(watch.rearm(), 0, "tracked at its own address");
+    for _ in 0..3 {
+        assert!(!watch.check());
+    }
+    unsafe { base.add(PAGE).write_volatile(1) };
+    assert!(watch.check(), "first byte");
+    unsafe { base.add(3 * PAGE - 1).write_volatile(1) };
+    assert!(watch.check(), "last byte");
+    unsafe { base.add(3 * PAGE).write_volatile(1) };
+    unsafe { base.write_volatile(1) };
+    assert!(!watch.check(), "the pages around it are not its own");
+    // The title did not ask for this watch, so it cannot read or reset it.
+    let (mut address, mut count, mut granularity) = (ptr::null_mut(), 1usize, 0u32);
+    assert_eq!(unsafe { get_write_watch(1, base.cast(), 4 * PAGE, &mut address, &mut count, &mut granularity) }, 87);
+    assert_eq!(unsafe { reset_write_watch(base.cast(), 4 * PAGE) }, 87);
+    // The title frees it with VirtualFree, which XMem does not see.
+    assert_ne!(unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) }, 0);
+    assert!(watch.check(), "the OS refuses the scan, so the range is checked");
+    assert_eq!(watch.rearm(), REASON_UNMAPPED);
+    // Other memory at the same address is not XMem's to track.
+    let again = unsafe { VirtualAlloc(base.cast(), 4 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+    if again == base.cast() {
+        assert_eq!(watch.rearm(), REASON_UNMAPPED);
+        assert!(watch.check() && watch.check());
+        unsafe { VirtualFree(again, 0, MEM_RELEASE) };
+    } else if !again.is_null() {
+        unsafe { VirtualFree(again, 0, MEM_RELEASE) };
+    }
+    // A new allocation through XMem at that address replaces the record.
+    let plain = unsafe { virtual_alloc(base.cast(), 4 * PAGE, MEM_RESERVE | MEM_COMMIT, 1, PAGE_READWRITE) };
+    if plain == base.cast() {
+        assert!(!provider_watched(base as usize));
+        assert_eq!(watch.rearm(), REASON_UNMAPPED);
+    }
+    if !plain.is_null() {
+        unsafe { VirtualFree(plain, 0, MEM_RELEASE) };
+    }
+    drop(watch);
+}
+
+/// What a batch pays for tracked memory nobody wrote. Run with `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn scan_cost() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // 1 GiB in 64 MiB mappings, with 16,384 textures of one page each.
+    const MAPPINGS: usize = 16;
+    const EACH: usize = 1024;
+    let mappings: Vec<_> = (0..MAPPINGS).map(|_| Pages::new(EACH)).collect();
+    for pages in &mappings {
+        for offset in (0..EACH * PAGE).step_by(4096) {
+            pages.write(offset);
+        }
+    }
+    let start = Instant::now();
+    let watches: Vec<_> = mappings
+        .iter()
+        .flat_map(|pages| (0..EACH).map(|i| Watch::new(pages.address() + (i * PAGE) as u64, PAGE as u64)))
+        .collect();
+    let registered = start.elapsed().as_secs_f64() * 1e6;
+    let start = Instant::now();
+    assert!(watches.iter().all(|watch| watch.rearm() == 0));
+    let armed = start.elapsed().as_secs_f64() * 1e6;
+    println!(
+        "{} watches over 1 GiB: register {:.2} us each, first rearm {:.2} us each",
+        watches.len(),
+        registered / watches.len() as f64,
+        armed / watches.len() as f64
+    );
+    for written in [0usize, 16, 4096] {
+        const ROUNDS: usize = 20;
+        let (mut scan, mut look, mut found) = (0.0, 0.0, 0);
+        for _ in 0..ROUNDS {
+            for i in 0..written {
+                mappings[i % MAPPINGS].write(i / MAPPINGS * (EACH / (written / MAPPINGS).max(1)) * PAGE);
+            }
+            let start = Instant::now();
+            let runs = scan_physical_writes();
+            scan += start.elapsed().as_secs_f64() * 1e6;
+            assert_eq!(runs as usize, MAPPINGS);
+            let start = Instant::now();
+            let marked = watches.iter().filter(|watch| watch.cell() != 0).count();
+            look += start.elapsed().as_secs_f64() * 1e6;
+            found += watches.iter().filter(|watch| watch.look()).count();
+            assert_eq!(marked, written);
+        }
+        println!(
+            "  {written} written pages: scan {:.1} us, {} cell reads {:.1} us ({} rearmed)",
+            scan / ROUNDS as f64,
+            watches.len(),
+            look / ROUNDS as f64,
+            found / ROUNDS
+        );
+    }
+    let start = Instant::now();
+    assert!(watches.iter().all(|watch| watch.rearm() == 0));
+    println!("  rearm of an unchanged range: {:.2} us each", start.elapsed().as_secs_f64() * 1e6 / watches.len() as f64);
+    drop(watches);
+    for pages in mappings {
+        pages.free(true);
+    }
+}

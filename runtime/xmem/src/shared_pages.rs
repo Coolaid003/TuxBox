@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Memory::{
     MapViewOfFile3, PAGE_NOACCESS, PAGE_READWRITE, SEC_RESERVE, UnmapViewOfFile, UnmapViewOfFile2,
     VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect, VirtualQuery,
 };
-use windows_sys::Win32::System::SystemServices::MEM_COALESCE_PLACEHOLDERS;
+use windows_sys::Win32::System::SystemServices::{MEM_COALESCE_PLACEHOLDERS, MEM_WRITE_WATCH};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 pub(super) const PAGE: usize = 65536;
@@ -203,31 +203,50 @@ pub(super) fn unmap(address: usize) -> Result<(), u32> {
     }
 }
 
+/// Set once the OS refuses `MEM_WRITE_WATCH` on a private view or arena.
+static WATCH_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// `MEM_WRITE_WATCH` when private memory should be allocated with it.
+pub(super) fn watch_flag(watch: bool) -> u32 {
+    if watch && !WATCH_REFUSED.load(Ordering::Relaxed) { MEM_WRITE_WATCH } else { 0 }
+}
+
+/// Notes that an allocation with `MEM_WRITE_WATCH` failed where one without
+/// it succeeded, so later ones do not ask.
+pub(super) fn watch_refused() {
+    WATCH_REFUSED.store(true, Ordering::Relaxed);
+}
+
+/// Replaces a placeholder with private memory. With `watch`, asks the OS to
+/// record writes to it, and returns whether it does.
 pub(super) fn map_private_range_protect(
     address: usize,
     bytes: usize,
     protect: u32,
-) -> Result<(), u32> {
-    let view = unsafe {
+    watch: bool,
+) -> Result<bool, u32> {
+    let allocate = |flag| unsafe {
         VirtualAlloc2(
             GetCurrentProcess(),
             address as _,
             bytes,
-            MEM_RESERVE | MEM_COMMIT | MEM_REPLACE_PLACEHOLDER,
+            MEM_RESERVE | MEM_COMMIT | MEM_REPLACE_PLACEHOLDER | flag,
             protect,
             ptr::null_mut(),
             0,
         )
     };
-    if view.is_null() {
-        Err(unsafe { GetLastError() })
-    } else {
-        Ok(())
+    let flag = watch_flag(watch);
+    if !allocate(flag).is_null() {
+        return Ok(flag != 0);
     }
-}
-
-pub(super) fn map_private_range(address: usize, bytes: usize) -> Result<(), u32> {
-    map_private_range_protect(address, bytes, PAGE_READWRITE)
+    let error = unsafe { GetLastError() };
+    // A refused replacement leaves the placeholder as it was.
+    if flag != 0 && !allocate(0).is_null() {
+        watch_refused();
+        return Ok(false);
+    }
+    Err(error)
 }
 
 pub(super) fn unmap_private_range(address: usize, bytes: usize) -> Result<(), u32> {
@@ -316,3 +335,7 @@ pub(super) fn coalesce(base: usize, bytes: usize) -> Result<(), u32> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "tests/write_watch_probe.rs"]
+mod write_watch_probe;

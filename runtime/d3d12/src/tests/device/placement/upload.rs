@@ -1,5 +1,6 @@
 use super::super::{Images, Texture};
 use super::{Change, Transfer};
+use crate::submit_profile::Tally;
 use std::sync::Arc;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -130,13 +131,14 @@ fn completed_uploads_lend_their_buffer_to_the_next_change() {
     let mut transfer = Transfer::new(&device).unwrap();
     for round in 0..4u8 {
         placed.guest.iter_mut().enumerate().for_each(|(i, b)| *b = (i as u8).wrapping_mul(7).wrapping_add(round));
-        transfer.refresh(&device, std::slice::from_ref(&placed.texture)).unwrap();
+        transfer.back(&device, &images, std::slice::from_ref(&placed.texture)).unwrap();
+        transfer.refresh(&device, std::slice::from_ref(&placed.texture), crate::device::placement::tracking::arrival(), &mut Tally::default()).unwrap();
         let tick = transfer.pending.back().expect("a changed texture is uploaded").0;
         unsafe { transfer.fence.SetEventOnCompletion(tick, HANDLE::default()).unwrap() };
         assert_eq!(transfer.buffers_created, 1, "round {round}");
     }
     // Unchanged contents upload nothing and return the last buffer to the pool.
-    transfer.refresh(&device, std::slice::from_ref(&placed.texture)).unwrap();
+    transfer.refresh(&device, std::slice::from_ref(&placed.texture), crate::device::placement::tracking::arrival(), &mut Tally::default()).unwrap();
     assert!(transfer.pending.is_empty());
     assert_eq!(transfer.idle.len(), 1);
 }
@@ -197,8 +199,9 @@ fn changed_upload_cost() {
         let placed = Placed::new(&device, &images, &desc);
         let mib = placed.guest.len() as f64 / 1048576.0;
         let refresh = |transfer: &mut Transfer| {
+            transfer.back(&device, &images, std::slice::from_ref(&placed.texture)).unwrap();
             let start = std::time::Instant::now();
-            transfer.refresh(&device, std::slice::from_ref(&placed.texture)).unwrap();
+            transfer.refresh(&device, std::slice::from_ref(&placed.texture), crate::device::placement::tracking::arrival(), &mut Tally::default()).unwrap();
             let elapsed = start.elapsed().as_secs_f64() * 1e3;
             if let Some(&(tick, _)) = transfer.pending.back() {
                 unsafe { transfer.fence.SetEventOnCompletion(tick, HANDLE::default()).unwrap() };

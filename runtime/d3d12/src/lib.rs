@@ -18,6 +18,7 @@ mod present;
 mod private_driver;
 mod progress;
 mod proxy;
+mod submit_profile;
 mod survey;
 mod title_audio;
 mod title_watchdog;

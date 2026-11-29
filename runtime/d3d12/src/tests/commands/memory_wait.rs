@@ -125,6 +125,29 @@ fn elision_matrix_forbids_unsafe_cases() {
 }
 
 #[test]
+fn named_ranges_survive_an_unknown_write_and_merging() {
+    let mut list = WrittenRanges::default();
+    list.record(0x1000, 0x100);
+    list.record_unknown();
+    list.record(0x9000, 8);
+    let recorded = list.recorded();
+    assert!(recorded.unknown && !recorded.lost);
+    assert_eq!(recorded.named, [0x1000..0x1100, 0x9000..0x9008]);
+    let mut batch = WrittenRanges::default();
+    batch.record(0x1100, 0x10);
+    batch.extend_from(&list);
+    assert_eq!(batch.recorded().named, [0x1000..0x1110, 0x9000..0x9008]);
+    assert!(batch.recorded().unknown);
+    for i in 0..=(WrittenRanges::MAX_NAMED as u64) {
+        batch.record(0x10_0000 + i * 0x100, 8);
+    }
+    assert!(batch.recorded().lost, "too many to keep: the names are incomplete");
+    batch.clear();
+    let cleared = batch.recorded();
+    assert!(cleared.named.is_empty() && !cleared.lost && !cleared.unknown);
+}
+
+#[test]
 fn monotonic_fence_pairs_are_strictly_increasing_and_overflow_safe() {
     let counter = AtomicU64::new(0);
     assert_eq!(next_monotonic_pair(&counter).unwrap(), (1, 2));

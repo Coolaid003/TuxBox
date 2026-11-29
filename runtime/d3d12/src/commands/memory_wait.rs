@@ -87,12 +87,45 @@ impl Comparison {
 pub(super) struct WrittenRanges {
     ranges: Vec<Range<u64>>,
     all: bool,
+    /// Every range recorded, kept when `all` drops `ranges`: which title
+    /// memory the GPU wrote decides which placed textures are read again
+    /// (`placement::gpu_writes`), and an unknown write beside a copy does not
+    /// make the copy's destination unknown.
+    named: Vec<Range<u64>>,
+    /// `named` overflowed and is incomplete.
+    named_lost: bool,
+}
+
+/// What `WrittenRanges` recorded, for `placement::gpu_writes`.
+pub(super) struct Recorded<'a> {
+    /// The ranges named. Incomplete when `lost`.
+    pub(super) named: &'a [Range<u64>],
+    pub(super) lost: bool,
+    /// A write was recorded whose range nobody resolved.
+    pub(super) unknown: bool,
 }
 
 impl WrittenRanges {
     const MAX_RANGES: usize = 256;
+    const MAX_NAMED: usize = 1024;
+
+    fn name(&mut self, range: Range<u64>) {
+        if self.named_lost || range.start >= range.end {
+            return;
+        }
+        if let Some(existing) = self.named.iter_mut().find(|r| r.start <= range.end && range.start <= r.end) {
+            existing.start = existing.start.min(range.start);
+            existing.end = existing.end.max(range.end);
+        } else if self.named.len() >= Self::MAX_NAMED {
+            self.named_lost = true;
+            self.named.clear();
+        } else {
+            self.named.push(range);
+        }
+    }
 
     pub(super) fn record(&mut self, address: u64, bytes: u64) {
+        self.name(address..address.saturating_add(bytes));
         if self.all || bytes == 0 {
             return;
         }
@@ -116,6 +149,13 @@ impl WrittenRanges {
     }
 
     pub(super) fn extend_from(&mut self, other: &Self) {
+        if other.named_lost {
+            self.named_lost = true;
+            self.named.clear();
+        }
+        for range in &other.named {
+            self.name(range.clone());
+        }
         if self.all {
             return;
         }
@@ -143,6 +183,10 @@ impl WrittenRanges {
         !self.all && self.ranges.is_empty()
     }
 
+    pub(super) fn recorded(&self) -> Recorded<'_> {
+        Recorded { named: &self.named, lost: self.named_lost, unknown: self.all }
+    }
+
     pub(super) fn record_unknown(&mut self) {
         self.all = true;
         self.ranges.clear();
@@ -151,6 +195,8 @@ impl WrittenRanges {
     pub(super) fn clear(&mut self) {
         self.ranges.clear();
         self.all = false;
+        self.named.clear();
+        self.named_lost = false;
     }
 }
 

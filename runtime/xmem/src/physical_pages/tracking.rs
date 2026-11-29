@@ -1,0 +1,714 @@
+//! Which physical pages may have been written since a caller last looked?
+//!
+//! The D3D12 provider keeps a desktop image for every texture the title places
+//! in its own memory, and must upload a texture again when the title writes
+//! it. Reading and digesting every texture before every batch costs hundreds
+//! of milliseconds once tens of thousands are live. XMem owns every mapping of
+//! a physical page, so it can say which textures need that check.
+//!
+//! A caller watches a guest range and gets a cell it reads with one atomic
+//! load. Zero means that no CPU write has reached the range's bytes since the
+//! caller last rearmed the watch. Otherwise the caller rearms and reads the
+//! bytes, in that order.
+//!
+//! Writes are found by the OS: private views and arenas are allocated with
+//! `MEM_WRITE_WATCH`, and a scan asks `GetWriteWatch` which host pages were
+//! written and resets them in the same call. That covers every CPU store and
+//! kernel write (`ReadFile`, `WriteProcessMemory`) with no fault handler of
+//! ours. It does not cover a GPU writing through a host-pointer import, so a
+//! page under an import hold is not tracked. Nor is a section-backed page,
+//! which has several writable views of which only private memory can be
+//! watched, a page in a reservation of the title's own, or memory that is not
+//! XMem's. A range with such a page says so in its cell, and its caller checks
+//! it every time, as before.
+//!
+//! A page of an XMem aperture with nothing mapped has no bytes to write. A
+//! title leaves the large mips of a streamed texture that way. Such a page
+//! does not stop the rest of its range being tracked: the range waits on the
+//! address, and a mapping that arrives there marks it written.
+//!
+//! # Why no write is missed
+//!
+//! Let a range be clean when its cell is zero. Three rules keep a clean range
+//! equal to what its caller last read:
+//!
+//! 1. *A page is scanned from the moment a clean range depends on it.* A rearm
+//!    resolves each page to its host memory and adds that to the scan list
+//!    before it returns, so before the caller reads. A page new to the list
+//!    has its watch reset then: writes from before the rearm are in the bytes
+//!    the caller is about to read, and writes after it are reported by a later
+//!    scan, because nothing but a scan resets a listed page.
+//! 2. *A scan loses nothing.* `GetWriteWatch` with the reset flag reports and
+//!    resets a page in one step, so a store either precedes the reset and is
+//!    reported by this scan, or follows it and is reported by the next. Every
+//!    range over a reported page is marked written before the scan returns.
+//!    The scan and every rearm run under the pool lock, so a rearm cannot
+//!    clear a mark that a scan is still delivering.
+//! 3. *A range stops being clean before its bytes move.* Whatever changes
+//!    where a watched page's bytes live or who else can write them (map,
+//!    unmap, alias updates, promotion to a section, a new arena, an import
+//!    hold, free) marks every range over that page written under the same
+//!    pool lock, and takes the page off the scan list. So does a mapping that
+//!    arrives at an address a range waits on. The next rearm resolves the
+//!    range again.
+//!
+//! # Pages under a host import
+//!
+//! The GPU writes imported memory with no CPU store, so by default a page
+//! under an import hold is not tracked. Whether its CPU side can still be
+//! watched depends on the host. On some, importing pins the pages once and the
+//! OS goes on reporting CPU stores and nothing else. On others every
+//! submission touches every imported page for writing, so each scan would
+//! report them all, and each reset would make the next submission fault on
+//! each page. The provider probes which it is and says so through
+//! `TuxBoxWatchHeldPages`. Where the CPU side is watched, a range with a held
+//! page carries [`HELD`] in its cell instead of [`UNTRACKED`]: no CPU write
+//! reached it, and whether the GPU wrote it is for the provider to say, which
+//! records its own GPU writes.
+//!
+//! # Memory XMem allocated outright
+//!
+//! Some title allocations are plain committed memory that XMem allocates
+//! itself rather than physical pages it maps. Those are allocated with a
+//! write watch too and tracked at their own address. The title frees them
+//! without telling XMem, so a rearm checks that the region is still the one
+//! XMem made, and a scan that the OS refuses marks its ranges written.
+//!
+//! A rearm clears the mark before the caller reads. A store that lands while
+//! the caller reads is therefore not lost: it is after the last reset of its
+//! page, so the next scan reports it and the range is read again.
+use super::backing::PageBacking;
+use super::{PAGE, POOL, Pool};
+use core::ffi::c_void;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+use windows_sys::Win32::System::Memory::{GetWriteWatch, ResetWriteWatch};
+
+/// Cell bit: a write may have reached the range since its last rearm.
+pub const WRITTEN: u32 = 1;
+/// Cell bit: a page of the range cannot be tracked, so check it every time.
+pub const UNTRACKED: u32 = 2;
+
+/// Cell bit: no CPU write reached the range, but a page of it is under a host
+/// import, which the GPU can write. Only set where `TuxBoxWatchHeldPages`
+/// allowed it, and never together with [`UNTRACKED`].
+pub const HELD: u32 = 4;
+
+/// Why a rearmed range is not tracked. Zero is tracked.
+pub const REASON_UNMAPPED: u32 = 1;
+pub const REASON_SECTION: u32 = 2;
+pub const REASON_HELD: u32 = 3;
+pub const REASON_UNWATCHED: u32 = 4;
+pub const REASON_UNBACKED: u32 = 5;
+/// Not a refusal: the range is tracked for CPU writes, with a page under a
+/// host import. Its cell carries [`HELD`].
+pub const REASON_HELD_WATCHED: u32 = 6;
+
+/// The stand-in token of a page of memory XMem allocated outright, which has
+/// no physical page token. Real tokens count up from one.
+fn plain_token(at: usize) -> u64 {
+    !((at / PAGE) as u64)
+}
+
+fn plain_page(token: u64) -> Option<usize> {
+    (token > u64::MAX / 2).then(|| (!token) as usize * PAGE)
+}
+
+const WRITE_WATCH_FLAG_RESET: u32 = 1;
+/// Listed pages of one allocation this many pages apart or closer are scanned
+/// as one run, with the pages between them. Each run is a call to the OS,
+/// and a batch can have twelve thousand. What the OS reports for the pages
+/// between is dropped: no range depends on them.
+const BRIDGE: usize = 8 * PAGE;
+/// Written host pages taken per `GetWriteWatch` call.
+const SCAN_BUFFER: usize = 4096;
+
+/// `TUXBOX_PLACEMENT_WATCH=0` leaves private memory unwatched and refuses
+/// every watch, so callers check everything as they did before.
+pub(super) fn enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("TUXBOX_PLACEMENT_WATCH").as_deref() != Ok("0"))
+}
+
+struct Handle {
+    start: usize,
+    pages: usize,
+    /// Boxed so that its address outlives moves of the map that owns it.
+    cell: Box<AtomicU32>,
+    /// The token of each page at the last rearm, zero where none was mapped.
+    tokens: Vec<u64>,
+    /// The unmapped addresses of the range it waits on for a mapping.
+    waiting: Vec<usize>,
+}
+
+#[derive(Default)]
+struct Watched {
+    handles: Vec<u64>,
+    /// The host page on the scan list for this token.
+    target: Option<usize>,
+}
+
+/// A stretch of the scan list inside one OS allocation.
+struct Run {
+    start: usize,
+    bytes: usize,
+    /// Index of the first page's token in `Tracking::run_tokens`.
+    first: usize,
+}
+
+#[derive(Default)]
+pub(super) struct Tracking {
+    next: u64,
+    handles: HashMap<u64, Handle>,
+    watched: HashMap<u64, Watched>,
+    /// Unmapped aperture pages, and the ranges to mark when one is mapped.
+    waiting: HashMap<usize, Vec<u64>>,
+    /// The scan list: host page to the token whose bytes it holds.
+    targets: BTreeMap<usize, u64>,
+    /// `targets` as runs, rebuilt when `stale`.
+    runs: Vec<Run>,
+    run_tokens: Vec<u64>,
+    stale: bool,
+    /// Host addresses out of `GetWriteWatch`.
+    buffer: Vec<usize>,
+    /// Import holds by the host view page or arena base they pin.
+    pub(super) import_views: HashMap<usize, usize>,
+    pub(super) import_arenas: HashMap<usize, usize>,
+    /// Whether pages under an import hold keep their CPU write watch. Unset
+    /// until the provider says; a single no is final.
+    held_watch: Option<bool>,
+    /// Plain memory XMem allocated with a write watch of its own: base to end.
+    own: BTreeMap<usize, usize>,
+    #[cfg(test)]
+    pub(super) scan_buffer: usize,
+    #[cfg(test)]
+    pub(super) scan_calls: u64,
+}
+
+impl Tracking {
+    fn mark(&self, token: u64, bits: u32) {
+        if let Some(watched) = self.watched.get(&token) {
+            for id in &watched.handles {
+                if let Some(handle) = self.handles.get(id) {
+                    handle.cell.fetch_or(bits, Ordering::AcqRel);
+                }
+            }
+        }
+    }
+
+    fn drop_target(&mut self, token: u64) {
+        if let Some(watched) = self.watched.get_mut(&token)
+            && let Some(host) = watched.target.take()
+        {
+            if self.targets.get(&host) == Some(&token) {
+                self.targets.remove(&host);
+            }
+            self.stale = true;
+        }
+    }
+
+    /// Rule 3: the bytes of `token` moved, or something else can write them.
+    fn touch(&mut self, token: u64) {
+        if self.watched.contains_key(&token) {
+            self.mark(token, WRITTEN);
+            self.drop_target(token);
+        }
+    }
+
+    fn stop_waiting(&mut self, id: u64, addresses: &[usize]) {
+        for at in addresses {
+            if let Some(ids) = self.waiting.get_mut(at) {
+                ids.retain(|other| *other != id);
+                if ids.is_empty() {
+                    self.waiting.remove(at);
+                }
+            }
+        }
+    }
+
+    fn detach(&mut self, id: u64, tokens: &[u64]) {
+        for &token in tokens {
+            let Some(watched) = self.watched.get_mut(&token) else { continue };
+            watched.handles.retain(|other| *other != id);
+            if watched.handles.is_empty() {
+                self.drop_target(token);
+                self.watched.remove(&token);
+            }
+        }
+    }
+}
+
+impl Pool {
+    /// Rule 3 for one token. Every change of a token's backing, of a mapping
+    /// to it, or of the import holds on its memory calls this.
+    pub(super) fn touch(&mut self, token: u64) {
+        if !self.tracking.watched.is_empty() {
+            self.tracking.touch(token);
+        }
+    }
+
+    /// Rule 3 for a mapping of `token` that arrived at `at`.
+    pub(super) fn mapped_at(&mut self, at: usize, token: u64) {
+        if let Some(ids) = self.tracking.waiting.get(&at) {
+            for id in ids {
+                if let Some(handle) = self.tracking.handles.get(id) {
+                    handle.cell.fetch_or(WRITTEN, Ordering::AcqRel);
+                }
+            }
+        }
+        self.touch(token);
+    }
+
+    /// Whether `at`, where XMem maps nothing, is a reserved page of one of
+    /// its apertures: no bytes are there, and only a mapping by XMem can
+    /// bring some.
+    fn empty_aperture_page(&self, at: usize) -> bool {
+        use windows_sys::Win32::System::Memory::{MEM_RESERVE, PAGE_NOACCESS};
+        if self.deferred_unmaps.contains_key(&at) {
+            return false;
+        }
+        // A decommitted page of a private view of ours, or a placeholder of
+        // an aperture the title reserved through XMem.
+        let ours = self.private_span(at).is_some();
+        let aperture = self.aperture(at).is_some()
+            || self.aperture_kinds.range(..=at).next_back().is_some_and(|(_, &(end, _))| at < end);
+        (ours || aperture)
+            && super::shared_pages::region(at)
+                .is_ok_and(|info| info.State == MEM_RESERVE && (ours || info.AllocationProtect == PAGE_NOACCESS))
+    }
+
+    /// A known writer stored into `token` without the OS seeing a CPU store.
+    pub(super) fn note_write(&mut self, token: u64) {
+        if !self.tracking.watched.is_empty() {
+            self.tracking.mark(token, WRITTEN);
+        }
+    }
+
+    /// Where a token's bytes live when the OS watches them and only CPU
+    /// stores can change them.
+    /// The region XMem allocated around `at`, if it is still that allocation
+    /// and still watched.
+    fn own_region(&self, at: usize) -> Option<(usize, usize)> {
+        use windows_sys::Win32::System::Memory::MEM_COMMIT;
+        let (&base, &end) = self.tracking.own.range(..=at).next_back()?;
+        if at >= end || at + PAGE > end {
+            return None;
+        }
+        let info = super::shared_pages::region(at).ok()?;
+        if info.State != MEM_COMMIT || info.AllocationBase.addr() != base || info.BaseAddress.addr() + info.RegionSize < at + PAGE {
+            return None;
+        }
+        let (mut address, mut count, mut granularity) = (0usize, 1usize, 0u32);
+        // SAFETY: the outputs are locals for one address. With no reset flag
+        // the query changes nothing, and fails on unwatched memory.
+        let watched = unsafe { GetWriteWatch(0, at as *const c_void, 4096, (&raw mut address).cast(), &mut count, &mut granularity) } == 0;
+        watched.then_some((base, end))
+    }
+
+    /// Where a token's bytes live when the OS watches them, and whether a host
+    /// import lets the GPU write them too.
+    fn watch_target(&self, token: u64) -> Result<(usize, bool), u32> {
+        if let Some(at) = plain_page(token) {
+            return self.own_region(at).map(|_| (at, false)).ok_or(REASON_UNMAPPED);
+        }
+        let held_watch = self.tracking.held_watch == Some(true);
+        let page = self.pages.get(&token).ok_or(REASON_UNMAPPED)?;
+        match &page.backing {
+            // A page committed inside the title's own reservation.
+            PageBacking::PrivateView(_) if page.mapped => Err(REASON_UNWATCHED),
+            PageBacking::PrivateView(view) => {
+                let held = self.tracking.import_views.contains_key(view);
+                if !self.private_span(*view).is_some_and(|(_, span)| span.watched) {
+                    Err(REASON_UNWATCHED)
+                } else if held && !held_watch {
+                    Err(REASON_HELD)
+                } else {
+                    Ok((*view, held))
+                }
+            }
+            PageBacking::PrivateArena { arena, offset } => {
+                let held = self.tracking.import_arenas.contains_key(&arena.base());
+                if !arena.watched() {
+                    Err(REASON_UNWATCHED)
+                } else if held && !held_watch {
+                    Err(REASON_HELD)
+                } else {
+                    Ok((arena.base() + *offset, held))
+                }
+            }
+            PageBacking::SharedSection => Err(REASON_SECTION),
+            PageBacking::Unbacked => Err(REASON_UNBACKED),
+        }
+    }
+
+    fn watch(&mut self, start: usize, pages: usize) -> Option<(u64, *const AtomicU32)> {
+        let tracking = &mut self.tracking;
+        tracking.handles.try_reserve(1).ok()?;
+        tracking.next += 1;
+        let id = tracking.next;
+        // Nothing is known about the range until its first rearm.
+        let cell = Box::new(AtomicU32::new(WRITTEN | UNTRACKED));
+        let pointer: *const AtomicU32 = &*cell;
+        tracking.handles.insert(id, Handle { start, pages, cell, tokens: Vec::new(), waiting: Vec::new() });
+        Some((id, pointer))
+    }
+
+    fn unwatch(&mut self, id: u64) {
+        if let Some(handle) = self.tracking.handles.remove(&id) {
+            self.tracking.detach(id, &handle.tokens);
+            self.tracking.stop_waiting(id, &handle.waiting);
+        }
+    }
+
+    /// Resolves the range again, clears its written mark and says why it is
+    /// not tracked, or zero. The caller reads the bytes after this returns.
+    fn rearm(&mut self, id: u64) -> Option<u32> {
+        let handle = self.tracking.handles.get_mut(&id)?;
+        let (start, pages) = (handle.start, handle.pages);
+        let mut old = std::mem::take(&mut handle.tokens);
+        let mut waiting = std::mem::take(&mut handle.waiting);
+        self.tracking.stop_waiting(id, &waiting);
+        waiting.clear();
+        let mut tokens = Vec::new();
+        if tokens.try_reserve_exact(pages).is_err() {
+            // Out of memory: leave the range as it was, to be checked every time.
+            let handle = self.tracking.handles.get_mut(&id)?;
+            handle.tokens = old;
+            handle.cell.fetch_or(UNTRACKED, Ordering::AcqRel);
+            return Some(REASON_UNWATCHED);
+        }
+        tokens.extend((0..pages).map(|i| {
+            let at = start + i * PAGE;
+            match self.mappings.get(&at) {
+                Some(&token) => token,
+                None if !self.tracking.own.is_empty() && self.own_region(at).is_some() => plain_token(at),
+                None => 0,
+            }
+        }));
+        let (mut reason, mut held) = (0, false);
+        if tokens != old {
+            old.retain(|token| !tokens.contains(token));
+            self.tracking.detach(id, &old);
+        }
+        for (page, &token) in tokens.iter().enumerate() {
+            if token == 0 {
+                let at = start + page * PAGE;
+                // Wait for a mapping where only XMem can bring bytes. Anything
+                // else may be memory of the title's own, which is not tracked.
+                if self.empty_aperture_page(at)
+                    && waiting.try_reserve(1).is_ok()
+                    && self.tracking.waiting.try_reserve(1).is_ok()
+                {
+                    waiting.push(at);
+                    self.tracking.waiting.entry(at).or_default().push(id);
+                } else {
+                    reason = reason.max(REASON_UNMAPPED);
+                }
+                continue;
+            }
+            let target = self.watch_target(token);
+            let tracking = &mut self.tracking;
+            let watched = tracking.watched.entry(token).or_default();
+            if !watched.handles.contains(&id) {
+                watched.handles.push(id);
+            }
+            let listed = watched.target;
+            match target {
+                Ok((host, gpu)) if listed == Some(host) => held |= gpu,
+                Ok((host, gpu)) => {
+                    held |= gpu;
+                    tracking.drop_target(token);
+                    tracking.drop_target_at(host, token);
+                    if let Some(watched) = tracking.watched.get_mut(&token) {
+                        watched.target = Some(host);
+                    }
+                    tracking.targets.insert(host, token);
+                    tracking.stale = true;
+                    // Rule 1: drop what was written before now, which the
+                    // caller is about to read. No clean range depends on this
+                    // page yet: a range over it is clean only while the page
+                    // is listed, and it was not.
+                    // SAFETY: `host` is a committed page of a watched allocation.
+                    unsafe { ResetWriteWatch(host as *const c_void, PAGE) };
+                }
+                Err(why) => {
+                    reason = reason.max(why);
+                    tracking.drop_target(token);
+                }
+            }
+        }
+        let handle = self.tracking.handles.get_mut(&id)?;
+        handle.tokens = tokens;
+        handle.waiting = waiting;
+        // A scan or a touch that marked the range ran before this, under the
+        // same lock, so the store cannot clear a mark the caller has not seen.
+        let (cell, reason) = match (reason, held) {
+            (0, false) => (0, 0),
+            (0, true) => (HELD, REASON_HELD_WATCHED),
+            (reason, _) => (UNTRACKED, reason),
+        };
+        handle.cell.store(cell, Ordering::Release);
+        Some(reason)
+    }
+
+    fn rebuild_runs(&mut self) {
+        let mut runs: Vec<Run> = std::mem::take(&mut self.tracking.runs);
+        let mut run_tokens = std::mem::take(&mut self.tracking.run_tokens);
+        runs.clear();
+        run_tokens.clear();
+        // The end of the OS allocation the current run lies in.
+        let mut limit = 0;
+        for (&host, &token) in &self.tracking.targets {
+            match runs.last_mut() {
+                Some(run) if host < limit && host - (run.start + run.bytes) <= BRIDGE => {
+                    // Token zero stands for a page nobody watches.
+                    run_tokens.resize(run_tokens.len() + (host - (run.start + run.bytes)) / PAGE, 0);
+                    run.bytes = host + PAGE - run.start;
+                }
+                _ => {
+                    limit = match self.private_span(host) {
+                        Some((_, span)) => span.end,
+                        None => match self.pages.get(&token).map(|page| &page.backing) {
+                            Some(PageBacking::PrivateArena { arena, .. }) => arena.base() + arena.bytes(),
+                            _ => self.tracking.own.range(..=host).next_back().map_or(host + PAGE, |(_, &end)| end.max(host + PAGE)),
+                        },
+                    };
+                    runs.push(Run { start: host, bytes: PAGE, first: run_tokens.len() });
+                }
+            }
+            run_tokens.push(token);
+        }
+        self.tracking.runs = runs;
+        self.tracking.run_tokens = run_tokens;
+        self.tracking.stale = false;
+    }
+
+    /// Rule 2: marks every range over a host page written since the last scan.
+    fn scan_writes(&mut self) {
+        if self.tracking.targets.is_empty() {
+            return;
+        }
+        if self.tracking.stale {
+            self.rebuild_runs();
+        }
+        let tracking = &mut self.tracking;
+        #[cfg(test)]
+        let capacity = if tracking.scan_buffer == 0 { SCAN_BUFFER } else { tracking.scan_buffer };
+        #[cfg(not(test))]
+        let capacity = SCAN_BUFFER;
+        if tracking.buffer.len() != capacity {
+            tracking.buffer.clear();
+            if tracking.buffer.try_reserve_exact(capacity).is_err() {
+                // No room to hear what was written: everything may have been.
+                for run in &tracking.runs {
+                    for token in &tracking.run_tokens[run.first..run.first + run.bytes / PAGE] {
+                        tracking.mark(*token, WRITTEN);
+                    }
+                }
+                return;
+            }
+            tracking.buffer.resize(capacity, 0);
+        }
+        let mut buffer = std::mem::take(&mut tracking.buffer);
+        for run in &tracking.runs {
+            let tokens = &tracking.run_tokens[run.first..run.first + run.bytes / PAGE];
+            let end = run.start + run.bytes;
+            let mut at = run.start;
+            while at < end {
+                let mut count = buffer.len();
+                let mut granularity = 0u32;
+                #[cfg(test)]
+                {
+                    tracking.scan_calls += 1;
+                }
+                // SAFETY: `buffer` holds `count` slots, and the run is one
+                // stretch of a single write-watched allocation.
+                let status = unsafe {
+                    GetWriteWatch(
+                        WRITE_WATCH_FLAG_RESET,
+                        at as *const c_void,
+                        end - at,
+                        buffer.as_mut_ptr().cast(),
+                        &mut count,
+                        &mut granularity,
+                    )
+                };
+                if status != 0 {
+                    // The OS would not say, so every page may have been written.
+                    for token in tokens {
+                        tracking.mark(*token, WRITTEN);
+                    }
+                    break;
+                }
+                let mut last = usize::MAX;
+                for &address in &buffer[..count] {
+                    let page = (address - run.start) / PAGE;
+                    if page != last {
+                        tracking.mark(tokens[page], WRITTEN);
+                        last = page;
+                    }
+                }
+                // A full buffer was reset only as far as its last address.
+                if count < buffer.len() {
+                    break;
+                }
+                at = buffer[count - 1] + (granularity as usize).max(4096);
+            }
+        }
+        tracking.buffer = buffer;
+    }
+
+    fn note_range(&mut self, start: usize, end: usize) {
+        if self.tracking.watched.is_empty() {
+            return;
+        }
+        for va in (start..end).step_by(PAGE) {
+            if let Some(&token) = self.mappings.get(&va) {
+                self.tracking.mark(token, WRITTEN);
+            }
+        }
+    }
+}
+
+impl Tracking {
+    /// Another token last had this host page. Its mapping changed without the
+    /// page leaving the list, which rule 3 forbids; drop it all the same.
+    fn drop_target_at(&mut self, host: usize, token: u64) {
+        if let Some(&other) = self.targets.get(&host)
+            && other != token
+        {
+            self.mark(other, WRITTEN);
+            if let Some(watched) = self.watched.get_mut(&other) {
+                watched.target = None;
+            }
+        }
+    }
+}
+
+/// Notes a plain allocation XMem made for the title at `base`. Whatever XMem
+/// recorded there before is gone; `watched` records the new one as allocated
+/// with a write watch for this module.
+pub(crate) fn allocated(base: usize, bytes: usize, watched: bool) {
+    let Some(end) = base.checked_add(bytes) else { return };
+    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let tracking = &mut pool.tracking;
+    if tracking.own.is_empty() && !watched {
+        return;
+    }
+    let stale: Vec<usize> = tracking.own.range(..end).filter(|&(_, &last)| last > base).map(|(&first, _)| first).collect();
+    for first in stale {
+        tracking.own.remove(&first);
+    }
+    if watched {
+        tracking.own.insert(base, end);
+    }
+}
+
+/// Whether `at` lies in memory XMem allocated with a write watch of its own,
+/// which the title did not ask to have watched and must not query or reset.
+pub(crate) fn provider_watched(at: usize) -> bool {
+    let pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    pool.tracking.own.range(..=at).next_back().is_some_and(|(_, &end)| at < end)
+}
+
+/// `MEM_WRITE_WATCH` when XMem's own plain allocations should carry it.
+pub(crate) fn plain_watch_flag() -> u32 {
+    super::shared_pages::watch_flag(enabled())
+}
+
+/// The OS refused a write watch on a plain allocation.
+pub(crate) fn plain_watch_refused() {
+    super::shared_pages::watch_refused();
+}
+
+/// Says whether pages under a host import keep their CPU write watch: nonzero
+/// when the host's imports leave the OS write watch alone, so that it reports
+/// CPU stores and nothing else. Until this says yes, and for good once it says
+/// no, such pages are untracked.
+#[unsafe(export_name = "TuxBoxWatchHeldPages")]
+pub extern "system" fn watch_held_pages(quiet: i32) {
+    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let tracking = &mut pool.tracking;
+    let allowed = quiet != 0 && tracking.held_watch != Some(false);
+    if tracking.held_watch == Some(allowed) {
+        return;
+    }
+    tracking.held_watch = Some(allowed);
+    if !allowed {
+        // Held pages leave the scan list at their ranges' next rearm.
+        let held: Vec<u64> = tracking.watched.keys().copied().collect();
+        for token in held {
+            tracking.touch(token);
+        }
+    }
+}
+
+fn page_range(address: u64, bytes: u64) -> Option<(usize, usize)> {
+    let (address, bytes) = (usize::try_from(address).ok()?, usize::try_from(bytes).ok()?);
+    let end = address.checked_add(bytes)?.checked_next_multiple_of(PAGE)?;
+    let start = address & !(PAGE - 1);
+    (bytes != 0 && start != 0).then_some((start, end))
+}
+
+/// Watches `address..address + bytes` for writes, widened to 64 KiB pages.
+/// Writes the address of the range's cell, which stays readable until the
+/// watch is released, and returns the watch, or zero when watching is off.
+///
+/// The cell holds [`WRITTEN`] and [`UNTRACKED`]. While it is zero, no CPU
+/// write has reached the range since `TuxBoxRearmPhysicalWatch` last returned.
+/// Marks arrive with `TuxBoxScanPhysicalWrites`, so read the cell after a scan.
+///
+/// # Safety
+/// `cell` must be a writable pointer.
+#[unsafe(export_name = "TuxBoxWatchPhysicalRange")]
+pub unsafe extern "system" fn watch_physical_range(address: u64, bytes: u64, cell: *mut *const AtomicU32) -> u64 {
+    if cell.is_null() || !enabled() {
+        return 0;
+    }
+    let Some((start, end)) = page_range(address, bytes) else { return 0 };
+    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((id, pointer)) = pool.watch(start, (end - start) / PAGE) else { return 0 };
+    // SAFETY: the caller's output.
+    unsafe { cell.write_unaligned(pointer) };
+    id
+}
+
+/// Clears a watch's written mark and resolves its pages again. Returns zero
+/// when every page is tracked, or the reason one is not, and `u32::MAX` for an
+/// unknown watch. Call this before reading the bytes, never after: a write
+/// that lands during the read then marks the range again.
+#[unsafe(export_name = "TuxBoxRearmPhysicalWatch")]
+pub extern "system" fn rearm_physical_watch(watch: u64) -> u32 {
+    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    pool.rearm(watch).unwrap_or(u32::MAX)
+}
+
+/// Collects the writes the OS saw since the last scan into the cells of the
+/// ranges over them. Returns the number of host runs scanned.
+#[unsafe(export_name = "TuxBoxScanPhysicalWrites")]
+pub extern "system" fn scan_physical_writes() -> u32 {
+    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    pool.scan_writes();
+    pool.tracking.runs.len() as u32
+}
+
+/// Marks every watch over `address..address + bytes` written. For a writer
+/// whose stores the OS does not see as CPU writes to this memory. Call it
+/// after the write.
+#[unsafe(export_name = "TuxBoxNotePhysicalWrite")]
+pub extern "system" fn note_physical_write(address: u64, bytes: u64) {
+    if let Some((start, end)) = page_range(address, bytes) {
+        POOL.lock().unwrap_or_else(|e| e.into_inner()).note_range(start, end);
+    }
+}
+
+/// Releases a watch. Its cell must not be read afterwards.
+#[unsafe(export_name = "TuxBoxUnwatchPhysicalRange")]
+pub extern "system" fn unwatch_physical_range(watch: u64) {
+    POOL.lock().unwrap_or_else(|e| e.into_inner()).unwatch(watch);
+}
+
+#[cfg(test)]
+#[path = "../tests/physical_tracking.rs"]
+mod tests;

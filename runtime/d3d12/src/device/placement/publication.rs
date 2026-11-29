@@ -97,7 +97,8 @@ impl QueueAccess {
                     if unsafe { job.ready.GetCompletedValue() } == u64::MAX {
                         remember(Err(E_FAIL.into()));
                     } else {
-                        let result = job.readback.complete();
+                        let bytes = job.readback.bytes();
+                        let result = crate::submit_profile::publication(bytes, || job.readback.complete());
                         job.readback.recycle();
                         if result.is_ok() {
                             static FIRST_PUBLICATION: std::sync::Once = std::sync::Once::new();

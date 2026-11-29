@@ -1,5 +1,11 @@
 use super::*;
 
+impl Timeline for u64 {
+    fn same(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
 #[test]
 fn coalesces_only_same_timeline_and_keeps_first_order() {
     let mut waits = Vec::new();
