@@ -69,6 +69,12 @@ fn extract(words: &[u32], scene_register: u32) -> ShaderExtract {
 }
 
 #[test]
+fn bvh64_walk_for_the_gpu_check() {
+    let hlsl = translate(&extract(&WALK, 355)).expect("translates").hlsl;
+    println!("BEGIN_HLSL\n{hlsl}\nEND_HLSL");
+}
+
+#[test]
 fn a_closest_hit_bvh64_walk_becomes_one_native_query() {
     let hlsl = translate(&extract(&WALK, 355)).expect("translates").hlsl;
     // The title's second structure, t355 space1, is private scene 1.
