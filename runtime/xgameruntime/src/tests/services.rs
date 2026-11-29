@@ -41,8 +41,8 @@ fn gamertag_components_and_hdr_and_storage_info_match_gdkx() {
     assert_eq!(info.used_bytes, 0);
 }
 
-/// A packaged launch reports the identifier it also hands out, and mounting that
-/// identifier yields the drive root the launcher attaches the package on.
+/// A packaged launch reports the identifier it also hands out, but content can
+/// only be mounted at the drive root once the launcher has claimed it there.
 #[test]
 fn packaged_process_mounts_its_own_identifier_at_the_drive_root() {
     let _environment = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -50,6 +50,7 @@ fn packaged_process_mounts_its_own_identifier_at_the_drive_root() {
     let _ = std::fs::create_dir_all(&base);
     unsafe { std::env::set_var("LOCALAPPDATA", &base) };
     unsafe { std::env::set_var("TUXBOX_PACKAGED", "1") };
+    unsafe { std::env::remove_var("TUXBOX_WINE_PACKAGE_DRIVE") };
     let system = &super::super::SYSTEM_OBJECT;
 
     assert!(packaged_process());
@@ -64,11 +65,19 @@ fn packaged_process_mounts_its_own_identifier_at_the_drive_root() {
     // thread, so the test needs no queue of its own.
     let mut block = [1usize, 0, 0, 0];
     let mut handle: *mut c_void = core::ptr::null_mut();
+
+    // A packaged process whose drive the launcher did not take has nothing to
+    // mount: the drive belongs to the prefix, not to the package.
+    assert_eq!(unsafe { package_mount(system, name.as_ptr().cast(), block.as_mut_ptr().cast()) }, OK);
+    assert_eq!(unsafe { package_mount_result(system, block.as_mut_ptr().cast(), &mut handle) }, NOT_FOUND);
+    assert!(handle.is_null());
+
+    // With the drive claimed, the running package mounts there and nothing else does.
+    unsafe { std::env::set_var("TUXBOX_WINE_PACKAGE_DRIVE", &base) };
     assert_eq!(unsafe { package_mount(system, c"not.installed".as_ptr().cast(), block.as_mut_ptr().cast()) }, OK);
     assert_eq!(unsafe { package_mount_result(system, block.as_mut_ptr().cast(), &mut handle) }, NOT_FOUND);
     assert!(handle.is_null());
 
-    // The installed package mounts at the drive root and reports it with its terminator.
     assert_eq!(unsafe { package_mount(system, name.as_ptr().cast(), block.as_mut_ptr().cast()) }, OK);
     assert_eq!(unsafe { package_mount_result(system, block.as_mut_ptr().cast(), &mut handle) }, OK);
     assert!(!handle.is_null());
@@ -85,10 +94,18 @@ fn packaged_process_mounts_its_own_identifier_at_the_drive_root() {
     assert_eq!(unsafe { mount_path(system, handle, size, path.as_mut_ptr()) }, INVALID);
     close_mount(system, handle);
 
-    unsafe { std::env::remove_var("TUXBOX_PACKAGED") };
-    assert!(!packaged_process());
+    // Without the marker the mount is gone again, whatever the identity says.
+    unsafe { std::env::remove_var("TUXBOX_WINE_PACKAGE_DRIVE") };
+    assert!(packaged_process());
     assert_eq!(unsafe { package_mount(system, name.as_ptr().cast(), block.as_mut_ptr().cast()) }, OK);
     let mut missing: *mut c_void = core::ptr::null_mut();
+    assert_eq!(unsafe { package_mount_result(system, block.as_mut_ptr().cast(), &mut missing) }, NOT_FOUND);
+    assert!(missing.is_null());
+
+    unsafe { std::env::remove_var("TUXBOX_PACKAGED") };
+    assert!(!packaged_process());
+    assert!(!package_is_packaged(system));
+    assert_eq!(unsafe { package_mount(system, name.as_ptr().cast(), block.as_mut_ptr().cast()) }, OK);
     assert_eq!(unsafe { package_mount_result(system, block.as_mut_ptr().cast(), &mut missing) }, NOT_FOUND);
     assert!(missing.is_null());
 }

@@ -113,10 +113,12 @@ int main(int argc, char** argv) {
 
     char identity[33] = {};
     CHECK(SUCCEEDED(method<Identifier>(package, 3)(package, sizeof(identity), identity)) && identity[0]);
-    char packaged_variable[4] = {};
-    const bool packaged = GetEnvironmentVariableA("TUXBOX_PACKAGED", packaged_variable, sizeof(packaged_variable)) == 1
+    char packaged_variable[8] = {};
+    const bool packaged = GetEnvironmentVariableA("TUXBOX_PACKAGED", packaged_variable, sizeof(packaged_variable)) >= 1
                           && packaged_variable[0] == '1';
     CHECK(method<IsPackaged>(package, 4)(package) == packaged);
+    // Content is only on the drive root after the launcher takes the drive over.
+    const bool on_drive = GetEnvironmentVariableA("TUXBOX_WINE_PACKAGE_DRIVE", nullptr, 0) > 1;
 
     void* mount{};
     block = Block{};
@@ -124,7 +126,7 @@ int main(int argc, char** argv) {
     CHECK(SUCCEEDED(method<MountAsync>(package, 37)(package, identity, &block)));
     const HRESULT mounted = method<MountResult>(package, 38)(package, &block, &mount);
     size_t path_size = 0;
-    if (packaged) {
+    if (on_drive) {
         CHECK(SUCCEEDED(mounted) && mount);
         CHECK(SUCCEEDED(method<PathSize>(package, 24)(package, mount, &path_size)) && path_size == 4);
         char path[4] = {};
@@ -164,6 +166,11 @@ int main(int argc, char** argv) {
     std::int64_t quota = 0;
     CHECK(SUCCEEDED(method<FilesQuota>(save, 32)(save, user, configuration, &quota)));
     CHECK(quota > 0 && quota <= (256LL << 20));
+
+    method<Ref>(save, 2)(save);
+    method<Ref>(storage, 2)(storage);
+    method<Ref>(package, 2)(package);
+    method<Ref>(users, 2)(users);
 
     const auto create = method<Create>(obj,12);
     const auto close = method<Close>(obj,17);

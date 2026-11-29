@@ -357,6 +357,13 @@ pub(super) extern "system" fn package_is_packaged(_: &Object) -> bool {
 fn packaged_process() -> bool {
     std::env::var_os("TUXBOX_PACKAGED").is_some_and(|v| v == "1")
 }
+
+/// Whether the launcher attached the package at the drive root. It records this
+/// only after it takes the drive over, so a mount can hand out `G:\` only when
+/// that path really is the package.
+fn package_drive_mounted() -> bool {
+    std::env::var_os("TUXBOX_WINE_PACKAGE_DRIVE").is_some_and(|path| !path.is_empty())
+}
 // Installation monitors report a complete, launchable package. Their
 // notifications run on the queue named at creation.
 static MONITOR: u8 = 0;
@@ -501,17 +508,22 @@ fn is_this_package(identifier: &str) -> bool {
 }
 
 /// XPackageMountWithUiAsync(identifier, async). Offline the only content that
-/// can be mounted is the running package, whose root the launcher already
-/// attaches; any other identifier names content that is not installed.
+/// can be mounted is the running package, and only once the launcher has put it
+/// on the drive root; any other identifier, or a package that is not attached,
+/// names content this process cannot open.
 pub(super) unsafe extern "system" fn package_mount(
     _: &Object, identifier: *const u8, block: *mut c_void,
 ) -> i32 {
     super::report(format_args!("called package_mount"));
     if block.is_null() { return INVALID; }
     let status = match unsafe { identifier_text(identifier) } {
-        Some(name) if packaged_process() && is_this_package(&name) => OK,
-        name => {
-            super::report(format_args!("package_mount refused {name:?}: not installed"));
+        Some(name) if is_this_package(&name) && package_drive_mounted() => OK,
+        Some(_) => {
+            super::report(format_args!("package_mount refused: the package is not on the drive root"));
+            NOT_FOUND
+        }
+        None => {
+            super::report(format_args!("package_mount refused: no identifier"));
             NOT_FOUND
         }
     };

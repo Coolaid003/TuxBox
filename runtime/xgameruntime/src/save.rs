@@ -15,7 +15,8 @@ const UPDATE_TOO_BIG: i32 = 0x80830005u32 as i32;
 const PROVIDED_BUFFER_TOO_SMALL: i32 = 0x80830007u32 as i32;
 const BLOB_NOT_FOUND: i32 = 0x80830008u32 as i32;
 const PROVIDER_MISMATCH: i32 = 0x8083000fu32 as i32;
-const QUOTA: i64 = 256 << 20;
+/// Bytes one title may store, in either save system.
+const QUOTA: u64 = 256 << 20;
 
 struct Container {
     name: String,
@@ -112,7 +113,7 @@ pub(super) unsafe extern "system" fn enumerate_by_name(_: &Object, _p: *const u8
 pub(super) unsafe extern "system" fn quota(_: &Object, _p: *const u8, out: *mut i64) -> i32 {
     report(format_args!("save: remaining quota"));
     if out.is_null() { return POINTER; }
-    unsafe { out.write(QUOTA) };
+    unsafe { out.write(QUOTA as i64) };
     OK
 }
 pub(super) unsafe extern "system" fn quota_async(_: &Object, _p: *const u8, block: *mut c_void) -> i32 {
@@ -122,7 +123,7 @@ pub(super) unsafe extern "system" fn quota_async(_: &Object, _p: *const u8, bloc
 pub(super) unsafe extern "system" fn quota_result(_: &Object, block: *mut c_void, out: *mut i64) -> i32 {
     if out.is_null() { return POINTER; }
     match take(block) {
-        Ok(_) => { unsafe { out.write(QUOTA) }; OK }
+        Ok(_) => { unsafe { out.write(QUOTA as i64) }; OK }
         Err(e) => e,
     }
 }
@@ -370,20 +371,38 @@ fn save_files_root() -> String {
 }
 
 /// The folder for one service configuration. The identifier is escaped, so it
-/// cannot name a directory outside the root.
+/// cannot name a directory outside the root. An empty one gets a placeholder
+/// starting with a character that escape never writes, so no configuration can
+/// claim the same folder.
 fn files_folder(configuration: &str) -> String {
-    let name = if configuration.is_empty() { "default".to_owned() } else { store::encode(configuration) };
+    let name = if configuration.is_empty() { ".default".to_owned() } else { store::encode(configuration) };
     let path = format!("{}{name}\\", save_files_root());
     let _ = std::fs::create_dir_all(&path);
     path
 }
 
+/// Bytes stored under one folder, for the quota. Only regular files count,
+/// links are not followed, and the walk stops at a fixed depth.
 fn bytes_in(path: &std::path::Path) -> u64 {
+    bytes_in_tree(path, 0)
+}
+
+const MAX_SAVE_DEPTH: usize = 16;
+
+fn bytes_in_tree(path: &std::path::Path, depth: usize) -> u64 {
+    if depth >= MAX_SAVE_DEPTH {
+        return 0;
+    }
     let Ok(entries) = std::fs::read_dir(path) else { return 0 };
-    entries.flatten().map(|entry| match entry.metadata() {
-        Ok(meta) if meta.is_dir() => bytes_in(&entry.path()),
-        Ok(meta) => meta.len(),
-        Err(_) => 0,
+    entries.flatten().map(|entry| {
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { return 0 };
+        if meta.is_file() {
+            meta.len()
+        } else if meta.is_dir() {
+            bytes_in_tree(&entry.path(), depth + 1)
+        } else {
+            0
+        }
     }).sum()
 }
 
@@ -428,9 +447,9 @@ pub(super) unsafe extern "system" fn files_quota(
     if out.is_null() { return POINTER; }
     if !is_user(user) { return INVALID; }
     let used = bytes_in(std::path::Path::new(&files_folder(&unsafe { text(configuration) })));
-    let remaining = QUOTA - i64::try_from(used).unwrap_or(i64::MAX);
-    report(format_args!("save: {used} bytes used in the folder store"));
-    unsafe { out.write(remaining.max(0)) };
+    let remaining = QUOTA.saturating_sub(used);
+    report(format_args!("save: folder quota asked"));
+    unsafe { out.write(remaining as i64) };
     OK
 }
 

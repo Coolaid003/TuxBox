@@ -50,10 +50,10 @@ fn files_folder_quota_and_provider_choice() {
 
     let mut quota = 0i64;
     assert_eq!(unsafe { files_quota(system, user, scid.as_ptr().cast(), &mut quota) }, OK);
-    assert_eq!(quota, QUOTA);
+    assert_eq!(quota, QUOTA as i64);
     std::fs::write(std::path::Path::new(&folder).join("slot1.sav"), vec![7u8; 1000]).unwrap();
     assert_eq!(unsafe { files_quota(system, user, scid.as_ptr().cast(), &mut quota) }, OK);
-    assert_eq!(quota, QUOTA - 1000);
+    assert_eq!(quota, QUOTA as i64 - 1000);
 
     // A user the runtime does not know gets no folder.
     assert_eq!(
@@ -86,4 +86,40 @@ fn files_folder_rejects_a_configuration_id_that_would_leave_the_root() {
     let folder = files_folder(r"../..\escape");
     let root = std::path::Path::new(&save_files_root()).canonicalize().unwrap();
     assert!(std::path::Path::new(&folder).canonicalize().unwrap().starts_with(&root), "{folder}");
+
+    // An empty configuration gets a folder of its own: the placeholder starts
+    // with a character the escape never writes, so no identifier can claim it.
+    let empty = files_folder("");
+    assert_ne!(empty, files_folder("default"));
+    assert!(std::path::Path::new(&empty).file_name().unwrap().to_str().unwrap().starts_with('.'));
+}
+
+#[test]
+fn files_quota_walks_regular_files_and_stops_at_a_fixed_depth() {
+    let _environment = super::super::services::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let base = std::env::temp_dir().join(format!("tuxbox-files-walk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    unsafe { std::env::set_var("LOCALAPPDATA", &base) };
+    let folder = files_folder("walk");
+    let path = std::path::Path::new(&folder).to_path_buf();
+    std::fs::write(path.join("slot.sav"), [0u8; 10]).unwrap();
+
+    // One byte in a folder at every depth, past where the walk stops.
+    let mut level = path.clone();
+    for depth in 1..=MAX_SAVE_DEPTH + 4 {
+        level = level.join(format!("d{depth}"));
+        std::fs::create_dir_all(&level).unwrap();
+        std::fs::write(level.join("blob"), [0u8]).unwrap();
+    }
+    // The file at the top, then one for each level the walk reaches.
+    assert_eq!(bytes_in(&path), 10 + (MAX_SAVE_DEPTH as u64 - 1));
+
+    // A link back to the folder is not part of what it holds. Creating one needs
+    // a privilege, so only what really became a link is checked.
+    let link = path.join("loop");
+    let _ = std::os::windows::fs::symlink_dir(&path, &link);
+    if std::fs::symlink_metadata(&link).is_ok_and(|meta| meta.is_symlink()) {
+        assert_eq!(bytes_in(&path), 10 + (MAX_SAVE_DEPTH as u64 - 1));
+    }
 }

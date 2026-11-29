@@ -62,6 +62,8 @@ static_assert(offsetof(XPackageInstallationProgress, completed) == 25);
 static_assert(sizeof(XPersistentLocalStorageSpaceInfo) == 32);
 static_assert(offsetof(XPersistentLocalStorageSpaceInfo, totalBytes) == 24);
 static_assert(E_GS_PROVIDER_MISMATCH == static_cast<HRESULT>(0x8083000F));
+static_assert(E_GS_PROVIDED_BUFFER_TOO_SMALL == static_cast<HRESULT>(0x80830007));
+static_assert(HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) == static_cast<HRESULT>(0x8007007A));
 
 static_assert(std::is_same_v<decltype(&XPackageIsPackagedProcess), bool (*)() noexcept>);
 static_assert(std::is_same_v<decltype(&XPackageGetCurrentProcessPackageIdentifier),
@@ -145,8 +147,10 @@ class ReferenceAbiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "abi.cpp"
             source.write_text(SOURCE)
+            # /I is spelled the same for cl and clang-cl, so this direct include
+            # works whichever compiler the toolchain chose.
             result = subprocess.run([*tools.compiler, "/nologo", "/c", "/std:c++17", "/EHsc",
-                                     *tools.includes, "-imsvc", str(header.parent),
+                                     *tools.includes, f"/I{header.parent}",
                                      f"/Fo{tmp}/abi.obj", str(source)],
                                     capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
