@@ -54,29 +54,113 @@
     "name_offset": 64
   },
   "signature_evidence": {
-    "method": "llvm-objdump -d on the retail binaries; registers set immediately before each call to the XCRDAPI import address table. No XCrd* declaration exists in any GDK 26100 header.",
+    "method": "Read from the retail binaries' call sites: the arguments and result handling at each import call. The GDK binaries stay out of this repository.",
     "calls": [
-      {"symbol": "XCrdUnmount", "sites": ["0x1800d3eb0", "0x1800d3f3c"], "shape": "(adapter, mount), result tested as HRESULT"},
-      {"symbol": "XCrdOpenAdapter", "sites": ["0x1800d3e83", "0x1800d43d8", "0x1800f5f44"], "shape": "(void** adapter), rcx is a cleared slot, result tested as HRESULT"},
-      {"symbol": "XCrdFindStorageDevice", "sites": ["0x1800f5fbc"], "shape": "(adapter, 16-byte id, u32* out), result tested as HRESULT"},
-      {"symbol": "XCrdBuildPath", "sites": ["0x1800d4160", "0x1800d47c5", "0x1800f6136"], "shape": "(void** path, u32 device, wide path, 0), result tested as HRESULT"},
-      {"symbol": "XCrdMount", "sites": ["0x1800d4889", "0x1800d4980"], "shape": "(void** mount, adapter, wide path, 0x40), result compared with 0x80070020"},
-      {"symbol": "XCrdUnmountByPath", "sites": ["0x1800d4906"], "shape": "(adapter, wide path), result unchecked"},
-      {"symbol": "XCrdQueryDevicePath", "sites": ["0x1800d41a5", "0x1800d4a4d", "0x1800d4be6"], "shape": "(void** path, mount), result tested as HRESULT"},
-      {"symbol": "XCrdCloseAdapter", "sites": ["0x1800d506d", "0x1800f3201"], "shape": "(adapter); PDB names long XCrdCloseAdapter(void*)"},
-      {"symbol": "XCrdFreeDevicePathBuffer", "sites": ["0x1800d3e50", "0x1800d44c7"], "shape": "(buffer or null); PDB names long XCrdFreeDevicePathBuffer(void*)"},
-      {"symbol": "XCrdQueryXvdInformation", "sites": ["0x1800d4411", "0x1800f3ef6"], "shape": "(adapter, wide path, u32 class, buffer, u32 size), result tested as HRESULT"},
-      {"symbol": "XCrdQueryCrdInformation", "sites": ["0x1800f6877", "0x1800f6ec8"], "shape": "(adapter, u32 device, u32 class, buffer, u32 size), result tested as HRESULT"},
-      {"symbol": "XCrdQueryWriteStats", "sites": ["0x1800f3dab"], "shape": "(handle, 0, 32-byte buffer), result tested as HRESULT"},
-      {"symbol": "XCrdMountContentType", "sites": ["0x1800f6cf3"], "shape": "(void** mount, adapter, wide path, 0x22, u32), result tested as HRESULT"},
-      {"symbol": "XCrdIsInternalStorageDevice", "sites": ["0x1800f5f2c"], "shape": "(16-byte id, u32* out), result tested with testl/jne, not js: boolean"},
-      {"symbol": "XCrdParsePath", "sites": ["0x1800f6b22"], "shape": "(wide path, record), result tested as HRESULT"},
-      {"symbol": "XCrdStreamingQueryInformationByPath", "sites": ["0x1800f371f"], "shape": "(record, object, wide path, 0), result tested as HRESULT"},
-      {"symbol": "XCrdStreamingQueueQueryRegionListByPath", "sites": ["0x1800f3b00"], "shape": "(region buffer, u32* count, adapter, wide path, u32, 0), result tested as HRESULT"},
-      {"symbol": "XCrdStreamingQueryRegionInformationByPath", "sites": ["0x1800f394d"], "shape": "(0x30-byte records, adapter, wide path, u32, u32* written), result tested as HRESULT"},
-      {"symbol": "XCrdStreamingQueryRegionSpecifiersByPath", "sites": ["0x1800f3c54"], "shape": "(0x188-byte records, u32* written, adapter, wide path, u32), result tested as HRESULT"},
-      {"symbol": "XCrdHasInternalDeviceId", "sites": ["0x1800f6ee3"], "shape": "(u32 device, 0), result tested with testl/cmovne: boolean"},
-      {"symbol": "DStorageGetMappedControlPage", "sites": ["xmem.dll 0x1800042cc"], "shape": "(void** page), result tested with testl/js; the success path reads DWORD +0x40c"}
+      {
+        "symbol": "XCrdUnmount",
+        "shape": "(adapter, mount), result tested as HRESULT",
+        "sites": 2
+      },
+      {
+        "symbol": "XCrdOpenAdapter",
+        "shape": "(void** adapter), rcx is a cleared slot, result tested as HRESULT",
+        "sites": 3
+      },
+      {
+        "symbol": "XCrdFindStorageDevice",
+        "shape": "(adapter, 16-byte id, u32* out), result tested as HRESULT",
+        "sites": 1
+      },
+      {
+        "symbol": "XCrdBuildPath",
+        "shape": "(void** path, u32 device, wide path, 0), result tested as HRESULT",
+        "sites": 3
+      },
+      {
+        "symbol": "XCrdMount",
+        "shape": "(void** mount, adapter, wide path, 0x40), result compared with 0x80070020",
+        "sites": 2
+      },
+      {
+        "symbol": "XCrdUnmountByPath",
+        "shape": "(adapter, wide path), result unchecked",
+        "sites": 1
+      },
+      {
+        "symbol": "XCrdQueryDevicePath",
+        "shape": "(void** path, mount), result tested as HRESULT",
+        "sites": 3
+      },
+      {
+        "symbol": "XCrdCloseAdapter",
+        "shape": "(adapter); PDB names long XCrdCloseAdapter(void*)",
+        "sites": 2
+      },
+      {
+        "symbol": "XCrdFreeDevicePathBuffer",
+        "shape": "(buffer or null); PDB names long XCrdFreeDevicePathBuffer(void*)",
+        "sites": 2
+      },
+      {
+        "symbol": "XCrdQueryXvdInformation",
+        "shape": "(adapter, wide path, u32 class, buffer, u32 size), result tested as HRESULT",
+        "sites": 2
+      },
+      {
+        "symbol": "XCrdQueryCrdInformation",
+        "shape": "(adapter, u32 device, u32 class, buffer, u32 size), result tested as HRESULT",
+        "sites": 2
+      },
+      {
+        "symbol": "XCrdQueryWriteStats",
+        "shape": "(handle, 0, 32-byte buffer), result tested as HRESULT",
+        "sites": 1
+      },
+      {
+        "symbol": "XCrdMountContentType",
+        "shape": "(void** mount, adapter, wide path, 0x22, u32), result tested as HRESULT",
+        "sites": 1
+      },
+      {
+        "symbol": "XCrdIsInternalStorageDevice",
+        "shape": "(16-byte id, u32* out), result tested with testl/jne, not js: boolean",
+        "sites": 1
+      },
+      {
+        "symbol": "XCrdParsePath",
+        "shape": "(wide path, record), result tested as HRESULT",
+        "sites": 1
+      },
+      {
+        "symbol": "XCrdStreamingQueryInformationByPath",
+        "shape": "(record, object, wide path, 0), result tested as HRESULT",
+        "sites": 1
+      },
+      {
+        "symbol": "XCrdStreamingQueueQueryRegionListByPath",
+        "shape": "(region buffer, u32* count, adapter, wide path, u32, 0), result tested as HRESULT",
+        "sites": 1
+      },
+      {
+        "symbol": "XCrdStreamingQueryRegionInformationByPath",
+        "shape": "(0x30-byte records, adapter, wide path, u32, u32* written), result tested as HRESULT",
+        "sites": 1
+      },
+      {
+        "symbol": "XCrdStreamingQueryRegionSpecifiersByPath",
+        "shape": "(0x188-byte records, u32* written, adapter, wide path, u32), result tested as HRESULT",
+        "sites": 1
+      },
+      {
+        "symbol": "XCrdHasInternalDeviceId",
+        "shape": "(u32 device, 0), result tested with testl/cmovne: boolean",
+        "sites": 1
+      },
+      {
+        "symbol": "DStorageGetMappedControlPage",
+        "shape": "(void** page), result tested with testl/js; the success path reads DWORD +0x40c",
+        "sites": 1
+      }
     ]
   },
   "checks": [
