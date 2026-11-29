@@ -443,18 +443,87 @@ pub(super) unsafe extern "system" fn place(
     unsafe { super::depth::wrap::<false>(device, &heap.state.Properties, desc, primary.as_ref(), initial, native, out) }
 }
 
+// The reserved spans of a guest range an import committed for itself. A failed
+// import leaves them committed, as the title can still use them. Pages the
+// title had already committed are never touched.
+struct GuestCommit {
+    spans: Vec<(u64, u64)>,
+}
+
+impl GuestCommit {
+    /// Commit the reserved spans of `start..start + bytes`. `None` when nothing
+    /// there is reserved: an import failing over committed pages is not a
+    /// missing-pages failure, so it must not commit or retry at all.
+    fn commit(start: u64, bytes: u64) -> Option<Self> {
+        use windows::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
+        if bytes == 0 || bytes > 1 << 30 || start.checked_add(bytes).is_none() {
+            return None;
+        }
+        let mut commit = Self { spans: Vec::new() };
+        for (span_start, span_bytes) in reserved_spans(start, bytes) {
+            // Commit only this view. The surrounding reservation stays a
+            // reservation.
+            // SAFETY: the span was just queried as MEM_RESERVE in this process.
+            if unsafe {
+                VirtualAlloc(
+                    Some(span_start as _),
+                    usize::try_from(span_bytes).expect("64-bit usize"),
+                    MEM_COMMIT,
+                    PAGE_READWRITE,
+                )
+            }
+            .is_null()
+            {
+                // The caller learns nothing changed; it keeps the original
+                // error. Spans committed so far stay committed.
+                return None;
+            }
+            commit.spans.push((span_start, span_bytes));
+        }
+        if commit.spans.is_empty() { None } else { Some(commit) }
+    }
+
+    fn bytes(&self) -> u64 {
+        self.spans.iter().map(|&(_, bytes)| bytes).sum()
+    }
+}
+
+/// Merged spans of `start..start + bytes` whose pages are still only reserved.
+fn reserved_spans(start: u64, bytes: u64) -> Vec<(u64, u64)> {
+    use windows::Win32::System::Memory::{MEM_RESERVE, MEMORY_BASIC_INFORMATION, VirtualQuery};
+    let mut spans: Vec<(u64, u64)> = Vec::new();
+    let end = start + bytes;
+    let mut cursor = start;
+    while cursor < end {
+        let mut region = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: the query only reads this process's memory map.
+        if unsafe { VirtualQuery(Some(cursor as _), &mut region, size_of_val(&region)) } == 0 {
+            return spans;
+        }
+        let found = (region.BaseAddress as u64).max(cursor);
+        let next = (region.BaseAddress as u64).saturating_add(region.RegionSize as u64).min(end);
+        if next <= cursor {
+            return spans;
+        }
+        if region.State == MEM_RESERVE {
+            match spans.last_mut() {
+                Some(last) if last.0 + last.1 == found => last.1 += next - found,
+                _ => spans.push((found, next - found)),
+            }
+        }
+        cursor = next;
+    }
+    spans
+}
+
 fn commit_guest_pages(start: u64, bytes: u64) -> bool {
-    use windows::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
-    if bytes == 0 || bytes > 1 << 30 || start.checked_add(bytes).is_none() {
-        return false;
+    // A placed image keeps the pages it was placed in.
+    if GuestCommit::commit(start, bytes).is_some() {
+        return true;
     }
-    // Commit only this view. The surrounding reservation stays a reservation.
-    // SAFETY: `start..start + bytes` is title memory the title placed this heap at, where no Rust value
-    // lives; a commit only makes reserved pages usable, and fails outside a reservation.
-    !unsafe {
-        VirtualAlloc(Some(start as _), usize::try_from(bytes).expect("64-bit usize"), MEM_COMMIT, PAGE_READWRITE)
-    }
-    .is_null()
+    // Nothing was reserved: the range is already committed or was never
+    // there, and committing it again would not help.
+    start.checked_add(bytes).is_some_and(|end| validate_shared_range(start, end).is_ok())
 }
 
 fn import_or_back(
