@@ -46,9 +46,19 @@ fn reads(ins: &Insn, r: Reg, refined: bool) -> bool {
         let data = !m.starts_with("s_") && !m.contains("_load");
         // The address and data of a 32-bit LDS access are one register each.
         let width = if refined && ins.enc == Enc::Ds && m.ends_with("32") { 1 } else { width };
-        // MUBUF VADDR holds an index, an offset, or one after the other.
-        let address = if refined && ins.enc == Enc::Mubuf { (ins.aux.mask & 3).count_ones() as u16 } else { width };
-        return ins.src.iter().enumerate().any(|(i, o)| !(unused_vaddr && i == 0) && covers(o, r, if i == 0 { address } else { width }))
+        // MUBUF VADDR holds an index, an offset, or one after the other. A scalar
+        // load reads a 64-bit address, a scalar buffer load a four-word descriptor,
+        // and either one SOFFSET register, whatever it loads.
+        let smem = refined && ins.enc == Enc::Smem;
+        let address = if refined && ins.enc == Enc::Mubuf {
+            (ins.aux.mask & 3).count_ones() as u16
+        } else if smem {
+            if m.starts_with("s_buffer_") { 4 } else { 2 }
+        } else {
+            width
+        };
+        let rest = if smem { 1 } else { width };
+        return ins.src.iter().enumerate().any(|(i, o)| !(unused_vaddr && i == 0) && covers(o, r, if i == 0 { address } else { rest }))
             || (data || m.contains("atomic")) && ins.dst.iter().any(|o| covers(o, r, width));
     }
     match r {

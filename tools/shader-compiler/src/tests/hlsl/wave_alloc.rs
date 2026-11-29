@@ -77,6 +77,11 @@ fn operands_beside_the_scratch_do_not_keep_it_alive() {
     assert!(lowered(&[], &[0xd746_0007, 0x00c5_0506])); // v_lshl_add_u32 v7, v6, 2, s49
     // ...as the third source of a select is.
     assert!(!lowered(&[], &[0xd501_0007, 0x00c6_0d07])); // v_cndmask_b32 v7, v7, v6, s[49:50]
+    // A scalar load's address is a pair, whatever it loads, as in f5f2b800 at 0x408
+    // (s_load_dwordx4 s[0:3], s[16:17] after its scan's half total in s19)...
+    assert!(lowered(&[], &[0xf408_0018, 0xfa00_00e0])); // s_load_dwordx4 s[0:3], s[48:49], 0xe0
+    // ...and a buffer load's is a four-word descriptor.
+    assert!(!lowered(&[], &[0xf420_0518, 0xfa00_0000])); // s_buffer_load_dword s20, s[48:51], 0
 }
 
 /// Instructions in `SCAN`.
