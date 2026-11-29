@@ -249,7 +249,11 @@ impl<'a> Emitter<'a> {
             // One-channel integer stores unpack the low and high halves. Atomics and
             // multi-channel uint stores still have no specified 16-bit conversion.
             let int_d16_store = store && (ity.is_some() || (as_uint && ins.aux.mask == 1));
-            if d16 && !uint_zero && !int_d16_store && (as_uint || ity.is_some() || ins.mnemonic.starts_with("image_atomic_")) {
+            // Loads declared with the integer type keep each channel's low half.
+            let int_d16_load = !store && atomic.is_none() && ity.is_some();
+            if d16 && !uint_zero && !int_d16_store && !int_d16_load
+                && (as_uint || ity.is_some() || ins.mnemonic.starts_with("image_atomic_"))
+            {
                 return Err("D16 image access to an integer-typed image unsupported".into());
             }
             if let Some(func) = atomic {
@@ -436,6 +440,9 @@ impl<'a> Emitter<'a> {
                 };
                 self.line(&format!("{ety} t{t} = ({ety})0; if (exec_lo & 1u) t{t} = {e};"));
                 let chans: Vec<String> = (0..4).filter(|ch| (ins.aux.mask >> ch) & 1 != 0).map(|ch| format!("t{t}.{}", XYZW[ch])).collect();
+                if d16 && ity.is_some() {
+                    return self.write_d16_int(vd, &chans);
+                }
                 if d16 {
                     return self.write_d16(vd, &chans);
                 }
@@ -886,6 +893,20 @@ impl<'a> Emitter<'a> {
             let lo = format!("tb_f16_rne({})", pair[0]);
             let e = match pair.get(1) {
                 Some(hi) => format!("({lo} | (tb_f16_rne({hi}) << 16))"),
+                None => lo,
+            };
+            self.wv(&Opnd::Vgpr(vd + k as u8), &e)?;
+        }
+        Ok(())
+    }
+
+    /// D16 integer image result: the low 16 bits of each of `vals`, packed as
+    /// [`Self::write_d16`] packs halves. A 16-bit or narrower integer format loses nothing.
+    fn write_d16_int(&mut self, vd: u8, vals: &[String]) -> Result<(), String> {
+        for (k, pair) in vals.chunks(2).enumerate() {
+            let lo = format!("(((uint){}) & 0xffffu)", pair[0]);
+            let e = match pair.get(1) {
+                Some(hi) => format!("({lo} | ((((uint){hi}) & 0xffffu) << 16))"),
                 None => lo,
             };
             self.wv(&Opnd::Vgpr(vd + k as u8), &e)?;

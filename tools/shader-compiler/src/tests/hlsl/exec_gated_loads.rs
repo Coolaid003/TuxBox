@@ -97,3 +97,22 @@ fn typed_buffer_loads_read_only_for_lanes_in_exec() {
     assert!(em.body.contains("stb0["), "{}", em.body);
     assert_eq!(reads_outside_exec(&em.body, "stb0["), Vec::<String>::new(), "{}", em.body);
 }
+
+#[test]
+fn d16_loads_of_integer_images_pack_the_low_halves() {
+    // image_load v[0:1], v[4:5], s[8:15] dmask:0x7 dim:SQ_RSRC_IMG_2D d16
+    let ex = compute_extract(&[0xf0000708, 0x80020004, END]);
+    for (ty, element) in [(1, "uint4"), (2, "int4")] {
+        let mut em = Emitter::new(&ex, disassemble(&ex.isa));
+        em.res.insert(0, vec![Res::Tex(0, 1)]);
+        em.tex.insert(0, 1);
+        em.img_ty.insert((false, 0), ty);
+        let op = em.insns[0].clone();
+        em.emit_mimg(0, &op).unwrap();
+        let body = &em.body;
+        assert!(body.contains(&format!("{element} t0 = ({element})0; if (exec_lo & 1u) t0 = tex0.Load(")), "{body}");
+        // Two channels to a register, low half first; the odd one leaves the high half zero.
+        assert!(body.contains("v0 = ((((uint)t0.x) & 0xffffu) | ((((uint)t0.y) & 0xffffu) << 16));"), "{body}");
+        assert!(body.contains("v1 = (((uint)t0.z) & 0xffffu);"), "{body}");
+    }
+}

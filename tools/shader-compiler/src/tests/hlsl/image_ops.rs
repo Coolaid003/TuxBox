@@ -97,6 +97,10 @@ const CASES: &[Case] = &[
     ("atomic-umin", "uint", "v12", "0x10", words!(set(0, 2), set(1, 4), set(3, 0x10), [0xf054_0108, 0x0002_0704], [0xf000_0f08, 0x0002_0c04])),
     ("atomic-umax", "uint", "v12", "0xffff", words!(set(0, 2), set(1, 4), set(3, 0xffff), [0xf05c_0108, 0x0002_0704], [0xf000_0f08, 0x0002_0c04])),
     ("atomic-add", "uint", "v12", "0x1047", words!(set(0, 2), set(1, 4), set(3, 5), [0xf044_0108, 0x0002_0704], [0xf000_0f08, 0x0002_0c04])),
+    // image_load v12, v[4:5] dmask:0x1 d16 of an integer image: the texel's low half.
+    // v_and_b32 v12, 0xffff, v12 uses it as an integer, which types the image.
+    ("load-d16-uint", "uint", "v12", "0x1042",
+     words!(set(0, 2), set(1, 4), [0xf000_0108, 0x8002_0c04], [0x3618_18ff, 0xffff])),
 ];
 
 fn program(kind: &str, words: &[u32]) -> ShaderExtract {
