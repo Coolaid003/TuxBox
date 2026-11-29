@@ -626,17 +626,23 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
                 match lockstep::prove(&em.insns, width) {
                     Some(proof) => em.lockstep = Some(proof),
                     None => {
-                        // Lockstep cannot prove this program; lower the totals that
-                        // wave_sum rejects on control flow to WaveActiveSum, a
-                        // whole-wave op that is safe in divergent control flow, and
-                        // re-validate the reductions that remain. When the new
-                        // lowering cannot prove the program, fall back to the
-                        // previous behaviour: reject with the wave_sum reason.
-                        if wave_alloc::lower_problematic_totals(&mut em.insns, width).is_err() {
+                        // Lockstep cannot prove this program; lower every reduction
+                        // region it rejects on control flow to the whole-wave
+                        // intrinsic that computes it, and re-validate what remains.
+                        // When the new lowering cannot prove the program, fall back
+                        // to the previous behaviour: reject with the wave_sum reason.
+                        if wave_alloc::lower_divergent_reductions(&mut em.insns, width).is_err() {
                             return Err(reason);
                         }
-                        match wave_sum::check_control_flow(&em.insns, width) {
+                        // The re-check answers as the first one did, including the
+                        // dispatcher's refusal to hold a guard's vote.
+                        let checked = wave_sum::check_control_flow(&em.insns, width).and_then(|guards| {
+                            if lockstep::instead_of_guards() && !guards.is_empty() { Err(lockstep::DISPATCHED_VOTE.into()) } else { Ok(guards) }
+                        });
+                        match checked {
                             Ok(guards) => em.reduction_execz_guards = guards,
+                            // A program the caller can still translate without guards.
+                            Err(vote) if vote == lockstep::DISPATCHED_VOTE => return Err(vote),
                             Err(_) => return Err(reason),
                         }
                     }

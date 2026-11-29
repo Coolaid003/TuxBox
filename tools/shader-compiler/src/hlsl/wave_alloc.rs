@@ -1,15 +1,21 @@
-//! Wave-size-independent forms of the 64-lane integer sum and exclusive prefix
-//! sum that compilers emit around an elected atomic append. The exact DPP
-//! emulation in `wave_sum` needs host waves of 64 lanes, which only compute
-//! shaders can request. When the row partials, cross-row values and half-wave
-//! scalars die unread, the sequence is only a whole-wave total or an exclusive
-//! prefix of values that are zero in inactive lanes. `WaveActiveSum` and
+//! Wave-size-independent forms of the reductions and exclusive prefix sums that
+//! compilers emit as DPP permute trees, around an elected atomic append and
+//! elsewhere. The exact DPP emulation in `wave_sum` needs host waves of the
+//! guest's width, which only compute shaders can request, and it needs the whole
+//! wave at one program point. When the row partials, cross-row values and
+//! half-wave scalars die unread, the sequence is only a whole-wave total, another
+//! whole-wave reduction, or an exclusive prefix of values that are zero or the
+//! reduction's identity in inactive lanes. The `WaveActive*` intrinsics and
 //! `WavePrefixSum` compute exactly that on every host wave width.
 use super::{Emitter, Enc, Insn, Opnd, Stage, wave_sum};
 use std::collections::BTreeSet;
 
 pub(super) const TOTAL: &str = "tb_wave_total_u32";
 pub(super) const PREFIX: &str = "tb_wave_exclusive_prefix_u32";
+/// Pseudo-op prefix of a reduction a single whole-wave intrinsic computes. The
+/// suffix names the guest operation (see `wave_active_op`); the accumulated
+/// values already hold the identity in every lane the guest had inactive.
+pub(super) const WAVE_ACTIVE: &str = "tb_wave_active_";
 // Opcode for the rewritten instructions, so passes matching READLANE or VOP2
 // opcodes ignore them. Deliberately distinct from `wave_sum::DPP_SCAN` (0x7ff3)
 // and `DPP_REDUCE` (0x7ff1): a rewritten prefix must not be mistaken for a
@@ -116,6 +122,12 @@ fn dead_from(insns: &[Insn], start: usize, r: Reg, refined: bool) -> bool {
             if ins.dst.contains(&Opnd::ExecLo) || ins.dst.contains(&Opnd::ExecHi) || m.contains("saveexec") || m.contains("wrexec")
                 || m.starts_with("v_cmpx")
             {
+                // ponytail: only the 64-bit form counts as a write every lane
+                // makes, so a 32-lane reduction refuses a scratch register a later
+                // reduction reuses. Counting `s_or_saveexec_b32 sN, -1` too would
+                // also lower programs whose reduced value steers a later reduction
+                // that the same skip guards; that value is not uniform in the host
+                // when the lanes that skipped the first reduction never wrote it.
                 whole = m == "s_or_saveexec_b64" && ins.src == [Opnd::ConstInt(-1)]
                     || m == "s_mov_b64" && ins.dst == [Opnd::ExecLo] && ins.src == [Opnd::ConstInt(-1)];
                 fresh = false;
@@ -399,38 +411,118 @@ fn prefix32(insns: &mut [Insn], a: usize) -> Option<()> {
     Some(())
 }
 
-/// Lower a whole-wave total that `wave_sum` lowered to `DPP_REDUCE` into a
-/// `WaveActiveSum`. The reduction region spans `start` (save-EXEC) through
-/// `end` (EXEC restore); the lane-0 read is at `end - 1`. Only integer totals
-/// (`v_add_nc_u32`) are lowered; extrema keep their per-lane lowering.
-fn total_to_wave_active_sum(insns: &mut [Insn], start: usize, end: usize, width: u32) -> Option<()> {
+/// The whole-wave intrinsic that reproduces a guest reduction the compiler
+/// lowered to a DPP permute tree: the guest mnemonic, the suffix the rewritten
+/// instruction carries, and the HLSL that applies the intrinsic to the reduced
+/// value.
+///
+/// A thread group runs as whole waves, the last of which may be partial, and a
+/// console lane that was inactive at the reduction contributes the identity the
+/// select before it wrote. So the intrinsic has to be the same operation, over
+/// the values the select left in every lane, and the order of the tree must not
+/// matter: integer addition is exact in any order, and min/max and bitwise logic
+/// in every type. A float sum does depend on the order, which the console fixes
+/// and the host does not, and every half-precision add rounds to half, which one
+/// intrinsic cannot reproduce, so neither has a row.
+const WAVE_ACTIVE_REDUCTIONS: [(&str, &str, &str); 10] = [
+    ("v_add_nc_u32", "sum", "WaveActiveSum({})"),
+    // `WaveActiveMin`/`Max` take the type of their argument, so the unsigned
+    // overload is the console's `v_min_u32`/`v_max_u32`.
+    ("v_min_u32", "umin", "WaveActiveMin({})"),
+    ("v_max_u32", "umax", "WaveActiveMax({})"),
+    ("v_min_i32", "imin", "asuint(WaveActiveMin(asint({})))"),
+    ("v_max_i32", "imax", "asuint(WaveActiveMax(asint({})))"),
+    ("v_min_f32", "fmin", "asuint(WaveActiveMin(asfloat({})))"),
+    ("v_max_f32", "fmax", "asuint(WaveActiveMax(asfloat({})))"),
+    ("v_and_b32", "and", "WaveActiveBitAnd({})"),
+    ("v_or_b32", "or", "WaveActiveBitOr({})"),
+    ("v_xor_b32", "xor", "WaveActiveBitXor({})"),
+];
+
+/// The suffix the reduction `operation` becomes, or `None` when the host has no
+/// single intrinsic for it.
+fn wave_active_op(insns: &[Insn], operation: &str) -> Option<&'static str> {
+    // A guest floating-point mode reaches the emulated extrema through
+    // `tb_quad_extrema`, and a host intrinsic cannot follow it.
+    if matches!(operation, "v_min_f32" | "v_max_f32") && super::touches_fp_mode(insns) {
+        return None;
+    }
+    let (_, suffix, _) = WAVE_ACTIVE_REDUCTIONS.iter().find(|(op, _, _)| *op == operation)?;
+    Some(*suffix)
+}
+
+/// The HLSL of the intrinsic the suffix `key` names, applied to `value`.
+fn wave_active_expression(key: &str, value: &str) -> Option<String> {
+    let (_, _, hlsl) = WAVE_ACTIVE_REDUCTIONS.iter().find(|(_, suffix, _)| *suffix == key)?;
+    Some(hlsl.replace("{}", value))
+}
+
+/// Lower a reduction region that `wave_sum` rejects on control flow into one
+/// whole-wave intrinsic. The region is the verified DPP permute tree from the
+/// select that fills the identity into inactive lanes (`start`) through the
+/// EXEC restore (`end`), and `first` is its first permute step.
+///
+/// The select itself is kept: it puts the reduction's identity in every lane the
+/// guest had inactive, so a host wave that runs the region with every lane
+/// present and a host subgroup that runs only the lanes the guest had active
+/// both reduce the same values. Everything between the select and the lane-0
+/// read is scratch and becomes no-ops once nothing reads it later.
+fn reduction_to_wave_active(
+    insns: &mut [Insn],
+    first: usize,
+    start: usize,
+    end: usize,
+    width: u32,
+) -> Option<()> {
+    let save = if width == 32 { "s_or_saveexec_b32" } else { "s_or_saveexec_b64" };
     let saved = match insns.get(start) {
-        Some(ins) if ins.mnemonic == (if width == 32 { "s_or_saveexec_b32" } else { "s_or_saveexec_b64" })
-            && ins.dst.len() == 1 && ins.src == [Opnd::ConstInt(-1)] =>
-        {
+        Some(ins) if ins.mnemonic == save && ins.dst.len() == 1 && ins.src == [Opnd::ConstInt(-1)] => {
             let Opnd::Sgpr(s) = ins.dst[0] else { return None };
             s
         }
         _ => return None,
     };
-    let (c, _mask) = cndmask_at(insns, start, saved)?;
-    let first = c + 1;
     let dpp = insns.get(first)?;
-    if dpp.op != wave_sum::DPP_REDUCE || dpp.aux.imm != 0 || dpp.mnemonic != "v_add_nc_u32" {
+    if dpp.op != wave_sum::DPP_REDUCE || dpp.aux.imm != 0 {
         return None;
     }
-    let cnd = &insns[c];
+    let op = wave_active_op(insns, &dpp.mnemonic)?;
+    // The guest's own select for the lanes it left inactive sits directly before
+    // the permutes; `wave_sum::lower` verified both it and the identity it writes,
+    // including when that identity arrived in a register. Its predicate is the
+    // EXEC saved at `start`, directly or after the scalar AND that narrows it.
+    let c = first.checked_sub(1)?;
+    let cnd = insns.get(c)?;
+    if cnd.mnemonic != "v_cndmask_b32" || cnd.src.len() != 3 {
+        return None;
+    }
+    let mask = cnd.src[2];
+    let tied = mask == Opnd::Sgpr(saved)
+        || (start..c).any(|i| insns[i].mnemonic == "s_and_b32" && insns[i].dst.as_slice() == [mask]
+            && insns[i].src.contains(&Opnd::Sgpr(saved)));
+    if !tied {
+        return None;
+    }
     let Opnd::Vgpr(acc) = *cnd.dst.first()? else { return None };
-    let read = insns.get(end - 1)?;
+    // The lane-0 read is the last thing the region does; the restore that puts the
+    // guest's EXEC back ends it.
+    let read = insns.get(end.checked_sub(1)?)?;
     if read.op != wave_sum::READ_LANE {
         return None;
     }
     let Opnd::Sgpr(sum) = read.dst[0] else { return None };
+    let restore = insns.get(end)?;
+    if restore.mnemonic != (if width == 32 { "s_mov_b32" } else { "s_mov_b64" })
+        || restore.dst != [Opnd::ExecLo]
+        || restore.src != [Opnd::Sgpr(saved)]
+    {
+        return None;
+    }
     // The permlanex temporary and, for the 64-lane form, the cross-half readlane
     // result are scratch: nopping the body is only safe when every later
     // instruction overwrites them before reading them, so prove they are dead
     // before the rewrite. The accumulator keeps the per-lane values selected by
-    // the cndmask, which is exactly what WaveActiveSum consumes.
+    // the cndmask, which is exactly what the intrinsic consumes.
     let tmp = match insns.get(c + 5) {
         Some(ins) if ins.mnemonic == "v_permlanex16_b32" => {
             let Opnd::Vgpr(t) = ins.dst[0] else { return None };
@@ -454,22 +546,23 @@ fn total_to_wave_active_sum(insns: &mut [Insn], start: usize, end: usize, width:
         return None;
     }
     // Nop the body (c+1 .. end-1) so the accumulator keeps the per-lane values
-    // selected by the cndmask, and replace the lane-0 read with the total.
+    // selected by the cndmask, and replace the lane-0 read with the reduction.
     insns[c + 1..end - 1].iter_mut().for_each(nop);
     let r = &mut insns[end - 1];
-    r.mnemonic = TOTAL.into();
+    r.mnemonic = if op == "sum" { TOTAL.into() } else { format!("{WAVE_ACTIVE}{op}") };
     (r.enc, r.op) = (Enc::Sop1, PSEUDO_OP);
     r.dst = vec![Opnd::Sgpr(sum)];
     r.src = vec![Opnd::Vgpr(acc)];
     Some(())
 }
 
-/// Lower every whole-wave total that `wave_sum` would reject on control flow
-/// (an early exit before it, or a divergent branch crossing it) to
-/// `WaveActiveSum`, which is safe in divergent control flow. Clean totals are
-/// left for `wave_sum`, which lowers them per-lane. Returns an error when a
-/// non-total reduction is rejected, since there is no whole-wave form for extrema.
-pub(super) fn lower_problematic_totals(insns: &mut [Insn], width: u32) -> Result<(), String> {
+/// Lower every reduction region that `wave_sum` would reject on control flow (an
+/// early exit before it, or a divergent branch crossing it) to the whole-wave
+/// intrinsic that computes it, so the region no longer needs the whole guest wave
+/// present at one program point. Clean regions are left for `wave_sum`, which
+/// lowers them per-lane. Returns an error when a region has no such intrinsic,
+/// which leaves the original refusal in place.
+pub(super) fn lower_divergent_reductions(insns: &mut [Insn], width: u32) -> Result<(), String> {
     let mut verified_reads = Vec::new();
     let regions: Vec<(usize, std::ops::RangeInclusive<usize>)> =
         wave_sum::reduction_regions(insns, width).collect();
@@ -478,10 +571,9 @@ pub(super) fn lower_problematic_totals(insns: &mut [Insn], width: u32) -> Result
         let end = insns[*region.end()].offset as i64;
         let last_read = *region.end() - 1;
         if wave_sum::check_region(insns, first, start, end, &verified_reads).is_err() {
-            if insns[first].mnemonic != "v_add_nc_u32" {
+            if reduction_to_wave_active(insns, first, *region.start(), *region.end(), width).is_none() {
                 return Err("wave reduction in divergent control flow".into());
             }
-            total_to_wave_active_sum(insns, *region.start(), *region.end(), width);
             continue;
         }
         verified_reads.push(last_read);
@@ -492,15 +584,15 @@ pub(super) fn lower_problematic_totals(insns: &mut [Insn], width: u32) -> Result
 /// Rewrite every recognized sequence. Unrecognized ones stay for `wave_sum`.
 /// Returns the guest wave width (32 or 64 lanes) of the recognized sequences, or
 /// `None` when there are none; the host wave must match so that `WavePrefixSum`
-/// and `WaveActiveSum` are correct.
+/// and the `WaveActive*` reductions are correct.
 ///
 /// The exclusive prefix — which `wave_sum` does not recognize — is always lowered
-/// here. The integer total is lowered by `wave_sum`, which lowers it per-lane and
-/// verifies its control flow; only the totals it rejects are lowered here to
-/// `WaveActiveSum` (see [`lower_problematic_totals`]), and only when the lockstep
-/// fallback cannot prove the program. For pixel shaders every total is lowered
-/// unconditionally, because a pixel is a wave of its own and has no lockstep
-/// fallback.
+/// here. A reduction is lowered by `wave_sum`, which lowers it per-lane and
+/// verifies its control flow; only the regions it rejects are lowered here to the
+/// whole-wave intrinsic that computes them (see [`lower_divergent_reductions`]),
+/// and only when the lockstep fallback cannot prove the program. For pixel shaders
+/// every total is lowered unconditionally, because a pixel is a wave of its own
+/// and has no lockstep fallback.
 pub(super) fn prepare(insns: &mut [Insn], stage: Stage) -> Result<Option<u32>, String> {
     let mut width = None;
     for a in 0..insns.len() {
@@ -537,19 +629,22 @@ pub(super) fn prepare(insns: &mut [Insn], stage: Stage) -> Result<Option<u32>, S
 
 pub(super) fn emit(em: &mut Emitter, ins: &Insn) -> Result<bool, String> {
     let m = ins.mnemonic.as_str();
-    if m != TOTAL && m != PREFIX { return Ok(false); }
+    let active = m.strip_prefix(WAVE_ACTIVE);
+    if m != TOTAL && m != PREFIX && active.is_none() { return Ok(false); }
     let d = *ins.dst.first().ok_or("missing wave sum destination")?;
     let value = super::r(&ins.src[0])?;
-    // Every host invocation in this region runs the guest's whole-wave mode;
-    // inactive guest lanes contribute the zero selected before the sum.
     let t = em.tmp;
     em.tmp += 1;
-    if m == TOTAL {
-        em.line(&format!("uint t{t} = WaveActiveSum({value});"));
-        em.ws(&d, &format!("t{t}"))?;
-    } else {
+    if m == PREFIX {
         em.line(&format!("uint t{t} = WavePrefixSum({value});"));
         em.wv(&d, &format!("t{t}"))?;
+    } else {
+        // The select before the reduction already put the operation's identity in
+        // every lane the guest had inactive, so the intrinsic reduces exactly the
+        // lanes the console did, whether or not every host lane runs this region.
+        let Some(hlsl) = wave_active_expression(active.unwrap_or("sum"), &value) else { return Ok(false) };
+        em.line(&format!("uint t{t} = {hlsl};"));
+        em.ws(&d, &format!("t{t}"))?;
     }
     Ok(true)
 }

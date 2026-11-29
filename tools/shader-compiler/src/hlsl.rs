@@ -657,6 +657,23 @@ impl HeapView {
     }
 }
 
+/// Whether the program reads or writes the guest's floating-point mode, which
+/// selects rounding and denormal flushing. The emulated arithmetic follows it
+/// (`tb_fp_mode`); a host intrinsic always keeps the host's own mode.
+///
+/// `s_round_mode` and `s_denorm_mode` set parts of it directly. `s_getreg_b32`,
+/// `s_setreg_b32` and `s_setreg_imm32_b32` name their hardware register in the
+/// low six bits of their first word, and `HW_REG_MODE` is register 1.
+pub(in crate::hlsl) fn touches_fp_mode(insns: &[Insn]) -> bool {
+    const HW_REG_MODE: u32 = 1;
+    insns.iter().any(|i| {
+        matches!((i.enc, i.op), (Enc::Sopp, 0x24 | 0x25))
+            || (i.enc == Enc::Sopk
+                && matches!(i.op, 0x12 | 0x13 | 0x15) // getreg, setreg, setreg_imm32
+                && i.raw.first().is_some_and(|word| word & 63 == HW_REG_MODE))
+    })
+}
+
 /// The 32-bit RDNA2 image atomics that lower to `Interlocked*` on a uint texel.
 fn heap_image_atomic(mnemonic: &str) -> bool {
     matches!(
@@ -695,6 +712,10 @@ mod election_order_regression;
 #[cfg(test)]
 #[path = "tests/hlsl/reduction_execz_regression.rs"]
 mod reduction_execz_regression;
+
+#[cfg(test)]
+#[path = "tests/hlsl/divergent_reduction.rs"]
+mod divergent_reduction;
 
 #[cfg(test)]
 #[path = "tests/hlsl/host_profiles.rs"]

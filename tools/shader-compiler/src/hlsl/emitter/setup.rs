@@ -8,8 +8,7 @@ impl<'a> Emitter<'a> {
     }
 
     pub(in crate::hlsl) fn new(ex: &'a ShaderExtract, insns: Vec<Insn>) -> Self {
-        let has_mode = insns.iter().any(|i| matches!((i.enc, i.op), (Enc::Sopp, 0x24 | 0x25))
-            || (i.enc == Enc::Sopk && matches!(i.op, 0x12 | 0x13 | 0x15) && i.raw[0] & 63 == 1));
+        let has_mode = touches_fp_mode(&insns);
         // A wave64 VALU mask occupies an even-aligned SGPR pair. An odd
         // VOP3 comparison destination proves one-word masks throughout the
         // guest program, including comparisons that target even registers. So
