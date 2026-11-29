@@ -22,7 +22,7 @@ import struct
 import sys
 import unittest
 
-from tools.check_basic_alu_gpu import FLOATS, HALF, matches
+from tools.check_basic_alu_gpu import FLOATS, HALF, Either, matches
 from tools.native_rdna2 import approx_inputs as inputs
 from tools.native_rdna2.check_approx import (HALF_DESTINATION, OPS, SHOWN, SPECIAL, SPECIAL16, SPECIAL_EXPONENTS,
                                              lanes_of, special_lanes)
@@ -158,9 +158,10 @@ class NativeRdna2ApproxTests(unittest.TestCase):
         self.assertEqual(s("v_rsq_f16", 0x8000), HALF_DESTINATION & 0xffff0000 | 0xfc00)
 
     def test_alu_check_models(self):
-        """What tools/check_basic_alu_gpu.py's models make of the card's words under MODE 0xc0:
-        they accept every one whose source is normal, and reject only where a denormal source
-        or result is read as IEEE-754 would."""
+        """What tools/check_basic_alu_gpu.py's models make of the card's words under MODE 0xc0.
+        Each model takes a denormal source flushed, as MODE says, or kept (`Either`). The
+        flushed side accepts every word the card gives; the kept side rejects only where a
+        denormal source or result is read as IEEE-754 would."""
         groups = inputs.groups()
         shown = {w for g in SHOWN for w in groups[g]}
         words = [w for w in inputs.edges() if w in shown]
@@ -168,7 +169,12 @@ class NativeRdna2ApproxTests(unittest.TestCase):
         for op in APPROX32:
             model = FLOATS[op][1]
             got = [int(w, 16) for w in self.entries[op]["mode_0c0"].split()]
-            rejected[op] = [hex(s) for s, w in zip(words, got) if not matches(w, model(s, 0, 0))]
+            wants = [model(s, 0, 0) for s in words]
+            for s, w, want in zip(words, got, wants):
+                flushed = want.flushed if isinstance(want, Either) else want
+                self.assertTrue(matches(w, flushed), (op, hex(s), hex(w)))
+            rejected[op] = [hex(s) for s, w, want in zip(words, got, wants)
+                            if not matches(w, want.kept if isinstance(want, Either) else want)]
         for op, sources in rejected.items():
             for source in sources:
                 self.assertTrue(0 < int(source, 16) & 0x7fffffff < 0x00800000, (op, source))
