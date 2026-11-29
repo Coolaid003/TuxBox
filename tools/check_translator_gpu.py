@@ -60,6 +60,9 @@ CHECKS = {
     **{f"wave-extrema-{width}": Check("check_wave_extrema", emitter="wave_extrema", dxc=True,
                                       extra=("--width", str(width)))
        for width in (32, 64)},
+    **{f"wave-f16-sum-{width}": Check("check_wave_f16_sum", emitter="wave_f16_sum", dxc=True,
+                                      extra=("--width", str(width)))
+       for width in (32, 64)},
     **{f"wave-guard-{width}-{variant}": Check("check_wave_guard", emitter="wave_guard",
                                               extra=("--width", str(width), "--variant", variant))
        for width in (32, 64) for variant in ("original", "chain", "chain-zero", "result-chain")},
