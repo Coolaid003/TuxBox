@@ -34,3 +34,7 @@ pub use signature::{SigElement, parse_signature, parse_signature_part};
 #[cfg(test)]
 #[path = "tests/lib.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "native-bindings"))]
+#[path = "tests/console_container.rs"]
+mod console_container;
