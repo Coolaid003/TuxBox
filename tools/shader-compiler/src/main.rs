@@ -225,6 +225,7 @@ fn run() -> Result<(), Error> {
     let mut stencil_target = None;
     let mut wave32_host = false;
     let mut stride_table = false;
+    let mut root_override: Option<PathBuf> = None;
     while let Some(argument) = args.next() {
         if argument == "--stride-table" {
             if std::mem::replace(&mut stride_table, true) {
@@ -245,6 +246,12 @@ fn run() -> Result<(), Error> {
                 .ok_or("--stencil-target requires a render target index")?;
             if stencil_target.replace(index).is_some() {
                 return Err("duplicate --stencil-target".into());
+            }
+            continue;
+        }
+        if argument == "--root" {
+            if root_override.replace(PathBuf::from(args.next().ok_or("missing root path")?)).is_some() {
+                return Err("duplicate --root".into());
             }
             continue;
         }
@@ -296,7 +303,11 @@ fn run() -> Result<(), Error> {
         println!("entry={name}");
         return Ok(());
     }
-    let mut shader = extract(&source_bytes)?;
+    let root_bytes = match &root_override {
+        Some(path) => Some(read(path)?),
+        None => None,
+    };
+    let mut shader = tuxbox_xshader::extract_with_root(&source_bytes, root_bytes.as_deref())?;
     // A root ending with the runtime's group base is a split dispatch's variant.
     let group_base = tuxbox_xshader::group_base::take(&mut shader);
     let (hlsl, model) = translate(

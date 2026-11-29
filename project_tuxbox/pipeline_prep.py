@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -184,11 +185,10 @@ def prepare_pipelines(executable, host, plan, cache, progress=None, *, standalon
 def warm_recorded_pipelines(host, directory, progress=None):
     """Create the pipelines a run recorded, so the driver compiles them now.
 
-    The records come from `TUXBOX_RECORD_PSOS`. They hold translated DXIL and the
-    serialized root signature, which is exactly what the provider hands the host,
-    so the replay compiles them against vkd3d-proton with the same pipeline cache
-    a launch uses. Returns the guest's receipt, or None when there is nothing to
-    do on this host.
+    A record keeps the title's bytecode and the root signature the title supplied,
+    so it outlives a translator rebuild; `_current_translations` turns those into
+    the DXIL this translator emits, which is what the pipeline cache is keyed by.
+    Returns the replay guest's receipt, or None when there is nothing to do.
     """
     from .host import configure_pipeline_cache
 
@@ -199,17 +199,60 @@ def warm_recorded_pipelines(host, directory, progress=None):
     prefix = env.get("WINEPREFIX")
     if prefix:
         configure_pipeline_cache(env, Path(prefix))
-    report = Path(directory).parent / "pso-replay.json"
-    # `Host.run` uses its own env, so hand it a copy carrying the cache path.
-    own = copy.copy(host)
-    own.env = env
-    try:
-        result = own.run(replay, ["--report", str(report)], timeout=3600, capture=True)
-    except (OSError, subprocess.SubprocessError) as exc:
-        report_progress(progress, f"Pipeline warming failed: {exc}", 1, 1)
-        return None
-    line = (result.stdout or "").strip().splitlines()[-1:] or [""]
+    with TemporaryDirectory(prefix="pso-records-") as scratch:
+        staged, translated = _current_translations(Path(directory), Path(scratch))
+        if translated:
+            report_progress(progress, f"Pipeline records: {translated} translated with this compiler", 1, 1)
+        env["TUXBOX_PIPELINE_RECIPES"] = str(staged)
+        own = copy.copy(host)
+        own.env = env
+        report = Path(directory).parent / "pso-replay.json"
+        try:
+            result = own.run(replay, ["--report", str(report)], timeout=3600, capture=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            report_progress(progress, f"Pipeline warming failed: {exc}", 1, 1)
+            return None
+    line = ((result.stdout or "").strip().splitlines() or [""])[-1]
     if result.returncode:
-        report_progress(progress, f"Pipeline warming failed: {line[0]}", 1, 1)
+        report_progress(progress, f"Pipeline warming failed: {line}", 1, 1)
         return None
-    return line[0]
+    return line
+
+
+def _current_translations(directory, work):
+    """Copy the records into `work`, replacing each compute shader with this
+    translator's DXIL. A record without the title's bytecode keeps the DXIL it
+    was written with, which is why the copy is only as good as that run."""
+    from .shader_prep import compiler_tools
+
+    xshader, dxc, _ = compiler_tools()
+    staged = work / "records"
+    staged.mkdir(parents=True, exist_ok=True)
+    translated = 0
+    for record in sorted(directory.iterdir()):
+        if not (record / "recipe.txt").is_file():
+            continue
+        target = staged / record.name
+        shutil.copytree(record, target, dirs_exist_ok=True)
+        guest, root = record / "guest.bin", record / "root.bin"
+        if not guest.is_file():
+            continue
+        hlsl, profile = work / "shader.hlsl", work / "profile"
+        command = [str(xshader), str(guest)]
+        if root.is_file():
+            command += ["--root", str(root)]
+        done = subprocess.run([*command, "--hlsl-out", str(hlsl), "--profile-out", str(profile)],
+                              capture_output=True, timeout=300)
+        if done.returncode or not profile.is_file():
+            continue
+        target_profile = profile.read_text().strip()
+        flags = ["-O1"] if target_profile == "cs_6_6" else ["-O3"]
+        output = target / "cs.bin"
+        built = subprocess.run(
+            [str(dxc), "-T", target_profile, "-E", "main", *flags,
+             "-disable-lifetime-markers", "-fnew-inlining-behavior", str(hlsl), "-Fo", str(output)],
+            capture_output=True, timeout=600,
+        )
+        if built.returncode == 0 and output.is_file():
+            translated += 1
+    return staged, translated
