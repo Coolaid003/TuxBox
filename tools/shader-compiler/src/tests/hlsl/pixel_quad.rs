@@ -89,33 +89,67 @@ fn straight_prefix_accepts_nop_setup_and_forward_masked_tail() {
     assert!(translated.hlsl.contains("QuadReadAcrossY(v6)"));
 }
 
-/// Prefix analysis rejects these prefixes, but the per-quad lowering still
-/// reproduces their exchanges without a known wave width.
+/// Prefix analysis rejects these straight-line prefixes, but the per-quad
+/// lowering still reproduces their exchanges without a known wave width.
 #[test]
-fn non_straight_prefix_control_flow_still_lowers_per_quad() {
+fn non_straight_prefix_straight_line_still_lowers_per_quad() {
     let per_quad = |words: &[u32]| {
         let translated = super::super::translate(&pixel(words)).unwrap();
         assert_eq!(translated.required_wave_size, None);
         assert!(translated.hlsl.contains("QuadReadAcrossDiagonal("), "{}", translated.hlsl);
     };
-    for replacement in [
-        0xbf840002, // SCC branch guarding part of the prefix.
-        0xbf810000, // Early end before either exchange.
-        0x87fe087e, // Mask EXEC with saved coverage before either exchange.
-    ] {
-        let mut words = axis_words();
-        words[2] = replacement;
-        assert_eq!(straight_prefix(&lowered(&words)), None);
-        per_quad(&words);
-    }
+    // An unconditional end before either exchange leaves them unreachable.
+    let mut words = axis_words();
+    words[2] = 0xbf810000;
+    assert_eq!(straight_prefix(&lowered(&words)), None);
+    per_quad(&words);
     let mut words = axis_words();
     words[9] = 0xff0c0004; // Broadcast is outside the admitted axis permutations.
     assert_eq!(straight_prefix(&lowered(&words)), None);
     per_quad(&words);
-    let mut words = axis_words();
-    words.insert(17, 0xbf82fff0); // Backedge into the prefix at byte offset 8.
-    assert_eq!(straight_prefix(&lowered(&words)), None);
-    per_quad(&words);
+}
+
+/// A quad exchange behind a conditional branch is refused with the guard named,
+/// because a host wave operation cannot be shown to see the whole quad there.
+#[test]
+fn guarded_quad_exchange_is_refused() {
+    let guarded = |words: &[u32]| {
+        assert_eq!(straight_prefix(&lowered(words)), None);
+        let error =
+            super::super::translate(&pixel(words)).err().unwrap_or_else(|| panic!("guarded exchange must be refused"));
+        // The GPU control's `straight-pixel-quads` check matches this wording.
+        assert!(error.contains("wave operation requires complete 32-lane compute waves"), "{error}");
+        error
+    };
+    // s_cbranch_scc0 +2: skips the two position conversions before the swaps.
+    let mut branch = axis_words();
+    branch[2] = 0xbf840002;
+    branch[9] = 0xff0c1b04; // Diagonal, so the straight prefix does not apply.
+    let error = guarded(&branch);
+    assert!(error.contains("quad exchange behind a conditional branch s_cbranch_scc0 at 0x8 to 0x14"), "{error}");
+
+    // The same branch with the axis swaps the straight prefix would admit is
+    // still only reachable by the lanes that take the branch.
+    let mut axis = axis_words();
+    axis[2] = 0xbf840002;
+    assert_eq!(straight_prefix(&lowered(&axis)), None);
+    let error = guarded(&axis);
+    assert!(error.contains("conditional branch s_cbranch_scc0 at 0x8"), "{error}");
+
+    // A backedge after the last swap re-enters the exchange region.
+    let mut back = axis_words();
+    back[9] = 0xff0c1b04;
+    back.insert(17, 0xbf82fff0);
+    let error = guarded(&back);
+    assert!(error.contains("quad exchange behind an unconditional branch s_branch at 0x44 to 0x8"), "{error}");
+
+    // EXEC narrowed by a save pattern before the exchange leaves part of the quad
+    // masked at the site.
+    let mut narrowed = axis_words();
+    narrowed[9] = 0xff0c1b04;
+    narrowed[2] = 0x87fe087e;
+    let error = guarded(&narrowed);
+    assert!(error.contains("quad exchange behind s_and_b64 at 0x8 narrowing EXEC"), "{error}");
 }
 
 /// FI, bank and row masks, and selectors determine axis-prefix eligibility.
