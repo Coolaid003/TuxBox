@@ -2282,7 +2282,9 @@ void texture_publication(ID3D12Device* device) {
 // started (`TuxBoxPlacementOwnership`).
 struct Ownership {
     enum { owned, owned_bytes, eager, eager_bytes, faulted, acquired, settled, published_bytes, published_ns,
-           refused, shared, struck, held, kept, raced, timed_out, count };
+           refused, shared, struck, held, kept, raced, timed_out,
+           refused_unmapped, refused_section, refused_held, refused_foreign, refused_bytes,
+           refused_own, refused_no_view, refused_imported, count };
     bool enabled{};
     UINT64 value[count]{};
     static Ownership now() {
@@ -2359,6 +2361,8 @@ struct PlacedTexture {
     std::vector<ComPtr<ID3D12Resource>> uploads;
     D3D12_TEXTURE_COPY_LOCATION image{};
     DXGI_FORMAT format;
+    // Something else keeps words of its own among the four pages.
+    bool shared{};
     static UINT marker(size_t word) { return 0x80000000u | static_cast<UINT>(word); }
 
     // Over four pages at `base`. With `fresh` the title's words are written
@@ -2469,7 +2473,7 @@ struct PlacedTexture {
         for (UINT y = 0; y < height; ++y)
             for (UINT x = 0; x < width; ++x) seen[size_t(y) * width + x] = words_at[home[size_t(y) * width + x]];
         compare(seen, expected, what, "title memory holds");
-        for (size_t word = 0; word < words; ++word)
+        for (size_t word = 0; word < words && !shared; ++word)
             if (!texel[word] && words_at[word] != marker(word)) {
                 char message[200];
                 std::snprintf(message, sizeof(message), "%s: title memory at word %zu, which holds no texel, changed to %#x",
@@ -2648,6 +2652,141 @@ void gpu_owned_held(ID3D12Device* device) {
         // Left on the GPU again for the next round.
         placed.write(device, direct, number);
     }
+}
+
+// Two textures on one 64 KiB page, with no byte in common. Both stay on the GPU
+// at once, the title's first look brings both up to date, and one the title
+// wrote is uploaded around the pages of the other, which stay closed.
+void gpu_owned_beside(ID3D12Device* device) {
+    constexpr size_t next = PlacedTexture::pitch * PlacedTexture::height;
+    static_assert(next % 4096 == 0 && next < TitlePages::page);
+    TitlePages pages(5);
+    Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    PlacedTexture first(device, pages.base, DXGI_FORMAT_R32_UINT);
+    PlacedTexture second(device, pages.base + next, DXGI_FORMAT_R32_UINT);
+    first.shared = second.shared = true;
+    const auto pass = [](UINT number) { return [number](UINT x, UINT y) { return gpu_word(number, x, y); }; };
+    const auto before = Ownership::now();
+    first.write(device, direct, 1);
+    second.write(device, direct, 2);
+    first.expect_image(device, direct, pass(1), "the first of two textures on a page");
+    second.expect_image(device, direct, pass(2), "the second of two textures on a page");
+    auto after = Ownership::now();
+    if (after.enabled) {
+        expect_count(after.since(before, Ownership::owned), 2, "textures on one page left on the GPU");
+        expect_count(after.since(before, Ownership::eager_bytes), 0, "bytes of them read back after their batches");
+        expect_count(after.published(before), 0, "of them brought up to date with nothing looking");
+        if (!pages.closed()) throw std::runtime_error("the page two owned textures share is open to the CPU");
+    }
+    constexpr UINT mine = 0x33333333u;
+    second.at(9, 4) = mine;
+    const auto one = [](UINT x, UINT y) { return x == 9 && y == 4 ? mine : gpu_word(2, x, y); };
+    if (after.enabled) expect_count(Ownership::now().published(after), 2, "textures brought up to date by a store to their page");
+    first.expect_memory(pass(1), "the first texture after a store to the second");
+    second.expect_memory(one, "the second texture after a store to it");
+    // The store is still to be uploaded when the first texture closes the page.
+    first.write(device, direct, 3);
+    after = Ownership::now();
+    second.expect_image(device, direct, one, "the title's store to a texture beside an owned one");
+    if (after.enabled) {
+        expect_count(Ownership::now().published(after), 0, "textures brought up to date by the upload of one beside them");
+        if (!pages.closed()) throw std::runtime_error("the upload of a texture opened the pages of one beside it");
+    }
+    // Its own batches, too, leave it and its neighbour as they are.
+    second.write(device, direct, 4);
+    first.expect_memory(pass(3), "the first texture in the end");
+    second.expect_memory(pass(4), "the second texture in the end");
+}
+
+// A buffer imported from a texture's 64 KiB page, beside its bytes. Where the
+// host's imports outlive the closing of their pages the texture stays on the
+// GPU and the buffer is read all the same; elsewhere the texture is copied
+// back. A buffer over the texture's own bytes always has it copied back, since
+// the GPU reads the memory with no CPU access.
+void gpu_owned_import(ID3D12Device* device) {
+    constexpr size_t bytes = PlacedTexture::pitch * PlacedTexture::height;
+    TitlePages pages(5);
+    Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    PlacedTexture placed(device, pages.base, DXGI_FORMAT_R32_UINT);
+    placed.shared = true;
+    const auto place = [&](size_t offset, UINT64 width) {
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        desc.Width = width;
+        desc.Height = 1;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels = 1;
+        desc.SampleDesc.Count = 1;
+        desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        ComPtr<ID3D12Resource> result;
+        check(method<Place>(device, device_place)(device, reinterpret_cast<UINT64>(pages.base + offset), &desc,
+                                                  D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&result)),
+              "place a buffer beside a texture");
+        return result;
+    };
+    const auto read = [&](ID3D12Resource* source, UINT64 width) {
+        auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, width, D3D12_RESOURCE_STATE_COPY_DEST);
+        direct.list->CopyBufferRegion(readback.Get(), 0, source, 0, width);
+        direct.submit();
+        direct.finish("reading a buffer of the title's");
+        direct.reopen();
+        std::vector<UINT> words(width / 4);
+        D3D12_RANGE range{0, SIZE_T(width)}, empty{};
+        void* mapped{};
+        check(readback->Map(0, &range, &mapped), "map buffer readback");
+        std::memcpy(words.data(), mapped, width);
+        readback->Unmap(0, &empty);
+        return words;
+    };
+    const auto pass = [](UINT number) { return [number](UINT x, UINT y) { return gpu_word(number, x, y); }; };
+    constexpr UINT64 width = 4096;
+    auto beside = place(bytes, width);
+    const auto expected = [&] {
+        for (UINT word = 0; word < width / 4; ++word) placed.guest()[bytes / 4 + word] = 0x70000000u | word;
+        const auto words = read(beside.Get(), width);
+        for (UINT word = 0; word < width / 4; ++word)
+            if (words[word] != (0x70000000u | word)) throw std::runtime_error("a buffer beside a texture did not read its own words");
+    };
+    expected();
+    const auto before = Ownership::now();
+    placed.write(device, direct, 1);
+    const auto after = Ownership::now();
+    if (after.enabled) {
+        if (after.since(before, Ownership::owned) == 1) {
+            if (!pages.closed()) throw std::runtime_error("the page of an owned texture and a buffer is open to the CPU");
+        } else {
+            expect_count(after.since(before, Ownership::refused_held), 1, "textures over a page this host imports");
+        }
+    }
+    // The GPU reads the buffer with its page closed, and without opening it.
+    const auto words = read(beside.Get(), width);
+    for (UINT word = 0; word < width / 4; ++word)
+        if (words[word] != (0x70000000u | word)) throw std::runtime_error("a buffer beside an owned texture did not read its own words");
+    if (after.enabled && after.since(before, Ownership::owned) == 1) {
+        expect_count(Ownership::now().published(after), 0, "textures brought up to date by the GPU reading a buffer");
+        if (!pages.closed()) throw std::runtime_error("the GPU reading a buffer opened its page");
+    }
+    placed.expect_image(device, direct, pass(1), "a texture beside a buffer");
+    placed.expect_memory(pass(1), "a texture beside a buffer");
+    // A buffer over the texture's bytes. The new import brings an owned texture
+    // up to date, and every later write is copied back for it.
+    placed.write(device, direct, 2);
+    auto over = place(0, bytes);
+    const auto texels = [&](UINT number) {
+        const auto seen = read(over.Get(), bytes);
+        for (UINT y = 0; y < PlacedTexture::height; ++y)
+            for (UINT x = 0; x < PlacedTexture::width; ++x)
+                if (seen[placed.home[size_t(y) * PlacedTexture::width + x]] != gpu_word(number, x, y))
+                    throw std::runtime_error("a buffer over a texture the GPU wrote did not read its texels");
+    };
+    texels(2);
+    const auto covered = Ownership::now();
+    placed.write(device, direct, 3);
+    if (covered.enabled) {
+        expect_count(Ownership::now().since(covered, Ownership::owned), 0, "textures left on the GPU under a buffer over their bytes");
+    }
+    texels(3);
+    placed.expect_memory(pass(3), "a texture under a buffer");
 }
 
 // CopyMemoryToMemoryX reads a guest texture back into title memory, as linear
@@ -4963,6 +5102,8 @@ constexpr Scenario scenarios[] = {
     {L"gpu-owned-write", gpu_owned_write},
     {L"gpu-owned-alias", gpu_owned_alias},
     {L"gpu-owned-held", gpu_owned_held},
+    {L"gpu-owned-beside", gpu_owned_beside},
+    {L"gpu-owned-import", gpu_owned_import},
     {L"ray-tracing-builder", ray_tracing_builder},
     {L"ray-tracing-guest-memory", ray_tracing_guest_memory},
     {L"ray-tracing-index-range", ray_tracing_index_range},
@@ -5048,7 +5189,7 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"mesh-signature", L"mesh-signature-none",
                                              L"dispatch-wait", L"texture-readback", L"texture-publication",
                                              L"gpu-owned-idle", L"gpu-owned-read", L"gpu-owned-write", L"gpu-owned-alias",
-                                             L"gpu-owned-held",
+                                             L"gpu-owned-held", L"gpu-owned-beside", L"gpu-owned-import",
                                              L"ray-tracing-builder", L"ray-tracing-guest-memory", L"ray-tracing-index-range", L"ray-tracing-rehydrate",
                                              L"thread-dimensions", L"descriptor-reclaim", L"unwritten-descriptors",
                                              L"xbox-shader", L"wave64-shader", L"mixed-lane",

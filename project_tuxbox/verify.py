@@ -35,6 +35,7 @@ LANES_SCENARIOS = ("labels", "cross-queue", "cross-queue-late", "compute-frame",
                    "indirect-dispatch", "gpu-indirect-dispatch", "gpu-indirect-order", "mesh-signature",
                    "dispatch-wait", "direct-copy-wait", "texture-readback", "texture-publication",
                    "gpu-owned-idle", "gpu-owned-read", "gpu-owned-write", "gpu-owned-alias", "gpu-owned-held",
+                   "gpu-owned-beside", "gpu-owned-import",
                    "ray-tracing-builder", "ray-tracing-guest-memory", "ray-tracing-index-range", "ray-tracing-rehydrate",
                    "thread-dimensions",
                    "descriptor-reclaim", "unwritten-descriptors")
@@ -405,6 +406,14 @@ def private_x_server(directory, geometry="2560x1440", timeout=10, adapter=None):
             return
     with _xwayland(xwayland, display, auth, geometry, timeout, ("-glamor", "off")) as server:
         yield server and (server[0], str(auth), {"MESA_VK_WSI_DEBUG": "sw"})
+
+
+def restore_owned(env, saved):
+    """Put TUXBOX_GPU_OWNED back as it was when the suite began."""
+    if saved is None:
+        env.pop("TUXBOX_GPU_OWNED", None)
+    else:
+        env["TUXBOX_GPU_OWNED"] = saved
 
 
 def splash_skip_reason(display_environment):
@@ -1313,7 +1322,13 @@ def verify(host, output, adapter, selected=None, samples=1):
             # shader-visible heaps (the provider otherwise caps at the GPU's maximum).
             saved_limit = host.env.get("TUXBOX_DESCRIPTOR_HEAP_LIMIT")
             host.env["TUXBOX_DESCRIPTOR_HEAP_LIMIT"] = "1000000"
+            saved_owned = host.env.get("TUXBOX_GPU_OWNED")
             for scenario in LANES_SCENARIOS:
+                # Textures are left on the GPU only when asked for.
+                if scenario.startswith("gpu-owned-"):
+                    host.env["TUXBOX_GPU_OWNED"] = "1"
+                else:
+                    restore_owned(host.env, saved_owned)
                 check(f"lanes-selftest-{scenario}", "lanes/lanes.exe",
                       ["--selftest", scenario, *gpu_args, "--report"],
                       rf"lanes-selftest PASS pci={pci} scenario={scenario} passed=1",
@@ -1321,6 +1336,7 @@ def verify(host, output, adapter, selected=None, samples=1):
                                  "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
                       config="lanes/MicrosoftGame.config", device_factory="xbox",
                       dependencies=("lanes/XboxBvhBuilder.dll",) if scenario.startswith("ray-tracing-") else ())
+            restore_owned(host.env, saved_owned)
             saved_profile = host.env.get("TUXBOX_HOST_PROFILE")
             # A driver can refuse one CPU view heap as large as the guest heap, and
             # none reports the size it takes. Refuse what an Intel UHD refuses, so
@@ -1506,6 +1522,8 @@ GATE_LABELS = {
     "lanes-selftest-gpu-owned-read": "A CPU read of a texture the GPU wrote returning the GPU's texels, brought up to date once",
     "lanes-selftest-gpu-owned-write": "A CPU write to a texture the GPU wrote reaching the next batch beside the GPU's texels",
     "lanes-selftest-gpu-owned-alias": "A second description and a second CPU view of memory the GPU wrote reading the GPU's texels",
+    "lanes-selftest-gpu-owned-beside": "Two textures on one page left on the GPU, and a CPU write to one uploaded around the other",
+    "lanes-selftest-gpu-owned-import": "A buffer imported from an owned texture's page reading its own words, and one over the texture reading its texels",
     "lanes-selftest-gpu-owned-held": "A CPU read while a texture write waits for a label seeing the earlier texels, and the write's texels after it ran",
     "lanes-benchmark": "Lanes frame, submission, fence handover, copy and pipeline timings",
     "lanes-selftest-ray-tracing-builder": "Single, copied and batched builds through XboxBvhBuilder",
