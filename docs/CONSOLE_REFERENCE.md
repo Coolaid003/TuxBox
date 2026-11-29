@@ -27,6 +27,11 @@ python -m unittest tests.test_native_rdna2_float tests.test_native_rdna2_vulkan
 python -m tests.test_native_rdna2_vulkan --table            # the rule table below
 python tools/native_rdna2/check_float_forms.py --work build/native-rdna2-float-forms --output build/native-rdna2-float-forms.json
 python -m unittest tests.test_native_rdna2_float_forms
+python tools/native_rdna2/check_approx.py --work build/native-rdna2-approx --output build/native-rdna2-approx.json
+python -m unittest tests.test_native_rdna2_approx
+python -m tests.test_native_rdna2_approx --exhaustive       # every f16 table under every MODE value; about a minute
+python tools/native_rdna2/vulkan_approx.py verify           # or: record --replace
+python -m unittest tests.test_native_rdna2_vulkan_approx
 ```
 
 The ROCm route needs ROCm under `/opt/rocm`. On an RDNA 2 card other than gfx1030 it sets `HSA_OVERRIDE_GFX_VERSION=10.3.0` for its runs and records that ([README](../tools/native_rdna2/README.md)). The Vulkan route needs `glslc`, `spirv-dis`, `spirv-as`, a C compiler, the Vulkan headers and RADV. It records only on a card whose PCI device ID is in Navi 21 to 24 or one of five RDNA 2 APUs, unless `--not-rdna2` marks the receipt otherwise. It reports a missing tool or card as `SKIP`.
@@ -194,6 +199,100 @@ The `KNOWN` entry the check once had for one host, `v_mul_legacy_f32 ... div:2` 
 ### Title evidence on bits 8 and 9
 
 Nothing in the repository settles it. [`INSTRUCTIONS.md`](INSTRUCTIONS.md) counts `s_setreg_imm32_b32` in 28,190 of the 44,938 recorded shaders. No recorded shader uses `s_setreg_b32` or `s_getreg_b32`. The repository doesn't record which fields those writes set. The one write it names is in the ray tracing translation ([`continuation.rs`](../tools/shader-compiler/src/ray/continuation.rs), line 58): `hwreg(MODE, 2, 2)` set to 0, the f16 and f64 rounding field, not bits 8 or 9. The general translator already applies any MODE write to `tb_fp_mode` (mask `0x3ff`), so a shader that set bit 8 or 9 would be honored for the f16 paths but not for the f32 `saturate()` and `tb_omod` above. A survey of the fields that `s_setreg_imm32_b32` writes in the recorded shaders would show whether any of them touches bit 8 or 9. It wouldn't show the starting value.
+
+## The approximate instructions
+
+The ISA document gives `v_rcp_f32`, `v_rsq_f32`, `v_sqrt_f32`, `v_log_f32`, `v_exp_f32`, `v_sin_f32`, `v_cos_f32` and their f16 forms only a precision bound, so the card is the only source for their exact bits. [`approx.hip`](../tools/native_rdna2/approx.hip) and [`check_approx.py`](../tools/native_rdna2/check_approx.py) run them, `v_rcp_iflag_f32` and `v_ldexp_f32` the same way as the float family, under all 1,024 MODE values. [Receipt](../evidence/native-rdna2-approx.json) · [Test, no GPU](../tests/test_native_rdna2_approx.py)
+
+The recorded shaders use every one of these f32 forms: `v_rcp_f32` in 31,124 of them, `v_rsq_f32` 29,630, `v_sqrt_f32` 26,727, `v_cos_f32` 22,517, `v_sin_f32` 21,688, `v_exp_f32` 16,953, `v_log_f32` 16,592 and `v_rcp_iflag_f32` 16,547 ([inventory](INSTRUCTIONS.md)). The f16 forms are rare: `v_rsq_f16` 202, `v_rcp_f16` 90, `v_exp_f16` 12, `v_sqrt_f16` 8, `v_sin_f16` and `v_cos_f16` 2 each. `v_log_f16` and `v_ldexp_f32` appear in none, and the translator has no `v_log_f16`. The gfx1030 assembler refuses `v_rcp_legacy_f32`, `v_rsq_legacy_f32`, `v_log_legacy_f32`, `v_exp_legacy_f32`, `v_rcp_clamp_f32` and `v_rsq_clamp_f32`. `v_frexp_mant_f32` and `v_frexp_exp_i32_f32` are already in the [f64 receipt](../evidence/native-rdna2-f64-modes.json), and the f16 frexp and ldexp forms in the [half receipt](../evidence/native-rdna2-half.json), so they were not run again.
+
+Inputs ([`approx_inputs.py`](../tools/native_rdna2/approx_inputs.py)): 9,280 fixed f32 words (the float family's edges, more NaN payloads and denormals, every power of two from 2^-149 to 2^127 with its neighbors, the negatives of a quarter of them, 1 ± 32 units, exact squares and their neighbors, every integer and half-integer from -160 to 130 with neighbors and the exp thresholds, every sixteenth of a turn from -8 to 8 turns with neighbors, angles up to and beyond 2^24 and FLT_MAX of both signs, and 4,096 seeded random words). `v_ldexp_f32` gets 20 sources against every exponent from -300 to 300 and the integer extremes. The f16 forms get all 65,536 halves. Dense sweeps take every float of a range: [1, 2) for rcp, `rcp_iflag` and log (8,388,608 each), [1, 4) for rsq and sqrt, [0.5, 1) and [-1, -0.5) for exp, and [1/8, 1/2) turns for sin and cos (16,777,216 each). They run under every combination of the MODE bits that matter.
+
+**A second witness through RADV.** [`vulkan_approx.py`](../tools/native_rdna2/vulkan_approx.py) runs the same inputs on the same card through GLSL compute shaders (RADV, Mesa 26.3.1), under the five SPIR-V float modes, and keeps what the driver emitted for each. Where the shader runs the instruction alone (`v_rcp_f32`, `v_rsq_f32`, `v_sqrt_f32`, `v_log_f32`, `v_exp_f32`, `v_ldexp_f32` and the f16 forms of the first five) every word is the ROCm route's under the MODE value the float mode gives (`0xc0`, `0xf0` or `0x00`), by hash: the fixed inputs, all 65,536 halves and the 67,108,864 lanes of the five dense sweeps. The driver multiplies an angle by 1/(2π) (`0x3e22f983`, `0x3118` in f16) before a sine or cosine, so those shaders are a `v_mul` and the instruction: the test feeds the model the rounded product, which reproduces every f16 word and holds every f32 word to the bound. Under `DenormPreserve` the driver multiplies a denormal source of `v_rcp_f32`, `v_rsq_f32`, `v_sqrt_f32` and `v_log_f32` by 2^24 and multiplies the result by a constant to undo it; those three-instruction sequences change results for denormal sources alone. For `log2` the constant is −24, so the driver's logarithm of a denormal is not one: 2^-149 gives 3000, not −149. No GLSL reaches `v_rcp_iflag_f32`. [Receipt](../evidence/native-rdna2-vulkan-approx.json) · [Test, no GPU](../tests/test_native_rdna2_vulkan_approx.py)
+
+### MODE bits
+
+| Instructions | Bits | Meaning |
+| --- | --- | --- |
+| `v_rcp_f32`, `v_rcp_iflag_f32`, `v_rsq_f32`, `v_sqrt_f32`, `v_log_f32`, `v_exp_f32`, `v_cos_f32` | `0x200` | IEEE only. Rounding and the f32 denormal controls change nothing: denormal sources read as zeros of their sign and results below the smallest normal become zeros of their sign, whatever MODE says |
+| `v_sin_f32` | `0x230` | IEEE, and the f32 denormal controls: it keeps a denormal source or result when MODE says so |
+| `v_ldexp_f32` | `0x233` | as `v_mul_f32` |
+| `v_rcp_f16`, `v_sin_f16` | `0x2c0` | IEEE, f16 denormal sources and results kept |
+| `v_rsq_f16`, `v_sqrt_f16`, `v_log_f16` | `0x240` | IEEE, f16 denormal sources kept; no result of theirs is denormal |
+| `v_exp_f16` | `0x280` | IEEE, f16 denormal results kept; a denormal source gives 1.0 either way |
+| `v_cos_f16` | `0x200` | IEEE only |
+
+IEEE does what it does for the float family: with it clear a NaN source, signaling or not, comes back as it is; with it set it is quieted. No instruction here reads the rounding field. The f16 forms keep the high half of the destination.
+
+### Exact or not
+
+**The f16 forms are correctly rounded.** `v_rcp_f16`, `v_rsq_f16`, `v_sqrt_f16`, `v_log_f16` and `v_exp_f16` give the correctly rounded f16 (nearest even) for every one of the 65,536 halves. `v_sin_f16` and `v_cos_f16` give the f16 nearest the card's own `v_sin_f32` and `v_cos_f32` of the same angle, which is correctly rounded except for 14 and 4 halves whose exact value lies within 2^-12 of a unit of a midpoint ([`SINE_F16_MISSES`](../tools/native_rdna2/rdna2_float.py)). The model reproduces every recorded f16 word under every combination of the MODE bits that matter.
+
+**`v_ldexp_f32` is exact**: the source times 2^S1, rounded and flushed as MODE says, like a product.
+
+**The f32 forms are not correctly rounded, and match no simple model.** Each result depends only on the significand of the source (and the parity of its exponent for rsq and sqrt), so the dense sweeps of one or two binades fix every normal source whose result is normal. Over the sweeps:
+
+| Instruction | Lanes | Correctly rounded | One unit below | One unit above | Error range (ulp of the exact value) | Mean \|error\| |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| `v_rcp_f32` ([1, 2)) | 8,388,608 | 7,490,933 (89.3%) | 761,701 | 135,974 | −0.833 to +0.882 | 0.267 |
+| `v_rsq_f32` ([1, 4)) | 16,777,216 | 14,925,661 (89.0%) | 1,641,595 | 209,960 | −0.864 to +0.821 | 0.268 |
+| `v_sqrt_f32` ([1, 4)) | 16,777,216 | 14,241,764 (84.9%) | 2,534,470 | 982 | −0.924 to +0.550 | 0.280 |
+| `v_log_f32` ([1, 2)) | 8,388,608 | 6,435,138 (76.7%) | 1,823,302 | 130,168 | −0.998 to +0.971 | 0.328 |
+| `v_exp_f32` (±[0.5, 1)) | 16,777,216 | 16,045,857 (95.6%) | 577,997 | 153,362 | −0.783 to +0.739 | 0.254 |
+
+"Below" and "above" are in magnitude. Every one of these results, and every result on the fixed inputs, is one of the two floats either side of the exact value: the five are faithfully rounded, never more than one unit from the correctly rounded word. The errors are two-sided, but `v_sqrt_f32` is almost always low. `v_rcp_iflag_f32` gave the words of `v_rcp_f32` for every input, sweeps included.
+
+`v_sin_f32` and `v_cos_f32` are within 2^-22.9 of the exact value over their sweeps and the fixed inputs, an absolute bound: in units of the result they are off by up to 9.8 near a zero crossing, and 48% and 36% of the sweep are correctly rounded. For a tiny angle `v_sin_f32` gives the angle times `0x40c90fd5` (6.2831826), six units below 2π rounded to f32.
+
+Tests that found no model: rsq is not `v_rcp_f32` of `v_sqrt_f32` (68% agree), nor sqrt `v_rcp_f32` of rsq (66%) or the source times rsq (70%). A quadratic fitted to each of the 128 pieces of [1, 2) leaves `v_rcp_f32` up to 0.93 units off, where the exact reciprocal fits within 0.38, so whatever table and polynomial the card uses truncates along the way. [`rdna2_float.approx()`](../tools/native_rdna2/rdna2_float.py) therefore gives the card's word only where it is fixed, and `within()` holds the rest to the bound above. Both hold for every recorded word. The receipt keeps a hash of each sweep under each combination of the MODE bits, and the words of 1,920 of the fixed inputs (edges, powers of two, values around 1, turns and large angles) under MODE `0xc0`.
+
+### Special cases
+
+Under every MODE value (denormal sources of the f32 forms other than `v_sin_f32` read as zeros of their sign first):
+
+| Source | rcp | rsq | sqrt | log | exp | sin | cos |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| +0 | +∞ | +∞ | +0 | −∞ | 1 | +0 | 1 |
+| −0 | −∞ | −∞ | −0 | −∞ | 1 | −0 | 1 |
+| +∞ | +0 | +0 | +∞ | +∞ | +∞ | `0xffc00000` | `0xffc00000` |
+| −∞ | −0 | `0xffc00000` | `0xffc00000` | `0xffc00000` | +0 | `0xffc00000` | `0xffc00000` |
+| negative | | `0xffc00000` | `0xffc00000` | `0xffc00000` | | | |
+
+- A result below 2^-126 is a zero of its sign: rcp(FLT_MAX) is +0, exp(−127) is +0 while exp(−126) is 2^-126, sqrt and rsq of a denormal are 0 and ∞, and log of one is −∞.
+- Exact results come out exact: rcp, rsq and sqrt of powers of two (rsq and sqrt of even powers), log of powers of two, exp of integers from −126 to 127; exp of 128 or more is +∞.
+- `v_rcp_iflag_f32` is `v_rcp_f32`, bit for bit, on every input recorded. The difference the ISA describes, which exception flags it raises, isn't visible in the result.
+
+**Angles are in turns.** sin(1/4) is 1 and cos(1/2) is −1. The fraction of the angle is taken exactly at every magnitude: no 256-turn limit shows on this card, every integer angle recorded, up to FLT_MAX, gives sin +0 and cos 1, and sin(1,000,000.25) is 1. `v_sin_f32` is odd and `v_cos_f32` even bit for bit, and cos(t) is sin(t + 1/4) wherever that sum is exact. A zero result is +0 whatever the sign of the angle (sin(−1) and sin(−1/2) are +0) unless the source is −0 or a flushed negative denormal. sin(1/8) is `0x3f3504f4` and sin(3/8) `0x3f3504f3`: the card does not mirror the quarter turn.
+
+### What the translator does
+
+What it emits ([`vector.rs`](../tools/shader-compiler/src/hlsl/emitter/vector.rs), lines 599 to 611; f16 at lines 242 to 277) and where an exact IEEE-754 host computing that HLSL must differ from the card, with f32 operations correctly rounded:
+
+| Instruction | Emitted | Inputs where the result must differ |
+| --- | --- | --- |
+| `v_rcp_f32`, `v_rcp_iflag_f32` | `1.0 / x` | Wherever the card is not correctly rounded (10.7% of [1, 2)), by one unit: rcp(3) is `0x3eaaaaaa` on the card, `0x3eaaaaab` correctly rounded. A host that keeps denormals also gives rcp(`0x007fffff`) = `0x7e800001`, where the card gives +∞, and rcp(FLT_MAX) = `0x00200000`, where it gives +0 |
+| `v_rsq_f32` | `rsqrt(x)` | Where the card is not correctly rounded, by one unit. With denormals kept: rsq(`0x00000001`) is 2^74.5, `0x64b504f3`, on the host and +∞ on the card; rsq of a negative denormal is NaN on the host and −∞ on the card |
+| `v_sqrt_f32` | `sqrt(x)` | 15.1% of [1, 4), by one unit. With denormals kept: sqrt(`0x00000001`) is `0x1a3504f3` on the host and +0 on the card; sqrt(`0x807fffff`) is NaN on the host and −0 on the card |
+| `v_log_f32` | `tb_log2(x)` ([`helper_code.rs`](../tools/shader-compiler/src/hlsl/text/helper_code.rs), line 34) | Its series between 0.75 and 1.5 is computed in f32: log2(`0x3f7fffff`) is `0xb3b8aa3b`, the card `0xb3b8aa3c`; log2(`0x3f400001`) is `0xbed47fc6`, the card `0xbed47fc8`. With denormals kept, log2 of a denormal is finite on the host and −∞ on the card |
+| `v_exp_f32` | `exp2(x)` | Where the card is not correctly rounded; with denormals kept, exp(−127) is 2^-127 on the host and +0 on the card |
+| `v_sin_f32`, `v_cos_f32` | `sin((x - round(x)) * 6.28318530718)` | sin(−0) is +0, the card −0. sin(1/2) is `0xb3bbbd2e` (−8.7 × 10^-8) and sin(−1/2) `0x33bbbd2e`, cos(1/4) and cos(3/4) `0xb33bbd2e`; the card gives +0 for all four. For a tiny angle the host's slope is 2π rounded, `0x40c90fdb`, six units above the card's: sin(2^-20) is `0x36c90fdb`, the card `0x36c90fd5`. sin(1/8) is `0x3f3504f3`, the card `0x3f3504f4` |
+| `v_exp_f16` | `exp2(a)` in f32, then rounded to f16 | Rounding twice: exp(`0x11c5`) gives the f32 `0x3f801000`, a tie that rounds to `0x3c00`; the card gives `0x3c01` |
+| `v_rcp_f16`, `v_sqrt_f16`, `v_rsq_f16` | `1.0 / a`, `sqrt(a)`, `rsqrt(a)` in f32, rounded to f16 | None, if the host's f32 result is correctly rounded: rounding it again to f16 gives the card's word for every half |
+| `v_sin_f16`, `v_cos_f16` | `tb_trig_f16` (line 103), the host's `sin` rounded to f16 | Where the card misses: sin(`0x10d4`) is `0x1b95` correctly rounded and `0x1b96` on the card, and the other 17 of `SINE_F16_MISSES` |
+
+Real hosts add their own error: `rsqrt`, `exp2`, `log2`, `sin` and `cos` are approximations in D3D, and a division may be one too. The table is a lower bound of the difference. Whether the host keeps f32 denormals is its own choice; MODE `0xc0` flushes them, and the card's approximate instructions flush them under every MODE.
+
+The ray tracing translation ([`alu.rs`](../tools/shader-compiler/src/ray/alu.rs), lines 550 to 559) writes `rcp`, `rsqrt`, `sqrt`, `log2` and `exp2` directly, and sine and cosine as `sin(x * 6.283185307179586f)` without dropping whole turns, so a large angle loses its fraction there: the main translator fixed that in 2a22586 after NVIDIA gave NaN for the sine of FLT_MAX.
+
+### The ALU check's tolerances
+
+[`check_basic_alu_gpu.py`](../tools/check_basic_alu_gpu.py) allows each approximate f32 instruction an error against the correctly rounded result: 1 unit for rcp, `rcp_iflag`, rsq and sqrt (lines 562, 582 to 605), 4 for log and exp (lines 565 and 566), and an absolute 2^-20 for sine and cosine (`TRIG_ERROR`, line 560). The f16 forms get 1 unit and sine and cosine 2^-9 (lines 756 to 799).
+
+- The 1-unit bounds are as tight as they can be: the card is up to one unit from the correctly rounded word.
+- The 4-unit bounds for log and exp, and the trigonometric bound, are looser than the card needs: it stays within one unit, and within 2^-22.9 for sine and cosine, eight times tighter. The comment at line 563 says the extra room is for the hosts' own functions, not the console.
+- The f16 bounds are looser than needed: the card is correctly rounded but for 18 sine and cosine halves.
+- On the card's words for the receipt's fixed subset under MODE `0xc0`, the models reject only denormal sources: 10 for rcp (the denormals whose reciprocal IEEE-754 gives as finite), and all 81 nonzero denormals of either sign for rsq, sqrt and log, where they compute from the denormal and the card reads a zero. That is the `Float` limit described [above](#the-alu-checks-models). The check's inputs hold no denormal, so it never meets these.
+- The f16 models accept every word the card gives.
 
 ## The starting MODE
 
