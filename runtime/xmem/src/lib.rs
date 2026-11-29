@@ -312,6 +312,7 @@ pub unsafe extern "system" fn working_set_statistics(selector: u32, out: *mut [u
         return 0;
     }
     let snapshot = title_memory::snapshot();
+    title_memory::trace_once(selector, snapshot);
     let mut result = [0u64; 15];
     if selector & 0x1 != 0 {
         // XMEM_WORKING_SET_TITLE fills every title and GPU-optimal field.

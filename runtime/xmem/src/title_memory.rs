@@ -5,7 +5,8 @@
 //! has handed to the title instead of host RAM or the process's whole commit.
 //! Every working-set, history and diagnostic consumer reads this snapshot.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Documented Series X Advanced title memory: 13,312 MiB.
 ///
@@ -45,6 +46,32 @@ pub(super) fn snapshot() -> Snapshot {
         gpu_used: GPU_USED.load(Ordering::Acquire),
         physical_pages: u32::try_from(PHYSICAL_PAGES.load(Ordering::Acquire)).unwrap_or(u32::MAX),
     }
+}
+
+/// Whether `TUXBOX_TRACE_XMEM=1` asks for the one-line budget trace.
+pub(super) fn trace_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("TUXBOX_TRACE_XMEM").as_deref() == Ok("1"))
+}
+
+/// One stable line a script can grep. Kept pure so the test pins the format.
+pub(super) fn trace_line(selector: u32, snapshot: Snapshot) -> String {
+    format!(
+        "xmem: budget selector={selector:#x} limit={} used={} peak={} physical_pages={}",
+        snapshot.limit, snapshot.used, snapshot.peak, snapshot.physical_pages
+    )
+}
+
+/// Print the budget once, the first time a title asks for working-set statistics.
+pub(super) fn trace_once(selector: u32, snapshot: Snapshot) {
+    if !trace_enabled() {
+        return;
+    }
+    static PRINTED: AtomicBool = AtomicBool::new(false);
+    if PRINTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    eprintln!("{}", trace_line(selector, snapshot));
 }
 
 /// Charge bytes the title now owns.
@@ -105,3 +132,7 @@ fn raise_peak(total: u64) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/title_memory_trace.rs"]
+mod tests;
