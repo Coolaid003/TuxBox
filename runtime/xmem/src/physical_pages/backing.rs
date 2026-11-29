@@ -96,7 +96,7 @@ pub(super) struct ArenaSlab {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BackingOrigin {
-    PrivateView,
+    PrivateView(usize),
     PrivateArena(usize),
     SharedSection,
 }
@@ -328,7 +328,11 @@ impl Pool {
                     if pinned_set.insert(*view_va) {
                         pinned_views.push(*view_va);
                     }
-                    (*view_va as u64, BackingOrigin::PrivateView)
+                    // Each PrivateSpan is its own VirtualAlloc reservation/VMA. Never merge
+                    // adjacent PrivateView pages from separate spans into one host run, or
+                    // amdgpu's userptr import rejects the cross-VMA range with E_OUTOFMEMORY.
+                    let span_id = self.private_span(*view_va).map_or(*view_va, |(lo, _)| lo);
+                    (*view_va as u64, BackingOrigin::PrivateView(span_id))
                 }
                 PageBacking::PrivateArena { arena, offset } => {
                     let arena_ptr = Arc::as_ptr(arena) as usize;
