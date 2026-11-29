@@ -518,3 +518,26 @@ fn wave_cull_andn2_b64_sets_scc_from_lane_bit() {
         plain.body
     );
 }
+
+#[test]
+fn a_spare_third_operand_never_reads_the_mesh_raw_address() {
+    // v_fmac_f32 carries a spare SRC2 field that decodes as s0; the unused
+    // spare is never a shader-data use of the raw address either.
+    let words = [
+        0xd52b0017u32, 0x20022b16, // v23 = v22 * v21 (spare s0)
+        0xbf810000,                 // s_endpgm
+    ];
+    let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let ex = heap_extract(&[], 0x800, &isa);
+    let insns = disassemble(&isa);
+    let mut em = Emitter::new(&ex, insns.clone());
+    em.mesh_bindings = Some(super::mesh_bindings::MeshBindings {
+        tables: Default::default(),
+        raw: [(0, (1, 0))].into(),
+        constants: Default::default(),
+        replacements: Default::default(),
+    });
+    em.resolve_resources().unwrap();
+    // Emit the spare-consuming instruction to prove it goes through.
+    em.emit_insn(0, &insns[0], false, None).unwrap();
+}
