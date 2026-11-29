@@ -439,7 +439,7 @@ pub(crate) mod sampler {
         });
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
-        *EVERY != 0 && n % *EVERY == 0
+        *EVERY != 0 && n.is_multiple_of(*EVERY)
     }
 
     #[derive(Clone)]

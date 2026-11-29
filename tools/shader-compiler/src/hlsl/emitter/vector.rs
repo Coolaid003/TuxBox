@@ -550,7 +550,7 @@ impl<'a> Emitter<'a> {
         let fc = || self.fm(ins, 2);
         let a = self.numeric_input(&s[0])?;
         let b = s.get(1).map(|operand| self.numeric_input(operand)).transpose()?.unwrap_or_default();
-        let c = s.get(2).map(|o| r(o)).transpose().unwrap_or(None).unwrap_or_default();
+        let c = s.get(2).map(r).transpose().unwrap_or(None).unwrap_or_default();
         if m == "v_ldexp_f32" {
             let mode = if self.regs.contains("tb_fp_mode") { "tb_fp_mode" } else { "0u" };
             let bits = Self::select_source(ins, a, 0);

@@ -142,7 +142,7 @@ pub(super) fn prepare(insns: &mut [Insn]) -> Result<(), String> {
             ins.mnemonic = "v_mov_b32".into();
             ins.enc = Enc::Vop1;
             ins.op = 1;
-            ins.src = vec![if other_half { ins.src[0].clone() } else { Opnd::ConstInt(0) }];
+            ins.src = vec![if other_half { ins.src[0] } else { Opnd::ConstInt(0) }];
         } else if m == "v_readlane_b32" {
             let Some(&Opnd::Vgpr(v)) = ins.src.first() else { return Err(format!("lone lane: {m} at {at:#x}")) };
             if spilled.contains(&v) { continue; }

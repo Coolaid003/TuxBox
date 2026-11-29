@@ -15,7 +15,7 @@ pub enum Valid {
 const ENDPGM: u32 = 0xbf81_0000;
 
 fn smov(wide: bool, dst: u32, src: u32) -> u32 {
-    0xbe80_0300 + (u32::from(wide) << 8) | dst << 16 | src
+    (0xbe80_0300 + (u32::from(wide) << 8)) | (dst << 16) | src
 }
 
 fn vmov(dst: u32, src: u32) -> u32 {
@@ -56,7 +56,7 @@ fn wave_sum(wide: bool) -> Vec<u32> {
 /// `after` runs between the loop and the end, with EXEC as the loop left it.
 pub fn words(wide: bool, valid: Valid, masked: bool, after: &[u32]) -> Vec<u32> {
     let w = u32::from(wide);
-    let save = |dst: u32, src: u32| 0xbe80_3c00 - 0x1800 * w | dst << 16 | src; // s_and_saveexec
+    let save = |dst: u32, src: u32| (0xbe80_3c00 - 0x1800 * w) | (dst << 16) | src; // s_and_saveexec
     let vcc = 106;
     let mut code = vec![
         0xf408_0202, 0xfa00_0000, // s_load_dwordx4 s[8:11], s[4:5], 0

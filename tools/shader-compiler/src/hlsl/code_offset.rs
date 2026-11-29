@@ -63,7 +63,7 @@ pub(super) fn possible_bits(ops: &[Insn], targets: &std::collections::BTreeSet<i
 /// Require a directly reaching GETPC pair; no inference from a lone low word.
 pub(super) fn prove(ops: &[Insn], at: usize, code_bytes: usize, data_bytes: usize) -> Option<u8> {
     let ins = ops.get(at)?;
-    if code_bytes % 4 != 0 || data_bytes < code_bytes || data_bytes % 4 != 0
+    if !code_bytes.is_multiple_of(4) || data_bytes < code_bytes || !data_bytes.is_multiple_of(4)
         || data_bytes > u32::MAX as usize
         || ins.enc != Enc::Smem || ins.op > 4 || !ins.is_complete()
         || ops.len() > 32768

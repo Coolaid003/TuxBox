@@ -219,7 +219,7 @@ pub fn pc_relative_jump(seq: &[Insn]) -> Option<i64> {
                 return None;
             }
             let word = match (carry.mnemonic.as_str(), carry.src.get(1), subtract) {
-                ("s_addc_u32", Some(Opnd::ConstInt(k @ (0 | -1))), false) => i64::from(*k),
+                ("s_addc_u32", Some(Opnd::ConstInt(k @ (0 | -1))), false) => *k,
                 ("s_subb_u32", Some(Opnd::ConstInt(0)), true) => 0,
                 _ => return None,
             };

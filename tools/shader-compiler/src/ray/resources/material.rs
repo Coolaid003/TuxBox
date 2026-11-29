@@ -545,7 +545,7 @@ impl Layout {
                 words[..2].copy_from_slice(&regs.alu(ins));
                 let n = if ins.enc == Enc::Mubuf {
                     match ins.op {
-                        12 | 13 | 14 | 15 => [1, 2, 4, 3][ins.op as usize - 12],
+                        12..=15 => [1, 2, 4, 3][ins.op as usize - 12],
                         _ => 1,
                     }
                 } else if ins.mnemonic.ends_with("_b64") {

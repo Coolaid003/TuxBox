@@ -380,7 +380,7 @@ fn tiled_4k_swizzle_is_a_bijection_on_one_tile() {
         for y in 0..th {
             for x in 0..tw {
                 let o = p.element_offset(0, u64::from(x), y).unwrap();
-                assert!(o < 4096 && o % u64::from(bytes) == 0, "format {format}");
+                assert!(o < 4096 && o.is_multiple_of(u64::from(bytes)), "format {format}");
                 slots.insert(o);
             }
         }

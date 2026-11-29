@@ -129,7 +129,7 @@ impl MipAddresses {
             };
             let mut q = 0;
             if N != 0 {
-                for (out, &column) in output.chunks_exact_mut(N).zip(&self.columns[..whole]) {
+                for (out, &column) in output.as_chunks_mut::<N>().0.iter_mut().zip(&self.columns[..whole]) {
                     let at = self.offset(column, row).wrapping_sub(origin) as usize;
                     let Some(input) = tiled.get(at..at.wrapping_add(N)) else {
                         return false;

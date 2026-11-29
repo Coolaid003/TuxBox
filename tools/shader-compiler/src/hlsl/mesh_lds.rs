@@ -17,7 +17,7 @@ const MAX_BYTES: u32 = 28672;
 /// A 256-vertex group evaluates two lanes per thread one after the other, so
 /// their accesses could not meet at a barrier.
 pub(super) fn fits(vertices: u16, bytes: u32) -> bool {
-    vertices == 128 && bytes <= MAX_BYTES && bytes % 4 == 0
+    vertices == 128 && bytes <= MAX_BYTES && bytes.is_multiple_of(4)
 }
 
 /// Whether `ins` reads (false) or writes (true) the group's LDS allocation.

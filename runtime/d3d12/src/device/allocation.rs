@@ -25,7 +25,7 @@ fn host_description(desc: &D3D12_RESOURCE_DESC) -> Option<D3D12_RESOURCE_DESC> {
     // chooses its own compression for the image it creates.
     super::depth::primary(desc).or_else(|| {
         (desc.Flags.0 & !HOST_FLAGS != 0)
-            .then(|| D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAGS(desc.Flags.0 & HOST_FLAGS), ..*desc })
+            .then_some(D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAGS(desc.Flags.0 & HOST_FLAGS), ..*desc })
     })
 }
 

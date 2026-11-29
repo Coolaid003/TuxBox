@@ -222,7 +222,7 @@ pub(in super::super) unsafe extern "system" fn uav(
                 "unsupported depth UAV plane view: format={} dimension={} mip/plane={:?} counter={} on {}x{}x{}",
                 view.Format.0, view.ViewDimension.0,
                 (view.ViewDimension == D3D12_UAV_DIMENSION_TEXTURE2D)
-                    .then(|| unsafe { (view.Anonymous.Texture2D.MipSlice, view.Anonymous.Texture2D.PlaneSlice) }),
+                    .then_some(unsafe { (view.Anonymous.Texture2D.MipSlice, view.Anonymous.Texture2D.PlaneSlice) }),
                 counter.is_some(), pair.guest.Width, pair.guest.Height, pair.guest.DepthOrArraySize
             ));
         }

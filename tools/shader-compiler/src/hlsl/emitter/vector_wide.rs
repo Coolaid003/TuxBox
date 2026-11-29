@@ -32,7 +32,7 @@ impl<'a> Emitter<'a> {
         self.wv(&d, &format!("t{t}l"))?;
         let dh = pair_hi(&d);
         self.touch(&dh);
-        return self.wv(&dh, &format!("t{t}h"));
+        self.wv(&dh, &format!("t{t}h"))
     }
 
     /// Vector compares into a lane mask.
@@ -67,7 +67,7 @@ impl<'a> Emitter<'a> {
             self.touch(&dh);
             self.ws(&dh, "0u")?;
         }
-        return Ok(());
+        Ok(())
     }
 
     /// Operations on bytes and halves of registers.
@@ -180,7 +180,7 @@ impl<'a> Emitter<'a> {
             }
             _ => return Err("SDWA DST_UNUSED 3 is reserved".into()),
         };
-        return self.wv(&d, &e);
+        self.wv(&d, &e)
     }
 
     /// Multiply two words and add a 64-bit value.
@@ -222,7 +222,7 @@ impl<'a> Emitter<'a> {
         }
         self.ws(&cout, &format!("(exec_lo & 1u) * t{t}co"))?;
         if self.one_word_vector_mask() { return Ok(()); }
-        return self.ws(&hi(&cout), "0u");
+        self.ws(&hi(&cout), "0u")
     }
 
     /// Packed 2x f16/i16/u16, 4x i8/u8, and 8x i4/u4 dot products with accumulate.

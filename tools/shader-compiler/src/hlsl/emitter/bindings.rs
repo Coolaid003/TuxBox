@@ -146,7 +146,7 @@ impl<'a> Emitter<'a> {
             let base = if range.offset_in_table == u32::MAX { next } else { u64::from(range.offset_in_table) };
             next = base + u64::from(range.num);
             if (base..next).contains(&u64::from(index)) {
-                if offset % stride != 0 { return Err("unaligned descriptor table offset".into()); }
+                if !offset.is_multiple_of(stride) { return Err("unaligned descriptor table offset".into()); }
                 let register = range.base_register.checked_add((u64::from(index) - base) as u32).ok_or("descriptor register overflow")?;
                 if sgpr == 8 && sampler_heap::index(self.ex, 9).is_some() &&
                     !sampler_heap::matches_table(self.ex, offset, range.range_type, register, range.space) {
@@ -187,7 +187,7 @@ impl<'a> Emitter<'a> {
     }
 
     pub(in crate::hlsl) fn fssm_descriptor(&self, sgpr: u8, offset: u32, stride: u32) -> Option<(Option<u32>, u32, u32)> {
-        if stride != 32 || offset % 32 != 0 {
+        if stride != 32 || !offset.is_multiple_of(32) {
             return None;
         }
         let mut rows = tuxbox_dxbc::compute_table::records(&self.ex.fssm)?.filter(|&[class, pos, _, _, loc]| {

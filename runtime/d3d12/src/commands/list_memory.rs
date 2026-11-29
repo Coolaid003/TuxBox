@@ -47,7 +47,7 @@ fn take_chunk(free: &mut Vec<Chunk>, bytes: usize) -> Option<Chunk> {
     }
     let size = bytes.max(CHUNK).checked_next_multiple_of(0x10000)?;
     let base = unsafe { VirtualAlloc(None, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
-    (!base.is_null()).then(|| Chunk { base: base as usize, size })
+    (!base.is_null()).then_some(Chunk { base: base as usize, size })
 }
 
 /// Bump-allocate `bytes` aligned to `alignment` from the allocator's arena.

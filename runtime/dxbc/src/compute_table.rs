@@ -444,7 +444,7 @@ fn slot_binding(
     sgpr: u8,
     byte_offset: u32,
 ) -> Option<(u32, u32, u32, u32, u32)> {
-    if byte_offset % 32 != 0 {
+    if !byte_offset.is_multiple_of(32) {
         return None;
     }
     let dword_offset = byte_offset / 4;
@@ -599,10 +599,9 @@ fn stage_program(bytes: &[u8], stage: u32) -> Option<(Vec<u8>, Vec<[u32; 4]>)> {
         return None;
     }
     let program = programs.pop()?;
-    if records(&program).is_none() {
-        return None;
-    }
-    Some((program, resources))
+    // The program is usable only if its record table can be read.
+    let readable = records(&program).is_some();
+    readable.then_some((program, resources))
 }
 
 fn psv_resources(psv: &[u8]) -> Option<Vec<[u32; 4]>> {

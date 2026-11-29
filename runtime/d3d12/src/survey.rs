@@ -155,15 +155,14 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
         return CONTINUE_SEARCH;
     };
     if record_.ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION {
-        if let Some((start, end)) = title_image() {
-            if crate::clwb::handle_illegal_instruction(context, start, end)
+        if let Some((start, end)) = title_image()
+            && (crate::clwb::handle_illegal_instruction(context, start, end)
                 || crate::clzero::handle_illegal_instruction(context, start, end)
                 || crate::mwaitx::handle_illegal_instruction(context, start, end)
-                || crate::insertq::handle_illegal_instruction(context, start, end)
+                || crate::insertq::handle_illegal_instruction(context, start, end))
             {
                 return CONTINUE_EXECUTION;
             }
-        }
         return CONTINUE_SEARCH;
     }
     // A texture publication stores into pages the title may have just unmapped.

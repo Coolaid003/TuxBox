@@ -87,7 +87,7 @@ pub(crate) fn zlib_continuation(
             continue;
         }
         let delta = file_offset - entry.base_offset;
-        if delta % entry.chunk_step != 0 || delta >= entry.inflated.len() as u64 {
+        if !delta.is_multiple_of(entry.chunk_step) || delta >= entry.inflated.len() as u64 {
             continue;
         }
         let skip = delta as usize;

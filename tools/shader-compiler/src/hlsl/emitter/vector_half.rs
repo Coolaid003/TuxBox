@@ -40,7 +40,7 @@ impl<'a> Emitter<'a> {
         if w0 & 0x8000 != 0 {
             e = format!("saturate({e})");
         }
-        return match m.as_str() {
+        match m.as_str() {
             "v_fma_mix_f32" => self.wv(&d, &format!("asuint({e})")),
             // The f16 result replaces one half of the destination; the other half is kept.
             "v_fma_mixlo_f16" => {
@@ -51,7 +51,7 @@ impl<'a> Emitter<'a> {
                 self.touch(&d);
                 self.wv(&d, &format!("(({}) & 0xffffu) | (tb_f16_rne({e}) << 16)", r(&d)?))
             }
-        };
+        }
     }
 
     /// Operations on pairs of half precision values.
@@ -96,7 +96,7 @@ impl<'a> Emitter<'a> {
         } else {
             "tb_f16_rne"
         };
-        return self.wv(&d, &format!("({pack}({}) | ({pack}({}) << 16))", halves[0], halves[1]));
+        self.wv(&d, &format!("({pack}({}) | ({pack}({}) << 16))", halves[0], halves[1]))
     }
 
     /// Pack two values as normalised 16-bit integers.
@@ -121,7 +121,7 @@ impl<'a> Emitter<'a> {
         let bits = |i: usize| -> Result<String, String> {
             Ok(Self::select_source(ins, format!("asuint({})", f(&ins.src[i])?), i as u8))
         };
-        return self.wv(&d, &format!("(tb_norm_f32({}, false) | (tb_norm_f32({}, false) << 16))", bits(0)?, bits(1)?));
+        self.wv(&d, &format!("(tb_norm_f32({}, false) | (tb_norm_f32({}, false) << 16))", bits(0)?, bits(1)?))
     }
 
     /// Half precision fused multiply and add.
@@ -140,11 +140,11 @@ impl<'a> Emitter<'a> {
         let result = hres(format!("tb_fma_half({}, {}, {})", src(0)?, src(1)?, src(2)?));
         self.touch(&d);
         let dest = r(&d)?;
-        return self.wv(&d, &if sel & 8 == 0 {
+        self.wv(&d, &if sel & 8 == 0 {
             format!("(({dest} & 0xffff0000u) | {result})")
         } else {
             format!("(({dest} & 0xffffu) | ({result} << 16))")
-        });
+        })
     }
 
     /// Unary half precision operations and conversions.
@@ -184,7 +184,7 @@ impl<'a> Emitter<'a> {
             let clamp = ins.aux.imm != 0;
             bits = format!("tb_half_output({bits}, {mode}, {scale}, {clamp})");
         }
-        return self.wv(&d, &format!("(({} & 0xffff0000u) | {bits})", r(&d)?));
+        self.wv(&d, &format!("(({} & 0xffff0000u) | {bits})", r(&d)?))
     }
 }
 

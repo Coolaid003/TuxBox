@@ -128,7 +128,7 @@ impl<'a> Emitter<'a> {
                 2 | 5 => 3,
                 _ => return Err(format!("heap image store dim {dim} unsupported")),
             };
-            if ins.mnemonic == "image_store_mip" && !self.zero_mip_before(idx, ncoord, a16, &addr_reg) {
+            if ins.mnemonic == "image_store_mip" && !self.zero_mip_before(idx, ncoord, a16, addr_reg) {
                 return Err("image_store_mip requires a statically zero relative mip".into());
             }
             let mut c = vec![];
@@ -314,7 +314,7 @@ impl<'a> Emitter<'a> {
             let store = ins.mnemonic.starts_with("image_store");
             if ins.mnemonic == "image_store_mip" {
                 // Desktop UAV descriptors select one mip at view creation.
-                if !self.zero_mip_before(idx, ncoord, a16, &addr_reg) {
+                if !self.zero_mip_before(idx, ncoord, a16, addr_reg) {
                     return Err("image_store_mip requires a statically zero relative mip".into());
                 }
             }

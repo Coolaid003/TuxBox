@@ -78,8 +78,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Site> {
     let rest = &bytes[CLZERO.len()..];
     // add rax, 0x40 ; cmp rax, r64 (REX.W [REX.R] 39 /r, mod 11, rm rax) ;
     // jb rel8 -12, back to the clzero.
-    if let [a, b, c, d, rex, 0x39, modrm, 0x72, 0xF4, ..] = *rest {
-        if [a, b, c, d] == ADD_RAX_LINE
+    if let [a, b, c, d, rex, 0x39, modrm, 0x72, 0xF4, ..] = *rest
+        && [a, b, c, d] == ADD_RAX_LINE
             && (rex == 0x48 || rex == 0x4C)
             && modrm >> 6 == 3
             && modrm & 7 == 0
@@ -89,7 +89,6 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Site> {
                 return Some(Site::Loop { end_reg });
             }
         }
-    }
     Some(Site::Single)
 }
 

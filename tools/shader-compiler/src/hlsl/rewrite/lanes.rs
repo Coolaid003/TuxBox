@@ -334,7 +334,7 @@ pub(in crate::hlsl) fn lower_lane_spills(insns: &mut [Insn], wave32: bool, group
                         _ => unreachable!(),
                     };
                     ins.dst = vec![Opnd::Sgpr(d)];
-                    ins.src = vec![Opnd::Vgpr(v), ins.src[1].clone()];
+                    ins.src = vec![Opnd::Vgpr(v), ins.src[1]];
                     ins.enc = Enc::Sop1;
                     ins.mnemonic = GROUP_READ.into();
                     true

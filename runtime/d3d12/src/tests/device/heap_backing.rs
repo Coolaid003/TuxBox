@@ -552,7 +552,7 @@ fn scattered_alias_imports_through_reserved_buffer_and_aliases_cpu_and_gpu() {
 #[test]
 fn placed_resource_keeps_backing_hold_alive_after_imported_heap_drops() {
     let Some(device) = hardware_device() else { return };
-    let mut home = Region::private(PAGE as usize);
+    let home = Region::private(PAGE as usize);
     let guest = Region::reserved(PAGE as usize);
     let xmem = FakeXmem::install(&[(guest.address(), home.address())]);
 
@@ -701,8 +701,8 @@ fn scattered_imports_reuse_cached_piece_heaps() {
     let Some(device) = hardware_device() else { return };
     let native = device.clone();
     let mut a = Region::private(PAGE as usize);
-    let mut b = Region::private(PAGE as usize);
-    let mut c = Region::private(PAGE as usize);
+    let b = Region::private(PAGE as usize);
+    let c = Region::private(PAGE as usize);
     let guest_ab = Region::reserved((2 * PAGE) as usize);
     let guest_ac = Region::reserved((2 * PAGE) as usize);
 

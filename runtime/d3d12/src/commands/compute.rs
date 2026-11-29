@@ -116,9 +116,8 @@ fn root_buffer<const COMPUTE: bool>(list: &List, index: u32, guest: u64, view: f
         }).and_then(Result::ok);
         let address = match wide {
             Some((buffer, va)) => {
-                if let Some(buffer) = buffer {
-                    if let Err(e) = super::raytracing::retain(&mut state, &[&buffer]) { state.error = e.code(); return; }
-                }
+                if let Some(buffer) = buffer
+                    && let Err(e) = super::raytracing::retain(&state, &[&buffer]) { state.error = e.code(); return; }
                 va
             }
             None => {

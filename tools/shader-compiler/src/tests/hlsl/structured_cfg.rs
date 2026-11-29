@@ -190,13 +190,13 @@ fn translates_branching_compute_program_with_structured_cfg() {
     //   0: s_cmp_eq_u32 s0, 0           (bf00_0000 -wait / wait, let's encode real SOPC)
     //   Using explicit RDNA2 SOPC / SOP1 / VOP1 / SOPP opcodes:
     let words: [u32; 9] = [
-        0xbf00_0000 | (0 << 16) | (0 << 8) | 0x80, // s_cmp_eq_u32 s0, 0
+        0xbf00_0000 | 0x80, // s_cmp_eq_u32 s0, 0
         0xbf84_0002,                                // s_cbranch_scc0 +2 -> insn 4 (+2 dwords after pc+4)
         0x7e00_0281,                                // v_mov_b32 v0, 1
         0xbf82_0001,                                // s_branch +1 -> insn 5
         0x7e00_0282,                                // v_mov_b32 v0, 2
         0x7e02_0280,                                // v_mov_b32 v1, 0
-        0xbf00_0000 | (1 << 16) | (0 << 8) | 0x80, // s_cmp_eq_u32 s0, 1
+        (0xbf00_0000 | (1 << 16)) | 0x80, // s_cmp_eq_u32 s0, 1
         0xbf85_fffe,                                // s_cbranch_scc1 -2 -> insn 5
         0xbf81_0000,                                // s_endpgm
     ];

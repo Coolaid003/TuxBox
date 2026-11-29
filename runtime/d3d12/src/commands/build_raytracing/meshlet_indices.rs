@@ -45,7 +45,7 @@ fn word(bytes: &[u8], offset: usize) -> Option<u32> {
 /// bytes from the stream's start. Every triangle's indices must name an entry
 /// of its meshlet's list inside the stream.
 pub(super) fn decode(index_count: u32, read: impl Fn(usize, usize) -> Option<Vec<u8>>) -> Option<Vec<u32>> {
-    if index_count == 0 || index_count % 3 != 0 {
+    if index_count == 0 || !index_count.is_multiple_of(3) {
         return None;
     }
     let triangles = (index_count / 3) as usize;

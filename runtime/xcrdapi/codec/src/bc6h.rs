@@ -261,7 +261,7 @@ pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Result<Report, Error> {
     let mut report = Report::default();
     let (l0, l1, l15) = (lanes.lane(0), lanes.lane(1), lanes.lane(15));
 
-    for (i, block) in out.chunks_exact_mut(16).enumerate() {
+    for (i, block) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
         let a = 2 * i;
         let b = a + 1;
         let m_sym = usize::from(l15[a]);

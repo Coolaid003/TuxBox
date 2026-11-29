@@ -341,7 +341,7 @@ static SYNC_POOL: OnceLock<&'static ShadowSyncPool> = OnceLock::new();
 
 impl ShadowSyncPool {
     fn global() -> &'static Self {
-        *SYNC_POOL.get_or_init(|| {
+        SYNC_POOL.get_or_init(|| {
             let target = std::thread::available_parallelism()
                 .map_or(4, |n| (n.get() / 2).clamp(2, 12));
             let pool: &'static ShadowSyncPool = Box::leak(Box::new(Self {
@@ -583,9 +583,8 @@ pub(super) fn open_shadow_sized(
 ) -> Result<Arc<ImportedHeap>> {
     let len = usize::try_from(size).map_err(|_| E_INVALIDARG)?;
     let shadow = ShadowPages::new(backing.address, len, pin.live_flag())?;
-    let native = unsafe { device.OpenExistingHeapFromAddress1(shadow.ptr(), shadow.size) }.map_err(|e| {
+    let native = unsafe { device.OpenExistingHeapFromAddress1(shadow.ptr(), shadow.size) }.inspect_err(|e| {
         trace_import_failure(source, "sized-shadow", size, e.code());
-        e
     })?;
     register(&shadow);
     log_first_mirror();
@@ -601,9 +600,8 @@ pub(super) fn open_shadow_legacy(
 ) -> Result<Arc<ImportedHeap>> {
     let len = usize::try_from(size).map_err(|_| E_INVALIDARG)?;
     let shadow = ShadowPages::new(backing.address, len, pin.live_flag())?;
-    let native = unsafe { host.OpenExistingHeapFromAddress(shadow.ptr()) }.map_err(|e| {
+    let native = unsafe { host.OpenExistingHeapFromAddress(shadow.ptr()) }.inspect_err(|e| {
         trace_import_failure(source, "legacy-shadow", size, e.code());
-        e
     })?;
     register(&shadow);
     log_first_mirror();
@@ -620,9 +618,8 @@ pub(super) fn open_shadow_piece(
 ) -> Result<windows::Win32::Graphics::Direct3D12::ID3D12Heap> {
     let len = usize::try_from(size).map_err(|_| E_INVALIDARG)?;
     let shadow = ShadowPages::new(address, len, pin_live)?;
-    let native = unsafe { device.OpenExistingHeapFromAddress1(shadow.ptr(), shadow.size) }.map_err(|e| {
+    let native = unsafe { device.OpenExistingHeapFromAddress1(shadow.ptr(), shadow.size) }.inspect_err(|e| {
         trace_import_failure(source, "scattered-shadow", size, e.code());
-        e
     })?;
     let guard = super::BackingGuard::with_parent(Arc::clone(&shadow), parent);
     super::attach_heap_guard(&native, &guard)?;

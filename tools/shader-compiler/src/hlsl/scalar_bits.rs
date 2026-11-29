@@ -30,7 +30,7 @@ fn shape(m: &str) -> Option<Shape> {
 fn register(o: &Opnd, width: usize) -> Option<usize> {
     let Opnd::Sgpr(n) = *o else { return None };
     let n = n as usize;
-    (n + width <= 106 && (width == 1 || n % 2 == 0)).then_some(n)
+    (n + width <= 106 && (width == 1 || n.is_multiple_of(2))).then_some(n)
 }
 
 fn ordinary(known: &[bool; 106], o: &Opnd, width: usize) -> bool {

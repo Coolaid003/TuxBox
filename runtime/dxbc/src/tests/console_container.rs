@@ -111,7 +111,7 @@ fn programs(bytes: &[u8]) -> (u16, Vec<Vec<u8>>) {
 /// by end-of-program dwords up to a whole 256-byte block.
 fn reported(decoded: &fssm::Program) -> Vec<u8> {
     let mut code = decoded.isa_data.clone();
-    while code.len() % CODE_BLOCK_BYTES != 0 {
+    while !code.len().is_multiple_of(CODE_BLOCK_BYTES) {
         code.extend(CODE_PADDING);
     }
     code

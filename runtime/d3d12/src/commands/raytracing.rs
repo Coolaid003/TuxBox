@@ -361,7 +361,7 @@ fn record(
                     ))
                 });
                 crate::diagnostics::gpu_trace::around(
-                    &host,
+                    host,
                     host.as_raw().addr(),
                     "copy_as",
                     label.as_ref(),
@@ -402,7 +402,7 @@ fn record(
                     ))
                 });
                 crate::diagnostics::gpu_trace::around(
-                    &host,
+                    host,
                     host.as_raw().addr(),
                     "copy_as_deserialize",
                     label.as_ref(),

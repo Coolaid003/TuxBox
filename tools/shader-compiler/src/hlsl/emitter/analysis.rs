@@ -277,7 +277,7 @@ impl<'a> Emitter<'a> {
                 let mut visited: BTreeSet<(usize, u8)> = work.iter().copied().collect();
                 while let Some((j, reg)) = work.pop() {
                     let Some(u) = self.insns.get(j) else { continue };
-                    let uses = u.src.iter().any(|o| *o == Opnd::Vgpr(reg));
+                    let uses = u.src.contains(&Opnd::Vgpr(reg));
                     let address = u.src.first() == Some(&Opnd::Vgpr(reg));
                     // The first typed use on a path decides it. Later ones can be reached
                     // through registers the compiler reused for other values.

@@ -31,7 +31,7 @@ fn fixture(mode: u8, register: u8, mask: u8, semantic_index: u32) -> Vec<u8> {
         result.extend(*tag);
         result.extend((body.len() as u32).to_le_bytes());
         result.extend(body);
-        while result.len() % 4 != 0 { result.push(0); }
+        while !result.len().is_multiple_of(4) { result.push(0); }
     }
     let size = result.len() as u32;
     result[24..28].copy_from_slice(&size.to_le_bytes());

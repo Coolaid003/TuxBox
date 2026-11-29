@@ -23,7 +23,7 @@ fn main() {
         else { group.try_into().expect("three group dimensions") };
     assert_eq!(group.into_iter().try_fold(1u32, u32::checked_mul), Some(width));
     assert!(group.into_iter().all(u32::is_power_of_two));
-    assert!((32..=1024).contains(&width) && width % 32 == 0 && group[2] <= 64);
+    assert!((32..=1024).contains(&width) && width.is_multiple_of(32) && group[2] <= 64);
     ex.psv_threads = Some(group);
     // s_load_dwordx4 s[16:19],s[4:5],0; XOR lane with bias;
     // materialize independent second operand; DPP8 v4,v2,v1.

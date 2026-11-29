@@ -321,7 +321,7 @@ pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Report {
     let mut history = [State::default(); 256];
     let mut report = Report::default();
     let (l0, l1, l15) = (lanes.lane(0), lanes.lane(1), lanes.lane(15));
-    for (i, block) in out.chunks_exact_mut(16).enumerate() {
+    for (i, block) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
         let (er, xr) = references(
             interleave(l0[2 * i], l0[2 * i + 1]),
             interleave(l1[2 * i], l1[2 * i + 1]),

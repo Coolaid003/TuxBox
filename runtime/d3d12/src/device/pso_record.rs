@@ -143,7 +143,7 @@ pub(super) fn capture(
         return;
     }
     let base = desc.pPipelineStateSubobjectStream as usize;
-    let size = desc.SizeInBytes as usize;
+    let size = desc.SizeInBytes;
     if base == 0 || size == 0 {
         return;
     }
@@ -164,7 +164,7 @@ pub(super) fn capture(
         }
         // SAFETY: the bytecode outlives CreatePipelineState in the caller.
         let bytes =
-            unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength as usize) };
+            unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) };
         stages.push((index, offset, bytes));
     }
     if stages.is_empty() {

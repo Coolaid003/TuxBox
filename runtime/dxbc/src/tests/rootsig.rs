@@ -177,7 +177,7 @@ fn one_table_shader() -> (Vec<u8>, usize) {
     let table_offset = params_offset + 12; // after one header
     let ranges_offset = table_offset + 8;
     let samplers_start = ranges_offset + 24; // one v1.1 range (24 bytes)
-    let sampler_size = 52usize;
+    let _sampler_size = 52usize;
     let mut body = Vec::new();
     body.extend_from_slice(&version.to_le_bytes());
     body.extend_from_slice(&1u32.to_le_bytes()); // num_params

@@ -45,7 +45,7 @@ pub(super) fn lower_lane_reads(group: [u32; 3], insns: &mut [Insn]) -> Result<()
     }
     for op in insns.iter_mut().filter(|i| i.mnemonic == "v_readlane_b32") {
         let dst = match op.dst.first() {
-            Some(&Opnd::Vgpr(n)) if n <= 105 => n as u8,
+            Some(&Opnd::Vgpr(n)) if n <= 105 => n,
             Some(&Opnd::Sgpr(n)) if n <= 105 => n,
             _ => return Err(format!("v_readlane_b32 at {:#x}: unsupported destination", op.offset)),
         };

@@ -155,7 +155,7 @@ fn half_reduction_safe(ex: &ShaderExtract, threads: u32, reason: &str) -> bool {
 /// no back edge enclosing it. Keep partial waves, mixed widths, indirect PC
 /// transfers and unproved read encodings on their existing refusal paths.
 fn whole_wave_safe(ex: &ShaderExtract, threads: u32, split_exec: bool) -> bool {
-    if threads == 0 || threads > 1024 || threads % 64 != 0
+    if threads == 0 || threads > 1024 || !threads.is_multiple_of(64)
         || ex.fspx_config.is_some_and(|cfg| cfg[4] == 0x100001) {
         return false;
     }

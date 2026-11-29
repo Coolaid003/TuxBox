@@ -164,7 +164,7 @@ impl Rig {
 
     fn read_back(&mut self, texture: &Arc<Texture>) -> Readback {
         let readback =
-            Readback::record(&self.device, D3D12_COMMAND_LIST_TYPE_DIRECT, &[texture.clone()], &self.spares).unwrap();
+            Readback::record(&self.device, D3D12_COMMAND_LIST_TYPE_DIRECT, std::slice::from_ref(texture), &self.spares).unwrap();
         self.tick += 1;
         unsafe {
             self.queue.ExecuteCommandLists(&[Some(readback.list.clone())]);
@@ -397,7 +397,7 @@ fn the_fence_follows_skipped_and_stored_publications_in_order() {
         }
         let ready: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
         let readback =
-            Readback::record(&device, D3D12_COMMAND_LIST_TYPE_DIRECT, &[texture.clone()], &worker.spares).unwrap();
+            Readback::record(&device, D3D12_COMMAND_LIST_TYPE_DIRECT, std::slice::from_ref(&texture), &worker.spares).unwrap();
         unsafe {
             other.Wait(&worker.published, tick).unwrap();
             other.Signal(&title, tick).unwrap();
@@ -504,7 +504,7 @@ fn publications_in_flight_share_one_buffer() {
         let mut buffers = Vec::new();
         for tick in 1..=5u64 {
             let readback =
-                Readback::record_with(&device, D3D12_COMMAND_LIST_TYPE_DIRECT, &[texture.clone()], &worker.spares, share)
+                Readback::record_with(&device, D3D12_COMMAND_LIST_TYPE_DIRECT, std::slice::from_ref(&texture), &worker.spares, share)
                     .unwrap();
             buffers.push(readback.parts.buffer.as_raw().addr());
             unsafe {
@@ -546,7 +546,7 @@ fn a_shared_buffer_holds_the_batch_that_is_published() {
     let mut readbacks = Vec::new();
     for tick in 1..=4u64 {
         let readback = Readback::record_with(
-            &rig.device, D3D12_COMMAND_LIST_TYPE_DIRECT, &[texture.clone()], &rig.spares, true).unwrap();
+            &rig.device, D3D12_COMMAND_LIST_TYPE_DIRECT, std::slice::from_ref(&texture), &rig.spares, true).unwrap();
         unsafe {
             rig.queue.ExecuteCommandLists(&[Some(lists[tick as usize % 2].clone())]);
             rig.queue.ExecuteCommandLists(&[Some(readback.list.clone())]);

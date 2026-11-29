@@ -72,9 +72,8 @@ impl PagePools {
         }
         let open = || -> windows::core::Result<Arc<PieceHeap>> {
             let native = unsafe { device.OpenExistingHeapFromAddress1(address as _, bytes as usize) }
-                .map_err(|error| {
+                .inspect_err(|error| {
                     trace_import_failure(source, "scattered-sized", bytes, error.code());
-                    error
                 })?;
             attach_heap_guard(&native, guard)?;
             Ok(Arc::new(PieceHeap { native }))
@@ -116,9 +115,8 @@ impl PagePools {
             if mirror {
                 return super::shadow::open_shadow_sized(device, backing, size, pin, source);
             }
-            let native = unsafe { device.OpenExistingHeapFromAddress1(memory as _, size as usize) }.map_err(|error| {
+            let native = unsafe { device.OpenExistingHeapFromAddress1(memory as _, size as usize) }.inspect_err(|error| {
                 trace_import_failure(source, "sized", size, error.code());
-                error
             })?;
             Ok(Arc::new(ImportedHeap::direct(native, pin, backing)?))
         };

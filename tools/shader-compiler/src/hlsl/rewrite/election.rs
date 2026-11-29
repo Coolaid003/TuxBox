@@ -257,7 +257,7 @@ pub(in crate::hlsl) fn verify_lane_election(insns: &mut [Insn], ff1: usize, stra
     };
     for count in save + 1..restore {
         if insns[count].mnemonic != format!("s_bcnt1_i32_{bits}") { continue; }
-        if narrows && bits == "b64" && counted_lanes(insns, &targets, cmp, count).is_some() && insns[count].src.first().is_some() {
+        if narrows && bits == "b64" && counted_lanes(insns, &targets, cmp, count).is_some() && !insns[count].src.is_empty() {
             insns[count].mnemonic = COUNT_LANES.into();
             continue;
         }

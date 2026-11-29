@@ -42,7 +42,7 @@ impl Param {
                 .find(|r| r.register == register && (r.component..r.component + r.count).contains(&component))
                 .map(|r| {
                     let at = component - r.component;
-                    (r.channel + at / 2, Some(at % 2 != 0))
+                    (r.channel + at / 2, Some(!at.is_multiple_of(2)))
                 }),
         }
     }

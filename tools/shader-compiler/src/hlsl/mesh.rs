@@ -320,9 +320,9 @@ groupshared uint2 counts;
         ("lane", "")
     };
     writeln!(h, "void main(uint {index} : SV_GroupIndex, uint3 group : SV_GroupID,").unwrap();
-    write!(
+    writeln!(
         h,
-        "          out vertices Vertex vertices[{}], out indices uint3 triangles[128]{}) {{\n",
+        "          out vertices Vertex vertices[{}], out indices uint3 triangles[128]{}) {{",
         max_vertices,
         if primitives { ",\n\n          out primitives Primitive attributes[128]" } else { "" }
     )

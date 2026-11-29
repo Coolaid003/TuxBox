@@ -47,7 +47,7 @@ pub(super) fn prepare(ops: &mut Vec<Insn>) {
         .find(|op| op.mnemonic == "image_bvh64_intersect_ray")
         .unwrap();
     let mut src = bvh.src[3..9].to_vec();
-    src.extend([Opnd::Vgpr(26), bvh.src[2].clone(), Opnd::Sgpr(54)]);
+    src.extend([Opnd::Vgpr(26), bvh.src[2], Opnd::Sgpr(54)]);
     ops.retain(|op| {
         if op.offset < 0x5e0 {
             return !(op.mnemonic == "s_load_dwordx4" && op.aux.imm == 480

@@ -212,7 +212,7 @@ impl<'a> Emitter<'a> {
                     _ if m.contains("_i") => format!("asuint(asint({v} << {}) >> {})", 32 - bits, 32 - bits),
                     _ => v,
                 };
-                return self.wv(&dst, &e);
+                self.wv(&dst, &e)
             }
             Enc::Ds if self.group_lds() && matches!(m, "ds_read_addtid_b32" | "ds_write_addtid_b32") => {
                 self.uses_lds = true;

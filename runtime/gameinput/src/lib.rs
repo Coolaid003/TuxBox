@@ -424,7 +424,7 @@ unsafe extern "system" fn gi_rumble(this: &Object, params: *const sample::Rumble
     let pads = pool().lock().unwrap_or_else(|e| e.into_inner()).pads.map(|pad| pad.is_some());
     if let Some(port) = rumble_port(*slot, &pads) {
         // SAFETY: A non-null pointer is the caller's GameInputRumbleParams.
-        let params = sample::foreground().then(|| unsafe { params.as_ref() }).flatten();
+        let params = sample::foreground().then_some(unsafe { params.as_ref() }).flatten();
         sample::set_rumble(port, params);
     }
 }

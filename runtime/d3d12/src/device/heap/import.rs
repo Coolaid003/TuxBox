@@ -271,9 +271,8 @@ fn import_buffer(
         if mirror {
             super::shadow::open_shadow_legacy(&host, backing, size, pin, source)?
         } else {
-            let native = unsafe { host.OpenExistingHeapFromAddress(region.AllocationBase) }.map_err(|error| {
+            let native = unsafe { host.OpenExistingHeapFromAddress(region.AllocationBase) }.inspect_err(|error| {
                 trace_import_failure(source, "legacy", size, error.code());
-                error
             })?;
             Arc::new(ImportedHeap::direct(native, pin, backing)?)
         }

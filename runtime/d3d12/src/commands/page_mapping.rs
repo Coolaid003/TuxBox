@@ -79,10 +79,7 @@ impl Mappings {
                         .source
                         .checked_add(range.count)
                         .is_some_and(|v| v <= pages)
-                        && source != 0 =>
-                    {
-                        ()
-                    }
+                        && source != 0 => {}
                     1 if range.source < pages && source != 0 => (),
                     2 => (),
                     3 => continue,

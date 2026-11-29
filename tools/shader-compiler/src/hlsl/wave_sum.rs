@@ -888,12 +888,11 @@ pub(super) fn check_region(
         }
         if Emitter::branch_cond(branch.op).is_some() {
             let target = pc + 4 + 4 * branch.aux.imm;
-            if (pc < start && target >= start) || (pc > end && target <= end)
-                || (pc >= start && pc <= end)
-            {
-                if !guard_region(insns, branch_index, start as usize, end as usize, first, operation, verified_reads) {
+            if ((pc < start && target >= start) || (pc > end && target <= end)
+                || (pc >= start && pc <= end))
+                && !guard_region(insns, branch_index, start as usize, end as usize, first, operation, verified_reads) {
                     if std::env::var("TUXBOX_WAVE_DEBUG").is_ok() {
-                        let prev = insns.get(branch_index.checked_sub(1).unwrap_or(0));
+                        let prev = insns.get(branch_index.saturating_sub(1));
                         eprintln!("WAVEDEBUG region=[{start:#x}..{end:#x}] op={} branch_idx={} op={} pc={:#x} target={:#x} prev={:?}",
                             ins.mnemonic, branch_index, branch.op, pc, target,
                             prev.map(|p| (p.mnemonic.as_str(), p.src.iter().map(|o| format!("{o:?}")).collect::<Vec<_>>())));
@@ -902,7 +901,6 @@ pub(super) fn check_region(
                         "wave reduction at {start:#x} may execute in divergent control flow"
                     ));
                 }
-            }
         }
     }
     Ok(())

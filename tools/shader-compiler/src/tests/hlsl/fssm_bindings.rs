@@ -116,7 +116,7 @@ fn third_table(stage: Stage, uav: bool, locations: &[u32]) -> ShaderExtract {
     use crate::meta::{RootParam, RootParamKind, RootRange};
     let pointer = if stage == Stage::Compute { 6 } else { 10 };
     let words = [
-        0xf408_0400 | pointer / 2, 0xfa00_0000, // s_load_dwordx4 s[16:19], s[pointer:pointer+1], 0
+        0xf408_0400 | (pointer / 2), 0xfa00_0000, // s_load_dwordx4 s[16:19], s[pointer:pointer+1], 0
         0xe030_2000, 0x8004_0400, // buffer_load_dword v4, v0, s[16:19], 0 idxen
         0xbf81_0000, // s_endpgm
     ];

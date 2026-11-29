@@ -31,12 +31,11 @@ pub(super) fn result_words(i: &Insn) -> u16 {
         Enc::Ds if m.starts_with("ds_write") => 0,
         Enc::Flat if m.contains("_store") => 0,
         Enc::Ds | Enc::Flat => 4,
-        Enc::Vop1 | Enc::Vop2 | Enc::Vop3 => {
-            if super::float64::pair_result(m) || m.ends_with("_f64")
+        Enc::Vop1 | Enc::Vop2 | Enc::Vop3
+            if (super::float64::pair_result(m) || m.ends_with("_f64")
                 || m.ends_with("_b64") || m.ends_with("_u64") || m.ends_with("_i64")
-                || matches!(m,"v_mad_u64_u32" | "v_mad_i64_i32" | "v_div_scale_f64")
-            { 2 } else { 1 }
-        }
+                || matches!(m,"v_mad_u64_u32" | "v_mad_i64_i32" | "v_div_scale_f64"))
+            => { 2 }
         _ => 1,
     }
 }

@@ -148,7 +148,7 @@ pub fn portable_pixel_interface(code: &[u8]) -> Option<PortablePixelInterface> {
         data = data.get(4usize.checked_add(count.checked_mul(stride)?)? ..)?;
     }
     let strings_size = word(data, 0)? as usize;
-    if strings_size % 4 != 0 { return None; }
+    if !strings_size.is_multiple_of(4) { return None; }
     let (strings, rest) = data.get(4..)?.split_at_checked(strings_size)?;
     let index_count = word(rest, 0)? as usize;
     let (indexes, rest) = rest.get(4..)?.split_at_checked(index_count.checked_mul(4)?)?;

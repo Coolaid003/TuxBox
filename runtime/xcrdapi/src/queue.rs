@@ -702,7 +702,7 @@ fn finish(shared: &Shared, entry: &Entry, result: Result<(), HRESULT>, last_erro
 
 fn run_entry(shared: &Shared, entry: &Entry, last_error: &mut HRESULT, ov_event: Option<&OwnedHandle>) -> Result<(), HRESULT> {
     {
-        let result = match entry {
+        match entry {
             Entry::Read(req) => read_stats(shared, req, ov_event),
             Entry::Status(values, i) => {
                 let mut stats = storage_stats();
@@ -724,8 +724,7 @@ fn run_entry(shared: &Shared, entry: &Entry, last_error: &mut HRESULT, ov_event:
             Entry::Event(event) => {
                 unsafe { SetEvent(HANDLE(event.as_raw_handle())) }.map_err(|e| e.code())
             }
-        };
-        result
+        }
     }
 }
 

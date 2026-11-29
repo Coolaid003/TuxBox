@@ -184,7 +184,7 @@ fn cndmask_at(insns: &[Insn], a: usize, saved: u8) -> Option<(usize, Opnd)> {
     let mut mask = Opnd::Sgpr(saved);
     if let Some(and) = insns.get(c) {
         if and.mnemonic == "s_and_b32" && and.dst.len() == 1 && and.src.len() == 2
-            && and.src.iter().any(|s| *s == Opnd::Sgpr(saved))
+            && and.src.contains(&Opnd::Sgpr(saved))
         {
             let Opnd::Sgpr(m) = and.dst[0] else { return None };
             mask = Opnd::Sgpr(m);

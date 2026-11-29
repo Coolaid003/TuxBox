@@ -41,7 +41,7 @@ fn main() {
                 break;
             }
         }
-        let features = shader.required_features.map_or(0, |bits| bits);
+        let features = shader.required_features.unwrap_or(0);
         let root = shader
             .root_sig
             .as_ref()

@@ -136,7 +136,7 @@ fn constant_range(main: &[u8], scheduler: usize) -> Option<Range<usize>> {
     let relocation = main.len().checked_sub(20)?;
     let padding = main.get(end.checked_add(4)?..relocation)?;
     if count == 0
-        || main.len() % 4 != 0
+        || !main.len().is_multiple_of(4)
         || word(main, header)? != 0xbf810000
         || word(main, end)? != 0xbf810000
         || !padding
@@ -338,7 +338,7 @@ impl Layout {
                     || base != &ins.dst[0]
                     || add.dst != ins.dst
                     || carry.mnemonic != "s_addc_u32"
-                    || carry.dst != [hi.clone()]
+                    || carry.dst != [hi]
                     || carry.src.first() != Some(&hi)
                     || carry.src.get(1).and_then(immediate) != Some(if delta < 0 { -1 } else { 0 })
                 {

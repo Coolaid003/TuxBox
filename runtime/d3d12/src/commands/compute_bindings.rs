@@ -432,11 +432,10 @@ impl Bindings {
                     }
                 }
                 for &(host, guest) in &table.mirrors {
-                    if let Some(bound) = self.graphics_tables.get(&guest) {
-                        if let Some(base) = bases.get(host as usize).copied().flatten().or(bound.native) {
+                    if let Some(bound) = self.graphics_tables.get(&guest)
+                        && let Some(base) = bases.get(host as usize).copied().flatten().or(bound.native) {
                             list.SetGraphicsRootDescriptorTable(host, base);
                         }
-                    }
                 }
                 if let Some((slot, address)) = bitmap {
                     list.SetGraphicsRootUnorderedAccessView(slot, address);

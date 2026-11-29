@@ -308,7 +308,7 @@ impl<'a> Emitter<'a> {
         let ins = self.insns.get(idx)?;
         if self.ex.stage != Stage::Compute || self.packed.is_some() || self.mesh_bindings.is_some()
             || self.compute_heap || table != 4 || base != 4 || ins.op != 2
-            || dst < 16 || dst > 102 || dst % 4 != 0
+            || !(16..=102).contains(&dst) || !dst.is_multiple_of(4)
             || self.insns.len() > 32768 || self.insns.iter().any(|op|
                 !op.is_complete() || op.enc == Enc::Unknown || op.mnemonic.contains('<')
                 || op.mnemonic.starts_with("tb_") || op.mnemonic.starts_with("s_movrel")

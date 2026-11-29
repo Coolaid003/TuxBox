@@ -131,12 +131,11 @@ fn groups(line: &str) -> String {
                 }
             }
         }
-        if ch == '[' {
-            if let Some(close) = line[index..].find(']') {
+        if ch == '['
+            && let Some(close) = line[index..].find(']') {
                 index += close + 1;
                 continue;
             }
-        }
         out.push(ch);
         index += 1;
     }

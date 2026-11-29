@@ -135,8 +135,8 @@ impl Arena {
                     Ok(())
                 })();
                 if let Err(error) = inline_result {
-                    if fresh {
-                        if let Some(entry) = tables.remove_entry(self, key) {
+                    if fresh
+                        && let Some(entry) = tables.remove_entry(self, key) {
                             let slot_start = entry.slot as usize;
                             let slot_end = slot_start + length as usize;
                             tables
@@ -146,7 +146,6 @@ impl Arena {
                             self.clear_host_tracking(entry.slot, length, &mut retired);
                             tables.free.free(entry.slot, length, &mut tables.used);
                         }
-                    }
                     return Err(error);
                 }
             }

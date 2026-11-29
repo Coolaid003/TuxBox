@@ -57,11 +57,10 @@ pub fn parse_fspx(body: &[u8]) -> Result<Fspx<'_>, String> {
                     return Err("multiple FSPX compute configurations".into());
                 }
             }
-            6 => {
-                if code.replace(section).is_some() {
+            6
+                if code.replace(section).is_some() => {
                     return Err("multiple FSPX code sections".into());
                 }
-            }
             _ => {}
         }
     }

@@ -252,11 +252,10 @@ pub(super) unsafe extern "system" fn read_async(_: &Object, container: usize, na
             let size = needed(&blobs);
             {
                 let mut reads = lock(&READS);
-                if reads.len() >= 64 && !reads.contains_key(&(block as usize)) {
-                    if let Some(&victim) = reads.keys().next() {
+                if reads.len() >= 64 && !reads.contains_key(&(block as usize))
+                    && let Some(&victim) = reads.keys().next() {
                         reads.remove(&victim);
                     }
-                }
                 reads.insert(block as usize, blobs);
             }
             let hr = unsafe { complete(block, OK, size, Payload::Empty) };

@@ -86,7 +86,7 @@ fn sanitize_root_signature_desc_strips_xbox_flags_and_fixes_sampler_addresses() 
             Desc_1_1: D3D12_ROOT_SIGNATURE_DESC1 {
                 NumStaticSamplers: 1,
                 pStaticSamplers: &raw const sampler,
-                Flags: D3D12_ROOT_SIGNATURE_FLAGS((0x0300_0000 | 0x400) as i32),
+                Flags: D3D12_ROOT_SIGNATURE_FLAGS(0x0300_0000 | 0x400),
                 ..Default::default()
             },
         },

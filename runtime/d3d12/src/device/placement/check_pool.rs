@@ -40,7 +40,7 @@ static POOL: OnceLock<&'static CheckPool> = OnceLock::new();
 
 impl CheckPool {
     fn global() -> &'static Self {
-        *POOL.get_or_init(|| {
+        POOL.get_or_init(|| {
             let target = std::thread::available_parallelism()
                 .map_or(4, |n| (n.get() / 2).clamp(2, 12));
             let pool: &'static CheckPool = Box::leak(Box::new(Self {

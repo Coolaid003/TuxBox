@@ -75,7 +75,7 @@ pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Report {
     let mut fields = [[0u8; 6]; 256];
     let mut lines = [0u32; 256];
     let mut report = Report::default();
-    for (i, block) in out.chunks_exact_mut(BLOCK_BYTES).enumerate() {
+    for (i, block) in out.as_chunks_mut::<BLOCK_BYTES>().0.iter_mut().enumerate() {
         let (d, x) = references(lanes.lane(0)[i] as u8, lanes.lane(1)[i] as u8);
         let prediction = if d == 0 {
             [0; 6]

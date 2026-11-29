@@ -250,7 +250,7 @@ pub(super) fn hlsl(shader: &ShaderExtract) -> Option<String> {
         || !shader.input_sig.is_empty()
         || !shader.output_sig.is_empty()
         || !shader.primitive_sig.is_empty()
-        || shader.isa.len() % 4 != 0
+        || !shader.isa.len().is_multiple_of(4)
     {
         return None;
     }

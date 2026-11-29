@@ -46,7 +46,7 @@ impl<'a> Emitter<'a> {
         self.line("#else");
         self.ws(&d, &value)?;
         self.line("#endif");
-        return Ok(());
+        Ok(())
     }
 
     /// A DPP8 or DPP16 row-mirror move in a wave that is kept together. Both
@@ -104,7 +104,7 @@ impl<'a> Emitter<'a> {
         self.line(&format!("if (t{t}active[t{t}src >> 5] & (1u << (t{t}src & 31u))) {{"));
         self.wv(&d, &format!("t{t}value"))?;
         self.line("}");
-        return Ok(());
+        Ok(())
     }
 
     /// Quad and row exchanges.
@@ -181,7 +181,7 @@ impl<'a> Emitter<'a> {
             guards.push(format!("{peer}active"));
         }
         if guards.is_empty() { return self.wv(&d, &value); }
-        return self.wv(&d, &format!("{} ? ({value}) : {}", guards.join(" && "), r(&d)?));
+        self.wv(&d, &format!("{} ? ({value}) : {}", guards.join(" && "), r(&d)?))
     }
 
     /// One step of a recognised wave reduction.
@@ -229,7 +229,7 @@ impl<'a> Emitter<'a> {
             _ => return Err("invalid DPP reduction operation".into()),
         };
         self.line(&format!("uint t{t} = {combined};"));
-        return self.wv(&d, &format!("t{t}"));
+        self.wv(&d, &format!("t{t}"))
     }
 
     /// DPP8 exchange between neighbouring lanes.
@@ -253,6 +253,6 @@ impl<'a> Emitter<'a> {
             "v_max_i32" => format!("asuint(max(asint(t{t}), asint({b})))"),
             _ => return Err("unsupported DPP8 exchange operation".into()),
         };
-        return self.wv(&d, &value);
+        self.wv(&d, &value)
     }
 }
