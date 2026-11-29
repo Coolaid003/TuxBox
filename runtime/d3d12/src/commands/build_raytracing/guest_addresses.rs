@@ -112,7 +112,12 @@ fn title_vertices_named(address: u64, bytes: u64, width: u64) -> Option<u32> {
 
 fn vertex_bytes(format: DXGI_FORMAT) -> u64 {
     match format {
-        DXGI_FORMAT_R32G32B32_FLOAT => 12,
+        DXGI_FORMAT_R32G32B32A32_FLOAT
+        | DXGI_FORMAT_R32G32B32A32_UINT
+        | DXGI_FORMAT_R32G32B32A32_SINT => 16,
+        DXGI_FORMAT_R32G32B32_FLOAT
+        | DXGI_FORMAT_R32G32B32_UINT
+        | DXGI_FORMAT_R32G32B32_SINT => 12,
         DXGI_FORMAT_R32G32_FLOAT
         | DXGI_FORMAT_R16G16B16A16_FLOAT
         | DXGI_FORMAT_R16G16B16A16_SNORM

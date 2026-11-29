@@ -1,7 +1,68 @@
 //! The Xbox sizing call takes the same 24-byte inputs and three 64-bit sizes as DXR.
 use super::Device;
-use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::{
+    Direct3D12::*,
+    Dxgi::Common::{
+        DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32_FLOAT,
+    },
+};
 use windows::core::Interface;
+
+const XBOX_MESHLET_INDEX_FORMAT: u32 = 53;
+
+/// Rewrite console-only geometry formats into the host formats used when
+/// building, so prebuild sizing matches the translated build.
+pub(super) fn normalize_prebuild_geometry(geometry: &mut D3D12_RAYTRACING_GEOMETRY_DESC) -> bool {
+    if geometry.Type != D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES {
+        return false;
+    }
+    // SAFETY: the Type check above guarantees the Triangles union field is active.
+    let triangles = unsafe { &mut geometry.Anonymous.Triangles };
+    let mut changed = false;
+    if triangles.IndexFormat.0 as u32 == XBOX_MESHLET_INDEX_FORMAT {
+        triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
+        triangles.VertexCount = triangles.VertexCount.min(1 << 16);
+        changed = true;
+    }
+    if triangles.VertexFormat == DXGI_FORMAT_R32G32_FLOAT && triangles.VertexCount != 0 {
+        triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
+        triangles.VertexBuffer.StrideInBytes = 12;
+        changed = true;
+    }
+    changed
+}
+
+unsafe fn normalize_prebuild_inputs(
+    inputs: &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS,
+) -> Option<(
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS,
+    Vec<D3D12_RAYTRACING_GEOMETRY_DESC>,
+)> {
+    if inputs.Type != D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL || inputs.NumDescs == 0 {
+        return None;
+    }
+    let n = inputs.NumDescs as usize;
+    let mut descs = Vec::with_capacity(n);
+    let mut any_changed = false;
+    for i in 0..n {
+        let mut geo = unsafe {
+            if inputs.DescsLayout == D3D12_ELEMENTS_LAYOUT_ARRAY {
+                *inputs.Anonymous.pGeometryDescs.add(i)
+            } else {
+                **inputs.Anonymous.ppGeometryDescs.add(i)
+            }
+        };
+        any_changed |= normalize_prebuild_geometry(&mut geo);
+        descs.push(geo);
+    }
+    if !any_changed {
+        return None;
+    }
+    let mut normalized = *inputs;
+    normalized.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+    normalized.Anonymous.pGeometryDescs = descs.as_ptr();
+    Some((normalized, descs))
+}
 
 const _: () = assert!(
     size_of::<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS>() == 24
@@ -62,6 +123,14 @@ pub(super) unsafe extern "system" fn prebuild(
         && unsafe { valid(inputs) }
         && let Ok(host) = device.native.cast::<ID3D12Device5>()
     {
-        unsafe { host.GetRaytracingAccelerationStructurePrebuildInfo(inputs, out) };
+        if let Some((normalized, _descs)) = unsafe { normalize_prebuild_inputs(inputs) } {
+            unsafe { host.GetRaytracingAccelerationStructurePrebuildInfo(&normalized, out) };
+        } else {
+            unsafe { host.GetRaytracingAccelerationStructurePrebuildInfo(inputs, out) };
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/device/ray_build.rs"]
+mod tests;

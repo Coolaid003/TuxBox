@@ -11,6 +11,7 @@ pub(super) enum SceneCommand {
     Native {
         guest: u64,
         native: u64,
+        storage: Option<ID3D12Resource>,
         build: blas::NativeBuild,
         bytes: u64,
     },
@@ -18,20 +19,25 @@ pub(super) enum SceneCommand {
     Source {
         guest: u64,
         native: u64,
+        storage: Option<ID3D12Resource>,
     },
     Cooked(blas::Input),
     Rehydrate(super::build_raytracing::rehydrate::Deferred),
     Instances {
         guest: u64,
         native: u64,
+        storage: Option<ID3D12Resource>,
         records: Option<ID3D12Resource>,
+        pin_blas: bool,
         bytes: u64,
     },
     Copy {
         guest: u64,
         native: u64,
+        storage: Option<ID3D12Resource>,
         source_guest: u64,
         source_native: u64,
+        source_storage: Option<ID3D12Resource>,
         capacity: Option<u64>,
     },
     Check(super::compute_bindings::SceneCheck),
@@ -51,11 +57,19 @@ impl SceneCommand {
                 Self::Native {
                     guest,
                     native,
+                    storage,
                     build,
                     bytes,
                 } => {
                     build.prepare(owner);
-                    blas::publish_destination(owner, *guest, *native, Some(*bytes));
+                    blas::bind_tlas_dependencies(owner, *guest, false);
+                    blas::publish_destination(
+                        owner,
+                        *guest,
+                        *native,
+                        storage.as_ref(),
+                        Some(*bytes),
+                    );
                 }
                 Self::Fixup(instances) => instances.prepare(owner)?,
                 Self::Cooked(input) => input.prepare(owner)?,
@@ -63,28 +77,44 @@ impl SceneCommand {
                 Self::Instances {
                     guest,
                     native,
+                    storage,
                     records,
+                    pin_blas,
                     bytes,
                 } => {
+                    blas::bind_tlas_dependencies(owner, *guest, *pin_blas);
                     blas::set_inline_instances(owner, *guest, *native, records.clone());
-                    blas::publish_destination(owner, *guest, *native, Some(*bytes));
+                    blas::publish_destination(
+                        owner,
+                        *guest,
+                        *native,
+                        storage.as_ref(),
+                        Some(*bytes),
+                    );
                 }
-                Self::Source { guest, native } => {
-                    validate_source(owner, *guest, *native)?;
+                Self::Source {
+                    guest,
+                    native,
+                    storage,
+                } => {
+                    validate_source(owner, *guest, *native, storage.as_ref())?;
                 }
                 Self::Copy {
                     guest,
                     native,
+                    storage,
                     source_guest,
                     source_native,
+                    source_storage,
                     capacity,
                 } => {
                     // A replaced source's size belongs to its successor. The
                     // destination was sized for the storage the list copies.
-                    let bytes = match validate_source(owner, *source_guest, *source_native)? {
-                        Source::Current => blas::submitted_size(owner, *source_guest, *source_native),
-                        Source::Replaced => *capacity,
-                    };
+                    let bytes =
+                        match validate_source(owner, *source_guest, *source_native, source_storage.as_ref())? {
+                            Source::Current => blas::submitted_size(owner, *source_guest, *source_native),
+                            Source::Replaced => *capacity,
+                        };
                     if let Some(capacity) = capacity
                         && bytes.is_none_or(|needed| needed > *capacity)
                     {
@@ -96,8 +126,9 @@ impl SceneCommand {
                         });
                         return Err(E_NOTIMPL.into());
                     }
+                    blas::copy_tlas_dependencies(owner, *source_guest, *guest);
                     blas::copy_geometry(owner, *guest, *native, *source_native);
-                    blas::publish_destination(owner, *guest, *native, bytes);
+                    blas::publish_destination(owner, *guest, *native, storage.as_ref(), bytes);
                 }
                 Self::Release { guest, native } => blas::publish_release(owner, *guest, *native),
                 Self::Check(check) => check.validate(list).inspect_err(|_| {
@@ -144,7 +175,12 @@ fn source_state(
     }
 }
 
-fn validate_source(owner: &IUnknown, guest: u64, recorded: u64) -> Result<Source> {
+fn validate_source(
+    owner: &IUnknown,
+    guest: u64,
+    recorded: u64,
+    storage: Option<&ID3D12Resource>,
+) -> Result<Source> {
     let submitted = unsafe { blas::submitted_address(owner, guest) };
     let state = source_state(guest, recorded, submitted, || unsafe {
         blas::published_when_recorded(owner, guest)
@@ -153,7 +189,7 @@ fn validate_source(owner: &IUnknown, guest: u64, recorded: u64) -> Result<Source
         Some(Source::Replaced) => {
             // The rest of this list, and lists submitted before the one that
             // replaced the storage, mean the structure this storage holds.
-            unsafe { blas::publish_recorded(owner, guest, recorded) };
+            unsafe { blas::publish_recorded(owner, guest, recorded, storage) };
             static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if count <= 8 || count.is_power_of_two() {
@@ -284,14 +320,18 @@ fn record(
                 let released = unsafe { blas::withdraw(owner, destination) };
                 return release(state, released.into_iter().collect());
             }
-            let (src, dst, capacity) = if let Some(backing) = source_as {
-                let (dst, va, released) = unsafe { blas::copy_dest(owner, destination, &backing) }?;
-                retain(state, &[&backing, &dst])?;
+            let (src, dst, source_storage, dest_storage, capacity) = if let Some(backing) = source_as {
+                let (dst_res, va, released) = unsafe { blas::copy_dest(owner, destination, &backing) }?;
+                retain(state, &[&backing, &dst_res])?;
                 release(state, released)?;
+                let cap = unsafe { dst_res.GetDesc() }.Width;
+                let dest_storage = (va != destination).then_some(dst_res);
                 (
                     unsafe { backing.GetGPUVirtualAddress() },
                     va,
-                    Some(unsafe { dst.GetDesc() }.Width),
+                    Some(backing),
+                    dest_storage,
+                    Some(cap),
                 )
             } else if let Some(backing) = destination_as {
                 let direct = unsafe { blas::direct_source(owner, source) }.map_err(|err| {
@@ -302,13 +342,12 @@ fn record(
                     if err.code() == E_INVALIDARG { windows::core::Error::from(E_NOTIMPL) } else { err }
                 })?;
                 retain(state, &[&direct, &backing])?;
-                (
-                    source,
-                    unsafe { backing.GetGPUVirtualAddress() },
-                    Some(unsafe { backing.GetDesc() }.Width),
-                )
+                let va = unsafe { backing.GetGPUVirtualAddress() };
+                let cap = unsafe { backing.GetDesc() }.Width;
+                let dest_storage = (va != destination).then_some(backing);
+                (source, va, None, dest_storage, Some(cap))
             } else {
-                (source, destination, None)
+                (source, destination, None, None, None)
             };
             state
                 .scene_commands
@@ -333,8 +372,10 @@ fn record(
             state.scene_commands.push(SceneCommand::Copy {
                 guest: destination,
                 native: dst,
+                storage: dest_storage,
                 source_guest: source,
                 source_native: src,
+                source_storage,
                 capacity,
             });
         }
@@ -490,21 +531,23 @@ pub(super) unsafe extern "system" fn postbuild(
             .try_reserve(sources.len())
             .map_err(|_| E_OUTOFMEMORY)?;
         for &guest in sources {
-            let native = if let Some(target) = unsafe { blas::resolve(owner, guest) }? {
+            let (native, storage) = if let Some(target) = unsafe { blas::resolve(owner, guest) }? {
                 retain(&state, &[&target])?;
-                unsafe { target.GetGPUVirtualAddress() }
+                (unsafe { target.GetGPUVirtualAddress() }, Some(target))
             } else if unsafe { blas::published_when_recorded(owner, guest) } {
                 // Title memory without storage: there is no structure to ask
                 // the host about, as in `unbuilt`.
                 patched.push(None);
                 continue;
             } else {
-                guest
+                (guest, None)
             };
             patched.push(Some(native));
-            state
-                .scene_commands
-                .push(SceneCommand::Source { guest, native });
+            state.scene_commands.push(SceneCommand::Source {
+                guest,
+                native,
+                storage,
+            });
         }
         let mut output = *desc;
         output.DestBuffer = super::build_raytracing::guest_addresses::native(

@@ -153,14 +153,17 @@ impl Instances {
     }
 }
 
-/// A recordable build: its host description, the TLAS instance records it
-/// reads, its result size, and the geometry descriptions it points to.
-type Translated = (
-    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC,
-    Option<ID3D12Resource>,
-    u64,
-    Vec<D3D12_RAYTRACING_GEOMETRY_DESC>,
-);
+/// A recordable build: its host description, private backing resources,
+/// the TLAS instance records it reads, its result size, and the geometry
+/// descriptions it points to.
+struct Translated {
+    build: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC,
+    dest_storage: Option<ID3D12Resource>,
+    source_storage: Option<ID3D12Resource>,
+    instances: Option<ID3D12Resource>,
+    bytes: u64,
+    geometry: Vec<D3D12_RAYTRACING_GEOMETRY_DESC>,
+}
 
 /// The address an update reads, given the storage its source had before the
 /// destination was placed. A source in title memory without storage was never
@@ -190,6 +193,16 @@ fn translate(
     host: &ID3D12GraphicsCommandList4,
     mut desc: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC,
 ) -> Result<Translated> {
+    let geometry = if desc.Inputs.Type != D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL {
+        let geometry = guest_addresses::geometry(state, owner, &desc.Inputs)?;
+        if !geometry.is_empty() {
+            desc.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+            desc.Inputs.Anonymous.pGeometryDescs = geometry.as_ptr();
+        }
+        geometry
+    } else {
+        Vec::new()
+    };
     let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
     let mut device = None::<ID3D12Device5>;
     unsafe { host.GetDevice(&mut device)? };
@@ -219,6 +232,7 @@ fn translate(
         return Err(E_INVALIDARG.into());
     }
     let in_place = update && desc.SourceAccelerationStructureData == desc.DestAccelerationStructureData;
+    let mut dest_storage = None;
     let relocated = unsafe {
         blas::build_destination(
             owner,
@@ -233,16 +247,21 @@ fn translate(
         }
         retain(state, &[&target])?;
         super::raytracing::release(state, released)?;
-        desc.DestAccelerationStructureData = unsafe { target.GetGPUVirtualAddress() };
+        let native = unsafe { target.GetGPUVirtualAddress() };
+        if native != desc.DestAccelerationStructureData {
+            dest_storage = Some(target);
+        }
+        desc.DestAccelerationStructureData = native;
     }
     if let Some(source) = &source {
         retain(state, &[source])?;
     }
-    let source_native = source.map(|source| unsafe { source.GetGPUVirtualAddress() });
+    let source_native = source.as_ref().map(|source| unsafe { source.GetGPUVirtualAddress() });
     let title_memory = update
         && unsafe { blas::published_when_recorded(owner, desc.SourceAccelerationStructureData) };
     desc.SourceAccelerationStructureData =
         update_source(desc.SourceAccelerationStructureData, source_native, title_memory);
+    let source_storage = source.filter(|_| desc.SourceAccelerationStructureData != 0);
     if update && desc.SourceAccelerationStructureData == 0 {
         // Nothing to update. The inputs describe the whole structure, so a
         // full build gives what the update would; it needs more scratch.
@@ -256,22 +275,26 @@ fn translate(
             guest_addresses::scratch(state, owner, desc.ScratchAccelerationStructureData, scratch)?;
     }
     if desc.Inputs.Type != D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL {
-        let geometry = guest_addresses::geometry(state, owner, &desc.Inputs)?;
-        if !geometry.is_empty() {
-            desc.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-            desc.Inputs.Anonymous.pGeometryDescs = geometry.as_ptr();
-        }
-        return Ok((desc, None, info.ResultDataMaxSizeInBytes, geometry));
+        return Ok(Translated {
+            build: desc,
+            dest_storage,
+            source_storage,
+            instances: None,
+            bytes: info.ResultDataMaxSizeInBytes,
+            geometry,
+        });
     }
     if desc.Inputs.NumDescs == 0 {
         // Failure to allocate optional shader metadata cannot invalidate an
         // ordinary empty TLAS build. Inline traversal will report its absence.
-        return Ok((
-            desc,
-            unsafe { blas::empty_instance_buffer(owner) }.ok(),
-            info.ResultDataMaxSizeInBytes,
-            Vec::new(),
-        ));
+        return Ok(Translated {
+            build: desc,
+            dest_storage,
+            source_storage,
+            instances: unsafe { blas::empty_instance_buffer(owner) }.ok(),
+            bytes: info.ResultDataMaxSizeInBytes,
+            geometry,
+        });
     }
     let address = unsafe { desc.Inputs.Anonymous.InstanceDescs };
     if desc.Inputs.NumDescs > D3D12_RAYTRACING_MAX_INSTANCES_PER_TOP_LEVEL_ACCELERATION_STRUCTURE {
@@ -332,7 +355,14 @@ fn translate(
         Instances::Gpu(records) => Some(records.output().clone()),
     };
     state.scene_commands.push(SceneCommand::Fixup(instances));
-    Ok((desc, snapshot, info.ResultDataMaxSizeInBytes, Vec::new()))
+    Ok(Translated {
+        build: desc,
+        dest_storage,
+        source_storage,
+        instances: snapshot,
+        bytes: info.ResultDataMaxSizeInBytes,
+        geometry,
+    })
 }
 
 /// Patch instance records at native `source` on the GPU before the build.
@@ -483,7 +513,14 @@ unsafe fn record_builds(
                 .map_err(|e| ("translation", e.code())),
         };
         // The geometry descriptions must outlive the recorded build call.
-        let (build, instances, bytes, _geometry) = match translated {
+        let Translated {
+            build,
+            dest_storage,
+            source_storage,
+            instances,
+            bytes,
+            geometry: _geometry,
+        } = match translated {
             Ok(build) => build,
             Err((reason, code)) => {
                 let b = &entry.build;
@@ -510,6 +547,7 @@ unsafe fn record_builds(
             state.scene_commands.push(SceneCommand::Source {
                 guest: entry.build.SourceAccelerationStructureData,
                 native: build.SourceAccelerationStructureData,
+                storage: source_storage,
             });
         }
         state.record_unknown_write();
@@ -570,13 +608,16 @@ unsafe fn record_builds(
                     SceneCommand::Instances {
                         guest: guest_va,
                         native: native_va,
+                        storage: dest_storage,
                         records: instances,
+                        pin_blas: build.Inputs.NumDescs != 0,
                         bytes,
                     }
                 } else {
                     SceneCommand::Native {
                         guest: guest_va,
                         native: native_va,
+                        storage: dest_storage,
                         bytes,
                         build: blas::NativeBuild::record(owner, guest_va, native_va, &entry.build.Inputs),
                     }
