@@ -10,6 +10,12 @@ const LOOP: &[u32] = &[
     0xbf810000,
 ];
 
+// Two interleaved back edges require the block dispatcher rather than nested loops.
+const DISPATCH_LOOP: &[u32] = &[
+    0xbe940380, 0xbe950380, 0x80148114, 0x80158115,
+    0xbf0a8314, 0xbf85fffc, 0xbf0a8615, 0xbf85fffb, 0xbf810000,
+];
+
 fn program(group: [u32; 3], words: &[u32]) -> ShaderExtract {
     let isa: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     ShaderExtract {
@@ -81,16 +87,53 @@ fn readlane_loop_fallback_keeps_unproved_widths_and_barrier_placements_refused()
 }
 
 #[test]
-fn paired_loops_follow_guest_termination_without_synthetic_iteration_exits() {
+fn paired_loops_keep_a_high_runaway_watchdog() {
     let structured = translate(&program([128, 1, 1], LOOP)).unwrap().hlsl;
-    assert!(!structured.contains("tb_guard"), "paired execution must not truncate a valid wave loop");
-    // Two interleaved back edges force the block dispatcher instead of nested
-    // do/while loops. That path must follow the guest PC without a block cap too.
-    let words = [0xbe940380, 0xbe950380, 0x80148114, 0x80158115,
-                 0xbf0a8314, 0xbf85fffc, 0xbf0a8615, 0xbf85fffb, 0xbf810000];
-    let dispatched = translate_paired_wave64(&program([64, 1, 1], &words)).unwrap().hlsl;
+    assert!(structured.contains("uint tb_guard = 0u;"), "{structured}");
+    assert!(structured.contains(" && ++tb_guard < 16777216u"), "{structured}");
+    assert!(!structured.contains("++tb_guard < 65536u"), "valid long paired loops keep running");
+}
+
+#[test]
+fn paired_dispatch_keeps_a_high_runaway_watchdog() {
+    let dispatched = translate_paired_wave64(&program([64, 1, 1], DISPATCH_LOOP)).unwrap().hlsl;
     assert!(dispatched.contains("tb_pc"));
-    assert!(!dispatched.contains("tb_guard"), "paired block dispatch must not truncate a valid guest program");
+    assert!(dispatched.contains("uint tb_dispatch_guard = 0u;"), "{dispatched}");
+    assert!(dispatched.contains(" && tb_dispatch_guard++ < 16777216u"), "{dispatched}");
+    assert!(!dispatched.contains("1000000u"), "paired dispatch uses the higher ceiling");
+}
+
+#[test]
+fn paired_dispatch_from_nonzero_entry_has_its_own_watchdog() {
+    let shader = program([64, 1, 1], DISPATCH_LOOP);
+    let mut emitter = Emitter::new(&shader, disassemble(&shader.isa));
+    emitter.paired = true;
+    // A resumed dispatcher may follow structured code with an existing loop counter.
+    emitter.body.push_str("uint tb_guard = 9u;\n");
+    emitter.emit_body_dispatch(false, 1).unwrap();
+    let body = emitter.body;
+    assert!(body.contains("uint tb_pc = 1u;"), "{body}");
+    assert!(body.contains("uint tb_dispatch_guard = 0u;"), "{body}");
+    assert!(body.contains(" && tb_dispatch_guard++ < 16777216u"), "{body}");
+    assert_eq!(body.matches("uint tb_guard = ").count(), 1, "do not redeclare the structured counter");
+    assert!(!body.contains("tb_guard++"), "do not consume the structured counter");
+}
+
+#[test]
+fn ordinary_loop_and_dispatch_watchdogs_are_unchanged() {
+    let words = [0xbe940380, 0x80148114, 0xbf0a8314, 0xbf85fffd, 0xbf810000];
+    let shader = program([64, 1, 1], &words);
+    let mut emitter = Emitter::new(&shader, disassemble(&shader.isa));
+    emitter.emit_body(false).unwrap();
+    assert!(emitter.body.contains(" && ++tb_guard < 65536u"), "{}", emitter.body);
+    assert!(!emitter.body.contains("16777216u"));
+
+    let shader = program([64, 1, 1], DISPATCH_LOOP);
+    let mut emitter = Emitter::new(&shader, disassemble(&shader.isa));
+    emitter.emit_body(false).unwrap();
+    assert!(emitter.body.contains("uint tb_pc = 0u; uint tb_guard = 0u;"), "{}", emitter.body);
+    assert!(emitter.body.contains(" && tb_guard++ < 1000000u"), "{}", emitter.body);
+    assert!(!emitter.body.contains("tb_dispatch_guard") && !emitter.body.contains("16777216u"));
 }
 
 #[test]
