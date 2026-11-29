@@ -183,9 +183,12 @@ Linux. It never modifies the game's own image.
 
 ### Preparation speed and coverage
 
-Launch-time preparation runs one compiler job per available core, up to 32. Set
+Launch-time preparation runs one compiler job per available core, up to 32
+and at most one per 1.5 GiB of free memory (`MemAvailable`). Set
 `TUXBOX_SHADER_PREP_JOBS` to a value from 1 to 32 to change it; more jobs use
-more memory.
+more memory. Warm preparation skips unchanged requests whose output and
+checksum file timestamps match `.prep-verified.json`; set
+`TUXBOX_SHADER_PREP_VERIFY=1` to re-verify every entry.
 
 A translator update starts a new runtime cache, but most shaders still translate
 to the same HLSL. TuxBox keeps each validated DXIL under
@@ -264,8 +267,10 @@ Each helper handles one request at a time and stays open for the session.
 The worker retries once if a helper exits during compilation and falls
 back to the command line if the helper cannot build a program or validation
 fails. A compile that runs out of time is treated as a slow command line
-compile. Each newly compiled result still passes DXV before publication. `-O0`
-compiles always use the command line. The cache identity includes the helper
+compile. `-O0` compiles also run through the helper with `-opt-disable debug-nops`
+(`-fdisable-loc-tracking` past 1 MiB) and a `-simplifycfg` pass, falling back to
+the command line when needed. Each newly compiled result still passes DXV before
+publication. The cache identity includes the helper
 binary, so turning it on or off compiles into a separate cache.
 
 For a synthetic comparison, run the worker benchmark described above

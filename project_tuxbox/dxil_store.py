@@ -34,14 +34,18 @@ COMPUTE_FLAGS = ("-O1", "-disable-lifetime-markers")
 VARIANTS = {"cs_6_6": " ".join(COMPUTE_FLAGS)}
 
 
-def write_identity(cache, version, dxc, dxv):
+def write_identity(cache, version, dxc, dxv, *, compiler_digests=None):
     """Record which DXC toolchain fills this runtime cache. This turns reuse on."""
     dxc, dxv = Path(dxc), Path(dxv)
     libraries = sorted({path for directory in (dxc.parent, dxc.parent.parent / "lib")
                         for pattern in LIBRARIES for path in directory.glob(pattern) if path.is_file()})
     identity = hashlib.sha256(f"{POLICY}\n".encode() + version)
-    for tool in (dxc, dxv, *libraries):
-        identity.update(bytes.fromhex(digest(tool)))
+    if compiler_digests is None:
+        compiler_digests = (bytes.fromhex(digest(tool)) for tool in (dxc, dxv))
+    for tool_digest in compiler_digests:
+        identity.update(tool_digest)
+    for library in libraries:
+        identity.update(bytes.fromhex(digest(library)))
     _publish(cache / IDENTITY_FILE, identity.hexdigest().encode("ascii"))
 
 

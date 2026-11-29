@@ -63,6 +63,41 @@ class DxcWorkerTests(unittest.TestCase):
                                          env=environment, timeout=60).stdout
                 self.assertIn(f"WaveSize={helped.stem.removeprefix('helper')}", listing)
 
+    def test_o0_runs_simplifycfg_and_keeps_psv_and_wave_size(self):
+        # Multiple sequential control-flow diamonds produce join blocks that -O0
+        # retains without -simplifycfg.
+        join_hlsl = """RWByteAddressBuffer output : register(u0);
+[WaveSize(32)]
+[numthreads(64, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {
+    uint v = id.x;
+    [branch] if ((v & 1u) != 0u) { v += 3u; } else { v += 5u; }
+    [branch] if ((v & 2u) != 0u) { v ^= 7u; } else { v ^= 11u; }
+    [branch] if ((v & 4u) != 0u) { v += 13u; } else { v += 17u; }
+    output.Store(4 * id.x, WaveActiveSum(v) + WaveGetLaneCount());
+}
+"""
+        compiler, release = tools()
+        environment = dict(os.environ, LD_LIBRARY_PATH=str(release / "lib"))
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            worker = root / "worker"
+            subprocess.run([compiler, "-std=c++17", "-O1", "-isystem", release / "include", SOURCE,
+                            "-L", release / "lib", "-ldxcompiler", "-o", worker], check=True, timeout=180)
+            source = root / "join.hlsl"
+            source.write_text(join_hlsl)
+            helped, direct = root / "helped_o0.cso", root / "direct_o0.cso"
+            subprocess.run([release / "bin/dxc", "-T", "cs_6_6", "-E", "main", "-O0", "-Fo", direct, source],
+                           check=True, env=environment, timeout=60)
+            request = f"{source}\n{helped}\ncs_6_6\n-O0 -opt-disable debug-nops\n"
+            run = subprocess.run([worker], input=request.encode(), capture_output=True, env=environment, timeout=60)
+            self.assertEqual(run.stdout, b"ok\n", run.stderr)
+            subprocess.run([release / "bin/dxv", helped], check=True, env=environment, timeout=60)
+            self.assertEqual(parts(helped)[b"PSV0"], parts(direct)[b"PSV0"])
+            self.assertLess(helped.stat().st_size, direct.stat().st_size)
+            listing = subprocess.run([release / "bin/dxc", "-dumpbin", helped], capture_output=True, text=True,
+                                     env=environment, timeout=60).stdout
+            self.assertIn("WaveSize=32", listing)
+
 
 if __name__ == "__main__":
     unittest.main()

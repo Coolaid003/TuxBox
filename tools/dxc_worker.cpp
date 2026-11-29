@@ -1,5 +1,6 @@
 // A long-lived DXC for the launcher. It runs the compiler's own stages with one
-// optimisation pass left out, which the dxc command line has no switch for.
+// optimisation pass left out on optimised compiles, or runs `-simplifycfg` after
+// unoptimised (-O0) codegen, neither of which the dxc command line has a switch for.
 //
 // A request is four lines: the HLSL path, the output path, the target profile
 // and the remaining dxc options, separated by spaces. The answer is "ok" once
@@ -91,7 +92,7 @@ struct Dxc {
     }
 
     const std::vector<std::wstring> &passes(const std::string &key, const std::string &source,
-                                            const std::vector<std::wstring> &options) {
+                                            const std::vector<std::wstring> &options, bool is_o0) {
         const auto found = pipelines.find(key);
         if (found != pipelines.end()) return found->second;
         const auto dump = front_end(source, options, L"-Odump");
@@ -99,15 +100,17 @@ struct Dxc {
                                              dump->GetBufferSize()));
         std::vector<std::wstring> list;
         std::size_t skipped = 0;
+        bool has_emit = false;
         for (std::string line; std::getline(lines, line);) {
             while (!line.empty() && (line.back() == '\r' || line.back() == '\0')) line.pop_back();
             if (line.empty() || line[0] != '-') continue;
-            if (line == SKIPPED_PASS) ++skipped;
+            if (line == "-hlsl-dxilemit") has_emit = true;
+            if (!is_o0 && line == SKIPPED_PASS) ++skipped;
             else list.push_back(widen(line));
         }
         // Another DXC release may name its passes differently. The command line
         // compiles the program then.
-        if (list.empty() || !skipped) throw std::runtime_error("unexpected pass list");
+        if (list.empty() || (is_o0 ? !has_emit : !skipped)) throw std::runtime_error("unexpected pass list");
         return pipelines.emplace(key, std::move(list)).first->second;
     }
 
@@ -150,16 +153,28 @@ struct Dxc {
         const std::string source{std::istreambuf_iterator<char>{input}, {}};
         std::vector<std::wstring> options{widen(source_path), L"-T", widen(target)};
         if (target.rfind("lib_", 0) != 0) options.insert(options.end(), {L"-E", L"main"});
+        bool is_o0 = false;
         std::istringstream words(flags);
-        for (std::string word; words >> word;) options.push_back(widen(word));
+        for (std::string word; words >> word;) {
+            if (word == "-O0") is_o0 = true;
+            options.push_back(widen(word));
+        }
 
-        const auto &list = passes(target + " " + flags, source, options);
+        const auto &list = passes(target + " " + flags, source, options, is_o0);
         std::vector<LPCWSTR> pointers;
         for (const auto &pass : list) pointers.push_back(pass.c_str());
         const auto module = front_end(source, options, L"-fcgl");
         CComPtr<IDxcBlob> optimised;
         check(optimizer->RunOptimizer(module, pointers.data(), static_cast<UINT32>(pointers.size()), &optimised,
                                       nullptr), "optimise");
+        if (is_o0) {
+            // -O0 retains tens of thousands of trivial jump/join blocks on translated
+            // CFGs; `-simplifycfg` collapses them cleanly before DXIL assembly.
+            LPCWSTR simplify[] = {L"-simplifycfg"};
+            CComPtr<IDxcBlob> simplified;
+            check(optimizer->RunOptimizer(optimised, simplify, 1, &simplified, nullptr), "simplifycfg");
+            optimised = simplified;
+        }
         CComPtr<IDxcBlob> bytecode;
         if (const unsigned lanes = wave_size(source)) {
             bytecode = with_wave_size(optimised, lanes);
