@@ -62,7 +62,7 @@ fn lines_show_the_host_and_tuxbox_numbers() {
         video: Some((3 << 29, 15 << 30)),
         gpu: Gpu { load: Some(98.0), celsius: Some(61.4), megahertz: Some(2745.0), watts: None },
     };
-    let work = Work { translating: 3, building: 2, empty_pipelines: 195 };
+    let work = Work { translating: 3, building: 2, empty_pipelines: 195, compiling: 1, queued: 24, longest: Some((0x158f_5f4c, 45)) };
     let lines = lines(&frames(&[20_000; 60]), &host, &work);
     assert_eq!(lines, [
         "FPS 50.0   1% low 50.0",
@@ -74,7 +74,14 @@ fn lines_show_the_host_and_tuxbox_numbers() {
         "Swap 15.0 / 62.0 GB",
         "VRAM 1.5 / 15.0 GB",
         "Shaders 3 | building 2 | empty 195",
+        "Compiling 1 +24 | 158f5f4c 45s",
     ]);
+    // The panel holds about 38 columns: the largest counts still fit.
+    let busy = Work { compiling: 32, queued: 9_999, longest: Some((u32::MAX, 99_999)), ..work };
+    let last = super::lines(&frames(&[20_000; 60]), &host, &busy)[LINES - 1].clone();
+    assert!(last.len() <= 38, "{} columns: {last}", last.len());
+    let idle = Work { compiling: 0, queued: 0, longest: None, ..busy };
+    assert_eq!(super::lines(&frames(&[20_000; 60]), &host, &idle)[LINES - 1], "Compiling none");
 }
 
 #[test]

@@ -111,6 +111,25 @@ pub(crate) struct Work {
     pub(crate) translating: u32,
     pub(crate) building: u32,
     pub(crate) empty_pipelines: u32,
+    /// Compiles running and waiting, and the longest one (see `progress`).
+    pub(crate) compiling: u32,
+    pub(crate) queued: u32,
+    pub(crate) longest: Option<(u32, u32)>,
+}
+
+/// "Compiling 1 +24 | 158f5f4c 45s": short enough for the panel's 38 columns.
+fn compiling(work: &Work) -> String {
+    if work.compiling == 0 && work.queued == 0 {
+        return "Compiling none".to_string();
+    }
+    let mut text = format!("Compiling {}", work.compiling);
+    if work.queued > 0 {
+        text.push_str(&format!(" +{}", crate::progress::grouped(work.queued)));
+    }
+    if let Some((program, seconds)) = work.longest {
+        text.push_str(&format!(" | {program:08x} {seconds}s"));
+    }
+    text
 }
 
 /// Part of `total` as 0 to 100. Counters that did not advance give nothing.
@@ -126,7 +145,7 @@ fn number(value: Option<f32>, digits: usize) -> String {
     value.map_or_else(|| "-".to_string(), |v| format!("{v:.digits$}"))
 }
 
-pub(crate) const LINES: usize = 9;
+pub(crate) const LINES: usize = 10;
 
 /// The panel's lines of text.
 pub(crate) fn lines(frames: &Frames, host: &Host, work: &Work) -> [String; LINES] {
@@ -160,6 +179,7 @@ pub(crate) fn lines(frames: &Frames, host: &Host, work: &Work) -> [String; LINES
             "Shaders {} | building {} | empty {}",
             work.translating, work.building, work.empty_pipelines
         ),
+        compiling(work),
     ]
 }
 

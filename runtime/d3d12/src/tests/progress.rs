@@ -100,6 +100,7 @@ fn lines_describe_the_counts() {
         shaders: ShaderCounts { translated: 898, cached: 336, unsupported: 12, timed_out: 0 },
         idle_ms: Some(0),
         total: 0,
+        ..Snapshot::default()
     });
     assert_eq!(text[0], "TuxBox  |  translating 3, building 2");
     assert_eq!(text[1], "1,234 shaders compiled  (898 new)");
@@ -121,9 +122,44 @@ fn lines_fit_the_panel_with_large_counts() {
         shaders: ShaderCounts { translated: 99_999, cached: 0, unsupported: 99_999, timed_out: 999 },
         idle_ms: Some(0),
         total: 99_999,
+        compiling: 32,
+        queued: 9_999,
+        longest: Some((0xffff_ffff, 99_999)),
     };
     // 14 px fixed-pitch text across a 380 px panel holds about 49 columns.
     for line in lines(&busy) {
         assert!(line.len() <= 49, "{} columns: {line}", line.len());
     }
+}
+
+#[test]
+fn background_compiles_are_counted_while_queued_and_compiling() {
+    let before = snapshot();
+    let first = background("CS 158f5f4c request=0123");
+    let second = background("CS 2c8263f5 request=4567");
+    second.queued();
+    let now = snapshot();
+    assert_eq!((now.compiling - before.compiling, now.queued - before.queued), (1, 1));
+    assert!(now.working(), "pending compiles keep the panel up");
+    second.compiling();
+    assert_eq!(snapshot().compiling - before.compiling, 2);
+    drop(first);
+    drop(second);
+    let after = snapshot();
+    assert_eq!((after.compiling, after.queued), (before.compiling, before.queued));
+}
+
+#[test]
+fn the_fifth_line_names_the_longest_compile() {
+    let idle = lines(&Snapshot::default());
+    assert_eq!(idle[4], "no pipeline compiles pending");
+    let busy = Snapshot { compiling: 1, queued: 24, longest: Some((0x158f_5f4c, 45)), ..Snapshot::default() };
+    assert_eq!(lines(&busy)[4], "compiling 1 + 24 queued | CS 158f5f4c 45s");
+    assert!(busy.working());
+}
+
+#[test]
+fn a_label_gives_its_program_hash() {
+    assert_eq!(program_hash("CS 158f5f4c request=0123"), Some(0x158f_5f4c));
+    assert_eq!(program_hash("CS null"), None);
 }

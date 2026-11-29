@@ -53,7 +53,7 @@ struct Surface {
 pub(super) struct Overlay {
     mode: Mode,
     surface: Surface,
-    key: Option<([String; 4], u32)>,
+    key: Option<([String; 5], u32)>,
     started: Instant,
 }
 
@@ -281,7 +281,7 @@ impl Drawing {
     }
 }
 
-fn progress_drawing(size: (u32, u32), scale: u32, text: [String; 4], snapshot: &Snapshot, phase: u32) -> Drawing {
+fn progress_drawing(size: (u32, u32), scale: u32, text: [String; 5], snapshot: &Snapshot, phase: u32) -> Drawing {
     let mut drawing = Drawing::panel(size, scale);
     // Progress bar: a block sweeps along the track while work is in flight.
     let pad = 12 * scale;
@@ -296,7 +296,8 @@ fn progress_drawing(size: (u32, u32), scale: u32, text: [String; 4], snapshot: &
         drawing.fills.push((pad, bar_y, track_width, bar_height, MUTED));
     }
     let problems = if snapshot.shaders.timed_out > 0 { WARNING } else { MUTED };
-    drawing.lines(scale, text.into_iter().zip([ACCENT, TEXT, problems, MUTED]));
+    let pending = if snapshot.compiling > 0 || snapshot.queued > 0 { WARNING } else { MUTED };
+    drawing.lines(scale, text.into_iter().zip([ACCENT, TEXT, problems, MUTED, pending]));
     drawing
 }
 

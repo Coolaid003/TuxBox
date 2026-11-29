@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Device;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 
 const WIDTH: u32 = 340;
-const HEIGHT: u32 = 236;
+const HEIGHT: u32 = 254;
 /// Bars in the graph, each `BAR` pixels wide at 1080p.
 const BARS: u32 = 105;
 const BAR: u32 = 3;
@@ -58,9 +58,13 @@ fn draw(size: (u32, u32), scale: u32, monitor: &Monitor) -> Drawing {
         translating: snapshot.in_flight,
         building: snapshot.building,
         empty_pipelines: snapshot.stand_ins,
+        compiling: snapshot.compiling,
+        queued: snapshot.queued,
+        longest: snapshot.longest,
     };
     let lines = stats::lines(&monitor.frames, &monitor.host, &work);
-    let colours = [ACCENT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, MUTED];
+    let pending = if snapshot.compiling > 0 || snapshot.queued > 0 { WARNING } else { MUTED };
+    let colours = [ACCENT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, MUTED, pending];
     drawing.lines(scale, lines.into_iter().zip(colours));
     // One bar per frame, newest at the right, with lines at 60 and 30 per second.
     let (pad, height) = (12 * scale, GRAPH_HEIGHT * scale);

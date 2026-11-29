@@ -112,13 +112,20 @@ pub(crate) struct Snapshot {
     pub failed: u32,
     /// Empty pipelines handed out for shaders that could not be translated.
     pub stand_ins: u32,
+    /// Compute pipeline compiles the driver is running, including those that
+    /// carry on after the title was given a stand-in (`background`).
+    pub compiling: u32,
+    /// Compiles waiting for a large-compile slot (`compile_gate`).
+    pub queued: u32,
+    /// The longest-running compile: its program's hash prefix and seconds.
+    pub longest: Option<(u32, u32)>,
     /// Milliseconds since anything last changed, or `None` before any activity.
     pub idle_ms: Option<u64>,
 }
 
 impl Snapshot {
     pub(crate) fn working(&self) -> bool {
-        self.in_flight > 0 || self.building > 0
+        self.in_flight > 0 || self.building > 0 || self.compiling > 0 || self.queued > 0
     }
 }
 
@@ -206,8 +213,76 @@ pub(crate) fn stand_in() {
     touch();
 }
 
+/// One compute pipeline compile, from the request until the driver is done.
+struct Job {
+    id: u64,
+    program: Option<u32>,
+    queued: bool,
+    since: Instant,
+}
+
+static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
+
+fn jobs() -> std::sync::MutexGuard<'static, Vec<Job>> {
+    JOBS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A compute pipeline compile shown on the panels until it is dropped. The
+/// title may already be drawing with a stand-in while it runs, so a run that
+/// still has these has not seen the pipelines it will end up with.
+pub(crate) struct Background(u64);
+
+/// Count a compile of the pipeline `label` names ("CS 158f5f4c ...").
+pub(crate) fn background(label: &str) -> Background {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Relaxed);
+    jobs().push(Job { id, program: program_hash(label), queued: false, since: Instant::now() });
+    touch();
+    Background(id)
+}
+
+impl Background {
+    fn set(&self, queued: bool) {
+        if let Some(job) = jobs().iter_mut().find(|job| job.id == self.0) {
+            job.queued = queued;
+            job.since = Instant::now();
+        }
+        touch();
+    }
+
+    /// Waiting for a large-compile slot.
+    pub(crate) fn queued(&self) {
+        self.set(true);
+    }
+
+    /// In the driver from now on.
+    pub(crate) fn compiling(&self) {
+        self.set(false);
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        jobs().retain(|job| job.id != self.0);
+        touch();
+    }
+}
+
+/// The program hash prefix in a pipeline label: "CS 158f5f4c request=..." gives 0x158f5f4c.
+pub(crate) fn program_hash(label: &str) -> Option<u32> {
+    let word = label.split_whitespace().nth(1)?;
+    (word.len() == 8).then(|| u32::from_str_radix(word, 16).ok()).flatten()
+}
+
 pub(crate) fn snapshot() -> Snapshot {
     let last = LAST_CHANGE.load(Relaxed);
+    let (compiling, queued, longest) = {
+        let jobs = jobs();
+        let compiling = jobs.iter().filter(|job| !job.queued);
+        let longest = compiling.clone().min_by_key(|job| job.since)
+            .map(|job| (job.program.unwrap_or(0), job.since.elapsed().as_secs() as u32));
+        (compiling.count() as u32, jobs.iter().filter(|job| job.queued).count() as u32, longest)
+    };
     Snapshot {
         in_flight: IN_FLIGHT.load(Relaxed),
         shaders: SHADERS.lock().unwrap_or_else(|e| e.into_inner()).counts,
@@ -216,6 +291,9 @@ pub(crate) fn snapshot() -> Snapshot {
         built: BUILT.load(Relaxed),
         failed: FAILED.load(Relaxed),
         stand_ins: STAND_INS.load(Relaxed),
+        compiling,
+        queued,
+        longest,
         idle_ms: (last != 0).then(|| now_ms().saturating_sub(last - 1)),
     }
 }
@@ -269,7 +347,7 @@ pub(crate) fn grouped(n: u32) -> String {
 }
 
 /// The panel's lines of text.
-pub(crate) fn lines(snapshot: &Snapshot) -> [String; 4] {
+pub(crate) fn lines(snapshot: &Snapshot) -> [String; 5] {
     let mut state = Vec::new();
     if snapshot.in_flight > 0 {
         state.push(format!("translating {}", grouped(snapshot.in_flight)));
@@ -303,7 +381,26 @@ pub(crate) fn lines(snapshot: &Snapshot) -> [String; 4] {
             grouped(snapshot.failed),
             grouped(snapshot.stand_ins)
         ),
+        compiles(snapshot).unwrap_or_else(|| "no pipeline compiles pending".to_string()),
     ]
+}
+
+/// "compiling 1 + 24 queued | CS 158f5f4c 45s", or `None` with nothing pending.
+pub(crate) fn compiles(snapshot: &Snapshot) -> Option<String> {
+    if snapshot.compiling == 0 && snapshot.queued == 0 {
+        return None;
+    }
+    let mut text = format!("compiling {}", grouped(snapshot.compiling));
+    if snapshot.queued > 0 {
+        text.push_str(&format!(" + {} queued", grouped(snapshot.queued)));
+    }
+    if let Some((program, seconds)) = snapshot.longest {
+        match program {
+            0 => text.push_str(&format!(" | longest {seconds}s")),
+            program => text.push_str(&format!(" | CS {program:08x} {seconds}s")),
+        }
+    }
+    Some(text)
 }
 
 #[cfg(test)]
