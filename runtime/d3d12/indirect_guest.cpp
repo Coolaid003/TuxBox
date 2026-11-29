@@ -8,8 +8,8 @@
 
 namespace {
 using namespace frame_abi;
-constexpr std::array<UINT, 18> profile_20004{
-    0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0};
+constexpr std::array<UINT, 20> profile_20004{
+    0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 using Pipeline = HRESULT (WINAPI*)(ID3D12Device*, const D3D12_COMPUTE_PIPELINE_STATE_DESC*,
                                    UINT, const void*, REFIID, void**);
 using SetRoot = void (WINAPI*)(ID3D12GraphicsCommandList*, ID3D12RootSignature*);

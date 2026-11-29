@@ -72,6 +72,33 @@ void check_private_texture(ID3D12Device* device) {
         throw std::runtime_error("unsupported Xbox texture extension accepted");
 }
 
+void check_seventy_two_byte_record(IDXGIAdapter1* adapter, const LUID& expected) {
+    // A caller compiled against SDK 2.0 passes 72 bytes. Put that record flush
+    // against an unreadable page: any read of offsets 72..80 faults here.
+    SYSTEM_INFO info{};
+    GetSystemInfo(&info);
+    const SIZE_T page = info.dwPageSize;
+    auto* base = static_cast<BYTE*>(VirtualAlloc(nullptr, page * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!base) throw std::runtime_error("reserve the 72-byte record");
+    DWORD old = 0;
+    if (!VirtualProtect(base + page, page, PAGE_NOACCESS, &old)) {
+        VirtualFree(base, 0, MEM_RELEASE);
+        throw std::runtime_error("guard the 72-byte record");
+    }
+    const std::array<UINT, 18> record{
+        0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0};
+    auto* bytes = base + page - sizeof record;
+    std::memcpy(bytes, record.data(), sizeof record);
+    ComPtr<ID3D12Device> device;
+    const HRESULT status = D3D12XboxCreateDevice(adapter, bytes, IID_PPV_ARGS(&device));
+    VirtualFree(base, 0, MEM_RELEASE);
+    check(status, "72-byte 0x20004 factory");
+    if (!device) throw std::runtime_error("72-byte record returned no device");
+    const LUID actual = device->GetAdapterLuid();
+    if (actual.LowPart != expected.LowPart || actual.HighPart != expected.HighPart)
+        throw std::runtime_error("72-byte record returned another adapter");
+}
+
 void check_dxgi(ComPtr<ID3D12Device>& device, IDXGIAdapter1* selected) {
     const LUID luid = device->GetAdapterLuid();
     ID3D12Device* original = device.Get();
@@ -124,8 +151,8 @@ std::string run(const wchar_t* requested, bool) {
         }
     }
     // The retail title passes a null adapter. The default run uses that path.
-    std::array<UINT, 18> params{
-        0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0};
+    std::array<UINT, 20> params{
+        0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     ComPtr<ID3D12Device> direct, standard;
     check(D3D12XboxCreateDevice(adapter.Get(), params.data(), IID_PPV_ARGS(&direct)), "0x20004 factory");
     using Deserialize = HRESULT (WINAPI *)(ID3D12Device*, const void*, REFIID, void**);
@@ -141,6 +168,7 @@ std::string run(const wchar_t* requested, bool) {
     check_dxgi(standard, adapter.Get());
     check_queue(standard.Get());
     const LUID actual = direct->GetAdapterLuid();
+    check_seventy_two_byte_record(adapter.Get(), actual);
     const LUID other = standard->GetAdapterLuid();
     if (actual.LowPart != other.LowPart || actual.HighPart != other.HighPart)
         throw std::runtime_error("factory adapter mismatch");
@@ -158,7 +186,7 @@ std::string run(const wchar_t* requested, bool) {
         throw std::runtime_error("unsupported AutoHDR record accepted");
     char receipt[128];
     std::snprintf(receipt, sizeof(receipt),
-                  "xbox-factory PASS pci=%04x:%04x adapter=%s profile=0x20004 queues=2 fences=2 flag-masks=4 dxgi=2",
+                  "xbox-factory PASS pci=%04x:%04x adapter=%s profile=0x20004 queues=2 fences=2 flag-masks=4 dxgi=2 records=72,80",
                   desc.VendorId, desc.DeviceId, requested ? "selected" : "default");
     return receipt;
 }

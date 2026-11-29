@@ -20,7 +20,7 @@ constexpr LONG extent = 16;
 constexpr UINT pitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
 constexpr DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
 constexpr D3D12_RECT scissor{3, 4, 9, 10};
-constexpr std::array<UINT, 18> profile_20004{
+constexpr std::array<UINT, 20> profile_20004{
     0x20004, 0, UINT_MAX, 0, 0, 0, UINT_MAX, UINT_MAX, 0, 1};
 
 ComPtr<ID3D12PipelineState> create_pipeline(ID3D12Device* device, ID3D12RootSignature* root, bool rectangle) {

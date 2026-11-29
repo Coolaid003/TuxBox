@@ -20,6 +20,12 @@ Audio has separate evidence. Frosty submitted a buffer to Proton’s XAudio2 at 
 
 With the packaged graphics settings, both XG implementations stopped at Lumen compute shader 219. That failure is tracked under shaders. Frosty also loads the game's GameChat2 DLL. The single-player runs have supplied no reason to implement a chat provider. [Packaged-settings comparison](../evidence/matrix-awakens/three-library-comparison.json) · [Loader trace](../evidence/matrix-awakens/provider-audit.json)
 
+## GTA6 1.0.2.1 ABI
+
+GTA6 1.0.2.1 is compiled against D3D12 SDK 2.4. Its `D3D12XboxCreateDevice` call site clears an 80-byte `D3D12XBOX_CREATE_DEVICE_PARAMETERS` record and writes `0x20004`, which is major 2 and minor 4. SDK 2.4 appends `AmplificationShaderIndirectArgsBufferSize` and `AmplificationShaderPayloadBufferSize` at offsets 72 and 76 to the 72-byte SDK 2.0 record, and the title leaves both zero. The executable also imports `XGSuggestSwizzleMode`.
+
+The `xg_xs.dll` and `d3d12_xs.dll` images shipped in the package report file version `10.0.19041.7032`. That is the older GameOS build, not the SDK the executable was compiled against, so its headers cannot size the creation record or list the exports the executable uses. TuxBox keeps the 19041 entry points and adds the 26100 surface the title calls. The factory reads the 72 bytes both SDK records share, so a caller built against either SDK is served, and the two amplification-shader ring sizes are ignored because TuxBox allocates no such rings.
+
 ## Inspect imports and exports
 
 Use the import list to find the entry point for a failing call. A factory can lead to many methods, and a runtime trace can reveal a DLL that the executable loads dynamically. Add a path to the game audit when a title relies on the behavior, and record the outcome or the failure.

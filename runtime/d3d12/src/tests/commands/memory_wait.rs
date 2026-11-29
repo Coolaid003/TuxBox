@@ -296,8 +296,8 @@ fn create_hardware_device() -> Option<ComObj> {
         }
     }
     let adapter = chosen.or(fallback)?;
-    let profile: [u32; 18] = [
-        0x20004, 0, u32::MAX, 0, 0, 0, u32::MAX, u32::MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+    let profile: [u32; 20] = [
+        0x20004, 0, u32::MAX, 0, 0, 0, u32::MAX, u32::MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     ];
     let mut raw = ptr::null_mut();
     let hr = unsafe {

@@ -1241,7 +1241,7 @@ def verify(host, output, adapter, selected=None, samples=1):
         if "guest-frame" in selected:
             check("guest-factories", "d3d12-smoke/d3d12-factory.exe", [*gpu_args, "--report"],
                   rf"xbox-factory PASS pci={pci} adapter={'selected' if adapter else 'default'} "
-                  r"profile=0x20004 queues=2 fences=2 flag-masks=4 dxgi=2",
+                  r"profile=0x20004 queues=2 fences=2 flag-masks=4 dxgi=2 records=72,80",
                   providers={"d3d12-smoke/d3d12_xs.dll": ("D3D12XboxCreateDevice", "D3D12CreateDevice",
                              "D3D12XboxSetProcessDebugFlags", "D3D12XboxGetProcessDebugFlags")}, device_factory="xbox")
             check("guest-command-list", "d3d12-smoke/xbox-frame.exe", [*gpu_args, "--report"],
