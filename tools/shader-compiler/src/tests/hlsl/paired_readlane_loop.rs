@@ -132,8 +132,14 @@ fn ordinary_loop_and_dispatch_watchdogs_are_unchanged() {
     let shader = program([64, 1, 1], DISPATCH_LOOP);
     let mut emitter = Emitter::new(&shader, disassemble(&shader.isa));
     emitter.emit_body(false).unwrap();
-    assert!(emitter.body.contains("uint tb_pc = 0u; uint tb_guard = 0u;"), "{}", emitter.body);
-    assert!(emitter.body.contains(" && tb_guard++ < 1000000u"), "{}", emitter.body);
+    // Ordinary interleaved loops keep the ordinary limits: the block
+    // dispatcher's, or each structured loop's when they can be structured.
+    if emitter.body.contains("tb_pc") {
+        assert!(emitter.body.contains("uint tb_pc = 0u; uint tb_guard = 0u;"), "{}", emitter.body);
+        assert!(emitter.body.contains(" && tb_guard++ < 1000000u"), "{}", emitter.body);
+    } else {
+        assert!(emitter.body.contains(" < 65536u; ++tb_g"), "{}", emitter.body);
+    }
     assert!(!emitter.body.contains("tb_dispatch_guard") && !emitter.body.contains("16777216u"));
 }
 
