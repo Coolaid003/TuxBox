@@ -499,7 +499,9 @@ pub(super) unsafe extern "system" fn set_marker(
     }
     if let Err(error) = event_data(data, size) {
         state.error = error;
+        return;
     }
+    super::markers::note(core::ptr::from_ref(list).addr(), super::markers::EVENT_SET_MARKER, data, size);
 }
 
 pub(super) unsafe extern "system" fn begin_event(
@@ -514,12 +516,15 @@ pub(super) unsafe extern "system" fn begin_event(
     }
     if let Err(error) = event_data(data, size) {
         state.error = error;
+        return;
     }
+    super::markers::note(core::ptr::from_ref(list).addr(), super::markers::EVENT_BEGIN, data, size);
 }
 
 pub(super) unsafe extern "system" fn end_event(list: &List) {
     let mut state = recording(list);
     let _ = state.prepare_state();
+    super::markers::note(core::ptr::from_ref(list).addr(), super::markers::EVENT_END, core::ptr::null(), 0);
 }
 
 #[cfg(test)]

@@ -6,6 +6,10 @@
 //! A fault stops the second from landing, and the memory outlives the device.
 //! The driver may not report the loss before a title gives up, so the report is
 //! also written when no marker has changed for a while.
+//!
+//! Titles also name their own passes with PIX events. The innermost name is
+//! read when a command is recorded, so the report can print the title's name
+//! for the range instead of only TuxBox's kind and shader.
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -21,15 +25,122 @@ const REPORTED: usize = 48;
 const QUIET: u32 = 8;
 /// Reports of a quiet GPU, in case a long dispatch looks like a hang at first.
 const QUIET_REPORTS: u32 = 4;
+/// Nested PIX events kept per handle. A title's names are short and shallow.
+const MARKER_DEPTH: usize = 32;
+/// Characters kept from one PIX event name.
+const MARKER_CHARS: usize = 256;
 
 pub(crate) fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("TUXBOX_TRACE_GPU_FAULT").as_deref() == Ok("1"))
 }
 
+/// Whether a marker name is worth keeping: tracing names commands, and tests
+/// check the names without a GPU.
+fn markers_wanted() -> bool {
+    enabled() || cfg!(test)
+}
+
 /// A pipeline's name for the report, kept only while tracing.
 pub(crate) fn name(label: &str) -> Option<Arc<str>> {
     enabled().then(|| Arc::from(label))
+}
+
+/// The PIX events open on one command list or queue, innermost last. A frame
+/// without a decodable name keeps its place with `None`, so `end` closes the
+/// range that was opened whatever the text said.
+struct MarkerStack {
+    owner: usize,
+    names: Vec<Option<Arc<str>>>,
+}
+
+static MARKERS: Mutex<Vec<MarkerStack>> = Mutex::new(Vec::new());
+
+fn with_markers<R>(owner: usize, change: impl FnOnce(&mut Option<MarkerStack>) -> R) -> R {
+    let mut stacks = MARKERS.lock().unwrap_or_else(|poison| poison.into_inner());
+    let at = stacks.iter().position(|stack| stack.owner == owner);
+    let mut stack = at.map(|at| stacks.remove(at));
+    let result = change(&mut stack);
+    if let Some(stack) = stack
+        && !stack.names.is_empty()
+    {
+        stacks.push(stack);
+    }
+    result
+}
+
+fn marker_name(name: &str) -> Option<Arc<str>> {
+    let name: String = name.trim_matches('\0').chars().take(MARKER_CHARS).collect();
+    (!name.is_empty()).then(|| Arc::from(name.as_str()))
+}
+
+/// Open a named range on `owner`, as `PIXBeginEvent` does.
+pub(crate) fn begin_marker(owner: usize, name: Option<&str>) {
+    if !markers_wanted() {
+        return;
+    }
+    let name = name.and_then(marker_name);
+    with_markers(owner, |stack| {
+        let stack = stack.get_or_insert(MarkerStack { owner, names: Vec::new() });
+        if stack.names.len() < MARKER_DEPTH {
+            stack.names.push(name);
+        }
+    });
+}
+
+/// Name the range `owner` is in, as `PIXSetMarker` does. Replace the innermost
+/// name when a range is open; otherwise keep the name as a standalone one.
+pub(crate) fn set_marker(owner: usize, name: Option<&str>) {
+    if !markers_wanted() {
+        return;
+    }
+    // A blob this decoder does not know must not erase a name a known one set.
+    let Some(name) = name.and_then(marker_name) else { return };
+    let name = Some(name);
+    with_markers(owner, |stack| {
+        let stack = stack.get_or_insert(MarkerStack { owner, names: Vec::new() });
+        match stack.names.last_mut() {
+            Some(open) => *open = name,
+            None => stack.names.push(name),
+        }
+    });
+}
+
+/// Close the innermost range on `owner`, as `PIXEndEvent` does.
+pub(crate) fn end_marker(owner: usize) {
+    if !markers_wanted() {
+        return;
+    }
+    with_markers(owner, |stack| {
+        if let Some(stack) = stack {
+            stack.names.pop();
+        }
+    });
+}
+
+/// Forget every range on `owner`, for a list that is being reset.
+pub(crate) fn clear_markers(owner: usize) {
+    if !markers_wanted() {
+        return;
+    }
+    with_markers(owner, |stack| *stack = None);
+}
+
+/// The innermost named range `owner` is in.
+pub(crate) fn current_marker(owner: usize) -> Option<Arc<str>> {
+    if !markers_wanted() {
+        return None;
+    }
+    let stacks = MARKERS.lock().unwrap_or_else(|poison| poison.into_inner());
+    stacks
+        .iter()
+        .find(|stack| stack.owner == owner)?
+        .names
+        .iter()
+        .rev()
+        .flatten()
+        .next()
+        .cloned()
 }
 
 #[derive(Clone, Default)]
@@ -38,6 +149,8 @@ struct Command {
     list: usize,
     kind: &'static str,
     pipeline: Option<Arc<str>>,
+    /// The title's innermost PIX event when the command was recorded.
+    marker: Option<Arc<str>>,
 }
 
 struct Ring {
@@ -181,8 +294,13 @@ pub(crate) fn around(
     let Some((ring, markers)) = marked else { return command() };
     let id = ring.next.fetch_add(1, Ordering::Relaxed);
     let slot = id as usize % SLOTS;
-    ring.commands.lock().unwrap_or_else(|e| e.into_inner())[slot] =
-        Command { id, list: owner, kind, pipeline: pipeline.cloned() };
+    ring.commands.lock().unwrap_or_else(|e| e.into_inner())[slot] = Command {
+        id,
+        list: owner,
+        kind,
+        pipeline: pipeline.cloned(),
+        marker: current_marker(owner),
+    };
     let address = ring.address + (slot * 8) as u64;
     write(&markers, address, id, D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_IN);
     command();
@@ -223,8 +341,9 @@ fn report(why: &str, always_log: bool) -> bool {
     ));
     for id in found.iter().take(REPORTED) {
         let command = &commands[*id as usize % SLOTS];
+        let marker = command.marker.as_deref().map_or_else(String::new, |name| format!(" in \"{name}\""));
         crate::diagnostics::log(&format!(
-            "GPU fault trace: #{id} list {:#x} {} {}",
+            "GPU fault trace: #{id} list {:#x} {} {}{marker}",
             command.list,
             command.kind,
             command.pipeline.as_deref().unwrap_or("unnamed pipeline")
