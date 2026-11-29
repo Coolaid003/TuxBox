@@ -18,6 +18,18 @@ const MAX_MIPS: usize = 15;
 const LINEAR: u32 = 256;
 const TILE_4K: u32 = 261;
 
+/// The swizzle mode `XG_MIPLEVEL_LAYOUT` reports for a level. The calculator
+/// stores internal markers for a microtiled mip tail and for the 64 KiB
+/// profiles, which are not ABI modes.
+fn abi_swizzle_mode(alignment: u64, swizzle: u32) -> u32 {
+    match swizzle {
+        1 if alignment != 256 => 5,
+        2 if alignment == 65536 => 10,
+        3 => 27,
+        other => other,
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Desc {
@@ -130,7 +142,16 @@ impl Plane {
             * u64::from(self.array_size())
     }
 
+    /// Place a two-dimensional plane. Whether a row-major layout is allowed for
+    /// a block-compressed format depends on the resource usage, which a
+    /// `Desc` does not carry: the console rejects it for a default resource and
+    /// places it for a staging one. The check belongs to the XG entry point.
     pub fn compute(desc: &Desc) -> Result<Self, i32> {
+        Self::place(desc)
+    }
+
+    /// Place a descriptor whose layout the caller has already validated.
+    pub(crate) fn place(desc: &Desc) -> Result<Self, i32> {
         let (block, element_bytes, tile_width, tile_height): (u32, u32, u32, u32) =
             match desc.format {
                 1..=4 => (1, 16, 16, 16),            // RGBA32.
@@ -264,6 +285,17 @@ impl Plane {
         }
     }
 
+    /// The plane as `XG_RESOURCE_LAYOUT` reports it. The mode stored for a
+    /// microtiled mip tail marks our own decoding path and is not one of the
+    /// ABI's swizzle modes, so every level is translated here.
+    pub fn into_abi(mut self) -> Self {
+        let alignment = self.alignment;
+        for mip in &mut self.mips {
+            mip.swizzle = abi_swizzle_mode(alignment, mip.swizzle);
+        }
+        self
+    }
+
     /// Visible dimensions in storage elements (blocks for BC formats).
     pub fn mip_extent(&self, level: u32) -> Option<(u32, u32, u32, bool)> {
         let mip = self.mips.get(level as usize)?;
@@ -278,13 +310,11 @@ impl Plane {
     /// Logical texel dimensions and primary hardware image swizzle.
     pub fn image_extent(&self) -> (u32, u32, u32) {
         let mip = &self.mips[0];
-        let swizzle = match mip.swizzle {
-            1 if self.alignment != 256 => 5,
-            2 if self.alignment == 65536 => 10,
-            3 => 27,
-            other => other,
-        };
-        (mip.width_texels, mip.height_texels, swizzle)
+        (
+            mip.width_texels,
+            mip.height_texels,
+            abi_swizzle_mode(self.alignment, mip.swizzle),
+        )
     }
 
     pub fn mip_offset(&self, level: u32) -> Option<u64> {

@@ -2,6 +2,12 @@
 use super::*;
 
 pub(super) fn texture_2d_plane(desc: &Texture2DDesc) -> Result<Plane, i32> {
+    // A row-major block-compressed resource is invalid unless it is a staging
+    // readback, which is the shape a texture download uses. The console returns
+    // E_INVALIDARG for the default-usage form rather than declining it.
+    if desc.swizzle == 0 && matches!(desc.format, 70..=84 | 94..=99) && desc.usage != 3 {
+        return Err(E_INVALIDARG);
+    }
     // Restrict support to the two usage/swizzle combinations compared against
     // the supplied Xbox library. Other combinations are not equivalent to
     // blindly substituting a D3D12 resource descriptor.

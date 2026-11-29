@@ -2,6 +2,7 @@
 members = [
     "runtime/acphal", "runtime/bvh", "runtime/d3d12", "runtime/dxbc", "runtime/dxc", "runtime/gameinput",
     "runtime/xapu", "runtime/xg", "runtime/xcrdapi", "runtime/xcrdapi/codec", "runtime/xg-layout", "runtime/xgameruntime", "runtime/xmem", "runtime/xmem/http", "tools/pipeline-prep",
+    "tools/xg-layout-oracle",
 ]
 resolver = "3"
 

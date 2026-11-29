@@ -200,6 +200,7 @@ unsafe extern "system" fn get_layout(this: &Computer, out: *mut Layout) -> i32 {
 unsafe fn write_texture_layout(out: *mut Layout, plane: Plane, dimension: u32) {
     unsafe {
         out.write_bytes(0, 1);
+        let plane = plane.into_abi();
         (*out).bytes = plane.size;
         (*out).alignment = plane.alignment;
         (*out).mips = plane.mip_count();

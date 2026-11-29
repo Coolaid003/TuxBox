@@ -52,7 +52,7 @@ impl Plane {
         let mut base = *desc;
         base.layout = LINEAR;
         base.flags = 0;
-        let mut plane = Self::compute(&base)?;
+        let mut plane = Self::place(&base)?;
         let (tw, th) = match plane.element_bytes {
             1 => (256u32, 256u32),
             2 => (256, 128),
@@ -139,22 +139,23 @@ impl Plane {
             || !matches!(desc.alignment, 0 | 256 | 4096) {
             return Err(E_NOTIMPL);
         }
-        if matches!(desc.format, 70..=84 | 94..=99) { return Err(E_NOTIMPL); }
         let base = Desc { layout: LINEAR, flags: 0, alignment: 0, ..*desc };
-        let mut plane = Self::compute(&base)?;
+        let mut plane = Self::place(&base)?;
         let mode = desc.layout - 256;
         let (xb, yb) = microtile_bits(plane.element_bytes, mode).ok_or(E_NOTIMPL)?;
+        let element_bytes = plane.element_bytes;
+        let block = plane.texels_per_element_axis();
         let mut offset = 0;
-        for (level, mip) in plane.mips[..usize::from(desc.mips)].iter_mut().enumerate().rev() {
-            let scale = 1 << level;
-            let pitch = (desc.width as u32).div_ceil(scale).next_multiple_of(1 << xb.len());
-            let rows = desc.height.div_ceil(scale).next_multiple_of(1 << yb.len());
-            mip.size = u64::from(pitch) * u64::from(rows) * u64::from(plane.element_bytes);
+        for mip in plane.mips[..usize::from(desc.mips)].iter_mut().rev() {
+            // Extents in storage elements, which is a 4x4 block for BC formats.
+            let pitch = mip.width_elements.next_multiple_of(1 << xb.len());
+            let rows = mip.height_elements.next_multiple_of(1 << yb.len());
+            mip.size = u64::from(pitch) * u64::from(rows) * u64::from(element_bytes);
             mip.offset = offset;
             mip.slice_bytes = mip.size;
-            mip.pitch_texels = pitch;
             mip.pitch_elements = pitch;
-            mip.pitch_bytes = pitch * plane.element_bytes;
+            mip.pitch_texels = pitch * block;
+            mip.pitch_bytes = pitch * element_bytes;
             mip.padded_rows = rows;
             mip.swizzle = mode;
             offset += mip.size;
@@ -220,7 +221,7 @@ impl Plane {
         let mut base = *desc;
         base.layout = TILE_4K;
         base.flags = 0;
-        let mut plane = Self::compute(&base)?;
+        let mut plane = Self::place(&base)?;
         let (tw, th) = match plane.element_bytes {
             1 => (256, 256),
             2 => (256, 128),

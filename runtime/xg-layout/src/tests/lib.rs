@@ -26,6 +26,10 @@ fn planes() -> Vec<(Desc, Plane)> {
             for layout in [LINEAR, TILE_4K] {
                 for mips in [1, full_chain(w, h)] {
                     let d = desc(format, w, h, 3, mips, layout);
+                    // A row-major block-compressed texture is invalid.
+                    if layout == LINEAR && matches!(format, 70..=84 | 94..=99) {
+                        continue;
+                    }
                     out.push((d, Plane::compute(&d).expect("supported descriptor")));
                 }
             }
@@ -58,6 +62,48 @@ fn single_mip_known_sizes() {
     // BC1 1024x512 is 256x128 blocks of 8 bytes.
     let p = Plane::compute(&desc(71, 1024, 512, 1, 1, TILE_4K)).unwrap();
     assert_eq!(p.size, 256 * 128 * 8);
+}
+
+#[test]
+fn block_compressed_microtiles_place() {
+    // A 256-byte swizzle lays out storage elements, which are 4x4 blocks for a
+    // BC format. 256x256 is 64x64 blocks, covered exactly by one microtile.
+    for (format, bytes) in [(71u32, 8u64), (80, 8), (77, 16), (98, 16)] {
+        let mut d = desc(format, 256, 256, 1, 1, 257);
+        d.alignment = 256;
+        let p = Plane::compute_microtile(&d).unwrap();
+        assert_eq!(p.size, 64 * 64 * bytes, "format {format}");
+        assert_eq!(p.mip_count(), 1);
+    }
+}
+
+#[test]
+fn block_compressed_linear_planes_are_placed() {
+    // A staging readback of a BC texture is row-major, so the calculator must
+    // place one. The console rejects the default-usage form of the same
+    // descriptor, which only the XG entry point can tell apart.
+    for format in [70, 71, 77, 80, 83, 95, 98] {
+        let d = desc(format, 64, 64, 1, 1, LINEAR);
+        let p = Plane::compute(&d).expect("row-major BC staging plane");
+        let block = if matches!(format, 70..=84 | 94..=99) { 4 } else { 1 };
+        assert_eq!(p.mip_extent(0).unwrap().0, 64 / block, "format {format}");
+    }
+}
+
+#[test]
+fn abi_layout_reports_the_mode_for_tail_mips() {
+    // A reader of XG_RESOURCE_LAYOUT sees one mode for the whole plane: the
+    // marker the calculator keeps for a microtiled tail is not an ABI mode.
+    let plane = Plane::compute(&desc(28, 256, 256, 1, 9, TILE_4K)).unwrap();
+    assert!(plane.unpacked_mip_count() < plane.mip_count(), "chain reaches the tail");
+    assert_eq!(plane.mips[0].swizzle, 5);
+    assert_ne!(plane.mips[plane.unpacked_mip_count() as usize].swizzle, 5);
+    let abi = plane.into_abi();
+    for level in 0..abi.mip_count() as usize {
+        assert_eq!(abi.mips[level].swizzle, 5, "level {level}");
+    }
+    let linear = Plane::compute(&desc(28, 256, 256, 1, 1, LINEAR)).unwrap().into_abi();
+    assert_eq!(linear.mips[0].swizzle, 0);
 }
 
 #[test]

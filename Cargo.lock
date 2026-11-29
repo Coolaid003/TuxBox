@@ -141,6 +141,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuxbox-xg-layout-oracle"
+version = "0.1.0"
+dependencies = [
+ "tuxbox-xg-layout",
+]
+
+[[package]]
 name = "tuxbox-xgameruntime"
 version = "0.1.0"
 dependencies = [
