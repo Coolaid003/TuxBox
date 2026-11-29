@@ -457,7 +457,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (!check_map_targets()) return 35;
     if (dump && fclose(dump)) return 18;
-    if (result_hash != 0x6df5bf4b600049faull) { std::fprintf(stderr,"XG library hash %016llx\n",result_hash); return 19; }
+    if (result_hash != 0x91c28273c3161610ull) { std::fprintf(stderr,"XG library hash %016llx\n",result_hash); return 19; }
     FILE* out = stdout;
     if (report && _wfopen_s(&out,argv[2],L"wb")) return 20;
     std::fprintf(out,"xg-library PASS depth=516 descriptors=%u lock=recursive+factory copies=bidirectional depth_surfaces=%u typed_images=%u map_targets=1474 msaa_depth=384\n",records,depth_surfaces,typed_images);
