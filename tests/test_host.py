@@ -425,7 +425,13 @@ class ConsoleConstantBuffers(unittest.TestCase):
             configure_console_cbv("proton", env, self.exe, self.log.status)
             self.assertEqual(env["VK_INSTANCE_LAYERS"], "VK_LAYER_TUXBOX_console_cbv")
 
-    def test_rebuilds_missing_or_outdated_layer(self):
+    def test_a_missing_or_outdated_layer_names_the_build_that_makes_it(self):
+        """A launch loads the layer; it must not compile it.
+
+        Building here would need a C compiler and the Vulkan headers on the
+        player's machine, and would change what a launch loads depending on when
+        the sources were last written.
+        """
         sources = self.root / "tools/reference/cbv-layer"
         sources.mkdir(parents=True)
         script = self.root / "tools/build_frosty_cbv_layer.sh"
@@ -434,20 +440,19 @@ class ConsoleConstantBuffers(unittest.TestCase):
         for path in (script, sources / "layer.c", sources / "frosty.json"):
             path.touch()
             os.utime(path, (10, 10))
-        env = {"CC": "clang"}
-        with patch("project_tuxbox.console_cbv.ROOT", self.root), \
-             patch("project_tuxbox.console_cbv.subprocess.run") as build:
-            self.assertEqual(console_cbv_layer(env), self.layer)
-            build.assert_called_once_with([script, layer], env=env, check=True)
-            build.reset_mock()
+        with patch("project_tuxbox.console_cbv.ROOT", self.root):
+            with self.assertRaises(ValueError) as missing:
+                console_cbv_layer({})
             for path in (layer / "frosty.json", layer / "frosty_cbv.so"):
                 path.touch()
                 os.utime(path, (20, 20))
-            console_cbv_layer(env)
-            build.assert_not_called()
+            self.assertEqual(console_cbv_layer({}), self.layer)
             os.utime(sources / "layer.c", (30, 30))
-            console_cbv_layer(env)
-            build.assert_called_once_with([script, layer], env=env, check=True)
+            with self.assertRaises(ValueError) as outdated:
+                console_cbv_layer({})
+        for raised in (missing, outdated):
+            self.assertIn("build_frosty_cbv_layer.sh", str(raised.exception))
+            self.assertIn("run-build.sh", str(raised.exception))
 
 
 class PipelineCache(unittest.TestCase):

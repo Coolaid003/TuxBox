@@ -405,11 +405,14 @@ def main():
         tools = Toolchain()
         for target in targets:
             build_target(tools, target, dxc, args.d3d12_reference)
-        # "all" also builds the translator the launcher runs, so a launch needs
-        # no Rust and never compiles during play.
+        # "all" also builds what the launcher loads, so a launch needs no Rust
+        # and no C compiler and never compiles during play.
         if args.target == "all":
             from project_tuxbox.shader_prep import shader_compiler
             print("translator:", shader_compiler(build=True))
+            layer = OUTPUT / "frosty-cbv-layer"
+            subprocess.run([str(ROOT / "tools/build_frosty_cbv_layer.sh"), str(layer)], check=True)
+            print("layer:", layer)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Build failed: {error}\n")
     return 0
