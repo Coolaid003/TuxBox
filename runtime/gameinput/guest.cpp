@@ -1,7 +1,7 @@
 // Run the input-injection control on a private desktop.
 #define NOMINMAX
 #include <windows.h>
-#include <GameInput.h>
+#include <console_abi.h>
 #include <wrl/client.h>
 #include <array>
 #include <cstdio>
@@ -97,6 +97,12 @@ void run() {
     auto pad = read(input.Get(), GameInputKindGamepad);
     ComPtr<IGameInputDevice> pad_device;
     pad->GetDevice(&pad_device);
+    // A title copies infoSize bytes into its own GameInputDeviceInfo, so the record must be
+    // exactly the declared size. The check catches a GameInput.dll left in build/gameinput that
+    // was built against a wider record.
+    const GameInputDeviceInfo* pad_info = pad_device->GetDeviceInfo();
+    require(pad_info && pad_info->infoSize == sizeof(GameInputDeviceInfo),
+            "device info size matches the declared record");
     DeviceEvent async{input.Get(), pad_device.Get()};
     require(SUCCEEDED(input->RegisterDeviceCallback(pad_device.Get(), GameInputKindGamepad,
         GameInputDeviceConnected, GameInputAsyncEnumeration, &async, arrived, &async.token)), "async registration");

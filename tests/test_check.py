@@ -72,6 +72,17 @@ class CheckCommandTests(unittest.TestCase):
         self.assertFalse(any("verify" in command for command in commands))
         self.assertIn("also needs the relevant ones before merging", report)
 
+    def test_the_build_compiles_every_target(self):
+        code, commands, _ = self.run_checks(host_options=["--backend", "proton"])
+        self.assertEqual(code, 0)
+        build_step = next(command for command in commands if command[1] == "build.py")
+        self.assertEqual(build_step[2:], [])
+
+    def test_a_real_build_failure_still_fails_the_build_step(self):
+        code, _, report = self.run_checks(failing=("build.py",))
+        self.assertEqual(code, 1)
+        self.assertIn("FAILED   Build", report)
+
     def test_compares_benchmark_timings_with_a_baseline(self):
         with TemporaryDirectory() as directory:
             def results(name, submit):

@@ -84,6 +84,9 @@ Run those two on a host, or give the container `--privileged` (`bwrap` itself
 works then). The six code suites and every Lanes gate run in the container as
 configured.
 
+Every target, the GameInput provider included, builds from sources in this
+repository, so the container stages nothing from outside it.
+
 ## Without a GPU
 
 The build and the CI checks need no GPU and no Proton:

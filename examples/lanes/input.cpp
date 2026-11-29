@@ -2,7 +2,7 @@
 #define NOMINMAX
 #include "input.h"
 #include <windows.h>
-#include <GameInput.h>
+#include <console_abi.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>

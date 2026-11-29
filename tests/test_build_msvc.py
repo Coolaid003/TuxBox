@@ -63,6 +63,20 @@ class BuildMsvcTests(unittest.TestCase):
         command = run.call_args[0][0]
         self.assertIn("/utf-8", command)
 
+    def test_a_target_header_directory_is_searched_before_the_toolchain(self):
+        # A target's own headers must win over the toolchain's include directories.
+        tools = build.Toolchain.__new__(build.Toolchain)
+        tools.compiler = ["clang-cl", "--target=x86_64-pc-windows-msvc"]
+        tools.includes = ["-imsvc", "/toolchain/include/um"]
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(build, "require_tool", return_value="clang-cl"), \
+                    patch.object(build.subprocess, "run") as run:
+                tools.compile(Path(tmp) / "sample.cpp", Path(tmp), "/W4", "/WX",
+                              includes=(build.ROOT / "runtime/gameinput",))
+        command = run.call_args[0][0]
+        self.assertLess(command.index(str(build.ROOT / "runtime/gameinput")),
+                        command.index("/toolchain/include/um"))
+
     def test_def_forwarder_targets_have_matching_import_libs(self):
         # Adversarial check: every DLL forwarder in xmem.def and d3d12_xs.def
         # must have its target import library present on the link line so MSVC

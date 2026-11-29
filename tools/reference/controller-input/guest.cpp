@@ -1,5 +1,5 @@
 #include <windows.h>
-#include <GameInput.h>
+#include <console_abi.h>
 #include <Xinput.h>
 #include <wrl/client.h>
 #include <atomic>

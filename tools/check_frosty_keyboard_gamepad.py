@@ -9,7 +9,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from build import Toolchain
+from build import Toolchain, gameinput_includes
 from project_tuxbox.host import Host
 from project_tuxbox.inspect import digest
 
@@ -31,7 +31,8 @@ def main():
     subprocess.run([tools.linker, "/lib", "/nologo", "/machine:x64",
                     f"/def:{imports}", "/out:GameInput.lib"], cwd=work, check=True)
     exe = work / "keyboard_guest.exe"
-    obj = tools.compile(ROOT / "tools/reference/menu-input/guest.cpp", work, "/W4", "/WX")
+    obj = tools.compile(ROOT / "tools/reference/menu-input/guest.cpp", work, "/W4", "/WX",
+                        includes=gameinput_includes())
     tools.link(exe, obj, "GameInput.lib", "user32.lib", "xinput.lib", "kernel32.lib", "/subsystem:windows", "/entry:wmainCRTStartup")
     host = Host("proton", args.proton, args.prefix)
     env = dict(host.env, UMU_RUNTIME_UPDATE="0", WINEDLLOVERRIDES="gameinput=n,b")
