@@ -2915,6 +2915,163 @@ void ray_tracing_guest_memory(ID3D12Device* device) {
     }
 }
 
+// A title compacts structures and packs the copies one after another. Updating
+// one in place takes no more than its copy, although a full build of it needs
+// more, so the copies packed after and before it stay: a scene over both must
+// hit both after each is updated.
+void ray_tracing_packed_update(ID3D12Device* device) {
+    Builder builder(device);
+    // Separate triangles in a row, enough that compaction saves space.
+    constexpr UINT triangles = 1024;
+    constexpr UINT64 page = 65536, unit = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT;
+    std::vector<float> vertices;
+    for (UINT i = 0; i < triangles; ++i) {
+        const float x = 2.f * i;
+        vertices.insert(vertices.end(), {x, 0.f, 0.f, x + 1.f, 0.f, 0.f, x, 1.f, 0.f});
+    }
+    D3D12_RAYTRACING_GEOMETRY_DESC geometry{};
+    geometry.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+    geometry.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+    geometry.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
+    geometry.Triangles.VertexCount = 3 * triangles;
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS bottom{};
+    bottom.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+    bottom.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
+                   D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION;
+    bottom.NumDescs = 1;
+    bottom.pGeometryDescs = &geometry;
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS top{};
+    top.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+    top.NumDescs = 2;
+    top.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bottom_size{}, top_size{};
+    builder.entry<Builder::Prebuild>(7)(builder.object, &bottom, nullptr, &bottom_size);
+    builder.entry<Builder::Prebuild>(7)(builder.object, &top, nullptr, &top_size);
+    if (!bottom_size.ResultDataMaxSizeInBytes || !top_size.ResultDataMaxSizeInBytes)
+        throw std::runtime_error("no prebuild sizes; ray tracing is unavailable");
+
+    // Title memory: vertices, scratch, the structure to compact, the copies.
+    auto round = [](UINT64 bytes, UINT64 to) { return (bytes + to - 1) / to * to; };
+    const UINT64 scratch_at = round(vertices.size() * sizeof(float), page);
+    const UINT64 built_at = round(scratch_at + std::max(bottom_size.ScratchDataSizeInBytes,
+                                                        bottom_size.UpdateScratchDataSizeInBytes), page);
+    const UINT64 packed_at = round(built_at + bottom_size.ResultDataMaxSizeInBytes, page);
+    const UINT64 total = round(packed_at + 3 * bottom_size.ResultDataMaxSizeInBytes, page);
+    auto* memory = static_cast<BYTE*>(VirtualAlloc(nullptr, total, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (!memory) throw std::runtime_error("allocate title memory");
+    struct Release {
+        void* memory;
+        ~Release() { VirtualFree(memory, 0, MEM_RELEASE); }
+    } release{memory};
+    const UINT64 base = reinterpret_cast<UINT64>(memory);
+    std::memcpy(memory, vertices.data(), vertices.size() * sizeof(float));
+    geometry.Triangles.VertexBuffer = {base, 3 * sizeof(float)};
+    auto gpu_buffer = [&](UINT64 bytes, D3D12_RESOURCE_STATES state) {
+        return buffer(device, D3D12_HEAP_TYPE_DEFAULT, bytes, state, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    };
+    auto report = gpu_buffer(8, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    auto report_readback = buffer(device, D3D12_HEAP_TYPE_READBACK, 8, D3D12_RESOURCE_STATE_COPY_DEST);
+
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
+    build.Inputs = bottom;
+    build.DestAccelerationStructureData = base + built_at;
+    build.ScratchAccelerationStructureData = base + scratch_at;
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC compacted{};
+    compacted.DestBuffer = report->GetGPUVirtualAddress();
+    compacted.InfoType = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE;
+    Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    auto* list = direct.list.Get();
+    builder.entry<Builder::Build>(3)(builder.object, list, &build, 1, &compacted);
+    unordered_barrier(list);
+    compute_fixture::transition(list, report.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->CopyBufferRegion(report_readback.Get(), 0, report.Get(), 0, 8);
+    direct.submit();
+    direct.finish("a structure to compact in title memory");
+    D3D12_RANGE report_range{0, 8}, empty{};
+    UINT64* size{};
+    check(report_readback->Map(0, &report_range, reinterpret_cast<void**>(&size)), "map the compacted size");
+    const UINT64 packed = round(*size, unit);
+    report_readback->Unmap(0, &empty);
+    if (!packed || packed > bottom_size.ResultDataMaxSizeInBytes)
+        throw std::runtime_error("compacted size " + std::to_string(packed) + " for a build of " +
+                                 std::to_string(bottom_size.ResultDataMaxSizeInBytes));
+
+    // The second instance lies 100 further along y.
+    const UINT64 copies[2]{base + packed_at, base + packed_at + packed};
+    D3D12_RAYTRACING_INSTANCE_DESC instances[2]{};
+    for (UINT i = 0; i < 2; ++i) {
+        instances[i].Transform[0][0] = instances[i].Transform[1][1] = instances[i].Transform[2][2] = 1.f;
+        instances[i].Transform[1][3] = 100.f * i;
+        instances[i].InstanceMask = 0xff;
+        instances[i].InstanceID = 7 + i;
+        instances[i].AccelerationStructure = copies[i];
+    }
+    auto records = buffer(device, D3D12_HEAP_TYPE_UPLOAD, sizeof(instances), D3D12_RESOURCE_STATE_GENERIC_READ);
+    compute_fixture::upload(records.Get(), instances, sizeof(instances));
+    top.InstanceDescs = records->GetGPUVirtualAddress();
+    auto scene_storage = gpu_buffer(top_size.ResultDataMaxSizeInBytes,
+                                    D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+    auto scene_scratch = gpu_buffer(top_size.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    RayQuery query(device);
+    constexpr UINT rays = 3, passes = 2;
+    const RayQuery::Probe probes[rays]{{{0.25f, 0.25f, 5.f}, 0.f, {0.f, 0.f, -1.f}, 100.f, 0},
+                                       {{0.25f, 100.25f, 5.f}, 0.f, {0.f, 0.f, -1.f}, 100.f, 0},
+                                       {{0.25f, 50.f, 5.f}, 0.f, {0.f, 0.f, -1.f}, 100.f, 0}};
+    auto probe_buffer = buffer(device, D3D12_HEAP_TYPE_UPLOAD, sizeof(probes), D3D12_RESOURCE_STATE_GENERIC_READ);
+    compute_fixture::upload(probe_buffer.Get(), probes, sizeof(probes));
+    constexpr UINT64 hit_bytes = rays * sizeof(RayQuery::Hit);
+    auto hits = gpu_buffer(hit_bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    auto hits_readback = buffer(device, D3D12_HEAP_TYPE_READBACK, passes * hit_bytes, D3D12_RESOURCE_STATE_COPY_DEST);
+
+    direct.reopen();
+    for (UINT64 copy : copies)
+        builder.entry<Builder::CopyStructure>(5)(builder.object, list, copy, base + built_at,
+                                                 D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
+    unordered_barrier(list);
+    build.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC scene{};
+    scene.Inputs = top;
+    scene.DestAccelerationStructureData = scene_storage->GetGPUVirtualAddress();
+    scene.ScratchAccelerationStructureData = scene_scratch->GetGPUVirtualAddress();
+    for (UINT pass = 0; pass < passes; ++pass) {
+        build.DestAccelerationStructureData = build.SourceAccelerationStructureData = copies[pass];
+        builder.entry<Builder::Build>(3)(builder.object, list, &build, 0, nullptr);
+        unordered_barrier(list);
+        builder.entry<Builder::Build>(3)(builder.object, list, &scene, 0, nullptr);
+        unordered_barrier(list);
+        query.trace(list, scene_storage->GetGPUVirtualAddress(), hits->GetGPUVirtualAddress(),
+                    probe_buffer->GetGPUVirtualAddress(), rays);
+        compute_fixture::transition(list, hits.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                    D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->CopyBufferRegion(hits_readback.Get(), pass * hit_bytes, hits.Get(), 0, hit_bytes);
+        compute_fixture::transition(list, hits.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        direct.submit();
+        direct.finish("an update of a packed copy");
+        direct.reopen();
+    }
+    RayQuery::Hit found[passes * rays]{};
+    const D3D12_RANGE hit_range{0, sizeof(found)};
+    void* hit_data{};
+    check(hits_readback->Map(0, &hit_range, &hit_data), "map the packed copies' ray results");
+    std::memcpy(found, hit_data, sizeof(found));
+    hits_readback->Unmap(0, &empty);
+    for (UINT i = 0; i < passes * rays; ++i) {
+        const UINT ray = i % rays;
+        const UINT want = ray < 2 ? 7 + ray : ~0u;
+        if (found[i].instance != want || (ray < 2 && std::fabs(found[i].distance - 5.f) > 1e-3f)) {
+            char message[160];
+            std::snprintf(message, sizeof(message),
+                          "after updating packed copy %u (%llu of %llu bytes), ray %u found instance %d, not %d",
+                          i / rays, static_cast<unsigned long long>(packed),
+                          static_cast<unsigned long long>(bottom_size.ResultDataMaxSizeInBytes), ray,
+                          int(found[i].instance), int(want));
+            throw std::runtime_error(message);
+        }
+    }
+}
+
 // The console's builder reads whichever vertex an index names, so a title's
 // VertexCount can be smaller than its indices need. Here a structure in title
 // memory holds two triangles, one with 16-bit and one with 32-bit indices, and
@@ -4816,6 +4973,7 @@ constexpr Scenario scenarios[] = {
     {L"texture-publication", texture_publication},
     {L"ray-tracing-builder", ray_tracing_builder},
     {L"ray-tracing-guest-memory", ray_tracing_guest_memory},
+    {L"ray-tracing-packed-update", ray_tracing_packed_update},
     {L"ray-tracing-index-range", ray_tracing_index_range},
     {L"ray-tracing-rehydrate", ray_tracing_rehydrate},
     {L"ray-tracing-refused-structure", ray_tracing_refused_structure},
@@ -4899,7 +5057,7 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"indirect-dispatch", L"gpu-indirect-dispatch", L"gpu-indirect-order",
                                              L"mesh-signature", L"mesh-signature-none",
                                              L"dispatch-wait", L"texture-readback", L"texture-publication",
-                                             L"ray-tracing-builder", L"ray-tracing-guest-memory", L"ray-tracing-index-range",
+                                             L"ray-tracing-builder", L"ray-tracing-guest-memory", L"ray-tracing-packed-update", L"ray-tracing-index-range",
                                              L"ray-tracing-rehydrate", L"ray-tracing-refused-structure",
                                              L"thread-dimensions", L"descriptor-reclaim", L"unwritten-descriptors",
                                              L"xbox-shader", L"wave64-shader", L"mixed-lane",

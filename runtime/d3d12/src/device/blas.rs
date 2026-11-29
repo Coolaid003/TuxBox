@@ -522,7 +522,8 @@ pub(crate) unsafe fn resolve(owner: &IUnknown, address: u64) -> Result<Option<ID
 
 /// The storage a build at `address` with `bytes` of result space writes to,
 /// or None when the address is native. A title's own memory, which no
-/// resource names, gets private storage.
+/// resource names, gets private storage. `in_place` says that the build is an
+/// update of the structure already there.
 ///
 /// # Safety
 /// The owner must identify the list's controlling TuxBox device.
@@ -530,6 +531,7 @@ pub(crate) unsafe fn build_destination(
     owner: &IUnknown,
     address: u64,
     bytes: u64,
+    in_place: bool,
 ) -> Result<Option<(ID3D12Resource, Vec<Released>)>> {
     let device = unsafe { guest(owner) };
     let registry = &device.state.blas;
@@ -542,8 +544,13 @@ pub(crate) unsafe fn build_destination(
         let storage = lock(&pool.targets).get(&address).and_then(Clone::clone);
         return Ok(storage.map(|storage| (storage, Vec::new())));
     }
+    let extent = if in_place {
+        guest_memory::updated_extent(&lock(&pool.extents), address, bytes)
+    } else {
+        bytes
+    };
     // Published once the build is recorded, so a refused build leaves none.
-    guest_memory::target(&device.native, registry, &pool, address, bytes, bytes, false)
+    guest_memory::target(&device.native, registry, &pool, address, extent, bytes, false)
         .map(|(storage, _, released)| Some((storage, released)))
 }
 

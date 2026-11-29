@@ -34,7 +34,7 @@ SUITES = (*BASE_SUITES, "d3d12-mesh", *OPTIONAL_PROVIDERS)
 LANES_SCENARIOS = ("labels", "cross-queue", "cross-queue-late", "compute-frame", "skipped-command", "copy-memory", "shared-texture",
                    "indirect-dispatch", "gpu-indirect-dispatch", "gpu-indirect-order", "mesh-signature",
                    "dispatch-wait", "direct-copy-wait", "texture-readback", "texture-publication",
-                   "ray-tracing-builder", "ray-tracing-guest-memory", "ray-tracing-index-range", "ray-tracing-rehydrate",
+                   "ray-tracing-builder", "ray-tracing-guest-memory", "ray-tracing-packed-update", "ray-tracing-index-range", "ray-tracing-rehydrate",
                    "ray-tracing-refused-structure",
                    "thread-dimensions",
                    "descriptor-reclaim", "unwritten-descriptors")
@@ -1505,6 +1505,7 @@ GATE_LABELS = {
     "lanes-benchmark": "Lanes frame, submission, fence handover, copy and pipeline timings",
     "lanes-selftest-ray-tracing-builder": "Single, copied and batched builds through XboxBvhBuilder",
     "lanes-selftest-ray-tracing-guest-memory": "A structure, its copy and a scene built in title memory that no resource names",
+    "lanes-selftest-ray-tracing-packed-update": "Compacted structures packed in title memory stay when one is updated in place",
     "lanes-selftest-ray-tracing-index-range": "A structure in title memory whose indices name vertices past its vertex count, built, updated in place and traced; one naming reserved memory is left out",
     "lanes-selftest-ray-tracing-rehydrate": "Console structures rehydrated in title memory as host builds of their coded geometry, traced through a scene",
     "lanes-selftest-ray-tracing-refused-structure": "A refused rebuild of a structure in title memory leaves its scene instance inactive, not the old or unbuilt structure",
