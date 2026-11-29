@@ -93,6 +93,36 @@ pub(in crate::hlsl) fn may_touch_sgpr(o: &Opnd, n: u8) -> bool {
     matches!(*o, Opnd::Sgpr(k) if u16::from(k) + 1 >= u16::from(n) && u16::from(k) <= u16::from(n) + 1)
 }
 
+/// Whether operand `slot` of `ins` (a source index, or `None` for a destination)
+/// holds one 32-bit word. Scalar operations and the first two vector sources
+/// with a 32- or 16-bit type have one-word SGPR operands. Wave masks, carries,
+/// 64-bit types, SAVEEXEC/WREXEC and relative moves may hold more.
+fn one_word(ins: &Insn, slot: Option<usize>) -> bool {
+    let m = ins.mnemonic.as_str();
+    let typed = m.rsplit('_').next().is_some_and(|t| matches!(t, "b32" | "i32" | "u32" | "f32" | "b16" | "i16" | "u16" | "f16"));
+    if !typed || m.contains("64") { return false; }
+    match ins.enc {
+        Enc::Sop1 | Enc::Sop2 | Enc::Sopk | Enc::Sopc => !m.contains("saveexec") && !m.contains("wrexec") && !m.starts_with("s_movrel"),
+        Enc::Vop1 | Enc::Vop2 | Enc::Vopc | Enc::Vop3 => match slot {
+            Some(i) => i < 2,
+            None => matches!(m, "v_readlane_b32" | "v_readfirstlane_b32"),
+        },
+        _ => false,
+    }
+}
+
+/// VOP3B carry-out is SDST, bits 14:8 of dword 0, not a decoded destination.
+/// It names a two-register mask. Register 106 is VCC and 125 is null.
+fn carry_out_touches(ins: &Insn, lane: u8) -> bool {
+    if ins.enc != Enc::Vop3 { return false; }
+    let m = ins.mnemonic.as_str();
+    if !(m.contains("_co_") || matches!(m, "v_mad_u64_u32" | "v_mad_i64_i32" | "v_div_scale_f32" | "v_div_scale_f64")) {
+        return false;
+    }
+    let reg = ((ins.raw.first().copied().unwrap_or(0) >> 8) & 0x7f) as u8;
+    reg <= 105 && may_touch_sgpr(&Opnd::Sgpr(reg), lane)
+}
+
 /// Whether `ins` may read SGPR `n`, by operand width: scalar 64-bit operations,
 /// vector lane-mask sources, and descriptor or address bases of memory operations.
 pub(in crate::hlsl) fn reads_sgpr(ins: &Insn, n: u8) -> bool {
@@ -159,15 +189,17 @@ pub(in crate::hlsl) fn verify_lane_election(insns: &mut [Insn], ff1: usize, stra
     let cmp = (ff1 + 1..insns.len())
         .find(|&j| {
             let ins = &insns[j];
-            if straight_compute && ins.mnemonic == "s_mov_b32" {
-                return ins.src.iter().chain(&ins.dst).any(|o| *o == Opnd::Sgpr(lane));
-            }
+            // A one-word operand names only its own register: `s_cselect_b32 s2`
+            // or `v_mbcnt_hi_u32_b32 v1, s3, v2` leaves an elected lane in s4 alone.
+            let touches = |o: &Opnd, slot| if one_word(ins, slot) { *o == Opnd::Sgpr(lane) } else { may_touch_sgpr(o, lane) };
             // A scalar load names exact register ranges: a two- or four-word base,
             // an optional offset register and as many destination words as it loads.
             if ins.enc == Enc::Smem {
                 return reads_sgpr(ins, lane) || smem_writes_sgpr(ins, lane);
             }
-            sources(ins).iter().chain(&ins.dst).any(|o| may_touch_sgpr(o, lane))
+            sources(ins).iter().enumerate().any(|(i, o)| touches(o, Some(i)))
+                || ins.dst.iter().any(|o| touches(o, None))
+                || carry_out_touches(ins, lane)
         })
         .ok_or_else(|| bad("unused lane"))?;
     if (ff1 + 1..=cmp).any(|j| targets.contains(&(insns[j].offset as i64))) {
@@ -267,11 +299,10 @@ pub(in crate::hlsl) fn counted_lanes(insns: &[Insn], targets: &BTreeSet<i64>, cm
         (Opnd::Sgpr(a), Opnd::Sgpr(b)) => a == b || a + 1 == b || a == b + 1,
         (a, b) => a == b || (b == Opnd::VccLo && a == Opnd::VccHi),
     };
-    let def = (0..count).rev().find(|&j| insns[j].dst.iter().any(names))?;
+    // `v_cmpx` names VCC as a destination, but writes only EXEC: it never defines the mask.
+    let def = (0..count).rev().find(|&j| !insns[j].mnemonic.starts_with("v_cmpx") && insns[j].dst.iter().any(names))?;
     let d = &insns[def];
     if def >= cmp || d.dst.first() != Some(&mask) { return None; }
-    // `v_cmpx` names VCC as a destination it does not write.
-    if d.mnemonic.starts_with("v_cmpx") { return None; }
     let active_only = d.mnemonic == "s_mov_b64" && d.src == [Opnd::ExecLo]
         || d.mnemonic == "s_and_b64" && d.src.contains(&Opnd::ExecLo)
         || d.mnemonic.starts_with("v_cmp_");
