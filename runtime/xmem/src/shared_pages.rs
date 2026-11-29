@@ -53,8 +53,7 @@ pub(super) fn replace_aperture(address: *mut c_void, bytes: usize) -> *mut c_voi
 // instead, and if that fails too, views commit their own range.
 pub(super) struct Section {
     bytes: u64,
-    handle: OnceLock<OwnedHandle>,
-    committed: AtomicBool,
+    handle: OnceLock<(OwnedHandle, bool)>,
 }
 
 impl Section {
@@ -62,13 +61,12 @@ impl Section {
         Self {
             bytes: count as u64 * PAGE as u64,
             handle: OnceLock::new(),
-            committed: AtomicBool::new(false),
         }
     }
 
-    fn handle(&self) -> Result<*mut c_void, u32> {
-        if let Some(h) = self.handle.get() {
-            return Ok(h.as_raw_handle());
+    fn handle(&self) -> Result<(*mut c_void, bool), u32> {
+        if let Some((h, committed)) = self.handle.get() {
+            return Ok((h.as_raw_handle(), *committed));
         }
         let create = |flags| unsafe {
             CreateFileMappingW(
@@ -91,15 +89,13 @@ impl Section {
         if h.is_null() {
             return Err(unsafe { GetLastError() });
         }
-        if self.handle.set(unsafe { OwnedHandle::from_raw_handle(h) }).is_ok() {
-            if whole {
-                self.committed.store(true, Ordering::Release);
-                return Ok(self.handle.get().unwrap().as_raw_handle());
-            }
-            let raw = self.handle.get().unwrap().as_raw_handle();
-            self.committed.store(commit_whole(raw, self.bytes as usize), Ordering::Release);
-        }
-        Ok(self.handle.get().unwrap().as_raw_handle())
+        // Commit the SEC_RESERVE mapping BEFORE publishing `self.handle` so no
+        // concurrent thread can observe an uncommitted handle while commit_whole runs,
+        // and pair the committed flag with the winning handle in OnceLock.
+        let committed = whole || commit_whole(h, self.bytes as usize);
+        let _ = self.handle.set((unsafe { OwnedHandle::from_raw_handle(h) }, committed));
+        let (h, committed) = self.handle.get().unwrap();
+        Ok((h.as_raw_handle(), *committed))
     }
 
     pub(super) fn map(&self, offset: u64, address: usize) -> Result<(), u32> {
@@ -107,9 +103,10 @@ impl Section {
     }
 
     pub(super) fn map_range(&self, offset: u64, address: usize, bytes: usize) -> Result<(), u32> {
+        let (handle, committed) = self.handle()?;
         let view = unsafe {
             MapViewOfFile3(
-                self.handle()?,
+                handle,
                 GetCurrentProcess(),
                 address as _,
                 offset,
@@ -123,7 +120,7 @@ impl Section {
         if view.Value.is_null() {
             return Err(unsafe { GetLastError() });
         }
-        if !self.committed.load(Ordering::Acquire)
+        if !committed
             && unsafe { VirtualAlloc(view.Value, bytes, MEM_COMMIT, PAGE_READWRITE) }.is_null()
         {
             let err = unsafe { GetLastError() };
@@ -136,16 +133,17 @@ impl Section {
     /// Copy `len` bytes to `offset` in this section through a temporary view.
     /// Every mapping of the section, including GPU imports, sees the write.
     pub(super) fn write_at(&self, offset: u64, src: *const u8, len: usize) -> Result<(), u32> {
+        let (handle, committed) = self.handle()?;
         let base = offset & !(PAGE as u64 - 1);
         let within = (offset - base) as usize;
         let span = within + len;
         let view = unsafe {
-            MapViewOfFile(self.handle()?, FILE_MAP_WRITE, (base >> 32) as u32, base as u32, span)
+            MapViewOfFile(handle, FILE_MAP_WRITE, (base >> 32) as u32, base as u32, span)
         };
         if view.Value.is_null() {
             return Err(unsafe { GetLastError() });
         }
-        if !self.committed.load(Ordering::Acquire)
+        if !committed
             && unsafe { VirtualAlloc(view.Value, span, MEM_COMMIT, PAGE_READWRITE) }.is_null()
         {
             let err = unsafe { GetLastError() };
@@ -160,9 +158,10 @@ impl Section {
     }
 
     pub(super) fn read_into(&self, offset: u64, dest: *mut u8) -> Result<(), u32> {
+        let (handle, _) = self.handle()?;
         let view = unsafe {
             MapViewOfFile(
-                self.handle()?,
+                handle,
                 FILE_MAP_READ,
                 (offset >> 32) as u32,
                 offset as u32,
@@ -366,6 +365,10 @@ pub(super) fn coalesce(base: usize, bytes: usize) -> Result<(), u32> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "tests/shared_pages.rs"]
+mod tests;
 
 #[cfg(test)]
 #[path = "tests/write_watch_probe.rs"]
