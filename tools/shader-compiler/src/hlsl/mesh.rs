@@ -376,83 +376,12 @@ groupshared uint2 counts;
     })
 }
 
-// Check the actual operand chains that turn the packed launch registers into
-// SV_GroupID.x and the logical 0..255 group index. The compiler schedules
-// unrelated scalar loads and vector moves among the two chains.
+// Check that the packed launch registers become SV_GroupID.x and the logical
+// 0..255 group index. `mesh_launch` knows the literal chains the console
+// compiler emits and, failing those, replays the prologue to see whether other
+// instructions compute the same two values.
 fn validate_launch(body: &[Insn], group_shift: i64, lane_index: Opnd) -> Result<(), String> {
-    use Opnd::{ConstInt as I, Literal, Sgpr as S, Vgpr as V};
-
-    fn writes(ins: &Insn, reg: Opnd) -> bool {
-        // The decoder gives an LDS write the unused destination field.
-        if ins.mnemonic == "v_nop" || mesh_lds::access(ins) == Some(true) {
-            return false;
-        }
-        let width = match ins.enc {
-            Enc::Smem => 1u16 << (ins.op & 7),
-            Enc::Mubuf => Emitter::mubuf_dwords(&ins.mnemonic).unwrap_or(1) as u16,
-            _ if ins.mnemonic.ends_with("_b64") => 2,
-            _ => 1,
-        };
-        // `v_readlane_b32` writes an SGPR, though the generic VOP3 decoder puts it in `Vgpr`.
-        let scalar_dst = ins.mnemonic == "v_readlane_b32";
-        ins.dst.iter().any(|dst| match (*dst, reg) {
-            (V(first), S(n)) if scalar_dst => n == first,
-            (V(_), V(_)) if scalar_dst => false,
-            (S(first), S(n)) | (V(first), V(n)) => n >= first && u16::from(n - first) < width,
-            _ => false,
-        })
-    }
-
-    fn def(code: &[Insn], at: usize, reg: Opnd) -> Option<(usize, &Insn)> {
-        code[..at]
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, op)| writes(op, reg))
-    }
-
-    let mut group_x = false;
-    let mut group_index = false;
-    for (i, op) in body.iter().enumerate() {
-        if op.enc == Enc::Sopp && !matches!(op.mnemonic.as_str(), "s_inst_prefetch" | "s_waitcnt") {
-            break;
-        }
-        match (op.mnemonic.as_str(), op.src.as_slice()) {
-            ("s_lshr_b32", [packed @ S(_), I(shift)]) if *shift == group_shift => {
-                if let Some((j, read)) = def(body, i, *packed) {
-                    group_x |= read.mnemonic == "v_readfirstlane_b32"
-                        && read.src == [V(5)]
-                        && def(body, j, V(5)).is_none();
-                }
-            }
-            ("v_lshl_add_u32", [wave @ S(_), I(6), lane @ V(_)]) if op.dst == [lane_index] => {
-                let Some((bfe_idx, bfe)) = def(body, i, *wave) else {
-                    continue;
-                };
-                let Some((hi_idx, hi)) = def(body, i, *lane) else {
-                    continue;
-                };
-                let [I(-1), low @ V(_), ..] = hi.src.as_slice() else {
-                    continue;
-                };
-                let Some((_, lo)) = def(body, hi_idx, *low) else {
-                    continue;
-                };
-                group_index = bfe.mnemonic == "s_bfe_u32"
-                    && bfe.src == [S(3), Literal(0x0004_0018)]
-                    && def(body, bfe_idx, S(3)).is_none()
-                    && hi.mnemonic == "v_mbcnt_hi_u32_b32"
-                    && lo.mnemonic == "v_mbcnt_lo_u32_b32"
-                    && lo.src.starts_with(&[I(-1), I(0)])
-                    && !body[i + 1..].iter().any(|next| writes(next, lane_index));
-            }
-            _ => {}
-        }
-        if group_x && group_index {
-            return Ok(());
-        }
-    }
-    Err("unrecognized mesh launch group or wave/lane register calculation".into())
+    super::mesh_launch::validate(body, group_shift, lane_index)
 }
 
 /// Whether launch register `v{reg}` is live only through the upper half that a
