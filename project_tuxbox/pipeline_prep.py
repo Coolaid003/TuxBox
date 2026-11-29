@@ -258,6 +258,14 @@ def warm_recorded_pipelines(host, directory, progress=None, executable=None):
         report_progress(progress, f"Pipeline warming failed ({result.returncode}): "
                         f"{said or (lines[-1] if lines else '')}", 1, 1)
         return None
+    if not said:
+        # The guest writes the same receipt to its report, and Proton's wrapper
+        # does not always pass the child's stdout through to us.
+        try:
+            said = next((line.strip() for line in report.read_text().splitlines()
+                         if line.startswith("d3d12-pso-replay")), "")
+        except OSError:
+            said = ""
     return said
 
 

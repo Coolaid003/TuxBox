@@ -398,3 +398,30 @@ class WarmingTheTitlesCache(unittest.TestCase):
                  patch.object(prep, "_current_translations", return_value=(records, 0, 0, 0, 0)):
                 receipt = prep.warm_recorded_pipelines(Host(), records)
             self.assertTrue(receipt.startswith("d3d12-pso-replay PASS"), receipt)
+
+    def test_the_receipt_can_come_from_the_report_the_guest_writes(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            records = root / "records"
+            records.mkdir()
+            (records / "one").mkdir()
+            (records / "one" / "recipe.txt").write_text("compute\n", encoding="ascii")
+            replay = root / "build/d3d12-smoke/d3d12-pso-replay.exe"
+            replay.parent.mkdir(parents=True)
+            replay.write_bytes(b"helper")
+
+            class Host:
+                env = {"WINEPREFIX": str(root / "prefix")}
+
+                def run(self, executable, arguments, **options):
+                    # Proton's wrapper can swallow the child's stdout, but it
+                    # passes the arguments through.
+                    where = arguments[arguments.index("--report") + 1]
+                    Path(where).write_text("d3d12-pso-replay PASS records=1 compute=1\n")
+                    return SimpleNamespace(returncode=0, stdout=b"ntsync: up and running.\n")
+
+            with patch.object(prep, "ROOT", root), \
+                 patch("project_tuxbox.host.configure_pipeline_cache"), \
+                 patch.object(prep, "_current_translations", return_value=(records, 0, 0, 0, 0)):
+                receipt = prep.warm_recorded_pipelines(Host(), records)
+            self.assertTrue(receipt.startswith("d3d12-pso-replay PASS"), receipt)
