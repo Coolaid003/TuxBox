@@ -41,7 +41,7 @@ unsafe extern "system" {
 
 /// Whether a fault in the copy is caught. Without the handler a stale check
 /// would crash the title, so callers keep the operating system's write.
-pub(super) fn available() -> bool {
+pub(in crate::device) fn available() -> bool {
     crate::survey::install_handler()
 }
 
@@ -62,7 +62,7 @@ pub(super) unsafe fn copy(destination: *mut u8, source: &[u8]) -> bool {
 /// # Safety
 /// `destination` must be writable for its whole length. `source` may be any
 /// address: it is the guest's, and the handler reports a fault on it.
-pub(super) unsafe fn read(destination: &mut [u8], source: *const u8) -> bool {
+pub(in crate::device) unsafe fn read(destination: &mut [u8], source: *const u8) -> bool {
     // SAFETY: the routine touches only the two ranges and volatile registers.
     unsafe { tuxbox_guarded_copy(destination.as_mut_ptr(), source, destination.len()) != 0 }
 }

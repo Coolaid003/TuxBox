@@ -7,9 +7,11 @@
 //! From pull request #200 by DrArroway.
 use super::{ImportedHeap, trace_import_failure};
 use crate::commands::page_mapping::ImportPin;
+use crate::device::placement::{Digest, Hasher, guarded_copy_available, guarded_copy_read};
 use core::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::cell::UnsafeCell;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, Weak};
 use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY};
 use windows::Win32::Graphics::Direct3D12::{ID3D12Device3, ID3D12Device13};
 use windows::Win32::System::Memory::{
@@ -21,10 +23,13 @@ use windows::core::Result;
 const MAX_SHADOW_BYTES: usize = 1 << 30;
 const PAGE_STEP: usize = 4096;
 const CHUNK_BYTES: usize = 64;
+const BLOCK_BYTES: usize = 65536;
+const STRIPE_BLOCKS: usize = 8;
+const PARALLEL_THRESHOLD_BLOCKS: usize = 16;
 
 struct ShadowState {
     baseline: Vec<u8>,
-    retired: bool,
+    block_digests: Vec<Digest>,
 }
 
 /// Private anonymous host copy of committed section-backed guest pages.
@@ -36,9 +41,39 @@ pub(super) struct ShadowPages {
     shadow_base: usize,
     size: usize,
     pin_live: Arc<AtomicBool>,
-    state: Mutex<ShadowState>,
+    retired: AtomicBool,
+    state: UnsafeCell<ShadowState>,
     /// The copy and its baseline, both host memory (`charges`).
     _charge: crate::device::charges::Charge,
+}
+
+// SAFETY: `ShadowState` is initialized in `ShadowPages::new` and mutated only
+// inside `sync_shadow_imports()` while holding `SYNC_WORK`. Workers operate
+// strictly on disjoint `(target_idx, block_start..block_end)` stripes extracted
+// while `live` keeps every `Arc<ShadowPages>` alive, preventing `Drop` races.
+unsafe impl Send for ShadowPages {}
+unsafe impl Sync for ShadowPages {}
+
+#[derive(Clone, Copy)]
+struct ShadowTarget {
+    guest_base: u64,
+    shadow_base: usize,
+    size: usize,
+    baseline_ptr: *mut u8,
+    digests_ptr: *mut Digest,
+}
+
+// SAFETY: `ShadowTarget` pointers address `ShadowState` buffers owned by
+// `live: Vec<Arc<ShadowPages>>` across the parallel dispatch inside `SYNC_WORK`,
+// and workers only mutate disjoint `[block_start..block_end)` elements.
+unsafe impl Send for ShadowTarget {}
+unsafe impl Sync for ShadowTarget {}
+
+#[derive(Clone, Copy)]
+struct Stripe {
+    target_idx: usize,
+    block_start: usize,
+    block_end: usize,
 }
 
 struct AllocGuard(usize);
@@ -69,6 +104,11 @@ impl ShadowPages {
         baseline
             .try_reserve_exact(size)
             .map_err(|_| E_OUTOFMEMORY)?;
+        let block_count = size.div_ceil(BLOCK_BYTES);
+        let mut block_digests = Vec::new();
+        block_digests
+            .try_reserve_exact(block_count)
+            .map_err(|_| E_OUTOFMEMORY)?;
         // SAFETY: `None` base asks the OS for an anonymous private region of `size` bytes.
         let shadow_ptr = unsafe { VirtualAlloc(None, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
         if shadow_ptr.is_null() {
@@ -83,6 +123,7 @@ impl ShadowPages {
         let guest = unsafe { core::slice::from_raw_parts(guest_base as *const u8, size) };
         baseline.extend_from_slice(guest);
         unsafe { core::ptr::copy_nonoverlapping(baseline.as_ptr(), shadow_ptr.cast(), size) };
+        block_digests.extend(baseline.chunks(BLOCK_BYTES).map(Digest::of));
         let shadow_base = guard.0;
         guard.0 = 0;
         Ok(Arc::new(Self {
@@ -90,9 +131,10 @@ impl ShadowPages {
             shadow_base,
             size,
             pin_live,
-            state: Mutex::new(ShadowState {
+            retired: AtomicBool::new(false),
+            state: UnsafeCell::new(ShadowState {
                 baseline,
-                retired: false,
+                block_digests,
             }),
             _charge: crate::device::charges::host(crate::device::charges::Category::Shadow, 2 * size as u64),
         }))
@@ -103,29 +145,79 @@ impl ShadowPages {
     }
 
     fn is_retired(&self) -> bool {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).retired
+        self.retired.load(Ordering::Acquire)
     }
 
-    /// Copy CPU-modified 64-byte chunks into the anonymous shadow buffer using
-    /// a fast 4 KiB page compare first. Returns `false` once retired by a remap.
-    fn sync_cpu_writes(&self) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.retired {
-            return false;
+    /// Extract disjoint-stripe access pointers for the active sync batch.
+    ///
+    /// # Safety
+    /// Caller must hold `SYNC_WORK` exclusively and keep `self` alive until all
+    /// parallel stripe workers finish.
+    unsafe fn target(&self) -> ShadowTarget {
+        // SAFETY: exclusive coordinator access while `SYNC_WORK` is held and before workers run.
+        let state = unsafe { &mut *self.state.get() };
+        ShadowTarget {
+            guest_base: self.guest_base,
+            shadow_base: self.shadow_base,
+            size: self.size,
+            baseline_ptr: state.baseline.as_mut_ptr(),
+            digests_ptr: state.block_digests.as_mut_ptr(),
         }
-        if !self.pin_live.load(Ordering::Acquire) {
-            state.retired = true;
-            return false;
+    }
+}
+
+fn guarded_digest_guest(source: *const u8, bytes: usize) -> Option<Digest> {
+    let mut hasher = Hasher::new();
+    // SAFETY: only called when `guarded_copy_available()` confirmed the VEH is installed.
+    unsafe { hasher.update_guest(source, bytes) }.then(|| hasher.finish())
+}
+
+impl ShadowTarget {
+    /// Synchronize one 64 KiB block `b` against its cached digest and baseline.
+    ///
+    /// # Safety
+    /// Caller must hold `SYNC_WORK`, keep the owning `ShadowPages` alive, and
+    /// ensure no other worker accesses block `b` of this shadow.
+    unsafe fn sync_block(&self, b: usize, scratch: &mut Vec<u8>, guarded: bool) {
+        let start = b * BLOCK_BYTES;
+        let end = (start + BLOCK_BYTES).min(self.size);
+        let len = end - start;
+        let guest_ptr = (self.guest_base as usize + start) as *const u8;
+        // SAFETY: `b < block_count` and no other worker accesses `digests_ptr.add(b)`.
+        let block_digest = unsafe { &mut *self.digests_ptr.add(b) };
+        let copy_and_update = |guest: &[u8], block_digest: &mut Digest| {
+            // SAFETY: `[start..end)` is within `0..self.size` and exclusive to block `b`.
+            let baseline = unsafe { core::slice::from_raw_parts_mut(self.baseline_ptr.add(start), len) };
+            let shadow = unsafe {
+                core::slice::from_raw_parts_mut((self.shadow_base + start) as *mut u8, len)
+            };
+            diff_copy_chunks(guest, baseline, shadow);
+            *block_digest = Digest::of(guest);
+        };
+        if guarded {
+            let Some(digest) = guarded_digest_guest(guest_ptr, len) else {
+                return;
+            };
+            if digest == *block_digest {
+                return;
+            }
+            scratch.resize(len, 0);
+            // SAFETY: `scratch` is uniquely owned with length `len`; `guarded` confirms VEH is active.
+            if !unsafe { guarded_copy_read(scratch, guest_ptr) } {
+                return;
+            }
+            copy_and_update(scratch, block_digest);
+        } else {
+            if !is_guest_readable(self.guest_base + start as u64, len) {
+                return;
+            }
+            // SAFETY: `is_guest_readable` confirmed committed readable memory for `[start..end)`.
+            let guest = unsafe { core::slice::from_raw_parts(guest_ptr, len) };
+            if Digest::of(guest) == *block_digest {
+                return;
+            }
+            copy_and_update(guest, block_digest);
         }
-        if !is_guest_readable(self.guest_base, self.size) {
-            return true;
-        }
-        // SAFETY: `is_guest_readable` checked commit + protection on `guest_base..+size`,
-        // and `shadow_base` owns `size` RW bytes guarded by `self.state`.
-        let guest = unsafe { core::slice::from_raw_parts(self.guest_base as *const u8, self.size) };
-        let shadow = unsafe { core::slice::from_raw_parts_mut(self.shadow_base as *mut u8, self.size) };
-        diff_copy_chunks(guest, &mut state.baseline, shadow);
-        true
     }
 }
 
@@ -221,8 +313,169 @@ fn diff_copy_chunks(guest: &[u8], baseline: &mut [u8], shadow: &mut [u8]) -> usi
     copied
 }
 
+struct ActiveJob {
+    targets_ptr: usize,
+    targets_len: usize,
+    stripes_ptr: usize,
+    stripes_len: usize,
+    steal_chunk: usize,
+    guarded: bool,
+    remaining: usize,
+}
+
+#[derive(Default)]
+struct DispatchState {
+    generation: u64,
+    active: Option<ActiveJob>,
+}
+
+struct ShadowSyncPool {
+    workers: AtomicUsize,
+    next: AtomicUsize,
+    state: Mutex<DispatchState>,
+    wake: Condvar,
+    done: Condvar,
+}
+
+static SYNC_POOL: OnceLock<&'static ShadowSyncPool> = OnceLock::new();
+
+impl ShadowSyncPool {
+    fn global() -> &'static Self {
+        *SYNC_POOL.get_or_init(|| {
+            let target = std::thread::available_parallelism()
+                .map_or(4, |n| (n.get() / 2).clamp(2, 12));
+            let pool: &'static ShadowSyncPool = Box::leak(Box::new(Self {
+                workers: AtomicUsize::new(1),
+                next: AtomicUsize::new(0),
+                state: Mutex::new(DispatchState::default()),
+                wake: Condvar::new(),
+                done: Condvar::new(),
+            }));
+            for _ in 1..target {
+                if std::thread::Builder::new()
+                    .name("TuxBox shadow sync".into())
+                    .spawn(move || pool.worker_loop())
+                    .is_ok()
+                {
+                    pool.workers.fetch_add(1, Ordering::Release);
+                }
+            }
+            pool
+        })
+    }
+
+    fn worker_loop(&self) {
+        let mut seen_gen = 0u64;
+        let mut scratch = Vec::new();
+        loop {
+            let (targets_ptr, targets_len, stripes_ptr, stripes_len, steal_chunk, guarded) = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                while state.generation == seen_gen {
+                    state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
+                }
+                seen_gen = state.generation;
+                let job = state.active.as_ref().expect("active job for generation");
+                (
+                    job.targets_ptr,
+                    job.targets_len,
+                    job.stripes_ptr,
+                    job.stripes_len,
+                    job.steal_chunk,
+                    job.guarded,
+                )
+            };
+            // SAFETY: `dispatch` keeps `targets` and `stripes` alive until `remaining == 0`.
+            let targets = unsafe {
+                core::slice::from_raw_parts(targets_ptr as *const ShadowTarget, targets_len)
+            };
+            let stripes = unsafe {
+                core::slice::from_raw_parts(stripes_ptr as *const Stripe, stripes_len)
+            };
+            self.run_worker(targets, stripes, steal_chunk, guarded, &mut scratch);
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let job = state.active.as_mut().expect("active job until remaining hits zero");
+            job.remaining -= 1;
+            if job.remaining == 0 {
+                self.done.notify_all();
+            }
+        }
+    }
+
+    fn run_worker(
+        &self,
+        targets: &[ShadowTarget],
+        stripes: &[Stripe],
+        steal_chunk: usize,
+        guarded: bool,
+        scratch: &mut Vec<u8>,
+    ) {
+        loop {
+            let start = self.next.fetch_add(steal_chunk, Ordering::Relaxed);
+            if start >= stripes.len() {
+                break;
+            }
+            let end = (start + steal_chunk).min(stripes.len());
+            for stripe in &stripes[start..end] {
+                let target = &targets[stripe.target_idx];
+                for b in stripe.block_start..stripe.block_end {
+                    // SAFETY: stripes cover disjoint `(target_idx, b)` pairs while `SYNC_WORK`
+                    // and `live` hold exclusive active access to every shadow in `targets`.
+                    unsafe { target.sync_block(b, scratch, guarded) };
+                }
+            }
+        }
+    }
+
+    fn dispatch(
+        &self,
+        targets: &[ShadowTarget],
+        stripes: &[Stripe],
+        guarded: bool,
+        caller_scratch: &mut Vec<u8>,
+    ) {
+        let workers = self.workers.load(Ordering::Acquire);
+        let steal_chunk = (stripes.len() / (workers * 16)).clamp(1, 32);
+        self.next.store(0, Ordering::Release);
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.generation += 1;
+            state.active = Some(ActiveJob {
+                targets_ptr: targets.as_ptr().addr(),
+                targets_len: targets.len(),
+                stripes_ptr: stripes.as_ptr().addr(),
+                stripes_len: stripes.len(),
+                steal_chunk,
+                guarded,
+                remaining: workers,
+            });
+        }
+        self.wake.notify_all();
+        self.run_worker(targets, stripes, steal_chunk, guarded, caller_scratch);
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let active = state.active.as_mut().expect("active job present");
+        active.remaining -= 1;
+        while state.active.as_ref().expect("active job present").remaining > 0 {
+            state = self.done.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        state.active = None;
+    }
+}
+
+#[derive(Default)]
+struct SyncScratch {
+    live: Vec<Arc<ShadowPages>>,
+    targets: Vec<ShadowTarget>,
+    stripes: Vec<Stripe>,
+    caller_scratch: Vec<u8>,
+}
+
+static SYNC_WORK: LazyLock<Mutex<SyncScratch>> = LazyLock::new(Default::default);
 static SHADOWS: LazyLock<Mutex<Vec<Weak<ShadowPages>>>> = LazyLock::new(Default::default);
 static SHADOW_COUNT: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn has_shadow_imports() -> bool {
+    SHADOW_COUNT.load(Ordering::Acquire) != 0
+}
 
 fn register(shadow: &Arc<ShadowPages>) {
     let mut shadows = SHADOWS.lock().unwrap_or_else(|e| e.into_inner());
@@ -237,41 +490,81 @@ pub(crate) fn sync_shadow_imports() {
     if SHADOW_COUNT.load(Ordering::Acquire) == 0 {
         return;
     }
-    let sync_live = |live: &mut Vec<Arc<ShadowPages>>| {
-        live.clear();
-        {
-            let mut shadows = SHADOWS.lock().unwrap_or_else(|e| e.into_inner());
-            shadows.retain(|weak| weak.strong_count() != 0);
-            live.extend(shadows.iter().filter_map(Weak::upgrade));
-            SHADOW_COUNT.store(shadows.len().min(u32::MAX as usize) as u32, Ordering::Release);
-        }
-        let mut any_retired = false;
-        for shadow in live.iter() {
-            if !shadow.sync_cpu_writes() {
-                any_retired = true;
-            }
-        }
-        live.clear();
-        if live.capacity() > 4096 {
-            live.shrink_to_fit();
-        }
-        if any_retired {
-            let mut shadows = SHADOWS.lock().unwrap_or_else(|e| e.into_inner());
-            shadows.retain(|weak| weak.upgrade().is_some_and(|s| !s.is_retired()));
-            SHADOW_COUNT.store(shadows.len().min(u32::MAX as usize) as u32, Ordering::Release);
-        }
-    };
-    std::thread_local! {
-        static LIVE: std::cell::RefCell<Vec<Arc<ShadowPages>>> = const { std::cell::RefCell::new(Vec::new()) };
+    let mut work = SYNC_WORK.lock().unwrap_or_else(|e| e.into_inner());
+    let work = &mut *work;
+    work.live.clear();
+    work.targets.clear();
+    work.stripes.clear();
+    {
+        let mut shadows = SHADOWS.lock().unwrap_or_else(|e| e.into_inner());
+        shadows.retain(|weak| weak.strong_count() != 0);
+        work.live.extend(shadows.iter().filter_map(Weak::upgrade));
+        SHADOW_COUNT.store(shadows.len().min(u32::MAX as usize) as u32, Ordering::Release);
     }
-    LIVE.with(|cell| {
-        if let Ok(mut live) = cell.try_borrow_mut() {
-            sync_live(&mut live);
-        } else {
-            let mut fallback = Vec::new();
-            sync_live(&mut fallback);
+    let mut any_retired = false;
+    let mut total_blocks = 0usize;
+    for shadow in work.live.iter() {
+        if shadow.retired.load(Ordering::Acquire) {
+            any_retired = true;
+            continue;
         }
-    });
+        if !shadow.pin_live.load(Ordering::Acquire) {
+            shadow.retired.store(true, Ordering::Release);
+            any_retired = true;
+            continue;
+        }
+        let target_idx = work.targets.len();
+        // SAFETY: `SYNC_WORK` is locked exclusively and `work.live` keeps `shadow` alive.
+        work.targets.push(unsafe { shadow.target() });
+        let blocks = shadow.size.div_ceil(BLOCK_BYTES);
+        total_blocks += blocks;
+        let mut block_start = 0usize;
+        while block_start < blocks {
+            let block_end = (block_start + STRIPE_BLOCKS).min(blocks);
+            work.stripes.push(Stripe {
+                target_idx,
+                block_start,
+                block_end,
+            });
+            block_start = block_end;
+        }
+    }
+    if !work.stripes.is_empty() {
+        let guarded = guarded_copy_available();
+        if total_blocks <= PARALLEL_THRESHOLD_BLOCKS || work.stripes.len() <= 1 {
+            for stripe in &work.stripes {
+                let target = &work.targets[stripe.target_idx];
+                for b in stripe.block_start..stripe.block_end {
+                    // SAFETY: `SYNC_WORK` gives exclusive single-thread access to every block here.
+                    unsafe { target.sync_block(b, &mut work.caller_scratch, guarded) };
+                }
+            }
+        } else {
+            ShadowSyncPool::global().dispatch(
+                &work.targets,
+                &work.stripes,
+                guarded,
+                &mut work.caller_scratch,
+            );
+        }
+    }
+    work.targets.clear();
+    work.stripes.clear();
+    work.live.clear();
+    if work.live.capacity() > 4096 {
+        work.live.shrink_to_fit();
+    }
+    if work.targets.capacity() > 4096 {
+        work.targets.shrink_to_fit();
+    }
+    if work.stripes.capacity() > 8192 {
+        work.stripes.shrink_to_fit();
+    }
+    if any_retired {
+        let mut shadows = SHADOWS.lock().unwrap_or_else(|e| e.into_inner());
+        shadows.retain(|weak| weak.upgrade().is_some_and(|s| !s.is_retired()));
+        SHADOW_COUNT.store(shadows.len().min(u32::MAX as usize) as u32, Ordering::Release);
+    }
 }
 
 fn log_first_mirror() {

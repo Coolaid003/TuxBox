@@ -14,7 +14,7 @@ pub(super) static SECOND_WORD: u64 = SECOND;
 /// lane and in its input word, so changing any one word always changes the
 /// result. Other collisions need a chance match of 64 bits or more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Digest {
+pub(in crate::device) struct Digest {
     lanes: [u64; 4],
     bytes: usize,
 }
@@ -24,7 +24,7 @@ fn round(lane: u64, word: u64) -> u64 {
 }
 
 impl Digest {
-    pub(super) fn of(bytes: &[u8]) -> Self {
+    pub(in crate::device) fn of(bytes: &[u8]) -> Self {
         let mut hasher = Hasher::new();
         hasher.update(bytes);
         hasher.finish()
@@ -33,14 +33,14 @@ impl Digest {
 
 /// Builds the same digest as [`Digest::of`] from pieces, so that a mip which
 /// spans several host runs is digested where it lies, without joining it.
-pub(super) struct Hasher {
+pub(in crate::device) struct Hasher {
     lanes: [u64; 4],
     bytes: usize,
     pending: [u8; 32],
 }
 
 impl Hasher {
-    pub(super) fn new() -> Self {
+    pub(in crate::device) fn new() -> Self {
         Self { lanes: SEEDS, bytes: 0, pending: [0; 32] }
     }
 
@@ -50,7 +50,7 @@ impl Hasher {
         }
     }
 
-    pub(super) fn update(&mut self, mut bytes: &[u8]) {
+    pub(in crate::device) fn update(&mut self, mut bytes: &[u8]) {
         let filled = self.bytes % 32;
         self.bytes += bytes.len();
         if filled != 0 {
@@ -75,7 +75,7 @@ impl Hasher {
     ///
     /// # Safety
     /// The guarded-copy handler must be installed (`guarded_copy::available`).
-    pub(super) unsafe fn update_guest(&mut self, source: *const u8, bytes: usize) -> bool {
+    pub(in crate::device) unsafe fn update_guest(&mut self, source: *const u8, bytes: usize) -> bool {
         let mut done = (32 - self.bytes % 32) % 32;
         if done != 0 {
             done = done.min(bytes);
@@ -105,7 +105,7 @@ impl Hasher {
         true
     }
 
-    pub(super) fn finish(mut self) -> Digest {
+    pub(in crate::device) fn finish(mut self) -> Digest {
         let filled = self.bytes % 32;
         if filled != 0 {
             // The tail is zero-padded to a whole block.
