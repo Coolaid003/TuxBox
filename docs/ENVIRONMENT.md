@@ -97,7 +97,7 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_XMEM_PRIVATE_VIEWS` | `1` backs XMem physical pages with private memory again. A second mapping of a page is then promoted on its first access, which fails while a host import holds the page (#456); in exchange the pages keep XMem's write watch |
 | `TUXBOX_REQUIRE_BUFFER_IMPORT` | `1` fails instead of falling back when memory can't be imported |
 | `TUXBOX_RUNTIME_SERVICES` | `0`, or a list such as `XUser,XGame`, limits the Xbox runtime services |
-| `TUXBOX_RUNTIME_PROBE` | `1` also exposes the runtime classes TuxBox has no service for (`XGameAccessibility` and `XStore`) |
+| `TUXBOX_RUNTIME_PROBE` | `1` serves every runtime class even when `TUXBOX_RUNTIME_SERVICES` withholds it |
 | `TUXBOX_PACKAGED` | `1` reports a packaged process, which the launcher sets for a launch whose executable is inside a package; `0` reports an unpackaged one, for bisecting the packaged path |
 | `TUXBOX_SURVEY` | `1` continues past recoverable failures to report several in one launch |
 

@@ -3,29 +3,33 @@
 //! E_NOTIMPL. `services`, `save` and `analytics` replace the slots they
 //! implement; those classes are served by default, and TUXBOX_RUNTIME_SERVICES=0
 //! withholds them. TUXBOX_RUNTIME_PROBE=1 also exposes the classes TuxBox has
-//! no service for (XGameAccessibility and XStore).
+//! no service for; today that set is empty, since every class has one.
 use super::{NOT_IMPLEMENTED, Object, Slot, report};
 use std::sync::atomic::AtomicU32;
 use windows_sys::core::GUID;
 
-pub(super) const CLASSES: [(GUID, &str); 11] = [
+pub(super) const CLASSES: [(GUID, &str); 12] = [
     (GUID::from_u128(0x01acd177_91f9_4763_a38e_ccbb55ce32e0), "XUser"),
     (GUID::from_u128(0x973a344e_24bf_4d0f_8457_56c534892b29), "XGame"),
     (GUID::from_u128(0xaf406016_e850_4aa8_a88d_2f3dcb9dac7e), "XPackage"),
     (GUID::from_u128(0xf4faf4d4_2d04_4fce_b3e0_474a713a3e84), "XPersistentLocalStorage"),
     (GUID::from_u128(0x37e56907_2f10_41e8_b72f_36edb185331a), "XNetworking"),
     (GUID::from_u128(0x03f0fe74_fdd9_4e5c_b630_f9339c47acc5), "XDisplay"),
-    (GUID::from_u128(0x3e241977_6237_41e9_8559_102c2d9983f1), "XGameAccessibility"),
+    (GUID::from_u128(0x3e241977_6237_41e9_8559_102c2d9983f1), "XAccessibility"),
     // XSystemGetAnalyticsInfo's class; its IID is the same GUID.
     (GUID::from_u128(0xb884675d_b738_4a9c_815d_9a9a1e0c6c9b), "AnalyticsInfo"),
     (GUID::from_u128(0x704c3f58_e629_4cc2_b197_30511b996fe2), "XGameSave"),
     // XUser's gamertag interface (IID cef4fac0); selected by IID, not class.
     (GUID::from_u128(0xcef4fac0_7676_4a94_a119_4c43f9eb5b74), "XUserGamertag"),
     (GUID::from_u128(0x0dd112ac_7c24_448c_b92b_3960fb5bd30c), "XStore"),
+    (GUID::from_u128(0x8836fe87_edb9_4fe3_8dad_05f0d2cd5b40), "XGameRuntimeFeature"),
 ];
 
-/// Interfaces chosen by IID within a class.
+/// Interfaces chosen by IID within a class, and class indices.
+pub(super) const ACCESSIBILITY: usize = 6;
 pub(super) const GAMERTAG: usize = 9;
+pub(super) const STORE: usize = 10;
+pub(super) const FEATURE: usize = 11;
 
 pub(super) fn enabled() -> bool {
     std::env::var_os("TUXBOX_RUNTIME_PROBE").is_some_and(|v| v == "1")
@@ -49,11 +53,17 @@ unsafe extern "system" fn method<const K: usize, const N: usize>(
     NOT_IMPLEMENTED
 }
 
+/// Widest vtable any served class needs: XStore reaches slot 65 and 26100
+/// XStore vtable has methods through slot 83, so unmapped ones must still be
+/// addressable probe entries rather than bytes past the table.
+pub(super) const SLOTS: usize = 96;
+
 macro_rules! table {
     ($k:literal) => {{
-        let mut t = [Slot(method::<$k, 0> as *const ()); 64];
+        let mut t = [Slot(method::<$k, 0> as *const ()); SLOTS];
         table!(@fill t $k; 3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,
-            32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63);
+            32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,
+            64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95);
         t[0] = Slot(super::query_probe as *const ());
         t[1] = Slot(super::add_ref as *const ());
         t[2] = Slot(super::release as *const ());
@@ -66,9 +76,9 @@ macro_rules! service {
     ($f:path) => { Slot($f as *const ()) };
 }
 
-static TABLES: [[Slot; 64]; 11] = {
+static TABLES: [[Slot; SLOTS]; 12] = {
     use super::services::*;
-    let mut t = [table!(0), table!(1), table!(2), table!(3), table!(4), table!(5), table!(6), table!(7), table!(8), table!(9), table!(10)];
+    let mut t = [table!(0), table!(1), table!(2), table!(3), table!(4), table!(5), table!(6), table!(7), table!(8), table!(9), table!(10), table!(11)];
     // XUser
     t[0][3] = service!(user_duplicate);
     t[0][4] = service!(user_close);
@@ -149,28 +159,42 @@ static TABLES: [[Slot; 64]; 11] = {
     t[4][17] = service!(network_unregister);
     // XDisplay
     t[5][4] = service!(display_try_hdr);
+    // XAccessibility: closed captions and high contrast only; speech stays on
+    // the probe, which names any slot the title asks for.
+    t[ACCESSIBILITY][3] = service!(captions_get_properties);
+    t[ACCESSIBILITY][4] = service!(captions_set_enabled);
+    t[ACCESSIBILITY][5] = service!(high_contrast_mode);
     // AnalyticsInfo: slot 3 returns XSystemAnalyticsInfo by value.
     t[7][0] = service!(super::analytics::query);
     t[7][3] = service!(super::analytics::info);
+    // XStore: the context, the local package licence and the local package
+    // identity. Everything else stays on the probe.
+    t[STORE][3] = service!(store_create_context);
+    t[STORE][4] = service!(store_close_context);
+    t[STORE][28] = service!(store_game_license_async);
+    t[STORE][29] = service!(store_game_license_result);
+    t[STORE][65] = service!(store_package_identifier);
+    // XGameRuntimeFeature: one method, keyed by the 26100 enum.
+    t[FEATURE][3] = service!(game_runtime_feature_available);
     t
 };
 
-/// Classes with offline services; the accessibility and store classes are
-/// probe-only. TUXBOX_RUNTIME_SERVICES=0 withholds all of them; a
-/// comma-separated list of class names (for example `XUser,XGame`) offers only
-/// those.
+/// Every class in `CLASSES` has offline services, so all are served by default.
+/// The service and probe switches in docs/ENVIRONMENT.md narrow or widen that
+/// list: a comma-separated list of class names (for example `XUser,XGame`)
+/// offers only those.
 pub(super) fn available(index: usize) -> bool {
     let selected = match std::env::var("TUXBOX_RUNTIME_SERVICES") {
         Err(_) => true,
         Ok(list) if list == "0" => false,
         Ok(list) => list.split(',').any(|name| name.trim() == CLASSES[index].1),
     };
-    (index < 6 || index == 7 || index == 8 || index == GAMERTAG) && selected || enabled()
+    selected || enabled()
 }
-pub(super) static OBJECTS: [super::ProbeObject; 11] = {
+pub(super) static OBJECTS: [super::ProbeObject; 12] = {
     let mut i = 0;
-    let mut out = [const { super::ProbeObject { vtable: &TABLES[0], references: AtomicU32::new(0) } }; 11];
-    while i < 11 {
+    let mut out = [const { super::ProbeObject { vtable: &TABLES[0], references: AtomicU32::new(0) } }; 12];
+    while i < 12 {
         out[i] = super::ProbeObject { vtable: &TABLES[i], references: AtomicU32::new(0) };
         i += 1;
     }

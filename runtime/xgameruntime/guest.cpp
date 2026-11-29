@@ -1,9 +1,11 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <vector>
 
 extern "C" {
 __declspec(dllimport) HRESULT WINAPI InitializeApiImpl(UINT, UINT);
@@ -51,6 +53,47 @@ struct Observation {
     LONG ran{}, canceled{}, ended{};
     HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     ~Observation() { CloseHandle(event); }
+};
+
+// A file beside the executable that exists only for one check. A previous copy
+// is restored, and a new one removed, even when a CHECK returns early.
+struct BesideExe {
+    char path[MAX_PATH]{};
+    bool existed{};
+    std::vector<unsigned char> previous;
+    explicit BesideExe(const char* name) {
+        const DWORD length = GetModuleFileNameA(nullptr, path, MAX_PATH);
+        char* separator = length > 0 && length < MAX_PATH ? std::strrchr(path, '\\') : nullptr;
+        if (!separator) { path[0] = 0; return; }
+        const size_t room = MAX_PATH - static_cast<size_t>(separator + 1 - path);
+        std::snprintf(separator + 1, room, "%s", name);
+        HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return;
+        existed = true;
+        unsigned char chunk[4096];
+        DWORD read = 0;
+        while (ReadFile(file, chunk, sizeof(chunk), &read, nullptr) && read > 0)
+            previous.insert(previous.end(), chunk, chunk + read);
+        CloseHandle(file);
+    }
+    bool write(const char* content, size_t size) const {
+        HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return false;
+        DWORD written = 0;
+        const BOOL ok = WriteFile(file, content, static_cast<DWORD>(size), &written, nullptr);
+        CloseHandle(file);
+        return ok && written == size;
+    }
+    ~BesideExe() {
+        if (path[0] == 0) return;
+        if (!existed) { DeleteFileA(path); return; }
+        HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return;
+        DWORD written = 0;
+        if (!previous.empty()) WriteFile(file, previous.data(), static_cast<DWORD>(previous.size()), &written, nullptr);
+        CloseHandle(file);
+    }
 };
 static void WINAPI run(void* context, bool canceled) {
     auto& o = *static_cast<Observation*>(context);
@@ -205,6 +248,121 @@ int main(int argc, char** argv) {
     method<Ref>(storage, 2)(storage);
     method<Ref>(package, 2)(package);
     method<Ref>(users, 2)(users);
+
+    // The 26100 classes answered only from local state: XGameRuntimeFeature,
+    // XAccessibility and XStore. XStore's class and interface, and the feature
+    // class, are recorded in evidence/matrix-awakens/runtime-wrappers.csv.
+    // XAccessibility has no row there, so its class and interface are the GUIDs
+    // its 26100 wrappers pass.
+    static const GUID feature_class{0x8836fe87, 0xedb9, 0x4fe3, {0x8d, 0xad, 0x05, 0xf0, 0xd2, 0xcd, 0x5b, 0x40}};
+    static const GUID store_class{0x0dd112ac, 0x7c24, 0x448c, {0xb9, 0x2b, 0x39, 0x60, 0xfb, 0x5b, 0xd3, 0x0c}};
+    static const GUID store_iid{0xde3dbdd4, 0x0b37, 0x4bdb, {0xa1, 0x0e, 0xac, 0xf3, 0xa3, 0x54, 0xd0, 0x6a}};
+    static const GUID accessibility_class{0x3e241977, 0x6237, 0x41e9, {0x85, 0x59, 0x10, 0x2c, 0x2d, 0x99, 0x83, 0xf1}};
+    static const GUID accessibility_iid{0xd722b373, 0x8c4d, 0x4692, {0x9e, 0x51, 0xd6, 0xad, 0x9b, 0x37, 0xaa, 0x7d}};
+
+    // XGameRuntimeIsFeatureAvailable asks with the class GUID as its IID too.
+    void* feature{};
+    CHECK(SUCCEEDED(QueryApiImpl(&feature_class, &feature_class, &feature)) && feature);
+    using Available = bool(WINAPI*)(void*, uint32_t);
+    const auto available = method<Available>(feature, 3);
+    for (uint32_t id : {0u, 2u, 4u, 5u, 7u, 10u, 11u, 12u, 15u, 16u, 17u, 18u})
+        CHECK(available(feature, id));
+    for (uint32_t id : {1u, 3u, 6u, 8u, 9u, 13u, 14u, 19u, 20u, 21u})
+        CHECK(!available(feature, id));
+    method<Ref>(feature, 2)(feature);
+
+    // XClosedCaptionProperties (28 bytes) and XHighContrastMode.
+    struct ClosedCaptions {
+        uint32_t background, font, window, edge, style;
+        float scale;
+        bool enabled;
+    };
+    static_assert(sizeof(ClosedCaptions) == 28 && offsetof(ClosedCaptions, scale) == 20 &&
+                  offsetof(ClosedCaptions, enabled) == 24, "XClosedCaptionProperties layout");
+    struct CaptionBuffer { ClosedCaptions properties; uint8_t guard[4]; };
+    using GetProperties = HRESULT(WINAPI*)(void*, ClosedCaptions*);
+    using SetCaptions = HRESULT(WINAPI*)(void*, bool);
+    using GetContrast = HRESULT(WINAPI*)(void*, uint32_t*);
+
+    void* accessibility{};
+    CHECK(SUCCEEDED(QueryApiImpl(&accessibility_class, &accessibility_iid, &accessibility)) && accessibility);
+    CaptionBuffer captions;
+    std::memset(&captions, 0x5a, sizeof(captions));
+    CHECK(SUCCEEDED(method<GetProperties>(accessibility, 3)(accessibility, &captions.properties)));
+    CHECK(!captions.properties.enabled && captions.properties.scale == 1.0f);
+    CHECK(captions.properties.edge == 0 && captions.properties.style == 0);
+    CHECK(captions.guard[0] == 0x5a && captions.guard[3] == 0x5a);
+    CHECK(SUCCEEDED(method<SetCaptions>(accessibility, 4)(accessibility, true)));
+    CHECK(SUCCEEDED(method<GetProperties>(accessibility, 3)(accessibility, &captions.properties)) &&
+          captions.properties.enabled);
+    CHECK(SUCCEEDED(method<SetCaptions>(accessibility, 4)(accessibility, false)));
+    uint32_t contrast = 0x5a5a5a5a;
+    CHECK(SUCCEEDED(method<GetContrast>(accessibility, 5)(accessibility, &contrast)) && contrast == 0);
+    // Speech stays unimplemented, so the probe log names the slot a title asks for.
+    using SetPositionHint = HRESULT(WINAPI*)(void*, uint32_t);
+    CHECK(method<SetPositionHint>(accessibility, 6)(accessibility, 0) == E_NOTIMPL);
+    method<Ref>(accessibility, 2)(accessibility);
+
+    // XStoreGameLicense (104 bytes) and the local licence answer.
+    struct StoreLicense {
+        char skuStoreId[18];
+        bool isActive, isTrialOwnedByThisUser, isDiscLicense, isTrial;
+        uint32_t trialTimeRemainingInSeconds;
+        char trialUniqueId[64];
+        long long expirationDate;
+    };
+    static_assert(sizeof(StoreLicense) == 104 && offsetof(StoreLicense, isActive) == 18 &&
+                  offsetof(StoreLicense, isDiscLicense) == 20 && offsetof(StoreLicense, trialUniqueId) == 28 &&
+                  offsetof(StoreLicense, expirationDate) == 96, "XStoreGameLicense layout");
+    Block store_block{};
+    using CreateStoreContext = HRESULT(WINAPI*)(void*, void*, void**);
+    using CloseStoreContext = void(WINAPI*)(void*, void*);
+    using QueryGameLicenseAsync = HRESULT(WINAPI*)(void*, void*, Block*);
+    using QueryGameLicenseResult = HRESULT(WINAPI*)(void*, Block*, StoreLicense*);
+    using QueryStorePackageIdentifier = HRESULT(WINAPI*)(void*, const char*, size_t, char*);
+
+    void* store{};
+    CHECK(SUCCEEDED(QueryApiImpl(&store_class, &store_iid, &store)) && store);
+    void* storeContext{};
+    CHECK(SUCCEEDED(method<CreateStoreContext>(store, 3)(store, nullptr, &storeContext)) && storeContext);
+    StoreLicense license;
+    std::memset(&license, 0x5a, sizeof(license));
+    CHECK(SUCCEEDED(method<QueryGameLicenseAsync>(store, 28)(store, storeContext, &store_block)));
+    CHECK(SUCCEEDED(method<QueryGameLicenseResult>(store, 29)(store, &store_block, &license)));
+    CHECK(license.isActive && !license.isDiscLicense);
+    CHECK(!license.isTrialOwnedByThisUser && !license.isTrial);
+    CHECK(license.trialTimeRemainingInSeconds == 0 && license.expirationDate == 0);
+    CHECK(license.skuStoreId[0] == 0 && license.skuStoreId[17] == 0 && license.trialUniqueId[63] == 0);
+    method<CloseStoreContext>(store, 4)(store, storeContext);
+
+    // XStoreQueryPackageIdentifier: only a configured Store ID has a package,
+    // and the buffer must hold 33 characters. A call that fails leaves the
+    // caller's buffer untouched.
+    const auto storePackageIdentifier = method<QueryStorePackageIdentifier>(store, 65);
+    char identifier[33];
+    std::memset(identifier, 0x5a, sizeof(identifier));
+    CHECK(storePackageIdentifier(store, "9NL3WWNZLZZN", sizeof(identifier), identifier) == E_INVALIDARG);
+    CHECK(identifier[0] == 0x5a && identifier[32] == 0x5a);
+    const char config[] =
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n"
+        "<Game><Identity Name=\"TuxBox.Test\" Publisher=\"CN=TuxBox\"/>\r\n"
+        "<StoreId>9NL3WWNZLZZN</StoreId></Game>\r\n";
+    BesideExe configFile("MicrosoftGame.Config");
+    CHECK(configFile.path[0] != 0);
+    CHECK(configFile.write(config, sizeof(config) - 1));
+    CHECK(SUCCEEDED(storePackageIdentifier(store, "9NL3WWNZLZZN", sizeof(identifier), identifier)));
+    CHECK(std::strcmp(identifier, "TuxBox.Test") == 0);
+    std::memset(identifier, 0x5a, sizeof(identifier));
+    CHECK(storePackageIdentifier(store, "9NG8RK1F3HCC", sizeof(identifier), identifier) == E_INVALIDARG);
+    CHECK(identifier[0] == 0x5a && identifier[32] == 0x5a);
+    std::memset(identifier, 0x5a, sizeof(identifier));
+    CHECK(storePackageIdentifier(store, "9NL3WWNZLZZN", 32, identifier) == E_INVALIDARG);
+    CHECK(identifier[0] == 0x5a && identifier[31] == 0x5a);
+    // Products and purchases stay unimplemented: an unimplemented slot answers
+    // E_NOTIMPL and leaves the caller's structures alone.
+    using QueryProductsAsync = HRESULT(WINAPI*)(void*, void*, uint32_t, uint32_t, Block*);
+    CHECK(method<QueryProductsAsync>(store, 7)(store, storeContext, 0, 0, &store_block) == E_NOTIMPL);
+    method<Ref>(store, 2)(store);
 
     const auto create = method<Create>(obj,12);
     const auto close = method<Close>(obj,17);
