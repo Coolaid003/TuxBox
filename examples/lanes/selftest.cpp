@@ -2860,6 +2860,269 @@ void ray_tracing_guest_memory(ID3D12Device* device) {
         throw std::runtime_error("a scene over an update of a structure without storage missed its triangle");
 }
 
+// The console's builder reads whichever vertex an index names, so a title's
+// VertexCount can be smaller than its indices need. Here a structure in title
+// memory holds two triangles, one with 16-bit and one with 32-bit indices, and
+// each names a vertex pages past what its VertexCount of 3 covers. A scene must
+// hit both triangles where those vertices put them, again after an in-place
+// update moves them. A second build's indices name a vertex in memory the
+// title only reserved: it must be left out, so its size report stays empty.
+void ray_tracing_index_range(ID3D12Device* device) {
+    Builder builder(device);
+    constexpr UINT64 page = 65536;
+    struct Release {
+        void* memory;
+        ~Release() { VirtualFree(memory, 0, MEM_RELEASE); }
+    };
+    auto allocate = [](UINT64 bytes, UINT64 committed) {
+        auto* memory = static_cast<BYTE*>(VirtualAlloc(nullptr, bytes, MEM_RESERVE, PAGE_READWRITE));
+        if (!memory || !VirtualAlloc(memory, committed, MEM_COMMIT, PAGE_READWRITE))
+            throw std::runtime_error("allocate title memory");
+        return memory;
+    };
+    // Indices, then each geometry's three declared vertices, then the far
+    // vertices the indices name: two pages and twelve pages on.
+    constexpr UINT64 index16_at = 0, index32_at = 0x10, vertex16_at = 0x100, vertex32_at = 0x200;
+    constexpr UINT far16 = 11000, far32 = 70000;
+    constexpr UINT64 geometry_bytes = 16 * page;
+    BYTE* const memory = allocate(geometry_bytes, geometry_bytes);
+    Release release_memory{memory};
+    const UINT64 base = reinterpret_cast<UINT64>(memory);
+    if (vertex32_at + 12 * (far32 + 1) > geometry_bytes) throw std::runtime_error("far vertex outside its memory");
+    const UINT16 indices16[3]{0, 1, static_cast<UINT16>(far16)};
+    const UINT indices32[3]{0, 1, far32};
+    std::memcpy(memory + index16_at, indices16, sizeof(indices16));
+    std::memcpy(memory + index32_at, indices32, sizeof(indices32));
+    // Triangle i spans (2i, 0)-(2i + 1, 0)-(2i, 1) at height z. The third
+    // declared vertex is never named.
+    auto place = [&](float z) {
+        const struct {
+            UINT64 at;
+            UINT index;
+            float x;
+        } triangles[2]{{vertex16_at, far16, 0.f}, {vertex32_at, far32, 2.f}};
+        for (const auto& t : triangles) {
+            const float declared[3][3]{{t.x, 0, z}, {t.x + 1, 0, z}, {50, 50, 50}};
+            const float named[3]{t.x, 1, z};
+            std::memcpy(memory + t.at, declared, sizeof(declared));
+            std::memcpy(memory + t.at + 12 * UINT64(t.index), named, sizeof(named));
+        }
+    };
+    place(0.f);
+
+    D3D12_RAYTRACING_GEOMETRY_DESC geometry[2]{};
+    for (int i = 0; i < 2; ++i) {
+        auto& triangles = geometry[i].Triangles;
+        geometry[i].Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+        geometry[i].Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+        triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
+        triangles.VertexCount = 3;
+        triangles.IndexCount = 3;
+    }
+    geometry[0].Triangles.IndexFormat = DXGI_FORMAT_R16_UINT;
+    geometry[0].Triangles.IndexBuffer = base + index16_at;
+    geometry[0].Triangles.VertexBuffer = {base + vertex16_at, 12};
+    geometry[1].Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
+    geometry[1].Triangles.IndexBuffer = base + index32_at;
+    geometry[1].Triangles.VertexBuffer = {base + vertex32_at, 12};
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS bottom{};
+    bottom.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+    bottom.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
+                   D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION;
+    bottom.NumDescs = 2;
+    bottom.pGeometryDescs = geometry;
+
+    // The second build's far vertex would lie in the page after the one
+    // committed.
+    constexpr UINT reserved_far = 5500;
+    BYTE* const partial = allocate(2 * page, page);
+    Release release_partial{partial};
+    const UINT64 partial_base = reinterpret_cast<UINT64>(partial);
+    if (0x100 + 12 * UINT64(reserved_far) < page) throw std::runtime_error("far vertex inside committed memory");
+    const UINT16 reserved_indices[3]{0, 1, static_cast<UINT16>(reserved_far)};
+    std::memcpy(partial, reserved_indices, sizeof(reserved_indices));
+    const float declared[3][3]{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    std::memcpy(partial + 0x100, declared, sizeof(declared));
+    D3D12_RAYTRACING_GEOMETRY_DESC uncommitted = geometry[0];
+    uncommitted.Triangles.IndexBuffer = partial_base;
+    uncommitted.Triangles.VertexBuffer = {partial_base + 0x100, 12};
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS refused = bottom;
+    refused.NumDescs = 1;
+    refused.pGeometryDescs = &uncommitted;
+
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO size{}, refused_size{};
+    builder.entry<Builder::Prebuild>(7)(builder.object, &bottom, nullptr, &size);
+    builder.entry<Builder::Prebuild>(7)(builder.object, &refused, nullptr, &refused_size);
+    if (!size.ResultDataMaxSizeInBytes || !refused_size.ResultDataMaxSizeInBytes)
+        throw std::runtime_error("no prebuild sizes; ray tracing is unavailable");
+    // Scratch, then both structures, in one more allocation of title memory.
+    auto round = [](UINT64 bytes, UINT64 unit) { return (bytes + unit - 1) / unit * unit; };
+    const UINT64 scratch_bytes = std::max({size.ScratchDataSizeInBytes, size.UpdateScratchDataSizeInBytes,
+                                           refused_size.ScratchDataSizeInBytes});
+    const UINT64 bottom_at = round(scratch_bytes, page);
+    const UINT64 refused_at = round(bottom_at + size.ResultDataMaxSizeInBytes,
+                                    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
+    const UINT64 structure_bytes = round(refused_at + refused_size.ResultDataMaxSizeInBytes, page);
+    BYTE* const structures = allocate(structure_bytes, structure_bytes);
+    Release release_structures{structures};
+    const UINT64 structure_base = reinterpret_cast<UINT64>(structures);
+
+    D3D12_RAYTRACING_INSTANCE_DESC instance{};
+    instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
+    instance.InstanceMask = 0xff;
+    instance.InstanceID = 7;
+    instance.AccelerationStructure = structure_base + bottom_at;
+    auto records = buffer(device, D3D12_HEAP_TYPE_UPLOAD, sizeof(instance), D3D12_RESOURCE_STATE_GENERIC_READ);
+    compute_fixture::upload(records.Get(), &instance, sizeof(instance));
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS top{};
+    top.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+    top.NumDescs = 1;
+    top.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+    top.InstanceDescs = records->GetGPUVirtualAddress();
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO top_size{};
+    builder.entry<Builder::Prebuild>(7)(builder.object, &top, nullptr, &top_size);
+    if (!top_size.ResultDataMaxSizeInBytes) throw std::runtime_error("no prebuild sizes; ray tracing is unavailable");
+    auto gpu_buffer = [&](UINT64 bytes, D3D12_RESOURCE_STATES state) {
+        return buffer(device, D3D12_HEAP_TYPE_DEFAULT, bytes, state, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    };
+    auto scene = gpu_buffer(top_size.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+    auto scene_scratch = gpu_buffer(top_size.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    auto reports = gpu_buffer(16, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    auto report_readback = buffer(device, D3D12_HEAP_TYPE_READBACK, 16, D3D12_RESOURCE_STATE_COPY_DEST);
+
+    struct Probe {
+        float origin[3], minimum, direction[3], maximum;
+        UINT flags;
+    };
+    static_assert(sizeof(Probe) == 36);
+    struct Hit {
+        UINT instance, geometry, primitive;
+        float distance;
+    };
+    // Rays down the z axis from z = 5: onto each triangle, then beside them.
+    const float points[3][2]{{0.25f, 0.25f}, {2.25f, 0.25f}, {0.75f, 0.75f}};
+    constexpr UINT rays = 3, passes = 2;
+    Probe probes[rays]{};
+    for (UINT i = 0; i < rays; ++i) probes[i] = {{points[i][0], points[i][1], 5.f}, 0.f, {0.f, 0.f, -1.f}, 100.f, 0};
+    auto probe_buffer = buffer(device, D3D12_HEAP_TYPE_UPLOAD, sizeof(probes), D3D12_RESOURCE_STATE_GENERIC_READ);
+    compute_fixture::upload(probe_buffer.Get(), probes, sizeof(probes));
+    constexpr UINT64 result_bytes = rays * sizeof(Hit);
+    auto results = gpu_buffer(result_bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, passes * result_bytes, D3D12_RESOURCE_STATE_COPY_DEST);
+
+    D3D12_ROOT_PARAMETER params[3]{};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    params[2].Descriptor.ShaderRegister = 1;
+    D3D12_ROOT_SIGNATURE_DESC signature{3, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    ComPtr<ID3DBlob> serialized;
+    check(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, nullptr),
+          "serialize ray query root signature");
+    ComPtr<ID3D12RootSignature> root;
+    check(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
+                                      IID_PPV_ARGS(&root)), "create ray query root signature");
+    D3D12_COMPUTE_PIPELINE_STATE_DESC shader{};
+    shader.pRootSignature = root.Get();
+    shader.CS = {ray_query_dxil, sizeof(ray_query_dxil)};
+    ComPtr<ID3D12PipelineState> pipeline;
+    check(method<CreateComputePipeline>(device, device_create_compute)(device, &shader, 0, nullptr,
+                                                                       IID_PPV_ARGS(&pipeline)),
+          "create ray query pipeline");
+
+    Memory label(65536);
+    Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    auto* list = direct.list.Get();
+    auto trace = [&](UINT pass) {
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
+        build.Inputs = top;
+        build.DestAccelerationStructureData = scene->GetGPUVirtualAddress();
+        build.ScratchAccelerationStructureData = scene_scratch->GetGPUVirtualAddress();
+        builder.entry<Builder::Build>(3)(builder.object, list, &build, 0, nullptr);
+        unordered_barrier(list);
+        method<SetRoot>(list, slot_compute_root)(list, root.Get());
+        list->SetPipelineState(pipeline.Get());
+        method<SetUav>(list, slot_root_srv)(list, 0, scene->GetGPUVirtualAddress());
+        method<SetUav>(list, slot_root_uav)(list, 1, results->GetGPUVirtualAddress());
+        method<SetUav>(list, slot_root_srv)(list, 2, probe_buffer->GetGPUVirtualAddress());
+        list->Dispatch(rays, 1, 1);
+        compute_fixture::transition(list, results.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                    D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->CopyBufferRegion(readback.Get(), pass * result_bytes, results.Get(), 0, result_bytes);
+        compute_fixture::transition(list, results.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    };
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC report[2]{};
+    for (int i = 0; i < 2; ++i) {
+        report[i].DestBuffer = reports->GetGPUVirtualAddress() + 8 * i;
+        report[i].InfoType = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE;
+    }
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
+    build.Inputs = bottom;
+    build.DestAccelerationStructureData = structure_base + bottom_at;
+    build.ScratchAccelerationStructureData = structure_base;
+    builder.entry<Builder::Build>(3)(builder.object, list, &build, 1, &report[0]);
+    unordered_barrier(list);
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC unreadable{};
+    unreadable.Inputs = refused;
+    unreadable.DestAccelerationStructureData = structure_base + refused_at;
+    unreadable.ScratchAccelerationStructureData = structure_base;
+    builder.entry<Builder::Build>(3)(builder.object, list, &unreadable, 1, &report[1]);
+    unordered_barrier(list);
+    trace(0);
+    compute_fixture::transition(list, reports.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->CopyBufferRegion(report_readback.Get(), 0, reports.Get(), 0, 16);
+    direct.write64(label.address(), 27);
+    direct.submit();
+    direct.finish("a structure whose indices pass its vertex count, and its scene");
+    expect_value(label, 0, 27, "write after the first scene");
+
+    // The same triangles one unit lower, updated in place.
+    place(-1.f);
+    direct.reopen();
+    build.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+    build.SourceAccelerationStructureData = build.DestAccelerationStructureData;
+    builder.entry<Builder::Build>(3)(builder.object, list, &build, 0, nullptr);
+    unordered_barrier(list);
+    trace(1);
+    direct.write64(label.address(), 28);
+    direct.submit();
+    direct.finish("an in-place update of that structure, and its scene");
+    expect_value(label, 0, 28, "write after the updated scene");
+
+    D3D12_RANGE report_range{0, 16}, empty{};
+    UINT64* sizes{};
+    check(report_readback->Map(0, &report_range, reinterpret_cast<void**>(&sizes)), "map size reports");
+    const UINT64 built = sizes[0], left_out = sizes[1];
+    report_readback->Unmap(0, &empty);
+    if (!built) throw std::runtime_error("the structure whose indices pass its vertex count reported no size");
+    if (left_out)
+        throw std::runtime_error("a build whose indices name reserved memory ran (size " + std::to_string(left_out) + ")");
+
+    Hit found[passes * rays]{};
+    D3D12_RANGE range{0, static_cast<SIZE_T>(passes * result_bytes)};
+    void* mapped{};
+    check(readback->Map(0, &range, &mapped), "map ray results");
+    std::memcpy(found, mapped, sizeof(found));
+    readback->Unmap(0, &empty);
+    const Hit miss{~0u, ~0u, ~0u, 0.f};
+    const Hit expected[passes * rays]{{7, 0, 0, 5.f}, {7, 1, 0, 5.f}, miss, {7, 0, 0, 6.f}, {7, 1, 0, 6.f}, miss};
+    for (UINT i = 0; i < passes * rays; ++i) {
+        const Hit& want = expected[i];
+        if (found[i].instance != want.instance || found[i].geometry != want.geometry ||
+            found[i].primitive != want.primitive || std::fabs(found[i].distance - want.distance) > 1e-3f) {
+            char message[200];
+            std::snprintf(message, sizeof(message),
+                          "pass %u ray %u: expected instance %d geometry %d primitive %d at %.3f, found %d %d %d at %.3f",
+                          i / rays, i % rays, int(want.instance), int(want.geometry), int(want.primitive),
+                          want.distance, int(found[i].instance), int(found[i].geometry), int(found[i].primitive),
+                          found[i].distance);
+            throw std::runtime_error(message);
+        }
+    }
+}
+
 // The console's quantized positions: a 32-byte header just before the first
 // record gives the origin, the axis order and the scale, and each 8-byte
 // record packs three coordinates of 24, 24 and 16 bits.
@@ -4325,6 +4588,7 @@ constexpr Scenario scenarios[] = {
     {L"texture-publication", texture_publication},
     {L"ray-tracing-builder", ray_tracing_builder},
     {L"ray-tracing-guest-memory", ray_tracing_guest_memory},
+    {L"ray-tracing-index-range", ray_tracing_index_range},
     {L"ray-tracing-rehydrate", ray_tracing_rehydrate},
     {L"thread-dimensions", thread_dimensions},
     {L"descriptor-reclaim", descriptor_reclaim},
@@ -4406,7 +4670,7 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"indirect-dispatch", L"gpu-indirect-dispatch", L"gpu-indirect-order",
                                              L"mesh-signature", L"mesh-signature-none",
                                              L"dispatch-wait", L"texture-readback", L"texture-publication",
-                                             L"ray-tracing-builder", L"ray-tracing-guest-memory", L"ray-tracing-rehydrate",
+                                             L"ray-tracing-builder", L"ray-tracing-guest-memory", L"ray-tracing-index-range", L"ray-tracing-rehydrate",
                                              L"thread-dimensions", L"descriptor-reclaim", L"unwritten-descriptors",
                                              L"xbox-shader", L"wave64-shader", L"mixed-lane",
                                              L"raster-tables", L"lane-spill-interp", L"wave-alloc", L"raster-samplers", L"compute-root",

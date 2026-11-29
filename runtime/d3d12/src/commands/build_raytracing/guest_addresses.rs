@@ -46,6 +46,32 @@ fn span(count: u64, stride: u64, element: u64) -> Option<u64> {
     (count - 1).checked_mul(stride)?.checked_add(element)
 }
 
+/// Larger index buffers are refused rather than read.
+const INDEX_LIMIT: u64 = 64 << 20;
+
+/// How many vertices the `width`-byte little-endian indices name: one more
+/// than the largest, or None if that count does not fit.
+pub(super) fn vertices_named(indices: &[u8], width: u64) -> Option<u32> {
+    let largest = match width {
+        2 => indices.chunks_exact(2).map(|i| u32::from(u16::from_le_bytes([i[0], i[1]]))).max(),
+        4 => indices.chunks_exact(4).map(|i| u32::from_le_bytes([i[0], i[1], i[2], i[3]])).max(),
+        _ => return None,
+    };
+    largest.map_or(Some(0), |largest| largest.checked_add(1))
+}
+
+/// As `vertices_named`, for the `bytes` of indices at `address` in title
+/// memory. None if they cannot be read.
+fn title_vertices_named(address: u64, bytes: u64, width: u64) -> Option<u32> {
+    if bytes > INDEX_LIMIT {
+        return None;
+    }
+    let mut indices = vec![0u8; bytes as usize];
+    // The address is the one the title gives the GPU, which need not be
+    // where its CPU wrote the indices.
+    crate::device::read_title_bytes(address, &mut indices).then(|| vertices_named(&indices, width)).flatten()
+}
+
 fn vertex_bytes(format: DXGI_FORMAT) -> u64 {
     match format {
         DXGI_FORMAT_R32G32B32_FLOAT => 12,
@@ -161,8 +187,10 @@ pub(super) fn geometry_with(
             D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES => {
                 // SAFETY: the descriptor's discriminant selects Triangles.
                 let triangles = unsafe { &mut geometry.Anonymous.Triangles };
-                // Indices in a format the host cannot read are decoded first:
-                // the vertex range is then sized by the largest of them.
+                // The console's builder reads whichever vertex an index names,
+                // whatever the title's VertexCount says, so the vertex range
+                // is sized by the largest index. Indices in a format the host
+                // cannot read are decoded first.
                 let decoded = triangles.IndexFormat.0 as u32 == super::meshlet_indices::FORMAT;
                 let mut pending = Late { indices: None, positions: None, vertices: triangles.VertexCount };
                 if decoded && late.is_some() {
@@ -186,6 +214,25 @@ pub(super) fn geometry_with(
                     triangles.IndexBuffer = unsafe { buffer.GetGPUVirtualAddress() };
                     triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
                     triangles.VertexCount = indices.iter().max().map_or(0, |last| last + 1);
+                } else {
+                    let width = match triangles.IndexFormat {
+                        DXGI_FORMAT_UNKNOWN => 0,
+                        DXGI_FORMAT_R16_UINT => 2,
+                        DXGI_FORMAT_R32_UINT => 4,
+                        // Sized as nothing, the title's address would reach the
+                        // host build as an index buffer.
+                        _ => return Err(E_NOTIMPL.into()),
+                    };
+                    let bytes = u64::from(triangles.IndexCount) * width;
+                    if let Some(native) = imported(state, owner, triangles.IndexBuffer, bytes, D3D12_RESOURCE_FLAG_NONE)? {
+                        // Read as they are when the build is recorded. A count
+                        // never shrinks, so indices written later that stay
+                        // within the title's VertexCount still fit.
+                        let named = title_vertices_named(triangles.IndexBuffer, bytes, width).ok_or(E_NOTIMPL)?;
+                        triangles.VertexCount = triangles.VertexCount.max(named);
+                        pending.vertices = triangles.VertexCount;
+                        triangles.IndexBuffer = native;
+                    }
                 }
                 let vertices = &mut triangles.VertexBuffer;
                 let bytes = span(triangles.VertexCount.into(), vertices.StrideInBytes, vertex_bytes(triangles.VertexFormat))
@@ -220,19 +267,9 @@ pub(super) fn geometry_with(
                     vertices.StrideInBytes = 12;
                     triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
                 } else {
+                    // An import of title memory refuses a range with a page
+                    // the title has not committed.
                     vertices.StartAddress = native(state, owner, vertices.StartAddress, bytes, D3D12_RESOURCE_FLAG_NONE)?;
-                }
-                let index_bytes = match triangles.IndexFormat {
-                    DXGI_FORMAT_UNKNOWN => 0,
-                    DXGI_FORMAT_R16_UINT => 2,
-                    DXGI_FORMAT_R32_UINT => 4,
-                    // Sized as nothing, the title's address would reach the
-                    // host build as an index buffer.
-                    _ => return Err(E_NOTIMPL.into()),
-                };
-                if !decoded {
-                    let bytes = u64::from(triangles.IndexCount) * index_bytes;
-                    triangles.IndexBuffer = native(state, owner, triangles.IndexBuffer, bytes, D3D12_RESOURCE_FLAG_NONE)?;
                 }
                 triangles.Transform3x4 = native(state, owner, triangles.Transform3x4, 48, D3D12_RESOURCE_FLAG_NONE)?;
                 if let Some(late) = late.as_deref_mut()
@@ -268,3 +305,7 @@ pub(in crate::commands) fn reports(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../../tests/commands/guest_addresses.rs"]
+mod tests;
