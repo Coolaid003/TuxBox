@@ -38,6 +38,15 @@ pub(in crate::hlsl) fn wide_atomic_coordinates(ins: &Insn) -> Result<[u8; 2], St
     }
 }
 
+/// A two-word IMAGE_LOAD of one 2D texel with UNORM set and neither A16 nor D16:
+/// the read beside a 64-bit IMAGE_ATOMIC_UMAX of the same RG32_UINT texel.
+pub(in crate::hlsl) fn wide_texel_load(ins: &Insn) -> bool {
+    ins.enc == Enc::Mimg
+        && ins.mnemonic == "image_load"
+        && ins.aux.mask == 3
+        && matches!(ins.raw.as_slice(), [0xf0001308, flags] if flags & 0xc000_0000 == 0)
+}
+
 /// Number of VGPRs occupied by the MIMG data operand. Gather selects a channel
 /// with DMASK but returns four texels. D16 packs two components per register.
 pub(in crate::hlsl) fn image_data_registers(ins: &Insn) -> u8 {

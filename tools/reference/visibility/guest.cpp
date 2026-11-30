@@ -89,14 +89,21 @@ static void draw(ID3D12Device* device, bool meshInputs, bool clipped, FILE* out)
     D3D12_RANGE read{0, sizeof(initial)};
     check(result->Map(0, &read, &data), "read back");
     auto words = static_cast<const UINT64*>(data);
+#ifndef WIDE_READ
     const UINT64 winner = 0x3f40000000000000ull | (meshInputs ? ((11u << 7) + 128u) | 3u : 11u);
+#endif
     UINT matched = 0, changed = 0;
     for (LONG y = 0; y < LONG(height); ++y)
         for (LONG x = 0; x < LONG(width); ++x) {
             const UINT offset = y * pitch / 8 + x;
             const bool inside = clipped ? x >= 5 && x < 12 && y >= 4 && y < 8
                                         : x >= region.left && x < region.right && y >= region.top && y < region.bottom;
+#ifdef WIDE_READ
+            // Each fragment stores what it read with bits 63 and 0 set.
+            const UINT64 expected = inside ? initial[offset] | 0x8000000000000001ull : initial[offset];
+#else
             const UINT64 expected = inside ? (std::max)(initial[offset], winner) : initial[offset];
+#endif
             matched += words[offset] == expected;
             changed += words[offset] != initial[offset];
         }

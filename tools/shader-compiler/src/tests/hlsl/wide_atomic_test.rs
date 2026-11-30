@@ -201,3 +201,43 @@ fn packed_wide_load_stays_sequential() {
     op.raw = vec![0xf000130a, 0x301, 5];
     assert!(super::packed_root::ps09_raster::emit_wide_image(&mut em, &op, "wide_u10").is_err());
 }
+
+/// The atomic, then `image_load v[5:6], v[1:2], s[0:7] dmask:0x3 unorm` of the
+/// same texel: a two-word read of the RG32_UINT texel the atomic maximizes.
+fn with_load(load: [u32; 2]) -> (ShaderExtract, usize) {
+    let mut ex = fixture();
+    let words = [0xf05c1308, 0x00000301, load[0], load[1], 0xbf810000];
+    ex.isa = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    ex.isa_data = ex.isa.clone();
+    (ex, 1)
+}
+
+#[test]
+/// A two-word read of a texel the 64-bit atomics address reads it as one value.
+fn a_two_word_read_beside_the_atomics_reads_the_wide_texel() {
+    let (ex, at) = with_load([0xf0001308, 0x00000501]);
+    let mut em = bind(&ex);
+    em.res.insert(at, vec![Res::Uav(0, 1)]);
+    em.resolve_wide_image_atomics().unwrap();
+    assert!(em.wide_visibility_uavs.contains(&0));
+    let op = em.insns[at].clone();
+    em.emit_mimg(at, &op).unwrap();
+    assert!(em.body.contains("uint64_t val0 = uav0[uint2(v1, v2)];"), "{}", em.body);
+    assert!(em.body.contains("v5 = (uint)val0; v6 = (uint)(val0 >> 32);"), "{}", em.body);
+    // `tools/check_wide_atomic.py --read` runs this read on the GPU.
+    println!("BEGIN_READ\n{}\nEND_READ", em.body);
+
+    // Alone, the read is an ordinary one and declares nothing wide.
+    let (ex, _) = with_load([0xf0001308, 0x00000501]);
+    let mut em = bind(&ex);
+    em.res.clear();
+    em.res.insert(at, vec![Res::Uav(0, 1)]);
+    em.resolve_wide_image_atomics().unwrap();
+    assert!(em.wide_visibility_uavs.is_empty());
+
+    // A D16 read of the same texel is another width.
+    let (ex, at) = with_load([0xf0001308, 0x80000501]);
+    let mut em = bind(&ex);
+    em.res.insert(at, vec![Res::Uav(0, 1)]);
+    assert!(em.resolve_wide_image_atomics().is_err());
+}

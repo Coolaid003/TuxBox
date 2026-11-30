@@ -360,6 +360,10 @@ impl<'a> Emitter<'a> {
             {
                 return Err("D16 image access to an integer-typed image unsupported".into());
             }
+            // A read of a texel the program's 64-bit atomics also address.
+            if is_uav && wide_texel_load(ins) && self.wide_visibility_uavs.contains(&slot) {
+                return packed_root::ps09_raster::emit_wide_image(self, ins, &format!("uav{slot}"));
+            }
             if atomic {
                 // Image atomics → Interlocked* on a RWTexture<uint> texel; vdata carries the
                 // operand in and the previous value out.

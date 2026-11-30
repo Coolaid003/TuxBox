@@ -119,6 +119,9 @@ CHECKS = {
     "wide-atomic-nsa": Check("check_wide_atomic",
                              capture=("verified_nsa_atomic_uses_the_encoded_second_coordinate", "--body"),
                              extra=("--non-sequential",)),
+    "wide-read": Check("check_wide_atomic",
+                       capture=("a_two_word_read_beside_the_atomics_reads_the_wide_texel", "--body"),
+                       extra=("--read",)),
 }
 CARGO = ["--release", "--locked", "--target", TARGET, "--manifest-path", str(MANIFEST),
          "--target-dir", str(ROOT / "build/shader-compiler")]

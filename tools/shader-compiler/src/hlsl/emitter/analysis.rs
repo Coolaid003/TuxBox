@@ -633,6 +633,8 @@ impl<'a> Emitter<'a> {
     pub(in crate::hlsl) fn resolve_wide_image_atomics(&mut self) -> Result<(), String> {
         let mut wide = BTreeSet::new();
         let mut other = BTreeSet::new();
+        // Two-word reads of a 2D texel, which agree with the atomics only where there are some.
+        let mut loads = BTreeSet::new();
         for (&i, resources) in &self.res {
             let op = &self.insns[i];
             if op.enc != Enc::Mimg {
@@ -663,6 +665,10 @@ impl<'a> Emitter<'a> {
             let [Res::Uav(slot, 1)] = resources.as_slice() else {
                 continue;
             };
+            if wide_texel_load(op) {
+                loads.insert(*slot);
+                continue;
+            }
             if wide_atomic_coordinates(op).is_ok()
                 && self
                     .ex
@@ -684,6 +690,11 @@ impl<'a> Emitter<'a> {
                 wide.insert(*slot);
             } else {
                 other.insert(*slot);
+            }
+        }
+        for slot in loads {
+            if !wide.contains(&slot) && !self.wide_visibility_uavs.contains(&slot) {
+                other.insert(slot);
             }
         }
         if !wide.is_disjoint(&other) || !self.wide_visibility_uavs.is_disjoint(&other) {
