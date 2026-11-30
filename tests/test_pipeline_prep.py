@@ -456,6 +456,31 @@ class WarmingTheTitlesCache(unittest.TestCase):
                 receipt = prep.warm_recorded_pipelines(Host(), records)
             self.assertTrue(receipt.startswith("d3d12-pso-replay PASS"), receipt)
 
+    def test_the_replay_compiles_into_the_driver_cache_the_launch_reads(self):
+        # Without the prefix's NVIDIA cache, the replay's compiles went to the
+        # driver's default folder, which the launch never reads.
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            records = root / "records"
+            records.mkdir()
+            replay = root / "build/d3d12-smoke/d3d12-pso-replay.exe"
+            replay.parent.mkdir(parents=True)
+            replay.write_bytes(b"helper")
+            seen = {}
+
+            class Host:
+                env = {"WINEPREFIX": str(root / "prefix")}
+
+                def run(self, executable, arguments, **options):
+                    seen.update(self.env)
+                    return SimpleNamespace(returncode=0, stdout=b"d3d12-pso-replay PASS records=0\n")
+
+            with patch.object(prep, "ROOT", root), \
+                 patch.object(prep, "_current_translations", return_value=(records, 0, 0, 0, 0)):
+                prep.warm_recorded_pipelines(Host(), records)
+            self.assertEqual(seen.get("__GL_SHADER_DISK_CACHE_PATH"), str(root / "prefix" / "shadercache"))
+            self.assertEqual(seen.get("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"), "1")
+
 
 class PipelineHelper(unittest.TestCase):
     """The build makes the helper; preparation only copies it under a name."""

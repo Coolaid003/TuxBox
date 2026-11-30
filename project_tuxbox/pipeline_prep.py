@@ -231,7 +231,7 @@ def warm_recorded_pipelines(host, directory, progress=None, executable=None):
     the entries it creates are the ones this launch will read. Returns the replay
     guest's receipt, or None when there is nothing to do.
     """
-    from .host import configure_pipeline_cache
+    from .host import configure_nvidia_shader_cache, configure_pipeline_cache
 
     replay = ROOT / "build/d3d12-smoke/d3d12-pso-replay.exe"
     if not replay.is_file():
@@ -240,6 +240,10 @@ def warm_recorded_pipelines(host, directory, progress=None, executable=None):
     prefix = env.get("WINEPREFIX")
     if prefix:
         configure_pipeline_cache(env, Path(prefix))
+        # The driver's own compiles go where the launch will look for them. Left
+        # to itself, NVIDIA's driver wrote them to its default folder, which the
+        # launch never reads and which it drops past a small size.
+        configure_nvidia_shader_cache(env)
     # Staged beside the records rather than in the system temporary directory: a
     # prefix's records run to hundreds of megabytes, and /tmp can be a tmpfs with
     # a fraction of the room.
