@@ -416,7 +416,8 @@ pub(super) unsafe extern "system" fn place(
     if !fits(&info) {
         return report("range", E_INVALIDARG);
     }
-    let host_clear = super::format::host_clear(clear);
+    // SAFETY: `clear` is null or the title's clear value (`# Safety`).
+    let host_clear = unsafe { super::format::host_clear(clear) };
     let clear_ptr = host_clear.as_ref().map_or(clear, core::ptr::from_ref);
     let host_initial = super::host_state(initial, desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER);
     let packed = super::allocation::packed_uav_formats(host.Format, host.Flags);
@@ -620,7 +621,8 @@ unsafe fn place_gpu_target(
         host.Format = primary.Format;
         host.Flags = primary.Flags;
     }
-    let host_clear = super::format::host_clear(clear);
+    // SAFETY: `clear` is null or the title's clear value (`# Safety`).
+    let host_clear = unsafe { super::format::host_clear(clear) };
     let clear = host_clear.as_ref().map_or(clear, core::ptr::from_ref);
     let mut step = "alignment";
     let mut render_heap = None;
@@ -772,7 +774,8 @@ pub(super) unsafe extern "system" fn committed_layout(
     let paired = super::depth::paired(desc);
     let translated = super::depth::primary(desc).filter(|_| !paired || desc.Format == super::format::D16_UNORM_S8_UINT);
     let initial = super::format::host_initial_layout(desc, initial);
-    let host_clear = super::format::host_clear(clear);
+    // SAFETY: `clear` is null or the title's clear value (`# Safety`).
+    let host_clear = unsafe { super::format::host_clear(clear) };
     let clear = host_clear.as_ref().map_or(clear, core::ptr::from_ref);
     let host = D3D12_RESOURCE_DESC1 {
         Dimension: desc.Dimension, Alignment: desc.Alignment, Width: desc.Width, Height: desc.Height,

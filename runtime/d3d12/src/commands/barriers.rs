@@ -1,6 +1,9 @@
 //! Resource barriers and cache flushes.
 use super::*;
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn transition(
     list: &List,
     count: u32,
@@ -17,6 +20,7 @@ pub(super) unsafe extern "system" fn transition(
     }
     // The guest supplies count readable barriers. Read a transition payload
     // only after checking the union tag.
+    // SAFETY: `barriers` was checked non-null and holds the title's `count` barriers (`# Safety`).
     let guest = unsafe { slice::from_raw_parts(barriers, count as usize) };
     let cmd = state.native().clone();
     let indirect = core::cell::Cell::new(state.active.indirect);
@@ -27,9 +31,14 @@ pub(super) unsafe extern "system" fn transition(
             if barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING
                 && barrier.Flags == D3D12_RESOURCE_BARRIER_FLAG_NONE
             {
+                // SAFETY: every arm of this union is plain data (integers or an optional interface pointer
+                // the title supplied), so reading the arm its type names is defined.
                 let alias = unsafe { &barrier.Anonymous.Aliasing };
                 let native = |guest: &Option<ID3D12Resource>| match guest {
                     Some(object) => {
+                        // SAFETY: the object is null or a live COM object the title passed (`# Safety`), and
+                        // `parent(&list.parent)` is the list's live guest device (`commands` module docs), as
+                        // the lookup requires.
                         unsafe { device::resource(object.as_raw(), parent(&list.parent)) }
                             .map(Interface::as_raw)
                             .ok_or(E_INVALIDARG)
@@ -50,9 +59,14 @@ pub(super) unsafe extern "system" fn transition(
             {
                 // A null UAV orders all UAV accesses. Only the first pointer of
                 // this union member is initialized by the guest.
+                // SAFETY: every arm of this union is plain data (integers or an optional interface pointer
+                // the title supplied), so reading the arm its type names is defined.
                 let guest = unsafe { &barrier.Anonymous.UAV.pResource };
                 let resource = match guest.as_ref() {
                     Some(object) => {
+                        // SAFETY: the UAV names a live COM object the title passed (`# Safety`), and
+                        // `parent(&list.parent)` is the list's live guest device (`commands` module docs), as
+                        // `resource_proxy` requires.
                         let r = unsafe {
                             device::resource_proxy(object.as_raw(), parent(&list.parent))
                         }
@@ -93,12 +107,18 @@ pub(super) unsafe extern "system" fn transition(
                 ));
                 return Err(E_NOTIMPL);
             }
+            // SAFETY: the barrier's type is TRANSITION (checked above), and `TransitionBarrier` mirrors
+            // D3D12_RESOURCE_BARRIER's transition layout; the read copies it.
             let mut host = unsafe { ptr::from_ref(barrier).cast::<TransitionBarrier>().read() };
+            // SAFETY: the object is null or a live COM object the title passed (`# Safety`), and
+            // `parent(&list.parent)` is the list's live guest device (`commands` module docs), as the lookup
+            // requires.
             let resource = unsafe { device::resource_proxy(host.resource, parent(&list.parent)) }
                 .ok_or(E_INVALIDARG)?;
             let different = host.before != host.after;
             let needs_dimension = (host.before.0 | host.after.0) & device::BUFFER_READ_BITS != 0;
             let texture = needs_dimension
+                // SAFETY: the resource is live; the call only reads its description.
                 && unsafe { resource.native.GetDesc().Dimension }
                     != D3D12_RESOURCE_DIMENSION_BUFFER;
             host.before = device::host_state(host.before, texture);
@@ -123,6 +143,8 @@ pub(super) unsafe extern "system" fn transition(
                 }
                 if host.flags != D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY && different {
                     handoffs.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
+                    // SAFETY: `barrier` is an element of `guest`, the slice that starts at `barriers`, so
+                    // both lie in one allocation.
                     let index = unsafe { ptr::from_ref(barrier).offset_from(barriers) } as usize;
                     handoffs.push((index, &resource.native, pair));
                 }
@@ -154,6 +176,8 @@ pub(super) unsafe extern "system" fn transition(
             }
             Ok(RecordedBarrier { transition: host })
         },
+        // SAFETY: each recorded barrier is a transition laid out as D3D12_RESOURCE_BARRIER naming a live
+        // native resource, and `cmd` is the open list.
         |host, handoffs| unsafe {
             let mut handoffs = handoffs.into_iter().peekable();
             let mut first = 0;
@@ -194,14 +218,17 @@ pub(super) unsafe extern "system" fn transition(
 
 pub(super) fn enhanced_barriers(native: &ID3D12GraphicsCommandList) -> Option<ID3D12GraphicsCommandList7> {
     if !matches!(
+        // SAFETY: the list is live; the call only reads its type.
         unsafe { native.GetType() },
         D3D12_COMMAND_LIST_TYPE_DIRECT | D3D12_COMMAND_LIST_TYPE_COMPUTE
     ) {
         return None;
     }
     let mut device: Option<ID3D12Device> = None;
+    // SAFETY: the feature record is a local of the size passed.
     unsafe { native.GetDevice(&mut device) }.ok()?;
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
+    // SAFETY: `options` is a local of the size passed.
     unsafe {
         device?.CheckFeatureSupport(
             D3D12_FEATURE_D3D12_OPTIONS12,
@@ -217,6 +244,9 @@ pub(super) fn enhanced_barriers(native: &ID3D12GraphicsCommandList) -> Option<ID
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn flush_texture_cache(list: &List, mask: u32, address: u64, bytes: u64) {
     let mut state = recording(list);
     if !state.can_record() {
@@ -249,6 +279,9 @@ pub(super) unsafe extern "system" fn flush_texture_cache(list: &List, mask: u32,
 
 // The extended list accepts separate cache/engine masks before the VA range.
 // A host global barrier covers the full range and every participating stage.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn extended_cache_barrier(
     list: &List, _cache: u32, _engines: u32, address: u64, bytes: u64,
 ) {

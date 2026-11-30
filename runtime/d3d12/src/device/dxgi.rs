@@ -86,17 +86,26 @@ impl DxgiDevice {
 
 // SAFETY: All DXGI vtable calls receive a live pointer to the state member of
 // a repr(C) Device. The state begins with its own vtable at byte offset zero.
+/// # Safety
+///
+/// `this` must point to the `state` member of a live `Device`.
 unsafe fn device(this: *mut c_void) -> *mut Device {
+    // SAFETY: `this` points to the `state` member of a live `Device` (`# Safety`), so stepping back by its
+    // offset stays inside that device.
     unsafe { this.byte_sub(offset_of!(Device, state)).cast() }
 }
 
 // Called by both interfaces. Only the DXGI family gets the secondary pointer.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn query(
     this: *mut Device,
     iid: *const GUID,
     out: Out,
 ) -> HRESULT {
     if !out.is_null() && !iid.is_null() {
+        // SAFETY: `iid` is the title's GUID, checked non-null above (the proxy contract).
         let id = unsafe { iid.read_unaligned() };
         if [IDXGIDevice1::IID, IDXGIDevice::IID, IDXGIObject::IID].contains(&id) {
             // SAFETY: this is the live controlling device. One owned reference
@@ -108,18 +117,35 @@ pub(super) unsafe extern "system" fn query(
             return S_OK;
         }
     }
+    // SAFETY: `this` is a live device (the proxy contract), and `iid` and `out` are the title's, null or
+    // valid.
     unsafe { proxy::query(this, iid, out) }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn dxgi_query(this: *mut c_void, iid: *const GUID, out: Out) -> HRESULT {
+    // SAFETY: `this` is a live device (the proxy contract), and `iid` and `out` are the title's, null or
+    // valid.
     unsafe { query(device(this), iid, out) }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn add_ref(this: *mut c_void) -> u32 {
+    // SAFETY: `this` is the `state` member of a live device (the proxy contract), so `device(this)` is that
+    // device, as `add_ref` requires.
     unsafe { proxy::add_ref(device(this)) }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn release(this: *mut c_void) -> u32 {
+    // SAFETY: `this` is the `state` member of a live device the title releases (the proxy contract), as
+    // `release_device` requires.
     unsafe { super::release_device(device(this)) }
 }
 
@@ -165,6 +191,9 @@ pub(super) fn adapter_ids(device: &Device) -> Option<(u32, u32)> {
     Some((description.VendorId, description.DeviceId))
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn get_parent(this: *mut c_void, iid: *const GUID, out: Out) -> HRESULT {
     if out.is_null() {
         return E_POINTER;
@@ -174,48 +203,80 @@ unsafe extern "system" fn get_parent(this: *mut c_void, iid: *const GUID, out: O
     if iid.is_null() {
         return E_POINTER;
     }
+    // SAFETY: `this` is the `state` member of a live device (the proxy contract), so `device(this)` is that
+    // device.
     match adapter(unsafe { &*device(this) }) {
+        // SAFETY: `iid` and `out` are the title's, null or valid (the proxy contract).
         Ok(parent) => unsafe { parent.query(iid, out) },
         Err(err) => err.code(),
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn get_adapter(this: *mut c_void, out: Out) -> HRESULT {
     if out.is_null() {
         return E_INVALIDARG;
     }
+    // SAFETY: `this` is a live device and `out` the title's output (the proxy contract), as `get_parent`
+    // requires.
     unsafe { get_parent(this, &IDXGIAdapter::IID, out) }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn set_private(
     this: *mut c_void,
     key: *const GUID,
     size: u32,
     data: *const c_void,
 ) -> HRESULT {
+    // SAFETY: `this` is the `state` member of a live device (the proxy contract), so `device(this)` is that
+    // device.
     let obj: &ID3D12Object = unsafe { &(*device(this)).native }.into();
+    // SAFETY: the title's arguments pass through unchanged to the device's own method, valid as it documents
+    // (the proxy contract).
     unsafe { (obj.vtable().SetPrivateData)(obj.as_raw(), key, size, data) }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn set_interface(
     this: *mut c_void,
     key: *const GUID,
     value: *mut c_void,
 ) -> HRESULT {
+    // SAFETY: `this` is the `state` member of a live device (the proxy contract), so `device(this)` is that
+    // device.
     let obj: &ID3D12Object = unsafe { &(*device(this)).native }.into();
+    // SAFETY: the title's arguments pass through unchanged to the device's own method, valid as it documents
+    // (the proxy contract).
     unsafe { (obj.vtable().SetPrivateDataInterface)(obj.as_raw(), key, value) }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn get_private(
     this: *mut c_void,
     key: *const GUID,
     size: *mut u32,
     data: *mut c_void,
 ) -> HRESULT {
+    // SAFETY: `this` is the `state` member of a live device (the proxy contract), so `device(this)` is that
+    // device.
     let obj: &ID3D12Object = unsafe { &(*device(this)).native }.into();
+    // SAFETY: the title's arguments pass through unchanged to the device's own method, valid as it documents
+    // (the proxy contract).
     unsafe { (obj.vtable().GetPrivateData)(obj.as_raw(), key, size, data) }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn create_surface(
     _: *mut c_void,
     _: *const DXGI_SURFACE_DESC,
@@ -226,6 +287,9 @@ unsafe extern "system" fn create_surface(
 ) -> HRESULT {
     E_NOTIMPL
 }
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn query_residency(
     _: *mut c_void,
     _: *const *mut c_void,
@@ -234,15 +298,27 @@ unsafe extern "system" fn query_residency(
 ) -> HRESULT {
     E_NOTIMPL
 }
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn set_priority(_: *mut c_void, _: i32) -> HRESULT {
     E_NOTIMPL
 }
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn get_priority(_: *mut c_void, _: *mut i32) -> HRESULT {
     E_NOTIMPL
 }
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn set_latency(_: *mut c_void, _: u32) -> HRESULT {
     E_NOTIMPL
 }
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn get_latency(_: *mut c_void, _: *mut u32) -> HRESULT {
     E_NOTIMPL
 }

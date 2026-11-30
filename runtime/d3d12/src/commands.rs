@@ -8,6 +8,11 @@
 //! each the guest device that created it as its parent, so
 //! `parent(&list.parent)` is that live device, as the `device` helpers that
 //! take a device pointer require.
+//!
+//! Helpers visible only inside this module that take an `owner: &IUnknown`
+//! are called with a list's or queue's parent and nothing else, so `owner` is
+//! the controlling unknown of a live guest device. SAFETY comments call this
+//! "the owner rule".
 
 mod recording;
 mod barriers;
@@ -222,8 +227,10 @@ impl QueueState {
             return Ok(rf);
         }
         let mut device: Option<ID3D12Device> = None;
+        // SAFETY: `queue` is a live command queue; `GetDevice` only writes an interface to `device`.
         unsafe { queue.GetDevice(&mut device)? };
         let device = device.ok_or(E_FAIL)?;
+        // SAFETY: `device` is the queue's live device; creating a fence takes no pointers.
         let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
         Ok(self.retire_fence.get_or_init(|| RetireQueueFence {
             fence,
@@ -239,16 +246,25 @@ fn parent(device: &Option<IUnknown>) -> *mut c_void {
     device.as_ref().map_or(ptr::null_mut(), Interface::as_raw)
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn get_type(list: &List) -> D3D12_COMMAND_LIST_TYPE {
+    // SAFETY: the list is live; the call only reads its type.
     unsafe { list.native.GetType() }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn reset(
     list: &List,
     allocator: *mut c_void,
     initial: *mut c_void,
 ) -> HRESULT {
     let device = parent(&list.parent);
+    // SAFETY: `allocator` is null or a live COM object (`# Safety`), and `device` is the list's parent
+    // (module docs), as `device::allocator` requires.
     let Some(allocator) = (unsafe { device::allocator(allocator, device) }) else {
         return E_INVALIDARG;
     };
@@ -264,6 +280,8 @@ unsafe extern "system" fn reset(
     }
     let native = &list.native;
     crate::diagnostics::gpu_trace::clear_markers(ptr::from_ref(list).addr());
+    // SAFETY: `native` is this proxy's live native list, and the allocator and initial pipeline are live
+    // natives borrowed from the title's references for this call.
     let hr = unsafe {
         (native.vtable().Reset)(
             native.as_raw(),
@@ -313,6 +331,9 @@ unsafe extern "system" fn reset(
     hr
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn close(list: &List) -> HRESULT {
     let mut state = recording(list);
     match state.phase {
@@ -320,6 +341,7 @@ unsafe extern "system" fn close(list: &List) -> HRESULT {
         ListState::Fresh(..) => {} // The initial empty recording is already closed on the host.
         ListState::Open { native_open } => {
             if native_open
+                // SAFETY: the active list is live and open; closing it is valid.
                 && let Err(error) = unsafe { state.active.native.Close() }
                 && state.error.is_ok()
             {
@@ -423,6 +445,9 @@ const _: () = {
     assert!(size_of::<CopyLocation>() == 48 && mem::offset_of!(CopyLocation, data) == 16);
 };
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn clear_rtv(
     list: &List,
     handle: D3D12_CPU_DESCRIPTOR_HANDLE,
@@ -439,6 +464,7 @@ unsafe extern "system" fn clear_rtv(
         return;
     }
     crate::diagnostics::display::clear(handle.ptr);
+    // SAFETY: `parent(&list.parent)` is the live guest device (module docs), as `render_target` requires.
     if let Some(target) = unsafe { placement::render_target(parent(&list.parent), handle.ptr) } {
         target.note_write(placement::WriteSource::Clear);
         if let Err(error) = Recording::track_texture(&mut state.placed_writes, &target) {
@@ -447,6 +473,8 @@ unsafe extern "system" fn clear_rtv(
         }
     }
     let cmd = state.native();
+    // SAFETY: `color` points to four floats and `rects` to `count` rectangles, both checked non-null above
+    // and the title's for this call (`# Safety`).
     unsafe {
         (cmd.vtable().ClearRenderTargetView)(
             cmd.as_raw(),
@@ -458,12 +486,16 @@ unsafe extern "system" fn clear_rtv(
     };
     static FIRST: std::sync::Once = std::sync::Once::new();
     crate::diagnostics::log_once(&FIRST, || format!(
+        // SAFETY: `color` was checked non-null and points to the title's four floats (`# Safety`).
         "recorded render target clear list={list:p} rtv={:#x} rgba={:?}", handle.ptr, unsafe { &*color.cast::<[f32;4]>() }
     ));
 }
 
 // HandleDiscardResources at Frosty RVA 0x5787b84 supplies the native region
 // layout (rect count and pointer, first subresource and subresource count).
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn discard(
     list: &List,
     object: *mut c_void,
@@ -473,10 +505,13 @@ unsafe extern "system" fn discard(
     if !state.can_record() {
         return;
     }
+    // SAFETY: `object` is null or a live COM object (`# Safety`), and the owner is the list's parent (module
+    // docs), as `resource_proxy` requires.
     let Some(resource) = (unsafe { device::resource_proxy(object, parent(&list.parent)) }) else {
         state.error = E_INVALIDARG;
         return;
     };
+    // SAFETY: `region` is null or the title's discard region (`# Safety`).
     if (unsafe { region.as_ref() }).is_some_and(|r| r.NumRects != 0 && r.pRects.is_null()) {
         state.error = E_INVALIDARG;
         return;
@@ -485,6 +520,8 @@ unsafe extern "system" fn discard(
     // Keeping the old bytes of a discarded read-only region is permitted.
     if resource.state.placed().is_none() && resource.state.buffer_window().is_none() {
         let cmd = state.native();
+        // SAFETY: `region` is null or the title's region, whose rectangles were checked present above (`#
+        // Safety`).
         unsafe {
             (cmd.vtable().DiscardResource)(
                 cmd.as_raw(),
@@ -498,11 +535,17 @@ unsafe extern "system" fn discard(
 // DriverHintX (Scarlett slot 101 of the console ABI). The desktop driver manages
 // its own hardware policy, so console tuning hints have no effect. The title
 // calls it with feature 2 and value 1 (RVA 0x50a6651) and ignores the result.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn driver_hint(_list: &List, _feature: u64, _value: u64) -> u64 {
     0
 }
 
 // Frosty's RHIDispatchIndirectComputeShader calls slot 59 (RVA 0x57876df).
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn execute_indirect(
     list: &List,
     signature: *mut c_void,
@@ -519,7 +562,11 @@ unsafe extern "system" fn execute_indirect(
     let owner = parent(&list.parent);
     // Each object is borrowed from a live guest reference for this call.
     let (Some(signature), Some(arguments)) = (
+        // SAFETY: `signature` is null or a live COM object (`# Safety`), and `owner` the list's parent
+        // (module docs), as `indirect::signature` requires.
         unsafe { device::indirect::signature(signature, owner) },
+        // SAFETY: the buffer is null or a live COM object (`# Safety`), and `owner` the list's parent (module
+        // docs), as `resource_proxy` requires.
         unsafe { device::resource_proxy(arguments, owner) },
     ) else {
         state.error = E_INVALIDARG;
@@ -531,11 +578,15 @@ unsafe extern "system" fn execute_indirect(
         return;
     };
     let (count, count_offset) = if count_buffer.is_null() { (None, count_offset) } else {
+        // SAFETY: the buffer is null or a live COM object (`# Safety`), and `owner` the list's parent (module
+        // docs), as `resource_proxy` requires.
         let Some(buffer) = (unsafe { device::resource_proxy(count_buffer, owner) }) else { state.error = E_INVALIDARG; return; };
         let Some(offset) = compute::buffer_offset(buffer, count_offset, 4) else { state.error = E_INVALIDARG; return; };
         (Some(&buffer.native), offset)
     };
     if !(argument_offset | count_offset).is_multiple_of(4) { state.error = E_INVALIDARG; return; }
+    // SAFETY: the signature and buffers are live natives borrowed for this call, and their offsets were
+    // checked against the buffers above.
     let execute = |native: &ID3D12GraphicsCommandList| unsafe {
         native.ExecuteIndirect(
             &signature.native,
@@ -576,7 +627,11 @@ const BOP_GPU_TIMESTAMP: u32 = 1;
 // and the hardware COMPUTE_DISPATCH_INITIATOR flags word. When bit 5
 // (USE_THREAD_DIMENSIONS, 0x20) is set, X/Y/Z count threads and are divided
 // by the bound compute PSO's [numthreads] (rounded up).
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn dispatch_flagged(list: &List, x: u32, y: u32, z: u32, flags: u32) {
+    // SAFETY: the slot's contract (`# Safety`) is what `compute::dispatch_flagged` requires.
     unsafe { compute::dispatch_flagged(list, x, y, z, flags) }
 }
 
@@ -667,8 +722,12 @@ static LIST_SLOTS: Slots<149> = {
     slots
 };
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn reset_extended(list: &List, allocator: *mut c_void, initial: *mut c_void, options: usize) -> HRESULT {
     if options != 0 { return E_NOTIMPL; }
+    // SAFETY: the slot's contract (`# Safety`) is what `reset` requires.
     unsafe { reset(list, allocator, initial) }
 }
 
@@ -710,7 +769,12 @@ static DEVICE11_LIST_SLOTS: Slots<149> = {
 
 static EXTENDED_LIST_SLOTS: Slots<149> = DEVICE11_LIST_SLOTS;
 
+/// # Safety
+///
+/// `object` must be null or a live COM object, and `device` the live guest device that would own it.
 unsafe fn guest_list<'a>(object: *mut c_void, device: *mut c_void) -> Option<&'a List> {
+    // SAFETY: `object` is null or a live COM object and `device` its guest device (`# Safety`), as `unwrap`
+    // requires; each table matches the list proxy type.
     unsafe {
         unwrap(object, device, &LIST_SLOTS)
             .or_else(|| unwrap(object, device, &DEVICE11_LIST_SLOTS))
@@ -795,6 +859,10 @@ static DEVICE11_QUEUE_SLOTS: Slots<64> = {
     slots
 };
 
+/// # Safety
+///
+/// `out` must be null or writable, and `device` the controlling unknown of the live guest device that owns
+/// `allocator`.
 pub(crate) unsafe fn wrap_command_list(
     native: ID3D12GraphicsCommandList,
     allocator: &device::Allocator,
@@ -810,6 +878,7 @@ pub(crate) unsafe fn wrap_command_list(
     if extended && !has_list6 {
         return windows::Win32::Foundation::E_NOINTERFACE;
     }
+    // SAFETY: the list is live; the call only reads its type.
     let list_type = unsafe { native.GetType() };
     let state = ListData {
         reserved0: [0; 2],
@@ -858,6 +927,8 @@ pub(crate) unsafe fn wrap_command_list(
             error_reported: false,
         }),
     };
+    // SAFETY: each table was built for the list proxy's types, and `out` is null or writable (`# Safety`), as
+    // `allocate` requires.
     unsafe {
         allocate(
             if compact { &media::SLOTS } else if extended { &EXTENDED_LIST_SLOTS }
@@ -898,6 +969,9 @@ pub(crate) unsafe fn wrap_command_list(
     }
 }
 
+/// # Safety
+///
+/// `out` must be null or writable, and `device` the controlling unknown of the live guest device.
 pub(crate) unsafe fn wrap_command_queue(
     native: ID3D12CommandQueue,
     device: &IUnknown,
@@ -906,6 +980,7 @@ pub(crate) unsafe fn wrap_command_queue(
 ) -> HRESULT {
     let state = QueueState {
         reserved: 0,
+        // SAFETY: the queue is live; the call only reads its description.
         kind: unsafe { native.GetDesc() }.Type,
         placement: placement::QueueAccess::default(),
         submission: Mutex::new(false),
@@ -914,6 +989,8 @@ pub(crate) unsafe fn wrap_command_queue(
         presentation: Presentation::default(),
         retire_fence: OnceLock::new(),
     };
+    // SAFETY: each table was built for the queue proxy's types, and `out` is null or writable (`# Safety`),
+    // as `allocate` requires.
     unsafe {
         allocate(
             if device11_queue { &DEVICE11_QUEUE_SLOTS } else { &QUEUE_SLOTS },

@@ -454,6 +454,10 @@ fn rumble_port(slot: usize, pads: &[bool; PORTS]) -> Option<usize> {
 }
 
 // SetRumbleState. Without input focus, or without parameters, the motors stop.
+/// # Safety
+///
+/// `this` must be the live object the GameInput shim passes, and the other pointers null or valid as the
+/// GameInput documentation requires.
 #[unsafe(no_mangle)]
 unsafe extern "system" fn gi_rumble(this: &Object, params: *const sample::Rumble) {
     let Value::Device { slot, .. } = &this.value else {
@@ -473,6 +477,10 @@ extern "system" fn gi_key_count(this: &Object) -> u32 {
     };
     bits.iter().map(|b| b.count_ones()).sum()
 }
+/// # Safety
+///
+/// `this` must be the live object the GameInput shim passes, and the other pointers null or valid as the
+/// GameInput documentation requires.
 #[unsafe(no_mangle)]
 unsafe extern "system" fn gi_keys(this: &Object, count: u32, out: *mut sample::Key) -> u32 {
     let Sample::Keys(bits) = &this.reading().sample else {
@@ -495,7 +503,7 @@ unsafe extern "system" fn gi_keys(this: &Object, count: u32, out: *mut sample::K
     used
 }
 #[unsafe(no_mangle)]
-unsafe extern "system" fn gi_mouse(this: &Object, out: Option<&mut sample::Mouse>) -> bool {
+extern "system" fn gi_mouse(this: &Object, out: Option<&mut sample::Mouse>) -> bool {
     if let (Sample::Mouse(data), Some(out)) = (&this.reading().sample, out) {
         *out = *data;
         true
@@ -504,7 +512,7 @@ unsafe extern "system" fn gi_mouse(this: &Object, out: Option<&mut sample::Mouse
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "system" fn gi_pad(this: &Object, out: Option<&mut sample::Pad>) -> bool {
+extern "system" fn gi_pad(this: &Object, out: Option<&mut sample::Pad>) -> bool {
     if let (Sample::Pad(data), Some(out)) = (&this.reading().sample, out) {
         *out = *data;
         true

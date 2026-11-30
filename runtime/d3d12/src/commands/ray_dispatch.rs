@@ -18,6 +18,8 @@ pub(super) unsafe extern "system" fn pipeline(list: &List, object: *mut c_void) 
         state.error = E_NOTIMPL;
         return;
     };
+    // SAFETY: `object` is null or a live COM object (`# Safety`), and `parent(&list.parent)` the list's live
+    // guest device (`commands` module docs), as `ray_state` requires.
     let Some(native) = (unsafe { crate::device::ray_state(object, parent(&list.parent)) }) else {
         state.error = E_INVALIDARG;
         return;
@@ -26,6 +28,7 @@ pub(super) unsafe extern "system" fn pipeline(list: &List, object: *mut c_void) 
     state.bindings.draw_trace = None;
     state.bindings.null_usage = None;
     state.bindings.skip_draws = false;
+    // SAFETY: `native` is a live state object this list keeps in its bindings, and `host` is open.
     unsafe {
         host.SetPipelineState1(native);
     }
@@ -45,6 +48,7 @@ pub(super) unsafe extern "system" fn dispatch(list: &List, desc: *const D3D12_DI
         state.error = E_NOTIMPL;
         return;
     };
+    // SAFETY: `desc` is null or the title's description (`# Safety`).
     let Some(desc) = (unsafe { desc.as_ref() }) else {
         state.error = E_INVALIDARG;
         return;
@@ -92,6 +96,8 @@ pub(super) unsafe extern "system" fn dispatch(list: &List, desc: *const D3D12_DI
         host.as_raw().addr(),
         "dispatch_rays",
         label.as_ref(),
+        // SAFETY: `desc` is the title's dispatch description, whose tables this list retained, and `host` is
+        // open.
         || unsafe { host.DispatchRays(desc) },
     );
 }

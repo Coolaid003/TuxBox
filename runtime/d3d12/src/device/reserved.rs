@@ -82,7 +82,8 @@ pub(super) unsafe extern "system" fn create(
     host_desc.Flags.0 &= format::HOST_FLAGS;
     let initial = format::host_initial_state(desc, initial);
     let texture = desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER;
-    let host_clear = format::host_clear(clear);
+    // SAFETY: `clear` is null or the title's clear value (`# Safety`).
+    let host_clear = unsafe { format::host_clear(clear) };
     let clear_ptr = host_clear.as_ref().map_or(clear, core::ptr::from_ref);
     let host_initial = host_state(initial, texture);
     let packed = super::allocation::packed_uav_formats(host_desc.Format, host_desc.Flags);

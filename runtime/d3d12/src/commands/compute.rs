@@ -54,6 +54,9 @@ fn resolve_flagged_groups(
     })
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn bind_root(list: &List, signature: *mut c_void) {
     let mut state = recording(list);
     if !state.prepare_state() {
@@ -65,16 +68,24 @@ pub(super) unsafe extern "system" fn bind_root(list: &List, signature: *mut c_vo
         Ok(root) => {
             let native = root.map(|r| &r.native);
             state.bindings.compute_root(native, root.map(|r| &r.state));
+            // SAFETY: `native` is a live root signature borrowed for this call, and the list is open.
             unsafe { state.native().SetComputeRootSignature(native) };
         }
         Err(error) => state.error = error,
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn one_constant<const COMPUTE: bool>(list: &List, index: u32, data: u32, offset: u32) {
+    // SAFETY: `data` is a local holding the one constant passed.
     unsafe { constants::<COMPUTE>(list, index, 1, (&raw const data).cast(), offset) };
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn constants<const COMPUTE: bool>(
     list: &List,
     index: u32,
@@ -94,9 +105,11 @@ pub(super) unsafe extern "system" fn constants<const COMPUTE: bool>(
     let words = unsafe { core::slice::from_raw_parts(data.cast(), count as usize) };
     if COMPUTE {
         state.bindings.constants(index, offset, words);
+        // SAFETY: `data` points to `count` constants (`# Safety`), and the list is open.
         unsafe { state.native().SetComputeRoot32BitConstants(index, count, data, offset); }
     } else {
         state.bindings.graphics_constants(index, offset, words);
+        // SAFETY: `data` points to `count` constants (`# Safety`), and the list is open.
         unsafe { state.native().SetGraphicsRoot32BitConstants(index, count, data, offset); }
     }
 }
@@ -111,6 +124,8 @@ fn root_buffer<const COMPUTE: bool>(list: &List, index: u32, guest: u64, view: f
         // which NVIDIA rejects (Xid 13, SKEDCHECK23_CONSTANT_BUFFER_SIZE).
         // Import the whole 64 KiB window a shader can read when it is mapped.
         let cbv = matches!(view(0), BufferView::Cbv(_));
+        // SAFETY: `parent(&list.parent)` is the list's live guest device (`commands` module docs), as
+        // `command_buffer_address` requires.
         let wide = cbv.then(|| unsafe {
             device::command_buffer_address(parent(&list.parent), guest, 65536)
         }).and_then(Result::ok);
@@ -134,23 +149,36 @@ fn root_buffer<const COMPUTE: bool>(list: &List, index: u32, guest: u64, view: f
             }
         };
         let view = view(address);
+        // SAFETY: the list is open and the view names a buffer this list retains, as `apply` requires.
         unsafe { view.apply::<COMPUTE>(state.native(), index) };
         state.bindings.buffer::<COMPUTE>(index, view);
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn constant_buffer<const COMPUTE: bool>(list: &List, index: u32, guest: u64) {
     root_buffer::<COMPUTE>(list, index, guest, BufferView::Cbv);
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn shader_resource<const COMPUTE: bool>(list: &List, index: u32, guest: u64) {
     root_buffer::<COMPUTE>(list, index, guest, BufferView::Srv);
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn unordered_access<const COMPUTE: bool>(list: &List, index: u32, guest: u64) {
     root_buffer::<COMPUTE>(list, index, guest, BufferView::Uav);
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn async_compute_budget(list: &List, budget: *const [u8; 24]) {
     let mut state = recording(list);
     if !state.prepare_state() {
@@ -176,6 +204,9 @@ pub(super) unsafe extern "system" fn async_compute_budget(list: &List, budget: *
     });
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn dispatch(list: &List, x: u32, y: u32, z: u32) {
     let mut state = recording(list);
     if !state.can_record() {
@@ -184,6 +215,9 @@ pub(super) unsafe extern "system" fn dispatch(list: &List, x: u32, y: u32, z: u3
     record_dispatch(list, &mut state, x, y, z);
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn dispatch_flagged(list: &List, x: u32, y: u32, z: u32, flags: u32) {
     let mut state = recording(list);
     if !state.can_record() {
@@ -291,6 +325,7 @@ fn record_split_dispatch(list: &List, state: &mut super::Recording, groups: [u32
 }
 
 pub(super) fn buffer_offset(resource: &device::Resource, offset: u64, bytes: u64) -> Option<u64> {
+    // SAFETY: the resource is live; the call only reads its description.
     let desc = unsafe { resource.native.GetDesc() };
     let (base, length) = resource.state.buffer_window().unwrap_or((0, desc.Width));
     if desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || offset.checked_add(bytes)? > length {
@@ -301,6 +336,8 @@ pub(super) fn buffer_offset(resource: &device::Resource, offset: u64, bytes: u64
 
 pub(super) fn address(list: &List, state: &mut super::Recording, guest: u64, bytes: u64) -> Option<u64> {
     if guest == 0 { return Some(0); }
+    // SAFETY: `parent(&list.parent)` is the list's live guest device (`commands` module docs), as
+    // `command_buffer_address` requires.
     let result = unsafe { device::command_buffer_address(parent(&list.parent), guest, bytes.max(1)) }
         .and_then(|(buffer, va)| {
             if let Some(buffer) = buffer { super::raytracing::retain(state, &[&buffer])?; }
@@ -309,6 +346,9 @@ pub(super) fn address(list: &List, state: &mut super::Recording, guest: u64, byt
     match result { Ok(va) => Some(va), Err(e) => { state.error = e.code(); None } }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn copy_buffer(
     list: &List,
     dst: *mut c_void,

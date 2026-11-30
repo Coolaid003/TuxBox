@@ -36,7 +36,12 @@ fn target_format(format: DXGI_FORMAT) -> DXGI_FORMAT {
 }
 
 /// Translated optimized clear value. The pointer stays guest-owned.
-pub(super) fn host_clear(clear: *const D3D12_CLEAR_VALUE) -> Option<D3D12_CLEAR_VALUE> {
+///
+/// # Safety
+///
+/// `clear` must be null or point to a readable clear value.
+pub(super) unsafe fn host_clear(clear: *const D3D12_CLEAR_VALUE) -> Option<D3D12_CLEAR_VALUE> {
+    // SAFETY: `clear` is null or readable (`# Safety`).
     unsafe { clear.as_ref() }.map(|c| D3D12_CLEAR_VALUE { Format: target_format(c.Format), ..*c })
 }
 

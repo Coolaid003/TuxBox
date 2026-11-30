@@ -43,8 +43,7 @@ impl PerformancePanel {
         }
         if self.drawn != monitor.sample {
             let drawing = draw(self.surface.size, self.surface.scale, monitor);
-            // SAFETY: GDI objects are created, used and released inside the call.
-            self.surface.set(unsafe { rasterize(self.surface.size, self.surface.scale, &drawing) }?);
+            self.surface.set(rasterize(self.surface.size, self.surface.scale, &drawing)?);
             self.drawn = monitor.sample;
         }
         self.surface.place(device, index)

@@ -48,6 +48,7 @@ fn footprint(
 ) -> Result<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> {
     let mut layout = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
     let (mut rows, mut row_bytes, mut bytes) = (0, 0, 0);
+    // SAFETY: `desc` is a description borrowed for the call, and the outputs are locals.
     unsafe {
         device.GetCopyableFootprints(
             desc,
@@ -108,6 +109,7 @@ impl Pair {
         };
         let allocate = |desc: &D3D12_RESOURCE_DESC, state| {
             let mut result = None;
+            // SAFETY: the heap properties and description are locals, and `result` a local output.
             unsafe {
                 device.CreateCommittedResource(
                     heap,
@@ -132,6 +134,9 @@ impl Pair {
     }
 }
 
+/// # Safety
+///
+/// `out` must be null or writable, as for `CreateCommittedResource` (the proxy contract).
 pub(super) unsafe fn wrap<const CONSOLE_LAYOUT: bool>(
     device: &Device,
     heap: &D3D12_HEAP_PROPERTIES,
@@ -158,5 +163,7 @@ pub(super) unsafe fn wrap<const CONSOLE_LAYOUT: bool>(
         .state
         .blas
         .register(&native, heap.Type, guest, initial);
+    // SAFETY: `out` is null or the title's writable output (`# Safety`), and `RESOURCE` matches the resource
+    // proxy, as `wrap_pageable` requires.
     unsafe { wrap_pageable(Ok(native), &RESOURCE, device, state, out) }
 }

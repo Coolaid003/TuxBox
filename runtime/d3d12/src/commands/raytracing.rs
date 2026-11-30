@@ -52,6 +52,8 @@ pub(super) enum SceneCommand {
 impl SceneCommand {
     pub(super) fn prepare(&self, list: &List) -> Result<()> {
         let owner = list.parent.as_ref().ok_or(E_INVALIDARG)?;
+        // SAFETY: `owner` is the list's parent, the guest device that recorded these commands (`commands`
+        // module docs), as the `blas` and `prepare` functions require.
         unsafe {
             match self {
                 Self::Native {
@@ -175,13 +177,18 @@ fn source_state(
     }
 }
 
-fn validate_source(
+/// # Safety
+///
+/// `owner` must be the controlling unknown of the live guest device that created the list being recorded.
+unsafe fn validate_source(
     owner: &IUnknown,
     guest: u64,
     recorded: u64,
     storage: Option<&ID3D12Resource>,
 ) -> Result<Source> {
+    // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
     let submitted = unsafe { blas::submitted_address(owner, guest) };
+    // SAFETY: `owner` is the recording device (`# Safety`), as `published_when_recorded` requires.
     let state = source_state(guest, recorded, submitted, || unsafe {
         blas::published_when_recorded(owner, guest)
     });
@@ -189,6 +196,7 @@ fn validate_source(
         Some(Source::Replaced) => {
             // The rest of this list, and lists submitted before the one that
             // replaced the storage, mean the structure this storage holds.
+            // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
             unsafe { blas::publish_recorded(owner, guest, recorded, storage) };
             static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -276,7 +284,10 @@ fn note_unbuilt_copy(why: Unbuilt, source: u64, destination: u64, mode: D3D12_RA
     }
 }
 
-fn record(
+/// # Safety
+///
+/// `owner` must be the controlling unknown of the live guest device that created the list being recorded.
+unsafe fn record(
     state: &mut Recording,
     host: &ID3D12GraphicsCommandList4,
     owner: &IUnknown,
@@ -297,6 +308,7 @@ fn record(
         | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT => {
             // SAFETY: owner is the controlling device retained by the list.
             let resolve = |address, role| {
+                // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
                 unsafe { blas::resolve(owner, address) }.inspect_err(|err| {
                 static FIRST: std::sync::Once = std::sync::Once::new();
                 crate::diagnostics::log_once(&FIRST, || format!(
@@ -309,6 +321,7 @@ fn record(
             if source == destination {
                 return Err(E_INVALIDARG.into());
             }
+            // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
             let title = |address| unsafe { blas::published_when_recorded(owner, address) };
             if let Some(why) = unbuilt(
                 (source_as.is_some(), title(source)),
@@ -317,16 +330,20 @@ fn record(
                 note_unbuilt_copy(why, source, destination, mode);
                 // What the destination held is written over on the console. A
                 // scene submitted after this list finds no structure there.
+                // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
                 let released = unsafe { blas::withdraw(owner, destination) };
                 return release(state, released.into_iter().collect());
             }
             let (src, dst, source_storage, dest_storage, capacity) = if let Some(backing) = source_as {
+                // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
                 let (dst_res, va, released) = unsafe { blas::copy_dest(owner, destination, &backing) }?;
                 retain(state, &[&backing, &dst_res])?;
                 release(state, released)?;
+                // SAFETY: the resource is live; the call only reads its description.
                 let cap = unsafe { dst_res.GetDesc() }.Width;
                 let dest_storage = (va != destination).then_some(dst_res);
                 (
+                    // SAFETY: the resource is live; the call only reads its GPU address.
                     unsafe { backing.GetGPUVirtualAddress() },
                     va,
                     Some(backing),
@@ -334,6 +351,7 @@ fn record(
                     Some(cap),
                 )
             } else if let Some(backing) = destination_as {
+                // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
                 let direct = unsafe { blas::direct_source(owner, source) }.map_err(|err| {
                     static FIRST: std::sync::Once = std::sync::Once::new();
                     crate::diagnostics::log_once(&FIRST, || format!(
@@ -342,7 +360,9 @@ fn record(
                     if err.code() == E_INVALIDARG { windows::core::Error::from(E_NOTIMPL) } else { err }
                 })?;
                 retain(state, &[&direct, &backing])?;
+                // SAFETY: the resource is live; the call only reads its GPU address.
                 let va = unsafe { backing.GetGPUVirtualAddress() };
+                // SAFETY: the resource is live; the call only reads its description.
                 let cap = unsafe { backing.GetDesc() }.Width;
                 let dest_storage = (va != destination).then_some(backing);
                 (source, va, None, dest_storage, Some(cap))
@@ -353,6 +373,8 @@ fn record(
                 .scene_commands
                 .try_reserve(1)
                 .map_err(|_| E_OUTOFMEMORY)?;
+            // SAFETY: `host` is the open recording list, and the source and destination are native addresses
+            // whose storage this list retains.
             unsafe {
                 let label = crate::diagnostics::gpu_trace::enabled().then(|| {
                     std::sync::Arc::<str>::from(format!(
@@ -384,6 +406,7 @@ fn record(
                 .scene_commands
                 .try_reserve(1)
                 .map_err(|_| E_OUTOFMEMORY)?;
+            // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
             let mut result = unsafe { blas::deserialize(owner, source, destination) }?;
             retain(state, &[&result.source, &result.destination])?;
             release(state, std::mem::take(&mut result.released))?;
@@ -421,6 +444,9 @@ fn record(
     Ok(())
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn copy(
     list: &List,
     destination: u64,
@@ -439,7 +465,8 @@ pub(super) unsafe extern "system" fn copy(
         state.error = E_POINTER;
         return;
     };
-    if let Err(error) = record(&mut state, &host, owner, destination, source, mode) {
+    // SAFETY: `owner` is the list's parent, the guest device recording it (`commands` module docs).
+    if let Err(error) = unsafe { record(&mut state, &host, owner, destination, source, mode) } {
         crate::diagnostics::recording_error(format_args!(
             "slot 119 AS copy mode {}, source {source:#x}, destination {destination:#x}: {:?}",
             mode.0,
@@ -493,6 +520,9 @@ fn runs(sources: &[Option<u64>]) -> Vec<(usize, Sizes)> {
 
 // FD3D12RayTracingCompactionRequestHandler::Update passes a destination,
 // count and array of BLAS GPU addresses to Xbox list slot 118 (RVA 0x57a95d5).
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn postbuild(
     list: &List,
     desc: *const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC,
@@ -504,6 +534,7 @@ pub(super) unsafe extern "system" fn postbuild(
         return;
     }
     let result = (|| -> Result<()> {
+        // SAFETY: `desc` is null or the title's postbuild description (`# Safety`).
         let desc = unsafe { desc.as_ref() }.ok_or(E_POINTER)?;
         let host = state.raytracing().cloned().ok_or(E_NOTIMPL)?;
         let owner = list.parent.as_ref().ok_or(E_POINTER)?;
@@ -514,6 +545,7 @@ pub(super) unsafe extern "system" fn postbuild(
         if addresses.is_null() {
             return Err(E_POINTER.into());
         }
+        // SAFETY: `addresses` was checked non-null and points to the title's `count` addresses (`# Safety`).
         let sources = unsafe { std::slice::from_raw_parts(addresses, count as usize) };
         let alignment = u64::from(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
         if sources
@@ -531,9 +563,12 @@ pub(super) unsafe extern "system" fn postbuild(
             .try_reserve(sources.len())
             .map_err(|_| E_OUTOFMEMORY)?;
         for &guest in sources {
+            // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
             let (native, storage) = if let Some(target) = unsafe { blas::resolve(owner, guest) }? {
                 retain(&state, &[&target])?;
+                // SAFETY: the resource is live; the call only reads its GPU address.
                 (unsafe { target.GetGPUVirtualAddress() }, Some(target))
+            // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
             } else if unsafe { blas::published_when_recorded(owner, guest) } {
                 // Title memory without storage: there is no structure to ask
                 // the host about, as in `unbuilt`.
@@ -576,6 +611,8 @@ pub(super) unsafe extern "system" fn postbuild(
                         host.as_raw().addr(),
                         "postbuild_as",
                         label.as_ref(),
+                        // SAFETY: `host` is the open recording list, and `output` and `natives` are locals
+                        // naming retained storage.
                         || unsafe { host.EmitRaytracingAccelerationStructurePostbuildInfo(&output, &natives) },
                     );
                 }
@@ -589,6 +626,8 @@ pub(super) unsafe extern "system" fn postbuild(
                         Type: D3D12_RESOURCE_BARRIER_TYPE_ALIASING,
                         ..Default::default()
                     };
+                    // SAFETY: `zero` is a local array of the length passed, and `host` is the open recording
+                    // list.
                     unsafe {
                         host.WriteBufferImmediate(zero.len() as u32, zero.as_ptr(), None);
                         host.ResourceBarrier(&[after]);

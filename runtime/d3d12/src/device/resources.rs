@@ -1,6 +1,9 @@
 //! Creating, mapping and describing resources and heaps.
 use super::*;
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn map_resource(
     this: &Resource,
     subresource: u32,
@@ -12,19 +15,24 @@ pub(super) unsafe extern "system" fn map_resource(
         // The host image is device memory; its contents live at the guest address.
         let Some(address) = texture.guest_pointer(subresource) else { return E_INVALIDARG };
         if !data.is_null() {
+            // SAFETY: `data` is non-null here and the title's writable output (`# Safety`).
             unsafe { data.write(address as *mut c_void) };
         }
         return windows::Win32::Foundation::S_OK;
     }
     let Some((offset, width)) = this.state.buffer_window() else {
+        // SAFETY: the title's arguments pass through unchanged: `read` and `data` are null or valid as for
+        // `Map` (`# Safety`).
         let hr = unsafe { (host.vtable().Map)(host.as_raw(), subresource, read, data) };
         if hr.is_err() {
+            // SAFETY: the resource is live; the call only reads its description.
             let desc = unsafe { host.GetDesc() };
             let kind = match &this.state.backing {
                 Backing::Native => "native", Backing::ConsoleLayout(..) => "console-layout",
                 Backing::Addressed(..) => "addressed", Backing::Placed(_) => "placed",
                 Backing::Depth(_) => "depth", Backing::Translated(_) => "translated",
             };
+            // SAFETY: `host` is a live resource; the query writes nothing.
             let heap = unsafe { host.GetHeapProperties(None, None) }.map(|_| ()).is_ok();
             crate::diagnostics::log_once(&std::sync::Once::new(), || format!(
                 "Map failed {:#010x}: {kind} dim={} {}x{}x{} format={} layout={:#x} flags={:#x} subresource={subresource} heap-properties={heap} title RVA {:#x}",
@@ -33,16 +41,23 @@ pub(super) unsafe extern "system" fn map_resource(
         }
         return hr;
     };
+    // SAFETY: `read` is null or the title's range (`# Safety`).
     let Some(range) = buffer_map_range(offset, width, unsafe { read.as_ref() }) else {
         return E_INVALIDARG;
     };
+    // SAFETY: `range` is a local and `data` is null or the title's writable output (`# Safety`).
     let hr = unsafe { (host.vtable().Map)(host.as_raw(), subresource, &range, data) };
     if hr.is_ok() && !data.is_null() {
+        // SAFETY: `Map` succeeded, so `*data` is the buffer's mapped start, and `offset` lies inside the
+        // buffer (its window); `data` is the title's writable output (`# Safety`).
         unsafe { data.write((*data).byte_add(offset as usize)) };
     }
     hr
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn unmap_resource(
     this: &Resource,
     subresource: u32,
@@ -51,6 +66,7 @@ pub(super) unsafe extern "system" fn unmap_resource(
     let host = &this.native;
     if let Some(texture) = this.state.placed() {
         if texture.guest_pointer(subresource).is_some()
+            // SAFETY: `written` is null or the title's range (`# Safety`).
             && unsafe { written.as_ref() }.is_none_or(|range| range.End > range.Begin)
             && let Some(parent) = &this.parent
         {
@@ -66,10 +82,12 @@ pub(super) unsafe extern "system" fn unmap_resource(
     }
     let window;
     let written = if let Some((offset, width)) = this.state.buffer_window() {
+        // SAFETY: `written` is null or the title's range (`# Safety`).
         window = buffer_map_range(offset, width, unsafe { written.as_ref() })
             .unwrap_or_else(|| crate::proxy::fail_call(format_args!("placed buffer Unmap range outside the resource")));
         &window
     } else { written };
+    // SAFETY: `written` is null or the title's range (`# Safety`), passed through to `Unmap`.
     unsafe { (host.vtable().Unmap)(host.as_raw(), subresource, written) }
 }
 
@@ -84,10 +102,14 @@ pub(super) fn buffer_map_range(offset: u64, width: u64, range: Option<&D3D12_RAN
     Some(D3D12_RANGE { Begin: (offset + begin) as usize, End: (offset + end) as usize })
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn resource_desc(
     this: &Resource,
     out: *mut D3D12_RESOURCE_DESC,
 ) -> *mut D3D12_RESOURCE_DESC {
+    // SAFETY: `out` is the title's writable description (`# Safety`).
     unsafe {
         out.write(match &this.state.backing {
             Backing::Depth(pair) => pair.guest,
@@ -105,25 +127,36 @@ pub(super) unsafe extern "system" fn resource_desc(
     out
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn heap_properties(
     this: &Resource,
     props: *mut D3D12_HEAP_PROPERTIES,
     flags: *mut D3D12_HEAP_FLAGS,
 ) -> HRESULT {
     let native = &this.native;
+    // SAFETY: `props` and `flags` are null or the title's writable outputs (`# Safety`), passed through.
     unsafe { (native.vtable().GetHeapProperties)(native.as_raw(), props, flags) }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn gpu_address(this: &Resource) -> u64 {
     if let Backing::Addressed(buffer, _) = &this.state.backing { return buffer.base as u64; }
     if let Some(placed) = this.state.placed() {
         return placed.address;
     }
+    // SAFETY: the resource is live; the call only reads its description.
     let desc = unsafe { this.native.GetDesc() };
     this.state.texture_address.get_or_init(|| {
         let owner = this.parent.as_ref().expect("resource belongs to a device");
+        // SAFETY: `owner` is this proxy's guest device (the proxy contract), whose controlling unknown begins
+        // the `Device`.
         let device = unsafe { &*owner.as_raw().cast::<Device>() };
         if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
+            // SAFETY: the resource is live; the call only reads its GPU address.
             let address = unsafe { this.native.GetGPUVirtualAddress() } as usize;
             views::TextureAddress::at(device, &this.native, address, false, None)
         } else {
@@ -132,16 +165,21 @@ pub(super) unsafe extern "system" fn gpu_address(this: &Resource) -> u64 {
     }).base as u64
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn create_heap(
     this: &Device,
     desc: *const D3D12_DESCRIPTOR_HEAP_DESC,
     iid: *const GUID,
     out: Out,
 ) -> HRESULT {
+    // SAFETY: `iid` and `out` are the title's, null or valid (`# Safety`), as `check_output` requires.
     let status = unsafe { check_output::<ID3D12DescriptorHeap>(iid, out) };
     if status.is_err() {
         return status;
     }
+    // SAFETY: `desc` is null or the title's heap description (`# Safety`).
     let Some(desc) = (unsafe { desc.as_ref() }) else {
         return E_INVALIDARG;
     };
@@ -173,6 +211,7 @@ pub(super) unsafe extern "system" fn create_heap(
         && desc.Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE
         && desc.NumDescriptors > 1_000_000 {
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS19::default();
+        // SAFETY: the feature data is a local of the size passed.
         unsafe { this.native.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS19,
             (&raw mut options).cast(), size_of_val(&options) as u32) }
             .map_or(1_000_000, |_| options.MaxViewDescriptorHeapSize.max(1_000_000))
@@ -193,6 +232,7 @@ pub(super) unsafe extern "system" fn create_heap(
             Err(error) => return error.code(),
         }
     } else {
+        // SAFETY: `desc` is the title's heap description (`# Safety`), checked non-null above.
         match unsafe { this.native.CreateDescriptorHeap::<ID3D12DescriptorHeap>(desc) } {
             Ok(native) => (native, None),
             Err(error) => return error.code(),
@@ -207,6 +247,7 @@ pub(super) unsafe extern "system" fn create_heap(
     );
     let state = DescriptorHeapState {
         desc: *desc,
+        // SAFETY: `native` is a live descriptor heap; the call only reads its start handle.
         cpu_start: arena.as_ref().map_or_else(|| unsafe { native.GetCPUDescriptorHandleForHeapStart().ptr }, |arena| arena.base()),
         arena,
         placed_views,
@@ -223,6 +264,8 @@ pub(super) unsafe extern "system" fn create_heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
         ),
     };
+    // SAFETY: `out` was checked by `check_output` above and `HEAP` matches the heap proxy, as `wrap_pageable`
+    // requires.
     unsafe { wrap_pageable(Ok(native), &HEAP, this, state, out) }
 }
 
@@ -240,6 +283,9 @@ pub(crate) fn host_state(state: D3D12_RESOURCE_STATES, texture: bool) -> D3D12_R
     })
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
     this: &Device,
     properties: *const D3D12_HEAP_PROPERTIES,
@@ -250,10 +296,12 @@ pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
     iid: *const GUID,
     out: Out,
 ) -> HRESULT {
+    // SAFETY: `iid` and `out` are the title's, null or valid (`# Safety`), as `check_output` requires.
     let status = unsafe { check_output::<ID3D12Resource>(iid, out) };
     if status.is_err() {
         return status;
     }
+    // SAFETY: `desc` is null or the title's heap description (`# Safety`).
     let (Some(heap), Some(desc)) = (unsafe { (properties.as_ref(), guest_desc.as_ref()) }) else {
         return E_INVALIDARG;
     };
@@ -300,6 +348,8 @@ pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
         // The Scarlett upscaler writes DCC options there and a zero qword at 56.
         const _: () = assert!(core::mem::offset_of!(D3D12_RESOURCE_DESC, Flags) == 48);
         let bytes = guest_desc.cast::<u8>();
+        // SAFETY: slot 76 passes the 64-byte Xbox description (`# Safety`), so bytes 52 to 64 are readable;
+        // the reads are unaligned.
         let (dcc, extension) = unsafe {
             (
                 bytes.add(52).cast::<u32>().read_unaligned(),
@@ -336,7 +386,8 @@ pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
     {
         return E_NOTIMPL;
     }
-    let host_clear = format::host_clear(clear);
+    // SAFETY: `clear` is null or the title's clear value (`# Safety`).
+    let host_clear = unsafe { format::host_clear(clear) };
     let clear_ptr = host_clear.as_ref().map_or(clear, core::ptr::from_ref);
     let desc_for_host = primary.as_ref().unwrap_or(&host_desc);
     let host_initial = host_state(initial, desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER);
@@ -350,6 +401,8 @@ pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
             return E_INVALIDARG;
         }
         let desc1 = allocation::resource_desc1(desc_for_host);
+        // SAFETY: every pointer passed is a local or the title's optional clear value (`# Safety`), valid for
+        // the call.
         if let Err(error) = unsafe {
             api.CreateCommittedResource3::<_, ID3D12Resource>(
                 &host_heap,
@@ -370,6 +423,8 @@ pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
         {
             return hr;
         }
+    // SAFETY: every pointer passed is a local or the title's optional clear value (`# Safety`), valid for the
+    // call.
     } else if let Err(error) = unsafe {
         this.native.CreateCommittedResource::<ID3D12Resource>(
             &host_heap,
@@ -387,7 +442,9 @@ pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
         super::charges::committed(&this.native, native, &host_heap, super::charges::Category::TitleCommitted);
     }
     if linear_readback {
+        // SAFETY: `out` is null or the title's writable output (`# Safety`), as `depth::wrap` requires.
         return unsafe { depth::wrap::<true>(this, heap, desc, None, initial, native, out) };
     }
+    // SAFETY: `out` is null or the title's writable output (`# Safety`), as `depth::wrap` requires.
     unsafe { depth::wrap::<EXTENDED>(this, heap, desc, primary.as_ref(), initial, native, out) }
 }

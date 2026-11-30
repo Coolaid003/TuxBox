@@ -1,5 +1,7 @@
 //! Guest device-factory ABI for d3d12_xs.dll.
 
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+
 // TuxBox runs on 64-bit hosts only, so a u64 converts to usize without loss
 // (`usize::try_from(..).expect("64-bit usize")` cannot fail).
 const _: () = assert!(usize::BITS == 64);

@@ -19,6 +19,8 @@ pub(super) fn scratch(state: &Recording, owner: &IUnknown, address: u64, bytes: 
         Ok(None) => "not committed".to_string(),
         Err(error) => format!("{:#010x}", error.code().0),
     };
+    // SAFETY: `owner` is a guest device (the owner rule, `commands` module docs), as `private_scratch`
+    // requires.
     let private = unsafe { crate::device::blas::private_scratch(owner, bytes) }?;
     retain(state, &[&private])?;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,6 +31,7 @@ pub(super) fn scratch(state: &Recording, owner: &IUnknown, address: u64, bytes: 
             "acceleration structure scratch at {address:#x}+{bytes:#x} is out of the host's reach ({why}, #{count}); building with private scratch"
         ));
     }
+    // SAFETY: the resource is live; the call only reads its GPU address.
     Ok(unsafe { private.GetGPUVirtualAddress() })
 }
 
@@ -39,6 +42,8 @@ fn title_memory(address: u64) -> bool {
         MEM_COMMIT, MEM_MAPPED, MEM_PRIVATE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, VirtualQuery,
     };
     let mut region = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: the query writes at most the size passed into the local `MEMORY_BASIC_INFORMATION`, for any
+    // address.
     if unsafe { VirtualQuery(Some(address as _), &mut region, size_of_val(&region)) } == 0 {
         return false;
     }
@@ -69,6 +74,8 @@ pub(in crate::commands) fn imported(
     if address == 0 || bytes == 0 {
         return Ok(None);
     }
+    // SAFETY: `owner` is a guest device (the owner rule, `commands` module docs), so its pointer is a live
+    // `Device`, as `command_buffer_address_flags` requires.
     let (buffer, native) = unsafe {
         crate::device::command_buffer_address_flags(owner.as_raw(), address, bytes, flags)
     }?;
@@ -201,6 +208,7 @@ fn late_upload(state: &Recording, owner: &IUnknown, bytes: u64) -> Result<(ID3D1
     // SAFETY: `owner` is the list's controlling guest device.
     let buffer = unsafe { crate::device::blas::instance_buffer(owner, bytes) }?;
     retain(state, &[&buffer])?;
+    // SAFETY: the resource is live; the call only reads its GPU address.
     let address = unsafe { buffer.GetGPUVirtualAddress() };
     Ok((buffer, address))
 }
@@ -254,6 +262,7 @@ pub(super) fn geometry_with(
                     // SAFETY: `owner` is the list's controlling guest device.
                     let buffer = unsafe { crate::device::blas::geometry_upload(owner, &bytes) }?;
                     retain(state, &[&buffer])?;
+                    // SAFETY: the resource is live; the call only reads its GPU address.
                     triangles.IndexBuffer = unsafe { buffer.GetGPUVirtualAddress() };
                     triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
                     triangles.VertexCount = indices.iter().max().map_or(0, |last| last + 1);
@@ -306,6 +315,7 @@ pub(super) fn geometry_with(
                     // SAFETY: `owner` is the list's controlling guest device.
                     let buffer = unsafe { crate::device::blas::geometry_upload(owner, &bytes) }?;
                     retain(state, &[&buffer])?;
+                    // SAFETY: the resource is live; the call only reads its GPU address.
                     vertices.StartAddress = unsafe { buffer.GetGPUVirtualAddress() };
                     vertices.StrideInBytes = 12;
                     triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;

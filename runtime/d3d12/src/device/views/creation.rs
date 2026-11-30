@@ -13,6 +13,9 @@ pub(super) fn record_stride(
     write.set_stride(stride.unwrap_or(0));
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(in super::super) unsafe extern "system" fn srv(
     device: &Device,
     object: *mut c_void,
@@ -20,11 +23,16 @@ pub(in super::super) unsafe extern "system" fn srv(
     mut handle: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) {
     let _write = super::super::descriptor_paging::Write::new(&device.state.descriptor_arenas, &mut handle);
+    // SAFETY: `desc` is null or the title's view description (`# Safety`).
     let stride = unsafe { desc.as_ref() }
         .filter(|view| view.ViewDimension == D3D12_SRV_DIMENSION_BUFFER)
         .and_then(buffer_stride);
     record_stride(device, &_write, handle, stride);
+    // SAFETY: `object` is null or a live guest COM object of this device and `desc` null or readable (`#
+    // Safety`), as `view_resource` requires.
     let resource = unsafe { view_resource(device, object, desc, handle) };
+    // SAFETY: `object` is null or a live COM object (`# Safety`), and the owner is this device, as
+    // `resource_proxy` requires.
     let proxy = unsafe { super::super::resource_proxy(object, identity(device).as_raw()) };
     let mut alias = None;
     let mut byte_view = None;
@@ -32,9 +40,12 @@ pub(in super::super) unsafe extern "system" fn srv(
     let desc = if let Some(super::super::Backing::Addressed(address, original)) = proxy.map(|p| &p.state.backing)
         && address.buffer_offset != 0
     {
+        // SAFETY: `desc` is null or the title's view description (`# Safety`).
         let Some(view) = (unsafe { desc.as_ref() }) else { fail_call(format_args!("placed buffer SRV requires a buffer description")); };
         if view.ViewDimension != D3D12_SRV_DIMENSION_BUFFER { fail_call(format_args!("placed buffer SRV has non-buffer dimension")); }
         adjusted = *view;
+        // SAFETY: every arm of the view union is plain integers, so reading or writing one is defined
+        // whichever arm the title filled.
         let b = unsafe { &mut adjusted.Anonymous.Buffer };
         match placed_view(device, address, original.Width, adjusted.Format.0,
             b.StructureByteStride, b.FirstElement, b.NumElements, b.Flags.0, D3D12_RESOURCE_FLAG_NONE) {
@@ -48,6 +59,7 @@ pub(in super::super) unsafe extern "system" fn srv(
     } else { desc };
     let translated;
     let substitute = proxy.and_then(|p| p.state.translated());
+    // SAFETY: `desc` is null or the title's view description (`# Safety`).
     let desc = match unsafe { desc.as_ref() } {
         Some(view) if super::super::format::view_format(substitute.is_some(), view.Format) != view.Format => {
             translated = D3D12_SHADER_RESOURCE_VIEW_DESC {
@@ -60,15 +72,21 @@ pub(in super::super) unsafe extern "system" fn srv(
         }
         _ => desc,
     };
+    // SAFETY: `desc` is null or the title's view description (`# Safety`).
     crate::diagnostics::display::texture_view(handle.ptr, resource, unsafe { desc.as_ref() }.map(|view| view.Format.0));
     let texture = proxy.and_then(|resource| resource.state.placed());
+    // SAFETY: `desc` is null or the title's view description (`# Safety`).
     let scene = device.state.blas.scene_view(proxy, unsafe { desc.as_ref() });
     device.state.blas.views.store(handle.ptr, scene);
     device.state.placements.views.set(handle.ptr, texture, false);
     if let Some((mode, offset, stride)) = byte_view {
+        // SAFETY: `byte_view` is only set in the branch that required a buffer description (above), so `desc`
+        // points to it or its translated copy.
         mode.create_srv(device, resource.expect("placed buffer"), unsafe { *desc }, offset, stride, handle)
             .unwrap_or_else(|e| fail_call(format_args!("placed SRV offset={offset} stride={stride}: {:?}", e.code())));
     } else {
+        // SAFETY: the view description is null or readable (the title's or a local copy) and `handle` is a
+        // CPU descriptor handle of this device (`# Safety`).
         unsafe { device.native.CreateShaderResourceView(alias.as_ref().map(|(native, _)| native).or(resource), Some(desc), handle) };
     }
     let backing = alias
@@ -77,6 +95,9 @@ pub(in super::super) unsafe extern "system" fn srv(
     device.state.imported_views.store(handle.ptr, backing);
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(in super::super) unsafe extern "system" fn uav(
     device: &Device,
     object: *mut c_void,
@@ -85,23 +106,33 @@ pub(in super::super) unsafe extern "system" fn uav(
     mut handle: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) {
     let _write = super::super::descriptor_paging::Write::new(&device.state.descriptor_arenas, &mut handle);
+    // SAFETY: `desc` is null or the title's view description (`# Safety`).
     let stride = unsafe { desc.as_ref() }
         .filter(|view| view.ViewDimension == D3D12_UAV_DIMENSION_BUFFER)
+        // SAFETY: every arm of the view union is plain integers, so reading or writing one is defined
+        // whichever arm the title filled.
         .and_then(|view| element_stride(view.Format.0, unsafe { view.Anonymous.Buffer }.StructureByteStride));
     record_stride(device, &_write, handle, stride);
     crate::diagnostics::display::texture_view(handle.ptr, None, None);
     let owner = identity(device).as_raw();
+    // SAFETY: `object` is null or a live COM object (`# Safety`), and the owner is this device, as
+    // `resource_proxy` requires.
     let proxy = unsafe { super::super::resource_proxy(object, owner) };
     let placed = proxy.and_then(|p| p.state.placed());
     let window = proxy.and_then(|p| p.state.buffer_window());
+    // SAFETY: `counter` is null or a live COM object (`# Safety`), and the owner is this device, as
+    // `resource_proxy` requires.
     let counter_window = unsafe { super::super::resource_proxy(counter, owner) }.and_then(|p| p.state.buffer_window());
     let mut adjusted;
     let mut uav_alias = None;
     let mut byte_view = None;
     let desc = if window.is_some() || counter_window.is_some() {
+        // SAFETY: `desc` is null or the title's view description (`# Safety`).
         let Some(view) = (unsafe { desc.as_ref() }) else { fail_call(format_args!("placed buffer UAV requires a buffer description")); };
         if view.ViewDimension != D3D12_UAV_DIMENSION_BUFFER { fail_call(format_args!("placed buffer UAV has non-buffer dimension")); }
         adjusted = *view;
+        // SAFETY: every arm of the view union is plain integers, so reading or writing one is defined
+        // whichever arm the title filled.
         let b = unsafe { &mut adjusted.Anonymous.Buffer };
         if let Some(super::super::Backing::Addressed(address, original)) = proxy.map(|p| &p.state.backing)
             && window.is_some()
@@ -131,8 +162,12 @@ pub(in super::super) unsafe extern "system" fn uav(
     } else { desc };
     device.state.placements.views.set(handle.ptr, placed, true);
     device.state.blas.views.store(handle.ptr, None);
+    // SAFETY: `object` is null or a live guest COM object of this device and `desc` null or readable (`#
+    // Safety`), as `view_resource` requires.
     let buffer = unsafe { view_resource(device, object, desc, handle) };
     let buffer = uav_alias.as_ref().map(|(alias, _)| alias).or(buffer);
+    // SAFETY: `counter` is null or a live COM object (`# Safety`), and the owner is this device, as
+    // `resource_proxy` requires.
     let counter_proxy = unsafe { super::super::resource_proxy(counter, owner) };
     let counter = if counter.is_null() {
         None
@@ -141,12 +176,17 @@ pub(in super::super) unsafe extern "system" fn uav(
             fail_call(format_args!("null UAV resource with a counter"));
         }
         Some(
+            // SAFETY: `counter` is non-null here and a live guest COM object of this device (`# Safety`), as
+            // `resource` requires.
             unsafe { resource(counter, identity(device).as_raw()) }
                 .unwrap_or_else(|| fail_call(format_args!("invalid UAV counter resource"))),
         )
     };
+    // SAFETY: `object` is null or a live COM object (`# Safety`), and the owner is this device, as
+    // `resource_proxy` requires.
     let substitute = unsafe { super::super::resource_proxy(object, identity(device).as_raw()) }.and_then(|r| r.state.translated());
     let translated;
+    // SAFETY: `desc` is null or the title's view description (`# Safety`).
     let desc = match unsafe { desc.as_ref() } {
         Some(view) if super::super::format::view_format(substitute.is_some(), view.Format) != view.Format => {
             translated = D3D12_UNORDERED_ACCESS_VIEW_DESC {
@@ -159,6 +199,7 @@ pub(in super::super) unsafe extern "system" fn uav(
     if let Some(guest) = substitute.filter(|g| super::super::format::is_depth(g)) {
         // The host depth image has no writable view yet. Keep the descriptor
         // defined (null: reads return zero, writes are dropped) and report it.
+        // SAFETY: `desc` is null or the title's view description (`# Safety`).
         let Some(view) = (unsafe { desc.as_ref() }) else {
             fail_call(format_args!("UAV on Scarlett depth format {} needs a description", guest.Format.0));
         };
@@ -169,6 +210,8 @@ pub(in super::super) unsafe extern "system" fn uav(
             view.Format.0, view.ViewDimension.0
         ));
         device.state.imported_views.store(handle.ptr, None);
+        // SAFETY: the view description is null or readable (the title's or a local copy) and `handle` is a
+        // CPU descriptor handle of this device (`# Safety`).
         unsafe { device.native.CreateUnorderedAccessView(None, None, Some(view), handle) };
         return;
     }
@@ -180,17 +223,22 @@ pub(in super::super) unsafe extern "system" fn uav(
         })
         .or_else(|| view_backing(proxy, buffer, counter_proxy, counter));
     device.state.imported_views.store(handle.ptr, backing);
+    // SAFETY: `object` is null or a live COM object (`# Safety`), and the owner is this device, as
+    // `resource_proxy` requires.
     if let Some(pair) = unsafe { super::super::resource_proxy(object, identity(device).as_raw()) }
         .and_then(|r| r.state.depth())
     {
         use windows::Win32::Graphics::Dxgi::Common::{
             DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
         };
+        // SAFETY: `desc` is null or the title's view description (`# Safety`).
         let Some(view) = (unsafe { desc.as_ref() }) else {
             fail_call(format_args!("depth UAV needs a typed plane view"));
         };
         if pair.guest.Format == super::super::format::D16_UNORM_S8_UINT
             && view.ViewDimension == D3D12_UAV_DIMENSION_TEXTURE2D
+            // SAFETY: every arm of the view union is plain integers, so reading or writing one is defined
+            // whichever arm the title filled.
             && unsafe { view.Anonymous.Texture2D.PlaneSlice } == 1
         {
             // The companion has no stencil. Keep the descriptor defined (null:
@@ -205,6 +253,8 @@ pub(in super::super) unsafe extern "system" fn uav(
                 ..*view
             };
             device.state.imported_views.store(handle.ptr, None);
+            // SAFETY: the view description is null or readable (the title's or a local copy) and `handle` is
+            // a CPU descriptor handle of this device (`# Safety`).
             unsafe { device.native.CreateUnorderedAccessView(None, None, Some(&null), handle) };
             return;
         }
@@ -214,6 +264,8 @@ pub(in super::super) unsafe extern "system" fn uav(
             || !(matches!(view.Format, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS | DXGI_FORMAT_R32_FLOAT)
                 // The companion of a 16-bit plane holds its normalized values as floats.
                 || view.Format == DXGI_FORMAT_R16_UNORM && pair.guest.Format == super::super::format::D16_UNORM_S8_UINT)
+            // SAFETY: every arm of the view union is plain integers, so reading one is defined whichever arm
+            // the title filled.
             || unsafe {
                 view.Anonymous.Texture2D.MipSlice != 0 || view.Anonymous.Texture2D.PlaneSlice != 0
             }
@@ -222,6 +274,8 @@ pub(in super::super) unsafe extern "system" fn uav(
                 "unsupported depth UAV plane view: format={} dimension={} mip/plane={:?} counter={} on {}x{}x{}",
                 view.Format.0, view.ViewDimension.0,
                 (view.ViewDimension == D3D12_UAV_DIMENSION_TEXTURE2D)
+                    // SAFETY: every arm of the view union is plain integers, so reading or writing one is
+                    // defined whichever arm the title filled.
                     .then_some(unsafe { (view.Anonymous.Texture2D.MipSlice, view.Anonymous.Texture2D.PlaneSlice) }),
                 counter.is_some(), pair.guest.Width, pair.guest.Height, pair.guest.DepthOrArraySize
             ));
@@ -230,6 +284,8 @@ pub(in super::super) unsafe extern "system" fn uav(
             Format: DXGI_FORMAT_R32_FLOAT,
             ..*view
         };
+        // SAFETY: `host` is a local view description, `pair.image` a live resource of this device, and
+        // `handle` the title's CPU descriptor handle (`# Safety`).
         unsafe {
             device
                 .native
@@ -237,12 +293,17 @@ pub(in super::super) unsafe extern "system" fn uav(
         };
         return;
     }
+    // SAFETY: `desc` is null or the title's view description (`# Safety`).
     let packed_view = packed_uav_desc(device, buffer, unsafe { desc.as_ref() });
     let final_desc = packed_view.as_ref().map_or(desc, core::ptr::from_ref);
     if let Some((mode, offset, stride)) = byte_view {
+        // SAFETY: `final_desc` is the packed copy or `desc`, which the `byte_view` branch required to be
+        // present (above).
         mode.create_uav(device, buffer.expect("placed buffer"), counter, unsafe { *final_desc }, offset, stride, handle)
             .unwrap_or_else(|e| fail_call(format_args!("placed UAV offset={offset} stride={stride}: {:?}", e.code())));
     } else {
+        // SAFETY: the view description is null or readable (the title's or a local copy) and `handle` is a
+        // CPU descriptor handle of this device (`# Safety`).
         unsafe { device.native.CreateUnorderedAccessView(buffer, counter, Some(final_desc), handle) };
     }
 }
@@ -260,6 +321,7 @@ fn packed_uav_desc(
 ) -> Option<D3D12_UNORDERED_ACCESS_VIEW_DESC> {
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN;
     if let Some(native) = resource {
+        // SAFETY: `native` is a live resource; the call only reads its description.
         let rdesc = unsafe { native.GetDesc() };
         if rdesc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
             let view = view?;
@@ -333,19 +395,27 @@ pub(super) fn default_texture_uav_desc(
     Some(view)
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(in super::super) unsafe extern "system" fn rtv(
     device: &Device,
     object: *mut c_void,
     desc: *const D3D12_RENDER_TARGET_VIEW_DESC,
     handle: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) {
+    // SAFETY: `object` is null or a live guest COM object of this device and `desc` null or readable (`#
+    // Safety`), as `view_resource` requires.
     let resource = unsafe { view_resource(device, object, desc, handle) };
+    // SAFETY: `object` is null or a live COM object (`# Safety`), and the owner is this device, as
+    // `resource_proxy` requires.
     let proxy = unsafe { super::super::resource_proxy(object, identity(device).as_raw()) };
     crate::diagnostics::display::capture_target(handle.ptr, resource);
     crate::diagnostics::display::rtv(handle.ptr, proxy.map(|p| p.native.as_raw()));
     device.state.placements.targets.set(handle.ptr, proxy.and_then(|p| p.state.placed()));
     let substitute = proxy.is_some_and(|p| p.state.translated().is_some());
     let translated;
+    // SAFETY: `desc` is null or the title's view description (`# Safety`).
     let desc = match unsafe { desc.as_ref() } {
         Some(view) if super::super::format::view_format(substitute, view.Format) != view.Format => {
             translated = D3D12_RENDER_TARGET_VIEW_DESC { Format: super::super::format::view_format(substitute, view.Format), ..*view };
@@ -355,13 +425,18 @@ pub(in super::super) unsafe extern "system" fn rtv(
     };
     let mut adjusted;
     let desc = if let Some(window) = proxy.and_then(|p| p.state.buffer_window()) {
+        // SAFETY: `desc` is null or the title's view description (`# Safety`).
         let Some(view) = (unsafe { desc.as_ref() }) else { fail_call(format_args!("placed buffer RTV requires a buffer description")); };
         if view.ViewDimension != D3D12_RTV_DIMENSION_BUFFER { fail_call(format_args!("placed buffer RTV has non-buffer dimension")); }
         adjusted = *view;
+        // SAFETY: every arm of the view union is plain integers, so reading or writing one is defined
+        // whichever arm the title filled.
         let b = unsafe { &mut adjusted.Anonymous.Buffer };
         b.FirstElement = rebase_view(window, adjusted.Format.0, 0, b.FirstElement, b.NumElements);
         &adjusted
     } else { desc };
+    // SAFETY: the view description is null or readable (the title's or a local copy) and `handle` is a CPU
+    // descriptor handle of this device (`# Safety`).
     unsafe {
         device
             .native
@@ -369,19 +444,27 @@ pub(in super::super) unsafe extern "system" fn rtv(
     };
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(in super::super) unsafe extern "system" fn dsv(
     device: &Device,
     object: *mut c_void,
     desc: *const D3D12_DEPTH_STENCIL_VIEW_DESC,
     handle: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) {
+    // SAFETY: `object` is null or a live guest COM object of this device and `desc` null or readable (`#
+    // Safety`), as `view_resource` requires.
     let resource = unsafe { view_resource(device, object, desc, handle) };
     let translated;
+    // SAFETY: `desc` is null or the title's view description (`# Safety`).
     let desc = match unsafe { desc.as_ref() } {
         Some(view) if super::super::format::host_format(view.Format) != view.Format => {
             translated = D3D12_DEPTH_STENCIL_VIEW_DESC { Format: super::super::format::host_format(view.Format), ..*view };
             &raw const translated
         }
+        // SAFETY: `object` is null or a live COM object (`# Safety`), and the owner is this device, as
+        // `resource_proxy` requires.
         None if let Some(guest) = unsafe { super::super::resource_proxy(object, identity(device).as_raw()) }
             .and_then(|p| p.state.translated().or_else(|| p.state.depth().map(|pair| &pair.guest)
                 .filter(|guest| guest.Format == super::super::format::D16_UNORM_S8_UINT))) => {
@@ -411,8 +494,11 @@ pub(in super::super) unsafe extern "system" fn dsv(
         _ => desc,
     };
     if super::super::stencil::needs_emulation(device) {
+        // SAFETY: `object` is null or a live COM object (`# Safety`), and the owner is this device, as
+        // `resource_proxy` requires.
         let source = unsafe { super::super::resource_proxy(object, identity(device).as_raw()) };
         let surface = source
+            // SAFETY: `desc` is null or the title's view description (`# Safety`).
             .filter(|p| super::super::stencil::supported_view(&p.native, unsafe { desc.as_ref() }))
             .map(|p| {
                 p.state
@@ -421,6 +507,8 @@ pub(in super::super) unsafe extern "system" fn dsv(
             });
         device.state.depth_views.set(handle.ptr, surface);
     }
+    // SAFETY: the view description is null or readable (the title's or a local copy) and `handle` is a CPU
+    // descriptor handle of this device (`# Safety`).
     unsafe {
         device
             .native
@@ -428,6 +516,9 @@ pub(in super::super) unsafe extern "system" fn dsv(
     };
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(in super::super) unsafe extern "system" fn sampler(
     device: &Device,
     desc: *const D3D12_SAMPLER_DESC,
@@ -437,15 +528,21 @@ pub(in super::super) unsafe extern "system" fn sampler(
     if desc.is_null() {
         fail_call(format_args!("null D3D12 sampler description"));
     }
+    // SAFETY: `desc` was checked non-null and is the title's sampler description, and `handle` its CPU
+    // descriptor handle (`# Safety`).
     unsafe { device.native.CreateSampler(desc, handle) };
 }
 
 // Xbox extended sampler state separates the minification, magnification and
 // mip filters. Border color, LOD range and comparison are ordinary D3D values.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(in super::super) unsafe extern "system" fn sampler_x(
     device: &Device, words: *const u32, handle: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) {
     if words.is_null() { fail_call(format_args!("null extended sampler")); }
+    // SAFETY: `words` was checked non-null, and an extended sampler is 21 dwords (`# Safety`).
     let w = unsafe { core::slice::from_raw_parts(words, 21) };
     let comparison = w[16] != D3D12_COMPARISON_FUNC_NEVER.0 as u32 && w[16] != 0;
     let reduction = if comparison { 1 } else { match w[5] { 0 => 0, 1 => 2, 2 => 3, other => fail_call(format_args!("unsupported sampler reduction {other}")) } };
@@ -464,5 +561,7 @@ pub(in super::super) unsafe extern "system" fn sampler_x(
         ComparisonFunc: D3D12_COMPARISON_FUNC(w[16] as _),
         BorderColor: [w[17], w[18], w[19], w[20]].map(f32::from_bits),
     };
+    // SAFETY: `host` is a local sampler description and `handle` the title's CPU descriptor handle, as
+    // `sampler` requires.
     unsafe { sampler(device, &host, handle) };
 }

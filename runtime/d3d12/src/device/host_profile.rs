@@ -130,6 +130,7 @@ pub(super) fn wave_range(device: &Device) -> Option<(u32, u32)> {
 
 fn host_wave_range(device: &Device) -> Option<(u32, u32)> {
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
+    // SAFETY: the feature record is a local of the size passed.
     let ok = unsafe {
         device.native.CheckFeatureSupport(
             D3D12_FEATURE_D3D12_OPTIONS1,

@@ -40,6 +40,11 @@ static HOOKS: RwLock<Hooks> = RwLock::new(Hooks {
 
 /// The guest provides seven function pointers with the WinHTTP signatures.
 /// Null entries select the system function. The caller owns callback lifetimes.
+///
+/// # Safety
+///
+/// `hooks` must be null or point to seven function pointers with the WinHTTP signatures (null entries
+/// allowed), which stay callable while installed.
 #[unsafe(export_name = "XbSetWinHttpHooks")]
 unsafe extern "system" fn set_hooks(hooks: *const Hooks) {
     if !hooks.is_null() {

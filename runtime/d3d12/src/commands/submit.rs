@@ -34,6 +34,7 @@ pub(super) fn reject(queue: &Queue, error: HRESULT) {
         Ordering::Acquire,
     );
     let text = rejection_text(queue.state.kind, error);
+    // SAFETY: `text` ends in a NUL (`rejection_text`) and lives through the call.
     unsafe { OutputDebugStringA(windows::core::PCSTR(text.as_ptr())) };
 }
 
@@ -54,14 +55,24 @@ fn rejection_text(kind: D3D12_COMMAND_LIST_TYPE, error: HRESULT) -> String {
 
 /// The lists of a batch its queue does not run write no labels, so they hold
 /// no queue that waits on one.
+///
+/// # Safety
+///
+/// Each entry of `guest` must be null or a live COM object, and `queue` a live guest queue (the proxy
+/// contract).
 unsafe fn forget_label_writes(queue: &Queue, guest: &[*mut c_void]) {
     for &item in guest {
+        // SAFETY: each entry is null or a live COM object (`# Safety`), and `parent(&queue.parent)` is the
+        // queue's live guest device (`commands` module docs), as `guest_list` requires.
         if let Some(list) = unsafe { guest_list(item, parent(&queue.parent)) } {
             recording(list).label_writes = None;
         }
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn execute_frame(
     queue: &Queue, count: u32, lists: *const *mut c_void, frame_token: u64, flags: u32,
 ) {
@@ -75,24 +86,39 @@ pub(super) unsafe extern "system" fn execute_frame(
         crate::diagnostics::recording_error(format_args!("extended command-list submission flags {flags:#x}"));
         reject(queue, E_NOTIMPL);
         if !lists.is_null() {
+            // SAFETY: `lists` is non-null here and holds `count` entries, each null or a live COM object (`#
+            // Safety`).
             unsafe { forget_label_writes(queue, slice::from_raw_parts(lists, count as usize)) };
         }
         return;
     }
+    // SAFETY: the slot's contract (`# Safety`) is what `execute_batch` requires.
     unsafe { execute_batch(queue, count, lists, Some((frame_token, flags))) };
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn execute(queue: &Queue, count: u32, lists: *const *mut c_void) {
+    // SAFETY: the slot's contract (`# Safety`) is what `execute_batch` requires.
     unsafe { execute_batch(queue, count, lists, None) };
 }
 
+/// # Safety
+///
+/// `lists` must be null or point to `count` entries, each null or a live COM object, as for
+/// `ExecuteCommandLists` (the proxy contract).
 pub(super) unsafe fn execute_batch(queue: &Queue, count: u32, lists: *const *mut c_void, frame: Option<(u64,u32)>) {
     let kind = queue.state.kind.0;
     let timer = crate::submit_profile::batch_start(kind, count);
+    // SAFETY: forwarded from the caller (`# Safety`).
     unsafe { execute_locked(queue, count, lists, frame) };
     crate::submit_profile::batch_end(kind, timer);
 }
 
+/// # Safety
+///
+/// As `execute_batch`.
 unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, frame: Option<(u64,u32)>) {
     use crate::submit_profile::{Stage, start, time};
     let kind = queue.state.kind.0;
@@ -108,8 +134,10 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
         reject(queue, E_INVALIDARG);
         return;
     }
+    // SAFETY: `lists` is non-null here and holds `count` entries (`# Safety`).
     let guest = unsafe { slice::from_raw_parts(lists, count as usize) };
     if dropped {
+        // SAFETY: `guest` holds the title's entries, each null or a live COM object (`# Safety`).
         unsafe { forget_label_writes(queue, guest) };
         return;
     }
@@ -147,6 +175,8 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
             device::descriptor_paging::PendingSubmissions::new(),
         ),
         |&item, (textures, writes, shader_views, scene_lists, splits, batch_writes, pending)| {
+            // SAFETY: each entry is null or a live COM object (`# Safety`), and `parent(&queue.parent)` is
+            // the queue's live guest device (`commands` module docs), as `guest_list` requires.
             let list = unsafe { guest_list(item, parent(&queue.parent)) }.ok_or(E_INVALIDARG)?;
             let mut state = recording(list);
             if !matches!(state.phase, ListState::Closed)
@@ -167,6 +197,8 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
             }
             for descriptor in &state.scalar_descriptors {
                 let owner = list.parent.as_ref().ok_or(E_INVALIDARG)?;
+                // SAFETY: `owner` is the list's parent, the live guest device (`commands` module docs), as
+                // `is_constant_buffer` requires.
                 if !unsafe { device::is_constant_buffer(owner, descriptor.cpu) } {
                     crate::diagnostics::recording_error(format_args!(
                         "indexed shader scalar load requires a CBV at logical resource descriptor {}", descriptor.index
@@ -229,6 +261,8 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
             let waits = holds.clone();
             let placement = start();
             let mut tally = crate::submit_profile::Tally::new();
+            // SAFETY: `parent(&queue.parent)` is the live guest device that owns the queue (`commands` module
+            // docs), as `placement::submit` requires.
             let result = unsafe {
                 placement::submit(
                     parent(&queue.parent),
@@ -327,8 +361,10 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
     );
     if let Err(error) = result {
         let mut dev: Option<ID3D12Device> = None;
+        // SAFETY: the queue is live; `GetDevice` only writes an interface to `dev`.
         if unsafe { queue.native.GetDevice(&mut dev) }.is_ok()
             && let Some(dev) = dev
+            // SAFETY: `dev` is the queue's live device; the call only reads its status.
             && let Err(reason) = unsafe { dev.GetDeviceRemovedReason() }
         {
             crate::diagnostics::gpu_trace::flush_on_device_lost(&format!(
@@ -337,6 +373,7 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                 reason.code().0
             ));
         }
+        // SAFETY: `guest` holds the title's entries, each null or a live COM object (`# Safety`).
         unsafe { forget_label_writes(queue, guest) };
         reject(queue, error);
     } else if let Some((token, flags)) = frame {
@@ -348,17 +385,24 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn queue_fence<const WAIT: bool>(
     queue: &Queue,
     fence: *mut c_void,
     value: u64,
 ) -> HRESULT {
     let kind = queue.state.kind.0;
+    // SAFETY: forwarded from the caller (`# Safety`).
     crate::submit_profile::time(kind, crate::submit_profile::Stage::Fence, || unsafe {
         queue_fence_locked::<WAIT>(queue, fence, value)
     })
 }
 
+/// # Safety
+///
+/// `fence` must be null or a live COM object, as for `Signal` and `Wait` (the proxy contract).
 unsafe fn queue_fence_locked<const WAIT: bool>(queue: &Queue, fence: *mut c_void, value: u64) -> HRESULT {
     let mut submitted = queue
         .state
@@ -372,9 +416,13 @@ unsafe fn queue_fence_locked<const WAIT: bool>(queue: &Queue, fence: *mut c_void
     }
     let owner = parent(&queue.parent);
     let native;
+    // SAFETY: `fence` is null or a live COM object (`# Safety`), and `owner` the queue's guest device, as
+    // `device::fence` requires.
     let fence = match unsafe { device::fence(fence, owner) } {
         Some(fence) => fence,
         None => {
+            // SAFETY: `fence` is null or a live COM object (`# Safety`), and `owner` the queue's live guest
+            // device, as `native_child` requires.
             native = match unsafe { device::media::native_child::<ID3D12Fence>(fence, owner) } {
                 Ok(fence) => fence,
                 Err(error) => return error.code(),
@@ -387,6 +435,7 @@ unsafe fn queue_fence_locked<const WAIT: bool>(queue: &Queue, fence: *mut c_void
     } else {
         queue.native.vtable().Signal
     };
+    // SAFETY: `method` is the queue's own Signal or Wait, called on its live native with a live native fence.
     let status = unsafe { method(queue.native.as_raw(), fence.as_raw(), value) };
     if status.is_ok() {
         let _ = queue_trace::note(
@@ -407,6 +456,9 @@ unsafe fn queue_fence_locked<const WAIT: bool>(queue: &Queue, fence: *mut c_void
 
 // Frosty's direct/compute path requests its flush before the fence and the
 // copy path passes zero. Native queue Signal orders completion of prior work.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn signal_x(
     queue: &Queue,
     fence: *mut c_void,
@@ -416,6 +468,7 @@ pub(super) unsafe extern "system" fn signal_x(
     if !matches!(flush, 0 | 0x0800_0000) {
         return E_NOTIMPL;
     }
+    // SAFETY: the slot's contract (`# Safety`) is what `queue_fence` requires.
     unsafe { queue_fence::<false>(queue, fence, value) }
 }
 

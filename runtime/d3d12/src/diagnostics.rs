@@ -64,6 +64,8 @@ impl WorkerFenceWait {
         use std::os::windows::io::FromRawHandle;
         use windows::Win32::System::Threading::CreateEventW;
         let event = if logging() {
+            // SAFETY: creating an unnamed event takes no pointers, and the owned handle takes the new
+            // handle's only reference.
             unsafe {
                 CreateEventW(None, false, false, None)
                     .ok()
@@ -85,6 +87,7 @@ impl WorkerFenceWait {
         use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
         use windows::Win32::System::Threading::{ResetEvent, WaitForSingleObject};
         use windows::core::Interface;
+        // SAFETY: `fence` is a live fence; the call only reads its value.
         if unsafe { fence.GetCompletedValue() } >= target {
             return Ok(());
         }
@@ -92,7 +95,9 @@ impl WorkerFenceWait {
         let Some(event) = &self.0 else {
             return wait_until_fence_reached(
                 target,
+                // SAFETY: `fence` is a live fence; the call only reads its value.
                 || unsafe { fence.GetCompletedValue() },
+                // SAFETY: `fence` is live; with a null event the call blocks until the value is reached.
                 || unsafe { fence.SetEventOnCompletion(target, HANDLE::default()) },
                 |after| {
                     if !logged_early {
@@ -110,7 +115,9 @@ impl WorkerFenceWait {
         let mut logged_stall = false;
         wait_until_fence_reached(
             target,
+            // SAFETY: `handle` is this waiter's live event, and `fence` is live.
             || unsafe { fence.GetCompletedValue() },
+            // SAFETY: `handle` is this waiter's live event, and `fence` is live.
             || unsafe {
                 let _ = ResetEvent(handle);
                 fence.SetEventOnCompletion(target, handle)?;
@@ -448,6 +455,7 @@ pub(crate) mod display {
         if !trace_views() { return; }
         let mut map = TEXTURE_VIEWS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(resource) = resource {
+            // SAFETY: the resource is live; the call only reads its description.
             let desc = unsafe { resource.GetDesc() };
             if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D {
                 map.insert(handle, (resource.as_raw() as usize, desc.Width, desc.Height, desc.Format.0, format.unwrap_or(desc.Format.0)));
@@ -488,6 +496,7 @@ pub(crate) mod display {
         let mut targets = DRAW_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
         targets.remove(&handle);
         if let Some(resource) = resource {
+            // SAFETY: the resource is live; the call only reads its description.
             let desc = unsafe { resource.GetDesc() };
             if targets.len() < 256 && desc.Width >= 512 && desc.Height >= 256
                 && desc.MipLevels == 1 && desc.DepthOrArraySize == 1 && desc.SampleDesc.Count == 1

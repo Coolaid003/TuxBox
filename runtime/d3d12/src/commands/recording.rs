@@ -84,6 +84,7 @@ impl RenderTargetSnapshot {
                 Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
                 NodeMask: 0,
             };
+            // SAFETY: `desc` is a local heap description.
             unsafe { device.CreateDescriptorHeap(&desc) }
         };
         let rtv_heap = create(
@@ -91,13 +92,16 @@ impl RenderTargetSnapshot {
             D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT,
         )?;
         let dsv_heap = create(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1)?;
+        // SAFETY: `device` is a live device; the call only reads a constant.
         let stride = unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) } as usize;
+        // SAFETY: the heap is live; the call only reads its start handle.
         let base = unsafe { rtv_heap.GetCPUDescriptorHandleForHeapStart() }.ptr;
         let mut rtv_handles = [D3D12_CPU_DESCRIPTOR_HANDLE::default();
             D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT as usize];
         for (i, slot) in rtv_handles.iter_mut().enumerate() {
             slot.ptr = base + i * stride;
         }
+        // SAFETY: the heap is live; the call only reads its start handle.
         let dsv_handle = unsafe { dsv_heap.GetCPUDescriptorHandleForHeapStart() };
         Ok(Self {
             device,
@@ -115,6 +119,10 @@ impl RenderTargetSnapshot {
         self.has_dsv = false;
     }
 
+    /// # Safety
+    ///
+    /// `rtvs` must be null or point to `count` handles (one when `contiguous`), and `dsv` null or point to
+    /// one handle, as for `OMSetRenderTargets`.
     unsafe fn capture(
         &mut self,
         count: u32,
@@ -127,10 +135,13 @@ impl RenderTargetSnapshot {
         }
         if count > 0 {
             if contiguous {
+                // SAFETY: `count` is not zero, so `rtvs` points to at least one handle (`# Safety`).
                 let first = unsafe { *rtvs };
                 if first.ptr == 0 {
                     return false;
                 }
+                // SAFETY: `first` begins `count` contiguous RTV handles of the title's (`# Safety`), and
+                // `rtv_handles` holds eight local handles.
                 unsafe {
                     self.device.CopyDescriptorsSimple(
                         count,
@@ -141,10 +152,13 @@ impl RenderTargetSnapshot {
                 }
             } else {
                 for i in 0..count as usize {
+                    // SAFETY: `i < count`, and `rtvs` points to `count` handles (`# Safety`).
                     let src = unsafe { *rtvs.add(i) };
                     if src.ptr == 0 {
                         return false;
                     }
+                    // SAFETY: `src` is a non-null RTV handle of the title's, and `rtv_handles[i]` a local
+                    // handle (`i < count <= 8`).
                     unsafe {
                         self.device.CopyDescriptorsSimple(
                             1,
@@ -156,10 +170,12 @@ impl RenderTargetSnapshot {
                 }
             }
         }
+        // SAFETY: `dsv` is null or points to one handle (`# Safety`).
         let has_dsv = if let Some(src) = unsafe { dsv.as_ref() } {
             if src.ptr == 0 {
                 return false;
             }
+            // SAFETY: `src` is a non-null DSV handle of the title's, and `dsv_handle` a local handle.
             unsafe {
                 self.device.CopyDescriptorsSimple(
                     1,
@@ -177,8 +193,13 @@ impl RenderTargetSnapshot {
         true
     }
 
+    /// # Safety
+    ///
+    /// `native` must be open for recording on the device that created the captured descriptors.
     unsafe fn replay(&self, native: &ID3D12GraphicsCommandList) {
         if self.rtv_count > 0 || self.has_dsv {
+            // SAFETY: `native` is open for recording on the device that made the snapshot's descriptors (`#
+            // Safety`), and the handles are this snapshot's.
             unsafe {
                 native.OMSetRenderTargets(
                     self.rtv_count,
@@ -228,6 +249,9 @@ impl GraphicsState {
         self.rt_unknown = false;
     }
 
+    /// # Safety
+    ///
+    /// As `capture`, and `native` must be open for recording.
     pub(super) unsafe fn set_render_targets(
         &mut self,
         native: &ID3D12GraphicsCommandList,
@@ -245,6 +269,7 @@ impl GraphicsState {
         }
         if self.render_targets.is_none() {
             let mut device: Option<ID3D12Device> = None;
+            // SAFETY: `native` is a live command list; `GetDevice` only writes an interface to `device`.
             let created = unsafe { native.GetDevice(&mut device) }
                 .ok()
                 .and(device)
@@ -252,6 +277,7 @@ impl GraphicsState {
             self.render_targets = created;
         }
         if let Some(rt) = &mut self.render_targets {
+            // SAFETY: `rtvs` and `dsv` are the title's handles, valid as `capture` requires (`# Safety`).
             if unsafe { rt.capture(count, rtvs, contiguous, dsv) } {
                 self.rt_unknown = false;
             } else {
@@ -263,8 +289,13 @@ impl GraphicsState {
         }
     }
 
+    /// # Safety
+    ///
+    /// `native` must be open for recording on the device that created the captured descriptors.
     pub(super) unsafe fn replay(&self, active: &ActiveList) {
         let native = &active.native;
+        // SAFETY: `native` is open for recording (`# Safety`), and every state replayed was recorded on its
+        // device.
         unsafe {
             if let Some(topology) = self.topology {
                 native.IASetPrimitiveTopology(topology);
@@ -389,20 +420,25 @@ impl Recording {
         &mut self,
     ) -> windows::core::Result<(ID3D12CommandList, ID3D12CommandAllocator)> {
         let mut device: Option<ID3D12Device> = None;
+        // SAFETY: `native` is a live command list; `GetDevice` only writes an interface to `device`.
         unsafe { self.active.native.GetDevice(&mut device)? };
         let device = device.ok_or(E_FAIL)?;
+        // SAFETY: the active list is live and open; closing it is valid.
         let close = unsafe { self.active.native.Close() };
         self.phase = ListState::Open { native_open: false };
         close?;
         let next: ID3D12GraphicsCommandList =
+            // SAFETY: `self.allocator` is the title's live allocator, which the closed list released.
             unsafe { device.CreateCommandList(0, self.list_type, &self.allocator, None)? };
         let closed: ID3D12CommandList = self.active.native.clone().into();
         self.active = ActiveList::new(next, self.compact);
         self.phase = ListState::Open { native_open: true };
         match self.list_type {
+            // SAFETY: the new active list was just created open for recording, as `replay` requires.
             D3D12_COMMAND_LIST_TYPE_COMPUTE => unsafe {
                 self.bindings.replay(&self.active, false)?;
             },
+            // SAFETY: the new active list was just created open for recording, as `replay` requires.
             D3D12_COMMAND_LIST_TYPE_DIRECT => unsafe {
                 self.bindings.replay(&self.active, true)?;
                 self.graphics_state.replay(&self.active);
@@ -410,6 +446,7 @@ impl Recording {
             _ => {}
         }
         if let Some(pred) = &self.predication {
+            // SAFETY: the new active list is open, and the predication buffer is retained by this list.
             unsafe {
                 self.active
                     .native
@@ -567,12 +604,14 @@ impl Recording {
         }
         self.sample_tables::<true>();
         if let Some(root) = self.bindings.sampler_root() {
+            // SAFETY: `list.native` is the open active list, as `dispatch_with_root` requires.
             unsafe { self.bindings.dispatch_with_root(&list.native, root, dispatch) };
             return;
         }
         if self.bindings.scene_root().is_none() {
             match self.bindings.split_root.clone() {
                 // A split dispatch extends the bound root (see `compute::record_split_dispatch`).
+                // SAFETY: the active list is open, as `dispatch_with_root` requires.
                 Some(root) => unsafe { self.bindings.dispatch_with_root(&self.active.native, &root, dispatch) },
                 None => dispatch(),
             }
@@ -580,6 +619,7 @@ impl Recording {
         }
         let result = self.inline_scenes(list).map(|(vas, geometry)| {
             let Some(root) = self.bindings.scene_root() else { return };
+            // SAFETY: the active list is open, as `dispatch_scene` requires.
             unsafe {
                 self.bindings
                     .dispatch_scene(&self.active.native, root, &vas, geometry, dispatch)
@@ -827,6 +867,8 @@ impl Recording {
             ListState::Fresh(allocator, initial) => {
                 // The factory closed the empty native list to release its allocator.
                 // Reopen with its original bindings when the first operation records.
+                // SAFETY: `allocator` and `initial` are the live objects the list was created with, held in
+                // its fresh state.
                 if let Err(error) = unsafe { self.active.native.Reset(allocator, initial.as_ref()) }
                 {
                     self.error = error.code();

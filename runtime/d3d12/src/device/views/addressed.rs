@@ -14,6 +14,7 @@ pub(super) fn buffer_at(device: &Device, address: u64, bytes: u64, stride: u32, 
     use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, MEM_COMMIT, VirtualQuery};
     crate::commands::page_mapping::GPU_APERTURE.wait(address,bytes)?;
     if let Some(entry) = device.state.texture_addresses.preceding(address as usize).filter(|entry| !entry.is_stale()) {
+        // SAFETY: the resource is live; the call only reads its description.
         let host = unsafe { entry.native.GetDesc() };
         if host.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER
             && host.Flags.0 & flags.0 == flags.0
@@ -28,6 +29,8 @@ pub(super) fn buffer_at(device: &Device, address: u64, bytes: u64, stride: u32, 
     let nearest = address & !0xffff;
     let tight = !(address - nearest).is_multiple_of(u64::from(stride));
     let mut region = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: the query writes at most the size passed into the local `MEMORY_BASIC_INFORMATION`, for any
+    // address.
     if unsafe { VirtualQuery(Some(address as _), &mut region, size_of_val(&region)) } == 0 || region.State != MEM_COMMIT {
         return if required { Err(E_INVALIDARG.into()) } else { Ok(None) };
     }
@@ -51,6 +54,7 @@ pub(super) fn buffer_at(device: &Device, address: u64, bytes: u64, stride: u32, 
     }
     let mut probe = host;
     probe.Flags = D3D12_RESOURCE_FLAGS(flags.0 | 0x400) | D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
+    // SAFETY: the description is a local; the call only computes a size.
     let info = unsafe { device.native.GetResourceAllocationInfo(0, std::slice::from_ref(&probe)) };
     let close = if info.Alignment == 0 || info.SizeInBytes == u64::MAX { None } else {
         // Search no further than a single period of the alignment congruence.
@@ -95,15 +99,25 @@ pub(super) fn earlier_page(address: u64, stride: u32, origin: u64) -> Option<u64
         .find(|&page| (address - page).is_multiple_of(stride))
 }
 
+/// # Safety
+///
+/// `device` must point to a live guest `Device`.
 pub(crate) unsafe fn command_buffer_address(device: *mut c_void, address: u64, bytes: u64) -> windows::core::Result<(Option<ID3D12Resource>, u64)> {
+    // SAFETY: forwarded from the caller (`# Safety`).
     unsafe { command_buffer_address_flags(device, address, bytes, D3D12_RESOURCE_FLAG_NONE) }
 }
 
 /// As `command_buffer_address`, for a command that needs `flags` on the buffer.
+///
+/// # Safety
+///
+/// `device` must point to a live guest `Device`.
 pub(crate) unsafe fn command_buffer_address_flags(device: *mut c_void, address: u64, bytes: u64, flags: D3D12_RESOURCE_FLAGS)
     -> windows::core::Result<(Option<ID3D12Resource>, u64)> {
+    // SAFETY: the caller passes a live guest `Device` (`# Safety`).
     let device = unsafe { &*device.cast::<Device>() };
     let Some(buffer) = buffer_at(device, address, bytes, 1, false, flags)? else { return Ok((None, address)) };
+    // SAFETY: the resource is live; the call only reads its GPU address.
     let host = unsafe { buffer.native.GetGPUVirtualAddress() } + buffer.offset(address);
     Ok((Some(buffer.native.clone()), host))
 }
@@ -121,6 +135,7 @@ pub(crate) enum LinearResource {
 
 pub(super) fn texture_address_covering(device: &Device, address: u64, bytes: u64) -> Option<LinearResource> {
     let entry = device.state.texture_addresses.preceding(address as usize)?;
+    // SAFETY: the resource is live; the call only reads its description.
     let desc = unsafe { entry.native.GetDesc() };
     if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER || address < entry.base as u64 {
         return None;
@@ -140,11 +155,15 @@ pub(super) fn texture_address_covering(device: &Device, address: u64, bytes: u64
     })
 }
 
+/// # Safety
+///
+/// `device_ptr` must point to a live guest `Device`.
 pub(crate) unsafe fn linear_resource(device_ptr: *mut c_void, address: u64, bytes: u64) -> windows::core::Result<LinearResource> {
     use windows::Win32::Foundation::E_INVALIDARG;
     if address == 0 || bytes == 0 {
         return Err(E_INVALIDARG.into());
     }
+    // SAFETY: the caller passes a live guest `Device` (`# Safety`).
     let device = unsafe { &*device_ptr.cast::<Device>() };
     if let Some(texture) = device.state.placements.covering(address, bytes) {
         return Ok(LinearResource::Texture {
@@ -156,6 +175,7 @@ pub(crate) unsafe fn linear_resource(device_ptr: *mut c_void, address: u64, byte
     if let Some(texture) = texture_address_covering(device, address, bytes) {
         return Ok(texture);
     }
+    // SAFETY: forwarded from the caller (`# Safety`).
     let (buffer, host) = unsafe { command_buffer_address(device_ptr, address, bytes)? };
     let Some(buffer) = buffer else {
         crate::diagnostics::recording_error(format_args!(
@@ -163,6 +183,7 @@ pub(crate) unsafe fn linear_resource(device_ptr: *mut c_void, address: u64, byte
         ));
         return Err(E_INVALIDARG.into());
     };
+    // SAFETY: the resource is live; the call only reads its GPU address.
     let base = unsafe { buffer.GetGPUVirtualAddress() };
     let Some(offset) = host.checked_sub(base) else {
         return Err(E_INVALIDARG.into());
@@ -171,6 +192,8 @@ pub(crate) unsafe fn linear_resource(device_ptr: *mut c_void, address: u64, byte
 }
 
 pub(super) fn buffer_stride(view: &D3D12_SHADER_RESOURCE_VIEW_DESC) -> Option<u32> {
+    // SAFETY: every arm of this union is plain data (integers or an optional interface pointer the title
+    // supplied), so reading the arm its type names is defined.
     let buffer = unsafe { view.Anonymous.Buffer };
     element_stride(view.Format.0, buffer.StructureByteStride)
 }
@@ -224,6 +247,9 @@ pub(super) fn placed_view<'a>(
     PlacedView::Elements(first + extra, Some(alias))
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(in super::super) unsafe extern "system" fn address_srv(
     device: &Device,
     resource_desc: &D3D12_RESOURCE_DESC,
@@ -242,6 +268,8 @@ pub(in super::super) unsafe extern "system" fn address_srv(
         && view.ViewDimension == D3D12_SRV_DIMENSION_BUFFER;
     let imported = if desc.address != 0 && buffer_view {
         let stride = buffer_stride(&view).unwrap_or_else(|| fail_call(format_args!("unsupported address SRV format {}", view.Format.0)));
+        // SAFETY: every arm of this union is plain data (integers or an optional interface pointer the title
+        // supplied), so reading the arm its type names is defined.
         let buffer = unsafe { view.Anonymous.Buffer };
         rebase_view((0, resource_desc.Width), view.Format.0, buffer.StructureByteStride, buffer.FirstElement, buffer.NumElements);
         // Byte-offset descriptors can share the original pages even when no
@@ -251,6 +279,8 @@ pub(in super::super) unsafe extern "system" fn address_srv(
         let region = || {
             use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
             let mut r = MEMORY_BASIC_INFORMATION::default();
+            // SAFETY: the query writes at most the size passed into the local `MEMORY_BASIC_INFORMATION`, for
+            // any address.
             unsafe { VirtualQuery(Some(desc.address as _), &mut r, size_of_val(&r)) };
             (r.AllocationBase.addr(), r.BaseAddress.addr(), r.RegionSize, r.State.0, r.Protect.0)
         };
@@ -279,6 +309,7 @@ pub(in super::super) unsafe extern "system" fn address_srv(
     } else { None };
     let existing = if buffer_view { None } else {
         device.state.texture_addresses.preceding(desc.address as usize).filter(|entry| {
+            // SAFETY: the resource is live; the call only reads its description.
             unsafe { entry.native.GetDesc() }.Dimension == resource_desc.Dimension && entry.offset(desc.address) == 0
         })
     };
@@ -301,6 +332,8 @@ pub(in super::super) unsafe extern "system" fn address_srv(
         mode.create_srv(device, native.expect("buffer import retained"), view, offset, stride, handle)
             .unwrap_or_else(|e| fail_call(format_args!("byte-offset SRV at {:#x} offset={offset} stride={stride}: {:?}", desc.address, e.code())));
     } else {
+        // SAFETY: `view` is a local description, `native` null or a live resource, and `handle` the title's
+        // CPU descriptor handle (the proxy contract).
         unsafe { device.native.CreateShaderResourceView(native, Some(&view), handle) };
     }
 }
@@ -321,6 +354,10 @@ pub(in super::super) struct AddressUav {
 /// import puts on a whole element takes a byte-offset descriptor where the
 /// host has one, as address SRVs do. Texture UAVs and counters are refused
 /// rather than guessed.
+///
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(in super::super) unsafe extern "system" fn address_uav(
     device: &Device,
     resource_desc: &D3D12_RESOURCE_DESC,
@@ -329,6 +366,8 @@ pub(in super::super) unsafe extern "system" fn address_uav(
 ) {
     let _write = super::super::descriptor_paging::Write::new(&device.state.descriptor_arenas, &mut handle);
     let stride = (desc.view.ViewDimension == D3D12_UAV_DIMENSION_BUFFER)
+        // SAFETY: every arm of this union is plain data (integers or an optional interface pointer the title
+        // supplied), so reading the arm its type names is defined.
         .then(|| element_stride(desc.view.Format.0, unsafe { desc.view.Anonymous.Buffer }.StructureByteStride))
         .flatten();
     super::creation::record_stride(device, &_write, handle, stride);
@@ -346,6 +385,8 @@ pub(in super::super) unsafe extern "system" fn address_uav(
     crate::commands::page_mapping::GPU_APERTURE.wait(desc.address, 1)
         .unwrap_or_else(|e| fail_call(format_args!("address UAV pending GPU mapping: {:?}", e.code())));
     let mut view = desc.view;
+    // SAFETY: every arm of this union is plain data (integers or an optional interface pointer the title
+    // supplied), so reading the arm its type names is defined.
     let buffer = unsafe { view.Anonymous.Buffer };
     let stride = element_stride(view.Format.0, buffer.StructureByteStride)
         .unwrap_or_else(|| fail_call(format_args!("unsupported address UAV format {}", view.Format.0)));
@@ -381,6 +422,8 @@ pub(in super::super) unsafe extern "system" fn address_uav(
         mode.create_uav(device, &entry.native, None, view, offset, stride, handle)
             .unwrap_or_else(|e| fail_call(format_args!("byte-offset UAV at {:#x} offset={offset} stride={stride}: {:?}", desc.address, e.code())));
     } else {
+        // SAFETY: `view` is a local description, `entry.native` a live resource, and `handle` the title's CPU
+        // descriptor handle (the proxy contract).
         unsafe { device.native.CreateUnorderedAccessView(Some(&entry.native), None, Some(&view), handle) };
     }
 }

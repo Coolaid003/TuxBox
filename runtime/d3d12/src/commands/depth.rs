@@ -7,6 +7,9 @@ use windows::Win32::Foundation::{E_INVALIDARG, RECT};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Interface;
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn clear(
     list: &List,
     handle: D3D12_CPU_DESCRIPTOR_HANDLE,
@@ -29,6 +32,8 @@ pub(super) unsafe extern "system" fn clear(
         return;
     }
     let cmd = recording.native();
+    // SAFETY: `rects` holds `count` rectangles, checked present above (`# Safety`), and `handle` is the
+    // title's CPU descriptor handle.
     unsafe {
         (cmd.vtable().ClearDepthStencilView)(
             cmd.as_raw(),
@@ -42,6 +47,9 @@ pub(super) unsafe extern "system" fn clear(
     };
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn clear_uav<const FLOAT: bool>(
     list: &List,
     gpu: D3D12_GPU_DESCRIPTOR_HANDLE,
@@ -55,6 +63,9 @@ pub(super) unsafe extern "system" fn clear_uav<const FLOAT: bool>(
     if !recording.can_record() {
         return;
     }
+    // SAFETY: the object is null or a live COM object the title passed (`# Safety`), and
+    // `parent(&list.parent)` is the list's live guest device (`commands` module docs), as the lookup
+    // requires.
     let Some(resource) = (unsafe { resource_proxy(resource, parent(&list.parent)) }) else {
         recording.error = E_INVALIDARG;
         return;
@@ -87,11 +98,15 @@ pub(super) unsafe extern "system" fn clear_uav<const FLOAT: bool>(
     // The view to clear with may be in this heap, in another arena, or in a
     // CPU-only heap: map it wherever it lives. A guest handle passed raw to the
     // driver is read as a host pointer (FSR4's first clear faulted there).
+    // SAFETY: `parent(&list.parent)` is the list's live guest device (`commands` module docs), as
+    // `host_handle` requires.
     let cpu = unsafe { crate::device::descriptor_paging::host_handle(parent(&list.parent), cpu) };
     if let Err(error) = recording.prepare_copy(resource.state.placed(), None) {
         recording.error = error;
         return;
     }
+    // SAFETY: `parent(&list.parent)` is the list's live guest device (`commands` module docs), as
+    // `clear_buffer_alias` requires.
     let alias = match unsafe { crate::device::clear_buffer_alias(parent(&list.parent), cpu.ptr, resource) } {
         Ok(alias) => alias,
         Err(error) => { recording.error = error.code(); return; }
@@ -106,6 +121,8 @@ pub(super) unsafe extern "system" fn clear_uav<const FLOAT: bool>(
         .map_or(&resource.native, |pair| &pair.image)).as_raw();
     recording.record_unknown_write();
     let native = recording.native();
+    // SAFETY: `values` points to four values and `rects` to `count` rectangles, checked present above (`#
+    // Safety`); `target` is a live native resource and the handles are the title's.
     unsafe {
         if FLOAT {
             (native.vtable().ClearUnorderedAccessViewFloat)(
@@ -147,6 +164,8 @@ fn transition(
             before,
             after,
         };
+        // SAFETY: `host` is a local transition barrier laid out as D3D12_RESOURCE_BARRIER, and the list is
+        // open.
         unsafe { (list.vtable().ResourceBarrier)(list.as_raw(), 1, ptr::from_ref(&host).cast()) };
     }
 }
@@ -177,6 +196,7 @@ fn copy_plane(
     } else {
         (&texture, &buffer)
     };
+    // SAFETY: `dst` and `src` are local copy locations naming live resources, and `list` is open.
     unsafe {
         (list.vtable().CopyTextureRegion)(
             list.as_raw(),
@@ -190,6 +210,9 @@ fn copy_plane(
     };
 }
 
+/// # Safety
+///
+/// `list` must be open for recording, and `depth` and the pair's resources must belong to its device.
 pub(super) unsafe fn handoff(
     list: &ID3D12GraphicsCommandList,
     depth: &ID3D12Resource,
@@ -267,6 +290,8 @@ fn texture_plane(
         Flags: flags,
     };
     let mut barrier = barrier;
+    // SAFETY: `barrier` is a local; writing the raw pointer leaves the `ManuallyDrop` field without taking a
+    // reference, and `res` outlives the recorded barrier.
     unsafe {
         ptr::from_mut(&mut barrier.pResource)
             .cast::<*mut c_void>()
@@ -365,6 +390,7 @@ pub(super) fn enhanced_handoff(
             pGlobalBarriers: &sync,
         },
     };
+    // SAFETY: `global` and the barrier it points at are locals that outlive the call.
     unsafe {
         api.Barrier(&[global]);
     }
@@ -414,6 +440,7 @@ pub(super) fn enhanced_handoff(
             }
         }
     }
+    // SAFETY: `global` and the barrier it points at are locals that outlive the call.
     unsafe {
         api.Barrier(&[global]);
     }

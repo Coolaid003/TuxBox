@@ -169,8 +169,7 @@ impl Overlay {
         let key = (text.clone(), phase);
         if self.key.as_ref() != Some(&key) {
             let drawing = progress_drawing(self.surface.size, self.surface.scale, text, &snapshot, phase);
-            // SAFETY: GDI objects are created, used and released inside the call.
-            self.surface.set(unsafe { rasterize(self.surface.size, self.surface.scale, &drawing) }?);
+            self.surface.set(rasterize(self.surface.size, self.surface.scale, &drawing)?);
             self.key = Some(key);
         }
         self.surface.place(device, index)
@@ -235,6 +234,10 @@ fn create_upload(device: &ID3D12Device, pitch: u32, height: u32) -> Result<Uploa
     }
 }
 
+/// # Safety
+///
+/// `upload` must be mapped and hold `size.1` rows of `upload.pitch` bytes, each wide enough for `size.0`
+/// pixels.
 unsafe fn write_pixels(upload: &Upload, pixels: &[u32], size: (u32, u32), format: PixelFormat) {
     let (width, height) = (size.0 as usize, size.1 as usize);
     for row in 0..height {
@@ -351,7 +354,7 @@ fn progress_drawing(size: (u32, u32), scale: u32, text: [String; 5], snapshot: &
 }
 
 /// Render a panel to 0x00RRGGBB pixels, top row first.
-unsafe fn rasterize(size: (u32, u32), scale: u32, drawing: &Drawing) -> Option<Vec<u32>> {
+fn rasterize(size: (u32, u32), scale: u32, drawing: &Drawing) -> Option<Vec<u32>> {
     let (width, height) = size;
     let scale = scale as i32;
     // SAFETY: every handle below is created here, checked, and released

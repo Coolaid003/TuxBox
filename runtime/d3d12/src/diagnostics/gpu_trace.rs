@@ -218,6 +218,7 @@ fn create(device: &ID3D12Device) -> windows::core::Result<Ring> {
     // SAFETY: the whole buffer is mapped and no list names it yet.
     unsafe { core::ptr::write_bytes(mapped.cast::<u8>(), 0, SLOTS * 8) };
     Ok(Ring {
+        // SAFETY: the resource is live; the call only reads its GPU address.
         address: unsafe { buffer.GetGPUVirtualAddress() },
         _buffer: buffer,
         words: mapped.addr(),

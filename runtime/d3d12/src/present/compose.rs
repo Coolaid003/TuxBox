@@ -131,7 +131,7 @@ impl Composer {
     }
 }
 
-unsafe fn transition(
+fn transition(
     list: &ID3D12GraphicsCommandList,
     sources: &[&ID3D12Resource],
     buffer: &ID3D12Resource,
@@ -163,7 +163,7 @@ unsafe fn transition(
     }
 }
 
-unsafe fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
+fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
     let range = D3D12_DESCRIPTOR_RANGE {
         RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
         NumDescriptors: 1,
@@ -215,7 +215,7 @@ unsafe fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
     }
 }
 
-unsafe fn pipeline(
+fn pipeline(
     device: &ID3D12Device,
     root: &ID3D12RootSignature,
     format: DXGI_FORMAT,

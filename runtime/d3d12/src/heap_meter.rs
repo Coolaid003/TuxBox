@@ -14,6 +14,9 @@ static HELD: AtomicUsize = AtomicUsize::new(0);
 // SAFETY: every call forwards to `System` with the same layout; the counter
 // only records sizes.
 unsafe impl GlobalAlloc for Counting {
+    /// # Safety
+    ///
+    /// As `GlobalAlloc::alloc`.
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: the caller's `layout` meets `GlobalAlloc::alloc`'s contract, which `System` shares.
         let pointer = unsafe { System.alloc(layout) };
@@ -23,6 +26,9 @@ unsafe impl GlobalAlloc for Counting {
         pointer
     }
 
+    /// # Safety
+    ///
+    /// As `GlobalAlloc::alloc_zeroed`.
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         // SAFETY: the caller's `layout` meets `GlobalAlloc::alloc_zeroed`'s contract, which `System` shares.
         let pointer = unsafe { System.alloc_zeroed(layout) };
@@ -32,6 +38,9 @@ unsafe impl GlobalAlloc for Counting {
         pointer
     }
 
+    /// # Safety
+    ///
+    /// As `GlobalAlloc::dealloc`.
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
         // SAFETY: `pointer` came from this allocator, so from `System`, with `layout` (the caller's
         // contract).
@@ -39,6 +48,9 @@ unsafe impl GlobalAlloc for Counting {
         HELD.fetch_sub(layout.size(), Ordering::Relaxed);
     }
 
+    /// # Safety
+    ///
+    /// As `GlobalAlloc::realloc`.
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         // SAFETY: `pointer` came from this allocator, so from `System`, with `layout`, and `size` meets
         // `realloc`'s contract (the caller's).

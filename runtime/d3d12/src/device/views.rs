@@ -45,6 +45,9 @@ fn check_destination(handle: D3D12_CPU_DESCRIPTOR_HANDLE) {
 
 // A null resource and an explicit description create a typed null descriptor.
 // Non-null resources are borrowed from their guest proxies throughout the call.
+/// # Safety
+///
+/// `object` must be null or a live guest COM object owned by `device`, and `desc` null or a readable `D`.
 unsafe fn view_resource<'a, D>(
     device: &Device,
     object: *mut c_void,
@@ -61,6 +64,8 @@ unsafe fn view_resource<'a, D>(
         return None;
     }
     Some(
+        // SAFETY: `object` is non-null here and a live guest COM object of this device (`# Safety`), as
+        // `resource` requires.
         unsafe { resource(object, identity(device).as_raw()) }
             .unwrap_or_else(|| fail_call(format_args!("invalid D3D12 view resource"))),
     )
@@ -94,6 +99,7 @@ impl TextureAddress {
     pub(super) fn register(device: &Device, native: &ID3D12Resource, desc: &D3D12_RESOURCE_DESC) -> std::sync::Arc<Self> {
         use windows::Win32::System::Memory::{VirtualAlloc, MEM_RESERVE, PAGE_NOACCESS};
         let size = super::allocation::allocation_info_for(&device.native, 0, desc).SizeInBytes;
+        // SAFETY: reserving fresh address space takes no pointers and touches no existing memory.
         let base = unsafe { VirtualAlloc(None, size as usize, MEM_RESERVE, PAGE_NOACCESS) }.addr();
         Self::at(device, native, base, true, None)
     }
@@ -120,6 +126,7 @@ impl Drop for TextureAddress {
         use windows::Win32::System::Memory::{VirtualFree, MEM_RELEASE};
         if self.base != 0 {
             self.registry.remove_if(self.base, self);
+            // SAFETY: `owns_address` means `base` is the reservation `register` made, released only here.
             if self.owns_address { let _ = unsafe { VirtualFree(self.base as _, 0, MEM_RELEASE) }; }
         }
     }
@@ -190,9 +197,13 @@ pub(super) fn view_backing(
     })
 }
 
+/// # Safety
+///
+/// `device` must point to a live guest `Device`.
 pub(crate) unsafe fn clear_buffer_alias(
     device: *mut c_void, cpu: usize, resource: &super::Resource,
 ) -> windows::core::Result<Option<ID3D12Resource>> {
+    // SAFETY: the caller passes a live guest `Device` (`# Safety`).
     let device = unsafe { &*device.cast::<Device>() };
     let Some(DescriptorBacking::BufferAlias { native, original }) = device.state.imported_views.lookup(cpu)
         else { return Ok(None) };
@@ -204,7 +215,12 @@ pub(crate) unsafe fn clear_buffer_alias(
 
 /// The guest device owns the descriptor metadata for ordinary heaps and for
 /// the staging handles of virtualized heaps. Descriptor copies preserve it.
+///
+/// # Safety
+///
+/// `owner` must be the controlling unknown of a live guest device.
 pub(crate) unsafe fn is_constant_buffer(owner: &windows::core::IUnknown, handle: usize) -> bool {
+    // SAFETY: `owner` is a live guest device's controlling unknown (`# Safety`), which begins the `Device`.
     let device = unsafe { &*owner.as_raw().cast::<Device>() };
     matches!(device.state.imported_views.lookup(handle), Some(DescriptorBacking::ConstantBuffer { .. }))
 }

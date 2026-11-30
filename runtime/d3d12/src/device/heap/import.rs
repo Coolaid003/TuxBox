@@ -109,6 +109,7 @@ pub(super) fn import_scattered_buffer(
     }
     let sized: ID3D12Device13 = native_device.cast().map_err(|_| E_NOTIMPL)?;
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
+    // SAFETY: the feature record is a local of the size passed.
     if unsafe {
         native_device.CheckFeatureSupport(
             D3D12_FEATURE_D3D12_OPTIONS,
@@ -156,6 +157,7 @@ pub(super) fn import_scattered_buffer(
         Flags: D3D12_RESOURCE_FLAGS(desc.Flags.0 & super::super::format::HOST_FLAGS),
     };
     let mut resource = None;
+    // SAFETY: `reserved_desc` is a local and `resource` a local output.
     unsafe { native_device.CreateReservedResource(&reserved_desc, state, None, &mut resource)? };
     let resource: ID3D12Resource = resource.ok_or(E_POINTER)?;
     super::super::allocation::map_reserved_tiles(native_device, init_transition, &resource, &heaps)?;
@@ -217,6 +219,7 @@ fn import_buffer(
             | D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER | tight,
         ..*desc
     };
+    // SAFETY: the description is a local; the call only computes a size.
     let info = unsafe { device.native.GetResourceAllocationInfo(0, &[host_desc]) };
     if info.SizeInBytes == u64::MAX || info.Alignment == 0 || !offset.is_multiple_of(info.Alignment) {
         return Err(E_INVALIDARG.into());
@@ -263,6 +266,8 @@ fn import_buffer(
         device.state.page_pools.import(&sized, base, backing, size, pin, source, mirror)?
     } else {
         let mut region = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: the query writes at most the size passed into the local `MEMORY_BASIC_INFORMATION`, for any
+        // address.
         if unsafe { VirtualQuery(Some(memory as _), &mut region, size_of_val(&region)) } == 0
             || region.AllocationBase as u64 != memory || region.RegionSize as u64 != size {
             return Err(E_NOTIMPL.into());
@@ -271,6 +276,8 @@ fn import_buffer(
         if mirror {
             super::shadow::open_shadow_legacy(&host, backing, size, pin, source)?
         } else {
+            // SAFETY: `region` came from VirtualQuery on committed memory, so `AllocationBase` starts a live
+            // allocation in this process for the driver to map.
             let native = unsafe { host.OpenExistingHeapFromAddress(region.AllocationBase) }.inspect_err(|error| {
                 trace_import_failure(source, "legacy", size, error.code());
             })?;
@@ -278,6 +285,7 @@ fn import_buffer(
         }
     };
     let mut resource = None;
+    // SAFETY: the heap is live, the description a local, and the output a local.
     unsafe { device.native.CreatePlacedResource(&heap.native, offset, &host_desc, state, None, &mut resource)? };
     let resource: ID3D12Resource = resource.ok_or(E_POINTER)?;
     // Placed resources borrow their heap. Keep the imported CPU allocation's
@@ -301,6 +309,7 @@ pub(super) fn device_buffer(device: &Device, desc: &D3D12_RESOURCE_DESC, state: 
         ..Default::default()
     };
     let mut native = None;
+    // SAFETY: the heap properties and description are locals, and `native` a local output.
     unsafe { device.native.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &host, state, None, &mut native)? };
     let native: ID3D12Resource = native.ok_or(windows::core::Error::from(E_POINTER))?;
     crate::device::charges::committed(&device.native, &native, &heap, crate::device::charges::Category::ImportCopy);
@@ -327,6 +336,7 @@ pub(super) fn import_with_commit(device: &Device, address: u64, desc: &D3D12_RES
                 Flags: legacy.Flags | D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER | tight,
                 ..legacy
             };
+            // SAFETY: the description is a local; the call only computes a size.
             let info = unsafe { device.native.GetResourceAllocationInfo(0, &[host]) };
             let size = (info.SizeInBytes != u64::MAX && info.Alignment != 0
                 && offset.is_multiple_of(info.Alignment))
@@ -337,6 +347,7 @@ pub(super) fn import_with_commit(device: &Device, address: u64, desc: &D3D12_RES
                     // compatibility when host import alignment is unavailable.
                     // Strict diagnostic mode never commits a guessed span.
                     if strict_buffer_import() { return None; }
+                    // SAFETY: the description is a local; the call only computes a size.
                     let info = unsafe { device.native.GetResourceAllocationInfo(0, std::slice::from_ref(&legacy)) };
                     let bytes = if info.SizeInBytes == u64::MAX { desc.Width } else { info.SizeInBytes };
                     offset.checked_add(bytes)?.checked_next_multiple_of(65536)
@@ -392,6 +403,7 @@ impl ImportedHeap {
             SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             ..Default::default()
         };
+        // SAFETY: the description is a local; the call only computes a size.
         let align = unsafe { device.GetResourceAllocationInfo(0, &[desc]) }.Alignment;
         if !align.is_power_of_two() { return Err(E_INVALIDARG.into()); }
         let stride = u64::from(stride);
@@ -399,12 +411,15 @@ impl ImportedHeap {
             .find(|n| (offset - n * stride).is_multiple_of(align)).ok_or(E_INVALIDARG)?;
         let start = offset - first * stride;
         desc.Width = width.checked_add(first * stride).ok_or(E_INVALIDARG)?;
+        // SAFETY: the description is a local; the call only computes a size.
         let info = unsafe { device.GetResourceAllocationInfo(0, &[desc]) };
         if info.Alignment == 0 || !start.is_multiple_of(info.Alignment)
+            // SAFETY: the resource is live; the call only reads its description.
             || start.checked_add(info.SizeInBytes).is_none_or(|end| end > unsafe { self.native.GetDesc() }.SizeInBytes) {
             return Err(E_INVALIDARG.into());
         }
         let mut alias = None;
+        // SAFETY: the heap is live, the description a local, and the output a local.
         unsafe { device.CreatePlacedResource(&self.native, start, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut alias)? };
         let alias = alias.ok_or(E_POINTER)?;
         attach_import(&alias, self)?;

@@ -26,6 +26,8 @@ fn allocation(address: u64, reserved: bool) -> Option<(u64, u64)> {
     let query = |at: u64| {
         let mut region = MEMORY_BASIC_INFORMATION::default();
         let size = size_of_val(&region);
+        // SAFETY: the query writes at most the size passed into the local `MEMORY_BASIC_INFORMATION`, for any
+        // address.
         (unsafe { VirtualQuery(Some(at as _), &mut region, size) } != 0).then_some(region)
     };
     let region = query(address)?;
@@ -149,6 +151,7 @@ pub(super) fn target(
         let reusable = targets
             .get(&address)
             .and_then(Clone::clone)
+            // SAFETY: the resource is live; the call only reads its description.
             .filter(|existing| unsafe { existing.GetDesc() }.Width >= capacity);
         for other in overlapping(&extents, address, extent) {
             extents.remove(&other);
@@ -176,6 +179,7 @@ pub(super) fn target(
             publish_locked(
                 pool,
                 address,
+                // SAFETY: the resource is live; the call only reads its GPU address.
                 unsafe { resource.GetGPUVirtualAddress() },
                 Some(&resource),
             );
@@ -186,15 +190,19 @@ pub(super) fn target(
         let mut geometry = lock(&registry.geometry);
         for (guest, old) in &evicted {
             note_range("taken from", *guest, old);
+            // SAFETY: the resource is live; the call only reads its GPU address.
             geometry.forget(pool, unsafe { old.GetGPUVirtualAddress() });
+            // SAFETY: the resource is live; the call only reads its description.
             note_storage(-(unsafe { old.GetDesc() }.Width as i64));
         }
     }
+    // SAFETY: the resource is live; the call only reads its GPU address.
     let native = unsafe { resource.GetGPUVirtualAddress() };
     let released = evicted
         .into_iter()
         .map(|(guest, storage)| Released {
             guest,
+            // SAFETY: the resource is live; the call only reads its GPU address.
             native: unsafe { storage.GetGPUVirtualAddress() },
             storage,
         })
@@ -212,9 +220,11 @@ pub(super) fn withdraw(registry: &Buffers, address: u64) -> Option<Released> {
         lock(&pool.extents).remove(&address);
         targets.remove(&address).flatten()?
     };
+    // SAFETY: the resource is live; the call only reads its GPU address.
     let native = unsafe { storage.GetGPUVirtualAddress() };
     note_range("taken from", address, &storage);
     lock(&registry.geometry).forget(&pool, native);
+    // SAFETY: the resource is live; the call only reads its description.
     note_storage(-(unsafe { storage.GetDesc() }.Width as i64));
     Some(Released { guest: address, native, storage })
 }
@@ -226,7 +236,9 @@ fn note_range(event: &str, guest: u64, storage: &ID3D12Resource) {
     static TRACE: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var("TUXBOX_TRACE_RAYTRACING").as_deref() == Ok("1"));
     if *TRACE {
+        // SAFETY: the resource is live; the call only reads its GPU address.
         let start = unsafe { storage.GetGPUVirtualAddress() };
+        // SAFETY: the resource is live; the call only reads its description.
         let end = start + unsafe { storage.GetDesc() }.Width;
         crate::diagnostics::log(&format!("AS storage {start:#x}..{end:#x} {event} {guest:#x}"));
     }
@@ -272,6 +284,7 @@ impl Buffers {
             publish_locked(
                 &pool,
                 address,
+                // SAFETY: the resource is live; the call only reads its GPU address.
                 unsafe { storage.GetGPUVirtualAddress() },
                 Some(&storage),
             );
