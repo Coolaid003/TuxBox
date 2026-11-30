@@ -1006,11 +1006,38 @@ pub(super) unsafe fn create(
         }
     }
     capture_failed_stages(&original, guest_root);
+    report_link_mismatch(&hashes, &original, &stages);
     crate::diagnostics::pipeline_stages(&hashes, status.0, false);
     // SAFETY: `native_desc` and `fields` describe the live `storage`, and `geometry_record` is null or inside
     // it, as `null_pipeline` requires.
     unsafe { null_pipeline(host, &native_desc, &fields, stream_output, geometry_record, pipeline, &hashes) }
         .unwrap_or(initial)
+}
+
+/// Describe the prepared producer and the title's own pixel consumer when the
+/// host rejected the pair. Only a prepared producer with an untranslated pixel
+/// stage can differ this way: a linked producer is built for that consumer.
+fn report_link_mismatch(
+    hashes: &[Option<(String, bool)>; 8],
+    original: &[Option<(&[u8], Option<usize>)>; 8],
+    stages: &[Vec<u8>],
+) {
+    let Some((pixel, false)) = hashes[1].as_ref() else { return };
+    // Stencil redirection replaces the pixel program but not its input
+    // signature, so the title's stage is the consumer the driver named.
+    let Some((consumer, _)) = original[1] else { return };
+    // As above: a geometry stage's outputs feed the pixel inputs when present.
+    let producer = if original[4].is_some() { 4 } else { 0 };
+    let Some((producer_hash, _)) = hashes[producer].as_ref() else { return };
+    let Some(Some(prepared)) = original[producer].map(|stage| stage.1) else { return };
+    let Some(producer_code) = stages.get(prepared) else { return };
+    crate::diagnostics::link_mismatch(
+        if producer == 4 { "GS" } else { "VS" },
+        producer_hash,
+        pixel,
+        producer_code,
+        consumer,
+    );
 }
 
 /// With `TUXBOX_CAPTURE_RASTER_ROOTS` or `TUXBOX_CAPTURE_SHADER_INPUTS`, keep

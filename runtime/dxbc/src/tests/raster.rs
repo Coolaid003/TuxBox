@@ -38,6 +38,35 @@ fn compares_shared_semantics_and_allows_a_subset_of_lanes() {
 }
 
 #[test]
+fn names_the_first_differing_semantic_of_a_rejected_pair() {
+    // A prepared producer can move TEXCOORD0 to a different register and start
+    // writing a lane the title's own consumer reads: the pair the driver
+    // rejects, and the pair no launch line names.
+    let producer = shader(
+        b"OSGN",
+        &[("TEXCOORD", 0, 0, 3, 2, 0b0011), ("TEXCOORD", 1, 0, 3, 5, 0b0001), ("SV_POSITION", 0, 1, 3, 0, 0b1111)],
+    );
+    let pixel = shader(b"ISGN", &[("TEXCOORD", 1, 0, 3, 5, 0b0001), ("TEXCOORD", 0, 0, 3, 3, 0b0111)]);
+    let detail = packing_mismatch(&producer, &pixel).expect("TEXCOORD0 moves register and needs a lane");
+    assert!(detail.starts_with("TEXCOORD0 "), "{detail}");
+    assert!(detail.contains("producer reg 2 mask 0x3"), "{detail}");
+    assert!(detail.contains("consumer reg 3 mask 0x7"), "{detail}");
+
+    // The agreeing semantic is not named, and neither is a matching pair.
+    let matching = shader(b"ISGN", &[("TEXCOORD", 1, 0, 3, 5, 0b0001)]);
+    assert_eq!(packing_mismatch(&producer, &matching), None);
+    // A component type change is named as such; a system value keeps its type.
+    let uint = shader(b"ISGN", &[("TEXCOORD", 0, 0, 1, 2, 0b0011)]);
+    let detail = packing_mismatch(&producer, &uint).expect("float output read as uint");
+    assert!(detail.contains("component types float32 and uint32"), "{detail}");
+    let position = shader(b"ISGN", &[("SV_POSITION", 0, 1, 1, 0, 0b1111)]);
+    assert_eq!(packing_mismatch(&producer, &position), None);
+    // A second row for the same semantic is compared too, not shadowed by the first.
+    let duplicate = shader(b"OSGN", &[("TEXCOORD", 0, 0, 3, 2, 0b0011), ("TEXCOORD", 0, 0, 3, 6, 0b0001)]);
+    assert!(packing_mismatch(&duplicate, &shader(b"ISGN", &[("TEXCOORD", 0, 0, 3, 2, 0b0011)])).is_some());
+}
+
+#[test]
 fn a_component_type_change_is_a_mismatch_except_for_system_values() {
     // Console interpolants are raw dwords: a title can write float and read uint.
     let producer = shader(b"OSGN", &[("TEXCOORD", 3, 0, 3, 8, 0b1111), ("SV_POSITION", 0, 1, 3, 0, 0b1111)]);

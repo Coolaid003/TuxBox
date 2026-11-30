@@ -368,6 +368,32 @@ pub(crate) fn pipeline_stages(stages: &[Option<(String, bool)>; 8], status: i32,
     }
 }
 
+/// Name the signature record that keeps a prepared producer from linking with
+/// the title's own consumer, once per shader pair.
+///
+/// The driver's line names the two semantics (and, unless Wine clips it, their
+/// registers and masks) but not the component type or which stage pair made
+/// it. `producer` and `consumer` are the source hashes `pipeline_stages` prints.
+pub(crate) fn link_mismatch(
+    producer_stage: &str,
+    producer: &str,
+    consumer: &str,
+    producer_code: &[u8],
+    consumer_code: &[u8],
+) {
+    static REPORTED: Seen<String> = Seen::new(32);
+    let Some(detail) = tuxbox_dxbc::packing_mismatch(producer_code, consumer_code) else { return };
+    let key = format!("{producer_stage}/{producer}/{consumer}");
+    if !matches!(REPORTED.sight(&key), Sighting::New) {
+        return;
+    }
+    log(&link_mismatch_line(producer_stage, producer, consumer, &detail));
+}
+
+fn link_mismatch_line(producer_stage: &str, producer: &str, consumer: &str, detail: &str) -> String {
+    format!("slot 86 link mismatch {producer_stage}={producer} (prepared) PS={consumer} (original): {detail}")
+}
+
 // A title checks the returned resource, not the HRESULT. Report the first
 // distinct failed creations so the unsupported description is visible.
 pub(crate) fn resource_failure(

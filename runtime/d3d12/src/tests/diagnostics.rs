@@ -12,6 +12,15 @@ fn reports_each_key_once_and_the_cap_once() {
 }
 
 #[test]
+fn the_link_mismatch_line_names_the_pair_and_the_record() {
+    assert_eq!(
+        link_mismatch_line("VS", "d5b4681d", "44857725", "TEXCOORD0 producer reg 2 mask 0x3, consumer reg 3 mask 0x7"),
+        "slot 86 link mismatch VS=d5b4681d (prepared) PS=44857725 (original): \
+         TEXCOORD0 producer reg 2 mask 0x3, consumer reg 3 mask 0x7"
+    );
+}
+
+#[test]
 fn wait_until_fence_reached_retries_after_early_wakeup() {
     let values = [10u64, 10, 15, 20];
     let idx = std::cell::Cell::new(0usize);
