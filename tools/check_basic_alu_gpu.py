@@ -2,9 +2,11 @@
 """LLVM-assembled common vector, scalar, float and comparison controls on a D3D12 GPU.
 
 Each instruction is translated, run on dynamic edge and random inputs and
-compared with an independent model of the console instruction. Instructions
-the translator refuses are listed in the receipt; a wrong result fails the
-check. Synthetic inputs and guard words; no game is used.
+compared with an independent model of the console instruction. The float
+instructions a native RDNA 2 card ran are compared with its words, bit for bit,
+apart from named tolerances (docs/CONSOLE_REFERENCE.md). Instructions the
+translator refuses are listed in the receipt; a wrong result fails the check.
+Synthetic inputs and guard words; no game is used.
 """
 import argparse
 from fractions import Fraction
@@ -23,6 +25,9 @@ sys.path.insert(0, str(ROOT / "tools"))
 from check_packed_integer_gpu import assemble, digest, instrument, translate, INIT, STRIDE, GROUPS  # noqa: E402
 from check_half_exact_gpu import EDGE_F16, encode_half, f32_value, half_value  # noqa: E402
 from frosty_gpu_guest import run_gpu_guest  # noqa: E402
+from native_rdna2.vulkan_float import EDGE_F32 as NATIVE_EDGE_F32, SPECIAL_F32 as NATIVE_TRIPLES_F32  # noqa: E402
+from native_rdna2.rdna2_float import rdna2  # noqa: E402
+from native_rdna2 import ieee_float  # noqa: E402
 
 M = 0xffffffff
 EDGE = [0, 1, 2, 31, 32, 33, 0xffff, 0x10000, 0x7fffff, 0x800000, 0xffffff, 0x1000000,
@@ -392,7 +397,7 @@ class Float:
     def matches(self, got):
         want = self.bits
         if is_nan(want):
-            return is_nan(got)
+            return is_nan(got) or got in self.also
         if got == want or (is_denormal(want) and got == want & 0x80000000):
             return True
         if self.any_zero and not want & 0x7fffffff and not got & 0x7fffffff:
@@ -412,14 +417,33 @@ class Float:
 def distance(got, want):
     """How many representable floats lie between a result and an approximate
     instruction's exact one, or None where that has no meaning."""
+    if hasattr(want, "chosen"):
+        want = want.chosen(got)
     if not isinstance(want, Float) or not want.ulps or is_nan(want.bits) or is_nan(got) or (got ^ want.bits) >> 31 \
             or want.bits & 0x7fffffff < 0x00800000 or 0x7f800000 in (got & 0x7fffffff, want.bits & 0x7fffffff):
         return None
     return abs((got & 0x7fffffff) - (want.bits & 0x7fffffff))
 
 
-def matches(got, want):
-    return got == want if isinstance(want, int) else want.matches(got)
+def matches(got, want, nvidia=False):
+    if isinstance(want, int):
+        return got == want
+    return want.matches(got, nvidia) if isinstance(want, Native) else want.matches(got)
+
+
+def count_tolerated(tolerated, name, got, want, nvidia=False):
+    """Count a result that passed by a named tolerance in `tolerated`, the receipt's {name: {reason: count}}."""
+    reason = tolerated_as(got, want, nvidia)
+    if reason:
+        reasons = tolerated.setdefault(name, {})
+        reasons[reason] = reasons.get(reason, 0) + 1
+
+
+def tolerated_as(got, want, nvidia=False):
+    """The name of the tolerance a result passed by, or None for the reference itself or a mismatch."""
+    if not isinstance(want, (Native, Either)):
+        return None
+    return (want.reason(got, nvidia) if isinstance(want, Native) else want.reason(got)) or None
 
 
 def fused(a, b, c):
@@ -459,17 +483,6 @@ def extreme(pick, count):
     return model
 
 
-def whole(function):
-    def model(a, b, c):
-        value = to_float(a)
-        if not math.isfinite(value):
-            return Float(a)
-        result = function(value)
-        # A result of zero keeps the input's sign.
-        return Float(to_bits(math.copysign(0.0, value) if result == 0 else float(result)))
-    return model
-
-
 def to_integer(function, low, high):
     def model(a, b, c):
         value = to_float(a)
@@ -479,13 +492,6 @@ def to_integer(function, low, high):
             return (high if value > 0 else low) & M
         return max(low, min(high, function(value))) & M
     return model
-
-
-def legacy_multiply(a, b, c):
-    """DX9 rules: zero times anything, infinity and NaN included, is zero."""
-    if not a & 0x7fffffff or not b & 0x7fffffff:
-        return Float(0, any_zero=True)
-    return Float(to_bits(to_float(a) * to_float(b)))
 
 
 def fraction(a, b, c):
@@ -554,22 +560,199 @@ def log_two(value):
     return math.log2(value) if value > 0 else float("nan")
 
 
-def multiply_add(a, b, c):
-    """The console's fused result. HLSL has no fused single-precision operation
-    a host must honour, so a host that rounds the product first also passes;
-    the receipt names the instructions seen doing that under `alternatives`."""
-    product = to_float(to_bits(to_float(a) * to_float(b)))
-    return Float(fused(a, b, c), also=(to_bits(product + to_float(c)),))
+# ----- The native RDNA 2 reference -----
+# These programs never write MODE, so they run under the translator's starting
+# value, which reproduces RADV's default and the card's float results exactly
+# (docs/CONSOLE_REFERENCE.md). Under it f32 denormal sources and results are
+# flushed, f16 ones kept, rounding is to nearest even and IEEE is off.
+MODE = 0xc0
+# Where the console's result is open or a host can't be told what to give, a
+# result may differ from the reference in these named ways, and no other.
+# SPIR-V leaves which NaN operand an operation returns to the implementation,
+# and a compiler may swap the operands of a commutative operation (on the RX
+# 6700 XT, 0x7fc00000 + 0xffc12345 gave 0xffc12345 where the card gives the first).
+NAN_SOURCE = "another NaN source"
+# RDNA 1's v_mad_f32 and its relatives, which gfx1030 lacks, round the product
+# and then the sum; this card's encodings of the legacy ones round once. Whether
+# the console's do is not known (CONSOLE_REFERENCE.md, "The DX9 multiply forms").
+ROUNDED_TWICE = "console rounding unknown: rounded twice"
+ROUNDED_ONCE = "console rounding unknown: rounded once"
+# Both NVIDIA names, NVIDIA_NAN here and NVIDIA_DENORMAL below, are accepted only for an
+# adapter whose id starts with NVIDIA_VENDOR (main() takes it from --adapter), so every AMD
+# result stays exact. The prefix is spelled as the other checks spell it:
+# `adapter.lower().startswith("10de:")`. Both were measured on one RTX 3090 (driver
+# 615.78.08) by a contributor (PR #446); no maintainer NVIDIA run yet.
+NVIDIA_VENDOR = "10de:"
+# SPIR-V leaves NaN bits to the host. An NVIDIA host returned the canonical NaN, 0x7fffffff
+# (0x7fff for an f16 result), whatever the sources' sign and payload, where RADV returns the
+# reference's word or, for NAN_SOURCE, another source's.
+NVIDIA_NAN = "NVIDIA host: canonical NaN"
 
 
-def separate(a, b, c, legacy=False):
-    """A product rounded, then a sum rounded, as the RDNA 1 multiply-adds do. A
-    host may fuse the two, so the fused result passes as well."""
-    # The legacy forms flush every denormal source, whatever MODE says.
-    if legacy and (a & 0x7fffffff < 0x00800000 or b & 0x7fffffff < 0x00800000):
-        return Float(to_bits(0.0 + to_float(c)), any_zero=True)
-    product = to_float(to_bits(to_float(a) * to_float(b)))
-    return Float(to_bits(product + to_float(c)), also=(fused(a, b, c),))
+def flush(bits, mode=MODE):
+    """An f32 source as an instruction reads it: MODE bit 4 clear flushes a denormal to a zero of its sign."""
+    return bits if mode >> 4 & 1 else ieee_float.flushed(bits)
+
+
+class Native:
+    """The word RDNA 2 computes, bit for bit, and the named ways a result may differ.
+    `tolerances` are (reason, words) pairs; a result in one passes and is counted."""
+
+    def __init__(self, bits, tolerances=(), nvidia=(), half=False):
+        """`nvidia` are the (reason, words) pairs only an NVIDIA host may give. Where the
+        reference or one of the lane's named words is a NaN of the result's width, the
+        canonical NaN joins them last, so a name already given wins."""
+        self.bits, self.half = bits, half
+        self.tolerances = tuple((reason, frozenset(words)) for reason, words in tolerances if words)
+        self.named_nvidia = tuple((reason, frozenset(words)) for reason, words in nvidia if words)
+        canonical = 0x7fff if half else 0x7fffffff
+        nan = (lambda w: w < 0x10000 and ieee_float.is_nan(w, ieee_float.F16)) if half else is_nan
+        words = [bits, *(w for _, ws in (*self.tolerances, *self.named_nvidia) for w in ws)]
+        self.nvidia = self.named_nvidia + (((NVIDIA_NAN, frozenset({canonical})),)
+                                           if canonical != bits and any(map(nan, words)) else ())
+
+    def reason(self, got, nvidia=False):
+        """None for the reference itself, a tolerance's name, or False for a mismatch."""
+        if got == self.bits:
+            return None
+        pairs = (*self.tolerances, *(self.nvidia if nvidia else ()))
+        return next((reason for reason, words in pairs if got in words), False)
+
+    def matches(self, got, nvidia=False):
+        return self.reason(got, nvidia) is not False
+
+    def __repr__(self):
+        return f"{self.bits:#010x}" + "".join(f" or {reason} {sorted(map(hex, words))}"
+                                               for reason, words in self.tolerances) \
+            + "".join(f" or {reason} on NVIDIA {sorted(map(hex, words))}" for reason, words in self.nvidia)
+
+
+def nan_sources(bits, sources, half=False):
+    """Where the reference is a NaN, the other NaN sources as the card would pass
+    each through, or quieted and narrowed for an f16 result."""
+    if not (ieee_float.is_nan(bits, ieee_float.F16) if half else is_nan(bits)):
+        return ()
+    nans = [x for x in sources if is_nan(x)]
+    return [ieee_float.narrow(ieee_float.quiet(x)) if half else x for x in nans]
+
+
+def native(name, sources=lambda a, b, c: (a, b, c), read=3):
+    """The card's `name` (rdna2_float.py) over `sources` of the lane, of which the
+    instruction reads the first `read`."""
+    def model(a, b, c):
+        x, y, z = sources(a, b, c)
+        bits = rdna2(name, x, y, z, MODE)
+        if not read:
+            return bits
+        half = name == "v_fma_mixlo_f16"
+        nans = nan_sources(bits, (x, y, z)[:read], half=half)
+        kept = rdna2(name, x, y, z, MODE | 0x30) if name in KEEPS_DENORMAL else bits
+        return Native(bits, [(NAN_SOURCE, [w for w in nans if w != bits])],
+                      [(NVIDIA_DENORMAL, [kept])] if kept != bits else (), half)
+    model.native = True
+    return model
+
+
+def open_rounding(legacy, measured, sources=lambda a, b, c: (a, b, c)):
+    """A multiply-add the console may round once or twice. Rounded once it is the
+    card's v_fma_f32, or for `legacy` its v_fma_legacy_f32; rounded twice it is the
+    card's multiply, then its add. `measured` says this card ran the encoding, and
+    so rounded once; otherwise RDNA 1's documented rounding, twice, comes first."""
+    def model(a, b, c):
+        x, y, z = sources(a, b, c)
+        once = rdna2("v_fma_legacy_f32" if legacy else "v_fma_f32", x, y, z, MODE)
+        twice = rounded_twice(legacy, x, y, z)
+        bits, other = (once, (ROUNDED_TWICE, [twice])) if measured else (twice, (ROUNDED_ONCE, [once]))
+        nans = nan_sources(bits, (x, y, z))
+        return Native(bits, [(NAN_SOURCE, [w for w in nans if w != bits]), (other[0], [w for w in other[1] if w != bits])])
+    model.native = True
+    return model
+
+
+def rounded_twice(legacy, x, y, z):
+    """The card's multiply, or its DX9 multiply, then its add."""
+    return rdna2("v_add_f32", rdna2("v_mul_legacy_f32" if legacy else "v_mul_f32", x, y, 0, MODE), z, 0, MODE)
+
+
+# Faults of the translation that the native reference exposes on the RX 6700 XT or an
+# NVIDIA host, each modelled exactly. They are not the console's behavior and not host
+# limits: each has a translator fix (docs/CONSOLE_REFERENCE.md, "The ALU check's
+# models"). The receipt counts them under `tolerated`.
+# The translator writes the fused multiply-adds as HLSL mad, which DXC emits as
+# FMad and dxil-spirv as an Fma without NoContraction, so the driver may round
+# the product first, as it did for v_fma_f32 beside a v_mul_f32 of the same sources.
+MAD_ROUNDED_TWICE = "translator fault: mad rounded twice"
+# The translator writes HLSL min, max, ceil and floor without flushing their f32 sources
+# (vector.rs), and the 3090 read a denormal as it is where RADV flushes it. The console flushes.
+# Only the 3090 gave it, so it is an NVIDIA-only word of those instructions, accepted only
+# where `nvidia` is set from --adapter (see NVIDIA_VENDOR).
+NVIDIA_DENORMAL = "translator fault on NVIDIA: a denormal source read as it is"
+KEEPS_DENORMAL = ("v_min_f32", "v_max_f32", "v_floor_f32", "v_ceil_f32")
+
+
+def translator_fault(model, reason, words):
+    """`model` with one more tolerated difference: `words(x, y, z)` of the lane's sources."""
+    def faulty(a, b, c):
+        want = model(a, b, c)
+        extra = [w for w in words(a, b, c) if w != want.bits]
+        return Native(want.bits, [*want.tolerances, (reason, extra)], want.named_nvidia, want.half)
+    faulty.native = True
+    return faulty
+
+
+def mad_fault(model, sources=lambda a, b, c: (a, b, c)):
+    return translator_fault(model, MAD_ROUNDED_TWICE, lambda a, b, c: [rounded_twice(False, *sources(a, b, c))])
+
+
+def widened(selection, mode=MODE):
+    """MIX sources as f32 words: `f` the word, `l` and `h` a half widened, which keeps
+    a NaN's payload, and `1` the inline constant 1.0. MODE bit 6 keeps f16 denormals."""
+    def sources(a, b, c):
+        def half(word):
+            return ieee_float.widen(word if mode >> 6 & 1 else ieee_float.flushed(word, ieee_float.F16))
+        return [word if pick == "f" else 0x3f800000 if pick == "1" else half(word >> (16 if pick == "h" else 0) & 0xffff)
+                for pick, word in zip(selection, (a, b, c))]
+    return sources
+
+
+UNMEASURED_SOURCE = "unmeasured: a denormal source read as it is"
+
+
+class Either:
+    """The expectation of an instruction the native reference did not run: its
+    model given the f32 sources as MODE reads them, flushed, or, until a native
+    run says which, as they are. The RX 6700 XT's translated v_med3_f32 and
+    v_cubesc_f32 return a denormal source unflushed."""
+
+    def __init__(self, flushed, kept):
+        self.flushed, self.kept = flushed, kept
+
+    @property
+    def bits(self):
+        return self.flushed if isinstance(self.flushed, int) else self.flushed.bits
+
+    def reason(self, got):
+        if matches(got, self.flushed):
+            return None
+        return UNMEASURED_SOURCE if matches(got, self.kept) else False
+
+    def matches(self, got):
+        return self.reason(got) is not False
+
+    def chosen(self, got):
+        return self.kept if self.reason(got) else self.flushed
+
+    def __repr__(self):
+        return f"{self.flushed!r} or {UNMEASURED_SOURCE} {self.kept!r}"
+
+
+def flushing(model, selection="fff"):
+    """An older model for an instruction the native reference did not run, with
+    its f32 sources as MODE reads them or as they are (`Either`)."""
+    def flushed_model(a, b, c):
+        flushed = [flush(x) if pick == "f" else x for pick, x in zip(selection, (a, b, c))]
+        return model(*flushed) if flushed == [a, b, c] else Either(model(*flushed), model(a, b, c))
+    return flushed_model
 
 
 TRIG_ERROR = 2.0 ** -20
@@ -581,9 +764,9 @@ LOGARITHM = 4
 EXPONENTIAL = 4
 ADDEND = 0x40490fdb
 
-# name: (source count, model returning a word or an expected `Float`)
+# name: (source count, model returning a word or an expected `Float` or `Native`)
 FLOATS = {
-    "v_mul_legacy_f32": (2, legacy_multiply),
+    "v_mul_legacy_f32": (2, native("v_mul_legacy_f32", read=2)),
     "v_fract_f32": (1, fraction),
     "v_sin_f32": (1, turns(math.sin, 0.0)),
     "v_cos_f32": (1, turns(math.cos, 1.0)),
@@ -600,45 +783,59 @@ FLOATS = {
     "v_exp_f32": (1, arithmetic(lambda a, b, c: power_of_two(a), ulps=EXPONENTIAL)),
     "v_log_f32": (1, arithmetic(lambda a, b, c: log_two(a), ulps=LOGARITHM)),
     # The destination is the third source.
-    "v_fmac_f32": (3, multiply_add),
+    "v_fmac_f32": (3, mad_fault(native("v_fmac_f32"))),
     # The addend is a literal in the instruction.
-    "v_fmaak_f32": (2, lambda a, b, c: multiply_add(a, b, ADDEND)),
-    "v_add_f32": (2, arithmetic(lambda a, b, c: a + b)),
-    "v_sub_f32": (2, arithmetic(lambda a, b, c: a - b)),
-    "v_subrev_f32": (2, arithmetic(lambda a, b, c: b - a)),
-    "v_mul_f32": (2, arithmetic(lambda a, b, c: a * b)),
-    "v_min_f32": (2, extreme(min, 2)),
-    "v_max_f32": (2, extreme(max, 2)),
+    "v_fmaak_f32": (2, mad_fault(native("v_fma_f32", lambda a, b, c: (a, b, ADDEND)), lambda a, b, c: (a, b, ADDEND))),
+    "v_add_f32": (2, native("v_add_f32", read=2)),
+    "v_sub_f32": (2, native("v_sub_f32", read=2)),
+    # S1 - S0: the card's subtraction with its sources swapped.
+    "v_subrev_f32": (2, native("v_sub_f32", lambda a, b, c: (b, a, c), read=2)),
+    "v_mul_f32": (2, native("v_mul_f32", read=2)),
+    "v_min_f32": (2, native("v_min_f32", read=2)),
+    "v_max_f32": (2, native("v_max_f32", read=2)),
     "v_min3_f32": (3, extreme(min, 3)),
     "v_max3_f32": (3, extreme(max, 3)),
-    "v_fma_f32": (3, lambda a, b, c: multiply_add(a, b, c)),
-    "v_floor_f32": (1, whole(math.floor)),
-    "v_ceil_f32": (1, whole(math.ceil)),
-    "v_trunc_f32": (1, whole(math.trunc)),
-    "v_rndne_f32": (1, whole(round)),
+    "v_fma_f32": (3, mad_fault(native("v_fma_f32"))),
+    "v_floor_f32": (1, native("v_floor_f32", read=1)),
+    "v_ceil_f32": (1, native("v_ceil_f32", read=1)),
+    "v_trunc_f32": (1, native("v_trunc_f32", read=1)),
+    "v_rndne_f32": (1, native("v_rndne_f32", read=1)),
     "v_sqrt_f32": (1, arithmetic(lambda a, b, c: math.sqrt(a) if a >= 0 else float("nan"), ulps=1)),
     "v_rcp_f32": (1, arithmetic(lambda a, b, c: 1 / a if a else math.copysign(INFINITY, a), ulps=1)),
-    "v_cvt_i32_f32": (1, to_integer(math.trunc, -2**31, 2**31 - 1)),
-    "v_cvt_u32_f32": (1, to_integer(math.trunc, 0, M)),
+    # Integer results, so no NaN tolerance.
+    "v_cvt_i32_f32": (1, native("v_cvt_i32_f32", read=0)),
+    "v_cvt_u32_f32": (1, native("v_cvt_u32_f32", read=0)),
     "v_cvt_flr_i32_f32": (1, to_integer(math.floor, -2**31, 2**31 - 1)),
     "v_cvt_rpi_i32_f32": (1, to_integer(lambda v: math.floor(v + 0.5), -2**31, 2**31 - 1)),
 }
 # RDNA 1 instructions the console also runs. The assembler needs its own target for them.
+# This card runs the two legacy encodings, as v_fmac_legacy_f32 and v_fma_legacy_f32.
 LEGACY = {
-    "v_mad_f32": (3, separate),
-    "v_mad_legacy_f32": (3, lambda a, b, c: separate(a, b, c, legacy=True)),
-    "v_mac_f32": (3, separate),
-    "v_mac_legacy_f32": (3, lambda a, b, c: separate(a, b, c, legacy=True)),
-    "v_madak_f32": (2, lambda a, b, c: separate(a, b, ADDEND)),
-    "v_madmk_f32": (2, lambda a, b, c: separate(a, ADDEND, b)),
+    "v_mad_f32": (3, open_rounding(False, False)),
+    "v_mad_legacy_f32": (3, open_rounding(True, True)),
+    "v_mac_f32": (3, open_rounding(False, False)),
+    "v_mac_legacy_f32": (3, open_rounding(True, True)),
+    "v_madak_f32": (2, open_rounding(False, False, lambda a, b, c: (a, b, ADDEND))),
+    "v_madmk_f32": (2, open_rounding(False, False, lambda a, b, c: (a, ADDEND, b))),
 }
+# The models of the instructions the native reference did not run take their f32
+# sources as MODE reads them; their results may already be flushed (`Float`).
+FLOATS.update({name: (arity, flushing(model)) for name, (arity, model) in FLOATS.items()
+               if not getattr(model, "native", False)})
 FLOATS.update(LEGACY)
 FLOAT_EDGE = [0x00000000, 0x80000000, 0x3f800000, 0xbf800000, 0x3f000000, 0xbf000000, 0x3fc00000,
               0xc0200000, 0x4b000000, 0x4effffff, 0x4f000000, 0xcf000000, 0x4f800000, 0x7f7fffff,
               0xff7fffff, 0x7f800000, 0xff800000, 0x7fc00000, 0x00800000, 0x3effffff]
-# The DX9 multiply-adds get a shader of their own, and these triples after the edges.
+# The edge values of the native RDNA 2 float reference (docs/CONSOLE_REFERENCE.md) and a few
+# more, where not above: f32 denormals of both signs, the smallest normals and their neighbors,
+# signaling and negative NaNs with payloads, and ties. Its chosen triples follow the
+# edges: products whose fused and separate sums differ, and results tiny after rounding.
+FLOAT_EDGE += [x for x in NATIVE_EDGE_F32 + [0x80000001, 0x007fffff, 0x00800001, 0x807ffffe, 0x7fa12345]
+               if x not in FLOAT_EDGE]
+FLOAT_TRIPLES = list(NATIVE_TRIPLES_F32)
+# The DX9 multiply-adds get a shader of their own, and these triples before the shared ones.
 # Infinity times a denormal, which they read as zero: the card gives the addend, a
-# plain product NaN. The other float models do not flush denormal sources.
+# plain product NaN.
 DX9 = {"v_mad_legacy_f32", "v_mac_legacy_f32"}
 DX9_TRIPLES = [(0x7f800000, 0x00400000, 0x3f800001)]
 
@@ -874,19 +1071,21 @@ def clamped(value):
 
 
 def mix_f32(selection):
-    sources = mixed(selection.rstrip("c"))
+    """The card's v_fma_f32 over the selected sources widened, which is its
+    v_fma_mix_f32. The native reference did not run CLAMP; its model clamps that."""
+    unclamped = native("v_fma_f32", widened(selection.rstrip("c")))
     if not selection.endswith("c"):
-        return lambda a, b, c: multiply_add(*sources(a, b, c))
+        return mad_fault(unclamped, widened(selection))
 
     def model(a, b, c):
-        expected = multiply_add(*sources(a, b, c))
-        bits = [to_bits(clamped(x)) for x in (expected.bits, *expected.also)]
-        return Float(bits[0], any_zero=True, also=tuple(bits[1:]))
+        return Float(to_bits(clamped(unclamped(a, b, c).bits)), any_zero=True)
     return model
 
 
 def mix_to_half(selection):
     clamp = selection.endswith("c")
+    if not clamp:
+        return native("v_fma_mixlo_f16", widened(selection))
 
     def model(a, b, c):
         values = [to_float(x) for x in mixed(selection.rstrip("c"))(a, b, c)]
@@ -897,7 +1096,8 @@ def mix_to_half(selection):
         if clamp:
             value = 0.0 if value != value else Fraction(min(max(value, 0), 1))
         return round_half(value)
-    return model
+    # Its f32 sources as MODE reads them; the native reference did not run CLAMP.
+    return flushing(model, selection.rstrip("c"))
 
 
 # name@sources: the instruction with each source taken as `mixed` describes,
@@ -1205,11 +1405,13 @@ def main():
                 for lane in range(GROUPS):
                     index = turn * GROUPS + lane
                     edges = FLOAT_EDGE if is_float(chunk[0]) else EDGE
+                    # The chosen triples follow the edges, the DX9 multiply-adds' own first.
+                    triples = [*(DX9_TRIPLES if chunk[0] in DX9 else ()), *FLOAT_TRIPLES] if is_float(chunk[0]) else []
                     # Edge values first, rotated so each source sees each of them.
                     if index < len(edges):
                         values = [edges[(index + 7 * j) % len(edges)] for j in range(3)]
-                    elif chunk[0] in DX9 and index - len(edges) < len(DX9_TRIPLES):
-                        values = list(DX9_TRIPLES[index - len(edges)])
+                    elif index - len(edges) < len(triples):
+                        values = list(triples[index - len(edges)])
                     elif is_half(chunk[0]):
                         # Edge halves in both halves of the word, or any bits.
                         values = [rng.choice(EDGE_F16) * 0x10001 if rng.random() < 0.3 else rng.getrandbits(32)
@@ -1242,7 +1444,8 @@ def main():
                                           a.prefix, a.provider, a.compiler_dir)
         if status or fields.get("adapter") != a.adapter:
             raise RuntimeError(f"guest failed: {status} {fields}")
-        wrong, worst, worst_input, alternatives = {}, {}, {}, set()
+        wrong, worst, worst_input, alternatives, tolerated = {}, {}, {}, set(), {}
+        nvidia = a.adapter.lower().startswith(NVIDIA_VENDOR)
         for label, chunk in chunks.items():
             observed = struct.unpack("<384I", (trial / (label + ".bin")).read_bytes())
             wanted = expected[label]
@@ -1256,7 +1459,8 @@ def main():
                     worst_input[name] = f"{wanted[96 + STRIDE * lane]:#010x}"
                 if isinstance(want_word, Float) and got_word != want_word.bits and got_word in want_word.also:
                     alternatives.add(name)
-                if matches(got_word, want_word):
+                count_tolerated(tolerated, name, got_word, want_word, nvidia)
+                if matches(got_word, want_word, nvidia):
                     continue
                 wrong.setdefault(name, {"shader": label, "inputs": list(wanted[96 + STRIDE * lane:99 + STRIDE * lane]),
                                         "got": got_word, "wanted": repr(want_word)})
@@ -1266,11 +1470,15 @@ def main():
                # The largest error seen from each approximate instruction, in units in the last place.
                "worst_ulps": dict(sorted(worst.items())), "worst_ulps_input": dict(sorted(worst_input.items())),
                # Instructions that gave a documented alternative to the console's result.
-               "alternatives": sorted(alternatives)}
+               "alternatives": sorted(alternatives),
+               # Results that differ from the native RDNA 2 reference in a named way, by instruction.
+               "tolerated": dict(sorted(tolerated.items()))}
     a.output.write_text(json.dumps(receipt, indent=2) + "\n")
     for name, reason in refused.items():
         print(f"refused {name}: {reason[:150]}")
     print("gave an accepted alternative result: " + (", ".join(sorted(alternatives)) or "none"))
+    print("differed from the native reference as tolerated: " + (", ".join(
+        f"{n} {r} x{k}" for n, reasons in sorted(tolerated.items()) for r, k in reasons.items()) or "none"))
     print("largest errors in units in the last place: " + ", ".join(f"{n} {v}" for n, v in sorted(worst.items())))
     for name, detail in wrong.items():
         print(f"WRONG {name}: {detail}")
