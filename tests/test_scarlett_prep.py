@@ -110,6 +110,7 @@ class ScarlettPreparation(unittest.TestCase):
             self.assertIn("ProjectScarlett: 1 of 25,889 shaders compiled · 1 unsupported", log)
             self.assertIn("5/5 requests", log)
             self.assertEqual(host.env["TUXBOX_SHADER_PROGRAMS"], "25889")
+            self.assertIn("Launch preparation phases:", log)
 
     def test_reports_expected_mesh_refusals_separately(self):
         with TemporaryDirectory() as tmp:

@@ -351,9 +351,18 @@ def prepare_for_launch(executable, host):
     prefix = Path(host.env["WINEPREFIX"])
     cache = prefix / SOURCE_CACHE
     started = monotonic()
+    phases = []
+    phase_start = [started]
+
+    def phase_mark(name):
+        now = monotonic()
+        phases.append(f"{name} {now - phase_start[0]:.1f}s")
+        phase_start[0] = now
+
     with desktop_progress(plan["title"], host.env) as progress:
         compiled, reused = prepare_shaders(pak, plan, cache, progress=progress,
                                           exact_sources=True)
+        phase_mark("shaders")
         if source_profile.get("linked_shaders"):
             sources = {row["dxbc_sha256"]: row for row in plan["shaders"]}
             pairs = {}
@@ -371,6 +380,7 @@ def prepare_for_launch(executable, host):
                                                exact_sources=True, linked=True)
                 compiled += built
                 reused += found
+            phase_mark("linked shaders")
         if mode == "chase":
             from .chase_warmup import prepare_chase
             from .pipeline_prep import prepare_pipelines
@@ -379,8 +389,11 @@ def prepare_for_launch(executable, host):
                                          {row["dxbc_sha256"] for row in plan["shaders"]}, progress, env=host.env)
             compiled += built
             reused += found
+            phase_mark("chase shaders")
             prepare_pipelines(executable, host, plan, cache, progress, standalone=True)
+            phase_mark("compute PSOs")
         elapsed = monotonic() - started
         report_progress(progress, f"{plan['title']} shaders ready: {compiled} compiled, {reused} cached. "
                         f"Preparation took {elapsed:.1f}s.", 1, 1)
+        report_progress(None, "Launch preparation phases: " + ", ".join(phases))
     return True
