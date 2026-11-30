@@ -174,6 +174,12 @@ age of the longest one. The game draws with a stand-in for such a pipeline until
 its compile finishes, so a run that still shows any has not yet seen those
 pipelines; compare frame times and images only once it reads "no pipeline
 compiles pending". The `--overlay` panel shows the same count on its last line.
+When the shader-pack total is known, the panel estimates the time to reach
+100% of the displayed shader count at a smoothed rate of progress in this
+session. The displayed time changes gradually. The percentage stays visible
+while the panel gathers fresh samples after a stall or a large shift in pace.
+The title can start gameplay before it requests every program in the pack.
+
 The panel appears during that work, stays for four seconds afterwards, and then
 hides. It is drawn by the runtime itself with GDI
 and one D3D12 copy, so it needs no overlay software and works on Windows and
