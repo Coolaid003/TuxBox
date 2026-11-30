@@ -129,15 +129,21 @@ void tb_f64_unpack(uint2 x, uint mode, out uint sign, out int exp, out uint2 sig
     isNaN = e == 0x7ffu && (f.x | f.y) != 0u;
     isInf = e == 0x7ffu && (f.x | f.y) == 0u;
     isZero = (e == 0u && ((f.x | f.y) == 0u || (mode & 0x40u) == 0u));
-    if (isNaN || isInf || isZero) { exp = 0; sig = uint2(0u, 0u); return; }
-    if (e == 0u) {
-        uint p = tb_u64_lead(f);
-        sig = tb_u64_shl(f, 52u - p);
-        exp = int(p) - 1074;
-    } else {
-        sig = uint2(f.x, f.y | 0x100000u);
-        exp = int(e) - 1023;
+    // Two scalars merge at the end: late inlining leaves a vector merge in vector form.
+    uint low = 0u, high = 0u;
+    exp = 0;
+    if (!(isNaN || isInf || isZero)) {
+        if (e == 0u) {
+            uint p = tb_u64_lead(f);
+            uint2 s = tb_u64_shl(f, 52u - p);
+            low = s.x; high = s.y;
+            exp = int(p) - 1074;
+        } else {
+            low = f.x; high = f.y | 0x100000u;
+            exp = int(e) - 1023;
+        }
     }
+    sig = uint2(low, high);
 }
 uint2 tb_f64_qnan(uint2 x, uint mode) { return (mode & 0x200u) != 0u ? uint2(x.x, x.y | 0x80000u) : x; }
 uint2 tb_f64_add_sub_128(uint sa, int ea, uint4 ma, uint sc, int ec, uint4 mc, uint mode) {
