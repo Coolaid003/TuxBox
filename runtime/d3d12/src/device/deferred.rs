@@ -4,8 +4,8 @@
 //! ProjectScarlett creates over 80,000 and draws with a few thousand. The
 //! NVIDIA driver keeps host memory for every pipeline it is asked to build,
 //! even after the pipeline is released: building each one and releasing it
-//! grew the driver's memory by about 5 GiB in the first three minutes. Past a
-//! first few thousand, a pipeline is therefore not built at all. What is
+//! grew the driver's memory by about 5 GiB in the first three minutes. Past the
+//! first 512, a pipeline is therefore not built at all. What is
 //! needed to build it is kept, and its first bind builds it; preparation's
 //! replay fills the driver's cache ahead of that.
 
@@ -18,8 +18,11 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::{IUnknown, Interface, PCSTR};
 
-/// Graphics pipelines that stay resident before later ones are released.
-const RESIDENT: usize = 4096;
+/// Graphics pipelines built when the title creates them; later ones wait for
+/// their first bind. Building 4096 up front held ProjectScarlett at one frame a
+/// second for its first 34 seconds; with 512 that phase lasted 2 seconds, and
+/// the first binds that build the rest added no measurable frame time.
+const RESIDENT: usize = 512;
 
 /// `TUXBOX_RESIDENT_PIPELINES`: how many stay resident. `0` releases every one
 /// after the first; `all` keeps them all.
