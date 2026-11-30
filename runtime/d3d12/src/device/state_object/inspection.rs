@@ -25,6 +25,8 @@ fn blob(size: usize) -> Result<ID3DBlob> {
     type Create = unsafe extern "system" fn(usize, *mut Option<ID3DBlob>) -> HRESULT;
     static CREATE: OnceLock<Option<Create>> = OnceLock::new();
     let create = CREATE
+        // SAFETY: the library comes from System32 and exports `D3DCreateBlob` with the `Create` signature;
+        // the names are NUL-terminated literals.
         .get_or_init(|| unsafe {
             let module =
                 LoadLibraryExW(w!("d3dcompiler_47.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
@@ -36,6 +38,7 @@ fn blob(size: usize) -> Result<ID3DBlob> {
         })
         .ok_or(E_NOTIMPL)?;
     let mut result = None;
+    // SAFETY: `create` is `D3DCreateBlob`, and `result` a local the call fills.
     unsafe {
         create(size, &mut result).ok()?;
     }
@@ -97,6 +100,9 @@ fn symbol_blob(exports: &[Export]) -> Result<ID3DBlob> {
         return Err(E_INVALIDARG.into());
     }
     let result = blob(size)?;
+    // SAFETY: `result` holds `size` bytes: the 24-byte header, a 24-byte record per function and the names,
+    // all counted in `size`, so every write stays inside; the blob's buffer is aligned for the pointer and
+    // word writes.
     unsafe {
         let base = result.GetBufferPointer().cast::<u8>();
         base.write_bytes(0, 24);
@@ -122,6 +128,9 @@ fn export_blob(props: &ID3D12StateObjectProperties, entries: &[Export]) -> Resul
         return Err(E_INVALIDARG.into());
     }
     let output = blob(bytes)?;
+    // SAFETY: `output` holds `bytes` bytes: the 16-byte header, a 64-byte row per entry and the wide names,
+    // all counted in `bytes`, so every write stays inside; `props` is live and each name a NUL-terminated
+    // local.
     unsafe {
         let base = output.GetBufferPointer().cast::<u8>();
         base.write_bytes(0, bytes);
@@ -178,6 +187,10 @@ impl Inspection {
         })
     }
 
+    /// # Safety
+    ///
+    /// `names` must be null or hold `count` export selections, each with a NUL-terminated name and a null or
+    /// NUL-terminated rename.
     pub(super) unsafe fn import(
         &self,
         count: u32,
@@ -194,6 +207,8 @@ impl Inspection {
         if selected.is_null() || count > 65_536 {
             return Err(E_INVALIDARG.into());
         }
+        // SAFETY: `selected` is non-null and `count` at most 65,536 (checked above), and it holds `count`
+        // selections (`# Safety`).
         for selection in unsafe { core::slice::from_raw_parts(selected, count as usize) } {
             if selection.Name.is_null() {
                 return Err(E_INVALIDARG.into());
@@ -203,8 +218,11 @@ impl Inspection {
             } else {
                 selection.ExportToRename
             };
+            // SAFETY: `src` is the selection's non-null name or rename, a NUL-terminated wide string (`#
+            // Safety`).
             let src = unsafe { src.to_string() }.map_err(|_| E_INVALIDARG)?;
             if let Some(entry) = self.entries.iter().find(|e| e.name == src) {
+                // SAFETY: the selection's name is non-null (checked above) and NUL-terminated (`# Safety`).
                 let name = unsafe { selection.Name.to_string() }.map_err(|_| E_INVALIDARG)?;
                 out.push(Export {
                     name,
@@ -215,40 +233,83 @@ impl Inspection {
         Ok(())
     }
 }
+/// # Safety
+///
+/// `this` must point at the `state` field of a live state object proxy.
 unsafe fn object(this: *mut c_void) -> *mut Object {
+    // SAFETY: `this` points at the `state` field of a live state object proxy (`# Safety`), so stepping back
+    // by its offset gives the proxy.
     unsafe { this.byte_sub(offset_of!(Object, state)).cast() }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs), with `this` the properties interface inside the proxy.
 unsafe extern "system" fn prop_query(this: *mut c_void, iid: *const GUID, out: Out) -> HRESULT {
+    // SAFETY: `this` is the properties interface of a live proxy (the proxy contract), so `object` gives that
+    // proxy, as `query` requires.
     unsafe { query(object(this), iid, out) }
 }
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs), with `this` the properties interface inside the proxy.
 unsafe extern "system" fn add(this: *mut c_void) -> u32 {
+    // SAFETY: `this` is the properties interface of a live proxy (the proxy contract), so `object` gives that
+    // proxy.
     unsafe { proxy::add_ref(object(this)) }
 }
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs), with `this` the properties interface inside the proxy.
 unsafe extern "system" fn release(this: *mut c_void) -> u32 {
+    // SAFETY: `this` is the properties interface of a live proxy (the proxy contract), so `object` gives that
+    // proxy.
     unsafe { proxy::release(object(this)) }
 }
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn identifier(this: &Inspection, name: PCWSTR) -> *mut c_void {
+    // SAFETY: the native properties object is live, and `name` is the title's NUL-terminated export name (the
+    // proxy contract).
     unsafe { this.native.GetShaderIdentifier(name) }
 }
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn shader_stack(this: &Inspection, name: PCWSTR) -> u64 {
+    // SAFETY: the native properties object is live, and `name` is the title's NUL-terminated export name (the
+    // proxy contract).
     unsafe { this.native.GetShaderStackSize(name) }
 }
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn pipeline_stack(this: &Inspection) -> u64 {
+    // SAFETY: the native properties object is live; the call only reads a value.
     unsafe { this.native.GetPipelineStackSize() }
 }
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn set_stack(this: &Inspection, size: u64) {
+    // SAFETY: the native properties object is live, and the call takes a value.
     unsafe {
         this.native.SetPipelineStackSize(size);
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn info(this: &Inspection, selector: usize, out: *mut c_void) -> HRESULT {
     if out.is_null() {
         return E_POINTER;
     }
     if selector == 1 {
         let exports = &this.exports;
+        // SAFETY: `out` is non-null (checked above) and writable for the two-word result (the proxy
+        // contract); the caller takes the blob reference `into_raw` hands over.
         unsafe {
             out.cast::<[usize; 2]>()
                 .write_unaligned([exports.clone().into_raw() as usize, 0]);
@@ -259,16 +320,24 @@ unsafe extern "system" fn info(this: &Inspection, selector: usize, out: *mut c_v
     E_NOTIMPL
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn get_inspector(this: *mut Object, out: Out) -> HRESULT {
     if out.is_null() {
         return E_POINTER;
     }
+    // SAFETY: `this` is a live proxy and `out` non-null and writable (the proxy contract); the `inspector`
+    // field holds a vtable pointer, so its address is that interface, which lives as long as the proxy.
     unsafe {
         out.write(ptr::addr_of_mut!((*this).state.inspector).cast());
     }
     S_OK
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs), with `this` the inspector interface inside the proxy.
 unsafe extern "system" fn shader_info(
     this: *mut c_void,
     kind: u32,
@@ -278,17 +347,22 @@ unsafe extern "system" fn shader_info(
     if out.is_null() {
         return E_POINTER;
     }
+    // SAFETY: `out` is non-null (checked above) and writable (the proxy contract).
     unsafe {
         out.write(ptr::null_mut());
     }
     if kind != 1 || index != 0 {
         return E_NOTIMPL;
     }
+    // SAFETY: `this` is the inspector interface inside a live proxy's `Inspection` (the proxy contract), so
+    // stepping back by its offset gives that `Inspection`.
     let state = unsafe {
         &*this
             .byte_sub(offset_of!(Inspection, inspector))
             .cast::<Inspection>()
     };
+    // SAFETY: `out` is non-null (checked above) and writable (the proxy contract); the caller takes the blob
+    // reference.
     unsafe {
         out.write(state.symbols.clone().into_raw());
     }
@@ -305,10 +379,18 @@ static PROPERTIES: Slots<8> = [
     crate::slot!(set_stack),
     crate::slot!(info),
 ];
+/// # Safety
+///
+/// `this` must point at the `inspector` field of a live state object proxy's `Inspection`.
 unsafe fn inspector_owner(this: *mut c_void) -> *mut Object {
+    // SAFETY: `this` is the inspector interface inside a live proxy's `Inspection` (`# Safety`), so stepping
+    // back gives the `state` field `object` expects.
     unsafe { object(this.byte_sub(offset_of!(Inspection, inspector))) }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs), with `this` the inspector interface inside the proxy.
 unsafe extern "system" fn inspector_query(
     this: *mut c_void,
     iid: *const GUID,
@@ -317,25 +399,37 @@ unsafe extern "system" fn inspector_query(
     if out.is_null() {
         return E_POINTER;
     }
+    // SAFETY: `out` is non-null (checked above) and writable (the proxy contract).
     unsafe {
         out.write(ptr::null_mut());
     }
     if iid.is_null() {
         return E_POINTER;
     }
+    // SAFETY: `iid` is non-null (checked above) and points to a GUID (the proxy contract).
     if ![IUnknown::IID, ID3D12PipelineState::IID].contains(&unsafe { iid.read_unaligned() }) {
         return windows::Win32::Foundation::E_NOINTERFACE;
     }
+    // SAFETY: `this` is the inspector interface of a live proxy, and `out` non-null and writable (the proxy
+    // contract).
     unsafe {
         proxy::add_ref(inspector_owner(this));
         out.write(this);
     }
     S_OK
 }
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs), with `this` the inspector interface inside the proxy.
 unsafe extern "system" fn inspector_add(this: *mut c_void) -> u32 {
+    // SAFETY: `this` is the inspector interface of a live proxy (the proxy contract).
     unsafe { proxy::add_ref(inspector_owner(this)) }
 }
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs), with `this` the inspector interface inside the proxy.
 unsafe extern "system" fn inspector_release(this: *mut c_void) -> u32 {
+    // SAFETY: `this` is the inspector interface of a live proxy (the proxy contract).
     unsafe { proxy::release(inspector_owner(this)) }
 }
 

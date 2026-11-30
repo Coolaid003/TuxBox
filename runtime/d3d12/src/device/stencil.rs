@@ -23,6 +23,7 @@ pub(super) fn supported_view(
     res: &ID3D12Resource,
     view: Option<&D3D12_DEPTH_STENCIL_VIEW_DESC>,
 ) -> bool {
+    // SAFETY: `res` is a live resource; `GetDesc` only reads it.
     let d = unsafe { res.GetDesc() };
     let fmt = view.map_or(d.Format, |v| v.Format);
     matches!(
@@ -65,6 +66,7 @@ pub(crate) fn cpu_heap(
     kind: D3D12_DESCRIPTOR_HEAP_TYPE,
     count: u32,
 ) -> Result<ID3D12DescriptorHeap> {
+    // SAFETY: `device` is live, and the description is a local.
     unsafe {
         device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
             Type: kind,
@@ -77,13 +79,16 @@ pub(crate) fn cpu_heap(
 
 impl Mirror {
     pub(crate) fn rtv(&self) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+        // SAFETY: the mirror's heap is live; the call only reads its start.
         unsafe { self.heap.GetCPUDescriptorHandleForHeapStart() }
     }
 
     fn new(device: &ID3D12Device, depth: &ID3D12Resource) -> Result<Self> {
+        // SAFETY: `depth` is a live resource; `GetDesc` only reads it.
         let desc = unsafe { depth.GetDesc() };
         let mut layout = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
         let (mut size, mut rows, mut row_bytes) = (0, 0, 0);
+        // SAFETY: the description and the outputs are locals that outlive the call.
         unsafe {
             device.GetCopyableFootprints(
                 &desc,
@@ -115,6 +120,8 @@ impl Mirror {
         };
         let allocate = |desc: &D3D12_RESOURCE_DESC, state| {
             let mut out = None;
+            // SAFETY: `device` is live, the descriptions are locals, and `out` a local `Option` the call
+            // fills.
             unsafe {
                 device.CreateCommittedResource(
                     &heap,
@@ -155,6 +162,7 @@ impl Mirror {
             D3D12_RESOURCE_STATE_COPY_DEST,
         )?;
         let heap = cpu_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1)?;
+        // SAFETY: `device`, `color` and the new heap are live, and the handle is that heap's first slot.
         unsafe {
             device.CreateRenderTargetView(&color, None, heap.GetCPUDescriptorHandleForHeapStart());
         }
@@ -168,10 +176,15 @@ impl Mirror {
 }
 
 /// The parent is the guest device retained by the command list.
+///
+/// # Safety
+///
+/// `parent` must be the live guest device retained by the command list.
 pub(crate) unsafe fn binding<'a>(
     parent: *mut core::ffi::c_void,
     dsv: usize,
 ) -> Option<(&'a ID3D12Device, Arc<Surface>)> {
+    // SAFETY: `parent` is the list's live guest device (`# Safety`), a `Device` proxy.
     let device = unsafe { &*parent.cast::<Device>() };
     if !needs_emulation(device) {
         return None;
@@ -182,6 +195,7 @@ pub(crate) unsafe fn binding<'a>(
 pub(super) fn needs_emulation(device: &Device) -> bool {
     *device.state.emulate_stencil.get_or_init(|| {
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
+        // SAFETY: `options` is a local of the size passed.
         unsafe {
             device.native.CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS,

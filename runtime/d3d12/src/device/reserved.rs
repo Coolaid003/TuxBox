@@ -55,6 +55,9 @@ fn reserved_desc(desc: &D3D12_RESOURCE_DESC) -> Result<(), HRESULT> {
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn create(
     device: &Device,
     desc: *const D3D12_RESOURCE_DESC,
@@ -63,10 +66,12 @@ pub(super) unsafe extern "system" fn create(
     iid: *const GUID,
     out: Out,
 ) -> HRESULT {
+    // SAFETY: `iid` and `out` are null or valid (the proxy contract), as `check_output` requires.
     let status = unsafe { check_output::<ID3D12Resource>(iid, out) };
     if status.is_err() {
         return status;
     }
+    // SAFETY: `desc` is null or the title's resource description (the proxy contract).
     let Some(desc) = (unsafe { desc.as_ref() }) else {
         return E_INVALIDARG;
     };
@@ -89,6 +94,8 @@ pub(super) unsafe extern "system" fn create(
         if !super::allocation::valid_initial_texture_state(host_initial, host_desc.Flags) {
             return E_INVALIDARG;
         }
+        // SAFETY: the descriptions are locals or the title's for the call, and `native` a local `Option` the
+        // call fills.
         if let Err(error) = unsafe {
             api.CreateReservedResource2::<_, ID3D12Resource>(
                 &host_desc,
@@ -107,6 +114,8 @@ pub(super) unsafe extern "system" fn create(
         {
             return hr;
         }
+    // SAFETY: the descriptions are locals or the title's for the call, and `native` a local `Option` the call
+    // fills.
     } else if let Err(error) = unsafe {
         device.native.CreateReservedResource::<ID3D12Resource>(
             &host_desc,
@@ -123,10 +132,14 @@ pub(super) unsafe extern "system" fn create(
     };
     // The guest description is what views and copies report. The host image
     // is the reserved resource, so it has no heap of its own.
+    // SAFETY: `out` was checked above (the proxy contract), as `depth::wrap` requires.
     unsafe { depth::wrap::<false>(device, &properties, desc, None, initial, native, out) }
 }
 
-fn pageables(
+/// # Safety
+///
+/// `objects` must be null or hold `count` COM pointers, each null or live.
+unsafe fn pageables(
     device: &Device,
     count: u32,
     objects: *const *mut c_void,
@@ -143,6 +156,8 @@ fn pageables(
     for i in 0..count as usize {
         // SAFETY: the guest supplies count borrowed COM pointers.
         let object = unsafe { objects.add(i).read() };
+        // SAFETY: `object` is null or a live guest COM object (`# Safety`), and `owner` this device, as
+        // `heap::pageable` requires.
         let Some(pageable) = (unsafe { heap::pageable(object, owner) }) else {
             return Err(E_INVALIDARG);
         };
@@ -151,6 +166,9 @@ fn pageables(
     Ok(native)
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn make_resident(
     device: &Device,
     count: u32,
@@ -159,12 +177,17 @@ pub(super) unsafe extern "system" fn make_resident(
     if count == 0 {
         return HRESULT(0);
     }
-    match pageables(device, count, objects) {
+    // SAFETY: `objects` is null or holds `count` COM pointers (the proxy contract), as `pageables` requires.
+    match unsafe { pageables(device, count, objects) } {
+        // SAFETY: the native device is live, and `native` holds live pageables.
         Ok(native) => unsafe { device.native.MakeResident(&native).map_or_else(|e| e.code(), |()| HRESULT(0)) },
         Err(error) => error,
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn evict(
     device: &Device,
     count: u32,
@@ -173,7 +196,9 @@ pub(super) unsafe extern "system" fn evict(
     if count == 0 {
         return HRESULT(0);
     }
-    match pageables(device, count, objects) {
+    // SAFETY: `objects` is null or holds `count` COM pointers (the proxy contract), as `pageables` requires.
+    match unsafe { pageables(device, count, objects) } {
+        // SAFETY: the native device is live, and `native` holds live pageables.
         Ok(native) => unsafe { device.native.Evict(&native).map_or_else(|e| e.code(), |()| HRESULT(0)) },
         Err(error) => error,
     }
@@ -182,6 +207,7 @@ pub(super) unsafe extern "system" fn evict(
 fn is_reserved(resource: &ID3D12Resource) -> Result<bool, HRESULT> {
     let mut properties = D3D12_HEAP_PROPERTIES::default();
     // A reserved resource has no heap. GetHeapProperties reports that as E_INVALIDARG.
+    // SAFETY: `resource` is live, and `properties` a local the call fills.
     match unsafe { resource.GetHeapProperties(Some(core::ptr::from_mut(&mut properties)), None) } {
         Err(error) if error.code() == E_INVALIDARG => Ok(true),
         Ok(()) => Ok(false),
@@ -189,6 +215,9 @@ fn is_reserved(resource: &ID3D12Resource) -> Result<bool, HRESULT> {
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn tiling(
     device: &Device,
     resource: *mut c_void,
@@ -200,6 +229,7 @@ pub(super) unsafe extern "system" fn tiling(
     tilings: *mut D3D12_SUBRESOURCE_TILING,
 ) {
     let owner = identity(device).as_raw();
+    // SAFETY: `resource` is null or a live guest COM object (the proxy contract), and `owner` this device.
     let Some(resource) = (unsafe { super::resource(resource, owner) }) else {
         static FIRST: std::sync::Once = std::sync::Once::new();
         crate::diagnostics::log_once(&FIRST, || "GetResourceTiling resource".to_string());
@@ -218,6 +248,7 @@ pub(super) unsafe extern "system" fn tiling(
             return;
         }
     }
+    // SAFETY: `count` is null or the title's in-out count (the proxy contract).
     if let Some(asked) = unsafe { count.as_ref() }
         && *asked > 0
         && tilings.is_null()
@@ -226,6 +257,8 @@ pub(super) unsafe extern "system" fn tiling(
         crate::diagnostics::log_once(&FIRST, || "GetResourceTiling missing tiling output".to_string());
         return;
     }
+    // SAFETY: the native device and resource are live, and every output is null or the title's, sized as
+    // `GetResourceTiling` documents (the proxy contract).
     unsafe {
         device.native.GetResourceTiling(
             resource,
