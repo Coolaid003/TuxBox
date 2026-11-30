@@ -1,11 +1,13 @@
-//! Graphics pipelines released after they compile and rebuilt when first bound.
+//! Graphics pipelines built when first bound.
 //!
 //! A title can create far more pipelines while loading than it ever draws with.
-//! ProjectScarlett creates over 80,000, and the NVIDIA driver keeps about
-//! 150 KB of host memory for each one that stays alive. Past a first few
-//! thousand, a pipeline is compiled as before, so the driver's cache holds it,
-//! then released. What is needed to create it again is kept, and the first
-//! bind does so from that cache.
+//! ProjectScarlett creates over 80,000 and draws with a few thousand. The
+//! NVIDIA driver keeps host memory for every pipeline it is asked to build,
+//! even after the pipeline is released: building each one and releasing it
+//! grew the driver's memory by about 5 GiB in the first three minutes. Past a
+//! first few thousand, a pipeline is therefore not built at all. What is
+//! needed to build it is kept, and its first bind builds it; preparation's
+//! replay fills the driver's cache ahead of that.
 
 use super::{Device, compute::PipelineData, late_pipeline::Resolved, stream};
 use core::{ffi::c_void, ptr};
@@ -23,6 +25,37 @@ const RESIDENT: usize = 4096;
 /// after the first; `all` keeps them all.
 static LIMIT: LazyLock<usize> =
     LazyLock::new(|| parse_limit(std::env::var("TUXBOX_RESIDENT_PIPELINES").ok().as_deref()));
+
+/// `TUXBOX_LAZY_PIPELINES`: `0` builds every pipeline when the title creates
+/// it and releases those past the limit, as before.
+static LAZY: LazyLock<bool> = LazyLock::new(|| parse_lazy(std::env::var("TUXBOX_LAZY_PIPELINES").ok().as_deref()));
+
+fn parse_lazy(value: Option<&str>) -> bool {
+    value.map(str::trim) != Some("0")
+}
+
+/// What becomes of a graphics pipeline the title creates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Plan {
+    /// Built now and kept.
+    Keep,
+    /// Built now, so the driver caches it, then released until first use.
+    Release,
+    /// Not built until first use.
+    Defer,
+}
+
+/// The plan for the `created`-th pipeline. A deferred pipeline's proxy holds an
+/// earlier pipeline's host object, so nothing is deferred before one exists.
+pub(super) fn plan(created: usize, limit: usize, lazy: bool, placeholder: bool) -> Plan {
+    if created < limit {
+        Plan::Keep
+    } else if lazy && placeholder {
+        Plan::Defer
+    } else {
+        Plan::Release
+    }
+}
 
 fn parse_limit(value: Option<&str>) -> usize {
     match value.map(str::trim) {
@@ -205,6 +238,9 @@ pub(crate) struct Lazy {
     /// The device that owns the pipeline's proxy, which keeps it alive.
     device: *const Device,
     built: OnceLock<Option<Built>>,
+    /// What a bind uses when the pipeline cannot be built: its draws are left
+    /// out, as for a stand-in, rather than drawn with the placeholder.
+    pub(super) unbuildable: PipelineData,
 }
 
 // SAFETY: the stream and everything it points at are owned and never written
@@ -216,8 +252,14 @@ unsafe impl Send for Lazy {}
 unsafe impl Sync for Lazy {}
 
 impl Lazy {
+    pub(super) fn new(recipe: Recipe, device: *const Device) -> Self {
+        let mut unbuildable = PipelineData::default();
+        unbuildable.skip_draws = true;
+        Self { recipe, device, built: OnceLock::new(), unbuildable }
+    }
+
     /// The pipeline and its bindings, created now if this is its first bind.
-    /// `released` is what the proxy holds, returned only if creation fails.
+    /// If it cannot be created, the proxy's host object with no draws.
     pub(super) fn resolve<'a>(&'a self, released: Resolved<'a>) -> Resolved<'a> {
         let built = self.built.get_or_init(|| {
             // SAFETY: see the Send and Sync implementations.
@@ -238,7 +280,7 @@ impl Lazy {
                 }
                 Err(error) => {
                     crate::diagnostics::log(&format!(
-                        "a released graphics pipeline could not be rebuilt: {:#010x}",
+                        "a released graphics pipeline could not be rebuilt: {:#010x}; its draws are left out",
                         error.code().0
                     ));
                     None
@@ -247,7 +289,7 @@ impl Lazy {
         });
         match built {
             Some((native, data)) => (native, data),
-            None => released,
+            None => (released.0, &self.unbuildable),
         }
     }
 }
@@ -263,7 +305,7 @@ pub(super) unsafe fn release(
     data: PipelineData,
 ) -> (ID3D12PipelineState, PipelineData) {
     let deferred = &device.state.deferred;
-    if deferred.created.fetch_add(1, Ordering::Relaxed) < *LIMIT {
+    if plan(deferred.created.fetch_add(1, Ordering::Relaxed), *LIMIT, false, false) == Plan::Keep {
         return (native, data);
     }
     // SAFETY: `desc` and what it points at are readable, with a null or live root (`# Safety`), as `capture`
@@ -277,10 +319,37 @@ pub(super) unsafe fn release(
     });
     let placeholder = deferred.placeholder.get_or_init(|| native.clone()).clone();
     drop(native);
-    let lazy = Lazy { recipe, device: ptr::from_ref(device), built: OnceLock::new() };
     let mut released = PipelineData::default();
-    released.lazy = Some(Box::new(lazy));
+    released.lazy = Some(Box::new(Lazy::new(recipe, ptr::from_ref(device))));
     (placeholder, released)
+}
+
+/// A pipeline past the resident limit, not built until its first bind: the
+/// proxy's host object and its recipe. `None` builds it now, as `release`
+/// then decides.
+///
+/// # Safety
+/// As `Recipe::capture`, for the title's stream.
+pub(super) unsafe fn defer(
+    device: &Device,
+    desc: &D3D12_PIPELINE_STATE_STREAM_DESC,
+) -> Option<(ID3D12PipelineState, PipelineData)> {
+    let deferred = &device.state.deferred;
+    let created = deferred.created.load(Ordering::Relaxed);
+    if plan(created, *LIMIT, *LAZY, deferred.placeholder.get().is_some()) != Plan::Defer {
+        return None;
+    }
+    let placeholder = deferred.placeholder.get()?.clone();
+    // SAFETY: `desc` and what it points at are readable, with a null or live root (`# Safety`).
+    let recipe = unsafe { Recipe::capture(desc, |bytes| deferred.share(bytes)) }?;
+    deferred.created.fetch_add(1, Ordering::Relaxed);
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    crate::diagnostics::log_once(&FIRST, || {
+        format!("graphics pipelines past the first {} are built at their first use", *LIMIT)
+    });
+    let mut data = PipelineData::default();
+    data.lazy = Some(Box::new(Lazy::new(recipe, ptr::from_ref(device))));
+    Some((placeholder, data))
 }
 
 #[cfg(test)]

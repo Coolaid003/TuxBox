@@ -60,7 +60,8 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_LARGE_COMPILE_BYTES` | `524288` | Translated compute DXIL size from which a compile is large: it takes one of those slots and gets the pipeline deadline. Tests lower it |
 | `TUXBOX_TRACE_PIPELINE_REQUESTS` | `0` | With diagnostic logging enabled, also log start and completion of short slot-62 compute pipeline attempts, including the selected shader cache request key and byte size |
 | `TUXBOX_PIPELINE_DEADLINE` | `20` | Seconds, whole or fractional, before a large compile gets an empty stand-in, which the finished compile later replaces; `0` waits |
-| `TUXBOX_RESIDENT_PIPELINES` | `4096` | Graphics pipeline streams kept resident. Later ones are compiled, so the driver caches them, then released and rebuilt at their first bind, which saves host memory. `all` keeps every one |
+| `TUXBOX_RESIDENT_PIPELINES` | `4096` | Graphics pipeline streams built when the title creates them. Later ones are built at their first bind, because the driver keeps host memory for every pipeline it builds, even after it is released. `all` builds every one at once |
+| `TUXBOX_LAZY_PIPELINES` | on | `0` builds the pipelines past `TUXBOX_RESIDENT_PIPELINES` when the title creates them, so the driver caches them, and releases them until first use, as before |
 | `TUXBOX_STREAM_PSO_CACHE_LIMIT` | `65536` | Maximum graphics and mesh pipeline streams kept in the in-process deduplication cache (up to `65536`; `0` turns deduplication off) |
 | `TUXBOX_LAZY_TEXTURES` | on | Placed textures get graphics memory when GPU work first uses them; `0` gives each its memory when it is created |
 | `TUXBOX_VRAM_RESERVE_MIB` | `1536` | Video memory that sampled placed textures leave free; past it a texture gets system memory at first use. `off` keeps every texture on the card. Needs `TUXBOX_LAZY_TEXTURES` |

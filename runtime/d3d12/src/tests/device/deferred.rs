@@ -91,3 +91,35 @@ fn the_resident_limit_reads_a_count_or_all() {
     assert_eq!(parse_limit(Some("all")), usize::MAX);
     assert_eq!(parse_limit(Some("many")), RESIDENT);
 }
+
+#[test]
+fn a_pipeline_past_the_resident_limit_is_not_built_until_its_first_bind() {
+    // The driver keeps host memory for every pipeline it builds, even after the
+    // pipeline is released: ProjectScarlett asks for over 80,000 while loading
+    // and draws with a few thousand, and building each grew the driver's memory
+    // by about 5 GiB in three minutes.
+    assert_eq!(plan(10, 4096, true, false), Plan::Keep);
+    assert_eq!(plan(4096, 4096, true, true), Plan::Defer);
+    // No host object yet for the proxy to hold, or lazy creation turned off.
+    assert_eq!(plan(4096, 4096, true, false), Plan::Release);
+    assert_eq!(plan(4096, 4096, false, true), Plan::Release);
+    assert_eq!(plan(usize::MAX - 1, usize::MAX, true, true), Plan::Keep);
+}
+
+#[test]
+fn a_pipeline_that_cannot_be_built_at_its_first_bind_draws_nothing() {
+    // Drawing with the placeholder would draw with another pipeline altogether.
+    let code = [3u8; 32];
+    let guest = stream(&code, &[]);
+    let recipe = unsafe { Recipe::capture(&desc(&guest), |bytes| bytes.into()) }.unwrap();
+    let lazy = Lazy::new(recipe, core::ptr::null());
+    assert!(lazy.unbuildable.skip_draws);
+    assert!(lazy.unbuildable.lazy.is_none());
+}
+
+#[test]
+fn lazy_creation_is_on_unless_turned_off() {
+    assert!(parse_lazy(None));
+    assert!(parse_lazy(Some("1")));
+    assert!(!parse_lazy(Some("0")));
+}

@@ -1133,6 +1133,12 @@ unsafe fn create_pipeline_inner(
     let Some(desc) = (unsafe { desc.as_ref() }) else {
         return E_POINTER;
     };
+    // SAFETY: `desc` is the title's stream description, readable for this call (`# Safety`), as `defer`
+    // requires.
+    if let Some((native, state)) = unsafe { super::deferred::defer(device, desc) } {
+        // SAFETY: `out` is the title's output, checked by `check_output` above.
+        return unsafe { wrap_pageable(Ok(native), &compute::PIPELINE, device, state, out) };
+    }
     let mut state = compute::PipelineData::default();
     // SAFETY: `desc` is the title's stream description, whose stream and inputs stay readable for this call
     // (`# Safety`), as `create` requires.
