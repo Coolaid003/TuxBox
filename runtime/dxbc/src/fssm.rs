@@ -118,7 +118,7 @@ pub fn executable_extent(program: &[u8]) -> Result<usize, String> {
                 // A PC-relative jump continues at its island or back from it;
                 // any other setpc or return is indirect.
                 (Enc::Sop1, 32 | 34) => {
-                    recent.push(ins.clone());
+                    recent.push(ins);
                     let n = recent.len();
                     let target = [4, 3].into_iter().filter(|&k| k <= n).find_map(|k| {
                         let seq = &recent[n - k..];
