@@ -1,6 +1,6 @@
 [workspace]
 members = [
-    "runtime/acphal", "runtime/bvh", "runtime/d3d12", "runtime/dxbc", "runtime/dxc", "runtime/gameinput",
+    "runtime/acphal", "runtime/bvh", "runtime/bvh-layout", "runtime/d3d12", "runtime/dxbc", "runtime/dxc", "runtime/gameinput",
     "runtime/xapu", "runtime/xg", "runtime/xcrdapi", "runtime/xcrdapi/codec", "runtime/xg-layout", "runtime/xgameruntime", "runtime/xmem", "runtime/xmem/http", "tools/pipeline-prep",
     "tools/shader-compiler", "tools/xg-layout-oracle",
 ]
@@ -8,7 +8,7 @@ members = [
 # bare `cargo build` keeps building only the providers: `-p tuxbox-xshader` names
 # it explicitly, with the host target, which is what `build.py all` does.
 default-members = [
-    "runtime/acphal", "runtime/bvh", "runtime/d3d12", "runtime/dxbc", "runtime/dxc", "runtime/gameinput",
+    "runtime/acphal", "runtime/bvh", "runtime/bvh-layout", "runtime/d3d12", "runtime/dxbc", "runtime/dxc", "runtime/gameinput",
     "runtime/xapu", "runtime/xg", "runtime/xcrdapi", "runtime/xcrdapi/codec", "runtime/xg-layout",
     "runtime/xgameruntime", "runtime/xmem", "runtime/xmem/http", "tools/pipeline-prep",
 ]

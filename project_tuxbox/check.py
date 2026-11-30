@@ -119,6 +119,7 @@ def code_steps(python, target):
         ("DXBC tests", [*cargo, "-p", "tuxbox-dxbc", "--features", "native-bindings"]),
         ("XG layout tests", [*cargo, "-p", "tuxbox-xg-layout"]),
         ("XG entry point tests", [*cargo, "-p", "tuxbox-xg"]),
+        ("BVH layout tests", [*cargo, "-p", "tuxbox-bvh-layout"]),
         ("Storage codec tests", [*cargo, "-p", "tuxbox-xcrdapi-codec"]),
         ("ACP HAL tests", [*cargo, "-p", "tuxbox-acphal"]),
         # Most providers only build for Windows; typecheck every crate and its tests.
