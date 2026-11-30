@@ -83,25 +83,37 @@ impl Recipe {
         }
         let mut copy = vec![0usize; size / size_of::<usize>()].into_boxed_slice();
         let output = copy.as_mut_ptr().cast::<u8>();
+        // SAFETY: `input` is non-null and readable for `size` bytes (`# Safety`), and `copy` holds `size`
+        // bytes.
         unsafe { ptr::copy_nonoverlapping(input, output, size) };
         let mut root = None;
         let mut shared = Vec::new();
         let mut layout: Box<[D3D12_INPUT_ELEMENT_DESC]> = Box::default();
         let mut at = 0;
         while at < size {
+            // SAFETY: `at < size`, so the record starts inside `copy`.
             let record = unsafe { output.add(at) };
+            // SAFETY: records start at word boundaries of the word buffer `copy`, so the tag read is aligned
+            // and inside it.
             let tag = unsafe { record.cast::<i32>().read() };
             let (offset, bytes) = stream::layout(tag)?;
             if bytes > size - at {
                 return None;
             }
+            // SAFETY: `offset < bytes <= size - at` (`stream::layout`, checked above), so the payload is
+            // inside `copy`.
             let payload = unsafe { record.add(offset) };
             match tag {
                 0 => {
+                    // SAFETY: a root signature subobject holds one pointer at its pointer-aligned payload,
+                    // inside `copy`.
                     let handle = unsafe { payload.cast::<*mut c_void>().read() };
+                    // SAFETY: the root signature handle is null or a live COM object (`# Safety`).
                     root = unsafe { IUnknown::from_raw_borrowed(&handle) }.cloned();
                 }
                 tag if stream::is_shader(tag) => {
+                    // SAFETY: a shader subobject's payload is a pointer-aligned `D3D12_SHADER_BYTECODE`
+                    // inside `copy`, which nothing else borrows.
                     let shader = unsafe { &mut *payload.cast::<D3D12_SHADER_BYTECODE>() };
                     if shader.BytecodeLength != 0 {
                         // The compute stage compiles on its own deadline.
@@ -111,6 +123,8 @@ impl Recipe {
                         {
                             return None;
                         }
+                        // SAFETY: the bytecode is non-null and at most 64 MiB (checked above), and readable
+                        // (`# Safety`).
                         let code = share(unsafe {
                             core::slice::from_raw_parts(shader.pShaderBytecode.cast(), shader.BytecodeLength)
                         });
@@ -119,18 +133,24 @@ impl Recipe {
                     }
                 }
                 tag if tag == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_STREAM_OUTPUT.0 => {
+                    // SAFETY: a stream-output subobject's payload is that description, inside `copy`.
                     if unsafe { (*payload.cast::<D3D12_STREAM_OUTPUT_DESC>()).NumEntries } != 0 {
                         return None;
                     }
+                    // SAFETY: a stream-output subobject's payload is that description, inside `copy`.
                     unsafe { payload.cast::<D3D12_STREAM_OUTPUT_DESC>().write(Default::default()) };
                 }
                 tag if tag == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VIEW_INSTANCING.0 => {
+                    // SAFETY: a view-instancing subobject's payload is that description, inside `copy`.
                     if unsafe { (*payload.cast::<D3D12_VIEW_INSTANCING_DESC>()).ViewInstanceCount } != 0 {
                         return None;
                     }
+                    // SAFETY: a view-instancing subobject's payload is that description, inside `copy`.
                     unsafe { payload.cast::<D3D12_VIEW_INSTANCING_DESC>().write(Default::default()) };
                 }
                 tag if tag == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT.0 => {
+                    // SAFETY: an input-layout subobject's payload is that description, inside `copy`, which
+                    // nothing else borrows.
                     let guest = unsafe { &mut *payload.cast::<D3D12_INPUT_LAYOUT_DESC>() };
                     let count = guest.NumElements as usize;
                     if count != 0 {
@@ -138,11 +158,15 @@ impl Recipe {
                             return None;
                         }
                         let mut elements: Box<[D3D12_INPUT_ELEMENT_DESC]> =
+                            // SAFETY: the elements are non-null, at most 64 (checked above) and readable (`#
+                            // Safety`).
                             unsafe { core::slice::from_raw_parts(guest.pInputElementDescs, count) }.into();
                         for element in &mut elements {
                             if element.SemanticName.is_null() {
                                 return None;
                             }
+                            // SAFETY: each semantic name is non-null (checked above) and a readable
+                            // NUL-terminated string (`# Safety`).
                             let name = unsafe { CStr::from_ptr(element.SemanticName.0.cast()) };
                             let name = share(name.to_bytes_with_nul());
                             element.SemanticName = PCSTR(name.as_ptr());
@@ -153,6 +177,7 @@ impl Recipe {
                     }
                 }
                 // The console's cached blob is only a hint, and is not used.
+                // SAFETY: a cached-PSO subobject's payload is that description, inside `copy`.
                 tag if tag == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO.0 => unsafe {
                     payload.cast::<D3D12_CACHED_PIPELINE_STATE>().write(Default::default())
                 },
@@ -186,6 +211,8 @@ pub(crate) struct Lazy {
 // after capture (creation works on its own copy), the root is a free-threaded
 // COM object, and the device is free-threaded and outlives the pipeline.
 unsafe impl Send for Lazy {}
+// SAFETY: as for `Send` above: the stream is owned and never written after capture, and the root and device
+// are free-threaded.
 unsafe impl Sync for Lazy {}
 
 impl Lazy {
@@ -236,6 +263,8 @@ pub(super) unsafe fn release(
     if deferred.created.fetch_add(1, Ordering::Relaxed) < *LIMIT {
         return (native, data);
     }
+    // SAFETY: `desc` and what it points at are readable, with a null or live root (`# Safety`), as `capture`
+    // requires.
     let Some(recipe) = (unsafe { Recipe::capture(desc, |bytes| deferred.share(bytes)) }) else {
         return (native, data);
     };

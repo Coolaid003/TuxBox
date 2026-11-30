@@ -56,6 +56,7 @@ pub(crate) fn supports_typed_uav(device: &ID3D12Device, format: DXGI_FORMAT) -> 
         Format: format,
         ..Default::default()
     };
+    // SAFETY: `support` is a local of the size passed, as the feature query requires.
     unsafe {
         device.CheckFeatureSupport(
             D3D12_FEATURE_FORMAT_SUPPORT,
@@ -184,12 +185,17 @@ impl InitTransition {
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
             ..Default::default()
         };
+        // SAFETY: `device` is live, and the description is a local.
         let queue: ID3D12CommandQueue = unsafe { device.CreateCommandQueue(&queue_desc)? };
         let allocator: ID3D12CommandAllocator =
+            // SAFETY: `device` is live, and the call takes a value.
             unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)? };
         let list: ID3D12GraphicsCommandList =
+            // SAFETY: `device` and `allocator` are live.
             unsafe { device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)? };
+        // SAFETY: `list` is the live list created just above.
         unsafe { list.Close()? };
+        // SAFETY: `device` is live, and the call takes values only.
         let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
         Ok(Self { queue, allocator, list, fence, value: 0 })
     }
@@ -197,6 +203,8 @@ impl InitTransition {
     fn wait_for_queue(&mut self) -> windows::core::Result<()> {
         use windows::Win32::Foundation::CloseHandle;
         use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+        // SAFETY: the queue and fence are this object's own and live; the event is created here, waited on
+        // while the fence holds it, and closed once.
         unsafe {
             self.value += 1;
             self.queue.Signal(&self.fence, self.value)?;
@@ -218,6 +226,8 @@ impl InitTransition {
         resource: &ID3D12Resource,
         target: D3D12_RESOURCE_STATES,
     ) -> windows::core::Result<()> {
+        // SAFETY: every submission from this object waits for the queue before returning, so the allocator
+        // and list are idle.
         unsafe {
             self.allocator.Reset()?;
             self.list.Reset(&self.allocator, None)?;
@@ -234,6 +244,9 @@ impl InitTransition {
                 }),
             },
         };
+        // SAFETY: the barrier borrows `resource`'s pointer without a reference (the field is `ManuallyDrop`),
+        // and `resource` outlives the recording and the wait below; the list was reset above and is closed
+        // before it runs.
         unsafe {
             core::ptr::from_mut(&mut (*barrier.Anonymous.Transition).pResource)
                 .cast::<*mut core::ffi::c_void>()
@@ -264,6 +277,8 @@ impl InitTransition {
                 ..Default::default()
             };
             let range_start = 0u32;
+            // SAFETY: `resource` and `heap` are live, and each array is a one-entry local or the run's own
+            // count.
             unsafe {
                 self.queue.UpdateTileMappings(
                     resource,
@@ -338,6 +353,7 @@ pub(super) fn packed_requirements(
     let count = formats.len() as u32;
     let entries = formats.as_ptr();
     let api: ID3D12Device12 = device.cast().ok()?;
+    // SAFETY: the description, count and format array are locals that outlive the call.
     Some(unsafe { api.GetResourceAllocationInfo3(visible, 1, &native, Some(&count), Some(&entries), None) })
 }
 
@@ -353,6 +369,7 @@ pub(super) fn allocation_info_for(
     {
         return info;
     }
+    // SAFETY: `device` is live, and the call reads the one description.
     unsafe { device.GetResourceAllocationInfo(visible, core::slice::from_ref(desc)) }
 }
 
@@ -388,6 +405,9 @@ fn small_texture(
 
 // Like GetResourceAllocationInfo, this Xbox vtable entry places the struct
 // return pointer before the device. GTA queries default, upload and readback.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs), with the struct return pointer `out` first.
 pub(super) unsafe extern "system" fn custom_heap_properties(
     out: *mut D3D12_HEAP_PROPERTIES,
     device: &Device,
@@ -395,11 +415,15 @@ pub(super) unsafe extern "system" fn custom_heap_properties(
     heap_type: D3D12_HEAP_TYPE,
 ) -> *mut D3D12_HEAP_PROPERTIES {
     if !out.is_null() {
+        // SAFETY: `out` is non-null (checked above) and writable (the proxy contract).
         unsafe { out.write(device.native.GetCustomHeapProperties(node_mask, heap_type)) };
     }
     out
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs), with the struct return pointer `out` first.
 pub(super) unsafe extern "system" fn info(
     out: *mut D3D12_RESOURCE_ALLOCATION_INFO,
     device: &Device,
@@ -407,10 +431,14 @@ pub(super) unsafe extern "system" fn info(
     count: u32,
     descs: *const D3D12_RESOURCE_DESC,
 ) -> *mut D3D12_RESOURCE_ALLOCATION_INFO {
+    // SAFETY: the arguments are this slot's own (the proxy contract), as `info_impl` requires.
     let result = unsafe { info_impl(out, device, visible, count, descs) };
     if trace::enabled() && !result.is_null() && !descs.is_null() && count != 0 && visible <= 1 {
+        // SAFETY: `result` is non-null (checked above) and is `out`, which `info_impl` filled.
         let answer = unsafe { &*result };
         if trace::matches(answer.SizeInBytes) {
+            // SAFETY: `descs` is non-null with a non-zero `count` (checked above) and holds `count`
+            // descriptions (the proxy contract).
             let items = unsafe { slice::from_raw_parts(descs, count as usize) };
             trace::report("info", items, answer);
         }
@@ -418,6 +446,9 @@ pub(super) unsafe extern "system" fn info(
     result
 }
 
+/// # Safety
+///
+/// `out` must be null or writable for one result, and `descs` null or hold `count` descriptions.
 unsafe fn info_impl(
     out: *mut D3D12_RESOURCE_ALLOCATION_INFO,
     device: &Device,
@@ -425,6 +456,7 @@ unsafe fn info_impl(
     count: u32,
     descs: *const D3D12_RESOURCE_DESC,
 ) -> *mut D3D12_RESOURCE_ALLOCATION_INFO {
+    // SAFETY: `out` is null or writable for one result (`# Safety`).
     let Some(out) = (unsafe { out.as_mut() }) else {
         return out;
     };
@@ -436,6 +468,8 @@ unsafe fn info_impl(
         *out = invalid;
         return out;
     }
+    // SAFETY: `descs` is non-null with a non-zero `count` (checked above) and holds `count` descriptions (`#
+    // Safety`).
     let descs = unsafe { slice::from_raw_parts(descs, count as usize) };
     let needs_packed = |d: &D3D12_RESOURCE_DESC| {
         !packed_uav_formats(d.Format, d.Flags).is_empty()
@@ -465,6 +499,7 @@ unsafe fn info_impl(
                 allocation_info_for(&device.native, visible, desc)
             } else {
                 let mut item = invalid;
+                // SAFETY: `item` is a local result and `desc` one description, which is what `info` reads.
                 unsafe { info(&mut item, device, visible, 1, desc) };
                 item
             };
@@ -512,8 +547,10 @@ unsafe fn info_impl(
                 return out;
             }
             host.extend(descs.iter().map(|d| host_description(d).unwrap_or(*d)));
+            // SAFETY: `host` is a local array of descriptions.
             unsafe { device.native.GetResourceAllocationInfo(visible, &host) }
         } else {
+            // SAFETY: `descs` is the slice built above.
             unsafe { device.native.GetResourceAllocationInfo(visible, descs) }
         }
     } else {
@@ -529,6 +566,9 @@ unsafe fn info_impl(
 
 // Device8 extends each description with a sampler-feedback mip region and may
 // return a placement offset, alignment and size for each individual resource.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs), with the struct return pointer `out` first.
 pub(super) unsafe extern "system" fn info2(
     out: *mut D3D12_RESOURCE_ALLOCATION_INFO,
     device: &Device,
@@ -537,10 +577,13 @@ pub(super) unsafe extern "system" fn info2(
     descs: *const D3D12_RESOURCE_DESC1,
     details: *mut D3D12_RESOURCE_ALLOCATION_INFO1,
 ) -> *mut D3D12_RESOURCE_ALLOCATION_INFO {
+    // SAFETY: `out` is null or writable for one result (the proxy contract).
     let Some(result) = (unsafe { out.as_mut() }) else { return out };
     let invalid = D3D12_RESOURCE_ALLOCATION_INFO { SizeInBytes: u64::MAX, Alignment: 0 };
     *result = invalid;
     if descs.is_null() || count == 0 || visible > 1 { return out; }
+    // SAFETY: `descs` is non-null with a non-zero `count` (checked above) and holds `count` descriptions (the
+    // proxy contract).
     let inputs = unsafe { slice::from_raw_parts(descs, count as usize) };
     let mut offset = 0u64;
     let mut alignment = 1;
@@ -554,6 +597,7 @@ pub(super) unsafe extern "system" fn info2(
         };
         let requirement = if d.Layout.0 >= 0x100 {
             let mut item = invalid;
+            // SAFETY: `item` is a local result and `guest` a local description.
             unsafe { info(&mut item, device, visible, 1, &guest) };
             item
         } else if let Some(item) = small_texture(&device.native, visible, &guest) {
@@ -571,6 +615,7 @@ pub(super) unsafe extern "system" fn info2(
                 native.Format = primary.Format;
                 native.Flags = primary.Flags;
             }
+            // SAFETY: `native` is a local description, and no per-resource output is asked for.
             unsafe { host.GetResourceAllocationInfo2(visible, 1, &native, None) }
         } else { return out };
         if trace::matches(requirement.SizeInBytes) {
@@ -593,6 +638,8 @@ pub(super) unsafe extern "system" fn info2(
     let Some(total) = offset.checked_next_multiple_of(alignment) else { return out };
     *result = D3D12_RESOURCE_ALLOCATION_INFO { SizeInBytes: total, Alignment: alignment };
     if !placements.is_empty() {
+        // SAFETY: `details` is non-null whenever `placements` has entries, and holds one per description (the
+        // proxy contract); `placements` has at most `count`.
         unsafe { core::ptr::copy_nonoverlapping(placements.as_ptr(), details, placements.len()) };
     }
     out
@@ -600,6 +647,9 @@ pub(super) unsafe extern "system" fn info2(
 
 // The shipping texture upload routine (RVA 0x57e12a1) supplies independent
 // arrays with strides 32, 4 and 8 for layout, row count and unpadded row size.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn footprints(
     device: &Device,
     desc: *const D3D12_RESOURCE_DESC,
@@ -612,6 +662,7 @@ pub(super) unsafe extern "system" fn footprints(
     total: *mut u64,
 ) {
     const _: () = assert!(size_of::<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>() == 32);
+    // SAFETY: `desc` is null or one description (the proxy contract).
     let native = unsafe { desc.as_ref() }.and_then(|d| {
         if super::dxgi::supports_native_packed_uav(device, d.Format) {
             host_description(d)
@@ -621,6 +672,8 @@ pub(super) unsafe extern "system" fn footprints(
     });
     let desc = native.as_ref().map_or(desc, core::ptr::from_ref);
     // All four output arrays are optional. Their storage is owned by the guest.
+    // SAFETY: `desc` is null, the title's description or a local, and the four outputs are null or the
+    // title's arrays of `count` entries (the proxy contract).
     unsafe {
         (device.native.vtable().GetCopyableFootprints)(
             device.native.as_raw(),

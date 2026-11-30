@@ -9,8 +9,10 @@ struct Ranges<'a> {
 }
 
 impl<'a> Ranges<'a> {
-    // SAFETY: the guest owns count readable entries in each supplied array
-    // for the duration of the synchronous device call.
+    /// # Safety
+    ///
+    /// `starts` must be null or hold `count` handles, and `sizes` null or
+    /// `count` sizes, for the duration of the synchronous device call.
     unsafe fn read(
         count: u32,
         starts: *const D3D12_CPU_DESCRIPTOR_HANDLE,
@@ -27,7 +29,9 @@ impl<'a> Ranges<'a> {
         }
         let count = count as usize;
         Some(Self {
+            // SAFETY: `starts` is non-null with a non-zero `count` and holds `count` handles (`# Safety`).
             starts: unsafe { slice::from_raw_parts(starts, count) },
+            // SAFETY: `sizes` is non-null here and holds `count` sizes (`# Safety`).
             sizes: (!sizes.is_null()).then(|| unsafe { slice::from_raw_parts(sizes, count) }),
         })
     }
@@ -60,6 +64,9 @@ impl<'a> Ranges<'a> {
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn ranges(
     device: &Device,
     dst_count: u32,
@@ -74,6 +81,7 @@ pub(super) unsafe extern "system" fn ranges(
     // A size array can be omitted independently on either side (one per range).
     if (0..D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES.0).contains(&kind.0)
         && let (Some(to), Some(from)) =
+            // SAFETY: each array is null or holds its count entries (the proxy contract), as `read` requires.
             (unsafe { Ranges::read(dst_count, dst, dst_sizes) }, unsafe {
                 Ranges::read(src_count, src, src_sizes)
             })
@@ -90,12 +98,15 @@ pub(super) unsafe extern "system" fn ranges(
                     .copy(stride, to.spans(), from.spans());
             }
             for (destination, source) in to.handles(stride).zip(from.handles(stride)) {
+                // SAFETY: `destination` and `source` are descriptors inside the title's ranges (the proxy
+                // contract), as `copy_host_range` requires.
                 unsafe { copy_host_range(device, 1, destination, source, kind) };
             }
             return;
         }
     }
     // Keep the native device's validation for malformed ranges.
+    // SAFETY: the arguments are the title's own (the proxy contract), passed through unchanged.
     unsafe {
         device.native.CopyDescriptors(
             dst_count,
@@ -109,6 +120,9 @@ pub(super) unsafe extern "system" fn ranges(
     };
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn simple(
     device: &Device,
     count: u32,
@@ -117,6 +131,7 @@ pub(super) unsafe extern "system" fn simple(
     kind: D3D12_DESCRIPTOR_HEAP_TYPE,
 ) {
     if kind == D3D12_DESCRIPTOR_HEAP_TYPE_DSV {
+        // SAFETY: the device is live; the call only reads a constant.
         let stride = unsafe { device.native.GetDescriptorHandleIncrementSize(kind) } as usize;
         device.state.depth_views.copy(
             stride,
@@ -124,9 +139,14 @@ pub(super) unsafe extern "system" fn simple(
             std::iter::once((src.ptr, count)),
         );
     }
+    // SAFETY: `dst` and `src` each name `count` descriptors in live heaps (the proxy contract), as
+    // `copy_host_range` requires.
     unsafe { copy_host_range(device, count, dst, src, kind); }
 }
 
+/// # Safety
+///
+/// `dst` and `src` must each name `count` descriptors of type `kind` in live descriptor heaps.
 unsafe fn copy_host_range(device: &Device, count: u32, dst: D3D12_CPU_DESCRIPTOR_HANDLE, src: D3D12_CPU_DESCRIPTOR_HANDLE, kind: D3D12_DESCRIPTOR_HEAP_TYPE) {
     let registry = &device.state.descriptor_arenas;
     let arena = registry.find(dst.ptr);
@@ -135,6 +155,7 @@ unsafe fn copy_host_range(device: &Device, count: u32, dst: D3D12_CPU_DESCRIPTOR
         let stride = super::guest_increment_size(device, kind) as usize;
         for i in 0..count as usize {
             let offset = i * stride;
+            // SAFETY: each offset stays inside the `count` descriptors `dst` and `src` name (`# Safety`).
             unsafe { copy_host_range(device, 1, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: dst.ptr + offset },
                 D3D12_CPU_DESCRIPTOR_HANDLE { ptr: src.ptr + offset }, kind) };
         }
@@ -146,10 +167,12 @@ unsafe fn copy_host_range(device: &Device, count: u32, dst: D3D12_CPU_DESCRIPTOR
         arena.preserve(dst.ptr, count);
     }
     if kind == D3D12_DESCRIPTOR_HEAP_TYPE_RTV {
+        // SAFETY: the device is live; the call only reads a constant.
         let stride = unsafe { device.native.GetDescriptorHandleIncrementSize(kind) } as usize;
         device.state.placements.targets.copy(stride, std::iter::once((dst.ptr, count)), std::iter::once((src.ptr, count)));
     }
     if kind == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV {
+        // SAFETY: the device is live; the call only reads a constant.
         let stride = unsafe { device.native.GetDescriptorHandleIncrementSize(kind) } as usize;
         let to = std::iter::once((translated.ptr, count));
         let source = std::iter::once((from.ptr, count));
@@ -166,6 +189,8 @@ unsafe fn copy_host_range(device: &Device, count: u32, dst: D3D12_CPU_DESCRIPTOR
             arena.set_strides(dst.ptr, &strides);
         }
     }
+    // SAFETY: `translated` and `from` name `count` descriptors in live heaps: the title's, or the arena's
+    // translation of them (`# Safety`).
     unsafe { device.native.CopyDescriptorsSimple(count, translated, from, kind) };
     if let Some(arena) = arena {
         arena.author(dst.ptr, count);

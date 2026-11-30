@@ -46,7 +46,7 @@ impl GroupBase {
     }
 
     fn make(&self) -> std::result::Result<Variant, String> {
-        let (root, slot, layout) = unsafe { with_group_base(&self.device, &self.root, self.node_mask) }
+        let (root, slot, layout) = with_group_base(&self.device, &self.root, self.node_mask)
             .map_err(|error| format!("the root cannot take the group base ({:#010x})", error.code().0))?;
         let translation = super::shader_cache::compute_with_root(&self.shader, layout.payload())
             .ok_or("the program has no translation for the root with the group base")?;
@@ -75,12 +75,15 @@ impl GroupBase {
 
 /// `root` with the group base constants appended as its last parameter,
 /// the native root, that parameter's index and the serialized form.
-unsafe fn with_group_base(
+fn with_group_base(
     device: &ID3D12Device, root: &RootSource, node_mask: u32,
 ) -> Result<(ID3D12RootSignature, u32, RootSource)> {
     use tuxbox_dxbc::group_base::{REGISTER, SPACE, WORDS};
     let bytes = root.serialized();
     let mut reader = None::<ID3D12VersionedRootSignatureDeserializer>;
+    // SAFETY: `bytes` is a serialized root signature that outlives the call and `reader` a local it fills;
+    // every pointer in the description it returns belongs to `reader`, which outlives the reads, and each
+    // union is read by the version or parameter type it carries.
     unsafe {
         D3D12CreateVersionedRootSignatureDeserializer(
             bytes.as_ptr().cast(),

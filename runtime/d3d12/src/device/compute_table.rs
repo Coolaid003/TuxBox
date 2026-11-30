@@ -197,6 +197,9 @@ pub(super) fn sampler_root(
         return Ok(None);
     }
     let bytes = original.serialized();
+    // SAFETY: `bytes` is a serialized root signature that outlives the call and `reader` a local it fills;
+    // every pointer in the description it returns belongs to `reader`, which outlives the reads, and each
+    // union is read by the version or parameter type it carries.
     unsafe {
         let mut reader = None::<ID3D12VersionedRootSignatureDeserializer>;
         D3D12CreateVersionedRootSignatureDeserializer(
@@ -493,6 +496,9 @@ fn reflected_root(
     let bytes = original.serialized();
     // Keep the original static samplers, descriptor volatility and root flags.
     // The input description stays live through D3D12SerializeVersionedRootSignature.
+    // SAFETY: `bytes` is a serialized root signature that outlives the call and `reader` a local it fills;
+    // every pointer in the description it returns belongs to `reader`, which outlives the reads, and each
+    // union is read by the version or parameter type it carries.
     unsafe {
         let mut reader = None::<ID3D12VersionedRootSignatureDeserializer>;
         D3D12CreateVersionedRootSignatureDeserializer(
@@ -783,6 +789,9 @@ fn append_ranges_and_map(
 ) -> Result<TableLayout> {
     let strides = extras.strides;
     let bytes = original.serialized();
+    // SAFETY: `bytes` is a serialized root signature that outlives the call and `reader` a local it fills;
+    // every pointer in the description it returns belongs to `reader`, which outlives the reads, and each
+    // union is read by the version or parameter type it carries.
     unsafe {
         let mut reader = None::<ID3D12VersionedRootSignatureDeserializer>;
         D3D12CreateVersionedRootSignatureDeserializer(

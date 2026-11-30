@@ -64,6 +64,9 @@ pub(super) static PIPELINE: Slots<14> = {
 
 // FidelityFX queries a blob for the console pipeline's scratch size. Desktop
 // pipelines manage their own scratch. The caller skips the blob on failure.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn scratch_info(
     _this: &Proxy<ID3D12PipelineState, PipelineData>,
     _arg1: usize,
@@ -80,6 +83,9 @@ unsafe extern "system" fn scratch_info(
 
 // A null root signature is valid for a shader with an embedded signature.
 // The caller keeps every non-null guest object alive for the returned borrow.
+/// # Safety
+///
+/// `guest` must be null or a live guest COM object, and `device` the guest device that would own it.
 pub(crate) unsafe fn root_proxy<'a>(
     guest: *mut c_void,
     device: *mut c_void,
@@ -93,13 +99,21 @@ pub(crate) unsafe fn root_proxy<'a>(
         .ok_or(E_INVALIDARG)
 }
 
+/// # Safety
+///
+/// As `root_proxy`: `guest` must be null or a live guest COM object, and `device` the guest device that would
+/// own it.
 pub(crate) unsafe fn root_signature<'a>(
     guest: *mut c_void,
     device: *mut c_void,
 ) -> Result<Option<&'a ID3D12RootSignature>, HRESULT> {
+    // SAFETY: `guest` is null or a live guest COM object, and `device` the guest device (`# Safety`).
     unsafe { root_proxy(guest, device) }.map(|root| root.map(|p| &p.native))
 }
 
+/// # Safety
+///
+/// `guest` must be null or a live guest COM object, and `device` the guest device that would own it.
 pub(crate) unsafe fn pipeline<'a>(
     guest: *mut c_void,
     device: *mut c_void,
@@ -211,6 +225,9 @@ fn sanitize_root_signature(bytes: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn create_root_signature(
     this: &Device,
     node: u32,
@@ -231,6 +248,7 @@ pub(super) unsafe extern "system" fn create_root_signature(
     let raw_bytes = unsafe { slice::from_raw_parts(blob, length) };
     let sanitized = sanitize_root_signature(raw_bytes);
     let bytes = sanitized.as_deref().unwrap_or(raw_bytes);
+    // SAFETY: `this.native` is the live device, and `bytes` the serialized signature, borrowed for the call.
     match unsafe {
         this.native
             .CreateRootSignature::<ID3D12RootSignature>(node, bytes)
@@ -252,6 +270,9 @@ pub(super) unsafe extern "system" fn create_root_signature(
 
 // Slot 67 receives a serialized console PSO. FidelityFX retries slot 62 with a
 // shader descriptor if its precompiled ACO pipeline cannot be deserialized.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn deserialize_pipeline_x(
     _this: &Device,
     _desc: *const c_void,
@@ -265,6 +286,9 @@ pub(super) unsafe extern "system" fn deserialize_pipeline_x(
 
 // Slot 62 takes a compute descriptor followed by an array of Xbox extensions.
 // Portable DXIL and a standard serialized root signature work with zero extensions.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn create_pipeline_x(
     this: &Device,
     desc: *const D3D12_COMPUTE_PIPELINE_STATE_DESC,
@@ -289,6 +313,9 @@ pub(super) unsafe extern "system" fn create_pipeline_x(
     status
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs), for the slot that calls this.
 unsafe fn create_pipeline_x_inner(
     this: &Device,
     desc: *const D3D12_COMPUTE_PIPELINE_STATE_DESC,
@@ -302,6 +329,7 @@ unsafe fn create_pipeline_x_inner(
     if hr.is_err() {
         return hr;
     }
+    // SAFETY: `desc` is null or the title's pipeline description (the proxy contract).
     let Some(desc) = (unsafe { desc.as_ref() }) else {
         return E_INVALIDARG;
     };
@@ -331,6 +359,7 @@ unsafe fn create_pipeline_x_inner(
     {
         crate::diagnostics::log(&format!("CS {} left out: named in TUXBOX_SKIP_SHADERS", &source[..8.min(source.len())]));
         let threads = tuxbox_dxbc::shader_compute_threads(bytes);
+        // SAFETY: `out` was checked by `check_output` above (the proxy contract), as `null_compute` requires.
         return unsafe { null_compute(this, root.map(|p| &p.native), desc, threads, None, out) }.unwrap_or(E_NOTIMPL);
     }
     use super::compute_table::{Program, TableLayout};
@@ -371,6 +400,8 @@ unsafe fn create_pipeline_x_inner(
             let Some(code) = code else {
                 super::compute_table::capture_stage_root(bytes, &table.original);
                 crate::diagnostics::compute_failure(bytes, E_NOTIMPL.0);
+                // SAFETY: `out` was checked by `check_output` above (the proxy contract), as `null_compute`
+                // requires.
                 return unsafe { null_compute(this, root.map(|p| &p.native), desc, guest_threads, None, out) }.unwrap_or(E_NOTIMPL);
             };
             (Some(code), Some(table))
@@ -438,6 +469,8 @@ unsafe fn create_pipeline_x_inner(
                         let Some(code) = code else {
                             super::compute_table::capture_stage_root(bytes, &r.state);
                             crate::diagnostics::compute_failure(bytes, E_NOTIMPL.0);
+                            // SAFETY: `out` was checked by `check_output` above (the proxy contract), as
+                            // `null_compute` requires.
                             return unsafe { null_compute(this, Some(&r.native), desc, guest_threads, None, out) }
                                 .unwrap_or(E_NOTIMPL);
                         };
@@ -465,6 +498,7 @@ unsafe fn create_pipeline_x_inner(
     if let Some(refusal) = unsupported_wave_size(this, code) {
         crate::diagnostics::compute_wave_failure(bytes, &refusal.detail);
         crate::failures::refusal("CS", &refusal.tag);
+        // SAFETY: `out` was checked by `check_output` above (the proxy contract), as `null_compute` requires.
         return unsafe { null_compute(this, root.map(|p| &p.native), desc, compute_threads, None, out) }
             .unwrap_or(E_INVALIDARG);
     }
@@ -601,9 +635,13 @@ unsafe fn create_pipeline_x_inner(
             crate::big_stack::PipelineWait::Deferred => {
                 // The original guest shader would be a second long driver compile.
                 crate::failures::refusal("CS", "driver compile deadline");
+                // SAFETY: each path drops `host`'s cloned root signature exactly once, and this one returns
+                // right after.
                 unsafe { ManuallyDrop::drop(&mut host.pRootSignature) };
                 let data = compiled(scene_root, reflected, sampler_root, group_base);
                 let late = Some(Box::new(super::late_pipeline::Late { slot: slot.clone(), data }));
+                // SAFETY: `out` was checked by `check_output` above (the proxy contract), as `null_compute`
+                // requires.
                 return unsafe { null_compute(this, root.map(|p| &p.native), desc, compute_threads, late, out) }.unwrap_or(E_NOTIMPL);
             }
         }
@@ -616,18 +654,24 @@ unsafe fn create_pipeline_x_inner(
             crate::big_stack::PipelineWait::Ready(result) => result,
             crate::big_stack::PipelineWait::Deferred => {
                 crate::failures::refusal("CS", "driver compile deadline");
+                // SAFETY: each path drops `host`'s cloned root signature exactly once, and this one returns
+                // right after.
                 unsafe { ManuallyDrop::drop(&mut host.pRootSignature) };
                 let data = compiled(scene_root, reflected, sampler_root, group_base);
                 let late = Some(Box::new(super::late_pipeline::Late { slot: slot.clone(), data }));
+                // SAFETY: `out` was checked by `check_output` above (the proxy contract), as `null_compute`
+                // requires.
                 return unsafe { null_compute(this, root.map(|p| &p.native), desc, compute_threads, late, out) }.unwrap_or(E_NOTIMPL);
             }
         };
     }
+    // SAFETY: each path drops `host`'s cloned root signature exactly once; `host` is not used after.
     unsafe { ManuallyDrop::drop(&mut host.pRootSignature) };
     if let Err(error) = &native {
         if let Some(root) = root { super::compute_table::capture_stage_root(bytes, &root.state); }
         crate::diagnostics::compute_failure(bytes, error.code().0);
         crate::failures::refusal("CS", &format!("driver compile failed: {:#010x}", error.code().0));
+        // SAFETY: `out` was checked by `check_output` above (the proxy contract), as `null_compute` requires.
         if let Some(status) = unsafe { null_compute(this, root.map(|p| &p.native), desc, compute_threads, None, out) } {
             return status;
         }
@@ -637,6 +681,8 @@ unsafe fn create_pipeline_x_inner(
             "created compute pipeline with {} reflected FSSM descriptor slots", table.lengths.iter().map(|&v| u64::from(v)).sum::<u64>()
         ));
     }
+    // SAFETY: `PIPELINE` is the table for pipeline proxies with this state, and `out` was checked above (the
+    // proxy contract).
     unsafe {
         wrap_pageable(
             native,
@@ -714,11 +760,16 @@ pub(super) fn owned_compile(
     // SAFETY: `shader` and `descriptor.pRootSignature` stay alive until this
     // call returns. `device` is an AddRef held by this thread.
     let result = unsafe { device.CreateComputePipelineState(&descriptor) };
+    // SAFETY: the descriptor's cloned root signature is dropped once, after creation.
     unsafe { ManuallyDrop::drop(&mut descriptor.pRootSignature) };
     result
 }
 
 /// Create a resource-free compute pipeline on the guest root (see `fallback`).
+///
+/// # Safety
+///
+/// `out` must be writable for the created interface pointer.
 unsafe fn null_compute(
     this: &Device, root: Option<&ID3D12RootSignature>, desc: &D3D12_COMPUTE_PIPELINE_STATE_DESC,
     compute_threads: Option<[u32; 3]>, late: Option<Box<super::late_pipeline::Late>>, out: Out,
@@ -732,11 +783,15 @@ unsafe fn null_compute(
         Flags: desc.Flags,
         ..Default::default()
     };
+    // SAFETY: `host` is a local description whose shader bytes and root signature outlive the call.
     let native = crate::big_stack::run_logged("null CS", || unsafe { this.native.CreateComputePipelineState::<ID3D12PipelineState>(&host) });
+    // SAFETY: `host`'s cloned root signature is dropped once, after creation.
     unsafe { ManuallyDrop::drop(&mut host.pRootSignature) };
     if native.is_err() { return None; }
     let null_usage = crate::diagnostics::display::enabled().then(|| {
         let digest = if !desc.CS.pShaderBytecode.is_null() && desc.CS.BytecodeLength <= 64 * 1024 * 1024 {
+            // SAFETY: the title's shader bytes are non-null and at most 64 MiB (checked above), and readable
+            // for this call (the proxy contract).
             let code = unsafe { std::slice::from_raw_parts(desc.CS.pShaderBytecode.cast::<u8>(), desc.CS.BytecodeLength) };
             super::shader_cache::source_digest(code)
         } else { None };
@@ -745,6 +800,8 @@ unsafe fn null_compute(
         })
     });
     substituted("compute");
+    // SAFETY: `PIPELINE` is the table for pipeline proxies with this state, and `out` is writable (`#
+    // Safety`).
     Some(unsafe { wrap_pageable(native, &PIPELINE, this, PipelineData { null_usage, compute_threads, late, trace_name: crate::diagnostics::gpu_trace::name("null CS"), ..Default::default() }, out) })
 }
 

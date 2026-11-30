@@ -299,7 +299,12 @@ impl BvhHeap {
     }
 
     /// Bind the nodes and offsets at the two root slots from `slot`.
+    ///
+    /// # Safety
+    ///
+    /// `list` must be open for recording.
     pub(crate) unsafe fn bind(&self, list: &ID3D12GraphicsCommandList, slot: u32) {
+        // SAFETY: `list` is open (`# Safety`) and both buffers are live; the calls take addresses.
         unsafe {
             list.SetComputeRootShaderResourceView(slot, self.nodes.GetGPUVirtualAddress());
             list.SetComputeRootConstantBufferView(slot + 1, self.bases.GetGPUVirtualAddress());
@@ -333,6 +338,9 @@ impl SceneRoot {
     }
 }
 
+/// # Safety
+///
+/// Each parameter's table ranges must be valid, as in a description whose deserializer is still alive.
 unsafe fn describe(params: &[D3D12_ROOT_PARAMETER1]) -> String {
     let mut text = String::new();
     for (i, p) in params.iter().enumerate() {
@@ -341,6 +349,8 @@ unsafe fn describe(params: &[D3D12_ROOT_PARAMETER1]) -> String {
             " p{i}(type={},vis={})",
             p.ParameterType.0, p.ShaderVisibility.0
         );
+        // SAFETY: each parameter's union is read by its `ParameterType`, and its range pointers belong to the
+        // description, which the caller keeps alive.
         unsafe {
             match p.ParameterType {
                 D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE => {
@@ -385,6 +395,9 @@ unsafe fn describe(params: &[D3D12_ROOT_PARAMETER1]) -> String {
     text
 }
 
+/// # Safety
+///
+/// Each parameter's table ranges must be valid, as in a description whose deserializer is still alive.
 unsafe fn scene_sources(
     params: &[D3D12_ROOT_PARAMETER1],
     layout: &Layout,
@@ -406,6 +419,8 @@ unsafe fn scene_sources(
     for (slot, p) in params.iter().enumerate() {
         let slot = slot as u32;
         let visible = p.ShaderVisibility == D3D12_SHADER_VISIBILITY_ALL;
+        // SAFETY: each parameter's union is read by its `ParameterType`, and its range pointers belong to the
+        // description, which the caller keeps alive.
         unsafe {
             match p.ParameterType {
                 D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE => {
@@ -518,6 +533,9 @@ pub(super) fn private_root(
     let bytes = &base.bytes;
     let mut reader = None::<ID3D12VersionedRootSignatureDeserializer>;
     // The native deserializer owns and validates every pointer in the returned description.
+    // SAFETY: `bytes` is a serialized root signature that outlives the call and `reader` a local it fills;
+    // every pointer in the description it returns belongs to `reader`, which outlives the reads, and each
+    // union is read by the version or parameter type it carries.
     unsafe {
         D3D12CreateVersionedRootSignatureDeserializer(
             bytes.as_ptr().cast(),
