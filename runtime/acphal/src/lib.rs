@@ -207,7 +207,10 @@ fn create_apu_heaps(
     let cached_size = cached_size_bytes as usize;
     let non_cached_size = match non_cached_size_bytes {
         0 => DEFAULT_NON_CACHED_SIZE,
-        size => size as usize,
+        // A title's size is for its own blocks. ProjectScarlett leaves 0x4000 bytes over, and
+        // then takes 0x5780 of SHAPE contexts (#554), so it doesn't count them: they get the
+        // default heap's room on top.
+        size => (size as usize).saturating_add(DEFAULT_NON_CACHED_SIZE),
     };
     let Some(base) = allocate(cached_size.saturating_add(non_cached_size)) else {
         return E_OUTOFMEMORY;
