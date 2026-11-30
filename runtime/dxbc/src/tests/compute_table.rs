@@ -176,6 +176,21 @@ fn multi_table_root_srv_carries_the_shader_register() {
 }
 
 #[test]
+fn a_vertex_stage_alone_names_its_root_srv_and_its_tables() {
+    // The root of a depth-only pass: no pixel stage reads it. The vertex stage
+    // has a raw SRV in table 1 (s9) and the root SRV, which the root calls t4
+    // space3 and the program t9 space3.
+    let root = three_tables_srv_constants();
+    let user = [[3, 16, 1, 3, 0x109], [1, 0, 2, 9, 0x30b]];
+    let used = [[0x300, 16, 3, 1, 0x1_0904], [0x100, 0, 9, 1, 0x3_0b04]];
+    let vertex = raster_shader(1, &user, &used, &[[4, 2, 3, 3], [4, 3, 9, 9]]);
+    let bindings = root_bindings(&vertex, 1, &root).expect("both records are confirmed");
+    assert_eq!(bindings.len(), 2, "{bindings:?}");
+    assert!(bindings.contains(&Binding { table: 1, kind: 0, register: 3, space: 2, slot: 2 }), "{bindings:?}");
+    assert!(bindings.contains(&Binding { table: 3, kind: ROOT_SRV, register: 9, space: 3, slot: 0 }), "{bindings:?}");
+}
+
+#[test]
 fn multi_table_raster_buffer_views_follow_psv() {
     let root = three_tables_srv_constants();
     // A raw UAV in table 0 (s8) and a typed SRV buffer in table 1 (s9).

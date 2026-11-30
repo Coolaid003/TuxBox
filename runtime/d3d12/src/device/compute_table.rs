@@ -72,7 +72,8 @@ fn untraced_image_stores(program: &Program<'_>) -> bool {
     let untraced = |code: &[u8]| tuxbox_dxbc::image_writes::table_image_writes(code).is_none();
     match program {
         Program::Compute(shader) => untraced(shader),
-        Program::Raster { pixel, .. } => untraced(pixel),
+        // Only a pixel stage stores through the heap; a stream without one has no such store.
+        Program::Raster { pixel, .. } => pixel.is_some_and(untraced),
     }
 }
 
@@ -86,7 +87,12 @@ pub(crate) struct IndexMapBinding {
 #[derive(Clone, Copy)]
 pub(super) enum Program<'a> {
     Compute(&'a [u8]),
-    Raster { vertex: &'a [u8], pixel: &'a [u8] },
+    /// A vertex stage with the pixel stage it feeds. A depth-only stream has no
+    /// pixel stage, and its root then carries the vertex stage's bindings alone.
+    Raster {
+        vertex: &'a [u8],
+        pixel: Option<&'a [u8]>,
+    },
 }
 
 pub(super) enum TableLayout {
@@ -376,7 +382,7 @@ fn reflected_root(
         {
             scalar_index = Some((0, 0));
             index_map_visibility = D3D12_SHADER_VISIBILITY_ALL;
-            recovered_samplers = literal_samplers(pixel, 0, &signature);
+            recovered_samplers = pixel.map(|pixel| literal_samplers(pixel, 0, &signature)).unwrap_or_default();
             Some(Vec::new())
         }
         // Leading tables (each read from s8 + N), then root descriptors and
@@ -389,10 +395,7 @@ fn reflected_root(
             };
             // These roots took the guest root before. Anything the stages disagree
             // on keeps that.
-            let Some(bindings) = get(vertex, 1)
-                .zip(get(pixel, 0))
-                .and_then(|(v, p)| tuxbox_dxbc::compute_table::merge_raster_bindings(v, p))
-            else {
+            let Some(bindings) = raster_bindings(get(vertex, 1), pixel.map(|pixel| get(pixel, 0))) else {
                 if heap_indexed_tabled_root(&signature, extras) {
                     return append_index_map_only(device, original, &signature, node, extras);
                 }
@@ -407,8 +410,11 @@ fn reflected_root(
             // of this root. The translation reads the root built here, so it finds it.
             // Otherwise (a heap-indexing program, or a state the root names another
             // way), each literal state the root lacks takes a private register.
-            recovered_samplers = tuxbox_dxbc::inline_sampler::omitted(pixel, &signature)
-                .or_else(|| tuxbox_dxbc::inline_sampler::unmatched(pixel, 0, &signature))
+            recovered_samplers = pixel
+                .and_then(|pixel| {
+                    tuxbox_dxbc::inline_sampler::omitted(pixel, &signature)
+                        .or_else(|| tuxbox_dxbc::inline_sampler::unmatched(pixel, 0, &signature))
+                })
                 .unwrap_or_default();
             Some(bindings)
         }
@@ -419,6 +425,7 @@ fn reflected_root(
                 matches!(param.kind, RootParamKind::Constants { num32: 1..=4, .. }))) =>
         {
             if let [constants] = rest
+                && let Some(pixel) = pixel
                 && let RootParamKind::Constants { num32, .. } = constants.kind
                 && let Some(index) = tuxbox_dxbc::compute_table::scalar_heap_index(pixel, num32)
             {
@@ -443,7 +450,12 @@ fn reflected_root(
                         tuxbox_dxbc::compute_table::bindings(&layout_view(shader), stage)
                     }
                 };
-                Some((get(vertex, 1)?, get(pixel, 0)?))
+                // A stream with no pixel stage has no pixel bindings to add.
+                let pixel_bindings = match pixel {
+                    Some(pixel) => get(pixel, 0)?,
+                    None => Vec::new(),
+                };
+                Some((get(vertex, 1)?, pixel_bindings))
             };
             let checked = ordinary.then(|| both_stages(true)).flatten();
             corroborated_raster = checked.is_some();
@@ -453,10 +465,12 @@ fn reflected_root(
                 }
                 return Ok(TableLayout::Unsupported);
             };
-            if signature.static_samplers.is_empty() && ordinary {
-                recovered_samplers = rootless_pixel_samplers(pixel).unwrap_or_default();
-            } else if !signature.static_samplers.is_empty() {
-                recovered_samplers = literal_samplers(pixel, 0, &signature);
+            if let Some(pixel) = pixel {
+                if signature.static_samplers.is_empty() && ordinary {
+                    recovered_samplers = rootless_pixel_samplers(pixel).unwrap_or_default();
+                } else if !signature.static_samplers.is_empty() {
+                    recovered_samplers = literal_samplers(pixel, 0, &signature);
+                }
             }
             for b in pixel_bindings {
                 if let Some(existing) = bindings.iter().find(|r| r.slot == b.slot) {
@@ -485,17 +499,9 @@ fn reflected_root(
     // register the shader names for them can change.
     let (root_srvs, bindings): (Vec<_>, Vec<_>) =
         bindings.into_iter().partition(|b| b.kind == tuxbox_dxbc::compute_table::ROOT_SRV);
-    let mut srv_registers = Vec::new();
-    for b in &root_srvs {
-        let Some(RootParamKind::Descriptor { kind: 3, register, space }) =
-            signature.params.get(b.table as usize).map(|p| &p.kind)
-        else {
-            return Ok(TableLayout::Unsupported);
-        };
-        if (*register, *space) != (b.register, b.space) {
-            srv_registers.push((b.table as usize, b.register, b.space));
-        }
-    }
+    let Some(srv_registers) = root_srv_renames(&signature, &root_srvs) else {
+        return Ok(TableLayout::Unsupported);
+    };
     // A reflected table binds through the resource heap at draw time, so a root
     // SRV rename alone (no table binding) keeps the guest root.
     if signature.version != 2 || (bindings.is_empty() && scalar_index.is_none()) {
@@ -742,6 +748,41 @@ fn reflected_root(
 }
 
 /// The raster root shapes whose bindings must be confirmed by both stages.
+/// The bindings a raster root must carry: the vertex stage's, joined with the
+/// pixel stage's when the stream has one. `None` when a stage's bindings could
+/// not be read, or the two stages disagree about a slot or a register.
+fn raster_bindings(
+    vertex: Option<Vec<tuxbox_dxbc::compute_table::Binding>>,
+    pixel: Option<Option<Vec<tuxbox_dxbc::compute_table::Binding>>>,
+) -> Option<Vec<tuxbox_dxbc::compute_table::Binding>> {
+    match pixel {
+        Some(pixel) => tuxbox_dxbc::compute_table::merge_raster_bindings(vertex?, pixel?),
+        None => vertex,
+    }
+}
+
+/// The root SRV parameters whose register the program names differently from
+/// the root, as (parameter, register, space) in the program's naming. The
+/// console reads a root SRV through its address, so the parameter stays where
+/// it is and only its register follows the program. `None` when a binding
+/// names a parameter that is not a root SRV.
+fn root_srv_renames(
+    signature: &tuxbox_dxbc::rootsig::RootSig,
+    root_srvs: &[tuxbox_dxbc::compute_table::Binding],
+) -> Option<Vec<(usize, u32, u32)>> {
+    let mut renames = Vec::new();
+    for b in root_srvs {
+        let RootParamKind::Descriptor { kind: 3, register, space } = &signature.params.get(b.table as usize)?.kind
+        else {
+            return None;
+        };
+        if (*register, *space) != (b.register, b.space) {
+            renames.push((b.table as usize, b.register, b.space));
+        }
+    }
+    Some(renames)
+}
+
 fn corroborated_raster_root(signature: &tuxbox_dxbc::rootsig::RootSig) -> bool {
     let leading = tuxbox_dxbc::compute_table::leading_tables(signature);
     let tail = &signature.params[leading..];

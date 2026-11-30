@@ -12,7 +12,7 @@ mod pso_cache;
 use heavy_stages::largest_heavy_stage_lock;
 mod root_trace;
 pub(super) use pso_cache::purge_device;
-use root_trace::{multi_table_trace, raster_root_diagnostic, unresolved_reason};
+use root_trace::{multi_table_trace, raster_root_diagnostic, report_pairing, unresolved_reason};
 
 // In the packaged mesh builder at RVA 0x57577d0, Xbox AS and MS are one
 // lower than the corresponding desktop subobject tags.
@@ -384,11 +384,14 @@ pub(super) unsafe fn create(
     {
         raster_root_diagnostic(root.payload(), if root_record.is_none() { "no root record" } else { "extra stages" });
     }
-    if let (Some(root), Some((vertex, _)), Some((pixel, _)), Some(field)) =
-        (guest_root, original[0], original[1], root_record)
+    // A vertex stage with or without a pixel stage: a depth-only stream has
+    // none, and its vertex stage still reads the pipeline root's tables.
+    if let (Some(root), Some((vertex, _)), Some(field)) = (guest_root, original[0], root_record)
         && original[2..].iter().all(Option::is_none)
     {
         use super::compute_table::{Program, TableLayout};
+        let pixel = original[1].map(|(pixel, _)| pixel);
+        let exports_stencil = pixel.is_some_and(tuxbox_dxbc::exports_stencil_reference);
         // Roots with several tables were left to the guest root and the root-less
         // translations before their tables could be reflected. Keep that whenever
         // the reflected root cannot be built, or either stage has no translation
@@ -407,9 +410,7 @@ pub(super) unsafe fn create(
         let layout = match layout {
             // Stencil export is redirected after this, and draws refuse it with a
             // reflected table, so those pixel shaders keep the guest root.
-            TableLayout::Original(_) | TableLayout::Reflected(_)
-                if multi_table && tuxbox_dxbc::exports_stencil_reference(pixel) =>
-            {
+            TableLayout::Original(_) | TableLayout::Reflected(_) if multi_table && exports_stencil => {
                 multi_table_trace("stencil export, kept guest root");
                 TableLayout::Unsupported
             }
@@ -418,7 +419,7 @@ pub(super) unsafe fn create(
                     TableLayout::Reflected(table) => table.layout.payload(),
                     TableLayout::Unsupported | TableLayout::Original(_) => root.payload(),
                 };
-                let untranslated = [vertex, pixel].into_iter().position(|source| {
+                let untranslated = [Some(vertex), pixel].into_iter().flatten().position(|source| {
                     shader_cache::raster_with_root(source, payload)
                         .is_none_or(|variant| shader_cache::prepared(&variant).is_none())
                 });
@@ -440,11 +441,27 @@ pub(super) unsafe fn create(
             }
             layout @ (TableLayout::Unsupported | TableLayout::Original(_) | TableLayout::Reflected(_)) => layout,
         };
+        // A depth-only stream kept its root-less translation before its root was
+        // reflected, and some work that way. Take the root only when the vertex
+        // stage has a translation against it; otherwise the stream is built
+        // exactly as before.
+        let layout = match layout {
+            TableLayout::Original(_) | TableLayout::Reflected(_) if pixel.is_none() => {
+                let payload = match &layout {
+                    TableLayout::Reflected(table) => table.layout.payload(),
+                    TableLayout::Unsupported | TableLayout::Original(_) => root.payload(),
+                };
+                let translated = shader_cache::raster_with_root(vertex, payload)
+                    .is_some_and(|variant| shader_cache::prepared(&variant).is_some());
+                if translated { layout } else { TableLayout::Unsupported }
+            }
+            layout @ (TableLayout::Unsupported | TableLayout::Original(_) | TableLayout::Reflected(_)) => layout,
+        };
         let root = match layout {
             TableLayout::Original(table) => {
                 // Keep a corroborated raster footprint even when no register
                 // needs renaming. Stencil redirection keeps its existing path.
-                if !tuxbox_dxbc::exports_stencil_reference(pixel) {
+                if !exports_stencil {
                     // SAFETY: `field` is this stream's root field inside `storage`.
                     let raw = unsafe { field.read() };
                     // SAFETY: the root field holds the native root signature this stream already selected,
@@ -462,13 +479,14 @@ pub(super) unsafe fn create(
                 // the direct compute path does. Only a stage whose refusal
                 // reason matches the missing stride (and whose translation
                 // succeeds against that root) takes that retry.
-                let untranslated = [vertex, pixel].into_iter().any(|source| {
+                let untranslated = [Some(vertex), pixel].into_iter().flatten().any(|source| {
                     shader_cache::raster_with_root(source, &payload)
                         .is_none_or(|variant| shader_cache::prepared(&variant).is_none())
                 });
                 let strides_retry = if untranslated
-                    && [vertex, pixel]
+                    && [Some(vertex), pixel]
                         .into_iter()
+                        .flatten()
                         .any(|source| shader_cache::refused_for_heap_strides(source, &payload))
                 {
                     let retry = super::compute_table::reflected_with_strides(
@@ -484,7 +502,7 @@ pub(super) unsafe fn create(
                     });
                     retry.filter(|strided| {
                         let payload = strided.layout.payload().to_vec();
-                        [vertex, pixel].into_iter().all(|source| {
+                        [Some(vertex), pixel].into_iter().flatten().all(|source| {
                             shader_cache::raster_with_root(source, &payload)
                                 .is_some_and(|variant| shader_cache::prepared(&variant).is_some())
                         })
@@ -499,8 +517,9 @@ pub(super) unsafe fn create(
             }
             TableLayout::Unsupported => {
                 raster_root_diagnostic(root.payload(), "unsupported table layout");
-                // Experimental: translate against the guest root unchanged.
-                std::env::var_os("TUXBOX_RASTER_ROOT_FALLBACK").map(|_| root)
+                // Experimental: translate against the guest root unchanged. A
+                // depth-only stream keeps its root-less translation.
+                std::env::var_os("TUXBOX_RASTER_ROOT_FALLBACK").filter(|_| pixel.is_some()).map(|_| root)
             }
         };
         // A native root table can combine descriptors from both raster stages.
@@ -512,30 +531,16 @@ pub(super) unsafe fn create(
             if title_root.is_some_and(|title| title.payload() != root.payload()) {
                 used_root = Some(root.serialized().to_vec());
             }
-            for (i, source) in [vertex, pixel].into_iter().enumerate() {
-                rooted[i] = shader_cache::raster_with_root(source, root.payload());
+            for (i, source) in [Some(vertex), pixel].into_iter().enumerate() {
+                rooted[i] = source.and_then(|source| shader_cache::raster_with_root(source, root.payload()));
             }
             // Which code each raster stage of this pipeline was built from: a
             // variant grafted onto the pipeline root, or the stage's own code.
             // A "Failed to remap" from dxil-spirv means the code in use names a
             // resource the root does not carry, so say which code that was.
             if crate::diagnostics::logging() {
-                let digests = [(vertex, rooted[0].as_deref()), (pixel, rooted[1].as_deref())].map(|(own, grafted)| {
-                    let code = grafted.unwrap_or(own);
-                    let digest = shader_cache::source_digest(code).unwrap_or_default();
-                    let tag = if grafted.is_some() { "(rooted)" } else { "(own)" };
-                    format!("{}{tag}", &digest[..12.min(digest.len())])
-                });
-                let root_digest = shader_cache::source_digest(root.payload()).unwrap_or_default();
-                let key =
-                    format!("VS {} PS {} root={}", digests[0], digests[1], &root_digest[..12.min(root_digest.len())]);
-                static REPORTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-                let mut seen = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
-                if seen.len() < 32 && !seen.contains(&key) {
-                    seen.push(key.clone());
-                    drop(seen);
-                    crate::diagnostics::log(&format!("raster root pairing: {key}"));
-                }
+                let stages = [(Some(vertex), rooted[0].as_deref()), (pixel, rooted[1].as_deref())];
+                report_pairing(stages, root.payload());
             }
         }
     }
