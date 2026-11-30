@@ -967,3 +967,81 @@ fn multi_page_own_allocation_rearms_detects_first_and_last_and_unmaps_on_free() 
     assert_eq!(watch.rearm(), REASON_UNMAPPED);
     drop(watch);
 }
+
+/// Turns the protection watch of single section views on for one test, and
+/// off again however it ends. Hold the backing-mode guard first.
+struct SectionWatchOn;
+
+impl SectionWatchOn {
+    fn new() -> Self {
+        crate::physical_pages::section_watch::set_enabled(true);
+        Self
+    }
+}
+
+impl Drop for SectionWatchOn {
+    fn drop(&mut self) {
+        crate::physical_pages::section_watch::set_enabled(false);
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx and VirtualProtect, which Miri cannot emulate")]
+fn a_single_section_view_is_watched_by_protection() {
+    use crate::physical_pages::section_watch::is_protected;
+    let _serial = crate::physical_pages::backing_mode(true);
+    let _on = SectionWatchOn::new();
+    let pages = Pages::new(2);
+    let watch = Watch::new(pages.address(), 2 * PAGE as u64);
+    assert_eq!(watch.rearm(), 0, "a section page with one view is tracked");
+    assert_eq!(watch.cell(), 0);
+    assert!(is_protected(pages.cpu as usize) && is_protected(pages.cpu as usize + PAGE));
+    for _ in 0..5 {
+        assert!(!watch.check(), "nothing wrote the range");
+    }
+    // Reads do not fault the page open.
+    let _ = unsafe { pages.cpu.add(77).read_volatile() };
+    assert!(!watch.check());
+    // The first store faults, is marked and goes through.
+    pages.write(PAGE + 5);
+    assert!(!is_protected(pages.cpu as usize + PAGE));
+    assert!(is_protected(pages.cpu as usize), "only the written page opens");
+    assert!(watch.check(), "a CPU store into a section view");
+    assert!(is_protected(pages.cpu as usize + PAGE), "the scan protects it again");
+    assert!(!watch.check());
+    // A kernel write lands once XMem is told it is coming.
+    let data = [7u8; 64];
+    let mut written = 0;
+    prepare_kernel_write(pages.address() + 9, data.len() as u64);
+    assert_ne!(
+        unsafe {
+            WriteProcessMemory(
+                GetCurrentProcess(),
+                pages.cpu.add(9).cast(),
+                data.as_ptr().cast(),
+                data.len(),
+                &mut written,
+            )
+        },
+        0
+    );
+    assert_eq!(unsafe { pages.cpu.add(9).read_volatile() }, 7);
+    assert!(watch.check(), "a prepared kernel write");
+    assert!(!watch.check());
+    // A second view makes the page untracked and leaves both views writable.
+    let second = aperture(1);
+    assert_eq!(unsafe { map(second.cast(), 1, &pages.tokens[1]) }, second.cast());
+    assert!(!is_protected(pages.cpu as usize + PAGE));
+    assert_eq!(watch.rearm(), REASON_SECTION);
+    unsafe { second.add(3).write_volatile(1) };
+    pages.write(PAGE + 3);
+    assert_eq!(unsafe { map(second.cast(), 1, ptr::null()) }, second.cast());
+    assert_ne!(unsafe { VirtualFree(second.cast(), 0, MEM_RELEASE) }, 0);
+    // Unwatching leaves the views read-write for the title.
+    assert_eq!(watch.rearm(), 0);
+    assert!(is_protected(pages.cpu as usize));
+    drop(watch);
+    assert!(!is_protected(pages.cpu as usize));
+    pages.write(1);
+    pages.free(true);
+}

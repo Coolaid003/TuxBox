@@ -20,6 +20,7 @@ const FLAGS: u64 = 0x2040_0000;
 mod backing;
 mod copy_mappings;
 mod private_views;
+pub(crate) mod section_watch;
 pub(crate) mod tracking;
 use backing::{DeferredKind, HoldRecord, PageBacking};
 
@@ -54,7 +55,9 @@ pub(super) struct PrivateSpan {
 ///   token's bytes. Inside a `private_views` span it is a committed private
 ///   page, read-write unless it is a secondary alias, which stays
 ///   `PAGE_NOACCESS` (`PAGE_READONLY` in `readonly_secondary_aliases`) until a
-///   fault promotes it. Outside one it is a committed read-write section view.
+///   fault promotes it. Outside one it is a committed read-write section view,
+///   or `PAGE_READONLY` while `section_watch` has it armed; its first store
+///   faults it read-write again.
 /// - A GPU alias is never a secondary alias, and neither is any page's backing.
 /// - `PageBacking::PrivateView(at)` names a mapped, committed read-write page,
 ///   and `PrivateArena { arena, offset }` a committed read-write slot that

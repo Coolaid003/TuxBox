@@ -29,7 +29,7 @@ enum SlotRole {
 
 static VEH_INIT: Once = Once::new();
 
-fn ensure_secondary_alias_veh() {
+pub(super) fn ensure_secondary_alias_veh() {
     VEH_INIT.call_once(|| {
         // SAFETY: `secondary_alias_veh` has the handler signature and lives as long as the process: the title
         // imports xmem, so it is never unloaded.
