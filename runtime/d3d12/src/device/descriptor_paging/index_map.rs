@@ -198,7 +198,7 @@ impl Resident {
 
     fn assign(&mut self, i: usize, slot: u32) {
         if self.slots[i] == u32::MAX {
-            self.mapped.push(i as u32);
+            self.mapped.push(u32::try_from(i).expect("a slot index of a 32-bit count"));
         }
         self.slots[i] = slot;
         self.upload.set(i, slot);
@@ -222,10 +222,11 @@ impl Resident {
     }
 
     fn missing_in(&self, range: Range<u32>) -> u32 {
-        self.slots[range.start as usize..range.end as usize]
+        let missing = self.slots[range.start as usize..range.end as usize]
             .iter()
             .filter(|&&slot| slot == u32::MAX)
-            .count() as u32
+            .count();
+        u32::try_from(missing).expect("at most the range's length")
     }
 
     fn copy(
@@ -325,7 +326,7 @@ impl Direct {
             && rest
                 .iter()
                 .enumerate()
-                .all(|(i, &s)| start.checked_add(i as u32 + 1) == Some(s)))
+                .all(|(i, &s)| u32::try_from(i + 1).ok().and_then(|i| start.checked_add(i)) == Some(s)))
         .then_some(start)
     }
 }

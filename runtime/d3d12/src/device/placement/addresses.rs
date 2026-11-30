@@ -37,7 +37,7 @@ impl Texture {
                 u64::from(d.MipLevels), d.Format.0 as u64, u64::from(d.SampleDesc.Count),
                 u64::from(d.SampleDesc.Quality), d.Layout.0 as u64, u64::from(d.Flags.0 as u32),
             ],
-            [index as u32, mip.elements, mip.rows],
+            [u32::try_from(index).expect("a mip index"), mip.elements, mip.rows],
         );
         let mut shared = lock(&SHARED);
         if let Some(table) = shared.tables.get(&key).and_then(Weak::upgrade) {

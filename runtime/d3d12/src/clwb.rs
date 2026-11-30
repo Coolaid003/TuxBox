@@ -265,7 +265,7 @@ fn handle_with_features(
     if features.clwb {
         return (false, None);
     }
-    let rip = context.Rip as usize;
+    let rip = usize::try_from(context.Rip).expect("64-bit usize");
     if !(start..end).contains(&rip) {
         return (false, None);
     }

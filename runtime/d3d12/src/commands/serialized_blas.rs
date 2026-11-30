@@ -121,7 +121,7 @@ pub fn decode(serialized: &[u8]) -> Result<Vec<Triangle>, DecodeError> {
         }
     }
     if leaves_seen != leaf_count {
-        return Err(InvalidHierarchy("unreachable leaves", leaves_seen as u32));
+        return Err(InvalidHierarchy("unreachable leaves", u32::try_from(leaves_seen).unwrap_or(u32::MAX)));
     }
     triangles.sort_unstable_by_key(|t| (t.geometry, t.primitive));
     // Other spatial splits store the original primitive in distinct leaves.
@@ -165,7 +165,7 @@ pub fn decode_for_build(serialized: &[u8]) -> Result<Vec<Triangle>, DecodeError>
     const INACTIVE: [[f32; 3]; 3] = [[f32::NAN, 0., 0.]; 3];
     let mut expanded = Vec::new();
     expanded
-        .try_reserve_exact(slots as usize)
+        .try_reserve_exact(usize::try_from(slots).expect("64-bit usize"))
         .map_err(|_| DecodeError::InvalidHeader("BLAS allocation size"))?;
     let mut next = (0, 0);
     for t in triangles {

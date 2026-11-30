@@ -189,7 +189,7 @@ fn collection(
     }
     let desc = D3D12_STATE_OBJECT_DESC {
         Type: D3D12_STATE_OBJECT_TYPE_COLLECTION,
-        NumSubobjects: subs.len() as u32,
+        NumSubobjects: u32::try_from(subs.len()).expect("a few subobjects"),
         pSubobjects: subs.as_ptr(),
     };
     // SAFETY: every pointer in `desc` reaches `subs` or locals alive until this returns, as `compile`

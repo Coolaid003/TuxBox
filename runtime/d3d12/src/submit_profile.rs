@@ -549,7 +549,7 @@ pub(crate) fn publication<T>(bytes: u64, work: impl FnOnce() -> T) -> T {
 
 fn now() -> u64 {
     // Zero means "not yet" in the profile, so time starts at 1 ns.
-    EPOCH.elapsed().as_nanos() as u64 + 1
+    u64::try_from(EPOCH.elapsed().as_nanos()).unwrap_or(u64::MAX - 1) + 1
 }
 
 /// A running measurement; `None` while profiling is off.

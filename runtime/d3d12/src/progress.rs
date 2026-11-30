@@ -130,7 +130,7 @@ impl Snapshot {
 }
 
 fn now_ms() -> u64 {
-    START.elapsed().as_millis() as u64
+    u64::try_from(START.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 fn touch() {
@@ -280,8 +280,12 @@ pub(crate) fn snapshot() -> Snapshot {
         let jobs = jobs();
         let compiling = jobs.iter().filter(|job| !job.queued);
         let longest = compiling.clone().min_by_key(|job| job.since)
-            .map(|job| (job.program.unwrap_or(0), job.since.elapsed().as_secs() as u32));
-        (compiling.count() as u32, jobs.iter().filter(|job| job.queued).count() as u32, longest)
+            .map(|job| (job.program.unwrap_or(0), u32::try_from(job.since.elapsed().as_secs()).unwrap_or(u32::MAX)));
+        (
+            u32::try_from(compiling.count()).unwrap_or(u32::MAX),
+            u32::try_from(jobs.iter().filter(|job| job.queued).count()).unwrap_or(u32::MAX),
+            longest,
+        )
     };
     Snapshot {
         in_flight: IN_FLIGHT.load(Relaxed),

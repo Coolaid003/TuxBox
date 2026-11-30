@@ -288,7 +288,7 @@ pub(super) unsafe extern "system" fn residency_priority(
     unsafe {
         (host.vtable().base__.SetResidencyPriority)(
             host.as_raw(),
-            native.len() as u32,
+            u32::try_from(native.len()).expect("a batch of pageables"),
             native.as_ptr(),
             levels.as_ptr(),
         )
@@ -486,7 +486,7 @@ fn commit_guest_pages(start: u64, bytes: u64) -> bool {
     // Commit only this view. The surrounding reservation stays a reservation.
     // SAFETY: `start..start + bytes` is title memory the title placed this heap at, where no Rust value
     // lives; a commit only makes reserved pages usable, and fails outside a reservation.
-    !unsafe { VirtualAlloc(Some(start as _), bytes as usize, MEM_COMMIT, PAGE_READWRITE) }.is_null()
+    !unsafe { VirtualAlloc(Some(start as _), usize::try_from(bytes).expect("64-bit usize"), MEM_COMMIT, PAGE_READWRITE) }.is_null()
 }
 
 fn import_or_back(device: &Device, address: u64, desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES, source: &'static str)
@@ -524,7 +524,7 @@ impl RenderHeaps {
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
             // SAFETY: `options` is a local of the size passed.
             unsafe { device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, (&raw mut options).cast(),
-                size_of_val(&options) as u32) }.is_ok()
+                u32::try_from(size_of_val(&options)).expect("a small record")) }.is_ok()
                 && options.ResourceHeapTier.0 >= D3D12_RESOURCE_HEAP_TIER_2.0
         })
     }
@@ -724,7 +724,7 @@ unsafe fn place_gpu_target(
             Err(error) => return error.code(),
         }
     } else { None };
-    let backing = super::views::TextureAddress::with_heap(device, &native, address as usize, false, None, render_heap, depth, 0, None);
+    let backing = super::views::TextureAddress::with_heap(device, &native, usize::try_from(address).expect("64-bit usize"), false, None, render_heap, depth, 0, None);
     // SAFETY: `RESOURCE` is the table for resource proxies with this state, and `out` was checked above (the
     // proxy contract).
     unsafe { wrap_pageable(Ok(native), &RESOURCE, device, super::ResourceState::from(super::Backing::Addressed(backing, *desc)), out) }
@@ -806,7 +806,7 @@ pub(super) unsafe extern "system" fn committed_layout(
         let plane = match super::placement::color_plane(desc) {
             Ok(plane) => plane, Err(e) => { crate::diagnostics::recording_error(format_args!("display surface layout {:?}", e.code())); return e.code(); },
         };
-        let memory = match super::title_memory::GuestMemory::allocate(plane.size as usize, 0x3080_8000) {
+        let memory = match super::title_memory::GuestMemory::allocate(usize::try_from(plane.size).expect("64-bit usize"), 0x3080_8000) {
             Ok(memory) => memory, Err(e) => { crate::diagnostics::recording_error(format_args!("display allocation {} bytes failed {:?}", plane.size, e.code())); return e.code(); },
         };
         crate::diagnostics::log_once(&std::sync::Once::new(), || format!(

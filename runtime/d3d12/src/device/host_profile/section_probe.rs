@@ -29,7 +29,7 @@ pub(super) fn run(device: &ID3D12Device) -> SectionImport {
 fn probe(device: &ID3D12Device) -> Result<SectionImport> {
     // SAFETY: an unnamed pagefile section of a fixed size.
     let section = unsafe {
-        CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, SECTION_BYTES as u32, None)?
+        CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, u32::try_from(SECTION_BYTES).expect("64 KiB"), None)?
     };
     // SAFETY: the section is live and at least SECTION_BYTES long.
     let view = unsafe { MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, SECTION_BYTES) };
@@ -134,7 +134,7 @@ fn read_with_gpu(device: &ID3D12Device, view: *mut c_void, abandoned: &mut bool)
     }
     let mut mapped = core::ptr::null_mut();
     // SAFETY: the readback buffer holds `bytes` bytes and stays mapped below.
-    unsafe { readback.Map(0, Some(&D3D12_RANGE { Begin: 0, End: bytes as usize }), Some(&mut mapped))? };
+    unsafe { readback.Map(0, Some(&D3D12_RANGE { Begin: 0, End: usize::try_from(bytes).expect("64-bit usize") }), Some(&mut mapped))? };
     // SAFETY: as above; the data is u32 aligned.
     let read = unsafe { core::slice::from_raw_parts(mapped.cast::<u32>(), CANARY.len()) } == CANARY;
     // SAFETY: mapped above, and nothing was written.

@@ -93,7 +93,7 @@ pub(crate) fn insert_field(destination: u64, source: u64, length: u32, index: u3
 /// Apply the fallback without checking the host CPU. Returns the instruction
 /// that was emulated.
 fn handle_unchecked(context: &mut CONTEXT, start: usize, end: usize) -> Option<Insert> {
-    let rip = context.Rip as usize;
+    let rip = usize::try_from(context.Rip).expect("64-bit usize");
     if !(start..end).contains(&rip) {
         return None;
     }
@@ -117,7 +117,7 @@ pub(crate) fn handle_illegal_instruction(context: &mut CONTEXT, start: usize, en
     if host_has_sse4a() {
         return false;
     }
-    let rip = context.Rip as usize;
+    let rip = usize::try_from(context.Rip).expect("64-bit usize");
     if handle_unchecked(context, start, end).is_none() {
         return false;
     }

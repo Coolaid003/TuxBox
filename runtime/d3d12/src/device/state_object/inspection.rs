@@ -72,7 +72,7 @@ fn functions(state: &State) -> Result<Export> {
     }
     let mut functions = Vec::with_capacity(count);
     for raw in records.as_chunks::<24>().0 {
-        let offset = u64::from_le_bytes(raw[..8].try_into().expect("a 8-byte range")) as usize;
+        let offset = usize::try_from(u64::from_le_bytes(raw[..8].try_into().expect("a 8-byte range"))).expect("64-bit usize");
         let tail = table
             .get(offset..)
             .filter(|_| offset >= records.len())
@@ -108,7 +108,7 @@ fn symbol_blob(exports: &[Export]) -> Result<ID3DBlob> {
         base.write_bytes(0, 24);
         let table = base.add(24);
         base.cast::<*mut u8>().write(table);
-        base.add(16).cast::<u32>().write(records.len() as u32);
+        base.add(16).cast::<u32>().write(u32::try_from(records.len()).expect("a short export list"));
         let mut string = table.add(24 * records.len());
         for (index, function) in records.iter().enumerate() {
             let record = table.add(24 * index);
@@ -136,7 +136,7 @@ fn export_blob(props: &ID3D12StateObjectProperties, entries: &[Export]) -> Resul
         base.write_bytes(0, bytes);
         let table = base.add(16);
         base.cast::<*mut u8>().write(table);
-        base.add(8).cast::<u32>().write(entries.len() as u32);
+        base.add(8).cast::<u32>().write(u32::try_from(entries.len()).expect("a short export list"));
         let mut text = table.add(64 * entries.len()).cast::<u16>();
         for (index, (entry, name)) in entries.iter().zip(names).enumerate() {
             let id = props.GetShaderIdentifier(PCWSTR(name.as_ptr()));

@@ -34,7 +34,7 @@ impl AddressViews {
                 device.native.CheckFeatureSupport(
                     D3D12_FEATURE(65),
                     options.as_mut_ptr().cast(),
-                    size_of_val(&options) as u32,
+                    u32::try_from(size_of_val(&options)).expect("a small record"),
                 )
             }
             .is_ok()
@@ -279,7 +279,7 @@ impl ByteRange {
         Ok((
             self.offset / unit,
             (self.size / unit).try_into().map_err(|_| E_INVALIDARG)?,
-            unit as u32,
+            u32::try_from(unit).map_err(|_| E_INVALIDARG)?,
         ))
     }
 }

@@ -43,7 +43,7 @@ impl Composer {
             let heap = |kind, count: usize, flags| {
                 device.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&D3D12_DESCRIPTOR_HEAP_DESC {
                     Type: kind,
-                    NumDescriptors: count as u32,
+                    NumDescriptors: u32::try_from(count).expect("a few descriptors"),
                     Flags: flags,
                     NodeMask: 0,
                 })
@@ -197,7 +197,7 @@ unsafe fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
         ..Default::default()
     };
     let desc = D3D12_ROOT_SIGNATURE_DESC {
-        NumParameters: parameters.len() as u32,
+        NumParameters: u32::try_from(parameters.len()).expect("a few root parameters"),
         pParameters: parameters.as_ptr(),
         NumStaticSamplers: 1,
         pStaticSamplers: &sampler,
@@ -245,7 +245,7 @@ unsafe fn pipeline(
         SrcBlendAlpha: D3D12_BLEND_ONE,
         DestBlendAlpha: D3D12_BLEND_INV_SRC_ALPHA,
         BlendOpAlpha: D3D12_BLEND_OP_ADD,
-        RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        RenderTargetWriteMask: (D3D12_COLOR_WRITE_ENABLE_ALL.0 & 0xf) as u8,
         ..Default::default()
     };
     const _: () = assert!(size_of::<[[f32; 4]; 2]>() == 32);

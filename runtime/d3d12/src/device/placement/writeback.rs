@@ -212,7 +212,7 @@ impl Readback {
                     pResource: ManuallyDrop::new(Some(texture.native.clone())),
                     Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
                     Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                        SubresourceIndex: level as u32,
+                        SubresourceIndex: u32::try_from(level).expect("a mip level"),
                     },
                 };
                 let mut dst = D3D12_TEXTURE_COPY_LOCATION {
@@ -280,13 +280,13 @@ impl Readback {
         let result = self.textures.iter().enumerate().try_for_each(|(index, (texture, offsets))| {
             for (level, &offset) in offsets.iter().enumerate() {
                 let mip = &texture.mips[level];
-                let size = (mip.source.end - mip.source.start) as usize;
+                let size = usize::try_from(mip.source.end - mip.source.start).expect("64-bit usize");
                 let mut tiled = Vec::new();
                 tiled.try_reserve_exact(size).map_err(|_| E_OUTOFMEMORY)?;
                 tiled.resize(size, 0u8);
                 let element = mip.element_bytes as usize;
                 let mut covered = vec![0u64; size.div_ceil(element).div_ceil(64)];
-                let linear = data.get(offset as usize..(offset + mip.bytes) as usize).ok_or(E_INVALIDARG)?;
+                let linear = data.get(usize::try_from(offset).expect("64-bit usize")..usize::try_from(offset + mip.bytes).expect("64-bit usize")).ok_or(E_INVALIDARG)?;
                 let mut bytes = 0;
                 texture.layout_runs(level, |target, source| {
                     tiled.get_mut(target.clone()).ok_or(E_INVALIDARG)?.copy_from_slice(linear.get(source).ok_or(E_INVALIDARG)?);
@@ -339,9 +339,9 @@ impl Readback {
             let mut wrote = false;
             for (level, &offset) in offsets.iter().enumerate() {
                 let mip = &texture.mips[level];
-                let size = (mip.source.end - mip.source.start) as usize;
+                let size = usize::try_from(mip.source.end - mip.source.start).expect("64-bit usize");
                 let element = mip.element_bytes as usize;
-                let address = (texture.address + mip.source.start) as usize;
+                let address = usize::try_from(texture.address + mip.source.start).expect("64-bit usize");
                 let mut region = query_region(address)?;
                 // There are no guest bytes to publish if a single unmapped
                 // region covers this mip. Recheck on every publication, since
@@ -356,7 +356,7 @@ impl Readback {
                     continue;
                 }
                 let linear = data
-                    .get(offset as usize..(offset + mip.bytes) as usize)
+                    .get(usize::try_from(offset).expect("64-bit usize")..usize::try_from(offset + mip.bytes).expect("64-bit usize"))
                     .ok_or(E_INVALIDARG)?;
                 let texels = if compare {
                     let begin = tally.begin();
@@ -469,7 +469,7 @@ impl TitleRuns {
             return Ok(false);
         }
         let mip = &texture.mips[level];
-        let size = (mip.source.end - mip.source.start) as usize;
+        let size = usize::try_from(mip.source.end - mip.source.start).expect("64-bit usize");
         let address = texture.address + mip.source.start;
         let runs = self.0.get_or_insert_with(|| {
             if !super::guarded_copy::available() {
@@ -477,7 +477,7 @@ impl TitleRuns {
             }
             let start = texture.mips.iter().map(|mip| mip.source.start).min().unwrap_or(0);
             let end = texture.mips.iter().map(|mip| mip.source.end).max().unwrap_or(0);
-            backing::guest_runs_mapped(texture.address + start, (end - start) as usize).map_err(|_| ())
+            backing::guest_runs_mapped(texture.address + start, usize::try_from(end - start).expect("64-bit usize")).map_err(|_| ())
         });
         Ok(match runs {
             Ok(Some(runs)) => {
@@ -672,7 +672,7 @@ impl XmemPages {
     fn write(&mut self, address: usize, bytes: &[u8], range: Range<usize>) -> bool {
         let (runs, host) = (&self.runs, &mut self.host);
         let visited = runs.visit((address + range.start) as u64, range.len(), |at, offset, length| {
-            let (mut at, mut piece) = (at as usize, &bytes[range.start + offset..][..length]);
+            let (mut at, mut piece) = (usize::try_from(at).expect("64-bit usize"), &bytes[range.start + offset..][..length]);
             while !piece.is_empty() {
                 let queried = &host.1;
                 if at >= host.0 || at < queried.BaseAddress.addr() {

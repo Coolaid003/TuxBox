@@ -295,7 +295,8 @@ impl Word {
         let offset = gpu
             // SAFETY: `resource` is a live buffer; the call only reads its address.
             .checked_sub(unsafe { resource.GetGPUVirtualAddress() })
-            .ok_or(E_INVALIDARG)? as usize;
+            .ok_or(E_INVALIDARG)?;
+        let offset = usize::try_from(offset).expect("64-bit usize");
         let range = D3D12_RANGE {
             Begin: offset,
             End: offset.checked_add(8).ok_or(E_INVALIDARG)?,
@@ -1033,7 +1034,7 @@ pub(super) unsafe fn submit(
             unsafe {
                 (queue.native.vtable().ExecuteCommandLists)(
                     queue.native.as_raw(),
-                    lists.len() as u32,
+                    u32::try_from(lists.len()).expect("a batch of command lists"),
                     lists.as_ptr(),
                 )
             };

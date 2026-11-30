@@ -224,7 +224,7 @@ impl Texture {
 
     /// Reads a mip the old way into the front of `copy`, which only grows.
     fn read_mip<'a>(&self, mip: &Mip, copy: &'a mut Vec<u8>, tally: &mut Tally) -> Result<Option<&'a [u8]>> {
-        let size = (mip.source.end - mip.source.start) as usize;
+        let size = usize::try_from(mip.source.end - mip.source.start).expect("64-bit usize");
         if copy.len() < size {
             copy.try_reserve_exact(size - copy.len()).map_err(|_| E_OUTOFMEMORY)?;
             copy.resize(size, 0);
@@ -297,7 +297,7 @@ impl Texture {
         let mut digest_batch = DigestBatch::start(tally);
         for (level, mip) in self.mips.iter().enumerate().skip(start_level) {
             let address = self.address + mip.source.start;
-            let size = (mip.source.end - mip.source.start) as usize;
+            let size = usize::try_from(mip.source.end - mip.source.start).expect("64-bit usize");
             if !runs.mapped(address, size) {
                 tally.note(Count::UnreadUnmapped, 1, size as u64);
                 unmapped.push(level);
@@ -418,7 +418,7 @@ impl Texture {
     ) -> Result<bool> {
         let mut all_read = true;
         for (level, mip) in self.mips.iter().enumerate().skip(start_level) {
-            let size = (mip.source.end - mip.source.start) as usize;
+            let size = usize::try_from(mip.source.end - mip.source.start).expect("64-bit usize");
             tally.note(fallback, 1, size as u64);
             let begin = tally.begin();
             let read = self.read_mip(mip, &mut scratch.copy, tally)?;
@@ -497,7 +497,7 @@ impl Texture {
         let span = self.mip_span();
         let resolved = match span.as_ref() {
             Some(span) if !faulted && in_place_ok => {
-                Some(backing::guest_runs_mapped(self.address + span.start, (span.end - span.start) as usize))
+                Some(backing::guest_runs_mapped(self.address + span.start, usize::try_from(span.end - span.start).expect("64-bit usize")))
             }
             _ => None,
         };
@@ -512,7 +512,7 @@ impl Texture {
                 if let Some(span) = span
                     && !faulted
                     && in_place_ok
-                    && let Ok(identity) = RunMap::identity(self.address + span.start, (span.end - span.start) as usize)
+                    && let Ok(identity) = RunMap::identity(self.address + span.start, usize::try_from(span.end - span.start).expect("64-bit usize"))
                 {
                     self.try_cache_resolved(&identity, true, mapping_state);
                     check.settled = true;
@@ -659,7 +659,7 @@ impl Texture {
         self.clear_cached(&mut contents);
         let resolved = match span.as_ref() {
             Some(span) if !contents.faulted && in_place_ok => {
-                Some(backing::guest_runs_mapped(self.address + span.start, (span.end - span.start) as usize))
+                Some(backing::guest_runs_mapped(self.address + span.start, usize::try_from(span.end - span.start).expect("64-bit usize")))
             }
             _ => None,
         };
@@ -678,7 +678,7 @@ impl Texture {
                 if let Some(span) = span
                     && !contents.faulted
                     && in_place_ok
-                    && let Ok(identity) = RunMap::identity(self.address + span.start, (span.end - span.start) as usize)
+                    && let Ok(identity) = RunMap::identity(self.address + span.start, usize::try_from(span.end - span.start).expect("64-bit usize"))
                 {
                     let mut s_cached = None;
                     if let Some(state) = mapping_state {

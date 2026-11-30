@@ -426,9 +426,9 @@ pub(super) unsafe fn build_stream_pso_key(
         stream[off..off + size_of::<*const c_void>()].fill(0);
         Some(())
     };
-    for (i, field) in fields.iter().enumerate() {
+    for (i, field) in (0u8..).zip(fields) {
         if let Some(ptr) = field {
-            hash_field(i as u8, *ptr)?;
+            hash_field(i, *ptr)?;
         }
     }
     if !geometry_record.is_null() && fields[4].is_none() {

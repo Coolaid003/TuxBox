@@ -118,10 +118,10 @@ fn with_group_base(
             },
         });
         if desc.Version == D3D_ROOT_SIGNATURE_VERSION_1_2 {
-            desc.Anonymous.Desc_1_2.NumParameters = params.len() as u32;
+            desc.Anonymous.Desc_1_2.NumParameters = u32::try_from(params.len()).expect("a few root parameters");
             desc.Anonymous.Desc_1_2.pParameters = params.as_ptr();
         } else {
-            desc.Anonymous.Desc_1_1.NumParameters = params.len() as u32;
+            desc.Anonymous.Desc_1_1.NumParameters = u32::try_from(params.len()).expect("a few root parameters");
             desc.Anonymous.Desc_1_1.pParameters = params.as_ptr();
         }
         // The serializer refuses a root that would cost more than 64 DWORDs.

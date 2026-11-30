@@ -164,7 +164,7 @@ fn writable(start: u64, len: u64) -> bool {
 /// Apply the fallback without checking the host CPU. Returns whether execution
 /// should resume, and the plan that was applied.
 fn handle_unchecked(context: &mut CONTEXT, start: usize, end: usize) -> Option<(Site, Plan)> {
-    let rip = context.Rip as usize;
+    let rip = usize::try_from(context.Rip).expect("64-bit usize");
     if !(start..end).contains(&rip) {
         return None;
     }
@@ -185,7 +185,7 @@ fn handle_unchecked(context: &mut CONTEXT, start: usize, end: usize) -> Option<(
         return None;
     }
     // SAFETY: `writable` verified the range is committed and writable.
-    unsafe { core::ptr::write_bytes(plan.first as usize as *mut u8, 0, plan.bytes as usize) };
+    unsafe { core::ptr::write_bytes(usize::try_from(plan.first).expect("64-bit usize") as *mut u8, 0, usize::try_from(plan.bytes).expect("64-bit usize")) };
     context.Rax = plan.rax;
     context.Rip = plan.resume;
     Some((site, plan))
@@ -198,7 +198,7 @@ pub(crate) fn handle_illegal_instruction(context: &mut CONTEXT, start: usize, en
     if host_has_clzero() {
         return false;
     }
-    let rip = context.Rip as usize;
+    let rip = usize::try_from(context.Rip).expect("64-bit usize");
     let Some((site, _)) = handle_unchecked(context, start, end) else {
         return false;
     };

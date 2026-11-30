@@ -104,7 +104,7 @@ fn title_window() -> HWND {
 
 fn monitor_info(monitor: HMONITOR) -> Result<MONITORINFO> {
     let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
+        cbSize: u32::try_from(size_of::<MONITORINFO>()).expect("a small record"),
         ..Default::default()
     };
     // SAFETY: info is a sized writable MONITORINFO for this Win32 monitor.
@@ -135,8 +135,8 @@ fn fitted_window(
     }
     let client_w = w.min(available_w).min(available_h * w / h).max(1);
     let client_h = (client_w * h / w).max(1);
-    let outer_w = client_w as i32 + border_w;
-    let outer_h = client_h as i32 + border_h;
+    let outer_w = i32::try_from(client_w).expect("at most the work area") + border_w;
+    let outer_h = i32::try_from(client_h).expect("at most the work area") + border_h;
     let left = area.left + (area.right - area.left - outer_w) / 2;
     let top = area.top + (area.bottom - area.top - outer_h) / 2;
     Ok(RECT {
@@ -152,8 +152,8 @@ fn fitted_window(
 fn title_bounds(hwnd: HWND, width: u32, height: u32, work: RECT) -> Result<RECT> {
     // SAFETY: HWND is a live title window; these calls only read its state.
     unsafe {
-        let style = WINDOW_STYLE(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32);
-        let extended = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
+        let style = WINDOW_STYLE(u32::try_from(GetWindowLongPtrW(hwnd, GWL_STYLE) & 0xffff_ffff).expect("masked to 32 bits"));
+        let extended = WINDOW_EX_STYLE(u32::try_from(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & 0xffff_ffff).expect("masked to 32 bits"));
         fitted_window(width, height, work, style, extended, !GetMenu(hwnd).is_invalid())
     }
 }
@@ -267,7 +267,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 PostQuitMessage(0);
                 LRESULT(0)
             }
-            WM_SETCURSOR if l.0 as u16 == HTCLIENT as u16 => {
+            WM_SETCURSOR if u32::try_from(l.0 & 0xffff).is_ok_and(|hit| hit == HTCLIENT) => {
                 SetCursor(None);
                 LRESULT(1)
             }

@@ -1,5 +1,9 @@
 //! Guest device-factory ABI for d3d12_xs.dll.
 
+// TuxBox runs on 64-bit hosts only, so a u64 converts to usize without loss
+// (`usize::try_from(..).expect("64-bit usize")` cannot fail).
+const _: () = assert!(usize::BITS == 64);
+
 mod big_stack;
 mod clwb;
 mod clzero;

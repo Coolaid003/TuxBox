@@ -197,7 +197,7 @@ fn title_pages() -> Option<u64> {
 
 fn committed_bytes() -> Option<u64> {
     let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
-    let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    let size = u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS_EX>()).expect("a small record");
     // SAFETY: the extended record starts with the base record and `size` selects it.
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), size) }
         .as_bool()

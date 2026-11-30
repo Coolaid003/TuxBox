@@ -219,7 +219,7 @@ pub(super) fn sampler_root(
         };
         samplers.extend(recovered.into_iter().map(static_sampler));
         desc.Anonymous.Desc_1_1.pStaticSamplers = samplers.as_ptr();
-        desc.Anonymous.Desc_1_1.NumStaticSamplers = samplers.len() as u32;
+        desc.Anonymous.Desc_1_1.NumStaticSamplers = u32::try_from(samplers.len()).expect("a few static samplers");
         let mut blob = None;
         D3D12SerializeVersionedRootSignature(&desc, &mut blob, None)?;
         let blob = blob.ok_or(E_POINTER)?;
@@ -547,7 +547,7 @@ fn reflected_root(
                 });
             }
             parameter.Anonymous.DescriptorTable = D3D12_ROOT_DESCRIPTOR_TABLE1 {
-                NumDescriptorRanges: ranges.len() as u32, pDescriptorRanges: ranges.as_ptr(),
+                NumDescriptorRanges: u32::try_from(ranges.len()).expect("a few descriptor ranges"), pDescriptorRanges: ranges.as_ptr(),
             };
         }
         for &(index, register, space) in &srv_registers {
@@ -586,10 +586,10 @@ fn reflected_root(
                     },
                 },
             });
-            desc.Anonymous.Desc_1_1.NumParameters = parameters.len() as u32;
+            desc.Anonymous.Desc_1_1.NumParameters = u32::try_from(parameters.len()).expect("a few root parameters");
         }
         let strides = extras.strides;
-        let heap_strides = strides.then_some(parameters.len() as u32);
+        let heap_strides = strides.then_some(u32::try_from(parameters.len()).expect("a few root parameters"));
         if strides {
             // Like the index map: a root SRV, never a guest-addressable descriptor.
             parameters.push(D3D12_ROOT_PARAMETER1 {
@@ -603,12 +603,12 @@ fn reflected_root(
                     },
                 },
             });
-            desc.Anonymous.Desc_1_1.NumParameters = parameters.len() as u32;
+            desc.Anonymous.Desc_1_1.NumParameters = u32::try_from(parameters.len()).expect("a few root parameters");
         }
         // Only with room left: without it the program keeps publishing every
         // writable texture in the heap, as it does without the bitmap.
         let room = native_dword_cost(&parameters).saturating_add(2) <= 64;
-        let heap_writes = (extras.heap_writes && room).then_some(parameters.len() as u32);
+        let heap_writes = (extras.heap_writes && room).then_some(u32::try_from(parameters.len()).expect("a few root parameters"));
         if heap_writes.is_some() {
             // Written by the translated program, read back after the batch:
             // a root UAV, never a guest-addressable descriptor.
@@ -623,7 +623,7 @@ fn reflected_root(
                     },
                 },
             });
-            desc.Anonymous.Desc_1_1.NumParameters = parameters.len() as u32;
+            desc.Anonymous.Desc_1_1.NumParameters = u32::try_from(parameters.len()).expect("a few root parameters");
         }
         let samplers: Vec<_> = recovered_samplers.into_iter().map(static_sampler).collect();
         // Recovered samplers join the root's own: `omitted` and `unmatched` give them
@@ -639,7 +639,7 @@ fn reflected_root(
         };
         if !samplers.is_empty() {
             desc.Anonymous.Desc_1_1.pStaticSamplers = samplers.as_ptr();
-            desc.Anonymous.Desc_1_1.NumStaticSamplers = samplers.len() as u32;
+            desc.Anonymous.Desc_1_1.NumStaticSamplers = u32::try_from(samplers.len()).expect("a few static samplers");
         }
         desc.Anonymous.Desc_1_1.pParameters = parameters.as_ptr();
         let mut blob = None;
@@ -857,7 +857,7 @@ fn append_ranges_and_map(
             }
             stored[index] = ranges;
             parameters[index].Anonymous.DescriptorTable = D3D12_ROOT_DESCRIPTOR_TABLE1 {
-                NumDescriptorRanges: stored[index].len() as u32,
+                NumDescriptorRanges: u32::try_from(stored[index].len()).expect("a few descriptor ranges"),
                 pDescriptorRanges: stored[index].as_ptr(),
             };
 
@@ -871,7 +871,7 @@ fn append_ranges_and_map(
             accessed_views.extend(views.into_iter().map(|range| (index, range)));
         }
         let index_map = if append_map {
-            let slot = parameters.len() as u32;
+            let slot = u32::try_from(parameters.len()).expect("a few root parameters");
             parameters.push(D3D12_ROOT_PARAMETER1 {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_SRV,
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
@@ -883,12 +883,12 @@ fn append_ranges_and_map(
                     },
                 },
             });
-            desc.Anonymous.Desc_1_1.NumParameters = parameters.len() as u32;
+            desc.Anonymous.Desc_1_1.NumParameters = u32::try_from(parameters.len()).expect("a few root parameters");
             Some(IndexMapBinding { slot, scalar_word: 0, scalar_mask: 0 })
         } else {
             None
         };
-        let heap_strides = strides.then_some(parameters.len() as u32);
+        let heap_strides = strides.then_some(u32::try_from(parameters.len()).expect("a few root parameters"));
         if strides {
             parameters.push(D3D12_ROOT_PARAMETER1 {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_SRV,
@@ -901,12 +901,12 @@ fn append_ranges_and_map(
                     },
                 },
             });
-            desc.Anonymous.Desc_1_1.NumParameters = parameters.len() as u32;
+            desc.Anonymous.Desc_1_1.NumParameters = u32::try_from(parameters.len()).expect("a few root parameters");
         }
         // Only with room left: without it the program keeps publishing every
         // writable texture in the heap, as it does without the bitmap.
         let room = native_dword_cost(&parameters).saturating_add(2) <= 64;
-        let heap_writes = (extras.heap_writes && room).then_some(parameters.len() as u32);
+        let heap_writes = (extras.heap_writes && room).then_some(u32::try_from(parameters.len()).expect("a few root parameters"));
         if heap_writes.is_some() {
             // Written by the translated program, read back after the batch:
             // a root UAV, never a guest-addressable descriptor.
@@ -921,7 +921,7 @@ fn append_ranges_and_map(
                     },
                 },
             });
-            desc.Anonymous.Desc_1_1.NumParameters = parameters.len() as u32;
+            desc.Anonymous.Desc_1_1.NumParameters = u32::try_from(parameters.len()).expect("a few root parameters");
         }
         desc.Anonymous.Desc_1_1.pParameters = parameters.as_ptr();
         let mut blob = None;

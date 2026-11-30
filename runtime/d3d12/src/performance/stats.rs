@@ -30,12 +30,14 @@ impl Frames {
     }
 
     /// Frames per second over the last second.
+    #[allow(clippy::cast_possible_truncation, reason = "float to integer and f64 to f32 `as` round and saturate, which is the intent")]
     pub(crate) fn fps(&self) -> Option<f32> {
         let (count, total) = self.last_second().fold((0u32, 0u64), |(n, t), f| (n + 1, t + u64::from(f)));
         (total > 0).then(|| (f64::from(count) * SECOND_US as f64 / total as f64) as f32)
     }
 
     /// Average and longest frame time over the last second, in milliseconds.
+    #[allow(clippy::cast_possible_truncation, reason = "float to integer and f64 to f32 `as` round and saturate, which is the intent")]
     pub(crate) fn times(&self) -> Option<(f32, f32)> {
         let (count, total, longest) = self.last_second()
             .fold((0u32, 0u64, 0u32), |(n, t, m), f| (n + 1, t + u64::from(f), m.max(f)));
@@ -44,6 +46,7 @@ impl Frames {
 
     /// Frames per second of the slowest hundredth of the kept frames (at least
     /// one frame): the "1% low".
+    #[allow(clippy::cast_possible_truncation, reason = "float to integer and f64 to f32 `as` round and saturate, which is the intent")]
     pub(crate) fn low(&self) -> Option<f32> {
         let mut sorted: Vec<u32> = self.0.iter().copied().collect();
         sorted.sort_unstable_by(|a, b| b.cmp(a));
@@ -101,6 +104,7 @@ pub(crate) fn wine_nvml_path(directory: &str) -> Option<String> {
 }
 
 /// A sysfs number counted in `1/unit` of the wanted one.
+#[allow(clippy::cast_possible_truncation, reason = "float to integer and f64 to f32 `as` round and saturate, which is the intent")]
 pub(crate) fn scaled(text: &str, unit: f64) -> Option<f32> {
     text.trim().parse::<u64>().ok().map(|value| (value as f64 / unit) as f32)
 }
@@ -134,6 +138,7 @@ fn compiling(work: &Work, locale: crate::present::overlay::Locale) -> String {
 }
 
 /// Part of `total` as 0 to 100. Counters that did not advance give nothing.
+#[allow(clippy::cast_possible_truncation, reason = "float to integer and f64 to f32 `as` round and saturate, which is the intent")]
 pub(crate) fn share(part: u64, total: u64) -> Option<f32> {
     (total > 0).then(|| (part as f64 * 100.0 / total as f64).clamp(0.0, 100.0) as f32)
 }
@@ -146,7 +151,9 @@ fn number(value: Option<f32>, digits: usize) -> String {
     value.map_or_else(|| "-".to_string(), |v| format!("{v:.digits$}"))
 }
 
-pub(crate) const LINES: usize = 10;
+pub(crate) const LINES: usize = LINE_COUNT as usize;
+/// [`LINES`] as the `u32` the overlay layout takes.
+pub(crate) const LINE_COUNT: u32 = 10;
 
 /// The panel's lines of text in English.
 #[cfg(test)]
@@ -195,6 +202,7 @@ pub(crate) fn lines_for(frames: &Frames, host: &Host, work: &Work, locale: crate
 pub(crate) const GRAPH_MS: f32 = 50.0;
 
 /// The height of one graph bar: at least a pixel, and the full graph from `GRAPH_MS`.
+#[allow(clippy::cast_possible_truncation, reason = "float to integer and f64 to f32 `as` round and saturate, which is the intent")]
 pub(crate) fn bar(milliseconds: f32, height: u32) -> u32 {
     ((milliseconds / GRAPH_MS * height as f32) as u32).clamp(1, height.max(1))
 }

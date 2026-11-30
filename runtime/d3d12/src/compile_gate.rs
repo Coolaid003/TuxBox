@@ -44,7 +44,7 @@ fn parse_slots(value: Option<&str>) -> Option<usize> {
 fn available_memory() -> Option<u64> {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut status = MEMORYSTATUSEX {
-        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        dwLength: u32::try_from(std::mem::size_of::<MEMORYSTATUSEX>()).expect("a small record"),
         ..Default::default()
     };
     // SAFETY: the initialized structure is writable for the duration of the call.
@@ -59,7 +59,9 @@ fn memory_slots(available: Option<u64>) -> usize {
     available.map_or(DEFAULT_SLOTS, |bytes| {
         // Always allow one compile to make progress, even under pressure.
         (bytes.saturating_sub(RESERVED_BYTES) / BYTES_PER_COMPILE)
-            .clamp(1, DEFAULT_SLOTS as u64) as usize
+            .clamp(1, DEFAULT_SLOTS as u64)
+            .try_into()
+            .expect("at most DEFAULT_SLOTS")
     })
 }
 

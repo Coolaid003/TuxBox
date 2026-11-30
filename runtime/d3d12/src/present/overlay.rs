@@ -164,7 +164,7 @@ impl Overlay {
         if !progress::visible(self.mode, &snapshot) {
             return None;
         }
-        let phase = if snapshot.working() { ((self.started.elapsed().as_millis() / STEP_MS) % u128::from(PERIOD)) as u32 } else { 0 };
+        let phase = if snapshot.working() { u32::try_from((self.started.elapsed().as_millis() / STEP_MS) % u128::from(PERIOD)).expect("below PERIOD") } else { 0 };
         let text = progress::lines_for(&snapshot, Locale::from_env());
         let key = (text.clone(), phase);
         if self.key.as_ref() != Some(&key) {
@@ -241,7 +241,7 @@ unsafe fn write_pixels(upload: &Upload, pixels: &[u32], size: (u32, u32), format
         let line = (upload.mapped + row * upload.pitch as usize) as *mut u32;
         for column in 0..width {
             let rgb = pixels.get(row * width + column).copied().unwrap_or(0);
-            let packed = layout::pack(format, [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]);
+            let packed = layout::pack(format, [((rgb >> 16) & 0xff) as u8, ((rgb >> 8) & 0xff) as u8, (rgb & 0xff) as u8]);
             // SAFETY: row and column are inside the pitch-by-height buffer.
             unsafe { line.add(column).write(packed) };
         }
@@ -288,7 +288,7 @@ impl Drawing {
         let gap = (header_gap * scale) as i32;
         for (index, (line, colour)) in lines.into_iter().enumerate() {
             let extra = if index > 0 { gap } else { 0 };
-            self.texts.push((left, top + index as i32 * step + extra, line, colour, index == 0));
+            self.texts.push((left, top + i32::try_from(index).expect("a few lines") * step + extra, line, colour, index == 0));
         }
     }
 }
@@ -311,9 +311,9 @@ fn progress_drawing(size: (u32, u32), scale: u32, text: [String; 5], snapshot: &
 
     // Right-aligned percentage badge in the header row when total is known.
     if snapshot.total > 0 {
-        let pct = ((u64::from(snapshot.shaders.compiled().min(snapshot.total)) * 100) / u64::from(snapshot.total)) as u32;
+        let pct = u32::try_from((u64::from(snapshot.shaders.compiled().min(snapshot.total)) * 100) / u64::from(snapshot.total)).expect("at most 100");
         let badge = format!("{pct}%");
-        let badge_w = badge.len() as u32 * layout::CELL_WIDTH * scale;
+        let badge_w = u32::try_from(badge.len()).expect("a short badge") * layout::CELL_WIDTH * scale;
         let badge_x = (size.0 - right_pad).saturating_sub(badge_w) as i32;
         drawing.texts.push((badge_x, (layout::TOP_PAD * scale) as i32, badge, TEXT, true));
     }
@@ -364,7 +364,7 @@ unsafe fn rasterize(size: (u32, u32), scale: u32, drawing: &Drawing) -> Option<V
         }
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biSize: u32::try_from(size_of::<BITMAPINFOHEADER>()).expect("a small record"),
                 biWidth: width as i32,
                 biHeight: -(height as i32),
                 biPlanes: 1,

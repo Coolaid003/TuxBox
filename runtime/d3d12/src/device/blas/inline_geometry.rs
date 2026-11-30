@@ -142,7 +142,7 @@ impl Geometry {
             let previous = geometry_offsets.get(&identity).copied();
             let table_offset = previous.unwrap_or(offset(&words)?);
             let header = [
-                va as u32,
+                (va & 0xffff_ffff) as u32,
                 (va >> 32) as u32,
                 table_offset,
                 u32::try_from(geometries.len()).map_err(|_| E_INVALIDARG)?,

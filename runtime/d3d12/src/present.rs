@@ -167,12 +167,13 @@ impl SwapChain {
         device: &ID3D12Device,
         desc: &D3D12_RESOURCE_DESC,
     ) -> Result<Self> {
-        let window = OutputWindow::acquire(desc.Width as u32, desc.Height)?;
+        let width = u32::try_from(desc.Width).map_err(|_| E_INVALIDARG)?;
+        let window = OutputWindow::acquire(width, desc.Height)?;
         // SAFETY: DXGI copies the descriptor and retains the queue. The output
         // outlives the swap chain and its submitted frames.
         unsafe {
             let params = DXGI_SWAP_CHAIN_DESC1 {
-                Width: desc.Width as u32,
+                Width: width,
                 Height: desc.Height,
                 Format: desc.Format,
                 SampleDesc: DXGI_SAMPLE_DESC {

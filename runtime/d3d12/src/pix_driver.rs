@@ -21,7 +21,7 @@ fn control(handle: HANDLE, code: u32, words: &[u32]) -> HRESULT {
             handle,
             code,
             input,
-            size_of_val(words) as u32,
+            u32::try_from(size_of_val(words)).expect("a short request"),
             None,
             0,
             Some(&mut returned),

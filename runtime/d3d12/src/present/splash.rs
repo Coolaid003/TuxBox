@@ -126,16 +126,17 @@ pub(super) fn placement(area: (i32, i32), image: (u32, u32)) -> RECT {
     };
     let (left, top) = ((aw - w) / 2, (ah - h) / 2);
     RECT {
-        left: left as i32,
-        top: top as i32,
-        right: (left + w) as i32,
-        bottom: (top + h) as i32,
+        left: i32::try_from(left).expect("inside the area"),
+        top: i32::try_from(top).expect("inside the area"),
+        right: i32::try_from(left + w).expect("inside the area"),
+        bottom: i32::try_from(top + h).expect("inside the area"),
     }
 }
 
 /// Each output index's source indices and weights, from `from` to `to`
 /// samples: the area it covers when reducing, the two nearest samples when
 /// enlarging. The weights of one output sum to 1.
+#[allow(clippy::cast_possible_truncation, reason = "float to integer and f64 to f32 `as` round and saturate, which is the intent")]
 fn taps(from: u32, to: u32) -> Vec<Vec<(usize, f32)>> {
     let scale = f64::from(from) / f64::from(to);
     (0..to)
@@ -165,6 +166,7 @@ fn taps(from: u32, to: u32) -> Vec<Vec<(usize, f32)>> {
 /// Scale premultiplied BGRA pixels, averaging the area each output pixel
 /// covers when reducing and interpolating when enlarging. Premultiplied
 /// channels average correctly with their alpha.
+#[allow(clippy::cast_possible_truncation, reason = "float to integer and f64 to f32 `as` round and saturate, which is the intent")]
 pub(super) fn resize(pixels: &[u8], from: (u32, u32), to: (u32, u32)) -> Option<Vec<u8>> {
     let (fw, fh, tw, th) = (from.0 as usize, from.1 as usize, to.0 as usize, to.1 as usize);
     let average = |sources: &mut dyn Iterator<Item = ([u8; 4], f32)>| {
@@ -338,8 +340,8 @@ unsafe extern "system" fn on_event(
 unsafe fn is_title_window(hwnd: HWND) -> bool {
     // SAFETY: `hwnd` is a window handle; window calls on a stale handle fail instead of touching memory.
     unsafe {
-        let style = WINDOW_STYLE(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32);
-        let extended = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
+        let style = WINDOW_STYLE(u32::try_from(GetWindowLongPtrW(hwnd, GWL_STYLE) & 0xffff_ffff).expect("masked to 32 bits"));
+        let extended = WINDOW_EX_STYLE(u32::try_from(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & 0xffff_ffff).expect("masked to 32 bits"));
         let instance = GetWindowLongPtrW(hwnd, GWLP_HINSTANCE);
         let exe = GetModuleHandleW(None).map_or(0, |m| m.0 as isize);
         let mut name = [0u16; 64];
@@ -464,7 +466,7 @@ unsafe fn paint(
         // Premultiplied colours drawn without their alpha are the image over black.
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biSize: u32::try_from(size_of::<BITMAPINFOHEADER>()).expect("a small record"),
                 biWidth: size.0 as i32,
                 biHeight: -(size.1 as i32),
                 biPlanes: 1,

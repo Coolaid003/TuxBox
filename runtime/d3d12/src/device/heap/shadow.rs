@@ -186,7 +186,7 @@ impl ShadowTarget {
         let start = b * BLOCK_BYTES;
         let end = (start + BLOCK_BYTES).min(self.size);
         let len = end - start;
-        let guest_ptr = (self.guest_base as usize + start) as *const u8;
+        let guest_ptr = (usize::try_from(self.guest_base).expect("64-bit usize") + start) as *const u8;
         // SAFETY: `b < block_count` and no other worker accesses `digests_ptr.add(b)`.
         let block_digest = unsafe { &mut *self.digests_ptr.add(b) };
         let copy_and_update = |guest: &[u8], block_digest: &mut Digest| {
@@ -488,7 +488,7 @@ fn register(shadow: &Arc<ShadowPages>) {
     let mut shadows = SHADOWS.lock().unwrap_or_else(|e| e.into_inner());
     shadows.retain(|weak| weak.strong_count() != 0);
     shadows.push(Arc::downgrade(shadow));
-    SHADOW_COUNT.store(shadows.len().min(u32::MAX as usize) as u32, Ordering::Release);
+    SHADOW_COUNT.store(u32::try_from(shadows.len()).unwrap_or(u32::MAX), Ordering::Release);
 }
 
 /// Synchronize CPU writes into all active anonymous shadow heaps before GPU
@@ -506,7 +506,7 @@ pub(crate) fn sync_shadow_imports() {
         let mut shadows = SHADOWS.lock().unwrap_or_else(|e| e.into_inner());
         shadows.retain(|weak| weak.strong_count() != 0);
         work.live.extend(shadows.iter().filter_map(Weak::upgrade));
-        SHADOW_COUNT.store(shadows.len().min(u32::MAX as usize) as u32, Ordering::Release);
+        SHADOW_COUNT.store(u32::try_from(shadows.len()).unwrap_or(u32::MAX), Ordering::Release);
     }
     let mut any_retired = false;
     let mut total_blocks = 0usize;
@@ -570,7 +570,7 @@ pub(crate) fn sync_shadow_imports() {
     if any_retired {
         let mut shadows = SHADOWS.lock().unwrap_or_else(|e| e.into_inner());
         shadows.retain(|weak| weak.upgrade().is_some_and(|s| !s.is_retired()));
-        SHADOW_COUNT.store(shadows.len().min(u32::MAX as usize) as u32, Ordering::Release);
+        SHADOW_COUNT.store(u32::try_from(shadows.len()).unwrap_or(u32::MAX), Ordering::Release);
     }
 }
 

@@ -191,7 +191,7 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
         return CONTINUE_SEARCH;
     }
     let Some((start, end)) = title_image() else { return CONTINUE_SEARCH };
-    let rip = context.Rip as usize;
+    let rip = usize::try_from(context.Rip).expect("64-bit usize");
     if !(start..end).contains(&rip) {
         return CONTINUE_SEARCH;
     }
@@ -280,7 +280,7 @@ fn describe_fault(context: &windows::Win32::System::Diagnostics::Debug::CONTEXT)
     use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
     static FAULTS: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
     let Some((start, end)) = title_image() else { return };
-    let rip = context.Rip as usize;
+    let rip = usize::try_from(context.Rip).expect("64-bit usize");
     if !(start..end).contains(&rip) || record(&FAULTS, rip - start) != 1 {
         return;
     }
@@ -301,7 +301,7 @@ fn describe_fault(context: &windows::Win32::System::Diagnostics::Debug::CONTEXT)
     log(line);
     // Extent of a repeated 16-byte pattern at rcx (a fill over title memory).
     'fill: {
-        let at = (context.Rcx as usize) & !0xf;
+        let at = usize::try_from(context.Rcx).expect("64-bit usize") & !0xf;
         let mut region = MEMORY_BASIC_INFORMATION::default();
         // SAFETY: VirtualQuery only reads the address space map; `region` is a local of the size passed.
         if unsafe { VirtualQuery(Some(at as _), &mut region, size_of_val(&region)) } == 0
@@ -320,7 +320,7 @@ fn describe_fault(context: &windows::Win32::System::Diagnostics::Debug::CONTEXT)
     }
     // Contents around each pointer register that lies in readable memory.
     for (name, value) in [("rax", context.Rax), ("rcx", context.Rcx), ("rsi", context.Rsi)] {
-        let base = (value as usize).saturating_sub(0x80) & !0xf;
+        let base = usize::try_from(value).expect("64-bit usize").saturating_sub(0x80) & !0xf;
         let mut region = MEMORY_BASIC_INFORMATION::default();
         // SAFETY: VirtualQuery only reads the address space map; `region` is a local of the size passed.
         if unsafe { VirtualQuery(Some(base as _), &mut region, size_of_val(&region)) } == 0

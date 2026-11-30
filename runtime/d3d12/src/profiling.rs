@@ -91,7 +91,7 @@ pub(crate) fn mapping_released() {
         .is_ok()
             && index < buffer.capacity as u64
         {
-            let address = buffer.timestamps + index as usize * 8;
+            let address = buffer.timestamps + usize::try_from(index).expect("64-bit usize") * 8;
             let _ = WriteProcessMemory(
                 process,
                 address as _,

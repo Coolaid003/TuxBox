@@ -127,7 +127,7 @@ pub(super) fn readable_prefix(address: u64, bytes: usize) -> usize {
         if region_end <= at {
             break;
         }
-        let room = (region_end - at) as usize;
+        let room = usize::try_from(region_end - at).expect("64-bit usize");
         got += room.min(bytes - got);
     }
     got
@@ -328,7 +328,7 @@ pub(super) fn srv_mirror(device: &Device, address: u64, bytes: u64) -> windows::
     if mapped.is_null() {
         return Err(windows::Win32::Foundation::E_FAIL.into());
     }
-    let capacity = bytes as usize;
+    let capacity = usize::try_from(bytes).expect("64-bit usize");
     // SAFETY: the mapping holds `capacity` writable bytes.
     unsafe { core::ptr::write_bytes(mapped.cast::<u8>(), 0, capacity) };
     let mirror = std::sync::Arc::new(SrvMirror {
@@ -346,5 +346,5 @@ pub(super) fn srv_mirror(device: &Device, address: u64, bytes: u64) -> windows::
     }
     srv_mirrors().lock().unwrap_or_else(|error| error.into_inner()).push(mirror);
     mirror_count().fetch_add(1, Ordering::Release);
-    Ok(TextureAddress::at(device, &buffer, address as usize, false, None))
+    Ok(TextureAddress::at(device, &buffer, usize::try_from(address).expect("64-bit usize"), false, None))
 }

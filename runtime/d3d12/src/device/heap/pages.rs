@@ -78,7 +78,7 @@ impl PagePools {
         let open = || -> windows::core::Result<Arc<PieceHeap>> {
             // SAFETY: the range is title memory xmem holds for this import, and stays held while the heap
             // lives; the heap only references it.
-            let native = unsafe { device.OpenExistingHeapFromAddress1(address as _, bytes as usize) }
+            let native = unsafe { device.OpenExistingHeapFromAddress1(address as _, usize::try_from(bytes).expect("64-bit usize")) }
                 .inspect_err(|error| {
                     trace_import_failure(source, "scattered-sized", bytes, error.code());
                 })?;
@@ -124,7 +124,7 @@ impl PagePools {
             }
             // SAFETY: the range is title memory xmem holds for this import, and stays held while the heap
             // lives; the heap only references it.
-            let native = unsafe { device.OpenExistingHeapFromAddress1(memory as _, size as usize) }.inspect_err(|error| {
+            let native = unsafe { device.OpenExistingHeapFromAddress1(memory as _, usize::try_from(size).expect("64-bit usize")) }.inspect_err(|error| {
                 trace_import_failure(source, "sized", size, error.code());
             })?;
             Ok(Arc::new(ImportedHeap::direct(native, pin, backing)?))

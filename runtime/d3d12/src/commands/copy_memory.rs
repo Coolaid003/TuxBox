@@ -190,7 +190,7 @@ fn plane_count(
         device.CheckFeatureSupport(
             D3D12_FEATURE_FORMAT_INFO,
             core::ptr::from_mut(&mut info).cast(),
-            core::mem::size_of_val(&info) as u32,
+            u32::try_from(core::mem::size_of_val(&info)).expect("a small record"),
         )
     };
     if queried.is_ok() && info.PlaneCount > 0 {
@@ -265,7 +265,7 @@ fn regions_for(
             return Err(E_INVALIDARG.into());
         };
         regions.push(Region {
-            index: index as u32,
+            index: u32::try_from(index).expect("a region index of a 32-bit count"),
             offset: layout.Offset,
             span,
             pitch,

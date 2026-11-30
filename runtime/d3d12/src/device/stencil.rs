@@ -200,7 +200,7 @@ pub(super) fn needs_emulation(device: &Device) -> bool {
             device.native.CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS,
                 (&raw mut options).cast(),
-                size_of_val(&options) as u32,
+                u32::try_from(size_of_val(&options)).expect("a small record"),
             )
         }
         .is_ok()
@@ -280,7 +280,7 @@ pub(super) fn redirect(
         DestBlendAlpha: D3D12_BLEND_ZERO,
         BlendOpAlpha: D3D12_BLEND_OP_ADD,
         LogicOp: D3D12_LOGIC_OP_NOOP,
-        RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_RED.0 as u8,
+        RenderTargetWriteMask: (D3D12_COLOR_WRITE_ENABLE_RED.0 & 0xf) as u8,
         ..Default::default()
     };
     formats.RTFormats[slot as usize] = DXGI_FORMAT_R8_UINT;

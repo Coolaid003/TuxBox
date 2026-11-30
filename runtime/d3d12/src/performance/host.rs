@@ -54,14 +54,14 @@ impl Sampler {
         }
         self.times = times;
         let mut memory = PROCESS_MEMORY_COUNTERS::default();
-        let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let size = u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS>()).expect("a small record");
         // SAFETY: the output is a local of the size passed.
         if unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut memory, size) }.is_ok() {
             host.game_resident = Some(memory.WorkingSetSize as u64);
             // Wine leaves the extended structure's private usage at zero.
             host.game_committed = Some(memory.PagefileUsage as u64);
         }
-        let mut system = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        let mut system = MEMORYSTATUSEX { dwLength: u32::try_from(size_of::<MEMORYSTATUSEX>()).expect("a small record"), ..Default::default() };
         // SAFETY: the structure is local and carries its own length.
         if unsafe { GlobalMemoryStatusEx(&mut system) }.is_ok() {
             host.ram = Some((system.ullTotalPhys.saturating_sub(system.ullAvailPhys), system.ullTotalPhys));

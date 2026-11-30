@@ -289,7 +289,7 @@ impl BvhHeap {
         unsafe {
             let mut at = core::ptr::null_mut();
             nodes.Map(0, None, Some(&mut at))?;
-            core::ptr::write_bytes(at.cast::<u8>(), 0, BVH_BYTES as usize);
+            core::ptr::write_bytes(at.cast::<u8>(), 0, usize::try_from(BVH_BYTES).expect("64-bit usize"));
             nodes.Unmap(0, None);
             bases.Map(0, None, Some(&mut at))?;
             core::ptr::copy_nonoverlapping(words.as_ptr(), at.cast::<u32>(), words.len());
@@ -334,7 +334,7 @@ pub(crate) struct SceneRoot {
 impl SceneRoot {
     /// The first root slot after the private scene and geometry SRVs.
     pub(crate) fn bvh_slot(&self) -> u32 {
-        self.appended + self.sources.len() as u32 + if self.program.triangle_geometry { 2 } else { 0 }
+        self.appended + u32::try_from(self.sources.len()).expect("a few scene sources") + if self.program.triangle_geometry { 2 } else { 0 }
     }
 }
 
@@ -416,8 +416,7 @@ unsafe fn scene_sources(
     };
     // Two DWORDs per root SRV or CBV.
     let mut cost = 2 * private.len() as u64 + if bvh { 4 } else { 0 };
-    for (slot, p) in params.iter().enumerate() {
-        let slot = slot as u32;
+    for (slot, p) in (0u32..).zip(params) {
         let visible = p.ShaderVisibility == D3D12_SHADER_VISIBILITY_ALL;
         // SAFETY: each parameter's union is read by its `ParameterType`, and its range pointers belong to the
         // description, which the caller keeps alive.

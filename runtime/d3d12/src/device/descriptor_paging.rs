@@ -507,7 +507,7 @@ impl Arena {
             .iter()
             .enumerate()
             .map(|(index, heap)| {
-                let held = chunk.min(desc.NumDescriptors - index as u32 * chunk);
+                let held = chunk.min(desc.NumDescriptors - u32::try_from(index).expect("a heap index of a 32-bit count") * chunk);
                 ChunkViews::new(owner, heap, &D3D12_DESCRIPTOR_HEAP_DESC { NumDescriptors: held, ..cpu })
                     .ok_or(E_INVALIDARG)
             })
@@ -568,7 +568,7 @@ impl Arena {
     pub(crate) fn cpu(&self, address: usize) -> D3D12_CPU_DESCRIPTOR_HANDLE {
         let slot = (address - self.base()) / self.guest_stride();
         let ptr = match &self.native {
-            Some(native) => native.staging.handle(slot as u32, self.stride),
+            Some(native) => native.staging.handle(u32::try_from(slot).expect("a slot of a 32-bit heap"), self.stride),
             None => 0x3000_0000 + slot * self.stride,
         };
         D3D12_CPU_DESCRIPTOR_HANDLE { ptr }
@@ -805,7 +805,7 @@ impl Arena {
     }
 
     pub(crate) fn publish(&self, address: usize, count: u32) {
-        let first = ((address - self.base()) / self.guest_stride()) as u32;
+        let first = u32::try_from((address - self.base()) / self.guest_stride()).expect("a slot of a 32-bit heap");
         let end = first.saturating_add(count);
         if end > self.count || count == 0 {
             return;

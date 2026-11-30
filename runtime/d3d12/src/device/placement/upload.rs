@@ -461,7 +461,7 @@ impl Transfer {
             .zip(self.offsets.iter().copied())
             .try_for_each(|(change, offset)| {
                 let begin = tally.begin();
-                change.detile(&mut output[offset as usize..])?;
+                change.detile(&mut output[usize::try_from(offset).expect("64-bit usize")..])?;
                 tally.add(begin, Step::Detile, 1, change.bytes.len() as u64);
                 let texture = &change.texture;
                 let mut footprint = texture.mips[change.level].footprint;
@@ -477,7 +477,7 @@ impl Transfer {
                     pResource: ManuallyDrop::new(Some(texture.native.clone())),
                     Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
                     Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                        SubresourceIndex: change.level as u32,
+                        SubresourceIndex: u32::try_from(change.level).expect("a mip level"),
                     },
                 };
                 // SAFETY: both active union fields match their location tags. The
@@ -544,7 +544,7 @@ impl Texture {
         let element = mip.element_bytes as usize;
         let pitch = mip.footprint.Footprint.RowPitch as usize;
         let Some(plane) = &self.plane else {
-            let source_pitch = ((mip.source.end - mip.source.start) / u64::from(mip.rows)) as usize;
+            let source_pitch = usize::try_from((mip.source.end - mip.source.start) / u64::from(mip.rows)).expect("64-bit usize");
             let row = mip.elements as usize * element;
             for y in 0..mip.rows as usize {
                 visit(y * source_pitch..y * source_pitch + row, y * pitch..y * pitch + row)?;
@@ -555,7 +555,7 @@ impl Texture {
             for z in 0..mip.footprint.Footprint.Depth {
                 for y in 0..mip.rows {
                     for x in 0..mip.elements {
-                        let tiled = plane.element_offset_in_volume(z, mip.level, u64::from(x), y).ok_or(E_INVALIDARG)? as usize;
+                        let tiled = usize::try_from(plane.element_offset_in_volume(z, mip.level, u64::from(x), y).ok_or(E_INVALIDARG)?).expect("64-bit usize");
                         let linear = (z as usize * mip.rows as usize + y as usize) * pitch + x as usize * element;
                         visit(tiled..tiled + element, linear..linear + element)?;
                     }
@@ -565,7 +565,7 @@ impl Texture {
         }
         if let Some(table) = self.addresses(level) {
             return table.try_for_each_run(|offset, y, x, count| {
-                let tiled = offset.checked_sub(mip.source.start).ok_or(E_INVALIDARG)? as usize;
+                let tiled = usize::try_from(offset.checked_sub(mip.source.start).ok_or(E_INVALIDARG)?).expect("64-bit usize");
                 let linear = y as usize * pitch + x as usize * element;
                 visit(tiled..tiled + count, linear..linear + count)
             });
@@ -576,7 +576,8 @@ impl Texture {
                 let tiled = plane
                     .element_offset_in_slice(mip.slice, mip.level, x.into(), y)
                     .and_then(|a| a.checked_sub(mip.source.start))
-                    .ok_or(E_INVALIDARG)? as usize;
+                    .ok_or(E_INVALIDARG)?;
+                let tiled = usize::try_from(tiled).expect("64-bit usize");
                 let linear = y as usize * pitch + x as usize * element;
                 visit(tiled..tiled + element, linear..linear + element)?;
             }

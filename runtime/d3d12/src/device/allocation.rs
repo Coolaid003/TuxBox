@@ -61,7 +61,7 @@ pub(crate) fn supports_typed_uav(device: &ID3D12Device, format: DXGI_FORMAT) -> 
         device.CheckFeatureSupport(
             D3D12_FEATURE_FORMAT_SUPPORT,
             (&raw mut support).cast(),
-            size_of_val(&support) as u32,
+            u32::try_from(size_of_val(&support)).expect("a small record"),
         )
     }
     .is_ok()
@@ -350,7 +350,7 @@ pub(super) fn packed_requirements(
     let formats = packed_uav_formats(desc.Format, desc.Flags);
     if formats.is_empty() { return None; }
     let native = D3D12_RESOURCE_DESC1 { Flags: D3D12_RESOURCE_FLAGS(desc.Flags.0 & 0x1ff), ..*desc };
-    let count = formats.len() as u32;
+    let count = u32::try_from(formats.len()).expect("a short format list");
     let entries = formats.as_ptr();
     let api: ID3D12Device12 = device.cast().ok()?;
     // SAFETY: the description, count and format array are locals that outlive the call.

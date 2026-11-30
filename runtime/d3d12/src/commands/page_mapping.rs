@@ -154,7 +154,7 @@ impl Mappings {
         for (destination, ranges) in &self.batches {
             batches.push(Batch {
                 destination: *destination,
-                count: ranges.len() as u32,
+                count: u32::try_from(ranges.len()).expect("a batch of tile ranges"),
                 ranges: if ranges.is_empty() {
                     ptr::null()
                 } else {
@@ -192,7 +192,7 @@ impl Mappings {
                 // returns, as xmem's `# Safety` asks.
                 let verdict = unsafe {
                     validate(
-                        batches.len() as u32,
+                        u32::try_from(batches.len()).expect("a batch of tile ranges"),
                         batches.as_ptr(),
                         self.source,
                         self.pages,
@@ -214,7 +214,7 @@ impl Mappings {
         // returns, as xmem's `# Safety` asks.
         unsafe {
             (self.apply)(
-                batches.len() as u32,
+                u32::try_from(batches.len()).expect("a batch of tile ranges"),
                 batches.as_ptr(),
                 self.source,
                 self.pages,

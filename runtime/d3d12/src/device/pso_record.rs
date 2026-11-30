@@ -273,7 +273,7 @@ fn fingerprint(stream: &[u8], stages: &[(usize, usize, &[u8])], addresses: &[usi
     }
     let mut joined = stable;
     for (index, _, bytes) in stages {
-        joined.extend_from_slice(&(*index as u32).to_le_bytes());
+        joined.extend_from_slice(&u32::try_from(*index).ok()?.to_le_bytes());
         joined.extend_from_slice(bytes);
     }
     let digest = super::shader_cache::source_digest(&joined)?;
@@ -294,7 +294,7 @@ fn encode_layout(descriptor: *const D3D12_INPUT_LAYOUT_DESC) -> Vec<u8> {
             unsafe { std::slice::from_raw_parts(layout.pInputElementDescs, layout.NumElements as usize) }
         };
     let mut out = Vec::new();
-    out.extend_from_slice(&(elements.len() as u32).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(elements.len()).expect("a short element list").to_le_bytes());
     for element in elements {
         // SAFETY: a semantic name is a NUL-terminated string the title owns.
         let name = unsafe { std::ffi::CStr::from_ptr(element.SemanticName.0.cast()) }.to_bytes();
@@ -332,7 +332,7 @@ fn encode_stream_output(descriptor: *const D3D12_STREAM_OUTPUT_DESC) -> Vec<u8> 
         unsafe { std::slice::from_raw_parts(output.pBufferStrides, output.NumStrides as usize) }
     };
     let mut out = Vec::new();
-    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(entries.len()).expect("a short entry list").to_le_bytes());
     for entry in entries {
         out.extend_from_slice(&entry.Stream.to_le_bytes());
         // SAFETY: a semantic name is a NUL-terminated string the title owns.
@@ -341,7 +341,7 @@ fn encode_stream_output(descriptor: *const D3D12_STREAM_OUTPUT_DESC) -> Vec<u8> 
         out.extend_from_slice(&entry.SemanticIndex.to_le_bytes());
         out.extend_from_slice(&[entry.StartComponent, entry.ComponentCount, entry.OutputSlot]);
     }
-    out.extend_from_slice(&(strides.len() as u32).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(strides.len()).expect("a short stride list").to_le_bytes());
     for stride in strides {
         out.extend_from_slice(&stride.to_le_bytes());
     }
@@ -349,7 +349,7 @@ fn encode_stream_output(descriptor: *const D3D12_STREAM_OUTPUT_DESC) -> Vec<u8> 
 }
 
 fn push_name(out: &mut Vec<u8>, name: &[u8]) {
-    out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(name.len()).expect("a short name").to_le_bytes());
     out.extend_from_slice(name);
 }
 

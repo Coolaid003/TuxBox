@@ -162,7 +162,7 @@ pub(in super::super) unsafe extern "system" fn place_virtual_layout(
             if (base != address || host.Flags != desc.Flags)
                 && let Ok((native, heap)) = import_with_commit(device, address, desc, D3D12_RESOURCE_STATE_COMMON, "place_virtual_layout") {
                     let buffer = super::super::views::TextureAddress::with_heap(
-                        device, &native, address as usize, false, None, None, None, 0, Some(heap),
+                        device, &native, usize::try_from(address).expect("64-bit usize"), false, None, None, None, 0, Some(heap),
                     );
                     // SAFETY: `RESOURCE` is the table for resource proxies with this state, and `out` was
                     // checked above (the proxy contract).
@@ -186,7 +186,7 @@ pub(in super::super) unsafe extern "system" fn place_virtual_layout(
         }
     };
     let buffer = super::super::views::TextureAddress::with_heap(
-        device, &native, address as usize, false, None, None, None, delta, Some(heap),
+        device, &native, usize::try_from(address).expect("64-bit usize"), false, None, None, None, delta, Some(heap),
     );
     // SAFETY: `RESOURCE` is the table for resource proxies with this state, and `out` was checked above (the
     // proxy contract).

@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Device;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 
 const WIDTH: u32 = layout::panel_width_for(layout::PERF_COLUMNS);
-const HEIGHT: u32 = layout::panel_height_for(stats::LINES as u32, 64);
+const HEIGHT: u32 = layout::panel_height_for(stats::LINE_COUNT, 64);
 /// Bars in the graph, each `BAR` pixels wide at 1080p.
 const BARS: u32 = 105;
 const BAR: u32 = 3;
@@ -72,11 +72,11 @@ fn draw(size: (u32, u32), scale: u32, monitor: &Monitor) -> Drawing {
     let bottom = size.1 - 10 * scale;
     drawing.fills.push((pad, bottom - height, BARS * BAR * scale, height, TRACK));
     let recent: Vec<f32> = monitor.frames.recent(BARS as usize).collect();
-    let first = BARS - recent.len() as u32;
-    for (index, milliseconds) in recent.into_iter().enumerate() {
+    let first = BARS - u32::try_from(recent.len()).expect("at most BARS");
+    for (index, milliseconds) in (0u32..).zip(recent) {
         let bar = stats::bar(milliseconds, height);
         let colour = if milliseconds > 33.4 { WARNING } else { ACCENT };
-        drawing.fills.push((pad + (first + index as u32) * BAR * scale, bottom - bar, (BAR - 1) * scale, bar, colour));
+        drawing.fills.push((pad + (first + index) * BAR * scale, bottom - bar, (BAR - 1) * scale, bar, colour));
     }
     for mark in [16.7, 33.3] {
         drawing.fills.push((pad, bottom - stats::bar(mark, height), BARS * BAR * scale, scale, MUTED));

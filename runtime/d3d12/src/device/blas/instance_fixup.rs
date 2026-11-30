@@ -114,7 +114,7 @@ impl Kernel {
             },
         ];
         let rs = D3D12_ROOT_SIGNATURE_DESC {
-            NumParameters: args.len() as u32,
+            NumParameters: u32::try_from(args.len()).expect("a few root parameters"),
             pParameters: args.as_ptr(),
             ..Default::default()
         };

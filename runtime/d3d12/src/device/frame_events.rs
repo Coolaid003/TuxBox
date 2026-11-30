@@ -301,7 +301,7 @@ fn next_tick(origin: Instant, interval: Duration, now: Instant) -> Instant {
         return origin + interval;
     }
     let rem = now.duration_since(origin).as_nanos() % interval.as_nanos();
-    now + interval - Duration::from_nanos(rem as u64)
+    now + interval - Duration::from_nanos(u64::try_from(rem).expect("below the interval"))
 }
 
 // The queue holds a strong reference to its controlling guest device. Called

@@ -41,7 +41,7 @@ impl History {
         let device = &owner.native;
         let desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            NumDescriptors: KEPT as u32,
+            NumDescriptors: u32::try_from(KEPT).expect("2^16 descriptors"),
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
             NodeMask: 0,
         };
@@ -65,7 +65,7 @@ impl History {
     }
 
     fn entry(&self, version: u64) -> (usize, D3D12_CPU_DESCRIPTOR_HANDLE) {
-        let ring = (version % KEPT as u64) as usize;
+        let ring = usize::try_from(version % KEPT as u64).expect("below KEPT");
         (ring, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: self.start + ring * self.stride })
     }
 

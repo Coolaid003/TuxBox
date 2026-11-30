@@ -21,7 +21,7 @@ fn enabled() -> bool {
 pub(super) fn first_held(ends: impl DoubleEndedIterator<Item = u64> + ExactSizeIterator, room: u64) -> u32 {
     let levels = ends.len();
     let held = ends.rev().take_while(|&end| end <= room).count();
-    (levels - held.max(1).min(levels)) as u32
+    u32::try_from(levels - held.max(1).min(levels)).expect("at most 16 mips")
 }
 
 /// The first level of `texture` that needs memory: 0 unless it is a sampled 2D

@@ -25,7 +25,7 @@ fn texture_group(api: &ID3D12GraphicsCommandList7, items: &[D3D12_TEXTURE_BARRIE
         unsafe {
             api.Barrier(&[D3D12_BARRIER_GROUP {
                 Type: D3D12_BARRIER_TYPE_TEXTURE,
-                NumBarriers: items.len() as u32,
+                NumBarriers: u32::try_from(items.len()).expect("a batch of barriers"),
                 Anonymous: D3D12_BARRIER_GROUP_0 {
                     pTextureBarriers: items.as_ptr(),
                 },

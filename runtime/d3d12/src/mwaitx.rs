@@ -106,7 +106,7 @@ unsafe fn patch_to_nop(rip: usize) -> Result<(), ()> {
 
 /// Handle the fault at `context.Rip` without checking the host CPU.
 fn handle_unchecked(context: &mut CONTEXT, start: usize, end: usize) -> Option<Outcome> {
-    let rip = context.Rip as usize;
+    let rip = usize::try_from(context.Rip).expect("64-bit usize");
     if !(start..end).contains(&rip) {
         return None;
     }
@@ -138,7 +138,7 @@ pub(crate) fn handle_illegal_instruction(context: &mut CONTEXT, start: usize, en
     if host_has_monitorx() {
         return false;
     }
-    let rip = context.Rip as usize;
+    let rip = usize::try_from(context.Rip).expect("64-bit usize");
     let Some(outcome) = handle_unchecked(context, start, end) else {
         return false;
     };

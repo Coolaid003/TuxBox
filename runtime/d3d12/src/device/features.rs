@@ -16,7 +16,7 @@ fn host_query<T>(device: &Device, feature: D3D12_FEATURE, mut record: T) -> Resu
             host.as_raw(),
             feature,
             (&raw mut record).cast(),
-            size_of::<T>() as u32,
+            u32::try_from(size_of::<T>()).expect("a small record"),
         )
     };
     hr.ok().map(|()| record).map_err(|e| e.code())

@@ -64,7 +64,7 @@ pub(super) struct Region {
 /// onwards. `standard` holds each unpacked mip's size in tiles and `tail` the
 /// packed mips' tile count, which are mapped with the first request.
 pub(super) fn regions(standard: &[(u32, u16, u16)], tail: u32, first: u32, mapped: Option<u32>) -> Vec<Region> {
-    let count = standard.len() as u32;
+    let count = u32::try_from(standard.len()).expect("at most 16 mips");
     let end = mapped.map_or(count, |mapped| mapped.min(count));
     let mut regions: Vec<_> = (first.min(count)..end)
         .map(|subresource| {
@@ -328,7 +328,7 @@ impl Residency {
             (vec![Region { subresource: 0, tiles: *total, shape: None }], 0)
         } else {
             let (standard, tail) = tiling(device, native);
-            let first = first.min(standard.len() as u32);
+            let first = first.min(u32::try_from(standard.len()).expect("at most 16 mips"));
             (regions(&standard, tail, first, mapped), first)
         };
         let tiles: u32 = list.iter().map(|region| region.tiles).sum();
@@ -373,7 +373,7 @@ impl Residency {
         // all their tiles from heap offset zero.
         unsafe {
             queue.UpdateTileMappings(
-                native, list.len() as u32, Some(starts.as_ptr()), Some(sizes.as_ptr()), &created, 1,
+                native, u32::try_from(list.len()).expect("a batch of regions"), Some(starts.as_ptr()), Some(sizes.as_ptr()), &created, 1,
                 Some(&range), Some(&offset), Some(&tiles), D3D12_TILE_MAPPING_FLAG_NONE,
             );
         }

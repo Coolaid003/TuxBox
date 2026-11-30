@@ -12,7 +12,7 @@ impl Arena {
     }
 
     pub(crate) fn resident_gpu(&self, address: u64, length: u32) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
-        let offset = (address as usize).checked_sub(self.base())?;
+        let offset = usize::try_from(address).expect("64-bit usize").checked_sub(self.base())?;
         let first = u32::try_from(offset / self.guest_stride()).ok()?;
         let tables = self.tables.lock().unwrap_or_else(|e| e.into_inner());
         let slot = tables
@@ -44,7 +44,7 @@ impl Arena {
         active: &[std::ops::Range<u32>],
         leases: &mut DescriptorLeases,
     ) -> Result<D3D12_GPU_DESCRIPTOR_HANDLE> {
-        let offset = (address as usize)
+        let offset = usize::try_from(address).expect("64-bit usize")
             .checked_sub(self.base())
             .ok_or(E_INVALIDARG)?;
         if length == 0 || !offset.is_multiple_of(self.guest_stride()) {
@@ -98,7 +98,7 @@ impl Arena {
                         .flat_map(|range| range.clone().take_while(|&i| i < length))
                     {
                         let index = index as usize;
-                        let cell = address as usize + index * INLINE_BYTES;
+                        let cell = usize::try_from(address).expect("64-bit usize") + index * INLINE_BYTES;
                         let record = self.inline_record(cell);
                         let slot = resident as usize + index;
                         if tables.resident_records.get(&slot) == Some(&record) {

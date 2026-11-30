@@ -44,7 +44,7 @@ pub(super) fn stride(title: u64) -> u64 {
 /// The positions of `count` records at `address`, `stride` (already
 /// masked, see `stride`) bytes apart.
 pub(super) fn at(address: u64, count: u32, stride: u64) -> Option<Vec<[f32; 3]>> {
-    let header = read(address.checked_sub(HEADER)?, HEADER as usize)?;
+    let header = read(address.checked_sub(HEADER)?, usize::try_from(HEADER).expect("64-bit usize"))?;
     let stride = usize::try_from(stride).ok()?;
     let span = (count as usize).checked_sub(1)?.checked_mul(stride)?.checked_add(RECORD)?;
     decode(&header, &read(address, span)?, count as usize, stride)
@@ -58,7 +58,7 @@ fn word(bytes: &[u8], offset: usize) -> u32 {
 /// 32-byte `header` that precedes them. A header whose origin or scale is not
 /// finite is refused.
 pub(super) fn decode(header: &[u8], records: &[u8], count: usize, stride: usize) -> Option<Vec<[f32; 3]>> {
-    if header.len() != HEADER as usize || stride < RECORD || count == 0 {
+    if header.len() != usize::try_from(HEADER).expect("64-bit usize") || stride < RECORD || count == 0 {
         return None;
     }
     let float = |offset| f32::from_bits(word(header, offset));

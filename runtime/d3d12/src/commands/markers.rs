@@ -254,7 +254,7 @@ pub(super) unsafe extern "system" fn write_value64(list: &List, address: u64, va
         // Desktop immediate writes are 32 bits wide. Store the high half first,
         // so a counter below 2^32 changes in one step.
         write_dword(list, &mut state, address + 4, (value >> 32) as u32)
-            .and_then(|()| write_dword(list, &mut state, address, value as u32))
+            .and_then(|()| write_dword(list, &mut state, address, (value & 0xffff_ffff) as u32))
             .map(|()| {
                 state.record_write(address, 8);
                 state.label_written(address, value);

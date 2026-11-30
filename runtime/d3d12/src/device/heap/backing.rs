@@ -221,7 +221,7 @@ fn acquire_runs_list(
 ) -> Result<Option<AcquiredBacking>> {
     let mut inline = [BackingRun { address: 0, bytes: 0 }; INLINE_RUNS];
     let mut overflow = Vec::new();
-    let mut count = inline.len() as u32;
+    let mut count = u32::try_from(inline.len()).expect("a short inline list");
     let mut cookie = 0u64;
     // SAFETY: `inline` has `count` writable `BackingRun` slots.
     let slice = if unsafe { (acquire_runs)(base, size, inline.as_mut_ptr(), &mut count, &mut cookie) } != 0 {
@@ -232,7 +232,7 @@ fn acquire_runs_list(
         if error == ERROR_NOT_FOUND {
             return Ok(None);
         }
-        if !matches!(error, ERROR_MORE_DATA | ERROR_INSUFFICIENT_BUFFER) || count <= inline.len() as u32 {
+        if !matches!(error, ERROR_MORE_DATA | ERROR_INSUFFICIENT_BUFFER) || count <= u32::try_from(inline.len()).expect("a short inline list") {
             return Err(HRESULT::from_win32(error.0).into());
         }
         if u64::from(count) > size / 65536 {
@@ -397,8 +397,8 @@ impl RunMap {
                     // Nothing is mapped here; see `mapped`.
                     return None;
                 }
-                let len = (copy_hi - copy_lo) as usize;
-                let offset = (copy_lo - address) as usize;
+                let len = usize::try_from(copy_hi - copy_lo).expect("64-bit usize");
+                let offset = usize::try_from(copy_lo - address).expect("64-bit usize");
                 if let Err(error) = f(run.address + (copy_lo - guest_cursor), offset, len) {
                     return Some(Err(error));
                 }
@@ -615,7 +615,7 @@ pub(in super::super) fn try_write_xmem_bytes(address: u64, src: &[u8]) -> Option
             for page in (page_start..page_end).step_by(65536) {
                 let copy_lo = page.max(address);
                 let copy_hi = (page + 65536).min(end);
-                let slice = &src[(copy_lo - address) as usize..(copy_hi - address) as usize];
+                let slice = &src[usize::try_from(copy_lo - address).expect("64-bit usize")..usize::try_from(copy_hi - address).expect("64-bit usize")];
                 match acquired_runs(page, 65536) {
                     Ok(Some((runs, _hold))) => {
                         if let Some(run) = runs.first()
