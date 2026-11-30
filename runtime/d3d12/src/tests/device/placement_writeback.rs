@@ -1,5 +1,7 @@
-use super::{Digest, publish_mip, query_region, write_mapped};
+use super::{Digest, publish_mip, publish_parallel, query_region, shares_memory, write_mapped};
 use crate::device::placement::readback_stats::Outcome;
+use crate::submit_profile::{Step, Tally};
+use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::System::Memory::{
     GetWriteWatch, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READONLY,
     PAGE_READWRITE, VIRTUAL_ALLOCATION_TYPE, VirtualAlloc, VirtualFree, VirtualProtect,
@@ -249,3 +251,51 @@ fn a_finished_readback_lends_its_buffer_and_list_to_the_next() {
 
 #[path = "placement/publication_compare.rs"]
 mod compare;
+
+#[test]
+fn parallel_publication_visits_every_item_once_and_sums_the_tallies() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let items: Vec<AtomicU32> = (0..257).map(|_| AtomicU32::new(0)).collect();
+    let mut tally = Tally::on();
+    publish_parallel(&items, 4, &mut tally, |item, scratch, tally| {
+        scratch.tiled.push(1);
+        item.fetch_add(1, Ordering::Relaxed);
+        tally.count(Step::Retile, 1, 8);
+        Ok(())
+    })
+    .unwrap();
+    assert!(items.iter().all(|item| item.load(Ordering::Relaxed) == 1));
+    assert_eq!(tally.units(Step::Retile), (257, 257 * 8));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
+fn parallel_publication_stops_at_an_error_and_returns_it() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let done = AtomicU32::new(0);
+    let items: Vec<u32> = (0..10_000).collect();
+    let result = publish_parallel(&items, 4, &mut Tally::default(), |&item, _, _| {
+        if item == 50 {
+            return Err(E_INVALIDARG.into());
+        }
+        done.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    });
+    assert_eq!(result.unwrap_err().code(), E_INVALIDARG);
+    assert!(done.load(Ordering::Relaxed) < 9_999, "the other threads stop early");
+}
+
+/// Two textures at different title addresses over one XMem page reach the
+/// same host memory, so their pieces overlap and the batch keeps its order.
+#[test]
+fn textures_that_share_memory_keep_their_order() {
+    // Texture 0 and texture 1 both reach the host page at 0x5_0000.
+    assert!(shares_memory(&mut [(0x5_0000, 0x6_0000, 0), (0x9_0000, 0xa_0000, 2), (0x5_8000, 0x5_9000, 1)]));
+    // Pieces of one texture may overlap or touch each other.
+    assert!(!shares_memory(&mut [(0x5_0000, 0x6_0000, 0), (0x5_8000, 0x7_0000, 0), (0x7_0000, 0x8_0000, 1)]));
+    // A piece inside a long one of another texture, after a short third one.
+    assert!(shares_memory(&mut [(0x1_0000, 0x9_0000, 0), (0x2_0000, 0x2_1000, 1), (0x5_0000, 0x5_1000, 2)]));
+    // The furthest piece is texture 1's own, but texture 0 still reaches past 0x3_0000.
+    assert!(shares_memory(&mut [(0x1_0000, 0x4_0000, 0), (0x1_8000, 0x9_0000, 1), (0x3_0000, 0x3_1000, 1)]));
+    assert!(!shares_memory(&mut []));
+}

@@ -315,111 +315,260 @@ impl Readback {
         // SAFETY: this is a completed GPU readback. The mapping covers this
         // allocation, remains live for the loop and is only accessed for reads.
         let data = unsafe { core::slice::from_raw_parts(mapped.cast::<u8>(), self.size) };
-        let mut tiled = Vec::new();
-        let mut valid = Vec::new();
-        let mut guest = Vec::new();
         let stats = super::readback_stats::enabled();
-        let result = self.textures.iter().try_for_each(|(texture, offsets)| {
-            let mut state = lock(&texture.contents);
-            if state.published.is_empty() {
-                state.published.try_reserve_exact(texture.mips.len()).map_err(|_| E_OUTOFMEMORY)?;
-                state.published.resize(texture.mips.len(), None);
-            }
-            let mut title = TitleRuns::default();
-            let mut wrote = false;
-            for (level, &offset) in offsets.iter().enumerate() {
-                let mip = &texture.mips[level];
-                let size = usize::try_from(mip.source.end - mip.source.start).expect("64-bit usize");
-                let element = mip.element_bytes as usize;
-                let address = usize::try_from(texture.address + mip.source.start).expect("64-bit usize");
-                let mut region = query_region(address)?;
-                // There are no guest bytes to publish if a single unmapped
-                // region covers this mip. Recheck on every publication, since
-                // the guest can commit backing after creating the texture.
-                if region.0 - address >= size && !mapped_region(&region.1) {
-                    state.previous[level] = None;
-                    wrote = true;
-                    if stats {
-                        let key = Arc::as_ptr(texture).addr();
-                        super::readback_stats::published(key, size as u64, super::readback_stats::Outcome::Unmapped);
-                    }
-                    continue;
-                }
-                let linear = data
-                    .get(
-                        usize::try_from(offset).expect("64-bit usize")
-                            ..usize::try_from(offset + mip.bytes).expect("64-bit usize"),
-                    )
-                    .ok_or(E_INVALIDARG)?;
-                let texels = if compare {
-                    let begin = tally.begin();
-                    let texels = digest_rows(mip, linear).ok_or(E_INVALIDARG)?;
-                    let same = title.hold(texture, level, &state, texels, &mut guest)?;
-                    tally.add(begin, Step::Compare, 1, size as u64);
-                    if same {
-                        if stats {
-                            super::readback_stats::published(
-                                Arc::as_ptr(texture).addr(),
-                                size as u64,
-                                super::readback_stats::Outcome::Skipped,
-                            );
-                        }
-                        continue;
-                    }
-                    Some(texels)
-                } else {
-                    None
-                };
-                wrote = true;
-                let begin = tally.begin();
-                tiled.clear();
-                tiled.try_reserve_exact(size).map_err(|_| E_OUTOFMEMORY)?;
-                tiled.resize(size, 0u8);
-                let elements = size.div_ceil(element);
-                let dense = u64::from(mip.elements)
-                    * u64::from(mip.rows)
-                    * u64::from(mip.footprint.Footprint.Depth)
-                    * u64::from(mip.element_bytes)
-                    == size as u64;
-                if !dense {
-                    valid.clear();
-                    let words = elements.div_ceil(64);
-                    valid.try_reserve_exact(words).map_err(|_| E_OUTOFMEMORY)?;
-                    valid.resize(words, 0u64);
-                }
-                texture.layout_runs(level, |target, source| {
-                    tiled
-                        .get_mut(target.clone())
-                        .ok_or(E_INVALIDARG)?
-                        .copy_from_slice(linear.get(source).ok_or(E_INVALIDARG)?);
-                    if !dense {
-                        mark_valid(&mut valid, target.start / element..target.end / element);
-                    }
-                    Ok(())
-                })?;
-                tally.add(begin, Step::Retile, 1, size as u64);
-                let valid = (!dense).then(|| (&valid[..], element));
-                let begin = tally.begin();
-                let (baseline, outcome) =
-                    publish_mip(address, &tiled, valid, &mut region, state.previous[level], &mut guest)?;
-                tally.add(begin, Step::Store, 1, size as u64);
-                state.previous[level] = baseline;
-                state.published[level] = texels.zip(baseline);
-                if stats {
-                    super::readback_stats::published(Arc::as_ptr(texture).addr(), size as u64, outcome);
-                }
-            }
-            // These writes did not come from the title. The next use of any
-            // texture over this memory checks it against the digest kept here.
-            if wrote {
-                texture.note_written();
-            }
-            Ok(())
-        });
+        let result = if let Some(threads) = parallel_threads(&self.textures, self.size) {
+            publish_parallel(&self.textures, threads, tally, |(texture, offsets), scratch, tally| {
+                publish_texture(texture, offsets, data, compare, stats, scratch, tally)
+            })
+        } else {
+            let mut scratch = Scratch::default();
+            self.textures.iter().try_for_each(|(texture, offsets)| {
+                publish_texture(texture, offsets, data, compare, stats, &mut scratch, tally)
+            })
+        };
         // SAFETY: no CPU writes were made to the GPU readback allocation.
         unsafe { self.parts.buffer.Unmap(0, Some(&D3D12_RANGE::default())) };
         result
     }
+}
+
+/// Buffers one publishing thread reuses from mip to mip.
+#[derive(Default)]
+struct Scratch {
+    tiled: Vec<u8>,
+    valid: Vec<u64>,
+    guest: Vec<u8>,
+}
+
+/// Re-tiles and stores every mip of one texture read back into `data`.
+fn publish_texture(
+    texture: &Arc<Texture>,
+    offsets: &[u64],
+    data: &[u8],
+    compare: bool,
+    stats: bool,
+    scratch: &mut Scratch,
+    tally: &mut Tally,
+) -> Result<()> {
+    let Scratch { tiled, valid, guest } = scratch;
+    let mut state = lock(&texture.contents);
+    if state.published.is_empty() {
+        state.published.try_reserve_exact(texture.mips.len()).map_err(|_| E_OUTOFMEMORY)?;
+        state.published.resize(texture.mips.len(), None);
+    }
+    let mut title = TitleRuns::default();
+    let mut wrote = false;
+    for (level, &offset) in offsets.iter().enumerate() {
+        let mip = &texture.mips[level];
+        let size = usize::try_from(mip.source.end - mip.source.start).expect("64-bit usize");
+        let element = mip.element_bytes as usize;
+        let address = usize::try_from(texture.address + mip.source.start).expect("64-bit usize");
+        let mut region = query_region(address)?;
+        // There are no guest bytes to publish if a single unmapped
+        // region covers this mip. Recheck on every publication, since
+        // the guest can commit backing after creating the texture.
+        if region.0 - address >= size && !mapped_region(&region.1) {
+            state.previous[level] = None;
+            wrote = true;
+            if stats {
+                let key = Arc::as_ptr(texture).addr();
+                super::readback_stats::published(key, size as u64, super::readback_stats::Outcome::Unmapped);
+            }
+            continue;
+        }
+        let linear = data
+            .get(
+                usize::try_from(offset).expect("64-bit usize")
+                    ..usize::try_from(offset + mip.bytes).expect("64-bit usize"),
+            )
+            .ok_or(E_INVALIDARG)?;
+        let texels = if compare {
+            let begin = tally.begin();
+            let texels = digest_rows(mip, linear).ok_or(E_INVALIDARG)?;
+            let same = title.hold(texture, level, &state, texels, guest)?;
+            tally.add(begin, Step::Compare, 1, size as u64);
+            if same {
+                if stats {
+                    super::readback_stats::published(
+                        Arc::as_ptr(texture).addr(),
+                        size as u64,
+                        super::readback_stats::Outcome::Skipped,
+                    );
+                }
+                continue;
+            }
+            Some(texels)
+        } else {
+            None
+        };
+        wrote = true;
+        let begin = tally.begin();
+        tiled.clear();
+        tiled.try_reserve_exact(size).map_err(|_| E_OUTOFMEMORY)?;
+        tiled.resize(size, 0u8);
+        let elements = size.div_ceil(element);
+        let dense = u64::from(mip.elements)
+            * u64::from(mip.rows)
+            * u64::from(mip.footprint.Footprint.Depth)
+            * u64::from(mip.element_bytes)
+            == size as u64;
+        if !dense {
+            valid.clear();
+            let words = elements.div_ceil(64);
+            valid.try_reserve_exact(words).map_err(|_| E_OUTOFMEMORY)?;
+            valid.resize(words, 0u64);
+        }
+        texture.layout_runs(level, |target, source| {
+            tiled.get_mut(target.clone()).ok_or(E_INVALIDARG)?.copy_from_slice(linear.get(source).ok_or(E_INVALIDARG)?);
+            if !dense {
+                mark_valid(valid, target.start / element..target.end / element);
+            }
+            Ok(())
+        })?;
+        tally.add(begin, Step::Retile, 1, size as u64);
+        let valid = (!dense).then(|| (&valid[..], element));
+        let begin = tally.begin();
+        let (baseline, outcome) = publish_mip(address, tiled, valid, &mut region, state.previous[level], guest)?;
+        tally.add(begin, Step::Store, 1, size as u64);
+        state.previous[level] = baseline;
+        state.published[level] = texels.zip(baseline);
+        if stats {
+            super::readback_stats::published(Arc::as_ptr(texture).addr(), size as u64, outcome);
+        }
+    }
+    // These writes did not come from the title. The next use of any
+    // texture over this memory checks it against the digest kept here.
+    if wrote {
+        texture.note_written();
+    }
+    Ok(())
+}
+
+/// Below this many bytes a batch publishes on its own thread: starting
+/// threads would cost more than it saves.
+const PARALLEL_BYTES: usize = 8 << 20;
+
+/// How many threads publish this batch, or `None` to publish it in order on
+/// this one. Textures whose memory overlaps keep their order, since the later
+/// one's bytes must win, so such a batch stays on one thread. Two textures at
+/// different title addresses can still share memory: XMem maps one physical
+/// page at several addresses. So XMem's pages are compared where they lie on
+/// the host, and other memory by its title address.
+/// `TUXBOX_PARALLEL_PUBLICATION=0` keeps every batch on one thread.
+fn parallel_threads(textures: &[(Arc<Texture>, Vec<u64>)], bytes: usize) -> Option<usize> {
+    if textures.len() < 4
+        || bytes < PARALLEL_BYTES
+        || std::env::var("TUXBOX_PARALLEL_PUBLICATION").as_deref() == Ok("0")
+    {
+        return None;
+    }
+    let mut spans: Vec<(u64, u64, usize)> = Vec::new();
+    for (index, (texture, _)) in textures.iter().enumerate() {
+        let start = texture.mips.iter().map(|mip| mip.source.start).min()?;
+        let end = texture.mips.iter().map(|mip| mip.source.end).max()?;
+        let (start, end) = (texture.address.checked_add(start)?, texture.address.checked_add(end)?);
+        memory_spans(start, end, |from, to| spans.push((from, to, index)))?;
+    }
+    if shares_memory(&mut spans) {
+        return None;
+    }
+    let threads = std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).clamp(2, 8));
+    Some(threads.min(textures.len()))
+}
+
+/// Calls `span` with each piece of memory behind title memory `start..end`:
+/// the host pages of XMem's mapped pages, or the title range itself where the
+/// memory is not XMem's. Pages that are not mapped are left out; publication
+/// stores nothing there. `None` when XMem cannot resolve the range.
+fn memory_spans(start: u64, end: u64, mut span: impl FnMut(u64, u64)) -> Option<()> {
+    const PAGE: u64 = 1 << 16;
+    let bytes = usize::try_from(end.checked_sub(start)?).ok()?;
+    let Some(runs) = backing::guest_runs_mapped(start, bytes).ok()? else {
+        span(start, end);
+        return Some(());
+    };
+    let mut at = start;
+    while at < end {
+        let next = (at & !(PAGE - 1)).checked_add(PAGE)?.min(end);
+        let piece = usize::try_from(next - at).ok()?;
+        if runs.mapped(at, piece) {
+            runs.visit(at, piece, |host, _, length| {
+                span(host, host + length as u64);
+                Ok::<_, ()>(())
+            })?
+            .ok()?;
+        }
+        at = next;
+    }
+    Some(())
+}
+
+/// Whether pieces of two different textures (`(start, end, texture)`) share a
+/// byte. Pieces of one texture may touch or overlap each other.
+fn shares_memory(spans: &mut [(u64, u64, usize)]) -> bool {
+    spans.sort_unstable();
+    // The furthest end so far, and the furthest end of any other texture than
+    // that one's: a piece overlaps another texture's when the furthest end
+    // among the other textures lies past its start.
+    let (mut first, mut second): (Option<(u64, usize)>, Option<(u64, usize)>) = (None, None);
+    for &(start, end, texture) in spans.iter() {
+        let other = match first {
+            Some((_, owner)) if owner == texture => second,
+            furthest => furthest,
+        };
+        if other.is_some_and(|(reach, _)| start < reach) {
+            return true;
+        }
+        match first {
+            Some((reach, owner)) if owner == texture => first = Some((reach.max(end), owner)),
+            Some((reach, _)) if end > reach => (first, second) = (Some((end, texture)), first),
+            Some(_) => {
+                if second.is_none_or(|(reach, _)| end > reach) {
+                    second = Some((end, texture));
+                }
+            }
+            None => first = Some((end, texture)),
+        }
+    }
+    false
+}
+
+/// Runs `publish` over `items` on `threads` scoped threads, this one among
+/// them, each taking the next item in turn. Stops at the first error.
+fn publish_parallel<T: Sync>(
+    items: &[T],
+    threads: usize,
+    tally: &mut Tally,
+    publish: impl Fn(&T, &mut Scratch, &mut Tally) -> Result<()> + Sync,
+) -> Result<()> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let profile = tally.is_on();
+    let work = || {
+        let mut own = if profile { Tally::on() } else { Tally::default() };
+        let mut scratch = Scratch::default();
+        while !failed.load(Ordering::Relaxed) {
+            let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+            if let Err(error) = publish(item, &mut scratch, &mut own) {
+                failed.store(true, Ordering::Relaxed);
+                return (own, Err(error));
+            }
+        }
+        (own, Ok(()))
+    };
+    let results: Vec<(Tally, Result<()>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> =
+            (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok()).collect();
+        let mut results = vec![work()];
+        for handle in handles {
+            results.push(handle.join().unwrap_or_else(|_| (Tally::default(), Err(E_FAIL.into()))));
+        }
+        results
+    });
+    let (tallies, outcomes): (Vec<Tally>, Vec<Result<()>>) = results.into_iter().unzip();
+    tally.merge_parallel(&tallies);
+    outcomes.into_iter().collect()
 }
 
 /// `TUXBOX_PUBLICATION_COMPARE=0` re-tiles and publishes every mip read back.

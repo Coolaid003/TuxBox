@@ -103,6 +103,7 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_REPLAY_THREADS` | Threads that replay recorded pipelines during preparation. Default half the cores, 2 to 8 |
 | `TUXBOX_REPLAY_TRACE` | `1` makes the replay guest print each record it starts and finishes. With several replay threads the lines interleave, so set `TUXBOX_REPLAY_THREADS=1` to find a record that takes the device down |
 | `TUXBOX_REPLAY_TIMEOUT` | Seconds preparation lets the pipeline replay run before stopping it. Default `14400` |
+| `TUXBOX_PARALLEL_PUBLICATION` | `0` publishes every texture of a readback batch in order on the queue's publication thread, instead of on several threads when the batch is large and its textures' memory does not overlap |
 | `TUXBOX_REQUIRE_BUFFER_IMPORT` | `1` fails instead of falling back when memory can't be imported |
 | `TUXBOX_RUNTIME_SERVICES` | `0`, or a list such as `XUser,XGame`, limits the Xbox runtime services |
 | `TUXBOX_RUNTIME_PROBE` | `1` serves every runtime class even when `TUXBOX_RUNTIME_SERVICES` withholds it |
