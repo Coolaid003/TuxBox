@@ -24,6 +24,7 @@ fn no_more_than_the_slot_count_run_together() {
     assert_eq!(peak(&Gate::new(1), 4), 1);
 }
 
+#[cfg_attr(miri, ignore = "thread scheduling differs under Miri")]
 #[test]
 fn zero_slots_means_unlimited() {
     assert!(peak(&Gate::new(0), 6) > 2);
