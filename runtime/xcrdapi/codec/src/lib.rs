@@ -8,7 +8,7 @@
 //!
 //! BC2 has no BCPack data in any title measured.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation))]
 pub mod bc1;
 pub mod bc6h;
 pub mod bc7;

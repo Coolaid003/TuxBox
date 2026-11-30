@@ -1,6 +1,6 @@
 //! The x64 texture address computer used by XGCreateTextureComputer.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation))]
 
 // TuxBox runs on 64-bit hosts only, so a u64 converts to usize without loss
 // (`usize::try_from(..).expect("64-bit usize")` cannot fail).

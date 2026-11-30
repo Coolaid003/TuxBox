@@ -1,7 +1,7 @@
 //! Xbox file-to-memory DirectStorage using Windows file handles, RFC 1950
 //! streams and BCPack (BC1, BC3, BC4, BC5, BC6H, BC7).
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation))]
 #![allow(non_snake_case)]
 // TuxBox runs on 64-bit hosts only, so a u64 converts to usize without loss
 // (`usize::try_from(..).expect("64-bit usize")` cannot fail).

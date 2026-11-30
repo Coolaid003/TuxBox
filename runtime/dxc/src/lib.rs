@@ -1,6 +1,6 @@
 //! Scarlett ray compiler factories and desktop DXIL library linking.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation))]
 mod bindings;
 mod continuations;
 use bindings::{Bindings, Multiple, Single};

@@ -1,6 +1,6 @@
 //! Warm Frosty's profiled compute shaders through the title's app-local provider.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation))]
 
 use std::ffi::{OsStr, c_void};
 use std::fs::{self, File, OpenOptions};

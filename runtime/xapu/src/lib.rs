@@ -1,6 +1,6 @@
 //! Software implementation of the Series XAPU single-stream Opus command queue.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation))]
 mod commands;
 mod dsp;
 mod opus;

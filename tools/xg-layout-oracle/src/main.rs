@@ -16,7 +16,7 @@
 //! implementations and the resulting `XG_RESOURCE_LAYOUT` bytes are compared.
 //! A mismatch exits 1 and names the first differing byte.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation))]
 
 use std::env;
 use std::ffi::c_void;
