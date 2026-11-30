@@ -19,10 +19,22 @@ pub(super) const DCC_FLAGS: i32 = 0x00c0_0000;
 fn host_description(desc: &D3D12_RESOURCE_DESC) -> Option<D3D12_RESOURCE_DESC> {
     use super::format::HOST_FLAGS;
     // Console-only flag bits (including DCC) are dropped; the host driver
-    // chooses its own compression for the image it creates.
+    // chooses its own compression for the image it creates. A console format
+    // that the depth mapping above declined must still reach the host as the
+    // format it creates, or the query answers UINT64_MAX. A desktop depth image
+    // cannot also allow unordered access, as `format::substitute` already
+    // decides for the layouts it covers.
     super::depth::primary(desc).or_else(|| {
-        (desc.Flags.0 & !HOST_FLAGS != 0)
-            .then_some(D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAGS(desc.Flags.0 & HOST_FLAGS), ..*desc })
+        let format = super::format::host_format(desc.Format);
+        let mut flags = desc.Flags.0 & HOST_FLAGS;
+        if desc.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
+            flags &= !D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0;
+        }
+        (format != desc.Format || flags != desc.Flags.0).then_some(D3D12_RESOURCE_DESC {
+            Format: format,
+            Flags: D3D12_RESOURCE_FLAGS(flags),
+            ..*desc
+        })
     })
 }
 
@@ -601,13 +613,14 @@ pub(super) unsafe extern "system" fn info2(
         {
             requirement
         } else if let Ok(host) = device.native.cast::<ID3D12Device8>() {
-            // Image creation keeps only the desktop bits, DCC included, so the
-            // requirements must be queried with the same flags.
+            // Image creation keeps only the desktop bits, DCC included, and
+            // substitutes the host format family, so the requirements must be
+            // queried the same way.
             let mut native = *d;
             native.Flags.0 &= super::format::HOST_FLAGS;
-            if let Some(primary) = super::depth::primary(&guest) {
-                native.Format = primary.Format;
-                native.Flags = primary.Flags;
+            if let Some(host_desc) = host_description(&guest) {
+                native.Format = host_desc.Format;
+                native.Flags = host_desc.Flags;
             }
             // SAFETY: `native` is a local description, and no per-resource output is asked for.
             unsafe { host.GetResourceAllocationInfo2(visible, 1, &native, None) }

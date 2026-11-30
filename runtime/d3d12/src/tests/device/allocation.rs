@@ -2,7 +2,8 @@
 mod regressions;
 
 use super::{
-    copy_footprint_desc, initial_barrier_layout, packed_uav_formats, packed_uav_raw_format, supports_typed_uav,
+    copy_footprint_desc, host_description, initial_barrier_layout, packed_uav_formats, packed_uav_raw_format,
+    supports_typed_uav,
 };
 use core::ffi::c_void;
 use core::ptr;
@@ -60,6 +61,46 @@ fn copy_footprint_desc_strips_uav_and_console_flags_for_packed_uav() {
         ..desc
     };
     assert!(copy_footprint_desc(&regular).is_none());
+}
+
+#[test]
+fn console_depth_allocation_descriptor_takes_a_host_format() {
+    // Recorded blocker (evidence/projectscarlett-startup.json): a 2560x1440
+    // GetResourceAllocationInfo for console format 118 with flags 0x80300006
+    // answered UINT64_MAX. Evidence keeps the width, height, format and flags;
+    // it does not record the layout. Outside UNKNOWN, the depth pair mapping
+    // declines and the query used to forward format 118 to the host, which
+    // answers the invalid-size sentinel.
+    let recorded = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Width: 2560,
+        Height: 1440,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT(118),
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: D3D12_RESOURCE_FLAGS(0x8030_0006u32 as i32),
+        ..Default::default()
+    };
+    let host = host_description(&recorded).expect("a console depth image needs a host description");
+    assert_eq!(host.Format, DXGI_FORMAT_D32_FLOAT_S8X24_UINT);
+    assert_eq!(host.Flags, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+    assert_eq!((host.Width, host.Height), (recorded.Width, recorded.Height));
+
+    // A plain texture keeps the existing typeless pair mapping.
+    let unknown = D3D12_RESOURCE_DESC { Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN, ..recorded };
+    assert_eq!(host_description(&unknown).unwrap().Format, DXGI_FORMAT_R32G8X24_TYPELESS);
+
+    // A format the host already knows keeps its format; only console bits go.
+    let known = D3D12_RESOURCE_DESC {
+        Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+        Flags: D3D12_RESOURCE_FLAGS(0x8030_0001u32 as i32),
+        ..recorded
+    };
+    let stripped = host_description(&known).expect("console flags are stripped");
+    assert_eq!(stripped.Format, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    assert_eq!(stripped.Flags, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
 }
 
 #[test]
@@ -205,7 +246,7 @@ fn assert_no_debug_errors(native_device: &ID3D12Device, stage: &str) {
     assert!(failures.is_empty(), "D3D12 debug messages at {stage}: {failures:#?}");
 }
 
-fn find_non_typed_rgb9e5_adapter() -> Option<(IDXGIAdapter1, ID3D12Device)> {
+fn find_adapter(accept: impl Fn(&ID3D12Device) -> bool) -> Option<(IDXGIAdapter1, ID3D12Device)> {
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
     let mut index = 0u32;
     while let Ok(adapter) = unsafe { factory.EnumAdapters1(index) } {
@@ -219,12 +260,16 @@ fn find_non_typed_rgb9e5_adapter() -> Option<(IDXGIAdapter1, ID3D12Device)> {
         let mut native: Option<ID3D12Device> = None;
         if unsafe { D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut native) }.is_ok()
             && let Some(dev) = native
-            && !supports_typed_uav(&dev, DXGI_FORMAT_R9G9B9E5_SHAREDEXP)
+            && accept(&dev)
         {
             return Some((adapter, dev));
         }
     }
     None
+}
+
+fn find_non_typed_rgb9e5_adapter() -> Option<(IDXGIAdapter1, ID3D12Device)> {
+    find_adapter(|dev| !supports_typed_uav(dev, DXGI_FORMAT_R9G9B9E5_SHAREDEXP))
 }
 
 fn enable_desktop_debug_layer() {

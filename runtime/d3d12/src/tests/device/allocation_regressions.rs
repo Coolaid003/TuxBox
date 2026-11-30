@@ -1,4 +1,6 @@
-use super::{assert_no_debug_errors, enable_desktop_debug_layer, find_non_typed_rgb9e5_adapter, vtable_slot};
+use super::{
+    assert_no_debug_errors, enable_desktop_debug_layer, find_adapter, find_non_typed_rgb9e5_adapter, vtable_slot,
+};
 use crate::device::allocation::{supports_typed_uav, valid_initial_texture_state};
 use core::ffi::c_void;
 use core::ptr;
@@ -532,5 +534,95 @@ fn native_typed_uav_adapter_warp_keeps_native_path_untouched() {
         );
     }
     assert_no_debug_errors(&dev_native, "F2 WARP native R9G9B9E5 path");
+    drop(proxy_device);
+}
+
+#[cfg_attr(miri, ignore = "loads the D3D12 runtime, which Miri cannot emulate")]
+#[test]
+fn console_depth_allocation_descriptor_answers_a_size_on_both_slots() {
+    enable_desktop_debug_layer();
+    let Some((adapter, raw_device)) = find_adapter(|_| true) else {
+        return; // Needs a hardware adapter; CI has none.
+    };
+    // The blocker recorded in evidence/projectscarlett-startup.json: 2560x1440,
+    // console format 118, flags 0x80300006, answered with UINT64_MAX. The
+    // recorded evidence does not name the layout; ROW_MAJOR is the layout the
+    // exported path forwards to the host without the depth mapping applying.
+    let recorded = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Width: 2560,
+        Height: 1440,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT(118),
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: D3D12_RESOURCE_FLAGS(0x8030_0006u32 as i32),
+        ..Default::default()
+    };
+    // The desktop depth image the descriptor stands for.
+    let reference = D3D12_RESOURCE_DESC {
+        Format: DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+        ..recorded
+    };
+
+    // Control: the host cannot size the console format itself.
+    let raw = unsafe { raw_device.GetResourceAllocationInfo(0, &[recorded]) };
+    assert_eq!(raw.SizeInBytes, u64::MAX, "host sized the untranslated console format");
+    let expected = unsafe { raw_device.GetResourceAllocationInfo(0, &[reference]) };
+    assert_ne!(expected.SizeInBytes, u64::MAX, "host cannot size the reference depth image");
+    if let Ok(iq) = raw_device.cast::<ID3D12InfoQueue>() {
+        unsafe { iq.ClearStoredMessages() };
+    }
+    drop(raw_device);
+
+    let mut proxy_ptr = ptr::null_mut();
+    let hr = unsafe { crate::device::create(adapter.as_raw(), ID3D12Device::IID, &mut proxy_ptr) };
+    assert!(hr.is_ok(), "proxy device::create failed: {hr:?}");
+    let proxy_device = unsafe { IUnknown::from_raw(proxy_ptr) };
+
+    type AllocInfoFn = unsafe extern "system" fn(
+        *mut D3D12_RESOURCE_ALLOCATION_INFO,
+        *mut c_void,
+        u32,
+        u32,
+        *const D3D12_RESOURCE_DESC,
+    ) -> *mut D3D12_RESOURCE_ALLOCATION_INFO;
+    let mut info = D3D12_RESOURCE_ALLOCATION_INFO::default();
+    unsafe {
+        let f: AllocInfoFn = vtable_slot(proxy_ptr, 25);
+        f(&mut info, proxy_ptr, 0, 1, &recorded);
+    }
+    assert_ne!(info.SizeInBytes, u64::MAX, "slot 25 answered the invalid-size sentinel");
+    assert_eq!(info.SizeInBytes, expected.SizeInBytes);
+
+    type AllocInfo2Fn = unsafe extern "system" fn(
+        *mut D3D12_RESOURCE_ALLOCATION_INFO,
+        *mut c_void,
+        u32,
+        u32,
+        *const D3D12_RESOURCE_DESC1,
+        *mut D3D12_RESOURCE_ALLOCATION_INFO1,
+    ) -> *mut D3D12_RESOURCE_ALLOCATION_INFO;
+    let recorded1 = D3D12_RESOURCE_DESC1 {
+        Dimension: recorded.Dimension,
+        Width: recorded.Width,
+        Height: recorded.Height,
+        DepthOrArraySize: recorded.DepthOrArraySize,
+        MipLevels: recorded.MipLevels,
+        Format: recorded.Format,
+        SampleDesc: recorded.SampleDesc,
+        Layout: recorded.Layout,
+        Flags: recorded.Flags,
+        ..Default::default()
+    };
+    let mut info2 = D3D12_RESOURCE_ALLOCATION_INFO::default();
+    unsafe {
+        let f: AllocInfo2Fn = vtable_slot(proxy_ptr, 108);
+        f(&mut info2, proxy_ptr, 0, 1, &recorded1, ptr::null_mut());
+    }
+    assert_ne!(info2.SizeInBytes, u64::MAX, "slot 108 answered the invalid-size sentinel");
+    assert_eq!(info2.SizeInBytes, expected.SizeInBytes);
     drop(proxy_device);
 }
