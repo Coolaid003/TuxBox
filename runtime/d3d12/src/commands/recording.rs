@@ -491,6 +491,7 @@ impl Recording {
     pub(super) fn compute_dispatch(
         &mut self,
         list: &List,
+        replay: impl FnOnce() -> Option<super::scene_dispatch::Call>,
         dispatch: impl FnOnce(&ID3D12GraphicsCommandList),
     ) {
         self.record_unknown_write();
@@ -507,8 +508,10 @@ impl Recording {
         if self.bindings.reflected_table::<true>().is_some() {
             // A ray-query program can also need the reflected table layout:
             // its scene root then extends the reflected root.
+            let late_call = if self.can_split_mid_list() && self.bindings.scene_root().is_some_and(|root| !root.sources.is_empty()) { replay() } else { None };
+            let mut late_scene = None;
             let scenes = if self.bindings.scene_root().is_some() {
-                match self.inline_scenes(list) {
+                match self.inline_scenes(list, late_call.is_some(), &mut late_scene) {
                     Ok(scenes) => Some(scenes),
                     Err(error) => {
                         self.table_refusal("compute dispatch: inline ray scene binding", error.code());
@@ -518,6 +521,7 @@ impl Recording {
             } else {
                 None
             };
+            let mut late_bindings = None;
             let Some(table) = self.bindings.reflected_table::<true>() else { return };
             // As for a draw, submission checks and refreshes the map of an
             // arena the program indexes.
@@ -549,16 +553,32 @@ impl Recording {
                 &mut self.heap_writes,
                 &self.resources,
                 scene,
+                late_call.as_ref().map(|_| &mut late_bindings),
                 dispatch,
             ) {
                 self.table_refusal("compute dispatch with a reflected table", error.code());
             } else if let Some((root, vas, _)) = scene {
                 crate::diagnostics::log_once(&root.program.first_dispatch, || {
                     format!(
-                        "recorded inline compute shader {} dispatch with scene GPU VA {:#x} through a reflected table",
-                        root.program.source_hash, vas.first().copied().unwrap_or(0)
+                        "recorded inline compute shader {} dispatch with scene GPU VA {:#x} through a reflected table{}",
+                        root.program.source_hash, vas.first().copied().unwrap_or(0),
+                        if late_bindings.is_some() { " (bound at submission)" } else { "" }
                     )
                 });
+            }
+            if let (Some(call), Some(inputs), Some(bindings)) = (late_call, late_scene, late_bindings) {
+                let result = (|| -> windows::core::Result<()> {
+                    self.scene_commands.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
+                    self.scene_splits.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
+                    let (prefix, _) = self.split_active()?;
+                    self.scene_splits.push((self.segments.len(), prefix));
+                    self.scene_commands.push(raytracing::SceneCommand::Dispatch(Arc::new(
+                        super::scene_dispatch::Dispatch { bindings, call, inputs, predication: self.predication.clone() }
+                    )));
+                    self.record_unknown_write();
+                    Ok(())
+                })();
+                if let Err(error) = result { self.error = error.code(); }
             }
             return;
         }
@@ -567,7 +587,7 @@ impl Recording {
         }
         self.sample_tables::<true>();
         if let Some(root) = self.bindings.sampler_root() {
-            unsafe { self.bindings.dispatch_with_root(&list.native, root, dispatch) };
+            unsafe { self.bindings.dispatch_with_root(&self.active.native, root, dispatch) };
             return;
         }
         if self.bindings.scene_root().is_none() {
@@ -578,7 +598,7 @@ impl Recording {
             }
             return;
         }
-        let result = self.inline_scenes(list).map(|(vas, geometry)| {
+        let result = self.inline_scenes(list, false, &mut None).map(|(vas, geometry)| {
             let Some(root) = self.bindings.scene_root() else { return };
             unsafe {
                 self.bindings
@@ -599,7 +619,7 @@ impl Recording {
     /// Resolve the native scenes the bound ray-query program reads and keep
     /// them alive with the list: their GPU addresses, in private register
     /// order, and the geometry tables of a single scene.
-    fn inline_scenes(&mut self, list: &List) -> windows::core::Result<(Vec<u64>, Option<[u64; 2]>)> {
+    fn inline_scenes(&mut self, list: &List, deferred: bool, captured: &mut Option<super::compute_bindings::SceneCheck>) -> windows::core::Result<(Vec<u64>, Option<[u64; 2]>)> {
         let scene = self.bindings.scene_resource(list, self.descriptor_arena.as_ref(), &mut self.descriptor_leases)?;
         let bvh: Vec<ID3D12Resource> = self.bindings.scene_root()
             .and_then(|root| root.bvh.as_ref())
@@ -614,7 +634,9 @@ impl Recording {
             .geometry
             .as_ref()
             .map(|[instances, normals]| [instances.1, normals.1]);
-        if scene.recheck_on_submit()
+        if deferred {
+            *captured = Some(scene);
+        } else if scene.recheck_on_submit()
             && !matches!(
                 self.scene_commands.last(),
                 Some(raytracing::SceneCommand::Check(last)) if *last == scene
@@ -741,6 +763,7 @@ impl Recording {
                 &mut self.read_heaps,
                 &mut self.heap_writes,
                 &self.resources,
+                None,
                 None,
                 draw,
             ) {

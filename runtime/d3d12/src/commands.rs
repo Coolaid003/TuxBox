@@ -39,6 +39,7 @@ use crate::proxy::{Proxy, Slots, allocate, child_slots, unwrap};
 mod build_raytracing;
 pub(crate) use build_raytracing::LIST6;
 mod compute;
+mod scene_dispatch;
 mod compute_bindings;
 mod depth;
 mod enhanced;
@@ -72,6 +73,9 @@ struct Recording {
     list_type: D3D12_COMMAND_LIST_TYPE,
     compact: bool,
     segments: Vec<Arc<memory_wait::Segment>>,
+    // Native prefixes cut immediately before a queue-bound scene dispatch,
+    // and the number of guest memory waits recorded before each prefix ended.
+    scene_splits: Vec<(usize, ID3D12CommandList)>,
     written_ranges: memory_wait::WrittenRanges,
     /// Fence label writes and waits, for explaining a stalled wait.
     labels: Vec<memory_wait::Label>,
@@ -188,6 +192,7 @@ impl Drop for RecordingGuard<'_> {
 }
 
 struct RetireQueueFence {
+    scenes: Mutex<std::collections::VecDeque<(u64, scene_dispatch::Batch)>>,
     fence: ID3D12Fence,
     next: std::sync::atomic::AtomicU64,
 }
@@ -218,6 +223,7 @@ impl QueueState {
         let device = device.ok_or(E_FAIL)?;
         let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
         Ok(self.retire_fence.get_or_init(|| RetireQueueFence {
+            scenes: Mutex::default(),
             fence,
             next: std::sync::atomic::AtomicU64::new(0),
         }))
@@ -272,6 +278,7 @@ unsafe extern "system" fn reset(
         state.labels.clear();
         state.label_writes = None;
         state.segments.clear();
+        state.scene_splits.clear();
         state.written_ranges.clear();
         state.scene_commands.clear();
         state.bindings = compute_bindings::Bindings::new(initial);
@@ -553,7 +560,10 @@ unsafe extern "system" fn execute_indirect(
         barriers::order_indirect_reads(&mut state);
     }
     if signature.state.kind == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH {
-        state.compute_dispatch(list, execute);
+        state.compute_dispatch(list, || Some(scene_dispatch::Call::Indirect {
+            signature: signature.native.clone(), max_count, arguments: arguments.native.clone(),
+            offset: argument_offset, count: count.cloned(), count_offset,
+        }), execute);
     } else {
         let rasterizes = max_count != 0 && signature.state.kind != D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_RAYS;
         state.draw(list, rasterizes, execute);
@@ -816,6 +826,7 @@ pub(crate) unsafe fn wrap_command_list(
             list_type,
             compact,
             segments: Vec::new(),
+            scene_splits: Vec::new(),
             written_ranges: memory_wait::WrittenRanges::default(),
             labels: Vec::new(),
             label_writes: None,

@@ -35,10 +35,31 @@ impl SceneView {
         resolve_backing(&pool, self.address)
     }
 
+    /// Resolve a shader argument while replaying scene commands in queue order.
+    /// An advertised future allocation can already have replaced the record-time target.
+    pub(crate) unsafe fn submitted_backing(&self, owner: &IUnknown) -> Result<(ID3D12Resource, u64)> {
+        let registry = &unsafe { guest(owner) }.state.blas;
+        let pool = self.pool(registry)?;
+        if let Some(build) = lock(&pool.submitted).get(&self.address) {
+            let resource = build.storage.as_ref().or_else(|| pool.native.as_ref().filter(|_| build.native == self.address));
+            return Ok((resource.cloned().ok_or(E_INVALIDARG)?, build.native));
+        }
+        let maps = lock(&registry.mappings);
+        if let Some(&va) = maps.addresses.get(&self.address) {
+            return Ok((maps.resources.get(&self.address).cloned().ok_or(E_INVALIDARG)?, va));
+        }
+        Ok((pool.storage()?.clone(), self.address))
+    }
+
     fn submission_address(&self, registry: &Buffers) -> Result<u64> {
-        self.pool(registry)?;
-        // A later recording may already have grown targets. Only queue-ordered
-        // SceneCommand publications decide what the scene names at submission.
+        let pool = self.pool(registry)?;
+        if pool.native.is_none()
+            && let Some(build) = lock(&pool.submitted).get(&self.address)
+        {
+            return Ok(build.native);
+        }
+        // Before the first submission a fence on another queue may order the
+        // build. Instance fixups already advertise its storage in this case.
         Ok(lock(&registry.mappings).addresses.get(&self.address).copied().unwrap_or(self.address))
     }
 

@@ -45,8 +45,9 @@ struct Buffer {
     // Recording chooses a backing for new commands. Submission publishes the
     // address captured by each write in guest execution order.
     targets: Mutex<BTreeMap<u64, Option<ID3D12Resource>>>,
-    // Upper bounds for the most recently submitted writes to each suballocation.
-    sizes: Mutex<BTreeMap<u64, u64>>,
+    // Last queue-ordered write to each suballocation. Instance fixups may
+    // already see the private storage chosen by a later recording.
+    submitted: Mutex<BTreeMap<u64, SubmittedBuild>>,
     // Guest-memory pools only: the result space reserved at each structure.
     extents: Mutex<BTreeMap<u64, u64>>,
     mappings: Arc<Mutex<Mappings>>,
@@ -59,6 +60,13 @@ impl Buffer {
     }
 }
 
+#[derive(Clone, PartialEq)]
+struct SubmittedBuild {
+    native: u64,
+    storage: Option<ID3D12Resource>,
+    bytes: Option<u64>,
+}
+
 #[derive(Default)]
 struct Mappings {
     addresses: BTreeMap<u64, u64>,
@@ -66,7 +74,7 @@ struct Mappings {
     tlas_deps: BTreeMap<u64, Arc<[ID3D12Resource]>>,
     // Only addresses changed while preparing the current queue batch.
     previous: BTreeMap<u64, (Option<u64>, Option<ID3D12Resource>)>,
-    previous_sizes: Vec<(Weak<Buffer>, u64, Option<u64>)>,
+    previous_builds: Vec<(Weak<Buffer>, u64, Option<SubmittedBuild>)>,
     previous_tlas_deps: Vec<(u64, Option<Arc<[ID3D12Resource]>>)>,
     pending_retire_snapshots: Vec<Arc<[ID3D12Resource]>>,
     snapshot: Option<Arc<[(u64, u64)]>>,
@@ -75,6 +83,19 @@ struct Mappings {
 }
 
 impl Mappings {
+    fn set_submitted(&mut self, pool: &Arc<Buffer>, address: u64, build: Option<SubmittedBuild>) {
+        let mut submitted = lock(&pool.submitted);
+        let old = submitted.get(&address).cloned();
+        if old != build {
+            self.previous_builds.push((Arc::downgrade(pool), address, old));
+            if let Some(build) = build {
+                submitted.insert(address, build);
+            } else {
+                submitted.remove(&address);
+            }
+        }
+    }
+
     fn dirty(&mut self) {
         self.snapshot = None;
         self.keep = None;
@@ -218,7 +239,7 @@ impl Buffers {
             bytes: desc.Width,
             kind,
             targets: Mutex::default(),
-            sizes: Mutex::default(),
+            submitted: Mutex::default(),
             extents: Mutex::default(),
             mappings: self.mappings.clone(),
         });
@@ -462,7 +483,7 @@ impl MappingSubmission<'_> {
         let retired_snapshots = {
             let mut maps = lock(self.mappings);
             maps.previous.clear();
-            maps.previous_sizes.clear();
+            maps.previous_builds.clear();
             maps.previous_tlas_deps.clear();
             std::mem::take(&mut maps.pending_retire_snapshots)
         };
@@ -474,13 +495,13 @@ impl MappingSubmission<'_> {
 impl Drop for MappingSubmission<'_> {
     fn drop(&mut self) {
         let mut maps = lock(self.mappings);
-        for (pool, address, old) in maps.previous_sizes.drain(..).rev() {
+        for (pool, address, old) in maps.previous_builds.drain(..).rev() {
             if let Some(pool) = pool.upgrade() {
-                let mut sizes = lock(&pool.sizes);
-                if let Some(bytes) = old {
-                    sizes.insert(address, bytes);
+                let mut submitted = lock(&pool.submitted);
+                if let Some(build) = old {
+                    submitted.insert(address, build);
                 } else {
-                    sizes.remove(&address);
+                    submitted.remove(&address);
                 }
             }
         }
@@ -521,18 +542,7 @@ pub(crate) unsafe fn publish_destination(
     let pool = registry.find(address, Kind::Structure).ok();
     let mut mappings = lock(&registry.mappings);
     if let Some(pool) = pool {
-        let mut sizes = lock(&pool.sizes);
-        let old = sizes.get(&address).copied();
-        if old != bytes {
-            mappings
-                .previous_sizes
-                .push((Arc::downgrade(&pool), address, old));
-            if let Some(bytes) = bytes {
-                sizes.insert(address, bytes);
-            } else {
-                sizes.remove(&address);
-            }
-        }
+        mappings.set_submitted(&pool, address, Some(SubmittedBuild { native, bytes, storage: storage.cloned() }));
     }
     publish_address(&mut mappings, address, native, storage);
 }
@@ -572,8 +582,19 @@ fn publish_address(
 /// # Safety
 /// The owner must identify the controlling guest device.
 pub(crate) unsafe fn publish_release(owner: &IUnknown, address: u64, native: u64) {
-    if unsafe { submitted_address(owner, address) } == native {
-        unsafe { publish_destination(owner, address, address, None, None) };
+    let registry = &unsafe { guest(owner) }.state.blas;
+    let pool = registry.find(address, Kind::Structure).ok();
+    let mut maps = lock(&registry.mappings);
+    let advertised = maps.addresses.get(&address).copied().unwrap_or(address);
+    let submitted = pool.as_ref().and_then(|p| lock(&p.submitted).get(&address).map(|build| build.native));
+    if advertised == native {
+        publish_address(&mut maps, address, address, None);
+    }
+    if submitted.unwrap_or(advertised) == native {
+        if let Some(pool) = pool {
+            maps.set_submitted(&pool, address, None);
+        }
+        drop(maps);
         unsafe { bind_tlas_dependencies(owner, address, false) };
     }
 }
@@ -1103,7 +1124,7 @@ pub(crate) unsafe fn submitted_size(owner: &IUnknown, address: u64, native: u64)
         .blas
         .find(address, Kind::Structure)
         .ok()?;
-    let size = lock(&pool.sizes).get(&address).copied();
+    let size = lock(&pool.submitted).get(&address).and_then(|build| build.bytes);
     size.or_else(|| (address == native).then(|| pool.bytes - (address - pool.start)))
 }
 

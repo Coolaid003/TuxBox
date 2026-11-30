@@ -97,12 +97,16 @@ fn bytes<T>(value: &T) -> &[u8] {
 }
 
 fn submit(device: &ID3D12Device, list: &ID3D12GraphicsCommandList) {
+    unsafe { list.Close() }.unwrap();
+    submit_closed(device, &[Some(list.cast().unwrap())]);
+}
+
+fn submit_closed(device: &ID3D12Device, lists: &[Option<ID3D12CommandList>]) {
     use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
     unsafe {
-        list.Close().unwrap();
         let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()).unwrap();
-        queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
+        queue.ExecuteCommandLists(lists);
         let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
         let event = CreateEventW(None, false, false, None).unwrap();
         fence.SetEventOnCompletion(1, event).unwrap();
@@ -125,7 +129,7 @@ fn uav_barrier(list: &ID3D12GraphicsCommandList) {
 }
 
 /// A real one-triangle scene, in storage chosen by the production allocator.
-fn build_scene(fixture: &Fixture) -> (ID3D12Resource, ID3D12Resource) {
+fn build_scene(fixture: &Fixture, id: u32) -> (ID3D12Resource, ID3D12Resource) {
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32G32B32_FLOAT;
     let device = fixture.device();
     let device5: ID3D12Device5 = device.cast().unwrap();
@@ -148,7 +152,7 @@ fn build_scene(fixture: &Fixture) -> (ID3D12Resource, ID3D12Resource) {
     // Native instance layout: 3x4 transform, ID/mask, contribution/flags, BLAS VA.
     let mut instance = [0u32; 16];
     for index in [0, 5, 10] { instance[index] = 1f32.to_bits(); }
-    instance[12] = 37 | (255 << 24);
+    instance[12] = id | (255 << 24);
     let address = unsafe { blas.GetGPUVirtualAddress() };
     instance[14] = address as u32;
     instance[15] = (address >> 32) as u32;
@@ -203,7 +207,7 @@ fn ray_shader() -> Vec<u8> {
     code
 }
 
-fn query_captured_scene(fixture: &Fixture, scene: &SceneCheck) {
+fn query_scene(fixture: &Fixture, captured: &SceneCheck, id: u32, indirect: bool) {
     let device = fixture.device();
     let mut params = [D3D12_ROOT_PARAMETER::default(); 2];
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -224,7 +228,8 @@ fn query_captured_scene(fixture: &Fixture, scene: &SceneCheck) {
     let output = buffer(&device, 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
     let readback = buffer(&device, 16, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
     let seed = upload(&device, bytes(&[0xdeadbeefu32; 4]));
-    let (_allocator, list) = list(&device);
+    let (_prefix_allocator, prefix) = list(&device);
+    let (_suffix_allocator, suffix) = list(&device);
     let transition = |from, to| D3D12_RESOURCE_BARRIER {
         Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
         Anonymous: D3D12_RESOURCE_BARRIER_0 { Transition: core::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
@@ -233,39 +238,80 @@ fn query_captured_scene(fixture: &Fixture, scene: &SceneCheck) {
         }) }, ..Default::default()
     };
     unsafe {
-        list.CopyBufferRegion(&output, 0, &seed, 0, 16);
+        prefix.CopyBufferRegion(&output, 0, &seed, 0, 16);
         let mut barrier = transition(D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        list.ResourceBarrier(core::slice::from_ref(&barrier));
+        prefix.ResourceBarrier(core::slice::from_ref(&barrier));
         core::mem::ManuallyDrop::drop(&mut (*barrier.Anonymous.Transition).pResource);
-        list.SetComputeRootSignature(&root);
-        list.SetPipelineState(&pipeline);
-        list.SetComputeRootShaderResourceView(0, scene.scenes[0].1);
-        list.SetComputeRootUnorderedAccessView(1, output.GetGPUVirtualAddress());
-        list.Dispatch(1, 1, 1);
+        prefix.Close().unwrap();
         let mut barrier = transition(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        list.ResourceBarrier(core::slice::from_ref(&barrier));
+        suffix.ResourceBarrier(core::slice::from_ref(&barrier));
         core::mem::ManuallyDrop::drop(&mut (*barrier.Anonymous.Transition).pResource);
-        list.CopyBufferRegion(&readback, 0, &output, 0, 16);
+        suffix.CopyBufferRegion(&readback, 0, &output, 0, 16);
+        suffix.Close().unwrap();
     }
-    submit(&device, &list);
+    use crate::commands::scene_dispatch::{self, Batch, Call, Dispatch};
+    let call = if indirect {
+        let arg = D3D12_INDIRECT_ARGUMENT_DESC { Type: D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, ..Default::default() };
+        let desc = D3D12_COMMAND_SIGNATURE_DESC { ByteStride: 12, NumArgumentDescs: 1, pArgumentDescs: &arg, NodeMask: 0 };
+        let mut signature = None;
+        unsafe { device.CreateCommandSignature(&desc, None, &mut signature) }.unwrap();
+        Call::Indirect { signature: signature.unwrap(), max_count: 1, arguments: upload(&device, bytes(&[0u32, 1, 1, 1])),
+            offset: 4, count: Some(upload(&device, bytes(&[0u32, 1]))), count_offset: 4 }
+    } else {
+        Call::Direct([1, 1, 1])
+    };
+    let bindings = scene_dispatch::Bindings {
+        root, first_scene: 0, bvh: None, pipeline, trace_name: None, null_usage: None, heaps: Vec::new(),
+        arguments: BTreeMap::from([(1, Argument::Buffer(BufferView::Uav(unsafe { output.GetGPUVirtualAddress() })))]),
+        tables: Vec::new(), bitmap: None, index_map: None, strides: None,
+    };
+    let mut batch = Batch::default();
+    let dispatch = Arc::new(Dispatch { bindings, inputs: captured.clone(), call, predication: None });
+    batch.record(fixture.list(), &crate::commands::recording(fixture.list()), &dispatch).unwrap();
+    submit_closed(&device, &[Some(prefix.into()), Some(batch.lists[0].clone()), Some(suffix.into())]);
     let mut mapped = ptr::null_mut();
     unsafe { readback.Map(0, None, Some(&mut mapped)) }.unwrap();
     let found: [u32; 4] = unsafe { mapped.cast::<[u32; 4]>().read() };
     unsafe { readback.Unmap(0, None) };
-    assert_eq!(found, [37, 1f32.to_bits(), 0xdeadbeef, 0xdeadbeef], "captured scene hit and output guards");
+    assert_eq!(found, [id, 1f32.to_bits(), 0xdeadbeef, 0xdeadbeef], "captured scene hit and output guards");
 }
 
 #[test]
 fn a_later_recording_allocation_does_not_replace_the_published_inline_scene() {
     let fixture = Fixture::new();
-    let (old, _blas) = build_scene(&fixture);
+    let (old, _blas) = build_scene(&fixture, 37);
     let captured = fixture.capture();
     let later = fixture.target(unsafe { old.GetDesc() }.Width + 65536);
     assert_ne!(unsafe { old.GetGPUVirtualAddress() }, unsafe { later.GetGPUVirtualAddress() }, "real allocator replacement required");
     assert_eq!(unsafe { blas::submitted_address(&fixture.owner, fixture.address()) }, captured.scenes[0].1,
                "allocation alone must not publish the later recording");
     captured.validate(fixture.list()).expect("the earlier published scene must survive a later recording allocation");
-    query_captured_scene(&fixture, &captured);
+    // A real recorded build also advertises its storage to instance fixups
+    // before its list runs. The earlier dispatch still uses the submitted TLAS.
+    unsafe { blas::publish_built(&fixture.owner, fixture.address()) };
+    assert_eq!(unsafe { blas::submitted_address(&fixture.owner, fixture.address()) }, unsafe { later.GetGPUVirtualAddress() });
+    captured.validate(fixture.list()).expect("advertising a recorded build must not supersede a submitted scene");
+    query_scene(&fixture, &captured, 37, false);
+}
+
+#[test]
+fn release_of_a_submitted_scene_preserves_the_next_recordings_fixup_target() {
+    let fixture = Fixture::new();
+    let old = fixture.target(256);
+    fixture.publish(&old);
+    let captured = fixture.capture();
+    let later = fixture.target(unsafe { old.GetDesc() }.Width + 65536);
+    unsafe { blas::publish_built(&fixture.owner, fixture.address()) };
+    {
+        let _batch = unsafe { blas::begin_submission(&fixture.owner) };
+        unsafe { blas::publish_release(&fixture.owner, fixture.address(), old.GetGPUVirtualAddress()) };
+        assert!(captured.validate(fixture.list()).is_err());
+        assert_eq!(unsafe { blas::submitted_address(&fixture.owner, fixture.address()) }, unsafe { later.GetGPUVirtualAddress() });
+        // A later command rejects the batch. Dropping it restores the old TLAS.
+    }
+    captured.validate(fixture.list()).unwrap();
+    fixture.publish(&later);
+    assert!(captured.validate(fixture.list()).is_err());
 }
 
 #[test]
@@ -283,4 +329,19 @@ fn root_scene_checks_are_replayed_and_refuse_a_published_successor_or_removal() 
     captured.validate(fixture.list()).unwrap();
     unsafe { blas::publish_release(&fixture.owner, fixture.address(), old.GetGPUVirtualAddress()) };
     assert!(captured.validate(fixture.list()).is_err(), "retaining storage must not resurrect a removed scene");
+}
+
+#[test]
+fn a_deferred_dispatch_queries_the_submitted_successor_while_a_third_build_records() {
+    let fixture = Fixture::new();
+    let (first, _first_blas) = build_scene(&fixture, 37);
+    let captured = fixture.capture();
+    let _larger = fixture.target(unsafe { first.GetDesc() }.Width + 65536);
+    let (second, _second_blas) = build_scene(&fixture, 83);
+    let _third = fixture.target(unsafe { second.GetDesc() }.Width + 65536);
+    unsafe { blas::publish_built(&fixture.owner, fixture.address()) };
+    let inputs = captured.for_dispatch(fixture.list()).unwrap();
+    assert_eq!(inputs.scenes[0].1, unsafe { second.GetGPUVirtualAddress() });
+    query_scene(&fixture, &captured, 83, false);
+    query_scene(&fixture, &captured, 83, true);
 }

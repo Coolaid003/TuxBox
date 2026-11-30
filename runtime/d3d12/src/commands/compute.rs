@@ -234,7 +234,7 @@ fn record_dispatch(list: &List, state: &mut super::Recording, x: u32, y: u32, z:
     }
     let null_usage = state.bindings.null_usage.clone();
     // SAFETY: the active native list remains open under its recording lock.
-    state.compute_dispatch(list, |native| unsafe {
+    state.compute_dispatch(list, || Some(super::scene_dispatch::Call::Direct([x, y, z])), |native| unsafe {
         native.Dispatch(x, y, z);
         if let Some(tag) = &null_usage {
             crate::diagnostics::display::sample_null_dispatch(tag, [x, y, z]);
@@ -275,7 +275,7 @@ fn record_split_dispatch(list: &List, state: &mut super::Recording, groups: [u32
     let count = parts.len();
     state.bindings.split_root = Some(root);
     // SAFETY: the active native list remains open under its recording lock.
-    state.compute_dispatch(list, move |native| unsafe {
+    state.compute_dispatch(list, || None, move |native| unsafe {
         native.SetPipelineState(&split);
         for part in &parts {
             native.SetComputeRoot32BitConstants(slot, 3, part.base.as_ptr().cast(), 0);

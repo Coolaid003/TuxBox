@@ -89,7 +89,7 @@ impl Buffers {
             bytes,
             kind: Kind::Structure,
             targets: Mutex::default(),
-            sizes: Mutex::default(),
+            submitted: Mutex::default(),
             extents: Mutex::default(),
             mappings: self.mappings.clone(),
         });
