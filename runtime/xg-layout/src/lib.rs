@@ -1,4 +1,6 @@
 //! Scarlett Texture2D layout and array addressing for single-sample color textures.
+// Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 mod addresses;
 mod tiled;
 mod volume;

@@ -1,4 +1,6 @@
 //! DirectX shader containers, signatures, and raster-stage linkage.
+// Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 
 mod container;
 #[cfg(feature = "native-bindings")]

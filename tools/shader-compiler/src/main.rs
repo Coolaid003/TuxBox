@@ -1,4 +1,6 @@
 //! Translate a cooked shader, optionally linking its outputs to a pixel shader.
+// Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 use std::{
     collections::BTreeMap,
     env,

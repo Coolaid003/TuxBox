@@ -1,4 +1,6 @@
 //! Read Xbox shader containers and translate their native programs for desktop D3D12.
+// Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 
 mod compute_hlsl;
 mod constant_pixel;

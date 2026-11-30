@@ -1,4 +1,6 @@
 //! Rust provider for the Xbox audio processor heap and AcpHal entry points Frosty imports.
+// Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 
 use core::{ffi::c_void, mem::size_of, ptr};
 use std::collections::BTreeMap;
@@ -494,6 +496,9 @@ pub unsafe extern "system" fn acp_hal_allocate_shape_contexts(contexts: *mut u8)
 
 type HalMethod = unsafe extern "system" fn(*mut c_void, usize, usize, usize) -> i32;
 
+/// # Safety
+///
+/// Only a HAL vtable calls this, through a slot whose arguments it ignores.
 unsafe extern "system" fn inert_hal_method(
     _this: *mut c_void,
     _first: usize,
