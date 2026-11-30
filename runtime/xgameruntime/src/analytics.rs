@@ -113,7 +113,7 @@ fn os_version() -> Version {
     use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
     use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
     let mut os = OSVERSIONINFOW {
-        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+        dwOSVersionInfoSize: u32::try_from(size_of::<OSVERSIONINFOW>()).expect("a 276-byte record"),
         ..Default::default()
     };
     // SAFETY: `os` is a local `OSVERSIONINFOW` with its size field set, as `RtlGetVersion` requires.
@@ -121,9 +121,9 @@ fn os_version() -> Version {
         return Version::ZERO;
     }
     Version {
-        major: os.dwMajorVersion as u16,
-        minor: os.dwMinorVersion as u16,
-        build: os.dwBuildNumber as u16,
+        major: u16::try_from(os.dwMajorVersion).unwrap_or(u16::MAX),
+        minor: u16::try_from(os.dwMinorVersion).unwrap_or(u16::MAX),
+        build: u16::try_from(os.dwBuildNumber).unwrap_or(u16::MAX),
         revision: 0,
     }
 }

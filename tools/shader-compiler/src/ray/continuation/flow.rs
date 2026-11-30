@@ -63,8 +63,8 @@ fn fold(graph: &mut Graph, start: usize) {
                 if next == pc || !single(next) {
                     continue;
                 }
-                let tail = graph.remove(&next).unwrap();
-                let head = graph.get_mut(&pc).unwrap();
+                let tail = graph.remove(&next).expect("`single` found it in the graph");
+                let head = graph.get_mut(&pc).expect("`pc` is a key of the graph");
                 head.body.push_str(&tail.body);
                 head.exit = tail.exit;
                 changed = true;
@@ -81,14 +81,14 @@ fn fold(graph: &mut Graph, start: usize) {
             };
             let (yes, no) = (successor(taken), successor(fall));
             if taken == fall {
-                graph.get_mut(&pc).unwrap().exit = Edge::Jump(taken);
+                graph.get_mut(&pc).expect("`pc` is a key of the graph").exit = Edge::Jump(taken);
             } else if taken == pc || fall == pc {
                 let repeat = if taken == pc {
                     condition.into()
                 } else {
                     format!("!({condition})")
                 };
-                let node = graph.get_mut(&pc).unwrap();
+                let node = graph.get_mut(&pc).expect("`pc` is a key of the graph");
                 node.body = format!("[loop] do {{\n{}}} while ({repeat});\n", node.body);
                 node.exit = Edge::Jump(if taken == pc { fall } else { taken });
             } else if no == Some(taken) || yes == Some(fall) {
@@ -97,19 +97,18 @@ fn fold(graph: &mut Graph, start: usize) {
                 } else {
                     (fall, taken, format!("!({condition})"))
                 };
-                let body = graph.remove(&arm).unwrap().body;
-                let node = graph.get_mut(&pc).unwrap();
-                writeln!(node.body, "if ({test}) {{\n{body}}}").unwrap();
+                let body = graph.remove(&arm).expect("`single` found it in the graph").body;
+                let node = graph.get_mut(&pc).expect("`pc` is a key of the graph");
+                let _ = writeln!(node.body, "if ({test}) {{\n{body}}}");
                 node.exit = Edge::Jump(join);
             } else if let (Some(join), true) = (yes, yes == no) {
-                let then_body = graph.remove(&taken).unwrap().body;
-                let else_body = graph.remove(&fall).unwrap().body;
-                let node = graph.get_mut(&pc).unwrap();
-                writeln!(
+                let then_body = graph.remove(&taken).expect("`single` found it in the graph").body;
+                let else_body = graph.remove(&fall).expect("`single` found it in the graph").body;
+                let node = graph.get_mut(&pc).expect("`pc` is a key of the graph");
+                let _ = writeln!(
                     node.body,
                     "if ({condition}) {{\n{then_body}}} else {{\n{else_body}}}"
-                )
-                .unwrap();
+                );
                 node.exit = Edge::Jump(join);
             } else if no == Some(pc) || yes == Some(pc) {
                 let (back, exit, quit) = if no == Some(pc) {
@@ -117,8 +116,8 @@ fn fold(graph: &mut Graph, start: usize) {
                 } else {
                     (taken, fall, format!("!({condition})"))
                 };
-                let again = graph.remove(&back).unwrap().body;
-                let node = graph.get_mut(&pc).unwrap();
+                let again = graph.remove(&back).expect("`single` found it in the graph").body;
+                let node = graph.get_mut(&pc).expect("`pc` is a key of the graph");
                 node.body = format!(
                     "[loop] while (true) {{\n{}if ({quit}) break;\n{again}}}\n",
                     node.body
@@ -156,44 +155,41 @@ pub(super) fn emit(mut blocks: Graph, start: usize, end: usize, out: &mut String
         .iter()
         .any(|&(a, b)| loops.iter().any(|&(c, d)| a < c && c <= b && b < d));
     if dispatch {
-        writeln!(
+        let _ = writeln!(
             out,
             "[loop] while (nextBlock != {end}u) {{ switch (nextBlock) {{"
-        )
-        .unwrap();
+        );
     }
     for (pc, node) in blocks {
         if dispatch {
-            writeln!(out, "case {pc}u: {{").unwrap();
+            let _ = writeln!(out, "case {pc}u: {{");
         } else {
             for &(lo, hi) in loops.iter().rev() {
                 if lo == pc {
-                    writeln!(out, "if (nextBlock <= {hi}u) {{ [loop] do {{").unwrap();
+                    let _ = writeln!(out, "if (nextBlock <= {hi}u) {{ [loop] do {{");
                 }
             }
-            writeln!(out, "if (nextBlock <= {pc}u) {{").unwrap();
+            let _ = writeln!(out, "if (nextBlock <= {pc}u) {{");
         }
         out.push_str(&node.body);
-        match node.exit {
+        let _ = match node.exit {
             Edge::Jump(to) => writeln!(out, "nextBlock = {to}u;"),
             Edge::Branch {
                 condition,
                 taken,
                 fall,
             } => writeln!(out, "nextBlock = ({condition}) ? {taken}u : {fall}u;"),
-        }
-        .unwrap();
+        };
         if dispatch {
             out.push_str("break;\n}\n");
         } else {
             out.push_str("}\n");
             for &(lo, hi) in &loops {
                 if hi == pc {
-                    writeln!(
+                    let _ = writeln!(
                         out,
                         "}} while (nextBlock >= {lo}u && nextBlock <= {pc}u); }}"
-                    )
-                    .unwrap();
+                    );
                 }
             }
         }

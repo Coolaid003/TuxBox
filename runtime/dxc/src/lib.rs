@@ -523,8 +523,8 @@ unsafe fn patch_library(
     // SAFETY: `GetDxilContainerPart` returned a non-null part of `len` bytes inside the caller's bytecode,
     // which outlives `bytes`.
     let bytes = unsafe { core::slice::from_raw_parts(part.cast::<u8>(), len as usize) };
-    let offset = 8 + u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
-    let size = u32::from_le_bytes(bytes[20..24].try_into().unwrap());
+    let offset = 8 + u32::from_le_bytes(bytes[16..20].try_into().expect("a 4-byte range")) as usize;
+    let size = u32::from_le_bytes(bytes[20..24].try_into().expect("a 4-byte range"));
     let bitcode = bytes
         .get(offset..offset + size as usize)
         .ok_or(E_INVALIDARG)?;

@@ -65,7 +65,7 @@ fn table_rows(
             .get(..count.checked_mul(20)?)?
     };
     Some(rows.chunks_exact(20).map(|row| {
-        std::array::from_fn(|i| u32::from_le_bytes(row[i * 4..][..4].try_into().unwrap()))
+        std::array::from_fn(|i| u32::from_le_bytes(row[i * 4..][..4].try_into().expect("a 4-byte range")))
     }))
 }
 

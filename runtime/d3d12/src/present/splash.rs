@@ -176,7 +176,7 @@ pub(super) fn resize(pixels: &[u8], from: (u32, u32), to: (u32, u32)) -> Option<
         }
         sum.map(|total| total.round().clamp(0.0, 255.0) as u8)
     };
-    let pixel = |data: &[u8], index: usize| -> [u8; 4] { data[index * 4..][..4].try_into().unwrap() };
+    let pixel = |data: &[u8], index: usize| -> [u8; 4] { data[index * 4..][..4].try_into().expect("a 4-byte range") };
     let mut wide = Vec::new();
     wide.try_reserve_exact(fh * tw * 4).ok()?;
     let columns = taps(from.0, to.0);

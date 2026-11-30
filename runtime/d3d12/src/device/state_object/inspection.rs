@@ -72,7 +72,7 @@ fn functions(state: &State) -> Result<Export> {
     }
     let mut functions = Vec::with_capacity(count);
     for raw in records.as_chunks::<24>().0 {
-        let offset = u64::from_le_bytes(raw[..8].try_into().unwrap()) as usize;
+        let offset = u64::from_le_bytes(raw[..8].try_into().expect("a 8-byte range")) as usize;
         let tail = table
             .get(offset..)
             .filter(|_| offset >= records.len())
@@ -80,7 +80,7 @@ fn functions(state: &State) -> Result<Export> {
         let end = tail.iter().position(|&v| v == 0).ok_or(E_INVALIDARG)?;
         functions.push(Function {
             name: tail[..=end].to_vec(),
-            data: raw[8..].try_into().unwrap(),
+            data: raw[8..].try_into().expect("the 16 bytes after the offset"),
         });
     }
     Ok(Export {
@@ -155,10 +155,10 @@ fn export_blob(props: &ID3D12StateObjectProperties, entries: &[Export]) -> Resul
                 let primary = f.name.split(|&c| c == b'.').next().unwrap_or_default();
                 primary != b"XDXR_TraceRay" && primary != b"main\0"
             }) {
-                let regs = u32::from_le_bytes(function.data[12..16].try_into().unwrap());
+                let regs = u32::from_le_bytes(function.data[12..16].try_into().expect("a 4-byte range"));
                 vgpr = vgpr.max((regs & 511) as u16);
                 sgpr = sgpr.max(((regs >> 11) & 255) as u16);
-                scratch = scratch.max(u16::from_le_bytes(function.data[6..8].try_into().unwrap()));
+                scratch = scratch.max(u16::from_le_bytes(function.data[6..8].try_into().expect("a 2-byte range")));
             }
             row.add(44).cast::<u32>().write(u32::from(scratch));
             row.add(56).cast::<u16>().write(vgpr);

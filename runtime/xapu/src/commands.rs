@@ -28,7 +28,7 @@ impl Completion {
     }
 
     fn word(&self, offset: usize) -> u32 {
-        u32::from_le_bytes(self.bytes[offset..offset + 4].try_into().unwrap())
+        u32::from_le_bytes(self.bytes[offset..offset + 4].try_into().expect("a 4-byte range"))
     }
 
     /// # Safety
@@ -65,7 +65,7 @@ fn timestamp() -> u64 {
     if frequency <= 0 {
         return 0;
     }
-    (ticks as u128 * 10_000_000 / frequency as u128) as u64
+    u64::try_from(ticks as u128 * 10_000_000 / frequency as u128).unwrap_or(u64::MAX)
 }
 
 impl Stream {
@@ -110,9 +110,9 @@ impl Stream {
                 // SAFETY: a kind 3 packet is 64 bytes.
                 let record = unsafe { input.cast::<[u8; 64]>().read_unaligned() };
                 let field =
-                    |offset| u32::from_le_bytes(record[offset..][..4].try_into().unwrap()) as usize;
+                    |offset| u32::from_le_bytes(record[offset..][..4].try_into().expect("a 4-byte range")) as usize;
                 let address =
-                    |offset| usize::from_le_bytes(record[offset..][..8].try_into().unwrap());
+                    |offset| usize::from_le_bytes(record[offset..][..8].try_into().expect("a 8-byte range"));
                 let packet = address(44);
                 let packet_bytes = field(40);
                 let output = address(56);
@@ -139,7 +139,7 @@ impl Stream {
                     Ok((
                         skipped * self.channels,
                         output_frames * self.channels * 4,
-                        output_frames as u32,
+                        u32::try_from(output_frames).map_err(|_| BAD_PACKET)?,
                     ))
                 })();
                 match decoded {
@@ -156,10 +156,12 @@ impl Stream {
                             )
                         };
                         completion.bytes[48..52].copy_from_slice(&output_frames.to_le_bytes());
-                        completion.bytes[52..56].copy_from_slice(&(bytes as u32).to_le_bytes());
+                        completion.bytes[52..56].copy_from_slice(
+                            &u32::try_from(bytes).expect("at most `capacity`, a 32-bit field").to_le_bytes(),
+                        );
                         completion.bytes[56..64].copy_from_slice(&output.to_le_bytes());
                         completion.bytes[68..72]
-                            .copy_from_slice(&(packet_bytes as u32).to_le_bytes());
+                            .copy_from_slice(&u32::try_from(packet_bytes).expect("a 32-bit field").to_le_bytes());
                         completion.bytes[72..80].copy_from_slice(&packet.to_le_bytes());
                     }
                     Err(status) => {

@@ -151,6 +151,6 @@ impl Flow {
         writes: impl Fn(usize) -> bool,
     ) -> Option<usize> {
         let defs = self.definitions(at, head, None, writes)?;
-        (defs.len() == 1).then(|| *defs.first().unwrap())
+        defs.first().copied().filter(|_| defs.len() == 1)
     }
 }

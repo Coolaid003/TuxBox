@@ -57,11 +57,11 @@ fn source(vertex: &[u8], primitive_id: bool) -> Result<String> {
                 other.sysval == 0 && other.register == el.register && other.comp_type != 3
             });
         let interpolation = if flat { "nointerpolation " } else { "" };
-        writeln!(hlsl, "{interpolation}{ty}{width} v{i}: {}{};", el.name, el.index).unwrap();
+        let _ = writeln!(hlsl, "{interpolation}{ty}{width} v{i}: {}{};", el.name, el.index);
     }
     let position = position.ok_or(E_NOTIMPL)?;
     hlsl.push_str("};\n");
-    writeln!(hlsl, "#define POSITION_FIELD v{position}").unwrap();
+    let _ = writeln!(hlsl, "#define POSITION_FIELD v{position}");
     if primitive_id {
         hlsl.push_str("#define PIXEL_PRIMITIVE_ID\n");
     }
@@ -70,7 +70,7 @@ fn source(vertex: &[u8], primitive_id: bool) -> Result<String> {
     );
     for (i, el) in elements.iter().enumerate() {
         if el.comp_type == 3 {
-            writeln!(hlsl, "result.v{i}=prev.v{i}+next.v{i}-corner.v{i};").unwrap();
+            let _ = writeln!(hlsl, "result.v{i}=prev.v{i}+next.v{i}-corner.v{i};");
         }
     }
     hlsl.push_str("return result; }\n");

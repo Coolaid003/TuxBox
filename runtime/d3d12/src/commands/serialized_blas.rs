@@ -20,11 +20,11 @@ const BLOCK: usize = 64;
 
 // All callers pass a checked 64-byte header or node, with a constant field index.
 fn word(block: &[u8], i: usize) -> u32 {
-    u32::from_le_bytes(block[4 * i..4 * i + 4].try_into().unwrap())
+    u32::from_le_bytes(block[4 * i..4 * i + 4].try_into().expect("a 4-byte range"))
 }
 
 fn wide(block: &[u8], i: usize) -> u64 {
-    u64::from_le_bytes(block[8 * i..8 * i + 8].try_into().unwrap())
+    u64::from_le_bytes(block[8 * i..8 * i + 8].try_into().expect("a 8-byte range"))
 }
 
 /// Accepts a serialized AS span beginning at its 32-byte driver identifier. A caller

@@ -16,7 +16,7 @@ pub(super) fn declarations(ex: &ShaderExtract) -> Result<String, String> {
         .fssm
         .get(0x10c..0x110)
         .ok_or("missing compute LDS allocation")?;
-    let size = u32::from_le_bytes(bytes.try_into().unwrap());
+    let size = u32::from_le_bytes(bytes.try_into().expect("a 4-byte range"));
     if !matches!(size, 92 | 124) {
         return Err(format!("unverified persistent LDS allocation: {size}"));
     }

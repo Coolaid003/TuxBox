@@ -321,7 +321,7 @@ impl PackedRoot {
             if ins.mnemonic == "s_barrier" && branched && scan_width.is_none() {
                 // Forward branches that skip this barrier may only retire at the
                 // final ENDPGM. emit_body reconverges those lanes at the host barrier.
-                let last = insns.last().unwrap();
+                let last = insns.last().expect("the loop is over `insns`, which is not empty");
                 if joins.is_empty() || !joins.keys().all(|&off| {
                     (off == last.offset && last.mnemonic == "s_endpgm") || off == last.offset + last.dwords * 4
                 }) {
@@ -670,7 +670,7 @@ impl PackedRoot {
 
     pub(super) fn init_args(&self, h: &mut String) {
         for &(sgpr, reg, off) in &self.entry_constants {
-            writeln!(h, "    s{sgpr} = cb{reg}[{}].{};", off / 4, XYZW[off as usize % 4]).unwrap();
+            let _ = writeln!(h, "    s{sgpr} = cb{reg}[{}].{};", off / 4, XYZW[off as usize % 4]);
         }
     }
 
@@ -680,7 +680,7 @@ impl PackedRoot {
             let reg = binding.register();
             let coherent = self.coherent_loads.iter().any(|idx| self.buffers[idx].0 == binding);
             let rw = if coherent { "globallycoherent RW" } else if binding.uav { "RW" } else { "" };
-            writeln!(h, "{rw}ByteAddressBuffer root_{reg} : register({reg});").unwrap();
+            let _ = writeln!(h, "{rw}ByteAddressBuffer root_{reg} : register({reg});");
         }
     }
 }

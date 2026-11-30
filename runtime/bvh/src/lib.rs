@@ -162,12 +162,17 @@ unsafe extern "system" fn tuxbox_bvh_batch(
             unsafe { tuxbox_bvh_build(this, list, core::ptr::null(), 0, core::ptr::null()) };
             continue;
         }
-        let post_count = post_count as u32;
+        // Desktop DXR counts postbuild entries in 32 bits; a larger count is skipped like a stream.
+        let (Ok(post_count), Ok(post)) = (u32::try_from(post_count), usize::try_from(post)) else {
+            // SAFETY: as above, a null description with no postbuild entries is a build to skip and report.
+            unsafe { tuxbox_bvh_build(this, list, core::ptr::null(), 0, core::ptr::null()) };
+            continue;
+        };
         let post = if post_count == 0 { 0 } else { post };
         // SAFETY: `entry.build` is a live reference, and the postbuild array is the title's own, passed
         // through.
         unsafe {
-            tuxbox_bvh_build(this, list, &entry.build, post_count, post as usize as *const Post)
+            tuxbox_bvh_build(this, list, &entry.build, post_count, post as *const Post)
         };
     }
 }

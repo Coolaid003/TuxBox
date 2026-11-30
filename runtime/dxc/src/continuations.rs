@@ -86,43 +86,39 @@ impl Leaf {
 
     fn append(&self, ir: &mut String, index: usize) {
         let ty = format!("%tuxbox.payload.{index}");
-        writeln!(ir, "{ty} = type {{ {} }}", self.fields).unwrap();
+        let _ = writeln!(ir, "{ty} = type {{ {} }}", self.fields);
         let parameter = self.parameter.replace(&self.payload, &ty);
         let body = self.body.replace(&self.payload, &ty);
-        writeln!(
+        let _ = writeln!(
             ir,
             r#"define internal void @tuxbox.body.{index}({parameter}) alwaysinline {{{body}
 }}"#
-        )
-        .unwrap();
+        );
         let runtime = "%struct.RuntimeDataStruct* %runtime";
-        writeln!(ir, "define cc804 void @{}.ss_0({runtime}, [256 x i32]* %stack) noinline \"state_function\"=\"true\" \"xdxr.shaderkind\"=\"miss\" \"xdxr_indirect_callable\" {{", self.name).unwrap();
-        writeln!(
+        let _ = writeln!(ir, "define cc804 void @{}.ss_0({runtime}, [256 x i32]* %stack) noinline \"state_function\"=\"true\" \"xdxr.shaderkind\"=\"miss\" \"xdxr_indirect_callable\" {{", self.name);
+        let _ = writeln!(
             ir,
             r#"entry:
   %payload = alloca {ty}, align 4
   %base = bitcast {ty}* %payload to i32*"#
-        )
-        .unwrap();
+        );
         for i in 0..self.words {
-            writeln!(
+            let _ = writeln!(
                 ir,
                 r#"  %ptr{i} = getelementptr i32, i32* %base, i32 {i}
   %in{i} = call i32 @payloadDword({runtime}, i32 {i})
   store i32 %in{i}, i32* %ptr{i}"#
-            )
-            .unwrap();
+            );
         }
-        writeln!(ir, "  call void @tuxbox.body.{index}({ty}* %payload)").unwrap();
+        let _ = writeln!(ir, "  call void @tuxbox.body.{index}({ty}* %payload)");
         for i in 0..self.words {
-            writeln!(
+            let _ = writeln!(
                 ir,
                 r#"  %out{i} = load i32, i32* %ptr{i}
   call void @setPayloadDword({runtime}, i32 {i}, i32 %out{i})"#
-            )
-            .unwrap();
+            );
         }
-        writeln!(
+        let _ = writeln!(
             ir,
             r#"  %off = call i32 @stackFrameOffset({runtime})
   %next = call i32* @stackIntPtr({runtime}, [256 x i32]* %stack, i32 %off, i32 0)
@@ -130,8 +126,7 @@ impl Leaf {
   call void @__xdxr_impl_XDXR_SetStateId({runtime}, i32 %id)
   ret void
 }}"#
-        )
-        .unwrap();
+        );
     }
 }
 
@@ -237,7 +232,7 @@ pub(super) unsafe fn compile(
 !dx.entryPoints = !{!3"#,
     );
     for i in 0..leaves.len() {
-        write!(ir, ", !{}", 6 + 2 * i).unwrap();
+        let _ = write!(ir, ", !{}", 6 + 2 * i);
     }
     ir.push_str(
         r#"}
@@ -252,8 +247,8 @@ pub(super) unsafe fn compile(
     for (i, leaf) in leaves.iter().enumerate() {
         let id = 6 + 2 * i;
         let name = &leaf.name;
-        writeln!(ir,r#"!{id} = !{{void (%struct.RuntimeDataStruct*, [256 x i32]*)* @{name}.ss_0, !"{name}.ss_0", null, null, !{}}}
-!{} = !{{i32 8, i32 11, i32 6, i32 {}, i32 5, !5}}"#, id+1, id+1, leaf.words * 4).unwrap();
+        let _ = writeln!(ir,r#"!{id} = !{{void (%struct.RuntimeDataStruct*, [256 x i32]*)* @{name}.ss_0, !"{name}.ss_0", null, null, !{}}}
+!{} = !{{i32 8, i32 11, i32 6, i32 {}, i32 5, !5}}"#, id+1, id+1, leaf.words * 4);
     }
     let size = ir.len().try_into().map_err(|_| E_INVALIDARG)?;
     // SAFETY: `ir` is alive for the call, and `size` is its length.

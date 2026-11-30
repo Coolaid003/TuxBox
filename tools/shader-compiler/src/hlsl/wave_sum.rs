@@ -228,7 +228,7 @@ fn masked_prologue(insns: &[Insn], first: usize, identity: NeutralIdentity) -> O
             "v_mov_b32" if want_reg.is_some() => {
                 let [Opnd::Vgpr(reg)] = op.dst[..] else { return None };
                 let [Opnd::Literal(bits)] = op.src[..] else { return None };
-                if reg != want_reg.unwrap() || bits != want_literal.unwrap() {
+                if Some(reg) != want_reg || Some(bits) != want_literal {
                     return None;
                 }
                 ident_reg_found = true;

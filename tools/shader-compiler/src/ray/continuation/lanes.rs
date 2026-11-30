@@ -136,7 +136,7 @@ pub(super) fn declarations(code: &[Insn], out: &mut String) -> Result<(), String
         }
     }
     for (v, i) in slots {
-        writeln!(out, "uint savedLane{v}_{i};").unwrap();
+        let _ = writeln!(out, "uint savedLane{v}_{i};");
     }
     Ok(())
 }

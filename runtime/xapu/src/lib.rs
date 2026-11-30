@@ -255,7 +255,7 @@ pub unsafe extern "system" fn XApuGetResultCount(handle: usize, received: *mut u
         // SAFETY: non-null, and writable for one DWORD per the contract.
         unsafe { received.write_unaligned(connection.received) };
     }
-    connection.results.len() as u32
+    u32::try_from(connection.results.len()).unwrap_or(u32::MAX)
 }
 
 /// # Safety
@@ -301,6 +301,8 @@ pub unsafe extern "system" fn XApuGetUtilization(
     }
     let free = MAX_STREAMS - connections().stream_count();
     // SAFETY: as above.
-    unsafe { counts.write_unaligned([free as u32, MAX_STREAMS as u32]) };
+    let counts_value = [free, MAX_STREAMS].map(|n| u32::try_from(n).expect("at most MAX_STREAMS, 500"));
+    // SAFETY: as above.
+    unsafe { counts.write_unaligned(counts_value) };
     0
 }

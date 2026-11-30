@@ -51,7 +51,7 @@ pub(super) fn at(address: u64, count: u32, stride: u64) -> Option<Vec<[f32; 3]>>
 }
 
 fn word(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("a 4-byte range"))
 }
 
 /// Decodes `count` records `stride` bytes apart from `records`, with the

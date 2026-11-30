@@ -87,7 +87,7 @@ impl<'a> Emitter<'a> {
         // Skipped and EXEC-masked lanes contribute zero. Rendezvous before
         // reapplying the guest branch guard to the destination write.
         let mut predicate = String::from("(exec_lo & 1u) != 0u");
-        for &label in active { write!(predicate, " && {}", not_skipping(label)).unwrap(); }
+        for &label in active { let _ = write!(predicate, " && {}", not_skipping(label)); }
         let value = r(&ins.src[0])?;
         self.line(&format!("tb_swizzle[tb_lane] = ({predicate}) ? {value} : 0u;"));
         self.line("GroupMemoryBarrierWithGroupSync();");

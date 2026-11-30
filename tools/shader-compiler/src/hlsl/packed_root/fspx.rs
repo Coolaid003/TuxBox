@@ -195,7 +195,7 @@ impl PackedRoot {
         check_alu(
             &insns[first + 5..desc - 2],
             insns[desc - 2].offset,
-            insns.last().unwrap().offset,
+            insns.last().ok_or("an FSPX program without instructions")?.offset,
         )?;
 
         // Compiler converts the loaded descriptor into a byte-addressed view:

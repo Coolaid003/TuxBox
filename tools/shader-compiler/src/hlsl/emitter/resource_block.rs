@@ -295,8 +295,8 @@ impl<'a> Emitter<'a> {
                 // with a run-time index (ColorDeficiencyMain, cc45bda725a0f774). VGPRs are
                 // tracked under keys 2000+ for exactly this.
                 Enc::Vop1 | Enc::Vop2 | Enc::Vop3 if heap_value.is_some() => {
-                    if let Some(Opnd::Vgpr(v)) = ins.dst.first() {
-                        sym.insert(2000 + *v as u16, heap_value.unwrap());
+                    if let (Some(Opnd::Vgpr(v)), Some(value)) = (ins.dst.first(), heap_value) {
+                        sym.insert(2000 + *v as u16, value);
                     }
                 }
                 // A word of a heap descriptor copied to every active lane. The read that

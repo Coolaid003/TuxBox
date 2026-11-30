@@ -89,7 +89,7 @@ fn nonempty_exec(code: &[Insn], flow: &Flow, effects: &[Effect], end: usize) -> 
     let mut pending = VecDeque::from([0]);
     while let Some(i) = pending.pop_front() {
         let op = &code[i];
-        let out = incoming[i].unwrap().transfer(op, &effects[i]);
+        let out = incoming[i].expect("a block is queued only once its incoming state is set").transfer(op, &effects[i]);
         for (edge, to) in flow.edges[i].into_iter().enumerate() {
             let Some(to) = to.filter(|&to| to <= end) else {
                 continue;

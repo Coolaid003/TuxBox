@@ -32,7 +32,7 @@ pub(super) fn saved_exec_counts(code: &[Insn], declarations: &mut String) -> Res
         }
         let mask = format!("ballotAt{}", save.offset);
         if let std::collections::btree_map::Entry::Vacant(entry) = statements.entry(save.offset) {
-            writeln!(declarations, "uint {mask} = 0u;").unwrap();
+            let _ = writeln!(declarations, "uint {mask} = 0u;");
             entry.insert(format!("s[{src}] = exec; {mask} = tb_ray_ballot(exec != 0u);"));
         }
         let dst = operand(&count.dst[0])?;

@@ -109,7 +109,7 @@ fn profiled_root(guest: &ID3D12Device, layout: Layout) -> Result<ID3D12RootSigna
         Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
         Anonymous: D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0 {
             Desc_1_1: D3D12_ROOT_SIGNATURE_DESC1 {
-                NumParameters: parameters.len() as u32,
+                NumParameters: u32::try_from(parameters.len()).map_err(|_| "too many root parameters".to_string())?,
                 pParameters: parameters.as_ptr(),
                 // Xbox's four-table global DXR signature includes this flag.
                 Flags: D3D12_ROOT_SIGNATURE_FLAGS(if layout == Layout::Ray {

@@ -189,7 +189,7 @@ pub(super) fn init_constants(
     for component in 0..key.count {
         let reg = format!("s{}", u32::from(start) + component);
         if regs.contains(&reg) {
-            writeln!(output, "    {reg} = {};", constant_name(&key, component)).unwrap();
+            let _ = writeln!(output, "    {reg} = {};", constant_name(&key, component));
         }
     }
 }

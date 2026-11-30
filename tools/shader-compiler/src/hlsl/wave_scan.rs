@@ -193,7 +193,7 @@ pub(super) fn prepare(ex: &ShaderExtract, insns: &mut [Insn]) -> Result<Option<S
     } else {
         0..0
     };
-    let last = insns.iter().rposition(collective).unwrap();
+    let Some(last) = insns.iter().rposition(collective) else { return Ok(None) };
     let mut saved = None;
     for idx in 0..insns.len() {
         if subtotal.contains(&idx) {

@@ -326,7 +326,7 @@ pub(super) fn candidate_body(
             ins.aux.imm = (target as i64 - ins.offset as i64 - 4) / 4;
         }
     }
-    let mut ret = instructions(&0xbe80_201eu32.to_le_bytes()).next().unwrap();
+    let mut ret = instructions(&0xbe80_201eu32.to_le_bytes()).next().ok_or("the return instruction does not decode")?;
     ret.offset = span.end;
     code.push(ret);
     waterfall::specialize(&mut code);
@@ -417,7 +417,7 @@ fn continuation_code(
         }
         let last = &code[indices[block + 1] - 1];
         if let Some(dest) = target(last) {
-            let next = pcs.binary_search(&branch_target(dest)).unwrap();
+            let next = pcs.binary_search(&branch_target(dest)).map_err(|_| "a branch into the middle of a block")?;
             if next <= block {
                 loops.insert((next, block));
             }
@@ -437,7 +437,7 @@ fn continuation_code(
     let dispatch = loops
         .iter()
         .any(|&(a, b)| loops.iter().any(|&(c, d)| a < c && c <= b && b < d));
-    writeln!(out, "{{ uint nextBlock = {start}u;").unwrap();
+    let _ = writeln!(out, "{{ uint nextBlock = {start}u;");
     lanes::declarations(&code, out)?;
     let saved_masks = wave::saved_exec_counts(&code, out)?;
     let mut private_words = BTreeSet::new();
@@ -459,15 +459,14 @@ fn continuation_code(
         }
     }
     for word in private_words {
-        writeln!(out, "uint privateWord{word} = 0u;").unwrap();
+        let _ = writeln!(out, "uint privateWord{word} = 0u;");
     }
     let mut graph = BTreeMap::new();
     if dispatch && !fold_blocks {
-        writeln!(
+        let _ = writeln!(
             out,
             "[loop] while (nextBlock != {end}u) {{ switch (nextBlock) {{"
-        )
-        .unwrap();
+        );
     }
     for block in reachable {
         let pc = pcs[block];
@@ -480,14 +479,14 @@ fn continuation_code(
         };
         let mut edge = flow::Edge::Jump(following);
         if !fold_blocks && dispatch {
-            writeln!(out, "case {pc}u: {{ nextBlock = {following}u;").unwrap();
+            let _ = writeln!(out, "case {pc}u: {{ nextBlock = {following}u;");
         } else if !fold_blocks {
             for &(lo, hi) in loops.iter().rev() {
                 if lo == block {
-                    writeln!(out, "if (nextBlock <= {}u) {{ [loop] do {{", pcs[hi]).unwrap();
+                    let _ = writeln!(out, "if (nextBlock <= {}u) {{ [loop] do {{", pcs[hi]);
                 }
             }
-            writeln!(out, "if (nextBlock <= {pc}u) {{ nextBlock = {following}u;").unwrap();
+            let _ = writeln!(out, "if (nextBlock <= {pc}u) {{ nextBlock = {following}u;");
         }
         let mut guarded = false;
         let body = &code[indices[block]..indices[block + 1]];
@@ -521,7 +520,7 @@ fn continuation_code(
                 let mut stores = String::new();
                 if let Some((_, island)) = islands.get(&dest) {
                     for store in island.iter().filter(|i| i.mnemonic != "s_nop") {
-                        writeln!(stores, "{}", stack(store, payload)?).unwrap();
+                        let _ = writeln!(stores, "{}", stack(store, payload)?);
                     }
                 }
                 edge = match cond {
@@ -574,7 +573,7 @@ fn continuation_code(
                 out.push_str(if active { "if (exec != 0u) {\n" } else { "}\n" });
                 guarded = active;
             }
-            writeln!(out, "{statement}").unwrap();
+            let _ = writeln!(out, "{statement}");
             if guarded && ins.dst.contains(&Opnd::ExecLo) {
                 out.push_str("}\n");
                 guarded = false;
@@ -600,12 +599,11 @@ fn continuation_code(
         if !dispatch {
             for &(lo, hi) in loops.iter().rev() {
                 if hi == block {
-                    writeln!(
+                    let _ = writeln!(
                         out,
                         "}} while (nextBlock >= {}u && nextBlock <= {pc}u); }}",
                         pcs[lo]
-                    )
-                    .unwrap();
+                    );
                 }
             }
         }
@@ -653,19 +651,17 @@ pub(super) fn ray_generation(state: &State<'_>, payload: Payload) -> Result<Stri
         // starts at word 5 and the 16-word payload starts at word 11.
         Payload::Reflection => (16, "(offset == 5u ? 6u : 16u)"),
     };
-    writeln!(
+    let _ = writeln!(
         out,
         "static const uint payloadWords = {payload_words}u;\nuint tb_payload_words(uint offset) {{ return {copy_words}; }}\nstruct NativePayload {{uint words[{payload_words}];}};\n[shader(\"raygeneration\")]\nvoid {}() {{",
         state.name
-    )
-    .unwrap();
-    writeln!(out, "uint spill[{0}] = (uint[{0}])0;", layout.frame + 1).unwrap();
+    );
+    let _ = writeln!(out, "uint spill[{0}] = (uint[{0}])0;", layout.frame + 1);
     let vgprs = super::vgpr_count(state);
-    write!(
+    let _ = write!(
         out,
         "\nuint v[{vgprs}] = (uint[{vgprs}])0, s[128] = (uint[128])0;"
-    )
-    .unwrap();
+    );
     out.push_str(
         r#"
 uint exec = ~0u, scc = 0u, vcc = 0u, m0 = 0u;
@@ -676,21 +672,20 @@ s[13] = (bitsX << 24) | ((32u - bitsX) << 16);
 "#,
     );
     let token = |pc: usize| (CODE_BASE as usize + pc) >> 8;
-    writeln!(
+    let _ = writeln!(
         out,
         "v[7] = {}u; v[8] = {}u;",
         layout.frame,
         token(layout.entries[0].start)
-    )
-    .unwrap();
+    );
     if !layout.forward {
         out.push_str("[loop] while (v[8] != 0u) { switch (v[8]) {\n");
     }
     for span in layout.entries {
         if layout.forward {
-            writeln!(out, "if (v[8] == {}u) {{", token(span.start)).unwrap();
+            let _ = writeln!(out, "if (v[8] == {}u) {{", token(span.start));
         } else {
-            writeln!(out, "case {}u: {{", token(span.start)).unwrap();
+            let _ = writeln!(out, "case {}u: {{", token(span.start));
         }
         // The scheduler reselects the lanes with this PC and restores the scratch
         // descriptor and lane-local base on every call, including direct resumes.

@@ -29,7 +29,8 @@ struct Drive {
 }
 
 fn mount(letter: u8, path: &str, replace: bool) -> io::Result<()> {
-    let mut name = [0u16; 256];
+    const NAME_CHARS: u32 = 256;
+    let mut name = [0u16; NAME_CHARS as usize];
     let device = [u16::from(letter), u16::from(b':'), 0];
     // Even an inaccessible assigned device owns the letter. Unless asked to
     // replace it, only attach on a confirmed missing device and leave existing
@@ -38,7 +39,7 @@ fn mount(letter: u8, path: &str, replace: bool) -> io::Result<()> {
         // SAFETY: `device` is a NUL-terminated name and `name` a local buffer of the length passed;
         // `GetLastError` only reads this thread's error code.
         unsafe {
-            if QueryDosDeviceW(device.as_ptr(), name.as_mut_ptr(), name.len() as u32) != 0
+            if QueryDosDeviceW(device.as_ptr(), name.as_mut_ptr(), NAME_CHARS) != 0
                 || GetLastError() != ERROR_FILE_NOT_FOUND
                 || std::path::Path::new(&format!("{}:\\", char::from(letter))).is_dir()
             {
@@ -51,13 +52,13 @@ fn mount(letter: u8, path: &str, replace: bool) -> io::Result<()> {
     }
     let offset = std::mem::offset_of!(Drive, path);
     let mut drive = Drive {
-        size: (offset + path.len() + 1) as u32,
+        size: u32::try_from(offset + path.len() + 1).expect("the path is under 4096 bytes (checked above)"),
         drive_type: DRIVE_FIXED,
         fs_type: 0,
         serial: 0,
         unix_dev: 0,
         letter: u16::from(letter),
-        mount_point_offset: offset as u16,
+        mount_point_offset: u16::try_from(offset).expect("the path field is 32 bytes in"),
         device_offset: 0,
         label_offset: 0,
         path: [0; 4096],

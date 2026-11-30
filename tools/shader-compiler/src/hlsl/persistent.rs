@@ -74,17 +74,16 @@ pub(super) fn translate(ex: &ShaderExtract) -> Result<Translated, String> {
     for k in 0..3 {
         em.regs.insert(format!("s{}", g + k));
     }
-    writeln!(h,"[numthreads({x},{y},{z})]\nvoid main(uint3 gid:SV_GroupID, uint groupIndex:SV_GroupIndex) {{").unwrap();
+    let _ = writeln!(h,"[numthreads({x},{y},{z})]\nvoid main(uint3 gid:SV_GroupID, uint groupIndex:SV_GroupIndex) {{");
     h.push_str("    uint tb_lane = WaveGetLaneCount() == 64 ? WaveGetLaneIndex() : groupIndex;\n");
     h.push_str("    uint exec_lo=~0u, exec_hi=~0u, vcc_lo=0u, vcc_hi=0u, scc=0u, m0=0u, nul=0u;\n");
     h.push_str(&em.reg_decls());
-    writeln!(
+    let _ = writeln!(
         h,
         "    v0=tb_lane; v1=0; v2=0; s{g}=gid.x; s{}=gid.y; s{}=gid.z;",
         g + 1,
         g + 2
-    )
-    .unwrap();
+    );
     h.push_str(&em.heap_handle_decls());
     h.push_str(&em.body);
     h.push_str("}\n");

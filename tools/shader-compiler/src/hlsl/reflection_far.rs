@@ -45,7 +45,7 @@ pub(super) fn prepare(ops: &mut Vec<Insn>) {
     let bvh = ops
         .iter()
         .find(|op| op.mnemonic == "image_bvh64_intersect_ray")
-        .unwrap();
+        .expect("the program `matches` identified has this query");
     let mut src = bvh.src[3..9].to_vec();
     src.extend([Opnd::Vgpr(26), bvh.src[2], Opnd::Sgpr(54)]);
     ops.retain(|op| {
@@ -55,7 +55,7 @@ pub(super) fn prepare(ops: &mut Vec<Insn>) {
         }
         op.offset == 0x5e0 || op.offset == 0xda4 || op.offset > 0x1258
     });
-    let query = ops.iter_mut().find(|op| op.offset == 0x5e0).unwrap();
+    let query = ops.iter_mut().find(|op| op.offset == 0x5e0).expect("the query at 0x5e0 is kept above");
     query.enc = Enc::Vop1;
     query.mnemonic = "tb_reflection_far_query".into();
     query.src = src;

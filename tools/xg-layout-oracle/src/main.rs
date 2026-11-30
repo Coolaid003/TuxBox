@@ -267,7 +267,7 @@ struct Totals {
 
 fn run_depth(name: &str, desc: &Desc, compute2d: Compute2D, totals: &mut Totals) {
     let request = Texture2DDesc {
-        width: desc.width as u32,
+        width: u32::try_from(desc.width).expect("the oracle's widths are at most 16384"),
         height: desc.height,
         mip_levels: 1,
         array_size: u32::from(desc.slices),
@@ -313,14 +313,14 @@ fn run_depth(name: &str, desc: &Desc, compute2d: Compute2D, totals: &mut Totals)
         totals.rejected += 1;
         return;
     }
-    let total_size = u64::from_le_bytes(theirs[0..8].try_into().unwrap());
-    let planes = u32::from_le_bytes(theirs[20..24].try_into().unwrap());
+    let total_size = u64::from_le_bytes(theirs[0..8].try_into().expect("a 8-byte range"));
+    let planes = u32::from_le_bytes(theirs[20..24].try_into().expect("a 4-byte range"));
     let index = depth.depth_index() as usize;
     let mut diffs = Vec::new();
     if total_size != depth.size() {
         diffs.push(format!("size ours {} console {total_size}", depth.size()));
     }
-    if planes < 1 + index as u32 {
+    if planes < 1 + u32::try_from(index).expect("a plane index") {
         diffs.push(format!("planes console {planes}"));
     }
     let data = depth.data_plane(false);
@@ -337,7 +337,7 @@ fn run_depth(name: &str, desc: &Desc, compute2d: Compute2D, totals: &mut Totals)
             &their_data[offset..(offset + 8).min(PLANE_BYTES)]
         ));
     }
-    let their_htile = u64::from_le_bytes(theirs[PLANE_OFFSET + 8..PLANE_OFFSET + 16].try_into().unwrap());
+    let their_htile = u64::from_le_bytes(theirs[PLANE_OFFSET + 8..PLANE_OFFSET + 16].try_into().expect("a 8-byte range"));
     if their_htile != 0 && their_htile != depth.htile_bytes() {
         diffs.push(format!("htile ours {} console {their_htile}", depth.htile_bytes()));
     }
@@ -356,7 +356,7 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
     let mut theirs = [0u8; LAYOUT_BYTES];
     let status = if ours.volume() {
         let request = Texture3DDesc {
-            width: desc.width as u32,
+            width: u32::try_from(desc.width).expect("the oracle's widths are at most 16384"),
             height: desc.height,
             depth: u32::from(desc.slices),
             mip_levels: u32::from(desc.mips),
@@ -372,7 +372,7 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
         unsafe { compute3d(&request, theirs.as_mut_ptr()) }
     } else {
         let request = Texture2DDesc {
-            width: desc.width as u32,
+            width: u32::try_from(desc.width).expect("the oracle's widths are at most 16384"),
             height: desc.height,
             mip_levels: u32::from(desc.mips),
             array_size: u32::from(desc.slices),
@@ -427,10 +427,10 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
     }
 
     // Totals: SizeBytes, BaseAlignmentBytes, MipLevels, Planes.
-    let total_size = u64::from_le_bytes(theirs[0..8].try_into().unwrap());
-    let total_align = u64::from_le_bytes(theirs[8..16].try_into().unwrap());
-    let levels = u32::from_le_bytes(theirs[16..20].try_into().unwrap());
-    let planes = u32::from_le_bytes(theirs[20..24].try_into().unwrap());
+    let total_size = u64::from_le_bytes(theirs[0..8].try_into().expect("a 8-byte range"));
+    let total_align = u64::from_le_bytes(theirs[8..16].try_into().expect("a 8-byte range"));
+    let levels = u32::from_le_bytes(theirs[16..20].try_into().expect("a 4-byte range"));
+    let planes = u32::from_le_bytes(theirs[20..24].try_into().expect("a 4-byte range"));
     let mut diffs = Vec::new();
     if total_size != plane.size {
         diffs.push(format!("size ours {} console {total_size}", plane.size));

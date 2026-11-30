@@ -704,9 +704,9 @@ pub(super) fn analyze(
     if let Some(range) = constants {
         let words = state.program[range]
             .chunks_exact(4)
-            .map(|bytes| format!("0x{:08x}u", u32::from_le_bytes(bytes.try_into().unwrap())))
+            .map(|bytes| format!("0x{:08x}u", u32::from_le_bytes(bytes.try_into().expect("a 4-byte range"))))
             .collect::<Vec<_>>();
-        writeln!(bindings.declarations, "uint tbMaterialCode(uint lo, uint hi) {{ static const uint words[{}] = {{ {} }}; uint offset = lo - {base}u; return hi == 0u && (offset & 3u) == 0u && offset / 4u < {}u ? words[offset / 4u] : 0u; }}", words.len(), words.join(","), words.len()).unwrap();
+        let _ = writeln!(bindings.declarations, "uint tbMaterialCode(uint lo, uint hi) {{ static const uint words[{}] = {{ {} }}; uint offset = lo - {base}u; return hi == 0u && (offset & 3u) == 0u && offset / 4u < {}u ? words[offset / 4u] : 0u; }}", words.len(), words.join(","), words.len());
     }
     Ok(bindings)
 }

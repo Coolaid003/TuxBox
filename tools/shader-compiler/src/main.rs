@@ -39,7 +39,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     for chunk in message.chunks_exact(64) {
         let mut w = [0u32; 64];
         for (i, d) in chunk.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes(d.try_into().unwrap());
+            w[i] = u32::from_be_bytes(d.try_into().expect("a 4-byte range"));
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -430,12 +430,11 @@ fn format_stride_report(guesses: &[tuxbox_xshader::hlsl::StrideGuess]) -> String
             Some(v) => v.to_string(),
             None => "null".to_string(),
         };
-        write!(
+        let _ = write!(
             out,
             "\n    {{\n      \"kind\": \"{kind}\",\n      \"register\": {},\n      \"space\": {},\n      \"extent_bytes\": {},\n      \"stride_bytes\": {},\n      \"rejected_hint\": {rejected}\n    }}",
             g.register, g.space, g.extent_bytes, g.stride_bytes
-        )
-        .unwrap();
+        );
     }
     if !guesses.is_empty() {
         out.push_str("\n  ");

@@ -540,7 +540,7 @@ fn reduction_to_wave_active(
     };
     let after = end + 1;
     if !dead_from(insns, after, Reg::V(acc), false) || !dead_from(insns, after, Reg::V(tmp), false)
-        || (high.is_some() && high.unwrap() != sum && !dead_from(insns, after, Reg::S(high.unwrap()), false)) {
+        || high.is_some_and(|h| h != sum && !dead_from(insns, after, Reg::S(h), false)) {
         return None;
     }
     // Nop the body (c+1 .. end-1) so the accumulator keeps the per-lane values

@@ -85,7 +85,8 @@ impl Entry {
         }
     }
 }
-static ENTRIES: [Entry; 7] = [
+const ENTRY_COUNT: u32 = 7;
+static ENTRIES: [Entry; ENTRY_COUNT as usize] = [
     Entry::winhttp(c"WinHttpOpen", WinHttpOpen as _),
     Entry::winhttp(c"WinHttpConnect", WinHttpConnect as _),
     Entry::winhttp(c"WinHttpOpenRequest", WinHttpOpenRequest as _),
@@ -106,6 +107,6 @@ struct Redirections {
 #[unsafe(export_name = "__RedirectionInformation__")]
 static REDIRECTIONS: Redirections = Redirections {
     version: 1,
-    count: ENTRIES.len() as u32,
+    count: ENTRY_COUNT,
     entries: &ENTRIES,
 };
