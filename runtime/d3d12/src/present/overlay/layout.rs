@@ -19,6 +19,17 @@ pub(super) const BASE_WIDTH: u32 = panel_width_for(PROGRESS_COLUMNS);
 pub(super) const BASE_HEIGHT: u32 = panel_height_for(5, 32 + HEADER_GAP);
 const MARGIN: u32 = 16;
 
+pub(crate) fn fit_progress_title(title: &mut String, badge: &str) {
+    let reserved = if badge.is_empty() { 0 } else { badge.chars().count() + 2 };
+    let limit = (PROGRESS_COLUMNS as usize).saturating_sub(reserved);
+    if let Some((index, _)) = title.char_indices().nth(limit.saturating_sub(1)) {
+        if title[index..].chars().count() > 1 {
+            title.truncate(index);
+            title.push('…');
+        }
+    }
+}
+
 /// Minimum panel width at 1080p that fits `columns` fixed-pitch characters
 /// without clipping on either Windows or Wine.
 pub(super) const fn panel_width_for(columns: u32) -> u32 {

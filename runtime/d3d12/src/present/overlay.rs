@@ -55,8 +55,9 @@ struct Surface {
 pub(super) struct Overlay {
     mode: Mode,
     surface: Surface,
-    key: Option<([String; 5], u32)>,
+    key: Option<([String; 5], String, u32)>,
     started: Instant,
+    eta: progress::ShaderEta,
 }
 
 struct Upload {
@@ -151,7 +152,7 @@ impl Overlay {
         let corner = Corner::parse(std::env::var("TUXBOX_PROGRESS_OVERLAY_POS").ok().as_deref());
         let surface = Surface::new(format, (width, height), (layout::BASE_WIDTH, layout::BASE_HEIGHT), corner);
         let mode = if surface.origin.is_some() { Mode::from_env() } else { Mode::Off };
-        Self { mode, surface, key: None, started: Instant::now() }
+        Self { mode, surface, key: None, started: Instant::now(), eta: progress::ShaderEta::default() }
     }
 
     /// Draw the panel into frame `index`'s upload buffer when it should be on
@@ -164,11 +165,15 @@ impl Overlay {
         if !progress::visible(self.mode, &snapshot) {
             return None;
         }
-        let phase = if snapshot.working() { ((self.started.elapsed().as_millis() / STEP_MS) % u128::from(PERIOD)) as u32 } else { 0 };
-        let text = progress::lines_for(&snapshot, Locale::from_env());
-        let key = (text.clone(), phase);
+        let elapsed = self.started.elapsed();
+        let phase = if snapshot.working() { ((elapsed.as_millis() / STEP_MS) % u128::from(PERIOD)) as u32 } else { 0 };
+        let locale = Locale::from_env();
+        let mut text = progress::lines_for(&snapshot, locale);
+        let badge = progress::header_badge(&snapshot, locale, self.eta.seconds(&snapshot, elapsed));
+        layout::fit_progress_title(&mut text[0], &badge);
+        let key = (text.clone(), badge.clone(), phase);
         if self.key.as_ref() != Some(&key) {
-            let drawing = progress_drawing(self.surface.size, self.surface.scale, text, &snapshot, phase);
+            let drawing = progress_drawing(self.surface.size, self.surface.scale, text, badge, &snapshot, phase);
             // SAFETY: GDI objects are created, used and released inside the call.
             self.surface.set(unsafe { rasterize(self.surface.size, self.surface.scale, &drawing) }?);
             self.key = Some(key);
@@ -293,7 +298,7 @@ impl Drawing {
     }
 }
 
-fn progress_drawing(size: (u32, u32), scale: u32, text: [String; 5], snapshot: &Snapshot, phase: u32) -> Drawing {
+fn progress_drawing(size: (u32, u32), scale: u32, text: [String; 5], badge: String, snapshot: &Snapshot, phase: u32) -> Drawing {
     let strip = if snapshot.compiling > 0 || snapshot.queued > 0 {
         WARNING
     } else if snapshot.working() {
@@ -309,10 +314,7 @@ fn progress_drawing(size: (u32, u32), scale: u32, text: [String; 5], snapshot: &
     let divider_y = (layout::TOP_PAD + layout::LINE_HEIGHT) * scale;
     drawing.fills.push((left, divider_y, track_width, scale, TRACK));
 
-    // Right-aligned percentage badge in the header row when total is known.
-    if snapshot.total > 0 {
-        let pct = ((u64::from(snapshot.shaders.compiled().min(snapshot.total)) * 100) / u64::from(snapshot.total)) as u32;
-        let badge = format!("{pct}%");
+    if !badge.is_empty() {
         let badge_w = badge.len() as u32 * layout::CELL_WIDTH * scale;
         let badge_x = (size.0 - right_pad).saturating_sub(badge_w) as i32;
         drawing.texts.push((badge_x, (layout::TOP_PAD * scale) as i32, badge, TEXT, true));

@@ -61,6 +61,7 @@ pub(crate) struct Labels {
     pub(crate) queued: &'static str,
     pub(crate) longest: &'static str,
     pub(crate) no_compiles_pending: &'static str,
+    pub(crate) shader_eta: &'static str,
     // Performance panel labels
     pub(crate) perf_frame: &'static str,
     pub(crate) perf_longest: &'static str,
@@ -87,6 +88,7 @@ const EN: Labels = Labels {
     queued: "queued",
     longest: "longest",
     no_compiles_pending: "no pipeline compiles pending",
+    shader_eta: "ETA",
     perf_frame: "Frame",
     perf_longest: "longest",
     perf_game: "Game",
@@ -112,6 +114,7 @@ const ES: Labels = Labels {
     queued: "cola",
     longest: "mayor",
     no_compiles_pending: "sin compilaciones pendientes",
+    shader_eta: "Faltan",
     perf_frame: "Cuadro",
     perf_longest: "mayor",
     perf_game: "Juego",
