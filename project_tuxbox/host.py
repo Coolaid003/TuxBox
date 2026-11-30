@@ -43,6 +43,10 @@ NVIDIA_CACHE_FILE = re.compile(r"tuxbox([0-9]+)[0-9]")
 # ProjectScarlett boot on RADV writes about 1.2 GB, over Mesa's 1 GB default.
 MESA_CACHE_SIZE = "4G"
 
+# Proton's per-thread syscall stack in KiB, where the Vulkan driver compiles
+# pipelines. Proton's default is 1 MiB; see configure_kernel_stack.
+WINE_KERNEL_STACK_KIB = 16384
+
 
 def requires_offline(executable):
     return executable.name.casefold() in OFFLINE_EXECUTABLES
@@ -548,6 +552,21 @@ def configure_mesa_shader_cache(env, report=None):
         report(f"Mesa shader cache: {cache}")
 
 
+def configure_kernel_stack(env):
+    """Give the driver's pipeline compiles a larger stack under Proton.
+
+    Wine runs each Unix call, so each Vulkan driver call, on a per-thread
+    kernel stack that is 1 MiB by default. The provider's large compile thread
+    stack does not reach it. Mesa's SPIR-V front end walks a program's control
+    flow recursively, about 96 bytes per block in sequence, so a compute program
+    with some 11,000 `if` blocks in a row overflows 1 MiB and the process dies
+    with "Syscall stack overrun". ProjectScarlett's largest translated programs
+    have 15,500. Proton reads the size from WINE_KERNEL_STACK_SIZE; upstream
+    Wine has no such setting. A size already set is kept.
+    """
+    env.setdefault("WINE_KERNEL_STACK_SIZE", str(WINE_KERNEL_STACK_KIB))
+
+
 def configure_pipeline_cache(env, prefix):
     """Keep vkd3d-proton's pipeline cache in the prefix, beside the driver's.
 
@@ -602,6 +621,7 @@ class Host:
                 raise ValueError(f"Missing Proton distribution launcher in {installation}")
             tool = "umu-run"
             self.env.update(PROTONPATH=str(installation), GAMEID=f"umu-{PROTON_APP_ID}")
+            configure_kernel_stack(self.env)
             version = installation / "version"
             self.version = version.read_text().strip() if version.is_file() else installation.name
             prefix_name = installation.name
