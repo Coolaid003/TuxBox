@@ -82,6 +82,7 @@ fn unread_count(unread: Unread) -> Count {
 /// way, the texture is checked again at its next use whatever its watch says.
 struct Check<'a> {
     noted: &'a std::sync::atomic::AtomicBool,
+    stable: &'a std::sync::atomic::AtomicU32,
     settled: bool,
     watch_written: bool,
 }
@@ -91,10 +92,36 @@ impl Drop for Check<'_> {
         if !self.settled {
             self.noted.store(true, Ordering::Release);
         }
+        settle(self.stable, self.settled);
+    }
+}
+
+/// Counts a check that found every mip as it was, or restarts the count.
+fn settle(stable: &std::sync::atomic::AtomicU32, settled: bool) {
+    if settled {
+        let _ = stable.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_add(1)));
+    } else {
+        stable.store(0, Ordering::Release);
     }
 }
 
 impl Texture {
+    /// Whether this check can wait for the next frame: the texture's last
+    /// eight checks found it unchanged and it was checked in this frame
+    /// already (`TUXBOX_CHECK_ONCE_PER_FRAME`). The skip leaves the note
+    /// and the watch as they are, so a write is still seen next frame.
+    fn checked_this_frame(&self) -> bool {
+        if !super::once_per_frame() {
+            return false;
+        }
+        let frame = super::FRAME.load(Ordering::Relaxed);
+        if self.stable.load(Ordering::Acquire) >= 8 && self.checked_frame.load(Ordering::Acquire) == frame {
+            return true;
+        }
+        self.checked_frame.store(frame, Ordering::Release);
+        false
+    }
+
     fn mip_bytes(&self) -> u64 {
         self.mips.iter().map(|mip| mip.source.end - mip.source.start).sum()
     }
@@ -164,7 +191,7 @@ impl Texture {
                 tally.note(count, 1, self.mip_bytes());
             }
         }
-        Check { noted: &self.noted, settled: false, watch_written }
+        Check { noted: &self.noted, stable: &self.stable, settled: false, watch_written }
     }
 
     /// Logs, for the first few allocations, where a texture lies that XMem
@@ -458,6 +485,9 @@ impl Texture {
         if tally.is_on() {
             self.note_profile(tally);
         }
+        if self.checked_this_frame() {
+            return Ok(None);
+        }
         let in_place_ok = guarded_copy::available();
         let mapping_state = backing::mapping_state();
         if in_place_ok
@@ -565,6 +595,9 @@ impl Texture {
     ) -> Result<()> {
         if tally.is_on() {
             self.note_profile(tally);
+        }
+        if allow_cache && self.checked_this_frame() {
+            return Ok(());
         }
         let in_place_ok = guarded_copy::available();
         let mapping_state = backing::mapping_state();
@@ -767,9 +800,11 @@ pub(super) struct PreparedInPlace {
 
 impl Drop for PreparedInPlace {
     fn drop(&mut self) {
-        if !self.settled.load(Ordering::Acquire) {
+        let settled = self.settled.load(Ordering::Acquire);
+        if !settled {
             self.texture.noted.store(true, Ordering::Release);
         }
+        settle(&self.texture.stable, settled);
     }
 }
 

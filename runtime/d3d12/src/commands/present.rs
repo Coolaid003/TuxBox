@@ -10,6 +10,7 @@ pub(super) unsafe extern "system" fn present(
     planes: *const PresentPlane,
     params: *const PresentParameters,
 ) -> HRESULT {
+    crate::device::placement::FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // SAFETY: the planes and parameters are the title's PresentX arguments (the proxy contract), as
     // `present_planes` requires.
     let result = unsafe { present_planes(queue, count, planes, params) };

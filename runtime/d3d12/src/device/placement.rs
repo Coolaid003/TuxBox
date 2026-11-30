@@ -37,7 +37,7 @@ use crate::submit_profile::{Step, Tally};
 use core::{ffi::c_void, ops::Range};
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::sync::atomic::AtomicU64;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use tuxbox_xg_layout::{Desc, Plane};
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER};
@@ -242,6 +242,23 @@ pub(crate) struct Texture {
     cached_xmem: AtomicBool,
     cached_not_xmem: AtomicBool,
     cached_not_xmem_state: AtomicU64,
+    /// Checks in a row that found every mip as it was, and the frame of the
+    /// last check (`TUXBOX_CHECK_ONCE_PER_FRAME`).
+    stable: AtomicU32,
+    checked_frame: AtomicU64,
+}
+
+/// Frames presented so far.
+pub(crate) static FRAME: AtomicU64 = AtomicU64::new(0);
+
+/// `TUXBOX_CHECK_ONCE_PER_FRAME=1` checks a texture whose last eight checks
+/// found no change at most once per presented frame. Without a write watch
+/// (section-backed pages, #472) every texture is otherwise digested before
+/// every batch.
+fn once_per_frame() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("TUXBOX_CHECK_ONCE_PER_FRAME").is_some_and(|v| v != "0"));
+    *ON
 }
 
 impl Drop for Texture {
@@ -485,6 +502,8 @@ impl Texture {
             noted: AtomicBool::new(true),
             gpu_seen: AtomicU64::new(0),
             cached_xmem: AtomicBool::new(false),
+            stable: AtomicU32::new(0),
+            checked_frame: AtomicU64::new(0),
             cached_not_xmem: AtomicBool::new(false),
             cached_not_xmem_state: AtomicU64::new(0),
         }

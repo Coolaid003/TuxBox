@@ -95,6 +95,7 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_DESCRIPTOR_HEAP_LIMIT` | Cap shader-visible descriptor heaps to force paging |
 | `TUXBOX_PLACEMENT_LAZY_FLUSH` | `1` looks for written placed textures only on the first `D3DFlushEntireCpuCache` after a submission. Later flushes leave their uploads to the next submission, which a batch already waiting behind a label can then precede |
 | `TUXBOX_PLACEMENT_WATCH` | `0` checks every placed texture against the title's memory before each batch, instead of only those XMem's write watch saw written or cannot track |
+| `TUXBOX_CHECK_ONCE_PER_FRAME` | `1` checks a placed texture whose last eight checks found it unchanged at most once per presented frame, instead of before every batch. A write between two batches of one frame is then uploaded a frame late. Aimed at section-backed pages, which have no write watch (#472) |
 | `TUXBOX_PUBLICATION_COMPARE` | `0` re-tiles and publishes every placed texture the GPU may have written, instead of leaving out a mip that reads back as it was last published while the title's memory still holds it |
 | `TUXBOX_PUBLICATION_STORE` | `0` publishes GPU-written textures into XMem's pages with the operating system's write, which Wine sends to its server, instead of a store |
 | `TUXBOX_READBACK_SHARE` | `0` gives each texture readback in flight on a queue its own buffer instead of sharing one |
