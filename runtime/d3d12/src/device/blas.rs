@@ -824,6 +824,7 @@ pub(crate) struct Input {
 impl Input {
     /// Refresh the native source when the title rewrites a recorded upload
     /// after recording. The guest observes the contents at queue submission.
+    ///
     /// # Safety
     /// The owner must be the controlling device that recorded the list.
     pub(crate) unsafe fn prepare(&self, owner: &IUnknown) -> Result<()> {

@@ -40,6 +40,8 @@ fn host_has_sse4a() -> bool {
         {
             // Rust 1.95 still marks `__cpuid` unsafe; newer toolchains make it safe.
             #[allow(unused_unsafe)]
+            // SAFETY: `cpuid` only reads processor identification, and every x86-64 CPU has it; leaf
+            // 0x8000_0000 says which extended leaves exist.
             unsafe {
                 let max_extended = core::arch::x86_64::__cpuid(0x8000_0000).eax;
                 max_extended >= 0x8000_0001

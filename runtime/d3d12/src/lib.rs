@@ -26,6 +26,8 @@ mod title_watchdog;
 // Guest vtables mix signatures. Each entry is called by its x64 ABI slot.
 macro_rules! slot {
     ($method:expr) => {
+        // SAFETY: `Slot` is a function pointer of the same size. A table only stores the address, and the
+        // title calls it back with the slot's real signature.
         unsafe { core::mem::transmute::<*const (), $crate::proxy::Slot>($method as *const ()) }
     };
 }

@@ -512,12 +512,19 @@ pub(crate) fn flush_call() {
         return;
     }
     use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, GetThreadDescription};
+    // SAFETY: it only reads the calling thread's id.
     let thread = unsafe { GetCurrentThreadId() };
     PROFILE.flush_call(thread, || {
+        // SAFETY: the pseudo-handle names the calling thread, whose description the call copies into a new
+        // string.
         let name = unsafe { GetThreadDescription(GetCurrentThread()) };
         name.ok()
             .map(|name| {
+                // SAFETY: `name` is the NUL-terminated string `GetThreadDescription` returned, alive until
+                // freed below.
                 let text = unsafe { name.to_string() }.unwrap_or_default();
+                // SAFETY: `name` was allocated by `GetThreadDescription` for the caller to free with
+                // `LocalFree`, and is not used after.
                 unsafe { windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(name.0.cast()))) };
                 text
             })

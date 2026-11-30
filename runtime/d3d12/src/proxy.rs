@@ -1,4 +1,13 @@
 //! Guest COM identity and ownership. The desktop object never escapes the proxy.
+//!
+//! # Calling contract
+//!
+//! A title calls a proxy's slots through its vtable, with `this` the proxy it
+//! was handed: one `allocate` made with that table, so of the `N` and `S` the
+//! table was built for, and alive while the title holds a reference. The other
+//! arguments are the method's, valid as its D3D12.x documentation requires:
+//! pointers null or valid for the call. SAFETY comments call this "the proxy
+//! contract".
 use core::ffi::c_void;
 use core::ptr;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -35,10 +44,13 @@ pub(crate) fn fail_call(reason: std::fmt::Arguments<'_>) -> ! {
     // Unwind only on failure. A title RVA remains useful through ASLR and
     // distinguishes callers when several guest COM interfaces use this slot.
     let mut frames = [ptr::null_mut(); 32];
+    // SAFETY: `frames` is a local the call fills, and the hash output is optional.
     let count = unsafe { RtlCaptureStackBackTrace(0, &mut frames, None) } as usize;
+    // SAFETY: no name asks for the process image; the handle is only compared with frame bases.
     let image = unsafe { GetModuleHandleW(None) }.ok();
     let title_rva = frames[..count].iter().find_map(|&pc| {
         let mut base = ptr::null_mut();
+        // SAFETY: it only looks `pc` up in the loaded-module list, writing the local `base`.
         unsafe { RtlPcToFileHeader(pc, &mut base) };
         image
             .filter(|m| m.0 == base)
@@ -48,6 +60,8 @@ pub(crate) fn fail_call(reason: std::fmt::Arguments<'_>) -> ! {
         Some(rva) => format!("Project TuxBox: {reason}, title return RVA {rva:#x}\n\0"),
         None => format!("Project TuxBox: {reason}\n\0"),
     };
+    // SAFETY: `message` ends in a NUL (formatted above) and outlives the call; fail-fast takes no records
+    // here.
     unsafe {
         OutputDebugStringA(PCSTR(message.as_ptr()));
         RaiseFailFastException(None, None, 0);
@@ -57,6 +71,9 @@ pub(crate) fn fail_call(reason: std::fmt::Arguments<'_>) -> ! {
 
 // In survey mode the slot logs and returns E_NOTIMPL in RAX. The real
 // signature is unknown, so the title may still misbehave afterwards.
+/// # Safety
+///
+/// Called only through an unmapped slot; it reads no arguments.
 unsafe extern "system" fn unsupported_slot<const NUMBER: usize>() -> i32 {
     if crate::survey::enabled() {
         crate::survey::unsupported_slot(NUMBER);
@@ -84,6 +101,10 @@ const MISSING: [Slot; 160] = missing_slots![
     155, 156, 157, 158, 159,
 ];
 
+/// Allocate a proxy with one reference and write it to `out`.
+///
+/// # Safety
+///
 /// The caller must match the slot table to N and S, and supply a writable output.
 pub(crate) unsafe fn allocate<N, S>(
     table: &'static [Slot],
@@ -98,11 +119,15 @@ pub(crate) unsafe fn allocate<N, S>(
     }
     // Fallible allocation is part of the COM contract. The final Release
     // reclaims this allocation with Box, using the same global allocator.
+    // SAFETY: `Proxy` is never zero-sized (it holds a vtable pointer), as `alloc` requires.
     let object = unsafe { alloc(Layout::new::<Proxy<N, S>>()).cast::<Proxy<N, S>>() };
     if object.is_null() {
+        // SAFETY: `out` is non-null (checked above) and writable (`# Safety`).
         unsafe { out.write(ptr::null_mut()) };
         return E_OUTOFMEMORY;
     }
+    // SAFETY: `object` is a fresh allocation with `Proxy<N, S>`'s layout, and `out` is non-null and writable
+    // (`# Safety`).
     unsafe {
         object.write(Proxy {
             vtable: table.as_ptr(),
@@ -117,6 +142,10 @@ pub(crate) unsafe fn allocate<N, S>(
     S_OK
 }
 
+/// The proxy behind `object`, when it is one of ours with this table and device.
+///
+/// # Safety
+///
 /// A non-null object must be a live COM interface for the duration of the borrow.
 /// The table belongs to the exact N and S used at allocation.
 pub(crate) unsafe fn unwrap<'a, N, S>(
@@ -129,13 +158,20 @@ pub(crate) unsafe fn unwrap<'a, N, S>(
     }
     // Foreign COM objects only guarantee that first word. Check identity
     // before inspecting any other field as a TuxBox proxy.
+    // SAFETY: `object` is non-null and a live COM interface (`# Safety`), whose first word is its vtable
+    // pointer.
     if unsafe { object.cast::<*const Slot>().read_unaligned() } != table.as_ptr() {
         return None;
     }
+    // SAFETY: only proxies of this `N` and `S` carry `table` (`# Safety`), and the object lives for the
+    // borrow.
     let proxy = unsafe { &*object.cast::<Proxy<N, S>>() };
     (proxy.parent.as_ref()?.as_raw() == device).then_some(proxy)
 }
 
+/// # Safety
+///
+/// `iid` must be null or point to a GUID, and `out` null or writable.
 pub(crate) unsafe fn check_output<N: Interface>(
     iid: *const GUID,
     out: *mut *mut c_void,
@@ -143,10 +179,12 @@ pub(crate) unsafe fn check_output<N: Interface>(
     if out.is_null() {
         return E_POINTER;
     }
+    // SAFETY: `out` is non-null (checked above) and writable (`# Safety`).
     unsafe { out.write(ptr::null_mut()) };
     if iid.is_null() {
         return E_POINTER;
     }
+    // SAFETY: `iid` is non-null (checked above) and points to a GUID (`# Safety`).
     if unsafe { iid.read_unaligned() } == N::IID {
         S_OK
     } else {
@@ -154,26 +192,46 @@ pub(crate) unsafe fn check_output<N: Interface>(
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (module docs).
 pub(crate) unsafe extern "system" fn add_ref<N, S>(this: *mut Proxy<N, S>) -> u32 {
+    // SAFETY: `this` is a live proxy (the proxy contract).
     unsafe { (*this).refs.fetch_add(1, Ordering::Relaxed) + 1 }
 }
 
+/// # Safety
+///
+/// The proxy contract (module docs).
 pub(crate) unsafe extern "system" fn release<N, S>(this: *mut Proxy<N, S>) -> u32 {
+    // SAFETY: `this` is a live proxy whose reference the caller gives up (the proxy contract), as
+    // `release_with` requires.
     unsafe { release_with(this, || {}) }
 }
 
 /// Run the device disposal notification while the native object and guest
 /// identity are still available. Only the final releasing thread invokes it.
+///
+/// # Safety
+///
+/// `this` must be a live proxy from `allocate`, and the caller must give up
+/// one of its references.
 pub(crate) unsafe fn release_with<N, S>(this: *mut Proxy<N, S>, on_final: impl FnOnce()) -> u32 {
+    // SAFETY: `this` is a live proxy (`# Safety`).
     let refs = unsafe { (*this).refs.fetch_sub(1, Ordering::AcqRel) } - 1;
     if refs == 0 {
         on_final();
         // Only the thread that dropped the last reference can destroy the proxy.
+        // SAFETY: this thread dropped the last reference, so nothing else uses the proxy, and `allocate` made
+        // it with the global allocator and `Proxy<N, S>`'s layout, which `Box` frees.
         drop(unsafe { Box::from_raw(this) });
     }
     refs
 }
 
+/// # Safety
+///
+/// The proxy contract (module docs).
 pub(crate) unsafe extern "system" fn query<N, S>(
     this: *mut Proxy<N, S>,
     iid: *const GUID,
@@ -182,17 +240,21 @@ pub(crate) unsafe extern "system" fn query<N, S>(
     if out.is_null() {
         return E_POINTER;
     }
+    // SAFETY: `out` is non-null (checked above) and writable (the proxy contract).
     unsafe { out.write(ptr::null_mut()) };
     if iid.is_null() {
         return E_POINTER;
     }
+    // SAFETY: `iid` is non-null (checked above) and points to a GUID (the proxy contract).
     let iid = unsafe { iid.read_unaligned() };
     if iid != IUnknown::IID
         && iid != ID3D12Object::IID
+        // SAFETY: `this` is a live proxy (the proxy contract).
         && !unsafe { (*this).interfaces }.contains(&iid)
     {
         return E_NOINTERFACE;
     }
+    // SAFETY: `this` is a live proxy, and `out` non-null and writable (the proxy contract).
     unsafe {
         add_ref(this);
         out.write(this.cast());
@@ -202,6 +264,9 @@ pub(crate) unsafe extern "system" fn query<N, S>(
 
 // Each desktop interface used here derives from ID3D12Object. Use its typed
 // vtable to preserve raw HRESULTs and caller-owned buffers exactly.
+/// # Safety
+///
+/// The proxy contract (module docs).
 unsafe extern "system" fn get_private<N, S>(
     this: *mut Proxy<N, S>,
     key: *const GUID,
@@ -211,10 +276,16 @@ unsafe extern "system" fn get_private<N, S>(
 where
     for<'a> &'a N: Into<&'a ID3D12Object>,
 {
+    // SAFETY: `this` is a live proxy (the proxy contract), so its native object lives through this call.
     let native = unsafe { &(*this).native }.into();
+    // SAFETY: `native` is a live `ID3D12Object`, and the caller's arguments meet `GetPrivateData`'s contract
+    // (the proxy contract); they pass through unchanged.
     unsafe { (native.vtable().GetPrivateData)(native.as_raw(), key, size, data) }
 }
 
+/// # Safety
+///
+/// The proxy contract (module docs).
 unsafe extern "system" fn set_private<N, S>(
     this: *mut Proxy<N, S>,
     key: *const GUID,
@@ -224,10 +295,16 @@ unsafe extern "system" fn set_private<N, S>(
 where
     for<'a> &'a N: Into<&'a ID3D12Object>,
 {
+    // SAFETY: `this` is a live proxy (the proxy contract), so its native object lives through this call.
     let native = unsafe { &(*this).native }.into();
+    // SAFETY: `native` is a live `ID3D12Object`, and the caller's arguments meet `SetPrivateData`'s contract
+    // (the proxy contract); they pass through unchanged.
     unsafe { (native.vtable().SetPrivateData)(native.as_raw(), key, size, data) }
 }
 
+/// # Safety
+///
+/// The proxy contract (module docs).
 unsafe extern "system" fn set_interface<N, S>(
     this: *mut Proxy<N, S>,
     key: *const GUID,
@@ -236,18 +313,30 @@ unsafe extern "system" fn set_interface<N, S>(
 where
     for<'a> &'a N: Into<&'a ID3D12Object>,
 {
+    // SAFETY: `this` is a live proxy (the proxy contract), so its native object lives through this call.
     let native = unsafe { &(*this).native }.into();
+    // SAFETY: `native` is a live `ID3D12Object`, and the caller's arguments meet `SetPrivateDataInterface`'s
+    // contract (the proxy contract); they pass through unchanged.
     unsafe { (native.vtable().SetPrivateDataInterface)(native.as_raw(), key, data) }
 }
 
+/// # Safety
+///
+/// The proxy contract (module docs).
 unsafe extern "system" fn set_name<N, S>(this: *mut Proxy<N, S>, name: PCWSTR) -> HRESULT
 where
     for<'a> &'a N: Into<&'a ID3D12Object>,
 {
+    // SAFETY: `this` is a live proxy (the proxy contract), so its native object lives through this call.
     let native = unsafe { &(*this).native }.into();
+    // SAFETY: `native` is a live `ID3D12Object`, and `name` is null or NUL-terminated (the proxy contract);
+    // it passes through unchanged.
     unsafe { (native.vtable().SetName)(native.as_raw(), name) }
 }
 
+/// # Safety
+///
+/// The proxy contract (module docs).
 unsafe extern "system" fn get_device<N, S>(
     this: *mut Proxy<N, S>,
     iid: *const GUID,
@@ -255,9 +344,11 @@ unsafe extern "system" fn get_device<N, S>(
 ) -> HRESULT {
     // Only child tables carry this slot. Query the guest's parent, retaining
     // its identity across device and child calls.
+    // SAFETY: `this` is a live proxy (the proxy contract).
     let Some(parent) = (unsafe { &(*this).parent }) else {
         return E_POINTER;
     };
+    // SAFETY: `iid` and `out` are the caller's, valid as `QueryInterface` requires (the proxy contract).
     unsafe { parent.query(iid, out) }
 }
 

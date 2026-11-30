@@ -454,14 +454,17 @@ pub(crate) mod sampler {
     /// record_copy has returned `source` to COMMON.
     pub(crate) fn record(list: &ID3D12GraphicsCommandList, source: &ID3D12Resource, previous: D3D12_RESOURCE_STATES) -> Option<Sample> {
         static INDEX: AtomicU64 = AtomicU64::new(0);
+        // SAFETY: `list` is a live command list, and `device` a local `Option` the call fills.
         let device: ID3D12Device = unsafe {
             let mut device = None;
             list.GetDevice(&mut device).ok()?;
             device?
         };
+        // SAFETY: `source` is a live resource, and `GetDesc` only reads it.
         let desc = unsafe { source.GetDesc() };
         let mut layout = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
         let mut total = 0;
+        // SAFETY: the description and outputs are locals that outlive the call.
         unsafe { device.GetCopyableFootprints(&desc, 0, 1, 0, Some(&mut layout), None, None, Some(&mut total)) };
         let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
         let buffer_desc = D3D12_RESOURCE_DESC {
@@ -470,6 +473,7 @@ pub(crate) mod sampler {
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, ..Default::default()
         };
         let mut buffer: Option<ID3D12Resource> = None;
+        // SAFETY: the descriptions are locals, and `buffer` a local `Option` the call fills.
         unsafe {
             device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer_desc,
                 D3D12_RESOURCE_STATE_COPY_DEST, None, &mut buffer).ok()?;
@@ -486,6 +490,8 @@ pub(crate) mod sampler {
                 }),
             },
         };
+        // SAFETY: `list` is recording, and every resource the barriers and copy name is held by a clone in
+        // its descriptor until the `ManuallyDrop` fields are dropped, once each, after the calls.
         unsafe {
             let mut to = [barrier(previous, D3D12_RESOURCE_STATE_COPY_SOURCE)];
             list.ResourceBarrier(&to);
@@ -517,10 +523,13 @@ pub(crate) mod sampler {
         pub(crate) fn report(&self, name: &str) {
             let f = self.layout.Footprint;
             let mut mapped = std::ptr::null_mut();
+            // SAFETY: `buffer` is this sample's live readback buffer, and `mapped` a local the call fills.
             if unsafe { self.buffer.Map(0, None, Some(&mut mapped)) }.is_err() || mapped.is_null() {
                 return;
             }
             let (w, h, pitch) = (f.Width as usize, f.Height as usize, f.RowPitch as usize);
+            // SAFETY: the mapped buffer holds the footprint's `pitch * h` bytes (its size came from
+            // `GetCopyableFootprints`), which the GPU has finished writing (the caller's contract).
             let data = unsafe { std::slice::from_raw_parts(mapped.cast::<u8>(), pitch * h) };
             let (mut lit, mut sum, mut grid) = (0u64, [0u64; 3], [[0u64; 4]; 4]);
             for y in (0..h).step_by(4) {
@@ -535,6 +544,7 @@ pub(crate) mod sampler {
             let n = ((w / 4) * (h / 4)).max(1) as u64;
             let cells: Vec<String> = grid.iter().map(|row| row.iter()
                 .map(|&v| format!("{:3}", v / (n / 16).max(1) / 3)).collect::<Vec<_>>().join(" ")).collect();
+            // SAFETY: `buffer` was mapped above, and `data` is not used after.
             unsafe { self.buffer.Unmap(0, None) };
             let line = format!("{name} sample #{} res={:#x} {}x{} format={} lit={:.3} mean=({},{},{}) grid=[{}]",
                 self.index, self.source, w, h, f.Format.0, lit as f64 / n as f64, sum[0] / n, sum[1] / n, sum[2] / n, cells.join(" | "));

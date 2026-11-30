@@ -58,6 +58,8 @@ fn detect_cpu_features() -> CpuCacheFeatures {
     {
         // Rust 1.95 still marks `__cpuid` unsafe; newer toolchains make it safe.
         #[allow(unused_unsafe)]
+        // SAFETY: `cpuid` only reads processor identification, and every x86-64 CPU has it; leaf 0 says which
+        // others exist.
         let (max_leaf, ebx) = unsafe {
             let max_leaf = core::arch::x86_64::__cpuid(0).eax;
             let ebx = if max_leaf >= 7 {

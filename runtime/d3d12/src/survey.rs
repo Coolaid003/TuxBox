@@ -85,6 +85,8 @@ pub(crate) fn install_handler() -> bool {
             crate::clzero::patch_known_routines(start, end);
             crate::title_audio::patch(start, end);
         }
+        // SAFETY: `handler` has the vectored handler signature and stays loaded until `uninstall_handler`
+        // removes it.
         let handle = unsafe { AddVectoredExceptionHandler(1, Some(handler)) };
         VEH_HANDLE.store(handle, Ordering::Release);
     });
@@ -98,6 +100,7 @@ pub(crate) fn uninstall_handler() {
     use windows::Win32::System::Diagnostics::Debug::RemoveVectoredExceptionHandler;
     let handle = VEH_HANDLE.swap(ptr::null_mut(), Ordering::AcqRel);
     if !handle.is_null() {
+        // SAFETY: `handle` is the registration `install_handler` stored, swapped out so it is removed once.
         unsafe { RemoveVectoredExceptionHandler(handle) };
     }
 }
@@ -123,6 +126,7 @@ fn log(line: String) {
 /// Bounds of the title image (the process executable).
 pub(crate) fn title_image() -> Option<(usize, usize)> {
     static IMAGE: LazyLock<Option<(usize, usize)>> = LazyLock::new(|| {
+        // SAFETY: no name asks for the process image, which stays loaded.
         let HMODULE(base) = unsafe { GetModuleHandleW(None) }.ok()?;
         let base = base as usize;
         // SAFETY: the loaded executable starts with valid DOS and PE32+ headers.
@@ -147,9 +151,15 @@ fn record(table: &Mutex<Vec<(usize, u64)>>, site: usize) -> u64 {
     1
 }
 
+/// # Safety
+///
+/// Only the OS calls this, as a vectored exception handler, with the pointers it documents for one.
 unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     static ASSERTS: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+    // SAFETY: the OS passes a vectored handler null or a valid `EXCEPTION_POINTERS`, alive while it runs.
     let Some(info) = (unsafe { info.as_mut() }) else { return CONTINUE_SEARCH };
+    // SAFETY: both records are null or the OS's, alive while the handler runs; the handler may edit the
+    // context.
     let (Some(record_), Some(context)) = (unsafe { info.ExceptionRecord.as_ref() }, unsafe { info.ContextRecord.as_mut() })
     else {
         return CONTINUE_SEARCH;
@@ -190,6 +200,7 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     let at_break = unsafe { *(rip as *const u8) } == 0xcc;
     let int3 = if at_break {
         rip
+    // SAFETY: `rip - 1` is still inside the title image (`rip > start`), which is mapped.
     } else if rip > start && unsafe { *((rip - 1) as *const u8) } == 0xcc {
         rip - 1
     } else {
@@ -243,10 +254,12 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
 /// Return address of the first title frame on this thread, as an RVA.
 pub(crate) fn title_rva() -> Option<usize> {
     let mut frames = [core::ptr::null_mut(); 32];
+    // SAFETY: `frames` is a local the call fills, and the hash output is optional.
     let count = unsafe { RtlCaptureStackBackTrace(0, &mut frames, None) } as usize;
     let (start, _) = title_image()?;
     frames[..count].iter().find_map(|&pc| {
         let mut base = core::ptr::null_mut();
+        // SAFETY: it only looks `pc` up in the loaded-module list, writing the local `base`.
         unsafe { RtlPcToFileHeader(pc, &mut base) };
         (base as usize == start).then(|| pc as usize - start)
     })
@@ -277,6 +290,7 @@ fn describe_fault(context: &windows::Win32::System::Diagnostics::Debug::CONTEXT)
     let mut line = format!("survey: title access violation at RVA {:#x};", rip - start);
     for (name, value) in registers {
         let mut region = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: VirtualQuery only reads the address space map; `region` is a local of the size passed.
         if value < 0x10000 || unsafe { VirtualQuery(Some(value as _), &mut region, size_of_val(&region)) } == 0
             || region.State.0 != 0x1000 {
             continue;
@@ -289,6 +303,7 @@ fn describe_fault(context: &windows::Win32::System::Diagnostics::Debug::CONTEXT)
     'fill: {
         let at = (context.Rcx as usize) & !0xf;
         let mut region = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: VirtualQuery only reads the address space map; `region` is a local of the size passed.
         if unsafe { VirtualQuery(Some(at as _), &mut region, size_of_val(&region)) } == 0
             || region.State.0 != 0x1000 || region.Protect.0 & 0x66 == 0 {
             break 'fill;
@@ -307,6 +322,7 @@ fn describe_fault(context: &windows::Win32::System::Diagnostics::Debug::CONTEXT)
     for (name, value) in [("rax", context.Rax), ("rcx", context.Rcx), ("rsi", context.Rsi)] {
         let base = (value as usize).saturating_sub(0x80) & !0xf;
         let mut region = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: VirtualQuery only reads the address space map; `region` is a local of the size passed.
         if unsafe { VirtualQuery(Some(base as _), &mut region, size_of_val(&region)) } == 0
             || region.State.0 != 0x1000 || region.Protect.0 & 0x66 == 0
             || base + 0x180 > region.BaseAddress as usize + region.RegionSize {

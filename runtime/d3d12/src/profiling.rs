@@ -63,6 +63,9 @@ pub(crate) fn mapping_released() {
     // Copy through the process APIs so an inaccessible guest buffer cannot
     // fault on a host resource destruction thread. The lock spans publication
     // so deregistration waits for the last sample.
+    // SAFETY: the counter writes a local, and the guest buffer is only reached through
+    // Read/WriteProcessMemory, which fail instead of faulting on an inaccessible address; the locals they
+    // copy outlive the calls.
     unsafe {
         let process = GetCurrentProcess();
         if QueryPerformanceCounter(&mut timestamp).is_err()
