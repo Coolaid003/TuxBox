@@ -4,7 +4,9 @@ use std::{
     sync::{Arc, Weak},
 };
 
-const LIMIT: usize = 4096;
+// Miri interprets the tests that fill the cache to its limit, so it gets a
+// smaller one. Builds that run have the full size.
+const LIMIT: usize = if cfg!(miri) { 256 } else { 4096 };
 const SWEEP: usize = 16;
 const PAGE: u64 = 65536;
 
@@ -49,7 +51,7 @@ impl<T> PageCache<T> {
             return Ok(value);
         }
         if self.entries.len() >= LIMIT {
-            // Incremental reclamation: avoid walking 4096 live weak entries
+            // Incremental reclamation: avoid walking all `LIMIT` live weak entries
             // for every cache miss while the guest retains all of its pages.
             for _ in 0..SWEEP.min(self.sweep.len()) {
                 let Some(key) = self.sweep.pop_front() else { break };
