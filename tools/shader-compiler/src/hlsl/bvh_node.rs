@@ -79,10 +79,13 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn) -> Result<(), S
     // Its own scope: the paired wave64 form emits an instruction once per
     // half, and a second declaration of `t` in one scope would not compile.
     em.line("{");
+    em.line(&format!("uint4 t{t} = 0u;"));
+    em.line("[branch] if (exec_lo & 1u) {");
     em.line(&format!(
-        "uint4 t{t} = tb_bvh_intersect({buffer}, {}, {}, {}, {node}, asfloat({}), asfloat(uint3({}, {}, {})), asfloat(uint3({}, {}, {})), asfloat(uint3({}, {}, {})));",
+        "    t{t} = tb_bvh_intersect({buffer}, {}, {}, {}, {node}, asfloat({}), asfloat(uint3({}, {}, {})), asfloat(uint3({}, {}, {})), asfloat(uint3({}, {}, {})));",
         words[0], words[1], words[3], rest[0], rest[1], rest[2], rest[3], rest[4], rest[5], rest[6], rest[7], rest[8], rest[9]
     ));
+    em.line("}");
     let Some(Opnd::Vgpr(dst)) = ins.dst.first() else {
         return Err(format!("{} at {:#x}: bad destination", ins.mnemonic, ins.offset));
     };
@@ -109,6 +112,8 @@ const HELPER: &str = r#"
 uint4 tb_bvh_intersect(ByteAddressBuffer nodes, uint base, uint flags, uint mode, uint pointer, uint pointerHigh,
                        float extent, float3 origin, float3 direction, float3 inverse) {
     uint type = pointer & 7u;
+    if (type > 1u && type != 4u && type != 5u)
+        return uint4(0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu);
     uint address = (base << 8) + (((pointer >> 3) | (pointerHigh << 29)) << 6);
     uint node[32];
     // Filled at constant indices only, so that the array becomes plain values:
@@ -123,8 +128,6 @@ uint4 tb_bvh_intersect(ByteAddressBuffer nodes, uint base, uint flags, uint mode
     }
     if (type == 4u || type == 5u)
         return tb_bvh_boxes(node, type == 4u, origin, inverse, extent, (flags >> 31) != 0u);
-    if (type > 1u)
-        return uint4(0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu);
     float4 hit = tb_bvh_paired_triangle(node, type, origin, direction);
     if (((mode >> 27) & 1u) != 0u)
         return asuint(hit);
