@@ -298,3 +298,23 @@ class PreparationStamp(unittest.TestCase):
         record_preparation(self.exe, self.host)
         with patch("project_tuxbox.shader_prep.shader_compiler", side_effect=ValueError("not built")):
             self.assertTrue(needs_preparation(self.exe, self.host))
+
+    def test_a_driver_cache_that_lost_most_of_itself_needs_preparation(self):
+        from project_tuxbox.scarlett_prep import needs_preparation, record_preparation
+        cache = Path(self.host.env["WINEPREFIX"]) / "shadercache" / "GLCache"
+        cache.mkdir(parents=True)
+        (cache / "tuxbox12.bin").write_bytes(bytes(1000))
+        record_preparation(self.exe, self.host)
+        (cache / "tuxbox12.bin").write_bytes(bytes(600))
+        self.assertFalse(needs_preparation(self.exe, self.host))
+        (cache / "tuxbox12.bin").write_bytes(bytes(400))
+        self.assertTrue(needs_preparation(self.exe, self.host))
+
+    def test_a_replay_whose_compiles_missed_the_prefix_cache_is_not_complete(self):
+        from project_tuxbox.scarlett_prep import replay_reached_cache
+        receipt = "d3d12-pso-replay PASS threads=8 records=14955 compute=1866 graphics=3229 failed=9860 driver_ms=9490824"
+        self.assertFalse(replay_reached_cache(receipt, 21 << 30, (21 << 30) + 4096))
+        self.assertTrue(replay_reached_cache(receipt, 21 << 30, (22 << 30)))
+        # A warm replay finds everything in the cache and adds nothing.
+        warm = receipt.replace("driver_ms=9490824", "driver_ms=41000")
+        self.assertTrue(replay_reached_cache(warm, 21 << 30, 21 << 30))

@@ -58,20 +58,59 @@ def _stamp_path(host):
     return Path(host.env["WINEPREFIX"]) / SOURCE_CACHE.parent / PREP_STAMP
 
 
+def driver_cache_bytes(host):
+    """How much the graphics driver and vkd3d-proton keep in the prefix's cache."""
+    total = 0
+    for root, _, files in os.walk(Path(host.env["WINEPREFIX"]) / "shadercache"):
+        for name in files:
+            try:
+                total += os.stat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
 def needs_preparation(executable, host):
-    """Whether a launch should prepare first: never prepared, or prepared for another build."""
+    """Whether a launch should prepare first.
+
+    It should when the prefix was never prepared, was prepared for another
+    translator or provider, or its driver cache has since lost most of what it
+    held (cleared, or dropped by the driver), which takes the replayed pipelines
+    with it.
+    """
     try:
         saved = json.loads(_stamp_path(host).read_text())
-        return saved != _preparation_inputs(executable)
-    except (OSError, ValueError, KeyError):
+        inputs = _preparation_inputs(executable)
+        if any(saved.get(key) != value for key, value in inputs.items()):
+            return True
+        return driver_cache_bytes(host) < saved.get("driver_cache_bytes", 0) // 2
+    except (OSError, ValueError, KeyError, AttributeError):
         return True
 
 
 def record_preparation(executable, host):
-    """Remember what this complete preparation was built for."""
+    """Remember what this complete preparation was built for, and what it left in the cache."""
     path = _stamp_path(host)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(_preparation_inputs(executable), sort_keys=True))
+    stamp = {**_preparation_inputs(executable), "driver_cache_bytes": driver_cache_bytes(host)}
+    path.write_text(json.dumps(stamp, sort_keys=True))
+
+
+# A replay that spent this long in the driver compiled something.
+REPLAY_COMPILE_MS = 60_000
+REPLAY_CACHE_GROWTH = 1 << 20
+
+
+def replay_reached_cache(receipt, before, after):
+    """Whether a replay's compiles landed in the prefix's cache.
+
+    A replay that spent minutes in the driver while the prefix's cache stayed the
+    same size compiled into a cache the launch doesn't read: today's replays
+    went to the driver's default folder that way. A warm replay compiles
+    little and adds nothing, which is fine.
+    """
+    match = re.search(r"\bdriver_ms=(\d+)", receipt or "")
+    return not match or int(match[1]) < REPLAY_COMPILE_MS or after - before >= REPLAY_CACHE_GROWTH
 
 
 def _available_memory():
@@ -413,8 +452,13 @@ def prepare_scarlett(executable, host):
                 recorded = str(Path(prefix) / GUEST_TEMP / "tuxbox_pipeline_recipes")
         if recorded and Path(recorded).is_dir():
             from .pipeline_prep import warm_recorded_pipelines
+            cached = driver_cache_bytes(host)
             warmed = warm_recorded_pipelines(host, Path(recorded), progress, executable)
-            if warmed:
+            if warmed and not replay_reached_cache(warmed, cached, driver_cache_bytes(host)):
+                report_progress(None, "ProjectScarlett pipelines were compiled, but the prefix's driver cache did "
+                                "not grow: the compiles went to a cache this launch doesn't read.")
+                complete = False
+            elif warmed:
                 report_progress(None, f"ProjectScarlett pipelines: {warmed}")
             else:
                 # Not stamped, so the next launch tries the replay again.
