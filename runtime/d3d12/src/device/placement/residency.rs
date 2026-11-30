@@ -178,25 +178,49 @@ pub(super) fn reserve(
 }
 
 /// A heap of `bytes` for a reserved image, on the card or in system memory.
+///
+/// vkd3d-proton puts a system-pool heap on the card all the same when it has
+/// no CPU access, so the system heap asks for CPU access. Write-combined
+/// access is no good either where the card has a resizable BAR: vkd3d then
+/// prefers BAR memory for it, which is video memory, so the spill fills the
+/// card it was meant to relieve (#292). A write-back heap is host-cached
+/// memory, which is never in the BAR, and is asked for first. A driver whose
+/// images cannot live in host-cached memory refuses that heap, and gets the
+/// write-combined one as before.
 fn heap(device: &ID3D12Device, bytes: u64, system: bool) -> Result<ID3D12Heap> {
-    let properties = if system {
-        // vkd3d-proton puts a system-pool heap on the card all the same when
-        // it has no CPU access, so this one asks for write-combined access.
-        D3D12_HEAP_PROPERTIES {
-            Type: D3D12_HEAP_TYPE_CUSTOM,
-            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE,
-            MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
-            CreationNodeMask: 1,
-            VisibleNodeMask: 1,
-        }
-    } else {
-        D3D12_HEAP_PROPERTIES {
-            Type: D3D12_HEAP_TYPE_DEFAULT,
-            CreationNodeMask: 1,
-            VisibleNodeMask: 1,
-            ..Default::default()
-        }
+    if !system {
+        return create_heap(
+            device,
+            bytes,
+            D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_DEFAULT,
+                CreationNodeMask: 1,
+                VisibleNodeMask: 1,
+                ..Default::default()
+            },
+        );
+    }
+    let system = |page| D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_CUSTOM,
+        CPUPageProperty: page,
+        MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+        CreationNodeMask: 1,
+        VisibleNodeMask: 1,
     };
+    static WRITE_BACK_REFUSED: AtomicBool = AtomicBool::new(false);
+    if !WRITE_BACK_REFUSED.load(Ordering::Relaxed) && std::env::var("TUXBOX_SPILL_WRITE_BACK").as_deref() != Ok("0") {
+        match create_heap(device, bytes, system(D3D12_CPU_PAGE_PROPERTY_WRITE_BACK)) {
+            Ok(heap) => return Ok(heap),
+            Err(_) => {
+                WRITE_BACK_REFUSED.store(true, Ordering::Relaxed);
+                crate::diagnostics::log("host-cached spill heaps refused; spilling write-combined");
+            }
+        }
+    }
+    create_heap(device, bytes, system(D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE))
+}
+
+fn create_heap(device: &ID3D12Device, bytes: u64, properties: D3D12_HEAP_PROPERTIES) -> Result<ID3D12Heap> {
     let desc =
         D3D12_HEAP_DESC { SizeInBytes: bytes, Properties: properties, Alignment: TILE, Flags: D3D12_HEAP_FLAG_NONE };
     let mut created: Option<ID3D12Heap> = None;
