@@ -462,3 +462,70 @@ fn a_prefix_sum_over_the_wave_keeps_its_lanes_together() {
     number.dst = vec![Opnd::ExecLo];
     assert_eq!(prove(&program(vec![number, prefix()]), 64), None);
 }
+
+/// A backward permute inside a block that only lanes whose neighbour is active enter:
+/// v_lshlrev_b32 v11, 2, v0; v_cmp_lt_u32 vcc_lo, 1000, v0; s_and_saveexec_b32 s10, vcc_lo;
+/// s_and_b32 s11, vcc_lo, exec_lo; v_lshlrev_b32 v12, v1, 1; v_and_b32 v12, s11, v12;
+/// v_cmpx_ne_u32 0, v12; s_cbranch_execz 2; ds_bpermute_b32 v10, v11, v0; s_mov_b32 exec_lo, s10.
+const PERMUTE: [u32; 14] = [
+    0x34160082, 0x7d8200ff, 0x000003e8, 0xbe8a3c6a, 0x870b7e6a, 0xd51a000c, 0x00010301, 0x3618180b, 0x7daa1880,
+    0xbf880002, 0xdacc0000, 0x0a00000b, 0xbefe030a, 0xbf810000,
+];
+
+#[test]
+fn a_permute_behind_a_branch_keeps_the_wave_together() {
+    let hlsl = translated(&PERMUTE).unwrap();
+    assert!(hlsl.contains("[WaveSize(32)]"), "{hlsl}");
+    // The whole wave takes the branch or none of it, so every source lane runs the permute.
+    assert!(hlsl.contains("!WaveActiveAnyTrue((exec_lo & 1u) != 0u)"), "{hlsl}");
+    assert!(!hlsl.contains("(exec_lo & 1u) == 0u"), "{hlsl}");
+    assert!(hlsl.contains("= WaveReadLaneAt(((exec_lo & 1u) != 0u) ? v0 : 0u, ((v11 + 0u) >> 2) & 31u);"), "{hlsl}");
+    // The mask each lane tests a bit of is the whole wave's.
+    assert!(hlsl.contains("= WaveActiveBallot((s11 & 1u) != 0u).x;"), "{hlsl}");
+    // The same test of a bit stays refused in a 64-lane wave, where a register holds half a mask.
+    let save = || scalar("s_mov_b64", 4, vec![Opnd::ExecLo]);
+    let test = || insn("v_and_b32", Enc::Vop2, 27, vec![Opnd::Vgpr(2)], vec![Opnd::Sgpr(4), Opnd::Vgpr(3)]);
+    assert_eq!(prove(&program(vec![save(), test()]), 64), None);
+    let narrow = program(vec![scalar("s_mov_b32", 4, vec![Opnd::ExecLo]), test()]);
+    assert_eq!(prove(&narrow, 32).unwrap().ballots, BTreeSet::from([1]));
+    // So does a program that names its masks by pairs.
+    let mut wide = PERMUTE;
+    wide[3] = 0xbe8a246a; // s_and_saveexec_b64 s[10:11], vcc
+    assert_eq!(translated(&wide).unwrap_err(), PERMUTE_BEHIND_BRANCH);
+    // A permute that sends to a lane tests each sender where the others don't follow.
+    let mut send = PERMUTE;
+    send[10] = 0xdac80000; // ds_permute_b32 v10, v11, v0
+    assert_eq!(translated(&send).unwrap_err(), PERMUTE_BEHIND_BRANCH);
+}
+
+#[test]
+fn a_permute_behind_interleaved_loops_reads_its_lane_from_the_wave() {
+    // Two loops that share their bodies (see above), a lane read by number, and the permute.
+    let loops = [
+        0xbe8c037e, 0x7d8200ff, 0x000003e8, 0x80148114, 0xbf860001, 0x80158115, 0xbe8a3c6a, 0xbf880001, 0x4a141481,
+        0xbefe030a, 0x80168116, 0xbf0a8314, 0xbf85fff6, 0xbf0a8616, 0xbf85fff5, 0xbefe030c,
+    ];
+    // v_readlane_b32 s21, v0, s22
+    let hlsl = translated(&[&loops[..], &[0xd7600015, 0x00002d00], &PERMUTE[..]].concat()).unwrap();
+    assert!(hlsl.contains("tb_pc") && hlsl.contains("s21 = WaveReadLaneAt(v0, (s22 & 31u));"), "{hlsl}");
+}
+
+#[test]
+fn lane_moves_in_a_wave_kept_together_follow_their_controls() {
+    let with = |control: u32, word: u32| translated(&[&PERMUTE[..13], &[word, control, 0xbf810000]].concat());
+    let (mov, add) = (0x7e2c02fa, 0x062c04fa); // v_mov_b32 v22, v10 and v_add_f32 v22, v10, v2
+    // Fetch inactive: the source lane's register whatever its EXEC bit.
+    let hlsl = with(0xff04_b10a, mov).unwrap();
+    assert!(hlsl.contains("src = (t") && hlsl.contains("& ~3u) | ((0xb1u >> (2u * (t"), "{hlsl}");
+    assert!(!hlsl.contains("value = 0u;"), "{hlsl}");
+    // Bound control: an inactive source reads zero.
+    assert!(with(0xff08_b10a, mov).unwrap().contains("value = 0u;"));
+    // An arithmetic instruction takes the moved value as its first source.
+    let hlsl = with(0xff04_b10a, add).unwrap();
+    assert!(hlsl.contains("{ uint tb_s60001 = t") && hlsl.contains("asfloat(tb_s60001)"), "{hlsl}");
+    // Neither modifier keeps the destination, a masked row keeps part of it and a
+    // negated source changes the value: none is verified.
+    for (control, word) in [(0xff00_b10a, mov), (0xfe04_b10a, mov), (0xff14_b10a, add)] {
+        assert!(with(control, word).is_err(), "{control:08x}");
+    }
+}
