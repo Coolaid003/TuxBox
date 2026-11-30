@@ -24,6 +24,7 @@ pub mod bc6h;
 pub mod bc7;
 pub mod bcn;
 pub mod lanes;
+mod lanes_fast;
 pub mod models;
 pub mod rans;
 pub mod record;
