@@ -124,6 +124,8 @@ pub(super) unsafe fn create(
     let mut guest_root = None;
     // Where a replay has to put the addresses this stream holds.
     let mut graphics_root = None;
+    // The title's root itself, to tell a reflected root from the title's by payload.
+    let mut title_root = None;
     // The root a raster pipeline really uses when it is not the title's: a
     // reflected table root replaces it in the stream, and a record must keep
     // that one, or its replay asks for resources the root does not carry.
@@ -158,6 +160,7 @@ pub(super) unsafe fn create(
                     unsafe { compute::root_proxy(handle.read(), identity(device).as_raw()) }?;
                 root_record = Some(handle);
                 graphics_root = root.map(|p| (p.state.serialized(), at + offset));
+                title_root = root.map(|p| &p.state);
                 guest_root = root.map(|p| &p.state);
                 // The guest keeps its root (and therefore this native interface)
                 // alive until CreatePipelineState returns.
@@ -505,7 +508,11 @@ pub(super) unsafe fn create(
         };
         // A native root table can combine descriptors from both raster stages.
         if let Some(root) = root {
-            if graphics_root.is_some_and(|(title, _): (&[u8], usize)| title != root.serialized()) {
+            // Compared like `CompiledRoot::matches`, by payload: the container
+            // around it (hash, chunk order) can differ for the same root, as
+            // the unchanged-root fallback above shows, and then the title's
+            // bytes are kept. Recording the native bytes there would be harmless.
+            if title_root.is_some_and(|title| title.payload() != root.payload()) {
                 used_root = Some(root.serialized().to_vec());
             }
             for (i, source) in [vertex, pixel].into_iter().enumerate() {
