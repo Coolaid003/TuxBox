@@ -107,7 +107,12 @@ fn install_handler() {
 }
 
 fn protect_all(views: &[usize], protection: PAGE_PROTECTION_FLAGS) -> bool {
-    views.iter().fold(true, |ok, &view| protect(view, protection) && ok)
+    // Every view, even after one fails: a view left open would miss stores.
+    let mut ok = true;
+    for &view in views {
+        ok &= protect(view, protection);
+    }
+    ok
 }
 
 /// Protects every view of `token` and clears its mark. False if the OS
