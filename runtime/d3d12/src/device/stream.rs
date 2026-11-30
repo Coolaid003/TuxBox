@@ -124,6 +124,10 @@ pub(super) unsafe fn create(
     let mut guest_root = None;
     // Where a replay has to put the addresses this stream holds.
     let mut graphics_root = None;
+    // The root a raster pipeline really uses when it is not the title's: a
+    // reflected table root replaces it in the stream, and a record must keep
+    // that one, or its replay asks for resources the root does not carry.
+    let mut used_root: Option<Vec<u8>> = None;
     let mut graphics_layout = None;
     let mut graphics_output = None;
     let mut node_mask = 0;
@@ -501,6 +505,9 @@ pub(super) unsafe fn create(
         };
         // A native root table can combine descriptors from both raster stages.
         if let Some(root) = root {
+            if graphics_root.is_some_and(|(title, _): (&[u8], usize)| title != root.serialized()) {
+                used_root = Some(root.serialized().to_vec());
+            }
             for (i, source) in [vertex, pixel].into_iter().enumerate() {
                 rooted[i] = shader_cache::raster_with_root(source, root.payload());
             }
@@ -819,7 +826,7 @@ pub(super) unsafe fn create(
                 &native_desc,
                 &fields,
                 super::pso_record::Graphics {
-                    root: graphics_root,
+                    root: graphics_root.map(|(title, at)| (used_root.as_deref().unwrap_or(title), at)),
                     layout: graphics_layout,
                     stream_output: graphics_output,
                     guest,
