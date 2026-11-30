@@ -57,8 +57,19 @@ pub fn shader(width: u32) -> (ShaderExtract, Vec<u32>, usize) {
 
 #[allow(dead_code)]
 pub fn extrema(width: u32, operation: &str) -> ShaderExtract {
+    // "-wait" schedules a wait for outstanding loads directly before the
+    // result read, as the console compiler does when a load is still pending.
+    let (operation, wait) = match operation.strip_suffix("-wait") {
+        Some(plain) => (plain, true),
+        None => (operation, false),
+    };
     let (mut shader, mut words, end) = shader(width);
     words.truncate(end);
+    if wait {
+        // Before the two words of the lane-0 read and the EXEC restore.
+        let read = words.len() - 3;
+        words.insert(read, 0xbf8c_c07f); // s_waitcnt lgkmcnt(0)
+    }
     // gfx1030 LLVM-assembled opcodes. Replace only the reduction op;
     // the existing DPP8/DPP16 controls and lane reads are unchanged.
     let (opcode, identity) = match operation {
