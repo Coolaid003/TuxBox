@@ -1,6 +1,7 @@
 """Run every check a change needs before it can be merged.
 
-The first group is what CI runs. The second builds every provider and guest and
+The first group is what CI runs, except Miri and the documentation build
+(CONTRIBUTING, "Code checks"). The second builds every provider and guest and
 runs Lanes and the other guest fixtures on the GPU, which CI cannot do, so each
 contributor runs it and reports the result.
 """

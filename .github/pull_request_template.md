@@ -22,7 +22,7 @@ Commands run and their results:
 
 ## Checks
 
-CI runs the Python unit tests, the shader compiler, DXBC, and XG layout tests, a Windows typecheck of every crate, and clippy.
+CI runs the [code checks](../CONTRIBUTING.md#code-checks): the Python and Rust unit tests, the translator tests through DXC, a Windows typecheck, clippy, formatting, rustdoc, and Miri on the providers. It has no GPU.
 
 If this pull request changes evidence JSON, regenerate the results table and the progress map and include both files:
 
