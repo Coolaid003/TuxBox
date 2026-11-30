@@ -130,11 +130,12 @@ class NvidiaHostTests(unittest.TestCase):
             self.assertFalse(want.matches(0x7fffffff), name)
             self.assertEqual(want.reason(0xffc00000), ROUNDED_TWICE, name)
             self.assertFalse(want.matches(0x7fc00000, nvidia=True), name)
-        # v_mac_legacy_f32 without the DX9 rule gives a NaN for infinity times zero.
+        # v_mac_legacy_f32 keeps the DX9 rule, so infinity times zero has no NaN to stand in for.
         mac = results("v_mac_legacy_f32", [0x7f800000, 0, 0x3f800000])[0]
         self.assertEqual(mac.bits, 0x3f800000)
-        self.assertTrue(mac.matches(0x7fffffff, nvidia=True))
-        self.assertFalse(mac.matches(0x7fffffff))
+        self.assertEqual(mac.tolerances, ())
+        self.assertFalse(mac.matches(0x7fffffff, nvidia=True))
+        self.assertFalse(mac.matches(0xffc00000, nvidia=True))
 
     def test_a_denormal_source_read_as_it_is_passes_on_nvidia_only_and_is_counted_by_name(self):
         cases = (("v_min_f32", [0x7f7fffff, 1, 0xbfc00000], 0, 1),

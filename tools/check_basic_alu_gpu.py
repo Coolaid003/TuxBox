@@ -682,9 +682,6 @@ def rounded_twice(legacy, x, y, z):
 # FMad and dxil-spirv as an Fma without NoContraction, so the driver may round
 # the product first, as it did for v_fma_f32 beside a v_mul_f32 of the same sources.
 MAD_ROUNDED_TWICE = "translator fault: mad rounded twice"
-# v_mac_legacy_f32 is written as v_mac_f32's a * b + c, without the DX9 rule
-# that a zero times anything is +0, which v_mad_legacy_f32 keeps.
-LEGACY_RULE_DROPPED = "translator fault: v_mac_legacy_f32 without the DX9 rule"
 # The translator writes HLSL min, max, ceil and floor without flushing their f32 sources
 # (vector.rs), and the 3090 read a denormal as it is where RADV flushes it. The console flushes.
 # Only the 3090 gave it, so it is an NVIDIA-only word of those instructions, accepted only
@@ -705,11 +702,6 @@ def translator_fault(model, reason, words):
 
 def mad_fault(model, sources=lambda a, b, c: (a, b, c)):
     return translator_fault(model, MAD_ROUNDED_TWICE, lambda a, b, c: [rounded_twice(False, *sources(a, b, c))])
-
-
-def legacy_rule_fault(model):
-    return translator_fault(model, LEGACY_RULE_DROPPED,
-                            lambda a, b, c: [rdna2("v_fma_f32", a, b, c, MODE), rounded_twice(False, a, b, c)])
 
 
 def widened(selection, mode=MODE):
@@ -822,7 +814,7 @@ LEGACY = {
     "v_mad_f32": (3, open_rounding(False, False)),
     "v_mad_legacy_f32": (3, open_rounding(True, True)),
     "v_mac_f32": (3, open_rounding(False, False)),
-    "v_mac_legacy_f32": (3, legacy_rule_fault(open_rounding(True, True))),
+    "v_mac_legacy_f32": (3, open_rounding(True, True)),
     "v_madak_f32": (2, open_rounding(False, False, lambda a, b, c: (a, b, ADDEND))),
     "v_madmk_f32": (2, open_rounding(False, False, lambda a, b, c: (a, ADDEND, b))),
 }
