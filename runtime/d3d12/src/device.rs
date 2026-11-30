@@ -398,9 +398,25 @@ unsafe extern "system" fn create_allocator(
     }
 }
 
+/// The console's unbounded sampler descriptor heap, which the title creates as
+/// type 4.
+///
+/// The host does not know this type: it logs `Unhandled type 0x4` and answers 0
+/// to the increment query, so every descriptor in the heap would share one slot.
+/// A descriptor in it has the sampler heap's stride.
+pub(crate) const GUEST_UNBOUNDED_SAMPLER_HEAP: D3D12_DESCRIPTOR_HEAP_TYPE = D3D12_DESCRIPTOR_HEAP_TYPE(4);
+
+/// Translates a guest descriptor heap type to the host type that serves it.
+///
+/// Types 0 to 3 already match. Type 4 is the unbounded sampler heap, whose
+/// descriptor stride is the sampler heap's, so the host uses its sampler type.
+pub(crate) fn host_heap_type(kind: D3D12_DESCRIPTOR_HEAP_TYPE) -> D3D12_DESCRIPTOR_HEAP_TYPE {
+    if kind == GUEST_UNBOUNDED_SAMPLER_HEAP { D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER } else { kind }
+}
+
 fn guest_increment_size(this: &Device, kind: D3D12_DESCRIPTOR_HEAP_TYPE) -> u32 {
     // SAFETY: `this.native` is a live device; the call only reads a constant.
-    let native = unsafe { this.native.GetDescriptorHandleIncrementSize(kind) };
+    let native = unsafe { this.native.GetDescriptorHandleIncrementSize(host_heap_type(kind)) };
     if this.state.device11_queue
         && kind == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
         && (native as usize) >= descriptor_paging::INLINE_BYTES

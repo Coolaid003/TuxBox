@@ -203,13 +203,15 @@ pub(super) unsafe extern "system" fn create_heap(
     if desc.NumDescriptors == 0 {
         return E_INVALIDARG;
     }
-    if !matches!(
-        desc.Type,
-        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
-            | D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER
-            | D3D12_DESCRIPTOR_HEAP_TYPE_RTV
-            | D3D12_DESCRIPTOR_HEAP_TYPE_DSV
-    ) || !matches!(desc.Flags, D3D12_DESCRIPTOR_HEAP_FLAG_NONE | D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)
+    if (desc.Type != super::GUEST_UNBOUNDED_SAMPLER_HEAP
+        && !matches!(
+            desc.Type,
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
+                | D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER
+                | D3D12_DESCRIPTOR_HEAP_TYPE_RTV
+                | D3D12_DESCRIPTOR_HEAP_TYPE_DSV
+        ))
+        || !matches!(desc.Flags, D3D12_DESCRIPTOR_HEAP_FLAG_NONE | D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)
         || desc.NodeMask > 1
     {
         return E_NOTIMPL;
@@ -219,6 +221,9 @@ pub(super) unsafe extern "system" fn create_heap(
     {
         return E_INVALIDARG;
     }
+    // The guest keeps its own type; the host heap and its stride use the type
+    // that serves it.
+    let host_desc = D3D12_DESCRIPTOR_HEAP_DESC { Type: super::host_heap_type(desc.Type), ..*desc };
     let mut limit = if desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
         && desc.Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE
         && desc.NumDescriptors > 1_000_000
@@ -247,18 +252,18 @@ pub(super) unsafe extern "system" fn create_heap(
     }
     let needs_inline = this.state.device11_queue && desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     let (native, arena) = if desc.NumDescriptors > limit || needs_inline {
-        match descriptor_paging::Arena::create(this, desc, limit) {
+        match descriptor_paging::Arena::create(this, &host_desc, limit) {
             Ok(arena) => (arena.visible().clone(), Some(arena)),
             Err(error) => return error.code(),
         }
     } else {
-        // SAFETY: `desc` is the title's heap description (`# Safety`), checked non-null above.
-        match unsafe { this.native.CreateDescriptorHeap::<ID3D12DescriptorHeap>(desc) } {
+        // SAFETY: `host_desc` is a local copy of the title's heap description (`# Safety`).
+        match unsafe { this.native.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&host_desc) } {
             Ok(native) => (native, None),
             Err(error) => return error.code(),
         }
     };
-    let resident_desc = D3D12_DESCRIPTOR_HEAP_DESC { NumDescriptors: limit, ..*desc };
+    let resident_desc = D3D12_DESCRIPTOR_HEAP_DESC { NumDescriptors: limit, ..host_desc };
     let placed_views =
         this.state.placements.views.heap(&this.native, &native, &resident_desc, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     let state = DescriptorHeapState {
@@ -471,3 +476,7 @@ pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
     // SAFETY: `out` is null or the title's writable output (`# Safety`), as `depth::wrap` requires.
     unsafe { depth::wrap::<EXTENDED>(this, heap, desc, primary.as_ref(), initial, native, out) }
 }
+
+#[cfg(test)]
+#[path = "../tests/device/descriptor_heap_types.rs"]
+mod tests;
