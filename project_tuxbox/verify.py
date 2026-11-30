@@ -564,7 +564,8 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
     """
     from functools import partial
     from examples.lanes.shader_fixture import (bindless_compute_shader, bindless_sampler_shader,
-                                               bindless_table_store_shader, bindless_texture_store_shader, sampler_only_shader)
+                                               bindless_table_heap_store_shader, bindless_table_store_shader,
+                                               bindless_texture_store_shader, sampler_only_shader)
 
     names = ("TUXBOX_LOG", "WINEDEBUG", "TUXBOX_SHADER_SESSION",
              "TUXBOX_DESCRIPTOR_HEAP_LIMIT", "TUXBOX_NULL_PIPELINES")
@@ -578,6 +579,7 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
                                           ("bindless-texture-store", bindless_texture_store_shader),
                                           ("bindless-table-store", bindless_table_store_shader),
                                           ("bindless-heap-slot", bindless_texture_store_shader),
+                                          ("bindless-table-heap-store", bindless_table_heap_store_shader),
                                           ("bindless-table-compare", partial(bindless_table_store_shader, compare=True)),
                                           ("bindless-table-select", partial(bindless_table_store_shader, select=True)),
                                           ("bindless-table-compute", partial(bindless_compute_shader, table=True)),
@@ -1671,6 +1673,8 @@ GATE_LABELS = {
     "lanes-bindless-table-store-constrained": "The same with fewer resident descriptors than the indices in use",
     "lanes-bindless-heap-slot-wide": "A direct-indexed store through one heap slot published alone, leaving the texture at the next slot's title memory alone",
     "lanes-bindless-heap-slot-constrained": "The same with fewer resident descriptors than the indices in use",
+    "lanes-bindless-table-heap-store-wide": "One program's stores through a table slot and a heap slot both published, leaving the texture at the next heap slot alone",
+    "lanes-bindless-table-heap-store-constrained": "The same with fewer resident descriptors than the indices in use",
     "lanes-bindless-table-compare-wide": "A table store whose address sits after a 32-lane comparison's mask published alone",
     "lanes-bindless-table-compare-constrained": "The same with fewer resident descriptors than the indices in use",
     "lanes-bindless-table-select-wide": "A store through one of two table slots by path leaving another heap UAV texture's title memory alone",

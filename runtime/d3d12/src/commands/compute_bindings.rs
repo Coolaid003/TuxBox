@@ -158,6 +158,53 @@ impl From<Resolved<'_>> for Pipeline {
     }
 }
 
+/// The descriptor ranges a list's draws and dispatches reach.
+struct ViewSets<'a> {
+    /// A writable view here counts as written by the batch.
+    reads: &'a mut Vec<std::ops::Range<usize>>,
+    /// Ranges the batch only reads, whatever its views allow.
+    heap_reads: &'a mut Vec<std::ops::Range<usize>>,
+}
+
+impl ViewSets<'_> {
+    /// Adds what a program with a reflected table reaches in `heap`: the whole
+    /// heap when it has the index map or indexes directly, and its `tables`.
+    /// `written` holds the views it can store images through, when all are
+    /// known; `bitmap` says its translation records the heap slots it stores
+    /// through. A table is `None` when it lies outside the heap.
+    fn include(
+        &mut self,
+        heap: std::ops::Range<usize>,
+        indexed: bool,
+        direct: bool,
+        bitmap: bool,
+        written: Option<Vec<std::ops::Range<usize>>>,
+        tables: impl Iterator<Item = Option<std::ops::Range<usize>>>,
+    ) -> Result<()> {
+        let whole_heap = if written.is_some() || bitmap { &mut *self.heap_reads } else { &mut *self.reads };
+        // Global indices originate in shader data. Any resident SRV can
+        // sample placed textures and needs the usual pre-submit upload.
+        if indexed || direct {
+            super::descriptors::include_range(whole_heap, heap.clone());
+        }
+        if !indexed {
+            for range in tables {
+                super::descriptors::include_range(self.reads, range.ok_or(E_INVALIDARG)?);
+            }
+        } else if bitmap && written.is_none() {
+            // The bitmap has no bit for a store through a table descriptor, so
+            // the program's own table views still count as written.
+            for range in tables {
+                super::descriptors::include_range(self.reads, range.unwrap_or_else(|| heap.clone()));
+            }
+        }
+        for range in written.into_iter().flatten() {
+            super::descriptors::include_range(self.reads, range);
+        }
+        Ok(())
+    }
+}
+
 impl Bindings {
     pub(super) fn new(initial: Option<Resolved<'_>>) -> Self {
         Self {
@@ -433,25 +480,20 @@ impl Bindings {
             }
             None => None,
         };
-        let whole_heap = if written.is_some() || bitmap.is_some() { &mut *heap_reads } else { &mut *reads };
-        let index_map = if let Some(binding) = table.index_map {
-            // Global indices originate in shader data. Any resident SRV can
-            // sample placed textures and needs the usual pre-submit upload.
-            super::descriptors::include_range(whole_heap, heap.cpu.clone());
-            Some((binding.slot, heap.index_map(guest, arena.map(Arc::as_ref), resources)?))
-        } else {
-            if table.layout.direct_resources {
-                super::descriptors::include_range(whole_heap, heap.cpu.clone());
-            }
-            for (slot, range) in &table.accessed_views {
-                let base = bases[*slot].ok_or(E_INVALIDARG)?;
-                super::descriptors::include_range(reads, heap.table(base.ptr, range).ok_or(E_INVALIDARG)?);
-            }
-            None
+        // The program's own table views, where its tables are in this heap.
+        let tables = table.accessed_views.iter().map(|(slot, range)| heap.table((*bases.get(*slot)?)?.ptr, range));
+        ViewSets { reads, heap_reads }.include(
+            heap.cpu.clone(),
+            table.index_map.is_some(),
+            table.layout.direct_resources,
+            bitmap.is_some(),
+            written,
+            tables,
+        )?;
+        let index_map = match table.index_map {
+            Some(binding) => Some((binding.slot, heap.index_map(guest, arena.map(Arc::as_ref), resources)?)),
+            None => None,
         };
-        for range in written.into_iter().flatten() {
-            super::descriptors::include_range(reads, range);
-        }
         // Only paged heaps keep strides; a program that needs them cannot run on another.
         let strides = match table.heap_strides {
             Some(slot) => Some((slot, heap.stride_table(arena.ok_or(E_INVALIDARG)?, resources)?)),
