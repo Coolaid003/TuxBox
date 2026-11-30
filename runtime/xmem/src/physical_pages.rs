@@ -866,6 +866,36 @@ pub unsafe extern "system" fn map(address: *mut c_void, count: usize, tokens: *c
             address
         }
         Err(e) => {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static LOGGED: AtomicU32 = AtomicU32::new(0);
+            if LOGGED.fetch_add(1, Ordering::Relaxed) < 64 {
+                let (shared_count, max_aliases) = if tokens.is_null() {
+                    (0usize, 0usize)
+                } else {
+                    // SAFETY: `tokens` is non-null, aligned, and holds `count` entries (validated above).
+                    let slice = unsafe { slice::from_raw_parts(tokens, count) };
+                    let mut shared = 0usize;
+                    let mut aliases = 0usize;
+                    for t in slice {
+                        if let Some(p) = pool.pages.get(t)
+                            && matches!(p.backing, PageBacking::SharedSection)
+                        {
+                            shared += 1;
+                            aliases = aliases.max(p.aliases);
+                        }
+                    }
+                    (shared, aliases)
+                };
+                let span_held = (at..at + bytes)
+                    .step_by(PAGE)
+                    .any(|va| pool.private_span(va).is_some_and(|(lo, span)| pool.has_hold(lo, span.end)));
+                let line = format!(
+                    "TuxBox xmem: XMemMapPhysicalPages failed at={at:#x} count={count} unmap={} err={e} shared_tokens={shared_count} max_aliases={max_aliases} span_held={span_held}\n\0",
+                    tokens.is_null(),
+                );
+                // SAFETY: `line` ends in a NUL byte and outlives the call.
+                unsafe { windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA(line.as_ptr()) };
+            }
             failure(e);
             ptr::null_mut()
         }
