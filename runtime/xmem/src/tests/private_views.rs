@@ -1,0 +1,219 @@
+use super::*;
+use crate::physical_pages::backing::{
+    BackingRun, acquire_physical_backing, acquire_physical_backing_runs, release_physical_backing,
+    set_backing_invalidation_callback,
+};
+use crate::physical_pages::copy_mappings::{Batch, PageRange, copy_page_mappings};
+use crate::physical_pages::{FLAGS, allocate, free, map};
+use crate::virtual_memory::virtual_alloc;
+use core::ffi::c_void;
+use windows_sys::Win32::System::Memory::{
+    MEM_MAPPED, MEM_PRIVATE, MEM_RELEASE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READWRITE, VirtualFree,
+    VirtualQuery,
+};
+
+fn reserve_aperture(pages: usize) -> *mut c_void {
+    unsafe { virtual_alloc(ptr::null_mut(), pages * PAGE, 0x2040_2000, 0x23, 0x2404) }
+}
+
+fn query(addr: usize) -> MEMORY_BASIC_INFORMATION {
+    let mut info = MEMORY_BASIC_INFORMATION::default();
+    assert_ne!(unsafe { VirtualQuery(addr as _, &mut info, size_of_val(&info)) }, 0);
+    info
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
+fn contiguous_private_map_chunks_into_private_span_chunks_and_unmaps_cleanly() {
+    const SPAN_CHUNK: usize = 64 * PAGE;
+    const TOTAL_PAGES: usize = 2 * 64 + 2;
+    let _guard = crate::physical_pages::backing_mode(false);
+    let mut tokens = vec![0u64; TOTAL_PAGES];
+    let mut count = TOTAL_PAGES;
+    assert_eq!(unsafe { allocate(FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
+
+    let cpu = unsafe { virtual_alloc(ptr::null_mut(), TOTAL_PAGES * PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    assert!(!cpu.is_null());
+    assert_eq!(unsafe { map(cpu, TOTAL_PAGES, tokens.as_ptr()) }, cpu);
+
+    {
+        let pool = POOL.lock().unwrap();
+        let spans: Vec<(usize, usize)> =
+            pool.private_views.range(cpu.addr()..cpu.addr() + TOTAL_PAGES * PAGE).map(|(&lo, s)| (lo, s.end)).collect();
+        assert!(spans.len() >= 3, "expected at least 3 chunked spans, got {spans:?}");
+        assert!(spans.iter().all(|&(lo, end)| end - lo <= SPAN_CHUNK));
+    }
+
+    let boundary = (cpu.addr() + PAGE).next_multiple_of(SPAN_CHUNK);
+    let before = boundary - PAGE;
+    assert_ne!(query(before).AllocationBase, query(boundary).AllocationBase);
+    let mut runs = [BackingRun { address: 0, bytes: 0 }; 4];
+    let mut run_count = runs.len() as u32;
+    let mut hold = 0u64;
+    assert_eq!(
+        unsafe {
+            acquire_physical_backing_runs(
+                before as u64,
+                (2 * PAGE) as u64,
+                runs.as_mut_ptr(),
+                &mut run_count,
+                &mut hold,
+            )
+        },
+        1
+    );
+    assert_eq!(run_count, 2);
+    release_physical_backing(hold);
+
+    assert_eq!(unsafe { map(cpu, TOTAL_PAGES, ptr::null()) }, cpu);
+    assert!(POOL.lock().unwrap().private_views.is_empty());
+    assert!(POOL.lock().unwrap().apertures.is_empty());
+    assert_eq!(unsafe { free(TOTAL_PAGES, tokens.as_ptr()) }, 1);
+    assert_ne!(unsafe { VirtualFree(cpu, 0, MEM_RELEASE) }, 0);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
+fn import_hold_in_one_chunk_of_large_contiguous_map_does_not_block_secondary_alias_write_in_another_chunk() {
+    const TOTAL_PAGES: usize = 2 * 64;
+    let _guard = crate::physical_pages::backing_mode(false);
+    let mut tokens = vec![0u64; TOTAL_PAGES];
+    let mut count = TOTAL_PAGES;
+    assert_eq!(unsafe { allocate(FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
+
+    let pool_cpu = unsafe { virtual_alloc(ptr::null_mut(), TOTAL_PAGES * PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    let cpu2 = unsafe { virtual_alloc(ptr::null_mut(), PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    assert!(!pool_cpu.is_null() && !cpu2.is_null());
+
+    assert_eq!(unsafe { map(pool_cpu, TOTAL_PAGES, tokens.as_ptr()) }, pool_cpu);
+    let chunk1_page = (pool_cpu.addr() + 64 * PAGE) as *mut c_void;
+    assert_ne!(query(pool_cpu.addr()).AllocationBase, query(chunk1_page.addr()).AllocationBase);
+    unsafe { chunk1_page.cast::<u32>().write(0x55aa_1122) };
+
+    // Pin page 0 in chunk 0 with a real GPU import hold.
+    let (mut backing, mut hold) = (0u64, 0u64);
+    assert_eq!(unsafe { acquire_physical_backing(pool_cpu.addr() as u64, PAGE as u64, &mut backing, &mut hold) }, 1);
+    assert_ne!(hold, 0);
+
+    // Map chunk 1's page into a second CPU aperture while chunk 0 stays import-held;
+    // because chunk 1 is its own PrivateSpan, eager promotion and CPU writes succeed immediately.
+    assert_eq!(unsafe { map(cpu2, 1, &tokens[64]) }, cpu2);
+    assert_eq!(unsafe { cpu2.cast::<u32>().read() }, 0x55aa_1122);
+    unsafe { cpu2.cast::<u32>().write(0x9988_7766) };
+    assert_eq!(query(chunk1_page.addr()).Type, MEM_MAPPED);
+    assert_eq!(query(cpu2.addr()).Type, MEM_MAPPED);
+    assert_eq!(unsafe { chunk1_page.cast::<u32>().read() }, 0x9988_7766);
+    assert_eq!(query(pool_cpu.addr()).Type, MEM_PRIVATE);
+
+    release_physical_backing(hold);
+    assert_eq!(unsafe { map(cpu2, 1, ptr::null()) }, cpu2);
+    assert_eq!(unsafe { map(pool_cpu, TOTAL_PAGES, ptr::null()) }, pool_cpu);
+    assert_eq!(unsafe { free(TOTAL_PAGES, tokens.as_ptr()) }, 1);
+    assert_ne!(unsafe { VirtualFree(cpu2, 0, MEM_RELEASE) }, 0);
+    assert_ne!(unsafe { VirtualFree(pool_cpu, 0, MEM_RELEASE) }, 0);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
+fn secondary_alias_write_hands_off_private_backing_when_sibling_page_in_span_is_import_held() {
+    const SPAN_CHUNK: usize = 64 * PAGE;
+    let _guard = crate::physical_pages::backing_mode(false);
+    let mut tokens = [0u64; 2];
+    let mut count = 2usize;
+    assert_eq!(unsafe { allocate(FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
+
+    let cpu1 = unsafe { virtual_alloc(ptr::null_mut(), PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    let cpu2_raw = unsafe { virtual_alloc(ptr::null_mut(), 3 * PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    assert!(!cpu1.is_null() && !cpu2_raw.is_null());
+    let cpu2 = if (cpu2_raw.addr() & (SPAN_CHUNK - 1)) == SPAN_CHUNK - PAGE {
+        (cpu2_raw.addr() + PAGE) as *mut c_void
+    } else {
+        cpu2_raw
+    };
+    let cpu2_page1 = (cpu2.addr() + PAGE) as *mut c_void;
+
+    assert_eq!(unsafe { map(cpu1, 1, &tokens[0]) }, cpu1);
+    unsafe { cpu1.cast::<u32>().write(0x1122_3344) };
+    assert_eq!(unsafe { map(cpu2, 1, &tokens[1]) }, cpu2);
+    let (mut backing, mut hold) = (0u64, 0u64);
+    assert_eq!(unsafe { acquire_physical_backing(cpu2.addr() as u64, PAGE as u64, &mut backing, &mut hold) }, 1);
+
+    // Map `tokens[0]` into `cpu2`'s held span; `cpu2_page1` stays masked `PAGE_NOACCESS`, then
+    // writing to it hands off `PrivateView` from `cpu1` without unmapping `cpu2`'s held span.
+    assert_eq!(unsafe { map(cpu2_page1, 1, &tokens[0]) }, cpu2_page1);
+    assert_eq!(query(cpu2_page1.addr()).Protect, PAGE_NOACCESS);
+    unsafe { cpu2_page1.cast::<u32>().write(0x5566_7788) };
+    assert_eq!(query(cpu2_page1.addr()).Protect, PAGE_READWRITE);
+    assert_eq!(query(cpu1.addr()).Protect, PAGE_NOACCESS);
+    assert_eq!(unsafe { cpu2_page1.cast::<u32>().read() }, 0x5566_7788);
+
+    // Reading from `cpu1` while `cpu2` page 0 is still held hands ownership back cleanly.
+    assert_eq!(unsafe { cpu1.cast::<u32>().read() }, 0x5566_7788);
+    assert_eq!(query(cpu1.addr()).Protect, PAGE_READWRITE);
+    assert_eq!(query(cpu2_page1.addr()).Protect, PAGE_NOACCESS);
+
+    // Releasing the sibling GPU hold lets the next fault promote permanently to `SharedSection`.
+    release_physical_backing(hold);
+    unsafe { cpu2_page1.cast::<u32>().write(0x99aa_bbcc) };
+    assert_eq!(query(cpu1.addr()).Type, MEM_MAPPED);
+    assert_eq!(query(cpu2_page1.addr()).Type, MEM_MAPPED);
+    assert_eq!(unsafe { cpu1.cast::<u32>().read() }, 0x99aa_bbcc);
+
+    assert_eq!(unsafe { map(cpu1, 1, ptr::null()) }, cpu1);
+    assert_eq!(unsafe { map(cpu2, 1, ptr::null()) }, cpu2);
+    assert_eq!(unsafe { map(cpu2_page1, 1, ptr::null()) }, cpu2_page1);
+    assert_eq!(unsafe { free(2, tokens.as_mut_ptr()) }, 1);
+    assert_ne!(unsafe { VirtualFree(cpu1, 0, MEM_RELEASE) }, 0);
+    assert_ne!(unsafe { VirtualFree(cpu2_raw, 0, MEM_RELEASE) }, 0);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
+fn held_private_arena_hands_off_to_secondary_alias_in_held_span_and_notifies_invalidation() {
+    use std::sync::Mutex as StdMutex;
+    static EVENTS: StdMutex<Vec<(u64, u64)>> = StdMutex::new(Vec::new());
+    unsafe extern "system" fn record(address: u64, bytes: u64) {
+        EVENTS.lock().unwrap().push((address, bytes));
+    }
+    let _guard = crate::physical_pages::backing_mode(false);
+    EVENTS.lock().unwrap().clear();
+    unsafe { set_backing_invalidation_callback(Some(record)) };
+    let (mut tokens, mut count) = ([0u64; 2], 2usize);
+    assert_eq!(unsafe { allocate(FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
+    let (initial, gpu, cpu2_raw) = (reserve_aperture(1), reserve_aperture(1), unsafe {
+        virtual_alloc(ptr::null_mut(), 3 * PAGE, 0x2040_2000, 0x21, PAGE_READWRITE)
+    });
+    let cpu2 = if (cpu2_raw.addr() & (64 * PAGE - 1)) == 63 * PAGE {
+        (cpu2_raw.addr() + PAGE) as *mut c_void
+    } else {
+        cpu2_raw
+    };
+    let cpu2_page1 = (cpu2.addr() + PAGE) as *mut c_void;
+    assert_eq!(unsafe { map(initial, 1, &tokens[0]) }, initial);
+    unsafe { initial.cast::<u32>().write(0x1234_5678) };
+    let range = PageRange { mode: 0, source: 0, count: 1 };
+    let batch = Batch { destination: gpu.addr(), count: 1, ranges: &range };
+    assert_eq!(unsafe { copy_page_mappings(1, &batch, initial.addr(), 1) }, 0);
+    assert_eq!(unsafe { map(initial, 1, ptr::null()) }, initial);
+    let (mut backing, mut arena_hold, mut span_hold) = (0u64, 0u64, 0u64);
+    assert_eq!(unsafe { acquire_physical_backing(gpu.addr() as u64, PAGE as u64, &mut backing, &mut arena_hold) }, 1);
+    assert_eq!(unsafe { map(cpu2, 1, &tokens[1]) }, cpu2);
+    assert_eq!(unsafe { acquire_physical_backing(cpu2.addr() as u64, PAGE as u64, &mut backing, &mut span_hold) }, 1);
+    assert_eq!(unsafe { map(cpu2_page1, 1, &tokens[0]) }, cpu2_page1);
+    unsafe { cpu2_page1.cast::<u32>().write(0x8765_4321) };
+    assert!(EVENTS.lock().unwrap().contains(&(gpu.addr() as u64, PAGE as u64)));
+    let (mut next, mut next_hold) = (0u64, 0u64);
+    assert_eq!(unsafe { acquire_physical_backing(gpu.addr() as u64, PAGE as u64, &mut next, &mut next_hold) }, 1);
+    assert_eq!((next, unsafe { cpu2_page1.cast::<u32>().read() }), (cpu2_page1.addr() as u64, 0x8765_4321));
+    unsafe { set_backing_invalidation_callback(None) };
+    for h in [next_hold, span_hold, arena_hold] {
+        release_physical_backing(h);
+    }
+    for (p, n) in [(gpu, 1), (cpu2, 1), (cpu2_page1, 1)] {
+        assert_eq!(unsafe { map(p, n, ptr::null()) }, p);
+    }
+    assert_eq!(unsafe { free(2, tokens.as_mut_ptr()) }, 1);
+    for a in [initial, gpu, cpu2_raw] {
+        assert_ne!(unsafe { VirtualFree(a, 0, MEM_RELEASE) }, 0);
+    }
+}
