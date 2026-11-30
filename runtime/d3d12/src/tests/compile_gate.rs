@@ -19,12 +19,14 @@ fn peak(gate: &Gate, jobs: usize) -> usize {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "measures thread concurrency, which Miri's scheduler does not reproduce")]
 fn no_more_than_the_slot_count_run_together() {
     assert_eq!(peak(&Gate::new(2), 8), 2);
     assert_eq!(peak(&Gate::new(1), 4), 1);
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "measures thread concurrency, which Miri's scheduler does not reproduce")]
 fn zero_slots_means_unlimited() {
     assert!(peak(&Gate::new(0), 6) > 2);
 }
