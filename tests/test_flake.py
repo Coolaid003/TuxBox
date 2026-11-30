@@ -14,6 +14,10 @@ class FlakeTests(unittest.TestCase):
         self.assertEqual(pinned, {PINNED_PROTON})
         self.assertIn("PROTONPATH", flake)
 
+    def test_dev_container_warms_the_launcher_default_proton(self):
+        script = (ROOT / ".devcontainer" / "warm-gpu.sh").read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r"GE-Proton\d+-\d+", script)), {PINNED_PROTON})
+
 
 if __name__ == "__main__":
     unittest.main()
