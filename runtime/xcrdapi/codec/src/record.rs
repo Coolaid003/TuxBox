@@ -67,6 +67,11 @@ impl Format {
     }
 
     /// Decodes the entropy layer of a stream that unpacks to `bytes` bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadAlphabet`] when `bytes` is zero or not whole blocks of this format, and the errors of
+    /// [`lanes::decode_slice`].
     pub fn symbols(self, data: &[u8], bytes: usize) -> Result<Symbols, Error> {
         if bytes == 0 || !bytes.is_multiple_of(self.block_bytes()) {
             return Err(Error::BadAlphabet);
@@ -143,6 +148,10 @@ pub struct Report {
 
 /// Decodes a BCPack stream of `format` into `out`, whose length is the
 /// unpacked size. Only zero bytes may follow the stream.
+///
+/// # Errors
+///
+/// The errors of [`Format::symbols`], and for BC6H those of [`bc6h::assemble`](crate::bc6h::assemble).
 pub fn decode(format: Format, data: &[u8], out: &mut [u8]) -> Result<Report, Error> {
     let symbols = format.symbols(data, out.len())?;
     Ok(match format {

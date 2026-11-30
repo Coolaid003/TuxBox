@@ -20,6 +20,9 @@ impl DepthStencil {
         matches!(flags, 0x0100_0002 | 0x0100_0006 | 0x0100_000a | 0x8130_0002)
     }
 
+    /// # Errors
+    ///
+    /// `E_NOTIMPL` for a description outside the depth-stencil layouts this crate models.
     pub fn compute(desc: &Desc) -> Result<Self, i32> {
         if desc.dimension != 3
             || desc.layout != 0

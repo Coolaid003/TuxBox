@@ -61,6 +61,11 @@ fn entry_name(image: &[u8], descriptor: &[u8], layout: u64) -> Result<Option<Str
 /// Follow direct control flow to distinguish executable words from lookup
 /// tables following an endpgm. A branch can lead to a block physically after
 /// an early endpgm, including a block that jumps backwards to rejoin the shader.
+///
+/// # Errors
+///
+/// Returns a message when control flow runs past the code region or into its padding, an instruction is
+/// truncated, a branch enters an operand or leaves the program, or no `s_endpgm` is reachable.
 pub fn executable_extent(program: &[u8]) -> Result<usize, String> {
     // Distinguish an instruction start from its extension words when different
     // control-flow paths meet. Each reachable instruction is decoded once.
@@ -174,6 +179,10 @@ pub fn compute_lds_bytes(program: &[u8]) -> Option<u32> {
     (size <= 32768 && size % 4 == 0).then_some(size)
 }
 
+/// # Errors
+///
+/// Returns a message when the FSSM header is unrecognized, the stage descriptor is missing, repeated or out
+/// of bounds, the code region is not whole dwords, or its control flow fails [`executable_extent`].
 pub fn decode(fssm: &[u8]) -> Result<Program, String> {
     if field::<4>(fssm, 0)? != *b"FSSM" || u32::from_le_bytes(field(fssm, 4)?) != 0x101 {
         return Err("unrecognized FSSM header".into());

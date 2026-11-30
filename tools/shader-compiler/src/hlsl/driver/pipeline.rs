@@ -52,12 +52,20 @@ fn exchange_loop_safe(insns: &[crate::rdna2::Insn], count: u32, branch_index: us
     true
 }
 
+/// # Errors
+///
+/// Returns a message saying why the program cannot be translated, such as an instruction, resource or layout
+/// the translator does not support.
 pub fn translate(ex: &ShaderExtract) -> Result<Translated, String> {
     translate_linked(ex, None)
 }
 
 /// [`translate`] for a host whose waves are at most 32 lanes. Only a program
 /// whose ordinary translation needs 64-lane waves differs.
+///
+/// # Errors
+///
+/// As [`translate`], and a message when the paired wave64 translation would exceed the HLSL size limit.
 pub fn translate_for_wave32_host(ex: &ShaderExtract) -> Result<Translated, String> {
     let ordinary = translate(ex)?;
     if ex.stage != Stage::Compute || ordinary.required_wave_size != Some(64) {
@@ -90,6 +98,11 @@ pub(in crate::hlsl) fn assume_heap_strides() -> bool {
 /// the runtime adds to the pixel's root only after this refusal. That does not
 /// change how the pixel interpolates, so a pixel refused for it is analysed again
 /// as if the table were present, and the refusal does not also cost the producer.
+///
+/// # Errors
+///
+/// As [`translate`] for the pixel shader. A refusal only for the runtime's stride table is analysed again
+/// instead of returned.
 pub fn pixel_input_interp(ex: &ShaderExtract) -> Result<InputInterp, String> {
     match translate(ex) {
         Ok(translated) => Ok(translated.ps_input_interp),
@@ -107,12 +120,20 @@ pub fn pixel_input_interp(ex: &ShaderExtract) -> Result<InputInterp, String> {
 /// [`Translated::ps_input_interp`] of the pixel shader it feeds: the outputs that pixel
 /// shader reads get the same interpolation modifiers, so both stages pack their signatures
 /// into the same registers. Ignored for other stages.
+///
+/// # Errors
+///
+/// As [`translate`].
 pub fn translate_linked(ex: &ShaderExtract, feeds_ps: Option<&InputInterp>) -> Result<Translated, String> {
     translate_ordered(ex, feeds_ps, &[])
 }
 
 /// Preserve every output and its assignment. Declare shared fields in the pixel
 /// signature's order so producer-only fields cannot displace rasterizer inputs.
+///
+/// # Errors
+///
+/// As [`translate`].
 pub fn translate_ordered(
     ex: &ShaderExtract, feeds_ps: Option<&InputInterp>, output_order: &[String],
 ) -> Result<Translated, String> {
@@ -121,6 +142,10 @@ pub fn translate_ordered(
 
 /// Redirect the pixel stencil reference to an unused integer render target.
 /// The host binds a mirror of the original stencil plane at this index.
+///
+/// # Errors
+///
+/// A message for a slot that is not a usable render target, and as [`translate`].
 pub fn translate_stencil_target(ex: &ShaderExtract, slot: u32) -> Result<Translated, String> {
     if ex.stage != Stage::Pixel || slot >= 8
         || ex.output_sig.iter().filter(|e| e.sysval == 69 && e.comp_type == 1 && e.mask == 1).count() != 1

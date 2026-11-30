@@ -30,6 +30,11 @@ mod row_scan_tests;
 mod half_reduction_tests;
 
 /// Translate a wave64 compute program for hosts with 32-lane waves.
+///
+/// # Errors
+///
+/// The first pairing's message when the program cannot be translated for 32-lane waves, even after its
+/// per-key count rewrite.
 pub fn translate_paired_wave64(ex: &ShaderExtract) -> Result<Translated, String> {
     let first = paired_once(ex);
     if first.is_ok() {

@@ -224,6 +224,11 @@ fn closest_hit(state: &State<'_>) -> Option<String> {
 
 /// Translate a raw serialized v2 library. Unrecognized state layouts, traversal
 /// conventions or title continuations fail before producing a host library.
+///
+/// # Errors
+///
+/// A message for an unrecognized state layout, an unsupported traversal program or continuation, an export
+/// name that is not an HLSL identifier, or a continuation that fails to translate.
 pub fn library(bytes: &[u8]) -> Result<(String, String), String> {
     let state = State::parse(bytes).ok_or("invalid or unsupported serialized Xbox ray state")?;
     let expected = if state.any_hit.is_some() {

@@ -208,6 +208,10 @@ fn root_payload(bytes: &[u8]) -> Result<&[u8], String> {
 }
 
 /// Extracts the native stage and the metadata used to compile and link it.
+///
+/// # Errors
+///
+/// As [`extract_with_root`] without a replacement root.
 pub fn extract(bytes: &[u8]) -> Result<ShaderExtract, String> {
     extract_with_root(bytes, None)
 }
@@ -218,6 +222,11 @@ pub fn extract(bytes: &[u8]) -> Result<ShaderExtract, String> {
 /// with, and the runtime grafts that root in before translating. A record of a
 /// pipeline keeps the title's bytecode and its root apart, so a replay passes
 /// the root here instead of rewriting the container.
+///
+/// # Errors
+///
+/// A message when the container is not valid DXBC, holds no native Xbox program, lacks compute group
+/// dimensions, has an invalid pixel configuration, or has a signature or root that cannot be read.
 pub fn extract_with_root(bytes: &[u8], root: Option<&[u8]>) -> Result<ShaderExtract, String> {
     let container = Dxbc::parse(bytes)?;
     let part = |tag: &[u8; 4]| {

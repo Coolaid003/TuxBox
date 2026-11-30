@@ -5,6 +5,11 @@ impl Plane {
     /// Compute a single-plane, linear 3D texture layout. `desc.slices` is the
     /// original volume depth. Mip storage is padded to that original depth,
     /// while each mip's visible depth shrinks with the level.
+    ///
+    /// # Errors
+    ///
+    /// `E_NOTIMPL` for a description outside this layout, `E_INVALIDARG` when a mip's size overflows, and the
+    /// errors of [`Self::compute`].
     pub fn compute_linear_volume(desc: &Desc) -> Result<Self, i32> {
         if desc.layout != LINEAR || desc.slices > 2048 {
             return Err(E_NOTIMPL);
@@ -20,6 +25,11 @@ impl Plane {
     }
 
     /// Compute a 4 KiB-swizzled 3D plane in texels or BC blocks.
+    ///
+    /// # Errors
+    ///
+    /// `E_NOTIMPL` for a description outside this layout or an element size without a volume tile, and the
+    /// errors of placing the plane.
     pub fn compute_4k_volume(desc: &Desc) -> Result<Self, i32> {
         if desc.layout != TILE_4K {
             return Err(E_NOTIMPL);

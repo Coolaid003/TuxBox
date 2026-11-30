@@ -38,6 +38,10 @@ pub fn parse_signature(body: &[u8]) -> Result<Vec<SigElement>, String> {
 }
 
 /// Reads shader signature records in their original declaration order.
+///
+/// # Errors
+///
+/// Returns a message for an unknown signature part tag or a truncated or malformed record.
 pub fn parse_signature_part(tag: &[u8; 4], body: &[u8]) -> Result<Vec<SigElement>, String> {
     match tag {
         b"ISGN" | b"OSGN" => read_parameters(body, Layout::Legacy, MAX_DECODED_BYTES),

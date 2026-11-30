@@ -65,6 +65,11 @@ fn add_lines(a: u32, b: u32) -> u32 {
 
 /// Decodes a BCPack BC1 stream into `out`, which holds `out.len() / 8`
 /// blocks in stream order. Only zero bytes may follow the stream.
+///
+/// # Errors
+///
+/// As [`record::decode`]: an [`Error`] when the stream is truncated or corrupt, or followed by bytes other
+/// than zero padding.
 pub fn decode(data: &[u8], out: &mut [u8]) -> Result<Report, Error> {
     record::decode(Format::Bc1, data, out)
 }

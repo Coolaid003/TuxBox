@@ -64,6 +64,12 @@ pub struct Model {
 impl Model {
     /// `freq[s]` is the frequency of each symbol of segment `s`; a model for a
     /// `bits`-bit alphabet has `bits + 1` segments.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadAlphabet`] when `freq` has fewer than 2 or more than `SEGMENTS` segments;
+    /// [`Error::BadModel`] when a used frequency is zero (or below 2 for symbol 0) or the frequencies do not
+    /// total 65536.
     pub fn new(freq: &[u16]) -> Result<Model, Error> {
         if freq.len() < 2 || freq.len() > SEGMENTS {
             return Err(Error::BadAlphabet);
@@ -167,6 +173,12 @@ impl Models {
 
 /// Decodes one lane: `out.len()` symbols of at most `bits` bits each, from
 /// fragments read through `input`. Returns the bytes consumed.
+///
+/// # Errors
+///
+/// [`Error::BadAlphabet`] for a width above `bits`, [`Error::MissingModel`] when a fragment selects a model
+/// not supplied, [`Error::Truncated`] when the input ends inside a fragment, and [`Error::Stalled`] or a
+/// state error when the stream is corrupt.
 pub fn decode(
     input: &mut impl Iterator<Item = u8>,
     bits: u8,

@@ -251,6 +251,11 @@ impl Plane {
     /// a block-compressed format depends on the resource usage, which a
     /// `Desc` does not carry: the console rejects it for a default resource and
     /// places it for a staging one. The check belongs to the XG entry point.
+    ///
+    /// # Errors
+    ///
+    /// `E_NOTIMPL` for a layout this crate does not model, and `E_INVALIDARG` for a width, height or slice
+    /// count out of range.
     pub fn compute(desc: &Desc) -> Result<Self, i32> {
         Self::place(desc)
     }

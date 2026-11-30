@@ -107,6 +107,12 @@ impl Lane<'_> {
 
 /// Decodes `widths.len()` lanes of `per_lane` symbols each; `widths[i]` is
 /// lane `i`'s symbol width in bits.
+///
+/// # Errors
+///
+/// [`Error::BadAlphabet`] for an unsupported lane width or a symbol count that overflows; [`Error::EndState`]
+/// when a lane finishes in a state no encoder produces; [`Error::Truncated`] or [`Error::Stalled`] when
+/// decoding stops making progress with the input exhausted or not; and the errors of [`crate::rans::decode`].
 pub fn decode(
     source: &mut impl Source,
     widths: &[u8],
@@ -355,6 +361,11 @@ fn phase1<'m>(lane: &mut Lane<'m>, models: &'m Models, per_lane: u32) -> Result<
 
 /// Decodes lanes from a slice and checks that only zero padding follows the
 /// bytes they read.
+///
+/// # Errors
+///
+/// As [`decode`], and [`Error::TrailingData`] when bytes other than zero padding follow the bytes the lanes
+/// read.
 pub fn decode_slice(
     data: &[u8],
     widths: &[u8],

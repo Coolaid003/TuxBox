@@ -93,6 +93,10 @@ impl MipAddresses {
     }
 
     /// Visits each run as (plane offset, row, first element, bytes), in row order.
+    ///
+    /// # Errors
+    ///
+    /// Stops at the first error `visit` returns and passes it on.
     pub fn try_for_each_run<E>(&self, mut visit: impl FnMut(u64, u32, u32, usize) -> Result<(), E>) -> Result<(), E> {
         let element = self.element as usize;
         for (y, &row) in self.rows.iter().enumerate() {

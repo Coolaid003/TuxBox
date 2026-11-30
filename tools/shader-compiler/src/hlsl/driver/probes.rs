@@ -9,6 +9,11 @@ pub fn valu_probe_stride(nvgprs: u32) -> u32 {
 
 /// Emit one LDS exchange inside a synthetic 32-lane control. This diagnostic
 /// is not a translation of the surrounding program or its wave control flow.
+///
+/// # Errors
+///
+/// A message when the program is not a compute shader, has no single LDS write-exchange at `offset`, or the
+/// emitter refuses the instruction.
 pub fn translate_lds_exchange_probe(ex: &ShaderExtract, offset: usize) -> Result<String, String> {
     if ex.stage != Stage::Compute {
         return Err("LDS probe needs a compute shader".into());
@@ -42,6 +47,11 @@ pub fn translate_lds_exchange_probe(ex: &ShaderExtract, offset: usize) -> Result
 ///
 /// This exists so instruction semantics can be compared against a reference model on a real
 /// GPU (tests/valu_conformance.rs). Anything other than vector ALU code is refused.
+///
+/// # Errors
+///
+/// A message for any word that is not vector ALU code, an instruction the emitter refuses, or a VGPR beyond
+/// `nvgprs`.
 pub fn translate_valu_probe(words: &[u32], nvgprs: u32) -> Result<String, String> {
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     let ex = ShaderExtract {
@@ -140,6 +150,11 @@ pub const MEM_PROBE_UAV_TABLE: u32 = 6;
 ///
 /// The root signature (three descriptor tables, then the I/O UAV) is embedded; table sizes
 /// are returned so the caller can fill every slot.
+///
+/// # Errors
+///
+/// A message for an instruction outside the supported memory and vector ALU set, a descriptor that cannot be
+/// resolved, a VGPR beyond `nvgprs`, or a table other than the SRV, sampler and UAV tables.
 pub fn translate_mem_probe(words: &[u32], nvgprs: u32) -> Result<(String, MemProbeTables), String> {
     use crate::meta::{RootParam, RootParamKind, RootRange, RootSig};
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();

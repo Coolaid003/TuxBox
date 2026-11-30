@@ -35,6 +35,9 @@ needless_range_loop = "allow"
 if_same_then_else = "allow"
 # To do: `chunks_exact(N)` to `as_chunks::<N>()` needs each of its 35 sites changed by hand.
 chunks_exact_to_as_chunks = "allow"
+# Beyond the default groups (rust-skills `err-doc-errors`): a public function
+# returning `Result` says when it fails.
+missing_errors_doc = "warn"
 
 [workspace.dependencies]
 windows = "0.61.3"

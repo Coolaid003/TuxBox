@@ -27,6 +27,10 @@ impl Plane {
     }
 
     /// Single-sample 2D render-target mip chains, including their shared 64 KiB tail.
+    ///
+    /// # Errors
+    ///
+    /// `E_NOTIMPL` for a description outside this layout.
     pub fn compute_64k_mips(desc: &Desc) -> Result<Self, i32> {
         let forced = matches!(
             desc.flags,
@@ -142,6 +146,11 @@ impl Plane {
     }
 
     /// 256-byte standard and display tiles on Scarlett.
+    ///
+    /// # Errors
+    ///
+    /// `E_NOTIMPL` for a description outside this layout or an element size without microtiles, and the
+    /// errors of placing the plane.
     pub fn compute_microtile(desc: &Desc) -> Result<Self, i32> {
         if !matches!(desc.layout, 257 | 258) || desc.flags & !0x0030_0004 != 0
             || !matches!(desc.alignment, 0 | 256 | 4096) {
@@ -174,6 +183,10 @@ impl Plane {
     }
 
     /// Bounded single-mip render-target layout with 64 KiB swizzle 27.
+    ///
+    /// # Errors
+    ///
+    /// `E_NOTIMPL` for a description outside this layout.
     pub fn compute_64k_color(desc: &Desc) -> Result<Self, i32> {
         let forced = matches!(
             desc.flags,
@@ -206,6 +219,10 @@ impl Plane {
     }
 
     /// 64 KiB display swizzle. The packed image factory can mark this layout sparse.
+    ///
+    /// # Errors
+    ///
+    /// `E_NOTIMPL` for a description outside this layout.
     pub fn compute_sparse_64k(desc: &Desc) -> Result<Self, i32> {
         if desc.dimension != 3
             || !matches!(desc.layout, 265 | 266 | 273 | 274)

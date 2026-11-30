@@ -27,6 +27,12 @@ const ENTRY: &str = "void main(";
 /// it moves by the base times the `[numthreads]` of `main`. Anything else is
 /// refused, so a split dispatch never runs a program whose group IDs it
 /// could not correct.
+///
+/// # Errors
+///
+/// Returns a message when the program already uses the names it would add, has other than one `main`, has
+/// parameters that are not plain or a group ID that is not a `uint3` parameter, or reads a group ID outside
+/// `main`'s parameters.
 pub fn offset(hlsl: &str) -> Result<String, String> {
     if hlsl.contains(BASE) || hlsl.contains(LAUNCH) || hlsl.contains("TBGroupBase") {
         return Err("group base: the program already uses its names".into());

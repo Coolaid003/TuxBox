@@ -74,6 +74,10 @@ pub fn parse_mesh_info(body: &[u8]) -> Option<MeshInfo> {
     })
 }
 
+/// # Errors
+///
+/// A message when the runtime info has an invalid length, or the resource count, binding stride or binding
+/// table is missing, truncated or overflows.
 pub fn parse_psv0(body: &[u8]) -> Result<Vec<PsvResource>, String> {
     let (_, table) = sections(body).ok_or("invalid PSV runtime info length")?;
     let count = word(table, 0).ok_or("missing PSV resource count")? as usize;

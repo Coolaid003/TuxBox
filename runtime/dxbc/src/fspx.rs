@@ -19,6 +19,11 @@ fn words<const N: usize>(mut bytes: &[u8]) -> Result<[u32; N], String> {
     Ok(values)
 }
 
+/// # Errors
+///
+/// Returns a message when the header is unrecognized, the image or its directory is truncated or overflows, a
+/// section lies outside the image or overlaps the directory or another section, the compute configuration or
+/// code section is repeated or missing, or the code is not whole dwords.
 pub fn parse_fspx(body: &[u8]) -> Result<Fspx<'_>, String> {
     let [magic, version, count, total] = words(body)?;
     if magic != u32::from_le_bytes(*b"FSPX") || version != 1 {

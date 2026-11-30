@@ -103,6 +103,11 @@ pub struct Rebuilt {
 
 /// Parse a recipe. Rejects a stream whose stage pointer would fall outside it,
 /// since a replay would otherwise write past the buffer it allocates.
+///
+/// # Errors
+///
+/// Returns a message for an empty recipe, an unknown or malformed field, a missing required field, a digest
+/// that is not SHA-256, or a stream size or stage pointer out of range.
 pub fn parse(text: &str) -> Result<Recipe, String> {
     let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
     let Some(first) = lines.next() else {

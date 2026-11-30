@@ -249,6 +249,10 @@ pub(crate) fn pack_block(
 }
 
 /// Rebuilds BC6H blocks from the 16 decoded lanes.
+///
+/// # Errors
+///
+/// [`Error::BadState`] when a block's mode symbol is not one of BC6H's 14 modes.
 pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Result<Report, Error> {
     type EpState = [[u32; 4]; 3];
     type IxState = [u8; 16];
