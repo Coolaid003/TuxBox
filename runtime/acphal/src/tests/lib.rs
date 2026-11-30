@@ -319,11 +319,11 @@ fn apu_abi_state_alignment_and_shape_contexts() {
     assert_zeroed(xma_ptr, 2 * SHAPE_CONTEXT_SIZES[4]);
 
     // Only one allocation is allowed until the arrays are released.
-    assert_eq!(allocate_shape(&mut shape), ACP_E_ALREADY_ALLOCATED);
+    assert_eq!(allocate_shape(&mut shape), ACP_ALREADY_ALLOCATED);
     assert_eq!(acp_hal_release_shape_contexts(), S_OK);
     assert_eq!(unsafe { apu_heap_get_state(&mut state, APU_ALLOC_NONCACHED) }, S_OK);
     assert_eq!((state.bytes_allocated, state.allocation_count), (0, 0));
-    assert_eq!(acp_hal_release_shape_contexts(), ACP_E_NOT_ALLOCATED);
+    assert_eq!(acp_hal_release_shape_contexts(), ACP_NOT_ALLOCATED);
     assert_eq!(apu_free(ptr1), S_OK);
 
     #[cfg(windows)]
@@ -449,7 +449,7 @@ fn shape_contexts_allocate_all_six_arrays_and_report_failures() {
     assert_eq!(shape_pointer(&largest_xma, 4) - base, shape_apu_address(&largest_xma, 4) as usize);
     assert_zeroed(shape_pointer(&largest_xma, 4), 512 * SHAPE_CONTEXT_SIZES[4]);
     assert_eq!(acp_hal_release_shape_contexts(), S_OK);
-    assert_eq!(acp_hal_release_shape_contexts(), ACP_E_NOT_ALLOCATED);
+    assert_eq!(acp_hal_release_shape_contexts(), ACP_NOT_ALLOCATED);
 
     *APU_HEAPS.lock().unwrap() = None;
 }

@@ -33,8 +33,8 @@ const APU_ALLOC_NONCACHED: u32 = 0x2;
 const DEFAULT_NON_CACHED_SIZE: usize = 0x10_0000;
 // A call before ApuCreateHeap allocates the defaults first: 64MB cached, ~1MB non-cached.
 const DEFAULT_CACHED_SIZE: u32 = 64 << 20;
-const ACP_E_ALREADY_ALLOCATED: i32 = 0x8AC8_0001u32.cast_signed();
-const ACP_E_NOT_ALLOCATED: i32 = 0x8AC8_0002u32.cast_signed();
+const ACP_ALREADY_ALLOCATED: i32 = 0x8AC8_0001u32.cast_signed();
+const ACP_NOT_ALLOCATED: i32 = 0x8AC8_0002u32.cast_signed();
 const DEFAULT_ALIGNMENT: usize = 16;
 const SHAPE_CONTEXT_COUNT: usize = 6;
 
@@ -547,7 +547,7 @@ pub unsafe extern "system" fn acp_hal_allocate_shape_contexts(contexts: *mut Sha
     // SHAPE contexts and notifications are taken from the non-cached heap.
     let heap = &mut heaps.non_cached;
     if heap.shape_offsets.is_some() {
-        return ACP_E_ALREADY_ALLOCATED;
+        return ACP_ALREADY_ALLOCATED;
     }
 
     let mut offsets: [Option<u32>; SHAPE_CONTEXT_COUNT] = [None; SHAPE_CONTEXT_COUNT];
@@ -689,11 +689,11 @@ pub unsafe extern "system" fn acp_hal_create(object_out: *mut *mut c_void) -> i3
 pub extern "system" fn acp_hal_release_shape_contexts() -> i32 {
     let mut heaps = APU_HEAPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(heaps) = heaps.as_mut() else {
-        return ACP_E_NOT_ALLOCATED;
+        return ACP_NOT_ALLOCATED;
     };
     let heap = &mut heaps.non_cached;
     let Some(offsets) = heap.shape_offsets.take() else {
-        return ACP_E_NOT_ALLOCATED;
+        return ACP_NOT_ALLOCATED;
     };
     for offset in offsets.into_iter().flatten() {
         heap.free_offset(offset as usize);
