@@ -95,6 +95,7 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_PUBLICATION_STORE` | `0` publishes GPU-written textures into XMem's pages with the operating system's write, which Wine sends to its server, instead of a store |
 | `TUXBOX_READBACK_SHARE` | `0` gives each texture readback in flight on a queue its own buffer instead of sharing one |
 | `TUXBOX_XMEM_PRIVATE_VIEWS` | `1` backs XMem physical pages with private memory again. A second mapping of a page is then promoted on its first access, which fails while a host import holds the page (#456); in exchange the pages keep XMem's write watch |
+| `TUXBOX_SPILL_WRITE_BACK` | `0` spills placed textures to write-combined memory, which vkd3d-proton puts in the BAR on resizable-BAR cards, instead of host-cached memory |
 | `TUXBOX_REQUIRE_BUFFER_IMPORT` | `1` fails instead of falling back when memory can't be imported |
 | `TUXBOX_RUNTIME_SERVICES` | `0`, or a list such as `XUser,XGame`, limits the Xbox runtime services |
 | `TUXBOX_RUNTIME_PROBE` | `1` serves every runtime class even when `TUXBOX_RUNTIME_SERVICES` withholds it |
