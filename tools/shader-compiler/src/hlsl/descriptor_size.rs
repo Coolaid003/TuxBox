@@ -173,10 +173,15 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// Forget the size fact of every scalar register the instruction writes.
+    /// Forget the size fact of every scalar register the instruction writes. A
+    /// compare's mask is one register where the emitter writes it as one.
     fn clear_size(&self, ins: &Insn, sym: &mut HashMap<u16, Sym>) {
+        let one_word = self.one_word_vector_mask() && ins.mnemonic.starts_with("v_cmp_");
+        let clobbers = |register: u8| {
+            if one_word { ins.dst == [Opnd::Sgpr(register)] } else { clobbers_scalar(ins, register) }
+        };
         // Keeps the original `as u8` truncation: keys of other analyses above KEY + 255 map to a register too.
-        sym.retain(|&key, _| key < KEY || !clobbers_scalar(ins, ((key - KEY) & 0xff) as u8));
+        sym.retain(|&key, _| key < KEY || !clobbers(((key - KEY) & 0xff) as u8));
     }
 
     /// Fill the size fields of a descriptor load from the texture it names.

@@ -162,6 +162,33 @@ fn the_mask_may_be_held_in_a_register() {
     assert!(translate(&wide).is_err());
 }
 
+/// A compare's mask in s2 is one register in a program whose masks are one
+/// word, so the width beside it in s3 survives; with 64-lane masks it would not.
+#[test]
+fn a_one_word_compare_mask_beside_the_width_keeps_it() {
+    const MASK_S2: [u32; 2] = [0xd4c20002, 0x02020300]; // v_cmp_eq_u32_e64 s2, v0, v1
+    const MASK_S7: [u32; 2] = [0xd4c20007, 0x02020300]; // v_cmp_eq_u32_e64 s7, v0, v1: an odd mask register
+    let program = |proof: &[u32]| {
+        tabled(&[
+            &LOAD,
+            &[WIDTH_HIGH, WIDTH_LOW, JOIN],
+            &MASK_S2,
+            proof,
+            &LEVEL,
+            &MASK,
+            &HEIGHT,
+            &PLUS_ONE,
+            &SCALE,
+            &USE,
+            &IMAGE,
+        ])
+    };
+    let hlsl = translate(&program(&MASK_S7)).unwrap().hlsl;
+    assert!(hlsl.contains("tex1.GetDimensions(0u, w0, h0, n0);"), "{hlsl}");
+    // Without the odd register the mask may be a pair that overwrites the width.
+    assert!(translate(&program(&[])).err().expect("refused").contains("used outside its size computation"));
+}
+
 /// The program `tools/check_descriptor_size.py` runs on the GPU.
 #[test]
 fn texture_size_from_descriptor_fields_for_the_gpu_check() {
