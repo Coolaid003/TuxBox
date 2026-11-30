@@ -125,9 +125,10 @@ struct InFlightBatch {
 }
 
 /// The bytes between two views of a visible heap of `descriptors`, whose
-/// tracked range is `bytes` long.
-pub(crate) fn view_stride(bytes: usize, descriptors: u32, _arena: Option<&Arena>) -> usize {
-    bytes / descriptors.max(1) as usize
+/// tracked range is `bytes` long. A paged heap can have a descriptor more than
+/// its range, the null view, so its arena says.
+pub(crate) fn view_stride(bytes: usize, descriptors: u32, arena: Option<&Arena>) -> usize {
+    arena.map_or(bytes / descriptors.max(1) as usize, |arena| arena.stride)
 }
 
 /// Displaced host view metadata collected under `tables` and dropped after releasing the lock.
