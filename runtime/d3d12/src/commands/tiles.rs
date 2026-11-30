@@ -73,6 +73,7 @@ fn ranges(
 
 fn is_reserved(resource: &ID3D12Resource) -> Result<bool, HRESULT> {
     let mut properties = D3D12_HEAP_PROPERTIES::default();
+    // SAFETY: `resource` is live, and `properties` a local the call fills.
     match unsafe { resource.GetHeapProperties(Some(core::ptr::from_mut(&mut properties)), None) } {
         Err(error) if error.code() == E_INVALIDARG => Ok(true),
         Ok(()) => Ok(false),
@@ -95,6 +96,9 @@ fn poison(queue: &Queue, error: HRESULT, detail: &str) {
     });
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn update(
     queue: &Queue,
     resource: *mut c_void,
@@ -117,6 +121,8 @@ pub(super) unsafe extern "system" fn update(
         mapping_flags(flags)?;
         regions(region_count, coordinates, sizes)?;
         ranges(range_count, range_flags, offsets, !heap.is_null())?;
+        // SAFETY: `resource` is null or a live guest resource (the proxy contract), and `owner` the queue's
+        // device.
         let resource = unsafe { device::resource_proxy(resource, owner) }.ok_or(E_INVALIDARG)?;
         match is_reserved(&resource.native)? {
             true => {}
@@ -125,8 +131,11 @@ pub(super) unsafe extern "system" fn update(
         let heap = if heap.is_null() {
             None
         } else {
+            // SAFETY: `heap` is a live guest heap (the proxy contract), and `owner` the queue's device.
             Some(unsafe { device::memory_heap(heap, owner) }.ok_or(E_INVALIDARG)?)
         };
+        // SAFETY: the arrays hold the counts `regions` and `ranges` checked above (the proxy contract), and
+        // the resource and heap are live.
         unsafe {
             queue.native.UpdateTileMappings(
                 &resource.native,
@@ -150,6 +159,9 @@ pub(super) unsafe extern "system" fn update(
     *submitted = true;
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn copy(
     queue: &Queue,
     destination: *mut c_void,
@@ -169,11 +181,17 @@ pub(super) unsafe extern "system" fn copy(
         if destination_coordinate.is_null() || source_coordinate.is_null() || size.is_null() {
             return Err(E_INVALIDARG);
         }
+        // SAFETY: `destination` is null or a live guest resource (the proxy contract), and `owner` the
+        // queue's device.
         let destination = unsafe { device::resource_proxy(destination, owner) }.ok_or(E_INVALIDARG)?;
+        // SAFETY: `source` is null or a live guest resource (the proxy contract), and `owner` the queue's
+        // device.
         let source = unsafe { device::resource_proxy(source, owner) }.ok_or(E_INVALIDARG)?;
         if !is_reserved(&destination.native)? || !is_reserved(&source.native)? {
             return Err(E_INVALIDARG);
         }
+        // SAFETY: the coordinates and size are non-null (checked above) and valid (the proxy contract), and
+        // both resources are live.
         unsafe {
             queue.native.CopyTileMappings(
                 &destination.native,

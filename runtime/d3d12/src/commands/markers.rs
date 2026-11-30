@@ -25,7 +25,11 @@ struct Event {
 /// Read the name from a PIX event blob, or nothing when it is a form this
 /// decoder does not know. The console's runtime writes the size in qwords
 /// including the header; anything past the caller's buffer is not read.
-fn decode_event(data: *const c_void, size: u32) -> Option<Event> {
+///
+/// # Safety
+///
+/// `data` must be null or readable for `size` bytes.
+unsafe fn decode_event(data: *const c_void, size: u32) -> Option<Event> {
     let size = size as usize;
     if data.is_null() || size < 2 * EVENT_HEADER {
         return None;
@@ -47,6 +51,10 @@ fn decode_event(data: *const c_void, size: u32) -> Option<Event> {
 }
 
 /// A NUL-terminated ANSI or UTF-16 name in `bytes`, which the caller bounds.
+///
+/// # Safety
+///
+/// `bytes` must be readable for `len` bytes.
 unsafe fn decode_string(bytes: *const u8, len: usize, ansi: bool) -> Option<String> {
     // SAFETY: the caller declared `len` readable bytes at `bytes`.
     let bytes = unsafe { slice::from_raw_parts(bytes, len) };
@@ -67,8 +75,13 @@ unsafe fn decode_string(bytes: *const u8, len: usize, ansi: bool) -> Option<Stri
 /// Record one event against the handle that carried it. An event whose blob
 /// this decoder does not know still opens or closes its range by opcode, so
 /// nested names stay paired; an unknown opcode is a no-op.
-fn note_event(owner: usize, opcode: u8, data: *const c_void, size: u32) {
-    let event = decode_event(data, size);
+///
+/// # Safety
+///
+/// `data` must be null or readable for `size` bytes.
+unsafe fn note_event(owner: usize, opcode: u8, data: *const c_void, size: u32) {
+    // SAFETY: `data` is null or readable for `size` bytes (`# Safety`).
+    let event = unsafe { decode_event(data, size) };
     let (kind, text) = match event {
         Some(event) => (event.kind, event.text),
         None => (opcode, None),
@@ -82,46 +95,71 @@ fn note_event(owner: usize, opcode: u8, data: *const c_void, size: u32) {
 }
 
 /// Note a standard event a list or queue handler has already validated.
-pub(super) fn note(owner: usize, opcode: u8, data: *const c_void, size: u32) {
-    note_event(owner, opcode, data, size);
+///
+/// # Safety
+///
+/// `data` must be null or readable for `size` bytes.
+pub(super) unsafe fn note(owner: usize, opcode: u8, data: *const c_void, size: u32) {
+    // SAFETY: `data` is null or readable for `size` bytes (`# Safety`).
+    unsafe { note_event(owner, opcode, data, size) };
 }
 
 // InsertGpuMarker: the desktop command list has no such method, so the event
 // is kept for the device-lost report and nothing reaches the GPU.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn insert_gpu_marker(
     list: *mut c_void,
     opcode: u8,
     data: *const c_void,
     size: u32,
 ) {
-    note_event(list.addr(), opcode, data, size);
+    // SAFETY: `data` is null or readable for `size` bytes (the proxy contract).
+    unsafe { note_event(list.addr(), opcode, data, size) };
 }
 
 // InsertTimingMarker: the event has no payload, only its type.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn insert_timing_marker(list: *mut c_void, opcode: u8) {
-    note_event(list.addr(), opcode, ptr::null(), 0);
+    // SAFETY: no data is passed.
+    unsafe { note_event(list.addr(), opcode, ptr::null(), 0) };
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn queue_set_marker(
     queue: *mut c_void,
     _metadata: u32,
     data: *const c_void,
     size: u32,
 ) {
-    note_event(queue.addr(), EVENT_SET_MARKER, data, size);
+    // SAFETY: `data` is null or readable for `size` bytes (the proxy contract).
+    unsafe { note_event(queue.addr(), EVENT_SET_MARKER, data, size) };
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn queue_begin_event(
     queue: *mut c_void,
     _metadata: u32,
     data: *const c_void,
     size: u32,
 ) {
-    note_event(queue.addr(), EVENT_BEGIN, data, size);
+    // SAFETY: `data` is null or readable for `size` bytes (the proxy contract).
+    unsafe { note_event(queue.addr(), EVENT_BEGIN, data, size) };
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn queue_end_event(queue: *mut c_void) {
-    note_event(queue.addr(), EVENT_END, ptr::null(), 0);
+    // SAFETY: no data is passed.
+    unsafe { note_event(queue.addr(), EVENT_END, ptr::null(), 0) };
 }
 
 /// PIX capture needs the console's tooling transport, which TuxBox has no
@@ -135,6 +173,9 @@ fn capture_unsupported(what: &str) -> HRESULT {
     E_NOTIMPL
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn capture_next_frame(
     _queue: *mut c_void,
     _flags: u32,
@@ -143,6 +184,9 @@ pub(super) unsafe extern "system" fn capture_next_frame(
     capture_unsupported("PIXGpuCaptureNextFrame")
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn begin_capture(
     _queue: *mut c_void,
     _flags: u32,
@@ -151,12 +195,18 @@ pub(super) unsafe extern "system" fn begin_capture(
     capture_unsupported("PIXGpuBeginCapture")
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn end_capture(_queue: *mut c_void) -> HRESULT {
     capture_unsupported("PIXGpuEndCapture")
 }
 
 // Write32BitValueBottomOfPipeX: store a value once earlier GPU work finishes.
 // The flush argument selects console caches; the desktop driver manages its own.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn write_marker(list: &List, address: u64, value: u32, _flush: u32, flags: u32) {
     let mut state = recording(list);
     if !state.can_record() {
@@ -184,6 +234,9 @@ pub(super) unsafe extern "system" fn write_marker(list: &List, address: u64, val
 
 // Write64BitValueBottomOfPipeX: a GPU timestamp, or a value such as the fence
 // labels other queues wait on with Wait64BitValueX.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn write_value64(list: &List, address: u64, value: u64, flush: u32, flags: u32) {
     let mut state = recording(list);
     if !state.can_record() {
@@ -217,10 +270,12 @@ pub(super) unsafe extern "system" fn write_value64(list: &List, address: u64, va
 }
 
 pub(super) fn write_dword(list: &List, state: &mut Recording, address: u64, value: u32) -> windows::core::Result<()> {
+    // SAFETY: `parent(&list.parent)` is the list's live guest device (commands module docs).
     let (resource, dest) = unsafe { device::command_buffer_address(parent(&list.parent), address, 4)? };
     if let Some(buffer) = &resource { raytracing::retain(state, &[buffer])?; }
     let write = D3D12_WRITEBUFFERIMMEDIATE_PARAMETER { Dest: dest, Value: value };
     // Marker-out lands after preceding work, matching the bottom-of-pipe write contract.
+    // SAFETY: the list's native list is open, and `write` is a local naming the buffer retained above.
     unsafe {
         state
             .native()

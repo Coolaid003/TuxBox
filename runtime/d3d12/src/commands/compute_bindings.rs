@@ -38,7 +38,11 @@ enum SceneLocation {
 }
 
 impl SceneLocation {
+    /// # Safety
+    ///
+    /// `owner` must be the list's controlling guest device.
     unsafe fn resolve(self, owner: &IUnknown) -> Result<crate::device::blas::SceneView> {
+        // SAFETY: `owner` is the list's controlling guest device (`# Safety`), as each scene helper requires.
         unsafe {
             match self {
                 Self::Table(cpu) => crate::device::blas::inline_scene(owner, cpu),
@@ -64,13 +68,16 @@ impl SceneCheck {
     pub(super) fn validate(&self, list: &super::List) -> Result<()> {
         let owner = list.parent.as_ref().ok_or(E_INVALIDARG)?;
         for ((location, recorded), scene) in self.locations.iter().zip(&self.scenes) {
+            // SAFETY: `owner` is the list's controlling guest device (commands module docs).
             if unsafe { location.resolve(owner)? } != *recorded
+                // SAFETY: `owner` is the list's controlling guest device (commands module docs).
                 || unsafe { recorded.submitted_address(owner)? } != scene.1
             {
                 return Err(E_INVALIDARG.into());
             }
         }
         if let Some(geometry) = &self.geometry
+            // SAFETY: `owner` is the list's controlling guest device (commands module docs).
             && unsafe { crate::device::blas::inline_geometry(owner, self.scenes[0].1)? } != *geometry
         {
             return Err(E_INVALIDARG.into());
@@ -96,7 +103,11 @@ pub(super) enum BufferView {
 }
 
 impl BufferView {
+    /// # Safety
+    ///
+    /// `list` must be open for recording.
     pub(super) unsafe fn apply<const COMPUTE: bool>(self, list: &ID3D12GraphicsCommandList, slot: u32) {
+        // SAFETY: `list` is open (`# Safety`), and each call takes values only.
         unsafe {
             match (COMPUTE, self) {
                 (true, Self::Cbv(va)) => list.SetComputeRootConstantBufferView(slot, va),
@@ -212,9 +223,13 @@ impl Bindings {
         }
     }
 
+    /// # Safety
+    ///
+    /// `host` must be open for recording.
     unsafe fn apply_compute_args(
         &self, host: &ID3D12GraphicsCommandList, overrides: &[Option<D3D12_GPU_DESCRIPTOR_HANDLE>],
     ) {
+        // SAFETY: `host` is open (`# Safety`), and each call takes values only.
         unsafe {
             for (&slot, arg) in &self.compute_args {
                 match arg {
@@ -257,11 +272,16 @@ impl Bindings {
     pub(super) fn graphics_constant(&self, slot: u32, offset: u32) -> Option<u32> {
         self.graphics_constants.get(&(slot, offset)).copied()
     }
+    /// # Safety
+    ///
+    /// `list` must be open for recording.
     unsafe fn apply_graphics_arguments(&self, list:&ID3D12GraphicsCommandList) {
         for (&slot, &view) in &self.graphics_buffers {
+            // SAFETY: `list` is open (`# Safety`), as `apply` requires.
             unsafe { view.apply::<false>(list, slot); }
         }
         for (&(slot, offset), &value) in &self.graphics_constants {
+            // SAFETY: `list` is open (`# Safety`), and the call takes values only.
             unsafe { list.SetGraphicsRoot32BitConstant(slot, value, offset); }
         }
     }
@@ -383,6 +403,8 @@ impl Bindings {
             Some(slot) => Some((slot, heap.stride_table(arena.ok_or(E_INVALIDARG)?, resources)?)),
             None => None,
         };
+        // SAFETY: `list` is open and the root signatures are live; the other calls take values only, which is
+        // all `apply_compute_args` needs.
         unsafe {
             if COMPUTE {
                 // A ray-query program's scene root is the reflected root with
@@ -505,12 +527,15 @@ impl Bindings {
                     SceneLocation::Address(*address)
                 }
             };
+            // SAFETY: `owner` is the list's controlling guest device (commands module docs).
             let view = unsafe { location.resolve(owner)? };
+            // SAFETY: `owner` is the list's controlling guest device (commands module docs).
             scenes.push(unsafe { view.resolve(owner)? });
             locations.push((location, view));
         }
         let geometry = match (scene.program.triangle_geometry, scenes.as_slice()) {
             (false, _) => None,
+            // SAFETY: `owner` is the list's controlling guest device (commands module docs).
             (true, [only]) => Some(unsafe { crate::device::blas::inline_geometry(owner, only.1)? }),
             (true, _) => return Err(E_INVALIDARG.into()),
         };
@@ -547,6 +572,7 @@ impl Bindings {
             if let Some(bound) = bound.filter(|bound| arena.contains(bound.logical.ptr)) {
                 let base = arena.gpu_table(bound.logical.ptr, *length, root.inline_ranges(slot as usize), leases)?;
                 bound.native = Some(base);
+                // SAFETY: `host` is open, and the call takes values only.
                 unsafe {
                     if COMPUTE { host.SetComputeRootDescriptorTable(slot, base); }
                     else { host.SetGraphicsRootDescriptorTable(slot, base); }
@@ -630,15 +656,19 @@ impl Bindings {
             .heaps
             .iter()
             .flatten()
+            // SAFETY: `heap` is a live descriptor heap; `GetDesc` only reads it.
             .find(|heap| unsafe { heap.GetDesc().Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV })
             .ok_or(E_INVALIDARG)?;
         let mut native = None::<ID3D12Device>;
+        // SAFETY: `heap` is live, and `native` a local `Option` the call fills.
         unsafe { heap.GetDevice(&mut native)? };
+        // SAFETY: the device is live; the call only reads a constant.
         let stride = u64::from(unsafe {
             native
                 .ok_or(E_INVALIDARG)?
                 .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
         });
+        // SAFETY: `heap` is live; the call only reads its start.
         let start = unsafe { heap.GetGPUDescriptorHandleForHeapStart().ptr };
         let offset = base.ptr.checked_sub(start).ok_or(E_INVALIDARG)?;
         if stride == 0 || !offset.is_multiple_of(stride) {
@@ -647,9 +677,11 @@ impl Bindings {
         let slot = (offset / stride)
             .checked_add(u64::from(table_offset))
             .ok_or(E_INVALIDARG)?;
+        // SAFETY: `heap` is live; `GetDesc` only reads it.
         if slot >= u64::from(unsafe { heap.GetDesc().NumDescriptors }) {
             return Err(E_INVALIDARG.into());
         }
+        // SAFETY: `heap` is live; the call only reads its start.
         let cpu_start = unsafe { heap.GetCPUDescriptorHandleForHeapStart() };
         let offset = slot
             .checked_mul(stride)
@@ -676,12 +708,17 @@ impl Bindings {
 
     /// Dispatch under a pipeline root that extends the bound guest root with
     /// static samplers only, then restore the guest root.
+    ///
+    /// # Safety
+    ///
+    /// `host` must be open for recording.
     pub(super) unsafe fn dispatch_with_root(
         &self,
         host: &ID3D12GraphicsCommandList,
         root: &ID3D12RootSignature,
         dispatch: impl FnOnce(),
     ) {
+        // SAFETY: `host` is open (`# Safety`) and the root signature live; the other calls take values only.
         unsafe {
             host.SetComputeRootSignature(self.split_root.as_ref().unwrap_or(root));
             self.apply_compute_args(host, &[]);
@@ -691,6 +728,9 @@ impl Bindings {
         }
     }
 
+    /// # Safety
+    ///
+    /// `host` must be open for recording.
     pub(super) unsafe fn dispatch_scene(
         &self,
         host: &ID3D12GraphicsCommandList,
@@ -699,6 +739,7 @@ impl Bindings {
         geometry: Option<[u64; 2]>,
         dispatch: impl FnOnce(),
     ) {
+        // SAFETY: `host` is open (`# Safety`) and the root signature live; the other calls take values only.
         unsafe {
             host.SetComputeRootSignature(&root.native);
             self.apply_compute_args(host, &[]);
@@ -716,12 +757,17 @@ impl Bindings {
         }
     }
 
+    /// # Safety
+    ///
+    /// `host` must be open for recording.
     pub(super) unsafe fn replay(
         &self,
         active: &super::recording::ActiveList,
         include_graphics: bool,
     ) -> Result<()> {
         let host = &active.native;
+        // SAFETY: `host` is the active open list, and the heaps and root signatures it sets are live objects
+        // this list holds; the other calls take values only.
         unsafe {
             if !self.heaps.is_empty() {
                 host.SetDescriptorHeaps(&self.heaps);
@@ -753,7 +799,12 @@ impl Bindings {
         Ok(())
     }
 
+    /// # Safety
+    ///
+    /// `host` must be open for recording.
     pub(super) unsafe fn restore(&self, host: &ID3D12GraphicsCommandList4) {
+        // SAFETY: `host` is open (`# Safety`), and the heaps and root signatures it sets are live objects
+        // this list holds.
         unsafe {
             host.SetDescriptorHeaps(&self.heaps);
             host.SetComputeRootSignature(self.compute.as_ref());

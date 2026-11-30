@@ -8,21 +8,30 @@ use windows::Win32::Graphics::Direct3D::{
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::{BOOL, Interface};
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn root(list: &List, signature: *mut c_void) {
     let mut state = recording(list);
     if !state.prepare_state() {
         return;
     }
+    // SAFETY: `signature` is null or a live guest root signature (the proxy contract), and the device is the
+    // list's device (commands module docs).
     match unsafe { root_proxy(signature, parent(&list.parent)) } {
         Ok(root) => {
             let native = root.map(|r| &r.native);
             state.bindings.graphics_root(native, root.map(|r| &r.state));
+            // SAFETY: the list's native list is open, and `native` is null or a live root signature.
             unsafe { state.native().SetGraphicsRootSignature(native) };
         }
         Err(error) => state.error = error,
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn topology(list: &List, primitive: D3D_PRIMITIVE_TOPOLOGY) {
     let mut state = recording(list);
     if state.prepare_state() {
@@ -32,15 +41,21 @@ pub(super) unsafe extern "system" fn topology(list: &List, primitive: D3D_PRIMIT
             primitive
         };
         state.graphics_state.topology = Some(native);
+        // SAFETY: the list's native list is open, and the call takes values only.
         unsafe { state.native().IASetPrimitiveTopology(native) };
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn pipeline(list: &List, guest: *mut c_void) {
     let mut state = recording(list);
     if !state.prepare_state() {
         return;
     }
+    // SAFETY: `guest` is null or a live guest pipeline (the proxy contract), and the device is the list's
+    // device (commands module docs).
     match unsafe { crate::device::compute::pipeline(guest, parent(&list.parent)) } {
         Ok(Some(host)) => {
             let (native, data) = crate::device::late_pipeline::current(host);
@@ -50,12 +65,16 @@ pub(super) unsafe extern "system" fn pipeline(list: &List, guest: *mut c_void) {
             state.bindings.skip_draws = data.skip_draws;
             state.bindings.pipeline = Some((native, data).into());
             state.bindings.draw_trace = data.draw_trace.clone();
+            // SAFETY: the list's native list is open, and `native` is a live pipeline state.
             unsafe { state.native().SetPipelineState(native) };
         }
         _ => state.error = E_INVALIDARG,
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn viewports(
     list: &List,
     count: u32,
@@ -76,12 +95,18 @@ pub(super) unsafe extern "system" fn viewports(
         state
             .graphics_state
             .viewports
+            // SAFETY: `views` is non-null with a non-zero `count` (checked above) and holds `count` viewports
+            // (the proxy contract).
             .extend_from_slice(unsafe { core::slice::from_raw_parts(views, count as usize) });
     }
     let cmd = state.native();
+    // SAFETY: `views` holds `count` viewports, or `count` is zero (the proxy contract), and `cmd` is open.
     unsafe { (cmd.vtable().RSSetViewports)(cmd.as_raw(), count, views) };
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn scissors(list: &List, count: u32, rects: *const RECT) {
     let mut state = recording(list);
     if !state.prepare_state() {
@@ -98,14 +123,20 @@ pub(super) unsafe extern "system" fn scissors(list: &List, count: u32, rects: *c
         state
             .graphics_state
             .scissors
+            // SAFETY: `rects` is non-null with a non-zero `count` (checked above) and holds `count`
+            // rectangles (the proxy contract).
             .extend_from_slice(unsafe { core::slice::from_raw_parts(rects, count as usize) });
     }
     let cmd = state.native();
+    // SAFETY: `rects` holds `count` rectangles, or `count` is zero (the proxy contract), and `cmd` is open.
     unsafe { (cmd.vtable().RSSetScissorRects)(cmd.as_raw(), count, rects) };
 }
 
 // At RVA 0x5790ccf the title passes the count and handle array in RDX/R8,
 // the range flag in R9, and a pointer to an optional DSV on the stack.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn targets(
     list: &List,
     count: u32,
@@ -123,6 +154,8 @@ pub(super) unsafe extern "system" fn targets(
     }
     // CPU RTV descriptors are consumed by OMSetRenderTargets immediately.
     // Capture their resources now even if the guest overwrites a slot before drawing.
+    // SAFETY: `rtvs` holds `count` handles (one when contiguous) (the proxy contract), and the device is the
+    // list's device (commands module docs).
     if let Err(error) = unsafe {
         crate::device::placement::render_targets(
             parent(&list.parent), count, rtvs, contiguous.as_bool(), &mut state.bound_placed_targets,
@@ -134,17 +167,23 @@ pub(super) unsafe extern "system" fn targets(
     state.dsv_bound = !dsv.is_null();
     if crate::diagnostics::display::capture_draws() {
         state.trace_target = if count == 1 {
+            // SAFETY: `count` is 1, so `rtvs` is non-null (checked above) and holds one handle (the proxy
+            // contract).
             crate::diagnostics::display::draw_target(unsafe { (*rtvs).ptr })
         } else { None };
     }
     if crate::diagnostics::display::enabled() {
         // Contiguous ranges: the display target is bound alone in practice.
         let handles: Vec<usize> = (0..count as usize)
+            // SAFETY: `rtvs` holds `count` handles (one when contiguous), non-null with a non-zero `count`
+            // (the proxy contract).
             .map(|i| unsafe { (*rtvs.add(if contiguous.as_bool() { 0 } else { i })).ptr })
             .collect();
         state.display_bound = crate::diagnostics::display::bound(&handles);
     }
+    // SAFETY: `dsv` is null or one handle (the proxy contract).
     let binding = unsafe { dsv.as_ref() }
+        // SAFETY: the parent is the list's device (commands module docs), which `binding` asks for.
         .and_then(|h| unsafe { crate::device::stencil::binding(parent(&list.parent), h.ptr) });
     if let Some((native, surface)) = binding {
         if state.stencil_targets.is_none() {
@@ -157,6 +196,8 @@ pub(super) unsafe extern "system" fn targets(
             }
         }
         if let Some(targets) = &mut state.stencil_targets {
+            // SAFETY: `rtvs` holds `count` handles (one when contiguous) and `dsv` is one handle (the proxy
+            // contract), as `snapshot` requires.
             unsafe {
                 targets.snapshot(surface, count, rtvs, contiguous.as_bool(), *dsv);
             }
@@ -165,6 +206,8 @@ pub(super) unsafe extern "system" fn targets(
         targets.unbind();
     }
     let cmd = state.native().clone();
+    // SAFETY: `rtvs` holds `count` handles (one when contiguous) and `dsv` is null or one handle (the proxy
+    // contract), which is all both calls read; `cmd` is open.
     unsafe {
         state
             .graphics_state
@@ -179,6 +222,9 @@ pub(super) unsafe extern "system" fn targets(
     };
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn draw(
     list: &List,
     vertices: u32,
@@ -188,6 +234,7 @@ pub(super) unsafe extern "system" fn draw(
 ) {
     let mut state = recording(list);
     if state.can_record() {
+        // SAFETY: `native` is the list's open native list, and the draw takes values only.
         state.draw(list, vertices != 0 && instances != 0, |native| unsafe {
             native.DrawInstanced(vertices, instances, start_vertex, start_instance);
             static FIRST: std::sync::Once = std::sync::Once::new();
@@ -197,6 +244,9 @@ pub(super) unsafe extern "system" fn draw(
 }
 
 // Series slot 126 takes a base rate and two D3D12_SHADING_RATE_COMBINERs.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn shading_rate(
     list: &List,
     rate: D3D12_SHADING_RATE,
@@ -208,6 +258,8 @@ pub(super) unsafe extern "system" fn shading_rate(
     }
     if !matches!(rate, D3D12_SHADING_RATE_1X1 | D3D12_SHADING_RATE_1X2 | D3D12_SHADING_RATE_2X1 |
         D3D12_SHADING_RATE_2X2 | D3D12_SHADING_RATE_2X4 | D3D12_SHADING_RATE_4X2 | D3D12_SHADING_RATE_4X4)
+        // SAFETY: `combiners` is non-null here and points at the two combiners the call takes (the proxy
+        // contract).
         || (!combiners.is_null() && unsafe { std::slice::from_raw_parts(combiners, 2) }.iter()
             .any(|op| !(0..=4).contains(&op.0))) {
         state.error = E_INVALIDARG;
@@ -217,8 +269,11 @@ pub(super) unsafe extern "system" fn shading_rate(
         Ok(native) => native,
         Err(error) => { state.error = error.code(); return; }
     };
+    // SAFETY: `combiners` is non-null here and points at the two combiners the call takes (the proxy
+    // contract).
     let saved_combiners = (!combiners.is_null()).then(|| unsafe { *combiners.cast::<[D3D12_SHADING_RATE_COMBINER; 2]>() });
     state.graphics_state.shading_rate = Some((rate, saved_combiners));
+    // SAFETY: `combiners` is null or two combiners (the proxy contract), and `native` is open.
     unsafe { native.RSSetShadingRate(rate, (!combiners.is_null()).then_some(combiners)) };
 }
 
@@ -226,6 +281,9 @@ pub(super) unsafe extern "system" fn shading_rate(
 // obey the bound shader's Z_ORDER. The translated PS carries the observable
 // ordering in DXIL, including earlydepthstencil for early-depth color shaders.
 // Desktop D3D12 always honors this shader contract; it has no dynamic override.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn force_shader_depth_order(list: &List, enable: u32) {
     let mut state = recording(list);
     if !state.prepare_state() {
@@ -243,6 +301,9 @@ pub(super) unsafe extern "system" fn force_shader_depth_order(list: &List, enabl
 
 // SetSampleMaskX programs an additional 16-bit coverage mask per pixel in a
 // 2x2 quad. Enabling every sample preserves the coverage of the bound PSO.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn sample_mask(list: &List, mask: u64) {
     let mut state = recording(list);
     if !state.prepare_state() {
@@ -263,6 +324,9 @@ pub(super) unsafe extern "system" fn sample_mask(list: &List, mask: u64) {
 
 // FD3D12CommandContext::RHIDispatchMeshShader calls slot 127 at Frosty
 // RVA 0x578f241 with X/Y/Z group counts in the standard register order.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn dispatch_mesh(list: &List, x: u32, y: u32, z: u32) {
     let mut state = recording(list);
     if !state.can_record() {
@@ -282,6 +346,7 @@ pub(super) unsafe extern "system" fn dispatch_mesh(list: &List, x: u32, y: u32, 
         state.error = windows::Win32::Foundation::E_NOINTERFACE;
         return;
     };
+    // SAFETY: `native` is the list's open mesh list, and the dispatch takes values only.
     state.draw(list, x != 0 && y != 0 && z != 0, |_| unsafe { native.DispatchMesh(x, y, z) });
     static FIRST_MESH: std::sync::Once = std::sync::Once::new();
     crate::diagnostics::log_once(&FIRST_MESH, || {
@@ -291,22 +356,30 @@ pub(super) unsafe extern "system" fn dispatch_mesh(list: &List, x: u32, y: u32, 
 
 // Frosty's RHIDrawIndexedPrimitive chooses DXGI_FORMAT_R16_UINT or R32_UINT
 // at RVA 0x578ec32 and sends the packed GPU address, size and format to slot 47.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn index_buffer(
     list: &List,
     view: *const D3D12_INDEX_BUFFER_VIEW,
 ) {
     let mut state = recording(list);
     if state.prepare_state() {
+        // SAFETY: `view` is null or an index buffer view (the proxy contract).
         let mut host = unsafe { view.as_ref() }.copied();
         if let Some(v) = &mut host {
             let Some(address) = super::compute::address(list, &mut state, v.BufferLocation, v.SizeInBytes.into()) else { return; };
             v.BufferLocation = address;
         }
         state.graphics_state.index_buffer = host;
+        // SAFETY: the list's native list is open, and the view is a local or null.
         unsafe { state.native().IASetIndexBuffer(host.as_ref().map(core::ptr::from_ref)) };
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn vertex_buffers(
     list: &List,
     start: u32,
@@ -330,11 +403,14 @@ pub(super) unsafe extern "system" fn vertex_buffers(
             }
         }
         let cmd = state.native();
+        // SAFETY: `views` is null or `count` zero here, so the call reads no views (the proxy contract);
+        // `cmd` is open.
         unsafe { (cmd.vtable().IASetVertexBuffers)(cmd.as_raw(), start, count, views) };
         return;
     }
     let mut translated = [D3D12_VERTEX_BUFFER_VIEW::default(); D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT as usize];
     let host = &mut translated[..count as usize];
+    // SAFETY: `views` is non-null with a non-zero `count` here and holds `count` views (the proxy contract).
     host.copy_from_slice(unsafe { core::slice::from_raw_parts(views, count as usize) });
     for v in host.iter_mut() {
         let Some(address) = super::compute::address(list, &mut state, v.BufferLocation, v.SizeInBytes.into()) else { return; };
@@ -343,10 +419,14 @@ pub(super) unsafe extern "system" fn vertex_buffers(
     for (i, &v) in host.iter().enumerate() {
         state.graphics_state.vertex_buffers[start as usize + i] = Some(v);
     }
+    // SAFETY: the list's native list is open, and `host` is a local slice of views.
     unsafe { state.native().IASetVertexBuffers(start, Some(host)) };
 }
 
 // Slot 13 at Frosty RVA 0x578ecf6 uses the desktop five-argument ordering.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn draw_indexed(
     list: &List,
     indices: u32,
@@ -357,6 +437,7 @@ pub(super) unsafe extern "system" fn draw_indexed(
 ) {
     let mut state = recording(list);
     if state.can_record() {
+        // SAFETY: `native` is the list's open native list, and the draw takes values only.
         state.draw(list, indices != 0 && instances != 0, |native| unsafe {
             native.DrawIndexedInstanced(indices, instances, first, base_vertex, first_instance);
             static FIRST: std::sync::Once = std::sync::Once::new();
@@ -366,6 +447,9 @@ pub(super) unsafe extern "system" fn draw_indexed(
 }
 
 // Frosty's ApplyState records these output-merger values at RVAs 0x57f0356 and 0x57f0398.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn blend_factor(list: &List, factor: *const f32) {
     let mut state = recording(list);
     if state.prepare_state() {
@@ -374,23 +458,32 @@ pub(super) unsafe extern "system" fn blend_factor(list: &List, factor: *const f3
         let saved = if factor.is_null() {
             [1.0; 4]
         } else {
+            // SAFETY: `factor` is non-null here and points at four floats (the proxy contract).
             unsafe { *factor.cast::<[f32; 4]>() }
         };
         state.graphics_state.blend_factor = Some(saved);
+        // SAFETY: the list's native list is open, and `saved` is a local.
         unsafe { state.native().OMSetBlendFactor(Some(&saved)) };
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn stencil_ref(list: &List, reference: u32) {
     let mut state = recording(list);
     if state.prepare_state() {
         state.graphics_state.stencil_ref = Some(reference);
+        // SAFETY: the list's native list is open, and the call takes values only.
         unsafe { state.native().OMSetStencilRef(reference) };
     }
 }
 
 // ApplyState loads the depth minimum and maximum into XMM1/XMM2 before the
 // slot 68 call returning at title RVA 0x57f03ed.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn depth_bounds(list: &List, minimum: f32, maximum: f32) {
     let mut state = recording(list);
     if !state.prepare_state() {
@@ -399,6 +492,7 @@ pub(super) unsafe extern "system" fn depth_bounds(list: &List, minimum: f32, max
     match state.extended().cloned() {
         Some(native) => {
             state.graphics_state.depth_bounds = Some((minimum, maximum));
+            // SAFETY: the list's extended native list is open, and the call takes values only.
             unsafe { native.OMSetDepthBounds(minimum, maximum) };
         }
         None => state.error = windows::Win32::Foundation::E_NOINTERFACE,

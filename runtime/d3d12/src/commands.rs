@@ -1,5 +1,13 @@
 //! Guest command lists and queues. Embedded guest COM pointers are translated
 //! before a batch reaches the desktop API.
+//!
+//! # Calling contract
+//!
+//! Lists and queues are proxies, so their slots follow the proxy contract
+//! (`proxy` module docs). `wrap_command_list` and `wrap_command_queue` give
+//! each the guest device that created it as its parent, so
+//! `parent(&list.parent)` is that live device, as the `device` helpers that
+//! take a device pointer require.
 
 mod recording;
 mod barriers;

@@ -54,6 +54,8 @@ pub(super) fn arm_progress_wake(event: windows::Win32::Foundation::HANDLE) {
         if done < track.mark && done != u64::MAX {
             let target = done.saturating_add(1);
             if track.armed != Some(target)
+                // SAFETY: each private progress fence stays alive in TRACKS; the fence only signals `event`
+                // later, and a stale handle makes that fail, not touch memory.
                 && unsafe { track.progress.SetEventOnCompletion(target, event) }.is_ok()
             {
                 track.armed = Some(target);

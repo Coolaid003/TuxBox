@@ -46,6 +46,7 @@ fn take_chunk(free: &mut Vec<Chunk>, bytes: usize) -> Option<Chunk> {
         return Some(free.swap_remove(index));
     }
     let size = bytes.max(CHUNK).checked_next_multiple_of(0x10000)?;
+    // SAFETY: a new allocation at an address the OS picks.
     let base = unsafe { VirtualAlloc(None, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
     (!base.is_null()).then_some(Chunk { base: base as usize, size })
 }
@@ -80,6 +81,9 @@ pub(crate) fn release(allocator: usize) {
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn allocate_slot(list: &List, bytes: u32, alignment: u32) -> *mut core::ffi::c_void {
     let allocator = std::sync::Arc::as_ptr(&recording(list).resources) as usize;
     let result = allocate(allocator, bytes as usize, (alignment as usize).max(1));

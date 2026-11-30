@@ -218,6 +218,7 @@ static IN_FLIGHT_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 fn prune_in_flight(entries: &mut Vec<InFlightWrite>) {
     entries.retain(|entry| {
+        // SAFETY: the entry's fence is live; the call only reads its value.
         let done = unsafe { entry.fence.GetCompletedValue() };
         done < entry.value && done != u64::MAX
     });
@@ -277,6 +278,7 @@ struct Word {
 
 impl Drop for Word {
     fn drop(&mut self) {
+        // SAFETY: `map` mapped this resource, and the `Word` owns that mapping, released once here.
         unsafe { self.resource.Unmap(0, Some(&D3D12_RANGE::default())) };
     }
 }
@@ -287,9 +289,11 @@ impl Word {
             return Err(E_INVALIDARG.into());
         }
         let (buffer, gpu) =
+            // SAFETY: `parent(&list.parent)` is the list's live guest device (commands module docs).
             unsafe { device::command_buffer_address(parent(&list.parent), address, 8)? };
         let resource = buffer.ok_or(E_NOTIMPL)?;
         let offset = gpu
+            // SAFETY: `resource` is a live buffer; the call only reads its address.
             .checked_sub(unsafe { resource.GetGPUVirtualAddress() })
             .ok_or(E_INVALIDARG)? as usize;
         let range = D3D12_RANGE {
@@ -297,8 +301,10 @@ impl Word {
             End: offset.checked_add(8).ok_or(E_INVALIDARG)?,
         };
         let mut base = ptr::null_mut();
+        // SAFETY: `resource` is a live buffer, and `range` and `base` are locals.
         unsafe { resource.Map(0, Some(&range), Some(&mut base))? };
         if base.is_null() {
+            // SAFETY: the mapping was made just above and is not used.
             unsafe { resource.Unmap(0, Some(&D3D12_RANGE::default())) };
             return Err(E_FAIL.into());
         }
@@ -311,6 +317,9 @@ impl Word {
     fn value(&self) -> u64 {
         // X64 aligned 64-bit load. The COM resource and its CPU mapping stay alive
         // until all queued waits release their segment.
+        // SAFETY: `mapped` is the 8-aligned word `map` mapped (the address and the buffer's base both are),
+        // mapped while this `Word` lives; its other writers are the GPU and title code, and an aligned 64-bit
+        // load is atomic on x64.
         unsafe { AtomicU64::from_ptr(self.mapped as *mut u64).load(Ordering::Acquire) }
     }
 
@@ -541,6 +550,9 @@ pub(super) fn note_elided() {
     WAITS_ELIDED.fetch_add(1, Ordering::Relaxed);
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn wait_value64(
     list: &List,
     address: u64,
@@ -675,7 +687,9 @@ static ACTIVE_WAITERS: AtomicUsize = AtomicUsize::new(0);
 // D3D12 can retain SetEventOnCompletion registrations across queue lifetimes.
 // Keep one process-lifetime event handle valid forever and bridge it into NOTIFIER.
 static WAKE_EVENT: LazyLock<Result<OwnedHandle>> = LazyLock::new(|| {
+    // SAFETY: no security attributes or name; the event is new.
     let handle = unsafe { CreateEventW(None, false, false, None)? };
+    // SAFETY: `handle` is the new event, owned by nothing else.
     Ok(unsafe { OwnedHandle::from_raw_handle(handle.0) })
 });
 
@@ -690,6 +704,7 @@ fn wake_event() -> Option<HANDLE> {
                     return;
                 };
                 loop {
+                    // SAFETY: `event` is `WAKE_EVENT`'s handle, which lives as long as the process.
                     if unsafe { WaitForSingleObject(event, INFINITE) } == WAIT_FAILED {
                         std::thread::sleep(Duration::from_millis(1));
                         continue;
@@ -755,6 +770,7 @@ pub(super) fn label_writes_submitted(
     struct Progress(ID3D12Fence, u64);
     // SAFETY: D3D12 fences are free-threaded.
     unsafe impl Send for Progress {}
+    // SAFETY: D3D12 fences are free-threaded, and the value is a plain integer.
     unsafe impl Sync for Progress {}
     impl Progress {
         fn done(&self) -> bool {
@@ -776,7 +792,9 @@ struct WorkerEvent(Option<OwnedHandle>);
 
 impl WorkerEvent {
     fn new() -> Result<Self> {
+        // SAFETY: no security attributes or name; the event is new.
         let handle = unsafe { CreateEventW(None, false, false, None)? };
+        // SAFETY: `handle` is the new event, owned by nothing else.
         Ok(Self(Some(unsafe { OwnedHandle::from_raw_handle(handle.0) })))
     }
 
@@ -792,24 +810,32 @@ impl WorkerEvent {
         value: u64,
         device: &ID3D12Device,
     ) -> Result<()> {
+        // SAFETY: `fence` is live; the call only reads its value.
         let completed = unsafe { fence.GetCompletedValue() };
         if completed == u64::MAX {
+            // SAFETY: `device` is live; the call only reads its state.
             return Err(unsafe { device.GetDeviceRemovedReason() }
                 .err()
                 .unwrap_or_else(|| E_FAIL.into()));
         }
         if completed >= value {
+            // SAFETY: `device` is live; the call only reads its state.
             return unsafe { device.GetDeviceRemovedReason() };
         }
         let event = self.handle();
         if event.is_invalid() {
             return Err(E_FAIL.into());
         }
+        // SAFETY: `fence` is live, and `event` is this worker's event, kept (or leaked below) for as long as
+        // the fence may signal it.
         unsafe { fence.SetEventOnCompletion(value, event)? };
         let result = fence_poll::poll(
             value,
+            // SAFETY: `fence` is live; the call only reads its value.
             || unsafe { fence.GetCompletedValue() },
+            // SAFETY: `device` is live; the call only reads its state.
             || unsafe { device.GetDeviceRemovedReason() },
+            // SAFETY: `event` is this worker's live event.
             || match unsafe { WaitForSingleObject(event, PREFIX_POLL_MS) } {
                 WAIT_OBJECT_0 | WAIT_TIMEOUT => Ok(()),
                 _ => Err(E_FAIL.into()),
@@ -821,6 +847,7 @@ impl WorkerEvent {
             // fails. Preserve its handle until process exit, just as on the
             // old WAIT_FAILED path. The worker stops after this error.
             // MAX is removal, not evidence that the registered value retired.
+            // SAFETY: `fence` is live; the call only reads its value.
             let observed = unsafe { fence.GetCompletedValue() };
             if observed == u64::MAX || observed < value {
                 std::mem::forget(self.0.take());
@@ -921,6 +948,7 @@ fn next_monotonic_pair(counter: &AtomicU64) -> Result<(u64, u64)> {
 
 impl Worker {
     fn new(device: &ID3D12Device, error: Arc<AtomicI32>) -> Result<Self> {
+        // SAFETY: `device` is live, and the call takes values only.
         let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
         FENCES_CREATED.fetch_add(1, Ordering::Relaxed);
         let mut fence_event = WorkerEvent::new()?;
@@ -947,6 +975,7 @@ impl Worker {
                             let mut held_reported = false;
                             let mut released = false;
                             while !job.segment.reached() {
+                                // SAFETY: the job's device is live; the call only reads its state.
                                 unsafe {
                                     job.device.GetDeviceRemovedReason()?;
                                 }
@@ -993,6 +1022,7 @@ impl Worker {
                                 )
                             });
                         }
+                        // SAFETY: the job's fence is the worker's live fence, and the call takes a value.
                         unsafe {
                             job.fence.Signal(job.release_val)?;
                         }
@@ -1019,6 +1049,8 @@ impl Worker {
                         );
                         // Fail the device rather than releasing work behind a broken gate.
                         if let Ok(device) = job.device.cast::<ID3D12Device5>() {
+                            // SAFETY: `device` is live; removing it is deliberate here, and only makes later
+                            // calls on it fail.
                             unsafe { device.RemoveDevice() };
                         }
                         break;
@@ -1114,6 +1146,9 @@ fn report_stall(address: u64, comparison: Comparison, target: u64, value: u64) {
 
 pub(super) type Splits = Vec<(usize, Arc<Segment>)>;
 
+/// # Safety
+///
+/// `host` must hold live, closed native command lists of this queue's type.
 pub(super) unsafe fn submit(
     queue: &Queue,
     host: &[*mut c_void],
@@ -1122,6 +1157,8 @@ pub(super) unsafe fn submit(
 ) -> Result<()> {
     let run = |lists: &[*mut c_void]| {
         if !lists.is_empty() {
+            // SAFETY: `lists` holds live, closed native lists of this queue's type (`# Safety`), and the
+            // queue is live.
             unsafe {
                 (queue.native.vtable().ExecuteCommandLists)(
                     queue.native.as_raw(),
@@ -1136,6 +1173,7 @@ pub(super) unsafe fn submit(
         return Ok(());
     }
     let mut device: Option<ID3D12Device> = None;
+    // SAFETY: the queue is live, and `device` a local `Option` the call fills.
     unsafe {
         queue.native.GetDevice(&mut device)?;
     }
@@ -1158,6 +1196,7 @@ pub(super) unsafe fn submit(
         WAITS_SUBMITTED.fetch_add(1, Ordering::Relaxed);
         // `signal_val` retires the prefix before the CPU reads the guest word.
         // `release_val` holds the suffix on the GPU without blocking the submission thread.
+        // SAFETY: the queue and the worker's fence are live, and the call takes a value.
         unsafe {
             queue.native.Signal(&worker.fence, signal_val)?;
         }
@@ -1172,6 +1211,7 @@ pub(super) unsafe fn submit(
             waits: pending.take_one(),
         };
         worker.sender.send(job).map_err(|_| E_FAIL)?;
+        // SAFETY: the queue and the worker's fence are live, and the wait takes a value.
         unsafe {
             queue.native.Wait(&worker.fence, release_val)?;
             super::queue_trace::waited(

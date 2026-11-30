@@ -6,6 +6,9 @@ use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Interface;
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn pipeline(list: &List, object: *mut c_void) {
     let mut state = recording(list);
     if !state.prepare_state() {
@@ -30,6 +33,9 @@ pub(super) unsafe extern "system" fn pipeline(list: &List, object: *mut c_void) 
 
 const _: () = assert!(size_of::<D3D12_DISPATCH_RAYS_DESC>() == 104);
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn dispatch(list: &List, desc: *const D3D12_DISPATCH_RAYS_DESC) {
     let mut state = recording(list);
     if !state.can_record() {

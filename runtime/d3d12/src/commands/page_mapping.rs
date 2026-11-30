@@ -39,11 +39,18 @@ struct Mappings {
 }
 
 impl Mappings {
+    /// # Safety
+    ///
+    /// `batches` must be null or hold `count` batches, and each batch's `ranges` its `count` ranges, valid
+    /// for the call.
     unsafe fn read(count: u32, batches: *const Batch, source: u64, pages: u32) -> Result<Self> {
         if count == 0 || batches.is_null() || !source.is_multiple_of(PAGE) {
             return Err(E_INVALIDARG.into());
         }
+        // SAFETY: a NUL-terminated literal; the title imports xmem, so it is loaded, and the handle only goes
+        // to `GetProcAddress`.
         let module = unsafe { GetModuleHandleW(w!("xmem.dll"))? };
+        // SAFETY: xmem exports `TuxBoxCopyPageMappings` with the `Apply` signature.
         let apply: Apply = unsafe {
             std::mem::transmute(
                 GetProcAddress(module, s!("TuxBoxCopyPageMappings")).ok_or(E_NOTIMPL)?,
@@ -60,6 +67,8 @@ impl Mappings {
         let pool_end = source
             .checked_add(u64::from(pages) * PAGE)
             .ok_or(E_INVALIDARG)?;
+        // SAFETY: `batches` is non-null with a non-zero `count` (checked above) and holds `count` batches (`#
+        // Safety`).
         for batch in unsafe { slice::from_raw_parts(batches, count as usize) } {
             if batch.destination == 0
                 || !batch.destination.is_multiple_of(PAGE)
@@ -70,6 +79,7 @@ impl Mappings {
             let ranges = if batch.count == 0 {
                 &[]
             } else {
+                // SAFETY: the batch's `ranges` holds its non-zero `count` ranges (`# Safety`).
                 unsafe { slice::from_raw_parts(batch.ranges, batch.count as usize) }
             };
             let mut end = batch.destination;
@@ -167,7 +177,10 @@ impl Mappings {
         // imports the new pages.
         let mut retired = Vec::new();
         if !overlapping.is_empty() {
+            // SAFETY: a NUL-terminated literal; the title imports xmem, so it is loaded, and the handle only
+            // goes to `GetProcAddress`.
             let module = unsafe { GetModuleHandleW(w!("xmem.dll"))? };
+            // SAFETY: xmem exports `TuxBoxValidatePinnedPageMappings` with the `ValidatePinned` signature.
             let validate: ValidatePinned = unsafe {
                 std::mem::transmute(
                     GetProcAddress(module, s!("TuxBoxValidatePinnedPageMappings"))
@@ -175,6 +188,8 @@ impl Mappings {
                 )
             };
             for (key, import) in &overlapping {
+                // SAFETY: `batches` is a local array whose ranges point into `self.batches`, valid until this
+                // returns, as xmem's `# Safety` asks.
                 let verdict = unsafe {
                     validate(
                         batches.len() as u32,
@@ -195,6 +210,8 @@ impl Mappings {
                 }
             }
         }
+        // SAFETY: `batches` is a local array whose ranges point into `self.batches`, valid until this
+        // returns, as xmem's `# Safety` asks.
         unsafe {
             (self.apply)(
                 batches.len() as u32,
@@ -281,6 +298,7 @@ impl Registry {
             let Some(item) = pending else {
                 return ready(&mut state);
             };
+            // SAFETY: the pending fence is live; the call only reads its value.
             if unsafe { item.fence.GetCompletedValue() } == 2 {
                 HRESULT(item.result.load(Ordering::Acquire)).ok()?;
                 state
@@ -289,10 +307,12 @@ impl Registry {
                 continue;
             }
             drop(state);
+            // SAFETY: the pending fence is live; with a null event the call blocks until the fence reaches 2.
             unsafe {
                 item.fence.SetEventOnCompletion(2, HANDLE::default())?;
             }
             HRESULT(item.result.load(Ordering::Acquire)).ok()?;
+            // SAFETY: the pending fence is live; the call only reads its value.
             if unsafe { item.fence.GetCompletedValue() } == u64::MAX {
                 return Err(E_FAIL.into());
             }
@@ -362,6 +382,9 @@ impl Registry {
     }
 }
 
+/// # Safety
+///
+/// None beyond being called by xmem: it takes only an address range.
 pub(crate) unsafe extern "system" fn retire_from_xmem(address: u64, bytes: u64) {
     GPU_APERTURE.retire_range(address, bytes);
 }
@@ -382,6 +405,7 @@ impl Worker {
                     let fence = &job.pending.fence;
                     let result = ready.wait("page_mapping", fence, 1)
                         .and_then(|()| {
+                            // SAFETY: `fence` is live; the call only reads its value.
                             if unsafe { fence.GetCompletedValue() } == u64::MAX {
                                 Err(E_FAIL.into())
                             } else {
@@ -396,6 +420,7 @@ impl Worker {
                             e.code()
                         ));
                     }
+                    // SAFETY: `fence` is live, and the call takes a value.
                     let _ = unsafe { fence.Signal(2) };
                 }
             })
@@ -404,6 +429,9 @@ impl Worker {
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn copy(
     queue: &Queue,
     count: u32,
@@ -422,6 +450,8 @@ pub(super) unsafe extern "system" fn copy(
         if flags != 0 {
             return Err(E_NOTIMPL.into());
         }
+        // SAFETY: `batches` holds `count` batches, each with its ranges (the proxy contract), as `read`
+        // requires.
         let mappings = unsafe { Mappings::read(count, batches, source, pages)? };
         if !*submitted {
             // A queue used exclusively for page mappings has no GPU work to
@@ -436,6 +466,7 @@ pub(super) unsafe extern "system" fn copy(
         }
         let device: ID3D12Device = {
             let mut object = None;
+            // SAFETY: the queue is live, and `object` a local `Option` the call fills.
             unsafe {
                 queue.native.GetDevice(&mut object)?;
             }
@@ -448,10 +479,13 @@ pub(super) unsafe extern "system" fn copy(
                 queue.state.page_worker.get_or_init(|| new)
             }
         };
+        // SAFETY: `device` is live, and the call takes values only.
         let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
+        // SAFETY: the queue and the new fence are live, and the call takes a value.
         unsafe {
             queue.native.Signal(&fence, 1)?;
         }
+        // SAFETY: `fence` is live; the call only reads its value.
         if unsafe { fence.GetCompletedValue() } == 1 {
             for span in mappings.spans.iter() {
                 if span.start < span.end {
@@ -482,9 +516,11 @@ pub(super) unsafe extern "system" fn copy(
             .is_err()
         {
             pending.result.store(E_FAIL.0, Ordering::Release);
+            // SAFETY: `fence` is live, and the call takes a value.
             let _ = unsafe { fence.Signal(2) };
             return Err(E_FAIL.into());
         }
+        // SAFETY: the queue and `fence` are live, and the wait takes a value.
         unsafe { queue.native.Wait(&fence, 2)? };
         crate::commands::queue_trace::waited(&queue.native, "wait for a page mapping", &fence, 2);
         Ok(())

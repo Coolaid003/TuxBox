@@ -220,6 +220,7 @@ fn regions_for(
     device: &ID3D12Device,
     resource: &ID3D12Resource,
 ) -> Result<(u64, Vec<Region>, Vec<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>)> {
+    // SAFETY: `resource` is live; `GetDesc` only reads it.
     let desc = unsafe { resource.GetDesc() };
     let footprint_desc = (!crate::device::allocation::supports_typed_uav(device, desc.Format))
         .then(|| crate::device::allocation::copy_footprint_desc(&desc))
@@ -324,6 +325,7 @@ fn texture_layout(
 ) -> Result<(u64, u64, Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>)> {
     let (total, regions, layouts) = regions_for(device, texture)?;
     let Some(plan) = plan(guest_offset, guest_bytes, total, &regions) else {
+        // SAFETY: `texture` is live; `GetDesc` only reads it.
         let desc = unsafe { texture.GetDesc() };
         let heads: Vec<String> = regions
             .iter()
@@ -431,8 +433,12 @@ fn record_copy(
                 // One buffer cannot be both ends of a desktop copy.
                 let staging = staging_buffer(device, bytes)?;
                 super::raytracing::retain(state, &[&staging])?;
+                // SAFETY: the staging buffer holds `bytes` and the list retains it, `from` contains the
+                // source range, and `native` is the open list.
                 unsafe { native.CopyBufferRegion(&staging, 0, &from, from_offset, bytes) };
                 staging_becomes_source(&native, &staging);
+                // SAFETY: `to` contains the destination range, the staging buffer holds `bytes`, and `native`
+                // is the open list.
                 unsafe { native.CopyBufferRegion(&to, to_offset, &staging, 0, bytes) };
             } else {
                 // SAFETY: both buffers belong to this open list and contain the range.
@@ -479,6 +485,9 @@ fn record_copy(
     Ok(())
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn copy_memory(
     list: &List,
     destination: u64,
@@ -505,7 +514,9 @@ pub(super) unsafe extern "system" fn copy_memory(
     let result = (|| -> Result<()> {
         super::memory_wait::trace_write("CopyMemoryToMemoryX", destination, bytes, 0);
         let owner = parent(&list.parent);
+        // SAFETY: `owner` is the list's live guest device (commands module docs).
         let from = unsafe { device::linear_resource(owner, source, bytes)? };
+        // SAFETY: `owner` is the list's live guest device (commands module docs).
         let to = unsafe { device::linear_resource(owner, destination, bytes)? };
         let kind = |resource: &LinearResource| match resource {
             LinearResource::Buffer { .. } => "memory",
@@ -513,6 +524,7 @@ pub(super) unsafe extern "system" fn copy_memory(
         };
         let (to_kind, from_kind) = (kind(&to), kind(&from));
         let mut native_device: Option<ID3D12Device> = None;
+        // SAFETY: the list's native list is live, and `native_device` a local `Option` the call fills.
         unsafe { state.native().GetDevice(&mut native_device)? };
         record_copy(&mut state, &native_device.ok_or(E_FAIL)?, to, from, bytes)?;
         state.record_write(destination, bytes);

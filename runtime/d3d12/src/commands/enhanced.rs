@@ -9,6 +9,8 @@ fn guest_pointer(
 
 fn borrow_resource(field: &mut mem::ManuallyDrop<Option<ID3D12Resource>>, native: &ID3D12Resource) {
     // Desktop D3D12 borrows the COM pointer for the duration of the call.
+    // SAFETY: `Option<ID3D12Resource>` is one nullable COM pointer, so the field holds exactly one pointer;
+    // being `ManuallyDrop`, the borrowed pointer is never released, and its guest proxy keeps it alive.
     unsafe {
         ptr::from_mut(field)
             .cast::<*mut c_void>()
@@ -18,6 +20,8 @@ fn borrow_resource(field: &mut mem::ManuallyDrop<Option<ID3D12Resource>>, native
 
 fn texture_group(api: &ID3D12GraphicsCommandList7, items: &[D3D12_TEXTURE_BARRIER]) {
     if !items.is_empty() {
+        // SAFETY: every barrier names a live native resource borrowed from its guest proxy, and `api` is
+        // open.
         unsafe {
             api.Barrier(&[D3D12_BARRIER_GROUP {
                 Type: D3D12_BARRIER_TYPE_TEXTURE,
@@ -30,6 +34,10 @@ fn texture_group(api: &ID3D12GraphicsCommandList7, items: &[D3D12_TEXTURE_BARRIE
     }
 }
 
+/// # Safety
+///
+/// Each group must point at `NumBarriers` readable barriers of its type, naming live guest resources of the
+/// list's device.
 unsafe fn record(
     list: &List,
     native: &ID3D12GraphicsCommandList7,
@@ -38,21 +46,29 @@ unsafe fn record(
     let owner = parent(&list.parent);
     for group in groups {
         let count = group.NumBarriers as usize;
+        // SAFETY: every group's union is one array pointer, so reading it as any variant reads that pointer.
         if count == 0 || unsafe { group.Anonymous.pGlobalBarriers.is_null() } {
             return Err(E_INVALIDARG);
         }
         match group.Type {
+            // SAFETY: a global barrier names no resource, and the group holds `count` barriers (`# Safety`).
             D3D12_BARRIER_TYPE_GLOBAL => unsafe { native.Barrier(slice::from_ref(group)) },
             D3D12_BARRIER_TYPE_BUFFER => {
                 let mut barriers = Vec::new();
                 barriers
                     .try_reserve_exact(count)
                     .map_err(|_| E_OUTOFMEMORY)?;
+                // SAFETY: a buffer group's union holds its non-null array of `count` barriers (checked above,
+                // `# Safety`).
                 for item in unsafe { slice::from_raw_parts(group.Anonymous.pBufferBarriers, count) }
                 {
                     let resource =
+                        // SAFETY: the barrier's resource is a live guest resource (the proxy contract), and
+                        // `owner` the list's device (commands module docs).
                         unsafe { device::resource_proxy(guest_pointer(&item.pResource)?, owner) }
                             .ok_or(E_INVALIDARG)?;
+                    // SAFETY: `item` is a valid barrier; the copy's resource is replaced by a borrowed
+                    // pointer below, and `ManuallyDrop` keeps either copy from releasing it.
                     let mut item = unsafe { ptr::read(item) };
                     if let Some((delta, len)) = resource.state.buffer_window() {
                         let size = if item.Size == u64::MAX && item.Offset == 0 {
@@ -67,6 +83,7 @@ unsafe fn record(
                             .checked_add(item.Offset)
                             .and_then(|offset| offset.checked_add(size))
                             .ok_or(E_INVALIDARG)?;
+                        // SAFETY: the native resource is live; `GetDesc` only reads it.
                         if host_end > unsafe { resource.native.GetDesc() }.Width {
                             return Err(E_INVALIDARG);
                         }
@@ -86,6 +103,8 @@ unsafe fn record(
                     borrow_resource(&mut item.pResource, &resource.native);
                     barriers.push(item);
                 }
+                // SAFETY: every barrier names a live native resource borrowed from its guest proxy, and
+                // `native` is open.
                 unsafe {
                     native.Barrier(&[D3D12_BARRIER_GROUP {
                         Anonymous: D3D12_BARRIER_GROUP_0 {
@@ -101,9 +120,13 @@ unsafe fn record(
                     .try_reserve_exact(count)
                     .map_err(|_| E_OUTOFMEMORY)?;
                 for item in
+                    // SAFETY: a texture group's union holds its non-null array of `count` barriers (checked
+                    // above, `# Safety`).
                     unsafe { slice::from_raw_parts(group.Anonymous.pTextureBarriers, count) }
                 {
                     let resource =
+                        // SAFETY: the barrier's resource is a live guest resource (the proxy contract), and
+                        // `owner` the list's device (commands module docs).
                         unsafe { device::resource_proxy(guest_pointer(&item.pResource)?, owner) }
                             .ok_or(E_INVALIDARG)?;
                     if let Some(pair) = resource.state.depth() {
@@ -116,6 +139,8 @@ unsafe fn record(
                             continue;
                         }
                     }
+                    // SAFETY: `item` is a valid barrier; the copy's resource is replaced by a borrowed
+                    // pointer below, and `ManuallyDrop` keeps either copy from releasing it.
                     let mut item = unsafe { ptr::read(item) };
                     borrow_resource(&mut item.pResource, &resource.native);
                     if resource.state.unbacked_uav() {
@@ -144,6 +169,9 @@ unsafe fn record(
     Ok(())
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn barrier(
     list: &List,
     count: u32,
@@ -162,7 +190,10 @@ pub(super) unsafe extern "system" fn barrier(
         state.error = E_NOTIMPL;
         return;
     };
+    // SAFETY: `groups` is non-null (checked above) and holds `count` groups (the proxy contract).
     let groups = unsafe { slice::from_raw_parts(groups, count as usize) };
+    // SAFETY: each group points at `NumBarriers` barriers of its type (the proxy contract), as `record`
+    // requires.
     if let Err(error) = unsafe { record(list, &native, groups) } {
         crate::diagnostics::recording_error(format_args!(
             "enhanced resource barrier group ({error:?})"

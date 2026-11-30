@@ -70,6 +70,8 @@ impl Order {
     pub(super) unsafe fn groups(&mut self, groups: &[D3D12_BARRIER_GROUP]) {
         for group in groups {
             let count = group.NumBarriers as usize;
+            // SAFETY: each group points at `NumBarriers` barriers of its type (`# Safety`), and the union is
+            // read by that type.
             unsafe {
                 match group.Type {
                     D3D12_BARRIER_TYPE_GLOBAL => {

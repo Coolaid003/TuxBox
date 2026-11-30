@@ -46,7 +46,9 @@ impl ResourceHeap {
     ) -> windows::core::Result<u64> {
         let parent = list.parent.as_ref().ok_or(E_INVALIDARG)?;
         // All command list proxies own a reference to their creating Device.
+        // SAFETY: `parent` is the list's controlling guest device (commands module docs).
         let map = unsafe { device::descriptor_paging::index_map(parent, arena)? };
+        // SAFETY: `map` is a live buffer; the call only reads its address.
         let address = unsafe { map.GetGPUVirtualAddress() };
         if address == 0 { return Err(E_INVALIDARG.into()); }
         let mut held = resources.lock().unwrap_or_else(|e| e.into_inner());
@@ -67,6 +69,7 @@ impl ResourceHeap {
         &self, arena: &device::descriptor_paging::Arena, resources: &device::MediaResources,
     ) -> windows::core::Result<u64> {
         let table = arena.stride_table()?;
+        // SAFETY: `table` is a live buffer; the call only reads its address.
         let address = unsafe { table.GetGPUVirtualAddress() };
         if address == 0 { return Err(E_INVALIDARG.into()); }
         let mut held = resources.lock().unwrap_or_else(|e| e.into_inner());
@@ -104,6 +107,9 @@ pub(super) fn include_range(sampled: &mut Vec<Range<usize>>, range: Range<usize>
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn bind_heaps(
     list: &List,
     count: u32,
@@ -120,6 +126,8 @@ pub(super) unsafe extern "system" fn bind_heaps(
     let guest = if count == 0 {
         &[]
     } else {
+        // SAFETY: `heaps` is non-null with a non-zero `count` (checked above) and holds `count` pointers (the
+        // proxy contract).
         unsafe { slice::from_raw_parts(heaps, count as usize) }
     };
     let mut native = [ptr::null_mut(); 2];
@@ -128,6 +136,8 @@ pub(super) unsafe extern "system" fn bind_heaps(
     let mut resource_heap = None;
     let mut descriptor_arena = None;
     for (index, &object) in guest.iter().enumerate() {
+        // SAFETY: `object` is null or a live guest heap (the proxy contract), and `parent(&list.parent)` is
+        // the list's device (commands module docs).
         let Some(heap) = (unsafe { device::descriptor_heap(object, parent(&list.parent)) }) else {
             state.error = E_INVALIDARG;
             return;
@@ -141,9 +151,13 @@ pub(super) unsafe extern "system" fn bind_heaps(
             descriptor_arena = heap.state.arena.clone();
             resource_heap = Some(ResourceHeap {
                 // descriptor_heap validated this guest pageable and its device.
+                // SAFETY: `descriptor_heap` found `object` a live guest heap of this device, which the title
+                // keeps alive through the call.
                 guest: unsafe { ID3D12Pageable::from_raw_borrowed(&object) }.expect("validated non-null pageable").clone(),
                 cpu: views.range.clone(),
+                // SAFETY: the heap's native object is live; the call only reads its start.
                 gpu: unsafe { heap.native.GetGPUDescriptorHandleForHeapStart() }.ptr,
+                // SAFETY: the heap's native object is live; `GetDesc` only reads it.
                 stride: views.range.len() / unsafe { heap.native.GetDesc() }.NumDescriptors.max(1) as usize,
             });
         }
@@ -155,11 +169,16 @@ pub(super) unsafe extern "system" fn bind_heaps(
     state.descriptor_arena = descriptor_arena;
     state.bindings.heaps(&retained[..count as usize]);
     let cmd = state.native();
+    // SAFETY: `native` holds the `count` native heaps found above, kept alive by `retained`, and the list's
+    // native list is open.
     unsafe {
         (cmd.vtable().SetDescriptorHeaps)(cmd.as_raw(), count, native.as_ptr())
     };
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn table<const COMPUTE: bool>(
     list: &List,
     index: u32,
@@ -179,8 +198,10 @@ pub(super) unsafe extern "system" fn table<const COMPUTE: bool>(
     state.bindings.table::<COMPUTE>(index, base, logical);
     if let Some(base) = base {
         if COMPUTE {
+            // SAFETY: the list's native list is open, and the call takes values only.
             unsafe { state.native().SetComputeRootDescriptorTable(index, base) };
         } else {
+            // SAFETY: the list's native list is open, and the call takes values only.
             unsafe { state.native().SetGraphicsRootDescriptorTable(index, base) };
         }
     }

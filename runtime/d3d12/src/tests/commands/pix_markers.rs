@@ -83,7 +83,7 @@ fn the_decoder_reads_wide_names() {
     let size = words.len() as u64;
     // No "string is ANSI" bit, so the name is UTF-16.
     words[0] = size | (u64::from(EVENT_BEGIN) << 7);
-    let event = decode_event(words.as_ptr().cast(), (words.len() * 8) as u32).expect("wide event");
+    let event = unsafe { decode_event(words.as_ptr().cast(), (words.len() * 8) as u32) }.expect("wide event");
     assert_eq!(event.kind, EVENT_BEGIN);
     assert_eq!(event.text.as_deref(), Some("Wide pass"));
 }

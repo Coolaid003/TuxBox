@@ -1,10 +1,15 @@
 //! Texture and resource copies.
 use super::*;
 
+/// # Safety
+///
+/// `location` must be null or point to a copy location for the call, and `device` be the live guest device
+/// whose resources it may name.
 pub(super) unsafe fn copy_location<'a>(
     location: *const CopyLocation,
     device: *mut c_void,
 ) -> Option<(CopyLocation, Option<&'a Arc<Texture>>)> {
+    // SAFETY: `location` is null or a copy location for this call (`# Safety`).
     let location = unsafe { location.as_ref() }?;
     if !matches!(
         location.kind,
@@ -12,10 +17,13 @@ pub(super) unsafe fn copy_location<'a>(
     ) {
         return None;
     }
+    // SAFETY: the location's resource is null or a live guest resource (the proxy contract), and `device` the
+    // list's device (`# Safety`).
     let resource = unsafe { device::resource_proxy(location.resource, device) }?;
     let mut host = CopyLocation { resource: resource.native.as_raw(), ..*location };
     if let Some((base, length)) = resource.state.buffer_window() {
         if host.kind != D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT { return None; }
+        // SAFETY: `host.kind` is a placed footprint (checked above), so the union holds that variant.
         let placed = unsafe { &mut host.data.PlacedFootprint };
         let f = &placed.Footprint;
         let desc = D3D12_RESOURCE_DESC {
@@ -26,6 +34,8 @@ pub(super) unsafe fn copy_location<'a>(
         };
         let mut owner: Option<ID3D12Device> = None;
         let (mut rows, mut row_bytes) = (0, 0);
+        // SAFETY: `resource.native` is live, `owner` a local `Option` it fills, and the footprint outputs are
+        // locals.
         unsafe {
             resource.native.GetDevice(&mut owner).ok()?;
             owner?.GetCopyableFootprints(&desc, 0, 1, 0, None, Some(&mut rows), Some(&mut row_bytes), None);
@@ -39,6 +49,9 @@ pub(super) unsafe fn copy_location<'a>(
     Some((host, resource.state.placed()))
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn copy_texture(
     list: &List,
     dst: *const CopyLocation,
@@ -60,6 +73,8 @@ pub(super) unsafe extern "system" fn copy_texture(
     }
     let device = parent(&list.parent);
     let (Some((dst, destination)), Some((src, source))) =
+        // SAFETY: `dst` and `src` are null or copy locations (the proxy contract), and `device` is the list's
+        // live guest device (commands module docs).
         (unsafe { copy_location(dst, device) }, unsafe {
             copy_location(src, device)
         })
@@ -76,6 +91,8 @@ pub(super) unsafe extern "system" fn copy_texture(
     }
     crate::diagnostics::display::copy(dst.resource);
     let native = state.native();
+    // SAFETY: both locations name live native resources, held by their guest proxies through this call, and
+    // `native` is the list's open native list.
     unsafe {
         (native.vtable().CopyTextureRegion)(
             native.as_raw(),
@@ -91,6 +108,9 @@ pub(super) unsafe extern "system" fn copy_texture(
 
 // Frosty's pool allocator and its buffer and texture copy routines all use
 // slot 84 with destination, source and zero options.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn copy_resource(
     list: &List,
     dst: *mut c_void,
@@ -118,6 +138,7 @@ pub(super) unsafe extern "system" fn copy_resource(
         return;
     };
     crate::diagnostics::display::copy(dst.native.as_raw());
+    // SAFETY: both are live native resources; `GetDesc` only reads them.
     let (d, s) = unsafe { (dst.native.GetDesc(), src.native.GetDesc()) };
     if dst.state.buffer_window().is_some() || src.state.buffer_window().is_some() {
         let (to, size) = dst.state.buffer_window().unwrap_or((0, d.Width));
@@ -132,6 +153,8 @@ pub(super) unsafe extern "system" fn copy_resource(
         } else {
             state.record_unknown_write();
         }
+        // SAFETY: both buffers are live native resources held by their guest proxies, and the list's native
+        // list is open.
         unsafe { state.native().CopyBufferRegion(&dst.native, to, &src.native, from, size) };
         return;
     }

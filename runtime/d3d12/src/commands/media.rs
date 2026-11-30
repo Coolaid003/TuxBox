@@ -80,6 +80,9 @@ fn copy_state(state: D3D12_RESOURCE_STATES) -> std::result::Result<D3D12_RESOURC
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn barriers(list: &List, count: u32, input: *const D3D12_RESOURCE_BARRIER) {
     let mut state = recording(list);
     if !state.prepare_state() || count == 0 {
@@ -95,6 +98,8 @@ unsafe extern "system" fn barriers(list: &List, count: u32, input: *const D3D12_
         state.error = E_INVALIDARG;
         return;
     };
+    // SAFETY: `input` is non-null and `count` non-zero (checked above), and it holds `count` barriers (the
+    // proxy contract).
     let guest = unsafe { slice::from_raw_parts(input, count as usize) };
     let result = translate_batch(
         guest,
@@ -108,6 +113,8 @@ unsafe extern "system" fn barriers(list: &List, count: u32, input: *const D3D12_
             // SAFETY: The active union variant was checked above.
             let mut t = unsafe { ptr::from_ref(b).cast::<TransitionBarrier>().read() };
             let resource =
+                // SAFETY: the barrier's resource is null or a live guest resource (the proxy contract), and
+                // the device is the list's device (commands module docs).
                 unsafe { native(t.resource, parent(&list.parent)) }.map_err(|e| e.code())?;
             media.retain(&[&resource]).map_err(|e| e.code())?;
             t.before = copy_state(t.before)?;
@@ -135,6 +142,9 @@ unsafe extern "system" fn barriers(list: &List, count: u32, input: *const D3D12_
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn copy(
     list: &List,
     dst: *const CopyLocation,
@@ -148,6 +158,7 @@ unsafe extern "system" fn copy(
     if !state.can_record() {
         return;
     }
+    // SAFETY: `dst` and `src` are null or copy locations for this call (the proxy contract).
     let (Some(dst), Some(src)) = (unsafe { dst.as_ref() }, unsafe { src.as_ref() }) else {
         state.error = E_POINTER;
         return;
@@ -157,11 +168,15 @@ unsafe extern "system" fn copy(
         state.error = E_INVALIDARG;
         return;
     };
+    // SAFETY: both locations name live guest resources (the proxy contract), as `record_copy` requires.
     if let Err(error) = unsafe { record_copy(list, &cmd, media, dst, [x, y, z], src, region.as_ref()) } {
         state.error = error.code();
     }
 }
 
+/// # Safety
+///
+/// `dst` and `src` must name live guest resources of the list's device.
 unsafe fn record_copy(
     list: &List,
     cmd: &ID3D12GraphicsCommandList,
@@ -176,14 +191,20 @@ unsafe fn record_copy(
     {
         return Err(E_NOTIMPL.into());
     }
+    // SAFETY: both locations are subresource-index copies (checked above), so the unions hold that variant.
     if unsafe { dst.data.SubresourceIndex } != 0 || unsafe { src.data.SubresourceIndex } != 0 {
         return Err(E_INVALIDARG.into());
     }
     let owner = parent(&list.parent);
+    // SAFETY: the destination is a live guest resource (the proxy contract), and `owner` the list's device
+    // (commands module docs).
     let destination = unsafe { native(dst.resource, owner) }?;
+    // SAFETY: `destination` is live; `GetDesc` only reads it.
     let dd = unsafe { destination.GetDesc() };
     let mut from = *src;
     let (source, width, height) =
+        // SAFETY: the source is a live guest resource (the proxy contract), and `owner` the list's device
+        // (commands module docs).
         if let Some((address, desc)) = unsafe { alias(src.resource, owner) } {
             let plane = media.pending.take().ok_or(E_INVALIDARG)?;
             if address != plane.address
@@ -193,15 +214,20 @@ unsafe fn record_copy(
             {
                 return Err(E_INVALIDARG.into());
             }
+            // SAFETY: the plane's source is live; `GetDesc` only reads it.
             let sd = unsafe { plane.source.GetDesc() };
             from.data.SubresourceIndex = 1;
             (plane.source.clone(), sd.Width / 2, sd.Height / 2)
         } else {
+            // SAFETY: the source is a live guest resource (the proxy contract), and `owner` the list's device
+            // (commands module docs).
             let source = unsafe { native(src.resource, owner) }?;
+            // SAFETY: `source` is live; `GetDesc` only reads it.
             let sd = unsafe { source.GetDesc() };
             if sd.Format != DXGI_FORMAT_NV12 || dd.Format != DXGI_FORMAT_R8_UNORM {
                 return Err(E_NOTIMPL.into());
             }
+            // SAFETY: `owner` is the list's device (commands module docs).
             media.pending = Some(unsafe { observe(owner, source.clone()) }?);
             (source, sd.Width, sd.Height)
         };
@@ -236,6 +262,7 @@ unsafe fn record_copy(
         resource: destination.as_raw(),
         ..*dst
     };
+    // SAFETY: both locations name live native resources, and `cmd` is the list's open native list.
     unsafe {
         (cmd.vtable().CopyTextureRegion)(
             cmd.as_raw(),

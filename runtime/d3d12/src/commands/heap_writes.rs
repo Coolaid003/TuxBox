@@ -77,6 +77,7 @@ impl HeapWrites {
         resources: &crate::device::MediaResources,
     ) -> Result<u64> {
         let mut device = None::<ID3D12Device>;
+        // SAFETY: `list` is a live native list, and `device` a local `Option` the call fills.
         unsafe { list.GetDevice(&mut device)? };
         let device = device.ok_or(E_POINTER)?;
         let writes = match slot {
@@ -88,6 +89,8 @@ impl HeapWrites {
             // copy promotes it, and the barrier hands it to the programs.
             let zero = zeros(&device)?;
             let bytes = tuxbox_dxbc::heap_writes::BYTES;
+            // SAFETY: `list` is open, and the bitmap and the zero buffer are live buffers of at least
+            // `bytes`.
             unsafe {
                 list.CopyBufferRegion(&writes.bitmap, 0, &zero, 0, bytes);
                 list.ResourceBarrier(&[transition(&writes.bitmap)]);
@@ -106,6 +109,7 @@ impl HeapWrites {
             writes.heaps.try_reserve(1).map_err(|_| windows::Win32::Foundation::E_OUTOFMEMORY)?;
             writes.heaps.push(used);
         }
+        // SAFETY: `writes.bitmap` is a live buffer; the call only reads its address.
         Ok(unsafe { writes.bitmap.GetGPUVirtualAddress() })
     }
 
