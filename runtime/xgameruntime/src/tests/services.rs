@@ -86,7 +86,8 @@ fn closed_captions_are_28_bytes_and_follow_set_enabled() {
     assert_eq!(properties.background_color, 0x0000_00FF);
     assert_eq!(properties.font_color, 0xFFFF_FFFF);
     assert_eq!(properties.window_color, 0x0000_00FF);
-    // Only the 28-byte struct is written.
+    // Only the 28-byte struct is written, and the 3 bytes after Enabled are zero.
+    assert_eq!(&buf[25..size_of::<ClosedCaptionProperties>()], &[0u8; 3]);
     assert_eq!(&buf[size_of::<ClosedCaptionProperties>()..], &[0xAAu8; 4]);
 
     assert_eq!(captions_set_enabled(&super::super::SYSTEM_OBJECT, true), OK);

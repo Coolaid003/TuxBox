@@ -423,6 +423,7 @@ struct PackageInstallationProgress {
     launch_bytes: u64,
     launchable: bool,
     completed: bool,
+    reserved: [u8; 6], // the padding after `completed`, named so a by-value write zeroes it
 }
 const _: () = assert!(
     size_of::<PackageInstallationProgress>() == 32
@@ -442,16 +443,16 @@ pub(super) unsafe extern "system" fn package_progress(_: &Object, _monitor: *con
     if out.is_null() {
         return;
     }
-    // SAFETY: `out` was checked non-null and holds a `PackageInstallationProgress` (the slot contract); it is
-    // zeroed, then written unaligned.
+    // SAFETY: `out` was checked non-null and holds a `PackageInstallationProgress` (the slot contract), written
+    // unaligned.
     unsafe {
-        out.write_bytes(0, size_of::<PackageInstallationProgress>());
         out.cast::<PackageInstallationProgress>().write_unaligned(PackageInstallationProgress {
             total_bytes: 1,
             installed_bytes: 1,
             launch_bytes: 1,
             launchable: true,
             completed: true,
+            reserved: [0; 6],
         });
     }
 }
@@ -1108,6 +1109,7 @@ struct ClosedCaptionProperties {
     font_style: u32,
     font_scale: f32,
     enabled: bool,
+    reserved: [u8; 3], // the padding after `enabled`, named so a by-value write zeroes it
 }
 const _: () = assert!(
     size_of::<ClosedCaptionProperties>() == 28
@@ -1153,6 +1155,7 @@ pub(super) unsafe extern "system" fn captions_get_properties(_: &Object, out: *m
             font_style: 0,          // XClosedCaptionFontStyle::Default
             font_scale: 1.0,
             enabled: CAPTIONS_ENABLED.load(Ordering::Relaxed),
+            reserved: [0; 3],
         });
     }
     OK
