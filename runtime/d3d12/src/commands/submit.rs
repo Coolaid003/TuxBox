@@ -100,6 +100,13 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
         queue.state.submission.lock().unwrap_or_else(|e| e.into_inner())
     });
     *submitted = true;
+    if let Some(retire) = queue.state.retire_fence.get() {
+        let mut scenes = retire.scenes.lock().unwrap_or_else(|e| e.into_inner());
+        if !scenes.is_empty() {
+            let done = unsafe { retire.fence.GetCompletedValue() };
+            while scenes.front().is_some_and(|(value, _)| *value <= done) { scenes.pop_front(); }
+        }
+    }
     let dropped = queue.state.placement.error.load(Ordering::Acquire) < 0;
     if count == 0 || (dropped && lists.is_null()) {
         return;
@@ -123,6 +130,7 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
     // A guest Reset can replace the tail of a split recording. Hold every
     // such tail through ExecuteCommandLists just as each wait owns its prefix.
     let mut tails = Vec::new();
+    let scene_prefixes = std::cell::RefCell::new(Vec::new());
     let mut list_index = 0;
     let trace_samples = std::cell::RefCell::new(Vec::new());
     // Shader-visible ranges the batch reads without being able to write them.
@@ -187,13 +195,18 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                 let _ = write!(batch.borrow_mut(), " {:#x}", ptr::from_ref(list).addr());
             }
             splits.try_reserve(state.segments.len()).map_err(|_| E_OUTOFMEMORY)?;
-            for segment in &state.segments {
+            let mut prefixes = scene_prefixes.borrow_mut();
+            let base = list_index + 2 * prefixes.len();
+            for (wait_index, segment) in state.segments.iter().enumerate() {
                 if segment.can_elide(device_key, batch_writes) {
                     memory_wait::note_elided();
                 } else {
-                    splits.push((list_index, segment.clone()));
+                    let before = state.scene_splits.partition_point(|(waits, _)| *waits <= wait_index);
+                    splits.push((base + 2 * before, segment.clone()));
                 }
             }
+            prefixes.try_reserve(state.scene_splits.len()).map_err(|_| E_OUTOFMEMORY)?;
+            prefixes.extend(state.scene_splits.iter().map(|(_, prefix)| (list_index, prefix.clone())));
             batch_writes.extend_from(&state.written_ranges);
             list_index += 1;
             if !state.scene_commands.is_empty() {
@@ -252,21 +265,43 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                             let owner = queue.parent.as_ref().ok_or(E_INVALIDARG)?;
                             Some(device::blas::begin_submission(owner))
                         };
+                        let mut dispatches = scene_dispatch::Batch::default();
                         for list in scene_lists {
                             let state = recording(list);
                             for command in &state.scene_commands {
-                                command.prepare(list)?;
+                                command.prepare(list, &state, &mut dispatches)?;
                             }
                         }
-                        let retire = if !pending.is_empty() {
-                            Some(queue.state.retire_fence(&queue.native)?)
+                        let prefixes = scene_prefixes.borrow();
+                        if prefixes.len() != dispatches.lists.len() { return Err(E_INVALIDARG.into()); }
+                        let mut expanded = Vec::new();
+                        let host = if prefixes.is_empty() { host } else {
+                            expanded.try_reserve(host.len() + 2 * prefixes.len()).map_err(|_| E_OUTOFMEMORY)?;
+                            let mut sections = prefixes.iter().zip(&dispatches.lists).peekable();
+                            for (index, tail) in host.iter().enumerate() {
+                                while let Some(((_, prefix), dispatch)) = sections.next_if(|((owner, _), _)| *owner == index) {
+                                    expanded.extend([prefix.as_raw(), dispatch.as_raw()]);
+                                }
+                                expanded.push(*tail);
+                            }
+                            &expanded
+                        };
+                        let retire = if !pending.is_empty() || !dispatches.lists.is_empty() {
+                            let rf = queue.state.retire_fence(&queue.native)?;
+                            let value = rf.next.fetch_add(1, Ordering::Relaxed) + 1;
+                            if !dispatches.lists.is_empty() {
+                                // Install the keepalive before the first native submission:
+                                // even a partially failed batch can have work in flight.
+                                let mut live = rf.scenes.lock().unwrap_or_else(|e| e.into_inner());
+                                live.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
+                                live.push_back((value, dispatches));
+                            }
+                            Some((rf, value))
                         } else {
                             None
                         };
                         time(kind, Stage::Host, || memory_wait::submit(queue, host, splits, pending_waits))?;
-                        if let Some(rf) = retire {
-                            let val = rf.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-                            let val = if val == u64::MAX { 1 } else { val };
+                        if let Some((rf, val)) = retire {
                             if let Err(error) = queue.native.Signal(&rf.fence, val) {
                                 // Native work already reached the queue; retain pins rather than
                                 // exposing live GPU reads to immediate reuse.

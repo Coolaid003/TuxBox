@@ -48,7 +48,7 @@ impl SceneLocation {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct SceneCheck {
     locations: Vec<(SceneLocation, crate::device::blas::SceneView)>,
     /// One native scene per private scene register, in register order.
@@ -57,6 +57,21 @@ pub(super) struct SceneCheck {
 }
 
 impl SceneCheck {
+    pub(super) fn for_dispatch(&self, list: &super::List) -> Result<Self> {
+        let owner = list.parent.as_ref().ok_or(E_INVALIDARG)?;
+        let mut inputs = self.clone();
+        for ((location, recorded), scene) in self.locations.iter().zip(&mut inputs.scenes) {
+            if unsafe { location.resolve(owner)? } != *recorded {
+                return Err(E_INVALIDARG.into());
+            }
+            *scene = unsafe { recorded.submitted_backing(owner)? };
+        }
+        if self.geometry.is_some() {
+            inputs.geometry = Some(unsafe { crate::device::blas::inline_geometry(owner, inputs.scenes[0].1)? });
+        }
+        Ok(inputs)
+    }
+
     pub(super) fn recheck_on_submit(&self) -> bool {
         !self.locations.is_empty() || self.geometry.is_some()
     }
@@ -114,6 +129,7 @@ pub(super) struct DescriptorTable {
     logical: D3D12_GPU_DESCRIPTOR_HANDLE,
 }
 
+#[derive(Clone)]
 pub(super) enum Argument {
     Table(DescriptorTable),
     Buffer(BufferView),
@@ -212,8 +228,13 @@ impl Bindings {
     unsafe fn apply_compute_args(
         &self, host: &ID3D12GraphicsCommandList, overrides: &[Option<D3D12_GPU_DESCRIPTOR_HANDLE>],
     ) {
+        unsafe { Self::apply_arguments(&self.compute_args, host, overrides) }
+    }
+
+    pub(super) unsafe fn apply_arguments(arguments: &BTreeMap<u32, Argument>, host: &ID3D12GraphicsCommandList,
+        overrides: &[Option<D3D12_GPU_DESCRIPTOR_HANDLE>]) {
         unsafe {
-            for (&slot, arg) in &self.compute_args {
+            for (&slot, arg) in arguments {
                 match arg {
                     Argument::Table(table) => {
                         if let Some(base) = overrides.get(slot as usize).copied().flatten().or(table.native) {
@@ -325,7 +346,7 @@ impl Bindings {
         heap_reads: &mut Vec<std::ops::Range<usize>>,
         heap_writes: &mut Option<super::heap_writes::HeapWrites>,
         resources: &crate::device::MediaResources,
-        scene: Option<(&SceneRoot, &[u64], Option<[u64; 2]>)>, dispatch: impl FnOnce(),
+        scene: Option<(&SceneRoot, &[u64], Option<[u64; 2]>)>, deferred: Option<&mut Option<super::scene_dispatch::Bindings>>, dispatch: impl FnOnce(),
     ) -> Result<()> {
         let layout = if COMPUTE { &self.layout } else { &self.graphics_layout };
         if !layout.as_ref().is_some_and(|l| l.matches(&table.original)) {
@@ -380,6 +401,18 @@ impl Bindings {
             Some(slot) => Some((slot, heap.stride_table(arena.ok_or(E_INVALIDARG)?, resources)?)),
             None => None,
         };
+        if let (Some(out), Some((root, ..))) = (deferred, scene) {
+            let Some(Pipeline::Regular(pso, ..)) = &self.pipeline else { return Err(E_INVALIDARG.into()) };
+            *out = Some(super::scene_dispatch::Bindings {
+                root: root.native.clone(), first_scene: root.appended,
+                bvh: root.bvh.as_ref().map(|bvh| (root.bvh_slot(), bvh.resources().map(Clone::clone))),
+                pipeline: pso.clone(), heaps: self.heaps.clone(),
+                trace_name: self.trace_name.clone(), null_usage: self.null_usage.clone(),
+                arguments: self.compute_args.clone(), tables: bases.to_vec(),
+                bitmap, strides, index_map,
+            });
+            return Ok(());
+        }
         unsafe {
             if COMPUTE {
                 // A ray-query program's scene root is the reflected root with

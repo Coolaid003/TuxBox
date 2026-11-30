@@ -41,6 +41,7 @@ pub(super) enum SceneCommand {
         capacity: Option<u64>,
     },
     Check(super::compute_bindings::SceneCheck),
+    Dispatch(std::sync::Arc<super::scene_dispatch::Dispatch>),
     /// A structure in title memory that a build or copy in this list writes
     /// over, withdrawn when the list is submitted.
     Release {
@@ -50,7 +51,7 @@ pub(super) enum SceneCommand {
 }
 
 impl SceneCommand {
-    pub(super) fn prepare(&self, list: &List) -> Result<()> {
+    pub(super) fn prepare(&self, list: &List, state: &Recording, batch: &mut super::scene_dispatch::Batch) -> Result<()> {
         let owner = list.parent.as_ref().ok_or(E_INVALIDARG)?;
         unsafe {
             match self {
@@ -131,6 +132,9 @@ impl SceneCommand {
                     blas::publish_destination(owner, *guest, *native, storage.as_ref(), bytes);
                 }
                 Self::Release { guest, native } => blas::publish_release(owner, *guest, *native),
+                Self::Dispatch(dispatch) => {
+                    batch.record(list, state, dispatch)?;
+                }
                 Self::Check(check) => check.validate(list).inspect_err(|_| {
                     static FIRST: std::sync::Once = std::sync::Once::new();
                     crate::diagnostics::log_once(&FIRST, || {
