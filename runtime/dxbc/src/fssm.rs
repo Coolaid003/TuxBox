@@ -212,7 +212,7 @@ pub fn decode(fssm: &[u8]) -> Result<Program, String> {
     }
     let isa_bytes = executable_extent(code)?;
 
-    let isa_offset = 16 + code_offset as usize;
+    let isa_offset = 16 + usize::try_from(code_offset).map_err(|_| "FSSM code offset overflow")?;
     let mut preamble = [0; 4];
     for (index, word) in preamble.iter_mut().enumerate() {
         *word = u32::from_le_bytes(field(fssm, isa_offset - 16 + index * 4)?);

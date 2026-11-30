@@ -107,7 +107,7 @@ fn read_bindings(
     let psv = part(b"PSV0")?;
     if stage == 5 {
         compute_threads(psv)?;
-    } else if psv.get(28) != Some(&(stage as u8)) {
+    } else if psv.get(28).map(|&b| u32::from(b)) != Some(stage) {
         return None;
     }
     let psv_table = psv.get(4 + word(psv, 0)? as usize..)?;
@@ -769,7 +769,7 @@ pub fn scalar_heap_operand(isa: &[u8], count: u32) -> Option<(u32, u32)> {
         {
             return None;
         }
-        for r in 0..count as u8 {
+        for r in 0..u8::try_from(count).expect("1 to 4 (checked above)") {
             if rdna2::clobbers_scalar(op, 9 + r) {
                 first_write[r as usize] = first_write[r as usize].min(i);
             }
@@ -819,7 +819,7 @@ pub fn scalar_heap_operand(isa: &[u8], count: u32) -> Option<(u32, u32)> {
             }
             match and.src.as_slice() {
                 [Opnd::Sgpr(entry), Opnd::Literal(mask)] => (*entry, *mask),
-                [Opnd::Sgpr(entry), Opnd::ConstInt(mask)] => (*entry, *mask as u32),
+                [Opnd::Sgpr(entry), Opnd::ConstInt(mask)] => (*entry, rdna2::low_word(*mask)),
                 _ => return None,
             }
         } else {

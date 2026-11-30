@@ -203,7 +203,7 @@ const LANES: usize = 64;
 fn image_width(op: &rdna2::Insn) -> u8 {
     let word = op.raw[0];
     let four = ["gather4", "msaa", "bvh"].iter().any(|name| op.mnemonic.contains(name));
-    let channels = if four { 4 } else { ((word >> 8 & 15).count_ones() as u8).max(1) };
+    let channels = if four { 4 } else { u8::try_from((word >> 8 & 15).count_ones()).expect("at most 4 channels").max(1) };
     // TFE and LWE.
     channels + u8::from(word >> 16 & 3 != 0)
 }
@@ -332,7 +332,8 @@ fn slots_of(origins: &[Origin], origin: u16) -> BTreeSet<TableSlot> {
     slots
 }
 
-const REGISTERS: usize = 128;
+const REGISTER_COUNT: u8 = 128;
+const REGISTERS: usize = REGISTER_COUNT as usize;
 /// The SGPR number that means "no register" in a scalar load's address.
 const NO_REGISTER: u32 = 125;
 
@@ -379,7 +380,7 @@ fn stage_table_image_writes(isa: &[u8], tables: &[(u8, u32)], vertex: bool) -> O
             Vec::new()
         } else {
             let mask = lane_mask(op).filter(|_| lanes == Some(32));
-            (0..REGISTERS as u8)
+            (0..REGISTER_COUNT)
                 .filter(|&register| rdna2::clobbers_scalar(op, register) && mask.is_none_or(|mask| mask == register))
                 .collect::<Vec<_>>()
         });
@@ -388,7 +389,7 @@ fn stage_table_image_writes(isa: &[u8], tables: &[(u8, u32)], vertex: bool) -> O
     let mut merges = BTreeMap::new();
     let spills = spill_registers(&ops);
     let mut entry: Vec<Option<State>> = vec![None; ops.len()];
-    let mut start: State = (0..REGISTERS).map(|register| Value::Entry(register as u8)).collect();
+    let mut start: State = (0..REGISTER_COUNT).map(Value::Entry).collect();
     start.resize(REGISTERS + spills.len() * LANES, Value::Unknown);
     entry[0] = Some(start);
     let mut pending = vec![0usize];

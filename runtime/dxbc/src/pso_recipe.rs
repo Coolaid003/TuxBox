@@ -123,16 +123,16 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
         for line in lines {
             let mut parts = line.split_whitespace();
             match parts.next() {
-                Some("node_mask") => node_mask = Some(number(parts.next(), "node_mask")? as u32),
-                Some("flags") => flags = Some(number(parts.next(), "flags")? as i32),
+                Some("node_mask") => node_mask = Some(number(parts.next(), "node_mask")?),
+                Some("flags") => flags = Some(number(parts.next(), "flags")?),
                 Some("shader") => {
                     let file = parts.next().ok_or("shader needs a file")?.to_owned();
-                    let len = number(parts.next(), "shader length")? as usize;
+                    let len = number(parts.next(), "shader length")?;
                     shader = Some(Stage { name: "CS".into(), offset: 0, file, len });
                 }
                 Some("guest") => {
                     let file = parts.next().ok_or("guest needs a file")?.to_owned();
-                    let len = number(parts.next(), "guest length")? as usize;
+                    let len = number(parts.next(), "guest length")?;
                     guest = Some(Stage { name: "CS".into(), offset: 0, file, len });
                 }
                 Some("root") => root = Some(parts.next().ok_or("root needs a file")?.to_owned()),
@@ -160,10 +160,11 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
     if parts.next() != Some("size") {
         return Err(format!("expected size or compute, found {first}"));
     }
-    let size = number(parts.next(), "size")?;
+    let size: u64 = number(parts.next(), "size")?;
     if size == 0 || size > 64 << 20 {
         return Err(format!("stream size {size} is out of range"));
     }
+    let size = u32::try_from(size).expect("at most 64 MiB (checked above)");
     let mut stages = Vec::new();
     let mut root = None;
     let mut layout = None;
@@ -182,8 +183,8 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
             Some("so_at") => Some(&mut stream_output),
             _ => None,
         } {
-            let offset = number(parts.next(), "rebuilt offset")? as usize;
-            let len = number(parts.next(), "rebuilt length")? as usize;
+            let offset = number::<usize>(parts.next(), "rebuilt offset")?;
+            let len = number(parts.next(), "rebuilt length")?;
             if offset.checked_add(8).is_none_or(|end| end > size as usize) {
                 return Err(format!("rebuilt payload at {offset} does not fit a {size}-byte stream"));
             }
@@ -191,11 +192,11 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
             continue;
         }
         if field == Some("replayable") {
-            replayable = number(parts.next(), "replayable")? == 1;
+            replayable = number::<u64>(parts.next(), "replayable")? == 1;
             continue;
         }
         if field == Some("title") {
-            title = number(parts.next(), "title")? == 1;
+            title = number::<u64>(parts.next(), "title")? == 1;
             continue;
         }
         if field == Some("rooted") {
@@ -209,9 +210,9 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
             return Err(format!("unknown graphics field {line}"));
         }
         let name = parts.next().ok_or("stage needs a name")?.to_owned();
-        let offset = number(parts.next(), "stage offset")? as usize;
+        let offset = number::<usize>(parts.next(), "stage offset")?;
         let file = parts.next().ok_or("stage needs a file")?.to_owned();
-        let len = number(parts.next(), "stage length")? as usize;
+        let len = number(parts.next(), "stage length")?;
         if offset.checked_add(8).is_none_or(|end| end > size as usize) {
             return Err(format!("stage {name} at {offset} does not fit a {size}-byte stream"));
         }
@@ -220,14 +221,15 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
     if stages.is_empty() {
         return Err("graphics recipe without stages".into());
     }
-    Ok(Recipe::Graphics { size: size as u32, stages, root, layout, stream_output, replayable, title, rooted })
+    Ok(Recipe::Graphics { size, stages, root, layout, stream_output, replayable, title, rooted })
 }
 
-fn number(value: Option<&str>, what: &str) -> Result<u64, String> {
-    value
+fn number<T: TryFrom<u64>>(value: Option<&str>, what: &str) -> Result<T, String> {
+    let value: u64 = value
         .ok_or_else(|| format!("{what} is missing"))?
         .parse()
-        .map_err(|_| format!("{what} is not a number"))
+        .map_err(|_| format!("{what} is not a number"))?;
+    T::try_from(value).map_err(|_| format!("{what} {value} is out of range"))
 }
 
 #[cfg(test)]

@@ -44,7 +44,7 @@ fn inflate_program(section: &[u8], remaining: usize) -> Result<Vec<u8>, String> 
     if !(4..=remaining as u64).contains(&expanded) {
         return Err("XBCH expanded size exceeds the program budget or cannot hold FSSM".into());
     }
-    let mut program = vec![0; expanded as usize];
+    let mut program = vec![0; usize::try_from(expanded).expect("at most `remaining` (checked above)")];
     let flags = TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
     let (status, consumed, written) = decompress(
         &mut DecompressorOxide::new(),

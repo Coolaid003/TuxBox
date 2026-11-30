@@ -100,7 +100,7 @@ impl MeshLayout {
             }
             let index = (location >> 16) as usize;
             let root_param = root.params.get(index)?;
-            let sgpr = ((location >> 8) as u8).checked_add(8)?;
+            let sgpr = (((location >> 8) & 0xff) as u8).checked_add(8)?;
             if sgpr >= 104
                 || (root_param.visibility != 0 && root_param.visibility != own_visibility)
                 || parameter_sgprs
@@ -148,7 +148,7 @@ impl MeshLayout {
             {
                 return None;
             }
-            for reg in sgpr..sgpr + width as u8 {
+            for reg in sgpr..sgpr + u8::try_from(width).expect("at most 104 (checked above)") {
                 if sgprs.insert(reg, index).is_some_and(|old| old != index) {
                     return None;
                 }
@@ -285,7 +285,7 @@ fn table_slot(ranges: &[RootRange], index: u32) -> Option<(u32, u32, u32)> {
         };
         end = start + u64::from(r.num);
         if (start..end).contains(&index) {
-            let register = r.base_register.checked_add((index - start) as u32)?;
+            let register = r.base_register.checked_add(u32::try_from(index - start).ok()?)?;
             if found.replace((r.range_type, register, r.space)).is_some() {
                 return None;
             }

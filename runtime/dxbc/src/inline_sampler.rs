@@ -319,17 +319,17 @@ fn guarded_inline_words(
         return None;
     }
     let mut words = [0; 4];
-    for (j, out) in words.iter_mut().enumerate() {
-        let reg = base.checked_add(j as u8)?;
+    for (j, out) in (0u8..).zip(words.iter_mut()) {
+        let reg = base.checked_add(j)?;
         let i = block.iter().rev().find(|op| clobbers(op, reg))?;
         if i.dst != [Opnd::Sgpr(reg)] {
             return None;
         }
         *out = match (i.mnemonic.as_str(), i.src.as_slice()) {
-            ("s_movk_i32", []) => i.aux.imm as i16 as i32 as u32,
-            ("s_mov_b32", [Opnd::ConstInt(v)]) => *v as u32,
+            ("s_movk_i32", []) => rdna2::low_word(i.aux.imm),
+            ("s_mov_b32", [Opnd::ConstInt(v)]) => rdna2::low_word(*v),
             ("s_mov_b32", [Opnd::Literal(v)]) => *v,
-            ("s_brev_b32", [Opnd::ConstInt(v)]) => (*v as u32).reverse_bits(),
+            ("s_brev_b32", [Opnd::ConstInt(v)]) => rdna2::low_word(*v).reverse_bits(),
             ("s_brev_b32", [Opnd::Literal(v)]) => v.reverse_bits(),
             _ => return None,
         };
@@ -521,10 +521,10 @@ fn classify(isa: &[u8], visibility: u32, partial: bool) -> Option<InlineSamplers
                         return None;
                     }
                     match (op.mnemonic.as_str(), op.src.as_slice()) {
-                        ("s_movk_i32", []) => Some(op.aux.imm as i16 as i32 as u32),
-                        ("s_mov_b32", [Opnd::ConstInt(v)]) => Some(*v as u32),
+                        ("s_movk_i32", []) => Some(rdna2::low_word(op.aux.imm)),
+                        ("s_mov_b32", [Opnd::ConstInt(v)]) => Some(rdna2::low_word(*v)),
                         ("s_mov_b32", [Opnd::Literal(v)]) => Some(*v),
-                        ("s_brev_b32", [Opnd::ConstInt(v)]) => Some((*v as u32).reverse_bits()),
+                        ("s_brev_b32", [Opnd::ConstInt(v)]) => Some(rdna2::low_word(*v).reverse_bits()),
                         ("s_brev_b32", [Opnd::Literal(v)]) => Some(v.reverse_bits()),
                         ("s_mov_b32", [Opnd::Sgpr(src)]) => {
                             r = *src;
@@ -558,8 +558,8 @@ fn classify(isa: &[u8], visibility: u32, partial: bool) -> Option<InlineSamplers
             return None;
         };
         let mut words = [0; 4];
-        let mut literal = words.iter_mut().enumerate().all(|(n, word)| {
-            let value = base.checked_add(n as u8).and_then(|reg| reaching(i, reg));
+        let mut literal = (0u8..).zip(words.iter_mut()).all(|(n, word)| {
+            let value = base.checked_add(n).and_then(|reg| reaching(i, reg));
             if let Some(v) = value { *word = v; }
             value.is_some()
         });
@@ -582,7 +582,7 @@ fn classify(isa: &[u8], visibility: u32, partial: bool) -> Option<InlineSamplers
     let mut descriptors = Vec::new();
     let mut slots = BTreeMap::new();
     for (words, compare) in unique {
-        let slot = descriptors.len() as u32;
+        let slot = u32::try_from(descriptors.len()).ok()?;
         descriptors.push(descriptor(words, slot, 32765, visibility, compare)?);
         slots.insert((words, compare), slot);
     }

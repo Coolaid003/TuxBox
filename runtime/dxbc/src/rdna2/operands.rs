@@ -8,7 +8,7 @@ use super::{Enc, InsnAux, Opnd};
 // instructions use its low 256 entries. Keep unmodeled hardware selectors intact.
 fn source(selector: u32, literal: u32) -> Opnd {
     match selector {
-        0..=105 => Opnd::Sgpr(selector as u8),
+        0..=105 => Opnd::Sgpr(u8::try_from(selector).expect("0..=105")),
         106 => Opnd::VccLo,
         107 => Opnd::VccHi,
         124 => Opnd::M0,
@@ -28,13 +28,13 @@ fn source(selector: u32, literal: u32) -> Opnd {
         248 => Opnd::ConstF32(0.5 * std::f32::consts::FRAC_1_PI),
         253 => Opnd::Scc,
         255 => Opnd::Literal(literal),
-        256..=511 => Opnd::Vgpr(selector as u8),
-        other => Opnd::Raw(other as u16),
+        256..=511 => Opnd::Vgpr((selector & 0xff) as u8),
+        other => Opnd::Raw((other & 0xffff) as u16),
     }
 }
 
 fn vgpr(word: u32, shift: u32) -> Opnd {
-    Opnd::Vgpr((word >> shift) as u8)
+    Opnd::Vgpr(((word >> shift) & 0xff) as u8)
 }
 
 fn compact_valu(enc: Enc, first: u32, extension: u32, aux: &mut InsnAux) -> (Vec<Opnd>, Vec<Opnd>) {
@@ -97,14 +97,14 @@ pub(super) fn decode_operands(enc: Enc, raw: &[u32]) -> (Vec<Opnd>, Vec<Opnd>, I
         Enc::Sopk => {
             let opcode = (first >> 23) & 31;
             aux.imm = if (9..=14).contains(&opcode) {
-                i64::from(first as u16) // s_cmpk_*_u32 zero-extends SIMM16.
+                i64::from((first & 0xffff) as u16) // s_cmpk_*_u32 zero-extends SIMM16.
             } else {
-                i64::from(first as i16)
+                i64::from(((first & 0xffff) as u16).cast_signed())
             };
             (vec![scalar_dest()], Vec::new())
         }
         Enc::Sopp => {
-            aux.imm = i64::from(first as i16);
+            aux.imm = i64::from(((first & 0xffff) as u16).cast_signed());
             (Vec::new(), Vec::new())
         }
         Enc::Smem => {
@@ -112,7 +112,7 @@ pub(super) fn decode_operands(enc: Enc, raw: &[u32]) -> (Vec<Opnd>, Vec<Opnd>, I
             aux.imm = i64::from(((second & 0x1f_ffff) << 11) as i32 >> 11);
             (
                 vec![source((first >> 6) & 127, 0)],
-                vec![Opnd::Sgpr(((first & 63) * 2) as u8)],
+                vec![Opnd::Sgpr((first & 63) as u8 * 2)],
             )
         }
         Enc::Vop1 | Enc::Vop2 | Enc::Vopc => compact_valu(enc, first, second, &mut aux),
@@ -126,7 +126,7 @@ pub(super) fn decode_operands(enc: Enc, raw: &[u32]) -> (Vec<Opnd>, Vec<Opnd>, I
             } else {
                 vgpr(first, 0)
             };
-            aux.mask = (((first >> 8) & 7) | ((second >> 29) << 3)) as u8;
+            aux.mask = ((first >> 8) & 7) as u8 | ((second >> 29) as u8) << 3;
             aux.imm = i64::from((first >> 15) & 1);
             aux.imm2 = i64::from((second >> 27) & 3);
             let literal = raw.get(2).copied().unwrap_or(0);
@@ -144,7 +144,7 @@ pub(super) fn decode_operands(enc: Enc, raw: &[u32]) -> (Vec<Opnd>, Vec<Opnd>, I
             (vec![vgpr(first, 18)], vec![vgpr(first, 0)])
         }
         Enc::Ds => {
-            aux.imm = i64::from(first as u16);
+            aux.imm = i64::from((first & 0xffff) as u16);
             (
                 vec![vgpr(second, 24)],
                 vec![vgpr(second, 0), vgpr(second, 8), vgpr(second, 16)],
@@ -153,7 +153,7 @@ pub(super) fn decode_operands(enc: Enc, raw: &[u32]) -> (Vec<Opnd>, Vec<Opnd>, I
         Enc::Mubuf => {
             aux.imm = i64::from(first & 0xfff);
             aux.mask = ((first >> 12) & 7) as u8; // OFFEN, IDXEN, GLC.
-            let resource = Opnd::Sgpr((((second >> 16) & 31) * 4) as u8);
+            let resource = Opnd::Sgpr(((second >> 16) & 31) as u8 * 4);
             (
                 vec![vgpr(second, 8)],
                 vec![vgpr(second, 0), resource, source(second >> 24, 0)],
@@ -163,7 +163,7 @@ pub(super) fn decode_operands(enc: Enc, raw: &[u32]) -> (Vec<Opnd>, Vec<Opnd>, I
             aux.imm = i64::from(first & 0xfff);
             aux.imm2 = i64::from((first >> 19) & 0x7f);
             aux.mask = ((first >> 12) & 3) as u8; // OFFEN, IDXEN.
-            let resource = Opnd::Sgpr((((second >> 16) & 31) * 4) as u8);
+            let resource = Opnd::Sgpr(((second >> 16) & 31) as u8 * 4);
             (
                 vec![vgpr(second, 8)],
                 vec![vgpr(second, 0), resource, source(second >> 24, 0)],
@@ -181,10 +181,10 @@ pub(super) fn decode_operands(enc: Enc, raw: &[u32]) -> (Vec<Opnd>, Vec<Opnd>, I
                 // A16 packs the six direction and reciprocal components in three VGPRs.
                 let count = 11 + usize::from(opcode == 231) - 3 * ((second >> 30) & 1) as usize;
                 let mut inputs = Vec::with_capacity(count + 1);
-                let first_address = second as u8;
+                let first_address = (second & 0xff) as u8;
                 if extension_words == 0 {
                     inputs.extend(
-                        (0..count as u8)
+                        (0..u8::try_from(count).expect("at most 12 addresses"))
                             .map_while(|i| first_address.checked_add(i))
                             .map(Opnd::Vgpr),
                     );
@@ -200,7 +200,7 @@ pub(super) fn decode_operands(enc: Enc, raw: &[u32]) -> (Vec<Opnd>, Vec<Opnd>, I
                 }
                 // SRSRC names four descriptor SGPRs. SSAMP and any unused
                 // bytes in the last NSA word are padding, not live inputs.
-                inputs.push(Opnd::Sgpr((((second >> 16) & 31) * 4) as u8));
+                inputs.push(Opnd::Sgpr(((second >> 16) & 31) as u8 * 4));
                 return (vec![vgpr(second, 8)], inputs, aux);
             }
             let mut inputs = Vec::with_capacity(3 + extension_words * 4);
@@ -211,7 +211,7 @@ pub(super) fn decode_operands(enc: Enc, raw: &[u32]) -> (Vec<Opnd>, Vec<Opnd>, I
                 inputs.extend(addresses.to_le_bytes().map(Opnd::Vgpr));
             }
             for shift in [16, 21] {
-                inputs.push(Opnd::Sgpr((((second >> shift) & 31) * 4) as u8));
+                inputs.push(Opnd::Sgpr(((second >> shift) & 31) as u8 * 4));
             }
             (vec![vgpr(second, 8)], inputs)
         }

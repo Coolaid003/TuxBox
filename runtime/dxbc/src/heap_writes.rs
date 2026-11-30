@@ -26,10 +26,10 @@ pub const BYTES: u64 = BITS as u64 / 8;
 pub fn decode(words: &[u32]) -> (bool, Vec<u32>) {
     let unknown = words.first().is_some_and(|word| word & 1 != 0);
     let mut slots = Vec::new();
-    for (index, &word) in words.iter().enumerate() {
+    for (index, &word) in (0u32..).zip(words) {
         let mut bits = if index == 0 { word & !1 } else { word };
         while bits != 0 {
-            let bit = index as u32 * 32 + bits.trailing_zeros();
+            let bit = index * 32 + bits.trailing_zeros();
             slots.push(bit - 1);
             bits &= bits - 1;
         }

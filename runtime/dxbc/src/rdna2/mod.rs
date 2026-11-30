@@ -179,6 +179,12 @@ pub fn instructions(isa: &[u8]) -> impl Iterator<Item = Insn> + '_ {
     })
 }
 
+/// The 32 bits a scalar operand receives from a decoded immediate: an inline
+/// integer constant or a sign-extended SIMM16, both held as `i64`.
+pub fn low_word(k: i64) -> u32 {
+    (k.cast_unsigned() & 0xffff_ffff) as u32
+}
+
 /// The displacement of a PC-relative jump, from the end of its `s_getpc_b64`.
 ///
 /// `seq` is the jump's last three or four instructions: `s_getpc_b64 s[n:n+1]`,
@@ -208,7 +214,7 @@ pub fn pc_relative_jump(seq: &[Insn]) -> Option<i64> {
     }
     let constant = match step.src.get(1) {
         Some(Opnd::Literal(k)) => *k,
-        Some(Opnd::ConstInt(k)) => *k as u32,
+        Some(Opnd::ConstInt(k)) => low_word(*k),
         _ => return None,
     };
     let magnitude = match carry {
