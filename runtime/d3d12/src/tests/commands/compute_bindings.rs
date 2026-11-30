@@ -64,3 +64,54 @@ fn deferred_graphics_and_compute_tables_are_independent_and_clear_on_heap_change
     bindings.heaps(&[None]);
     assert!(bindings.compute_args.is_empty() && bindings.graphics_tables.is_empty());
 }
+
+/// The sets after a program whose only table spans 40..48 of the heap 0..100:
+/// what the batch counts as written where the views allow it, and what it only reads.
+fn view_sets(
+    indexed: bool,
+    direct: bool,
+    bitmap: bool,
+    written: Option<Vec<std::ops::Range<usize>>>,
+    table: Option<std::ops::Range<usize>>,
+) -> Result<(Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>)> {
+    let (mut reads, mut heap_reads) = (Vec::new(), Vec::new());
+    ViewSets { reads: &mut reads, heap_reads: &mut heap_reads }.include(
+        0..100,
+        indexed,
+        direct,
+        bitmap,
+        written,
+        std::iter::once(table),
+    )?;
+    Ok((reads, heap_reads))
+}
+
+#[test]
+fn a_heap_write_bitmap_leaves_the_programs_table_views_written() {
+    // The bitmap records stores through heap slots. A store through a table
+    // descriptor sets no bit, with the index map or without it.
+    let expected = (vec![40..48], vec![0..100]);
+    assert_eq!(view_sets(false, true, true, None, Some(40..48)).unwrap(), expected);
+    assert_eq!(view_sets(true, true, true, None, Some(40..48)).unwrap(), expected);
+}
+
+#[test]
+fn known_written_views_are_the_only_ones_written() {
+    let written = || Some(vec![42..44]);
+    for bitmap in [false, true] {
+        assert_eq!(view_sets(true, true, bitmap, written(), Some(40..48)).unwrap(), (vec![42..44], vec![0..100]));
+    }
+    assert_eq!(view_sets(true, true, false, Some(Vec::new()), Some(40..48)).unwrap(), (Vec::new(), vec![0..100]));
+}
+
+#[test]
+fn an_untraced_program_without_a_bitmap_may_write_the_whole_heap() {
+    assert_eq!(view_sets(true, true, false, None, Some(40..48)).unwrap(), (vec![0..100], Vec::new()));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
+fn a_table_outside_the_heap_is_refused_without_the_index_map_and_never_missed_with_it() {
+    assert!(view_sets(false, true, true, None, None).is_err());
+    assert_eq!(view_sets(true, true, true, None, None).unwrap().0, [0..100]);
+}

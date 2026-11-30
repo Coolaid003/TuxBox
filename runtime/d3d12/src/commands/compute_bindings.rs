@@ -185,11 +185,17 @@ impl ViewSets<'_> {
         // Global indices originate in shader data. Any resident SRV can
         // sample placed textures and needs the usual pre-submit upload.
         if indexed || direct {
-            super::descriptors::include_range(whole_heap, heap);
+            super::descriptors::include_range(whole_heap, heap.clone());
         }
         if !indexed {
             for range in tables {
                 super::descriptors::include_range(self.reads, range.ok_or(E_INVALIDARG)?);
+            }
+        } else if bitmap && written.is_none() {
+            // The bitmap has no bit for a store through a table descriptor, so
+            // the program's own table views still count as written.
+            for range in tables {
+                super::descriptors::include_range(self.reads, range.unwrap_or_else(|| heap.clone()));
             }
         }
         for range in written.into_iter().flatten() {
