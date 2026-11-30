@@ -268,7 +268,11 @@ def warm_recorded_pipelines(host, directory, progress=None, executable=None):
         # A file, not a pipe: the wineserver a guest starts keeps a pipe open, so
         # reading one would wait for output that has already been written.
         try:
-            result = own.run(guest, ["--report", str(report)], timeout=3600, output=said)
+            # A replay after a translator change runs to tens of thousands of
+            # records, and one hour cut it off part way; a record that hangs the
+            # driver is what this guards against, so the limit is generous.
+            limit = int(env.get("TUXBOX_REPLAY_TIMEOUT", "") or 4 * 3600)
+            result = own.run(guest, ["--report", str(report)], timeout=limit, output=said)
         except (OSError, subprocess.SubprocessError) as exc:
             report_progress(progress, f"Pipeline warming failed: {exc}", 1, 1)
             return None
