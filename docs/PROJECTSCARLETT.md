@@ -200,9 +200,12 @@ to preparation and to translation during play. A DXC or validator change starts
 over. A shader whose optimised compile timed out goes straight to `-O0` after
 that. Deleting the `dxil` folder is safe.
 
-Set `TUXBOX_SCARLETT_SEED_PACK=1` to add every shader stored in the package's
-`shaders.rpf` to the preparation list before compiling, so the first launch
-does not depend on which scenes earlier runs reached. The launcher reads the
+Preparation adds every shader stored in the package's `shaders.rpf` to the
+preparation list before compiling, so it does not depend on which scenes
+earlier runs reached. Requests recorded in our runs up to 30 November covered
+19,048 of the pack's 25,889 programs; the other 6,841 were only compiled when
+the game first asked for them. Set `TUXBOX_SCARLETT_SEED_PACK=0` to prepare
+only the recorded requests. The launcher reads the
 plain shader records after the archive's table of contents; it does not
 decrypt anything. Linked vertex/pixel pairs, stencil variants and programs
 that receive their root signature at pipeline creation are still recorded

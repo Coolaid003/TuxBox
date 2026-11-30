@@ -155,9 +155,10 @@ def prep_jobs(env, report=report_progress):
 
 
 def seed_from_pack(executable, archive, env):
-    """With TUXBOX_SCARLETT_SEED_PACK=1, add every shader in shaders.rpf to the
-    request archive so the first launch prepares more than earlier runs saw."""
-    if env.get("TUXBOX_SCARLETT_SEED_PACK") != "1":
+    """Add every shader in shaders.rpf to the request archive, so preparation
+    covers the whole pack and not only the scenes earlier runs reached.
+    TUXBOX_SCARLETT_SEED_PACK=0 leaves the archive as the game recorded it."""
+    if env.get("TUXBOX_SCARLETT_SEED_PACK") == "0":
         return
     report_progress(None, "Reading ProjectScarlett's shader pack")
     started = monotonic()

@@ -148,9 +148,10 @@ class ScarlettPreparationOptions(unittest.TestCase):
                 self.assertTrue(prepare_scarlett(exe, host))
             return compile_mock.call_count
 
-    def test_pack_seeding_is_opt_in(self):
-        self.assertEqual(self._prepare({}), 0)
+    def test_pack_seeding_is_on_unless_turned_off(self):
+        self.assertEqual(self._prepare({}), 2)
         self.assertEqual(self._prepare({"TUXBOX_SCARLETT_SEED_PACK": "1"}), 2)
+        self.assertEqual(self._prepare({"TUXBOX_SCARLETT_SEED_PACK": "0"}), 0)
 
 
 if __name__ == "__main__":
