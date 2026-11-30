@@ -143,3 +143,23 @@ fn a_refused_build_leaves_no_structure_to_copy() {
     assert_eq!(lock(&pool.extents).keys().copied().collect::<Vec<_>>(), [neighbour]);
     assert_eq!(lock(&pool.mappings).addresses.get(&refused), Some(&0));
 }
+
+/// Sizes a title's scenes had: one instance to about 5,700 in a run whose
+/// first frame in the world had 3,058.
+#[test]
+fn a_scene_has_room_to_grow_where_it_was_first_built() {
+    assert!(reserved_instances(1) >= 2000);
+    assert!(reserved_instances(3058) >= 5700);
+    for count in [0, 1, 511, 512, 513, 3058, 5700, 1 << 23, (1 << 24) - 1, 1 << 24, u32::MAX] {
+        assert!(reserved_instances(count) >= count, "{count}");
+    }
+    assert_eq!(reserved_instances(1 << 23), 1 << 24, "the host's largest scene");
+}
+
+#[test]
+fn storage_holds_the_structure_and_its_reserve() {
+    assert_eq!(storage_width(0x100, 0), Some(0x10000));
+    assert_eq!(storage_width(0x100, 0x30000), Some(0x30000));
+    assert_eq!(storage_width(0x30001, 0x100), Some(0x40000), "a reserve never shrinks it");
+    assert_eq!(storage_width(u64::MAX, 0), None);
+}

@@ -78,7 +78,7 @@ impl Fixture {
     }
 
     fn target(&self, bytes: u64) -> ID3D12Resource {
-        unsafe { blas::build_destination(&self.owner, self.address(), bytes, false) }.unwrap().unwrap().0
+        unsafe { blas::build_destination(&self.owner, self.address(), bytes, 0, false) }.unwrap().unwrap().0
     }
 
     fn publish(&self, resource: &ID3D12Resource) {
@@ -276,6 +276,10 @@ fn ray_shader() -> Vec<u8> {
 }
 
 fn query_captured_scene(fixture: &Fixture, scene: &SceneCheck) {
+    query_scene(fixture, scene, 37);
+}
+
+fn query_scene(fixture: &Fixture, scene: &SceneCheck, id: u32) {
     let device = fixture.device();
     let mut params = [D3D12_ROOT_PARAMETER::default(); 2];
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -336,7 +340,7 @@ fn query_captured_scene(fixture: &Fixture, scene: &SceneCheck) {
     unsafe { readback.Map(0, None, Some(&mut mapped)) }.unwrap();
     let found: [u32; 4] = unsafe { mapped.cast::<[u32; 4]>().read() };
     unsafe { readback.Unmap(0, None) };
-    assert_eq!(found, [37, 1f32.to_bits(), 0xdeadbeef, 0xdeadbeef], "captured scene hit and output guards");
+    assert_eq!(found, [id, 1f32.to_bits(), 0xdeadbeef, 0xdeadbeef], "captured scene hit and output guards");
 }
 
 #[test]
@@ -380,4 +384,94 @@ fn root_scene_checks_are_replayed_and_refuse_a_published_successor_or_removal() 
     captured.validate(fixture.list()).unwrap();
     unsafe { blas::publish_release(&fixture.owner, fixture.address(), old.GetGPUVirtualAddress()) };
     assert!(captured.validate(fixture.list()).is_err(), "retaining storage must not resurrect a removed scene");
+}
+
+/// Record a top-level build of `count` instances at the fixture's address, as
+/// a title does. Returns the storage it writes. The recording is not executed.
+fn record_scene(fixture: &Fixture, count: u32, instances: &ID3D12Resource) -> ID3D12Resource {
+    let device: ID3D12Device5 = fixture.device().cast().unwrap();
+    let mut inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+        Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+        NumDescs: count,
+        DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
+        ..Default::default()
+    };
+    inputs.Anonymous.InstanceDescs = unsafe { instances.GetGPUVirtualAddress() };
+    let mut size = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
+    unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut size) };
+    let scratch =
+        buffer(&device, size.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
+        Inputs: inputs,
+        DestAccelerationStructureData: fixture.address(),
+        ScratchAccelerationStructureData: unsafe { scratch.GetGPUVirtualAddress() },
+        ..Default::default()
+    };
+    unsafe { crate::commands::build_raytracing::single(fixture.list(), &desc, 0, ptr::null()) };
+    let storage = unsafe { blas::resolve(&fixture.owner, fixture.address()) }.unwrap().expect("the build was recorded");
+    assert!(size.ResultDataMaxSizeInBytes <= unsafe { storage.GetDesc() }.Width);
+    // The recorded commands name these, although they never run.
+    core::mem::forget(scratch);
+    storage
+}
+
+/// `count` overlapping instances of `bottom` that all report `id`.
+fn instance_records(device: &ID3D12Device, bottom: &ID3D12Resource, count: usize, id: u32) -> ID3D12Resource {
+    let address = unsafe { bottom.GetGPUVirtualAddress() };
+    let mut record = [0u32; 16];
+    for index in [0, 5, 10] {
+        record[index] = 1f32.to_bits();
+    }
+    record[12] = id | (255 << 24);
+    record[14] = address as u32;
+    record[15] = (address >> 32) as u32;
+    let data: Vec<u8> = (0..count).flat_map(|_| bytes(&record).to_vec()).collect();
+    upload(device, &data)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls D3D12CreateDevice, which Miri cannot emulate")]
+fn a_list_recorded_before_a_larger_rebuild_reads_the_rebuilt_scene() {
+    const GROWN: u32 = 2000;
+    let fixture = Fixture::new();
+    let device = fixture.device();
+    // The first scene's storage is chosen by the recorded build, then filled.
+    let placeholder = buffer(&device, 64, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    let first = record_scene(&fixture, 1, &placeholder);
+    let (scene, bottom) = build_scene(&fixture);
+    assert_eq!(scene, first, "build_scene fills the recorded storage");
+    let captured = fixture.capture();
+
+    let records = instance_records(&device, &bottom, GROWN as usize, 41);
+    let device5: ID3D12Device5 = device.cast().unwrap();
+    let mut inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+        Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+        NumDescs: GROWN,
+        DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
+        ..Default::default()
+    };
+    inputs.Anonymous.InstanceDescs = unsafe { records.GetGPUVirtualAddress() };
+    let mut size = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
+    unsafe { device5.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut size) };
+    assert!(size.ResultDataMaxSizeInBytes > 65536, "the rebuild must outgrow one placement unit");
+    let rebuilt = record_scene(&fixture, GROWN, &records);
+    assert_eq!(unsafe { rebuilt.GetGPUVirtualAddress() }, captured.scenes[0].1, "the scene must not move");
+
+    let scratch =
+        buffer(&device, size.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    let (_allocator, commands) = list(&device);
+    let build = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
+        Inputs: inputs,
+        DestAccelerationStructureData: unsafe { rebuilt.GetGPUVirtualAddress() },
+        ScratchAccelerationStructureData: unsafe { scratch.GetGPUVirtualAddress() },
+        ..Default::default()
+    };
+    unsafe {
+        commands.cast::<ID3D12GraphicsCommandList4>().unwrap().BuildRaytracingAccelerationStructure(&build, None)
+    };
+    uav_barrier(&commands);
+    submit(&device, &commands);
+    fixture.publish(&rebuilt);
+    captured.validate(fixture.list()).expect("the rebuilt scene is the one the list recorded");
+    query_scene(&fixture, &captured, 41);
 }
