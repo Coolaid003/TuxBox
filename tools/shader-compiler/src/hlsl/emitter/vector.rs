@@ -869,7 +869,7 @@ impl<'a> Emitter<'a> {
             }
             "v_cvt_u32_f32" => format!("tb_cvt_u32_f32({})", fa()?),
             "v_cvt_i32_f32" => format!("tb_cvt_i32_f32({})", fa()?),
-            "v_cvt_flr_i32_f32" => format!("asuint((int)floor({}))", fa()?),
+            "v_cvt_flr_i32_f32" => format!("tb_cvt_i32_f32(floor({}))", fa()?),
             "v_cvt_rpi_i32_f32" => {
                 let x = fa()?;
                 let t = self.tmp;
@@ -877,7 +877,8 @@ impl<'a> Emitter<'a> {
                 // Adding 0.5 first can round an already integral f32 to the next integer.
                 // Start with nearest-even and raise only the ties that rounded down.
                 self.line(&format!("float t{t} = round({x});"));
-                format!("(asuint((int)t{t}) + (uint)(({x} - t{t}) == 0.5))")
+                // Saturate like V_CVT_I32_F32; a tie only occurs far inside the range.
+                format!("(tb_cvt_i32_f32(t{t}) + (uint)(({x} - t{t}) == 0.5))")
             }
             "v_cvt_f16_f32" => {
                 let source = Self::select_source(ins, a, 0);
