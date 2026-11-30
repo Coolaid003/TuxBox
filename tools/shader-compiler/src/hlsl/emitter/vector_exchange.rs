@@ -35,6 +35,11 @@ impl<'a> Emitter<'a> {
         if self.pixel_heap || lone_lane::on() {
             return self.ws(&d, &value);
         }
+        // Proved to hold one value in every lane (`pixel_quad::per_quad_only`):
+        // the pixel's own is that value, and a helper pixel gets it too.
+        if self.quad_coverage {
+            return self.ws(&d, &value);
+        }
         // Scalar writes reach every invocation. Select the first lane whose guest
         // EXEC bit is set, even when the executing host wave also has masked lanes.
         self.line("#if __SHADER_TARGET_MAJOR >= 6");

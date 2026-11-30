@@ -303,9 +303,15 @@ impl<'a> Emitter<'a> {
                 let wide = m.ends_with("_b64");
                 let lane_mask = is_ps && pixel_quad::saved_exec(&self.insns, idx);
                 let straight_entry = self.straight_pixel_quad == Some(idx) && !self.dispatched;
+                let quad_entry = self.quad_coverage && s[0] == Opnd::ExecLo;
                 if straight_entry {
                     // Entry WQM activates the complete quad, including helper lanes.
                     self.line(&format!("uint t{t}l = 1u, t{t}h = 0u;"));
+                } else if quad_entry {
+                    // A quad is on when any of its pixels is. The quad read reaches
+                    // helper pixels, which a wave ballot would leave undefined.
+                    self.line(&pixel_quad::vote(t, &a));
+                    self.line(&format!("uint t{t}l = q{t}, t{t}h = 0u; scc = q{t};"));
                 } else if s[0] == Opnd::ExecLo && lone_lane::on() {
                     self.line(&format!("uint t{t}l = exec_lo & 1u, t{t}h = 0u;"));
                 } else if s[0] == Opnd::ExecLo && !self.resolve_wave32 && !self.paired {
@@ -337,7 +343,14 @@ impl<'a> Emitter<'a> {
                     };
                     self.line(&format!("uint t{t}h = {upper};"));
                 }
-                if !straight_entry && s[0] == Opnd::ExecLo && !self.resolve_wave32 && !self.paired && !lone_lane::on() {
+                if quad_entry {
+                    // SCC was set with the vote above.
+                } else if !straight_entry
+                    && s[0] == Opnd::ExecLo
+                    && !self.resolve_wave32
+                    && !self.paired
+                    && !lone_lane::on()
+                {
                     self.line(&format!("scc = any(t{t}ballot != 0u);"));
                 } else if !lane_mask {
                     self.line(&format!("scc = ((t{t}l | t{t}h) != 0u);"));

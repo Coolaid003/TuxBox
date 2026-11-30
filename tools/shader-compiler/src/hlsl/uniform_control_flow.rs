@@ -26,6 +26,11 @@
 //!   mask read as data. `EXEC`/`VCC` read as vector operands are the own lane's
 //!   bit in the emitted model and are refused for the same reason.
 //!
+//! * One compare of lane-varying operands is admitted: an integer equality
+//!   whose two sides are sums over the quad that differ by a quad-symmetric
+//!   amount (`quad_forms`). The console compiler counts the quad's helper
+//!   pixels that way.
+//!
 //! A definition is searched for by walking back inside one straight-line block:
 //! a branch or a branch target ends the block, so a value that may come from
 //! another path is refused rather than guessed.
@@ -103,8 +108,11 @@ fn operand_is_quad_uniform(code: &[Insn], at: usize, op: Opnd, depth: u32) -> bo
 fn vcc_is_quad_uniform(code: &[Insn], at: usize, depth: u32) -> bool {
     let Some((def_at, def)) = definition(code, at, writes_vcc) else { return false };
     // A `v_cmp*` compares its operands per lane; a scalar write moves or merges
-    // masks. Both are uniform when nothing lane-varying feeds them.
+    // masks. Both are uniform when nothing lane-varying feeds them. An integer
+    // compare of values that differ between the pixels is still uniform when
+    // each pixel compares the same four values in another order.
     def.src.iter().all(|&src| operand_is_quad_uniform(code, def_at, src, depth + 1))
+        || super::quad_forms::symmetric_compare(code, def_at)
 }
 
 /// Whether the VGPR value read at `at` was derived only from quad-uniform values.
@@ -129,6 +137,56 @@ fn vgpr_is_quad_uniform(code: &[Insn], at: usize, reg: u8, depth: u32) -> bool {
         && matches!(def.enc, Enc::Vop1 | Enc::Vop2 | Enc::Vop3)
         && LANE_INDEPENDENT.iter().any(|prefix| def.mnemonic.starts_with(prefix))
         && def.src.iter().all(|&src| operand_is_quad_uniform(code, def_at, src, depth + 1))
+}
+
+/// Whether the `v_readfirstlane_b32` at `at` reads a value that is the same in
+/// every lane of the wave, so that any lane's copy is the first active lane's.
+///
+/// This is stricter than quad uniformity: the value must come from scalars and
+/// constants alone, through lane-independent arithmetic, in the block of the
+/// read, with EXEC unchanged between the last write and the read. A value that
+/// depends on a compare mask is not admitted: a mask can be uniform within each
+/// quad and still differ between quads.
+pub(super) fn first_lane_is_own(code: &[Insn], at: usize) -> bool {
+    let Some(read) = code.get(at) else { return false };
+    let [Opnd::Vgpr(reg)] = read.src[..] else { return false };
+    vgpr_is_wave_uniform(code, at, reg, 0)
+}
+
+fn vgpr_is_wave_uniform(code: &[Insn], at: usize, reg: u8, depth: u32) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    let Some((def_at, def)) = definition(code, at, |ins| writes_vector(ins, reg)) else { return false };
+    let exec_kept = !code[def_at..at].iter().any(|ins| {
+        ins.dst.iter().any(|op| matches!(op, Opnd::ExecLo | Opnd::ExecHi))
+            || ins.mnemonic.starts_with("v_cmpx")
+            || ins.mnemonic.contains("saveexec")
+            || ins.mnemonic.contains("wrexec")
+    });
+    let plain_encoding = match def.raw.len() {
+        1 => true,
+        2 => def.enc == Enc::Vop3 || matches!(def.src.last(), Some(Opnd::Literal(_))),
+        _ => false,
+    };
+    exec_kept
+        && plain_encoding
+        && def.aux.sdwa.is_none()
+        && matches!(def.enc, Enc::Vop1 | Enc::Vop2 | Enc::Vop3)
+        && LANE_INDEPENDENT.iter().any(|prefix| def.mnemonic.starts_with(prefix))
+        && def.src.iter().all(|&src| match src {
+            Opnd::Sgpr(_) | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) => true,
+            Opnd::Vgpr(source) => vgpr_is_wave_uniform(code, def_at, source, depth + 1),
+            Opnd::Scc
+            | Opnd::M0
+            | Opnd::Null
+            | Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecLo
+            | Opnd::ExecHi
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => false,
+        })
 }
 
 /// SCC is written explicitly by a scalar compare and implicitly by scalar ALU.

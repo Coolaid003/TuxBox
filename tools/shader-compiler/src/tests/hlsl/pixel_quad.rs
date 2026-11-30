@@ -383,3 +383,80 @@ fn pixel_embedded_table_offset_is_bounded_and_aligned() {
     bad.isa_data[..36].copy_from_slice(&bad.isa);
     assert!(super::super::translate(&bad).is_err());
 }
+
+/// A coverage test the console compiles for a quad: count the quad's helper
+/// pixels, and where there are none test the sum of a value over the quad,
+/// otherwise the pixel's own value.
+fn counted_guard_words() -> Vec<u32> {
+    vec![
+        0xbe8e047e, // s_mov_b64 s[14:15], exec
+        0xbefe0a7e, // s_wqm_b64 exec, exec
+        0x8a900e7e, // s_andn2_b64 s[16:17], exec, s[14:15]
+        0xd5010004, 0x00410280, // v_cndmask_b32 v4, 0, 1, s[16:17]
+        0x7e0e02fa, 0xff0cb104, // v_mov_b32 v7, v4 quad_perm:[1,0,3,2]
+        0x4a100f04, // v_add_nc_u32 v8, v4, v7
+        0x7e1a02fa, 0xff0c4e08, // v_mov_b32 v13, v8 quad_perm:[2,3,0,1]
+        0x4c0c1a80, // v_sub_nc_u32 v6, 0, v13
+        0x7d8a0d08, // v_cmp_ne_u32 vcc, v8, v6
+        0x7e0c0f02, // v_cvt_u32_f32 v6, v2: the pixel's value
+        0xbf870007, // s_cbranch_vccnz to the own-value arm
+        0x7e1002fa, 0xff0cb106, // v_mov_b32 v8, v6 quad_perm:[1,0,3,2]
+        0x4a100d08, // v_add_nc_u32 v8, v8, v6
+        0x7e1a02fa, 0xff0c4e08, // v_mov_b32 v13, v8 quad_perm:[2,3,0,1]
+        0x4a101b08, // v_add_nc_u32 v8, v8, v13
+        0xbf820001, // s_branch over the own-value arm
+        0x7e100306, // v_mov_b32 v8, v6
+        0x87fe0e7e, // s_and_b64 exec, exec, s[14:15]
+        0xf800180f, 0x08080808, // exp mrt0 v8, v8, v8, v8 done vm
+        0xbf810000, // s_endpgm
+    ]
+}
+
+#[test]
+fn a_guard_on_a_count_over_the_quad_is_admitted() {
+    let words = counted_guard_words();
+    let code = lowered(&words);
+    assert_eq!(straight_prefix(&code), None);
+    assert!(per_quad_only(&code));
+    assert_eq!(quad_guard(&code), None);
+    let translated = super::super::translate(&pixel(&words)).expect("the counted guard translates");
+    assert_eq!(translated.required_wave_size, None);
+    assert_eq!(translated.profile, "ps_6_6");
+    let hlsl = &translated.hlsl;
+    // EXEC starts as coverage, and whole-quad mode is a vote over the quad.
+    assert!(hlsl.contains("uint exec_lo = (IsHelperLane() ? 0u : 1u),"), "{hlsl}");
+    assert!(hlsl.contains("| QuadReadAcrossX(qb"), "{hlsl}");
+    assert!(!hlsl.contains("WaveActiveBallot"), "{hlsl}");
+    // Two moves build the count and two more the sum in the guarded arm.
+    assert!(hlsl.matches("= QuadReadAcrossX(").count() >= 4, "{hlsl}");
+}
+
+#[test]
+fn a_guard_on_one_row_of_the_quad_stays_refused() {
+    let mut words = counted_guard_words();
+    // The compare's right side becomes this row's own count: the rows differ.
+    words.splice(8..10, [0x7e1a0308]); // v_mov_b32 v13, v8
+    let code = lowered(&words);
+    assert!(quad_guard(&code).is_some());
+    let error = super::super::translate(&pixel(&words)).err().expect("a guard that differs within the quad");
+    assert!(error.contains("quad exchange behind a conditional branch s_cbranch_vccnz"), "{error}");
+}
+
+#[test]
+fn a_first_lane_read_of_a_shared_value_is_the_pixels_own() {
+    // v11 = s0 * 0.5 holds one value in every lane; reading its first lane back
+    // into s16 reads that value.
+    let mut words = counted_guard_words();
+    let at = words.len() - 3;
+    words.splice(at..at, [0xd507000b, 0x0001e000, 0x7e20050b]); // v_mul_legacy_f32 v11, s0, 0.5; v_readfirstlane_b32 s16, v11
+    let code = lowered(&words);
+    assert!(per_quad_only(&code));
+    let translated = super::super::translate(&pixel(&words)).expect("a shared value's first lane is any lane");
+    assert!(!translated.hlsl.contains("WaveReadLaneAt"), "{}", translated.hlsl);
+    // The first lane of a per-pixel value is another pixel's: still refused.
+    let mut varying = counted_guard_words();
+    let at = varying.len() - 3;
+    varying.splice(at..at, [0x7e200508]); // v_readfirstlane_b32 s16, v8
+    assert!(!per_quad_only(&lowered(&varying)));
+    assert!(super::super::translate(&pixel(&varying)).is_err());
+}

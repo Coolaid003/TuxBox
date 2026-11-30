@@ -23,8 +23,15 @@ pub(super) fn per_quad_only(code: &[Insn]) -> bool {
         ins.raw.get(1).is_some_and(|control| control >> 24 == 0xff && control & (1 << 18) != 0)
     };
     code.iter().any(is_quad_exchange)
-        && code.iter().all(|ins| {
-            if is_quad_exchange(ins) { !is_row_move(ins) && quad_local(ins) } else { !observes_other_lanes(ins) }
+        && code.iter().enumerate().all(|(at, ins)| {
+            if is_quad_exchange(ins) {
+                !is_row_move(ins) && quad_local(ins)
+            } else {
+                // A first-lane read of a value every lane shares reads the
+                // pixel's own, whichever lane the console elects.
+                !observes_other_lanes(ins)
+                    || (ins.mnemonic == "v_readfirstlane_b32" && uniform_control_flow::first_lane_is_own(code, at))
+            }
         })
 }
 
@@ -75,6 +82,14 @@ pub(super) fn quad_guard(code: &[Insn]) -> Option<String> {
         }
     }
     None
+}
+
+/// Whether an admitted program branches on VCC. The only VCC guard `quad_guard`
+/// passes with lane-varying operands tests a count over the quad
+/// (`quad_forms`), and that is the console's count only when EXEC is the
+/// pixel's coverage: the emitter then starts EXEC from coverage.
+pub(super) fn counts_coverage(code: &[Insn]) -> bool {
+    code.iter().any(|ins| ins.enc == Enc::Sopp && matches!(ins.op, 6 | 7) && ins.aux.imm > 0)
 }
 
 /// The refusal for a wave width a desktop pixel stage cannot ask for, naming the
@@ -153,7 +168,7 @@ pub(super) fn straight_prefix(code: &[Insn]) -> Option<usize> {
 
 /// Admit only native VOP1 DPP16 axis moves with FI=1 and every destination enabled.
 /// The raw opcode, registers and selector must match their lowered representation.
-fn straight_axis_move(ins: &Insn) -> bool {
+pub(super) fn straight_axis_move(ins: &Insn) -> bool {
     let [word, control] = ins.raw.as_slice() else { return false };
     ins.enc == Enc::Vop1 && ins.op == OP_QUAD_MOVE && ins.mnemonic == "v_mov_b32"
         && ins.dwords == 2 && word & 0xfe01_ffff == 0x7e00_02fa
