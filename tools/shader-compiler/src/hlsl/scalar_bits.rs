@@ -70,7 +70,7 @@ fn ordinary_sites(em: &Emitter<'_>) -> BTreeSet<usize> {
     }
     let targets = branch_targets(ops);
     for (at, ins) in ops.iter().enumerate() {
-        if targets.contains(&(ins.offset as i64)) { known.fill(false); known_scc = false; }
+        if targets.contains(&(ins.pc())) { known.fill(false); known_scc = false; }
         if ins.mnemonic.starts_with("tb_") || ins.enc == Enc::Sopp
             && (Emitter::branch_cond(ins.op).is_some() || ins.op == 1) {
             known.fill(false);
@@ -157,7 +157,7 @@ fn ordinary_sites(em: &Emitter<'_>) -> BTreeSet<usize> {
             ins.dst.first().and_then(|d| register(d, width))
         } else { None };
         for (reg, value) in known.iter_mut().enumerate() {
-            if *value && clobbers_scalar(ins, reg as u8) { *value = false; }
+            if *value && clobbers_scalar(ins, u8::try_from(reg).expect("a scalar register")) { *value = false; }
         }
         if let Some(d) = dest { known[d..d+width].fill(true); }
     }

@@ -50,7 +50,7 @@ pub(super) unsafe extern "system" fn map_resource(
     if hr.is_ok() && !data.is_null() {
         // SAFETY: `Map` succeeded, so `*data` is the buffer's mapped start, and `offset` lies inside the
         // buffer (its window); `data` is the title's writable output (`# Safety`).
-        unsafe { data.write((*data).byte_add(offset as usize)) };
+        unsafe { data.write((*data).byte_add(usize::try_from(offset).expect("64-bit usize"))) };
     }
     hr
 }
@@ -99,7 +99,7 @@ pub(super) fn buffer_map_range(offset: u64, width: u64, range: Option<&D3D12_RAN
     if end > width {
         return None;
     }
-    Some(D3D12_RANGE { Begin: (offset + begin) as usize, End: (offset + end) as usize })
+    Some(D3D12_RANGE { Begin: usize::try_from(offset + begin).expect("64-bit usize"), End: usize::try_from(offset + end).expect("64-bit usize") })
 }
 
 /// # Safety
@@ -157,7 +157,7 @@ pub(super) unsafe extern "system" fn gpu_address(this: &Resource) -> u64 {
         let device = unsafe { &*owner.as_raw().cast::<Device>() };
         if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
             // SAFETY: the resource is live; the call only reads its GPU address.
-            let address = unsafe { this.native.GetGPUVirtualAddress() } as usize;
+            let address = usize::try_from(unsafe { this.native.GetGPUVirtualAddress() }).expect("64-bit usize");
             views::TextureAddress::at(device, &this.native, address, false, None)
         } else {
             views::TextureAddress::register(device, &this.native, &desc)
@@ -213,7 +213,7 @@ pub(super) unsafe extern "system" fn create_heap(
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS19::default();
         // SAFETY: the feature data is a local of the size passed.
         unsafe { this.native.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS19,
-            (&raw mut options).cast(), size_of_val(&options) as u32) }
+            (&raw mut options).cast(), u32::try_from(size_of_val(&options)).expect("a small record")) }
             .map_or(1_000_000, |_| options.MaxViewDescriptorHeapSize.max(1_000_000))
     } else { desc.NumDescriptors };
     if desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV

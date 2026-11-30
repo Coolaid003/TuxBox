@@ -65,8 +65,8 @@ pub(in crate::hlsl) fn scc_from_mask(code: &[Insn], at: usize) -> bool {
             return true;
         }
         // Another path may arrive here with its own SCC.
-        let here = code[i + 1].offset as i64;
-        if code.iter().any(|b| b.enc == Enc::Sopp && Emitter::branch_cond(b.op).is_some() && b.offset as i64 + 4 + b.aux.imm * 4 == here) {
+        let here = code[i + 1].pc();
+        if code.iter().any(|b| b.enc == Enc::Sopp && Emitter::branch_cond(b.op).is_some() && b.pc() + 4 + b.aux.imm * 4 == here) {
             return true;
         }
         if op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some() {
@@ -106,7 +106,7 @@ pub(in crate::hlsl) fn heap_words(sym: &HashMap<u16, Sym>, base: u16, n: u16) ->
         Some(Sym::HeapDescriptor(_, origin) | Sym::HeapSamplerIndex(origin)) => *origin,
         _ => return false,
     };
-    (1..n).all(|k| sym.get(&(base + k)) == Some(&Sym::HeapWord(k as u8, origin)))
+    (1..n).all(|k| sym.get(&(base + k)) == u8::try_from(k).ok().map(|k| Sym::HeapWord(k, origin)).as_ref())
 }
 
 /// A complete `n`-dword resource descriptor fetched at a run-time heap index.

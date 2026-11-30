@@ -49,7 +49,7 @@ fn rejection_text(kind: D3D12_COMMAND_LIST_TYPE, error: HRESULT) -> String {
     };
     format!(
         "Project TuxBox: {queue} queue rejected a guest command-list batch ({:#010x}); its later batches are dropped\n\0",
-        error.0 as u32
+        error.0.cast_unsigned()
     )
 }
 

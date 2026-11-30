@@ -238,7 +238,7 @@ uint tb_fmac_half(uint a, uint b, uint c) {
                 // Scalars pack without padding: the buffer is exactly the constants.
                 _ => (0..count).map(|k| format!("uint {};", sampler_heap::constant_name(&key, k))).collect::<Vec<_>>().join(" "),
             };
-            writeln!(h, "cbuffer TBIndex{slot}_{space} : register(b{slot}, space{space}) {{ {members} }};").unwrap();
+            let _ = writeln!(h, "cbuffer TBIndex{slot}_{space} : register(b{slot}, space{space}) {{ {members} }};");
         }
         if self.resource_heap_base.is_some() && (self.heap_map || !self.compute_heap) {
             h.push_str("ByteAddressBuffer tb_heap_map : register(t0, space32766);\nstruct TBHeapConstants { uint4 data[4096]; };\nuint tb_heap_index(uint i) { return tb_heap_map.Load(0) == 0u ? i : tb_heap_map.Load(4u+i*4u); }\n");
@@ -430,7 +430,7 @@ uint tb_fmac_half(uint a, uint b, uint c) {
                 None if ex.root_sig.as_ref().is_some_and(|r| r.flags & 0x400 != 0) && guest_params.is_some_and(|params| params.len() == 2 && params.iter().all(|p| matches!(p.kind, crate::meta::RootParamKind::Table(_))))
                     && tuxbox_dxbc::compute_table::two_tables_and_heap(&ex.fssm) => 7,
                 None if sampler_heap::user_data_end(ex).is_some() =>
-                    sampler_heap::user_data_end(ex).unwrap(),
+                    sampler_heap::user_data_end(ex).expect("checked by the guard"),
                 None => sampler_heap::constants(ex).map_or(4 + nparams, |(start, c)| usize::from(start) + c.count as usize),
             };
             if self.paired {
@@ -446,11 +446,11 @@ uint tb_fmac_half(uint a, uint b, uint c) {
             if self.compute_swizzle || self.indexed_lane {
                 // A group of 32 or 96 lanes ends in half a guest wave64. A lane
                 // read can name a lane of its missing half, past the array.
-                writeln!(h, "#define TB_SWIZZLE_WORDS {}u\ngroupshared uint tb_swizzle[TB_SWIZZLE_WORDS];", tx * ty_ * tz).unwrap();
+                let _ = writeln!(h, "#define TB_SWIZZLE_WORDS {}u\ngroupshared uint tb_swizzle[TB_SWIZZLE_WORDS];", tx * ty_ * tz);
                 h.push_str("uint tb_swizzle_read(uint i) { return i < TB_SWIZZLE_WORDS ? tb_swizzle[i] : 0u; }\n");
             }
             if let Some(width) = self.required_wave_size.filter(|_| !self.portable_wave64) {
-                writeln!(h, "[WaveSize({width})]").unwrap();
+                let _ = writeln!(h, "[WaveSize({width})]");
             }
             // These kernels enable all 64 lanes for a reduction. Start the extra
             // rows inactive so they never participate in the guest's memory work.
@@ -483,21 +483,21 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
                 self.body = self.body.replace(&wave_sum::portable_lane_id([tx, ty_, tz]), &format!("({lane})"));
             }
             if self.page_waves || self.wave_cull {
-                writeln!(h, "    uint tb_wave_tid = {lane};").unwrap();
+                let _ = writeln!(h, "    uint tb_wave_tid = {lane};");
             }
             let masked_dpp = self.insns.iter().any(|i| i.op == OP_DPP_BINARY && group_extrema::destination_mask(i).is_some());
             let remap_wave = self.resolve_wave32 && [tx, ty_, tz] != [32, 1, 1];
             if !remap_wave && (self.compute_swizzle || self.indexed_lane || self.single_wave32 || masked_dpp) {
-                writeln!(h, "    uint tb_lane = {lane};").unwrap();
+                let _ = writeln!(h, "    uint tb_lane = {lane};");
             }
             if remap_wave {
                 // A full wave uses its immutable physical lane to reconstruct guest XYZ.
-                writeln!(h, "    uint tb_lane = WaveGetLaneIndex(); uint tb_lane_bit = 1u << tb_lane;").unwrap();
-                writeln!(h, "    v0 = tb_lane % {tx}u; v1 = (tb_lane / {tx}u) % {ty_}u; v2 = tb_lane / ({tx}u * {ty_}u);").unwrap();
+                let _ = writeln!(h, "    uint tb_lane = WaveGetLaneIndex(); uint tb_lane_bit = 1u << tb_lane;");
+                let _ = writeln!(h, "    v0 = tb_lane % {tx}u; v1 = (tb_lane / {tx}u) % {ty_}u; v2 = tb_lane / ({tx}u * {ty_}u);");
             } else if self.resolve_wave32 {
-                writeln!(h, "    v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z; uint tb_lane_bit = 1u << v0;").unwrap();
+                let _ = writeln!(h, "    v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z; uint tb_lane_bit = 1u << v0;");
             } else {
-                writeln!(h, "    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;").unwrap();
+                let _ = writeln!(h, "    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;");
             }
             let _ = writeln!(h, "    s{} = gid.x; s{} = gid.y; s{} = gid.z;", g, g + 1, g + 2);
             sampler_heap::init_constants(ex, self.packed.is_some(), &self.regs, &mut h);
@@ -740,13 +740,13 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
                     0x8080 => {
                         let ei = ex.input_sig.iter().position(|e| e.sysval == 1).ok_or("missing PS09 raster position")?;
                         if self.regs.contains("v1") {
-                            writeln!(init, "    v1 = (uint(i.i{ei}.x) & 65535u) | (uint(i.i{ei}.y) << 16);").unwrap();
+                            let _ = writeln!(init, "    v1 = (uint(i.i{ei}.x) & 65535u) | (uint(i.i{ei}.y) << 16);");
                         }
                     }
                     0x1080 => {
                         let ei = ex.input_sig.iter().position(|e| e.sysval == 9).ok_or("missing PS09 front-face input")?;
                         if self.regs.contains("v1") {
-                            writeln!(init, "    v1 = asuint(i.i{ei} != 0u ? 1.0 : -1.0);").unwrap();
+                            let _ = writeln!(init, "    v1 = asuint(i.i{ei} != 0u ? 1.0 : -1.0);");
                         }
                     }
                     _ => return Err(format!("unsupported PS09 pixel input mask {mask:#x}")),

@@ -23,7 +23,7 @@ pub(super) fn halfword(insns: &[Insn], load: usize, code: usize, end: usize) -> 
         }
         let branch = op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some();
         if branch {
-            let target = op.offset as i64 + 4 + op.aux.imm.checked_mul(4)?;
+            let target = op.pc() + 4 + op.aux.imm.checked_mul(4)?;
             let target = insns
                 .binary_search_by_key(&usize::try_from(target).ok()?, |i| i.offset)
                 .ok()?;
@@ -130,11 +130,11 @@ pub(super) fn halfword(insns: &[Insn], load: usize, code: usize, end: usize) -> 
         return None;
     }
     let disp = match bias.src.get(1)? {
-        Opnd::Literal(bits) => *bits as i32 as i64,
+        Opnd::Literal(bits) => i64::from((*bits).cast_signed()),
         Opnd::ConstInt(i) => *i,
         _ => return None,
     };
-    let start = (pc.offset as i64 + 4).checked_add(disp)?;
+    let start = (pc.pc() + 4).checked_add(disp)?;
     let start = usize::try_from(start).ok()?;
     (start >= code && start.checked_add(2)? <= end && start % 2 == 0).then_some(())
 }

@@ -184,9 +184,9 @@ pub(super) unsafe fn create(
                         };
                         // SAFETY: `record` is this record's aligned tag inside the writable `storage`.
                         unsafe { record.cast::<i32>().write(native.0) };
-                        (6 + tag - AMPLIFICATION_X) as usize
+                        usize::try_from(6 + tag - AMPLIFICATION_X).expect("AS or MS")
                     }
-                    _ => (tag - 1) as usize,
+                    _ => usize::try_from(tag - 1).expect("a shader tag of 1 to 6"),
                 };
                 // SAFETY: `payload` is the record's aligned D3D12_SHADER_BYTECODE inside `storage`, and
                 // nothing else refers to it while `shader` lives.

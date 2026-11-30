@@ -292,19 +292,19 @@ pub(super) fn color_plane(desc: &D3D12_RESOURCE_DESC) -> Result<Plane> {
     {
         0
     } else {
-        desc.Flags.0 as u32
+        desc.Flags.0.cast_unsigned()
     };
     let layout = Desc {
-            dimension: desc.Dimension.0 as _,
+            dimension: desc.Dimension.0.cast_unsigned(),
             alignment: desc.Alignment,
             width: desc.Width,
             height: desc.Height,
             slices: desc.DepthOrArraySize,
             mips: desc.MipLevels,
-            format: desc.Format.0 as _,
+            format: desc.Format.0.cast_unsigned(),
             samples: desc.SampleDesc.Count,
             quality: desc.SampleDesc.Quality,
-            layout: desc.Layout.0 as _,
+            layout: desc.Layout.0.cast_unsigned(),
             flags,
         };
     if matches!(layout.layout, 257 | 258) {

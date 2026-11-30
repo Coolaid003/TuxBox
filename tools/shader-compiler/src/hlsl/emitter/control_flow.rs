@@ -40,11 +40,12 @@ impl<'a> Emitter<'a> {
             }
             if ins.enc == Enc::Sopp && Self::branch_cond(ins.op).is_some() {
                 let t = branch_pc(ins);
-                let ti = if t >= 0 && t as usize >= prog_end {
+                let at = usize::try_from(t).ok();
+                let ti = if at.is_some_and(|at| at >= prog_end) {
                         self.insns.len() // at or beyond the end of the program (s_code_end padding): exit
                     } else {
                         *off2idx
-                            .get(&(t as usize))
+                            .get(&at.unwrap_or(usize::MAX))
                             .ok_or_else(|| format!("branch at {:#x} targets mid-instruction {t:#x}", ins.offset))?
                     };
                 if ti <= i {
@@ -240,7 +241,7 @@ impl<'a> Emitter<'a> {
                 self.end_guard(&mut open);
                 cur.clear();
                 let mut condition=String::from("(exec_lo & 1u) != 0u");
-                for &t in &active { write!(condition, " && {}", not_skipping(t)).unwrap(); }
+                for &t in &active { let _ = write!(condition, " && {}", not_skipping(t)); }
                 self.line(&format!("uint election{i}base = tb_lane & ~63u;"));
                 self.line(&format!("if ((tb_lane & 63u)==0) tb_swizzle[election{i}base]=0xffffffffu;"));
                 self.line("GroupMemoryBarrierWithGroupSync();");
@@ -605,11 +606,12 @@ impl<'a> Emitter<'a> {
             }
             if Self::branch_cond(ins.op).is_some() {
                 let t = branch_pc(ins);
-                let ti = if t >= 0 && t as usize >= prog_end {
+                let at = usize::try_from(t).ok();
+                let ti = if at.is_some_and(|at| at >= prog_end) {
                         self.insns.len() // at or beyond the end of the program (s_code_end padding): exit
                     } else {
                         *off2idx
-                            .get(&(t as usize))
+                            .get(&at.unwrap_or(usize::MAX))
                             .ok_or_else(|| format!("branch at {:#x} targets mid-instruction {t:#x}", ins.offset))?
                     };
                 tgt.insert(i, ti);

@@ -795,7 +795,7 @@ pub(super) unsafe fn create(desc: &QueueDesc, manual: bool) -> Result<IQueue2, H
         }),
         changed: Condvar::new(),
         capacity: desc.capacity as usize,
-        priority: (desc.priority + 1) as usize,
+        priority: usize::try_from(desc.priority + 1).expect("a priority of -1 to 1 (checked when the queue was made)"),
         // SAFETY: `handle` was just created and is owned by nothing else.
         error_event: unsafe { OwnedHandle::from_raw_handle(handle.0) },
     });
@@ -812,7 +812,7 @@ pub(super) unsafe fn create(desc: &QueueDesc, manual: bool) -> Result<IQueue2, H
     };
     {
         let mut stats = storage_stats();
-        let p = &mut stats.priorities[(desc.priority + 1) as usize];
+        let p = &mut stats.priorities[usize::try_from(desc.priority + 1).expect("a priority of -1 to 1 (checked when the queue was made)")];
         p.queues += 1;
         p.peak_queues = p.peak_queues.max(p.queues);
         p.total_queues = p.total_queues.saturating_add(1);
@@ -873,7 +873,7 @@ impl Queue {
 impl Drop for Queue {
     fn drop(&mut self) {
         self.close();
-        storage_stats().priorities[(self.priority + 1) as usize].queues -= 1;
+        storage_stats().priorities[usize::try_from(self.priority + 1).expect("a priority of -1 to 1 (checked when the queue was made)")].queues -= 1;
     }
 }
 
@@ -991,7 +991,7 @@ impl IQueue1_Impl for Queue_Impl {
                 .try_clone_to_owned()
                 .map_or_else(
                     |e| {
-                        Entry::Invalid(HRESULT::from_win32(e.raw_os_error().unwrap_or(1) as u32), 3)
+                        Entry::Invalid(HRESULT::from_win32(e.raw_os_error().unwrap_or(1).cast_unsigned()), 3)
                     },
                     Entry::Event,
                 )
@@ -1014,7 +1014,7 @@ impl IQueue2_Impl for Queue_Impl {
             info.write(QueueInfo1 {
                 desc: QueueDesc1 {
                     desc: base.desc,
-                    options: self.manual as u64,
+                    options: u64::from(self.manual),
                 },
                 empty: base.empty,
                 until_submit: base.until_submit,

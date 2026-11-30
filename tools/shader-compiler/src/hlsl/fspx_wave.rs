@@ -58,7 +58,7 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, i: &Insn, width: u32) -> Re
                 0xff0540 => 15, // row_mirror
                 _ => return Err("unsupported FidelityFX DPP16 OR permutation".into()),
             };
-            let src = r(&Opnd::Vgpr(word as u8))?;
+            let src = r(&Opnd::Vgpr((word & 0xff) as u8))?;
             let other = r(&i.src[1])?;
             em.line(&format!(
                 "uint partner{idx} = tb_page_read(tb_wave_tid, {src}, tb_wave_tid ^ {xor}u);"

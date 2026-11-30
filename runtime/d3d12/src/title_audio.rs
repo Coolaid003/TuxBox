@@ -37,8 +37,9 @@ fn matches(image: &[u8]) -> bool {
 
 /// The displacement that sends the branch to the padding byte.
 fn redirected() -> [u8; 4] {
-    let next = (CHECK + DISPLACEMENT + 4) as i64;
-    i32::try_from(PADDING as i64 - next).expect("a near jump").to_le_bytes()
+    let next = CHECK + DISPLACEMENT + 4;
+    // PADDING lies before the check, so the displacement is negative.
+    i32::try_from(next - PADDING).map(i32::wrapping_neg).expect("a near jump").to_le_bytes()
 }
 
 /// Redirect the early return. Called before title code runs.

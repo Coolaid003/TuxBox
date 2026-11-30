@@ -85,8 +85,8 @@ impl Profile {
             let mut high_bit = 0;
             for (i, r) in residuals.iter_mut().enumerate().skip(1) {
                 let pixel = first + i;
-                let diff = value(pixel).wrapping_sub(value(PARENT[pixel])) as i8;
-                *r = ((diff << 1) ^ (diff >> 7)) as u8;
+                let diff = value(pixel).wrapping_sub(value(PARENT[pixel])).cast_signed();
+                *r = ((diff << 1) ^ (diff >> 7)).cast_unsigned();
                 high_bit |= *r;
             }
             let marker = if high_bit == 0 {

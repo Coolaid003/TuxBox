@@ -228,13 +228,13 @@ impl Mul24 {
 
     pub(super) fn fold(&self, a: u32, b: u32) -> u32 {
         let extend = |x: u32| if self.signed {
-            i64::from(((x << 8) as i32) >> 8)
+            i64::from((x << 8).cast_signed() >> 8)
         } else {
             i64::from(x & 0xffffff)
         };
         let product = extend(a) * extend(b);
         if self.high {
-            (product >> 32) as u32
+            ((product.cast_unsigned() >> 32) & 0xffff_ffff) as u32
         } else if self.clamp && self.signed {
             i32::try_from(product.clamp(i64::from(i32::MIN), i64::from(i32::MAX))).expect("clamped").cast_unsigned()
         } else if self.clamp {

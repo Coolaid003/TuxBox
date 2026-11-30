@@ -110,7 +110,7 @@ pub(crate) fn request(
                  destination {destination_size}, intermediate {intermediate_size}); \
                  its destination is not written",
                 describe(options),
-                hr.0 as u32
+                hr.0.cast_unsigned()
             ));
         }
     }
@@ -168,7 +168,7 @@ pub(crate) fn failure(
         "TuxBox xcrdapi: request failed #{} at {stage} ({:#010x}{}{detail}): options {}, {source}, \
          source {size} bytes, destination {destination}, intermediate {intermediate}{pages}",
         n + 1,
-        hr.0 as u32,
+        hr.0.cast_unsigned(),
         if detail.is_empty() { "" } else { ", " },
         describe(options),
     ));

@@ -135,7 +135,7 @@ pub(super) fn reflected(
             std::slice::from_raw_parts(source.pStaticSamplers, source.NumStaticSamplers as usize).to_vec()
         };
         statics.extend(samplers.iter().copied().map(super::compute_table::static_sampler));
-        desc.Anonymous.Desc_1_1.NumStaticSamplers = statics.len() as u32;
+        desc.Anonymous.Desc_1_1.NumStaticSamplers = u32::try_from(statics.len()).expect("a short list");
         desc.Anonymous.Desc_1_1.pStaticSamplers = statics.as_ptr();
         let mut range_storage = vec![Vec::new(); params.len()];
         for (index, change) in layout.replacements {
@@ -153,7 +153,7 @@ pub(super) fn reflected(
                     );
                     let storage = &mut range_storage[index];
                     for range in ranges {
-                        let kind = D3D12_DESCRIPTOR_RANGE_TYPE(range.range_type as i32);
+                        let kind = D3D12_DESCRIPTOR_RANGE_TYPE(range.range_type.cast_signed());
                         let mut equivalents = old.iter().filter(|r| r.RangeType == kind);
                         let flags = equivalents.next().map(|r| r.Flags).unwrap_or(
                             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
@@ -172,7 +172,7 @@ pub(super) fn reflected(
                         });
                     }
                     parameter.Anonymous.DescriptorTable = D3D12_ROOT_DESCRIPTOR_TABLE1 {
-                        NumDescriptorRanges: storage.len() as u32,
+                        NumDescriptorRanges: u32::try_from(storage.len()).expect("a short list"),
                         pDescriptorRanges: storage.as_ptr(),
                     };
                 }
@@ -207,7 +207,7 @@ pub(super) fn reflected(
             let storage = ranges
                 .iter()
                 .map(|range| {
-                    let kind = D3D12_DESCRIPTOR_RANGE_TYPE(range.range_type as i32);
+                    let kind = D3D12_DESCRIPTOR_RANGE_TYPE(range.range_type.cast_signed());
                     D3D12_DESCRIPTOR_RANGE1 {
                         RangeType: kind,
                         NumDescriptors: 1,
@@ -225,7 +225,7 @@ pub(super) fn reflected(
         }
         let pixel_table = |guest: usize| {
             pixel_storage.iter().find(|(index, _)| *index == guest).map(|(_, ranges)| D3D12_ROOT_DESCRIPTOR_TABLE1 {
-                NumDescriptorRanges: ranges.len() as u32,
+                NumDescriptorRanges: u32::try_from(ranges.len()).expect("a short list"),
                 pDescriptorRanges: ranges.as_ptr(),
             })
         };
@@ -246,7 +246,7 @@ pub(super) fn reflected(
             if let Some(table) = pixel_table(guest) {
                 copy.Anonymous.DescriptorTable = table;
             }
-            mirrors.push((params.len() as u32, guest as u32));
+            mirrors.push((u32::try_from(params.len()).expect("a short list"), u32::try_from(guest).expect("a root parameter index")));
             params.push(copy);
         }
         // A pixel program whose image stores no table slot accounts for records
@@ -254,7 +254,7 @@ pub(super) fn reflected(
         // Its translation reads the pixel root, so that root carries it too.
         let untraced = pixel.is_some_and(|pixel| tuxbox_dxbc::image_writes::table_image_writes(pixel).is_none());
         let heap_writes = (untraced && super::compute_table::native_dword_cost(&params).saturating_add(2) <= 64)
-            .then_some(params.len() as u32);
+            .then_some(u32::try_from(params.len()).expect("a short list"));
         if heap_writes.is_some() {
             params.push(super::compute_table::heap_writes_parameter(D3D12_SHADER_VISIBILITY_PIXEL));
         }
@@ -273,7 +273,7 @@ pub(super) fn reflected(
                 for_pixel.push(super::compute_table::heap_writes_parameter(D3D12_SHADER_VISIBILITY_PIXEL));
             }
             let mut pixel_desc = desc;
-            pixel_desc.Anonymous.Desc_1_1.NumParameters = for_pixel.len() as u32;
+            pixel_desc.Anonymous.Desc_1_1.NumParameters = u32::try_from(for_pixel.len()).expect("a short list");
             pixel_desc.Anonymous.Desc_1_1.pParameters = for_pixel.as_ptr();
             let mut blob = None;
             D3D12SerializeVersionedRootSignature(&pixel_desc, &mut blob, None)?;
@@ -286,7 +286,7 @@ pub(super) fn reflected(
         if lengths.len() < params.len() {
             lengths.resize(params.len(), 0);
         }
-        desc.Anonymous.Desc_1_1.NumParameters = params.len() as u32;
+        desc.Anonymous.Desc_1_1.NumParameters = u32::try_from(params.len()).expect("a short list");
         desc.Anonymous.Desc_1_1.pParameters = params.as_ptr();
         let mut blob = None;
         D3D12SerializeVersionedRootSignature(&desc, &mut blob, None)?;
@@ -438,7 +438,7 @@ fn collect_pixel_accesses(
                             lengths.resize(target + 1, 0);
                         }
                         let start = u32::try_from(start + (from - base)).map_err(|_| E_NOTIMPL)?;
-                        let end = start.checked_add((to - from) as u32).ok_or(E_NOTIMPL)?;
+                        let end = u32::try_from(to - from).ok().and_then(|n| start.checked_add(n)).ok_or(E_NOTIMPL)?;
                         lengths[target] = lengths[target].max(end);
                         if kind != 2 {
                             views.push((target, start..end));

@@ -558,7 +558,7 @@ impl Arena {
     pub(crate) fn contains(&self, address: u64) -> bool {
         address
             .checked_sub(self.base() as u64)
-            .is_some_and(|offset| offset < self.count as u64 * self.guest_stride() as u64)
+            .is_some_and(|offset| offset < u64::from(self.count) * self.guest_stride() as u64)
     }
 
     pub(crate) fn visible(&self) -> &ID3D12DescriptorHeap {

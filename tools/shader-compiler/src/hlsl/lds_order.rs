@@ -59,7 +59,7 @@ pub(super) fn exchange_waits(insns: &[Insn], loops: &[(usize, usize)]) -> BTreeS
         if name == "s_endpgm" {
             resume_at = i64::MAX;
         } else if ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some() {
-            resume_at = resume_at.max(ins.offset as i64 + 4 + 4 * ins.aux.imm);
+            resume_at = resume_at.max(ins.pc() + 4 + 4 * ins.aux.imm);
         }
         if loops
             .iter()
@@ -69,7 +69,7 @@ pub(super) fn exchange_waits(insns: &[Insn], loops: &[(usize, usize)]) -> BTreeS
             drained = None;
             continue;
         }
-        if name == "s_waitcnt" && ins.aux.imm & 0x3f00 == 0 && ins.offset as i64 >= resume_at {
+        if name == "s_waitcnt" && ins.aux.imm & 0x3f00 == 0 && ins.pc() >= resume_at {
             drained.get_or_insert(index);
         }
         if name == "s_barrier" {

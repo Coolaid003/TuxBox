@@ -27,7 +27,7 @@ pub(in crate::hlsl) fn wide_atomic_coordinates(ins: &Insn) -> Result<[u8; 2], St
         let Some(Opnd::Vgpr(y)) = ins.src.get(1).copied() else {
             return Err("invalid image coordinates".into());
         };
-        if x != ins.raw[1] as u8 || y != ins.raw[2] as u8 {
+        if x != (ins.raw[1] & 0xff) as u8 || y != (ins.raw[2] & 0xff) as u8 {
             return Err("invalid image coordinates".into());
         }
         Ok([x, y])
@@ -42,7 +42,7 @@ pub(in crate::hlsl) fn image_data_registers(ins: &Insn) -> u8 {
     let components = if ins.mnemonic.starts_with("image_gather4") {
         4
     } else {
-        (ins.aux.mask & 0xf).count_ones() as u8
+        u8::try_from((ins.aux.mask & 0xf).count_ones()).expect("a 4-bit mask")
     };
     if ins.raw.get(1).is_some_and(|word| word >> 31 != 0) {
         components.div_ceil(2)
@@ -83,7 +83,7 @@ pub(in crate::hlsl) fn modeled_hwreg_mask(word: u32) -> u32 {
 /// Operand as a `uint` rvalue expression.
 pub(in crate::hlsl) fn r(o: &Opnd) -> Result<String, String> {
     Ok(match o {
-        Opnd::ConstInt(v) => format!("{:#x}u", *v as i32 as u32),
+        Opnd::ConstInt(v) => format!("{:#x}u", crate::rdna2::low_word(*v)),
         Opnd::ConstF32(f) => format!("{:#x}u", f.to_bits()),
         Opnd::Literal(v) => format!("{v:#x}u"),
         Opnd::Raw(c) => return Err(format!("unmodelled operand code {c}")),
@@ -194,7 +194,7 @@ pub(in crate::hlsl) fn hi(o: &Opnd) -> Opnd {
 /// Name of the SGPR used as an SMEM dynamic offset (SOFFSET field).
 pub(in crate::hlsl) fn ssrc_name(code: u32) -> Result<String, String> {
     match code {
-        0..=107 => r(&sreg_opnd(code as u8)),
+        0..=107 => r(&sreg_opnd(u8::try_from(code).expect("0..=107"))),
         _ => Err(format!("unsupported SOFFSET register code {code}")),
     }
 }

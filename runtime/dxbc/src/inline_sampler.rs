@@ -175,7 +175,7 @@ fn descriptor(
         7 => Some(5), // Xbox MIRROR_ONCE_BORDER -> MIRROR_ONCE
         _ => None,
     };
-    let bias_raw = ((filters & 0x3fff) as i32) << 18 >> 18;
+    let bias_raw = (filters & 0x3fff).cast_signed() << 18 >> 18;
     let bias = if bias_raw == 0 {
         0
     } else {
@@ -273,10 +273,10 @@ fn guarded_inline_words(
     if r.dst != [Opnd::ExecLo] {
         return None;
     }
-    let target = |i: &rdna2::Insn| i.offset as i64 + 4 + i.aux.imm * 4;
+    let target = |i: &rdna2::Insn| i.pc() + 4 + i.aux.imm * 4;
     let branch = ops[..restore]
         .iter()
-        .rposition(|i| i.mnemonic == "s_cbranch_execz" && target(i) == r.offset as i64)?;
+        .rposition(|i| i.mnemonic == "s_cbranch_execz" && target(i) == r.pc())?;
     let guard = &ops[branch.checked_sub(1)?];
     let [Opnd::Sgpr(entry)] = *guard.src.as_slice() else {
         return None;
@@ -307,8 +307,8 @@ fn guarded_inline_words(
         matches!(i.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64")
             || (i.enc == Enc::Sopp
                 && matches!(i.op, 2 | 4..=9)
-                && (target(i) <= ops[capture].offset as i64
-                    || ((guard.offset as i64 + 1..=ops[image].offset as i64).contains(&target(i))
+                && (target(i) <= ops[capture].pc()
+                    || ((guard.pc() + 1..=ops[image].pc()).contains(&target(i))
                         && j != branch)))
     });
     if jumps_elsewhere {
@@ -372,7 +372,7 @@ fn local_jump(ops: &[rdna2::Insn], i: usize) -> Option<(usize, usize)> {
     let (getpc, target) = [4, 3].into_iter().filter(|&k| k <= i + 1).find_map(|k| {
         let getpc = i + 1 - k;
         let seq = &ops[getpc..=i];
-        let to = (seq[0].offset as i64).checked_add(4)?.checked_add(rdna2::pc_relative_jump(seq)?)?;
+        let to = (seq[0].pc()).checked_add(4)?.checked_add(rdna2::pc_relative_jump(seq)?)?;
         Some((getpc, to))
     })?;
     let target = ops.binary_search_by_key(&usize::try_from(target).ok()?, |op| op.offset).ok()?;
@@ -433,7 +433,7 @@ fn classify(isa: &[u8], visibility: u32, partial: bool) -> Option<InlineSamplers
             if op.enc != Enc::Sopp || !matches!(op.op, 2 | 4..=9) {
                 return None;
             }
-            let to = (op.offset as i64)
+            let to = (op.pc())
                 .checked_add(4)?
                 .checked_add(op.aux.imm.checked_mul(4)?)?;
             let target = ops

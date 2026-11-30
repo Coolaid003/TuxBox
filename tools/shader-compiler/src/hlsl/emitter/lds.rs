@@ -30,7 +30,7 @@ impl<'a> Emitter<'a> {
                 // registers back to back, 4 dwords each (observed in a55400ccab602283: dwords
                 // 0..3 = TEXCOORD6.xyzw, 4..6 = TEXCOORD8.xyz, matching the output signature).
                 // The address register is this vertex's record base and is not needed.
-                let off = ins.aux.imm as u32;
+                let off = crate::rdna2::low_word(ins.aux.imm);
                 let vg = |o: &Opnd, k: u8| match o {
                     Opnd::Vgpr(n) => Ok(Opnd::Vgpr(n + k)),
                     _ => Err("LDS output write with a non-VGPR source".to_string()),
@@ -53,7 +53,7 @@ impl<'a> Emitter<'a> {
                     // The record is indexed by output *register* (4 dwords each), system
                     // values included: in 008bccdcf9dcecf9 register 1 is SV_Position and is
                     // written at dwords 4..7.
-                    let reg = (dw / 4) as u32;
+                    let reg = u32::try_from(dw / 4).expect("an LDS register index");
                     let comp = dw % 4;
                     self.touch(&src);
                     let mut hit = false;
@@ -83,7 +83,7 @@ impl<'a> Emitter<'a> {
                 self.tmp += 1;
                 // Snapshot the address before any destination word can overwrite its VGPR.
                 self.line(&format!("uint t{t}addr = {};", r(&s[0])?));
-                let offset = ins.aux.imm as u32;
+                let offset = crate::rdna2::low_word(ins.aux.imm);
                 let read = m.starts_with("ds_read");
                 let paired = matches!(m, "ds_read2_b64" | "ds_read2st64_b64" | "ds_write2_b64" | "ds_write2st64_b64");
                 let stride = if m.contains("st64") { 512 } else { 8 };
@@ -127,7 +127,7 @@ impl<'a> Emitter<'a> {
                 // Compute: LDS is the thread group's shared memory → an HLSL `groupshared`
                 // array addressed by byte address / 4 (32 KiB, the D3D groupshared limit).
                 self.uses_lds = true;
-                let off = ins.aux.imm as u32;
+                let off = crate::rdna2::low_word(ins.aux.imm);
                 // Two-address forms scale their 8-bit offsets by 4 bytes ("2") or by
                 // 64 dwords = 256 bytes ("2st64"); express both in units of 4 bytes.
                 let scale = if m.contains("st64") { 64 } else { 1 };
@@ -173,7 +173,7 @@ impl<'a> Emitter<'a> {
                 // Sub-word accesses to group-shared memory: tb_lds is addressed in dwords, so
                 // read-modify-write the containing dword.
                 self.uses_lds = true;
-                let off = ins.aux.imm as u32 & 0xffff;
+                let off = crate::rdna2::low_word(ins.aux.imm) & 0xffff;
                 let bits = if m.contains("_b16") || m.contains("_u16") || m.contains("_i16") { 16u32 } else { 8 };
                 let mask = (1u32 << bits) - 1;
                 let t = self.tmp;
@@ -216,7 +216,7 @@ impl<'a> Emitter<'a> {
             }
             Enc::Ds if self.group_lds() && matches!(m, "ds_read_addtid_b32" | "ds_write_addtid_b32") => {
                 self.uses_lds = true;
-                let off = ins.aux.imm as u32 & 0xffff;
+                let off = crate::rdna2::low_word(ins.aux.imm) & 0xffff;
                 let t = self.tmp;
                 self.tmp += 1;
                 self.line(&format!("uint t{t}a = (m0 & 0xffffu) + {off:#x}u + WaveGetLaneIndex() * 4u;"));
@@ -232,7 +232,7 @@ impl<'a> Emitter<'a> {
             }
             Enc::Ds if self.group_lds() && matches!(m, "ds_append" | "ds_consume") => {
                 self.uses_lds = true;
-                let off = ins.aux.imm as u32 & 0xffff;
+                let off = crate::rdna2::low_word(ins.aux.imm) & 0xffff;
                 let t = self.tmp;
                 self.tmp += 1;
                 self.line(&format!("uint t{t}c = WaveActiveCountBits((exec_lo & 1u) != 0u); uint t{t}i = ((m0 & 0xffffu) + {off:#x}u) >> 2; uint t{t} = 0u;"));
@@ -249,7 +249,7 @@ impl<'a> Emitter<'a> {
             }
             Enc::Ds if self.group_lds() && matches!(m, "ds_wrxchg2_rtn_b32" | "ds_wrxchg2st64_rtn_b32") => {
                 self.uses_lds = true;
-                let off = ins.aux.imm as u32;
+                let off = crate::rdna2::low_word(ins.aux.imm);
                 let stride = if m.contains("st64") { 256u32 } else { 4 };
                 let (off0, off1) = ((off & 0xff) * stride, ((off >> 8) & 0xff) * stride);
                 let (addr, d0, d1) = (r(&s[0])?, r(&s[1])?, r(&s[2])?);
@@ -282,7 +282,7 @@ impl<'a> Emitter<'a> {
                     return Err("LDS exchange with unverified branch convergence".into());
                 }
                 let operation = m.replace("_rtn", "");
-                let off = ins.aux.imm as u32 & 0xffff;
+                let off = crate::rdna2::low_word(ins.aux.imm) & 0xffff;
                 let addr = r(&s[0])?;
                 let data = r(&s[1])?;
                 let two_data = matches!(operation.as_str(), "ds_mskor_b32" | "ds_cmpst_b32" | "ds_cmpst_f32" | "ds_wrap_b32");
@@ -299,7 +299,7 @@ impl<'a> Emitter<'a> {
                         "ds_or_b32" => format!("InterlockedOr(tb_lds[t{t}i], {data}, t{t});"),
                         "ds_xor_b32" => format!("InterlockedXor(tb_lds[t{t}i], {data}, t{t});"),
                         "ds_wrxchg_b32" => format!("InterlockedExchange(tb_lds[t{t}i], {data}, t{t});"),
-                        "ds_cmpst_b32" => format!("InterlockedCompareExchange(tb_lds[t{t}i], {data}, {}, t{t});", data1.as_deref().unwrap()),
+                        "ds_cmpst_b32" => format!("InterlockedCompareExchange(tb_lds[t{t}i], {data}, {}, t{t});", data1.as_deref().ok_or("ds_cmpst_b32 without its second data operand")?),
                         other => {
                             let next = lds32_cas_next(other, &format!("t{t}seen"), &data, data1.as_deref())?;
                             format!(
@@ -319,7 +319,7 @@ impl<'a> Emitter<'a> {
                         "ds_or_b32" => format!("(old32 | {data})"),
                         "ds_xor_b32" => format!("(old32 ^ {data})"),
                         "ds_wrxchg_b32" => data.clone(),
-                        "ds_cmpst_b32" => format!("(old32 == {data} ? {} : old32)", data1.as_deref().unwrap()),
+                        "ds_cmpst_b32" => format!("(old32 == {data} ? {} : old32)", data1.as_deref().ok_or("ds_cmpst_b32 without its second data operand")?),
                         other => lds32_cas_next(other, "old32", &data, data1.as_deref())?,
                     };
                     self.emit_lds32_cas(&format!("t{t}i"), &next, Some(&format!("t{t}")))?;
@@ -336,7 +336,7 @@ impl<'a> Emitter<'a> {
                 let t = self.tmp;
                 self.tmp += 1;
                 let (addr, data) = (r(&s[0])?, r(&s[1])?);
-                let off = ins.aux.imm as u32 & 0xffff;
+                let off = crate::rdna2::low_word(ins.aux.imm) & 0xffff;
                 self.line(&format!("uint t{t}me = WaveGetLaneIndex(); uint t{t}dst = (({addr} + {off:#x}u) >> 2) & 31u; bool t{t}on = (exec_lo & 1u) != 0u; uint t{t}val = {data}; uint t{t} = 0u;"));
                 self.line(&format!("[unroll] for (uint t{t}k = 0u; t{t}k < 32u; ++t{t}k) {{ if (WaveReadLaneAt(t{t}on, t{t}k) && WaveReadLaneAt(t{t}dst, t{t}k) == t{t}me) t{t} = WaveReadLaneAt(t{t}val, t{t}k); }}"));
                 self.wv(&d.ok_or("no permute destination")?, &format!("t{t}"))
@@ -353,7 +353,7 @@ impl<'a> Emitter<'a> {
             }
             Enc::Ds if m == "ds_swizzle_b32" => {
                 if self.resolve_wave32 {
-                    let off = ins.aux.imm as u32;
+                    let off = crate::rdna2::low_word(ins.aux.imm);
                     if ins.raw[0] & (1 << 17) != 0 || (off & 0x8000 != 0 && off & 0xff00 != 0x8000) {
                         return Err("unsupported resolve wave swizzle mode".into());
                     }
@@ -370,7 +370,7 @@ impl<'a> Emitter<'a> {
                     return self.wv(&d.ok_or("no swizzle destination")?, &format!("t{t}"));
                 }
                 if self.is_cs && self.packed.as_ref().is_some_and(|p| p.scan_width.is_some()) {
-                    let off = ins.aux.imm as u32;
+                    let off = crate::rdna2::low_word(ins.aux.imm);
                     if ins.raw[0] & (1 << 17) != 0 || off & 0x8000 != 0 { return Err("unsupported compute swizzle mode".into()); }
                     let t = self.tmp;
                     self.tmp += 1;
@@ -386,7 +386,7 @@ impl<'a> Emitter<'a> {
                     return self.wv(&d.ok_or("no swizzle destination")?, &format!("swizzle{idx}"));
                 }
                 if !is_ps { return Err("ds_swizzle outside a pixel shader".into()); }
-                let off = ins.aux.imm as u32;
+                let off = crate::rdna2::low_word(ins.aux.imm);
                 if off & 0x8000 == 0 { return Err("ds_swizzle without QDMode unsupported".into()); }
                 self.uses_quad = true;
                 let src = r(&s[0])?;

@@ -31,7 +31,7 @@ pub(super) struct ConstantReadPlan {
 /// A launched compute wave enters with an active low lane. The compiler emits an
 /// out-of-line lane-number fallback behind a guard that always bypasses it.
 pub(super) fn skip_empty_wave_fallback(insns: &mut Vec<Insn>) -> bool {
-    let branch_target = |op: &Insn| op.offset as i64 + 4 + op.aux.imm * 4;
+    let branch_target = |op: &Insn| op.pc() + 4 + op.aux.imm * 4;
     let branch = |op: &Insn| op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some();
     let Some(guard) = insns.iter().position(branch) else {
         return false;
@@ -57,7 +57,7 @@ pub(super) fn skip_empty_wave_fallback(insns: &mut Vec<Insn>) -> bool {
     // A dynamic transfer or a later jump into the prefix could enter the
     // fallback or revisit its guard with a different EXEC mask.
     let target = branch_target(&insns[guard]);
-    let Some(join) = insns.iter().position(|op| op.offset as i64 == target) else {
+    let Some(join) = insns.iter().position(|op| op.pc() == target) else {
         return false;
     };
     if join <= guard + 1
@@ -112,7 +112,7 @@ fn build_cfg(insns: &[Insn], first_read_offset: usize) -> Result<CfgInfo, String
     let mut back: HashMap<usize, usize> = HashMap::new();
     for (i, ins) in insns.iter().enumerate() {
         if ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some() {
-            let t = ins.offset as i64 + 4 + ins.aux.imm * 4;
+            let t = ins.pc() + 4 + ins.aux.imm * 4;
             let at = usize::try_from(t).ok();
             let ti = if at.is_some_and(|at| at >= prog_end) {
                 insns.len()

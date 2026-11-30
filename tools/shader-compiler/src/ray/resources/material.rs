@@ -83,20 +83,20 @@ impl Values {
             Some(if field & 8 == 0 {
                 aligned >> (32 - width)
             } else {
-                ((aligned as i32) >> (32 - width)) as u32
+                (aligned.cast_signed() >> (32 - width)).cast_unsigned()
             })
         };
         let a = read(ins.src.first()?, ext >> 16)?;
         let b = read(ins.src.get(1)?, ext >> 24)?;
         let mut control = (ext >> 8) & 255;
         let value = match ins.mnemonic.as_str() {
-            "v_min_i32" => (a as i32).min(b as i32) as u32,
-            "v_max_i32" => (a as i32).max(b as i32) as u32,
+            "v_min_i32" => a.cast_signed().min(b.cast_signed()).cast_unsigned(),
+            "v_max_i32" => a.cast_signed().max(b.cast_signed()).cast_unsigned(),
             "v_min_u32" => a.min(b),
             "v_max_u32" => a.max(b),
             "v_lshlrev_b32" => b.wrapping_shl(a),
             "v_lshrrev_b32" => b.wrapping_shr(a),
-            "v_ashrrev_i32" => (b as i32).wrapping_shr(a) as u32,
+            "v_ashrrev_i32" => b.cast_signed().wrapping_shr(a).cast_unsigned(),
             "v_add_nc_u32" => a.wrapping_add(b),
             "v_sub_nc_u32" => a.wrapping_sub(b),
             "v_and_b32" => a & b,
@@ -113,7 +113,7 @@ impl Values {
         let placed = (value & mask) << offset;
         match control >> 3 {
             0 => Some(placed),
-            1 => Some((((value << (32 - width)) as i32) >> (32 - width - offset)) as u32),
+            1 => Some(((value << (32 - width)).cast_signed() >> (32 - width - offset)).cast_unsigned()),
             2 if width == 32 => Some(value),
             2 => Some((self.get(ins.dst.first()?)? & !(mask << offset)) | placed),
             _ => None,

@@ -325,7 +325,7 @@ pub(crate) struct Profile {
 
 impl Profile {
     pub(crate) fn record(&self, queue: i32, stage: Stage, ns: u64) {
-        let cell = &self.cells[queue as usize & 3][stage as usize];
+        let cell = &self.cells[queue.cast_unsigned() as usize & 3][usize::from(stage as u8)];
         cell.count.fetch_add(1, Ordering::Relaxed);
         cell.total.fetch_add(ns, Ordering::Relaxed);
         cell.max.fetch_max(ns, Ordering::Relaxed);
@@ -353,7 +353,7 @@ impl Profile {
 
     /// Notes a batch arriving at `now`, and the gap since the last one ended.
     pub(crate) fn batch_start(&self, queue: i32, lists: u32, now: u64) {
-        let slot = queue as usize & 3;
+        let slot = queue.cast_unsigned() as usize & 3;
         self.lists[slot].fetch_add(lists.into(), Ordering::Relaxed);
         let last = self.last_end[slot].load(Ordering::Relaxed);
         if last != 0 && now > last {
@@ -362,7 +362,7 @@ impl Profile {
     }
 
     pub(crate) fn batch_end(&self, queue: i32, now: u64) {
-        self.last_end[queue as usize & 3].store(now, Ordering::Relaxed);
+        self.last_end[queue.cast_unsigned() as usize & 3].store(now, Ordering::Relaxed);
     }
 
     /// One summary line per active queue for the window ending at `now`, once

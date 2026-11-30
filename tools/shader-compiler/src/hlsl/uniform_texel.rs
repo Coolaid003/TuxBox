@@ -5,7 +5,7 @@ pub(super) fn branch_targets(insns: &[Insn]) -> BTreeSet<usize> {
     insns
         .iter()
         .filter(|ins| is_branch(ins))
-        .filter_map(|ins| usize::try_from(ins.offset as i64 + 4 + ins.aux.imm * 4).ok())
+        .filter_map(|ins| usize::try_from(ins.pc() + 4 + ins.aux.imm * 4).ok())
         .collect()
 }
 

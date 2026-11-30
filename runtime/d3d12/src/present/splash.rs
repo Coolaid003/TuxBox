@@ -136,7 +136,7 @@ pub(super) fn placement(area: (i32, i32), image: (u32, u32)) -> RECT {
 /// Each output index's source indices and weights, from `from` to `to`
 /// samples: the area it covers when reducing, the two nearest samples when
 /// enlarging. The weights of one output sum to 1.
-#[allow(clippy::cast_possible_truncation, reason = "float to integer and f64 to f32 `as` round and saturate, which is the intent")]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "float to integer `as` rounds and saturates, which is the intent")]
 fn taps(from: u32, to: u32) -> Vec<Vec<(usize, f32)>> {
     let scale = f64::from(from) / f64::from(to);
     (0..to)
@@ -166,7 +166,7 @@ fn taps(from: u32, to: u32) -> Vec<Vec<(usize, f32)>> {
 /// Scale premultiplied BGRA pixels, averaging the area each output pixel
 /// covers when reducing and interpolating when enlarging. Premultiplied
 /// channels average correctly with their alpha.
-#[allow(clippy::cast_possible_truncation, reason = "float to integer and f64 to f32 `as` round and saturate, which is the intent")]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "float to integer `as` rounds and saturates, which is the intent")]
 pub(super) fn resize(pixels: &[u8], from: (u32, u32), to: (u32, u32)) -> Option<Vec<u8>> {
     let (fw, fh, tw, th) = (from.0 as usize, from.1 as usize, to.0 as usize, to.1 as usize);
     let average = |sources: &mut dyn Iterator<Item = ([u8; 4], f32)>| {
@@ -306,7 +306,7 @@ unsafe extern "system" fn on_event(
     _: u32,
     _: u32,
 ) {
-    if event != EVENT_OBJECT_CREATE || object != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 {
+    if event != EVENT_OBJECT_CREATE || object != OBJID_WINDOW.0 || child != CHILDID_SELF.cast_signed() {
         return;
     }
     let Some(splash) = SPLASH.get() else { return };
@@ -345,7 +345,7 @@ unsafe fn is_title_window(hwnd: HWND) -> bool {
         let instance = GetWindowLongPtrW(hwnd, GWLP_HINSTANCE);
         let exe = GetModuleHandleW(None).map_or(0, |m| m.0 as isize);
         let mut name = [0u16; 64];
-        let length = GetClassNameW(hwnd, &mut name).max(0) as usize;
+        let length = usize::try_from(GetClassNameW(hwnd, &mut name)).unwrap_or(0);
         let class = String::from_utf16_lossy(&name[..length]);
         let mut bounds = RECT::default();
         GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow()
@@ -451,7 +451,7 @@ unsafe fn paint(
             return None;
         }
         let at = placement((client.right, client.bottom), (art.width, art.height));
-        let size = ((at.right - at.left) as u32, (at.bottom - at.top) as u32);
+        let size = ((at.right - at.left).cast_unsigned(), (at.bottom - at.top).cast_unsigned());
         if size.0 == 0 || size.1 == 0 {
             return None;
         }
@@ -467,8 +467,8 @@ unsafe fn paint(
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: u32::try_from(size_of::<BITMAPINFOHEADER>()).expect("a small record"),
-                biWidth: size.0 as i32,
-                biHeight: -(size.1 as i32),
+                biWidth: size.0.cast_signed(),
+                biHeight: -size.1.cast_signed(),
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,

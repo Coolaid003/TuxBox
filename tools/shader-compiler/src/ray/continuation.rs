@@ -323,7 +323,7 @@ pub(super) fn candidate_body(
                 })
                 .filter(|entry| span.contains(entry))
                 .ok_or("unsupported candidate branch island")?;
-            ins.aux.imm = (target as i64 - ins.offset as i64 - 4) / 4;
+            ins.aux.imm = (crate::rdna2::pc(target) - ins.pc() - 4) / 4;
         }
     }
     let mut ret = instructions(&0xbe80_201eu32.to_le_bytes()).next().ok_or("the return instruction does not decode")?;

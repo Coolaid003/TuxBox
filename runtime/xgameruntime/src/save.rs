@@ -15,12 +15,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{LazyLock, Mutex};
 
-const INVALID_CONTAINER_NAME: i32 = 0x80830001u32 as i32;
-const WRITE_FAULT: i32 = 0x8007001du32 as i32;
-const UPDATE_TOO_BIG: i32 = 0x80830005u32 as i32;
-const PROVIDED_BUFFER_TOO_SMALL: i32 = 0x80830007u32 as i32;
-const BLOB_NOT_FOUND: i32 = 0x80830008u32 as i32;
-const PROVIDER_MISMATCH: i32 = 0x8083000fu32 as i32;
+const INVALID_CONTAINER_NAME: i32 = 0x80830001u32.cast_signed();
+const WRITE_FAULT: i32 = 0x8007001du32.cast_signed();
+const UPDATE_TOO_BIG: i32 = 0x80830005u32.cast_signed();
+const PROVIDED_BUFFER_TOO_SMALL: i32 = 0x80830007u32.cast_signed();
+const BLOB_NOT_FOUND: i32 = 0x80830008u32.cast_signed();
+const PROVIDER_MISMATCH: i32 = 0x8083000fu32.cast_signed();
 /// Bytes one title may store, in either save system.
 const QUOTA: u64 = 256 << 20;
 
@@ -95,7 +95,7 @@ unsafe fn each_container(found: Vec<store::Container>, context: *mut c_void, cal
     for c in found {
         let (name, display) = (cstring(&c.name), cstring(&c.display));
         let info = ContainerInfo {
-            name: name.as_ptr(), display: display.as_ptr(), blobs: c.blobs.len() as u32,
+            name: name.as_ptr(), display: display.as_ptr(), blobs: u32::try_from(c.blobs.len()).expect("a short list"),
             size: c.blobs.iter().map(|b| u64::from(b.1)).sum(), modified: c.modified, needs_sync: false,
         };
         // SAFETY: the title's callback (above), given a record whose strings outlive the call and the context
@@ -154,7 +154,7 @@ pub(super) unsafe extern "system" fn quota(_: &Object, _p: *const u8, out: *mut 
     report(format_args!("save: remaining quota"));
     if out.is_null() { return POINTER; }
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
-    unsafe { out.write(QUOTA as i64) };
+    unsafe { out.write(QUOTA.cast_signed()) };
     OK
 }
 /// # Safety
@@ -173,7 +173,7 @@ pub(super) unsafe extern "system" fn quota_result(_: &Object, block: *mut c_void
     if out.is_null() { return POINTER; }
     match take(block) {
         // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
-        Ok(_) => { unsafe { out.write(QUOTA as i64) }; OK }
+        Ok(_) => { unsafe { out.write(QUOTA.cast_signed()) }; OK }
         Err(e) => e,
     }
 }
@@ -319,7 +319,7 @@ unsafe fn place(blobs: &Blobs, size: usize, out: *mut Blob) -> i32 {
         for (i, (name, data)) in blobs.iter().enumerate() {
             core::ptr::copy_nonoverlapping(name.as_ptr(), at, name.len());
             at.add(name.len()).write(0);
-            (&raw mut (*out.add(i)).info).write(BlobInfo { name: at.cast(), size: data.len() as u32 });
+            (&raw mut (*out.add(i)).info).write(BlobInfo { name: at.cast(), size: u32::try_from(data.len()).expect("a short list") });
             at = at.add(name.len() + 1);
         }
     }
@@ -339,7 +339,7 @@ pub(super) unsafe extern "system" fn read(_: &Object, container: usize, names: *
             // contract); `place` checks for null.
             let result = unsafe { place(&blobs, size, out) };
             // SAFETY: `count` was checked non-null and is the caller's writable output (the slot contract).
-            if result == OK { unsafe { count.write(blobs.len() as u32) } }
+            if result == OK { unsafe { count.write(u32::try_from(blobs.len()).expect("a short list")) } }
             result
         }
         Err(e) => e,
@@ -397,7 +397,7 @@ pub(super) unsafe extern "system" fn read_result(_: &Object, block: *mut c_void,
     let result = unsafe { place(blobs, size, out) };
     if result == OK {
         // SAFETY: `count` is non-null here and writable (the slot contract).
-        if !count.is_null() { unsafe { count.write(blobs.len() as u32) } }
+        if !count.is_null() { unsafe { count.write(u32::try_from(blobs.len()).expect("a short list")) } }
         reads.remove(&(block as usize));
         let _ = take(block);
     }
@@ -434,7 +434,7 @@ pub(super) unsafe extern "system" fn blob_write(_: &Object, update: usize, name:
     let name = unsafe { text(name) };
     report(format_args!("save: stage write {name:?} {size} bytes"));
     if name.is_empty() || (data.is_null() && size != 0) { return INVALID; }
-    if size > QUOTA as usize { return UPDATE_TOO_BIG; }
+    if u64::try_from(size).map_or(true, |size| size > QUOTA) { return UPDATE_TOO_BIG; }
     // SAFETY: `data` is non-null with a non-zero `size` (checked above) and holds `size` readable bytes (the
     // slot contract); `size` is at most the quota.
     let data = if size == 0 { Vec::new() } else { unsafe { core::slice::from_raw_parts(data, size) }.to_vec() };
@@ -613,7 +613,7 @@ pub(super) unsafe extern "system" fn files_quota(
     let remaining = QUOTA.saturating_sub(used);
     report(format_args!("save: folder quota asked"));
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
-    unsafe { out.write(remaining as i64) };
+    unsafe { out.write(remaining.cast_signed()) };
     OK
 }
 

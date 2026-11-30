@@ -96,7 +96,7 @@ fn sg(o: &Opnd) -> Option<u8> {
 
 fn branch_target(ins: &Insn) -> Option<usize> {
     if ins.mnemonic.starts_with("s_cbranch_") || ins.mnemonic == "s_branch" {
-        let target = (ins.offset as isize) + 4 + isize::try_from(ins.aux.imm).expect("64-bit isize") * 4;
+        let target = ins.offset.cast_signed() + 4 + isize::try_from(ins.aux.imm).expect("64-bit isize") * 4;
         usize::try_from(target).ok()
     } else {
         None

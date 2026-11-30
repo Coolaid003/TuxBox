@@ -99,7 +99,7 @@ fn kills(ins: &Insn, r: Reg, whole_wave: bool) -> bool {
 
 /// Every path from `start` overwrites `r` before reading it.
 fn dead_from(insns: &[Insn], start: usize, r: Reg, refined: bool) -> bool {
-    let index_of = |offset: i64| insns.iter().position(|i| i.offset as i64 == offset);
+    let index_of = |offset: i64| insns.iter().position(|i| i.pc() == offset);
     // `fresh`: a vector write under the EXEC still in force defined `r` in every
     // lane that an instruction under that EXEC reads, as when a scan in a loop
     // comes round to its own cross-row temporary. Lane reads, permutes and DPP
@@ -135,7 +135,7 @@ fn dead_from(insns: &[Insn], start: usize, r: Reg, refined: bool) -> bool {
             if matches!(m, "s_setpc_b64" | "s_swappc_b64") { return false; }
             if m == "s_endpgm" { break; }
             if ins.enc == Enc::Sopp {
-                let target = ins.offset as i64 + 4 + 4 * ins.aux.imm;
+                let target = ins.pc() + 4 + 4 * ins.aux.imm;
                 if ins.op == 2 {
                     let Some(t) = index_of(target) else { return false };
                     at = t;
@@ -565,8 +565,8 @@ pub(super) fn lower_divergent_reductions(insns: &mut [Insn], width: u32) -> Resu
     let regions: Vec<(usize, std::ops::RangeInclusive<usize>)> =
         wave_sum::reduction_regions(insns, width).collect();
     for (first, region) in regions {
-        let start = insns[*region.start()].offset as i64;
-        let end = insns[*region.end()].offset as i64;
+        let start = insns[*region.start()].pc();
+        let end = insns[*region.end()].pc();
         let last_read = *region.end() - 1;
         if wave_sum::check_region(insns, first, start, end, &verified_reads).is_err() {
             if reduction_to_wave_active(insns, first, *region.start(), *region.end(), width).is_none() {

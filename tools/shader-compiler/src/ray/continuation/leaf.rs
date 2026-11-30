@@ -315,7 +315,7 @@ impl Stack {
                     ins.mnemonic.as_str(),
                     "buffer_load_dword" | "buffer_store_dword"
                 )
-                || !(0..(words * 4) as i64).contains(&word_offset)
+                || !(0..i64::try_from(words * 4).expect("a small stack frame")).contains(&word_offset)
                 || word_offset % 4 != 0
             {
                 return Err(format!(

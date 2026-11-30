@@ -1,6 +1,6 @@
 //! Software implementation of the Series XAPU single-stream Opus command queue.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation))]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
 mod commands;
 mod dsp;
 mod opus;
@@ -22,13 +22,13 @@ use windows_sys::Win32::{
     },
 };
 
-const INVALID: i32 = 0x8007_0057u32 as i32;
-const POINTER: i32 = 0x8000_4003u32 as i32;
-const NO_MEMORY: i32 = 0x8007_000eu32 as i32;
-const QUEUE_FULL: i32 = 0x8ac8_1000u32 as i32;
-const PENDING: i32 = 0x8ac8_1001u32 as i32;
-const BAD_STREAM: i32 = 0x8ac8_1003u32 as i32;
-const NO_RESOURCES: i32 = 0x8ac8_1004u32 as i32;
+const INVALID: i32 = 0x8007_0057u32.cast_signed();
+const POINTER: i32 = 0x8000_4003u32.cast_signed();
+const NO_MEMORY: i32 = 0x8007_000eu32.cast_signed();
+const QUEUE_FULL: i32 = 0x8ac8_1000u32.cast_signed();
+const PENDING: i32 = 0x8ac8_1001u32.cast_signed();
+const BAD_STREAM: i32 = 0x8ac8_1003u32.cast_signed();
+const NO_RESOURCES: i32 = 0x8ac8_1004u32.cast_signed();
 const MAX_STREAMS: usize = 500;
 
 struct Arena {

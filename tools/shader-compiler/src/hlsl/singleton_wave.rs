@@ -181,8 +181,8 @@ fn only_lane_zero(code: &[Insn]) -> bool {
             }
         };
         if i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some() {
-            let pc = i.offset as i64 + 4 + 4 * i.aux.imm;
-            let Ok(next) = code.binary_search_by_key(&pc, |ins| ins.offset as i64) else {
+            let pc = i.pc() + 4 + 4 * i.aux.imm;
+            let Ok(next) = code.binary_search_by_key(&pc, |ins| ins.pc()) else {
                 return false;
             };
             merge(next);

@@ -135,7 +135,7 @@ fn host_wave_range(device: &Device) -> Option<(u32, u32)> {
         device.native.CheckFeatureSupport(
             D3D12_FEATURE_D3D12_OPTIONS1,
             (&raw mut options).cast(),
-            size_of_val(&options) as u32,
+            u32::try_from(size_of_val(&options)).expect("a small record"),
         )
     }
     .is_ok();
@@ -150,7 +150,7 @@ fn host_feature<T: Default>(device: &Device, feature: D3D12_FEATURE) -> Option<T
     let mut record = T::default();
     // SAFETY: the record is the desktop structure for this feature, at its exact size.
     let ok = unsafe {
-        device.native.CheckFeatureSupport(feature, (&raw mut record).cast(), size_of::<T>() as u32)
+        device.native.CheckFeatureSupport(feature, (&raw mut record).cast(), u32::try_from(size_of::<T>()).expect("a small record"))
     }
     .is_ok();
     ok.then_some(record)

@@ -74,6 +74,11 @@ pub struct Insn {
 }
 
 impl Insn {
+    /// The byte offset as a signed program counter, for branch arithmetic.
+    pub fn pc(&self) -> i64 {
+        pc(self.offset)
+    }
+
     /// Whether all dwords required by this instruction's encoding are present.
     pub fn is_complete(&self) -> bool {
         self.raw.first().is_some_and(|&first| {
@@ -179,6 +184,12 @@ pub fn instructions(isa: &[u8]) -> impl Iterator<Item = Insn> + '_ {
     })
 }
 
+/// A program byte offset as a signed program counter, for branch arithmetic.
+/// Programs are far smaller than 2^63 bytes.
+pub fn pc(offset: usize) -> i64 {
+    i64::try_from(offset).expect("a program offset under 2^63")
+}
+
 /// The 32 bits a scalar operand receives from a decoded immediate: an inline
 /// integer constant or a sign-extended SIMM16, both held as `i64`.
 pub fn low_word(k: i64) -> u32 {
@@ -219,7 +230,7 @@ pub fn pc_relative_jump(seq: &[Insn]) -> Option<i64> {
     };
     let magnitude = match carry {
         // Without the carry the high word is unchanged: the low word must not wrap.
-        None => i64::from(constant as i32),
+        None => i64::from(constant.cast_signed()),
         Some(carry) => {
             if carry.dst.first() != high || carry.src.first() != high {
                 return None;

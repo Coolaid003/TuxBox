@@ -1,6 +1,6 @@
 //! GameInput v0 polling and ordered snapshots. The SDK supplies the typed COM tables.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
 mod callbacks;
 mod sample;
 
@@ -15,8 +15,8 @@ use std::time::Instant;
 use windows_sys::Win32::Foundation::{E_INVALIDARG, E_NOINTERFACE, E_POINTER, S_OK};
 use windows_sys::core::{GUID, IID_IUnknown};
 
-const NO_READING: i32 = 0x838a0003u32 as i32;
-const STALE: i32 = 0x838a0004u32 as i32;
+const NO_READING: i32 = 0x838a0003u32.cast_signed();
+const STALE: i32 = 0x838a0004u32.cast_signed();
 const VIRTUAL: usize = PORTS + 2;
 const DEVICES: usize = VIRTUAL + 1;
 const HISTORY: usize = 256;
@@ -237,7 +237,7 @@ impl Pool {
 #[unsafe(no_mangle)]
 extern "system" fn gi_time() -> u64 {
     static START: LazyLock<Instant> = LazyLock::new(Instant::now);
-    START.elapsed().as_micros() as u64 + 1
+    u64::try_from(START.elapsed().as_micros()).unwrap_or(u64::MAX - 1) + 1
 }
 
 // COM callers hold a live reference to this on entry. Arc owns every object
@@ -253,7 +253,7 @@ unsafe extern "system" fn gi_add(this: *const Object) -> u32 {
     unsafe { Arc::increment_strong_count(this) };
     // SAFETY: as above; `ManuallyDrop` keeps this temporary from releasing the count it reads.
     let owned = std::mem::ManuallyDrop::new(unsafe { Arc::from_raw(this) });
-    Arc::strong_count(&owned) as u32
+    u32::try_from(Arc::strong_count(&owned)).unwrap_or(u32::MAX)
 }
 
 /// # Safety
@@ -265,7 +265,7 @@ unsafe extern "system" fn gi_release(this: *const Object) -> u32 {
     // SAFETY: the caller gives up the reference it holds, which `Arc::into_raw` made; dropping `owned`
     // releases it.
     let owned = unsafe { Arc::from_raw(this) };
-    (Arc::strong_count(&owned) - 1) as u32
+    u32::try_from(Arc::strong_count(&owned) - 1).unwrap_or(u32::MAX)
 }
 
 /// # Safety
@@ -429,7 +429,7 @@ extern "system" fn gi_slot(this: &Object) -> u32 {
     let Value::Device { slot, .. } = &this.value else {
         unreachable!()
     };
-    *slot as u32
+    u32::try_from(*slot).expect("a small device slot")
 }
 #[unsafe(no_mangle)]
 extern "system" fn gi_status(this: &Object) -> u32 {

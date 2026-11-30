@@ -97,7 +97,7 @@ impl Composer {
                 MaxDepth: 1.0,
                 ..Default::default()
             }]);
-            list.RSSetScissorRects(&[RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 }]);
+            list.RSSetScissorRects(&[RECT { left: 0, top: 0, right: width.cast_signed(), bottom: height.cast_signed() }]);
             list.SetDescriptorHeaps(&[Some(self.views.clone())]);
             list.SetGraphicsRootSignature(&self.root);
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);

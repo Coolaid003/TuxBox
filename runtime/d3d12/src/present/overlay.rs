@@ -285,10 +285,10 @@ impl Drawing {
 
     /// Lines of text with an optional extra vertical gap after line 0.
     fn lines_with_header_gap(&mut self, scale: u32, header_gap: u32, lines: impl IntoIterator<Item = (String, u32)>) {
-        let left = ((layout::ACCENT_STRIP + layout::PAD) * scale) as i32;
-        let top = (layout::TOP_PAD * scale) as i32;
-        let step = (layout::LINE_HEIGHT * scale) as i32;
-        let gap = (header_gap * scale) as i32;
+        let left = ((layout::ACCENT_STRIP + layout::PAD) * scale).cast_signed();
+        let top = (layout::TOP_PAD * scale).cast_signed();
+        let step = (layout::LINE_HEIGHT * scale).cast_signed();
+        let gap = (header_gap * scale).cast_signed();
         for (index, (line, colour)) in lines.into_iter().enumerate() {
             let extra = if index > 0 { gap } else { 0 };
             self.texts.push((left, top + i32::try_from(index).expect("a few lines") * step + extra, line, colour, index == 0));
@@ -317,8 +317,8 @@ fn progress_drawing(size: (u32, u32), scale: u32, text: [String; 5], snapshot: &
         let pct = u32::try_from((u64::from(snapshot.shaders.compiled().min(snapshot.total)) * 100) / u64::from(snapshot.total)).expect("at most 100");
         let badge = format!("{pct}%");
         let badge_w = u32::try_from(badge.len()).expect("a short badge") * layout::CELL_WIDTH * scale;
-        let badge_x = (size.0 - right_pad).saturating_sub(badge_w) as i32;
-        drawing.texts.push((badge_x, (layout::TOP_PAD * scale) as i32, badge, TEXT, true));
+        let badge_x = (size.0 - right_pad).saturating_sub(badge_w).cast_signed();
+        drawing.texts.push((badge_x, (layout::TOP_PAD * scale).cast_signed(), badge, TEXT, true));
     }
 
     // Progress bar: deterministic fill when total is known, with a subtle
@@ -356,7 +356,7 @@ fn progress_drawing(size: (u32, u32), scale: u32, text: [String; 5], snapshot: &
 /// Render a panel to 0x00RRGGBB pixels, top row first.
 fn rasterize(size: (u32, u32), scale: u32, drawing: &Drawing) -> Option<Vec<u32>> {
     let (width, height) = size;
-    let scale = scale as i32;
+    let scale = scale.cast_signed();
     // SAFETY: every handle below is created here, checked, and released
     // before returning. The DIB section memory lives until its bitmap is
     // deleted, and is copied out first.
@@ -368,8 +368,8 @@ fn rasterize(size: (u32, u32), scale: u32, drawing: &Drawing) -> Option<Vec<u32>
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: u32::try_from(size_of::<BITMAPINFOHEADER>()).expect("a small record"),
-                biWidth: width as i32,
-                biHeight: -(height as i32),
+                biWidth: width.cast_signed(),
+                biHeight: -height.cast_signed(),
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -397,11 +397,11 @@ fn rasterize(size: (u32, u32), scale: u32, drawing: &Drawing) -> Option<Vec<u32>
 
         let make_font = |weight: FONT_WEIGHT| {
             CreateFontW(
-                -((layout::FONT_HEIGHT * scale as u32) as i32),
+                -(layout::FONT_HEIGHT * scale.cast_unsigned()).cast_signed(),
                 0,
                 0,
                 0,
-                weight.0 as i32,
+                weight.0.cast_signed(),
                 0,
                 0,
                 0,
@@ -409,7 +409,7 @@ fn rasterize(size: (u32, u32), scale: u32, drawing: &Drawing) -> Option<Vec<u32>
                 OUT_DEFAULT_PRECIS,
                 CLIP_DEFAULT_PRECIS,
                 ANTIALIASED_QUALITY,
-                (FIXED_PITCH.0 | FF_MODERN.0) as u32,
+                u32::from(FIXED_PITCH.0 | FF_MODERN.0),
                 w!("Consolas"),
             )
         };

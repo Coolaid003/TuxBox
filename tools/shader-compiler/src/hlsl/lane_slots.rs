@@ -51,7 +51,7 @@ pub(super) type State = HashMap<u8, Lane>;
 fn constant(o: Option<&Opnd>) -> Option<i64> {
     match o {
         Some(Opnd::ConstInt(v)) => Some(*v),
-        Some(Opnd::Literal(v)) => Some(i64::from(*v as i32)),
+        Some(Opnd::Literal(v)) => Some(i64::from((*v).cast_signed())),
         _ => None,
     }
 }

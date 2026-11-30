@@ -65,7 +65,7 @@ fn hands_back(i: &Insn) -> Option<u8> {
 /// replaced, with EXEC only narrowed and `v` unwritten since.
 fn set_aside(insns: &[Insn], targets: &BTreeSet<i64>, at: usize, saved: u8, v: u8) -> bool {
     for k in (0..at).rev() {
-        if targets.contains(&(insns[k + 1].offset as i64)) { return false; }
+        if targets.contains(&(insns[k + 1].pc())) { return false; }
         let i = &insns[k];
         if i.mnemonic == "s_and_saveexec_b64" && i.dst == [Opnd::Sgpr(saved)] { return true; }
         let narrows = i.mnemonic == "s_and_saveexec_b64" || i.mnemonic.starts_with("v_cmpx");
@@ -79,7 +79,7 @@ fn set_aside(insns: &[Insn], targets: &BTreeSet<i64>, at: usize, saved: u8, v: u
 fn previous(insns: &[Insn], at: usize) -> Vec<usize> {
     let above = at.checked_sub(1).filter(|&k| !(insns[k].enc == Enc::Sopp && matches!(insns[k].op, 1 | 2)));
     let jumps = insns.iter().enumerate().filter(|(_, i)| {
-        i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some() && i.offset as i64 + 4 + 4 * i.aux.imm == insns[at].offset as i64
+        i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some() && i.pc() + 4 + 4 * i.aux.imm == insns[at].pc()
     }).map(|(k, _)| k);
     above.into_iter().chain(jumps).collect()
 }
@@ -235,10 +235,10 @@ fn joined(insns: &[Insn], join: usize, saved: u8, v: u8) -> Option<Vec<usize>> {
 
 /// Whether branches in `(entry, end)` stay in it and only they reach into it.
 fn closed(insns: &[Insn], entry: usize, end: usize) -> bool {
-    let inner = insns[entry + 1].offset as i64..=insns[end].offset as i64;
+    let inner = insns[entry + 1].pc()..=insns[end].pc();
     insns.iter().enumerate().all(|(k, i)| {
         if i.enc != Enc::Sopp || Emitter::branch_cond(i.op).is_none() { return true; }
-        let to = i.offset as i64 + 4 + 4 * i.aux.imm;
+        let to = i.pc() + 4 + 4 * i.aux.imm;
         (entry < k && k < end) == inner.contains(&to)
     })
 }
@@ -265,7 +265,7 @@ pub(super) fn find(insns: &[Insn]) -> (BTreeSet<usize>, BTreeSet<usize>) {
     }
     let targets: BTreeSet<i64> = insns.iter()
         .filter(|i| i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some())
-        .map(|i| i.offset as i64 + 4 + 4 * i.aux.imm).collect();
+        .map(|i| i.pc() + 4 + 4 * i.aux.imm).collect();
     'reads: for (read, ins) in insns.iter().enumerate() {
         let (true, [Opnd::Vgpr(v)]) = (ins.mnemonic == "v_readfirstlane_b32", ins.src.as_slice()) else { continue };
         let (mut found, mut seen, mut work) = (BTreeSet::new(), BTreeSet::new(), vec![read]);

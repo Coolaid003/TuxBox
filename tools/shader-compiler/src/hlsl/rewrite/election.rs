@@ -153,20 +153,20 @@ pub(in crate::hlsl) fn smem_writes_sgpr(ins: &Insn, n: u8) -> bool {
 }
 
 pub(in crate::hlsl) fn branch_pc(ins: &Insn) -> i64 {
-    ins.offset as i64 + 4 + ins.aux.imm * 4
+    ins.pc() + 4 + ins.aux.imm * 4
 }
 
 pub(in crate::hlsl) fn branch_targets(insns: &[Insn]) -> BTreeSet<i64> {
     insns.iter()
         .filter(|b| b.enc == Enc::Sopp && Emitter::branch_cond(b.op).is_some())
-        .map(|b| b.offset as i64 + 4 + 4 * b.aux.imm)
+        .map(|b| b.pc() + 4 + 4 * b.aux.imm)
         .collect()
 }
 
 /// The last instruction before `at` that writes VGPR `v`, if no branch enters between.
 pub(in crate::hlsl) fn vgpr_def(insns: &[Insn], targets: &BTreeSet<i64>, at: usize, v: u8) -> Option<usize> {
     for j in (0..at).rev() {
-        if targets.contains(&(insns[j + 1].offset as i64)) { return None; }
+        if targets.contains(&(insns[j + 1].pc())) { return None; }
         if insns[j].dst.contains(&Opnd::Vgpr(v)) { return Some(j); }
     }
     None
@@ -202,7 +202,7 @@ pub(in crate::hlsl) fn verify_lane_election(insns: &mut [Insn], ff1: usize, stra
                 || carry_out_touches(ins, lane)
         })
         .ok_or_else(|| bad("unused lane"))?;
-    if (ff1 + 1..=cmp).any(|j| targets.contains(&(insns[j].offset as i64))) {
+    if (ff1 + 1..=cmp).any(|j| targets.contains(&(insns[j].pc()))) {
         return Err(bad("branch enters the election"));
     }
     let c = &insns[cmp];
@@ -268,7 +268,7 @@ pub(in crate::hlsl) fn verify_lane_election(insns: &mut [Insn], ff1: usize, stra
         if insns[copy].mnemonic != format!("s_mov_{bits}") || insns[copy].dst != [Opnd::Sgpr(mask)] || insns[copy].src != [Opnd::ExecLo] {
             return Err(bad("counted mask is not an EXEC copy"));
         }
-        let entered = (copy + 1..=count).any(|j| targets.contains(&(insns[j].offset as i64)));
+        let entered = (copy + 1..=count).any(|j| targets.contains(&(insns[j].pc())));
         let read = (copy + 1..count).any(|j| sources(&insns[j]).iter().any(|o| may_touch_sgpr(o, mask)));
         // Each half not overwritten by the count must die unread.
         let later_read = |half: u8| (count + 1..insns.len())
@@ -306,7 +306,7 @@ pub(in crate::hlsl) fn counted_lanes(insns: &[Insn], targets: &BTreeSet<i64>, cm
     let active_only = d.mnemonic == "s_mov_b64" && d.src == [Opnd::ExecLo]
         || d.mnemonic == "s_and_b64" && d.src.contains(&Opnd::ExecLo)
         || d.mnemonic.starts_with("v_cmp_");
-    let straight = !(def + 1..=cmp).any(|j| targets.contains(&(insns[j].offset as i64))
+    let straight = !(def + 1..=cmp).any(|j| targets.contains(&(insns[j].pc()))
         || (insns[j].enc == Enc::Sopp && Emitter::branch_cond(insns[j].op).is_some())
         || (j < cmp && insns[j].dst.first() == Some(&Opnd::ExecLo)));
     (active_only && straight).then_some(def)

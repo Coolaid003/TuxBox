@@ -170,14 +170,14 @@ fn literal_samplers(shader: &[u8], stage: u32, signature: &tuxbox_dxbc::rootsig:
 
 pub(super) fn static_sampler(s: [u32; 13]) -> D3D12_STATIC_SAMPLER_DESC {
     D3D12_STATIC_SAMPLER_DESC {
-        Filter: D3D12_FILTER(s[0] as i32),
-        AddressU: D3D12_TEXTURE_ADDRESS_MODE(s[1] as i32),
-        AddressV: D3D12_TEXTURE_ADDRESS_MODE(s[2] as i32),
-        AddressW: D3D12_TEXTURE_ADDRESS_MODE(s[3] as i32),
+        Filter: D3D12_FILTER(s[0].cast_signed()),
+        AddressU: D3D12_TEXTURE_ADDRESS_MODE(s[1].cast_signed()),
+        AddressV: D3D12_TEXTURE_ADDRESS_MODE(s[2].cast_signed()),
+        AddressW: D3D12_TEXTURE_ADDRESS_MODE(s[3].cast_signed()),
         MipLODBias: f32::from_bits(s[4]), MaxAnisotropy: s[5],
-        ComparisonFunc: D3D12_COMPARISON_FUNC(s[6] as i32), BorderColor: D3D12_STATIC_BORDER_COLOR(s[7] as i32),
+        ComparisonFunc: D3D12_COMPARISON_FUNC(s[6].cast_signed()), BorderColor: D3D12_STATIC_BORDER_COLOR(s[7].cast_signed()),
         MinLOD: f32::from_bits(s[8]), MaxLOD: f32::from_bits(s[9]), ShaderRegister: s[10], RegisterSpace: s[11],
-        ShaderVisibility: D3D12_SHADER_VISIBILITY(s[12] as i32),
+        ShaderVisibility: D3D12_SHADER_VISIBILITY(s[12].cast_signed()),
     }
 }
 
@@ -528,7 +528,7 @@ fn reflected_root(
             let table = parameter.Anonymous.DescriptorTable;
             let guest_ranges = std::slice::from_raw_parts(table.pDescriptorRanges, table.NumDescriptorRanges as usize);
             for b in bindings.iter().filter(|b| b.table as usize == index) {
-                let ty = D3D12_DESCRIPTOR_RANGE_TYPE(b.kind as i32);
+                let ty = D3D12_DESCRIPTOR_RANGE_TYPE(b.kind.cast_signed());
                 let mut matched = guest_ranges.iter().filter(|r| r.RangeType == ty);
                 let flags = if let Some(first) = matched.next() {
                     if matched.any(|r| r.Flags != first.Flags) { return Ok(TableLayout::Unsupported); }
@@ -837,7 +837,7 @@ fn append_ranges_and_map(
             );
             let mut ranges = guest.to_vec();
             for binding in &additions {
-                let ty = D3D12_DESCRIPTOR_RANGE_TYPE(binding.kind as i32);
+                let ty = D3D12_DESCRIPTOR_RANGE_TYPE(binding.kind.cast_signed());
                 let flags = guest
                     .iter()
                     .find(|range| range.RangeType == ty)

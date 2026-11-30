@@ -36,12 +36,12 @@ fn exchange_loop_safe(insns: &[crate::rdna2::Insn], count: u32, branch_index: us
     if !matches!(branch.op, 2 | 4 | 5) {
         return false;
     }
-    let back = branch.offset as i64;
+    let back = branch.pc();
     for (index, ins) in insns.iter().enumerate() {
         if index == branch_index {
             continue;
         }
-        let from = ins.offset as i64;
+        let from = ins.pc();
         if from < head || from > back {
             continue;
         }
@@ -593,12 +593,12 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
         // other loop emits the per-thread condition it always has.
         let mut accepted_swizzle_loops = std::collections::BTreeSet::new();
         for (index, branch) in em.insns.iter().enumerate().filter(|(_, i)| i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some() && i.aux.imm < 0) {
-            let head = branch.offset as i64 + 4 + 4 * branch.aux.imm;
+            let head = branch.pc() + 4 + 4 * branch.aux.imm;
             if exchange_loop_safe(&em.insns, count, index, head) {
                 accepted_swizzle_loops.insert(index);
                 continue;
             }
-            if em.insns.iter().any(|i| exchanges(i) && (head..=branch.offset as i64).contains(&(i.offset as i64))) {
+            if em.insns.iter().any(|i| exchanges(i) && (head..=branch.pc()).contains(&(i.pc()))) {
                 return Err("compute swizzle inside a loop".into());
             }
         }

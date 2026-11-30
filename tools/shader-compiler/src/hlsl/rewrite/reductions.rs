@@ -189,7 +189,7 @@ fn lower_reductions(insns: &mut [Insn]) -> Result<Option<u32>, String> {
         x.mnemonic = if red == "v_min_f32" { "tb_wave_min_f32".into() } else { "tb_wave_max_f32".into() };
         x.dst = vec![Opnd::Sgpr(res)];
         x.src = vec![Opnd::Vgpr(vin), Opnd::Sgpr(saved)];
-        x.aux.imm = ident as i64;
+        x.aux.imm = i64::from(ident);
         at = end + 1;
     }
     Ok(width)

@@ -27,7 +27,7 @@ pub(super) enum Comparison {
 
 impl Comparison {
     pub(super) fn from_raw(raw: u32) -> Result<Self> {
-        match D3D12_COMPARISON_FUNC(raw as i32) {
+        match D3D12_COMPARISON_FUNC(raw.cast_signed()) {
             D3D12_COMPARISON_FUNC_NEVER => Ok(Self::Never),
             D3D12_COMPARISON_FUNC_LESS => Ok(Self::Less),
             D3D12_COMPARISON_FUNC_EQUAL => Ok(Self::Equal),

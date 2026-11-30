@@ -71,7 +71,7 @@ pub fn keyboard() -> Sample {
     for vk in 8..=254 {
         // Generic modifiers duplicate their left/right key readings.
         if !(0x10..=0x12).contains(&vk) && down(vk) {
-            keys[vk as usize / 8] |= 1 << (vk % 8);
+            keys[usize::try_from(vk).expect("8..=254") / 8] |= 1 << (vk % 8);
         }
     }
     Sample::Keys(keys)
@@ -115,7 +115,7 @@ impl MouseMotion {
 pub fn gamepad(port: usize) -> Option<Pad> {
     let mut state = XINPUT_STATE::default();
     // SAFETY: The scanner passes a port from 0 through 3 and writable state.
-    if unsafe { XInputGetState(port as u32, &mut state) } != 0 {
+    if unsafe { XInputGetState(u32::try_from(port).expect("one of four ports"), &mut state) } != 0 {
         return None;
     }
     let pad = state.Gamepad;
@@ -164,6 +164,7 @@ pub struct Rumble {
 }
 
 // The low-frequency motor is XInput's left one. No parameters stop both motors.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "float to integer `as` rounds and saturates, which is the intent")]
 pub fn vibration(params: Option<&Rumble>) -> XINPUT_VIBRATION {
     let motor = |v: f32| {
         if v.is_finite() {
@@ -181,7 +182,7 @@ pub fn vibration(params: Option<&Rumble>) -> XINPUT_VIBRATION {
 pub fn set_rumble(port: usize, params: Option<&Rumble>) {
     let vibration = vibration(params);
     // SAFETY: The caller passes a port from 0 through 3 and the state is a valid XINPUT_VIBRATION.
-    unsafe { XInputSetState(port as u32, &vibration) };
+    unsafe { XInputSetState(u32::try_from(port).expect("one of four ports"), &vibration) };
 }
 
 #[derive(Default)]

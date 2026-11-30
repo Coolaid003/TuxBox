@@ -265,7 +265,7 @@ fn masked_identity(operation: &str) -> Option<NeutralIdentity> {
         // +0.0 in either precision.
         "v_add_f32" | "v_add_f16" => Some(NeutralIdentity::Immediate(0)),
         "v_min_i32" => Some(NeutralIdentity::LiteralBits(i32::MAX as u32)),
-        "v_max_i32" => Some(NeutralIdentity::LiteralBits(i32::MIN as u32)),
+        "v_max_i32" => Some(NeutralIdentity::LiteralBits(i32::MIN.cast_unsigned())),
         "v_min_f32" => Some(NeutralIdentity::LiteralBits(f32::INFINITY.to_bits())),
         "v_max_f32" => Some(NeutralIdentity::LiteralBits(f32::NEG_INFINITY.to_bits())),
         _ => None,
@@ -427,7 +427,7 @@ pub(super) fn lower(insns: &mut [Insn], first: usize) -> Result<(u32, usize), &'
     for (step, ins) in insns[first..first + 4].iter_mut().enumerate() {
         ins.op = DPP_REDUCE;
         ins.src = vec![vr];
-        ins.aux.imm = step as i64;
+        ins.aux.imm = i64::try_from(step).expect("a DPP step of at most 32 lanes");
     }
     // READLANE's encoded destination names an SGPR. Mark just the actual
     // broadcasts here so the independent scalar lane-spill pass ignores them.
@@ -493,9 +493,9 @@ fn uniform_forward_guard(
     verified_reads: &[usize],
 ) -> bool {
     let branch = &insns[branch_index];
-    let pc = branch.offset as i64;
+    let pc = branch.pc();
     let target = pc + 4 + 4 * branch.aux.imm;
-    if !matches!(branch.op, 2 | 4 | 5) || target <= reduction_end as i64 {
+    if !matches!(branch.op, 2 | 4 | 5) || target <= crate::rdna2::pc(reduction_end) {
         return false;
     }
     if branch.op == 2 {
@@ -508,7 +508,7 @@ fn uniform_forward_guard(
             if matches!(op.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_rfe_b64" | "s_trap") {
                 return false;
             }
-            !(op.enc == Enc::Sopp && op.op == 1 && (op.offset as i64) < target)
+            !(op.enc == Enc::Sopp && op.op == 1 && (op.pc()) < target)
         });
     }
     let Some(compare_index) = branch_index.checked_sub(1) else { return false };
@@ -532,13 +532,13 @@ fn uniform_forward_guard(
             && insns[read + 1].mnemonic.starts_with("s_mov_b")
             && insns[read + 1].dst == [Opnd::ExecLo]
     });
-    let mut proof_start = compare.offset as i64;
+    let mut proof_start = compare.pc();
     for src in &compare.src {
         match src {
             Opnd::ConstInt(_) | Opnd::Literal(_) => (),
             Opnd::Sgpr(_) => {
                 let Some(first) = uniform_scalar_chain(insns, compare_index, *src, previous_read) else { return false };
-                proof_start = proof_start.min(insns[first].offset as i64);
+                proof_start = proof_start.min(insns[first].pc());
             }
             _ => return false,
         }
@@ -555,12 +555,12 @@ fn uniform_forward_guard(
             return false;
         }
         if op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some() {
-            let from = op.offset as i64;
+            let from = op.pc();
             let to = from + 4 + 4 * op.aux.imm;
             if from.min(to) < target && from.max(to) > proof_start {
                 return false;
             }
-        } else if op.enc == Enc::Sopp && op.op == 1 && (op.offset as i64) < target {
+        } else if op.enc == Enc::Sopp && op.op == 1 && (op.pc()) < target {
             return false;
         }
     }
@@ -595,9 +595,9 @@ fn execz_forward_guard(
             }
             return false;
         }
-        let pc = branch.offset as i64;
+        let pc = branch.pc();
         let target = pc + 4 + 4 * branch.aux.imm;
-        if target <= reduction_end as i64 {
+        if target <= crate::rdna2::pc(reduction_end) {
             if std::env::var("TUXBOX_WAVE_DEBUG").is_ok() {
                 eprintln!("WAVEDEBUG execz_guard: target {target:#x} <= reduction_end {reduction_end:#x}");
             }
@@ -620,13 +620,13 @@ fn execz_forward_guard(
                 return false;
             }
             if op.enc == Enc::Sopp && (Emitter::branch_cond(op.op).is_some() || op.op == 1) {
-                let from = op.offset as i64;
+                let from = op.pc();
                 let target_edge = from + 4 + 4 * op.aux.imm;
                 // An earlier EXECZ or SCC branch past the whole region is a
                 // decision of the whole wave: `check_control_flow` checks it
                 // as a skip of this region in its own right, and votes it if
                 // it is an EXECZ. So the wave still arrives here together.
-                if from < pc && target_edge > reduction_end as i64 && matches!(op.op, 4 | 5 | 8) {
+                if from < pc && target_edge > crate::rdna2::pc(reduction_end) && matches!(op.op, 4 | 5 | 8) {
                     continue;
                 }
                 // Every invocation must reach the guard's wave vote. A forward
@@ -636,10 +636,10 @@ fn execz_forward_guard(
                 {
                     return false;
                 }
-                if from < pc || from >= region_start as i64 {
+                if from < pc || from >= crate::rdna2::pc(region_start) {
                     continue;
                 }
-                if target_edge > reduction_end as i64 {
+                if target_edge > crate::rdna2::pc(reduction_end) {
                     // A uniform branch (EXEC, unconditional, or SCC) that skips past
                     // the region is a uniform skip: it only fires when every lane
                     // leaves together, so it cannot make the reduction run
@@ -652,12 +652,12 @@ fn execz_forward_guard(
                     }
                     continue;
                 }
-                if target_edge >= region_start as i64 {
+                if target_edge >= crate::rdna2::pc(region_start) {
                     // A uniform branch landing exactly on the region start is a
                     // merge (all active lanes arrive together); it is safe.
                     // Anything that lands inside the region, or any divergent
                     // branch, is not.
-                    if target_edge == region_start as i64 && matches!(op.op, 2 | 4 | 5) {
+                    if target_edge == crate::rdna2::pc(region_start) && matches!(op.op, 2 | 4 | 5) {
                         continue;
                     }
                     if std::env::var("TUXBOX_WAVE_DEBUG").is_ok() {
@@ -708,9 +708,9 @@ fn scc_forward_guard(
     reduction_end: usize,
 ) -> bool {
     let branch = &insns[branch_index];
-    let pc = branch.offset as i64;
+    let pc = branch.pc();
     let target = pc + 4 + 4 * branch.aux.imm;
-    if target <= reduction_end as i64 {
+    if target <= crate::rdna2::pc(reduction_end) {
         return false;
     }
     // Branches between the guard and the region whose edges skip or enter the
@@ -728,12 +728,12 @@ fn scc_forward_guard(
             return false;
         }
         if op.enc == Enc::Sopp && (Emitter::branch_cond(op.op).is_some() || op.op == 1) {
-            let from = op.offset as i64;
-            if from < pc || from >= region_start as i64 {
+            let from = op.pc();
+            if from < pc || from >= crate::rdna2::pc(region_start) {
                 continue;
             }
             let target_edge = from + 4 + 4 * op.aux.imm;
-            if target_edge > reduction_end as i64 {
+            if target_edge > crate::rdna2::pc(reduction_end) {
                 // A uniform branch that skips past the region is a uniform skip:
                 // it only fires when every lane leaves together, so it cannot make
                 // the reduction run partially. Only a divergent (VCC) skip is not.
@@ -742,11 +742,11 @@ fn scc_forward_guard(
                 }
                 continue;
             }
-            if target_edge >= region_start as i64 {
+            if target_edge >= crate::rdna2::pc(region_start) {
                 // A uniform branch landing exactly on the region start is a merge
                 // (all active lanes arrive together); anything that lands strictly
                 // inside the region is not.
-                if target_edge == region_start as i64 && matches!(op.op, 2 | 4 | 5) {
+                if target_edge == crate::rdna2::pc(region_start) && matches!(op.op, 2 | 4 | 5) {
                     continue;
                 }
                 return false;
@@ -781,8 +781,8 @@ fn guard_region(
     verified_reads: &[usize],
 ) -> bool {
     let branch = &insns[branch_index];
-    let pc = branch.offset as i64;
-    if pc < region_start as i64 {
+    let pc = branch.pc();
+    if pc < crate::rdna2::pc(region_start) {
         // A divergent (VCC) branch crossing the region is never safe: its
         // condition differs per lane, so it can make the reduction run on only
         // a subset of the active lanes.
@@ -795,7 +795,7 @@ fn guard_region(
         // Any divergent branch on the fall-through path is rejected by its own
         // check, so nothing further needs to be proven here.
         if matches!(branch.op, 2 | 4 | 5)
-            && pc + 4 + 4 * branch.aux.imm == region_start as i64
+            && pc + 4 + 4 * branch.aux.imm == crate::rdna2::pc(region_start)
         {
             return true;
         }
@@ -816,7 +816,7 @@ fn guard_region(
             verified_reads,
         );
     }
-    if pc > reduction_end as i64 {
+    if pc > crate::rdna2::pc(reduction_end) {
         // Backward branch entering the region: the back-edge of a loop whose
         // header sits before the region. It is safe when the loop body up to the
         // region cannot make the reduction run on only some lanes: no divergent
@@ -834,7 +834,7 @@ fn guard_region(
             return false;
         }
         let target = pc + 4 + 4 * branch.aux.imm;
-        if target >= region_start as i64 {
+        if target >= crate::rdna2::pc(region_start) {
             return false;
         }
         for (index, op) in insns.iter().enumerate() {
@@ -842,8 +842,8 @@ fn guard_region(
                 continue;
             }
             if op.enc == Enc::Sopp && (Emitter::branch_cond(op.op).is_some() || op.op == 1) {
-                let from = op.offset as i64;
-                if from < target || from >= region_start as i64 {
+                let from = op.pc();
+                if from < target || from >= crate::rdna2::pc(region_start) {
                     continue;
                 }
                 // A divergent branch in the loop body before the region can make
@@ -854,7 +854,7 @@ fn guard_region(
                 let target_edge = from + 4 + 4 * op.aux.imm;
                 // A branch landing strictly inside the region makes the reduction
                 // execute partially.
-                if target_edge > region_start as i64 && target_edge < reduction_end as i64 {
+                if target_edge > crate::rdna2::pc(region_start) && target_edge < crate::rdna2::pc(reduction_end) {
                     return false;
                 }
             }
@@ -882,7 +882,7 @@ pub(super) fn check_region(
     // A row scan sums with the integer add's identity.
     let operation = if ins.op == DPP_SCAN { "v_add_nc_u32" } else { ins.mnemonic.as_str() };
     for (branch_index, branch) in insns.iter().enumerate().filter(|(_, i)| i.enc == Enc::Sopp) {
-        let pc = branch.offset as i64;
+        let pc = branch.pc();
         if branch.op == 1 && pc < start {
             return Err(format!("wave reduction at {start:#x} after an early exit"));
         }
@@ -912,14 +912,14 @@ pub(super) fn check_control_flow(insns: &[Insn], width: u32) -> Result<BTreeSet<
     let mut execz_guards = BTreeSet::new();
     let mut verified_reads = Vec::new();
     for (first, region) in reduction_regions(insns, width) {
-        let start = insns[*region.start()].offset as i64;
-        let end = insns[*region.end()].offset as i64;
+        let start = insns[*region.start()].pc();
+        let end = insns[*region.end()].pc();
         let last_read = *region.end() - 1;
         check_region(insns, first, start, end, &verified_reads)?;
         // Every branch that affects the region passed `check_region`, so the
         // EXECZ ones among them are safe to vote on.
         for (branch_index, branch) in insns.iter().enumerate().filter(|(_, i)| i.enc == Enc::Sopp) {
-            let pc = branch.offset as i64;
+            let pc = branch.pc();
             if branch.op == 8 && Emitter::branch_cond(branch.op).is_some() {
                 let target = pc + 4 + 4 * branch.aux.imm;
                 if (pc < start && target >= start) || (pc > end && target <= end)
@@ -965,7 +965,7 @@ pub(super) fn portable_single_wave(insns: &[Insn]) -> bool {
             || block[1].mnemonic != "v_cndmask_b32"
             || block[1].src.get(2) != Some(&Opnd::Sgpr(saved))
             || !block[2..6].iter().enumerate().all(|(step, i)| {
-                i.op == DPP_REDUCE && i.aux.imm == step as i64 && i.mnemonic == operation
+                i.op == DPP_REDUCE && i.aux.imm == i64::try_from(step).expect("a DPP step of at most 32 lanes") && i.mnemonic == operation
             })
             || block[6].mnemonic != "v_permlanex16_b32"
             || block[6].raw.first().is_none_or(|w| w & 0x7800 != 0)

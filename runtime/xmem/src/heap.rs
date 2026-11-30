@@ -267,7 +267,7 @@ pub unsafe extern "system" fn set_heap_name(heap: HANDLE, name: *const u8, bytes
     unsafe {
         windows_sys::Win32::System::Memory::HeapSetInformation(
             heap,
-            HEAP_TAG as _,
+            HEAP_TAG.cast_signed(),
             tag.as_ptr().cast(),
             HEAP_TAG_BYTES,
         )
@@ -296,7 +296,7 @@ pub unsafe extern "system" fn get_heap_name(
     let ok = unsafe {
         windows_sys::Win32::System::Memory::HeapQueryInformation(
             heap,
-            HEAP_TAG as _,
+            HEAP_TAG.cast_signed(),
             tag.as_mut_ptr().cast(),
             HEAP_TAG_BYTES,
             &mut returned,

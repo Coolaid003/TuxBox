@@ -1,6 +1,6 @@
 //! Scarlett ray compiler factories and desktop DXIL library linking.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation))]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
 mod bindings;
 mod continuations;
 use bindings::{Bindings, Multiple, Single};
@@ -316,12 +316,12 @@ unsafe fn rename_libraries(
             return Err(E_POINTER.into());
         }
         if index != 0 {
-            list.push(b';' as u16);
+            list.push(u16::from(b';'));
         }
         // SAFETY: Each export name is a caller-provided NUL-terminated wide string.
         list.extend_from_slice(unsafe { export.name.as_wide() });
         if !export.source.is_null() {
-            list.push(b'=' as u16);
+            list.push(u16::from(b'='));
             // SAFETY: as above: a non-null source is a NUL-terminated wide string.
             list.extend_from_slice(unsafe { export.source.as_wide() });
         }
@@ -490,7 +490,7 @@ unsafe fn patch_library(
     for index in 0..count {
         let function =
             // SAFETY: as above; `index` is below the function count.
-            unsafe { reflection.GetFunctionByIndex(index as i32) }.ok_or(E_INVALIDARG)?;
+            unsafe { reflection.GetFunctionByIndex(index.cast_signed()) }.ok_or(E_INVALIDARG)?;
         let mut desc = D3D12_FUNCTION_DESC::default();
         // SAFETY: `function` is live and `desc` is a local output.
         unsafe { function.GetDesc(&mut desc)? };

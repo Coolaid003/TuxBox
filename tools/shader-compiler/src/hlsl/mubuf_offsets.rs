@@ -116,8 +116,8 @@ pub(super) fn proven_zero(insns: &[Insn]) -> BTreeSet<(usize, u8)> {
             }
         };
         if ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some() {
-            let pc = ins.offset as i64 + 4 + 4 * ins.aux.imm;
-            let Ok(next) = insns.binary_search_by_key(&pc, |i| i.offset as i64) else {
+            let pc = ins.pc() + 4 + 4 * ins.aux.imm;
+            let Ok(next) = insns.binary_search_by_key(&pc, |i| i.pc()) else {
                 return BTreeSet::new();
             };
             merge(next);

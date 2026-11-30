@@ -50,7 +50,7 @@ pub(super) const KEY: u16 = 3000;
 
 fn constant(insns: &[Insn], at: usize, operand: Option<&Opnd>) -> Option<u32> {
     match operand {
-        Some(Opnd::ConstInt(value)) => Some(*value as u32),
+        Some(Opnd::ConstInt(value)) => Some(crate::rdna2::low_word(*value)),
         Some(Opnd::Literal(value)) => Some(*value),
         Some(Opnd::Sgpr(register)) => constant_before(insns, at, *register),
         _ => None,
@@ -157,7 +157,8 @@ impl<'a> Emitter<'a> {
 
     /// Forget the size fact of every scalar register the instruction writes.
     fn clear_size(&self, ins: &Insn, sym: &mut HashMap<u16, Sym>) {
-        sym.retain(|&key, _| key < KEY || !clobbers_scalar(ins, (key - KEY) as u8));
+        // Keeps the original `as u8` truncation: keys of other analyses above KEY + 255 map to a register too.
+        sym.retain(|&key, _| key < KEY || !clobbers_scalar(ins, ((key - KEY) & 0xff) as u8));
     }
 
     /// Fill the size fields of a descriptor load from the texture it names.

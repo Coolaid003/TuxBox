@@ -398,7 +398,7 @@ pub(super) unsafe fn build_stream_pso_key(
     let mut stage_sigs = Vec::with_capacity(stage_count);
     let mut hash_field = |idx: u8, field_ptr: *mut D3D12_SHADER_BYTECODE| -> Option<()> {
         // SAFETY: every field pointer points into the same stream as `output` (`# Safety`).
-        let off = unsafe { field_ptr.cast::<u8>().offset_from(output) } as usize;
+        let off = unsafe { field_ptr.cast::<u8>().offset_from(output) }.cast_unsigned();
         if off + size_of::<D3D12_SHADER_BYTECODE>() > stream.len() {
             return None;
         }

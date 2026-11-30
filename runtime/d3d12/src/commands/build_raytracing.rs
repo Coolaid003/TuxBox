@@ -51,7 +51,7 @@ unsafe fn read_upload(owner: &IUnknown, address: u64, out: &mut [u8]) -> Result<
     if available < out.len() as u64 {
         return Err(E_INVALIDARG.into());
     }
-    let begin = offset as usize;
+    let begin = usize::try_from(offset).expect("64-bit usize");
     let range = D3D12_RANGE {
         Begin: begin,
         End: begin + out.len(),
@@ -131,7 +131,7 @@ impl Instances {
                 .chunks_exact(8)
                 .zip(records.chunks_exact_mut(INSTANCE_BYTES))
             {
-                let va = u64::from_le_bytes(ptr.try_into().unwrap());
+                let va = u64::from_le_bytes(ptr.try_into().expect("an 8-byte chunk"));
                 if !va.is_multiple_of(u64::from(D3D12_RAYTRACING_INSTANCE_DESCS_BYTE_ALIGNMENT)) {
                     return Err(E_INVALIDARG.into());
                 }
@@ -146,7 +146,7 @@ impl Instances {
         let relocated = unsafe { blas::relocated(owner) };
         for record in records.chunks_exact_mut(INSTANCE_BYTES) {
             let field = &mut record[AS_OFFSET..];
-            let address = u64::from_le_bytes((*field).try_into().unwrap());
+            let address = u64::from_le_bytes((*field).try_into().expect("the 8-byte structure address ending an instance record"));
             if let Ok(index) = relocated.binary_search_by_key(&address, |&(guest, _)| guest) {
                 field.copy_from_slice(&relocated[index].1.to_le_bytes());
             // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
@@ -426,7 +426,7 @@ unsafe fn gpu_instances(
     count: usize,
 ) -> Result<Instances> {
     // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
-    let patched = unsafe { blas::instance_fixup::Instances::record(owner, host, source, count as u32)? };
+    let patched = unsafe { blas::instance_fixup::Instances::record(owner, host, source, u32::try_from(count).expect("at most the D3D12 instance limit"))? };
     // SAFETY: `host` is the open recording list, as `restore` requires.
     unsafe {
         state.bindings.restore(host);

@@ -183,7 +183,7 @@ impl<'a> Emitter<'a> {
                 "asuint({f}((({} & 1u) != 0u) ? asfloat({}) : asfloat({:#x}u)))",
                 r(&s[1])?,
                 r(&s[0])?,
-                ins.aux.imm as u32
+                crate::rdna2::low_word(ins.aux.imm)
             );
             return self.ws(&d, &e);
         }
@@ -457,7 +457,7 @@ impl<'a> Emitter<'a> {
             let vop3f = ins.enc == Enc::Vop3;
             let cout = if vop3f {
                 match (ins.raw[0] >> 8) & 0x7f {
-                    c @ 0..=105 => Opnd::Sgpr(c as u8),
+                    c @ 0..=105 => Opnd::Sgpr(u8::try_from(c).expect("0..=105")),
                     106 => Opnd::VccLo,
                     125 if ins.raw[1] >> 27 == 0 => Opnd::Null,
                     c => return Err(format!("carry-out register code {c} unsupported")),
@@ -553,7 +553,7 @@ impl<'a> Emitter<'a> {
         if m == "v_ldexp_f32" {
             let mode = if self.regs.contains("tb_fp_mode") { "tb_fp_mode" } else { "0u" };
             let bits = Self::select_source(ins, a, 0);
-            let scale = [0, 1, 2, -1][ins.aux.imm2 as usize];
+            let scale = [0, 1, 2, -1][usize::try_from(ins.aux.imm2).expect("a 2-bit OMOD field")];
             let clamp = ins.aux.imm != 0;
             return self.wv(&d, &format!("tb_ldexp_f32({bits}, asint({b}), {mode}, {scale}, {clamp})"));
         }
@@ -788,7 +788,7 @@ impl<'a> Emitter<'a> {
                     format!("tb_f16_rne(asfloat({source}))")
                 };
                 if modified {
-                    let scale = ["1.0", "2.0", "4.0", "0.5"][ins.aux.imm2 as usize];
+                    let scale = ["1.0", "2.0", "4.0", "0.5"][usize::try_from(ins.aux.imm2).expect("a 2-bit OMOD field")];
                     bits = format!("tb_half_output({bits}, {mode}, {scale}, {})", ins.aux.imm != 0);
                 }
                 format!("(({dn} & 0xffff0000u) | {bits})")

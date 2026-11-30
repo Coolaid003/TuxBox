@@ -77,13 +77,13 @@ fn table_reaches_tail(prefix: &[Insn], start: usize, end: usize) -> bool {
         {
             return true;
         }
-        let target = op.offset as i64 + 4 + op.aux.imm * 4;
-        target == end as i64
+        let target = op.pc() + 4 + op.aux.imm * 4;
+        target == crate::rdna2::pc(end)
             || (target >= 0
-                && target <= start as i64
+                && target <= crate::rdna2::pc(start)
                 && [copy, zero]
                     .iter()
-                    .all(|&at| op.offset >= at || target <= at as i64))
+                    .all(|&at| op.offset >= at || target <= crate::rdna2::pc(at)))
     })
 }
 

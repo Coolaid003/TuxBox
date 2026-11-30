@@ -485,8 +485,8 @@ fn step(op: &Insn, state: &mut State, width: u16, ballot: &mut bool) -> Option<O
 /// wave of `width` lanes, or `None` when that cannot be shown.
 pub(super) fn prove(insns: &[Insn], width: u32) -> Option<Proof> {
     let words = u16::try_from(width / 32).ok()?;
-    let index: BTreeMap<i64, usize> = insns.iter().enumerate().map(|(i, op)| (op.offset as i64, i)).collect();
-    let end = insns.last().map_or(0, |op| (op.offset + op.dwords * 4) as i64);
+    let index: BTreeMap<i64, usize> = insns.iter().enumerate().map(|(i, op)| (op.pc(), i)).collect();
+    let end = insns.last().map_or(0, |op| crate::rdna2::pc(op.offset + op.dwords * 4));
     let mut states: Vec<Option<State>> = vec![None; insns.len()];
     if let Some(first) = states.first_mut() {
         *first = Some(State::entry());
@@ -508,7 +508,7 @@ pub(super) fn prove(insns: &[Insn], width: u32) -> Option<Proof> {
         let mut next = Vec::with_capacity(2);
         let branch = op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some();
         if branch {
-            let target = op.offset as i64 + 4 + 4 * op.aux.imm;
+            let target = op.pc() + 4 + 4 * op.aux.imm;
             if target < end {
                 next.push(*index.get(&target)?);
             }

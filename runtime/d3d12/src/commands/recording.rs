@@ -305,14 +305,14 @@ impl GraphicsState {
             }
             for (slot, view) in self.vertex_buffers.iter().enumerate() {
                 if let Some(view) = view {
-                    native.IASetVertexBuffers(slot as u32, Some(slice::from_ref(view)));
+                    native.IASetVertexBuffers(u32::try_from(slot).expect("one of 32 vertex buffer slots"), Some(slice::from_ref(view)));
                 }
             }
             for (slot, view) in self.stream_output.iter().enumerate() {
                 if let Some(view) = view {
                     (native.vtable().SOSetTargets)(
                         native.as_raw(),
-                        slot as u32,
+                        u32::try_from(slot).expect("one of 32 vertex buffer slots"),
                         1,
                         ptr::from_ref(view),
                     );

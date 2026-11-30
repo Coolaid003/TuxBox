@@ -511,7 +511,7 @@ impl<'a> RegionEmitter<'a> {
             }
             ScopeNode::Exit(target) => {
                 if let Some(sel) = flow.exit_selector {
-                    let lid = flow.scope.loop_id.unwrap();
+                    let lid = flow.scope.loop_id.expect("an exit selector belongs to a loop scope");
                     let idx = self.forest.loops[lid]
                         .exits
                         .iter()

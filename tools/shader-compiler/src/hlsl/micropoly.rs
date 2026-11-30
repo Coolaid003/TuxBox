@@ -34,7 +34,7 @@ pub(super) fn prepare(em: &mut Emitter<'_>) -> Result<(), String> {
         .last()
         .filter(|op| op.mnemonic == "s_endpgm")
         .ok_or("missing rasterizer termination")?
-        .offset as i64;
+        .pc();
     for (j, op) in em.insns.iter().enumerate() {
         if j > i && op.mnemonic == "s_barrier" {
             return Err("group barrier inside the raster loops".into());
@@ -42,9 +42,9 @@ pub(super) fn prepare(em: &mut Emitter<'_>) -> Result<(), String> {
         if op.enc != Enc::Sopp || Emitter::branch_cond(op.op).is_none() {
             continue;
         }
-        let target = op.offset as i64 + 4 + 4 * op.aux.imm;
-        if (op.aux.imm < 0 && target <= vote.offset as i64)
-            || (j < i && target > vote.offset as i64 && target < end)
+        let target = op.pc() + 4 + 4 * op.aux.imm;
+        if (op.aux.imm < 0 && target <= vote.pc())
+            || (j < i && target > vote.pc() && target < end)
         {
             return Err("raster control flow crosses the workgroup vote".into());
         }

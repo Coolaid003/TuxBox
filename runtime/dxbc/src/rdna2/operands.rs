@@ -109,7 +109,7 @@ pub(super) fn decode_operands(enc: Enc, raw: &[u32]) -> (Vec<Opnd>, Vec<Opnd>, I
         }
         Enc::Smem => {
             // RDNA2 ISA ENC_SMEM OFFSET [52:32]: a 21-bit signed byte offset.
-            aux.imm = i64::from(((second & 0x1f_ffff) << 11) as i32 >> 11);
+            aux.imm = i64::from(((second & 0x1f_ffff) << 11).cast_signed() >> 11);
             (
                 vec![source((first >> 6) & 127, 0)],
                 vec![Opnd::Sgpr((first & 63) as u8 * 2)],
@@ -173,7 +173,7 @@ pub(super) fn decode_operands(enc: Enc, raw: &[u32]) -> (Vec<Opnd>, Vec<Opnd>, I
             let extension_words = ((first >> 1) & 3) as usize;
             aux.imm = i64::from((first >> 3) & 7); // DIM.
             aux.mask = ((first >> 8) & 15) as u8; // DMASK.
-            aux.imm2 = extension_words as i64;
+            aux.imm2 = i64::try_from(extension_words).expect("at most 4 NSA words");
 
             let opcode = super::encoding::opcode_field(enc, first, Some(second));
             if matches!(opcode, 230 | 231) {
@@ -218,7 +218,7 @@ pub(super) fn decode_operands(enc: Enc, raw: &[u32]) -> (Vec<Opnd>, Vec<Opnd>, I
         Enc::Flat => {
             // OFFSET is a 12-bit signed displacement. SEG selects flat,
             // scratch or global addressing.
-            aux.imm = i64::from((first << 20) as i32 >> 20);
+            aux.imm = i64::from((first << 20).cast_signed() >> 20);
             aux.mask = ((first >> 14) & 3) as u8;
             let address = (second >> 16) & 127;
             // SADDR accepts both the NULL selector and 0x7f for vector-only addressing.

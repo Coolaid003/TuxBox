@@ -35,19 +35,19 @@ fn options(device: &Device) -> Result<[u32; 16], HRESULT> {
         u32::from(host.DoublePrecisionFloatShaderOps.as_bool()),
         u32::from(host.OutputMergerLogicOp.as_bool()),
         0,
-        host.TiledResourcesTier.0.clamp(0, 4) as u32,
-        host.ResourceBindingTier.0.clamp(0, 3) as u32,
+        host.TiledResourcesTier.0.clamp(0, 4).cast_unsigned(),
+        host.ResourceBindingTier.0.clamp(0, 3).cast_unsigned(),
         u32::from(host.PSSpecifiedStencilRefSupported.as_bool()),
         u32::from(host.TypedUAVLoadAdditionalFormats.as_bool()),
         0,
-        host.ConservativeRasterizationTier.0.clamp(0, 2) as u32,
+        host.ConservativeRasterizationTier.0.clamp(0, 2).cast_unsigned(),
         host.MaxGPUVirtualAddressBitsPerResource.min(40),
         0,
         0,
         0,
         0,
         0,
-        host.ResourceHeapTier.0.clamp(0, 2) as u32,
+        host.ResourceHeapTier.0.clamp(0, 2).cast_unsigned(),
     ])
 }
 
@@ -116,7 +116,7 @@ unsafe fn translate(
             };
             // SAFETY: a D3D12_OPTIONS7 record holds at least 8 bytes (`# Safety`, checked by `query`); the
             // access is unaligned.
-            unsafe { words.cast::<[u32; 2]>().write_unaligned([mesh.0 as u32, 0]) };
+            unsafe { words.cast::<[u32; 2]>().write_unaligned([mesh.0.cast_unsigned(), 0]) };
         }
         D3D12_FEATURE_ROOT_SIGNATURE => {
             // The packaged driver always reports 1.0, including for a 1.1 request.
@@ -126,7 +126,7 @@ unsafe fn translate(
             let result = host_query(device, feature, record)?;
             // SAFETY: a ROOT_SIGNATURE record holds at least 4 bytes (`# Safety`, checked by `query`); the
             // access is unaligned.
-            unsafe { words.write_unaligned(result.HighestVersion.0 as u32) };
+            unsafe { words.write_unaligned(result.HighestVersion.0.cast_unsigned()) };
         }
         D3D12_FEATURE_GPU_VIRTUAL_ADDRESS_SUPPORT => {
             let result = host_query(
@@ -157,8 +157,8 @@ unsafe fn translate(
                 // Sampler-feedback views are not created here. Tiled resources are.
                 let unavailable = D3D12_FORMAT_SUPPORT2_SAMPLER_FEEDBACK;
                 [
-                    result.Support1.0 as u32,
-                    (result.Support2.0 & !unavailable.0) as u32,
+                    result.Support1.0.cast_unsigned(),
+                    (result.Support2.0 & !unavailable.0).cast_unsigned(),
                 ]
             } else if (0..=191).contains(&format.0) {
                 [0; 2]
@@ -188,14 +188,14 @@ unsafe fn translate(
             // SAFETY: a MULTISAMPLE_QUALITY_LEVELS record holds at least 16 bytes (`# Safety`, checked by
             // `query`); the access is unaligned.
             let [format, count, flags] = unsafe { words.cast::<[u32; 3]>().read_unaligned() };
-            let format = DXGI_FORMAT(format as i32);
+            let format = DXGI_FORMAT(format.cast_signed());
             if !shared_format(format) {
                 return Err(E_INVALIDARG);
             }
             let record = D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS {
                 Format: format,
                 SampleCount: count,
-                Flags: D3D12_MULTISAMPLE_QUALITY_LEVEL_FLAGS(flags as i32),
+                Flags: D3D12_MULTISAMPLE_QUALITY_LEVEL_FLAGS(flags.cast_signed()),
                 NumQualityLevels: 0,
             };
             let result = host_query(device, feature, record)?;

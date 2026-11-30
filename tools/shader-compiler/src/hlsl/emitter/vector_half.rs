@@ -111,7 +111,7 @@ impl<'a> Emitter<'a> {
             let e = self.insns.get(self.cur_idx + 1).ok_or("UNORM16 pack without export")?;
             if e.enc != Enc::Exp || e.aux.imm != 0 || e.aux.mask != 3 || e.aux.imm2 & 1 == 0
                 || e.src.first() != Some(&d) || self.insns.iter().any(|i| i.enc == Enc::Sopp
-                    && Self::branch_cond(i.op).is_some() && i.offset as i64 + 4 + 4*i.aux.imm == e.offset as i64)
+                    && Self::branch_cond(i.op).is_some() && i.pc() + 4 + 4*i.aux.imm == e.pc())
             {
                 return Err("unresolved packed UNORM16 pixel export".into());
             }

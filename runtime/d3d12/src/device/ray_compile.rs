@@ -57,7 +57,7 @@ pub(super) unsafe fn compile(
             .map_err(|error| {
                 error
                     .raw_os_error()
-                    .map_or(E_OUTOFMEMORY, |code| HRESULT::from_win32(code as u32))
+                    .map_or(E_OUTOFMEMORY, |code| HRESULT::from_win32(code.cast_unsigned()))
             })?;
         worker.join().map_err(|_| E_FAIL)?
     })

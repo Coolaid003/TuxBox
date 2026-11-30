@@ -22,7 +22,7 @@ impl PackedRoot {
         if entry.mnemonic != "s_branch" || back.mnemonic != "s_cbranch_scc1" {
             return Ok(None);
         }
-        let target = |i: &Insn| i.offset as i64 + 4 + 4 * i.aux.imm;
+        let target = |i: &Insn| i.pc() + 4 + 4 * i.aux.imm;
         let [Opnd::Sgpr(saved), Opnd::Sgpr(live)] = restore.src[..] else {
             return Ok(None);
         };
@@ -54,7 +54,7 @@ impl PackedRoot {
                 ) || i.dst.contains(&Opnd::ExecLo)
             })
             || insns[gate].mnemonic != "s_cbranch_execz"
-            || target(&insns[gate]) != after.offset as i64
+            || target(&insns[gate]) != after.pc()
             || after.mnemonic != "s_mov_b32"
             || after.dst != [Opnd::ExecLo]
             || !matches!(after.src[..], [Opnd::Sgpr(n)] if n != live && n != saved && !state[n as usize].opaque())
@@ -67,13 +67,13 @@ impl PackedRoot {
             || insns[..gate].iter().any(|i| {
                 i.enc == Enc::Sopp
                     && Emitter::branch_cond(i.op).is_some()
-                    && (insns[gate].offset as i64..=entry.offset as i64).contains(&target(i))
+                    && (insns[gate].pc()..=entry.pc()).contains(&target(i))
             })
         {
             return Ok(None);
         }
-        if target(entry) != nop2.offset as i64
-            || target(back) != restore.offset as i64
+        if target(entry) != nop2.pc()
+            || target(back) != restore.pc()
             || restore.mnemonic != "s_and_b32"
             || restore.dst != [Opnd::ExecLo]
             || saved == live

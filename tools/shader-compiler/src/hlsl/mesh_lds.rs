@@ -33,12 +33,12 @@ pub(super) fn access(ins: &Insn) -> Option<bool> {
 
 /// Whether a loop (or, with `skips`, a forward branch over it) encloses `index`.
 fn enclosed(body: &[Insn], index: usize, skips: bool) -> bool {
-    let at = body[index].offset as i64;
+    let at = body[index].pc();
     body.iter().any(|b| {
         if b.enc != Enc::Sopp || Emitter::branch_cond(b.op).is_none() {
             return false;
         }
-        let pc = b.offset as i64;
+        let pc = b.pc();
         let target = pc + 4 + 4 * b.aux.imm;
         (target <= at && at <= pc) || (skips && pc < at && at < target)
     })

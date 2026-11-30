@@ -37,8 +37,8 @@ impl<'a> Emitter<'a> {
                 continue;
             }
             if Self::branch_cond(ins.op).is_some() {
-                let t = ins.offset as i64 + 4 + ins.aux.imm * 4;
-                if let Some(&ti) = off2idx.get(&(t as usize)) {
+                let t = ins.pc() + 4 + ins.aux.imm * 4;
+                if let Ok(at) = usize::try_from(t) && let Some(&ti) = off2idx.get(&at) {
                     tgt.insert(i, ti);
                     leaders.insert(ti);
                 }
@@ -115,7 +115,7 @@ impl<'a> Emitter<'a> {
                 return Err("descriptor dataflow did not converge".into());
             }
             budget -= 1;
-            let (mut sym, mut written) = states[b].clone().unwrap();
+            let (mut sym, mut written) = states[b].clone().ok_or("descriptor dataflow queued a block without a state")?;
             if let Err(e) = self.res_block(&program, &mut sym, &mut written, ranges[b].clone(), track_heap_origin) {
                 if std::env::var_os("TB_DFDEBUG").is_some() {
                     eprintln!("block {b} analysis error: {e}");
@@ -268,7 +268,7 @@ impl<'a> Emitter<'a> {
         // runtime's buffer, at the offset the runtime gives for its scene index.
         if let Ok((Some(0), register, space)) = self.table_binding_space(table, off, 32)
             && let Some(index) = super::super::scarlett_rays::scene_index(self.ex, space, register) {
-                return Ok(Res::Raw(super::super::bvh_node::SCENE | index as u32, false));
+                return Ok(Res::Raw(super::super::bvh_node::SCENE | u32::try_from(index).expect("a scene slot index"), false));
             }
         let (kind, slot) = self.table_binding(table, off, 32)?;
         match kind {
@@ -343,10 +343,10 @@ impl<'a> Emitter<'a> {
             Stage::Compute => sgpr.checked_sub(4),
             Stage::Pixel => sgpr.checked_sub(8),
             // A vertex shader's own records name the parameter behind a register.
-            Stage::Vertex => sampler_heap::vertex_table_parameter(self.ex, sgpr as u8).map(|p| p as u32),
+            Stage::Vertex => u8::try_from(sgpr).ok().and_then(|sgpr| sampler_heap::vertex_table_parameter(self.ex, sgpr)).map(|p| u32::try_from(p).expect("a root parameter index")),
             _ => None,
         };
-        (location & 0xff == 4 && selected == Some(parameter)).then_some(sgpr as u8)
+        (location & 0xff == 4 && selected == Some(parameter)).then_some(u8::try_from(sgpr).expect("a user-data register"))
     }
 
     /// The register and space the shader's own metadata gives a resource bound at `slot`.
@@ -523,7 +523,7 @@ impl<'a> Emitter<'a> {
             let structured = self.ex.resources.iter().any(|p| p.res_type == 8 && p.space == space && p.lower <= native && native <= p.upper);
             if structured {
                 let e = self.sbuf.entry((true, slot)).or_insert(0);
-                *e = (*e).max(ins.aux.imm as u32 / 4 + 1);
+                *e = (*e).max(crate::rdna2::low_word(ins.aux.imm) / 4 + 1);
                 return Ok(Res::Buf(slot, true));
             }
             self.tbuf.insert((true, slot));
@@ -536,7 +536,7 @@ impl<'a> Emitter<'a> {
             return Ok(Res::TBuf(slot, is_uav));
         }
         let ndw = Self::mubuf_dwords(&ins.mnemonic).ok_or_else(|| format!("mubuf op {} unsupported", ins.mnemonic))?;
-        let end = ins.aux.imm as u32 / 4 + ndw;
+        let end = crate::rdna2::low_word(ins.aux.imm) / 4 + ndw;
         let e = self.sbuf.entry((is_uav, slot)).or_insert(0);
         *e = (*e).max(end);
         Ok(Res::Buf(slot, is_uav))
@@ -579,7 +579,7 @@ impl<'a> Emitter<'a> {
                 self.multi_sets.len() - 1
             }
         };
-        Some(Sym::Multi { set: set as u16, k: ka })
+        u16::try_from(set).ok().map(|set| Sym::Multi { set, k: ka })
     }
 
     // Some Xbox vertex fetch programs assemble a raw buffer descriptor from

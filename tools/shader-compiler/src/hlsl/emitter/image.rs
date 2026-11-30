@@ -588,7 +588,7 @@ impl<'a> Emitter<'a> {
             if noff == 0 {
                 return Err("texel offset on a cube image".into());
             }
-            let sx = |v: u32, sh: u32| (((v >> sh) & 0x3f) as i32) << 26 >> 26;
+            let sx = |v: u32, sh: u32| ((v >> sh) & 0x3f).cast_signed() << 26 >> 26;
             let reg = match o {
                 Opnd::Vgpr(n) => n,
                 _ => return Err("bad offset operand".into()),
@@ -979,11 +979,11 @@ impl<'a> Emitter<'a> {
     /// reaches `idx` in the same basic block, with `EXEC` unchanged.
     fn zero_mip_before(&self, idx: usize, ncoord: usize, a16: bool, addr_reg: impl Fn(usize) -> Opnd) -> bool {
         use crate::rdna2::clobbers_scalar;
-        let idx_off = self.insns[idx].offset as i64;
+        let idx_off = self.insns[idx].pc();
         let mut block_start_off = 0i64;
         for ins in &self.insns {
             if ins.enc == Enc::Sopp && (Self::branch_cond(ins.op).is_some() || ins.op == 2) {
-                let target = ins.offset as i64 + 4 + 4 * ins.aux.imm;
+                let target = ins.pc() + 4 + 4 * ins.aux.imm;
                 if target <= idx_off && target > block_start_off {
                     block_start_off = target;
                 }
@@ -1021,7 +1021,7 @@ impl<'a> Emitter<'a> {
             let hi = (ncoord & 1) != 0;
             for j in (0..idx).rev() {
                 let ins = &self.insns[j];
-                if (ins.offset as i64) < block_start_off || barrier(ins) {
+                if (ins.pc()) < block_start_off || barrier(ins) {
                     return false;
                 }
                 if !writes_vgpr(ins, target) {
@@ -1036,7 +1036,7 @@ impl<'a> Emitter<'a> {
                             target = *src;
                             for k in (0..j).rev() {
                                 let prev = &self.insns[k];
-                                if (prev.offset as i64) < block_start_off || barrier(prev) {
+                                if (prev.pc()) < block_start_off || barrier(prev) {
                                     return false;
                                 }
                                 if !writes_vgpr(prev, target) {
@@ -1067,7 +1067,7 @@ impl<'a> Emitter<'a> {
             let mut found = None;
             for j in (0..cursor).rev() {
                 let ins = &self.insns[j];
-                if (ins.offset as i64) < block_start_off || barrier(ins) {
+                if (ins.pc()) < block_start_off || barrier(ins) {
                     return false;
                 }
                 if writes_vgpr(ins, target) {
@@ -1090,7 +1090,7 @@ impl<'a> Emitter<'a> {
                     Some(Opnd::Sgpr(s)) => {
                         for k in (0..j).rev() {
                             let producer = &self.insns[k];
-                            if (producer.offset as i64) < block_start_off || barrier(producer) {
+                            if (producer.pc()) < block_start_off || barrier(producer) {
                                 return false;
                             }
                             if clobbers_scalar(producer, *s) {
@@ -1122,9 +1122,9 @@ impl<'a> Emitter<'a> {
             && mov.dst.first() == Some(&reg)
             && matches!(mov.src.first(), Some(Opnd::ConstInt(0) | Opnd::Literal(0)))
             && !self.insns.iter().any(|i| {
-                let target = i.offset as i64 + 4 + 4 * i.aux.imm;
+                let target = i.pc() + 4 + 4 * i.aux.imm;
                 i.enc == Enc::Sopp && Self::branch_cond(i.op).is_some()
-                    && target > mov.offset as i64 && target <= self.insns[idx].offset as i64
+                    && target > mov.pc() && target <= self.insns[idx].pc()
             })
     }
 

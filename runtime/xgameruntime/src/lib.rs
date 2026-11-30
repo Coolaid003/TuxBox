@@ -7,7 +7,7 @@
 //! methods of every class table under the slot contract in the `services`
 //! module docs.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
 mod analytics;
 mod probe;
 mod queue;
@@ -23,12 +23,12 @@ use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
 use windows_sys::core::GUID;
 
 const OK: i32 = 0;
-const INVALID: i32 = 0x80070057u32 as i32;
-const NO_INTERFACE: i32 = 0x80004002u32 as i32;
-const POINTER: i32 = 0x80004003u32 as i32;
-const NOT_IMPLEMENTED: i32 = 0x80004001u32 as i32;
-const ABORT: i32 = 0x80004004u32 as i32;
-const NOT_INITIALIZED: i32 = 0x89240100u32 as i32;
+const INVALID: i32 = 0x80070057u32.cast_signed();
+const NO_INTERFACE: i32 = 0x80004002u32.cast_signed();
+const POINTER: i32 = 0x80004003u32.cast_signed();
+const NOT_IMPLEMENTED: i32 = 0x80004001u32.cast_signed();
+const ABORT: i32 = 0x80004004u32.cast_signed();
+const NOT_INITIALIZED: i32 = 0x89240100u32.cast_signed();
 const THREADING: GUID = GUID::from_u128(0x073b7dcb_1fcf_4030_94be_e3c9eb623428);
 const SYSTEM: GUID = GUID::from_u128(0xe349bd1a_fc20_4e40_b99c_4178cc6b409f);
 const SYSTEM_V1: GUID = GUID::from_u128(0x6fd71f09_7513_49f0_89bc_bfaf5df6f852);
@@ -294,7 +294,7 @@ unsafe extern "system" fn sandbox_id(
     const CAPACITY: usize = 16;
     const ID: &[u8] = b"RETAIL\0";
     if size < CAPACITY {
-        return 0x8007007au32 as i32;
+        return 0x8007007au32.cast_signed();
     }
     if buffer.is_null() {
         return INVALID;

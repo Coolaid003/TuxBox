@@ -313,7 +313,7 @@ impl Bindings {
             // parameter that binds the same guest table with another length.
             let host = (0..table.lengths.len()).find(|&host| {
                 let bound = table.mirrors.iter().find(|(mirror, _)| *mirror as usize == host)
-                    .map_or(host as u32, |&(_, guest)| guest);
+                    .map_or(u32::try_from(host).expect("a root parameter index"), |&(_, guest)| guest);
                 bound == guest && slot < table.lengths[host] && bases.get(host).is_some_and(Option::is_some)
             })?;
             heap.table(bases[host]?.ptr, &(slot..slot + 1))
@@ -357,7 +357,7 @@ impl Bindings {
         let mut storage = [None; 64]; // no root signature can consume more than 64 DWORDs
         let bases = storage.get_mut(..table.lengths.len()).ok_or(E_INVALIDARG)?;
         for (index, &length) in table.lengths.iter().enumerate().filter(|(_, len)| **len != 0) {
-            let slot = table.mirrors.iter().find(|(host, _)| *host as usize == index).map_or(index as u32, |&(_, guest)| guest);
+            let slot = table.mirrors.iter().find(|(host, _)| *host as usize == index).map_or(u32::try_from(index).expect("a root parameter index"), |&(_, guest)| guest);
             let bound = if COMPUTE {
                 let Some(Argument::Table(table)) = self.compute_args.get(&slot) else { return Err(E_INVALIDARG.into()); };
                 table
@@ -558,9 +558,8 @@ impl Bindings {
         let root = if COMPUTE { self.layout.clone() } else { self.graphics_layout.clone() };
         let Some(root) = root else { return Ok(()); };
         let Some(lengths) = root.paged_tables.as_ref() else { return Ok(()); };
-        for (slot, length) in lengths.iter().enumerate() {
+        for (slot, length) in (0u32..).zip(lengths.iter()) {
             let Some(length) = length else { continue; };
-            let slot = slot as u32;
             let bound = if COMPUTE {
                 match self.compute_args.get_mut(&slot) {
                     Some(Argument::Table(bound)) => Some(bound),
@@ -607,7 +606,7 @@ impl Bindings {
         };
         if let Some(table) = self.reflected_table::<false>() {
             for (slot, offsets) in &table.accessed_views {
-                describe(*slot as u32, offsets);
+                describe(u32::try_from(*slot).expect("a root parameter index"), offsets);
             }
         } else if let Some(ranges) = self.graphics_layout.as_ref().and_then(|layout| layout.placed_tables.as_ref()) {
             for (slot, offsets) in ranges.iter() {

@@ -2,9 +2,9 @@ use super::{Arena, BAD_STREAM, INVALID, opus};
 use std::ptr;
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
-const ALREADY_ACTIVE: i32 = 0x8ac8_1005u32 as i32;
-const TOO_SMALL: i32 = 0x8ac8_1006u32 as i32;
-const BAD_PACKET: i32 = 0x8ac8_1008u32 as i32;
+const ALREADY_ACTIVE: i32 = 0x8ac8_1005u32.cast_signed();
+const TOO_SMALL: i32 = 0x8ac8_1006u32.cast_signed();
+const BAD_PACKET: i32 = 0x8ac8_1008u32.cast_signed();
 
 #[derive(Default)]
 pub(super) struct Stream {
@@ -65,7 +65,9 @@ fn timestamp() -> u64 {
     if frequency <= 0 {
         return 0;
     }
-    u64::try_from(ticks as u128 * 10_000_000 / frequency as u128).unwrap_or(u64::MAX)
+    u128::try_from(ticks).map_or(u64::MAX, |ticks| {
+        u64::try_from(ticks * 10_000_000 / u128::from(frequency.cast_unsigned())).unwrap_or(u64::MAX)
+    })
 }
 
 impl Stream {

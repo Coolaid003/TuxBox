@@ -62,7 +62,7 @@ pub(in crate::hlsl) fn quad_cndmasks_with_lane_vcc(insns: &[Insn]) -> BTreeSet<u
     let mut selects = BTreeSet::new();
     let mut lane_vcc = false;
     for (index, ins) in insns.iter().enumerate() {
-        if targets.contains(&(ins.offset as i64)) { lane_vcc = false; }
+        if targets.contains(&(ins.pc())) { lane_vcc = false; }
         if lane_vcc && ins.mnemonic == "v_cndmask_b32" && is_binary_quad_perm(ins) {
             selects.insert(index);
         }

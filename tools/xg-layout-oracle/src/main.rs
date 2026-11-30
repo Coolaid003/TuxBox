@@ -16,7 +16,7 @@
 //! implementations and the resulting `XG_RESOURCE_LAYOUT` bytes are compared.
 //! A mismatch exits 1 and names the first differing byte.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation))]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
 
 use std::env;
 use std::ffi::c_void;
@@ -33,7 +33,7 @@ const TILE_256B_S: u32 = 0x101;
 const TILE_256B_D: u32 = 0x102;
 /// `XG_TEXTURE_LAYOUT_SWIZZLE_MODE_4KB_S`, the tiled layout these textures use.
 const TILE_4K_S: u32 = 0x105;
-const E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
+const E_NOTIMPL: i32 = 0x8000_4001u32.cast_signed();
 
 /// Offset of `XG_RESOURCE_LAYOUT.Plane[0]` and the size of one plane.
 const PLANE_OFFSET: usize = 0x18;
@@ -296,8 +296,8 @@ fn run_depth(name: &str, desc: &Desc, compute2d: Compute2D, totals: &mut Totals)
             } else {
                 println!(
                     "{name:<34} ours rejected 0x{:08X}, console 0x{:08X}",
-                    code as u32,
-                    status as u32
+                    code.cast_unsigned(),
+                    status.cast_unsigned()
                 );
                 totals.mismatched += 1;
             }
@@ -307,7 +307,7 @@ fn run_depth(name: &str, desc: &Desc, compute2d: Compute2D, totals: &mut Totals)
     if status < 0 {
         println!(
             "{name:<34} console rejected 0x{:08X}, ours produced {} bytes",
-            status as u32,
+            status.cast_unsigned(),
             depth.size()
         );
         totals.rejected += 1;
@@ -394,7 +394,7 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
         Ok(plane) => plane.into_abi(),
         Err(code) if code == E_NOTIMPL => {
             if status != 0 {
-                println!("{name:<34} both decline, console 0x{:08X}", status as u32);
+                println!("{name:<34} both decline, console 0x{:08X}", status.cast_unsigned());
                 totals.unsupported += 1;
             } else {
                 println!("{name:<34} unsupported by us, console computed a layout");
@@ -409,8 +409,8 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
         Err(code) => {
             println!(
                 "{name:<34} ours rejected 0x{:08X}, console 0x{:08X}",
-                code as u32,
-                status as u32
+                code.cast_unsigned(),
+                status.cast_unsigned()
             );
             totals.mismatched += 1;
             return;
@@ -419,7 +419,7 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
     if status < 0 {
         println!(
             "{name:<34} console rejected 0x{:08X}, ours produced {} bytes",
-            status as u32,
+            status.cast_unsigned(),
             plane.size
         );
         totals.rejected += 1;

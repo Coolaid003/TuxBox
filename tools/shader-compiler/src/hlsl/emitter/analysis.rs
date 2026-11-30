@@ -14,7 +14,7 @@ impl<'a> Emitter<'a> {
             .insns
             .iter()
             .filter(|i| i.enc == Enc::Sopp && Self::branch_cond(i.op).is_some())
-            .map(|i| i.offset as i64 + 4 + 4 * i.aux.imm)
+            .map(|i| i.pc() + 4 + 4 * i.aux.imm)
             .collect();
         let has_back_edge = self
             .insns
@@ -45,7 +45,7 @@ impl<'a> Emitter<'a> {
                             p.enc == Enc::Vinterp
                                 && p.op == 1
                                 && p.src == [Opnd::Vgpr(1)]
-                                && !targets.contains(&(p.offset as i64))
+                                && !targets.contains(&(p.pc()))
                                 && p.dst == ins.dst
                                 && p.aux.imm == ins.aux.imm
                                 && p.aux.imm2 == ins.aux.imm2
@@ -267,7 +267,7 @@ impl<'a> Emitter<'a> {
             .filter_map(|i| {
                 let Some(&Opnd::Vgpr(vd)) = self.insns[i].dst.first() else { return None };
                 let mut seen = [false; 3];
-                let at: HashMap<i64, usize> = self.insns.iter().enumerate().map(|(k, x)| (x.offset as i64, k)).collect();
+                let at: HashMap<i64, usize> = self.insns.iter().enumerate().map(|(k, x)| (x.pc(), k)).collect();
                 let channels = match self.insns[i].enc {
                     Enc::Mimg => image_data_registers(&self.insns[i]),
                     _ => self.insns[i].mnemonic.rsplit('_').next().and_then(|s| u8::try_from(s.len()).ok()).unwrap_or(4),
@@ -296,7 +296,7 @@ impl<'a> Emitter<'a> {
                     }
                     let mut next = vec![];
                     if u.enc == Enc::Sopp {
-                        let target = at.get(&(u.offset as i64 + 4 + u.aux.imm * 4)).copied();
+                        let target = at.get(&(u.pc() + 4 + u.aux.imm * 4)).copied();
                         if Self::branch_cond(u.op).is_some() || u.op == 2 { next.extend(target); }
                         if u.op != 1 && u.op != 2 { next.push(j + 1); }
                     } else {
@@ -409,7 +409,7 @@ impl<'a> Emitter<'a> {
         let mut targets: BTreeSet<usize> = BTreeSet::new();
         for ins in &self.insns {
             if ins.enc == Enc::Sopp && Self::branch_cond(ins.op).is_some() {
-                let t = ins.offset as i64 + 4 + ins.aux.imm * 4;
+                let t = ins.pc() + 4 + ins.aux.imm * 4;
                 if let Ok(t) = usize::try_from(t)
                     && let Some(&ti) = off2idx.get(&t) {
                         targets.insert(ti);
@@ -557,7 +557,7 @@ impl<'a> Emitter<'a> {
                 if let Opnd::Sgpr(n) | Opnd::Vgpr(n) = o {
                     let nm = name(o).unwrap_or_default();
                     if !written.contains(&nm) {
-                        live.insert((if matches!(o, Opnd::Vgpr(_)) { 1 } else { 0 }, *n as u32));
+                        live.insert((if matches!(o, Opnd::Vgpr(_)) { 1 } else { 0 }, u32::from(*n)));
                     }
                 }
             }
@@ -599,8 +599,8 @@ impl<'a> Emitter<'a> {
                     written.insert(nm);
                 }
                 match o {
-                    Opnd::Sgpr(n) => (1..=extra).for_each(|k| { written.insert(format!("s{}", *n as u32 + k)); }),
-                    Opnd::Vgpr(n) => (1..=extra).for_each(|k| { written.insert(format!("v{}", *n as u32 + k)); }),
+                    Opnd::Sgpr(n) => (1..=extra).for_each(|k| { written.insert(format!("s{}", u32::from(*n) + k)); }),
+                    Opnd::Vgpr(n) => (1..=extra).for_each(|k| { written.insert(format!("v{}", u32::from(*n) + k)); }),
                     _ => {}
                 }
             }

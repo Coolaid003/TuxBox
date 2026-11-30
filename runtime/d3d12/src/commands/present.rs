@@ -177,7 +177,7 @@ pub(super) unsafe fn present_planes(
             "present plane {}x{} source {rect:?} destination {destination:?} color {} parameters {:?}",
             desc.Width, desc.Height, full.color_space, params.options
         ));
-        if rect.is_some_and(|r| r.left != 0 || r.top != 0 || r.right as u64 != desc.Width || r.bottom as u32 != desc.Height)
+        if rect.is_some_and(|r| r.left != 0 || r.top != 0 || u64::try_from(r.right).ok() != Some(desc.Width) || r.bottom.cast_unsigned() != desc.Height)
             || destination.is_some_and(|r| *r != [0.0, 0.0, 1.0, 1.0])
             || full.color_space != 0 || full.remaining != [0; 7] || params.options != [0; 7] {
             return E_NOTIMPL;

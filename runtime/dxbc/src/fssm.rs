@@ -129,7 +129,7 @@ pub fn executable_extent(program: &[u8]) -> Result<usize, String> {
                     let target = [4, 3].into_iter().filter(|&k| k <= n).find_map(|k| {
                         let seq = &recent[n - k..];
                         let from = start + seq[0].offset + 4;
-                        let to = (from as i64).checked_add(crate::rdna2::pc_relative_jump(seq)?)?;
+                        let to = (crate::rdna2::pc(from)).checked_add(crate::rdna2::pc_relative_jump(seq)?)?;
                         usize::try_from(to).ok().filter(|&t| t < program.len() && t % 4 == 0)
                     });
                     if let Some(target) = target {

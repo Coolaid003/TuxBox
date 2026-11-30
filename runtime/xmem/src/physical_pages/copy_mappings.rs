@@ -308,7 +308,7 @@ pub(super) unsafe extern "system" fn copy_page_mappings(
     };
     match result {
         Ok(()) => 0,
-        Err(error) => (0x8007_0000 | (error & 0xffff)) as i32,
+        Err(error) => (0x8007_0000 | (error & 0xffff)).cast_signed(),
     }
 }
 
@@ -347,6 +347,6 @@ unsafe extern "system" fn validate_pinned_page_mappings(
             windows_sys::Win32::Foundation::E_NOTIMPL
         }
         Ok(_) => 0,
-        Err(error) => (0x8007_0000 | (error & 0xffff)) as i32,
+        Err(error) => (0x8007_0000 | (error & 0xffff)).cast_signed(),
     }
 }

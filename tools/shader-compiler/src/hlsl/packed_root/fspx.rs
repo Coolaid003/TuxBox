@@ -33,8 +33,8 @@ fn check_alu(body: &[Insn], descriptor: usize, end: usize) -> Result<(), String>
         }
         let m = i.mnemonic.as_str();
         if m == "s_cbranch_execz" {
-            let target = i.offset as i64 + 4 + i.aux.imm * 4;
-            if target <= i.offset as i64 || (target > descriptor as i64 && target != end as i64) {
+            let target = i.pc() + 4 + i.aux.imm * 4;
+            if target <= i.pc() || (target > crate::rdna2::pc(descriptor) && target != crate::rdna2::pc(end)) {
                 return Err("branch enters FSPX descriptor use".into());
             }
             incoming

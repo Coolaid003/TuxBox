@@ -145,7 +145,7 @@ pub(super) unsafe extern "system" fn transition(
                     handoffs.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
                     // SAFETY: `barrier` is an element of `guest`, the slice that starts at `barriers`, so
                     // both lie in one allocation.
-                    let index = unsafe { ptr::from_ref(barrier).offset_from(barriers) } as usize;
+                    let index = unsafe { ptr::from_ref(barrier).offset_from(barriers) }.cast_unsigned();
                     handoffs.push((index, &resource.native, pair));
                 }
                 host.resource = ptr::null_mut();
@@ -190,7 +190,7 @@ pub(super) unsafe extern "system" fn transition(
                 if !run.is_empty() {
                     (cmd.vtable().ResourceBarrier)(
                         cmd.as_raw(),
-                        run.len() as u32,
+                        u32::try_from(run.len()).expect("a short list"),
                         run.as_ptr().cast(),
                     );
                 }
@@ -233,7 +233,7 @@ pub(super) fn enhanced_barriers(native: &ID3D12GraphicsCommandList) -> Option<ID
         device?.CheckFeatureSupport(
             D3D12_FEATURE_D3D12_OPTIONS12,
             ptr::from_mut(&mut options).cast(),
-            size_of_val(&options) as u32,
+            u32::try_from(size_of_val(&options)).expect("a small record"),
         )
     }
     .ok()?;

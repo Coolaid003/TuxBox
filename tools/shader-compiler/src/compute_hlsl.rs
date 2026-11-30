@@ -76,7 +76,7 @@ fn series_resource_bindings(image: &[u8]) -> Option<&[u8]> {
     }
     let table = image.get(section(image, descriptor, 0x28)?..)?.get(..80)?;
     for (index, record) in table.chunks_exact(20).enumerate() {
-        let expected = [3, 0, 1, 0, ((index as u32) << 8) | (4 + index as u32)];
+        let expected = [3, 0, 1, 0, (u32::try_from(index).expect("a root parameter index") << 8) | (4 + u32::try_from(index).expect("a root parameter index"))];
         if !record
             .chunks_exact(4)
             .zip(expected)
@@ -163,7 +163,7 @@ fn store_body(isa: &[u8], stride: u32) -> Option<String> {
                     return None;
                 };
                 vector[*dst as usize] = Some(match source {
-                    Opnd::ConstInt(n) => *n as u32,
+                    Opnd::ConstInt(n) => crate::rdna2::low_word(*n),
                     Opnd::ConstF32(f) => f.to_bits(),
                     Opnd::Literal(bits) => *bits,
                     Opnd::Vgpr(reg) => vector[*reg as usize]?,
@@ -184,7 +184,7 @@ fn store_body(isa: &[u8], stride: u32) -> Option<String> {
                     .iter_mut()
                     .enumerate()
                 {
-                    *slot = Descriptor::Word(i as u8);
+                    *slot = Descriptor::Word(u8::try_from(i).expect("one of four words"));
                 }
                 waited = false;
             }
@@ -203,7 +203,7 @@ fn store_body(isa: &[u8], stride: u32) -> Option<String> {
                 if !desc
                     .iter()
                     .enumerate()
-                    .all(|(i, &v)| v == Descriptor::Word(i as u8))
+                    .all(|(i, &v)| u8::try_from(i).is_ok_and(|i| v == Descriptor::Word(i)))
                 {
                     return None;
                 }

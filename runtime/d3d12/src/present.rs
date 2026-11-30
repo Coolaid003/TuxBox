@@ -37,7 +37,7 @@ impl Layer<'_> {
     /// Whether this layer is its whole texture on the whole screen.
     fn is_plain(&self, desc: &D3D12_RESOURCE_DESC) -> bool {
         self.from.is_none_or(|r| {
-            (r.left, r.top, r.right as u64, r.bottom as u32) == (0, 0, desc.Width, desc.Height)
+            (r.left, r.top, u64::try_from(r.right).unwrap_or(u64::MAX), r.bottom.cast_unsigned()) == (0, 0, desc.Width, desc.Height)
         }) && self.to.is_none_or(|r| r == [0.0, 0.0, 1.0, 1.0])
     }
 }

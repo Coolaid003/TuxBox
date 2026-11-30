@@ -552,13 +552,13 @@ pub(in super::super) unsafe extern "system" fn sampler_x(
     };
     let host = D3D12_SAMPLER_DESC {
         Filter: D3D12_FILTER(bits | reduction << 7),
-        AddressU: D3D12_TEXTURE_ADDRESS_MODE(w[6] as _),
-        AddressV: D3D12_TEXTURE_ADDRESS_MODE(w[7] as _),
-        AddressW: D3D12_TEXTURE_ADDRESS_MODE(w[8] as _),
+        AddressU: D3D12_TEXTURE_ADDRESS_MODE(w[6].cast_signed()),
+        AddressV: D3D12_TEXTURE_ADDRESS_MODE(w[7].cast_signed()),
+        AddressW: D3D12_TEXTURE_ADDRESS_MODE(w[8].cast_signed()),
         MinLOD: f32::from_bits(w[9]), MaxLOD: f32::from_bits(w[10]),
         MipLODBias: f32::from_bits(w[11]) + f32::from_bits(w[12]),
         MaxAnisotropy: w[13].clamp(1, 16),
-        ComparisonFunc: D3D12_COMPARISON_FUNC(w[16] as _),
+        ComparisonFunc: D3D12_COMPARISON_FUNC(w[16].cast_signed()),
         BorderColor: [w[17], w[18], w[19], w[20]].map(f32::from_bits),
     };
     // SAFETY: `host` is a local sampler description and `handle` the title's CPU descriptor handle, as

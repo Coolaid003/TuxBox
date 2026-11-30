@@ -175,8 +175,8 @@ pub(super) fn at_reads(
             }
         };
         if ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some() {
-            let target = ins.offset as i64 + 4 + 4 * ins.aux.imm;
-            let Ok(next) = insns.binary_search_by_key(&target, |i| i.offset as i64) else {
+            let target = ins.pc() + 4 + 4 * ins.aux.imm;
+            let Ok(next) = insns.binary_search_by_key(&target, |i| i.pc()) else {
                 return BTreeMap::new();
             };
             merge(next);

@@ -289,8 +289,8 @@ impl PackedRoot {
                 }
             if ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some() {
                 branched = true;
-                let target = ins.offset as i64 + 4 + 4 * ins.aux.imm;
-                if target <= ins.offset as i64 {
+                let target = ins.pc() + 4 + 4 * ins.aux.imm;
+                if target <= ins.pc() {
                     return Err("backward branch in packed compute shader".into());
                 }
                 joins

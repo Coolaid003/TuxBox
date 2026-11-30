@@ -667,7 +667,7 @@ impl Pool {
         self.views.remove(&lo);
         let mut restored_pages = 0usize;
         for &(r_lo, r_hi) in &live_runs {
-            let offset = first_offset + (r_lo as isize - run_base_va as isize) as u64;
+            let offset = first_offset + u64::try_from(r_lo - run_base_va).expect("64-bit usize");
             if let Ok(info) = shared_pages::region(r_lo)
                 && shared_pages::isolate_range(r_lo, r_hi - r_lo, &info).is_ok()
                 && section.map_range(offset, r_lo, r_hi - r_lo).is_ok()

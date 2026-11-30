@@ -405,10 +405,10 @@ pub(super) fn guarded_words(
     if r.dst != [Opnd::ExecLo] {
         return None;
     }
-    let target = |i: &super::Insn| i.offset as i64 + 4 + i.aux.imm * 4;
+    let target = |i: &super::Insn| i.pc() + 4 + i.aux.imm * 4;
     let branch = insns[..restore]
         .iter()
-        .rposition(|i| i.mnemonic == "s_cbranch_execz" && target(i) == r.offset as i64)?;
+        .rposition(|i| i.mnemonic == "s_cbranch_execz" && target(i) == r.pc())?;
     let guard = &insns[branch.checked_sub(1)?];
     let [Opnd::Sgpr(entry)] = *guard.src.as_slice() else {
         return None;
@@ -447,8 +447,8 @@ pub(super) fn guarded_words(
             "s_setpc_b64" | "s_swappc_b64" | "s_call_b64"
         ) || (i.enc == Enc::Sopp
             && Emitter::branch_cond(i.op).is_some()
-            && (target(i) <= insns[capture].offset as i64
-                || ((guard.offset as i64 + 1..=insns[image].offset as i64).contains(&target(i))
+            && (target(i) <= insns[capture].pc()
+                || ((guard.pc() + 1..=insns[image].pc()).contains(&target(i))
                     && j != branch)))
     }) {
         return None;

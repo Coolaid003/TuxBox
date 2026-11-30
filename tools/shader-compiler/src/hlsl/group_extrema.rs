@@ -125,7 +125,7 @@ pub(super) fn prepare_exchanges(ex: &ShaderExtract, code: &mut [Insn]) -> Result
         // FI=0 on DPP8 relies on NAND_SAVEEXEC having enabled every source lane.
         let targets = targets.get_or_insert_with(|| super::branch_targets(code));
         if targets
-            .range((save.offset as i64 + 1)..(restore.offset as i64))
+            .range((save.pc() + 1)..(restore.pc()))
             .next()
             .is_some()
         {

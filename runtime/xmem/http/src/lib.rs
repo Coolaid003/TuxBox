@@ -1,7 +1,7 @@
 //! Seven WinHTTP imports exposed by the Xbox guest redirection table.
 //! The table and callbacks are local to the guest process.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation))]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
 use core::ffi::{CStr, c_char, c_void};
 use std::sync::RwLock;
 use windows_sys::Win32::Networking::WinHttp;

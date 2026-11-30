@@ -218,7 +218,7 @@ pub(super) fn translate(
     let prim_regs: Vec<_> = distinct_regs(ex.primitive_sig.iter().filter(|e| e.sysval == 0)).into_iter().map(Param::Full).collect();
     // NGG reserves at least PARAM0 for per-vertex outputs. In a position-only
     // program there is no vertex PARAM instruction; its first primitive is PARAM1.
-    let first_primitive = 32 + vertex_regs.len().max(1) as i64;
+    let first_primitive = 32 + i64::try_from(vertex_regs.len().max(1)).expect("a few registers");
     write_exports(
         &mut em,
         "primitive",
@@ -270,8 +270,8 @@ pub(super) fn translate(
     if !cull {
         h = h.replace("    bool cull : SV_CullPrimitive;\n", "");
     }
-    writeln!(h, "struct MeshLane {{ uint2 counts; Vertex vertex; {}uint3 indices; bool dropPrimitive; }};",
-        if primitives { "Primitive primitive; " } else { "" }).unwrap();
+    let _ = writeln!(h, "struct MeshLane {{ uint2 counts; Vertex vertex; {}uint3 indices; bool dropPrimitive; }};",
+        if primitives { "Primitive primitive; " } else { "" });
     h.push_str("MeshLane evaluate(uint lane, uint group) {\n");
     if wave_control {
         h.push_str("    uint tb_wave_tid = lane;\n");
@@ -283,18 +283,17 @@ pub(super) fn translate(
     for register in ["s3", "v5"] {
         em.regs.insert(register.into());
     }
-    writeln!(h, "{}", em.reg_decls()).unwrap();
-    writeln!(
+    let _ = writeln!(h, "{}", em.reg_decls());
+    let _ = writeln!(
         h,
         "    s3 = (lane >> 6) << 24; v5 = group << {group_shift};"
-    )
-    .unwrap();
+    );
     if let Some(mesh) = &em.mesh_bindings {
         for (&base, &(slot, _, count)) in &mesh.constants {
             for (offset, channel) in super::XYZW.iter().take(count as usize).enumerate() {
                 let reg = format!("s{}", usize::from(base) + offset);
                 if em.regs.contains(&reg) {
-                    writeln!(h, "    {reg} = cb{slot}[0].{channel};").unwrap();
+                    let _ = writeln!(h, "    {reg} = cb{slot}[0].{channel};");
                 }
             }
         }
@@ -319,14 +318,13 @@ groupshared uint2 counts;
     } else {
         ("lane", "")
     };
-    writeln!(h, "void main(uint {index} : SV_GroupIndex, uint3 group : SV_GroupID,").unwrap();
-    writeln!(
+    let _ = writeln!(h, "void main(uint {index} : SV_GroupIndex, uint3 group : SV_GroupID,");
+    let _ = writeln!(
         h,
         "          out vertices Vertex vertices[{}], out indices uint3 triangles[128]{}) {{",
         max_vertices,
         if primitives { ",\n\n          out primitives Primitive attributes[128]" } else { "" }
-    )
-    .unwrap();
+    );
     h.push_str(opaque);
     h.push_str(
         r#"    MeshLane first = evaluate(lane, group.x);
@@ -335,12 +333,11 @@ groupshared uint2 counts;
     uint2 sizes = counts;
 "#,
     );
-    writeln!(
+    let _ = writeln!(
         h,
         "    if (any(sizes == 0) || any(sizes > uint2({},128))) sizes = 0;",
         max_vertices
-    )
-    .unwrap();
+    );
     h.push_str(
         r#"
     SetMeshOutputCounts(sizes.x, sizes.y);
@@ -443,9 +440,9 @@ fn kept_half_unread(insns: &[Insn], reg: u8, exports: &mesh_exports::MeshExports
         if matches!(op.enc, Enc::Mubuf | Enc::Mtbuf) && (m.starts_with("buffer_load_") || m.starts_with("tbuffer_load_")) {
             // VDATA holds the loaded dwords (one more with TFE, bit 55); VADDR is one
             // register, or an index and an offset with IDXEN and OFFEN (bits 13 and 12).
-            let words = Emitter::mubuf_dwords(m).or_else(|| m.split('_').next_back().map(|s| s.len() as u32));
-            let words = words.unwrap_or(16) + (op.raw.get(1).is_some_and(|w| w >> 23 & 1 != 0) as u32);
-            let addresses = 1 + (op.raw[0] >> 12 & 3 == 3) as u8;
+            let words = Emitter::mubuf_dwords(m).or_else(|| m.split('_').next_back().map(|s| u32::try_from(s.len()).expect("a short list")));
+            let words = words.unwrap_or(16) + u32::from(op.raw.get(1).is_some_and(|w| w >> 23 & 1 != 0));
+            let addresses = 1 + u8::from(op.raw[0] >> 12 & 3 == 3);
             let inside = |base: u8, count: u32| reg > base && u32::from(reg - base) < count;
             return op.dst.iter().any(|o| matches!(o, Opnd::Vgpr(b) if inside(*b, words)))
                 || matches!(op.src.first(), Some(Opnd::Vgpr(a)) if inside(*a, u32::from(addresses)));
@@ -486,7 +483,7 @@ fn kept_half_unread(insns: &[Insn], reg: u8, exports: &mesh_exports::MeshExports
     };
     let target = |op: &Insn| {
         (op.enc == Enc::Sopp && op.mnemonic.contains("branch"))
-            .then(|| (op.offset + 4).checked_add_signed(op.aux.imm as isize * 4))
+            .then(|| (op.offset + 4).checked_add_signed(isize::try_from(op.aux.imm * 4).expect("64-bit isize")))
     };
     let exec = |op: &Insn| {
         op.dst.iter().any(|d| matches!(d, Opnd::ExecLo | Opnd::ExecHi))
@@ -698,7 +695,7 @@ fn validate_lane_ops(body: &[Insn], own: &BTreeSet<usize>, wave_control: bool, s
                 uniform.insert(*dst);
             }
             let words = match m {
-                _ if ins.enc == Enc::Mtbuf => ins.op as u8 + 1,
+                _ if ins.enc == Enc::Mtbuf => (ins.op & 3) as u8 + 1,
                 "buffer_load_dwordx4" => 4,
                 "buffer_load_dwordx3" => 3,
                 "buffer_load_dwordx2" => 2,
@@ -720,7 +717,7 @@ pub(super) fn loops(body: &[Insn]) -> Vec<(usize, usize)> {
         .enumerate()
         .filter(|(_, op)| op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some() && op.aux.imm < 0)
         .filter_map(|(back, op)| {
-            let target = (op.offset + 4).checked_add_signed(op.aux.imm as isize * 4)?;
+            let target = (op.offset + 4).checked_add_signed(isize::try_from(op.aux.imm * 4).expect("64-bit isize"))?;
             Some((body.iter().position(|op| op.offset == target)?, back))
         })
         .collect()
@@ -747,11 +744,11 @@ fn sampler_waterfalls(body: &[Insn], base: u8) -> Vec<([usize; 4], usize)> {
         let k8 = k;
         for i in 0..4 {
             let op = code.get(i)?;
-            if !kind(op, "v_readfirstlane_b32") || op.dst != [S(k8 + i as u8)] || op.src != [V(n + i as u8)] {
+            if !kind(op, "v_readfirstlane_b32") || op.dst != [S(k8 + u8::try_from(i).expect("a register offset under 256"))] || op.src != [V(n + u8::try_from(i).expect("a register offset under 256"))] {
                 return None;
             }
             // Every value the lane may hold is a word of a sampler-heap entry.
-            let mut defs = body[..head].iter().enumerate().rev().filter(|(_, d)| d.dst.contains(&V(n + i as u8)));
+            let mut defs = body[..head].iter().enumerate().rev().filter(|(_, d)| d.dst.contains(&V(n + u8::try_from(i).expect("a register offset under 256"))));
             let (at, first) = defs.next()?;
             let source = |at: usize, d: &Insn| kind(d, "v_mov_b32") && matches!(d.src.as_slice(), [S(s)] if entry(at, *s));
             if !source(at, first) {
@@ -873,8 +870,8 @@ fn uniform_reciprocal(body: &[Insn], index: usize) -> bool {
             || name.contains("_wrexec_")
             || (op.enc == Enc::Sopp
                 && Emitter::branch_cond(op.op).is_some()
-                && (convert.offset as i64 + 1..=read.offset as i64)
-                    .contains(&(op.offset as i64 + 4 + op.aux.imm * 4)))
+                && (convert.pc() + 1..=read.pc())
+                    .contains(&(op.pc() + 4 + op.aux.imm * 4)))
     })
 }
 
@@ -886,7 +883,7 @@ fn signature(
     interp: Option<&InputInterp>,
     output_order: &[String],
 ) -> Result<(), String> {
-    writeln!(h, "struct {name} {{").unwrap();
+    let _ = writeln!(h, "struct {name} {{");
     // A linked program declares its outputs in the pixel consumer's register
     // order, so DXC packs them where the consumer reads them. Field names keep
     // the signature index that the exports write.
@@ -920,7 +917,7 @@ fn signature(
         // A pixel consumer that pulls attributes declares them with the
         // TB_VERTEX_INPUT macro (nointerpolation on SM 6); mesh shaders are SM 6.
         let modifier = if modifier == "TB_VERTEX_INPUT" { "nointerpolation" } else { modifier };
-        writeln!(h, "    {modifier} {} attr{i} : {sem};", sig_type(e).0).unwrap();
+        let _ = writeln!(h, "    {modifier} {} attr{i} : {sem};", sig_type(e).0);
     }
     if name == "Primitive" {
         h.push_str("    bool cull : SV_CullPrimitive;\n");
@@ -942,11 +939,11 @@ fn write_exports(
         let target = match e.sysval {
             1 => 12,
             2 => 13,
-            _ => first_param + param.ok_or("unmapped mesh parameter")? as i64,
+            _ => first_param + i64::try_from(param.ok_or("unmapped mesh parameter")?).expect("a parameter index"),
         };
         let Some(export) = exports.iter().find(|ins| ins.aux.imm == target) else {
             // The program leaves the output unset; its value is undefined.
-            let last = first_param + registers.len() as i64;
+            let last = first_param + i64::try_from(registers.len()).expect("a few registers");
             if e.sysval == 0 && field == "vertex" && exports.iter().all(|ins| ins.aux.imm < last) {
                 continue;
             }

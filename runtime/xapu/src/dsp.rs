@@ -14,11 +14,11 @@ use windows_sys::Win32::System::{
     Threading::GetCurrentProcess,
 };
 
-const NOT_IMPLEMENTED: i32 = 0x8000_4001u32 as i32;
-const NO_STREAM: i32 = 0x8ac8_10a2u32 as i32;
-const CLIENT_LIMIT: i32 = 0x8ac8_10a5u32 as i32;
-const IR_BUDGET: i32 = 0x8ac8_10a6u32 as i32;
-const IR_LENGTH: i32 = 0x8ac8_10a7u32 as i32;
+const NOT_IMPLEMENTED: i32 = 0x8000_4001u32.cast_signed();
+const NO_STREAM: i32 = 0x8ac8_10a2u32.cast_signed();
+const CLIENT_LIMIT: i32 = 0x8ac8_10a5u32.cast_signed();
+const IR_BUDGET: i32 = 0x8ac8_10a6u32.cast_signed();
+const IR_LENGTH: i32 = 0x8ac8_10a7u32.cast_signed();
 
 struct Client {
     workspace: Range<usize>,

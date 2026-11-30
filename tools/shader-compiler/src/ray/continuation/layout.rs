@@ -19,7 +19,7 @@ fn word(bytes: &[u8], offset: usize) -> Option<usize> {
 fn immediate(arg: &Opnd) -> Option<i64> {
     match arg {
         Opnd::ConstInt(v) => Some(*v),
-        Opnd::Literal(v) => Some(i64::from(*v as i32)),
+        Opnd::Literal(v) => Some(i64::from((*v).cast_signed())),
         _ => None,
     }
 }

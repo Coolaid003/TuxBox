@@ -184,7 +184,7 @@ impl Ring {
 
     /// A value that changes when any marker lands.
     fn fingerprint(&self) -> u64 {
-        (0..SLOTS as u32).fold(0u64, |sum, id| {
+        (0..u32::try_from(SLOTS).expect("2^20 slots")).fold(0u64, |sum, id| {
             let (started, finished) = self.slot(id);
             sum.wrapping_mul(31).wrapping_add(u64::from(started) << 32 | u64::from(finished))
         })

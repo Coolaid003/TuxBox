@@ -152,7 +152,7 @@ impl<'a> Emitter<'a> {
                 self.touch(&hi(&s[0]));
                 self.touch(&hi(&s[1]));
                 let (ah, bh) = (r(&hi(&s[0]))?, r(&hi(&s[1]))?);
-                let hi_e = bit(opname, &ah, &bh).unwrap();
+                let hi_e = bit(opname, &ah, &bh).ok_or("64-bit scalar bit operation without its high half")?;
                 let t = self.tmp;
                 self.tmp += 1;
                 self.line(&format!("uint t{t}l = {lo}; uint t{t}h = {hi_e};"));
@@ -395,7 +395,7 @@ impl<'a> Emitter<'a> {
             }
             "s_getpc_b64" => {
                 // Address of the next instruction, relative to the program start.
-                self.ws(&d, &format!("{:#x}u", ins.offset as u32 + 4))?;
+                self.ws(&d, &format!("{:#x}u", u32::try_from(ins.offset).expect("a program under 4 GiB") + 4))?;
                 let dh = hi(&d);
                 self.touch(&dh);
                 self.ws(&dh, "0u")
@@ -510,13 +510,13 @@ impl<'a> Emitter<'a> {
         let m = ins.mnemonic.as_str();
         let d = ins.dst.first().cloned();
         let d = d.ok_or("no dst")?;
-        let imm = format!("{:#x}u", ins.aux.imm as i32 as u32);
+        let imm = format!("{:#x}u", crate::rdna2::low_word(ins.aux.imm));
         let mask = modeled_hwreg_mask(ins.raw[0]);
         match m {
             "s_version" => Ok(()),
             "s_subvector_loop_end" => {
-                let target = ins.offset as i64 + 4 + 4 * ins.aux.imm;
-                if !self.insns.iter().any(|x| x.offset as i64 == target) {
+                let target = ins.pc() + 4 + 4 * ins.aux.imm;
+                if !self.insns.iter().any(|x| x.pc() == target) {
                     return Err("s_subvector_loop_end targets outside the decoded instructions".into());
                 }
                 if self.paired || self.resolve_wave32 {

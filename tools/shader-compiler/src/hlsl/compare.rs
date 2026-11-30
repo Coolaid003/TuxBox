@@ -44,7 +44,7 @@ impl Emitter<'_> {
         let constant = match *operand {
             Opnd::Literal(bits) => Some(match ty {
                 "f64" => u64::from(bits) << 32,
-                "i64" => i64::from(bits as i32) as u64,
+                "i64" => i64::from(bits.cast_signed()).cast_unsigned(),
                 _ => u64::from(bits),
             }),
             // RDNA2 ISA table 20 defines the double-precision ROM entry for
@@ -58,7 +58,7 @@ impl Emitter<'_> {
         };
         if let Some(bits) = constant {
             return Ok((
-                format!("{:#x}u", bits as u32),
+                format!("{:#x}u", (bits & 0xffff_ffff) as u32),
                 format!("{:#x}u", bits >> 32),
             ));
         }

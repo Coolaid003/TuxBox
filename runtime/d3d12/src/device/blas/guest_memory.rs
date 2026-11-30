@@ -163,13 +163,13 @@ pub(super) fn target(
             Some(existing) => existing,
             None => {
                 let width = capacity
-                    .checked_next_multiple_of(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64)
+                    .checked_next_multiple_of(u64::from(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT))
                     .ok_or(E_INVALIDARG)?;
                 let resource = rebuild::as_buffer(device, width)?;
                 if let Some(Some(old)) = targets.insert(address, Some(resource.clone())) {
                     evicted.push((address, old));
                 }
-                note_storage(width as i64);
+                note_storage(width.cast_signed());
                 note_range("placed", address, &resource);
                 resource
             }
@@ -193,7 +193,7 @@ pub(super) fn target(
             // SAFETY: the resource is live; the call only reads its GPU address.
             geometry.forget(pool, unsafe { old.GetGPUVirtualAddress() });
             // SAFETY: the resource is live; the call only reads its description.
-            note_storage(-(unsafe { old.GetDesc() }.Width as i64));
+            note_storage(-unsafe { old.GetDesc() }.Width.cast_signed());
         }
     }
     // SAFETY: the resource is live; the call only reads its GPU address.
@@ -225,7 +225,7 @@ pub(super) fn withdraw(registry: &Buffers, address: u64) -> Option<Released> {
     note_range("taken from", address, &storage);
     lock(&registry.geometry).forget(&pool, native);
     // SAFETY: the resource is live; the call only reads its description.
-    note_storage(-(unsafe { storage.GetDesc() }.Width as i64));
+    note_storage(-unsafe { storage.GetDesc() }.Width.cast_signed());
     Some(Released { guest: address, native, storage })
 }
 
@@ -316,7 +316,7 @@ fn note_storage(change: i64) {
     static TOTAL: AtomicU64 = AtomicU64::new(0);
     static REPORTED: AtomicU64 = AtomicU64::new(0);
     let total = if change >= 0 {
-        TOTAL.fetch_add(change as u64, Ordering::Relaxed) + change as u64
+        TOTAL.fetch_add(change.cast_unsigned(), Ordering::Relaxed) + change.cast_unsigned()
     } else {
         TOTAL.fetch_sub(change.unsigned_abs(), Ordering::Relaxed) - change.unsigned_abs()
     };

@@ -68,9 +68,9 @@ pub(super) unsafe extern "system" fn create_queue(
         return unsupported_queue(
             8,
             [
-                desc.Type.0 as u32,
-                desc.Priority as u32,
-                desc.Flags.0 as u32,
+                desc.Type.0.cast_unsigned(),
+                desc.Priority.cast_unsigned(),
+                desc.Flags.0.cast_unsigned(),
                 desc.NodeMask,
             ],
         );
@@ -113,7 +113,7 @@ pub(super) unsafe extern "system" fn create_queue_x(
         return unsupported_queue(
             48,
             [
-                desc.kind.0 as u32,
+                desc.kind.0.cast_unsigned(),
                 desc.options,
                 desc.queue_index,
                 desc.engine_index,

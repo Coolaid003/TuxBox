@@ -19,7 +19,7 @@ pub(super) fn normalize_prebuild_geometry(geometry: &mut D3D12_RAYTRACING_GEOMET
     // SAFETY: the Type check above guarantees the Triangles union field is active.
     let triangles = unsafe { &mut geometry.Anonymous.Triangles };
     let mut changed = false;
-    if triangles.IndexFormat.0 as u32 == XBOX_MESHLET_INDEX_FORMAT {
+    if triangles.IndexFormat.0.cast_unsigned() == XBOX_MESHLET_INDEX_FORMAT {
         triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
         triangles.VertexCount = triangles.VertexCount.min(1 << 16);
         changed = true;

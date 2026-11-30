@@ -301,10 +301,10 @@ fn encode_layout(descriptor: *const D3D12_INPUT_LAYOUT_DESC) -> Vec<u8> {
         push_name(&mut out, name);
         for value in [
             element.SemanticIndex,
-            element.Format.0 as u32,
+            element.Format.0.cast_unsigned(),
             element.InputSlot,
             element.AlignedByteOffset,
-            element.InputSlotClass.0 as u32,
+            element.InputSlotClass.0.cast_unsigned(),
             element.InstanceDataStepRate,
         ] {
             out.extend_from_slice(&value.to_le_bytes());

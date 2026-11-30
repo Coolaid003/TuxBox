@@ -175,9 +175,9 @@ pub(crate) fn interleave_bits(a: u32, b: u32, n: u32) -> u32 {
 #[inline]
 fn unzigzag32(v: u32) -> i32 {
     if v & 1 != 0 {
-        -(((v + 1) >> 1) as i32)
+        -((v + 1) >> 1).cast_signed()
     } else {
-        (v >> 1) as i32
+        (v >> 1).cast_signed()
     }
 }
 
@@ -234,7 +234,7 @@ pub(crate) fn pack_block(
         let bit = if it.channel < 0 {
             (part >> it.bit_idx) & 1
         } else {
-            (f_block[it.channel as usize][it.slot as usize] >> it.bit_idx) & 1
+            (f_block[usize::from(it.channel.cast_unsigned())][usize::try_from(it.slot).expect("a slot index")] >> it.bit_idx) & 1
         };
         if bit & 1 != 0 {
             w.v |= 1u128 << it.stream_pos;
@@ -315,10 +315,10 @@ pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Result<Report, Error> {
             ));
             let dz2 = unzigzag(lanes.lane(8 + c)[a]);
             let dz3 = unzigzag(lanes.lane(8 + c)[b]);
-            let w = ((eref[c][0] >> w_shift) as i32).wrapping_add(dz0) as u32 & mw;
-            let x = ((eref[c][1] >> (10 - dc)) as i32).wrapping_add(dz1) as u32 & md;
-            let y = ((eref[c][2] >> sh) as i32).wrapping_add(dz2) as u32 & md;
-            let z = ((eref[c][3] >> sh) as i32).wrapping_add(dz3) as u32 & md;
+            let w = (eref[c][0] >> w_shift).cast_signed().wrapping_add(dz0).cast_unsigned() & mw;
+            let x = (eref[c][1] >> (10 - dc)).cast_signed().wrapping_add(dz1).cast_unsigned() & md;
+            let y = (eref[c][2] >> sh).cast_signed().wrapping_add(dz2).cast_unsigned() & md;
+            let z = (eref[c][3] >> sh).cast_signed().wrapping_add(dz3).cast_unsigned() & md;
             let x10 = x << (10 - dc);
             if mdesc.regions == 2 {
                 st_block[c] = [w << w_shift, x10, y << sh, z << sh];
@@ -347,7 +347,7 @@ pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Result<Report, Error> {
             };
             for (xx, &d) in row_d.iter().enumerate() {
                 let p = yy * 4 + xx;
-                let ix = ((i32::from(iref[p] >> ishift)).wrapping_add(unzigzag(d)) as u32) & imask;
+                let ix = (i32::from(iref[p] >> ishift)).wrapping_add(unzigzag(d)).cast_unsigned() & imask;
                 ix_block[p] = (ix & 0xff) as u8;
                 si_block[p] = ((ix << ishift) & 0xff) as u8;
             }

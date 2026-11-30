@@ -757,9 +757,9 @@ impl Upload {
 impl Upload {
     fn snapshot(&self, guest_capacity: u64) -> Result<(Vec<u8>, u64)> {
         let header = self.bytes(64)?;
-        let length = usize::try_from(u64::from_le_bytes(header[32..40].try_into().unwrap()))
+        let length = usize::try_from(u64::from_le_bytes(header[32..40].try_into().expect("an 8-byte range")))
             .map_err(|_| E_INVALIDARG)?;
-        let guest_bytes = u64::from_le_bytes(header[40..48].try_into().unwrap());
+        let guest_bytes = u64::from_le_bytes(header[40..48].try_into().expect("an 8-byte range"));
         if length < 64
             || guest_bytes.checked_add(64) != Some(length as u64)
             || guest_bytes > guest_capacity
@@ -921,7 +921,7 @@ pub(crate) unsafe fn deserialize(owner: &IUnknown, src: u64, dst: u64) -> Result
         .find(src, Kind::Upload)
         .inspect_err(|e| failure(src, dst, "source lookup", e.code(), None))?;
     let upload = Upload {
-        offset: (src - buffer.start) as usize,
+        offset: usize::try_from(src - buffer.start).expect("64-bit usize"),
         buffer,
     };
     let buffer = registry
@@ -1015,7 +1015,7 @@ fn target(
     // A committed buffer already consumes whole placement-alignment units.
     // Expose that space for later meshes reusing the same guest address.
     let capacity = bytes
-        .checked_next_multiple_of(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64)
+        .checked_next_multiple_of(u64::from(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT))
         .ok_or(E_INVALIDARG)?;
     let resource = rebuild::as_buffer(device, capacity)?;
     // SAFETY: `resource` is a live resource; the call only reads its GPU address.

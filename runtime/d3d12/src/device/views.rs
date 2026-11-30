@@ -100,7 +100,7 @@ impl TextureAddress {
         use windows::Win32::System::Memory::{VirtualAlloc, MEM_RESERVE, PAGE_NOACCESS};
         let size = super::allocation::allocation_info_for(&device.native, 0, desc).SizeInBytes;
         // SAFETY: reserving fresh address space takes no pointers and touches no existing memory.
-        let base = unsafe { VirtualAlloc(None, size as usize, MEM_RESERVE, PAGE_NOACCESS) }.addr();
+        let base = unsafe { VirtualAlloc(None, usize::try_from(size).expect("64-bit usize"), MEM_RESERVE, PAGE_NOACCESS) }.addr();
         Self::at(device, native, base, true, None)
     }
 

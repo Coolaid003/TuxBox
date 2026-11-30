@@ -419,7 +419,7 @@ fn guest_increment_size(this: &Device, kind: D3D12_DESCRIPTOR_HEAP_TYPE) -> u32 
         && (native as usize) >= descriptor_paging::INLINE_BYTES
         && (native as usize).is_multiple_of(descriptor_paging::INLINE_BYTES)
     {
-        descriptor_paging::INLINE_BYTES as u32
+        u32::try_from(descriptor_paging::INLINE_BYTES).expect("a small record")
     } else {
         native
     }

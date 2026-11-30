@@ -111,7 +111,7 @@ fn title_vertices_named(address: u64, bytes: u64, width: u64) -> Option<u32> {
     if bytes > INDEX_LIMIT {
         return None;
     }
-    let mut indices = vec![0u8; bytes as usize];
+    let mut indices = vec![0u8; usize::try_from(bytes).expect("64-bit usize")];
     // The address is the one the title gives the GPU, which need not be
     // where its CPU wrote the indices.
     crate::device::read_title_bytes(address, &mut indices).then(|| vertices_named(&indices, width)).flatten()
@@ -242,7 +242,7 @@ pub(super) fn geometry_with(
                 // whatever the title's VertexCount says, so the vertex range
                 // is sized by the largest index. Indices in a format the host
                 // cannot read are decoded first.
-                let decoded = triangles.IndexFormat.0 as u32 == super::meshlet_indices::FORMAT;
+                let decoded = triangles.IndexFormat.0.cast_unsigned() == super::meshlet_indices::FORMAT;
                 let mut pending = Late { indices: None, positions: None, vertices: triangles.VertexCount };
                 if decoded && late.is_some() {
                     // A meshlet lists its vertices as 16-bit indices, so the

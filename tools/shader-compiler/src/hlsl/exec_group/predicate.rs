@@ -86,7 +86,7 @@ pub(in crate::hlsl) fn predicate(body: &str) -> String {
                         match item {
                             InnerItem::Comment(c) => push_line(&mut out, c, more),
                             InnerItem::Write { dest, expr } => {
-                                write!(out, "{indent}{dest} = select(({g}) != 0u, (uint)({expr}), {dest});").unwrap();
+                                let _ = write!(out, "{indent}{dest} = select(({g}) != 0u, (uint)({expr}), {dest});");
                                 if more || trailing_newline {
                                     out.push('\n');
                                 }
@@ -95,12 +95,12 @@ pub(in crate::hlsl) fn predicate(body: &str) -> String {
                         }
                     }
                 } else {
-                    writeln!(out, "{indent}{{ bool tb_p = ({g}) != 0u;").unwrap();
+                    let _ = writeln!(out, "{indent}{{ bool tb_p = ({g}) != 0u;");
                     for item in &items {
                         match item {
-                            InnerItem::Comment(c) | InnerItem::TempDecl(c) => writeln!(out, "{c}").unwrap(),
+                            InnerItem::Comment(c) | InnerItem::TempDecl(c) => { let _ = writeln!(out, "{c}"); },
                             InnerItem::Write { dest, expr } => {
-                                writeln!(out, "{indent}    {dest} = select(tb_p, (uint)({expr}), {dest});").unwrap();
+                                let _ = writeln!(out, "{indent}    {dest} = select(tb_p, (uint)({expr}), {dest});");
                             }
                         }
                     }
@@ -112,12 +112,11 @@ pub(in crate::hlsl) fn predicate(body: &str) -> String {
         } else if let Some(LineKind::Guarded { indent, guard, stmt, expr }) = parse_guarded(line)
             && speculable(expr)
                 && let Some((dest, _)) = stmt.split_once(" = ") {
-                    write!(
+                    let _ = write!(
                         out,
                         "{indent}{dest} = select(({}) != 0u, (uint)({expr}), {dest});",
                         guard.expr()
-                    )
-                    .unwrap();
+                    );
                     if i + 1 < lines.len() || trailing_newline {
                         out.push('\n');
                     }

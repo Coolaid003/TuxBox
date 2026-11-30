@@ -234,7 +234,7 @@ fn split_exec_wave64(insns: &[Insn]) -> bool {
     let mut paired = BTreeSet::new();
     for (index, low) in insns.iter().enumerate() {
         if constant_move(low, Opnd::ExecLo) && insns.get(index+1).is_some_and(|high| {
-            constant_move(high, Opnd::ExecHi) && !entries.contains(&(high.offset as i64))
+            constant_move(high, Opnd::ExecHi) && !entries.contains(&(high.pc()))
         }) {
             paired.extend([index, index+1]);
         }
@@ -566,7 +566,7 @@ fn permlane(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
 
 /// Permute lanes within each quad (QDMode) or within each 32-lane half-wave.
 fn ds_swizzle(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
-    let mode = ins.aux.imm as u32;
+    let mode = crate::rdna2::low_word(ins.aux.imm);
     let quad = mode & 0x8000 != 0;
     if ins.raw[0] & 0x3_0000 != 0 || (quad && mode & 0xff00 != 0x8000) {
         return Err("unsupported compute DS swizzle encoding".into());
@@ -707,7 +707,7 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn, is_ps: bool, br
     let carries = m.contains("_co_") || m.ends_with("_co_u32") || matches!(m, "v_mad_u64_u32" | "v_mad_i64_i32");
     let scalar = if ins.enc == Enc::Vop3 && carries {
         match (ins.raw[0] >> 8) & 0x7f {
-            c @ 0..=105 => Some(Opnd::Sgpr(c as u8)),
+            c @ 0..=105 => Some(Opnd::Sgpr(u8::try_from(c).expect("0..=105"))),
             106 => Some(Opnd::VccLo),
             _ => None,
         }

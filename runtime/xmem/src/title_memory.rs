@@ -43,7 +43,7 @@ pub(super) fn snapshot() -> Snapshot {
         peak: PEAK.load(Ordering::Acquire),
         gpu_limit: GPU_LIMIT,
         gpu_used: GPU_USED.load(Ordering::Acquire),
-        physical_pages: PHYSICAL_PAGES.load(Ordering::Acquire) as u32,
+        physical_pages: u32::try_from(PHYSICAL_PAGES.load(Ordering::Acquire)).unwrap_or(u32::MAX),
     }
 }
 

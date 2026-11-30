@@ -14,7 +14,7 @@ fn literal(op: &Opnd) -> Option<u32> {
 // A last local definition cannot be bypassed by an entry or a branch.
 fn definition(ops: &[Insn], targets: &std::collections::BTreeSet<i64>, at: usize, reg: u8) -> Option<usize> {
     for j in (at.saturating_sub(32)..at).rev() {
-        if targets.contains(&(ops[j + 1].offset as i64))
+        if targets.contains(&(ops[j + 1].pc()))
             || ops[j].enc == Enc::Sopp && Emitter::branch_cond(ops[j].op).is_some()
             || ops[j].mnemonic == "s_endpgm" {
             return None;

@@ -42,7 +42,7 @@ impl LdsTile {
                     b.enc == Enc::Sopp
                         && Emitter::branch_cond(b.op).is_some()
                         && (b.aux.imm < 0
-                            || b.offset as i64 + 4 + b.aux.imm * 4 > insns[i].offset as i64)
+                            || b.pc() + 4 + b.aux.imm * 4 > insns[i].pc())
                 }))
             {
                 return None;

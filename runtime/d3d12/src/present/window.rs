@@ -81,7 +81,7 @@ fn title_window() -> HWND {
             if pid == GetCurrentProcessId()
                 && IsWindowVisible(hwnd).as_bool()
                 && GetWindow(hwnd, GW_OWNER).is_err()
-                && GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as isize == 0
+                && GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & isize::try_from(WS_EX_TOOLWINDOW.0).expect("a style bit") == 0
                 && GetClientRect(hwnd, &mut bounds).is_ok()
             {
                 let area = i64::from(bounds.right) * i64::from(bounds.bottom);

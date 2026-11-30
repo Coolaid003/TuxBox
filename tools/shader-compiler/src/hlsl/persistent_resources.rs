@@ -145,7 +145,7 @@ pub(super) fn prepare(em: &mut Emitter<'_>) -> Result<(), String> {
                 _ => None,
             }
             .ok_or_else(|| format!("unsupported PersistentClusterCull t{slot} addressing"))?;
-            if !(0..expected as i64 * 4).contains(&load.aux.imm) || load.aux.imm % 4 != 0 {
+            if !(0..i64::from(expected) * 4).contains(&load.aux.imm) || load.aux.imm % 4 != 0 {
                 return Err(format!(
                     "invalid PersistentClusterCull t{slot} field offset"
                 ));

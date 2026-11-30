@@ -694,7 +694,7 @@ fn scan_body<'a>(body: &'a str, lines: &[Line<'a>]) -> BodyScan<'a> {
     }
 
     while p < bytes.len() {
-        advance_line(p, &mut line_idx, &mut line_scope, *scope_stack.last().unwrap());
+        advance_line(p, &mut line_idx, &mut line_scope, *scope_stack.last().expect("the root scope never leaves the stack"));
         match mode {
             ScanMode::LineComment => {
                 if bytes[p] == b'\n' {
@@ -784,7 +784,7 @@ fn scan_body<'a>(body: &'a str, lines: &[Line<'a>]) -> BodyScan<'a> {
                                         if shadows && line_idx < n {
                                             line_shadows[line_idx] = true;
                                         }
-                                        scope_decls.last_mut().unwrap().insert(token);
+                                        scope_decls.last_mut().expect("the root scope never leaves the stack").insert(token);
                                         decl_state = DeclState::SkipInit;
                                     }
                                 }
@@ -818,7 +818,7 @@ fn scan_body<'a>(body: &'a str, lines: &[Line<'a>]) -> BodyScan<'a> {
                     }
                     b'}' => {
                         if scope_stack.len() > 1 {
-                            let id = scope_stack.pop().unwrap();
+                            let id = scope_stack.pop().expect("more than one scope (checked above)");
                             scope_close[id] = p;
                             scope_decls.pop();
                         }
@@ -918,7 +918,7 @@ pub(super) fn group(body: &str) -> String {
     while i < n {
         match lines[i].kind {
             LineKind::Comment | LineKind::Other => {
-                writeln!(output, "{}", lines[i].raw).unwrap();
+                let _ = writeln!(output, "{}", lines[i].raw);
                 i += 1;
             }
             LineKind::Guarded { .. } | LineKind::TempDecl { .. } => {
@@ -973,12 +973,12 @@ pub(super) fn group(body: &str) -> String {
                 }
 
                 let (Some(group_indent), Some(guard)) = (probe_indent, group_guard) else {
-                    writeln!(output, "{}", lines[i].raw).unwrap();
+                    let _ = writeln!(output, "{}", lines[i].raw);
                     i += 1;
                     continue;
                 };
                 if failed_lead {
-                    writeln!(output, "{}", lines[i].raw).unwrap();
+                    let _ = writeln!(output, "{}", lines[i].raw);
                     i += 1;
                     continue;
                 }
@@ -1030,7 +1030,7 @@ pub(super) fn group(body: &str) -> String {
                 }
 
                 let Some(mut end) = last_guarded else {
-                    writeln!(output, "{}", lines[i].raw).unwrap();
+                    let _ = writeln!(output, "{}", lines[i].raw);
                     i += 1;
                     continue;
                 };
@@ -1072,28 +1072,28 @@ pub(super) fn group(body: &str) -> String {
                 }
 
                 if !valid {
-                    writeln!(output, "{}", lines[i].raw).unwrap();
+                    let _ = writeln!(output, "{}", lines[i].raw);
                     i += 1;
                     continue;
                 }
 
-                writeln!(output, "{group_indent}if ({}) {{", guard.expr()).unwrap();
+                let _ = writeln!(output, "{group_indent}if ({}) {{", guard.expr());
                 for line in &lines[i..=end] {
                     match &line.kind {
                         LineKind::Guarded { stmt, .. } => {
-                            writeln!(output, "{group_indent}    {stmt}").unwrap();
+                            let _ = writeln!(output, "{group_indent}    {stmt}");
                         }
                         LineKind::TempDecl { .. } => {
                             let body = line.raw.trim_start_matches(' ');
-                            writeln!(output, "{group_indent}    {body}").unwrap();
+                            let _ = writeln!(output, "{group_indent}    {body}");
                         }
                         LineKind::Comment => {
-                            writeln!(output, "{}", line.raw).unwrap();
+                            let _ = writeln!(output, "{}", line.raw);
                         }
                         LineKind::Other => unreachable!(),
                     }
                 }
-                writeln!(output, "{group_indent}}}").unwrap();
+                let _ = writeln!(output, "{group_indent}}}");
                 i = end + 1;
             }
         }

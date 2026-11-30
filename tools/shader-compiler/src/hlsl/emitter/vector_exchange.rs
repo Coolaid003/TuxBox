@@ -53,7 +53,7 @@ impl<'a> Emitter<'a> {
     /// forms fetch only active sources here: an inactive one reads zero.
     pub(in crate::hlsl) fn emit_lockstep_dpp_move(&mut self, d: Opnd, ins: &Insn) -> Result<(), String> {
         let control = *ins.raw.get(1).ok_or("lane move without its control word")?;
-        let source = Opnd::Vgpr(control as u8);
+        let source = Opnd::Vgpr((control & 0xff) as u8);
         self.touch(&source);
         let value = r(&source)?;
         let t = self.tmp;
@@ -237,7 +237,7 @@ impl<'a> Emitter<'a> {
         if !self.portable_wave64 { return Err("DPP8 exchange without convergent group".into()); }
         let a = r(&s[0])?;
         let b = r(&s[1])?;
-        let selector = ins.aux.imm as u32;
+        let selector = crate::rdna2::low_word(ins.aux.imm);
         let t = self.tmp;
         self.tmp += 1;
         let id = wave_sum::portable_lane_id(compute_group(self.ex));

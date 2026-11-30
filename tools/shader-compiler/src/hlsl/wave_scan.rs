@@ -44,7 +44,7 @@ fn subtotal_loop(insns: &[Insn]) -> Option<std::ops::Range<usize>> {
     let exec = Opnd::ExecLo;
     let is = |i: &Insn, m: &str, d: Opnd, src: &[Opnd]| i.mnemonic == m && i.dst == [d] && i.src == src;
     let jumps =
-        |i: &Insn, m: &str, dest: &Insn| i.mnemonic == m && i.offset as i64 + 4 + 4 * i.aux.imm == dest.offset as i64;
+        |i: &Insn, m: &str, dest: &Insn| i.mnemonic == m && i.pc() + 4 + 4 * i.aux.imm == dest.pc();
     let definition = insns[..start].iter().rposition(|i| i.dst.contains(&wave))?;
     // A lane-local shift of the unmodified local X must reach every invocation.
     // The intervening vector ALU instructions write a single explicit destination.
@@ -132,10 +132,10 @@ fn subtotal_loop(insns: &[Insn]) -> Option<std::ops::Range<usize>> {
 
     // An external edge into this region would bypass the initialization above.
     for i in insns[..start].iter().chain(&insns[end..]) {
-        let target = i.offset as i64 + 4 + 4 * i.aux.imm;
+        let target = i.pc() + 4 + 4 * i.aux.imm;
         if i.enc == Enc::Sopp
             && Emitter::branch_cond(i.op).is_some()
-            && (save.offset as i64..=restore.offset as i64).contains(&target)
+            && (save.pc()..=restore.pc()).contains(&target)
         {
             return None;
         }
@@ -208,12 +208,12 @@ pub(super) fn prepare(ex: &ShaderExtract, insns: &mut [Insn]) -> Result<Option<S
                 return Err("backward branch in packed wave scan".into());
             }
             if idx <= last {
-                let target = i.offset as i64 + 4 + 4 * i.aux.imm;
-                let end = insns.partition_point(|j| (j.offset as i64) < target);
+                let target = i.pc() + 4 + 4 * i.aux.imm;
+                let end = insns.partition_point(|j| (j.pc()) < target);
                 if i.mnemonic != "s_cbranch_execz"
                     || saved.is_none()
                     || !insns.get(end).is_some_and(|j| {
-                        j.offset as i64 == target
+                        j.pc() == target
                             && j.mnemonic == "s_mov_b64"
                             && j.dst == [Opnd::ExecLo]
                             && j.src.first() == saved.as_ref()

@@ -288,7 +288,7 @@ fn describe_dxbc(shader: &[u8], id: Option<[u8; 16]>) -> String {
 
 fn log_compute_failure(seen: &Seen<Option<[u8; 16]>>, shader: &[u8], reason: &str) {
     let id = (shader.starts_with(b"DXBC") && shader.len() >= 32)
-        .then(|| <[u8; 16]>::try_from(&shader[4..20]).unwrap());
+        .then(|| <[u8; 16]>::try_from(&shader[4..20]).expect("a 16-byte range"));
     match seen.sight(&id) {
         Sighting::Repeat => return,
         Sighting::Full => {
@@ -389,7 +389,7 @@ pub(crate) fn resource_failure(
     use std::sync::Mutex;
     static SEEN: Mutex<Vec<(u32, i32, i32, u32)>> = Mutex::new(Vec::new());
     if status.is_ok() { return; }
-    let key = desc.map_or((slot, status.0, 0, 0), |d| (slot, status.0, d.Format.0, d.Flags.0 as u32));
+    let key = desc.map_or((slot, status.0, 0, 0), |d| (slot, status.0, d.Format.0, d.Flags.0.cast_unsigned()));
     {
         let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
         if seen.len() >= 32 || seen.contains(&key) { return; }

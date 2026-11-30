@@ -1,6 +1,6 @@
 //! Rust provider for the Xbox audio processor heap and AcpHal entry points Frosty imports.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
 
 use core::{ffi::c_void, mem::size_of, ptr};
 use std::collections::BTreeMap;
@@ -9,14 +9,14 @@ use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
 
 const S_OK: i32 = 0;
-const E_INVALIDARG: i32 = 0x8007_0057u32 as i32;
-const E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
-const E_OUTOFMEMORY: i32 = 0x8007_000Eu32 as i32;
+const E_INVALIDARG: i32 = 0x8007_0057u32.cast_signed();
+const E_NOTIMPL: i32 = 0x8000_4001u32.cast_signed();
+const E_OUTOFMEMORY: i32 = 0x8007_000Eu32.cast_signed();
 // apu.h: APUERROR(n) is MAKE_HRESULT(SEVERITY_ERROR, FACILITY_APU = 0xACA, n). Compiling
 // `static_assert(APU_E_HEAP_ALREADY_ALLOCATED == 0x8ACA0001)` against the 26100 header fixes
 // the encoding: the facility sits in bits 16-27, so the value is 0x8ACA0001, not 0x800ACA01.
-const APU_E_HEAP_ALREADY_ALLOCATED: i32 = 0x8ACA_0001u32 as i32;
-const APU_E_HEAP_NOT_ALLOCATED: i32 = 0x8ACA_0002u32 as i32;
+const APU_E_HEAP_ALREADY_ALLOCATED: i32 = 0x8ACA_0001u32.cast_signed();
+const APU_E_HEAP_NOT_ALLOCATED: i32 = 0x8ACA_0002u32.cast_signed();
 // apu.h: the two allocation flags, each naming one heap.
 const APU_ALLOC_CACHED: u32 = 0x1;
 const APU_ALLOC_NONCACHED: u32 = 0x2;
@@ -373,11 +373,11 @@ fn heap_state(
     }
     match heaps.as_ref().and_then(|heaps| heaps.heap(flags)) {
         Some(heap) => Ok(ApuHeapState {
-            bytes_free: heap.size.saturating_sub(heap.used).min(u32::MAX as usize) as u32,
-            bytes_allocated: heap.used.min(u32::MAX as usize) as u32,
+            bytes_free: u32::try_from(heap.size.saturating_sub(heap.used)).unwrap_or(u32::MAX),
+            bytes_allocated: u32::try_from(heap.used).unwrap_or(u32::MAX),
             bytes_lost: 0,
-            maximum_block_size_available: heap.max_free_span().min(u32::MAX as usize) as u32,
-            allocation_count: heap.allocations.len().min(u32::MAX as usize) as u32,
+            maximum_block_size_available: u32::try_from(heap.max_free_span()).unwrap_or(u32::MAX),
+            allocation_count: u32::try_from(heap.allocations.len()).unwrap_or(u32::MAX),
         }),
         None => Err(APU_E_HEAP_NOT_ALLOCATED),
     }

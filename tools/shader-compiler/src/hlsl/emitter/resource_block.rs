@@ -7,8 +7,8 @@ impl<'a> Emitter<'a> {
     fn record_ray_query_scenes(&mut self, ins: &Insn, symbols: &HashMap<u16, Sym>) -> Result<(), String> {
         let Some(captures) = self.ray_query_captures.get(&ins.offset).cloned() else { return Ok(()) };
         for (scene, query) in captures {
-            let candidates = self.desc_candidates(symbols.get(&(scene as u16))).ok_or_else(|| {
-                format!("ray query at {query:#x}: s{scene} is not a scene descriptor ({:?})", symbols.get(&(scene as u16)))
+            let candidates = self.desc_candidates(symbols.get(&u16::from(scene))).ok_or_else(|| {
+                format!("ray query at {query:#x}: s{scene} is not a scene descriptor ({:?})", symbols.get(&u16::from(scene)))
             })?;
             let [(table, offset)] = candidates[..] else {
                 return Err(format!("ray query at {query:#x}: the scene is one of several descriptors"));
@@ -57,7 +57,7 @@ impl<'a> Emitter<'a> {
             }
             // Dataflow key of a scalar location: SGPR number, or 1000+ for a lane-spill slot.
             let sg = |o: &Opnd| match o {
-                Opnd::Sgpr(n) => Some(*n as u16),
+                Opnd::Sgpr(n) => Some(u16::from(*n)),
                 Opnd::VccLo => Some(106),
                 Opnd::VccHi => Some(107),
                 Opnd::Temp(n) if *n >= LANE_TEMP_BASE => Some(1000 + (*n - LANE_TEMP_BASE)),
@@ -296,7 +296,7 @@ impl<'a> Emitter<'a> {
                 // tracked under keys 2000+ for exactly this.
                 Enc::Vop1 | Enc::Vop2 | Enc::Vop3 if heap_value.is_some() => {
                     if let (Some(Opnd::Vgpr(v)), Some(value)) = (ins.dst.first(), heap_value) {
-                        sym.insert(2000 + *v as u16, value);
+                        sym.insert(2000 + u16::from(*v), value);
                     }
                 }
                 // A word of a heap descriptor copied to every active lane. The read that
@@ -304,8 +304,8 @@ impl<'a> Emitter<'a> {
                 Enc::Vop1 if self.descriptor_copies.contains(&idx) => {
                     if let (Some(Opnd::Vgpr(v)), Some(source)) = (ins.dst.first(), ins.src.first().and_then(sg)) {
                         match sym.get(&source).copied().filter(|s| broadcast_word(*s)) {
-                            Some(word) => sym.insert(2000 + *v as u16, word),
-                            None => sym.remove(&(2000 + *v as u16)),
+                            Some(word) => sym.insert(2000 + u16::from(*v), word),
+                            None => sym.remove(&(2000 + u16::from(*v))),
                         };
                     }
                 }
@@ -314,18 +314,18 @@ impl<'a> Emitter<'a> {
                         && ins.src.iter().any(|o| sg(o).map(|s| sym.get(&s) == Some(&Sym::Code)).unwrap_or(false)) =>
                 {
                     if let Some(Opnd::Vgpr(v)) = ins.dst.first() {
-                        sym.insert(2000 + *v as u16, Sym::Code);
+                        sym.insert(2000 + u16::from(*v), Sym::Code);
                     }
                 }
                 Enc::Vop1 if ins.mnemonic == "v_readfirstlane_b32" => {
-                    let code = matches!(ins.src.first(), Some(Opnd::Vgpr(v)) if sym.get(&(2000 + *v as u16)) == Some(&Sym::Code));
+                    let code = matches!(ins.src.first(), Some(Opnd::Vgpr(v)) if sym.get(&(2000 + u16::from(*v))) == Some(&Sym::Code));
                     let heap = match ins.src.first() {
-                        Some(Opnd::Vgpr(v)) => sym.get(&(2000 + *v as u16)).copied()
+                        Some(Opnd::Vgpr(v)) => sym.get(&(2000 + u16::from(*v))).copied()
                             .filter(|s| matches!(s, Sym::HeapOffset | Sym::HeapSamplerOffset)),
                         _ => None,
                     };
                     let word = match ins.src.first() {
-                        Some(Opnd::Vgpr(v)) if self.descriptor_reads.contains(&idx) => sym.get(&(2000 + *v as u16)).copied()
+                        Some(Opnd::Vgpr(v)) if self.descriptor_reads.contains(&idx) => sym.get(&(2000 + u16::from(*v))).copied()
                             .filter(|s| broadcast_word(*s)),
                         _ => None,
                     };
@@ -404,10 +404,10 @@ impl<'a> Emitter<'a> {
                     let desc = match (ins.src.get(2), ins.src.first()) {
                         (Some(Opnd::Sgpr(s)), _) => descriptor_address::pointer(sym, u16::from(*s))
                             .or_else(|| match ins.src.first() {
-                                Some(Opnd::Vgpr(v)) => descriptor_address::pointer(sym, 2000 + *v as u16),
+                                Some(Opnd::Vgpr(v)) => descriptor_address::pointer(sym, 2000 + u16::from(*v)),
                                 _ => None,
                             }),
-                        (_, Some(Opnd::Vgpr(v))) => descriptor_address::pointer(sym, 2000 + *v as u16),
+                        (_, Some(Opnd::Vgpr(v))) => descriptor_address::pointer(sym, 2000 + u16::from(*v)),
                         _ => None,
                     };
                     if let Some(desc) = desc {
@@ -418,7 +418,7 @@ impl<'a> Emitter<'a> {
                             let words = match ins.mnemonic.as_str() { "flat_load_dword" => 1, "flat_load_dwordx2" => 2, "flat_load_dwordx3" => 3, _ => 4 };
                             if let Some(Opnd::Vgpr(v)) = ins.dst.first() {
                                 for k in 0..words {
-                                    sym.insert(2000 + *v as u16 + k, Sym::Address(descriptor_address::Part::Loaded(desc)));
+                                    sym.insert(2000 + u16::from(*v) + k, Sym::Address(descriptor_address::Part::Loaded(desc)));
                                 }
                             }
                         }
@@ -540,7 +540,7 @@ impl<'a> Emitter<'a> {
                     }
                     for (k, r) in words(d, n) {
                         sym.insert(r, Sym::Desc { table, off, k });
-                        self.dsel_loads.insert(idx, (d, ((table as u32) << 24) | off));
+                        self.dsel_loads.insert(idx, (d, (u32::from(table) << 24) | off));
                         written.insert(r);
                     }
                 }
@@ -605,19 +605,19 @@ impl<'a> Emitter<'a> {
                         let buffer_kind = kind.filter(|k| *k <= 1 && cands.len() == 1);
                         if let Some(k) = buffer_kind {
                             if let Some(raw) = self.raw_binding(slot, k == 1) {
-                                out.push((((*table as u32) << 24) | off, raw));
+                                out.push(((u32::from(*table) << 24) | off, raw));
                                 continue;
                             }
                             let key = (k == 1, slot);
                             let e = self.sbuf.entry(key).or_insert(0);
                             *e = (*e).max(4);
                             self.sbuf_flat.insert(key);
-                            out.push((((*table as u32) << 24) | off, Res::Buf(slot, k == 1)));
+                            out.push(((u32::from(*table) << 24) | off, Res::Buf(slot, k == 1)));
                             continue;
                         }
                         let e = self.cb_size.entry(slot).or_insert(0);
                         *e = (*e).max(end);
-                        out.push((((*table as u32) << 24) | off, Res::Cb(slot)));
+                        out.push(((u32::from(*table) << 24) | off, Res::Cb(slot)));
                     }
                     self.res.insert(idx, vec![out[0].1]);
                     if out.len() > 1 {
@@ -684,7 +684,7 @@ impl<'a> Emitter<'a> {
                     })?;
                     let mut out: Vec<(u32, Res)> = Vec::new();
                     for (table, off) in &cands {
-                        out.push((((*table as u32) << 24) | off, self.mubuf_res(ins, *off, *table)?));
+                        out.push(((u32::from(*table) << 24) | off, self.mubuf_res(ins, *off, *table)?));
                     }
                     if out.iter().all(|(_, resource)| matches!(resource, Res::Raw(..))) {
                         self.raw_byte_index.insert(ins.offset);
@@ -699,7 +699,7 @@ impl<'a> Emitter<'a> {
                     // came from (`bvh_node`).
                     let rsrc = ins.src.last().and_then(sg).ok_or("bvh: bad resource")?;
                     let node = (ins.op == 231).then(|| ins.src.first()).flatten().and_then(|o| match o {
-                        Opnd::Vgpr(v) => Some(2000 + *v as u16), _ => None });
+                        Opnd::Vgpr(v) => Some(2000 + u16::from(*v)), _ => None });
                     let desc = descriptor_address::view(sym, rsrc, node).ok_or_else(|| format!(
                         "raw BVH node intersection at {:#x}: resource base s{rsrc} is not a scene address ({:?})",
                         ins.offset, sym.get(&rsrc)))?;
@@ -708,7 +708,7 @@ impl<'a> Emitter<'a> {
                     self.pointer_loads.insert(idx, desc);
                     if let Some(Opnd::Vgpr(v)) = ins.dst.first() {
                         for k in 0..4 {
-                            sym.insert(2000 + *v as u16 + k, Sym::Address(descriptor_address::Part::Loaded(desc)));
+                            sym.insert(2000 + u16::from(*v) + k, Sym::Address(descriptor_address::Part::Loaded(desc)));
                         }
                     }
                 }
@@ -762,7 +762,7 @@ impl<'a> Emitter<'a> {
                                 && prev != dim {
                                     return Err(format!("image slot {tslot} used with two dimensions"));
                                 }
-                            tex_res.push((((*ttable as u32) << 24) | off, if is_uav { Res::Uav(tslot, dim) } else { Res::Tex(tslot, dim) }));
+                            tex_res.push(((u32::from(*ttable) << 24) | off, if is_uav { Res::Uav(tslot, dim) } else { Res::Tex(tslot, dim) }));
                         }
                     }
                     let mut samp_res: Vec<(u32, Res)> = Vec::new();
@@ -776,12 +776,12 @@ impl<'a> Emitter<'a> {
                                     }
                                     self.uses_heap_sampler = true;
                                     self.heap_sampler_slots.insert(offset / 16);
-                                    samp_res.push((((table as u32) << 24) | offset, Res::Samp(offset / 16)));
+                                    samp_res.push(((u32::from(table) << 24) | offset, Res::Samp(offset / 16)));
                                     continue;
                                 }
                                 let (_, slot) = self.table_binding(table, offset, 16)?;
                                 self.table_samplers.insert(slot);
-                                samp_res.push((((table as u32) << 24) | offset, Res::Samp(slot)));
+                                samp_res.push(((u32::from(table) << 24) | offset, Res::Samp(slot)));
                             }
                         } else if self.chosen_samplers.contains(&idx)
                             || matches!(sym.get(&ss), Some(Sym::HeapSamplerIndex(_))) && heap_words(sym, ss, 4)
@@ -843,9 +843,9 @@ impl<'a> Emitter<'a> {
                 _ => {
                     for d in &ins.dst {
                         if let Opnd::Vgpr(v) = d {
-                            sym.remove(&(2000 + *v as u16));
+                            sym.remove(&(2000 + u16::from(*v)));
                             if float64::pair_result(&ins.mnemonic) {
-                                sym.remove(&(2001 + *v as u16));
+                                sym.remove(&(2001 + u16::from(*v)));
                             }
                         }
                         if let Some(n) = sg(d) {

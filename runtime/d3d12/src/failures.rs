@@ -127,7 +127,7 @@ fn row(
     lookups: &[String],
 ) -> Option<String> {
     let outcome = if status < 0 {
-        format!("{:#010x}", status as u32)
+        format!("{:#010x}", status.cast_unsigned())
     } else if stand_in {
         "stand-in".to_string()
     } else {

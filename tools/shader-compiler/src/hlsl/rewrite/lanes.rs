@@ -48,7 +48,7 @@ pub(in crate::hlsl) fn lower_waterfall_gathers(insns: &mut [Insn]) -> usize {
     use std::collections::{BTreeMap, BTreeSet};
     let targets: BTreeSet<i64> = insns.iter()
         .filter(|i| i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some())
-        .map(|i| i.offset as i64 + 4 + 4 * i.aux.imm)
+        .map(|i| i.pc() + 4 + 4 * i.aux.imm)
         .collect();
     let loops: BTreeMap<usize, Waterfall> = (0..insns.len())
         .filter_map(|head| waterfall(insns, head, &targets).map(|w| (head, w)))
@@ -117,7 +117,7 @@ fn waterfall(insns: &[Insn], head: usize, targets: &std::collections::BTreeSet<i
     let Some(&Opnd::Sgpr(mask)) = retire.dst.first() else { return None };
     if retire.mnemonic != "s_andn2_wrexec_b64" || retire.src[..] != [Opnd::Sgpr(mask)] || mask > 104
         || branch.mnemonic != "s_cbranch_execnz"
-        || branch.offset as i64 + 4 + 4 * branch.aux.imm != first.offset as i64
+        || branch.pc() + 4 + 4 * branch.aux.imm != first.pc()
         || restore.mnemonic != "s_mov_b64" || restore.dst[..] != [Opnd::ExecLo]
         || !matches!(restore.src[..], [Opnd::Sgpr(r)] if r != mask && r != mask + 1)
     {
@@ -125,7 +125,7 @@ fn waterfall(insns: &[Insn], head: usize, targets: &std::collections::BTreeSet<i
     }
     scalars.extend([Opnd::Sgpr(mask), Opnd::Sgpr(mask + 1)]);
     // Only the back edge enters the loop; nothing inside branches out.
-    let inner = (first.offset as i64 + 1)..=(branch.offset as i64);
+    let inner = (first.pc() + 1)..=(branch.pc());
     if targets.iter().any(|t| inner.contains(t)) { return None; }
     Some(Waterfall { index, reads, scalars, branch: k + 1 })
 }
@@ -201,7 +201,7 @@ pub(super) fn active_srcs(ins: &Insn) -> &[Opnd] {
 /// the program before anything else reads it. A computed jump, or a branch to no
 /// instruction, counts as a read.
 fn index_dead_after(insns: &[Insn], read: usize, lane: u8) -> bool {
-    let index: HashMap<i64, usize> = insns.iter().enumerate().map(|(i, x)| (x.offset as i64, i)).collect();
+    let index: HashMap<i64, usize> = insns.iter().enumerate().map(|(i, x)| (x.pc(), i)).collect();
     let mut seen = BTreeSet::new();
     let mut work = vec![read + 1];
     while let Some(mut at) = work.pop() {
@@ -213,7 +213,7 @@ fn index_dead_after(insns: &[Insn], read: usize, lane: u8) -> bool {
             if matches!(op.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64") { return false; }
             if op.enc == Enc::Sopp && op.mnemonic.contains("branch") {
                 if Emitter::branch_cond(op.op).is_none() { return false; }
-                let Some(&to) = index.get(&(op.offset as i64 + 4 + 4 * op.aux.imm)) else { return false };
+                let Some(&to) = index.get(&(op.pc() + 4 + 4 * op.aux.imm)) else { return false };
                 work.push(to);
                 if op.op == 2 { break; }
             }
@@ -230,7 +230,7 @@ fn index_dead_after(insns: &[Insn], read: usize, lane: u8) -> bool {
 pub(in crate::hlsl) fn lower_first_lane_reads(insns: &mut [Insn]) {
     let targets: BTreeSet<i64> = insns.iter()
         .filter(|i| i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some())
-        .map(|i| i.offset as i64 + 4 + 4 * i.aux.imm)
+        .map(|i| i.pc() + 4 + 4 * i.aux.imm)
         .collect();
     for i in 0..insns.len() {
         if insns[i].mnemonic != "v_readlane_b32" { continue; }
@@ -250,7 +250,7 @@ pub(in crate::hlsl) fn lower_first_lane_reads(insns: &mut [Insn]) {
         // election must therefore not be skipped, and EXEC must not change
         // between it and the read.
         let entered = targets.iter().any(|t| {
-            *t > insns[first].offset as i64 && *t <= insns[i].offset as i64
+            *t > insns[first].pc() && *t <= insns[i].pc()
         });
         let exec_written = (first + 1..i).any(|j| {
             insns[j].dst.iter().any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi))
@@ -354,7 +354,7 @@ pub(in crate::hlsl) fn lower_lane_spills(insns: &mut [Insn], wave32: bool, group
             let slot = match slots.get(&(v, lane)) {
                 Some(s) => *s,
                 None => {
-                    let s = Opnd::Temp(LANE_TEMP_BASE + next as u16);
+                    let s = Opnd::Temp(LANE_TEMP_BASE + u16::try_from(next).expect("a lane temporary index"));
                     slots.insert((v, lane), s);
                     s
                 }
@@ -415,7 +415,7 @@ pub(in crate::hlsl) fn lower_local_pc_transfers(insns: &mut [Insn]) -> Result<()
     }
     for ins in insns.iter_mut() {
         if ins.enc == Enc::Sopk && matches!(ins.mnemonic.as_str(), "s_call_b64" | "s_subvector_loop_begin") {
-            let target = ins.offset as i64 + 4 + 4 * ins.aux.imm;
+            let target = ins.pc() + 4 + 4 * ins.aux.imm;
             // Calling into the next instruction or any decoded instruction in the shader.
             // (We check against a precomputed set below via offset comparison.)
             ins.op = if ins.mnemonic == "s_call_b64" { 2 } else { 8 };
@@ -423,10 +423,10 @@ pub(in crate::hlsl) fn lower_local_pc_transfers(insns: &mut [Insn]) -> Result<()
             let _ = target;
         }
     }
-    let offsets: BTreeSet<i64> = insns.iter().map(|x| x.offset as i64).collect();
+    let offsets: BTreeSet<i64> = insns.iter().map(|x| x.pc()).collect();
     for ins in insns.iter() {
         if matches!(ins.mnemonic.as_str(), "s_call_b64" | "s_subvector_loop_begin") {
-            let target = ins.offset as i64 + 4 + 4 * ins.aux.imm;
+            let target = ins.pc() + 4 + 4 * ins.aux.imm;
             if !offsets.contains(&target) {
                 return Err(format!("{} targets outside the decoded instructions", ins.mnemonic));
             }
@@ -435,7 +435,7 @@ pub(in crate::hlsl) fn lower_local_pc_transfers(insns: &mut [Insn]) -> Result<()
     let mut entries: BTreeSet<i64> = insns
         .iter()
         .filter(|i| i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some())
-        .map(|i| i.offset as i64 + 4 + 4 * i.aux.imm)
+        .map(|i| i.pc() + 4 + 4 * i.aux.imm)
         .collect();
     let mut local = Vec::new();
     for (i, seq) in insns.windows(3).enumerate() {
@@ -451,11 +451,11 @@ pub(in crate::hlsl) fn lower_local_pc_transfers(insns: &mut [Insn]) -> Result<()
         }
         let offset = match add.src.get(1) {
             Some(Opnd::ConstInt(k)) => *k,
-            Some(Opnd::Literal(k)) => i64::from(*k as i32),
+            Some(Opnd::Literal(k)) => i64::from((*k).cast_signed()),
             _ => continue,
         };
-        let target = pc.offset as i64 + 4 + offset;
-        if !insns.iter().any(|x| x.offset as i64 == target) {
+        let target = pc.pc() + 4 + offset;
+        if !insns.iter().any(|x| x.pc() == target) {
             return Err(format!(
                 "PC transfer at {:#x} targets outside the decoded instructions",
                 jump.offset
@@ -487,7 +487,7 @@ pub(in crate::hlsl) fn lower_local_pc_transfers(insns: &mut [Insn]) -> Result<()
             continue;
         }
         let low = match add.src.get(1) {
-            Some(Opnd::ConstInt(k)) => *k as u32,
+            Some(Opnd::ConstInt(k)) => crate::rdna2::low_word(*k),
             Some(Opnd::Literal(k)) => *k,
             _ => continue,
         };
@@ -496,9 +496,9 @@ pub(in crate::hlsl) fn lower_local_pc_transfers(insns: &mut [Insn]) -> Result<()
             _ => continue,
         };
         let displacement = (high << 32) + i64::from(low);
-        let target = pc.offset as i64 + 4 + if subtract { -displacement } else { displacement };
-        let entered = [add, carry, jump].iter().any(|x| entries.contains(&(x.offset as i64)));
-        if entered || !insns.iter().any(|x| x.offset as i64 == target) {
+        let target = pc.pc() + 4 + if subtract { -displacement } else { displacement };
+        let entered = [add, carry, jump].iter().any(|x| entries.contains(&(x.pc())));
+        if entered || !insns.iter().any(|x| x.pc() == target) {
             continue;
         }
         entries.insert(target);
@@ -511,22 +511,22 @@ pub(in crate::hlsl) fn lower_local_pc_transfers(insns: &mut [Insn]) -> Result<()
             continue;
         }
         let Some(displacement) = tuxbox_dxbc::rdna2::pc_relative_jump(seq) else { continue };
-        let target = seq[0].offset as i64 + 4 + displacement;
-        let entered = seq[1..].iter().any(|x| entries.contains(&(x.offset as i64)));
-        if entered || !insns.iter().any(|x| x.offset as i64 == target) {
+        let target = seq[0].pc() + 4 + displacement;
+        let entered = seq[1..].iter().any(|x| entries.contains(&(x.pc())));
+        if entered || !insns.iter().any(|x| x.pc() == target) {
             continue;
         }
         entries.insert(target);
         local.push((i, target, 3));
     }
     for (i, target, last) in local {
-        if (i + 1..=i + last).any(|j| entries.contains(&(insns[j].offset as i64))) {
+        if (i + 1..=i + last).any(|j| entries.contains(&(insns[j].pc()))) {
             return Err("branch enters a local PC-transfer sequence after GETPC".into());
         }
         let jump = &mut insns[i + last];
         jump.enc = Enc::Sopp;
         jump.op = 2;
-        jump.aux.imm = (target - jump.offset as i64 - 4) / 4;
+        jump.aux.imm = (target - jump.pc() - 4) / 4;
         if jump.mnemonic == "s_setpc_b64" {
             jump.dst.clear();
         }
@@ -584,8 +584,8 @@ pub(in crate::hlsl) fn mark_wave_allocations(insns: &mut [Insn], wave32_mask: bo
         let first = region[0].offset;
         let end = region[COUNT - 1].offset + 4;
         for branch in insns.iter().filter(|b| b.enc == Enc::Sopp && Emitter::branch_cond(b.op).is_some()) {
-            let target = branch.offset as i64 + 4 + 4 * branch.aux.imm;
-            if !(first..end).contains(&branch.offset) && target > first as i64 && target < end as i64 {
+            let target = branch.pc() + 4 + 4 * branch.aux.imm;
+            if !(first..end).contains(&branch.offset) && target > crate::rdna2::pc(first) && target < crate::rdna2::pc(end) {
                 return Err("external branch enters wave allocation".into());
             }
         }

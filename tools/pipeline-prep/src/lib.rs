@@ -1,6 +1,6 @@
 //! Warm Frosty's profiled compute shaders through the title's app-local provider.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation))]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
 
 use std::ffi::{OsStr, c_void};
 use std::fs::{self, File, OpenOptions};
@@ -41,7 +41,7 @@ const CREATION: [u32; 18] = [
 ];
 
 fn checked<T>(operation: &str, result: windows::core::Result<T>) -> Result<T, String> {
-    result.map_err(|error| format!("{operation} failed: 0x{:08x}", error.code().0 as u32))
+    result.map_err(|error| format!("{operation} failed: 0x{:08x}", error.code().0.cast_unsigned()))
 }
 
 fn wide(path: &Path) -> Vec<u16> {

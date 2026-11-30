@@ -14,7 +14,7 @@ const MANUAL: u32 = 0;
 const SERIAL: u32 = 2;
 const IMMEDIATE: u32 = 3;
 const INFINITE: u32 = u32::MAX;
-const OUT_OF_MEMORY: i32 = 0x8007000eu32 as i32;
+const OUT_OF_MEMORY: i32 = 0x8007000eu32.cast_signed();
 
 struct Job {
     callback: Callback,

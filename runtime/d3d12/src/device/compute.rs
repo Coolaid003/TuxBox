@@ -164,7 +164,7 @@ unsafe fn sanitize_root_signature_desc(
     desc: &mut D3D12_VERSIONED_ROOT_SIGNATURE_DESC,
 ) -> Option<Vec<D3D12_STATIC_SAMPLER_DESC>> {
     let mut samplers: Vec<D3D12_STATIC_SAMPLER_DESC> = Vec::new();
-    let keep = D3D12_ROOT_SIGNATURE_FLAGS(!(XBOX_ROOT_FLAGS as i32));
+    let keep = D3D12_ROOT_SIGNATURE_FLAGS(!XBOX_ROOT_FLAGS.cast_signed());
     // SAFETY: caller guarantees the active union variant matches `desc.Version`
     // and its `pStaticSamplers` array has `NumStaticSamplers` readable entries.
     unsafe {

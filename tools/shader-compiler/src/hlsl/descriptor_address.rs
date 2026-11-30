@@ -135,7 +135,7 @@ fn constant(operand: Option<&Opnd>) -> Option<u32> {
 fn key(operand: &Opnd) -> Option<u16> {
     match operand {
         Opnd::Sgpr(n) => Some(u16::from(*n)),
-        Opnd::Vgpr(n) => Some(2000 + *n as u16),
+        Opnd::Vgpr(n) => Some(2000 + u16::from(*n)),
         _ => None,
     }
 }
@@ -163,7 +163,7 @@ fn zero_before(insns: &[Insn], block_start: usize, at: usize, register: u16) -> 
 /// decoder reports as a VGPR number.
 fn destination(ins: &Insn) -> Option<u16> {
     match (ins.mnemonic.as_str(), ins.dst.first()) {
-        ("v_readlane_b32" | "v_readfirstlane_b32" | "tb_indexed_readlane" | "tb_wave32_readlane" | "tb_resolve_readlane" | "tb_group_readlane", Some(Opnd::Vgpr(n))) => Some(*n as u16),
+        ("v_readlane_b32" | "v_readfirstlane_b32" | "tb_indexed_readlane" | "tb_wave32_readlane" | "tb_resolve_readlane" | "tb_group_readlane", Some(Opnd::Vgpr(n))) => Some(u16::from(*n)),
         (_, Some(d)) => key(d),
         _ => None,
     }

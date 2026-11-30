@@ -78,10 +78,11 @@ impl FlowGraph {
             }
             if Emitter::branch_cond(ins.op).is_some() {
                 let t = branch_pc(ins);
-                let ti = if t >= 0 && t as usize >= prog_end {
+                let at = usize::try_from(t).ok();
+                let ti = if at.is_some_and(|at| at >= prog_end) {
                     n
                 } else {
-                    *off2idx.get(&(t as usize)).ok_or_else(|| {
+                    *off2idx.get(&at.unwrap_or(usize::MAX)).ok_or_else(|| {
                         format!("branch at {:#x} targets mid-instruction {t:#x}", ins.offset)
                     })?
                 };
@@ -307,11 +308,14 @@ impl DominatorTree {
 
         let intersect = |mut b1: usize, mut b2: usize, idom: &[Option<usize>]| -> usize {
             while b1 != b2 {
-                while rpo_index[b1].unwrap() > rpo_index[b2].unwrap() {
-                    b1 = idom[b1].unwrap();
+                // Both walks stay on processed, reachable blocks, which have an
+                // order and an immediate dominator.
+                let order = |b: usize| rpo_index[b].expect("a reachable block");
+                while order(b1) > order(b2) {
+                    b1 = idom[b1].expect("a processed block");
                 }
-                while rpo_index[b2].unwrap() > rpo_index[b1].unwrap() {
-                    b2 = idom[b2].unwrap();
+                while order(b2) > order(b1) {
+                    b2 = idom[b2].expect("a processed block");
                 }
             }
             b1
@@ -356,7 +360,7 @@ impl DominatorTree {
             if p == a {
                 return true;
             }
-            if self.rpo_index[p].unwrap() < a_idx {
+            if self.rpo_index[p].expect("a dominator is reachable") < a_idx {
                 return false;
             }
             b = p;
@@ -404,7 +408,7 @@ impl LoopForest {
                 }
                 if dom.dominates(v, u) {
                     back_by_header.entry(v).or_default().push(u);
-                } else if dom.rpo_index[v].unwrap() <= dom.rpo_index[u].unwrap() {
+                } else if dom.rpo_index[v].expect("checked above") <= dom.rpo_index[u].expect("`order` holds reachable blocks") {
                     // Non-dominating retreating edge => irreducible loop.
                     return Err(());
                 }

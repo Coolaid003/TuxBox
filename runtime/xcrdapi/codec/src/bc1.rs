@@ -93,7 +93,7 @@ pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Report {
         let mut e = [0u8; 6];
         for k in 0..6 {
             let mask = (1i32 << FIELD_BITS[k]) - 1;
-            e[k] = ((i32::from(prediction[k]) + unzigzag(lanes.lane(2 + k)[i])) & mask & 0xff) as u8;
+            e[k] = (((i32::from(prediction[k]) + unzigzag(lanes.lane(2 + k)[i])) & mask).cast_unsigned() & 0xff) as u8;
         }
         fields[i & 255] = e;
         let mut residual = 0u32;

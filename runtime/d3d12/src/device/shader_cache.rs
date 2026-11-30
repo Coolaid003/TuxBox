@@ -297,7 +297,7 @@ fn read_portable_file(path: &std::path::Path, stage: Stage) -> Option<Vec<u8>> {
         return None;
     }
     let mut bytes = Vec::new();
-    bytes.try_reserve_exact(metadata.len() as usize).ok()?;
+    bytes.try_reserve_exact(usize::try_from(metadata.len()).ok()?).ok()?;
     // A concurrent change must not turn a bounded cache lookup into an
     // unbounded read. The host normally publishes by atomic replacement.
     file.take((MAX_BYTES + 1) as u64)
@@ -513,16 +513,16 @@ fn with_root(shader: &[u8], root: &[u8]) -> Option<Vec<u8>> {
     let mut input = Vec::with_capacity(size);
     input.extend_from_slice(&shader[..24]);
     input[4..20].fill(0);
-    input.extend_from_slice(&(size as u32).to_le_bytes());
-    input.extend_from_slice(&((count + 1) as u32).to_le_bytes());
+    input.extend_from_slice(&u32::try_from(size).ok()?.to_le_bytes());
+    input.extend_from_slice(&u32::try_from(count + 1).ok()?.to_le_bytes());
     for part in &dxbc.chunks {
-        input.extend_from_slice(&((part.offset - 8 + 4) as u32).to_le_bytes());
+        input.extend_from_slice(&u32::try_from(part.offset - 8 + 4).ok()?.to_le_bytes());
     }
-    input.extend_from_slice(&(root_offset as u32).to_le_bytes());
+    input.extend_from_slice(&u32::try_from(root_offset).ok()?.to_le_bytes());
     input.extend_from_slice(&shader[end..]);
     input.resize(root_offset, 0);
     input.extend_from_slice(b"RTS0");
-    input.extend_from_slice(&(root.len() as u32).to_le_bytes());
+    input.extend_from_slice(&(u32::try_from(root.len()).expect("a short list")).to_le_bytes());
     input.extend_from_slice(root);
     Some(input)
 }
@@ -541,14 +541,14 @@ fn replace_mesh_root(
     let mut input = Vec::with_capacity(size);
     input.extend_from_slice(&shader[..embedded.offset - 4]);
     input[4..20].fill(0);
-    input[24..28].copy_from_slice(&(size as u32).to_le_bytes());
+    input[24..28].copy_from_slice(&u32::try_from(size).ok()?.to_le_bytes());
     for (index, part) in dxbc.chunks.iter().enumerate() {
         if part.offset > embedded.offset {
             let offset = part.offset - 8 - embedded.size + span;
-            input[32 + 4 * index..36 + 4 * index].copy_from_slice(&(offset as u32).to_le_bytes());
+            input[32 + 4 * index..36 + 4 * index].copy_from_slice(&u32::try_from(offset).ok()?.to_le_bytes());
         }
     }
-    input.extend_from_slice(&(root.len() as u32).to_le_bytes());
+    input.extend_from_slice(&(u32::try_from(root.len()).expect("a short list")).to_le_bytes());
     input.extend_from_slice(root);
     input.resize(embedded.offset + span, 0);
     input.extend_from_slice(&shader[embedded.offset + embedded.size..]);

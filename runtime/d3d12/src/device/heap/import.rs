@@ -11,10 +11,10 @@ pub(super) fn trace_import_failure(source: &'static str, api: &'static str, size
     static SEEN: Seen<(&'static str, &'static str, u64, u32, u64)> = Seen::new(256);
     if !*ENABLED || !crate::diagnostics::logging() { return; }
     let caller = crate::survey::title_rva().unwrap_or(0) as u64;
-    let key = (source, api, size, status.0 as u32, caller);
+    let key = (source, api, size, status.0.cast_unsigned(), caller);
     match SEEN.sight(&key) {
         Sighting::New => crate::diagnostics::log(&format!(
-            "heap import failure source={source} api={api} bytes={size} hr={:#010x} caller={caller:#x}", status.0 as u32
+            "heap import failure source={source} api={api} bytes={size} hr={:#010x} caller={caller:#x}", status.0.cast_unsigned()
         )),
         Sighting::Full => crate::diagnostics::log("heap import trace capped at 256 distinct failures"),
         Sighting::Repeat => (),
@@ -114,7 +114,7 @@ pub(super) fn import_scattered_buffer(
         native_device.CheckFeatureSupport(
             D3D12_FEATURE_D3D12_OPTIONS,
             (&raw mut options).cast(),
-            size_of_val(&options) as u32,
+            u32::try_from(size_of_val(&options)).expect("a small record"),
         )
     }
     .is_err()
@@ -210,7 +210,7 @@ fn import_buffer(
     let offset = address - base;
     // The console also places small buffers directly at sub-page addresses.
     // Let the host validate its actual tight alignment for the selected offset.
-    let tight = if !offset.is_multiple_of(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64) {
+    let tight = if !offset.is_multiple_of(u64::from(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT)) {
         D3D12_RESOURCE_FLAGS(0x400)
     } else { D3D12_RESOURCE_FLAG_NONE };
     // Console-only bits stay on the guest's description, not the host's.

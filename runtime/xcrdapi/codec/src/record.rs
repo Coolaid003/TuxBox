@@ -105,13 +105,13 @@ pub fn unzigzag(v: u16) -> i32 {
 
 /// A zigzag residual as a value modulo `2^bits`.
 pub fn residual(v: u16, bits: u32) -> u8 {
-    (unzigzag(v) & ((1 << bits) - 1) & 0xff) as u8
+    ((unzigzag(v) & ((1 << bits) - 1)).cast_unsigned() & 0xff) as u8
 }
 
 /// The endpoint and index references from the lane-0 and lane-1 bytes.
 pub fn references(d: u8, x: u8) -> (usize, usize) {
     (
-        ((i32::from(x) + unzigzag(u16::from(d))) & 0xff) as usize,
+        ((i32::from(x) + unzigzag(u16::from(d))) & 0xff).cast_unsigned() as usize,
         usize::from(x),
     )
 }

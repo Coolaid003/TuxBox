@@ -13,7 +13,7 @@ impl<'a> Emitter<'a> {
                 let dst = d.ok_or("missing direct descriptor destination")?;
                 self.touch(&dst);
                 let byte_offset = if ins.aux.imm == 0 { value }
-                    else { format!("({value} + {:#x}u)", ins.aux.imm as u32) };
+                    else { format!("({value} + {:#x}u)", crate::rdna2::low_word(ins.aux.imm)) };
                 // An image descriptor's guest slot, kept beside the host index the
                 // map gives it, for the heap write bitmap. Read before the
                 // destination, which may be the offset register.
@@ -46,8 +46,8 @@ impl<'a> Emitter<'a> {
                 if soff < 106 {
                     self.regs.insert(ssrc_name(soff)?);
                 }
-                let address = format!("{} + {:#x}u{dynamic}", r(&s[0])?, ins.aux.imm as i32 as u32);
-                return self.pointer_words(idx, &address, 1 << ins.op, |k| sreg_opnd(base + k as u8), true);
+                let address = format!("{} + {:#x}u{dynamic}", r(&s[0])?, crate::rdna2::low_word(ins.aux.imm));
+                return self.pointer_words(idx, &address, 1 << ins.op, |k| sreg_opnd(base + u8::try_from(k).expect("a register offset under 256")), true);
             }
             if let Some(Res::HeapSamplerLoad(offset)) = self.res.get(&idx).and_then(|v| v.first()).copied() {
                 let value = ssrc_name(u32::from(offset))?;
@@ -62,8 +62,8 @@ impl<'a> Emitter<'a> {
             let chosen = !self.chosen_samplers.is_empty() && ins.op == 2
                 && matches!(ins.src.first(), Some(Opnd::Sgpr(base)) if self.sampler_heap_base == Some(*base));
             if let Some(Opnd::Sgpr(dst)) = d.as_ref().filter(|_| chosen) {
-                for (k, value) in [ins.aux.imm as u32 / 16, 0, 0, 0].into_iter().enumerate() {
-                    let dst = sreg_opnd(dst + k as u8);
+                for (k, value) in [crate::rdna2::low_word(ins.aux.imm) / 16, 0, 0, 0].into_iter().enumerate() {
+                    let dst = sreg_opnd(dst + u8::try_from(k).expect("a register offset under 256"));
                     self.touch(&dst);
                     self.ws(&dst, &format!("{value}u"))?;
                 }
@@ -92,7 +92,7 @@ impl<'a> Emitter<'a> {
                     }
                 }
                 for k in 0..n {
-                    let dst = sreg_opnd(base + k as u8);
+                    let dst = sreg_opnd(base + u8::try_from(k).expect("a register offset under 256"));
                     self.touch(&dst);
                     self.ws(&dst, &format!("t{t}_{k}"))?;
                 }
@@ -114,7 +114,7 @@ impl<'a> Emitter<'a> {
                         _ => ["0u".to_string(), "0u".to_string()],
                     };
                     for (k, value) in base.iter().enumerate() {
-                        let word = sreg_opnd((dst + k as u16) as u8);
+                        let word = sreg_opnd(u8::try_from(usize::from(dst) + k).expect("a scalar register"));
                         self.touch(&word);
                         self.ws(&word, value)?;
                     }
@@ -162,7 +162,7 @@ impl<'a> Emitter<'a> {
                 let stride = format!("(({} >> 16) & 0x3fffu)", r(&word1)?);
                 let cb = self.bind_heap(HeapView::Constants, src);
                 let raw = self.bind_heap(HeapView::Raw, src);
-                self.line(&format!("uint tb_o{t} = ({}u{offset}) & ~3u;", ins.aux.imm as u32));
+                self.line(&format!("uint tb_o{t} = ({}u{offset}) & ~3u;", crate::rdna2::low_word(ins.aux.imm)));
                 for k in 0..n {
                     self.line(&format!("uint t{t}_{k};"));
                 }
@@ -176,7 +176,7 @@ impl<'a> Emitter<'a> {
                 }
                 self.line("}");
                 for k in 0..n {
-                    let dst = sreg_opnd(base + k as u8);
+                    let dst = sreg_opnd(base + u8::try_from(k).expect("a register offset under 256"));
                     self.touch(&dst);
                     self.ws(&dst, &format!("t{t}_{k}"))?;
                 }
@@ -189,12 +189,12 @@ impl<'a> Emitter<'a> {
                 self.tmp += 1;
                 let offset = if soff != 0x7d { format!(" + {}", ssrc_name(soff)?) } else { String::new() };
                 let buf = self.bind_heap(HeapView::Raw, src);
-                self.line(&format!("uint tb_o{t} = ({}u{offset}) & ~3u;", ins.aux.imm as u32));
+                self.line(&format!("uint tb_o{t} = ({}u{offset}) & ~3u;", crate::rdna2::low_word(ins.aux.imm)));
                 for k in 0..n {
                     self.line(&format!("uint t{t}_{k} = {buf}.Load(tb_o{t} + {}u);", 4 * k));
                 }
                 for k in 0..n {
-                    let dst = sreg_opnd(base + k as u8);
+                    let dst = sreg_opnd(base + u8::try_from(k).expect("a register offset under 256"));
                     self.touch(&dst);
                     self.ws(&dst, &format!("t{t}_{k}"))?;
                 }
@@ -205,12 +205,12 @@ impl<'a> Emitter<'a> {
                 self.tmp += 1;
                 let offset = if soff != 0x7d { format!(" + {}", ssrc_name(soff)?) } else { String::new() };
                 let buf = self.bind_heap(HeapView::Constants, src);
-                self.line(&format!("uint tb_o{t} = ({}u{offset}) >> 2;", ins.aux.imm as u32));
+                self.line(&format!("uint tb_o{t} = ({}u{offset}) >> 2;", crate::rdna2::low_word(ins.aux.imm)));
                 for k in 0..n {
                     self.line(&format!("uint t{t}_{k} = {buf}.data[(tb_o{t}+{k}u) >> 2][(tb_o{t}+{k}u)&3u];"));
                 }
                 for k in 0..n {
-                    let dst = sreg_opnd(base + k as u8);
+                    let dst = sreg_opnd(base + u8::try_from(k).expect("a register offset under 256"));
                     self.touch(&dst);
                     self.ws(&dst, &format!("t{t}_{k}"))?;
                 }
@@ -224,7 +224,7 @@ impl<'a> Emitter<'a> {
                 let dynamic = if soff != 0x7d { format!(" + {}", ssrc_name(soff)?) } else { String::new() };
                 let t = self.tmp;
                 self.tmp += 1;
-                self.line(&format!("uint t{t} = {:#x}u{dynamic};", ins.aux.imm as u32));
+                self.line(&format!("uint t{t} = {:#x}u{dynamic};", crate::rdna2::low_word(ins.aux.imm)));
                 for k in 0..n {
                     let load = if raw {
                         format!("raw_{nm}{slot}.Load(t{t} + {}u)", 4 * k)
@@ -234,7 +234,7 @@ impl<'a> Emitter<'a> {
                     self.line(&format!("uint t{t}_{k} = {load};"));
                 }
                 for k in 0..n {
-                    let dst = sreg_opnd(base + k as u8);
+                    let dst = sreg_opnd(base + u8::try_from(k).expect("a register offset under 256"));
                     self.touch(&dst);
                     self.ws(&dst, &format!("t{t}_{k}"))?;
                 }
@@ -247,22 +247,22 @@ impl<'a> Emitter<'a> {
             let so = ssrc_name(soff)?;
             let t = self.tmp;
             self.tmp += 1;
-            self.line(&format!("uint t{t} = ({:#x}u + {so}) >> 2;", ins.aux.imm as u32));
+            self.line(&format!("uint t{t} = ({:#x}u + {so}) >> 2;", crate::rdna2::low_word(ins.aux.imm)));
             // Read all words before writing (the offset register may be a destination).
             for k in 0..n {
                 self.line(&format!("uint t{t}_{k} = cb{slot}[((t{t} + {k}u) >> 2) & 4095u][(t{t} + {k}u) & 3u];"));
             }
             for k in 0..n {
-                let dst = sreg_opnd(base + k as u8);
+                let dst = sreg_opnd(base + u8::try_from(k).expect("a register offset under 256"));
                 self.touch(&dst);
                 self.ws(&dst, &format!("t{t}_{k}"))?;
             }
             return Ok(());
         }
-        let w0 = ins.aux.imm as u32 / 4;
+        let w0 = crate::rdna2::low_word(ins.aux.imm) / 4;
         for k in 0..n {
             let w = w0 + k;
-            let dst = sreg_opnd(base + k as u8);
+            let dst = sreg_opnd(base + u8::try_from(k).expect("a register offset under 256"));
             self.touch(&dst);
             self.ws(&dst, &format!("cb{slot}[{}].{}", w / 4, XYZW[(w % 4) as usize]))?;
         }
@@ -345,8 +345,8 @@ impl<'a> Emitter<'a> {
                     Some(Opnd::Vgpr(v)) => v,
                     _ => return Err("bad vdst".into()),
                 };
-                let address = format!("{} + {:#x}u", r(&s[0])?, ins.aux.imm as i32 as u32);
-                self.pointer_words(idx, &address, n, |k| Opnd::Vgpr(vd + k as u8), false)
+                let address = format!("{} + {:#x}u", r(&s[0])?, crate::rdna2::low_word(ins.aux.imm));
+                self.pointer_words(idx, &address, n, |k| Opnd::Vgpr(vd + u8::try_from(k).expect("a register offset under 256")), false)
             }
             Enc::Flat if m.starts_with("flat_load_dword") => {
                 // Per-lane load through a 64-bit address. Shaders use this for lookups in
@@ -376,7 +376,7 @@ impl<'a> Emitter<'a> {
                 };
                 let t = self.tmp;
                 self.tmp += 1;
-                self.line(&format!("uint t{t} = ({} + {:#x}u{extra}) >> 2;", r(&s[0])?, ins.aux.imm as i32 as u32));
+                self.line(&format!("uint t{t} = ({} + {:#x}u{extra}) >> 2;", r(&s[0])?, crate::rdna2::low_word(ins.aux.imm)));
                 for k in 0..n {
                     self.line(&format!("uint t{t}_{k} = tb_code[(t{t} + {k}u - {}u) % {ndw}u];", self.ex.isa.len() / 4));
                 }

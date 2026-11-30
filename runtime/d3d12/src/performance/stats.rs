@@ -202,7 +202,7 @@ pub(crate) fn lines_for(frames: &Frames, host: &Host, work: &Work, locale: crate
 pub(crate) const GRAPH_MS: f32 = 50.0;
 
 /// The height of one graph bar: at least a pixel, and the full graph from `GRAPH_MS`.
-#[allow(clippy::cast_possible_truncation, reason = "float to integer and f64 to f32 `as` round and saturate, which is the intent")]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "float to integer `as` rounds and saturates, which is the intent")]
 pub(crate) fn bar(milliseconds: f32, height: u32) -> u32 {
     ((milliseconds / GRAPH_MS * height as f32) as u32).clamp(1, height.max(1))
 }

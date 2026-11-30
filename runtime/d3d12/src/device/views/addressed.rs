@@ -13,7 +13,7 @@ pub(super) fn buffer_at(device: &Device, address: u64, bytes: u64, stride: u32, 
     use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
     use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, MEM_COMMIT, VirtualQuery};
     crate::commands::page_mapping::GPU_APERTURE.wait(address,bytes)?;
-    if let Some(entry) = device.state.texture_addresses.preceding(address as usize).filter(|entry| !entry.is_stale()) {
+    if let Some(entry) = device.state.texture_addresses.preceding(usize::try_from(address).expect("64-bit usize")).filter(|entry| !entry.is_stale()) {
         // SAFETY: the resource is live; the call only reads its description.
         let host = unsafe { entry.native.GetDesc() };
         if host.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER
@@ -47,7 +47,7 @@ pub(super) fn buffer_at(device: &Device, address: u64, bytes: u64, stride: u32, 
         host.Width = bytes.checked_add(address - page).ok_or(E_INVALIDARG)?;
         if !tight { host.Width = host.Width.checked_next_multiple_of(65536).ok_or(E_INVALIDARG)?; }
         let (native, heap) = super::super::heap::import_buffer_with_heap(device, page, &host, D3D12_RESOURCE_STATE_COMMON, "view")?;
-        Ok(TextureAddress::with_heap(device, &native, page as usize, false, None, None, None, 0, Some(heap)))
+        Ok(TextureAddress::with_heap(device, &native, usize::try_from(page).expect("64-bit usize"), false, None, None, None, 0, Some(heap)))
     };
     if !tight {
         return import(nearest, false).map(Some);
@@ -134,7 +134,7 @@ pub(crate) enum LinearResource {
 }
 
 pub(super) fn texture_address_covering(device: &Device, address: u64, bytes: u64) -> Option<LinearResource> {
-    let entry = device.state.texture_addresses.preceding(address as usize)?;
+    let entry = device.state.texture_addresses.preceding(usize::try_from(address).expect("64-bit usize"))?;
     // SAFETY: the resource is live; the call only reads its description.
     let desc = unsafe { entry.native.GetDesc() };
     if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER || address < entry.base as u64 {
@@ -308,7 +308,7 @@ pub(in super::super) unsafe extern "system" fn address_srv(
         Some(entry)
     } else { None };
     let existing = if buffer_view { None } else {
-        device.state.texture_addresses.preceding(desc.address as usize).filter(|entry| {
+        device.state.texture_addresses.preceding(usize::try_from(desc.address).expect("64-bit usize")).filter(|entry| {
             // SAFETY: the resource is live; the call only reads its description.
             unsafe { entry.native.GetDesc() }.Dimension == resource_desc.Dimension && entry.offset(desc.address) == 0
         })

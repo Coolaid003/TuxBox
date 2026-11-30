@@ -18,7 +18,7 @@ pub(super) fn memory(ins: &Insn) -> bool {
 /// First instruction of the straight run that ends before `at`.
 pub(super) fn run_start(insns: &[Insn], at: usize) -> usize {
     let targets: BTreeSet<usize> = insns.iter().filter(|ins| branches(ins) && ins.op != 1)
-        .map(|ins| (ins.offset as i64 + 4 + ins.aux.imm * 4) as usize).collect();
+        .filter_map(|ins| usize::try_from(ins.pc() + 4 + ins.aux.imm * 4).ok()).collect();
     (0..at).rev().find(|&i| branches(&insns[i]) || targets.contains(&insns[i + 1].offset)).map_or(0, |i| i + 1)
 }
 
@@ -75,13 +75,13 @@ pub(super) fn constant_before(insns: &[Insn], at: usize, register: u8) -> Option
     let writer = (0..at).rev().find(|&index| writes(&insns[index]))?;
     let ins = &insns[writer];
     let value = match (ins.mnemonic.as_str(), &ins.dst[..], ins.src.first()) {
-        ("s_mov_b32", &[Opnd::Sgpr(n)], Some(Opnd::ConstInt(value))) if n == register => *value as u32,
+        ("s_mov_b32", &[Opnd::Sgpr(n)], Some(Opnd::ConstInt(value))) if n == register => crate::rdna2::low_word(*value),
         ("s_mov_b32", &[Opnd::Sgpr(n)], Some(Opnd::Literal(value))) if n == register => *value,
         _ => return None,
     };
-    let (first, last) = (ins.offset as i64, insns[at].offset as i64);
+    let (first, last) = (ins.pc(), insns[at].pc());
     let enters = insns.iter().filter(|jump| branches(jump)).any(|jump| {
-        let (from, to) = (jump.offset as i64, jump.offset as i64 + 4 + jump.aux.imm * 4);
+        let (from, to) = (jump.pc(), jump.pc() + 4 + jump.aux.imm * 4);
         first < to && to <= last && !(first < from && from < last)
     });
     (!enters).then_some(value)

@@ -52,7 +52,7 @@ pub fn container(root: &Path, name: &str) -> Option<Container> {
         let Ok(meta) = entry.metadata() else { continue };
         let Ok(size) = u32::try_from(meta.len()) else { continue };
         if let Some(t) = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
-            modified = modified.max(t.as_secs() as i64);
+            modified = modified.max(t.as_secs().cast_signed());
         }
         blobs.push((blob, size));
     }

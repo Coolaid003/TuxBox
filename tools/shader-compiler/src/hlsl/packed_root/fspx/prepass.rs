@@ -281,8 +281,8 @@ pub(super) fn bindings(
         let result = (|| -> Result<(), String> {
             match i.enc {
                 Enc::Sopp if i.mnemonic == "s_cbranch_execz" => {
-                    let t = i.offset as i64 + 4 + 4 * i.aux.imm;
-                    if t <= i.offset as i64 {
+                    let t = i.pc() + 4 + 4 * i.aux.imm;
+                    if t <= i.pc() {
                         return Err("backward branch".into());
                     }
                     joins

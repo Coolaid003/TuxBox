@@ -25,9 +25,9 @@ use std::sync::{LazyLock, Mutex};
 mod user;
 pub(super) use user::*;
 
-const E_PENDING: i32 = 0x8000000Au32 as i32;
-const NOT_FOUND: i32 = 0x80070490u32 as i32;
-const INSUFFICIENT_BUFFER: i32 = 0x8007007au32 as i32;
+const E_PENDING: i32 = 0x8000000Au32.cast_signed();
+const NOT_FOUND: i32 = 0x80070490u32.cast_signed();
+const INSUFFICIENT_BUFFER: i32 = 0x8007007au32.cast_signed();
 const USER_ID: u64 = 0x0009_0000_0000_1001;
 const LOCAL_ID: u64 = 1;
 

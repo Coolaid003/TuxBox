@@ -151,7 +151,7 @@ impl<'a> Emitter<'a> {
             let t = self.tmp;
             self.tmp += 1;
             self.line(&format!("uint tb_s{t} = {e};"));
-            c.src[i] = Opnd::Temp(t as u16);
+            c.src[i] = Opnd::Temp(u16::try_from(t).expect("a temporary index"));
         }
         if dst_sel == 6 && !half_round_or_conversion(&m) && m != "v_cvt_f16_f32" {
             return self.emit_vec(&c);
@@ -162,7 +162,7 @@ impl<'a> Emitter<'a> {
         let t = self.tmp;
         self.tmp += 1;
         self.line(&format!("uint tb_s{t} = 0u;"));
-        c.dst = vec![Opnd::Temp(t as u16)];
+        c.dst = vec![Opnd::Temp(u16::try_from(t).expect("a temporary index"))];
         self.emit_vec(&c)?;
         if dst_sel == 6 {
             // SDWA DWORD writes the entire zero-extended 16-bit result.
@@ -190,7 +190,7 @@ impl<'a> Emitter<'a> {
         let high = Opnd::Vgpr(low.checked_add(1).ok_or("VGPR pair overflows")?);
         // LLVM writes the carry to the null register when it is unused.
         let cout = match (ins.raw[0] >> 8) & 127 {
-            n @ 0..=104 => Opnd::Sgpr(n as u8),
+            n @ 0..=104 => Opnd::Sgpr(u8::try_from(n).expect("0..=104")),
             106 => Opnd::VccLo,
             125 => Opnd::Null,
             _ => return Err("unsupported multiply-add carry destination".into()),

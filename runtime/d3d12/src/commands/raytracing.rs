@@ -513,7 +513,7 @@ fn runs(sources: &[Option<u64>]) -> Vec<(usize, Sizes)> {
             let at = first;
             first += run.len();
             let natives: Vec<u64> = run.iter().flatten().copied().collect();
-            (at, if natives.is_empty() { Sizes::Zero(run.len() as u32) } else { Sizes::Host(natives) })
+            (at, if natives.is_empty() { Sizes::Zero(u32::try_from(run.len()).expect("a short list")) } else { Sizes::Host(natives) })
         })
         .collect()
 }
@@ -629,7 +629,7 @@ pub(super) unsafe extern "system" fn postbuild(
                     // SAFETY: `zero` is a local array of the length passed, and `host` is the open recording
                     // list.
                     unsafe {
-                        host.WriteBufferImmediate(zero.len() as u32, zero.as_ptr(), None);
+                        host.WriteBufferImmediate(u32::try_from(zero.len()).expect("a short list"), zero.as_ptr(), None);
                         host.ResourceBarrier(&[after]);
                     }
                 }

@@ -98,13 +98,13 @@ fn kind(ins: &Insn, wide: bool) -> Kind {
 }
 
 fn predecessors(insns: &[Insn]) -> Vec<Vec<usize>> {
-    let at: BTreeMap<i64, usize> = insns.iter().enumerate().map(|(i, x)| (x.offset as i64, i)).collect();
+    let at: BTreeMap<i64, usize> = insns.iter().enumerate().map(|(i, x)| (x.pc(), i)).collect();
     let mut from = vec![Vec::new(); insns.len()];
     for (i, ins) in insns.iter().enumerate() {
         let sopp = ins.enc == Enc::Sopp;
         if i + 1 < insns.len() && !(sopp && matches!(ins.op, 1 | 2)) { from[i + 1].push(i); }
         if sopp && Emitter::branch_cond(ins.op).is_some()
-            && let Some(&t) = at.get(&(ins.offset as i64 + 4 + 4 * ins.aux.imm)) { from[t].push(i); }
+            && let Some(&t) = at.get(&(ins.pc() + 4 + 4 * ins.aux.imm)) { from[t].push(i); }
     }
     from
 }
@@ -118,13 +118,13 @@ enum Together { All, Some }
 /// part in what it jumps over or repeats, and after an early exit.
 fn together(insns: &[Insn]) -> Vec<Together> {
     let branches = || insns.iter().enumerate().filter(|(_, x)| x.enc == Enc::Sopp && Emitter::branch_cond(x.op).is_some());
-    let target = |x: &Insn| x.offset as i64 + 4 + 4 * x.aux.imm;
+    let target = |x: &Insn| x.pc() + 4 + 4 * x.aux.imm;
     let targets: BTreeSet<i64> = branches().map(|(_, x)| target(x)).collect();
     let end = |x: &Insn| x.enc == Enc::Sopp && x.op == 1;
     let exits = insns.iter().position(end).is_some_and(|first| insns[first..].iter().any(|x| !end(x) && x.enc != Enc::Sopp));
     let mut found = vec![Together::All; insns.len()];
     for (i, branch) in branches() {
-        let (from, to) = (branch.offset as i64, target(branch));
+        let (from, to) = (branch.pc(), target(branch));
         let lanes = match branch.op {
             2 => continue,
             4 | 5 if uniform_condition(insns, i, &targets) => continue,
@@ -132,7 +132,7 @@ fn together(insns: &[Insn]) -> Vec<Together> {
             _ => Together::Some,
         };
         for (k, x) in insns.iter().enumerate() {
-            if (from.min(to)..from.max(to)).contains(&(x.offset as i64)) || exits && k > i { found[k] = found[k].max(lanes); }
+            if (from.min(to)..from.max(to)).contains(&(x.pc())) || exits && k > i { found[k] = found[k].max(lanes); }
         }
     }
     found
@@ -153,7 +153,7 @@ fn uniform_condition(insns: &[Insn], branch: usize, targets: &BTreeSet<i64>) -> 
         None => matches!(o, Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_)),
     };
     let mut at = branch;
-    while at > 0 && !targets.contains(&(insns[at].offset as i64)) {
+    while at > 0 && !targets.contains(&(insns[at].pc())) {
         at -= 1;
         let x = &insns[at];
         let m = x.mnemonic.as_str();

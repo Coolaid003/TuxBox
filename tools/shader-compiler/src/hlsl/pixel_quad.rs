@@ -24,10 +24,10 @@ pub(super) fn straight_prefix(code: &[Insn]) -> Option<usize> {
             return None;
         }
         if branch {
-            let target = ins.offset as i64 + 4 + 4 * ins.aux.imm;
-            let end = code.last().map(|i| (i.offset + i.dwords * 4) as i64)?;
-            if at <= last || target <= code[last].offset as i64
-                || !(target == end || code.binary_search_by_key(&target, |i| i.offset as i64).is_ok()) {
+            let target = ins.pc() + 4 + 4 * ins.aux.imm;
+            let end = code.last().map(|i| crate::rdna2::pc(i.offset + i.dwords * 4))?;
+            if at <= last || target <= code[last].pc()
+                || !(target == end || code.binary_search_by_key(&target, |i| i.pc()).is_ok()) {
                 return None;
             }
         }
@@ -64,8 +64,8 @@ fn straight_axis_move(ins: &Insn) -> bool {
         && control & 0x00f2_0000 == 0 && ins.aux.sdwa.is_none()
         && matches!(ins.aux.imm, 0xb1 | 0x4e)
         && ins.aux.imm == i64::from((control >> 8) & 0x1ff)
-        && ins.src == [Opnd::Vgpr(*control as u8)]
-        && ins.dst == [Opnd::Vgpr((word >> 17) as u8)]
+        && ins.src == [Opnd::Vgpr((*control & 0xff) as u8)]
+        && ins.dst == [Opnd::Vgpr(((word >> 17) & 0xff) as u8)]
 }
 
 pub(super) fn saved_exec(code: &[Insn], at: usize) -> bool {
@@ -96,7 +96,7 @@ pub(super) fn saved_exec(code: &[Insn], at: usize) -> bool {
         && !code[at..].iter().any(|ins| {
             ins.enc == Enc::Sopp
                 && Emitter::branch_cond(ins.op).is_some()
-                && ins.offset as i64 + 4 + 4 * ins.aux.imm <= op.offset as i64
+                && ins.pc() + 4 + 4 * ins.aux.imm <= op.pc()
         })
 }
 

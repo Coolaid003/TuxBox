@@ -1,7 +1,7 @@
 //! Xbox file-to-memory DirectStorage using Windows file handles, RFC 1950
 //! streams and BCPack (BC1, BC3, BC4, BC5, BC6H, BC7).
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation))]
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
 #![allow(non_snake_case)]
 // TuxBox runs on 64-bit hosts only, so a u64 converts to usize without loss
 // (`usize::try_from(..).expect("64-bit usize")` cannot fail).
@@ -33,7 +33,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows_core::{GUID, HRESULT, IUnknown, Interface, implement};
 
-const E_PENDING: HRESULT = HRESULT(0x8000000a_u32 as i32);
+const E_PENDING: HRESULT = HRESULT(0x8000000a_u32.cast_signed());
 
 #[implement(IFactory2)]
 struct Factory;
@@ -216,7 +216,7 @@ impl IFactory_Impl for Factory_Impl {
                 unsafe { out.write(object.into_raw()) };
                 S_OK
             }
-            Err(error) => HRESULT::from_win32(error.raw_os_error().unwrap_or(1) as u32),
+            Err(error) => HRESULT::from_win32(error.raw_os_error().unwrap_or(1).cast_unsigned()),
         }
     }
     unsafe fn CreateStatusArray(

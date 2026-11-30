@@ -89,7 +89,7 @@ pub(in crate::hlsl) fn lower_key_counts(insns: &mut [Insn]) -> Vec<usize> {
     {
         return Vec::new();
     }
-    let index: HashMap<i64, usize> = insns.iter().enumerate().map(|(i, x)| (x.offset as i64, i)).collect();
+    let index: HashMap<i64, usize> = insns.iter().enumerate().map(|(i, x)| (x.pc(), i)).collect();
     let mut found: Vec<Loop> = (0..insns.len()).filter_map(|first| key_count_loop(insns, first, &index)).collect();
     found.retain(|l| !insns.iter().enumerate().any(|(i, b)| {
         !(l.first..=l.last).contains(&i) && target(b).and_then(|t| index.get(&t)).is_some_and(|&t| t > l.first && t <= l.last)
@@ -157,7 +157,7 @@ struct Loop {
 }
 
 fn target(op: &Insn) -> Option<i64> {
-    (op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some()).then(|| op.offset as i64 + 4 + 4 * op.aux.imm)
+    (op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some()).then(|| op.pc() + 4 + 4 * op.aux.imm)
 }
 
 fn padding(op: &Insn) -> bool {
