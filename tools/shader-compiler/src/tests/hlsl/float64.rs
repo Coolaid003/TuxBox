@@ -126,6 +126,19 @@ fn two_source_forms_read_both_operands() {
 }
 
 #[test]
+fn a_scalar_pair_converts_to_f32() {
+    // s_mov_b32 s4/s5, literal, then v_cvt_f32_f64_e32 v8, s[4:5] and the same in VOP3.
+    let literals = [0xbe84_03ff, 0x1357_2468, 0xbe85_03ff, 0x4004_1357];
+    for words in [&[0x7e10_1e04][..], &[0xd58f_0008, 0x0201_0004]] {
+        let hlsl = translate(Stage::Compute, &[&literals[..], words].concat()).unwrap();
+        assert!(hlsl.contains("tb_f64_to_f32(uint2(s4, s5), 0xc0u)"), "{hlsl}");
+    }
+    // s[5:6] is not an aligned pair, and the other conversions keep to vector pairs.
+    assert!(translate(Stage::Compute, &[0x7e10_1e05]).is_err());
+    assert!(translate(Stage::Compute, &[0x7e10_0604]).is_err());
+}
+
+#[test]
 fn second_pair_source_is_live_in() {
     // v_max_f64 v[8:9], v[4:5], v[6:7] without initializing v[6:7]: both
     // words of the second pair must be inputs, not undeclared locals.

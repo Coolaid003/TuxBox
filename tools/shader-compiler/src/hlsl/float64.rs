@@ -341,8 +341,8 @@ impl Emitter<'_> {
         if !handles(m) {
             return Ok(false);
         }
-        // Ordinary VGPR operands only; the VOP3 form without abs, neg,
-        // clamp or omod. Verified in compute shaders only.
+        // VGPR operands, or a scalar pair converted to f32; the VOP3 form
+        // without abs, neg, clamp or omod. Verified in compute shaders only.
         let plain = match ins.enc {
             Enc::Vop1 => ins.aux.sdwa.is_none() && ins.raw.len() == 1,
             Enc::Vop3 => ins.raw.len() == 2 && ins.raw[0] & 0xff00 == 0 && ins.raw[1] >> 27 == 0,
@@ -367,6 +367,10 @@ impl Emitter<'_> {
         let Some(Opnd::Vgpr(dst)) = ins.dst.first() else {
             return Err("unsupported f64 operand".into());
         };
+        let scalar = match ins.src.first() {
+            Some(Opnd::Sgpr(n)) if m == "v_cvt_f32_f64" && n % 2 == 0 => Some(self.compare_pair(&ins.src[0], "f64")?),
+            _ => None,
+        };
         let sources: Vec<u8> = ins
             .src
             .iter()
@@ -388,7 +392,7 @@ impl Emitter<'_> {
                 | Opnd::Temp(_) => None,
             })
             .collect();
-        if sources.len() != arity {
+        if sources.len() != arity && scalar.is_none() {
             return Err("unsupported f64 operand".into());
         }
         if !plain || !ins.is_complete() {
@@ -398,11 +402,11 @@ impl Emitter<'_> {
             return Err("unverified f64 shader stage".into());
         }
         let dst = *dst;
-        let pairs = pair_sources(m);
+        let pairs = pair_sources(m).min(sources.len());
         if (pair_result(m) && dst == u8::MAX) || sources[..pairs].contains(&u8::MAX) {
             return Err("VGPR pair overflows".into());
         }
-        let mut args = Vec::new();
+        let mut args: Vec<String> = scalar.into_iter().map(|(low, high)| format!("uint2({low}, {high})")).collect();
         for (j, &src) in sources.iter().enumerate() {
             if j < pairs {
                 let high = Opnd::Vgpr(src + 1);

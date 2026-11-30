@@ -172,7 +172,10 @@ pub(in crate::hlsl) fn translate_outputs(
     // keeps both halves of a console wave and branches once for the whole wave.
     match translated {
         Err(reason) if stencil_target.is_none() && paired_wave64::takes_over(ex, &reason) => {
-            translate_paired_wave64(ex).ok().filter(|paired| paired.hlsl.len() <= MAX_HLSL_BYTES).ok_or(reason)
+            paired_wave64::translate_taken_over(ex, &reason)
+                .ok()
+                .filter(|paired| paired.hlsl.len() <= MAX_HLSL_BYTES)
+                .ok_or(reason)
         }
         other => other,
     }
