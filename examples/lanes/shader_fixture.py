@@ -374,6 +374,42 @@ def bindless_table_store_shader(compare=False, select=False):
     ])
 
 
+# The `bindless-table-heap-store` program, checked with `llvm-mc -mcpu=gfx1030
+# -show-encoding`. Under a root of two tables it stores one word through the
+# typed UAV u1 at slot 1 of table 0, as `bindless-table-store` does, and another
+# through the resource heap, as `bindless-texture-store` does. The second table
+# is bound and not read.
+def bindless_table_heap_store_shader():
+    """A store through a table slot and one through a heap index, in one program."""
+    code = [
+        0xBE800304,                           # s_mov_b32 s0, s4
+        0xBE810380,                           # s_mov_b32 s1, 0
+        0xF40C0200, 0xFA000000 | 32 * BINDLESS_TABLE_SLOT,  # s_load_dwordx8 s[8:15], s[0:1], slot
+        0xB0100000 | BINDLESS_STORE_TEXTURE,  # s_movk_i32 s16, the texture's heap index
+        0x8F118510,                           # s_lshl_b32 s17, s16, 5
+        0xF40C0501, 0x22000000,               # s_load_dwordx8 s[20:27], s[2:3], s17
+        0x7E0002FF, BINDLESS_TABLE_EXPECTED,  # v_mov_b32 v0, the table's word
+        0x7E0602FF, BINDLESS_STORE_EXPECTED,  # v_mov_b32 v3, the heap's word
+        0x7E020280 | BINDLESS_STORE_TEXEL[0],  # v_mov_b32 v1, x
+        0x7E040280 | BINDLESS_STORE_TEXEL[1],  # v_mov_b32 v2, y
+        0xBF8CC07F,                           # s_waitcnt lgkmcnt(0)
+        0xF0201108, 0x00020001,               # image_store v0, v[1:2], s[8:15] dmask:0x1 dim:2D unorm
+        0xF0201108, 0x00050301,               # image_store v3, v[1:2], s[20:27] dmask:0x1 dim:2D unorm
+        0xBF810000,                           # s_endpgm
+    ]
+    info = bytearray(48)
+    info[24] = 5
+    struct.pack_into("<3I", info, 36, 64, 1, 1)
+    psv = pack([len(info)]) + info + pack([1, 16, 6, 0, BINDLESS_TABLE_SLOT, BINDLESS_TABLE_SLOT])
+    # FSSM user data: the descriptor in table 0 (s4) and the resource heap base in s2.
+    user = [(3, 8 * BINDLESS_TABLE_SLOT, 1, BINDLESS_TABLE_SLOT, 0x004), (5, 0, 1, 0, 2)]
+    used = [(0x303, 8 * BINDLESS_TABLE_SLOT, BINDLESS_TABLE_SLOT, 1, 0x408)]
+    return stage_container(0x50066, image(7, code, user, used), [
+        (b"SFI0", struct.pack("<Q", 1 << 25)),
+        (b"PSV0", psv),
+    ])
+
+
 # The `large-dispatch` program, checked with `llvm-mc -mcpu=gfx1030 -show-encoding`.
 # Under its root of one table the group ID arrives in s5, s6 and s7. Every
 # thread of a group stores the ID and GROUP_MARK as four words at record
@@ -514,6 +550,7 @@ def header():
               f"bindless_store_x = {BINDLESS_STORE_TEXEL[0]}, bindless_store_y = {BINDLESS_STORE_TEXEL[1]}, "
               f"bindless_store_expected = {BINDLESS_STORE_EXPECTED:#x};\n"
             + declaration("bindless_table_store_shader", bindless_table_store_shader())
+            + declaration("bindless_table_heap_store_shader", bindless_table_heap_store_shader())
             + declaration("bindless_table_compare_shader", bindless_table_store_shader(compare=True))
             + declaration("bindless_table_select_shader", bindless_table_store_shader(select=True))
             + f"constexpr unsigned bindless_table_slot = {BINDLESS_TABLE_SLOT}, "
