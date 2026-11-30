@@ -65,6 +65,7 @@ fn wait_returns_once_the_pending_present_has() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn a_failed_present_is_returned_once() {
     let fake = Fake::new(0);
     fake.statuses.lock().unwrap().push(DXGI_ERROR_DEVICE_REMOVED);
@@ -95,6 +96,7 @@ fn drop_finishes_the_present_and_releases_the_chain() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn a_thread_that_ended_mid_present_does_not_hang() {
     let fake = Fake { panics: true, ..Fake::new(0) };
     let worker = PresentThread::start(fake).unwrap();

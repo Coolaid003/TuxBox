@@ -63,6 +63,7 @@ fn free_spans_split_coalesce_and_shrink_used() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn pin_blocks_eviction_and_out_of_order_multi_queue_fences_retire() {
     let arena = test_arena(100, 8);
     let direct_fence = Arc::new(AtomicU64::new(0));
@@ -111,6 +112,7 @@ fn pin_blocks_eviction_and_out_of_order_multi_queue_fences_retire() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn device_removed_sentinel_never_retires_pins() {
     let arena = test_arena(64, 4);
     let fence = Arc::new(AtomicU64::new(0));
@@ -131,6 +133,7 @@ fn device_removed_sentinel_never_retires_pins() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn execute_rollback_and_clear_state_pin_retention() {
     let arena = test_arena(64, 4);
     let mut leases = DescriptorLeases::default();
@@ -170,6 +173,7 @@ fn execute_rollback_and_clear_state_pin_retention() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn direct_pinned_index_map_slots_are_never_evicted_while_unpinned_evicts() {
     let arena = test_arena(64, 8);
     let mut leases = DescriptorLeases::default();
@@ -205,6 +209,7 @@ fn direct_pinned_index_map_slots_are_never_evicted_while_unpinned_evicts() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn sustained_turnover_exceeding_limit_and_pinned_oom() {
     let arena = test_arena(20_000, 64);
     let fence = Arc::new(AtomicU64::new(0));
@@ -406,6 +411,7 @@ fn inline_arena_uses_32_byte_guest_stride_on_64_byte_native_heap() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "takes too long under Miri")]
 fn a_large_table_evicts_in_one_pass_over_the_use_order() {
     // Fill the visible heap with single-slot tables, oldest first, then ask
     // for a table half its size. Choosing each victim by scanning every
@@ -496,6 +502,7 @@ fn a_host_that_takes_the_whole_heap_gets_one_heap() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn a_refused_heap_is_halved_until_the_host_takes_it() {
     // An Intel UHD (8086:a78b) refuses 2,097,152 CPU view descriptors and takes 1,048,576.
     let (made, asked) = chunks_under(2_097_152, true, 1_048_576);
@@ -509,6 +516,7 @@ fn a_refused_heap_is_halved_until_the_host_takes_it() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn only_a_memory_refusal_of_a_splittable_heap_is_halved() {
     let (made, asked) = chunks_under(2_097_152, false, 1_048_576);
     assert_eq!(made.unwrap_err().code(), E_OUTOFMEMORY);

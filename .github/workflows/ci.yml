@@ -89,7 +89,8 @@ jobs:
     # their Windows unit tests, interpreted, on Linux. A test that calls a Win32
     # function Miri cannot emulate is marked `cfg_attr(miri, ignore = "...")`.
     # Guest addresses are integers, so provenance is permissive; tests read the
-    # clock and environment, so isolation is off.
+    # clock and environment, so isolation is off; some keep a worker thread for the
+    # life of the process, so leaks at exit are not errors.
     name: Miri
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -103,7 +104,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Miri
         env:
-          MIRIFLAGS: -Zmiri-permissive-provenance -Zmiri-disable-isolation
+          MIRIFLAGS: -Zmiri-permissive-provenance -Zmiri-disable-isolation -Zmiri-ignore-leaks
         run: >-
           cargo miri test --locked --target x86_64-pc-windows-msvc --lib
           -p tuxbox-acphal -p tuxbox-xapu -p tuxbox-gameinput -p tuxbox-xg -p tuxbox-xcrdapi

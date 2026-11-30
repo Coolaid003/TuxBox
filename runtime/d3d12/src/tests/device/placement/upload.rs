@@ -68,6 +68,7 @@ fn texture(format: DXGI_FORMAT, width: u64, height: u32, slices: u16, mips: u16,
 /// in the runs writeback uses. R8 in the 64 KiB display layout keeps only
 /// eight bytes of a row together, which 16-byte runs copied wrongly.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn placed_mips_detile_from_every_element_address() {
     let Some(device) = hardware_device() else {
         eprintln!("skipped: no hardware adapter");
@@ -121,6 +122,7 @@ fn placed_mips_detile_from_every_element_address() {
 /// Once a batch's copy has completed, the next batch records into its upload
 /// buffer and command list instead of creating new ones.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn completed_uploads_lend_their_buffer_to_the_next_change() {
     let Some(device) = hardware_device() else {
         eprintln!("skipped: no hardware adapter");

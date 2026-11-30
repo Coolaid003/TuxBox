@@ -80,6 +80,7 @@ fn wait(device: &ID3D12Device, queue: &ID3D12CommandQueue) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn gpu_images_without_room_use_system_memory_and_keep_their_contents() {
     let Some(device) = hardware_device() else { return };
     let desc = D3D12_RESOURCE_DESC {
@@ -162,6 +163,7 @@ fn a_later_mapping_covers_only_the_mips_still_missing() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn gpu_an_image_holds_its_small_mips_and_grows_to_the_whole_chain() {
     let Some(device) = hardware_device() else { return };
     let desc = D3D12_RESOURCE_DESC {
@@ -235,6 +237,7 @@ fn gpu_an_image_holds_its_small_mips_and_grows_to_the_whole_chain() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn gpu_residency_generation_check_skips_unchanged_and_rechecks_after_advance_or_need_whole() {
     let Some(device) = hardware_device() else { return };
     let desc = D3D12_RESOURCE_DESC {

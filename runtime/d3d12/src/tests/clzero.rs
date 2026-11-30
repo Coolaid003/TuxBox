@@ -186,6 +186,7 @@ fn context(rip: *const u8, rax: u64, r10: u64) -> CONTEXT {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn clears_the_whole_loop_range_and_resumes_at_the_compare() {
     let mut code = Pages::new(0x1000);
     code.bytes_mut()[..SCARLETT_LOOP.len()].copy_from_slice(&SCARLETT_LOOP);
@@ -209,6 +210,7 @@ fn clears_the_whole_loop_range_and_resumes_at_the_compare() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn falls_back_to_one_line_and_refuses_unwritable_memory() {
     let mut code = Pages::new(0x1000);
     code.bytes_mut()[..SCARLETT_LOOP.len()].copy_from_slice(&SCARLETT_LOOP);

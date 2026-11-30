@@ -74,6 +74,7 @@ fn diff_copy_chunks_preserves_untouched_gpu_bytes() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateFileMappingW, which Miri cannot emulate")]
 fn contains_mapped_pages_and_readability_distinguish_mappings() {
     let mapped = MappedPage::new(65536);
     assert!(contains_mapped_pages(mapped.ptr as u64, 65536));
@@ -93,6 +94,7 @@ fn contains_mapped_pages_and_readability_distinguish_mappings() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateFileMappingW, which Miri cannot emulate")]
 fn shadow_pages_sync_cpu_writes_and_stop_on_pin_retirement() {
     let mut page = MappedPage::new(65536);
     for (i, byte) in page.as_slice_mut(128).iter_mut().enumerate() {
@@ -125,6 +127,7 @@ fn shadow_pages_sync_cpu_writes_and_stop_on_pin_retirement() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateFileMappingW, which Miri cannot emulate")]
 fn parallel_multi_block_shadow_sync_preserves_gpu_writes_and_skips_clean_blocks() {
     let size = 32 * BLOCK_BYTES;
     let mut page = MappedPage::new(size);
@@ -161,6 +164,7 @@ fn parallel_multi_block_shadow_sync_preserves_gpu_writes_and_skips_clean_blocks(
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateFileMappingW, which Miri cannot emulate")]
 fn shadow_sync_survives_unaccessible_guest_page() {
     let size = 2 * BLOCK_BYTES;
     let mut page = MappedPage::new(size);

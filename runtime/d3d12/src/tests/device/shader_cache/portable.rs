@@ -2,6 +2,7 @@ use super::*;
 use std::sync::Arc;
 
 #[test]
+#[cfg_attr(miri, ignore = "calls BCryptHash, which Miri cannot emulate")]
 fn sha256_matches_known_vectors() {
     assert_eq!(
         sha256(b"").as_deref(),

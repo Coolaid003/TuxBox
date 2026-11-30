@@ -45,6 +45,7 @@ fn create_fence(device: &ComObj) -> ComObj {
 /// Once the write retires, subsequent read-only pre-satisfied waits still elide
 /// with zero new fences.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn gpu_cross_submission_in_flight_write_blocks_unsafe_elision() {
     let _guard = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(device) = create_hardware_device() else {
@@ -167,6 +168,7 @@ fn gpu_cross_submission_in_flight_write_blocks_unsafe_elision() {
 /// must transition to `native_open: false` so the guest's subsequent `Close()`
 /// does not double-close the native command list or overwrite an earlier error.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn gpu_failed_mid_list_split_close_does_not_double_close_or_clobber_error() {
     let _guard = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(device) = create_hardware_device() else {
@@ -218,6 +220,7 @@ fn gpu_failed_mid_list_split_close_does_not_double_close_or_clobber_error() {
 /// default the tracked blend factor to `[1.0; 4]`, and must replay cleanly
 /// across a mid-list split on a DIRECT command list.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn gpu_null_blend_factor_defaults_to_ones_and_survives_mid_list_split() {
     let _guard = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(device) = create_hardware_device() else {
@@ -259,6 +262,7 @@ fn gpu_null_blend_factor_defaults_to_ones_and_survives_mid_list_split() {
 /// early submission errors, normal completion, and worker channel teardown
 /// without leaking or double-decrementing.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn pending_waits_and_job_drop_guards_never_leak_or_double_decrement() {
     use crate::device::placement::held::Waits;
 

@@ -1,4 +1,5 @@
 #[test]
+#[cfg_attr(miri, ignore = "calls GetModuleHandleW, which Miri cannot emulate")]
 fn deep_recursion_fits_on_the_helper_stack() {
     fn depth(n: u32) -> u32 {
         let pad = std::hint::black_box([0u8; 1024]);
@@ -9,6 +10,7 @@ fn deep_recursion_fits_on_the_helper_stack() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetModuleHandleW, which Miri cannot emulate")]
 fn returns_borrowed_results() {
     let text = String::from("pso");
     assert_eq!(super::run_logged("test", || text.len()), 3);
@@ -26,6 +28,7 @@ fn deadline_text_uses_twenty_seconds_unless_zero_or_invalid() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetModuleHandleW, which Miri cannot emulate")]
 fn a_zero_deadline_waits_for_the_compile() {
     let _guard = lock();
     let wait = super::run_for("block", std::time::Duration::ZERO, || {
@@ -37,6 +40,7 @@ fn a_zero_deadline_waits_for_the_compile() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetModuleHandleW, which Miri cannot emulate")]
 fn a_finished_compile_releases_its_slot() {
     let _guard = lock();
     let wait = super::run_for("fast", std::time::Duration::from_secs(2), || 5);
@@ -45,6 +49,7 @@ fn a_finished_compile_releases_its_slot() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetModuleHandleW, which Miri cannot emulate")]
 fn a_slow_compile_is_detached_and_still_finishes() {
     let _guard = lock();
     let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
@@ -74,6 +79,7 @@ fn a_slow_compile_is_detached_and_still_finishes() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetModuleHandleW, which Miri cannot emulate")]
 fn compiles_past_the_cap_are_queued_and_still_run() {
     let _guard = lock();
     let previous = super::MAX_LIVE.swap(2, std::sync::atomic::Ordering::SeqCst);

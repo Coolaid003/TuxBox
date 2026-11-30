@@ -66,6 +66,7 @@ unsafe extern "system" fn completed(this: &Counting) -> u64 {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn noting_readers_asks_each_other_fence_once() {
     let Some(setup) = Setup::new(&chain(), 8) else { return };
     let fences: Vec<_> = (0..5).map(|_| Counting::new(0)).collect();
@@ -103,6 +104,7 @@ impl Drop for Gates {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_texture_waits_for_its_readers_on_both_queues() {
     let Some(mut setup) = Setup::new(&chain(), 2) else { return };
     let device = setup.device.clone();

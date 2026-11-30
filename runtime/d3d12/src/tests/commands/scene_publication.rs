@@ -256,6 +256,7 @@ fn query_captured_scene(fixture: &Fixture, scene: &SceneCheck) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls D3D12CreateDevice, which Miri cannot emulate")]
 fn a_later_recording_allocation_does_not_replace_the_published_inline_scene() {
     let fixture = Fixture::new();
     let (old, _blas) = build_scene(&fixture);
@@ -269,6 +270,7 @@ fn a_later_recording_allocation_does_not_replace_the_published_inline_scene() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls D3D12CreateDevice, which Miri cannot emulate")]
 fn root_scene_checks_are_replayed_and_refuse_a_published_successor_or_removal() {
     let fixture = Fixture::new();
     let old = fixture.target(256);

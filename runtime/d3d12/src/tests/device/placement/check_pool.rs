@@ -10,6 +10,7 @@ use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_
 use windows::Win32::System::Threading::GetCurrentThreadId;
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn check_chunk_collects_all_changes_and_merges_profile() {
     let Some(device) = crate::device::placement::tests::hardware_device() else {
         println!("no hardware adapter");
@@ -103,6 +104,7 @@ impl Drop for ExportsGuard {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn check_chunk_runs_xmem_access_only_on_caller_thread() {
     let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(device) = crate::device::placement::tests::hardware_device() else {
@@ -155,6 +157,7 @@ fn check_chunk_runs_xmem_access_only_on_caller_thread() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn check_chunk_reuses_cached_runs_and_retries_active_mapping_state() {
     use super::super::tracking as d3d_tracking;
     use std::sync::atomic::AtomicU32;

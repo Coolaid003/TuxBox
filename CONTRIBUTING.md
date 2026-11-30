@@ -120,7 +120,7 @@ cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-acphal
 cargo check --locked --target x86_64-pc-windows-msvc --workspace --tests
 cargo clippy --locked --target x86_64-pc-windows-msvc --workspace --all-targets -- -D warnings
 cargo fmt --all --check
-MIRIFLAGS="-Zmiri-permissive-provenance -Zmiri-disable-isolation" cargo +nightly miri test --locked \
+MIRIFLAGS="-Zmiri-permissive-provenance -Zmiri-disable-isolation -Zmiri-ignore-leaks" cargo +nightly miri test --locked \
     --target x86_64-pc-windows-msvc --lib -p tuxbox-acphal -p tuxbox-xapu -p tuxbox-gameinput -p tuxbox-xg \
     -p tuxbox-xcrdapi -p tuxbox-xgameruntime -p tuxbox-xmem -p tuxbox-d3d12
 ```

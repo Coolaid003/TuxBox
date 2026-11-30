@@ -33,11 +33,13 @@ fn the_handler_calls_unlock_and_returns_to_the_epilogue() {
     let mut stack = [0u64; 8];
     let start = 0x1_4000_0000usize;
     let mut context = CONTEXT { Rdi: 0x1234, ..Default::default() };
-    context.Rsp = (&raw mut stack[4]) as u64;
+    // The whole array's provenance, so the handler may write the slot below.
+    let base = stack.as_mut_ptr();
+    context.Rsp = base.wrapping_add(4) as u64;
     assert!(!handle(&mut context, start, start + PADDING + 1));
     assert!(handle(&mut context, start, start + PADDING));
     assert_eq!(context.Rcx, 0x1234);
     assert_eq!(context.Rip, (start + UNLOCK) as u64);
-    assert_eq!(context.Rsp, (&raw mut stack[3]) as u64);
+    assert_eq!(context.Rsp, base.wrapping_add(3) as u64);
     assert_eq!(stack[3], (start + EPILOGUE) as u64);
 }

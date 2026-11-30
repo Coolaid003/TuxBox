@@ -58,6 +58,7 @@ fn publish(pages: &Pages, bytes: &[u8], range: std::ops::Range<usize>) -> window
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetModuleHandleW, which Miri cannot emulate")]
 fn plain_data_pages_take_a_store() {
     assert!(crate::survey::install_handler());
     let pages = Pages::new(3, VIRTUAL_ALLOCATION_TYPE(0));
@@ -70,6 +71,7 @@ fn plain_data_pages_take_a_store() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn a_write_watch_region_keeps_the_native_write() {
     let pages = Pages::new(2, MEM_WRITE_WATCH);
     assert!(!query_region(pages.0.addr()).unwrap().2);
@@ -86,6 +88,7 @@ fn a_write_watch_region_keeps_the_native_write() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn closed_and_read_only_pages_are_not_stored_into() {
     let pages = Pages::new(3, VIRTUAL_ALLOCATION_TYPE(0));
     let bytes = vec![0x33u8; 3 * PAGE];
@@ -109,6 +112,7 @@ fn publish_whole(pages: &Pages, bytes: &[u8], previous: Option<Digest>) -> windo
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn a_publication_of_the_bytes_title_memory_holds_writes_nothing() {
     let pages = Pages::new(2, VIRTUAL_ALLOCATION_TYPE(0));
     let bytes: Vec<u8> = (0..2 * PAGE).map(|i| (i % 249) as u8).collect();
@@ -121,6 +125,7 @@ fn a_publication_of_the_bytes_title_memory_holds_writes_nothing() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetModuleHandleW, which Miri cannot emulate")]
 fn a_publication_still_writes_over_bytes_the_title_changed() {
     assert!(crate::survey::install_handler());
     let pages = Pages::new(1, VIRTUAL_ALLOCATION_TYPE(0));
@@ -139,6 +144,7 @@ fn a_publication_still_writes_over_bytes_the_title_changed() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn a_mip_with_holes_is_written_and_its_padding_kept() {
     let pages = Pages::new(1, VIRTUAL_ALLOCATION_TYPE(0));
     // SAFETY: the page is committed and writable.
@@ -177,6 +183,7 @@ fn hardware_device() -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Devic
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_finished_readback_lends_its_buffer_and_list_to_the_next() {
     use super::{Readback, Spares};
     use crate::device::placement::{Images, Texture};

@@ -69,6 +69,7 @@ fn shrinking_averages_the_area_each_pixel_covers() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "takes too long under Miri")]
 fn shrinking_keeps_a_flat_image_flat() {
     // The 1920x1080 art on a 1920x1080 monitor's work area.
     let pixels: Vec<u8> = [48, 192, 144, 255].repeat(1920 * 1080);

@@ -15,6 +15,7 @@ fn only_commands_started_and_not_finished_are_named_oldest_first() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls D3D12CreateDevice, which Miri cannot emulate")]
 fn gpu_markers_land_in_the_ring() {
     use super::{create, write};
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;

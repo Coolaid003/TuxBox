@@ -61,7 +61,8 @@ pub(super) struct Recipe {
     size: usize,
     _root: Option<IUnknown>,
     _shared: Vec<Arc<[u8]>>,
-    _layout: Box<[D3D12_INPUT_ELEMENT_DESC]>,
+    // A Vec, not a Box: the copied stream points into it, and moving a Box would assert it is unaliased.
+    _layout: Vec<D3D12_INPUT_ELEMENT_DESC>,
 }
 
 impl Recipe {
@@ -88,7 +89,7 @@ impl Recipe {
         unsafe { ptr::copy_nonoverlapping(input, output, size) };
         let mut root = None;
         let mut shared = Vec::new();
-        let mut layout: Box<[D3D12_INPUT_ELEMENT_DESC]> = Box::default();
+        let mut layout: Vec<D3D12_INPUT_ELEMENT_DESC> = Vec::new();
         let mut at = 0;
         while at < size {
             // SAFETY: `at < size`, so the record starts inside `copy`.
@@ -157,7 +158,7 @@ impl Recipe {
                         if guest.pInputElementDescs.is_null() || count > 64 {
                             return None;
                         }
-                        let mut elements: Box<[D3D12_INPUT_ELEMENT_DESC]> =
+                        let mut elements: Vec<D3D12_INPUT_ELEMENT_DESC> =
                             // SAFETY: the elements are non-null, at most 64 (checked above) and readable (`#
                             // Safety`).
                             unsafe { core::slice::from_raw_parts(guest.pInputElementDescs, count) }.into();

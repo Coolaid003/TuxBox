@@ -39,6 +39,7 @@ fn prefix(record: &[u32; RECORD_20004_DWORDS]) -> [u32; RECORD_20004_COMPARED] {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls D3D12CreateDevice, which Miri cannot emulate")]
 fn the_full_sdk_2_4_record_is_accepted() {
     assert_eq!(SDK_2_0_BYTES, 72);
     assert_eq!(SDK_2_4_BYTES, 80);
@@ -55,6 +56,7 @@ fn the_full_sdk_2_4_record_is_accepted() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls D3D12CreateDevice, which Miri cannot emulate")]
 fn the_amplification_shader_sizes_do_not_change_acceptance() {
     // TuxBox allocates no amplification-shader rings, so a title that sizes them
     // keeps the record the factory already serves.
@@ -71,6 +73,7 @@ fn the_amplification_shader_sizes_do_not_change_acceptance() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn a_72_byte_record_is_not_read_past() {
     // A caller compiled against SDK 2.0 passes 72 bytes. Place that record flush
     // against a page with no access: any read of offsets 72..80 faults here.

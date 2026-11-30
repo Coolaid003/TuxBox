@@ -131,6 +131,7 @@ impl Drop for Watched {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn unwritten_watched_textures_are_not_digested() {
     let Some(mut watched) = Watched::new(&chain(), 6) else { return };
     watched.settle();
@@ -152,6 +153,7 @@ fn unwritten_watched_textures_are_not_digested() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_title_write_to_any_mip_is_uploaded_at_the_next_refresh() {
     let Some(mut watched) = Watched::new(&chain(), 3) else { return };
     watched.settle();
@@ -178,6 +180,7 @@ fn a_title_write_to_any_mip_is_uploaded_at_the_next_refresh() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn the_watch_is_rearmed_before_the_texture_is_read() {
     let Some(mut watched) = Watched::new(&chain(), 1) else { return };
     watched.settle();
@@ -217,6 +220,7 @@ fn the_watch_is_rearmed_before_the_texture_is_read() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn textures_xmem_cannot_track_are_checked_every_time() {
     let Some(mut watched) = Watched::new(&chain(), 4) else { return };
     watched.settle();
@@ -239,6 +243,7 @@ fn textures_xmem_cannot_track_are_checked_every_time() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn unchanged_untracked_textures_skip_redundant_rearms() {
     let Some(mut watched) = Watched::new(&chain(), 3) else { return };
     watched.settle();
@@ -267,6 +272,7 @@ fn unchanged_untracked_textures_skip_redundant_rearms() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_texture_that_could_not_be_read_is_checked_until_it_can_be() {
     let Some(mut watched) = Watched::new(&chain(), 2) else { return };
     watched.settle();
@@ -286,6 +292,7 @@ fn a_texture_that_could_not_be_read_is_checked_until_it_can_be() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_texture_with_an_unmapped_mip_rests_until_its_pages_arrive() {
     let Some(mut watched) = Watched::new(&chain(), 2) else { return };
     let texture = watched.0.textures[0].clone();
@@ -312,6 +319,7 @@ fn a_texture_with_an_unmapped_mip_rests_until_its_pages_arrive() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_held_texture_rests_until_the_cpu_or_the_gpu_writes_it() {
     let Some(mut watched) = Watched::new(&chain(), 4) else { return };
     watched.settle();
@@ -394,6 +402,7 @@ fn a_held_texture_rests_until_the_cpu_or_the_gpu_writes_it() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_submission_orders_textures_while_one_is_being_published() {
     let Some(setup) = Setup::new(&chain(), 3) else { return };
     let device = setup.device.clone();
@@ -417,6 +426,7 @@ fn a_submission_orders_textures_while_one_is_being_published() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_refresh_that_waited_behind_a_scan_does_not_scan_again() {
     let Some(mut watched) = Watched::new(&chain(), 1) else { return };
     watched.settle();
@@ -433,6 +443,7 @@ fn a_refresh_that_waited_behind_a_scan_does_not_scan_again() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn every_cache_flush_scans_unless_lazy_flushes_are_asked_for() {
     let Some(mut watched) = Watched::new(&chain(), 2) else { return };
     watched.settle();
@@ -498,6 +509,7 @@ fn every_cache_flush_scans_unless_lazy_flushes_are_asked_for() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_note_by_a_known_writer_checks_every_texture_over_the_memory() {
     let Some(mut watched) = Watched::new(&chain(), 3) else { return };
     // A second layout over the first texture's memory.

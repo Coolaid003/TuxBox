@@ -35,6 +35,7 @@ fn ranges_join_when_they_overlap_or_touch() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "takes too long under Miri")]
 fn a_heap_named_by_every_list_is_walked_once() {
     const COUNT: usize = 33_000;
     let map = DescriptorMap::<PlacedView<u32>>::default();

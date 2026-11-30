@@ -90,7 +90,7 @@ pub(crate) fn refusal(stage: &str, reason: &str) {
 /// Note one guest shader. The bytes must stay readable until `finish`.
 pub(crate) fn stage(name: &'static str, code: *const u8, bytes: usize) {
     if !code.is_null() && bytes != 0 && bytes <= 64 << 20 {
-        STAGES.with_borrow_mut(|stages| stages.push((name, code.addr(), bytes)));
+        STAGES.with_borrow_mut(|stages| stages.push((name, code.expose_provenance(), bytes)));
     }
 }
 
@@ -103,7 +103,7 @@ pub(crate) unsafe fn describe(digest: impl Fn(&[u8]) -> Option<String>) -> Strin
     let mut parts: Vec<String> = STAGES.with_borrow(|stages| {
         stages.iter().map(|&(name, code, bytes)| {
             // SAFETY: the caller keeps the guest shader readable until here.
-            let code = unsafe { std::slice::from_raw_parts(code as *const u8, bytes) };
+            let code = unsafe { std::slice::from_raw_parts(core::ptr::with_exposed_provenance::<u8>(code), bytes) };
             let digest = digest(code).unwrap_or_else(|| "unknown".into());
             format!("{name} {}", digest.get(..8).unwrap_or(&digest))
         }).collect()
@@ -163,7 +163,7 @@ pub(crate) unsafe fn finish(
         .into_iter()
         .map(|(name, code, bytes)| {
             // SAFETY: the caller keeps the guest shader readable until here.
-            let code = unsafe { std::slice::from_raw_parts(code as *const u8, bytes) };
+            let code = unsafe { std::slice::from_raw_parts(core::ptr::with_exposed_provenance::<u8>(code), bytes) };
             (name, digest(code))
         })
         .collect();

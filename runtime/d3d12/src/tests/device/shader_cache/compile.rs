@@ -1,6 +1,7 @@
 use super::*;
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDirectoryW, which Miri cannot emulate")]
 fn a_directory_is_listed_once_and_extended() {
     let dir = std::env::temp_dir().join(format!("tuxbox-names-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -25,6 +26,7 @@ fn a_pause_stays_a_fraction_of_the_time_already_waited() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDirectoryW, which Miri cannot emulate")]
 fn a_reply_is_looked_for_once_the_host_removes_the_request() {
     let dir = std::env::temp_dir().join(format!("tuxbox-reply-due-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -98,6 +100,7 @@ fn runtime_cache_evicts_fifo_and_isolates_stages() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDirectoryW, which Miri cannot emulate")]
 fn publish_translation_writes_atomically_and_cleans_pending_on_error() {
     let dir = std::env::temp_dir().join(format!("tuxbox-publish-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();

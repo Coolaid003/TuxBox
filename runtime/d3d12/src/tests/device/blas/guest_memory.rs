@@ -145,6 +145,7 @@ impl Drop for Title {
 
 /// What is left of a structure is what a later copy of it reads.
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn a_refused_build_leaves_no_structure_to_copy() {
     let title = Title::new();
     let (refused, neighbour) = (title.address(), title.address() + 0x400);

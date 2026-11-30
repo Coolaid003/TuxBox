@@ -69,6 +69,7 @@ fn decodes_only_the_two_wait_instructions() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn rewritten_waits_run_as_nops_on_this_cpu() {
     let code = Code::new(&[0x0F, 0x1F, 0xFA, 0x0F, 0x1F, 0xFB, 0xC3], PAGE_EXECUTE_READ);
     // SAFETY: the page holds `nop edx; nop ebx; ret`.
@@ -77,6 +78,7 @@ fn rewritten_waits_run_as_nops_on_this_cpu() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn patches_read_only_code_in_place_and_restores_its_protection() {
     let code = Code::new(&WAITS, PAGE_EXECUTE_READ);
     let (start, end) = code.range();
@@ -102,6 +104,7 @@ fn patches_read_only_code_in_place_and_restores_its_protection() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn leaves_other_code_alone() {
     let code = Code::new(&[0x0F, 0x01, 0xFC, 0x0F, 0x1F, 0x00], PAGE_READONLY);
     let (start, end) = code.range();

@@ -35,6 +35,7 @@ fn submission_uses_only_the_queue_published_address() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn a_retained_old_pool_does_not_resurrect_a_recycled_address() {
     let registry = Buffers::default();
     let old = pool(&registry, 0x1000);
@@ -49,6 +50,7 @@ fn a_retained_old_pool_does_not_resurrect_a_recycled_address() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn ambiguous_pools_still_refuse_even_if_the_published_va_matches() {
     let registry = Buffers::default();
     let first = pool(&registry, 0x1000);

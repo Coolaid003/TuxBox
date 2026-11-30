@@ -13,6 +13,7 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{PCSTR, s, w};
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn all_eight_comparisons_evaluate_exact_u64_predicates() {
     assert_eq!(Comparison::from_raw(0), Err(E_INVALIDARG.into()));
     assert_eq!(Comparison::from_raw(9), Err(E_INVALIDARG.into()));
@@ -148,6 +149,7 @@ fn named_ranges_survive_an_unknown_write_and_merging() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn monotonic_fence_pairs_are_strictly_increasing_and_overflow_safe() {
     let counter = AtomicU64::new(0);
     assert_eq!(next_monotonic_pair(&counter).unwrap(), (1, 2));
@@ -716,6 +718,7 @@ fn create_compute_pipeline(device: &ComObj) -> (ComObj, ComObj) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn gpu_all_comparison_ops_and_non_poisoning() {
     let _lock = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(device) = create_hardware_device() else {
@@ -806,6 +809,7 @@ fn gpu_all_comparison_ops_and_non_poisoning() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn gpu_copy_queue_mid_list_wait_ordering() {
     let _lock = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(device) = create_hardware_device() else {
@@ -874,6 +878,7 @@ fn gpu_copy_queue_mid_list_wait_ordering() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn gpu_compute_and_direct_mid_list_wait_replays_bound_state() {
     let _lock = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(device) = create_hardware_device() else {
@@ -949,6 +954,7 @@ fn gpu_compute_and_direct_mid_list_wait_replays_bound_state() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn gpu_negative_control_and_in_batch_write_prevents_unsafe_elision() {
     let _lock = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(device) = create_hardware_device() else {
@@ -1026,6 +1032,7 @@ fn gpu_negative_control_and_in_batch_write_prevents_unsafe_elision() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn gpu_persistent_fence_and_1000_presatisfied_wait_elision() {
     let _lock = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(device) = create_hardware_device() else {
@@ -1099,6 +1106,7 @@ fn gpu_persistent_fence_and_1000_presatisfied_wait_elision() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn gpu_multiple_mid_list_splits_back_to_back_and_reset_reuse() {
     let _lock = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(device) = create_hardware_device() else {

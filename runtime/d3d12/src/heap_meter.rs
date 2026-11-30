@@ -63,7 +63,9 @@ unsafe impl GlobalAlloc for Counting {
     }
 }
 
-#[global_allocator]
+// Miri runs allocations itself; through this wrapper it trips over std's Windows allocator header
+// reads, which only Miri's aliasing model rejects.
+#[cfg_attr(not(miri), global_allocator)]
 static ALLOCATOR: Counting = Counting;
 
 /// Bytes the provider holds on the heap now.

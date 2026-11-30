@@ -104,6 +104,7 @@ fn a_stream_output_record_keeps_the_names_and_strides() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls BCryptHash, which Miri cannot emulate")]
 fn a_name_ignores_the_addresses_its_stream_holds() {
     let code = b"translated";
     let mut first = vec![0u8; 64];
@@ -142,6 +143,7 @@ fn written(directory: &std::path::Path, name: &str, bytes: usize, age: u64) -> s
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateFileW, which Miri cannot emulate")]
 fn a_folder_over_its_budget_keeps_the_newest_records() {
     let temp = std::env::temp_dir().join(format!("pso-trim-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temp);
@@ -157,6 +159,7 @@ fn a_folder_over_its_budget_keeps_the_newest_records() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateFileW, which Miri cannot emulate")]
 fn a_folder_under_its_budget_keeps_every_record() {
     let temp = std::env::temp_dir().join(format!("pso-keep-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temp);
@@ -168,6 +171,7 @@ fn a_folder_under_its_budget_keeps_every_record() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateFileW, which Miri cannot emulate")]
 fn the_root_signature_cache_is_not_a_record() {
     let temp = std::env::temp_dir().join(format!("pso-roots-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temp);

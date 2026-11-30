@@ -39,6 +39,7 @@ fn send(blob: &[u64]) -> (*const c_void, u32) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "compares function addresses, which Miri makes distinct per use")]
 fn both_interfaces_put_markers_in_their_reference_slots() {
     assert_eq!(DEVICE11_LIST_SLOTS[59] as usize, crate::slot!(insert_gpu_marker) as usize);
     assert_eq!(DEVICE11_LIST_SLOTS[60] as usize, crate::slot!(insert_timing_marker) as usize);
@@ -95,18 +96,24 @@ fn list_marker_entries_keep_the_title_name_and_survive() {
     let insert: InsertGpuMarker = entry(&DEVICE11_LIST_SLOTS, 59);
     let timing: InsertTimingMarker = entry(&DEVICE11_LIST_SLOTS, 60);
 
-    let (data, size) = send(&event(EVENT_BEGIN, "Shadow pass"));
+    let blob = event(EVENT_BEGIN, "Shadow pass");
+
+    let (data, size) = send(&blob);
     unsafe { insert(list, EVENT_BEGIN, data, size) };
     assert_eq!(gpu_trace::current_marker(list.addr()).as_deref(), Some("Shadow pass"));
 
-    let (data, size) = send(&event(EVENT_BEGIN, "Light pass"));
+    let blob = event(EVENT_BEGIN, "Light pass");
+
+    let (data, size) = send(&blob);
     unsafe { insert(list, EVENT_BEGIN, data, size) };
     assert_eq!(gpu_trace::current_marker(list.addr()).as_deref(), Some("Light pass"));
 
     unsafe { timing(list, EVENT_END) };
     assert_eq!(gpu_trace::current_marker(list.addr()).as_deref(), Some("Shadow pass"));
 
-    let (data, size) = send(&event(EVENT_SET_MARKER, "Frame 12"));
+    let blob = event(EVENT_SET_MARKER, "Frame 12");
+
+    let (data, size) = send(&blob);
     unsafe { insert(list, EVENT_SET_MARKER, data, size) };
     assert_eq!(gpu_trace::current_marker(list.addr()).as_deref(), Some("Frame 12"));
 
@@ -132,18 +139,24 @@ fn queue_marker_and_capture_entries_survive() {
     let insert: InsertGpuMarker = entry(&DEVICE11_QUEUE_SLOTS, 14);
     let timing: InsertTimingMarker = entry(&DEVICE11_QUEUE_SLOTS, 15);
 
-    let (data, size) = send(&event(EVENT_SET_MARKER, "Frame 12"));
+    let blob = event(EVENT_SET_MARKER, "Frame 12");
+
+    let (data, size) = send(&blob);
     unsafe { set_marker(queue, 0, data, size) };
     assert_eq!(gpu_trace::current_marker(queue.addr()).as_deref(), Some("Frame 12"));
 
-    let (data, size) = send(&event(EVENT_BEGIN, "World pass"));
+    let blob = event(EVENT_BEGIN, "World pass");
+
+    let (data, size) = send(&blob);
     unsafe { begin_event(queue, 0, data, size) };
     assert_eq!(gpu_trace::current_marker(queue.addr()).as_deref(), Some("World pass"));
 
     unsafe { end_event(queue) };
     assert_eq!(gpu_trace::current_marker(queue.addr()).as_deref(), Some("Frame 12"));
 
-    let (data, size) = send(&event(EVENT_BEGIN, "Sub pass"));
+    let blob = event(EVENT_BEGIN, "Sub pass");
+
+    let (data, size) = send(&blob);
     unsafe { insert(queue, EVENT_BEGIN, data, size) };
     assert_eq!(gpu_trace::current_marker(queue.addr()).as_deref(), Some("Sub pass"));
     unsafe { timing(queue, EVENT_END) };

@@ -1,6 +1,7 @@
 use super::*;
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn bump_alignment_and_reuse() {
     let key = 0x5151_0000;
     let a = allocate(key, 40, 8).unwrap();

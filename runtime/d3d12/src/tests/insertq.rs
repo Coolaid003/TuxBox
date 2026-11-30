@@ -94,6 +94,7 @@ fn context(code: &[u8]) -> CONTEXT {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualQuery, which Miri cannot emulate")]
 fn writes_the_destination_and_resumes_after_the_instruction() {
     let code = PLAIN;
     let start = code.as_ptr() as usize;
@@ -115,6 +116,7 @@ fn writes_the_destination_and_resumes_after_the_instruction() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualQuery, which Miri cannot emulate")]
 fn leaves_other_code_and_other_modules_alone() {
     // The same bytes outside the title image.
     let code = PLAIN;

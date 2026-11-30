@@ -261,6 +261,7 @@ fn enable_desktop_debug_layer() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls LoadLibraryA, which Miri cannot emulate")]
 fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
     enable_desktop_debug_layer();
 

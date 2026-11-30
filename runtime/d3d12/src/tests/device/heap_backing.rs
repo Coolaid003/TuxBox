@@ -125,6 +125,7 @@ impl Drop for FakeXmem {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetModuleHandleW, which Miri cannot emulate")]
 fn without_backing_exports_the_address_is_imported() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // The test process has no xmem.dll.
@@ -143,6 +144,7 @@ fn memory_outside_xmem_is_imported_at_its_address() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn an_unusable_backing_fails_the_import() {
     let _xmem = FakeXmem::install(&[]);
     FAIL_WITH.store(ERROR_NOT_SUPPORTED.0 as u64, Ordering::Release);
@@ -271,6 +273,7 @@ fn submit(device: &ID3D12Device13, record: impl FnOnce(&ID3D12GraphicsCommandLis
 // Two GPU aliases of one private page, as XMem would hand them out: imports of
 // either address must reach the same memory, and the CPU sees GPU writes.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn aliases_import_their_private_backing() {
     let Some(device) = hardware_device() else { return };
     let mut home = Region::private(PAGE as usize);
@@ -333,6 +336,7 @@ fn aliases_import_their_private_backing() {
 
 // A guest page whose backing moved must not reuse the import of the old one.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_moved_backing_is_imported_again() {
     let Some(device) = hardware_device() else { return };
     let (old, new) = (Region::private(PAGE as usize), Region::private(PAGE as usize));
@@ -386,6 +390,7 @@ fn scattered_backing_retries_when_runs_exceed_inline_capacity() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn scattered_backing_invalid_runs_release_hold_and_fail() {
     let unaligned = vec![
         BackingRun { address: 0x7_0100_1000, bytes: PAGE },
@@ -420,6 +425,7 @@ fn scattered_backing_single_run_collapses_to_contiguous() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn scattered_alias_imports_through_reserved_buffer_and_aliases_cpu_and_gpu() {
     let Some(device) = hardware_device() else { return };
     let native: ID3D12Device = device.cast().unwrap();
@@ -550,6 +556,7 @@ fn scattered_alias_imports_through_reserved_buffer_and_aliases_cpu_and_gpu() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn placed_resource_keeps_backing_hold_alive_after_imported_heap_drops() {
     let Some(device) = hardware_device() else { return };
     let home = Region::private(PAGE as usize);
@@ -576,6 +583,7 @@ fn placed_resource_keeps_backing_hold_alive_after_imported_heap_drops() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn adjacent_placeholder_private_spans_import_check() {
     use windows::Win32::System::Memory::{
         MEM_PRESERVE_PLACEHOLDER, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE_PLACEHOLDER,
@@ -663,6 +671,7 @@ fn adjacent_placeholder_private_spans_import_check() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn retire_range_invalidates_imported_heap_and_prevents_cache_reuse() {
     let Some(device) = hardware_device() else { return };
     let home_a = Region::private(PAGE as usize);
@@ -697,6 +706,7 @@ fn retire_range_invalidates_imported_heap_and_prevents_cache_reuse() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn scattered_imports_reuse_cached_piece_heaps() {
     let Some(device) = hardware_device() else { return };
     let native = device.clone();
@@ -767,6 +777,7 @@ fn scattered_imports_reuse_cached_piece_heaps() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn try_write_xmem_bytes_skips_unmapped_xmem_pages_without_failing() {
     let guest = Region::reserved((2 * PAGE) as usize);
     let backing = Region::private(PAGE as usize);

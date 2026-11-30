@@ -113,6 +113,7 @@ fn valid_initial_texture_state_enforces_render_target_flag() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls LoadLibraryA, which Miri cannot emulate")]
 fn non_common_packed_uav_supports_implicit_promotion_copy_queue_and_buffer_uav() {
     enable_desktop_debug_layer();
     let Some((adapter, raw_dev)) = find_non_typed_rgb9e5_adapter() else {
@@ -404,6 +405,7 @@ fn non_common_packed_uav_supports_implicit_promotion_copy_queue_and_buffer_uav()
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls LoadLibraryA, which Miri cannot emulate")]
 fn native_typed_uav_adapter_warp_keeps_native_path_untouched() {
     enable_desktop_debug_layer();
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory4>() }) else {

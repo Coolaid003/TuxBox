@@ -202,6 +202,7 @@ fn decision_handles_cpu_capabilities_and_concurrent_retry() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn patches_rx_code_page_restores_protection_and_runs_clflushopt() {
     // Allocate a private page with `clwb [rcx]; ret`, lock it as RX, patch
     // in place, confirm protection restoration, and execute when supported.
@@ -239,6 +240,7 @@ fn patches_rx_code_page_restores_protection_and_runs_clflushopt() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn straddling_page_boundary_guard_and_noaccess_adversarial() {
     // Allocate two adjacent 4 KiB pages with different protections so
     // VirtualQuery stops at the first page boundary. Place `clwb [rcx]; ret`
@@ -322,6 +324,7 @@ fn straddling_page_boundary_guard_and_noaccess_adversarial() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn eight_threads_racing_same_clwb_patch_once_and_all_resume() {
     let page = unsafe { VirtualAlloc(None, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
     assert!(!page.is_null());

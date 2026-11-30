@@ -272,6 +272,7 @@ fn chain() -> D3D12_RESOURCE_DESC {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn an_unchanged_texture_is_resolved_once_and_copies_nothing() {
     let Some(mut setup) = Setup::new(&chain(), 2) else { return };
     let mips = setup.textures[0].mips.len() as u64;
@@ -299,6 +300,7 @@ fn an_unchanged_texture_is_resolved_once_and_copies_nothing() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_changed_byte_in_any_mip_is_uploaded() {
     let Some(mut setup) = Setup::new(&chain(), 1) else { return };
     setup.refresh();
@@ -318,6 +320,7 @@ fn a_changed_byte_in_any_mip_is_uploaded() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_mip_across_two_host_runs_digests_as_one() {
     // One large mip, which the fake splits between two host runs.
     let Some(mut setup) = Setup::new(&desc(2048, DXGI_FORMAT_R8G8B8A8_UNORM, 0x100, 1), 1) else { return };
@@ -336,6 +339,7 @@ fn a_mip_across_two_host_runs_digests_as_one() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetModuleHandleW, which Miri cannot emulate")]
 fn a_noaccess_page_falls_back_and_recovers() {
     assert!(super::guarded_copy::available());
     let Some(mut setup) = Setup::new(&chain(), 1) else { return };
@@ -363,6 +367,7 @@ fn a_noaccess_page_falls_back_and_recovers() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_range_xmem_refuses_is_read_the_old_way() {
     let Some(mut setup) = Setup::new(&chain(), 1) else { return };
     setup.refresh();
@@ -378,6 +383,7 @@ fn a_range_xmem_refuses_is_read_the_old_way() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn a_texture_with_an_unmapped_mip_is_still_read_in_place() {
     // A streamed texture whose largest mip the title has not mapped.
     let Some(mut setup) = Setup::new(&chain(), 2) else { return };
@@ -406,6 +412,7 @@ fn a_texture_with_an_unmapped_mip_is_still_read_in_place() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn memory_outside_xmem_is_read_at_its_address() {
     let Some(setup) = Setup::new(&chain(), 1) else { return };
     // A texture in ordinary memory, which the fake says is not XMem's.
@@ -571,6 +578,7 @@ fn unchanged_refresh_cost_xmem() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn section_watched_texture_caches_runs_and_invalidates_on_watch_or_mapping_change() {
     use super::super::tracking as d3d_tracking;
     static TEST_STATE: AtomicU64 = AtomicU64::new(0);

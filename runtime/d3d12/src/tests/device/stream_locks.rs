@@ -2,6 +2,7 @@ use super::*;
 use std::sync::Arc;
 
 #[test]
+#[cfg_attr(miri, ignore = "calls BCryptHash, which Miri cannot emulate")]
 fn heavy_stage_lock_dedups_by_largest_stage_above_threshold() {
     let small = vec![vec![1u8; HEAVY_STAGE_BYTES - 1], vec![2u8; 4096]];
     assert!(largest_heavy_stage_lock(&small).is_none());

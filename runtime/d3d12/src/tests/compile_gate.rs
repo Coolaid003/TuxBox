@@ -64,6 +64,7 @@ fn a_panicking_compile_frees_its_slot() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn small_shaders_never_take_a_slot() {
     assert!(large_compile(LARGE_BYTES - 1, |_| panic!("no wait")).is_none());
     assert!(large_compile(LARGE_BYTES, |_| {}).is_some());
@@ -88,6 +89,7 @@ fn memory_budget_leaves_room_and_never_disables_progress() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "measures thread concurrency, which Miri's scheduler does not reproduce")]
 fn memory_pressure_serializes_large_compiles() {
     let low = Gate::with_limit(Limit::Adaptive(|| Some(3 * GIB)));
     let medium = Gate::with_limit(Limit::Adaptive(|| Some(6 * GIB)));
@@ -125,6 +127,7 @@ fn adaptive_gate_rechecks_memory_after_a_slot_is_freed() {
 
 #[cfg(windows)]
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn host_memory_query_is_available() {
     let bytes = available_memory().expect("GlobalMemoryStatusEx failed");
     let slots = memory_slots(Some(bytes));
