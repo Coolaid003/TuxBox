@@ -107,7 +107,8 @@ pub(super) struct Recorded<'a> {
 
 impl WrittenRanges {
     const MAX_RANGES: usize = 256;
-    const MAX_NAMED: usize = 1024;
+    // Smaller under Miri, which interprets the test that overflows it.
+    const MAX_NAMED: usize = if cfg!(miri) { 64 } else { 1024 };
 
     fn name(&mut self, range: Range<u64>) {
         if self.named_lost || range.start >= range.end {

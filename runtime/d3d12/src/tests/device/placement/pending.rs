@@ -7,6 +7,8 @@ fn brute(ranges: &[Range<u64>], range: &Range<u64>) -> Vec<usize> {
 
 #[test]
 fn the_index_finds_exactly_the_overlapping_ranges() {
+    // Fewer under Miri, which interprets every comparison.
+    const PROBES: usize = if cfg!(miri) { 50 } else { 500 };
     // Disjoint, nested, touching and repeated ranges, in no order.
     let mut ranges = vec![100..200, 150..160, 0..1000, 200..300, 300..300, 5000..6000, 100..200, 5999..6001, 40..41];
     let mut seed = 12345u64;
@@ -20,7 +22,7 @@ fn the_index_finds_exactly_the_overlapping_ranges() {
     }
     let index = Overlaps::new(ranges.iter());
     let mut probes = vec![0..1, 99..100, 100..101, 199..200, 200..201, 6000..6001, 6001..7000, 0..20_000, 300..300];
-    for _ in 0..500 {
+    for _ in 0..PROBES {
         let start = next() % 11_000;
         probes.push(start..start + next() % 500);
     }

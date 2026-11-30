@@ -65,10 +65,12 @@ fn writes_of_other_lists_stay() {
 #[test]
 fn what_has_run_or_is_gone_is_dropped() {
     const LABEL: u64 = 0x7005_0000;
+    // Still more lists than the bound below, so keeping them all fails.
+    const FRAMES: u64 = if cfg!(miri) { 2_000 } else { 10_000 };
     let kept = Arc::<LabelWrites>::default();
     note(&kept, LABEL, 1);
     // A title records, submits and resets lists for as long as it runs.
-    for frame in 0..10_000 {
+    for frame in 0..FRAMES {
         let list = Arc::<LabelWrites>::default();
         note(&list, LABEL + 8, frame);
         if frame % 2 == 0 {
@@ -79,7 +81,7 @@ fn what_has_run_or_is_gone_is_dropped() {
         let still = STILL_TO_RUN.lock().unwrap();
         (still.writes.len(), still.running.len())
     };
-    assert!(writes < 1_000, "{writes} writes are kept after 10,000 lists came and went");
+    assert!(writes < 1_000, "{writes} writes are kept after {FRAMES} lists came and went");
     assert!(running < 100, "{running} lists are kept after their batches ran");
     assert!(coming(LABEL, Comparison::Equal, 1, WAITING), "a list still to be submitted lost its write");
     assert!(!waits(LABEL + 8, 0));
