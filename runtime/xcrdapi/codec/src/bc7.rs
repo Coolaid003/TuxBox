@@ -174,7 +174,7 @@ fn endpoint_lane(subsets: usize, row: usize, ch: usize) -> Option<usize> {
 
 /// The residual codes (left, right) of an index symbol in row `row`.
 pub fn index_pair(symbol: u16, row: usize) -> (u16, u16) {
-    let (even, odd) = deinterleave(symbol as u8);
+    let (even, odd) = deinterleave((symbol & 0xff) as u8);
     if row < 3 { (odd, even) } else { (even, odd) }
 }
 
@@ -274,7 +274,7 @@ pub fn pack(c: Control, st: &State, out: &mut [u8]) {
 fn apply(c: Control, lanes: &Symbols, i: usize, er: &State, xr: &State) -> State {
     let subsets = c.subsets();
     let mut st = State {
-        subsets: subsets as u8,
+        subsets: u8::try_from(subsets).expect("at most 3 subsets"),
         ..Default::default()
     };
     let common = subsets.min(usize::from(er.subsets));
@@ -289,7 +289,7 @@ fn apply(c: Control, lanes: &Symbols, i: usize, er: &State, xr: &State) -> State
                 let col = 2 * ch + e;
                 let res = lane.map_or(0, |l| residual(lanes.lane(l)[2 * i + e], u32::from(p)));
                 let base = er.ep[from][col] >> (8 - p);
-                st.ep[row][col] = (base.wrapping_add(res) & (0xffu16 >> (8 - p)) as u8) << (8 - p);
+                st.ep[row][col] = (base.wrapping_add(res) & ((0xffu16 >> (8 - p)) & 0xff) as u8) << (8 - p);
             }
         }
     }

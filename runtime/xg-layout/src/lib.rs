@@ -1,6 +1,10 @@
 //! Scarlett Texture2D layout and array addressing for single-sample color textures.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
 #![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+// TuxBox runs on 64-bit hosts only, so a u64 converts to usize without loss
+// (`usize::try_from(..).expect("64-bit usize")` cannot fail).
+const _: () = assert!(usize::BITS == 64);
+
 mod addresses;
 mod tiled;
 mod volume;
@@ -220,7 +224,7 @@ impl Layout {
         // per-slice mip size; the color-mask plane keeps the whole-plane mip
         // size and reports only the per-slice size on the plane.
         metadata.mips[0].size = if kind == 2 { per_slice } else { size };
-        metadata.mips[0].alignment = alignment as u32;
+        metadata.mips[0].alignment = u32::try_from(alignment).expect("64 KiB or a block's bytes");
         if kind == 2 {
             metadata.mips[0].pitch_elements = tile_width;
             metadata.mips[0].padded_rows = tile_rows;
@@ -290,7 +294,7 @@ impl Plane {
         {
             return Err(E_INVALIDARG);
         }
-        let width = desc.width as u32;
+        let width = u32::try_from(desc.width).expect("at most 16384 (checked above)");
         let levels = u32::from(desc.mips);
         if levels == 0 || levels > 1 + width.max(desc.height).ilog2() {
             return Err(E_INVALIDARG);

@@ -57,9 +57,10 @@ pub(crate) fn acquire_physical_access(
     let span = end.checked_next_multiple_of(XMEM_PAGE)? - base;
     let (acquire, release) = physical_access_exports()?;
 
-    let mut inline = [BackingRun { address: 0, bytes: 0 }; 16];
+    const INLINE_RUNS: u32 = 16;
+    let mut inline = [BackingRun { address: 0, bytes: 0 }; INLINE_RUNS as usize];
     let mut overflow = Vec::new();
-    let mut count = inline.len() as u32;
+    let mut count = INLINE_RUNS;
     let mut cookie = 0u64;
     // SAFETY: `acquire` is xmem's export with this signature; it writes at most `count` runs into `inline`,
     // which holds `count`, and the two outputs are locals.
@@ -109,7 +110,7 @@ pub(crate) unsafe fn copy_to_runs(dest: usize, runs: &[BackingRun], mut skip: us
         if done >= data.len() {
             break;
         }
-        let run_bytes = run.bytes as usize;
+        let run_bytes = usize::try_from(run.bytes).expect("64-bit usize");
         if skip >= run_bytes {
             skip -= run_bytes;
             continue;
@@ -117,7 +118,7 @@ pub(crate) unsafe fn copy_to_runs(dest: usize, runs: &[BackingRun], mut skip: us
         let avail = run_bytes - skip;
         let chunk = avail.min(data.len() - done);
         let dst = if run.address != 0 {
-            (run.address as usize + skip) as *mut u8
+            (usize::try_from(run.address).expect("64-bit usize") + skip) as *mut u8
         } else {
             (dest + done) as *mut u8
         };

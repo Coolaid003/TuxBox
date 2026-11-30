@@ -90,7 +90,7 @@ pub(crate) fn plans() -> &'static [Plan; 14] {
                             channel: -1,
                             slot: -1,
                             bit_idx: b,
-                            stream_pos: (pos as u8) + b,
+                            stream_pos: u8::try_from(pos).expect("a bit position in a 128-bit block") + b,
                         });
                     }
                     pos += 5;
@@ -113,8 +113,8 @@ pub(crate) fn plans() -> &'static [Plan; 14] {
                         items.push(PlanItem {
                             channel: ch,
                             slot: sl,
-                            bit_idx: b as u8,
-                            stream_pos: pos as u8,
+                            bit_idx: u8::try_from(b).expect("a bit index within a field"),
+                            stream_pos: u8::try_from(pos).expect("a bit position in a 128-bit block"),
                         });
                         pos += 1;
                     }
@@ -124,8 +124,8 @@ pub(crate) fn plans() -> &'static [Plan; 14] {
                         items.push(PlanItem {
                             channel: ch,
                             slot: sl,
-                            bit_idx: b as u8,
-                            stream_pos: (pos + b) as u8,
+                            bit_idx: u8::try_from(b).expect("a bit index within a field"),
+                            stream_pos: u8::try_from(pos + b).expect("a bit position in a 128-bit block"),
                         });
                     }
                     pos += n;
@@ -139,8 +139,8 @@ pub(crate) fn plans() -> &'static [Plan; 14] {
                             items.push(PlanItem {
                                 channel: ch,
                                 slot: sl,
-                                bit_idx: b as u8,
-                                stream_pos: (pos + b) as u8,
+                                bit_idx: u8::try_from(b).expect("a bit index within a field"),
+                                stream_pos: u8::try_from(pos + b).expect("a bit position in a 128-bit block"),
                             });
                         }
                         pos += n;
@@ -148,8 +148,8 @@ pub(crate) fn plans() -> &'static [Plan; 14] {
                         items.push(PlanItem {
                             channel: ch,
                             slot: sl,
-                            bit_idx: n as u8,
-                            stream_pos: pos as u8,
+                            bit_idx: u8::try_from(n).expect("a bit index within a field"),
+                            stream_pos: u8::try_from(pos).expect("a bit position in a 128-bit block"),
                         });
                         pos += 1;
                     }
@@ -273,7 +273,7 @@ pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Result<Report, Error> {
             return Err(Error::BadState);
         }
         let mdesc = &MODES[m_sym];
-        let mode1 = (m_sym + 1) as u32;
+        let mode1 = u32::try_from(m_sym + 1).expect("at most 14 modes (checked above)");
         let part = u32::from(l15[b]).min(31);
         let (de, di) = references(interleave(l0[a], l0[b]), interleave(l1[a], l1[b]));
 
@@ -348,8 +348,8 @@ pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Result<Report, Error> {
             for (xx, &d) in row_d.iter().enumerate() {
                 let p = yy * 4 + xx;
                 let ix = ((i32::from(iref[p] >> ishift)).wrapping_add(unzigzag(d)) as u32) & imask;
-                ix_block[p] = ix as u8;
-                si_block[p] = (ix << ishift) as u8;
+                ix_block[p] = (ix & 0xff) as u8;
+                si_block[p] = ((ix << ishift) & 0xff) as u8;
             }
         }
         ix_history[i & 255] = si_block;

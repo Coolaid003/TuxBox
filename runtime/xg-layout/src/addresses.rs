@@ -101,9 +101,9 @@ impl MipAddresses {
         let element = self.element as usize;
         for (y, &row) in self.rows.iter().enumerate() {
             for (q, &column) in self.columns.iter().enumerate() {
-                let x = q as u32 * self.run;
+                let x = u32::try_from(q).expect("a column index below the 32-bit width") * self.run;
                 let count = (self.width - x).min(self.run) as usize * element;
-                visit(self.offset(column, row), y as u32, x, count)?;
+                visit(self.offset(column, row), u32::try_from(y).expect("a row below the 32-bit height"), x, count)?;
             }
         }
         Ok(())
@@ -134,7 +134,7 @@ impl MipAddresses {
             let mut q = 0;
             if N != 0 {
                 for (out, &column) in output.as_chunks_mut::<N>().0.iter_mut().zip(&self.columns[..whole]) {
-                    let at = self.offset(column, row).wrapping_sub(origin) as usize;
+                    let at = usize::try_from(self.offset(column, row).wrapping_sub(origin)).expect("64-bit usize");
                     let Some(input) = tiled.get(at..at.wrapping_add(N)) else {
                         return false;
                     };
@@ -145,7 +145,7 @@ impl MipAddresses {
             for &column in &self.columns[q..] {
                 let start = q * run_bytes;
                 let count = (row_bytes - start).min(run_bytes);
-                let at = self.offset(column, row).wrapping_sub(origin) as usize;
+                let at = usize::try_from(self.offset(column, row).wrapping_sub(origin)).expect("64-bit usize");
                 let Some(input) = tiled.get(at..at.wrapping_add(count)) else {
                     return false;
                 };

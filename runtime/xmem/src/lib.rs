@@ -14,6 +14,10 @@
 //! only title memory. SAFETY comments call all this "the memory contract".
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
 #![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
+// TuxBox runs on 64-bit hosts only, so a u64 converts to usize without loss
+// (`usize::try_from(..).expect("64-bit usize")` cannot fail).
+const _: () = assert!(usize::BITS == 64);
+
 mod diagnostics;
 mod heap;
 mod history;

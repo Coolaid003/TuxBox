@@ -81,7 +81,7 @@ impl Section {
                 ptr::null(),
                 PAGE_READWRITE | flags,
                 (self.bytes >> 32) as u32,
-                self.bytes as u32,
+                (self.bytes & 0xffff_ffff) as u32,
                 ptr::null(),
             )
         };
@@ -99,7 +99,7 @@ impl Section {
         // Commit the SEC_RESERVE mapping BEFORE publishing `self.handle` so no
         // concurrent thread can observe an uncommitted handle while commit_whole runs,
         // and pair the committed flag with the winning handle in OnceLock.
-        let committed = whole || commit_whole(h, self.bytes as usize);
+        let committed = whole || commit_whole(h, usize::try_from(self.bytes).expect("64-bit usize"));
         // SAFETY: `h` is the non-null section handle created above and owned by nothing else. If another
         // thread set the cell first, `set` hands this one back and dropping it closes it.
         let _ = self.handle.set((unsafe { OwnedHandle::from_raw_handle(h) }, committed));
@@ -151,11 +151,11 @@ impl Section {
     pub(super) unsafe fn write_at(&self, offset: u64, src: *const u8, len: usize) -> Result<(), u32> {
         let (handle, committed) = self.handle()?;
         let base = offset & !(PAGE as u64 - 1);
-        let within = (offset - base) as usize;
+        let within = usize::try_from(offset - base).expect("within one page");
         let span = within + len;
         // SAFETY: a new view of the open section, at an address the OS picks.
         let view = unsafe {
-            MapViewOfFile(handle, FILE_MAP_WRITE, (base >> 32) as u32, base as u32, span)
+            MapViewOfFile(handle, FILE_MAP_WRITE, (base >> 32) as u32, (base & 0xffff_ffff) as u32, span)
         };
         if view.Value.is_null() {
             return Err(crate::last_error());
@@ -195,7 +195,7 @@ impl Section {
                 handle,
                 FILE_MAP_READ,
                 (offset >> 32) as u32,
-                offset as u32,
+                (offset & 0xffff_ffff) as u32,
                 PAGE,
             )
         };

@@ -163,7 +163,7 @@ unsafe fn transfer(
                 // SAFETY: the caller's buffers cover the layout and the pitched subresource (the contract),
                 // and the checks above keep this span inside both.
                 unsafe {
-                    let tiled = texture.add((base + offset) as usize);
+                    let tiled = texture.add(usize::try_from(base + offset).expect("64-bit usize"));
                     let cpu = linear.add(row_start + x as usize * bpe);
                     if upload {
                         ptr::copy_nonoverlapping(cpu, tiled, count);

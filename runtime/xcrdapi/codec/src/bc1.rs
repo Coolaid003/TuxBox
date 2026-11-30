@@ -81,7 +81,7 @@ pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Report {
     let mut lines = [0u32; 256];
     let mut report = Report::default();
     for (i, block) in out.as_chunks_mut::<BLOCK_BYTES>().0.iter_mut().enumerate() {
-        let (d, x) = references(lanes.lane(0)[i] as u8, lanes.lane(1)[i] as u8);
+        let (d, x) = references((lanes.lane(0)[i] & 0xff) as u8, (lanes.lane(1)[i] & 0xff) as u8);
         let prediction = if d == 0 {
             [0; 6]
         } else if d <= i {
@@ -93,7 +93,7 @@ pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Report {
         let mut e = [0u8; 6];
         for k in 0..6 {
             let mask = (1i32 << FIELD_BITS[k]) - 1;
-            e[k] = ((i32::from(prediction[k]) + unzigzag(lanes.lane(2 + k)[i])) & mask) as u8;
+            e[k] = ((i32::from(prediction[k]) + unzigzag(lanes.lane(2 + k)[i])) & mask & 0xff) as u8;
         }
         fields[i & 255] = e;
         let mut residual = 0u32;

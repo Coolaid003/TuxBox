@@ -97,7 +97,7 @@ static RETURNED_TO_SYSTEM: AtomicU64 = AtomicU64::new(0);
 fn available_memory() -> Result<u64, u32> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut info = MEMORYSTATUSEX {
-        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        dwLength: u32::try_from(size_of::<MEMORYSTATUSEX>()).expect("a small record"),
         ..Default::default()
     };
     // SAFETY: `info` is a local `MEMORYSTATUSEX` with its length field set, as the call requires.

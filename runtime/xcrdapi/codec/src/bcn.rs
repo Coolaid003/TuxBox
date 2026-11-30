@@ -94,7 +94,7 @@ fn record(format: Format, l: &Layout, lanes: &Symbols, i: usize) -> (usize, usiz
         st.ix[base + 2 * k + 1] = p[1];
     };
     if format == Format::Bc4 {
-        let (e, x) = references(lanes.lane(0)[i] as u8, lanes.lane(1)[i] as u8);
+        let (e, x) = references((lanes.lane(0)[i] & 0xff) as u8, (lanes.lane(1)[i] & 0xff) as u8);
         st.ep[0] = residual(lanes.lane(2)[i], 8);
         st.ep[1] = residual(lanes.lane(3)[i], 8);
         for k in 0..8 {
@@ -196,7 +196,7 @@ pub fn assemble(format: Format, lanes: &Symbols, out: &mut [u8]) -> Report {
         let e = get(er, &mut report);
         let x = get(xr, &mut report);
         for (k, &bits) in l.ep_bits.iter().enumerate() {
-            st.ep[k] = st.ep[k].wrapping_add(e.ep[k]) & ((1u16 << bits) - 1) as u8;
+            st.ep[k] = st.ep[k].wrapping_add(e.ep[k]) & (((1u16 << bits) - 1) & 0xff) as u8;
         }
         for p in 0..l.alpha + l.colour {
             let mask = if p < l.alpha { 7 } else { 3 };

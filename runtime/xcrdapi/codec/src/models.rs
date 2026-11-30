@@ -190,7 +190,7 @@ pub fn silicon_rans() -> Models {
     for (width, row) in FREQ.iter().enumerate() {
         for (index, freq) in row.iter().enumerate() {
             let model = Model::new(&freq[..width + 2]).expect("silicon-rans model");
-            models.insert(index as u8, model);
+            models.insert(u8::try_from(index).expect("fewer than 256 models"), model);
         }
     }
     models

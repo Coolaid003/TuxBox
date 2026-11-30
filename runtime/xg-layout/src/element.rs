@@ -25,7 +25,7 @@ impl Plane {
                 return (x < u64::from(mip.width_elements)
                     && y < mip.height_elements
                     && slice < mip.depth)
-                    .then_some((index as u32, x, y, slice));
+                    .then_some((u32::try_from(index).expect("at most 15 mips"), x, y, slice));
             }
             position -= bytes;
         }
@@ -64,7 +64,7 @@ impl Plane {
         if self.color_samples() > 1 {
             return self.color_sample_offset(slice, x, y, 0);
         }
-        let x = x as u32;
+        let x = u32::try_from(x).ok()?;
         if mip.swizzle == 0 {
             return Some(origin + u64::from(y * mip.pitch_bytes + x * self.element_bytes));
         }

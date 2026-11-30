@@ -99,9 +99,10 @@ unsafe fn start() {
     WRITER.store(write.Value, Ordering::Release);
     TIMER.store(timer, Ordering::Release);
     // Negative relative FILETIME in 100 ns units.
+    let relative = (-5_000_000i64).cast_unsigned();
     let due = FILETIME {
-        dwLowDateTime: (-5_000_000i64) as u32,
-        dwHighDateTime: u32::MAX,
+        dwLowDateTime: (relative & 0xffff_ffff) as u32,
+        dwHighDateTime: (relative >> 32) as u32,
     };
     // SAFETY: `timer` was created above, and the call copies the local `due`.
     unsafe { SetThreadpoolTimer(timer, &due, 500, 0) };

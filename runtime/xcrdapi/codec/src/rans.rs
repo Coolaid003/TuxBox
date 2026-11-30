@@ -75,7 +75,7 @@ impl Model {
             return Err(Error::BadAlphabet);
         }
         let mut model = Model {
-            bits: (freq.len() - 1) as u8,
+            bits: u8::try_from(freq.len() - 1).expect("below SEGMENTS (checked above)"),
             base: [0; SEGMENTS],
             freq: [0; SEGMENTS],
         };
@@ -121,7 +121,7 @@ impl Model {
         while s > 0 && slot < self.base[s] {
             s -= 1;
         }
-        (segment_start(s) + (slot - self.base[s]) / self.freq[s]) as u16
+        u16::try_from(segment_start(s) + (slot - self.base[s]) / self.freq[s]).expect("a symbol of at most 9 bits")
     }
 }
 

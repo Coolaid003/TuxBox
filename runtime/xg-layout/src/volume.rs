@@ -40,22 +40,23 @@ impl Plane {
         let mut plane = Self::place(&linear)?;
         let (tw, th, td, _, _, _) = volume_tile(plane.element_bytes).ok_or(E_NOTIMPL)?;
         let levels = usize::from(desc.mips);
+        let width = u32::try_from(desc.width).expect("at most 16384 (checked by `place`)");
         // The packed region starts when a mip fits across a tile and in its
         // lower half vertically. Depth groups repeat this entire mip chain.
         let tail = (levels.saturating_sub(5)..levels).find(|&level| {
             let scale = 1u32 << level;
             levels > 1
-                && (desc.width as u32).div_ceil(block * scale) <= tw
+                && width.div_ceil(block * scale) <= tw
                 && desc.height.div_ceil(block * scale) <= th / 2
         });
         if let Some(first) = tail {
-            plane.unpacked_mips = first as u32;
-            plane.tail_mips = (levels - first) as u32;
+            plane.unpacked_mips = u32::try_from(first).expect("at most 15 mips");
+            plane.tail_mips = u32::try_from(levels - first).expect("at most 15 mips");
         }
         let mut chain_bytes = 0u64;
         for (level, mip) in plane.mips[..levels].iter_mut().enumerate() {
             let scale = 1u32 << level;
-            let w = (desc.width as u32).div_ceil(block * scale);
+            let w = width.div_ceil(block * scale);
             let h = desc.height.div_ceil(block * scale);
             let d = u32::from(desc.slices).div_ceil(scale);
             let in_tail = tail.is_some_and(|first| level >= first);

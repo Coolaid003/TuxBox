@@ -74,10 +74,10 @@ pub(super) fn title_partition_id() -> Option<u16> {
 #[unsafe(export_name = "XMemGetPartitionHandleAndId")]
 unsafe extern "system" fn partition_info(kind: u32, handle: *mut HANDLE, id: *mut u32) -> u8 {
     if kind > 2 {
-        return failure(ERROR_INVALID_PARAMETER) as u8;
+        return u8::from(failure(ERROR_INVALID_PARAMETER) != 0);
     }
     if kind == 2 {
-        return failure(ERROR_OBJECT_NOT_FOUND) as u8;
+        return u8::from(failure(ERROR_OBJECT_NOT_FOUND) != 0);
     }
     let partition_id = if kind == 0 {
         0
@@ -96,19 +96,19 @@ unsafe extern "system" fn partition_info(kind: u32, handle: *mut HANDLE, id: *mu
         // SAFETY: `ntdll` is loaded and the name a NUL-terminated literal.
         let Some(open) = (unsafe { GetProcAddress(ntdll, c"NtOpenPartition".as_ptr().cast()) })
         else {
-            return failure(ERROR_OBJECT_NOT_FOUND) as u8;
+            return u8::from(failure(ERROR_OBJECT_NOT_FOUND) != 0);
         };
         let mut name: Vec<u16> = format!("\\KernelObjects\\MemoryPartition{partition_id}")
             .encode_utf16()
             .collect();
-        let len = (name.len() * 2) as u16;
+        let len = u16::try_from(name.len() * 2).expect("a short object path");
         let path = UNICODE_STRING {
             Length: len,
             MaximumLength: len,
             Buffer: name.as_mut_ptr(),
         };
         let attributes = OBJECT_ATTRIBUTES {
-            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+            Length: u32::try_from(size_of::<OBJECT_ATTRIBUTES>()).expect("a small record"),
             ObjectName: &path,
             Attributes: OBJ_CASE_INSENSITIVE | OBJ_INHERIT,
             ..Default::default()
@@ -122,7 +122,7 @@ unsafe extern "system" fn partition_info(kind: u32, handle: *mut HANDLE, id: *mu
         let status = unsafe { open(&mut result, 1, &attributes) };
         if status < 0 {
             // SAFETY: it only maps a status code to an error code.
-            return failure(unsafe { RtlNtStatusToDosError(status) }) as u8;
+            return u8::from(failure(unsafe { RtlNtStatusToDosError(status) }) != 0);
         }
         // SAFETY: `handle` is non-null (checked above) and writable (`# Safety`); the write is unaligned.
         unsafe { handle.write_unaligned(result) };

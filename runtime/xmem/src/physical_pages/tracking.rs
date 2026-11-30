@@ -117,7 +117,7 @@ fn plain_token(at: usize) -> u64 {
 }
 
 fn plain_page(token: u64) -> Option<usize> {
-    (token > u64::MAX / 2).then(|| (!token) as usize * PAGE)
+    (token > u64::MAX / 2).then(|| usize::try_from(!token).expect("64-bit usize") * PAGE)
 }
 
 const WRITE_WATCH_FLAG_RESET: u32 = 1;
@@ -640,7 +640,7 @@ impl Pool {
                 self.tracking
                     .scan_trace
                     .rebuild_ns
-                    .fetch_add(begin.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    .fetch_add(u64::try_from(begin.elapsed().as_nanos()).unwrap_or(u64::MAX), Ordering::Relaxed);
             }
         }
         let tracking = &mut self.tracking;
@@ -714,7 +714,7 @@ impl Pool {
             tracking
                 .scan_trace
                 .gww_ns
-                .fetch_add(begin.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                .fetch_add(u64::try_from(begin.elapsed().as_nanos()).unwrap_or(u64::MAX), Ordering::Relaxed);
             tracking
                 .scan_trace
                 .dirty_pages
@@ -866,10 +866,10 @@ pub extern "system" fn scan_physical_writes() -> u32 {
         pool.tracking
             .scan_trace
             .lock_ns
-            .fetch_add(begin.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            .fetch_add(u64::try_from(begin.elapsed().as_nanos()).unwrap_or(u64::MAX), Ordering::Relaxed);
     }
     pool.scan_writes();
-    pool.tracking.runs.len() as u32
+    u32::try_from(pool.tracking.runs.len()).unwrap_or(u32::MAX)
 }
 
 /// Marks every watch over `address..address + bytes` written. For a writer

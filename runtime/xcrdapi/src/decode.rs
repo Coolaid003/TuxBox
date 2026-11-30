@@ -90,7 +90,7 @@ pub(crate) fn zlib_continuation(
         if !delta.is_multiple_of(entry.chunk_step) || delta >= entry.inflated.len() as u64 {
             continue;
         }
-        let skip = delta as usize;
+        let skip = usize::try_from(delta).expect("below `inflated.len()` (checked above)");
         let avail = (entry.inflated.len() - skip).min(capacity);
         let mut out = vec![0u8; capacity];
         out[..avail].copy_from_slice(&entry.inflated[skip..skip + avail]);
@@ -117,7 +117,7 @@ fn zlib_cache_covering(
         if delta >= entry.inflated.len() as u64 {
             continue;
         }
-        let skip = delta as usize;
+        let skip = usize::try_from(delta).expect("below `inflated.len()` (checked above)");
         let full_cover = entry.inflated.len() - skip >= capacity;
         if full_cover && entry.source_size == source_size {
             let mut out = vec![0u8; capacity];
@@ -166,11 +166,11 @@ fn inflate_partial_file_chunk(
     source_size: usize,
     capacity: usize,
 ) -> Option<Vec<u8>> {
-    const STEP: u64 = 0x100;
+    const STEP: usize = 0x100;
     const MAX_BACK: u64 = 4 * 1024 * 1024;
     const EXTRA_READ: usize = 4 * 1024 * 1024;
 
-    let aligned_end = file.offset & !(STEP - 1);
+    let aligned_end = file.offset & !(STEP as u64 - 1);
     let back_limit = aligned_end.min(MAX_BACK);
     let scan_start = aligned_end - back_limit;
     let max_read = (back_limit as usize)
@@ -183,7 +183,7 @@ fn inflate_partial_file_chunk(
         return zlib_cache_covering(file.file_id, file.offset, source_size, capacity);
     }
     let data = &buf[..got];
-    let rel_offset = (file.offset - scan_start) as usize;
+    let rel_offset = usize::try_from(file.offset - scan_start).expect("64-bit usize");
 
     let try_cand = |cand: usize| -> Option<(Vec<u8>, usize)> {
         if cand + 2 > data.len() {
@@ -225,7 +225,7 @@ fn inflate_partial_file_chunk(
 
     // First try the exact offset (handles truncated `source_size` or over-capacity
     // multi-mip chunks whose zlib header starts right at `file.offset`).
-    let aligned_rel = (aligned_end - scan_start) as usize;
+    let aligned_rel = usize::try_from(aligned_end - scan_start).expect("64-bit usize");
     if let Some((inflated, skip)) = try_cand(rel_offset) {
         return Some(slice_and_cache(rel_offset, inflated, skip));
     }
@@ -239,10 +239,10 @@ fn inflate_partial_file_chunk(
     // preferring a stream that covers the full `[skip..skip + capacity]` range
     // over a shorter unrelated stream.
     let mut cand = if aligned_rel == rel_offset {
-        if aligned_rel < STEP as usize {
+        if aligned_rel < STEP {
             return None;
         }
-        aligned_rel - STEP as usize
+        aligned_rel - STEP
     } else {
         aligned_rel
     };
@@ -256,10 +256,10 @@ fn inflate_partial_file_chunk(
                 partial_fallback = Some((cand, inflated, skip));
             }
         }
-        if cand < STEP as usize {
+        if cand < STEP {
             break;
         }
-        cand -= STEP as usize;
+        cand -= STEP;
     }
     partial_fallback.map(|(cand, inflated, skip)| slice_and_cache(cand, inflated, skip))
 }

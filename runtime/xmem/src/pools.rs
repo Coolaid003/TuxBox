@@ -149,7 +149,7 @@ extern "system" fn set_hysteresis(kind: u32, large: i32, bytes: usize) -> i32 {
     let Some(mut pool) = pool(kind, large) else {
         return 0;
     };
-    pool.target = (bytes.wrapping_add(BLOCK - 1) >> 22) as u32;
+    pool.target = u32::try_from(bytes.wrapping_add(BLOCK - 1) >> 22).unwrap_or(u32::MAX);
     pool.trim();
     crate::set_last_error(0);
     1

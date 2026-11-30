@@ -207,7 +207,7 @@ pub fn decode(
         let mut states = 0u32;
         for (i, lane) in lanes.iter_mut().enumerate() {
             if !lane.stalled {
-                phase1(lane, models, per_lane as u32)?;
+                phase1(lane, models, u32::try_from(per_lane).map_err(|_| Error::BadAlphabet)?)?;
             }
             let bit = 1u32 << i;
             if !(lane.done && !lane.symbol_full && slots & bit == 0) {

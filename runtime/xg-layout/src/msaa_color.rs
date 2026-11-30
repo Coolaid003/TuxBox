@@ -87,7 +87,7 @@ impl Plane {
             ),
             _ => return None,
         };
-        let x = x as u32;
+        let x = u32::try_from(x).ok()?;
         let tile = u64::from(y / h) * u64::from(mip.pitch_elements / w) + u64::from(x / w);
         let inner = bank(x, xb) ^ bank(y, yb) ^ bank(layer, zb) ^ bank(sample, sb);
         Some(u64::from(layer) * self.slice_bytes + tile * 65536 + u64::from(inner))

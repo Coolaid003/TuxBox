@@ -3,6 +3,7 @@ use super::{Desc, Layout, Mip, Plane};
 use windows_sys::Win32::Foundation::E_NOTIMPL;
 
 const TILE_BYTES: u64 = 65536;
+const TILE_ALIGNMENT: u32 = 65536;
 
 #[derive(Clone, Copy)]
 pub struct DepthStencil {
@@ -44,7 +45,7 @@ impl DepthStencil {
             _ => return Err(E_NOTIMPL),
         };
         Ok(Self {
-            width: desc.width as u32,
+            width: u32::try_from(desc.width).expect("at most 16384 (checked above)"),
             height: desc.height,
             slices: u32::from(desc.slices),
             htile: desc.flags != 0x8130_0002,
@@ -157,7 +158,7 @@ impl DepthStencil {
             slice_bytes: size,
             pitch_texels: pitch,
             pitch_bytes: pitch * bytes,
-            alignment: TILE_BYTES as u32,
+            alignment: TILE_ALIGNMENT,
             pitch_elements: pitch,
             padded_rows: rows,
             padded_depth: self.slices,
@@ -176,7 +177,7 @@ impl DepthStencil {
     }
 
     pub fn write_planes(self, layout: &mut Layout) {
-        let depth = self.depth_index() as usize;
+        let depth = usize::from(self.htile);
         if self.htile {
             let mut htile = Plane {
                 color_plane: 4,
@@ -185,14 +186,14 @@ impl DepthStencil {
                 ..Plane::default()
             };
             htile.mips[0].size = htile.size;
-            htile.mips[0].alignment = TILE_BYTES as u32;
+            htile.mips[0].alignment = TILE_ALIGNMENT;
             layout.planes[0] = htile;
         }
         layout.planes[depth] = self.data_plane(false);
         if self.stencil {
             layout.planes[depth + 1] = self.data_plane(true);
         }
-        layout.plane_count = depth as u32 + 1 + u32::from(self.stencil);
+        layout.plane_count = self.depth_index() + 1 + u32::from(self.stencil);
         layout.bytes = self.size();
     }
 
@@ -202,7 +203,7 @@ impl DepthStencil {
         if x >= u64::from(self.width) || y >= self.height || slice >= self.slices {
             return None;
         }
-        let x = x as u32;
+        let x = u32::try_from(x).ok()?;
         let depth = self.depth_index();
         let (xb, yb, tw, th): (&[u32], &[u32], u32, u32) = if self.htile && index == 0 {
             (

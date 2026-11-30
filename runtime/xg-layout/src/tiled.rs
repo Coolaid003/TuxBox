@@ -74,7 +74,7 @@ impl Plane {
         } else {
             1
         };
-        let width = (desc.width as u32).div_ceil(block);
+        let width = u32::try_from(desc.width).expect("at most 16384 (checked by `place`)").div_ceil(block);
         let height = desc.height.div_ceil(block);
         let first_tail = (0..levels)
             .find(|i| {
@@ -86,8 +86,8 @@ impl Plane {
         if levels - first_tail > max_tail {
             return Err(E_NOTIMPL);
         }
-        plane.unpacked_mips = first_tail as u32;
-        plane.tail_mips = (levels - first_tail) as u32;
+        plane.unpacked_mips = u32::try_from(first_tail).expect("at most 15 mips");
+        plane.tail_mips = u32::try_from(levels - first_tail).expect("at most 15 mips");
         plane.alignment = 65536;
         plane.size = if first_tail < levels { 65536 } else { 0 };
         for (i, mip) in plane.mips[..levels].iter_mut().enumerate() {
@@ -114,7 +114,7 @@ impl Plane {
             mip.swizzle = if tail { tail_swizzle } else { swizzle };
             mip.packed_tail = u32::from(tail);
             if tail {
-                mip.padding[0] = tail_offset_64k(idx as u32, tw, th);
+                mip.padding[0] = tail_offset_64k(u32::try_from(idx).expect("at most 15 mips"), tw, th);
             }
             // The bank mask and bank stride describe the tile rotation of the
             // image, which a level keeps when it moves into the shared tail.

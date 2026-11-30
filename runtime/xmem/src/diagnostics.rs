@@ -31,7 +31,7 @@ unsafe extern "system" fn dump(out: *mut c_char, capacity: usize) {
         let _ = writeln!(text, "IdleProcessTime: {ticks}");
     }
     // SAFETY: `perf` is a local of the size passed.
-    if unsafe { K32GetPerformanceInfo(&mut perf, size_of::<PERFORMANCE_INFORMATION>() as u32) } != 0
+    if unsafe { K32GetPerformanceInfo(&mut perf, u32::try_from(size_of::<PERFORMANCE_INFORMATION>()).expect("a small record")) } != 0
     {
         let _ = writeln!(
             text,

@@ -194,7 +194,7 @@ unsafe fn read_file_chunk_raw(
     let raw_handle = file.file.as_raw_handle();
     // SAFETY: `output` is valid for `size` writable bytes (the contract), and `got` and `ov` outlive the
     // call, which waits for an overlapped read below before `ov` goes.
-    let success = unsafe { ReadFile(raw_handle, output, size as u32, &mut got, &mut ov) };
+    let success = unsafe { ReadFile(raw_handle, output, u32::try_from(size).expect("a request's size is a 32-bit field"), &mut got, &mut ov) };
     if success == 0 {
         // SAFETY: reads this thread's last error; no arguments.
         let err = unsafe { GetLastError() };
@@ -370,7 +370,7 @@ impl Read {
             plain.as_mut_ptr()
         } else if let Some((runs, lead, _)) = &plain_access {
             if runs.len() == 1 && runs[0].address != 0 {
-                (runs[0].address as usize + lead) as *mut u8
+                (usize::try_from(runs[0].address).expect("64-bit usize") + lead) as *mut u8
             } else {
                 plain.try_reserve_exact(self.size).map_err(|_| self.failure("buffer", E_OUTOFMEMORY, ""))?;
                 plain.resize(self.size, 0);
@@ -498,8 +498,8 @@ fn signal_error(shared: &Shared, entry: &Entry, hr: HRESULT) {
             Entry::Read(read) => {
                 r.options = read.options;
                 r.destination = read.dest;
-                r.destination_size = read.capacity as u32;
-                r.size = read.size as u32;
+                r.destination_size = u32::try_from(read.capacity).expect("a request's 32-bit field");
+                r.size = u32::try_from(read.size).expect("a request's 32-bit field");
                 r.tag = read.tag;
                 match read.source {
                     Source::File(_, offset) => r.offset = offset,
@@ -512,7 +512,7 @@ fn signal_error(shared: &Shared, entry: &Entry, hr: HRESULT) {
             Entry::Signal(fence, value) => {
                 r.kind = 2;
                 r.options = fence.as_raw() as u64;
-                r.destination = *value as usize;
+                r.destination = usize::try_from(*value).expect("64-bit usize");
             }
         }
         state.first_error = Some(r);
@@ -960,19 +960,20 @@ impl IQueue_Impl for Queue_Impl {
         let desc = QueueDesc {
             source_type: self.source_type,
             priority: self.priority,
-            capacity: self.shared.capacity as u16,
+            capacity: u16::try_from(self.shared.capacity).expect("the queue's capacity came from a 16-bit field"),
             name: self.name.as_ref().map_or(core::ptr::null(), |n| n.as_ptr()),
         };
         // SAFETY: `info` was checked non-null and is the caller's writable record.
         unsafe {
             info.write(QueueInfo {
                 desc,
-                empty: (self.shared.capacity - 1 - s.entries.len() - usize::from(s.processing))
-                    as u16,
+                empty: u16::try_from(self.shared.capacity - 1 - s.entries.len() - usize::from(s.processing))
+                    .expect("below the queue's 16-bit capacity"),
                 until_submit: if self.manual {
                     u16::MAX
                 } else {
-                    (self.shared.capacity / 2 - (s.entries.len() - s.ready)) as u16
+                    u16::try_from(self.shared.capacity / 2 - (s.entries.len() - s.ready))
+                        .expect("below the queue's 16-bit capacity")
                 },
             })
         };
@@ -1151,7 +1152,7 @@ impl Read {
             if done >= total {
                 break;
             }
-            let run_bytes = run.bytes as usize;
+            let run_bytes = usize::try_from(run.bytes).expect("64-bit usize");
             if skip >= run_bytes {
                 skip -= run_bytes;
                 continue;

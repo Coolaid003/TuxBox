@@ -4,6 +4,7 @@ use core::ptr;
 use windows_sys::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, S_OK};
 
 const BLOCK: usize = 256;
+const BLOCK_BYTES: u32 = 256;
 const SECTOR: usize = 64;
 type Block = [u8; BLOCK];
 
@@ -96,7 +97,7 @@ impl Profile {
                 base
             } else {
                 let width = (8 - high_bit.leading_zeros()) as usize;
-                let mask = ((1u16 << width) - 1) as u8;
+                let mask = (((1u16 << width) - 1) & 0xff) as u8;
                 residuals[0] = base & mask;
                 for bit in 0..width {
                     let plane = residuals
@@ -124,7 +125,7 @@ impl Profile {
                 packed[..pixel_bytes].copy_from_slice(pixel);
                 return (packed, 0x10, 32);
             }
-            return (*src, 0xff, BLOCK as u32);
+            return (*src, 0xff, BLOCK_BYTES);
         }
         let parts: [_; 4] =
             core::array::from_fn(|i| self.encode_sector(&src[i * SECTOR..(i + 1) * SECTOR]));
@@ -181,7 +182,7 @@ impl Profile {
             }
             first += sectors;
         }
-        (packed, key, costs[0] as u32)
+        (packed, key, u32::try_from(costs[0]).expect("a cost is at most a block's bytes"))
     }
 
     // Each group uses two key bits per 64-byte sector. A single sector with
@@ -268,7 +269,7 @@ impl Profile {
                                 return false;
                             }
                             width = base.trailing_zeros() as usize + 1;
-                            base &= !((1u16 << width) - 1) as u8;
+                            base &= (!((1u16 << width) - 1) & 0xff) as u8;
                         }
                     }
                     let count = if delta { width } else { 0 };
