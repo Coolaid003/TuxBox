@@ -52,12 +52,65 @@ fn a_place_given_up_rests_before_it_is_taken_again() {
     let first = places.take(1000, 7).unwrap();
     let second = places.take(1000, 7).unwrap();
     places.give(first, 1000, 7);
-    // A list recorded before the place was given up may still be read by the GPU.
-    for now in 7..7 + REST {
-        let other = places.take(1000, now).unwrap();
-        assert!(other != first && other != second, "present {now}");
+    // A list recorded before the place was given up may still be read by the
+    // GPU: it is taken again when the GPU is `REST` presents past that one.
+    for finished in 0..7 + REST {
+        let other = places.take(1000, finished).unwrap();
+        assert!(other != first && other != second, "present {finished}");
     }
     assert_eq!(places.take(1000, 7 + REST), Some(first));
+}
+
+#[test]
+fn the_clock_is_past_a_present_when_the_gpu_has_run_what_it_waited_for() {
+    // What a present waits for is here the value a fence reaches.
+    let reached = core::cell::Cell::new(0u32);
+    let done = |waits: &u32| *waits <= reached.get();
+    let mut clock = Clock::new();
+    assert_eq!((clock.presents, clock.finished(done)), (0, 0));
+    for waits in [10, 20, 20, 30] {
+        clock.present(waits, done);
+    }
+    // Four frames presented, none run: a place given up now is given up at 4.
+    assert_eq!((clock.presents, clock.finished(done)), (4, 0));
+    reached.set(10);
+    assert_eq!(clock.finished(done), 1);
+    reached.set(25);
+    assert_eq!(clock.finished(done), 3);
+    // A present with nothing to wait for is still behind the one before it.
+    clock.present(0, done);
+    assert_eq!((clock.presents, clock.finished(done)), (5, 3));
+    reached.set(30);
+    assert_eq!(clock.finished(done), 5);
+    // A title that places nothing never asks: presents alone keep the clock short.
+    for _ in 0..100 {
+        clock.present(30, done);
+    }
+    assert_eq!((clock.presents, clock.finished, clock.waiting.len()), (105, 105, 0));
+}
+
+#[test]
+fn a_place_given_up_waits_for_a_gpu_that_is_frames_behind() {
+    let reached = core::cell::Cell::new(0u32);
+    let done = |waits: &u32| *waits <= reached.get();
+    let mut clock = Clock::new();
+    let mut places = Places::new(1 << 20);
+    let first = places.take(1000, clock.finished(done)).unwrap();
+    for frame in 1..=3 {
+        clock.present(frame, done);
+    }
+    places.give(first, 1000, clock.presents);
+    // Twenty more presents with the GPU still on the second frame.
+    reached.set(2);
+    for frame in 4..=23 {
+        clock.present(frame, done);
+        assert_ne!(places.take(1000, clock.finished(done)), Some(first), "present {frame}");
+    }
+    // Given up at present 3: free when the GPU has run what present 3 + REST waited for.
+    reached.set(6);
+    assert_ne!(places.take(1000, clock.finished(done)), Some(first));
+    reached.set(7);
+    assert_eq!(places.take(1000, clock.finished(done)), Some(first));
 }
 
 #[test]
@@ -174,11 +227,11 @@ fn a_structure_no_address_names_gives_its_place_up_at_once() {
 fn a_scene_built_again_gives_its_old_place_up_and_so_does_a_block_of_offsets() {
     let mut book = Book::new(1 << 20);
     let first = book.places.take(640, 2).unwrap();
-    book.scene(0x5000, first, 640, 2);
+    book.scene(0x5000, first, 640, &[], 2);
     assert!(book.places.resting.is_empty());
     let second = book.places.take(700, 3).unwrap();
-    book.scene(0x5000, second, 700, 3);
-    assert_eq!(book.scenes[&0x5000], (second, 700));
+    book.scene(0x5000, second, 700, &[], 3);
+    assert_eq!(book.scenes[&0x5000], Scene { at: second, bytes: 700, structures: vec![] });
     assert_eq!(book.places.resting, VecDeque::from([(3, first, 768)]));
     let (block, next) = (book.places.take(256, 3).unwrap(), book.places.take(256, 4).unwrap());
     book.block([1; SCENES], block, 3);
@@ -190,6 +243,65 @@ fn a_scene_built_again_gives_its_old_place_up_and_so_does_a_block_of_offsets() {
     book.drop_scene(0x5000, 6);
     assert!(book.scenes.is_empty());
     assert_eq!(book.places.resting.back(), Some(&(6, second, 768)));
+}
+
+#[test]
+fn a_structure_that_finds_no_place_is_no_longer_seen_at_its_addresses() {
+    let mut book = Book::new(1 << 20);
+    let (kept, old) = (book.places.take(600, 0).unwrap(), book.places.take(600, 0).unwrap());
+    assert!(book.structure(&[0x1000], Some(placed(kept)), 600, 0));
+    assert!(book.structure(&[0x2000, 0x3000], Some(placed(old)), 600, 0));
+    // Built again with no place for it: what was there is not the title's structure.
+    assert!(!book.structure(&[0x2000, 0, 0x3000], None, 600, 4));
+    assert!(!book.structures.contains_key(&0x2000) && !book.structures.contains_key(&0x3000));
+    assert_eq!(book.places.resting, VecDeque::from([(4, old, 768)]));
+    assert_eq!(book.structures[&0x1000].offset, kept);
+}
+
+#[test]
+fn a_scene_holds_the_places_of_the_structures_it_names() {
+    let mut book = Book::new(1 << 20);
+    let (one, two) = (book.places.take(600, 0).unwrap(), book.places.take(600, 0).unwrap());
+    book.name(&[0x1000], placed(one), 600, 0);
+    book.name(&[0x2000], placed(two), 600, 0);
+    let first = book.places.take(640, 1).unwrap();
+    // An instance record for each structure, and two for the second.
+    book.scene(0x5000, first, 640, &[two, one, two], 1);
+    assert_eq!(book.scenes[&0x5000].structures, [one, two]);
+
+    // The title builds something else at both addresses: `placed` no longer
+    // gives them, but the scene still leads a walk to them.
+    book.forget(0x1000, 2);
+    book.forget(0x2000, 2);
+    assert!(book.structures.is_empty());
+    assert!(book.places.resting.is_empty() && book.holds(&[one, two]));
+
+    // Built again over the second alone, the scene lets the first go, and it
+    // rests from then like the scene's own old place.
+    let second = book.places.take(640, 3).unwrap();
+    book.scene(0x5000, second, 640, &[two], 3);
+    assert_eq!(book.places.resting, VecDeque::from([(3, first, 768), (3, one, 768)]));
+    assert!(book.holds(&[two]) && !book.holds(&[two, one]));
+
+    // A scene no longer seen holds nothing.
+    book.drop_scene(0x5000, 5);
+    assert_eq!(book.places.resting.iter().skip(2).collect::<Vec<_>>(), [&(5, second, 768), &(5, two, 768)]);
+    assert!(book.scenes.is_empty() && book.named.is_empty());
+}
+
+#[test]
+fn a_structure_two_scenes_name_keeps_its_place_until_both_let_go() {
+    let mut book = Book::new(1 << 20);
+    let shared = book.places.take(600, 0).unwrap();
+    book.name(&[0x1000], placed(shared), 600, 0);
+    let (near, far) = (book.places.take(640, 0).unwrap(), book.places.take(640, 0).unwrap());
+    book.scene(0x5000, near, 640, &[shared], 0);
+    book.scene(0x6000, far, 640, &[shared], 0);
+    book.forget(0x1000, 1);
+    book.drop_scene(0x5000, 2);
+    assert_eq!(book.places.resting, VecDeque::from([(2, near, 768)]));
+    book.drop_scene(0x6000, 3);
+    assert_eq!(book.places.resting, VecDeque::from([(2, near, 768), (3, far, 768), (3, shared, 768)]));
 }
 
 #[test]

@@ -13,20 +13,23 @@
 //!   256-byte step, and only then named in the tables a later build or
 //!   dispatch reads.
 //! - A place is given up when what it holds is replaced or forgotten: a
-//!   structure when the last address naming it is built again, a scene when
-//!   the title builds another at its address. A walk the GPU runs later may
-//!   still read it, so it rests for `REST` presents before anything else is
-//!   written there. A title that builds its moving structures and its scenes
-//!   again every frame would otherwise fill any buffer in minutes.
+//!   scene when the title builds another at its address, a structure when no
+//!   address names it any more and no scene that is still seen holds it in
+//!   its instance records. A title that builds its moving structures and its
+//!   scenes again every frame would otherwise fill any buffer in minutes.
+//! - A walk the GPU runs later may still read a place given up, so nothing
+//!   else is written there until `REST` more presents have gone by and the
+//!   queues have finished what they had been given by then (`Clock`). A list
+//!   that waits longer than `REST` presents between its recording and its
+//!   queue is not covered: only the list itself could hold what it binds.
 //! - When no place is large enough nothing is placed: that structure or scene
-//!   is not seen, and a line in the log says so.
+//!   is not seen, under any address, and a line in the log says so.
 // Not called until the builds and the dispatches are wired to it; the tests
 // reach the part that needs no device.
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, MutexGuard, Once};
 use windows::Win32::Graphics::Direct3D12::*;
 
 /// Scenes a walk can be given: the words of xshader's `tb_scene_base`.
@@ -40,25 +43,83 @@ const STEP: u64 = STEP_BYTES as u64;
 const DEFAULT_MIB: u64 = 1024;
 
 /// Presents a place rests after it is given up. A list recorded before then
-/// may still be waiting for the GPU, and a title keeps a few frames in flight.
+/// may be given to its queue a little later.
 const REST: u64 = 4;
 
-/// Presents so far: the clock places rest by.
-static PRESENTS: AtomicU64 = AtomicU64::new(0);
+/// The clock places rest by: the presents so far, and the last of them the
+/// GPU is past. A place is given up at a present and is free `REST` presents
+/// past it, counted on what the GPU has finished: a queue may hold a frame
+/// for any length of time.
+struct Clock<W> {
+    presents: u64,
+    /// The presents the GPU may still be working for, oldest first: each
+    /// one's count, and what its queues had yet to finish.
+    waiting: VecDeque<(u64, W)>,
+    finished: u64,
+}
+
+impl<W> Clock<W> {
+    const fn new() -> Self {
+        Self { presents: 0, waiting: VecDeque::new(), finished: 0 }
+    }
+
+    /// The title has presented a frame while `pending` was still to run.
+    /// `done` says whether what a present waited for has run.
+    fn present(&mut self, pending: W, done: impl Fn(&W) -> bool) {
+        self.presents += 1;
+        self.waiting.push_back((self.presents, pending));
+        // A title that places nothing never asks: the presents must not pile up.
+        self.finished(done);
+    }
+
+    /// The last present the GPU is past: all it waited for has run, and all
+    /// the presents before it waited for.
+    fn finished(&mut self, done: impl Fn(&W) -> bool) -> u64 {
+        while let Some(&(present, _)) = self.waiting.front().filter(|(_, pending)| done(pending)) {
+            self.finished = present;
+            self.waiting.pop_front();
+        }
+        self.finished
+    }
+}
+
+/// What the queues had yet to finish at a present: each one's fence and the
+/// value it reaches when they have.
+type Pending = Vec<(ID3D12Fence, u64)>;
+
+static CLOCK: Mutex<Clock<Pending>> = Mutex::new(Clock::new());
+
+fn clock() -> MutexGuard<'static, Clock<Pending>> {
+    CLOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn reached(pending: &Pending) -> bool {
+    // SAFETY: the clock holds each fence. A removed device reports the
+    // largest value: nothing more will run.
+    pending.iter().all(|(fence, value)| unsafe { fence.GetCompletedValue() } >= *value)
+}
 
 /// The title has presented a frame.
 pub(crate) fn presented() {
-    PRESENTS.fetch_add(1, Ordering::Relaxed);
+    let pending = crate::commands::queue_trace::pending_fences();
+    clock().present(pending, reached);
 }
 
-fn now() -> u64 {
-    PRESENTS.load(Ordering::Relaxed)
+/// Presents so far: when a place is given up.
+fn presents() -> u64 {
+    clock().presents
+}
+
+/// The last present the GPU is past: what places given up have rested to.
+fn finished() -> u64 {
+    clock().finished(reached)
 }
 
 /// Where things go. A place is a multiple of `STEP`, and offsets are 32 bits
 /// in a walk. A new place is taken after the last one ever used; a place
 /// given up rests, then is free, and the smallest free place that fits is
-/// taken before a new one.
+/// taken before a new one. A place is given up at a present, and taken when
+/// the GPU is past another (`Clock`).
 #[derive(Debug, PartialEq)]
 struct Places {
     next: u64,
@@ -80,10 +141,11 @@ impl Places {
         }
     }
 
-    /// The place for `bytes` more at present `now`, if they fit.
-    fn take(&mut self, bytes: u64, now: u64) -> Option<u64> {
+    /// The place for `bytes` more, if they fit, when the GPU is past present
+    /// `finished`.
+    fn take(&mut self, bytes: u64, finished: u64) -> Option<u64> {
         let size = bytes.checked_next_multiple_of(STEP).filter(|size| *size != 0)?;
-        self.wake(now);
+        self.wake(finished);
         let fits = self
             .free
             .iter()
@@ -113,9 +175,9 @@ impl Places {
     }
 
     /// Frees the places that have rested.
-    fn wake(&mut self, now: u64) {
+    fn wake(&mut self, finished: u64) {
         while let Some(&(since, at, size)) = self.resting.front() {
-            if now < since.saturating_add(REST) {
+            if finished < since.saturating_add(REST) {
                 break;
             }
             self.resting.pop_front();
@@ -207,8 +269,8 @@ impl Space {
             return;
         }
         // SAFETY: the place and the rest of its last step are inside the
-        // mapping, and nothing a walk may still read lies there: a place
-        // given up rests before it is taken again.
+        // mapping. What a walk may still read is kept apart by `Places`,
+        // which rests a place given up before it is taken again.
         unsafe {
             core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.mapped.add(index(at)), bytes.len());
             core::ptr::write_bytes(self.mapped.add(index(end)), 0, index(padded - end));
@@ -230,15 +292,25 @@ pub(crate) struct Placed {
     pub(crate) header: [u8; 64],
 }
 
+/// A scene in the buffer.
+#[derive(Debug, PartialEq)]
+struct Scene {
+    at: u64,
+    bytes: usize,
+    /// The places of the structures its instance records name, each once.
+    structures: Vec<u64>,
+}
+
 /// What the buffer holds and under which names: the part that needs no
 /// device.
 struct Book {
     places: Places,
     structures: HashMap<u64, Placed>,
-    /// For each structure's place, its size and how many addresses name it.
+    /// For each structure's place, its size and how many hold it: the
+    /// addresses that name it and the scenes whose instance records do.
     named: HashMap<u64, (u64, u32)>,
-    /// A scene's place and size, by the address the title built it at.
-    scenes: HashMap<u64, (u64, usize)>,
+    /// The scene the title built at each address.
+    scenes: HashMap<u64, Scene>,
     /// The last block of scene offsets and its place.
     offsets: Option<([u32; SCENES], u64)>,
 }
@@ -295,18 +367,55 @@ impl Book {
         }
     }
 
-    /// The scene the title built at `address` is now the `bytes` bytes at `at`.
-    fn scene(&mut self, address: u64, at: u64, bytes: usize, now: u64) {
-        if let Some((old, size)) = self.scenes.insert(address, (at, bytes)) {
-            self.places.give(old, size as u64, now);
+    /// The structure of `bytes` bytes the title has at `addresses` is at
+    /// `placed`, or it found no place: then what those addresses named is no
+    /// longer the title's structure, and they name nothing.
+    fn structure(&mut self, addresses: &[u64], placed: Option<Placed>, bytes: u64, now: u64) -> bool {
+        match placed {
+            Some(placed) => self.name(addresses, placed, bytes, now),
+            None => addresses.iter().for_each(|&address| self.forget(address, now)),
         }
+        placed.is_some()
+    }
+
+    /// Whether each of these places still holds a structure. One given up
+    /// since its place was read may be written over.
+    fn holds(&self, structures: &[u64]) -> bool {
+        structures.iter().all(|offset| self.named.contains_key(offset))
+    }
+
+    /// The scene the title built at `address` is now the `bytes` bytes at
+    /// `at`, and its instance records name the structures at `structures`.
+    /// It holds their places for as long as it is seen: a walk reaches them
+    /// through it whatever their addresses name by then.
+    fn scene(&mut self, address: u64, at: u64, bytes: usize, structures: &[u64], now: u64) {
+        let mut structures = structures.to_vec();
+        structures.sort_unstable();
+        structures.dedup();
+        for offset in &structures {
+            if let Some(entry) = self.named.get_mut(offset) {
+                entry.1 += 1;
+            }
+        }
+        // The new scene holds what both name before the old one lets go.
+        let old = self.scenes.insert(address, Scene { at, bytes, structures });
+        self.unsee(old, now);
     }
 
     /// The scene at `address` could not be written again: the one before it
-    /// names structures that may be replaced, so it is no longer seen.
+    /// is not what the title has there, so it is no longer seen.
     fn drop_scene(&mut self, address: u64, now: u64) {
-        if let Some((old, size)) = self.scenes.remove(&address) {
-            self.places.give(old, size as u64, now);
+        let old = self.scenes.remove(&address);
+        self.unsee(old, now);
+    }
+
+    /// Gives up the place of a scene no longer seen, and its hold on its
+    /// structures: they rest from the same present as the scene.
+    fn unsee(&mut self, scene: Option<Scene>, now: u64) {
+        let Some(scene) = scene else { return };
+        self.places.give(scene.at, scene.bytes as u64, now);
+        for offset in scene.structures {
+            self.unname(offset, now);
         }
     }
 
@@ -339,7 +448,7 @@ impl Inner {
             }
         }
         let space = self.space.as_mut()?;
-        let at = self.book.places.take(bytes.len() as u64, now());
+        let at = self.book.places.take(bytes.len() as u64, finished());
         match at {
             Some(at) => space.put(at, bytes),
             None => {
@@ -363,18 +472,20 @@ impl Inner {
 pub(crate) struct ConsoleHeap(Mutex<Inner>);
 
 impl ConsoleHeap {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Places an expanded bottom-level structure and names it by the
-    /// addresses the title knows it at. False when it could not be placed.
+    /// addresses the title knows it at. False when it could not be placed:
+    /// those addresses then name nothing.
     pub(crate) fn structure(&self, device: &ID3D12Device, addresses: &[u64], bytes: &[u8]) -> bool {
-        let Some(header) = bytes.get(..64).and_then(|header| <[u8; 64]>::try_from(header).ok()) else { return false };
         let mut inner = self.lock();
-        let Some(offset) = inner.write(device, bytes) else { return false };
-        inner.book.name(addresses, Placed { offset, header }, bytes.len() as u64, now());
-        true
+        let placed = bytes
+            .get(..64)
+            .and_then(|header| <[u8; 64]>::try_from(header).ok())
+            .and_then(|header| Some(Placed { offset: inner.write(device, bytes)?, header }));
+        inner.book.structure(addresses, placed, bytes.len() as u64, presents())
     }
 
     /// Names a structure without placing bytes, for tests of what reads the names.
@@ -391,31 +502,34 @@ impl ConsoleHeap {
     /// The title has built something else at `address`: what was named there
     /// is no longer its structure.
     pub(crate) fn forget(&self, address: u64) {
-        self.lock().book.forget(address, now());
+        self.lock().book.forget(address, presents());
     }
 
     /// Places a scene built at the title's `address` and returns its place.
-    /// The same bytes as the scene already there keep its place. A scene
-    /// that finds no place is no longer seen at all.
-    pub(crate) fn scene(&self, device: &ID3D12Device, address: u64, bytes: &[u8]) -> Option<u64> {
+    /// `structures` are the places its instance records name, as `placed`
+    /// gave them: the scene holds them for as long as it is seen. The same
+    /// bytes as the scene already there keep its place. A scene that finds
+    /// no place, or names a place given up since, is no longer seen at all.
+    pub(crate) fn scene(&self, device: &ID3D12Device, address: u64, bytes: &[u8], structures: &[u64]) -> Option<u64> {
         let mut inner = self.lock();
-        if let (Some(&(at, size)), Some(space)) = (inner.book.scenes.get(&address), inner.space.as_ref())
-            && size == bytes.len()
-            && space.holds(at, bytes)
+        if let (Some(scene), Some(space)) = (inner.book.scenes.get(&address), inner.space.as_ref())
+            && scene.bytes == bytes.len()
+            && space.holds(scene.at, bytes)
         {
-            return Some(at);
+            return Some(scene.at);
         }
-        let Some(at) = inner.write(device, bytes) else {
-            inner.book.drop_scene(address, now());
+        let at = if inner.book.holds(structures) { inner.write(device, bytes) } else { None };
+        let Some(at) = at else {
+            inner.book.drop_scene(address, presents());
             return None;
         };
-        inner.book.scene(address, at, bytes.len(), now());
+        inner.book.scene(address, at, bytes.len(), structures, presents());
         Some(at)
     }
 
     /// The place of the scene the title built at `address`.
     pub(crate) fn scene_at(&self, address: u64) -> Option<u64> {
-        self.lock().book.scenes.get(&address).map(|&(at, _)| at)
+        self.lock().book.scenes.get(&address).map(|scene| scene.at)
     }
 
     /// The GPU addresses to bind for a walk given these scene offsets: the
@@ -431,7 +545,7 @@ impl ConsoleHeap {
                     word.copy_from_slice(&offset.to_le_bytes());
                 }
                 let at = inner.write(device, &words)?;
-                inner.book.block(offsets, at, now());
+                inner.book.block(offsets, at, presents());
                 at
             }
         };
