@@ -34,6 +34,22 @@ class FloatToIntegerTests(unittest.TestCase):
         self.check_conversion(0x7e0810ff, [(bits, s) for bits, s, _ in cases])
         self.check_conversion(0x7e080eff, [(bits, u) for bits, _, u in cases])
 
+    def test_floor_and_round_conversions_saturate(self):
+        # V_CVT_FLR_I32_F32 and V_CVT_RPI_I32_F32 clamp out-of-range values
+        # like V_CVT_I32_F32. DXC does not fold floor or round of an infinity
+        # or a NaN, so only finite sources are checked here.
+        cases = [
+            (0x4effffff, 0x7fffff80, 0x7fffff80),
+            (0x4f000000, 0x7fffffff, 0x7fffffff),
+            (0x7f7fffff, 0x7fffffff, 0x7fffffff),
+            (0xcf000000, 0x80000000, 0x80000000),
+            (0xcf000001, 0x80000000, 0x80000000),
+            (0xff7fffff, 0x80000000, 0x80000000),
+            (0xbfc00000, -2, -1), (0x3fffffff, 1, 2),
+        ]
+        self.check_conversion(0x7e081aff, [(bits, floor) for bits, floor, _ in cases])
+        self.check_conversion(0x7e0818ff, [(bits, nearest) for bits, _, nearest in cases])
+
     def check_conversion(self, instruction, cases):
         self.check_programs(([instruction, bits], expected) for bits, expected in cases)
 

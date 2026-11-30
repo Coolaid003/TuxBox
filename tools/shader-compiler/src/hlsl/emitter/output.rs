@@ -14,8 +14,10 @@ impl<'a> Emitter<'a> {
         h.push_str(HALF_HELPERS);
         let has_fp_mode = self.regs.contains("tb_fp_mode");
         if self.insns.iter().any(|ins| {
-            matches!(ins.mnemonic.as_str(), "v_cvt_u32_f32" | "v_cvt_i32_f32" | "v_cvt_pk_u8_f32")
-                || (has_fp_mode && matches!(ins.mnemonic.as_str(), "v_cvt_f32_i32" | "v_cvt_f32_u32"))
+            matches!(
+                ins.mnemonic.as_str(),
+                "v_cvt_u32_f32" | "v_cvt_i32_f32" | "v_cvt_flr_i32_f32" | "v_cvt_rpi_i32_f32" | "v_cvt_pk_u8_f32"
+            ) || (has_fp_mode && matches!(ins.mnemonic.as_str(), "v_cvt_f32_i32" | "v_cvt_f32_u32"))
         }) {
             h.push_str(include_str!("../../float_to_integer.hlsl"));
         }
