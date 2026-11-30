@@ -1,5 +1,7 @@
-use super::{Digest, publish_mip, query_region, write_mapped};
+use super::{Digest, publish_mip, publish_parallel, query_region, write_mapped};
 use crate::device::placement::readback_stats::Outcome;
+use crate::submit_profile::{Step, Tally};
+use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::System::Memory::{
     GetWriteWatch, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READONLY,
     PAGE_READWRITE, VIRTUAL_ALLOCATION_TYPE, VirtualAlloc, VirtualFree, VirtualProtect,
@@ -249,3 +251,35 @@ fn a_finished_readback_lends_its_buffer_and_list_to_the_next() {
 
 #[path = "placement/publication_compare.rs"]
 mod compare;
+
+#[test]
+fn parallel_publication_visits_every_item_once_and_sums_the_tallies() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let items: Vec<AtomicU32> = (0..257).map(|_| AtomicU32::new(0)).collect();
+    let mut tally = Tally::on();
+    publish_parallel(&items, 4, &mut tally, |item, scratch, tally| {
+        scratch.tiled.push(1);
+        item.fetch_add(1, Ordering::Relaxed);
+        tally.count(Step::Retile, 1, 8);
+        Ok(())
+    })
+    .unwrap();
+    assert!(items.iter().all(|item| item.load(Ordering::Relaxed) == 1));
+    assert_eq!(tally.units(Step::Retile), (257, 257 * 8));
+}
+
+#[test]
+fn parallel_publication_stops_at_an_error_and_returns_it() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let done = AtomicU32::new(0);
+    let items: Vec<u32> = (0..10_000).collect();
+    let result = publish_parallel(&items, 4, &mut Tally::default(), |&item, _, _| {
+        if item == 50 {
+            return Err(E_INVALIDARG.into());
+        }
+        done.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    });
+    assert_eq!(result.unwrap_err().code(), E_INVALIDARG);
+    assert!(done.load(Ordering::Relaxed) < 9_999, "the other threads stop early");
+}
