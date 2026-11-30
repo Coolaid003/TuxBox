@@ -4,7 +4,7 @@ Options for `python tuxbox.py run`. `python tuxbox.py run --help` lists all of t
 
 ## Shader preparation
 
-On Linux, the launcher prepares shaders before opening Frosty, from a profile of its game files. ProjectScarlett records the shaders the game requests, but a normal launch doesn't wait for them: it translates shaders as the game asks. After an update that changes the shader translator, run `python tuxbox.py run --prepare-only` first. Preparing the recorded requests together is much faster than translating them during play.
+On Linux, the launcher prepares shaders before opening Frosty, from a profile of its game files. ProjectScarlett records the shaders the game requests. After an update that changes the shader translator or the provider, the next launch prepares the recorded requests and pipelines first, which is much faster than translating them during play; other launches translate new shaders as the game asks.
 
 The launcher shows compilation progress and reuses the cache on later runs. After a TuxBox update, shaders that translate to the same source reuse their compiled output. While ProjectScarlett runs, a small panel over the game shows shader and pipeline progress. Pass `--prepare-only` to prepare the cache without opening the game, or `--no-shader-prep` to skip preparation for one launch. Place either option before the game path.
 

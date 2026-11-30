@@ -334,8 +334,11 @@ class ShaderLaunch(unittest.TestCase):
         self.assertEqual(self.run_cli([], env={"TUXBOX_SHADER_PREP": "0"}), (19, 0, 1))
 
     @unittest.skipUnless(sys.platform == "linux", "ProjectScarlett runs only offline, which needs Linux")
-    def test_scarlett_skips_pregame_compilation(self):
+    def test_scarlett_prepares_only_after_its_translator_or_provider_changed(self):
         exe = "game_scarlett_master.exe"
-        self.assertEqual(self.run_cli([], exe=exe), (19, 0, 1))
-        self.assertEqual(self.run_cli(["--prepare-only"], exe=exe), (0, 1, 0))
-        self.assertEqual(self.run_cli(["--no-shader-prep"], exe=exe), (19, 0, 1))
+        with patch("tuxbox.needs_preparation", return_value=False):
+            self.assertEqual(self.run_cli([], exe=exe), (19, 0, 1))
+            self.assertEqual(self.run_cli(["--prepare-only"], exe=exe), (0, 1, 0))
+        with patch("tuxbox.needs_preparation", return_value=True):
+            self.assertEqual(self.run_cli([], exe=exe), (19, 1, 1))
+            self.assertEqual(self.run_cli(["--no-shader-prep"], exe=exe), (19, 0, 1))

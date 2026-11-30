@@ -20,7 +20,7 @@ Place options before the game path. Anything after the path goes to the game.
 | `--require-current-provider` | off | Refuse to launch unless the staged D3D12 DLL matches the built one |
 | `--profile-pipelines` | off | Record pipeline creation times |
 | `--prepare-only` | off | Prepare shader caches and exit |
-| `--no-shader-prep` | off | Skip launch-time shader preparation |
+| `--no-shader-prep` | off | Skip launch-time shader preparation. For ProjectScarlett a launch prepares only when the translator or staged provider changed since the last complete preparation |
 | `--graphics-menu`, `--graphics-profile` | off | ProjectScarlett graphics trials |
 
 ## Set by the launcher

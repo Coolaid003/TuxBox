@@ -35,6 +35,43 @@ PREP_JOBS_LIMIT = 32
 # RSS in DXC; reserve 1.5 GiB per worker when sizing the default pool.
 PREP_JOB_MEMORY = 3 << 29
 PREP_MANIFEST = ".prep-verified.json"
+# What the last complete preparation of a prefix was built for.
+PREP_STAMP = ".prep-stamp.json"
+
+
+def _preparation_inputs(executable):
+    """The translator and provider a preparation's output belongs to.
+
+    A new translator emits new programs and a new provider can ask for others,
+    and either leaves the driver to compile them during play, where a cold run
+    has run out of memory. New requests the title records are not counted: the
+    runtime translates them, and replaying every record again would cost every
+    launch minutes.
+    """
+    from . import shader_prep
+
+    return {"translator": digest(shader_prep.shader_compiler()),
+            "provider": digest(executable.with_name("d3d12_xs.dll"))}
+
+
+def _stamp_path(host):
+    return Path(host.env["WINEPREFIX"]) / SOURCE_CACHE.parent / PREP_STAMP
+
+
+def needs_preparation(executable, host):
+    """Whether a launch should prepare first: never prepared, or prepared for another build."""
+    try:
+        saved = json.loads(_stamp_path(host).read_text())
+        return saved != _preparation_inputs(executable)
+    except (OSError, ValueError, KeyError):
+        return True
+
+
+def record_preparation(executable, host):
+    """Remember what this complete preparation was built for."""
+    path = _stamp_path(host)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(_preparation_inputs(executable), sort_keys=True))
 
 
 def _available_memory():
@@ -369,6 +406,7 @@ def prepare_scarlett(executable, host):
         # own the provider writes them to the guest's temp directory, so that is
         # where preparation looks unless TUXBOX_PIPELINE_RECIPES says otherwise.
         recorded = host.env.get("TUXBOX_PIPELINE_RECIPES")
+        complete = True
         if not recorded:
             prefix = host.env.get("WINEPREFIX")
             if prefix:
@@ -378,6 +416,9 @@ def prepare_scarlett(executable, host):
             warmed = warm_recorded_pipelines(host, Path(recorded), progress, executable)
             if warmed:
                 report_progress(None, f"ProjectScarlett pipelines: {warmed}")
+            else:
+                # Not stamped, so the next launch tries the replay again.
+                complete = False
     if unsupported:
         unknown = refusal_counts['cached_reason_unavailable']
         expected = {bucket: count for bucket, count in refusal_counts.items()
@@ -395,4 +436,9 @@ def prepare_scarlett(executable, host):
         report_progress(None, header + f"{unknown} cached before reasons were kept.")
         for reason, count in sorted(actionable_reasons.items(), key=lambda item: (-item[1], item[0]))[:10]:
             report_progress(None, f"  {count} x {reason}")
+    if complete:
+        try:
+            record_preparation(executable, host)
+        except (OSError, ValueError) as exc:
+            report_progress(None, f"ProjectScarlett preparation stamp not saved: {exc}")
     return True

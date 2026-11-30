@@ -86,7 +86,7 @@ On Linux distributions where `/tmp` is `tmpfs`, `wineserver` still places `/tmp/
 
 ## Shader preparation
 
-TuxBox records each shader the game requests in the prefix. A normal launch translates requests as they arrive and doesn't wait for the recorded set. Pass `--prepare-only` to compile every recorded request without starting the game, and the next launch reuses those translations. Place the option before the package path. [Preparation results](../evidence/projectscarlett-shader-preparation.json)
+TuxBox records each shader the game requests in the prefix. The first launch, and the first launch after the translator or the staged `d3d12_xs.dll` changes, compiles every recorded request and replays the recorded pipelines before starting the game; other launches translate new requests as they arrive. `--prepare-only` does the same preparation without starting the game, and `--no-shader-prep` skips it. Place the option before the package path. [Preparation results](../evidence/projectscarlett-shader-preparation.json)
 
 ### Large pipeline compiles
 

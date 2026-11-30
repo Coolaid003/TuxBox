@@ -23,7 +23,7 @@ from project_tuxbox.host import Host, requires_offline
 from project_tuxbox.inspect import binary_file, image, launch_target, package, package_root
 from project_tuxbox.d3d12_status import d3d12_table
 from project_tuxbox.progress_map import library_table, shader_table, write_map
-from project_tuxbox.scarlett_prep import announce_programs
+from project_tuxbox.scarlett_prep import announce_programs, needs_preparation
 from project_tuxbox.shader_prep import prepare_for_launch
 from project_tuxbox.check import run_checks
 from project_tuxbox.provider_staging import stage_providers
@@ -65,12 +65,15 @@ def run_game(args, exe, host, package_dir, profile=None):
             if not args.keep_staged_provider:
                 stage_providers(exe, log.status)
             report_provider(exe, log.status, require_current=args.require_current_provider)
-            # Project Scarlett's recorded archive blocks launch for many minutes.
-            # The runtime worker still compiles requests. --prepare-only keeps the archive pass.
+            # Project Scarlett's recorded archive blocks launch for many minutes, so
+            # a launch prepares it only when the translator or provider changed
+            # since the last complete preparation. Without that, a cold run made
+            # the driver compile thousands of pipelines during play and ran out of
+            # memory. The runtime worker still compiles new requests.
             scarlett = exe.name.casefold() == "game_scarlett_master.exe"
             automatic = (not args.no_shader_prep and os.environ.get("TUXBOX_SHADER_PREP") != "0"
                          and "-nullrhi" not in (arg.lower() for arg in args.arguments)
-                         and not scarlett)
+                         and (not scarlett or needs_preparation(exe, host)))
             if args.prepare_only or automatic:
                 try:
                     with redirect_stderr(log):
