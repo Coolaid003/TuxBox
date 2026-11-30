@@ -16,6 +16,7 @@ Place options before the game path. Anything after the path goes to the game.
 | `--log-file PATH` | off | Also append the game log to this file |
 | `--mangohud` | off | Show and record frame times (Linux) |
 | `--overlay` | off | Show TuxBox's [performance panel](USAGE.md#performance-overlay) |
+| `--keep-staged-provider` | off | Launch with the providers staged beside the game, without first updating those that differ from the build |
 | `--require-current-provider` | off | Refuse to launch unless the staged D3D12 DLL matches the built one |
 | `--profile-pipelines` | off | Record pipeline creation times |
 | `--prepare-only` | off | Prepare shader caches and exit |

@@ -70,7 +70,7 @@ class ProviderProvenanceTests(unittest.TestCase):
         @contextmanager
         def logging(*args):
             yield log
-        args = Namespace(log_file=None, require_current_provider=True, prepare_only=False)
+        args = Namespace(log_file=None, require_current_provider=True, keep_staged_provider=True, prepare_only=False)
         host = Mock(backend="native", version="test", offline=False)
         def compare(exe, report, *, require_current):
             return report_provider(exe, report, require_current=require_current, built=self.built)

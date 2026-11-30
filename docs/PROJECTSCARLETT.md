@@ -68,7 +68,7 @@ from other pipeline errors.
 
 The package's `XboxBvhBuilder.dll` runs its own console compute programs, and vkd3d-proton can't compile them: the log shows `Function 'xbox.…' is declared but has no definition` and failed compute pipelines. TuxBox's builder passes acceleration structure builds to the graphics driver instead. The structures the title streams in the console's own form and asks the builder to rehydrate are built the same way, from the geometry each call names. This removes those failures. Whether the title's ray traced effects look right hasn't been checked.
 
-Copy the providers again after each rebuild. The launcher enables the constant-buffer layer only when the staged `d3d12_xs.dll` is byte-identical to `build/d3d12-smoke/d3d12_xs.dll`. With it, the launcher also adds `force_raw_va_cbv` to `VKD3D_CONFIG`, so constant buffers bound by address are read from the guest's 16-byte offsets.
+After a rebuild, `tuxbox.py run` copies each provider whose build differs over the one staged in the working copy, and names what it replaced in the game log. It only updates providers that are already there, and only in a folder with a staged `d3d12_xs.dll`, so it never writes into the original package. `--keep-staged-provider` launches with what is staged instead. The launcher enables the constant-buffer layer only when the staged `d3d12_xs.dll` is byte-identical to `build/d3d12-smoke/d3d12_xs.dll`. With it, the launcher also adds `force_raw_va_cbv` to `VKD3D_CONFIG`, so constant buffers bound by address are read from the guest's 16-byte offsets.
 
 ## Launch
 
