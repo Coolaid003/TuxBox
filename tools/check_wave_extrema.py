@@ -15,7 +15,8 @@ sys.path.insert(0,str(ROOT))
 from tools.frosty_gpu_guest import run_gpu_guest
 from project_tuxbox.dxil_store import COMPUTE_FLAGS
 
-OPS=("umin","umax","fmin","fmax")
+# "-wait" puts s_waitcnt between the last combine and the result read.
+OPS=("umin","umax","fmin","fmax","umax-wait","fmin-wait")
 WORDS=384
 START=96
 
@@ -46,6 +47,7 @@ def inputs(width,op):
 def expected(width,op,mask,values):
     active=[(mask>>i)&1 for i in range(width)]
     selected=[v for v,a in zip(values,active) if a]
+    op=op.removesuffix("-wait")
     if op=="umin":result=min(selected,default=0xffffffff)
     elif op=="umax":result=max(selected,default=0)
     elif op=="fmin":result=fbits(min(map(fvalue,selected),default=float("inf")))

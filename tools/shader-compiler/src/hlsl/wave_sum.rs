@@ -4,6 +4,7 @@ use super::{Emitter, Enc, Insn, Opnd};
 use std::collections::BTreeSet;
 
 mod guards;
+pub(super) mod result_wait;
 pub(super) use guards::reduction_regions;
 use guards::*;
 

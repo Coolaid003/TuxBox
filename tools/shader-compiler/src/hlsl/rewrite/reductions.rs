@@ -132,6 +132,7 @@ fn lower_reductions(insns: &mut [Insn]) -> Result<Option<u32>, String> {
                 | "v_xor_b32"
         ) || saved_extrema
         {
+            wave_sum::result_wait::defer(insns, first);
             let (required, next) = wave_sum::lower(insns, first).map_err(bad)?;
             if width.replace(required).is_some_and(|w| w != required) {
                 return Err(bad("conflicting integer sum wave widths"));
