@@ -43,7 +43,7 @@ fn markers_wanted() -> bool {
 
 /// A pipeline's name for the report, kept only while tracing.
 pub(crate) fn name(label: &str) -> Option<Arc<str>> {
-    enabled().then(|| Arc::from(label))
+    (enabled() || crate::commands::mesh_records::enabled()).then(|| Arc::from(label))
 }
 
 /// The PIX events open on one command list or queue, innermost last. A frame

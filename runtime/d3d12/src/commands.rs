@@ -63,6 +63,7 @@ mod indirect_order;
 pub(crate) mod list_memory;
 mod media;
 pub(crate) mod memory_wait;
+pub(crate) mod mesh_records;
 pub(crate) mod page_mapping;
 mod queries;
 pub(crate) mod queue_trace;
@@ -105,6 +106,7 @@ struct Recording {
     display_bound: bool,
     trace_target: Option<ID3D12Resource>,
     trace_samples: Vec<(String, crate::present::sampler::Sample)>,
+    mesh_records: mesh_records::Captures,
     media: Option<media::Recording>,
     placed_reads: Vec<Arc<Texture>>,
     placed_writes: Vec<Arc<Texture>>,
@@ -303,6 +305,7 @@ unsafe extern "system" fn reset(list: &List, allocator: *mut c_void, initial: *m
         state.dsv_bound = false;
         state.trace_target = None;
         state.trace_samples.clear();
+        state.mesh_records.clear();
         state.placed_reads.clear();
         state.placed_writes.clear();
         state.bound_placed_targets.clear();
@@ -533,11 +536,13 @@ unsafe extern "system" fn execute_indirect(
         return;
     };
     let bytes = u64::from(signature.state.stride) * u64::from(max_count);
+    let guest_offset = argument_offset;
     let Some(argument_offset) = compute::buffer_offset(arguments, argument_offset, bytes) else {
         state.error = E_INVALIDARG;
         return;
     };
-    let (count, count_offset) = if count_buffer.is_null() {
+    let guest_count_offset = count_offset;
+    let (counted, count_offset) = if count_buffer.is_null() {
         (None, count_offset)
     } else {
         // SAFETY: the buffer is null or a live COM object (`# Safety`), and `owner` the list's parent (module
@@ -550,8 +555,9 @@ unsafe extern "system" fn execute_indirect(
             state.error = E_INVALIDARG;
             return;
         };
-        (Some(&buffer.native), offset)
+        (Some(buffer), offset)
     };
+    let count = counted.map(|buffer| &buffer.native);
     if !(argument_offset | count_offset).is_multiple_of(4) {
         state.error = E_INVALIDARG;
         return;
@@ -580,7 +586,27 @@ unsafe extern "system" fn execute_indirect(
         state.compute_dispatch(list, execute);
     } else {
         let rasterizes = max_count != 0 && signature.state.kind != D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_RAYS;
-        state.draw(list, rasterizes, execute);
+        let captured = if signature.state.kind == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH && max_count != 0 {
+            let call = mesh_records::Call {
+                list: ptr::from_ref(list).addr(),
+                arguments,
+                guest_offset,
+                offset: argument_offset,
+                stride: signature.state.stride,
+                max_count,
+                count: counted.map(|buffer| (buffer, guest_count_offset, count_offset)),
+            };
+            mesh_records::prepare(&mut state, call)
+        } else {
+            None
+        };
+        state.draw(list, rasterizes, |native| match &captured {
+            Some(captured) => captured.around(native, || execute(native)),
+            None => execute(native),
+        });
+        if let Some(captured) = captured {
+            captured.keep(&mut state);
+        }
     }
 }
 
@@ -882,6 +908,7 @@ pub(crate) unsafe fn wrap_command_list(
             display_bound: false,
             trace_target: None,
             trace_samples: Vec::new(),
+            mesh_records: Default::default(),
             placed_reads: Vec::new(),
             placed_writes: Vec::new(),
             bound_placed_targets: Vec::new(),

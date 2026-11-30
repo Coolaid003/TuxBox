@@ -152,6 +152,7 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
     // Shader-visible ranges the batch reads without being able to write them.
     let read_views = std::cell::RefCell::new(Vec::new());
     let heap_write_uses = std::cell::RefCell::new(Vec::new());
+    let mesh_records = std::cell::RefCell::new(mesh_records::Batch::default());
     // Arenas whose index map the batch's programs read.
     let indexed = std::cell::RefCell::new(Vec::<std::sync::Arc<device::descriptor_paging::Arena>>::new());
     // The lists in this batch that write or wait on fence labels.
@@ -234,6 +235,7 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
             read_views.borrow_mut().extend(state.read_heaps.iter().cloned());
             heap_write_uses.borrow_mut().extend(super::heap_writes::HeapWrites::submitted(&state.heap_writes));
             trace_samples.borrow_mut().extend(state.trace_samples.iter().cloned());
+            mesh_records.borrow_mut().add(&state.mesh_records);
             if state.native() != &list.native {
                 tails.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
                 tails.push(state.native().clone());
@@ -303,6 +305,7 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                             format!("batch of {count} lists, with labels:{}", batch.borrow()),
                             None,
                         );
+                        mesh_records.borrow_mut().submitted(progress.as_ref());
                         if !batch_writes.is_empty() {
                             let (fence, value) = match progress {
                                 Some(progress) => progress,
