@@ -26,6 +26,8 @@
 //! cumulative frequency 1 with one less than its frequency, so a low state
 //! word of 0 is never a symbol.
 
+use std::sync::OnceLock;
+
 /// Widest symbol the decoder produces.
 pub const MAX_SYMBOL_BITS: u8 = 9;
 const SEGMENTS: usize = MAX_SYMBOL_BITS as usize + 1;
@@ -55,11 +57,70 @@ pub enum Error {
 }
 
 /// One probability model for an alphabet of `bits` bits.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Model {
     bits: u8,
     base: [u32; SEGMENTS],
     freq: [u32; SEGMENTS],
+    /// Built on first use by the fast lane decoder.
+    lookup: OnceLock<Lookup>,
+}
+
+impl PartialEq for Model {
+    fn eq(&self, other: &Self) -> bool {
+        // The lookup follows from the rest and may not be built yet.
+        self.bits == other.bits && self.base == other.base && self.freq == other.freq
+    }
+}
+
+impl Eq for Model {}
+
+/// A model's symbol for every low state word, and each symbol's interval:
+/// what the fast lane decoder reads instead of searching the segments. The
+/// layout is that of `DecodeTable` in bcpack-rs c23cf5c (src/rans.rs, MIT OR
+/// Apache-2.0); the entries come from [`Model::symbol`] and
+/// [`Model::interval`].
+#[derive(Clone)]
+pub(crate) struct Lookup {
+    /// The low 8 bits of the symbol in each slot.
+    low: Box<[u8; 1 << 16]>,
+    /// Slots from here on hold symbols of 256 and up (9-bit models only).
+    high: u32,
+    /// `freq << 16 | start` of each symbol, as [`Model::interval`] gives them.
+    interval: Box<[u32; 512]>,
+}
+
+impl std::fmt::Debug for Lookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Lookup")
+    }
+}
+
+impl Lookup {
+    fn build(model: &Model) -> Lookup {
+        let mut low: Box<[u8; 1 << 16]> =
+            vec![0u8; 1 << 16].into_boxed_slice().try_into().expect("a boxed slice of 65536 bytes");
+        for (slot, entry) in (0u32..).zip(low.iter_mut()) {
+            *entry = model.symbol(slot, model.bits).to_le_bytes()[0];
+        }
+        let mut interval = Box::new([0u32; 512]);
+        for (symbol, entry) in (0u16..).zip(interval.iter_mut()) {
+            if let Some((start, freq)) = model.interval(symbol) {
+                *entry = freq << 16 | start;
+            }
+        }
+        let high = if model.bits == MAX_SYMBOL_BITS { model.base[SEGMENTS - 1] } else { TOTAL };
+        Lookup { low, high, interval }
+    }
+
+    /// The symbol in the low word of `state`, with its frequency and start.
+    #[inline(always)]
+    pub(crate) fn entry(&self, state: u32) -> (u16, u32, u32) {
+        let slot = state & (TOTAL - 1);
+        let symbol = u16::from(self.low[slot as usize]) | u16::from(slot >= self.high) << 8;
+        let packed = self.interval[usize::from(symbol)];
+        (symbol, packed >> 16, packed & (TOTAL - 1))
+    }
 }
 
 impl Model {
@@ -83,6 +144,7 @@ impl Model {
             bits: u8::try_from(freq.len() - 1).expect("below SEGMENTS (checked above)"),
             base: [0; SEGMENTS],
             freq: [0; SEGMENTS],
+            lookup: OnceLock::new(),
         };
         let mut at = 0u32;
         for (s, &f) in freq.iter().enumerate() {
@@ -130,6 +192,11 @@ impl Model {
 }
 
 impl Model {
+    /// The table the fast lane decoder reads, built on first use.
+    pub(crate) fn lookup(&self) -> &Lookup {
+        self.lookup.get_or_init(|| Lookup::build(self))
+    }
+
     /// The state after decoding `symbol` from `state`, as the hardware
     /// computes it (modulo 2^32).
     pub(crate) fn advance(&self, state: u32, symbol: u16) -> u32 {

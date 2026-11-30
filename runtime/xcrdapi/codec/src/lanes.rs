@@ -326,15 +326,15 @@ fn phase1<'m>(lane: &mut Lane<'m>, models: &'m Models, per_lane: u32) -> Result<
     Ok(())
 }
 
-/// Decodes lanes from a slice and checks that only zero padding follows the
-/// bytes they read.
+/// Decodes lanes from a slice, with the same result as [`decode`] but faster,
+/// and checks that only zero padding follows the bytes they read.
 ///
 /// # Errors
 ///
 /// As [`decode`], and [`Error::TrailingData`] when bytes other than zero padding follow the bytes the lanes
 /// read.
 pub fn decode_slice(data: &[u8], widths: &[u8], per_lane: usize, models: &Models) -> Result<Symbols, Error> {
-    let symbols = decode(&mut data.iter().copied(), widths, per_lane, models)?;
+    let symbols = crate::lanes_fast::decode(data, widths, per_lane, models)?;
     if data[symbols.consumed..].iter().any(|&b| b != 0) {
         return Err(Error::TrailingData);
     }
