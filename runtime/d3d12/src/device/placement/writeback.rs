@@ -449,8 +449,11 @@ fn publish_texture(
 const PARALLEL_BYTES: usize = 8 << 20;
 
 /// How many threads publish this batch, or `None` to publish it in order on
-/// this one. Textures whose title memory overlaps keep their order, since the
-/// later one's bytes must win, so such a batch stays on one thread.
+/// this one. Textures whose memory overlaps keep their order, since the later
+/// one's bytes must win, so such a batch stays on one thread. Two textures at
+/// different title addresses can still share memory: XMem maps one physical
+/// page at several addresses. So XMem's pages are compared where they lie on
+/// the host, and other memory by its title address.
 /// `TUXBOX_PARALLEL_PUBLICATION=0` keeps every batch on one thread.
 fn parallel_threads(textures: &[(Arc<Texture>, Vec<u64>)], bytes: usize) -> Option<usize> {
     if textures.len() < 4
@@ -459,19 +462,75 @@ fn parallel_threads(textures: &[(Arc<Texture>, Vec<u64>)], bytes: usize) -> Opti
     {
         return None;
     }
-    let mut spans: Vec<(u64, u64)> = Vec::new();
-    spans.try_reserve_exact(textures.len()).ok()?;
-    for (texture, _) in textures {
+    let mut spans: Vec<(u64, u64, usize)> = Vec::new();
+    for (index, (texture, _)) in textures.iter().enumerate() {
         let start = texture.mips.iter().map(|mip| mip.source.start).min()?;
         let end = texture.mips.iter().map(|mip| mip.source.end).max()?;
-        spans.push((texture.address.checked_add(start)?, texture.address.checked_add(end)?));
+        let (start, end) = (texture.address.checked_add(start)?, texture.address.checked_add(end)?);
+        memory_spans(start, end, |from, to| spans.push((from, to, index)))?;
     }
-    spans.sort_unstable();
-    if spans.windows(2).any(|pair| pair[1].0 < pair[0].1) {
+    if shares_memory(&mut spans) {
         return None;
     }
     let threads = std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).clamp(2, 8));
     Some(threads.min(textures.len()))
+}
+
+/// Calls `span` with each piece of memory behind title memory `start..end`:
+/// the host pages of XMem's mapped pages, or the title range itself where the
+/// memory is not XMem's. Pages that are not mapped are left out; publication
+/// stores nothing there. `None` when XMem cannot resolve the range.
+fn memory_spans(start: u64, end: u64, mut span: impl FnMut(u64, u64)) -> Option<()> {
+    const PAGE: u64 = 1 << 16;
+    let bytes = usize::try_from(end.checked_sub(start)?).ok()?;
+    let Some(runs) = backing::guest_runs_mapped(start, bytes).ok()? else {
+        span(start, end);
+        return Some(());
+    };
+    let mut at = start;
+    while at < end {
+        let next = (at & !(PAGE - 1)).checked_add(PAGE)?.min(end);
+        let piece = usize::try_from(next - at).ok()?;
+        if runs.mapped(at, piece) {
+            runs.visit(at, piece, |host, _, length| {
+                span(host, host + length as u64);
+                Ok::<_, ()>(())
+            })?
+            .ok()?;
+        }
+        at = next;
+    }
+    Some(())
+}
+
+/// Whether pieces of two different textures (`(start, end, texture)`) share a
+/// byte. Pieces of one texture may touch or overlap each other.
+fn shares_memory(spans: &mut [(u64, u64, usize)]) -> bool {
+    spans.sort_unstable();
+    // The furthest end so far, and the furthest end of any other texture than
+    // that one's: a piece overlaps another texture's when the furthest end
+    // among the other textures lies past its start.
+    let (mut first, mut second): (Option<(u64, usize)>, Option<(u64, usize)>) = (None, None);
+    for &(start, end, texture) in spans.iter() {
+        let other = match first {
+            Some((_, owner)) if owner == texture => second,
+            furthest => furthest,
+        };
+        if other.is_some_and(|(reach, _)| start < reach) {
+            return true;
+        }
+        match first {
+            Some((reach, owner)) if owner == texture => first = Some((reach.max(end), owner)),
+            Some((reach, _)) if end > reach => (first, second) = (Some((end, texture)), first),
+            Some(_) => {
+                if second.is_none_or(|(reach, _)| end > reach) {
+                    second = Some((end, texture));
+                }
+            }
+            None => first = Some((end, texture)),
+        }
+    }
+    false
 }
 
 /// Runs `publish` over `items` on `threads` scoped threads, this one among

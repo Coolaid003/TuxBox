@@ -1,4 +1,4 @@
-use super::{Digest, publish_mip, publish_parallel, query_region, write_mapped};
+use super::{Digest, publish_mip, publish_parallel, query_region, shares_memory, write_mapped};
 use crate::device::placement::readback_stats::Outcome;
 use crate::submit_profile::{Step, Tally};
 use windows::Win32::Foundation::E_INVALIDARG;
@@ -269,6 +269,7 @@ fn parallel_publication_visits_every_item_once_and_sums_the_tallies() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn parallel_publication_stops_at_an_error_and_returns_it() {
     use std::sync::atomic::{AtomicU32, Ordering};
     let done = AtomicU32::new(0);
@@ -282,4 +283,19 @@ fn parallel_publication_stops_at_an_error_and_returns_it() {
     });
     assert_eq!(result.unwrap_err().code(), E_INVALIDARG);
     assert!(done.load(Ordering::Relaxed) < 9_999, "the other threads stop early");
+}
+
+/// Two textures at different title addresses over one XMem page reach the
+/// same host memory, so their pieces overlap and the batch keeps its order.
+#[test]
+fn textures_that_share_memory_keep_their_order() {
+    // Texture 0 and texture 1 both reach the host page at 0x5_0000.
+    assert!(shares_memory(&mut [(0x5_0000, 0x6_0000, 0), (0x9_0000, 0xa_0000, 2), (0x5_8000, 0x5_9000, 1)]));
+    // Pieces of one texture may overlap or touch each other.
+    assert!(!shares_memory(&mut [(0x5_0000, 0x6_0000, 0), (0x5_8000, 0x7_0000, 0), (0x7_0000, 0x8_0000, 1)]));
+    // A piece inside a long one of another texture, after a short third one.
+    assert!(shares_memory(&mut [(0x1_0000, 0x9_0000, 0), (0x2_0000, 0x2_1000, 1), (0x5_0000, 0x5_1000, 2)]));
+    // The furthest piece is texture 1's own, but texture 0 still reaches past 0x3_0000.
+    assert!(shares_memory(&mut [(0x1_0000, 0x4_0000, 0), (0x1_8000, 0x9_0000, 1), (0x3_0000, 0x3_1000, 1)]));
+    assert!(!shares_memory(&mut []));
 }
