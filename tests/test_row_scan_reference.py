@@ -21,10 +21,13 @@ class RowScanReferenceTests(unittest.TestCase):
 
     def test_automatic_scan_covers_each_group_and_console_encoding(self):
         cases = [(name, threads) for name, _, threads in selected() if name.startswith('auto_row_scan')]
-        self.assertEqual(len(cases), 6)
+        self.assertEqual(len(cases), 8)
         for console in ('', '_console'):
             for threads in (64, 128, 256):
                 self.assertIn((f'auto_row_scan{console}_x{threads//64}', threads), cases)
+        # The scan behind loops that overlap without nesting.
+        for threads in (64, 128):
+            self.assertIn((f'auto_row_scan_loops_x{threads//64}', threads), cases)
 
 
 if __name__ == '__main__':
