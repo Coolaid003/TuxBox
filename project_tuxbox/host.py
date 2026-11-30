@@ -453,7 +453,11 @@ def wrap_wine_server_dir(command, prefix, env, report=None, *, mounts_text=None)
             "--bind", str(wine_server), target,
             "--",
         ]
-        probe = subprocess.run([*mount_args, "true"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        # Namespaces have to nest inside: the offline launch and Proton's container
+        # make their own, and AppArmor refuses that inside bwrap on some systems.
+        unshare = shutil.which("unshare", path=env.get("PATH"))
+        nested = [unshare, "--user", "--map-current-user", "--net", "--"] if unshare else []
+        probe = subprocess.run([*mount_args, *nested, "true"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         if probe.returncode == 0:
             if report:
                 report(f"Wine server directory bound to disk: {wine_server} -> {target}")
