@@ -24,8 +24,10 @@ class ProjectScarlettLaunch(unittest.TestCase):
                          offline=offline, graphics_menu=False, graphics_profile=None)
         with patch("tuxbox.launch_target", return_value=Path("stage") / executable), \
              patch("tuxbox.package_root", return_value=Path("stage")), \
-             patch("tuxbox.Host") as host, patch("tuxbox.run_game", return_value=0):
+             patch("tuxbox.Host") as host, patch("tuxbox.run_game", return_value=0), \
+             patch("tuxbox.enter_memory_scope") as scope:
             tuxbox.launch_game(args)
+        scope.assert_called_once_with(args)
         return host.call_args.kwargs["offline"]
 
     def test_is_always_offline_on_linux(self):

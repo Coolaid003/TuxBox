@@ -26,12 +26,30 @@ from project_tuxbox.progress_map import library_table, shader_table, write_map
 from project_tuxbox.scarlett_prep import announce_programs, needs_preparation
 from project_tuxbox.shader_prep import prepare_for_launch
 from project_tuxbox.check import run_checks
+from project_tuxbox.memory_scope import MARKER, scope_command, systemd_available
 from project_tuxbox.provider_staging import stage_providers
 from project_tuxbox.symbols import lookup_symbols
 from project_tuxbox.verify import SUITES, verify, status
 
 
+def enter_memory_scope(args):
+    """Relaunch this command in a systemd scope with memory limits (Linux)."""
+    # The relaunch runs this script again, so it needs to be started as one.
+    if (args.backend or ("native" if os.name == "nt" else "proton")) == "native" or not Path(sys.argv[0]).is_file():
+        return
+    try:
+        meminfo = Path("/proc/meminfo").read_text()
+    except OSError:
+        return
+    command = scope_command([sys.executable, *sys.argv], os.environ, meminfo, available=systemd_available(),
+                            pid=os.getpid(), platform=sys.platform)
+    if command:
+        os.environ[MARKER] = "1"
+        os.execvp(command[0], command)
+
+
 def launch_game(args):
+    enter_memory_scope(args)
     exe = launch_target(args.target.expanduser(), args.app_id)
     package_dir = package_root(args.target.expanduser(), exe)
     forced = requires_offline(exe)
