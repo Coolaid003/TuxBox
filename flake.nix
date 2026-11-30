@@ -29,9 +29,9 @@
       # nixpkgs' proton-ge-bin follows its own release schedule, so pin the
       # upstream release archive here and keep both versions in sync.
       proton-ge = pkgs.fetchzip {
-        name = "GE-Proton11-14";
-        url = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-14/GE-Proton11-14-x86_64.tar.gz";
-        hash = "sha256-Bru3l0AqrvDl+XYC1dYhmy5XqKP49yFjWVJwZzel60Q=";
+        name = "GE-Proton11-15";
+        url = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-15/GE-Proton11-15-x86_64.tar.gz";
+        hash = "sha256-JB9T6eHdrsDPg91IoAdQ9OHpRzGLRj/rSwBkUOF5miw=";
       };
 
       tools = with pkgs; [

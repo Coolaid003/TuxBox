@@ -7,7 +7,7 @@ You supply the game package. TuxBox doesn't include any game files. The recorded
 ## Requirements
 
 - The project's Linux build tools: Python 3.10 or newer, Rust with the `x86_64-pc-windows-msvc` target, `clang-cl`, `lld-link` and the xwin Windows SDK. [Build requirements](../examples/lanes/README.md#build-requirements)
-- [GE-Proton11-14](https://github.com/GloriousEggroll/proton-ge-custom/releases/tag/GE-Proton11-14), extracted into Steam's `compatibilitytools.d`, and `umu-run`. TuxBox selects this release unless `--proton` or `PROTONPATH` names another. Its shader converter handles large translated shaders far faster than the one in the Proton Experimental build used for earlier runs.
+- [GE-Proton11-15](https://github.com/GloriousEggroll/proton-ge-custom/releases/tag/GE-Proton11-15), extracted into Steam's `compatibilitytools.d`, and `umu-run`. TuxBox selects this release unless `--proton` or `PROTONPATH` names another. Its shader converter handles large translated shaders far faster than the one in the Proton Experimental build used for earlier runs.
 - Microsoft's Linux DXC release with `dxc` and `dxv`, for shader preparation and runtime translation. Arch's `directx-shader-compiler` 1.10.2605.37 fails on a minimal compute shader. Use Microsoft's release instead. [DirectX Shader Compiler releases](https://github.com/microsoft/DirectXShaderCompiler/releases)
 - The Windows x64 DXC release (same-release `dxcompiler.dll` and `dxil.dll`) for generating rectangle geometry shaders inside the game process. The Linux `dxc` executable alone does not supply these DLLs. Use [Microsoft's official DXC releases](https://github.com/microsoft/DirectXShaderCompiler/releases).
 - A C compiler and Vulkan headers. The launcher builds TuxBox's constant-buffer Vulkan layer on first use.
@@ -80,7 +80,7 @@ The game installs a Breakpad crash handler that uploads minidumps to an online c
 
 An offline launch also stops umu-run from updating the Steam Runtime. If the runtime isn't installed yet, run another program through TuxBox once first, such as `python tuxbox.py check`.
 
-The game log goes to the terminal only. Add `--log-file build/scarlett.log` to keep it, `--overlay` to see frame times and memory use over the game, and `--mangohud` to record frame times with MangoHud, all before the package path. The prefix defaults to `~/.local/share/project-tuxbox/prefixes/GE-Proton11-14-x86_64`. Pass `--prefix` to use another one.
+The game log goes to the terminal only. Add `--log-file build/scarlett.log` to keep it, `--overlay` to see frame times and memory use over the game, and `--mangohud` to record frame times with MangoHud, all before the package path. The prefix defaults to `~/.local/share/project-tuxbox/prefixes/GE-Proton11-15-x86_64`. Pass `--prefix` to use another one.
 
 On Linux distributions where `/tmp` is `tmpfs`, `wineserver` still places `/tmp/.wine-$UID` there (it ignores `TMPDIR` and rejects symlinks), so open `tmpmap-*` files stay in RAM (`shmem`). When `bwrap` is available, `tuxbox.py run` automatically binds `<prefix>/wine-server` (mode `0700`) over `/tmp/.wine-$UID` to keep those mappings on disk; if `bwrap` cannot wrap the launch, bind-mount a mode-`0700` disk directory onto `/tmp/.wine-$UID`.
 

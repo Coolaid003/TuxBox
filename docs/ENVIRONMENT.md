@@ -10,7 +10,7 @@ Place options before the game path. Anything after the path goes to the game.
 | --- | --- | --- |
 | `--app-id ID` | none | Select a manifest entry by its Id |
 | `--backend` | `proton` on Linux, `native` on Windows | `native`, `proton` or `wine` |
-| `--proton PATH` | the pinned GE-Proton11-14 | Use another Proton distribution |
+| `--proton PATH` | the pinned GE-Proton11-15 | Use another Proton distribution |
 | `--prefix PATH` | `~/.local/share/project-tuxbox/prefixes/<proton>` | Wine prefix |
 | `--offline` | off, always on for ProjectScarlett | Launch without network access (Linux) |
 | `--log-file PATH` | off | Also append the game log to this file |
