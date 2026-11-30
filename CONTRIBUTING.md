@@ -121,10 +121,26 @@ cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-acphal
 cargo check --locked --target x86_64-pc-windows-msvc --workspace --tests
 cargo clippy --locked --target x86_64-pc-windows-msvc --workspace --all-targets -- -D warnings
 cargo fmt --all --check
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --target x86_64-pc-windows-msvc --workspace --document-private-items
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --target x86_64-unknown-linux-gnu \
+    --manifest-path tools/shader-compiler/Cargo.toml --document-private-items
 MIRIFLAGS="-Zmiri-permissive-provenance -Zmiri-disable-isolation -Zmiri-ignore-leaks" cargo +nightly miri test --locked \
     --target x86_64-pc-windows-msvc --lib -p tuxbox-acphal -p tuxbox-xapu -p tuxbox-gameinput -p tuxbox-xg \
     -p tuxbox-xcrdapi -p tuxbox-xgameruntime -p tuxbox-xmem -p tuxbox-d3d12
 ```
+
+The Python tests run on Python 3.10 and 3.12. Those that translate a shader and compile it with DXC skip unless `TUXBOX_XSHADER` names a built `xshader` and `DXC` a Linux DXC, so a third job builds the translator, downloads Microsoft's DXC 1.9.2609 for Linux, and runs them again with both set, followed by Lanes' console programs through the runtime's DXC flags:
+
+```sh
+cargo build --release --locked --target x86_64-unknown-linux-gnu --manifest-path tools/shader-compiler/Cargo.toml --bin xshader
+export TUXBOX_XSHADER=$PWD/build/cargo/x86_64-unknown-linux-gnu/release/xshader DXC=/path/to/dxc/bin/dxc
+python -m unittest discover -s tests -q
+python tools/check_runtime_dxc.py
+```
+
+A few tests skip in every CI job, because they need what the runners don't have: Pillow, `clang-cl` with the Windows headers `cargo xwin` stages, the Vulkan headers, or a built `xcrdapi.dll`. Run them yourself when you change what they cover.
+
+`python tuxbox.py check --no-gpu` runs all of these except Miri and the documentation build. It builds `xshader` itself and uses `DXC`, a working `dxc` on `PATH`, or the staged toolchain, so its single run of the Python tests includes the translator tests when it finds a DXC.
 
 Run `cargo fmt --all` before committing; `rustfmt.toml` holds the project's style. Miri runs the providers' Windows unit tests, interpreted on Linux, and fails on undefined behaviour in their unsafe code; it needs a nightly toolchain with the `miri` and `rust-src` components (`rustup +nightly component add miri rust-src`). A test that calls a Win32 function Miri cannot emulate carries `#[cfg_attr(miri, ignore = "calls X, which Miri cannot emulate")]`.
 
