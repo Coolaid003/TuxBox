@@ -122,6 +122,41 @@ fn note_pool(start: u64, bytes: u64) {
     }
 }
 
+/// How many instances to leave room for at the address of a scene of `count`.
+///
+/// A list records the host address of a scene's storage. The console's list
+/// holds the title's address, so one recorded before a rebuild reads what was
+/// built there by the time it runs. It can only do so here if the rebuild
+/// writes the same storage. Scenes grow as a title streams in its world.
+pub(crate) fn reserved_instances(count: u32) -> u32 {
+    count
+        .max(MIN_RESERVED / GROWTH)
+        .saturating_mul(GROWTH)
+        .clamp(count, D3D12_RAYTRACING_MAX_INSTANCES_PER_TOP_LEVEL_ACCELERATION_STRUCTURE.max(count))
+}
+
+const GROWTH: u32 = 4;
+const MIN_RESERVED: u32 = 2048;
+
+/// Bytes to allocate for a structure of `capacity` bytes with room for `reserve`.
+fn storage_width(capacity: u64, reserve: u64) -> Option<u64> {
+    capacity.max(reserve).checked_next_multiple_of(u64::from(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT))
+}
+
+/// Lists recorded before the move still hold the old storage's address and
+/// are refused once a list that writes the new storage was submitted.
+fn note_moved_scene(address: u64, old: &ID3D12Resource, needed: u64, width: u64) {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    if count <= 16 || count.is_power_of_two() {
+        // SAFETY: `old` is a live resource; the call only reads its description.
+        let held = unsafe { old.GetDesc() }.Width;
+        crate::diagnostics::log(&format!(
+            "scene at {address:#x} outgrew its storage (#{count}): needs {needed:#x}, had {held:#x}, moved to {width:#x}"
+        ));
+    }
+}
+
 /// Private storage of at least `capacity` bytes for a structure written into
 /// a guest-memory pool at `address`, where the title reserved `extent` bytes.
 /// Storage too small for a rewrite is replaced. An extent never covers more
@@ -138,6 +173,7 @@ pub(super) fn target(
     address: u64,
     extent: u64,
     capacity: u64,
+    reserve: u64,
     publish: bool,
 ) -> Result<(ID3D12Resource, u64, Vec<Released>)> {
     if pool.native.is_some() || extent == 0 || capacity == 0 {
@@ -162,11 +198,20 @@ pub(super) fn target(
         let resource = match reusable {
             Some(existing) => existing,
             None => {
-                let width = capacity
-                    .checked_next_multiple_of(u64::from(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT))
-                    .ok_or(E_INVALIDARG)?;
-                let resource = rebuild::as_buffer(device, width)?;
+                let width = storage_width(capacity, reserve).ok_or(E_INVALIDARG)?;
+                let (resource, width) = match rebuild::as_buffer(device, width) {
+                    Ok(resource) => (resource, width),
+                    // Room to grow is not worth refusing the build for.
+                    Err(_) if reserve > capacity => {
+                        let width = storage_width(capacity, 0).ok_or(E_INVALIDARG)?;
+                        (rebuild::as_buffer(device, width)?, width)
+                    }
+                    Err(error) => return Err(error),
+                };
                 if let Some(Some(old)) = targets.insert(address, Some(resource.clone())) {
+                    if reserve != 0 {
+                        note_moved_scene(address, &old, capacity, width);
+                    }
                     evicted.push((address, old));
                 }
                 note_storage(width.cast_signed());

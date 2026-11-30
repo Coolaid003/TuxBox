@@ -16,6 +16,7 @@ pub(crate) use buffers::{
 mod guest_memory;
 mod inline_geometry;
 pub(crate) mod instance_fixup;
+pub(crate) use guest_memory::reserved_instances;
 mod lifetime;
 mod native_normals;
 mod scene_view;
@@ -549,7 +550,8 @@ pub(crate) unsafe fn resolve(owner: &IUnknown, address: u64) -> Result<Option<ID
 /// The storage a build at `address` with `bytes` of result space writes to,
 /// or None when the address is native. A title's own memory, which no
 /// resource names, gets private storage. `in_place` says that the build is an
-/// update of the structure already there.
+/// update of the structure already there. New storage in title memory gets
+/// `reserve` bytes if that is more, so that a later, larger build stays there.
 ///
 /// # Safety
 /// The owner must identify the list's controlling TuxBox device.
@@ -557,6 +559,7 @@ pub(crate) unsafe fn build_destination(
     owner: &IUnknown,
     address: u64,
     bytes: u64,
+    reserve: u64,
     in_place: bool,
 ) -> Result<Option<(ID3D12Resource, Vec<Released>)>> {
     // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
@@ -573,7 +576,7 @@ pub(crate) unsafe fn build_destination(
     }
     let extent = if in_place { guest_memory::updated_extent(&lock(&pool.extents), address, bytes) } else { bytes };
     // Published once the build is recorded, so a refused build leaves none.
-    guest_memory::target(&device.native, registry, &pool, address, extent, bytes, false)
+    guest_memory::target(&device.native, registry, &pool, address, extent, bytes, reserve, false)
         .map(|(storage, _, released)| Some((storage, released)))
 }
 
@@ -622,7 +625,7 @@ pub(crate) unsafe fn replacement_destination(
     if pool.native.is_some() {
         target(&device.native, registry, &pool, address, extent, capacity)
     } else {
-        guest_memory::target(&device.native, registry, &pool, address, extent, capacity, true)
+        guest_memory::target(&device.native, registry, &pool, address, extent, capacity, 0, true)
     }
 }
 
@@ -866,7 +869,7 @@ fn target(
         // A copy's result size is unknown while recording; reserve only the
         // structure alignment so no live neighbour is released.
         let extent = guest_bytes.max(u64::from(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT));
-        return guest_memory::target(device, registry, buffer, address, extent, bytes.max(guest_bytes), true);
+        return guest_memory::target(device, registry, buffer, address, extent, bytes.max(guest_bytes), 0, true);
     };
     let mut targets = lock(&buffer.targets);
     if let Some(Some(existing)) = targets.get(&address) {

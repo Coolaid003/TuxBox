@@ -209,9 +209,20 @@ unsafe fn translate(
     let mut device = None::<ID3D12Device5>;
     // SAFETY: `host` is a live command list; `GetDevice` only writes an interface to `device`.
     unsafe { host.GetDevice(&mut device)? };
+    let device = device.ok_or(E_NOTIMPL)?;
     // SAFETY: `desc.Inputs`' arrays are valid for `NumDescs` (`# Safety`) or point into `geometry`, alive for
     // this call, and `info` is a local.
-    unsafe { device.ok_or(E_NOTIMPL)?.GetRaytracingAccelerationStructurePrebuildInfo(&desc.Inputs, &mut info) };
+    unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(&desc.Inputs, &mut info) };
+    let mut reserve = 0;
+    if desc.Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL {
+        let mut larger = desc.Inputs;
+        larger.NumDescs = blas::reserved_instances(larger.NumDescs);
+        let mut sizes = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
+        // SAFETY: a top level's `InstanceDescs` is a GPU address, which the call does not read through, and
+        // `sizes` is a local.
+        unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(&larger, &mut sizes) };
+        reserve = sizes.ResultDataMaxSizeInBytes;
+    }
     // The destination can get new storage below. An update must not read that:
     // take the source's storage first.
     let source = match desc.SourceAccelerationStructureData {
@@ -228,7 +239,13 @@ unsafe fn translate(
     let mut dest_storage = None;
     // SAFETY: `owner` is the recording device (`# Safety`), as `build_destination` requires.
     let relocated = unsafe {
-        blas::build_destination(owner, desc.DestAccelerationStructureData, info.ResultDataMaxSizeInBytes, in_place)
+        blas::build_destination(
+            owner,
+            desc.DestAccelerationStructureData,
+            info.ResultDataMaxSizeInBytes,
+            reserve,
+            in_place,
+        )
     }?;
     if let Some((target, released)) = relocated {
         // SAFETY: the resource is live; the call only reads its description.
