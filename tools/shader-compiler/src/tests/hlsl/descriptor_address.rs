@@ -100,6 +100,37 @@ fn a_flat_load_through_a_scene_base_reads_the_console_copy() {
 }
 
 #[test]
+fn a_flat_load_through_a_scene_base_guards_inactive_lanes() {
+    let ex = program(&[&DESCRIPTOR, &LOW, &HIGH, &COPY_ADDRESS, &ADD_OFFSET, &FLAT_LOAD, &[WAIT, KEEP_VECTOR]]);
+    let hlsl = translate(&ex).unwrap().hlsl;
+    assert!(hlsl.contains("(exec_lo & 1u) ? ("), "{hlsl}");
+    assert!(hlsl.contains("[branch] if (exec_lo & 1u)"), "{hlsl}");
+    let scalar_hlsl = translate(&scalar_read(&[])).unwrap().hlsl;
+    assert!(!scalar_hlsl.contains("[branch] if (exec_lo & 1u)"), "{scalar_hlsl}");
+}
+
+#[test]
+fn a_console_bvh_node_test_guards_inactive_lanes_and_invalid_types() {
+    // Load raw descriptor into s[8:11], build its page word in s12, and run
+    // image_bvh_intersect_ray on s[12:15] (without a ray-query loop).
+    const BVH_INTERSECT: [u32; 5] = [
+        0xf198_9f07,
+        0x0003_1e18,
+        0x0302_0107,
+        0x0806_0504,
+        0x0000_0a09, // image_bvh_intersect_ray v[30:33], [v24, v7, v1..v6, v8..v10], s[12:15]
+    ];
+    const KEEP_HIT: u32 = 0x7e0e_031e; // v_mov_b32 v7, v30
+    let ex = program(&[&DESCRIPTOR, &MASK_WORD1, &[PAGE], &BVH_INTERSECT, &[WAIT, KEEP_HIT]]);
+    let hlsl = translate(&ex).unwrap().hlsl;
+    assert!(hlsl.contains("[branch] if (exec_lo & 1u) {"), "{hlsl}");
+    assert!(hlsl.contains("= tb_bvh_intersect(tb_bvh_heap,"), "{hlsl}");
+    let type_check = hlsl.find("if (type > 1u && type != 4u && type != 5u)").expect("type check");
+    let node_load = hlsl.find("nodes.Load4(").expect("nodes.Load4");
+    assert!(type_check < node_load, "expected type check before nodes.Load4:\n{hlsl}");
+}
+
+#[test]
 fn an_address_used_as_data_is_refused() {
     let reason = translate(&scalar_read(&[COMPARE])).err().expect("refused");
     assert!(reason.contains("buffer address used as data"), "{reason}");

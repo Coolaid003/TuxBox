@@ -303,7 +303,14 @@ impl<'a> Emitter<'a> {
     ) -> Result<(), String> {
         let t = self.tmp;
         self.tmp += 1;
-        self.line(&format!("uint t{t} = ({address}) & ~3u;"));
+        // Inactive vector lanes can retain stale non-address values in their address
+        // VGPR; mask their offset and guard the load before `wv` filters writeback so
+        // unbounds-checked root SRVs (such as `tb_bvh_heap`) cannot fault.
+        if scalar {
+            self.line(&format!("uint t{t} = ({address}) & ~3u;"));
+        } else {
+            self.line(&format!("uint t{t} = (exec_lo & 1u) ? (({address}) & ~3u) : 0u;"));
+        }
         let words: Vec<String> = match self.res.get(&idx).and_then(|v| v.first()).copied() {
             // Read-only raw views are title scenes: the address is an offset in
             // the console-format buffer.
@@ -322,8 +329,19 @@ impl<'a> Emitter<'a> {
             other => return Err(format!("load through a buffer address resolved to {other:?}")),
         };
         // Read every word before writing: the address may be a destination.
-        for (k, word) in words.iter().enumerate() {
-            self.line(&format!("uint t{t}_{k} = {word};"));
+        if scalar {
+            for (k, word) in words.iter().enumerate() {
+                self.line(&format!("uint t{t}_{k} = {word};"));
+            }
+        } else {
+            for k in 0..words.len() {
+                self.line(&format!("uint t{t}_{k} = 0u;"));
+            }
+            self.line("[branch] if (exec_lo & 1u) {");
+            for (k, word) in words.iter().enumerate() {
+                self.line(&format!("    t{t}_{k} = {word};"));
+            }
+            self.line("}");
         }
         for k in 0..n {
             let target = dst(k);
