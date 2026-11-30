@@ -31,6 +31,7 @@ CASES = {
     "cbv-views": ("d3d12-cbv-reads", (), "d3d12-cbv-views", ("window=48","step=16","copied=16","root-srv=17/17","table-srv=17/17","table-srv-past=zero")),
     "root-cbv-graphics": ("d3d12-cbv-reads", ("--graphics",), "d3d12-root-cbv-graphics", ("offsets=17/17","step=16","words=816/816")),
     "root-cbv-mesh": ("d3d12-cbv-reads", ("--mesh",), "d3d12-root-cbv-mesh", ("offsets=17/17","step=16","words=816/816")),
+    "root-srv-reach": ("d3d12-root-srv-reach", (), "d3d12-root-srv-reach", ("words=20/20","offsets=0,65280,65536,81920,1048576")),
     "tables": ("d3d12-tables", (), "d3d12-tables", ("words=16/16", "placed-srv=16/16")),
     "heaps": ("d3d12-heaps", (), "d3d12-heaps", ("words=256/256", "volume=45/45")),
     "alias-deferred": ("d3d12-copy-resource", ("--alias-deferred",), "d3d12-alias-deferred", ("overlaps=2", "old=verified", "refreshed=verified", "no_cpu_wait=1")),
