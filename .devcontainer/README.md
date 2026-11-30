@@ -63,7 +63,7 @@ Warm the two downloads a gate cannot afford first, once per container:
 bash .devcontainer/warm-gpu.sh
 ```
 
-It installs GE-Proton11-14 (~600 MB, the version `host.py` pins) and fetches the
+It installs GE-Proton11-15 (~600 MB, the version `host.py` pins) and fetches the
 umu runtime (~700 MB). `verify` gives every guest 15 seconds, so a container
 that still has to download either of them fails all 67 gates with
 `timed out after 15 seconds` and looks like a broken GPU.

@@ -17,7 +17,7 @@ python build.py acphal
 Create the Proton GE prefix once as described in the repository `AGENTS.md`, then run the control:
 
 ```sh
-GE=~/.local/share/Steam/compatibilitytools.d/GE-Proton11-14-x86_64
+GE=~/.local/share/Steam/compatibilitytools.d/GE-Proton11-15-x86_64
 cd build/acphal
 WINEPREFIX=/tmp/opencode/ge-compat/pfx \
 WINEDLLOVERRIDES="d3d12=n;d3d12core=n;dxgi=n;d3d11=n;d3d10core=n;d3d9=n" \
