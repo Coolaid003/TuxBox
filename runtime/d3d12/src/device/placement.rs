@@ -19,6 +19,7 @@ mod readback_stats;
 mod regions;
 mod residency;
 mod spares;
+mod tile_pool;
 mod tracking;
 mod upload;
 mod waits;

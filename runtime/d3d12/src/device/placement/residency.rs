@@ -14,13 +14,31 @@ use std::sync::{Arc, Mutex, OnceLock};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Result;
 
-const TILE: u64 = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES as u64;
+pub(super) const TILE: u64 = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES as u64;
 
 /// An image and the heap mapped under it. A mapping holds no reference to its
 /// heap, so queued work that names a reserved image has to hold both.
 pub(super) struct Held {
     _image: ID3D12Resource,
-    _heaps: Vec<ID3D12Heap>,
+    _heaps: Vec<Piece>,
+}
+
+/// Memory under part of a reserved image: a heap of its own, or tiles from a
+/// pool heap (`tile_pool`), which go back to the pool when the last holder
+/// drops.
+#[derive(Clone)]
+pub(super) enum Piece {
+    Own(ID3D12Heap),
+    Pooled(Arc<super::tile_pool::Tiles>),
+}
+
+impl Piece {
+    fn heap(&self) -> &ID3D12Heap {
+        match self {
+            Self::Own(heap) => heap,
+            Self::Pooled(tiles) => tiles.heap(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -44,7 +62,7 @@ pub(super) enum Residency {
 /// The heaps under a reserved image: one, and one more each time larger mips
 /// are mapped later.
 pub(super) struct Backing {
-    heaps: Vec<ID3D12Heap>,
+    heaps: Vec<Piece>,
     /// The first mip with memory.
     first: u32,
     /// Tiles with memory.
@@ -336,12 +354,24 @@ impl Residency {
         }
         let bytes = u64::from(tiles) * TILE;
         let mut system = room.spill(bytes, flags);
-        let created = match system.then(|| heap(device, bytes, true)) {
-            Some(Ok(created)) => created,
-            // A driver that refuses the system heap keeps the image on the card.
-            _ => {
-                system = false;
-                heap(device, bytes, false)?
+        let piece = if tiles < super::tile_pool::POOLED_BELOW && super::tile_pool::enabled() {
+            match super::tile_pool::take(device, tiles, system, heap) {
+                Ok(tiles) => Piece::Pooled(tiles),
+                // A driver that refuses the system heap keeps the image on the card.
+                Err(_) if system => {
+                    system = false;
+                    Piece::Pooled(super::tile_pool::take(device, tiles, false, heap)?)
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            match system.then(|| heap(device, bytes, true)) {
+                Some(Ok(created)) => Piece::Own(created),
+                // A driver that refuses the system heap keeps the image on the card.
+                _ => {
+                    system = false;
+                    Piece::Own(heap(device, bytes, false)?)
+                }
             }
         };
         let starts: Vec<_> = list
@@ -361,33 +391,40 @@ impl Residency {
                 }
             })
             .collect();
-        let range = D3D12_TILE_RANGE_FLAG_NONE;
-        let offset = 0u32;
-        // SAFETY: `regions` matching coordinates and sizes, and one range of
-        // all their tiles from heap offset zero.
+        // Heap ranges in the order the regions' tiles take them: one from offset
+        // zero for a heap of its own, the pool's runs otherwise.
+        let runs = match &piece {
+            Piece::Own(_) => vec![(0, tiles)],
+            Piece::Pooled(pooled) => pooled.runs().to_vec(),
+        };
+        let range_flags = vec![D3D12_TILE_RANGE_FLAG_NONE; runs.len()];
+        let offsets: Vec<u32> = runs.iter().map(|run| run.0).collect();
+        let counts: Vec<u32> = runs.iter().map(|run| run.1).collect();
+        // SAFETY: `list` matching coordinates and sizes, and ranges of the
+        // piece's heap that hold exactly their tiles between them.
         unsafe {
             queue.UpdateTileMappings(
                 native,
                 u32::try_from(list.len()).expect("a batch of regions"),
                 Some(starts.as_ptr()),
                 Some(sizes.as_ptr()),
-                &created,
-                1,
-                Some(&range),
-                Some(&offset),
-                Some(&tiles),
+                piece.heap(),
+                u32::try_from(runs.len()).expect("a heap's runs"),
+                Some(range_flags.as_ptr()),
+                Some(offsets.as_ptr()),
+                Some(counts.as_ptr()),
                 D3D12_TILE_MAPPING_FLAG_NONE,
             );
         }
         match backing.as_mut() {
             Some(backing) => {
-                backing.heaps.push(created);
+                backing.heaps.push(piece);
                 backing.first = first;
                 backing.tiles += tiles;
                 backing.system |= system;
             }
             None => {
-                *backing = Some(Backing { heaps: vec![created], first, tiles, system });
+                *backing = Some(Backing { heaps: vec![piece], first, tiles, system });
                 report("first use", BACKED.fetch_add(1, Ordering::Relaxed) + 1);
             }
         }
