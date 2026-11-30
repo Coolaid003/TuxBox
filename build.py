@@ -255,7 +255,10 @@ def build_target(tools, target, dxc, d3d12_reference=None):
         src, out = ROOT / "runtime/acphal", OUTPUT / "acphal"
         out.mkdir(parents=True, exist_ok=True)
         archive = tools.rust_library("tuxbox-acphal")
-        tools.link(out / "AcpHal.dll", archive, *RUST_STD_LIBS, exports=src / "AcpHal.def")
+        abi = tools.compile(src / "abi.cpp", out, "/W4", "/WX")
+        tools.link(out / "AcpHal.dll", abi, archive, *RUST_STD_LIBS, exports=src / "AcpHal.def")
+        guest = tools.compile(src / "guest.cpp", out, "/W4", "/WX")
+        tools.link(out / "acphal-control.exe", guest, "AcpHal.lib", "kernel32.lib")
     elif target == "xg":
         src, out = ROOT / "runtime/xg", OUTPUT / "xg-provider"
         out.mkdir(parents=True, exist_ok=True)

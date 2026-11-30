@@ -12,34 +12,114 @@
     )
 )]
 
-use core::{ffi::c_void, mem::size_of, ptr};
+use core::{ffi::c_void, mem::offset_of, mem::size_of, ptr};
 use std::collections::BTreeMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, Once};
 #[cfg(windows)]
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
 
 const S_OK: i32 = 0;
 const E_INVALIDARG: i32 = 0x8007_0057u32.cast_signed();
-const E_NOTIMPL: i32 = 0x8000_4001u32.cast_signed();
 const E_OUTOFMEMORY: i32 = 0x8007_000Eu32.cast_signed();
-// apu.h: APUERROR(n) is MAKE_HRESULT(SEVERITY_ERROR, FACILITY_APU = 0xACA, n). Compiling
-// `static_assert(APU_E_HEAP_ALREADY_ALLOCATED == 0x8ACA0001)` against the 26100 header fixes
-// the encoding: the facility sits in bits 16-27, so the value is 0x8ACA0001, not 0x800ACA01.
+// The APU facility code is 0xACA in bits 16-27, so a heap result reads 0x8ACA0001, not
+// 0x800ACA01. The control asserts the value against the Rust constant, and the title's own
+// error paths report it.
 const APU_E_HEAP_ALREADY_ALLOCATED: i32 = 0x8ACA_0001u32.cast_signed();
 const APU_E_HEAP_NOT_ALLOCATED: i32 = 0x8ACA_0002u32.cast_signed();
-// apu.h: the two allocation flags, each naming one heap.
+// The two allocation flags; each names one of the heaps.
 const APU_ALLOC_CACHED: u32 = 0x1;
 const APU_ALLOC_NONCACHED: u32 = 0x2;
-// apu.h: a nonCachedSizeInBytes of 0 asks for the default allocation of ~1MB.
+// A non-cached size of 0 asks for the default ~1MB region.
 const DEFAULT_NON_CACHED_SIZE: usize = 0x10_0000;
-// apu.h: a call before ApuCreateHeap allocates a 64MB cached heap and a ~1MB non-cached one.
+// A call before ApuCreateHeap allocates the defaults first: 64MB cached, ~1MB non-cached.
 const DEFAULT_CACHED_SIZE: u32 = 64 << 20;
+const ACP_ALREADY_ALLOCATED: i32 = 0x8AC8_0001u32.cast_signed();
+const ACP_NOT_ALLOCATED: i32 = 0x8AC8_0002u32.cast_signed();
 const DEFAULT_ALIGNMENT: usize = 16;
-const SHAPE_XMA_COUNT_OFFSET: usize = 0x10;
-const SHAPE_XMA_ARRAY_OFFSET: usize = 0x38;
-const SHAPE_XMA_APU_ARRAY_OFFSET: usize = 0x58;
-const SHAPE_XMA_CONTEXT_SIZE: usize = 64;
-const HAL_VTABLE_SLOTS: usize = 32;
+const SHAPE_CONTEXT_COUNT: usize = 6;
+
+/// The context-set record. `abi.h` declares it as `apu_context_set`, `abi.cpp`
+/// pins every size and offset, and the field order here is the one the title reads.
+#[repr(C, packed(1))]
+pub struct ShapeContexts {
+    /// SRC contexts the caller asks for.
+    pub num_src_contexts: u32,
+    /// EQ/Comp contexts the caller asks for.
+    pub num_eq_comp_contexts: u32,
+    /// Filter/volume contexts the caller asks for.
+    pub num_filt_vol_contexts: u32,
+    /// DMA contexts the caller asks for.
+    pub num_dma_contexts: u32,
+    /// XMA contexts the caller asks for.
+    pub num_xma_contexts: u32,
+    /// PCM contexts the caller asks for.
+    pub num_pcm_contexts: u32,
+    /// Host address of the SRC array, filled in by the provider.
+    pub src_context_array: *mut c_void,
+    /// Host address of the EQ/Comp array, filled in by the provider.
+    pub eq_comp_context_array: *mut c_void,
+    /// Host address of the filter/volume array, filled in by the provider.
+    pub filt_vol_context_array: *mut c_void,
+    /// Host address of the DMA array, filled in by the provider.
+    pub dma_context_array: *mut c_void,
+    /// Host address of the XMA array, filled in by the provider.
+    pub xma_context_array: *mut c_void,
+    /// Host address of the PCM array, filled in by the provider.
+    pub pcm_context_array: *mut c_void,
+    /// APU address of the SRC array, filled in by the provider.
+    pub apu_src_context_array: u32,
+    /// APU address of the EQ/Comp array, filled in by the provider.
+    pub apu_eq_comp_context_array: u32,
+    /// APU address of the filter/volume array, filled in by the provider.
+    pub apu_filt_vol_context_array: u32,
+    /// APU address of the DMA array, filled in by the provider.
+    pub apu_dma_context_array: u32,
+    /// APU address of the XMA array, filled in by the provider.
+    pub apu_xma_context_array: u32,
+    /// APU address of the PCM array, filled in by the provider.
+    pub apu_pcm_context_array: u32,
+}
+
+const SHAPE_COUNT_OFFSETS: [usize; SHAPE_CONTEXT_COUNT] = [
+    offset_of!(ShapeContexts, num_src_contexts),
+    offset_of!(ShapeContexts, num_eq_comp_contexts),
+    offset_of!(ShapeContexts, num_filt_vol_contexts),
+    offset_of!(ShapeContexts, num_dma_contexts),
+    offset_of!(ShapeContexts, num_xma_contexts),
+    offset_of!(ShapeContexts, num_pcm_contexts),
+];
+const SHAPE_ARRAY_OFFSETS: [usize; SHAPE_CONTEXT_COUNT] = [
+    offset_of!(ShapeContexts, src_context_array),
+    offset_of!(ShapeContexts, eq_comp_context_array),
+    offset_of!(ShapeContexts, filt_vol_context_array),
+    offset_of!(ShapeContexts, dma_context_array),
+    offset_of!(ShapeContexts, xma_context_array),
+    offset_of!(ShapeContexts, pcm_context_array),
+];
+const SHAPE_APU_OFFSETS: [usize; SHAPE_CONTEXT_COUNT] = [
+    offset_of!(ShapeContexts, apu_src_context_array),
+    offset_of!(ShapeContexts, apu_eq_comp_context_array),
+    offset_of!(ShapeContexts, apu_filt_vol_context_array),
+    offset_of!(ShapeContexts, apu_dma_context_array),
+    offset_of!(ShapeContexts, apu_xma_context_array),
+    offset_of!(ShapeContexts, apu_pcm_context_array),
+];
+// SHAPE_SRC, EQCOMP, FILTVOL, DMA, XMA, PCM. `abi.cpp` checks each against abi.h.
+const SHAPE_CONTEXT_SIZES: [usize; SHAPE_CONTEXT_COUNT] = [32, 160, 32, 16, 64, 32];
+const SHAPE_MAX_COUNTS: [u32; SHAPE_CONTEXT_COUNT] = [4096, 4096, 4096, 4096, 512, 3584];
+
+const _: () = {
+    assert!(size_of::<ShapeContexts>() == 0x60);
+    assert!(SHAPE_COUNT_OFFSETS[0] == 0x00 && SHAPE_COUNT_OFFSETS[1] == 0x04);
+    assert!(SHAPE_COUNT_OFFSETS[2] == 0x08 && SHAPE_COUNT_OFFSETS[3] == 0x0c);
+    assert!(SHAPE_COUNT_OFFSETS[4] == 0x10 && SHAPE_COUNT_OFFSETS[5] == 0x14);
+    assert!(SHAPE_ARRAY_OFFSETS[0] == 0x18 && SHAPE_ARRAY_OFFSETS[1] == 0x20);
+    assert!(SHAPE_ARRAY_OFFSETS[2] == 0x28 && SHAPE_ARRAY_OFFSETS[3] == 0x30);
+    assert!(SHAPE_ARRAY_OFFSETS[4] == 0x38 && SHAPE_ARRAY_OFFSETS[5] == 0x40);
+    assert!(SHAPE_APU_OFFSETS[0] == 0x48 && SHAPE_APU_OFFSETS[1] == 0x4c);
+    assert!(SHAPE_APU_OFFSETS[2] == 0x50 && SHAPE_APU_OFFSETS[3] == 0x54);
+    assert!(SHAPE_APU_OFFSETS[4] == 0x58 && SHAPE_APU_OFFSETS[5] == 0x5c);
+};
 
 /// The state `ApuHeapGetState` reports for one heap.
 #[repr(C)]
@@ -66,7 +146,8 @@ struct ApuHeap {
     // Offset -> byte size of live allocations; coalescing free spans map offset -> length.
     allocations: BTreeMap<usize, usize>,
     free: BTreeMap<usize, usize>,
-    shape_xma_offset: Option<usize>,
+    // APU addresses of the six SHAPE context arrays once allocated.
+    shape_offsets: Option<[Option<u32>; SHAPE_CONTEXT_COUNT]>,
 }
 
 impl ApuHeap {
@@ -80,7 +161,7 @@ impl ApuHeap {
         if size > 0 {
             free.insert(start, size);
         }
-        Self { base, size, used: 0, allocations: BTreeMap::new(), free, shape_xma_offset: None }
+        Self { base, size, used: 0, allocations: BTreeMap::new(), free, shape_offsets: None }
     }
 
     fn alloc(&mut self, size: usize, alignment: usize) -> Option<(usize, u32)> {
@@ -149,7 +230,7 @@ impl ApuHeap {
 
 static APU_HEAPS: Mutex<Option<ApuHeaps>> = Mutex::new(None);
 
-/// The cached and non-cached heaps apu.h describes, sharing one APU address space.
+/// The cached and non-cached heaps, sharing one APU address space.
 struct ApuHeaps {
     cached: ApuHeap,
     non_cached: ApuHeap,
@@ -203,12 +284,12 @@ fn create_apu_heaps(
     non_cached_size_bytes: u32,
     allocate: impl FnOnce(usize) -> Option<usize>,
 ) -> i32 {
-    // apu.h: ApuCreateHeap documents E_INVALIDARG for `size == 0`, which is the required cached
-    // size; only the non-cached size has a documented default.
+    // A cached size of 0 is E_INVALIDARG: it is the required size, while only the non-cached
+    // size has a default.
     if cached_size_bytes == 0 {
         return E_INVALIDARG;
     }
-    // apu.h: only one heap exists for the life of the process.
+    // One heap set exists for the life of the process.
     if heaps.is_some() {
         return APU_E_HEAP_ALREADY_ALLOCATED;
     }
@@ -227,12 +308,12 @@ fn create_apu_heaps(
     S_OK
 }
 
-/// Allocate the heaps apu.h describes when an APU method runs before ApuCreateHeap.
+/// Allocate the default heaps when an APU method runs before ApuCreateHeap.
 ///
-/// apu.h:66-70: "If any ACP HAL (AcpHal.h) or APU methods are called before this method, a
-/// cached heap of 64MB, and a non-cached heap of ~1MB will be allocated and subsequent calls to
-/// this method will fail with APU_E_HEAP_ALREADY_ALLOCATED." TuxBox allocates them from the
-/// methods that use heap memory (ApuAlloc, ApuHeapGetState and AcpHalAllocateShapeContexts).
+/// The first ACP HAL or APU call of any kind allocates a 64MB cached heap and a ~1MB
+/// non-cached one, and a later ApuCreateHeap then fails with APU_E_HEAP_ALREADY_ALLOCATED, which
+/// is what the title and our control both observe. TuxBox allocates them from the methods that
+/// use heap memory (ApuAlloc, ApuHeapGetState and AcpHalAllocateShapeContexts).
 /// The address queries and ApuFree answer "nothing is allocated" without allocating, which
 /// matches what a fresh default heap would answer and leaves a later ApuCreateHeap able to
 /// honour the sizes a title asks for.
@@ -275,12 +356,12 @@ pub unsafe extern "system" fn apu_alloc(
     if block_out.is_null() || size == 0 {
         return E_INVALIDARG;
     }
-    // apu.h: alignment 0, (alignment & 0x3) != 0 or a non-power-of-two is E_INVALIDARG.
+    // An alignment of 0, below four, or not a power of two is E_INVALIDARG.
     let alignment = alignment as usize;
     if alignment < 4 || !alignment.is_power_of_two() {
         return E_INVALIDARG;
     }
-    // apu.h: only APU_ALLOC_CACHED or APU_ALLOC_NONCACHED names a heap.
+    // Only the cached or non-cached flag names a heap.
     if flags != APU_ALLOC_CACHED && flags != APU_ALLOC_NONCACHED {
         return E_INVALIDARG;
     }
@@ -353,13 +434,13 @@ fn heap_state(
     flags: u32,
     allocate: impl FnOnce(usize) -> Option<usize>,
 ) -> Result<ApuHeapState, i32> {
-    // apu.h: flags must name the cached or non-cached heap.
+    // A flag that names neither heap is E_INVALIDARG.
     if flags != APU_ALLOC_CACHED && flags != APU_ALLOC_NONCACHED {
         return Err(E_INVALIDARG);
     }
-    // apu.h: a call before ApuCreateHeap allocates the default heaps. Its list of results for
-    // this query has no E_OUTOFMEMORY, so a default heap that cannot be allocated is reported
-    // as a heap that has not been allocated.
+    // A call before ApuCreateHeap allocates the defaults first. This query has no
+    // out-of-memory result, so a default heap that cannot be allocated is reported as a heap
+    // that has not been allocated.
     if !ensure_default_heaps(heaps, allocate) {
         return Err(APU_E_HEAP_NOT_ALLOCATED);
     }
@@ -412,83 +493,183 @@ pub extern "system" fn apu_free(block: *mut c_void) -> i32 {
     S_OK
 }
 
-/// Allocate the XMA context array Frosty requests in its SHAPE context record.
+unsafe fn read_shape_counts(contexts: *const ShapeContexts) -> [u32; SHAPE_CONTEXT_COUNT] {
+    let mut counts = [0; SHAPE_CONTEXT_COUNT];
+    for (count, offset) in counts.iter_mut().zip(SHAPE_COUNT_OFFSETS) {
+        // SAFETY: The caller's contract provides a readable SHAPE context record.
+        *count = unsafe { ptr::read_unaligned(contexts.cast::<u8>().add(offset).cast::<u32>()) };
+    }
+    counts
+}
+
+unsafe fn write_shape_arrays(contexts: *mut ShapeContexts, arrays: [Option<(usize, u32)>; SHAPE_CONTEXT_COUNT]) {
+    for (index, array) in arrays.into_iter().enumerate() {
+        let (pointer, apu_address) = match array {
+            Some((virtual_address, apu_address)) => (virtual_address as *mut c_void, apu_address),
+            None => (ptr::null_mut(), 0),
+        };
+        // SAFETY: The caller's contract provides a writable SHAPE context record.
+        unsafe {
+            ptr::write_unaligned(contexts.cast::<u8>().add(SHAPE_ARRAY_OFFSETS[index]).cast::<*mut c_void>(), pointer);
+            ptr::write_unaligned(contexts.cast::<u8>().add(SHAPE_APU_OFFSETS[index]).cast::<u32>(), apu_address);
+        }
+    }
+}
+
+/// Allocate every requested SHAPE context array in the APU heap.
 ///
 /// # Safety
 /// `contexts` must point to at least `0x60` readable and writable bytes.
 #[unsafe(export_name = "AcpHalAllocateShapeContexts")]
-pub unsafe extern "system" fn acp_hal_allocate_shape_contexts(contexts: *mut u8) -> i32 {
+pub unsafe extern "system" fn acp_hal_allocate_shape_contexts(contexts: *mut ShapeContexts) -> i32 {
     if contexts.is_null() {
         return E_INVALIDARG;
     }
     // SAFETY: The caller promises a readable 0x60-byte SHAPE context record.
-    let counts = unsafe {
-        [0x00, 0x04, 0x08, 0x0c, SHAPE_XMA_COUNT_OFFSET, 0x14]
-            .map(|offset| ptr::read_unaligned(contexts.add(offset).cast::<u32>()))
-    };
-    let [source, equalizer, filter_volume, dma, xma, pcm] = counts;
-    if source != 0 || equalizer != 0 || filter_volume != 0 || dma != 0 || pcm != 0 {
-        return E_NOTIMPL;
+    let counts = unsafe { read_shape_counts(contexts) };
+    if counts.iter().zip(SHAPE_MAX_COUNTS).any(|(&count, maximum)| count > maximum) {
+        return E_INVALIDARG;
     }
-    if xma == 0 {
-        // SAFETY: The caller promises a writable 0x60-byte SHAPE context record.
-        unsafe {
-            ptr::write_unaligned(contexts.add(SHAPE_XMA_ARRAY_OFFSET).cast::<*mut c_void>(), ptr::null_mut());
-            ptr::write_unaligned(contexts.add(SHAPE_XMA_APU_ARRAY_OFFSET).cast::<u32>(), 0);
-        }
-        return S_OK;
+    // The maxima guarantee this sum cannot overflow.
+    if (counts[0] != 0 || counts[5] != 0) && counts[0] != counts[4] + counts[5] {
+        return E_INVALIDARG;
     }
 
-    let Some(bytes) = (xma as usize).checked_mul(SHAPE_XMA_CONTEXT_SIZE) else {
+    let mut heaps = APU_HEAPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // acphal.h: the context arrays come from the non-cached heap, whose default size is
+    // large enough for the maximum number of each context type.
+    if !ensure_default_heaps(&mut heaps, host_alloc) {
+        return E_OUTOFMEMORY;
+    }
+    let Some(heaps) = heaps.as_mut() else {
         return E_OUTOFMEMORY;
     };
-    let (array, apu_address) = {
-        let mut heaps = APU_HEAPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // acphal.h: the context arrays come from the non-cached heap, whose default size is
-        // large enough for the maximum number of each context type.
-        if !ensure_default_heaps(&mut heaps, host_alloc) {
-            return E_OUTOFMEMORY;
-        }
-        let Some(heaps) = heaps.as_mut() else {
-            return E_OUTOFMEMORY;
-        };
-        // apu.h: SHAPE contexts and notifications live in the non-cached heap.
-        let heap = &mut heaps.non_cached;
-        if let Some(prev) = heap.shape_xma_offset.take() {
-            heap.free_offset(prev);
-        }
-        let Some(allocated) = heap.alloc(bytes, DEFAULT_ALIGNMENT) else {
-            return E_OUTOFMEMORY;
-        };
-        heap.shape_xma_offset = Some(allocated.1 as usize);
-        allocated
-    };
-    // SAFETY: The caller promises the context record is writable; `array` is in the live APU heap.
-    unsafe {
-        ptr::write_unaligned(contexts.add(SHAPE_XMA_ARRAY_OFFSET).cast::<*mut c_void>(), array as *mut c_void);
-        ptr::write_unaligned(contexts.add(SHAPE_XMA_APU_ARRAY_OFFSET).cast::<u32>(), apu_address);
+    // SHAPE contexts and notifications are taken from the non-cached heap.
+    let heap = &mut heaps.non_cached;
+    if heap.shape_offsets.is_some() {
+        return ACP_ALREADY_ALLOCATED;
     }
+
+    let mut offsets: [Option<u32>; SHAPE_CONTEXT_COUNT] = [None; SHAPE_CONTEXT_COUNT];
+    for index in 0..SHAPE_CONTEXT_COUNT {
+        let count = counts[index] as usize;
+        if count == 0 {
+            continue;
+        }
+        // The maxima guarantee this product cannot overflow.
+        let bytes = count * SHAPE_CONTEXT_SIZES[index];
+        let Some((array, apu_address)) = heap.alloc(bytes, DEFAULT_ALIGNMENT) else {
+            for offset in offsets.into_iter().flatten() {
+                heap.free_offset(offset as usize);
+            }
+            return E_OUTOFMEMORY;
+        };
+        // SAFETY: `array` is a live allocation of `bytes` bytes in this heap.
+        unsafe { ptr::write_bytes(array as *mut u8, 0, bytes) };
+        offsets[index] = Some(apu_address);
+    }
+
+    let arrays =
+        offsets.map(|apu_address| apu_address.map(|apu_address| (heap.base + apu_address as usize, apu_address)));
+    heap.shape_offsets = Some(offsets);
+    // SAFETY: The caller promises the context record is writable.
+    unsafe { write_shape_arrays(contexts, arrays) };
     S_OK
 }
 
-type HalMethod = unsafe extern "system" fn(*mut c_void, usize, usize, usize) -> i32;
+type HalConnect = unsafe extern "system" fn(*mut c_void, u32, u32) -> i32;
+type HalDisconnect = unsafe extern "system" fn(*mut c_void) -> i32;
+type HalSubmitCommand = unsafe extern "system" fn(*mut c_void, u32, u64, u32, *const c_void, u32) -> i32;
+type HalPopMessage = unsafe extern "system" fn(*mut c_void, *mut c_void) -> bool;
+type HalGetNumMessages = unsafe extern "system" fn(*mut c_void) -> u32;
+type HalRelease = unsafe extern "system" fn(*mut c_void);
 
-/// # Safety
-///
-/// Only a HAL vtable calls this, through a slot whose arguments it ignores.
-unsafe extern "system" fn inert_hal_method(_this: *mut c_void, _first: usize, _second: usize, _third: usize) -> i32 {
-    S_OK
+#[repr(C)]
+struct HalVtable {
+    connect: HalConnect,
+    disconnect: HalDisconnect,
+    submit_command: HalSubmitCommand,
+    pop_message: HalPopMessage,
+    get_num_messages: HalGetNumMessages,
+    release: HalRelease,
 }
 
 #[repr(C)]
 struct HalObject {
-    vtable: *const HalMethod,
+    vtable: *const HalVtable,
 }
 
-static HAL_VTABLE: [HalMethod; HAL_VTABLE_SLOTS] = [inert_hal_method; HAL_VTABLE_SLOTS];
-static HAL_OBJECT: OnceLock<usize> = OnceLock::new();
+/// Say once per channel call kind that the queue behind the channel does not exist.
+/// Every channel call answers as earlier builds did, so a title's audio path keeps
+/// working; these warnings are how the missing implementation stays visible.
+fn warn_missing_queue(warned: &Once, detail: impl FnOnce() -> String) {
+    warned.call_once(|| {
+        eprintln!("acphal: WARNING: the ACP command queue is not implemented; {} is accepted without it", detail());
+    });
+}
 
-/// Return a process-lifetime inert IAcpHal object; SHAPE DSP is not implemented.
+// The title treats a failed Connect as fatal for audio initialisation, and earlier
+// builds answered S_OK here, so this keeps that observable outcome instead of
+// turning the missing queue into a failed startup. The absence is reported once in
+// the log; the queue itself is still not implemented.
+unsafe extern "system" fn hal_connect(_this: *mut c_void, num_commands: u32, num_messages: u32) -> i32 {
+    static WARNED: Once = Once::new();
+    warn_missing_queue(&WARNED, || format!("Connect(commands={num_commands}, messages={num_messages})"));
+    S_OK
+}
+
+// Earlier builds answered S_OK here too; the channel has no queue to tear down.
+unsafe extern "system" fn hal_disconnect(_this: *mut c_void) -> i32 {
+    static WARNED: Once = Once::new();
+    warn_missing_queue(&WARNED, || "Disconnect()".to_string());
+    S_OK
+}
+
+// Earlier builds accepted every command and did nothing with it. That outcome is
+// kept so the title's audio path proceeds; the command is discarded, and the
+// missing queue is reported in the log rather than in the result.
+unsafe extern "system" fn hal_submit_command(
+    _this: *mut c_void,
+    command: u32,
+    command_id: u64,
+    audio_frame: u32,
+    _data: *const c_void,
+    _notification: u32,
+) -> i32 {
+    static WARNED: Once = Once::new();
+    warn_missing_queue(&WARNED, || {
+        format!("SubmitCommand(command={command}, command_id={command_id}, audio_frame={audio_frame})")
+    });
+    S_OK
+}
+
+unsafe extern "system" fn hal_pop_message(_this: *mut c_void, _message: *mut c_void) -> bool {
+    false
+}
+
+unsafe extern "system" fn hal_get_num_messages(_this: *mut c_void) -> u32 {
+    0
+}
+
+unsafe extern "system" fn hal_release(this: *mut c_void) {
+    if !this.is_null() {
+        // SAFETY: `this` came from the `Box` created by `acp_hal_create` and is released once.
+        drop(unsafe { Box::from_raw(this as *mut HalObject) });
+    }
+}
+
+static HAL_VTABLE: HalVtable = HalVtable {
+    connect: hal_connect,
+    disconnect: hal_disconnect,
+    submit_command: hal_submit_command,
+    pop_message: hal_pop_message,
+    get_num_messages: hal_get_num_messages,
+    release: hal_release,
+};
+
+/// Create a real six-slot `acp_channel` object. Its channel keeps the previous success
+/// results and warns that command processing is not implemented, so a title's audio
+/// start-up behaves as it did before.
 ///
 /// # Safety
 /// `object_out` must point to a writable pointer-sized output.
@@ -497,31 +678,28 @@ pub unsafe extern "system" fn acp_hal_create(object_out: *mut *mut c_void) -> i3
     if object_out.is_null() {
         return E_INVALIDARG;
     }
-    let object = *HAL_OBJECT.get_or_init(|| {
-        let object = Box::new(HalObject { vtable: HAL_VTABLE.as_ptr() });
-        Box::leak(object) as *mut HalObject as usize
-    });
+    let object = Box::new(HalObject { vtable: &HAL_VTABLE });
     // SAFETY: The caller's contract provides a writable pointer-sized output.
-    unsafe { ptr::write_unaligned(object_out, object as *mut c_void) };
+    unsafe { ptr::write_unaligned(object_out, Box::into_raw(object) as *mut c_void) };
     S_OK
 }
 
-/// Release any SHAPE XMA context allocation back into the non-cached APU heap.
+/// Release every SHAPE context array back into the non-cached APU heap.
 #[unsafe(export_name = "AcpHalReleaseShapeContexts")]
 pub extern "system" fn acp_hal_release_shape_contexts() -> i32 {
     let mut heaps = APU_HEAPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(heaps) = heaps.as_mut() {
-        let heap = &mut heaps.non_cached;
-        if let Some(offset) = heap.shape_xma_offset.take() {
-            heap.free_offset(offset);
-        }
+    let Some(heaps) = heaps.as_mut() else {
+        return ACP_NOT_ALLOCATED;
+    };
+    let heap = &mut heaps.non_cached;
+    let Some(offsets) = heap.shape_offsets.take() else {
+        return ACP_NOT_ALLOCATED;
+    };
+    for offset in offsets.into_iter().flatten() {
+        heap.free_offset(offset as usize);
     }
     S_OK
 }
-
-const _: () = assert!(
-    SHAPE_XMA_ARRAY_OFFSET + size_of::<*mut c_void>() == 0x40 && SHAPE_XMA_APU_ARRAY_OFFSET + size_of::<u32>() == 0x5c
-);
 
 #[cfg(test)]
 #[path = "tests/lib.rs"]
