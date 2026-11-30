@@ -82,6 +82,17 @@ fn committed(
     clear: Option<&D3D12_CLEAR_VALUE>,
 ) -> Result<ID3D12Resource> {
     let heap = D3D12_HEAP_PROPERTIES { Type: kind, CreationNodeMask: 1, VisibleNodeMask: 1, ..Default::default() };
+    committed_in(device, category, heap, desc, initial, clear)
+}
+
+fn committed_in(
+    device: &ID3D12Device,
+    category: crate::device::charges::Category,
+    heap: D3D12_HEAP_PROPERTIES,
+    desc: &D3D12_RESOURCE_DESC,
+    initial: D3D12_RESOURCE_STATES,
+    clear: Option<&D3D12_CLEAR_VALUE>,
+) -> Result<ID3D12Resource> {
     let mut native = None;
     // SAFETY: D3D12 only borrows the input structures during creation.
     if super::allocation::needs_packed_uav_cast(device, desc.Format, desc.Flags) {
