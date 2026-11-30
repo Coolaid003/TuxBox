@@ -3,7 +3,7 @@
 //!
 //! Boundaries: this module admits the straight-prefix optimization only when
 //! decoded instructions and raw DPP16 fields prove converged axis moves.
-use super::{Emitter, Enc, Insn, Opnd, writes_scalar, is_quad_exchange, OP_QUAD_MOVE};
+use super::{Emitter, Enc, Insn, OP_QUAD_MOVE, Opnd, is_quad_exchange, writes_scalar};
 
 /// Return the entry WQM index for converged FI=1 axis swaps in a straight prefix.
 /// Raw DPP16 fields and lowered operands must agree before bypassing wave lane reads.
@@ -19,27 +19,33 @@ pub(super) fn straight_prefix(code: &[Insn]) -> Option<usize> {
         }
         // Only resolved relative scalar branches have a known destination.
         let branch = ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some();
-        if m.contains("branch") && !branch
-            || matches!(m, "s_setpc_b64" | "s_swappc_b64" | "s_rfe_b64" | "s_call_b64") {
+        if m.contains("branch") && !branch || matches!(m, "s_setpc_b64" | "s_swappc_b64" | "s_rfe_b64" | "s_call_b64") {
             return None;
         }
         if branch {
             let target = ins.pc() + 4 + 4 * ins.aux.imm;
             let end = code.last().map(|i| crate::rdna2::pc(i.offset + i.dwords * 4))?;
-            if at <= last || target <= code[last].pc()
-                || !(target == end || code.binary_search_by_key(&target, |i| i.pc()).is_ok()) {
+            if at <= last
+                || target <= code[last].pc()
+                || !(target == end || code.binary_search_by_key(&target, |i| i.pc()).is_ok())
+            {
                 return None;
             }
         }
-        if at > last { continue; }
-        if m.starts_with("s_endpgm") || matches!(m, "s_sendmsghalt" | "s_trap" | "s_sethalt")
-            || m.starts_with("v_cmpx") || m.contains("_saveexec_") || m.contains("_wrexec_") {
+        if at > last {
+            continue;
+        }
+        if m.starts_with("s_endpgm")
+            || matches!(m, "s_sendmsghalt" | "s_trap" | "s_sethalt")
+            || m.starts_with("v_cmpx")
+            || m.contains("_saveexec_")
+            || m.contains("_wrexec_")
+        {
             return None;
         }
         let writes_exec = ins.dst.iter().any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi));
         if writes_exec {
-            if entry.is_some() || m != "s_wqm_b64" || ins.dst != [Opnd::ExecLo]
-                || ins.src != [Opnd::ExecLo] {
+            if entry.is_some() || m != "s_wqm_b64" || ins.dst != [Opnd::ExecLo] || ins.src != [Opnd::ExecLo] {
                 return None;
             }
             entry = Some(at);
@@ -94,9 +100,7 @@ pub(super) fn saved_exec(code: &[Insn], at: usize) -> bool {
     // A loop back to this instruction could carry a later register definition.
     saved
         && !code[at..].iter().any(|ins| {
-            ins.enc == Enc::Sopp
-                && Emitter::branch_cond(ins.op).is_some()
-                && ins.pc() + 4 + 4 * ins.aux.imm <= op.pc()
+            ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some() && ins.pc() + 4 + 4 * ins.aux.imm <= op.pc()
         })
 }
 
@@ -104,10 +108,7 @@ pub(super) fn guards_expansion(code: &[Insn], at: usize) -> bool {
     let Some([branch, wqm]) = code.get(at + 1..at + 3) else {
         return false;
     };
-    branch.mnemonic == "s_cbranch_scc0"
-        && branch.aux.imm > 0
-        && code[at].dst == wqm.src
-        && saved_exec(code, at + 2)
+    branch.mnemonic == "s_cbranch_scc0" && branch.aux.imm > 0 && code[at].dst == wqm.src && saved_exec(code, at + 2)
 }
 
 pub(super) fn vote(id: usize, mask: &str) -> String {

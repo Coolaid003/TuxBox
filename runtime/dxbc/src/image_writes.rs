@@ -172,7 +172,9 @@ fn lanes(ops: &[rdna2::Insn], successors: &[(Option<usize>, Option<usize>)]) -> 
             vcc_pair |= matches!(operand, VccHi) || wide && matches!(operand, VccLo);
         }
         exec_pair |= op.mnemonic.ends_with("_saveexec_b64");
-        odd |= op.enc == Enc::Vop3 && op.mnemonic.starts_with("v_cmp_") && lane_mask(op).is_some_and(|register| register % 2 != 0);
+        odd |= op.enc == Enc::Vop3
+            && op.mnemonic.starts_with("v_cmp_")
+            && lane_mask(op).is_some_and(|register| register % 2 != 0);
         let (next, target) = successors[index];
         pending.extend([next, target].into_iter().flatten());
     }
@@ -206,7 +208,8 @@ const LANES: usize = 64;
 fn image_width(op: &rdna2::Insn) -> u8 {
     let word = op.raw[0];
     let four = ["gather4", "msaa", "bvh"].iter().any(|name| op.mnemonic.contains(name));
-    let channels = if four { 4 } else { u8::try_from((word >> 8 & 15).count_ones()).expect("at most 4 channels").max(1) };
+    let channels =
+        if four { 4 } else { u8::try_from((word >> 8 & 15).count_ones()).expect("at most 4 channels").max(1) };
     // TFE and LWE.
     channels + u8::from(word >> 16 & 3 != 0)
 }
@@ -216,13 +219,19 @@ fn image_width(op: &rdna2::Insn) -> u8 {
 /// with `v_readlane_b32`; neither looks at EXEC.
 fn spill_registers(ops: &[rdna2::Insn]) -> Vec<u8> {
     use rdna2::Opnd::Vgpr;
-    if ops.iter().any(|op| op.mnemonic.contains("movrel") || op.mnemonic.contains("gpr_idx") || op.mnemonic.contains("swap")) {
+    if ops
+        .iter()
+        .any(|op| op.mnemonic.contains("movrel") || op.mnemonic.contains("gpr_idx") || op.mnemonic.contains("swap"))
+    {
         return Vec::new();
     }
     let mut spills: Vec<u8> = ops
         .iter()
         .filter(|op| op.mnemonic == "v_writelane_b32")
-        .filter_map(|op| match op.dst[..] { [Vgpr(register)] => Some(register), _ => None })
+        .filter_map(|op| match op.dst[..] {
+            [Vgpr(register)] => Some(register),
+            _ => None,
+        })
         .collect();
     spills.sort_unstable();
     spills.dedup();
@@ -238,7 +247,23 @@ fn spill_registers(ops: &[rdna2::Insn]) -> Vec<u8> {
             }
             Enc::Mimg => image_width(op),
             // Stores name what they read here, which is taken as written too.
-            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Flat | Enc::Exp | Enc::Unknown => 16,
+            Enc::Sop2
+            | Enc::Sopk
+            | Enc::Sop1
+            | Enc::Sopc
+            | Enc::Sopp
+            | Enc::Smem
+            | Enc::Vop2
+            | Enc::Vop1
+            | Enc::Vopc
+            | Enc::Vop3
+            | Enc::Vinterp
+            | Enc::Ds
+            | Enc::Mubuf
+            | Enc::Mtbuf
+            | Enc::Flat
+            | Enc::Exp
+            | Enc::Unknown => 16,
         };
         for operand in &op.dst {
             if let Vgpr(first) = *operand {
@@ -252,7 +277,9 @@ fn spill_registers(ops: &[rdna2::Insn]) -> Vec<u8> {
 /// Where a lane select names in the state of `spills`, for a constant lane of
 /// a spill register.
 fn spilled(spills: &[u8], register: Option<&rdna2::Opnd>, lane: Option<&rdna2::Opnd>) -> Option<usize> {
-    let (Some(&rdna2::Opnd::Vgpr(register)), Some(&rdna2::Opnd::ConstInt(lane))) = (register, lane) else { return None };
+    let (Some(&rdna2::Opnd::Vgpr(register)), Some(&rdna2::Opnd::ConstInt(lane))) = (register, lane) else {
+        return None;
+    };
     let lane = usize::try_from(lane).ok().filter(|lane| *lane < LANES)?;
     Some(REGISTERS + spills.iter().position(|spill| *spill == register)? * LANES + lane)
 }
@@ -288,7 +315,8 @@ fn merge(
     origins: &mut Vec<Origin>,
     merges: &mut BTreeMap<(usize, usize), u16>,
 ) -> Option<State> {
-    let mut merged: State = known.iter().zip(state).map(|(known, state)| if known == state { *known } else { Value::Unknown }).collect();
+    let mut merged: State =
+        known.iter().zip(state).map(|(known, state)| if known == state { *known } else { Value::Unknown }).collect();
     for register in 0..REGISTERS - 7 {
         let (Some(a), Some(b)) = (descriptor_at(known, register), descriptor_at(state, register)) else { continue };
         if a == b {
@@ -412,7 +440,17 @@ fn stage_table_image_writes(isa: &[u8], tables: &[(u8, u32)], vertex: bool) -> O
                     rdna2::Opnd::Sgpr(from) => copied(&origins, read(from)),
                     rdna2::Opnd::ConstInt(value) => u32::try_from(value).map_or(Value::Unknown, Value::Constant),
                     rdna2::Opnd::Literal(value) => Value::Constant(value),
-                    rdna2::Opnd::Vgpr(_) | rdna2::Opnd::VccLo | rdna2::Opnd::VccHi | rdna2::Opnd::ExecLo | rdna2::Opnd::ExecHi | rdna2::Opnd::M0 | rdna2::Opnd::Scc | rdna2::Opnd::Null | rdna2::Opnd::ConstF32(_) | rdna2::Opnd::Raw(_) | rdna2::Opnd::Temp(_) => Value::Unknown,
+                    rdna2::Opnd::Vgpr(_)
+                    | rdna2::Opnd::VccLo
+                    | rdna2::Opnd::VccHi
+                    | rdna2::Opnd::ExecLo
+                    | rdna2::Opnd::ExecHi
+                    | rdna2::Opnd::M0
+                    | rdna2::Opnd::Scc
+                    | rdna2::Opnd::Null
+                    | rdna2::Opnd::ConstF32(_)
+                    | rdna2::Opnd::Raw(_)
+                    | rdna2::Opnd::Temp(_) => Value::Unknown,
                 };
             }
             ("v_writelane_b32", Some(&rdna2::Opnd::Vgpr(register)), Some(source)) => {
@@ -421,7 +459,17 @@ fn stage_table_image_writes(isa: &[u8], tables: &[(u8, u32)], vertex: bool) -> O
                         rdna2::Opnd::Sgpr(from) => copied(&origins, read(from)),
                         rdna2::Opnd::ConstInt(value) => u32::try_from(value).map_or(Value::Unknown, Value::Constant),
                         rdna2::Opnd::Literal(value) => Value::Constant(value),
-                        rdna2::Opnd::Vgpr(_) | rdna2::Opnd::VccLo | rdna2::Opnd::VccHi | rdna2::Opnd::ExecLo | rdna2::Opnd::ExecHi | rdna2::Opnd::M0 | rdna2::Opnd::Scc | rdna2::Opnd::Null | rdna2::Opnd::ConstF32(_) | rdna2::Opnd::Raw(_) | rdna2::Opnd::Temp(_) => Value::Unknown,
+                        rdna2::Opnd::Vgpr(_)
+                        | rdna2::Opnd::VccLo
+                        | rdna2::Opnd::VccHi
+                        | rdna2::Opnd::ExecLo
+                        | rdna2::Opnd::ExecHi
+                        | rdna2::Opnd::M0
+                        | rdna2::Opnd::Scc
+                        | rdna2::Opnd::Null
+                        | rdna2::Opnd::ConstF32(_)
+                        | rdna2::Opnd::Raw(_)
+                        | rdna2::Opnd::Temp(_) => Value::Unknown,
                     };
                     match spilled(&spills, op.dst.first(), op.src.get(1)) {
                         // A 32-lane wave takes the lane modulo 32. Unless the
@@ -500,10 +548,11 @@ fn decodes(isa: &[u8], vertex: bool) -> Option<()> {
         if !op.is_complete()
             || op.enc == Enc::Unknown
             || op.mnemonic.contains('<')
-            || !translated_away(&op, vertex) && matches!(
-                op.mnemonic.as_str(),
-                "s_call_b64" | "s_setpc_b64" | "s_swappc_b64" | "s_rfe_b64" | "s_trap"
-            )
+            || !translated_away(&op, vertex)
+                && matches!(
+                    op.mnemonic.as_str(),
+                    "s_call_b64" | "s_setpc_b64" | "s_swappc_b64" | "s_rfe_b64" | "s_trap"
+                )
         {
             return None;
         }
@@ -514,4 +563,3 @@ fn decodes(isa: &[u8], vertex: bool) -> Option<()> {
 #[cfg(test)]
 #[path = "tests/image_writes.rs"]
 mod tests;
-

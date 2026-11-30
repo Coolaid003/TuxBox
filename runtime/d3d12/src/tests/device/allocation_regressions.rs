@@ -1,6 +1,4 @@
-use super::{
-    assert_no_debug_errors, enable_desktop_debug_layer, find_non_typed_rgb9e5_adapter, vtable_slot,
-};
+use super::{assert_no_debug_errors, enable_desktop_debug_layer, find_non_typed_rgb9e5_adapter, vtable_slot};
 use crate::device::allocation::{supports_typed_uav, valid_initial_texture_state};
 use core::ffi::c_void;
 use core::ptr;
@@ -30,18 +28,10 @@ type CommittedFn = unsafe extern "system" fn(
     *const GUID,
     *mut *mut c_void,
 ) -> HRESULT;
-type CreateQueueFn = unsafe extern "system" fn(
-    *mut c_void,
-    *const D3D12_COMMAND_QUEUE_DESC,
-    *const GUID,
-    *mut *mut c_void,
-) -> HRESULT;
-type CreateAllocFn = unsafe extern "system" fn(
-    *mut c_void,
-    D3D12_COMMAND_LIST_TYPE,
-    *const GUID,
-    *mut *mut c_void,
-) -> HRESULT;
+type CreateQueueFn =
+    unsafe extern "system" fn(*mut c_void, *const D3D12_COMMAND_QUEUE_DESC, *const GUID, *mut *mut c_void) -> HRESULT;
+type CreateAllocFn =
+    unsafe extern "system" fn(*mut c_void, D3D12_COMMAND_LIST_TYPE, *const GUID, *mut *mut c_void) -> HRESULT;
 type CreateListXFn = unsafe extern "system" fn(
     *mut c_void,
     *const ListDesc,
@@ -50,19 +40,10 @@ type CreateListXFn = unsafe extern "system" fn(
     *const GUID,
     *mut *mut c_void,
 ) -> HRESULT;
-type CreateFenceFn = unsafe extern "system" fn(
-    *mut c_void,
-    u64,
-    D3D12_FENCE_FLAGS,
-    *const GUID,
-    *mut *mut c_void,
-) -> HRESULT;
-type CreateDescHeapFn = unsafe extern "system" fn(
-    *mut c_void,
-    *const D3D12_DESCRIPTOR_HEAP_DESC,
-    *const GUID,
-    *mut *mut c_void,
-) -> HRESULT;
+type CreateFenceFn =
+    unsafe extern "system" fn(*mut c_void, u64, D3D12_FENCE_FLAGS, *const GUID, *mut *mut c_void) -> HRESULT;
+type CreateDescHeapFn =
+    unsafe extern "system" fn(*mut c_void, *const D3D12_DESCRIPTOR_HEAP_DESC, *const GUID, *mut *mut c_void) -> HRESULT;
 type IncSizeFn = unsafe extern "system" fn(*mut c_void, D3D12_DESCRIPTOR_HEAP_TYPE) -> u32;
 type CpuStartFn = unsafe extern "system" fn(*mut c_void) -> usize;
 type CreateUavFn = unsafe extern "system" fn(
@@ -183,19 +164,21 @@ fn non_common_packed_uav_supports_implicit_promotion_copy_queue_and_buffer_uav()
         ..Default::default()
     };
     let mut buf_ptr = ptr::null_mut();
-    assert!(unsafe {
-        vtable_slot::<CommittedFn>(proxy_ptr, 27)(
-            proxy_ptr,
-            &heap_default,
-            D3D12_HEAP_FLAG_NONE,
-            &buf_desc,
-            D3D12_RESOURCE_STATE_COMMON,
-            ptr::null(),
-            &ID3D12Resource::IID,
-            &mut buf_ptr,
-        )
-    }
-    .is_ok());
+    assert!(
+        unsafe {
+            vtable_slot::<CommittedFn>(proxy_ptr, 27)(
+                proxy_ptr,
+                &heap_default,
+                D3D12_HEAP_FLAG_NONE,
+                &buf_desc,
+                D3D12_RESOURCE_STATE_COMMON,
+                ptr::null(),
+                &ID3D12Resource::IID,
+                &mut buf_ptr,
+            )
+        }
+        .is_ok()
+    );
     let _buf = unsafe { IUnknown::from_raw(buf_ptr) };
 
     let dheap_desc = D3D12_DESCRIPTOR_HEAP_DESC {
@@ -205,27 +188,23 @@ fn non_common_packed_uav_supports_implicit_promotion_copy_queue_and_buffer_uav()
         NodeMask: 1,
     };
     let mut dheap_ptr = ptr::null_mut();
-    assert!(unsafe {
-        vtable_slot::<CreateDescHeapFn>(proxy_ptr, 14)(
-            proxy_ptr,
-            &dheap_desc,
-            &ID3D12DescriptorHeap::IID,
-            &mut dheap_ptr,
-        )
-    }
-    .is_ok());
+    assert!(
+        unsafe {
+            vtable_slot::<CreateDescHeapFn>(proxy_ptr, 14)(
+                proxy_ptr,
+                &dheap_desc,
+                &ID3D12DescriptorHeap::IID,
+                &mut dheap_ptr,
+            )
+        }
+        .is_ok()
+    );
     let _dheap = unsafe { IUnknown::from_raw(dheap_ptr) };
-    let inc = unsafe {
-        vtable_slot::<IncSizeFn>(proxy_ptr, 15)(proxy_ptr, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
-            as usize
-    };
+    let inc =
+        unsafe { vtable_slot::<IncSizeFn>(proxy_ptr, 15)(proxy_ptr, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize };
     let cpu0 = unsafe { vtable_slot::<CpuStartFn>(dheap_ptr, 9)(dheap_ptr) };
-    for (idx, (fmt, elems)) in [
-        (DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 64u32),
-        (DXGI_FORMAT_B5G5R5A1_UNORM, 128u32),
-    ]
-    .into_iter()
-    .enumerate()
+    for (idx, (fmt, elems)) in
+        [(DXGI_FORMAT_R9G9B9E5_SHAREDEXP, 64u32), (DXGI_FORMAT_B5G5R5A1_UNORM, 128u32)].into_iter().enumerate()
     {
         let uav = D3D12_UNORDERED_ACCESS_VIEW_DESC {
             Format: fmt,
@@ -254,73 +233,77 @@ fn non_common_packed_uav_supports_implicit_promotion_copy_queue_and_buffer_uav()
     assert_no_debug_errors(&dev_native, "F3 buffer packed UAV");
 
     // Upload buffer for F4 implicit promotion and F1 COPY-queue copy.
-    let upload_desc = D3D12_RESOURCE_DESC {
-        Width: 64 * 256,
-        Flags: D3D12_RESOURCE_FLAG_NONE,
-        ..buf_desc
-    };
+    let upload_desc = D3D12_RESOURCE_DESC { Width: 64 * 256, Flags: D3D12_RESOURCE_FLAG_NONE, ..buf_desc };
     let mut upload_ptr = ptr::null_mut();
-    assert!(unsafe {
-        vtable_slot::<CommittedFn>(proxy_ptr, 27)(
-            proxy_ptr,
-            &heap_upload,
-            D3D12_HEAP_FLAG_NONE,
-            &upload_desc,
-            D3D12_RESOURCE_STATE_GENERIC_READ,
-            ptr::null(),
-            &ID3D12Resource::IID,
-            &mut upload_ptr,
-        )
-    }
-    .is_ok());
+    assert!(
+        unsafe {
+            vtable_slot::<CommittedFn>(proxy_ptr, 27)(
+                proxy_ptr,
+                &heap_upload,
+                D3D12_HEAP_FLAG_NONE,
+                &upload_desc,
+                D3D12_RESOURCE_STATE_GENERIC_READ,
+                ptr::null(),
+                &ID3D12Resource::IID,
+                &mut upload_ptr,
+            )
+        }
+        .is_ok()
+    );
     let _upload = unsafe { IUnknown::from_raw(upload_ptr) };
 
     let make_queue = |kind| -> IUnknown {
         let d = D3D12_COMMAND_QUEUE_DESC { Type: kind, ..Default::default() };
         let mut p = ptr::null_mut();
-        assert!(unsafe {
-            vtable_slot::<CreateQueueFn>(proxy_ptr, 8)(proxy_ptr, &d, &ID3D12CommandQueue::IID, &mut p)
-        }
-        .is_ok());
+        assert!(
+            unsafe { vtable_slot::<CreateQueueFn>(proxy_ptr, 8)(proxy_ptr, &d, &ID3D12CommandQueue::IID, &mut p) }
+                .is_ok()
+        );
         unsafe { IUnknown::from_raw(p) }
     };
     let make_alloc = |kind| -> IUnknown {
         let mut p = ptr::null_mut();
-        assert!(unsafe {
-            vtable_slot::<CreateAllocFn>(proxy_ptr, 9)(proxy_ptr, kind, &ID3D12CommandAllocator::IID, &mut p)
-        }
-        .is_ok());
+        assert!(
+            unsafe {
+                vtable_slot::<CreateAllocFn>(proxy_ptr, 9)(proxy_ptr, kind, &ID3D12CommandAllocator::IID, &mut p)
+            }
+            .is_ok()
+        );
         unsafe { IUnknown::from_raw(p) }
     };
     let make_list = |kind, alloc: *mut c_void| -> IUnknown {
         let d = ListDesc { kind, flags: 0, node_mask: 1, reserved: 0 };
         let mut p = ptr::null_mut();
-        assert!(unsafe {
-            vtable_slot::<CreateListXFn>(proxy_ptr, 73)(
-                proxy_ptr,
-                &d,
-                alloc,
-                ptr::null_mut(),
-                &ID3D12GraphicsCommandList::IID,
-                &mut p,
-            )
-        }
-        .is_ok());
+        assert!(
+            unsafe {
+                vtable_slot::<CreateListXFn>(proxy_ptr, 73)(
+                    proxy_ptr,
+                    &d,
+                    alloc,
+                    ptr::null_mut(),
+                    &ID3D12GraphicsCommandList::IID,
+                    &mut p,
+                )
+            }
+            .is_ok()
+        );
         unsafe { IUnknown::from_raw(p) }
     };
     let direct_q = make_queue(D3D12_COMMAND_LIST_TYPE_DIRECT);
     let copy_q = make_queue(D3D12_COMMAND_LIST_TYPE_COPY);
     let mut fence_ptr = ptr::null_mut();
-    assert!(unsafe {
-        vtable_slot::<CreateFenceFn>(proxy_ptr, 36)(
-            proxy_ptr,
-            0,
-            D3D12_FENCE_FLAG_NONE,
-            &ID3D12Fence::IID,
-            &mut fence_ptr,
-        )
-    }
-    .is_ok());
+    assert!(
+        unsafe {
+            vtable_slot::<CreateFenceFn>(proxy_ptr, 36)(
+                proxy_ptr,
+                0,
+                D3D12_FENCE_FLAG_NONE,
+                &ID3D12Fence::IID,
+                &mut fence_ptr,
+            )
+        }
+        .is_ok()
+    );
     let _fence = unsafe { IUnknown::from_raw(fence_ptr) };
     let mut fv = 0u64;
 
@@ -339,9 +322,7 @@ fn non_common_packed_uav_supports_implicit_promotion_copy_queue_and_buffer_uav()
                 t.StateAfter = after;
             }
             vtable_slot::<BarrierFn>(list, 26)(list, 1, &b);
-            ptr::from_mut(&mut (*b.Anonymous.Transition).pResource)
-                .cast::<*mut c_void>()
-                .write(ptr::null_mut());
+            ptr::from_mut(&mut (*b.Anonymous.Transition).pResource).cast::<*mut c_void>().write(ptr::null_mut());
         }
     };
 
@@ -355,10 +336,8 @@ fn non_common_packed_uav_supports_implicit_promotion_copy_queue_and_buffer_uav()
 
     // F4 step 2: implicit promotion from COMMON via CopyTextureRegion, then COPY_DEST -> UAV.
     let copy_tex = |list: *mut c_void| {
-        let mut dst = D3D12_TEXTURE_COPY_LOCATION {
-            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-            ..Default::default()
-        };
+        let mut dst =
+            D3D12_TEXTURE_COPY_LOCATION { Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, ..Default::default() };
         let mut src = D3D12_TEXTURE_COPY_LOCATION {
             Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
             Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
@@ -467,19 +446,21 @@ fn native_typed_uav_adapter_warp_keeps_native_path_untouched() {
 
     // Slot 27 + Slot 127 (count=0) + native R9G9B9E5 UAV succeed natively with 0 debug errors.
     let mut tex_ptr = ptr::null_mut();
-    assert!(unsafe {
-        vtable_slot::<CommittedFn>(proxy_ptr, 27)(
-            proxy_ptr,
-            &heap_default,
-            D3D12_HEAP_FLAG_NONE,
-            &tex_desc,
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            ptr::null(),
-            &ID3D12Resource::IID,
-            &mut tex_ptr,
-        )
-    }
-    .is_ok());
+    assert!(
+        unsafe {
+            vtable_slot::<CommittedFn>(proxy_ptr, 27)(
+                proxy_ptr,
+                &heap_default,
+                D3D12_HEAP_FLAG_NONE,
+                &tex_desc,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                ptr::null(),
+                &ID3D12Resource::IID,
+                &mut tex_ptr,
+            )
+        }
+        .is_ok()
+    );
     let _tex = unsafe { IUnknown::from_raw(tex_ptr) };
 
     type CommittedLayoutFn = unsafe extern "system" fn(
@@ -496,22 +477,24 @@ fn native_typed_uav_adapter_warp_keeps_native_path_untouched() {
         *mut *mut c_void,
     ) -> HRESULT;
     let mut tex127 = ptr::null_mut();
-    assert!(unsafe {
-        vtable_slot::<CommittedLayoutFn>(proxy_ptr, 127)(
-            proxy_ptr,
-            &heap_default,
-            D3D12_HEAP_FLAG_NONE,
-            &tex_desc,
-            D3D12_BARRIER_LAYOUT_COMMON,
-            ptr::null(),
-            ptr::null_mut(),
-            0,
-            ptr::null(),
-            &ID3D12Resource::IID,
-            &mut tex127,
-        )
-    }
-    .is_ok());
+    assert!(
+        unsafe {
+            vtable_slot::<CommittedLayoutFn>(proxy_ptr, 127)(
+                proxy_ptr,
+                &heap_default,
+                D3D12_HEAP_FLAG_NONE,
+                &tex_desc,
+                D3D12_BARRIER_LAYOUT_COMMON,
+                ptr::null(),
+                ptr::null_mut(),
+                0,
+                ptr::null(),
+                &ID3D12Resource::IID,
+                &mut tex127,
+            )
+        }
+        .is_ok()
+    );
     let _tex127 = unsafe { IUnknown::from_raw(tex127) };
 
     let dheap_desc = D3D12_DESCRIPTOR_HEAP_DESC {
@@ -521,15 +504,17 @@ fn native_typed_uav_adapter_warp_keeps_native_path_untouched() {
         NodeMask: 1,
     };
     let mut dheap_ptr = ptr::null_mut();
-    assert!(unsafe {
-        vtable_slot::<CreateDescHeapFn>(proxy_ptr, 14)(
-            proxy_ptr,
-            &dheap_desc,
-            &ID3D12DescriptorHeap::IID,
-            &mut dheap_ptr,
-        )
-    }
-    .is_ok());
+    assert!(
+        unsafe {
+            vtable_slot::<CreateDescHeapFn>(proxy_ptr, 14)(
+                proxy_ptr,
+                &dheap_desc,
+                &ID3D12DescriptorHeap::IID,
+                &mut dheap_ptr,
+            )
+        }
+        .is_ok()
+    );
     let _dheap = unsafe { IUnknown::from_raw(dheap_ptr) };
     let cpu0 = unsafe { vtable_slot::<CpuStartFn>(dheap_ptr, 9)(dheap_ptr) };
     let uav = D3D12_UNORDERED_ACCESS_VIEW_DESC {

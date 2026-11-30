@@ -12,7 +12,7 @@
 //! iteration. A thread that is done keeps its skip target aside and skips
 //! everything up to the end of the loop: it changes no state but still meets
 //! every barrier. After the loop it takes its skip target back.
-use super::{not_skipping, Emitter};
+use super::{Emitter, not_skipping};
 use std::collections::BTreeSet;
 
 /// A skip target past every instruction. Every guard of a group loop's body

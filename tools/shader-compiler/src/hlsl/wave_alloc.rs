@@ -24,13 +24,31 @@ pub(super) const WAVE_ACTIVE: &str = "tb_wave_active_";
 pub(super) const PSEUDO_OP: u32 = 0x7ff4;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Reg { V(u8), S(u8) }
+enum Reg {
+    V(u8),
+    S(u8),
+}
 
 fn memory_width(m: &str) -> Option<u16> {
-    let wide = |m: &str| if m.contains("x16") { 16 } else if m.contains("x8") { 8 } else if m.contains("x4") || m.contains("xyzw") { 4 }
-        else if m.contains("x3") || m.contains("xyz") { 3 } else if m.contains("x2") || m.contains("xy") { 2 } else { 1 };
-    ["buffer_", "tbuffer_", "image_", "global_", "ds_", "exp", "s_load", "s_buffer_load"].iter()
-        .any(|p| m.starts_with(p)).then(|| wide(m).max(4))
+    let wide = |m: &str| {
+        if m.contains("x16") {
+            16
+        } else if m.contains("x8") {
+            8
+        } else if m.contains("x4") || m.contains("xyzw") {
+            4
+        } else if m.contains("x3") || m.contains("xyz") {
+            3
+        } else if m.contains("x2") || m.contains("xy") {
+            2
+        } else {
+            1
+        }
+    };
+    ["buffer_", "tbuffer_", "image_", "global_", "ds_", "exp", "s_load", "s_buffer_load"]
+        .iter()
+        .any(|p| m.starts_with(p))
+        .then(|| wide(m).max(4))
 }
 
 fn covers(o: &Opnd, r: Reg, width: u16) -> bool {
@@ -61,13 +79,25 @@ fn reads(ins: &Insn, r: Reg, refined: bool) -> bool {
             width
         };
         let rest = if smem { 1 } else { width };
-        return ins.src.iter().enumerate().any(|(i, o)| !(unused_vaddr && i == 0) && covers(o, r, if i == 0 { address } else { rest }))
+        return ins
+            .src
+            .iter()
+            .enumerate()
+            .any(|(i, o)| !(unused_vaddr && i == 0) && covers(o, r, if i == 0 { address } else { rest }))
             || (data || m.contains("atomic")) && ins.dst.iter().any(|o| covers(o, r, width));
     }
     match r {
         // Only a select or a carry reads its third source as the two words of a mask.
-        Reg::S(n) if refined && m.starts_with("v_") && !m.contains("64") && !m.starts_with("v_cndmask") && !m.contains("_ci_")
-            && !m.starts_with("v_div_fmas") => ins.src.contains(&Opnd::Sgpr(n)),
+        Reg::S(n)
+            if refined
+                && m.starts_with("v_")
+                && !m.contains("64")
+                && !m.starts_with("v_cndmask")
+                && !m.contains("_ci_")
+                && !m.starts_with("v_div_fmas") =>
+        {
+            ins.src.contains(&Opnd::Sgpr(n))
+        }
         Reg::S(n) => super::reads_sgpr(ins, n),
         Reg::V(_) => {
             let width = if m.contains("64") && m.starts_with("v_") { 2 } else { 1 };
@@ -84,13 +114,28 @@ fn kills(ins: &Insn, r: Reg, whole_wave: bool) -> bool {
             if matches!(m, "v_readlane_b32" | "v_readfirstlane_b32") {
                 return matches!(ins.dst.first(), Some(Opnd::Vgpr(k) | Opnd::Sgpr(k)) if *k == n);
             }
-            let width = if m.starts_with("s_load") || m.starts_with("s_buffer_load") { memory_width(m).unwrap_or(1) }
-                else if m.starts_with("s_") && m.ends_with("64") { 2 } else { 1 };
+            let width = if m.starts_with("s_load") || m.starts_with("s_buffer_load") {
+                memory_width(m).unwrap_or(1)
+            } else if m.starts_with("s_") && m.ends_with("64") {
+                2
+            } else {
+                1
+            };
             (m.starts_with("s_") || m.starts_with("v_cmp")) && ins.dst.iter().any(|o| covers(o, r, width))
         }
         // Inactive lanes keep the old value; only whole-wave vector writes kill.
-        Reg::V(_) => whole_wave && m.starts_with("v_") && !m.starts_with("v_cmp") && memory_width(m).is_none()
-            && !matches!(m, "v_readlane_b32" | "v_readfirstlane_b32") && ins.dst == [match r { Reg::V(n) => Opnd::Vgpr(n), Reg::S(n) => Opnd::Sgpr(n) }],
+        Reg::V(_) => {
+            whole_wave
+                && m.starts_with("v_")
+                && !m.starts_with("v_cmp")
+                && memory_width(m).is_none()
+                && !matches!(m, "v_readlane_b32" | "v_readfirstlane_b32")
+                && ins.dst
+                    == [match r {
+                        Reg::V(n) => Opnd::Vgpr(n),
+                        Reg::S(n) => Opnd::Sgpr(n),
+                    }]
+        }
     }
 }
 
@@ -105,18 +150,28 @@ fn dead_from(insns: &[Insn], start: usize, r: Reg, refined: bool) -> bool {
     let mut seen = BTreeSet::new();
     while let Some((mut at, mut whole, mut fresh)) = stack.pop() {
         loop {
-            if !seen.insert((at, whole, fresh)) { break; }
+            if !seen.insert((at, whole, fresh)) {
+                break;
+            }
             let Some(ins) = insns.get(at) else { break };
             let own_lane = matches!(ins.enc, Enc::Vop1 | Enc::Vop2 | Enc::Vop3 | Enc::Vopc)
-                && !ins.mnemonic.contains("lane") && !matches!(ins.src.first(), Some(Opnd::Raw(_)));
+                && !ins.mnemonic.contains("lane")
+                && !matches!(ins.src.first(), Some(Opnd::Raw(_)));
             if !(fresh && own_lane) && reads(ins, r, refined) {
-                if std::env::var_os("TB_DFDEBUG").is_some() { eprintln!("wave_alloc: live at {:#x} {}", ins.offset, ins.mnemonic); }
+                if std::env::var_os("TB_DFDEBUG").is_some() {
+                    eprintln!("wave_alloc: live at {:#x} {}", ins.offset, ins.mnemonic);
+                }
                 return false;
             }
-            if kills(ins, r, whole) { break; }
+            if kills(ins, r, whole) {
+                break;
+            }
             fresh |= refined && matches!(r, Reg::V(_)) && kills(ins, r, true);
             let m = ins.mnemonic.as_str();
-            if ins.dst.contains(&Opnd::ExecLo) || ins.dst.contains(&Opnd::ExecHi) || m.contains("saveexec") || m.contains("wrexec")
+            if ins.dst.contains(&Opnd::ExecLo)
+                || ins.dst.contains(&Opnd::ExecHi)
+                || m.contains("saveexec")
+                || m.contains("wrexec")
                 || m.starts_with("v_cmpx")
             {
                 // ponytail: only the 64-bit form counts as a write every lane
@@ -129,8 +184,12 @@ fn dead_from(insns: &[Insn], start: usize, r: Reg, refined: bool) -> bool {
                     || m == "s_mov_b64" && ins.dst == [Opnd::ExecLo] && ins.src == [Opnd::ConstInt(-1)];
                 fresh = false;
             }
-            if matches!(m, "s_setpc_b64" | "s_swappc_b64") { return false; }
-            if m == "s_endpgm" { break; }
+            if matches!(m, "s_setpc_b64" | "s_swappc_b64") {
+                return false;
+            }
+            if m == "s_endpgm" {
+                break;
+            }
             if ins.enc == Enc::Sopp {
                 let target = ins.pc() + 4 + 4 * ins.aux.imm;
                 if ins.op == 2 {
@@ -150,13 +209,19 @@ fn dead_from(insns: &[Insn], start: usize, r: Reg, refined: bool) -> bool {
 }
 
 fn dpp(ins: &Insn, acc: u8, selector: u16, ctrl: u32) -> bool {
-    ins.mnemonic == "v_add_nc_u32" && ins.dst == [Opnd::Vgpr(acc)]
-        && ins.src == [Opnd::Raw(selector), Opnd::Vgpr(acc)] && ins.raw.get(1) == Some(&(ctrl << 8 | u32::from(acc)))
+    ins.mnemonic == "v_add_nc_u32"
+        && ins.dst == [Opnd::Vgpr(acc)]
+        && ins.src == [Opnd::Raw(selector), Opnd::Vgpr(acc)]
+        && ins.raw.get(1) == Some(&(ctrl << 8 | u32::from(acc)))
 }
 
 fn readlane(ins: &Insn, acc: u8, lane: i64) -> Option<u8> {
     match (ins.mnemonic.as_str(), ins.dst.first(), ins.src.get(..2)) {
-        ("v_readlane_b32", Some(&Opnd::Vgpr(d)), Some([src, Opnd::ConstInt(l)])) if *src == Opnd::Vgpr(acc) && *l == lane => Some(d),
+        ("v_readlane_b32", Some(&Opnd::Vgpr(d)), Some([src, Opnd::ConstInt(l)]))
+            if *src == Opnd::Vgpr(acc) && *l == lane =>
+        {
+            Some(d)
+        }
         _ => None,
     }
 }
@@ -173,19 +238,22 @@ fn cndmask_at(insns: &[Insn], a: usize, saved: u8) -> Option<(usize, Opnd)> {
     let mut c = a + 1;
     // Skip an optional s_waitcnt between the saveexec and the cndmask.
     if let Some(ins) = insns.get(c)
-        && ins.mnemonic == "s_waitcnt" {
-            c += 1;
-        }
+        && ins.mnemonic == "s_waitcnt"
+    {
+        c += 1;
+    }
     // Optional s_and_b32 that intersects the saved EXEC with another scalar mask.
     let mut mask = Opnd::Sgpr(saved);
     if let Some(and) = insns.get(c)
-        && and.mnemonic == "s_and_b32" && and.dst.len() == 1 && and.src.len() == 2
-            && and.src.contains(&Opnd::Sgpr(saved))
-        {
-            let Opnd::Sgpr(m) = and.dst[0] else { return None };
-            mask = Opnd::Sgpr(m);
-            c += 1;
-        }
+        && and.mnemonic == "s_and_b32"
+        && and.dst.len() == 1
+        && and.src.len() == 2
+        && and.src.contains(&Opnd::Sgpr(saved))
+    {
+        let Opnd::Sgpr(m) = and.dst[0] else { return None };
+        mask = Opnd::Sgpr(m);
+        c += 1;
+    }
     let cnd = insns.get(c)?;
     if cnd.mnemonic != "v_cndmask_b32" {
         return None;
@@ -218,15 +286,24 @@ fn total(insns: &mut [Insn], a: usize) -> Option<()> {
     let Opnd::Vgpr(acc) = *cnd.dst.first()? else { return None };
     let Opnd::Vgpr(tmp) = *insns[c + 5].dst.first()? else { return None };
     let (v, s) = (Opnd::Vgpr(acc), Opnd::Sgpr(saved));
-    if cnd.src.len() != 3 || cnd.src[0] != Opnd::ConstInt(0) || cnd.src[2] != mask
-        || ![0xde54c1, 0x936012, 0x000924, 0xff0940].iter().enumerate().all(|(i, &ctl)| dpp(&insns[c + 1 + i], acc, if i == 3 { 250 } else { 233 }, ctl))
+    if cnd.src.len() != 3
+        || cnd.src[0] != Opnd::ConstInt(0)
+        || cnd.src[2] != mask
+        || ![0xde54c1, 0x936012, 0x000924, 0xff0940]
+            .iter()
+            .enumerate()
+            .all(|(i, &ctl)| dpp(&insns[c + 1 + i], acc, if i == 3 { 250 } else { 233 }, ctl))
         || !is(&insns[c + 5], "v_permlanex16_b32", &[Opnd::Vgpr(tmp)], &[v, Opnd::ConstInt(0), Opnd::ConstInt(0)])
-        || !is(&insns[c + 6], "v_add_nc_u32", &[v], &[Opnd::Vgpr(tmp), v]) || insns[c + 5].raw[0] >> 11 & 0xf != 0 {
+        || !is(&insns[c + 6], "v_add_nc_u32", &[v], &[Opnd::Vgpr(tmp), v])
+        || insns[c + 5].raw[0] >> 11 & 0xf != 0
+    {
         return None;
     }
     let high = readlane(&insns[c + 7], acc, 32)?;
     let sum = readlane(&insns[c + 9], acc, 0)?;
-    if !is(&insns[c + 8], "v_add_nc_u32", &[v], &[Opnd::Sgpr(high), v]) || !is(&insns[c + 10], "s_mov_b64", &[Opnd::ExecLo], &[s]) {
+    if !is(&insns[c + 8], "v_add_nc_u32", &[v], &[Opnd::Sgpr(high), v])
+        || !is(&insns[c + 10], "s_mov_b64", &[Opnd::ExecLo], &[s])
+    {
         return None;
     }
     // The permlanex temporary, the cross-half readlane result and the accumulator
@@ -234,8 +311,10 @@ fn total(insns: &mut [Insn], a: usize) -> Option<()> {
     // later instruction overwrites them before reading them, so prove they are
     // dead before the rewrite.
     let end = c + 11;
-    if !(dead_from(insns, end, Reg::V(acc), false) && dead_from(insns, end, Reg::V(tmp), false)
-        && (high == sum || dead_from(insns, end, Reg::S(high), false))) {
+    if !(dead_from(insns, end, Reg::V(acc), false)
+        && dead_from(insns, end, Reg::V(tmp), false)
+        && (high == sum || dead_from(insns, end, Reg::S(high), false)))
+    {
         return None;
     }
     insns[c + 1..c + 9].iter_mut().for_each(nop);
@@ -267,10 +346,17 @@ fn total32(insns: &mut [Insn], a: usize) -> Option<()> {
     let Opnd::Vgpr(acc) = *cnd.dst.first()? else { return None };
     let Opnd::Vgpr(tmp) = *insns[c + 5].dst.first()? else { return None };
     let (v, s) = (Opnd::Vgpr(acc), Opnd::Sgpr(saved));
-    if cnd.src.len() != 3 || cnd.src[0] != Opnd::ConstInt(0) || cnd.src[2] != mask
-        || ![0xde54c1, 0x936012, 0x000924, 0xff0940].iter().enumerate().all(|(i, &ctl)| dpp(&insns[c + 1 + i], acc, if i == 3 { 250 } else { 233 }, ctl))
+    if cnd.src.len() != 3
+        || cnd.src[0] != Opnd::ConstInt(0)
+        || cnd.src[2] != mask
+        || ![0xde54c1, 0x936012, 0x000924, 0xff0940]
+            .iter()
+            .enumerate()
+            .all(|(i, &ctl)| dpp(&insns[c + 1 + i], acc, if i == 3 { 250 } else { 233 }, ctl))
         || !is(&insns[c + 5], "v_permlanex16_b32", &[Opnd::Vgpr(tmp)], &[v, Opnd::ConstInt(0), Opnd::ConstInt(0)])
-        || !is(&insns[c + 6], "v_add_nc_u32", &[v], &[Opnd::Vgpr(tmp), v]) || insns[c + 5].raw[0] >> 11 & 0xf != 0 {
+        || !is(&insns[c + 6], "v_add_nc_u32", &[v], &[Opnd::Vgpr(tmp), v])
+        || insns[c + 5].raw[0] >> 11 & 0xf != 0
+    {
         return None;
     }
     let sum = readlane(&insns[c + 7], acc, 0)?;
@@ -313,15 +399,26 @@ fn prefix(insns: &mut [Insn], a: usize) -> Option<()> {
     let Opnd::Vgpr(tmp) = *insns[c + 8].dst.first()? else { return None };
     let (v, s, ones) = (Opnd::Vgpr(acc), Opnd::Sgpr(saved), Opnd::ConstInt(-1));
     let upper_rows = Opnd::Literal(0xffff0000);
-    if cnd.src.len() != 3 || cnd.src[0] != Opnd::ConstInt(0) || cnd.src[2] != mask
-        || !is(&insns[c + 1], "v_mov_b32", &[v], &[Opnd::Vgpr(x)]) || acc == x
-        || ![0xff0911, 0xff0112, 0xff0114, 0xff0118].iter().enumerate().all(|(i, &ctl)| dpp(&insns[c + 2 + i], acc, 250, ctl))
-        || !is(&insns[c + 6], "s_mov_b32", &[Opnd::ExecLo], &[upper_rows]) || !is(&insns[c + 7], "s_mov_b32", &[Opnd::ExecHi], &[upper_rows])
+    if cnd.src.len() != 3
+        || cnd.src[0] != Opnd::ConstInt(0)
+        || cnd.src[2] != mask
+        || !is(&insns[c + 1], "v_mov_b32", &[v], &[Opnd::Vgpr(x)])
+        || acc == x
+        || ![0xff0911, 0xff0112, 0xff0114, 0xff0118]
+            .iter()
+            .enumerate()
+            .all(|(i, &ctl)| dpp(&insns[c + 2 + i], acc, 250, ctl))
+        || !is(&insns[c + 6], "s_mov_b32", &[Opnd::ExecLo], &[upper_rows])
+        || !is(&insns[c + 7], "s_mov_b32", &[Opnd::ExecHi], &[upper_rows])
         || !is(&insns[c + 8], "v_permlanex16_b32", &[Opnd::Vgpr(tmp)], &[v, ones, ones])
         || !is(&insns[c + 9], "v_add_nc_u32", &[v], &[Opnd::Vgpr(tmp), v])
-        || !is(&insns[c + 11], "s_mov_b32", &[Opnd::ExecLo], &[Opnd::ConstInt(0)]) || !is(&insns[c + 12], "s_mov_b32", &[Opnd::ExecHi], &[ones])
-        || !is(&insns[c + 14], "s_mov_b32", &[Opnd::ExecLo], &[ones]) || !is(&insns[c + 15], "s_mov_b32", &[Opnd::ExecHi], &[ones])
-        || !is(&insns[c + 16], "v_sub_nc_u32", &[v], &[v, Opnd::Vgpr(x)]) || !is(&insns[c + 17], "s_mov_b64", &[Opnd::ExecLo], &[s]) {
+        || !is(&insns[c + 11], "s_mov_b32", &[Opnd::ExecLo], &[Opnd::ConstInt(0)])
+        || !is(&insns[c + 12], "s_mov_b32", &[Opnd::ExecHi], &[ones])
+        || !is(&insns[c + 14], "s_mov_b32", &[Opnd::ExecLo], &[ones])
+        || !is(&insns[c + 15], "s_mov_b32", &[Opnd::ExecHi], &[ones])
+        || !is(&insns[c + 16], "v_sub_nc_u32", &[v], &[v, Opnd::Vgpr(x)])
+        || !is(&insns[c + 17], "s_mov_b64", &[Opnd::ExecLo], &[s])
+    {
         return None;
     }
     let half = readlane(&insns[c + 10], acc, 31)?;
@@ -367,8 +464,11 @@ fn prefix32(insns: &mut [Insn], a: usize) -> Option<()> {
     }
     let cnd = &insns[c];
     let Opnd::Vgpr(x) = *cnd.dst.first()? else { return None };
-    if cnd.src.len() != 3 || cnd.src[0] != Opnd::ConstInt(0) || cnd.src[2] != mask
-        || !matches!(cnd.src[1], Opnd::Vgpr(_)) {
+    if cnd.src.len() != 3
+        || cnd.src[0] != Opnd::ConstInt(0)
+        || cnd.src[2] != mask
+        || !matches!(cnd.src[1], Opnd::Vgpr(_))
+    {
         return None;
     }
     let Opnd::Vgpr(acc) = *insns[c + 1].dst.first()? else { return None };
@@ -376,8 +476,12 @@ fn prefix32(insns: &mut [Insn], a: usize) -> Option<()> {
     let (v, ones) = (Opnd::Vgpr(acc), Opnd::ConstInt(-1));
     // The result is stored by a plain move of the accumulator; the destination may be
     // the original data register or a separate register the caller uses later.
-    if !is(&insns[c + 1], "v_mov_b32", &[v], &[Opnd::Vgpr(x)]) || acc == x
-        || ![0xff0911, 0xff0112, 0xff0114, 0xff0118].iter().enumerate().all(|(i, &ctl)| dpp(&insns[c + 2 + i], acc, 250, ctl))
+    if !is(&insns[c + 1], "v_mov_b32", &[v], &[Opnd::Vgpr(x)])
+        || acc == x
+        || ![0xff0911, 0xff0112, 0xff0114, 0xff0118]
+            .iter()
+            .enumerate()
+            .all(|(i, &ctl)| dpp(&insns[c + 2 + i], acc, 250, ctl))
         || !is(&insns[c + 6], "s_mov_b32", &[Opnd::ExecLo], &[Opnd::Literal(0xffff0000)])
         || !is(&insns[c + 7], "v_permlanex16_b32", &[Opnd::Vgpr(tmp)], &[v, ones, ones])
         || !is(&insns[c + 8], "v_add_nc_u32", &[v], &[Opnd::Vgpr(tmp), v])
@@ -386,7 +490,8 @@ fn prefix32(insns: &mut [Insn], a: usize) -> Option<()> {
         || !is(&insns[c + 11], "s_mov_b32", &[Opnd::ExecLo], &[Opnd::Sgpr(saved)])
         || !(insns[c + 12].mnemonic == "v_mov_b32"
             && matches!(insns[c + 12].dst.first(), Some(Opnd::Vgpr(_)))
-            && insns[c + 12].src == [v]) {
+            && insns[c + 12].src == [v])
+    {
         return None;
     }
     // The accumulator holds the exclusive prefix; the final move copies it to the
@@ -462,13 +567,7 @@ fn wave_active_expression(key: &str, value: &str) -> Option<String> {
 /// present and a host subgroup that runs only the lanes the guest had active
 /// both reduce the same values. Everything between the select and the lane-0
 /// read is scratch and becomes no-ops once nothing reads it later.
-fn reduction_to_wave_active(
-    insns: &mut [Insn],
-    first: usize,
-    start: usize,
-    end: usize,
-    width: u32,
-) -> Option<()> {
+fn reduction_to_wave_active(insns: &mut [Insn], first: usize, start: usize, end: usize, width: u32) -> Option<()> {
     let save = if width == 32 { "s_or_saveexec_b32" } else { "s_or_saveexec_b64" };
     let saved = match insns.get(start) {
         Some(ins) if ins.mnemonic == save && ins.dst.len() == 1 && ins.src == [Opnd::ConstInt(-1)] => {
@@ -493,8 +592,11 @@ fn reduction_to_wave_active(
     }
     let mask = cnd.src[2];
     let tied = mask == Opnd::Sgpr(saved)
-        || (start..c).any(|i| insns[i].mnemonic == "s_and_b32" && insns[i].dst.as_slice() == [mask]
-            && insns[i].src.contains(&Opnd::Sgpr(saved)));
+        || (start..c).any(|i| {
+            insns[i].mnemonic == "s_and_b32"
+                && insns[i].dst.as_slice() == [mask]
+                && insns[i].src.contains(&Opnd::Sgpr(saved))
+        });
     if !tied {
         return None;
     }
@@ -536,8 +638,10 @@ fn reduction_to_wave_active(
         None
     };
     let after = end + 1;
-    if !dead_from(insns, after, Reg::V(acc), false) || !dead_from(insns, after, Reg::V(tmp), false)
-        || high.is_some_and(|h| h != sum && !dead_from(insns, after, Reg::S(h), false)) {
+    if !dead_from(insns, after, Reg::V(acc), false)
+        || !dead_from(insns, after, Reg::V(tmp), false)
+        || high.is_some_and(|h| h != sum && !dead_from(insns, after, Reg::S(h), false))
+    {
         return None;
     }
     // Nop the body (c+1 .. end-1) so the accumulator keeps the per-lane values
@@ -559,8 +663,7 @@ fn reduction_to_wave_active(
 /// which leaves the original refusal in place.
 pub(super) fn lower_divergent_reductions(insns: &mut [Insn], width: u32) -> Result<(), String> {
     let mut verified_reads = Vec::new();
-    let regions: Vec<(usize, std::ops::RangeInclusive<usize>)> =
-        wave_sum::reduction_regions(insns, width).collect();
+    let regions: Vec<(usize, std::ops::RangeInclusive<usize>)> = wave_sum::reduction_regions(insns, width).collect();
     for (first, region) in regions {
         let start = insns[*region.start()].pc();
         let end = insns[*region.end()].pc();
@@ -625,7 +728,9 @@ pub(super) fn prepare(insns: &mut [Insn], stage: Stage) -> Result<Option<u32>, S
 pub(super) fn emit(em: &mut Emitter, ins: &Insn) -> Result<bool, String> {
     let m = ins.mnemonic.as_str();
     let active = m.strip_prefix(WAVE_ACTIVE);
-    if m != TOTAL && m != PREFIX && active.is_none() { return Ok(false); }
+    if m != TOTAL && m != PREFIX && active.is_none() {
+        return Ok(false);
+    }
     let d = *ins.dst.first().ok_or("missing wave sum destination")?;
     let value = super::r(&ins.src[0])?;
     let t = em.tmp;

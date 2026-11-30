@@ -35,7 +35,8 @@ pub(in crate::hlsl) fn mesh_sampler_heap_base(ex: &ShaderExtract) -> Option<u8> 
 /// `SAMPLER_HEAP_DIRECTLY_INDEXED` 0x800) receive its base in the user SGPR of
 /// their one FSSM class-6 row, as those that also index the resource heap do.
 pub(in crate::hlsl) fn compute_sampler_heap_base(ex: &ShaderExtract) -> Option<u8> {
-    if ex.stage != Stage::Compute || ex.required_features? & (1 << 26) == 0
+    if ex.stage != Stage::Compute
+        || ex.required_features? & (1 << 26) == 0
         || ex.root_sig.as_ref().is_some_and(|root| root.flags & 0x800 == 0)
     {
         return None;
@@ -46,9 +47,18 @@ pub(in crate::hlsl) fn compute_sampler_heap_base(ex: &ShaderExtract) -> Option<u
 /// Whether an instruction uses SCC.
 pub(in crate::hlsl) fn reads_scc(ins: &Insn) -> bool {
     ins.src.contains(&Opnd::Scc)
-        || matches!(ins.mnemonic.as_str(), "s_cbranch_scc0" | "s_cbranch_scc1"
-            | "s_cselect_b32" | "s_cselect_b64" | "s_addc_u32" | "s_subb_u32"
-            | "s_cmov_b32" | "s_cmov_b64" | "s_cmovk_i32")
+        || matches!(
+            ins.mnemonic.as_str(),
+            "s_cbranch_scc0"
+                | "s_cbranch_scc1"
+                | "s_cselect_b32"
+                | "s_cselect_b64"
+                | "s_addc_u32"
+                | "s_subb_u32"
+                | "s_cmov_b32"
+                | "s_cmov_b64"
+                | "s_cmovk_i32"
+        )
 }
 
 /// Whether the SCC that the instruction at `at` uses may come from a lane mask. A scalar
@@ -57,16 +67,42 @@ pub(in crate::hlsl) fn scc_from_mask(code: &[Insn], at: usize) -> bool {
     for (i, op) in code[..at].iter().enumerate().rev() {
         let m = op.mnemonic.as_str();
         if m.starts_with("s_cmp_") || m.starts_with("s_cmpk_") || m.starts_with("s_bitcmp") {
-            return op.src.iter().chain(&op.dst).any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi | Opnd::VccLo | Opnd::VccHi))
+            return op
+                .src
+                .iter()
+                .chain(&op.dst)
+                .any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi | Opnd::VccLo | Opnd::VccHi))
                 || m.ends_with("_u64");
         }
         let scalar_alu = matches!(op.enc, Enc::Sop1 | Enc::Sop2 | Enc::Sopk);
-        if scalar_alu && !matches!(m, "s_mov_b32" | "s_mov_b64" | "s_movk_i32" | "s_cselect_b32" | "s_cselect_b64" | "s_mul_i32" | "s_mul_hi_u32" | "s_mul_hi_i32" | "s_brev_b32" | "s_bitset1_b32" | "s_bitset0_b32" | "s_pack_ll_b32_b16" | "s_bfm_b32" | "s_cmov_b32" | "s_cmov_b64") {
+        if scalar_alu
+            && !matches!(
+                m,
+                "s_mov_b32"
+                    | "s_mov_b64"
+                    | "s_movk_i32"
+                    | "s_cselect_b32"
+                    | "s_cselect_b64"
+                    | "s_mul_i32"
+                    | "s_mul_hi_u32"
+                    | "s_mul_hi_i32"
+                    | "s_brev_b32"
+                    | "s_bitset1_b32"
+                    | "s_bitset0_b32"
+                    | "s_pack_ll_b32_b16"
+                    | "s_bfm_b32"
+                    | "s_cmov_b32"
+                    | "s_cmov_b64"
+            )
+        {
             return true;
         }
         // Another path may arrive here with its own SCC.
         let here = code[i + 1].pc();
-        if code.iter().any(|b| b.enc == Enc::Sopp && Emitter::branch_cond(b.op).is_some() && b.pc() + 4 + b.aux.imm * 4 == here) {
+        if code
+            .iter()
+            .any(|b| b.enc == Enc::Sopp && Emitter::branch_cond(b.op).is_some() && b.pc() + 4 + b.aux.imm * 4 == here)
+        {
             return true;
         }
         if op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some() {
@@ -89,8 +125,7 @@ pub(in crate::hlsl) fn mesh_heap_base(ex: &ShaderExtract) -> Option<u8> {
     if root.flags & 0x400 == 0 {
         return None;
     }
-    let mut rows = tuxbox_dxbc::compute_table::user_data_records(&ex.fssm)?
-        .filter(|&[class, ..]| class == 5);
+    let mut rows = tuxbox_dxbc::compute_table::user_data_records(&ex.fssm)?.filter(|&[class, ..]| class == 5);
     let Some([5, 0, 1, 0, loc]) = rows.next() else {
         return None;
     };
@@ -111,8 +146,7 @@ pub(in crate::hlsl) fn heap_words(sym: &HashMap<u16, Sym>, base: u16, n: u16) ->
 
 /// A complete `n`-dword resource descriptor fetched at a run-time heap index.
 pub(in crate::hlsl) fn heap_descriptor(sym: &HashMap<u16, Sym>, base: u16, n: u16) -> bool {
-    matches!(sym.get(&base), Some(Sym::HeapDescriptor(words, _)) if *words == u32::from(n))
-        && heap_words(sym, base, n)
+    matches!(sym.get(&base), Some(Sym::HeapDescriptor(words, _)) if *words == u32::from(n)) && heap_words(sym, base, n)
 }
 
 /// Pixel shaders receive descriptor heap bases like compute: the user SGPR
@@ -127,7 +161,11 @@ pub(in crate::hlsl) fn pixel_heap_base(ex: &ShaderExtract, class: u32) -> Option
     if let Some(root) = ex.root_sig.as_ref() {
         // Class 5 needs CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED (0x400), class 6
         // SAMPLER_HEAP_DIRECTLY_INDEXED (0x800).
-        let indexed = match class { 5 => root.flags & 0x400 != 0, 6 => root.flags & 0x800 != 0, _ => false };
+        let indexed = match class {
+            5 => root.flags & 0x400 != 0,
+            6 => root.flags & 0x800 != 0,
+            _ => false,
+        };
         if !indexed || sampler_heap::resource_base(ex).is_some() {
             return None;
         }
@@ -153,8 +191,7 @@ pub(in crate::hlsl) fn compute_heap_base(ex: &ShaderExtract) -> Option<u8> {
     if ex.root_sig.as_ref().is_some_and(|root| root.flags & 0x400 == 0) {
         return None;
     }
-    let mut rows = tuxbox_dxbc::compute_table::user_data_records(&ex.fssm)?
-        .filter(|&[class, ..]| class == 5);
+    let mut rows = tuxbox_dxbc::compute_table::user_data_records(&ex.fssm)?.filter(|&[class, ..]| class == 5);
     let [_, _, _, _, loc] = rows.next()?;
     if rows.next().is_some() {
         return None;

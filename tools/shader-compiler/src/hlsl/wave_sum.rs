@@ -4,8 +4,8 @@ use super::{Emitter, Enc, Insn, Opnd};
 use std::collections::BTreeSet;
 
 mod guards;
-use guards::*;
 pub(super) use guards::reduction_regions;
+use guards::*;
 
 pub(super) const DPP_REDUCE: u32 = 0x7ff1;
 pub(super) const READ_LANE: u32 = 0x7ff2;
@@ -25,54 +25,103 @@ pub(super) const DPP_SCAN: u32 = 0x7ff3;
 /// its octet. Constant readlane is
 /// only allowed at 32 threads where wave32/wave64 agree for lanes 0..31.
 pub(super) fn straight_exchange(insns: &mut [Insn], group: [u32; 3]) -> bool {
-    let Some(lanes) = group.into_iter().try_fold(1u32, u32::checked_mul) else { return false; };
-    if !(32..=1024).contains(&lanes) || lanes % 32 != 0 || group[2] > 64 || insns.len() > 4096
+    let Some(lanes) = group.into_iter().try_fold(1u32, u32::checked_mul) else {
+        return false;
+    };
+    if !(32..=1024).contains(&lanes)
+        || lanes % 32 != 0
+        || group[2] > 64
+        || insns.len() > 4096
         || insns.last().is_none_or(|i| i.mnemonic != "s_endpgm")
-    { return false; }
+    {
+        return false;
+    }
     let mut found = false;
     let mut stored = false;
     for (idx, i) in insns.iter().enumerate() {
-        if !i.is_complete() { return false; }
-        let ordinary = |o: &Opnd| matches!(o, Opnd::Vgpr(_) | Opnd::Sgpr(0..=105)
-            | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_));
+        if !i.is_complete() {
+            return false;
+        }
+        let ordinary = |o: &Opnd| {
+            matches!(o, Opnd::Vgpr(_) | Opnd::Sgpr(0..=105) | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_))
+        };
         if stored && !matches!(i.mnemonic.as_str(), "s_waitcnt" | "s_nop" | "s_endpgm") {
             return false;
         }
         if i.enc == Enc::Vop2 && matches!(i.src.first(), Some(Opnd::Raw(233 | 234))) {
-            if !matches!(i.mnemonic.as_str(), "v_add_nc_u32" | "v_and_b32" |
-                "v_or_b32" | "v_xor_b32" | "v_min_u32" | "v_max_u32" |
-                "v_min_i32" | "v_max_i32")
-                || !matches!(i.dst[..], [Opnd::Vgpr(_)])
+            if !matches!(
+                i.mnemonic.as_str(),
+                "v_add_nc_u32"
+                    | "v_and_b32"
+                    | "v_or_b32"
+                    | "v_xor_b32"
+                    | "v_min_u32"
+                    | "v_max_u32"
+                    | "v_min_i32"
+                    | "v_max_i32"
+            ) || !matches!(i.dst[..], [Opnd::Vgpr(_)])
                 || !matches!(i.src[..], [Opnd::Raw(233 | 234), Opnd::Vgpr(_)])
-                || i.raw.len() != 2 { return false; }
+                || i.raw.len() != 2
+            {
+                return false;
+            }
             found = true;
         } else if i.mnemonic == "v_readlane_b32" {
             let [Opnd::Vgpr(dst @ 0..=105)] = i.dst[..] else { return false };
-            let (Some(Opnd::Vgpr(src)), Some(Opnd::ConstInt(lane @ 0..=31))) =
-                (i.src.first(), i.src.get(1)) else { return false };
-            if lanes != 32 || i.raw.as_slice() !=
-                [0xd7600000 | u32::from(dst), ((128 + u32::try_from(*lane).expect("0..=31")) << 9) | 256 | u32::from(*src)]
-            { return false; }
+            let (Some(Opnd::Vgpr(src)), Some(Opnd::ConstInt(lane @ 0..=31))) = (i.src.first(), i.src.get(1)) else {
+                return false;
+            };
+            if lanes != 32
+                || i.raw.as_slice()
+                    != [
+                        0xd7600000 | u32::from(dst),
+                        ((128 + u32::try_from(*lane).expect("0..=31")) << 9) | 256 | u32::from(*src),
+                    ]
+            {
+                return false;
+            }
         } else if i.enc == Enc::Smem && i.mnemonic == "s_load_dwordx4" {
             // Descriptor loads only; actual resource provenance is checked
             // by the normal resource resolver. No runtime scalar offset.
-            if i.raw.get(1).is_none_or(|w| w >> 25 != 0x7d)
-                || !i.src.iter().chain(&i.dst).all(ordinary) { return false; }
+            if i.raw.get(1).is_none_or(|w| w >> 25 != 0x7d) || !i.src.iter().chain(&i.dst).all(ordinary) {
+                return false;
+            }
         } else if i.enc == Enc::Mubuf && i.mnemonic == "buffer_store_dword" {
             // One terminal write, with no subsequent shared exchange or
             // memory read. The normal emitter validates address and binding.
-            if !found || !i.src.iter().chain(&i.dst).all(ordinary) { return false; }
+            if !found || !i.src.iter().chain(&i.dst).all(ordinary) {
+                return false;
+            }
             stored = true;
         } else if i.enc == Enc::Sopp {
             if !(matches!(i.mnemonic.as_str(), "s_nop" | "s_waitcnt")
-                || i.mnemonic == "s_endpgm" && idx+1 == insns.len()) { return false; }
-        } else if !(matches!(i.mnemonic.as_str(), "v_mov_b32" | "v_add_nc_u32"
-            | "v_sub_nc_u32" | "v_subrev_nc_u32" | "v_and_b32" | "v_or_b32"
-            | "v_xor_b32" | "v_min_u32" | "v_max_u32" | "v_lshlrev_b32"
-            | "v_lshrrev_b32" | "s_mov_b32" | "s_movk_i32")
-            && i.src.iter().chain(&i.dst).all(ordinary)) { return false; }
+                || i.mnemonic == "s_endpgm" && idx + 1 == insns.len())
+            {
+                return false;
+            }
+        } else if !(matches!(
+            i.mnemonic.as_str(),
+            "v_mov_b32"
+                | "v_add_nc_u32"
+                | "v_sub_nc_u32"
+                | "v_subrev_nc_u32"
+                | "v_and_b32"
+                | "v_or_b32"
+                | "v_xor_b32"
+                | "v_min_u32"
+                | "v_max_u32"
+                | "v_lshlrev_b32"
+                | "v_lshrrev_b32"
+                | "s_mov_b32"
+                | "s_movk_i32"
+        ) && i.src.iter().chain(&i.dst).all(ordinary))
+        {
+            return false;
+        }
     }
-    if !found { return false; }
+    if !found {
+        return false;
+    }
     for i in insns {
         if i.enc == Enc::Vop2 && matches!(i.src.first(), Some(Opnd::Raw(233 | 234))) {
             let control = i.raw[1];
@@ -88,7 +137,6 @@ pub(super) fn straight_exchange(insns: &mut [Insn], group: [u32; 3]) -> bool {
     }
     true
 }
-
 
 // Reductions may have a completed vector load and a second predicate.
 // The scalar AND intersects that predicate with the saved EXEC before the
@@ -110,10 +158,18 @@ pub(super) fn merge_select_copy(insns: &mut [Insn], first: usize) {
     let (Some(at), Some(before)) = (first.checked_sub(1), first.checked_sub(2)) else { return };
     let (copy, select) = (&insns[at], &insns[before]);
     let ([Opnd::Vgpr(acc)], [Opnd::Vgpr(source)], [Opnd::Vgpr(selected)]) =
-        (copy.dst.as_slice(), copy.src.as_slice(), select.dst.as_slice()) else { return };
-    if copy.mnemonic != "v_mov_b32" || copy.enc != Enc::Vop1 || copy.raw.len() != 1
-        || select.mnemonic != "v_cndmask_b32" || select.enc != Enc::Vop3 || select.raw.len() != 2
-        || source != selected || acc == source
+        (copy.dst.as_slice(), copy.src.as_slice(), select.dst.as_slice())
+    else {
+        return;
+    };
+    if copy.mnemonic != "v_mov_b32"
+        || copy.enc != Enc::Vop1
+        || copy.raw.len() != 1
+        || select.mnemonic != "v_cndmask_b32"
+        || select.enc != Enc::Vop3
+        || select.raw.len() != 2
+        || source != selected
+        || acc == source
         || insns[first].dst != [Opnd::Vgpr(*acc)]
         || select.src.iter().any(|o| matches!(o, Opnd::Vgpr(r) if r == acc || r == source))
     {
@@ -160,12 +216,19 @@ pub(super) fn lower_row_scan(insns: &mut [Insn], first: usize) -> Option<usize> 
     let [Opnd::Vgpr(tmp)] = block[5].dst[..] else { return None };
     let fetch_inactive = block[5].raw.first().is_some_and(|w| (w >> 11) & 3 == 1);
     if tmp == acc
-        || block[4].mnemonic != "s_mov_b32" || block[4].dst != [Opnd::ExecLo] || block[4].src != [Opnd::Literal(0xffff_0000)]
-        || block[5].mnemonic != "v_permlanex16_b32" || !fetch_inactive
+        || block[4].mnemonic != "s_mov_b32"
+        || block[4].dst != [Opnd::ExecLo]
+        || block[4].src != [Opnd::Literal(0xffff_0000)]
+        || block[5].mnemonic != "v_permlanex16_b32"
+        || !fetch_inactive
         || block[5].src != [Opnd::Vgpr(acc), Opnd::ConstInt(-1), Opnd::ConstInt(-1)]
-        || block[6].mnemonic != "v_add_nc_u32" || block[6].enc != Enc::Vop2
-        || block[6].dst != [Opnd::Vgpr(acc)] || block[6].src != [Opnd::Vgpr(tmp), Opnd::Vgpr(acc)]
-        || block[7].mnemonic != "s_mov_b32" || block[7].dst != [Opnd::ExecLo] || block[7].src != [Opnd::ConstInt(-1)]
+        || block[6].mnemonic != "v_add_nc_u32"
+        || block[6].enc != Enc::Vop2
+        || block[6].dst != [Opnd::Vgpr(acc)]
+        || block[6].src != [Opnd::Vgpr(tmp), Opnd::Vgpr(acc)]
+        || block[7].mnemonic != "s_mov_b32"
+        || block[7].dst != [Opnd::ExecLo]
+        || block[7].src != [Opnd::ConstInt(-1)]
     {
         return None;
     }
@@ -177,7 +240,10 @@ pub(super) fn lower_row_scan(insns: &mut [Insn], first: usize) -> Option<usize> 
             saved = true;
             break;
         }
-        let local = matches!(op.mnemonic.as_str(), "v_mov_b32" | "v_cndmask_b32" | "s_and_b32" | "s_waitcnt" | "s_nop" | "v_nop");
+        let local = matches!(
+            op.mnemonic.as_str(),
+            "v_mov_b32" | "v_cndmask_b32" | "s_and_b32" | "s_waitcnt" | "s_nop" | "v_nop"
+        );
         if !local || op.dst.contains(&Opnd::ExecLo) {
             return None;
         }
@@ -206,18 +272,12 @@ fn masked_prologue(insns: &[Insn], first: usize, identity: NeutralIdentity) -> O
         return None;
     };
     let (expected, want_reg, want_literal) = match (identity, ident) {
-        (NeutralIdentity::Immediate(v), Opnd::ConstInt(k)) if k == v => {
-            (Opnd::ConstInt(v), None, None)
-        }
+        (NeutralIdentity::Immediate(v), Opnd::ConstInt(k)) if k == v => (Opnd::ConstInt(v), None, None),
         (NeutralIdentity::Immediate(v), Opnd::Literal(k)) if k == crate::rdna2::low_word(v) => {
             (Opnd::Literal(k), None, None)
         }
-        (NeutralIdentity::LiteralBits(bits), Opnd::Literal(k)) if k == bits => {
-            (ident, None, None)
-        }
-        (NeutralIdentity::LiteralBits(bits), Opnd::Vgpr(reg)) => {
-            (Opnd::Vgpr(reg), Some(reg), Some(bits))
-        }
+        (NeutralIdentity::LiteralBits(bits), Opnd::Literal(k)) if k == bits => (ident, None, None),
+        (NeutralIdentity::LiteralBits(bits), Opnd::Vgpr(reg)) => (Opnd::Vgpr(reg), Some(reg), Some(bits)),
         _ => return None,
     };
     let mut mask_sources = None;
@@ -227,8 +287,8 @@ fn masked_prologue(insns: &[Insn], first: usize, identity: NeutralIdentity) -> O
             "s_waitcnt" | "v_nop" => (),
             // The original select of `merge_select_copy`: the same inputs into
             // a register the reduction does not read.
-            "v_cndmask_b32" if op.src == select.src && op.dst != select.dst
-                && !op.dst.iter().any(|d| select.src.contains(d)) => (),
+            "v_cndmask_b32"
+                if op.src == select.src && op.dst != select.dst && !op.dst.iter().any(|d| select.src.contains(d)) => {}
             "v_mov_b32" if want_reg.is_some() => {
                 let [Opnd::Vgpr(reg)] = op.dst[..] else { return None };
                 let [Opnd::Literal(bits)] = op.src[..] else { return None };
@@ -245,9 +305,7 @@ fn masked_prologue(insns: &[Insn], first: usize, identity: NeutralIdentity) -> O
                     return None;
                 };
                 let matches = match mask_sources {
-                    Some((and, sources)) => {
-                        (save.ends_with("32") == and.ends_with("32")) && sources.contains(&saved)
-                    }
+                    Some((and, sources)) => (save.ends_with("32") == and.ends_with("32")) && sources.contains(&saved),
                     None => saved == mask,
                 };
                 if matches && ident_reg_found {
@@ -300,11 +358,8 @@ pub(super) fn lower(insns: &mut [Insn], first: usize) -> Result<(u32, usize), &'
         (&insns[index], neutral, mask)
     } else if floating {
         let prologue = start.checked_sub(1).ok_or("missing extrema prologue")?;
-        let identity_bits = if operation == "v_min_f32" {
-            f32::INFINITY.to_bits()
-        } else {
-            f32::NEG_INFINITY.to_bits()
-        };
+        let identity_bits =
+            if operation == "v_min_f32" { f32::INFINITY.to_bits() } else { f32::NEG_INFINITY.to_bits() };
         if tail[0].mnemonic != "v_mov_b32" || tail[0].src != [Opnd::Literal(identity_bits)] {
             return Err("unexpected extrema identity");
         }
@@ -313,7 +368,9 @@ pub(super) fn lower(insns: &mut [Insn], first: usize) -> Result<(u32, usize), &'
         };
         (&insns[prologue], reg, Opnd::Sgpr(0)) // mask patched after saved is bound
     } else {
-        let Some(NeutralIdentity::Immediate(int)) = masked_identity(operation) else { return Err("unexpected identity encoding") };
+        let Some(NeutralIdentity::Immediate(int)) = masked_identity(operation) else {
+            return Err("unexpected identity encoding");
+        };
         (&tail[0], Opnd::ConstInt(int), Opnd::Sgpr(0)) // mask patched after saved is bound
     };
     let width = match save.mnemonic.as_str() {
@@ -322,20 +379,14 @@ pub(super) fn lower(insns: &mut [Insn], first: usize) -> Result<(u32, usize), &'
         _ => return Err("unrecognized DPP reduction prologue"),
     };
     let last_read = if width == 32 { 8 } else { 10 };
-    let block = tail
-        .get(..last_read + 2)
-        .ok_or("truncated wave reduction")?;
+    let block = tail.get(..last_read + 2).ok_or("truncated wave reduction")?;
     let [Opnd::Sgpr(saved)] = save.dst[..] else {
         return Err("invalid saved EXEC register");
     };
     let [Opnd::Vgpr(acc)] = block[1].dst[..] else {
         return Err("invalid accumulator");
     };
-    let expected_mask = if masked.is_some() {
-        expected_mask
-    } else {
-        Opnd::Sgpr(saved)
-    };
+    let expected_mask = if masked.is_some() { expected_mask } else { Opnd::Sgpr(saved) };
     if save.src != [Opnd::ConstInt(-1)]
         || block[1].mnemonic != "v_cndmask_b32"
         || block[1].src.len() != 3
@@ -363,13 +414,17 @@ pub(super) fn lower(insns: &mut [Insn], first: usize) -> Result<(u32, usize), &'
             // Each lane holds a partial for its half. The selected lane must hold
             // the complementary half of the same pair, quad or octet.
             let selectors = word >> 8;
-            matches!(selector, 233 | 234) && (0..8).all(|lane| {
-                let partner = (selectors >> (3 * lane)) & 7;
-                (partner >> step) == ((lane >> step) ^ 1)
-            })
+            matches!(selector, 233 | 234)
+                && (0..8).all(|lane| {
+                    let partner = (selectors >> (3 * lane)) & 7;
+                    (partner >> step) == ((lane >> step) ^ 1)
+                })
         };
-        if !valid || (word & 0xff) as u8 != acc || rhs != Opnd::Vgpr(acc)
-            || &ins.mnemonic != operation || ins.dst != [Opnd::Vgpr(acc)]
+        if !valid
+            || (word & 0xff) as u8 != acc
+            || rhs != Opnd::Vgpr(acc)
+            || &ins.mnemonic != operation
+            || ins.dst != [Opnd::Vgpr(acc)]
         {
             return Err("unrecognized DPP reduction shuffle");
         }
@@ -404,21 +459,13 @@ pub(super) fn lower(insns: &mut [Insn], first: usize) -> Result<(u32, usize), &'
     };
     if width == 64 {
         let high = lane_read(&block[8], 32)?;
-        if &block[9].mnemonic != operation
-            || block[9].dst != [vr]
-            || block[9].src != [Opnd::Sgpr(high), vr]
-        {
+        if &block[9].mnemonic != operation || block[9].dst != [vr] || block[9].src != [Opnd::Sgpr(high), vr] {
             return Err("missing upper-half add");
         }
     }
     lane_read(&block[last_read], 0)?;
     let restore = &block[last_read + 1];
-    if restore.mnemonic
-        != (if width == 32 {
-            "s_mov_b32"
-        } else {
-            "s_mov_b64"
-        })
+    if restore.mnemonic != (if width == 32 { "s_mov_b32" } else { "s_mov_b64" })
         || restore.dst != [Opnd::ExecLo]
         || restore.src != [Opnd::Sgpr(saved)]
     {
@@ -467,19 +514,31 @@ pub(super) fn check_region(
         }
         if Emitter::branch_cond(branch.op).is_some() {
             let target = pc + 4 + 4 * branch.aux.imm;
-            if ((pc < start && target >= start) || (pc > end && target <= end)
-                || (pc >= start && pc <= end))
-                && !guard_region(insns, branch_index, usize::try_from(start).map_err(|_| "negative wave region")?, usize::try_from(end).map_err(|_| "negative wave region")?, first, operation, verified_reads) {
-                    if std::env::var("TUXBOX_WAVE_DEBUG").is_ok() {
-                        let prev = insns.get(branch_index.saturating_sub(1));
-                        eprintln!("WAVEDEBUG region=[{start:#x}..{end:#x}] op={} branch_idx={} op={} pc={:#x} target={:#x} prev={:?}",
-                            ins.mnemonic, branch_index, branch.op, pc, target,
-                            prev.map(|p| (p.mnemonic.as_str(), p.src.iter().map(|o| format!("{o:?}")).collect::<Vec<_>>())));
-                    }
-                    return Err(format!(
-                        "wave reduction at {start:#x} may execute in divergent control flow"
-                    ));
+            if ((pc < start && target >= start) || (pc > end && target <= end) || (pc >= start && pc <= end))
+                && !guard_region(
+                    insns,
+                    branch_index,
+                    usize::try_from(start).map_err(|_| "negative wave region")?,
+                    usize::try_from(end).map_err(|_| "negative wave region")?,
+                    first,
+                    operation,
+                    verified_reads,
+                )
+            {
+                if std::env::var("TUXBOX_WAVE_DEBUG").is_ok() {
+                    let prev = insns.get(branch_index.saturating_sub(1));
+                    eprintln!(
+                        "WAVEDEBUG region=[{start:#x}..{end:#x}] op={} branch_idx={} op={} pc={:#x} target={:#x} prev={:?}",
+                        ins.mnemonic,
+                        branch_index,
+                        branch.op,
+                        pc,
+                        target,
+                        prev.map(|p| (p.mnemonic.as_str(), p.src.iter().map(|o| format!("{o:?}")).collect::<Vec<_>>()))
+                    );
                 }
+                return Err(format!("wave reduction at {start:#x} may execute in divergent control flow"));
+            }
         }
     }
     Ok(())
@@ -501,9 +560,7 @@ pub(super) fn check_control_flow(insns: &[Insn], width: u32) -> Result<BTreeSet<
             let pc = branch.pc();
             if branch.op == 8 && Emitter::branch_cond(branch.op).is_some() {
                 let target = pc + 4 + 4 * branch.aux.imm;
-                if (pc < start && target >= start) || (pc > end && target <= end)
-                    || (pc >= start && pc <= end)
-                {
+                if (pc < start && target >= start) || (pc > end && target <= end) || (pc >= start && pc <= end) {
                     execz_guards.insert(branch_index);
                 }
             }
@@ -530,21 +587,42 @@ pub(super) fn portable_single_wave(insns: &[Insn]) -> bool {
         // extrema pattern, but only with the direct saved-EXEC predicate.
         // A materialized identity belongs to the protected region too.
         let operation = i.mnemonic.as_str();
-        if !matches!(operation, "v_add_nc_u32" | "v_add_f32" | "v_min_u32" | "v_max_u32" | "v_min_i32" | "v_max_i32" |
-            "v_and_b32" | "v_or_b32" | "v_xor_b32" | "v_min_f32" | "v_max_f32") { return false; }
-        let Some((covered_start, _, _)) = masked_identity(operation)
-            .and_then(|identity| masked_prologue(insns, first, identity)) else { return false };
+        if !matches!(
+            operation,
+            "v_add_nc_u32"
+                | "v_add_f32"
+                | "v_min_u32"
+                | "v_max_u32"
+                | "v_min_i32"
+                | "v_max_i32"
+                | "v_and_b32"
+                | "v_or_b32"
+                | "v_xor_b32"
+                | "v_min_f32"
+                | "v_max_f32"
+        ) {
+            return false;
+        }
+        let Some((covered_start, _, _)) =
+            masked_identity(operation).and_then(|identity| masked_prologue(insns, first, identity))
+        else {
+            return false;
+        };
         if covered_start != start && !(covered_start + 1 == start && block[0].mnemonic == "v_mov_b32") {
             return false;
         }
         let save = &insns[covered_start];
         let [Opnd::Sgpr(saved)] = save.dst[..] else { return false };
-        if saved >= 105 || saved % 2 != 0 || save.mnemonic != "s_or_saveexec_b64"
+        if saved >= 105
+            || saved % 2 != 0
+            || save.mnemonic != "s_or_saveexec_b64"
             || save.src != [Opnd::ConstInt(-1)]
             || block[1].mnemonic != "v_cndmask_b32"
             || block[1].src.get(2) != Some(&Opnd::Sgpr(saved))
             || !block[2..6].iter().enumerate().all(|(step, i)| {
-                i.op == DPP_REDUCE && i.aux.imm == i64::try_from(step).expect("a DPP step of at most 32 lanes") && i.mnemonic == operation
+                i.op == DPP_REDUCE
+                    && i.aux.imm == i64::try_from(step).expect("a DPP step of at most 32 lanes")
+                    && i.mnemonic == operation
             })
             || block[6].mnemonic != "v_permlanex16_b32"
             || block[6].raw.first().is_none_or(|w| w & 0x7800 != 0)
@@ -559,7 +637,8 @@ pub(super) fn portable_single_wave(insns: &[Insn]) -> bool {
         }
         for (idx, lane) in [(8, 32), (10, 0)] {
             let read = &block[idx];
-            if read.op != READ_LANE || read.enc != Enc::Vop3
+            if read.op != READ_LANE
+                || read.enc != Enc::Vop3
                 || read.src.get(1) != Some(&Opnd::ConstInt(lane))
                 || !matches!(read.dst[..], [Opnd::Sgpr(n)] if n != saved && n != saved + 1)
             {
@@ -599,24 +678,57 @@ pub(super) fn portable_single_wave(insns: &[Insn]) -> bool {
         }
         // No other wave/quad instructions, EXEC transitions, or LDS accesses.
         // Keep a deliberately small whitelist of ordinary ALU and buffer ops.
-        let lane_local = matches!(i.mnemonic.as_str(),
-            "v_mov_b32" | "v_add_nc_u32" | "v_sub_nc_u32" | "v_subrev_nc_u32"
-            | "v_and_b32" | "v_or_b32" | "v_xor_b32" | "v_lshlrev_b32"
-            | "v_lshrrev_b32" | "v_mul_lo_u32" | "v_add_f32" | "v_mul_f32" | "v_ldexp_f32"
-            | "s_mov_b32" | "s_movk_i32" | "s_add_u32" | "s_sub_u32"
-            | "s_getpc_b64" | "s_lshl_b32" | "s_bitcmp0_b32" | "s_bitcmp1_b32" | "s_cselect_b32"
-            | "s_cmp_eq_u32" | "s_cmp_lg_u32" | "s_cmp_gt_u32" | "s_cmp_ge_u32"
-            | "s_cmp_lt_u32" | "s_cmp_le_u32" | "s_cmp_eq_i32" | "s_cmp_lg_i32"
-            | "s_cmp_gt_i32" | "s_cmp_ge_i32" | "s_cmp_lt_i32" | "s_cmp_le_i32")
-            && i.src.iter().chain(&i.dst).all(|o| matches!(o, Opnd::Vgpr(_)
-                | Opnd::Sgpr(_) | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Scc));
+        let lane_local = matches!(
+            i.mnemonic.as_str(),
+            "v_mov_b32"
+                | "v_add_nc_u32"
+                | "v_sub_nc_u32"
+                | "v_subrev_nc_u32"
+                | "v_and_b32"
+                | "v_or_b32"
+                | "v_xor_b32"
+                | "v_lshlrev_b32"
+                | "v_lshrrev_b32"
+                | "v_mul_lo_u32"
+                | "v_add_f32"
+                | "v_mul_f32"
+                | "v_ldexp_f32"
+                | "s_mov_b32"
+                | "s_movk_i32"
+                | "s_add_u32"
+                | "s_sub_u32"
+                | "s_getpc_b64"
+                | "s_lshl_b32"
+                | "s_bitcmp0_b32"
+                | "s_bitcmp1_b32"
+                | "s_cselect_b32"
+                | "s_cmp_eq_u32"
+                | "s_cmp_lg_u32"
+                | "s_cmp_gt_u32"
+                | "s_cmp_ge_u32"
+                | "s_cmp_lt_u32"
+                | "s_cmp_le_u32"
+                | "s_cmp_eq_i32"
+                | "s_cmp_lg_i32"
+                | "s_cmp_gt_i32"
+                | "s_cmp_ge_i32"
+                | "s_cmp_lt_i32"
+                | "s_cmp_le_i32"
+        ) && i.src.iter().chain(&i.dst).all(|o| {
+            matches!(
+                o,
+                Opnd::Vgpr(_) | Opnd::Sgpr(_) | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Scc
+            )
+        });
         let buffer = matches!(i.enc, Enc::Mubuf | Enc::Smem)
             && (i.mnemonic.starts_with("buffer_load_dword")
                 || i.mnemonic.starts_with("buffer_store_dword")
                 || i.mnemonic.starts_with("s_load_dword")
                 || i.mnemonic.starts_with("s_buffer_load_dword"))
-            && i.src.iter().chain(&i.dst).all(|o| matches!(o, Opnd::Vgpr(_)
-                | Opnd::Sgpr(_) | Opnd::ConstInt(_) | Opnd::Literal(_)));
+            && i.src
+                .iter()
+                .chain(&i.dst)
+                .all(|o| matches!(o, Opnd::Vgpr(_) | Opnd::Sgpr(_) | Opnd::ConstInt(_) | Opnd::Literal(_)));
         if !lane_local && !buffer {
             return false;
         }
@@ -628,8 +740,7 @@ pub(super) fn portable_single_wave(insns: &[Insn]) -> bool {
 /// exchange indexes the whole workgroup, not the x coordinate alone.
 pub(super) fn portable_lane_id(group: [u32; 3]) -> String {
     let [x, y, z] = group;
-    if y == 1 && z == 1 { "gtid.x".into() }
-    else { format!("(gtid.x + {x}u * (gtid.y + {y}u * gtid.z))") }
+    if y == 1 && z == 1 { "gtid.x".into() } else { format!("(gtid.x + {x}u * (gtid.y + {y}u * gtid.z))") }
 }
 
 /// Reserve enough shared slots for every invocation. The larger allocation
@@ -637,8 +748,11 @@ pub(super) fn portable_lane_id(group: [u32; 3]) -> String {
 /// must not be introduced into independently diverging guest waves.
 pub(super) fn portable_declarations(group: [u32; 3]) -> String {
     let lanes = group.into_iter().product::<u32>();
-    if lanes <= 64 { PORTABLE_DECLARATIONS.to_owned() }
-    else { PORTABLE_DECLARATIONS.replace("tb_reduction_lanes[64]", &format!("tb_reduction_lanes[{lanes}]")) }
+    if lanes <= 64 {
+        PORTABLE_DECLARATIONS.to_owned()
+    } else {
+        PORTABLE_DECLARATIONS.replace("tb_reduction_lanes[64]", &format!("tb_reduction_lanes[{lanes}]"))
+    }
 }
 
 // A second barrier prevents a fast host subgroup from overwriting a slot
@@ -658,4 +772,3 @@ uint tb_reduction_read(uint lane, uint value, uint source) {
 #[cfg(test)]
 #[path = "../tests/hlsl/wave_sum.rs"]
 mod tests;
-

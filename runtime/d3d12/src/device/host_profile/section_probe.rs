@@ -29,7 +29,14 @@ pub(super) fn run(device: &ID3D12Device) -> SectionImport {
 fn probe(device: &ID3D12Device) -> Result<SectionImport> {
     // SAFETY: an unnamed pagefile section of a fixed size.
     let section = unsafe {
-        CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, u32::try_from(SECTION_BYTES).expect("64 KiB"), None)?
+        CreateFileMappingW(
+            INVALID_HANDLE_VALUE,
+            None,
+            PAGE_READWRITE,
+            0,
+            u32::try_from(SECTION_BYTES).expect("64 KiB"),
+            None,
+        )?
     };
     // SAFETY: the section is live and at least SECTION_BYTES long.
     let view = unsafe { MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, SECTION_BYTES) };
@@ -91,16 +98,28 @@ fn read_with_gpu(device: &ID3D12Device, view: *mut c_void, abandoned: &mut bool)
     let mut source: Option<ID3D12Resource> = None;
     // SAFETY: the buffer fits at the start of the imported heap.
     unsafe {
-        device.CreatePlacedResource(&heap, 0, &buffer(D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER),
-            D3D12_RESOURCE_STATE_COMMON, None, &mut source)?
+        device.CreatePlacedResource(
+            &heap,
+            0,
+            &buffer(D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER),
+            D3D12_RESOURCE_STATE_COMMON,
+            None,
+            &mut source,
+        )?
     };
     let source = source.ok_or(E_POINTER)?;
     let properties = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
     let mut readback: Option<ID3D12Resource> = None;
     // SAFETY: a plain readback buffer.
     unsafe {
-        device.CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &buffer(D3D12_RESOURCE_FLAG_NONE),
-            D3D12_RESOURCE_STATE_COPY_DEST, None, &mut readback)?
+        device.CreateCommittedResource(
+            &properties,
+            D3D12_HEAP_FLAG_NONE,
+            &buffer(D3D12_RESOURCE_FLAG_NONE),
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            None,
+            &mut readback,
+        )?
     };
     let readback = readback.ok_or(E_POINTER)?;
     let kind = D3D12_COMMAND_LIST_TYPE_COPY;
@@ -134,7 +153,13 @@ fn read_with_gpu(device: &ID3D12Device, view: *mut c_void, abandoned: &mut bool)
     }
     let mut mapped = core::ptr::null_mut();
     // SAFETY: the readback buffer holds `bytes` bytes and stays mapped below.
-    unsafe { readback.Map(0, Some(&D3D12_RANGE { Begin: 0, End: usize::try_from(bytes).expect("64-bit usize") }), Some(&mut mapped))? };
+    unsafe {
+        readback.Map(
+            0,
+            Some(&D3D12_RANGE { Begin: 0, End: usize::try_from(bytes).expect("64-bit usize") }),
+            Some(&mut mapped),
+        )?
+    };
     // SAFETY: as above; the data is u32 aligned.
     let read = unsafe { core::slice::from_raw_parts(mapped.cast::<u32>(), CANARY.len()) } == CANARY;
     // SAFETY: mapped above, and nothing was written.

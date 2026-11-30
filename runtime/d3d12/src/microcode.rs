@@ -1,8 +1,7 @@
 //! The custom-microcode export validates and submits one synchronous driver request.
 use std::sync::Once;
 use windows::Win32::Foundation::{
-    E_FAIL, E_INVALIDARG, ERROR_INVALID_HANDLE, NTSTATUS, S_OK, STATUS_SUCCESS,
-    STATUS_UNSUCCESSFUL, SetLastError,
+    E_FAIL, E_INVALIDARG, ERROR_INVALID_HANDLE, NTSTATUS, S_OK, STATUS_SUCCESS, STATUS_UNSUCCESSFUL, SetLastError,
 };
 use windows::core::HRESULT;
 
@@ -28,29 +27,13 @@ const _: () = {
     assert!(core::mem::offset_of!(Image, bytes) == 8);
 };
 
-fn submit(
-    selector: u32,
-    buffers: [(usize, *const u8); 3],
-    driver: impl FnOnce(&Upload) -> NTSTATUS,
-) -> HRESULT {
+fn submit(selector: u32, buffers: [(usize, *const u8); 3], driver: impl FnOnce(&Upload) -> NTSTATUS) -> HRESULT {
     let images = buffers.map(|(bytes, address)| Image { address, bytes });
-    if selector == 0
-        || images
-            .iter()
-            .any(|image| image.address.is_null() || image.bytes == 0)
-    {
+    if selector == 0 || images.iter().any(|image| image.address.is_null() || image.bytes == 0) {
         return E_INVALIDARG;
     }
-    let request = Upload {
-        selector,
-        reserved: 0,
-        images,
-    };
-    if driver(&request) == STATUS_SUCCESS {
-        S_OK
-    } else {
-        E_FAIL
-    }
+    let request = Upload { selector, reserved: 0, images };
+    if driver(&request) == STATUS_SUCCESS { S_OK } else { E_FAIL }
 }
 
 fn desktop_driver(request: &Upload) -> NTSTATUS {
@@ -79,15 +62,7 @@ pub extern "system" fn upload_custom_microcode(
     third_bytes: usize,
     third: *const u8,
 ) -> HRESULT {
-    submit(
-        selector,
-        [
-            (first_bytes, first),
-            (second_bytes, second),
-            (third_bytes, third),
-        ],
-        desktop_driver,
-    )
+    submit(selector, [(first_bytes, first), (second_bytes, second), (third_bytes, third)], desktop_driver)
 }
 
 #[cfg(test)]

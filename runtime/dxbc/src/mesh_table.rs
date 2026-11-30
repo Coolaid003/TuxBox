@@ -88,12 +88,18 @@ impl MeshLayout {
         let mut expanded = BTreeSet::new();
         for &[ty, space, lower, upper] in resources {
             let count = upper.checked_sub(lower)?.checked_add(1)?;
-            if count > 128 || expanded.len() + count as usize > 128 { return None; }
+            if count > 128 || expanded.len() + count as usize > 128 {
+                return None;
+            }
             for register in lower..=upper {
-                if !expanded.insert((ty, space, register)) { return None; }
+                if !expanded.insert((ty, space, register)) {
+                    return None;
+                }
             }
         }
-        if used.len() != expanded.len() { return None; }
+        if used.len() != expanded.len() {
+            return None;
+        }
         let mut result = Self {
             tables: BTreeMap::new(),
             raw: BTreeMap::new(),
@@ -119,9 +125,7 @@ impl MeshLayout {
             let sgpr = (((location >> 8) & 0xff) as u8).checked_add(8)?;
             if sgpr >= 104
                 || (root_param.visibility != 0 && root_param.visibility != own_visibility)
-                || parameter_sgprs
-                    .insert(index, sgpr)
-                    .is_some_and(|old| old != sgpr)
+                || parameter_sgprs.insert(index, sgpr).is_some_and(|old| old != sgpr)
             {
                 return None;
             }
@@ -183,11 +187,7 @@ impl MeshLayout {
                         space,
                         stride_words: (ty == 5).then_some(shape / 4),
                     };
-                    if result
-                        .tables
-                        .insert((sgpr, offset.checked_mul(4)?), binding)
-                        .is_some()
-                    {
+                    if result.tables.insert((sgpr, offset.checked_mul(4)?), binding).is_some() {
                         return None;
                     }
                     ranges.entry(index).or_default().push(RootRange {
@@ -198,55 +198,29 @@ impl MeshLayout {
                         offset_in_table: offset / 8,
                     });
                 }
-                RootParamKind::Descriptor {
-                    kind: 3,
-                    register: original,
-                    space: original_space,
-                } if class == 0x100
-                    && offset == 0
-                    && user.contains(&[1, 0, 2, register, location >> 8]) =>
+                RootParamKind::Descriptor { kind: 3, register: original, space: original_space }
+                    if class == 0x100 && offset == 0 && user.contains(&[1, 0, 2, register, location >> 8]) =>
                 {
                     if result.raw.insert(sgpr, (register, space)).is_some() {
                         return None;
                     }
                     if (register, space) != (*original, *original_space) {
-                        result.replacements.insert(
-                            index,
-                            RootParamKind::Descriptor {
-                                kind: 3,
-                                register,
-                                space,
-                            },
-                        );
+                        result.replacements.insert(index, RootParamKind::Descriptor { kind: 3, register, space });
                     }
                 }
-                RootParamKind::Constants {
-                    register: original,
-                    space: original_space,
-                    num32,
-                } if class == 2
-                    && offset == 0
-                    && user.contains(&[0, 0, *num32, register, location >> 8]) =>
+                RootParamKind::Constants { register: original, space: original_space, num32 }
+                    if class == 2 && offset == 0 && user.contains(&[0, 0, *num32, register, location >> 8]) =>
                 {
-                    if result
-                        .constants
-                        .insert(sgpr, (register, space, *num32))
-                        .is_some()
-                    {
+                    if result.constants.insert(sgpr, (register, space, *num32)).is_some() {
                         return None;
                     }
                     if (register, space) != (*original, *original_space) {
-                        result.replacements.insert(
-                            index,
-                            RootParamKind::Constants {
-                                register,
-                                space,
-                                num32: *num32,
-                            },
-                        );
+                        result.replacements.insert(index, RootParamKind::Constants { register, space, num32: *num32 });
                     }
                 }
-                RootParamKind::Table(_) | RootParamKind::Constants { .. } | RootParamKind::Descriptor { .. } => return None,
+                RootParamKind::Table(_) | RootParamKind::Constants { .. } | RootParamKind::Descriptor { .. } => {
+                    return None;
+                }
             }
         }
         for (index, mut used) in ranges {
@@ -254,19 +228,14 @@ impl MeshLayout {
                 return None;
             };
             used.sort_by_key(|r| r.offset_in_table);
-            if used
-                .windows(2)
-                .any(|p| p[0].offset_in_table == p[1].offset_in_table)
-            {
+            if used.windows(2).any(|p| p[0].offset_in_table == p[1].offset_in_table) {
                 return None;
             }
-            if used.iter().any(|r| {
-                table_slot(original, r.offset_in_table)
-                    != Some((r.range_type, r.base_register, r.space))
-            }) {
-                result
-                    .replacements
-                    .insert(index, RootParamKind::Table(used));
+            if used
+                .iter()
+                .any(|r| table_slot(original, r.offset_in_table) != Some((r.range_type, r.base_register, r.space)))
+            {
+                result.replacements.insert(index, RootParamKind::Table(used));
             }
         }
         Some(result)
@@ -275,14 +244,9 @@ impl MeshLayout {
     /// Whether a table binding reads through SGPR `sgpr`.
     #[must_use]
     pub fn takes_sgpr(&self, sgpr: u8) -> bool {
-        self.tables
-            .range((sgpr, 0)..=(sgpr, u32::MAX))
-            .next()
-            .is_some()
+        self.tables.range((sgpr, 0)..=(sgpr, u32::MAX)).next().is_some()
             || self.raw.contains_key(&sgpr)
-            || sgpr
-                .checked_sub(1)
-                .is_some_and(|low| self.raw.contains_key(&low))
+            || sgpr.checked_sub(1).is_some_and(|low| self.raw.contains_key(&low))
             || self
                 .constants
                 .range(..=sgpr)
@@ -296,11 +260,7 @@ fn table_slot(ranges: &[RootRange], index: u32) -> Option<(u32, u32, u32)> {
     let mut end = 0;
     let mut found = None;
     for r in ranges {
-        let start = if r.offset_in_table == u32::MAX {
-            end
-        } else {
-            u64::from(r.offset_in_table)
-        };
+        let start = if r.offset_in_table == u32::MAX { end } else { u64::from(r.offset_in_table) };
         end = start + u64::from(r.num);
         if (start..end).contains(&index) {
             let register = r.base_register.checked_add(u32::try_from(index - start).ok()?)?;

@@ -16,11 +16,21 @@ fn desc(width: u64, height: u32, format: i32, mips: u16) -> D3D12_RESOURCE_DESC 
 fn the_costliest_textures_are_named_with_their_shape_sources_and_unchanged_mips() {
     let (target, map) = (desc(3840, 2160, 10, 1), desc(256, 256, 41, 9));
     let mut window = Window::default();
-    let texture = |key, desc, sources, copied| Recorded { key, desc, address: key as u64 * 0x10000, subresources: desc.MipLevels as usize, sources, copied };
+    let texture = |key, desc, sources, copied| Recorded {
+        key,
+        desc,
+        address: key as u64 * 0x10000,
+        subresources: desc.MipLevels as usize,
+        sources,
+        copied,
+    };
     for _ in 0..3 {
         window.recorded(
             D3D12_COMMAND_LIST_TYPE_DIRECT,
-            [texture(1, &target, Source::RenderTarget as u8, 64 << 20), texture(2, &map, Source::HeapView as u8, 1 << 20)],
+            [
+                texture(1, &target, Source::RenderTarget as u8, 64 << 20),
+                texture(2, &map, Source::HeapView as u8, 1 << 20),
+            ],
             Some(128 << 20),
         );
     }
@@ -38,7 +48,11 @@ fn the_costliest_textures_are_named_with_their_shape_sources_and_unchanged_mips(
     assert!(lines[1].starts_with("placed texture readback top 1: 0x10000 3840x2160x1 format=10"), "{}", lines[1]);
     assert!(lines[1].contains("readbacks=3 copied=192.0MiB unchanged=0/1 mips"), "{}", lines[1]);
     assert!(lines[1].ends_with("sources=render-target queues=direct"), "{}", lines[1]);
-    assert!(lines[2].contains("256x256x1 format=41 layout=0x0 flags=0x0 mips=9 subresources=9 readbacks=4"), "{}", lines[2]);
+    assert!(
+        lines[2].contains("256x256x1 format=41 layout=0x0 flags=0x0 mips=9 subresources=9 readbacks=4"),
+        "{}",
+        lines[2]
+    );
     assert!(lines[2].contains("unchanged=2/3 mips (2.0MiB) unmapped=1"), "{}", lines[2]);
     assert!(lines[2].ends_with("sources=copy+heap-uav queues=direct+compute"), "{}", lines[2]);
 }

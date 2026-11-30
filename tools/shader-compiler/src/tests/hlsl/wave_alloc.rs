@@ -5,24 +5,34 @@ use crate::rdna2::disassemble;
 /// program (9dfb6122 at 0x31dc): v3 takes the lower rows' totals and s50 the lower
 /// half's, and neither is read again.
 const SCAN: [u32; 28] = [
-    0xbeb0_25c1,              // s_or_saveexec_b64 s[48:49], -1
-    0xd501_0001, 0x00c2_2480, // v_cndmask_b32 v1, 0, v18, s[48:49]
-    0x7e04_0301,              // v_mov_b32 v2, v1
-    0x4a04_04fa, 0xff09_1102, // v_add_nc_u32 v2, row_shr:1 bound_ctrl
-    0x4a04_04fa, 0xff01_1202, // row_shr:2
-    0x4a04_04fa, 0xff01_1402, // row_shr:4
-    0x4a04_04fa, 0xff01_1802, // row_shr:8
-    0xbefe_03ff, 0xffff_0000, // s_mov_b32 exec_lo, 0xffff0000
-    0xbeff_03ff, 0xffff_0000, // s_mov_b32 exec_hi, 0xffff0000
-    0xd778_4803, 0x0305_8302, // v_permlanex16_b32 v3, v2, -1, -1 fi
-    0x4a04_0503,              // v_add_nc_u32 v2, v3, v2
-    0xd760_0032, 0x0001_3f02, // v_readlane_b32 s50, v2, 31
-    0xbefe_0380,              // s_mov_b32 exec_lo, 0
-    0xbeff_03c1,              // s_mov_b32 exec_hi, -1
-    0x4a04_0432,              // v_add_nc_u32 v2, s50, v2
-    0xbefe_03c1, 0xbeff_03c1, // s_mov_b32 exec_lo, -1; s_mov_b32 exec_hi, -1
-    0x4c04_0302,              // v_sub_nc_u32 v2, v2, v1
-    0xbefe_0430,              // s_mov_b64 exec, s[48:49]
+    0xbeb0_25c1, // s_or_saveexec_b64 s[48:49], -1
+    0xd501_0001,
+    0x00c2_2480, // v_cndmask_b32 v1, 0, v18, s[48:49]
+    0x7e04_0301, // v_mov_b32 v2, v1
+    0x4a04_04fa,
+    0xff09_1102, // v_add_nc_u32 v2, row_shr:1 bound_ctrl
+    0x4a04_04fa,
+    0xff01_1202, // row_shr:2
+    0x4a04_04fa,
+    0xff01_1402, // row_shr:4
+    0x4a04_04fa,
+    0xff01_1802, // row_shr:8
+    0xbefe_03ff,
+    0xffff_0000, // s_mov_b32 exec_lo, 0xffff0000
+    0xbeff_03ff,
+    0xffff_0000, // s_mov_b32 exec_hi, 0xffff0000
+    0xd778_4803,
+    0x0305_8302, // v_permlanex16_b32 v3, v2, -1, -1 fi
+    0x4a04_0503, // v_add_nc_u32 v2, v3, v2
+    0xd760_0032,
+    0x0001_3f02, // v_readlane_b32 s50, v2, 31
+    0xbefe_0380, // s_mov_b32 exec_lo, 0
+    0xbeff_03c1, // s_mov_b32 exec_hi, -1
+    0x4a04_0432, // v_add_nc_u32 v2, s50, v2
+    0xbefe_03c1,
+    0xbeff_03c1, // s_mov_b32 exec_lo, -1; s_mov_b32 exec_hi, -1
+    0x4c04_0302, // v_sub_nc_u32 v2, v2, v1
+    0xbefe_0430, // s_mov_b64 exec, s[48:49]
 ];
 
 fn program(before: &[u32], after: &[u32]) -> Vec<Insn> {
@@ -88,8 +98,7 @@ fn operands_beside_the_scratch_do_not_keep_it_alive() {
 const SCAN_INSNS: usize = 19;
 
 fn insn(mnemonic: &str, enc: Enc, op: u32, dst: Vec<Opnd>, src: Vec<Opnd>) -> Insn {
-    Insn { offset: 0, dwords: 1, enc, op, raw: vec![0], mnemonic: mnemonic.into(), dst, src,
-        aux: Default::default() }
+    Insn { offset: 0, dwords: 1, enc, op, raw: vec![0], mnemonic: mnemonic.into(), dst, src, aux: Default::default() }
 }
 
 /// The identity the compiler selects for a lane the guest had inactive.
@@ -120,20 +129,29 @@ fn patch_branch(ops: &mut [Insn]) {
 /// on a per-lane predicate past it, so its control flow is rejected. The 64-lane
 /// form reads its cross-half total into `high` first.
 fn marked(operation: &str, width: u32, high: u8, sum: u8) -> Vec<Insn> {
-    let (save, restore) = if width == 32 {
-        ("s_or_saveexec_b32", "s_mov_b32")
-    } else {
-        ("s_or_saveexec_b64", "s_mov_b64")
+    let (save, restore) =
+        if width == 32 { ("s_or_saveexec_b32", "s_mov_b32") } else { ("s_or_saveexec_b64", "s_mov_b64") };
+    let read = |dst, lane| {
+        insn(
+            "v_readlane_b32",
+            Enc::Vop3,
+            wave_sum::READ_LANE,
+            vec![Opnd::Sgpr(dst)],
+            vec![Opnd::Vgpr(2), Opnd::ConstInt(lane)],
+        )
     };
-    let read = |dst, lane| insn("v_readlane_b32", Enc::Vop3, wave_sum::READ_LANE, vec![Opnd::Sgpr(dst)],
-        vec![Opnd::Vgpr(2), Opnd::ConstInt(lane)]);
     let mut ops = vec![
         // s_cbranch_vccnz past the whole reduction.
         insn("v_cmp_eq_u32", Enc::Vopc, 0, vec![Opnd::VccLo], vec![Opnd::Vgpr(1), Opnd::Vgpr(1)]),
         insn("s_cbranch_vccnz", Enc::Sopp, 7, vec![], vec![]),
         insn(save, Enc::Sop1, 0, vec![Opnd::Sgpr(0)], vec![Opnd::ConstInt(-1)]),
-        insn("v_cndmask_b32", Enc::Vop2, 0, vec![Opnd::Vgpr(2)],
-            vec![identity(operation), Opnd::Vgpr(0), Opnd::Sgpr(0)]),
+        insn(
+            "v_cndmask_b32",
+            Enc::Vop2,
+            0,
+            vec![Opnd::Vgpr(2)],
+            vec![identity(operation), Opnd::Vgpr(0), Opnd::Sgpr(0)],
+        ),
     ];
     for step in 0..4 {
         let mut dpp = insn(operation, Enc::Vop2, wave_sum::DPP_REDUCE, vec![Opnd::Vgpr(2)], vec![Opnd::Vgpr(2)]);
@@ -141,8 +159,13 @@ fn marked(operation: &str, width: u32, high: u8, sum: u8) -> Vec<Insn> {
         ops.push(dpp);
     }
     ops.extend([
-        insn("v_permlanex16_b32", Enc::Vop1, 0, vec![Opnd::Vgpr(3)],
-            vec![Opnd::Vgpr(2), Opnd::ConstInt(0), Opnd::ConstInt(0)]),
+        insn(
+            "v_permlanex16_b32",
+            Enc::Vop1,
+            0,
+            vec![Opnd::Vgpr(3)],
+            vec![Opnd::Vgpr(2), Opnd::ConstInt(0), Opnd::ConstInt(0)],
+        ),
         insn(operation, Enc::Vop2, 0, vec![Opnd::Vgpr(2)], vec![Opnd::Vgpr(3), Opnd::Vgpr(2)]),
     ]);
     if width == 64 {
@@ -195,8 +218,11 @@ fn a_divergent_reduction_becomes_the_whole_wave_intrinsic_of_its_operation() {
         assert_eq!(reduced.dst, [Opnd::Sgpr(7)], "{operation}");
         assert_eq!(reduced.src, [Opnd::Vgpr(2)], "{operation}");
         assert_eq!(ops[3].mnemonic, "v_cndmask_b32", "{operation}: the select is kept");
-        assert_eq!(wave_active_expression(mnemonic.strip_prefix(WAVE_ACTIVE).unwrap_or("sum"), "v2").as_deref(),
-            Some(hlsl), "{operation}");
+        assert_eq!(
+            wave_active_expression(mnemonic.strip_prefix(WAVE_ACTIVE).unwrap_or("sum"), "v2").as_deref(),
+            Some(hlsl),
+            "{operation}"
+        );
         assert!(wave_sum::check_control_flow(&ops, 32).is_ok(), "{operation}: no region left");
     }
 }

@@ -1,6 +1,16 @@
 //! GameInput v0 polling and ordered snapshots. The SDK supplies the typed COM tables.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::undocumented_unsafe_blocks,
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::cast_lossless
+    )
+)]
 mod callbacks;
 mod sample;
 
@@ -54,9 +64,7 @@ struct Reading {
 
 impl Object {
     fn reading(&self) -> &Reading {
-        let Value::Reading(data) = &self.value else {
-            unreachable!("reading vtable")
-        };
+        let Value::Reading(data) = &self.value else { unreachable!("reading vtable") };
         data
     }
 }
@@ -120,13 +128,7 @@ impl Pool {
     fn new() -> Self {
         Self {
             devices: std::array::from_fn(|slot| {
-                Arc::new(Object {
-                    table: &gi_device_table,
-                    value: Value::Device {
-                        slot,
-                        status: AtomicU32::new(0),
-                    },
-                })
+                Arc::new(Object { table: &gi_device_table, value: Value::Device { slot, status: AtomicU32::new(0) } })
             }),
             latest: Default::default(),
             history: VecDeque::with_capacity(HISTORY),
@@ -136,8 +138,7 @@ impl Pool {
             pads: [None; PORTS],
             missing: [None; PORTS],
             // On by default, as documented; TUXBOX_KEYBOARD_GAMEPAD=0 leaves only XInput.
-            desktop: (std::env::var_os("TUXBOX_KEYBOARD_GAMEPAD").is_none_or(|v| v != "0"))
-                .then(DesktopPad::default),
+            desktop: (std::env::var_os("TUXBOX_KEYBOARD_GAMEPAD").is_none_or(|v| v != "0")).then(DesktopPad::default),
         }
     }
 
@@ -157,18 +158,9 @@ impl Pool {
         let desktop_slot = self.desktop.as_ref().map(|_| VIRTUAL);
         let connections = connected(self.desktop.is_some(), &self.pads.map(|pad| pad.is_some()));
         for (slot, device) in self.devices.iter().enumerate() {
-            let Value::Device { status, .. } = &device.value else {
-                unreachable!()
-            };
+            let Value::Device { status, .. } = &device.value else { unreachable!() };
             let connected = connections[slot];
-            status.store(
-                if connected {
-                    1 | (u32::from(active) << 1)
-                } else {
-                    0
-                },
-                Ordering::Relaxed,
-            );
+            status.store(if connected { 1 | (u32::from(active) << 1) } else { 0 }, Ordering::Relaxed);
             if !connected || !active {
                 self.latest[slot] = None;
             }
@@ -206,10 +198,7 @@ impl Pool {
                     None => continue,
                 },
             };
-            if self.latest[slot]
-                .as_ref()
-                .is_some_and(|s| s.reading().sample == data)
-            {
+            if self.latest[slot].as_ref().is_some_and(|s| s.reading().sample == data) {
                 continue;
             }
             self.number += 1;
@@ -270,11 +259,7 @@ unsafe extern "system" fn gi_release(this: *const Object) -> u32 {
 ///
 /// `this` must be alive, and `out` null or writable.
 #[unsafe(no_mangle)]
-unsafe extern "system" fn gi_query(
-    this: &Object,
-    iid: Option<&GUID>,
-    out: *mut *const Object,
-) -> i32 {
+unsafe extern "system" fn gi_query(this: &Object, iid: Option<&GUID>, out: *mut *const Object) -> i32 {
     if out.is_null() {
         return E_POINTER;
     }
@@ -286,12 +271,10 @@ unsafe extern "system" fn gi_query(
         Value::Device { .. } => DEVICE_IID,
         Value::Reading(_) => READING_IID,
     };
-    if ![kind, IID_IUnknown].iter().any(|id| {
-        id.data1 == iid.data1
-            && id.data2 == iid.data2
-            && id.data3 == iid.data3
-            && id.data4 == iid.data4
-    }) {
+    if ![kind, IID_IUnknown]
+        .iter()
+        .any(|id| id.data1 == iid.data1 && id.data2 == iid.data2 && id.data3 == iid.data3 && id.data4 == iid.data4)
+    {
         return E_NOINTERFACE;
     }
     // SAFETY: `this` is alive (the caller holds a reference) and `out` was checked non-null; the reference
@@ -304,16 +287,11 @@ unsafe extern "system" fn gi_query(
 }
 
 static MANAGER: LazyLock<Arc<Object>> = LazyLock::new(|| {
-    Arc::new(Object {
-        table: &gi_input_table,
-        value: Value::Input(Mutex::new(Box::new(Pool::new()))),
-    })
+    Arc::new(Object { table: &gi_input_table, value: Value::Input(Mutex::new(Box::new(Pool::new()))) })
 });
 
 fn pool() -> &'static Mutex<Box<Pool>> {
-    let Value::Input(state) = &MANAGER.value else {
-        unreachable!()
-    };
+    let Value::Input(state) = &MANAGER.value else { unreachable!() };
     state
 }
 
@@ -363,21 +341,12 @@ unsafe extern "system" fn gi_read(
         r.kind & mask != 0 && (device.is_null() || Arc::as_ptr(&r.device) == device)
     };
     let found = if direction == 0 {
-        state
-            .latest
-            .iter()
-            .flatten()
-            .filter(matches)
-            .max_by_key(|r| r.reading().number)
+        state.latest.iter().flatten().filter(matches).max_by_key(|r| r.reading().number)
     } else {
         if reference.is_null() {
             return E_INVALIDARG;
         }
-        let Some(index) = state
-            .history
-            .iter()
-            .position(|r| Arc::as_ptr(r) == reference)
-        else {
+        let Some(index) = state.history.iter().position(|r| Arc::as_ptr(r) == reference) else {
             return STALE;
         };
         if direction > 0 {
@@ -401,11 +370,7 @@ extern "system" fn gi_kind(this: &Object) -> u32 {
 #[unsafe(no_mangle)]
 extern "system" fn gi_sequence(this: &Object, kind: u32) -> u64 {
     let r = this.reading();
-    if kind == 0 || kind & r.kind != 0 {
-        r.number
-    } else {
-        0
-    }
+    if kind == 0 || kind & r.kind != 0 { r.number } else { 0 }
 }
 #[unsafe(no_mangle)]
 extern "system" fn gi_timestamp(this: &Object) -> u64 {
@@ -423,20 +388,13 @@ unsafe extern "system" fn gi_device(this: &Object, out: *mut *const Object) {
 }
 #[unsafe(no_mangle)]
 extern "system" fn gi_slot(this: &Object) -> u32 {
-    let Value::Device { slot, .. } = &this.value else {
-        unreachable!()
-    };
+    let Value::Device { slot, .. } = &this.value else { unreachable!() };
     u32::try_from(*slot).expect("a small device slot")
 }
 #[unsafe(no_mangle)]
 extern "system" fn gi_status(this: &Object) -> u32 {
-    let Value::Device { status, .. } = &this.value else {
-        unreachable!()
-    };
-    pool()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .update_devices(gi_time(), false);
+    let Value::Device { status, .. } = &this.value else { unreachable!() };
+    pool().lock().unwrap_or_else(|e| e.into_inner()).update_devices(gi_time(), false);
     status.load(Ordering::Relaxed)
 }
 
@@ -457,9 +415,7 @@ fn rumble_port(slot: usize, pads: &[bool; PORTS]) -> Option<usize> {
 /// GameInput documentation requires.
 #[unsafe(no_mangle)]
 unsafe extern "system" fn gi_rumble(this: &Object, params: *const sample::Rumble) {
-    let Value::Device { slot, .. } = &this.value else {
-        unreachable!()
-    };
+    let Value::Device { slot, .. } = &this.value else { unreachable!() };
     let pads = pool().lock().unwrap_or_else(|e| e.into_inner()).pads.map(|pad| pad.is_some());
     if let Some(port) = rumble_port(*slot, &pads) {
         // SAFETY: A non-null pointer is the caller's GameInputRumbleParams.

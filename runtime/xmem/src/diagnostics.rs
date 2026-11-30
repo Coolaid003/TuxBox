@@ -31,7 +31,9 @@ unsafe extern "system" fn dump(out: *mut c_char, capacity: usize) {
         let _ = writeln!(text, "IdleProcessTime: {ticks}");
     }
     // SAFETY: `perf` is a local of the size passed.
-    if unsafe { K32GetPerformanceInfo(&mut perf, u32::try_from(size_of::<PERFORMANCE_INFORMATION>()).expect("a small record")) } != 0
+    if unsafe {
+        K32GetPerformanceInfo(&mut perf, u32::try_from(size_of::<PERFORMANCE_INFORMATION>()).expect("a small record"))
+    } != 0
     {
         let _ = writeln!(
             text,
@@ -84,7 +86,9 @@ pub(crate) fn watch(kind: &str, start: usize, len: usize, detail: impl FnOnce() 
         Some((hex(at)?, hex(radius)?))
     });
     let Some((address, radius)) = *ADDRESS else { return };
-    if start == 0 || !(start <= address.saturating_add(radius) && address.saturating_sub(radius) < start.saturating_add(len)) {
+    if start == 0
+        || !(start <= address.saturating_add(radius) && address.saturating_sub(radius) < start.saturating_add(len))
+    {
         return;
     }
     // SAFETY: a null name asks for the process image; the handle is only used as an address.
@@ -94,9 +98,13 @@ pub(crate) fn watch(kind: &str, start: usize, len: usize, detail: impl FnOnce() 
     let count = unsafe { RtlCaptureStackBackTrace(0, 24, frames.as_mut_ptr(), core::ptr::null_mut()) } as usize;
     // The executable's image is the first module above its base in practice;
     // report the first frame within 512 MiB of it.
-    let rva = frames[..count].iter().map(|&pc| pc as usize)
-        .find(|&pc| pc >= image && pc - image < 0x2000_0000).map_or(0, |pc| pc - image);
-    let line = format!("TuxBox xmem: watch {address:#x}: {kind} {start:#x}+{len:#x} {} from title RVA {rva:#x}\n\0", detail());
+    let rva = frames[..count]
+        .iter()
+        .map(|&pc| pc as usize)
+        .find(|&pc| pc >= image && pc - image < 0x2000_0000)
+        .map_or(0, |pc| pc - image);
+    let line =
+        format!("TuxBox xmem: watch {address:#x}: {kind} {start:#x}+{len:#x} {} from title RVA {rva:#x}\n\0", detail());
     // SAFETY: `line` ends in a NUL (formatted above) and outlives the call.
     unsafe { OutputDebugStringA(line.as_ptr()) };
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{hlsl::translate, ShaderExtract, Stage};
+use crate::{ShaderExtract, Stage, hlsl::translate};
 
 mod fixture {
     include!("../../../examples/support/wave_guard_fixture.rs");
@@ -15,9 +15,10 @@ fn translated(words: &[u32]) -> Result<String, String> {
 }
 
 /// The OR-saveexec, DPP and lane-read sum of `v0` into s7, restoring EXEC from s0.
-const REDUCTION: [u32; 17] = [0xbe803dc1, 0xd5010002, 0x00020080, 0x4a0404e9, 0xde54c102, 0x4a0404e9, 0x93601202,
-    0x4a0404e9, 0x00092402, 0x4a0404fa, 0xff094002, 0xd7780003, 0x02010102, 0x4a040503, 0xd7600007, 0x00010102,
-    0xbefe0300];
+const REDUCTION: [u32; 17] = [
+    0xbe803dc1, 0xd5010002, 0x00020080, 0x4a0404e9, 0xde54c102, 0x4a0404e9, 0x93601202, 0x4a0404e9, 0x00092402,
+    0x4a0404fa, 0xff094002, 0xd7780003, 0x02010102, 0x4a040503, 0xd7600007, 0x00010102, 0xbefe0300,
+];
 
 /// `body` between a save and a restore of EXEC, then the reduction behind a
 /// branch on VCC, which only a program that branches with the whole wave keeps.
@@ -27,8 +28,17 @@ fn behind_a_mask_branch(body: &[u32]) -> Vec<u32> {
 }
 
 fn insn(mnemonic: &str, enc: Enc, op: u32, dst: Vec<Opnd>, src: Vec<Opnd>) -> Insn {
-    Insn { offset: 0, dwords: 1, enc, op, raw: vec![0, 125 << 25], mnemonic: mnemonic.into(), dst, src,
-        aux: Default::default() }
+    Insn {
+        offset: 0,
+        dwords: 1,
+        enc,
+        op,
+        raw: vec![0, 125 << 25],
+        mnemonic: mnemonic.into(),
+        dst,
+        src,
+        aux: Default::default(),
+    }
 }
 
 fn program(mut ops: Vec<Insn>) -> Vec<Insn> {
@@ -95,8 +105,13 @@ fn wrexec_leaves_a_mask_and_votes() {
 
 #[test]
 fn lane_reads_name_their_scalar_destination() {
-    let read = insn("v_readlane_b32", Enc::Vop3, 0, vec![Opnd::Vgpr(2)],
-        vec![Opnd::Vgpr(1), Opnd::ConstInt(0), Opnd::Sgpr(0)]);
+    let read = insn(
+        "v_readlane_b32",
+        Enc::Vop3,
+        0,
+        vec![Opnd::Vgpr(2)],
+        vec![Opnd::Vgpr(1), Opnd::ConstInt(0), Opnd::Sgpr(0)],
+    );
     let save = scalar("s_and_saveexec_b32", 8, vec![Opnd::VccLo]);
     let mut ops = program(vec![save.clone(), read.clone()]);
     lower_lane_reads([32, 1, 1], &mut ops).unwrap();
@@ -190,10 +205,9 @@ fn unused_source_fields_are_not_reads() {
     let pc = insn("s_getpc_b64", Enc::Sop1, 0x1f, vec![Opnd::Sgpr(2)], vec![Opnd::Sgpr(0)]);
     let offset = scalar("s_add_u32", 2, vec![Opnd::Sgpr(2), Opnd::Literal(0x19e0)]);
     assert!(prove(&program(vec![mask(), pc, offset]), 32).is_some());
-    for op in [
-        spare("v_fma_f32", Enc::Vop3, vec![Opnd::Vgpr(3)]),
-        spare("image_sample", Enc::Mimg, vec![Opnd::Vgpr(3)]),
-    ] {
+    for op in
+        [spare("v_fma_f32", Enc::Vop3, vec![Opnd::Vgpr(3)]), spare("image_sample", Enc::Mimg, vec![Opnd::Vgpr(3)])]
+    {
         let name = op.mnemonic.clone();
         assert_eq!(prove(&program(vec![mask(), op]), 32), None, "{name}");
     }
@@ -209,7 +223,9 @@ fn branch_conditions_cover_both_masks_and_polarities() {
 #[test]
 fn counts_of_a_mask_read_the_whole_wave() {
     let mask = || scalar("s_mov_b32", 4, vec![Opnd::ExecLo]);
-    let below = |name: &str, source| insn(name, Enc::Vop3, 0, vec![Opnd::Vgpr(2)], vec![source, Opnd::ConstInt(0), Opnd::Sgpr(0)]);
+    let below = |name: &str, source| {
+        insn(name, Enc::Vop3, 0, vec![Opnd::Vgpr(2)], vec![source, Opnd::ConstInt(0), Opnd::Sgpr(0)])
+    };
     for (count, width) in [
         (scalar("s_ff1_i32_b32", 5, vec![Opnd::Sgpr(4)]), 32),
         // A count into its own mask reads the mask before it replaces it.
@@ -295,7 +311,13 @@ fn a_stale_restore_refuses_only_what_runs_under_it() {
     assert!(stale(vec![scalar("s_add_u32", 5, vec![Opnd::Sgpr(0), Opnd::ConstInt(1)])]).is_some());
     for under in [
         insn("v_mov_b32", Enc::Vop1, 0, vec![Opnd::Vgpr(2)], vec![Opnd::Vgpr(1)]),
-        insn("buffer_store_dword", Enc::Mubuf, 0, vec![Opnd::Vgpr(2)], vec![Opnd::Vgpr(1), Opnd::Sgpr(20), Opnd::ConstInt(0)]),
+        insn(
+            "buffer_store_dword",
+            Enc::Mubuf,
+            0,
+            vec![Opnd::Vgpr(2)],
+            vec![Opnd::Vgpr(1), Opnd::Sgpr(20), Opnd::ConstInt(0)],
+        ),
         jump(8, 0),
         scalar("s_mov_b32", 5, vec![Opnd::ExecLo]),
         scalar("s_and_saveexec_b32", 5, vec![Opnd::VccLo]),
@@ -304,15 +326,20 @@ fn a_stale_restore_refuses_only_what_runs_under_it() {
         let name = under.mnemonic.clone();
         // The copy made under it is itself refused where it is read.
         let reads = name == "s_mov_b32";
-        let after = if reads { vec![under, scalar("s_add_u32", 6, vec![Opnd::Sgpr(5), Opnd::ConstInt(1)])] } else { vec![under] };
+        let after = if reads {
+            vec![under, scalar("s_add_u32", 6, vec![Opnd::Sgpr(5), Opnd::ConstInt(1)])]
+        } else {
+            vec![under]
+        };
         assert_eq!(stale(after), None, "{name}");
     }
 }
 
 #[test]
 fn a_buffer_offset_is_one_register() {
-    let load = |offset| insn("buffer_load_dword", Enc::Mubuf, 0, vec![Opnd::Vgpr(2)],
-        vec![Opnd::Vgpr(1), Opnd::Sgpr(20), offset]);
+    let load = |offset| {
+        insn("buffer_load_dword", Enc::Mubuf, 0, vec![Opnd::Vgpr(2)], vec![Opnd::Vgpr(1), Opnd::Sgpr(20), offset])
+    };
     // s9 is a mask, beside the offset in s8 and after the descriptor in s[20:23].
     let mask = |register| scalar("s_mov_b32", register, vec![Opnd::ExecLo]);
     assert!(prove(&program(vec![mask(9), load(Opnd::Sgpr(8))]), 32).is_some());
@@ -341,8 +368,10 @@ fn lanes_read_through_the_group_are_numbers() {
 fn a_mask_filled_behind_a_branch_is_counted_across_the_wave() {
     // s_mov_b32 s11, 0; v_cmp_lt_u32 vcc_lo, 1000, v0; s_cbranch_vccz +1; s_and_b32 s11, vcc_lo, exec_lo;
     // s_bcnt1_i32_b32 s20, s11; s_ff1_i32_b32 s21, s11; v_mbcnt_lo_u32_b32 v10, s11, 0
-    let hlsl = translated(&behind_a_mask_branch(&[0xbe8b0380, 0x7d8200ff, 0x000003e8, 0xbf860001, 0x870b7e6a,
-        0xbe940f0b, 0xbe95130b, 0xd765000a, 0x0001000b])).unwrap();
+    let hlsl = translated(&behind_a_mask_branch(&[
+        0xbe8b0380, 0x7d8200ff, 0x000003e8, 0xbf860001, 0x870b7e6a, 0xbe940f0b, 0xbe95130b, 0xd765000a, 0x0001000b,
+    ]))
+    .unwrap();
     let ballot = "WaveActiveBallot((s11 & 1u) != 0u).x";
     assert!(hlsl.contains("s20 = WaveActiveCountBits((s11 & 1u) != 0u);"), "{hlsl}");
     assert!(hlsl.contains(&format!("s21 = firstbitlow({ballot});")), "{hlsl}");
@@ -354,12 +383,20 @@ fn a_mask_filled_behind_a_branch_is_counted_across_the_wave() {
 fn lanes_retired_through_exec_vote_on_the_rest() {
     // v_cmp_lt_u32 vcc_lo, 1000, v0; s_and_saveexec_b32 s10, vcc_lo; v_mov_b32 v10, 5; s_andn2_wrexec_b32 s11, s10;
     // s_cbranch_scc0 +2; s_mov_b32 s20, 9; v_mov_b32 v10, 6; s_bcnt1_i32_b32 s21, s11; s_mov_b32 exec_lo, s10
-    let hlsl = translated(&behind_a_mask_branch(&[0x7d8200ff, 0x000003e8, 0xbe8a3c6a, 0x7e140285, 0xbe8b470a,
-        0xbf840002, 0xbe940389, 0x7e140286, 0xbe950f0b, 0xbefe030a])).unwrap();
+    let hlsl = translated(&behind_a_mask_branch(&[
+        0x7d8200ff, 0x000003e8, 0xbe8a3c6a, 0x7e140285, 0xbe8b470a, 0xbf840002, 0xbe940389, 0x7e140286, 0xbe950f0b,
+        0xbefe030a,
+    ]))
+    .unwrap();
     let retire = hlsl.find("s_andn2_wrexec_b32").unwrap();
     let branch = hlsl.find("s_cbranch_scc0").unwrap();
     assert!(hlsl[retire..branch].contains("= s10 & ~exec_lo;"), "{hlsl}");
-    assert!(hlsl[retire..branch].trim_end().ends_with("scc = uint(WaveActiveAnyTrue((exec_lo & 1u) != 0u));\n    // 0x0018"), "{hlsl}");
+    assert!(
+        hlsl[retire..branch]
+            .trim_end()
+            .ends_with("scc = uint(WaveActiveAnyTrue((exec_lo & 1u) != 0u));\n    // 0x0018"),
+        "{hlsl}"
+    );
     assert!(hlsl.contains("s21 = WaveActiveCountBits((s11 & 1u) != 0u);"), "{hlsl}");
 }
 
@@ -367,8 +404,8 @@ fn lanes_retired_through_exec_vote_on_the_rest() {
 fn a_restore_nothing_runs_under_does_not_refuse_the_program() {
     // s_mov_b32 s10, exec_lo; v_cmp_lt_u32 vcc_lo, 1000, v0; s_cbranch_vccz +1; s_mov_b32 s10, 5;
     // s_mov_b32 exec_lo, s10; s_mov_b32 exec_lo, s12; s_mov_b32 s20, 4; v_mov_b32 v10, s20
-    let body = [0xbe8a037e, 0x7d8200ff, 0x000003e8, 0xbf860001, 0xbe8a0385, 0xbefe030a, 0xbefe030c, 0xbe940384,
-        0x7e140214];
+    let body =
+        [0xbe8a037e, 0x7d8200ff, 0x000003e8, 0xbf860001, 0xbe8a0385, 0xbefe030a, 0xbefe030c, 0xbe940384, 0x7e140214];
     let hlsl = translated(&behind_a_mask_branch(&body)).unwrap();
     assert!(hlsl.contains("!WaveActiveAnyTrue((vcc_lo & 1u) != 0u)"), "{hlsl}");
     // With a vector write under the stale EXEC lockstep can't prove the program, and the
@@ -384,7 +421,8 @@ fn a_restore_nothing_runs_under_does_not_refuse_the_program() {
 #[test]
 fn the_lane_a_mask_elects_is_read_from_the_wave() {
     // s_and_b32 s11, s12, exec_lo; s_ff1_i32_b32 s11, s11; v_readlane_b32 s21, v0, s11; s_mov_b32 s20, s11
-    let hlsl = translated(&behind_a_mask_branch(&[0x870b7e0c, 0xbe8b130b, 0xd7600015, 0x00001700, 0xbe94030b])).unwrap();
+    let hlsl =
+        translated(&behind_a_mask_branch(&[0x870b7e0c, 0xbe8b130b, 0xd7600015, 0x00001700, 0xbe94030b])).unwrap();
     assert!(hlsl.contains("= WaveReadLaneAt(v0, s11 & 31u);"), "{hlsl}");
     assert!(!hlsl.contains("GroupMemoryBarrierWithGroupSync"), "{hlsl}");
     assert!(hlsl.contains("!WaveActiveAnyTrue((vcc_lo & 1u) != 0u)"), "{hlsl}");
@@ -393,16 +431,22 @@ fn the_lane_a_mask_elects_is_read_from_the_wave() {
 #[test]
 fn a_guarded_reduction_behind_interleaved_loops_branches_with_the_wave() {
     // Two loops that share their bodies, a restore of EXEC and an EXECZ guard before the reduction.
-    let loops = [0xbe8c037e, 0x7d8200ff, 0x000003e8, 0x80148114, 0xbf860001, 0x80158115, 0xbe8a3c6a, 0xbf880001,
-        0x4a141481, 0xbefe030a, 0x80168116, 0xbf0a8314, 0xbf85fff6, 0xbf0a8616, 0xbf85fff5, 0xbefe030c];
+    let loops = [
+        0xbe8c037e, 0x7d8200ff, 0x000003e8, 0x80148114, 0xbf860001, 0x80158115, 0xbe8a3c6a, 0xbf880001, 0x4a141481,
+        0xbefe030a, 0x80168116, 0xbf0a8314, 0xbf85fff6, 0xbf0a8616, 0xbf85fff5, 0xbefe030c,
+    ];
     let words = [&loops[..], &[0xbf880011], &REDUCTION[..], &[0xbf810000]].concat();
     let hlsl = translated(&words).unwrap();
     assert!(hlsl.contains("tb_pc"), "{hlsl}");
     assert!(hlsl.contains("(!WaveActiveAnyTrue((exec_lo & 1u) != 0u)) ? "), "{hlsl}");
     assert!(hlsl.contains("(!WaveActiveAnyTrue((vcc_lo & 1u) != 0u)) ? "), "{hlsl}");
     // Without the loops every branch on a mask is still the whole wave's.
-    let straight = [&[0xbe8c037eu32, 0x7d8200ff, 0x000003e8, 0xbf860001, 0x80158115, 0xbf880011][..], &REDUCTION[..],
-        &[0xbf810000]].concat();
+    let straight = [
+        &[0xbe8c037eu32, 0x7d8200ff, 0x000003e8, 0xbf860001, 0x80158115, 0xbf880011][..],
+        &REDUCTION[..],
+        &[0xbf810000],
+    ]
+    .concat();
     let hlsl = translated(&straight).unwrap();
     assert!(hlsl.contains("!WaveActiveAnyTrue((vcc_lo & 1u) != 0u)"), "{hlsl}");
     assert!(!hlsl.contains("(vcc_lo & 1u) == 0u"), "{hlsl}");

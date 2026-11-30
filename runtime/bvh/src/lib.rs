@@ -1,7 +1,17 @@
 //! Send Xbox BVH builds to the host DXR driver via the guest D3D12 interface.
 //! Hardware acceleration structures must be built for the GPU that traverses them.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::undocumented_unsafe_blocks,
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::cast_lossless
+    )
+)]
 use core::ffi::c_void;
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL};
 use windows::Win32::Graphics::Direct3D12::*;
@@ -47,23 +57,13 @@ unsafe fn slot(object: Object, index: usize) -> *const c_void {
 /// `this` must be writable storage for one `Builder`, and `device` a D3D12
 /// device or null.
 #[unsafe(no_mangle)]
-unsafe extern "system" fn tuxbox_bvh_construct(
-    this: *mut Builder,
-    device: Object,
-    _driver_only: bool,
-) -> *mut Builder {
+unsafe extern "system" fn tuxbox_bvh_construct(this: *mut Builder, device: Object, _driver_only: bool) -> *mut Builder {
     // SAFETY: `device` is the title's D3D12 device or null; `from_raw_borrowed` returns None for null and
     // borrows it otherwise, and `cloned` takes the reference this builder keeps.
     let owner = unsafe { IUnknown::from_raw_borrowed(&device) }.cloned();
     // SAFETY: the title passes `this` as uninitialised storage for one `Builder` (24 bytes, the size checked
     // above).
-    unsafe {
-        this.write(Builder {
-            device: owner,
-            morton64: false,
-            reserved: [0; 15],
-        })
-    };
+    unsafe { this.write(Builder { device: owner, morton64: false, reserved: [0; 15] }) };
     this
 }
 
@@ -139,12 +139,7 @@ unsafe extern "system" fn tuxbox_bvh_build(
 ///
 /// As for `tuxbox_bvh_build`, with `entries` holding `count` entries.
 #[unsafe(no_mangle)]
-unsafe extern "system" fn tuxbox_bvh_batch(
-    this: &Builder,
-    list: Object,
-    count: u32,
-    entries: *const Entry,
-) {
+unsafe extern "system" fn tuxbox_bvh_batch(this: &Builder, list: Object, count: u32, entries: *const Entry) {
     if count == 0 || entries.is_null() {
         return;
     }
@@ -171,9 +166,7 @@ unsafe extern "system" fn tuxbox_bvh_batch(
         let post = if post_count == 0 { 0 } else { post };
         // SAFETY: `entry.build` is a live reference, and the postbuild array is the title's own, passed
         // through.
-        unsafe {
-            tuxbox_bvh_build(this, list, &entry.build, post_count, post as *const Post)
-        };
+        unsafe { tuxbox_bvh_build(this, list, &entry.build, post_count, post as *const Post) };
     }
 }
 
@@ -193,8 +186,8 @@ unsafe extern "system" fn tuxbox_bvh_copy(
         u64,
         u64,
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE,
-    // SAFETY: `COPY_SLOT` is CopyRaytracingAccelerationStructure in the Series command-list table, with this
-    // signature.
+        // SAFETY: `COPY_SLOT` is CopyRaytracingAccelerationStructure in the Series command-list table, with this
+        // signature.
     ) = unsafe { core::mem::transmute(slot(list, COPY_SLOT)) };
     // SAFETY: `list` is the title's command list; the addresses and mode are passed through for the provider
     // to check.
@@ -298,9 +291,7 @@ fn log(message: &str) {
     bytes.extend_from_slice(message.as_bytes());
     bytes.extend_from_slice(b"\n\0");
     // SAFETY: `bytes` ends with the NUL appended above.
-    unsafe {
-        windows::Win32::System::Diagnostics::Debug::OutputDebugStringA(windows::core::PCSTR(bytes.as_ptr()))
-    };
+    unsafe { windows::Win32::System::Diagnostics::Debug::OutputDebugStringA(windows::core::PCSTR(bytes.as_ptr())) };
 }
 
 /// # Safety

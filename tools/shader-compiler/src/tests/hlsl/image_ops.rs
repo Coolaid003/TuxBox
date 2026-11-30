@@ -42,34 +42,99 @@ type Case = (&'static str, &'static str, &'static str, &'static str, &'static [u
 
 const CASES: &[Case] = &[
     // image_sample_lz v[12:15], v[4:5]
-    ("sample-lz", "float", "v12 v13 v14 v15", "2,4,0 g:2,4,0 b:2,4,0 a:2,4,0",
-     words!(set(0, U), set(1, V), [0xf09c_0f08, 0x0082_0c04])),
+    (
+        "sample-lz",
+        "float",
+        "v12 v13 v14 v15",
+        "2,4,0 g:2,4,0 b:2,4,0 a:2,4,0",
+        words!(set(0, U), set(1, V), [0xf09c_0f08, 0x0082_0c04]),
+    ),
     // image_sample_l v[12:15], v[4:6]: the third coordinate is the level.
-    ("sample-l", "float", "v12 v13 v14 v15", "1,2,1 g:1,2,1 b:1,2,1 a:1,2,1",
-     words!(set(0, U), set(1, V), set(2, ONE), [0xf090_0f08, 0x0082_0c04])),
+    (
+        "sample-l",
+        "float",
+        "v12 v13 v14 v15",
+        "1,2,1 g:1,2,1 b:1,2,1 a:1,2,1",
+        words!(set(0, U), set(1, V), set(2, ONE), [0xf090_0f08, 0x0082_0c04]),
+    ),
     // image_sample_d v[12:15], v[4:9]: four derivatives, then the coordinates.
-    ("sample-d", "float", "v12 v13", "2,4,0 g:2,4,0",
-     words!(set(0, 0), set(1, 0), set(2, 0), set(3, 0), set(4, U), set(5, V), [0xf088_0f08, 0x0082_0c04])),
+    (
+        "sample-d",
+        "float",
+        "v12 v13",
+        "2,4,0 g:2,4,0",
+        words!(set(0, 0), set(1, 0), set(2, 0), set(3, 0), set(4, U), set(5, V), [0xf088_0f08, 0x0082_0c04]),
+    ),
     // image_sample_d_cl v[12:15], v[4:10]: the last is the lowest level allowed.
-    ("sample-d-cl", "float", "v12 v13", "1,2,1 g:1,2,1",
-     words!(set(0, 0), set(1, 0), set(2, 0), set(3, 0), set(4, U), set(5, V), set(6, ONE), [0xf08c_0f08, 0x0082_0c04])),
+    (
+        "sample-d-cl",
+        "float",
+        "v12 v13",
+        "1,2,1 g:1,2,1",
+        words!(
+            set(0, 0),
+            set(1, 0),
+            set(2, 0),
+            set(3, 0),
+            set(4, U),
+            set(5, V),
+            set(6, ONE),
+            [0xf08c_0f08, 0x0082_0c04]
+        ),
+    ),
     // image_gather4_lz v[12:15], v[4:5] dmask:1: the red channel of the four texels around a corner.
-    ("gather4-lz", "float", "v12 v13 v14 v15", "2,5,0 3,5,0 3,4,0 2,4,0",
-     words!(set(0, CORNER_U), set(1, CORNER_V), [0xf11c_0108, 0x0082_0c04])),
+    (
+        "gather4-lz",
+        "float",
+        "v12 v13 v14 v15",
+        "2,5,0 3,5,0 3,4,0 2,4,0",
+        words!(set(0, CORNER_U), set(1, CORNER_V), [0xf11c_0108, 0x0082_0c04]),
+    ),
     // dmask:2 gathers green.
-    ("gather4-lz-green", "float", "v12 v13 v14 v15", "g:2,5,0 g:3,5,0 g:3,4,0 g:2,4,0",
-     words!(set(0, CORNER_U), set(1, CORNER_V), [0xf11c_0208, 0x0082_0c04])),
-    ("gather4-l", "float", "v12 v13 v14 v15", "1,3,1 2,3,1 2,2,1 1,2,1",
-     words!(set(0, CORNER_U), set(1, CORNER_V), set(2, ONE), [0xf110_0108, 0x0082_0c04])),
+    (
+        "gather4-lz-green",
+        "float",
+        "v12 v13 v14 v15",
+        "g:2,5,0 g:3,5,0 g:3,4,0 g:2,4,0",
+        words!(set(0, CORNER_U), set(1, CORNER_V), [0xf11c_0208, 0x0082_0c04]),
+    ),
+    (
+        "gather4-l",
+        "float",
+        "v12 v13 v14 v15",
+        "1,3,1 2,3,1 2,2,1 1,2,1",
+        words!(set(0, CORNER_U), set(1, CORNER_V), set(2, ONE), [0xf110_0108, 0x0082_0c04]),
+    ),
     // The _o forms take a packed texel offset first: one texel to the right.
-    ("gather4-lz-o", "float", "v12 v13 v14 v15", "3,5,0 4,5,0 4,4,0 3,4,0",
-     words!(set(0, 1), set(1, CORNER_U), set(2, CORNER_V), [0xf15c_0108, 0x0082_0c04])),
-    ("gather4-l-o", "float", "v12 v13 v14 v15", "2,3,1 3,3,1 3,2,1 2,2,1",
-     words!(set(0, 1), set(1, CORNER_U), set(2, CORNER_V), set(3, ONE), [0xf150_0108, 0x0082_0c04])),
+    (
+        "gather4-lz-o",
+        "float",
+        "v12 v13 v14 v15",
+        "3,5,0 4,5,0 4,4,0 3,4,0",
+        words!(set(0, 1), set(1, CORNER_U), set(2, CORNER_V), [0xf15c_0108, 0x0082_0c04]),
+    ),
+    (
+        "gather4-l-o",
+        "float",
+        "v12 v13 v14 v15",
+        "2,3,1 3,3,1 3,2,1 2,2,1",
+        words!(set(0, 1), set(1, CORNER_U), set(2, CORNER_V), set(3, ONE), [0xf150_0108, 0x0082_0c04]),
+    ),
     // image_load v[12:15], v[4:5] and image_load_mip v[12:15], v[4:6] take integer texels.
-    ("load", "float", "v12 v13 v14 v15", "2,4,0 g:2,4,0 b:2,4,0 a:2,4,0", words!(set(0, 2), set(1, 4), [0xf000_0f08, 0x0002_0c04])),
-    ("load-mip", "float", "v12 v13 v14 v15", "2,1,1 g:2,1,1 b:2,1,1 a:2,1,1",
-     words!(set(0, 2), set(1, 1), set(2, 1), [0xf004_0f08, 0x0002_0c04])),
+    (
+        "load",
+        "float",
+        "v12 v13 v14 v15",
+        "2,4,0 g:2,4,0 b:2,4,0 a:2,4,0",
+        words!(set(0, 2), set(1, 4), [0xf000_0f08, 0x0002_0c04]),
+    ),
+    (
+        "load-mip",
+        "float",
+        "v12 v13 v14 v15",
+        "2,1,1 g:2,1,1 b:2,1,1 a:2,1,1",
+        words!(set(0, 2), set(1, 1), set(2, 1), [0xf004_0f08, 0x0002_0c04]),
+    ),
     // image_get_resinfo v[12:14], v4 dmask:0xb: width, height and level count of a level.
     ("resinfo", "float", "v12 v13 v14", "0x8 0x8 0x2", words!(set(0, 0), [0xf038_0b08, 0x0002_0c04])),
     ("resinfo-level-1", "float", "v12 v13 v14", "0x4 0x4 0x2", words!(set(0, 1), [0xf038_0b08, 0x0002_0c04])),
@@ -79,24 +144,69 @@ const CASES: &[Case] = &[
     ("resinfo-3d", "resinfo3", "v12 v13 v14 v15", "0x8 0x8 0x4 0x2", words!(set(0, 0), [0xf038_1f10, 0x0002_0c04])),
     ("resinfo-cube", "resinfocube", "v12 v13", "0x8 0x8", words!(set(0, 0), [0xf038_1318, 0x0002_0c04])),
     ("resinfo-1d-array", "resinfo1a", "v12 v13", "0x8 0x4", words!(set(0, 0), [0xf038_1320, 0x0002_0c04])),
-    ("resinfo-2d-array", "resinfo2a", "v12 v13 v14 v15", "0x8 0x8 0x4 0x2", words!(set(0, 0), [0xf038_1f28, 0x0002_0c04])),
+    (
+        "resinfo-2d-array",
+        "resinfo2a",
+        "v12 v13 v14 v15",
+        "0x8 0x8 0x4 0x2",
+        words!(set(0, 0), [0xf038_1f28, 0x0002_0c04]),
+    ),
     // image_sample_c_lz v12, v[4:6]: the reference comes first. The sampler passes
     // where the reference is at most the texel, which holds 42.
-    ("sample-c-lz-pass", "compare", "v12", "0x3f800000",
-     words!(set(0, 0x4224_0000), set(1, U), set(2, V), [0xf0bc_0108, 0x0082_0c04])),
-    ("sample-c-lz-fail", "compare", "v12", "0x0",
-     words!(set(0, 0x422c_0000), set(1, U), set(2, V), [0xf0bc_0108, 0x0082_0c04])),
+    (
+        "sample-c-lz-pass",
+        "compare",
+        "v12",
+        "0x3f800000",
+        words!(set(0, 0x4224_0000), set(1, U), set(2, V), [0xf0bc_0108, 0x0082_0c04]),
+    ),
+    (
+        "sample-c-lz-fail",
+        "compare",
+        "v12",
+        "0x0",
+        words!(set(0, 0x422c_0000), set(1, U), set(2, V), [0xf0bc_0108, 0x0082_0c04]),
+    ),
     // image_sample_b v[12:15], v[4:6] and image_get_lod v[12:13], v[4:5] take the level
     // from the coordinates of neighbouring threads. Every thread has the same ones,
     // so the level is the most detailed: a bias can't lift it.
-    ("implicit-sample-b", "float", "v12 v13", "2,4,0 g:2,4,0",
-     words!(set(0, ONE), set(1, U), set(2, V), [0xf094_0f08, 0x0082_0c04])),
+    (
+        "implicit-sample-b",
+        "float",
+        "v12 v13",
+        "2,4,0 g:2,4,0",
+        words!(set(0, ONE), set(1, U), set(2, V), [0xf094_0f08, 0x0082_0c04]),
+    ),
     ("implicit-get-lod", "float", "v12", "0x0", words!(set(0, U), set(1, V), [0xf180_0308, 0x0082_0c04])),
     // image_atomic_* v7, v[4:5] on texel (2, 4), which holds 0x1042, then image_load of it.
-    ("atomic-or", "uint", "v12", "0x1f4f", words!(set(0, 2), set(1, 4), set(3, 0x0f0f), [0xf064_0108, 0x0002_0704], [0xf000_0f08, 0x0002_0c04])),
-    ("atomic-umin", "uint", "v12", "0x10", words!(set(0, 2), set(1, 4), set(3, 0x10), [0xf054_0108, 0x0002_0704], [0xf000_0f08, 0x0002_0c04])),
-    ("atomic-umax", "uint", "v12", "0xffff", words!(set(0, 2), set(1, 4), set(3, 0xffff), [0xf05c_0108, 0x0002_0704], [0xf000_0f08, 0x0002_0c04])),
-    ("atomic-add", "uint", "v12", "0x1047", words!(set(0, 2), set(1, 4), set(3, 5), [0xf044_0108, 0x0002_0704], [0xf000_0f08, 0x0002_0c04])),
+    (
+        "atomic-or",
+        "uint",
+        "v12",
+        "0x1f4f",
+        words!(set(0, 2), set(1, 4), set(3, 0x0f0f), [0xf064_0108, 0x0002_0704], [0xf000_0f08, 0x0002_0c04]),
+    ),
+    (
+        "atomic-umin",
+        "uint",
+        "v12",
+        "0x10",
+        words!(set(0, 2), set(1, 4), set(3, 0x10), [0xf054_0108, 0x0002_0704], [0xf000_0f08, 0x0002_0c04]),
+    ),
+    (
+        "atomic-umax",
+        "uint",
+        "v12",
+        "0xffff",
+        words!(set(0, 2), set(1, 4), set(3, 0xffff), [0xf05c_0108, 0x0002_0704], [0xf000_0f08, 0x0002_0c04]),
+    ),
+    (
+        "atomic-add",
+        "uint",
+        "v12",
+        "0x1047",
+        words!(set(0, 2), set(1, 4), set(3, 5), [0xf044_0108, 0x0002_0704], [0xf000_0f08, 0x0002_0c04]),
+    ),
 ];
 
 fn program(kind: &str, words: &[u32]) -> ShaderExtract {
@@ -105,17 +215,50 @@ fn program(kind: &str, words: &[u32]) -> ShaderExtract {
     let (range_type, threads) = if kind == "uint" { (1, 1) } else { (0, 32) };
     // Implicit levels need a thread group the host can split into quads.
     let implicit = words.iter().any(|&word| word == 0xf094_0f08 || word == 0xf180_0308);
-    let table = |range_type| RootParam { visibility: 0, kind: RootParamKind::Table(vec![
-        RootRange { range_type, num: 4, base_register: 0, space: 0, offset_in_table: 0 }]) };
+    let table = |range_type| RootParam {
+        visibility: 0,
+        kind: RootParamKind::Table(vec![RootRange {
+            range_type,
+            num: 4,
+            base_register: 0,
+            space: 0,
+            offset_in_table: 0,
+        }]),
+    };
     ShaderExtract {
-        flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(), stage: Stage::Compute, shader_model: (6, 0),
-        required_features: None, bitcode_stripped: true, fspx_config: None, ps09_pixel_inputs: None,
-        fssm: Vec::new(), entry: Some("main".into()), isa_data: isa.clone(), isa, isa_offset_in_fssm: 0,
-        psv_threads: implicit.then_some([threads, 1, 1]), isa_preamble: [0, threads, 1, 1], has_input_sig: false, has_output_sig: false,
-        has_psv0: false, has_root_sig: true, input_sig: Vec::new(), output_sig: Vec::new(), resources: Vec::new(),
-        gs_info: None, mesh_info: None, primitive_sig: Vec::new(),
-        root_sig: Some(RootSig { version: 1, flags: 0, num_static_samplers: 0, static_samplers: Vec::new(),
-            params: vec![table(range_type), table(3)] }),
+        flat_inputs: Vec::new(),
+        flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
+        stage: Stage::Compute,
+        shader_model: (6, 0),
+        required_features: None,
+        bitcode_stripped: true,
+        fspx_config: None,
+        ps09_pixel_inputs: None,
+        fssm: Vec::new(),
+        entry: Some("main".into()),
+        isa_data: isa.clone(),
+        isa,
+        isa_offset_in_fssm: 0,
+        psv_threads: implicit.then_some([threads, 1, 1]),
+        isa_preamble: [0, threads, 1, 1],
+        has_input_sig: false,
+        has_output_sig: false,
+        has_psv0: false,
+        has_root_sig: true,
+        input_sig: Vec::new(),
+        output_sig: Vec::new(),
+        resources: Vec::new(),
+        gs_info: None,
+        mesh_info: None,
+        primitive_sig: Vec::new(),
+        root_sig: Some(RootSig {
+            version: 1,
+            flags: 0,
+            num_static_samplers: 0,
+            static_samplers: Vec::new(),
+            params: vec![table(range_type), table(3)],
+        }),
     }
 }
 
@@ -147,28 +290,38 @@ fn integer_d16_images_for_the_gpu_check() {
         for (dim, mip) in [(1u32, false), (1, true), (2, false), (2, true)] {
             for mask in [1u32, 2, 3, 7, 10, 15] {
                 let kind = match (signed, dim) {
-                    (false, 1) => "d16-uint", (true, 1) => "d16-sint",
-                    (false, _) => "d16-uint3d", (true, _) => "d16-sint3d",
+                    (false, 1) => "d16-uint",
+                    (true, 1) => "d16-sint",
+                    (false, _) => "d16-uint3d",
+                    (true, _) => "d16-sint3d",
                 };
                 let level = u32::from(mip);
                 let (x, y) = if mip { (1, 2) } else { (2, 4) };
-                let words = [set(0, x).as_slice(), &set(1, y), &set(2, if dim == 2 { 1 } else { level }), &set(3, level),
-                    &set(8, 0xcafe_5678), &set(9, 0xbeef_1234), &set(10, 0x1357_2468),
+                let words = [
+                    set(0, x).as_slice(),
+                    &set(1, y),
+                    &set(2, if dim == 2 { 1 } else { level }),
+                    &set(3, level),
+                    &set(8, 0xcafe_5678),
+                    &set(9, 0xbeef_1234),
+                    &set(10, 0x1357_2468),
                     &[0xf000_0000 | (dim << 3) | (level << 18) | (mask << 8), 0x8002_0c04],
                     // A typed integer use corroborates the SRV declaration;
                     // it does not modify the packed results read back below.
-                    &[if signed { 0x3028_1880 } else { 0x2c28_1880 }]].concat();
+                    &[if signed { 0x3028_1880 } else { 0x2c28_1880 }],
+                ]
+                .concat();
                 let shader = program(kind, &words);
-                let hlsl = super::translate(&shader).unwrap_or_else(|why| panic!("{kind} mip={mip} mask={mask}: {why}")).hlsl;
+                let hlsl =
+                    super::translate(&shader).unwrap_or_else(|why| panic!("{kind} mip={mip} mask={mask}: {why}")).hlsl;
                 let ty = if signed { "int4" } else { "uint4" };
                 let dimensions = if dim == 2 { 3 } else { 2 };
                 assert!(hlsl.contains(&format!("Texture{dimensions}D<{ty}> tex1")), "{hlsl}");
-                let base = i32::try_from(100*level + 10*y + x + if dim == 2 { 1000 } else { 0 }).unwrap();
+                let base = i32::try_from(100 * level + 10 * y + x + if dim == 2 { 1000 } else { 0 }).unwrap();
                 let channels = if signed {
-                    [-40000-base, -32768, base, 40000+base].map(|v| (v.clamp(-32768, 32767) as u32) & 0xffff)
+                    [-40000 - base, -32768, base, 40000 + base].map(|v| (v.clamp(-32768, 32767) as u32) & 0xffff)
                 } else {
-                    [100000+base as u32, 65535, 0x1234+base as u32, 0]
-                        .map(|v| v.min(65535))
+                    [100000 + base as u32, 65535, 0x1234 + base as u32, 0].map(|v| v.min(65535))
                 };
                 let selected: Vec<_> = (0..4).filter(|ch| mask >> ch & 1 != 0).map(|ch| channels[ch]).collect();
                 let mut expected = [0xcafe_5678u32, 0xbeef_1234, 0x1357_2468];

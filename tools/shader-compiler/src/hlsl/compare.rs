@@ -1,6 +1,6 @@
 //! Floating-point comparisons and 64-bit integer register pairs. Bit operations keep these usable on SM5
 //! hardware and preserve both NaN classes without host FP64 arithmetic.
-use super::{r, Emitter, Insn, Opnd};
+use super::{Emitter, Insn, Opnd, r};
 
 pub(super) const FLOAT_HELPERS: &str = r#"
 // Computed without branches: a program inlines this hundreds of times, and
@@ -49,18 +49,24 @@ impl Emitter<'_> {
             }),
             // RDNA2 ISA table 20 defines the double-precision ROM entry for
             // 1/(2*pi) independently of the rounded single-precision value.
-            Opnd::ConstF32(value) => Some(if value.to_bits() == 0x3e22_f983 {
-                0x3fc4_5f30_6dc9_c882
-            } else {
-                f64::from(value).to_bits()
-            }),
-            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+            Opnd::ConstF32(value) => {
+                Some(if value.to_bits() == 0x3e22_f983 { 0x3fc4_5f30_6dc9_c882 } else { f64::from(value).to_bits() })
+            }
+            Opnd::Sgpr(_)
+            | Opnd::Vgpr(_)
+            | Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecLo
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::Null
+            | Opnd::ConstInt(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => None,
         };
         if let Some(bits) = constant {
-            return Ok((
-                format!("{:#x}u", (bits & 0xffff_ffff) as u32),
-                format!("{:#x}u", bits >> 32),
-            ));
+            return Ok((format!("{:#x}u", (bits & 0xffff_ffff) as u32), format!("{:#x}u", bits >> 32)));
         }
         Ok((self.numeric_input(operand)?, self.pair_high(operand)?))
     }
@@ -97,37 +103,24 @@ impl Emitter<'_> {
             });
         }
         let b = source(1)?;
-        let mode = if self.regs.contains("tb_fp_mode") {
-            "tb_fp_mode"
-        } else {
-            "0xc0u"
-        };
+        let mode = if self.regs.contains("tb_fp_mode") { "tb_fp_mode" } else { "0xc0u" };
         // Binary16 predicates straddle two opcode blocks. The upper block
         // complements each ordered predicate and includes the unordered case.
-        let pred = if sign == 0x8000 {
-            (ins.op & 7) | ((ins.op >> 2) & 8)
-        } else {
-            ins.op & 15
-        };
-        Ok(format!("((tb_float_relation({a}, {b}, {sign:#x}u, {infinity:#x}u, {min_normal:#x}u, ({mode} & {input_mode:#x}u) != 0u) & {pred}u) != 0u)"))
+        let pred = if sign == 0x8000 { (ins.op & 7) | ((ins.op >> 2) & 8) } else { ins.op & 15 };
+        Ok(format!(
+            "((tb_float_relation({a}, {b}, {sign:#x}u, {infinity:#x}u, {min_normal:#x}u, ({mode} & {input_mode:#x}u) != 0u) & {pred}u) != 0u)"
+        ))
     }
 
     pub(super) fn compare_int64(&mut self, ins: &Insn, mask: u8) -> Result<String, String> {
-        let ty = if ins.mnemonic.ends_with("_i64") {
-            "i64"
-        } else {
-            "u64"
-        };
+        let ty = if ins.mnemonic.ends_with("_i64") { "i64" } else { "u64" };
         let (a, ah) = self.compare_pair(&ins.src[0], ty)?;
         if mask != 0 {
             return Err("unsupported 64-bit integer compare modifiers".into());
         }
         let (b, bh) = self.compare_pair(&ins.src[1], ty)?;
-        let (high_a, high_b) = if ty == "i64" {
-            (format!("asint({ah})"), format!("asint({bh})"))
-        } else {
-            (ah.clone(), bh.clone())
-        };
+        let (high_a, high_b) =
+            if ty == "i64" { (format!("asint({ah})"), format!("asint({bh})")) } else { (ah.clone(), bh.clone()) };
         Ok(match ins.op & 7 {
             0 => "false".into(),
             7 => "true".into(),

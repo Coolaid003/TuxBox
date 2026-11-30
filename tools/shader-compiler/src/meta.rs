@@ -45,10 +45,7 @@ fn ps_input_enable(fssm: &[u8]) -> Option<u32> {
 
 fn packed_pixel_vgpr(enabled: u32, bit: usize) -> usize {
     const WIDTHS: [usize; 13] = [2, 2, 2, 3, 2, 2, 2, 1, 1, 1, 1, 1, 1];
-    WIDTHS[..bit].iter().enumerate()
-        .filter(|(i, _)| enabled & (1 << i) != 0)
-        .map(|(_, width)| width)
-        .sum()
+    WIDTHS[..bit].iter().enumerate().filter(|(i, _)| enabled & (1 << i) != 0).map(|(_, width)| width).sum()
 }
 
 /// Position components follow the enabled barycentric/stipple registers.
@@ -58,17 +55,17 @@ pub(crate) fn position_vgprs(fssm: &[u8], read: u8) -> Option<[Option<usize>; 4]
     if read == 0 || (enabled >> 8) & 15 != u32::from(read) {
         return None;
     }
-    Some(std::array::from_fn(|i| {
-        (read & (1 << i) != 0).then(|| packed_pixel_vgpr(enabled, 8 + i))
-    }))
+    Some(std::array::from_fn(|i| (read & (1 << i) != 0).then(|| packed_pixel_vgpr(enabled, 8 + i))))
 }
 
 #[cfg(test)]
 #[path = "tests/meta/pixel_inputs.rs"]
 mod pixel_inputs;
 
-pub use tuxbox_dxbc::{has_packing_mismatch, parse_signature, pixel_input_order, SigElement};
+pub use tuxbox_dxbc::{SigElement, has_packing_mismatch, parse_signature, pixel_input_order};
 
-pub use crate::psv::{parse_compute_threads, parse_mesh_info, parse_psv0, parse_psv0_gs, GsInfo, MeshInfo, PsvResource};
+pub use crate::psv::{
+    GsInfo, MeshInfo, PsvResource, parse_compute_threads, parse_mesh_info, parse_psv0, parse_psv0_gs,
+};
 
-pub use crate::rootsig::{parse_rts0, RootParamKind, RootParam, RootRange, RootSig};
+pub use crate::rootsig::{RootParam, RootParamKind, RootRange, RootSig, parse_rts0};

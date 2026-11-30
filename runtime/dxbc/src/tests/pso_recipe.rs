@@ -3,8 +3,9 @@ use super::{Rebuilt, Recipe, Stage, parse};
 #[test]
 fn a_graphics_recipe_names_each_stage_and_its_offset() {
     let recipe = parse("size 4096\nstage VS 96 vs.bin 512\nstage PS 240 ps.bin 768\n").unwrap();
-    let Recipe::Graphics { size, stages, root, layout, stream_output, replayable, title, rooted } = recipe
-    else { panic!("not graphics") };
+    let Recipe::Graphics { size, stages, root, layout, stream_output, replayable, title, rooted } = recipe else {
+        panic!("not graphics")
+    };
     assert_eq!((root, layout, stream_output), (None, None, None));
     assert!(!replayable, "a record without the line holds another process's addresses");
     assert!(!title, "a record without the line holds a translation");
@@ -21,12 +22,8 @@ fn a_graphics_recipe_names_each_stage_and_its_offset() {
 
 #[test]
 fn a_compute_recipe_carries_the_shader_and_its_root() {
-    let recipe = parse(
-        "compute\nnode_mask 1\nflags 0\nshader cs.bin 4096\nroot ../roots/abc.bin\n",
-    )
-    .unwrap();
-    let Recipe::Compute { node_mask, flags, shader, guest, root, key } = recipe
-    else { panic!("not compute") };
+    let recipe = parse("compute\nnode_mask 1\nflags 0\nshader cs.bin 4096\nroot ../roots/abc.bin\n").unwrap();
+    let Recipe::Compute { node_mask, flags, shader, guest, root, key } = recipe else { panic!("not compute") };
     assert_eq!(key, None);
     assert_eq!(node_mask, 1);
     assert_eq!(flags, 0);
@@ -37,15 +34,9 @@ fn a_compute_recipe_carries_the_shader_and_its_root() {
 
 #[test]
 fn a_recorded_compute_recipe_keeps_the_titles_own_bytecode() {
-    let recipe = parse(
-        "compute\nnode_mask 0\nflags 0\nshader cs.bin 64\nguest guest.bin 96\n",
-    )
-    .unwrap();
+    let recipe = parse("compute\nnode_mask 0\nflags 0\nshader cs.bin 64\nguest guest.bin 96\n").unwrap();
     let Recipe::Compute { guest, .. } = recipe else { panic!("not compute") };
-    assert_eq!(
-        guest,
-        Some(Stage { name: "CS".into(), offset: 0, file: "guest.bin".into(), len: 96 })
-    );
+    assert_eq!(guest, Some(Stage { name: "CS".into(), offset: 0, file: "guest.bin".into(), len: 96 }));
 }
 
 #[test]
@@ -62,18 +53,21 @@ fn a_stage_pointer_outside_the_stream_is_refused() {
 
 #[test]
 fn malformed_recipes_are_refused() {
-    for text in ["", "hello", "compute\nnode_mask 0\nflags 0\n", "size 0\nstage VS 0 vs.bin 1\n",
-                 "size 64\n", "size 64\nstage VS x vs.bin 1\n"] {
+    for text in [
+        "",
+        "hello",
+        "compute\nnode_mask 0\nflags 0\n",
+        "size 0\nstage VS 0 vs.bin 1\n",
+        "size 64\n",
+        "size 64\nstage VS x vs.bin 1\n",
+    ] {
         assert!(parse(text).is_err(), "accepted {text:?}");
     }
 }
 
 #[test]
 fn a_graphics_recipe_says_where_a_replay_writes_the_addresses() {
-    let recipe = parse(
-        "size 4096\nstage VS 96 vs.bin 512\nroot_at 48 128\nlayout_at 200 32\nso_at 232 48\n",
-    )
-    .unwrap();
+    let recipe = parse("size 4096\nstage VS 96 vs.bin 512\nroot_at 48 128\nlayout_at 200 32\nso_at 232 48\n").unwrap();
     let Recipe::Graphics { root, layout, stream_output, .. } = recipe else { panic!("not graphics") };
     assert_eq!(root, Some(Rebuilt { offset: 48, len: 128 }));
     assert_eq!(layout, Some(Rebuilt { offset: 200, len: 32 }));

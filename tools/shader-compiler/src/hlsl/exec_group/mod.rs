@@ -26,16 +26,8 @@ impl Guard {
 }
 
 pub(super) enum LineKind<'a> {
-    Guarded {
-        indent: &'a str,
-        guard: Guard,
-        stmt: &'a str,
-        expr: &'a str,
-    },
-    TempDecl {
-        indent: &'a str,
-        decls: Vec<(&'a str, &'a str)>,
-    },
+    Guarded { indent: &'a str, guard: Guard, stmt: &'a str, expr: &'a str },
+    TempDecl { indent: &'a str, decls: Vec<(&'a str, &'a str)> },
     Comment,
     Other,
 }
@@ -60,18 +52,15 @@ fn is_ident_byte(b: u8) -> bool {
 }
 
 pub(super) fn is_vgpr_name(s: &str) -> bool {
-    s.strip_prefix('v')
-        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit()))
+    s.strip_prefix('v').is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit()))
 }
 
 pub(super) fn is_sdwa_temp(s: &str) -> bool {
-    s.strip_prefix("tb_s")
-        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit()))
+    s.strip_prefix("tb_s").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit()))
 }
 
 fn is_indexed_reg(s: &str, prefix: char) -> bool {
-    s.strip_prefix(prefix)
-        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit()))
+    s.strip_prefix(prefix).is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit()))
 }
 
 fn is_block_local_temp(token: &str) -> bool {
@@ -107,9 +96,7 @@ fn is_block_local_temp(token: &str) -> bool {
             | "f64"
             | "value"
             | "quad"
-    ) || suffix
-        .strip_prefix('_')
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+    ) || suffix.strip_prefix('_').is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
 }
 
 fn is_scalar_value_ident(token: &str) -> bool {
@@ -117,41 +104,27 @@ fn is_scalar_value_ident(token: &str) -> bool {
         return true;
     }
     if let Some(tail) = token.strip_prefix('q') {
-        let base = tail
-            .strip_suffix("active")
-            .or_else(|| tail.strip_suffix("pair"))
-            .unwrap_or(tail);
+        let base = tail.strip_suffix("active").or_else(|| tail.strip_suffix("pair")).unwrap_or(tail);
         if !base.is_empty() && base.bytes().all(|c| c.is_ascii_digit()) {
             return true;
         }
     }
     if let Some(tail) = token.strip_prefix("tb_pk") {
-        let base = tail
-            .strip_suffix('a')
-            .or_else(|| tail.strip_suffix('b'))
-            .unwrap_or("");
+        let base = tail.strip_suffix('a').or_else(|| tail.strip_suffix('b')).unwrap_or("");
         if !base.is_empty() && base.bytes().all(|c| c.is_ascii_digit()) {
             return true;
         }
     }
-    for prefix in [
-        "select_mask",
-        "saved_lane",
-        "saved_exec",
-        "tb_votes",
-        "swizzle",
-        "readlane",
-    ] {
+    for prefix in ["select_mask", "saved_lane", "saved_exec", "tb_votes", "swizzle", "readlane"] {
         if let Some(tail) = token.strip_prefix(prefix)
-            && !tail.is_empty() && tail.bytes().all(|c| c.is_ascii_digit()) {
-                return true;
-            }
+            && !tail.is_empty()
+            && tail.bytes().all(|c| c.is_ascii_digit())
+        {
+            return true;
+        }
     }
     if let Some(tail) = token.strip_prefix("tb_bit") {
-        let base = tail
-            .strip_suffix("result")
-            .or_else(|| tail.strip_suffix(['l', 'h', 'i']))
-            .unwrap_or(tail);
+        let base = tail.strip_suffix("result").or_else(|| tail.strip_suffix(['l', 'h', 'i'])).unwrap_or(tail);
         if !base.is_empty() && base.bytes().all(|c| c.is_ascii_digit()) {
             return true;
         }
@@ -377,8 +350,7 @@ fn has_valid_dots(expr: &str) -> bool {
         while digit_start > 0 && bytes[digit_start - 1].is_ascii_digit() {
             digit_start -= 1;
         }
-        let standalone_num_prefix =
-            digit_start < p && (digit_start == 0 || !is_ident_byte(bytes[digit_start - 1]));
+        let standalone_num_prefix = digit_start < p && (digit_start == 0 || !is_ident_byte(bytes[digit_start - 1]));
 
         let next = bytes.get(p + 1).copied();
         if next.is_some_and(|c| c.is_ascii_digit()) {
@@ -404,10 +376,7 @@ fn has_valid_dots(expr: &str) -> bool {
             if !valid_float_tail {
                 return false;
             }
-            let after = bytes[end..]
-                .iter()
-                .copied()
-                .find(|c| !c.is_ascii_whitespace());
+            let after = bytes[end..].iter().copied().find(|c| !c.is_ascii_whitespace());
             if after == Some(b'(') {
                 return false;
             }
@@ -428,15 +397,11 @@ fn has_valid_dots(expr: &str) -> bool {
             && is_indexed_reg(field, 'i');
         let swizzle = field.as_bytes();
         if !pixel_attr
-            && (!(1..=4).contains(&swizzle.len())
-                || !swizzle.iter().all(|c| matches!(c, b'x' | b'y' | b'z' | b'w')))
+            && (!(1..=4).contains(&swizzle.len()) || !swizzle.iter().all(|c| matches!(c, b'x' | b'y' | b'z' | b'w')))
         {
             return false;
         }
-        let after = bytes[end..]
-            .iter()
-            .copied()
-            .find(|c| !c.is_ascii_whitespace());
+        let after = bytes[end..].iter().copied().find(|c| !c.is_ascii_whitespace());
         if after == Some(b'(') {
             return false;
         }
@@ -480,23 +445,16 @@ pub(super) fn is_pure_expr(expr: &str) -> bool {
         if bytes[start].is_ascii_digit() {
             continue;
         }
-        let after = bytes[i..]
-            .iter()
-            .copied()
-            .find(|c| !c.is_ascii_whitespace());
+        let after = bytes[i..].iter().copied().find(|c| !c.is_ascii_whitespace());
         let called = after == Some(b'(');
-        let prev = bytes[..start]
-            .iter()
-            .rev()
-            .copied()
-            .find(|c| !c.is_ascii_whitespace());
+        let prev = bytes[..start].iter().rev().copied().find(|c| !c.is_ascii_whitespace());
         let cast = prev == Some(b'(') && after == Some(b')') && is_decl_type(token);
         let callable = is_decl_type(token) || is_pure_intrinsic(token) || is_pure_tb_helper(token);
         if called {
             if !callable {
                 return false;
             }
-        } else if !cast && !is_scalar_value_ident(token) && !(token == "i" && bytes.get(i) == Some(&b'.')) {
+        } else if !(cast || is_scalar_value_ident(token) || token == "i" && bytes.get(i) == Some(&b'.')) {
             return false;
         }
     }
@@ -519,12 +477,7 @@ pub(super) fn parse_guarded(line: &str) -> Option<LineKind<'_>> {
     if (!is_vgpr_name(dest) && !is_sdwa_temp(dest)) || !is_pure_expr(expr) {
         return None;
     }
-    Some(LineKind::Guarded {
-        indent,
-        guard,
-        stmt,
-        expr,
-    })
+    Some(LineKind::Guarded { indent, guard, stmt, expr })
 }
 
 fn split_top_level_commas(text: &str) -> Option<Vec<&str>> {
@@ -593,10 +546,7 @@ pub(super) fn parse_temp_decl(line: &str) -> Option<LineKind<'_>> {
         if sub.is_empty() {
             return None;
         }
-        let type_end = sub
-            .bytes()
-            .position(|b| !is_ident_byte(b))
-            .filter(|&p| p > 0)?;
+        let type_end = sub.bytes().position(|b| !is_ident_byte(b)).filter(|&p| p > 0)?;
         let ty = &sub[..type_end];
         if !is_decl_type(ty) {
             return None;
@@ -620,9 +570,7 @@ fn classify_line(raw: &str) -> LineKind<'_> {
     if raw.trim_start().starts_with("//") {
         return LineKind::Comment;
     }
-    parse_guarded(raw)
-        .or_else(|| parse_temp_decl(raw))
-        .unwrap_or(LineKind::Other)
+    parse_guarded(raw).or_else(|| parse_temp_decl(raw)).unwrap_or(LineKind::Other)
 }
 
 fn for_each_temp_in_expr<'a>(expr: &'a str, mut f: impl FnMut(&'a str)) {
@@ -694,7 +642,12 @@ fn scan_body<'a>(body: &'a str, lines: &[Line<'a>]) -> BodyScan<'a> {
     }
 
     while p < bytes.len() {
-        advance_line(p, &mut line_idx, &mut line_scope, *scope_stack.last().expect("the root scope never leaves the stack"));
+        advance_line(
+            p,
+            &mut line_idx,
+            &mut line_scope,
+            *scope_stack.last().expect("the root scope never leaves the stack"),
+        );
         match mode {
             ScanMode::LineComment => {
                 if bytes[p] == b'\n' {
@@ -778,13 +731,14 @@ fn scan_body<'a>(body: &'a str, lines: &[Line<'a>]) -> BodyScan<'a> {
                                 }
                                 DeclState::ExpectName => {
                                     if !bytes[start].is_ascii_digit() {
-                                        let shadows = scope_decls
-                                            .iter()
-                                            .any(|frame| frame.contains(token));
+                                        let shadows = scope_decls.iter().any(|frame| frame.contains(token));
                                         if shadows && line_idx < n {
                                             line_shadows[line_idx] = true;
                                         }
-                                        scope_decls.last_mut().expect("the root scope never leaves the stack").insert(token);
+                                        scope_decls
+                                            .last_mut()
+                                            .expect("the root scope never leaves the stack")
+                                            .insert(token);
                                         decl_state = DeclState::SkipInit;
                                     }
                                 }
@@ -799,10 +753,8 @@ fn scan_body<'a>(body: &'a str, lines: &[Line<'a>]) -> BodyScan<'a> {
                     b')' => paren_depth = paren_depth.saturating_sub(1),
                     b'[' => bracket_depth += 1,
                     b']' => bracket_depth = bracket_depth.saturating_sub(1),
-                    b',' if paren_depth == 0 && bracket_depth == 0 => {
-                        if decl_state == DeclState::SkipInit {
-                            decl_state = DeclState::ExpectName;
-                        }
+                    b',' if paren_depth == 0 && bracket_depth == 0 && decl_state == DeclState::SkipInit => {
+                        decl_state = DeclState::ExpectName;
                     }
                     b';' if paren_depth == 0 && bracket_depth == 0 => {
                         decl_state = DeclState::Start;
@@ -837,13 +789,7 @@ fn scan_body<'a>(body: &'a str, lines: &[Line<'a>]) -> BodyScan<'a> {
             *slot = 0;
         }
     }
-    BodyScan {
-        line_scope,
-        scope_close,
-        line_shadows,
-        line_has_block_or_quote,
-        temp_uses,
-    }
+    BodyScan { line_scope, scope_close, line_shadows, line_has_block_or_quote, temp_uses }
 }
 
 fn max_use_before(uses: &HashMap<&str, Vec<usize>>, name: &str, scope_end: usize) -> Option<usize> {
@@ -853,9 +799,7 @@ fn max_use_before(uses: &HashMap<&str, Vec<usize>>, name: &str, scope_end: usize
 }
 
 fn prev_guarded(lines: &[Line<'_>], start: usize, before: usize) -> Option<usize> {
-    (start..before)
-        .rev()
-        .find(|&idx| matches!(lines[idx].kind, LineKind::Guarded { .. }))
+    (start..before).rev().find(|&idx| matches!(lines[idx].kind, LineKind::Guarded { .. }))
 }
 
 /// Write each guarded register value as a `select`, which needs no branch.
@@ -868,9 +812,9 @@ pub(super) fn select_writes(body: &str) -> String {
     for line in body.split_inclusive('\n') {
         let raw = line.trim_end_matches(['\n', '\r']);
         let written = match parse_guarded(raw) {
-            Some(LineKind::Guarded { indent, guard, stmt, expr }) if speculable(expr) => stmt.split_once(" = ").map(|(dest, _)| {
-                format!("{indent}{dest} = select(({}) != 0u, {expr}, {dest});", guard.expr())
-            }),
+            Some(LineKind::Guarded { indent, guard, stmt, expr }) if speculable(expr) => stmt
+                .split_once(" = ")
+                .map(|(dest, _)| format!("{indent}{dest} = select(({}) != 0u, {expr}, {dest});", guard.expr())),
             _ => None,
         };
         match written {
@@ -898,12 +842,7 @@ pub(super) fn group(body: &str) -> String {
             .unwrap_or_else(|| chunk.strip_suffix('\n').unwrap_or(chunk));
         let start = offset;
         offset += chunk.len();
-        lines.push(Line {
-            raw,
-            start,
-            end: offset,
-            kind: classify_line(raw),
-        });
+        lines.push(Line { raw, start, end: offset, kind: classify_line(raw) });
     }
     let scan = scan_body(body, &lines);
     for (line, &non_normal) in lines.iter_mut().zip(&scan.line_has_block_or_quote) {
@@ -947,9 +886,7 @@ pub(super) fn group(body: &str) -> String {
                                 for_each_temp_in_expr(rhs, |tok| {
                                     used_before_decl.insert(tok);
                                 });
-                                if used_before_decl.contains(name)
-                                    || !declared_in_span.insert(name)
-                                {
+                                if used_before_decl.contains(name) || !declared_in_span.insert(name) {
                                     failed_lead = true;
                                     break;
                                 }
@@ -960,9 +897,7 @@ pub(super) fn group(body: &str) -> String {
                             probe += 1;
                         }
                         LineKind::Guarded { indent, guard, .. } => {
-                            if scan.line_scope[probe] == base_scope
-                                && probe_indent.is_none_or(|p| p == *indent)
-                            {
+                            if scan.line_scope[probe] == base_scope && probe_indent.is_none_or(|p| p == *indent) {
                                 probe_indent = Some(*indent);
                                 group_guard = Some(*guard);
                             }
@@ -993,29 +928,20 @@ pub(super) fn group(body: &str) -> String {
                     }
                     match &lines[k].kind {
                         LineKind::Comment => k += 1,
-                        LineKind::Guarded {
-                            indent,
-                            guard: g,
-                            expr,
-                            ..
-                        } if *indent == group_indent && *g == guard => {
+                        LineKind::Guarded { indent, guard: g, expr, .. } if *indent == group_indent && *g == guard => {
                             for_each_temp_in_expr(expr, |tok| {
                                 used_before_decl.insert(tok);
                             });
                             last_guarded = Some(k);
                             k += 1;
                         }
-                        LineKind::TempDecl { indent, decls }
-                            if *indent == group_indent && !scan.line_shadows[k] =>
-                        {
+                        LineKind::TempDecl { indent, decls } if *indent == group_indent && !scan.line_shadows[k] => {
                             let mut conflict = false;
                             for &(name, rhs) in decls {
                                 for_each_temp_in_expr(rhs, |tok| {
                                     used_before_decl.insert(tok);
                                 });
-                                if used_before_decl.contains(name)
-                                    || !declared_in_span.insert(name)
-                                {
+                                if used_before_decl.contains(name) || !declared_in_span.insert(name) {
                                     conflict = true;
                                     break;
                                 }

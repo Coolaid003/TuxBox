@@ -76,9 +76,7 @@ impl<T> Spares<T> {
     }
 
     fn expire(spares: &mut Vec<(T, u64, Instant)>, now: Instant) -> Vec<(T, u64, Instant)> {
-        spares
-            .extract_if(.., |(_, _, at)| now.saturating_duration_since(*at) >= RETAIN)
-            .collect()
+        spares.extract_if(.., |(_, _, at)| now.saturating_duration_since(*at) >= RETAIN).collect()
     }
 
     #[cfg(test)]
@@ -109,14 +107,12 @@ impl<B> Live<B> {
     pub(super) fn share(&self, size: u64, now: Instant) -> Option<(Arc<B>, u64)> {
         let (found, expired) = {
             let mut live = super::lock(&self.0);
-            let found = live
-                .iter_mut()
-                .filter(|(_, held, _)| fits(*held, size))
-                .min_by_key(|(_, held, _)| *held)
-                .map(|entry| {
+            let found = live.iter_mut().filter(|(_, held, _)| fits(*held, size)).min_by_key(|(_, held, _)| *held).map(
+                |entry| {
                     entry.2 = now;
                     (entry.0.clone(), entry.1)
-                });
+                },
+            );
             (found, Self::expire(&mut live, now))
         };
         drop(expired);

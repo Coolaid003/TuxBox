@@ -2,13 +2,9 @@ use super::*;
 use std::sync::atomic::AtomicBool;
 use std::thread;
 use windows::Win32::Graphics::Direct3D::{D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob};
-use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIFactory1,
-};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIFactory1};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::Win32::System::Memory::{
-    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
-};
+use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{PCSTR, s, w};
 
@@ -157,10 +153,7 @@ fn monotonic_fence_pairs_are_strictly_increasing_and_overflow_safe() {
     assert_eq!(next_monotonic_pair(&counter).unwrap(), (5, 6));
 
     let near_max = AtomicU64::new(u64::MAX - 4);
-    assert_eq!(
-        next_monotonic_pair(&near_max).unwrap(),
-        (u64::MAX - 3, u64::MAX - 2)
-    );
+    assert_eq!(next_monotonic_pair(&near_max).unwrap(), (u64::MAX - 3, u64::MAX - 2));
     assert!(next_monotonic_pair(&near_max).is_err());
 }
 
@@ -173,10 +166,7 @@ fn wake_notifier_wakes_immediately_and_avoids_lost_wakeups() {
     notifier.notify_all();
     let start = Instant::now();
     notifier.wait_timeout(epoch, Duration::from_millis(250));
-    assert!(
-        start.elapsed() < Duration::from_millis(50),
-        "missed wakeup before wait_timeout"
-    );
+    assert!(start.elapsed() < Duration::from_millis(50), "missed wakeup before wait_timeout");
 
     let n2 = notifier.clone();
     let f2 = flag.clone();
@@ -192,16 +182,9 @@ fn wake_notifier_wakes_immediately_and_avoids_lost_wakeups() {
     while !flag.load(Ordering::Acquire) {
         notifier.wait_timeout(epoch, Duration::from_millis(500));
     }
-    let wake_elapsed = notify_at
-        .lock()
-        .unwrap()
-        .expect("notifier recorded timestamp")
-        .elapsed();
+    let wake_elapsed = notify_at.lock().unwrap().expect("notifier recorded timestamp").elapsed();
     handle.join().unwrap();
-    assert!(
-        wake_elapsed < Duration::from_millis(50),
-        "wakeup after notify took too long: {wake_elapsed:?}"
-    );
+    assert!(wake_elapsed < Duration::from_millis(50), "wakeup after notify took too long: {wake_elapsed:?}");
 }
 
 // --- Hardware D3D12 integration harness (exercises the real Xbox proxy ABI) ---
@@ -255,16 +238,12 @@ impl GuestMem {
 
     fn write32(&self, offset: usize, val: u32) {
         unsafe {
-            std::sync::atomic::AtomicU32::from_ptr(self.base.add(offset).cast::<u32>())
-                .store(val, Ordering::Release);
+            std::sync::atomic::AtomicU32::from_ptr(self.base.add(offset).cast::<u32>()).store(val, Ordering::Release);
         }
     }
 
     fn read32(&self, offset: usize) -> u32 {
-        unsafe {
-            std::sync::atomic::AtomicU32::from_ptr(self.base.add(offset).cast::<u32>())
-                .load(Ordering::Acquire)
-        }
+        unsafe { std::sync::atomic::AtomicU32::from_ptr(self.base.add(offset).cast::<u32>()).load(Ordering::Acquire) }
     }
 }
 
@@ -298,18 +277,9 @@ fn create_hardware_device() -> Option<ComObj> {
         }
     }
     let adapter = chosen.or(fallback)?;
-    let profile: [u32; 20] = [
-        0x20004, 0, u32::MAX, 0, 0, 0, u32::MAX, u32::MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    ];
+    let profile: [u32; 20] = [0x20004, 0, u32::MAX, 0, 0, 0, u32::MAX, u32::MAX, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let mut raw = ptr::null_mut();
-    let hr = unsafe {
-        crate::create_device(
-            adapter.as_raw(),
-            profile.as_ptr().cast(),
-            &ID3D12Device11::IID,
-            &mut raw,
-        )
-    };
+    let hr = unsafe { crate::create_device(adapter.as_raw(), profile.as_ptr().cast(), &ID3D12Device11::IID, &mut raw) };
     // Plain Wine has an adapter but no D3D12 driver behind it. Skip, as the
     // other hardware tests do when there is nothing to run on.
     if hr.is_err() || raw.is_null() {
@@ -347,20 +317,10 @@ impl GuestList {
             *mut *mut c_void,
         ) -> HRESULT = unsafe { vslot(device.0, 73) };
         let hr = unsafe {
-            create_list(
-                device.0,
-                desc.as_ptr(),
-                alloc,
-                ptr::null_mut(),
-                &ID3D12GraphicsCommandList::IID,
-                &mut list,
-            )
+            create_list(device.0, desc.as_ptr(), alloc, ptr::null_mut(), &ID3D12GraphicsCommandList::IID, &mut list)
         };
         assert!(hr.is_ok(), "CreateCommandListX failed: {hr:?}");
-        let gl = Self {
-            allocator: ComObj(alloc),
-            list: ComObj(list),
-        };
+        let gl = Self { allocator: ComObj(alloc), list: ComObj(list) };
         gl.reset_open();
         gl
     }
@@ -373,92 +333,71 @@ impl GuestList {
     }
 
     fn reopen(&self) {
-        let reset_alloc: unsafe extern "system" fn(*mut c_void) -> HRESULT =
-            unsafe { vslot(self.allocator.0, 8) };
+        let reset_alloc: unsafe extern "system" fn(*mut c_void) -> HRESULT = unsafe { vslot(self.allocator.0, 8) };
         let hr = unsafe { reset_alloc(self.allocator.0) };
         assert!(hr.is_ok(), "Allocator::Reset failed: {hr:?}");
         self.reset_open();
     }
 
     fn close(&self) -> HRESULT {
-        let close: unsafe extern "system" fn(*mut c_void) -> HRESULT =
-            unsafe { vslot(self.list.0, 9) };
+        let close: unsafe extern "system" fn(*mut c_void) -> HRESULT = unsafe { vslot(self.list.0, 9) };
         unsafe { close(self.list.0) }
     }
 
     fn write64(&self, addr: u64, value: u64) {
-        let f: unsafe extern "system" fn(*mut c_void, u64, u64, u32, u32) =
-            unsafe { vslot(self.list.0, 72) };
+        let f: unsafe extern "system" fn(*mut c_void, u64, u64, u32, u32) = unsafe { vslot(self.list.0, 72) };
         unsafe { f(self.list.0, addr, value, 0, 0) };
     }
 
     fn wait64(&self, addr: u64, comparison: u32, target: u64) {
-        let f: unsafe extern "system" fn(*mut c_void, u64, u32, u64, u32) =
-            unsafe { vslot(self.list.0, 74) };
+        let f: unsafe extern "system" fn(*mut c_void, u64, u32, u64, u32) = unsafe { vslot(self.list.0, 74) };
         unsafe { f(self.list.0, addr, comparison, target, 0) };
     }
 
     fn copy_memory(&self, dst: u64, src: u64, bytes: u64) {
-        let f: unsafe extern "system" fn(*mut c_void, u64, u64, u64, u32) =
-            unsafe { vslot(self.list.0, 62) };
+        let f: unsafe extern "system" fn(*mut c_void, u64, u64, u64, u32) = unsafe { vslot(self.list.0, 62) };
         unsafe { f(self.list.0, dst, src, bytes, 0) };
     }
 
     fn set_compute_root(&self, root: &ComObj) {
-        let f: unsafe extern "system" fn(*mut c_void, *mut c_void) =
-            unsafe { vslot(self.list.0, 33) };
+        let f: unsafe extern "system" fn(*mut c_void, *mut c_void) = unsafe { vslot(self.list.0, 33) };
         unsafe { f(self.list.0, root.0) };
     }
 
     fn set_pipeline(&self, pso: &ComObj) {
-        let f: unsafe extern "system" fn(*mut c_void, *mut c_void) =
-            unsafe { vslot(self.list.0, 25) };
+        let f: unsafe extern "system" fn(*mut c_void, *mut c_void) = unsafe { vslot(self.list.0, 25) };
         unsafe { f(self.list.0, pso.0) };
     }
 
     fn set_compute_const(&self, slot: u32, value: u32, offset: u32) {
-        let f: unsafe extern "system" fn(*mut c_void, u32, u32, u32) =
-            unsafe { vslot(self.list.0, 37) };
+        let f: unsafe extern "system" fn(*mut c_void, u32, u32, u32) = unsafe { vslot(self.list.0, 37) };
         unsafe { f(self.list.0, slot, value, offset) };
     }
 
     fn set_compute_srv(&self, slot: u32, addr: u64) {
-        let f: unsafe extern "system" fn(*mut c_void, u32, u64) =
-            unsafe { vslot(self.list.0, 43) };
+        let f: unsafe extern "system" fn(*mut c_void, u32, u64) = unsafe { vslot(self.list.0, 43) };
         unsafe { f(self.list.0, slot, addr) };
     }
 
     fn set_compute_uav(&self, slot: u32, addr: u64) {
-        let f: unsafe extern "system" fn(*mut c_void, u32, u64) =
-            unsafe { vslot(self.list.0, 45) };
+        let f: unsafe extern "system" fn(*mut c_void, u32, u64) = unsafe { vslot(self.list.0, 45) };
         unsafe { f(self.list.0, slot, addr) };
     }
 
     fn dispatch(&self, x: u32, y: u32, z: u32) {
-        let f: unsafe extern "system" fn(*mut c_void, u32, u32, u32) =
-            unsafe { vslot(self.list.0, 14) };
+        let f: unsafe extern "system" fn(*mut c_void, u32, u32, u32) = unsafe { vslot(self.list.0, 14) };
         unsafe { f(self.list.0, x, y, z) };
     }
 
     fn set_direct_state_probe(&self) {
         let topo: unsafe extern "system" fn(*mut c_void, windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY) =
             unsafe { vslot(self.list.0, 20) };
-        let vp: unsafe extern "system" fn(*mut c_void, u32, *const D3D12_VIEWPORT) =
-            unsafe { vslot(self.list.0, 21) };
-        let sc: unsafe extern "system" fn(*mut c_void, u32, *const RECT) =
-            unsafe { vslot(self.list.0, 22) };
-        let bf: unsafe extern "system" fn(*mut c_void, *const f32) =
-            unsafe { vslot(self.list.0, 23) };
-        let sr: unsafe extern "system" fn(*mut c_void, u32) =
-            unsafe { vslot(self.list.0, 24) };
-        let viewport = D3D12_VIEWPORT {
-            TopLeftX: 0.0,
-            TopLeftY: 0.0,
-            Width: 64.0,
-            Height: 64.0,
-            MinDepth: 0.0,
-            MaxDepth: 1.0,
-        };
+        let vp: unsafe extern "system" fn(*mut c_void, u32, *const D3D12_VIEWPORT) = unsafe { vslot(self.list.0, 21) };
+        let sc: unsafe extern "system" fn(*mut c_void, u32, *const RECT) = unsafe { vslot(self.list.0, 22) };
+        let bf: unsafe extern "system" fn(*mut c_void, *const f32) = unsafe { vslot(self.list.0, 23) };
+        let sr: unsafe extern "system" fn(*mut c_void, u32) = unsafe { vslot(self.list.0, 24) };
+        let viewport =
+            D3D12_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: 64.0, Height: 64.0, MinDepth: 0.0, MaxDepth: 1.0 };
         let rect = RECT { left: 0, top: 0, right: 64, bottom: 64 };
         let blend = [0.25f32, 0.5, 0.75, 1.0];
         unsafe {
@@ -479,10 +418,7 @@ struct GuestQueue {
 
 impl GuestQueue {
     fn new(device: &ComObj, kind: D3D12_COMMAND_LIST_TYPE) -> Self {
-        let desc = D3D12_COMMAND_QUEUE_DESC {
-            Type: kind,
-            ..Default::default()
-        };
+        let desc = D3D12_COMMAND_QUEUE_DESC { Type: kind, ..Default::default() };
         let mut queue = ptr::null_mut();
         let create_q: unsafe extern "system" fn(
             *mut c_void,
@@ -501,27 +437,14 @@ impl GuestQueue {
             *const windows::core::GUID,
             *mut *mut c_void,
         ) -> HRESULT = unsafe { vslot(device.0, 36) };
-        let hr = unsafe {
-            create_f(
-                device.0,
-                0,
-                D3D12_FENCE_FLAG_NONE,
-                &ID3D12Fence::IID,
-                &mut fence,
-            )
-        };
+        let hr = unsafe { create_f(device.0, 0, D3D12_FENCE_FLAG_NONE, &ID3D12Fence::IID, &mut fence) };
         assert!(hr.is_ok(), "CreateFence failed: {hr:?}");
-        Self {
-            queue: ComObj(queue),
-            fence: ComObj(fence),
-            submitted: 0,
-        }
+        Self { queue: ComObj(queue), fence: ComObj(fence), submitted: 0 }
     }
 
     fn execute(&mut self, lists: &[&GuestList]) -> u64 {
         let raws: Vec<*mut c_void> = lists.iter().map(|l| l.list.0).collect();
-        let exec: unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void) =
-            unsafe { vslot(self.queue.0, 10) };
+        let exec: unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void) = unsafe { vslot(self.queue.0, 10) };
         unsafe { exec(self.queue.0, raws.len() as u32, raws.as_ptr()) };
         self.submitted += 1;
         // Device11 queue Signal is slot 16.
@@ -542,8 +465,7 @@ impl GuestQueue {
             return true;
         }
         let event = unsafe { CreateEventW(None, false, false, None).expect("CreateEventW") };
-        let set_ev: unsafe extern "system" fn(*mut c_void, u64, HANDLE) -> HRESULT =
-            unsafe { vslot(self.fence.0, 9) };
+        let set_ev: unsafe extern "system" fn(*mut c_void, u64, HANDLE) -> HRESULT = unsafe { vslot(self.fence.0, 9) };
         let hr = unsafe { set_ev(self.fence.0, target, event) };
         assert!(hr.is_ok(), "SetEventOnCompletion failed: {hr:?}");
         let res = unsafe { WaitForSingleObject(event, timeout_ms) };
@@ -591,20 +513,15 @@ fn compile_compute_shader(hlsl: &str) -> Vec<u8> {
     if hr.is_err() {
         let msg = err
             .map(|b| unsafe {
-                std::str::from_utf8(slice::from_raw_parts(
-                    b.GetBufferPointer().cast::<u8>(),
-                    b.GetBufferSize(),
-                ))
-                .unwrap_or("")
-                .to_owned()
+                std::str::from_utf8(slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize()))
+                    .unwrap_or("")
+                    .to_owned()
             })
             .unwrap_or_default();
         panic!("D3DCompile failed ({hr:?}): {msg}");
     }
     let blob = code.expect("compiled shader blob");
-    unsafe {
-        slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()).to_vec()
-    }
+    unsafe { slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()).to_vec() }
 }
 
 fn create_compute_pipeline(device: &ComObj) -> (ComObj, ComObj) {
@@ -621,31 +538,21 @@ fn create_compute_pipeline(device: &ComObj) -> (ComObj, ComObj) {
         D3D12_ROOT_PARAMETER {
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
             Anonymous: D3D12_ROOT_PARAMETER_0 {
-                Constants: D3D12_ROOT_CONSTANTS {
-                    ShaderRegister: 0,
-                    RegisterSpace: 0,
-                    Num32BitValues: 1,
-                },
+                Constants: D3D12_ROOT_CONSTANTS { ShaderRegister: 0, RegisterSpace: 0, Num32BitValues: 1 },
             },
             ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
         },
         D3D12_ROOT_PARAMETER {
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_SRV,
             Anonymous: D3D12_ROOT_PARAMETER_0 {
-                Descriptor: D3D12_ROOT_DESCRIPTOR {
-                    ShaderRegister: 0,
-                    RegisterSpace: 0,
-                },
+                Descriptor: D3D12_ROOT_DESCRIPTOR { ShaderRegister: 0, RegisterSpace: 0 },
             },
             ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
         },
         D3D12_ROOT_PARAMETER {
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_UAV,
             Anonymous: D3D12_ROOT_PARAMETER_0 {
-                Descriptor: D3D12_ROOT_DESCRIPTOR {
-                    ShaderRegister: 0,
-                    RegisterSpace: 0,
-                },
+                Descriptor: D3D12_ROOT_DESCRIPTOR { ShaderRegister: 0, RegisterSpace: 0 },
             },
             ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
         },
@@ -685,13 +592,8 @@ fn create_compute_pipeline(device: &ComObj) -> (ComObj, ComObj) {
     let root = ComObj(root_raw);
 
     let pso_desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-        pRootSignature: unsafe {
-            std::mem::ManuallyDrop::new(Some(ID3D12RootSignature::from_raw(root.0)))
-        },
-        CS: D3D12_SHADER_BYTECODE {
-            pShaderBytecode: bytecode.as_ptr().cast(),
-            BytecodeLength: bytecode.len(),
-        },
+        pRootSignature: unsafe { std::mem::ManuallyDrop::new(Some(ID3D12RootSignature::from_raw(root.0))) },
+        CS: D3D12_SHADER_BYTECODE { pShaderBytecode: bytecode.as_ptr().cast(), BytecodeLength: bytecode.len() },
         ..Default::default()
     };
     let mut pso_raw = ptr::null_mut();
@@ -703,16 +605,7 @@ fn create_compute_pipeline(device: &ComObj) -> (ComObj, ComObj) {
         *const windows::core::GUID,
         *mut *mut c_void,
     ) -> HRESULT = unsafe { vslot(device.0, 62) };
-    let hr = unsafe {
-        create_pso(
-            device.0,
-            &pso_desc,
-            0,
-            ptr::null(),
-            &ID3D12PipelineState::IID,
-            &mut pso_raw,
-        )
-    };
+    let hr = unsafe { create_pso(device.0, &pso_desc, 0, ptr::null(), &ID3D12PipelineState::IID, &mut pso_raw) };
     assert!(hr.is_ok(), "CreateComputePipelineStateX failed: {hr:?}");
     (root, ComObj(pso_raw))
 }
@@ -743,16 +636,9 @@ fn gpu_all_comparison_ops_and_non_poisoning() {
 
     // Unsupported flags (> 1) must fail Close() with E_NOTIMPL.
     cons_list.reopen();
-    let raw_wait: unsafe extern "system" fn(*mut c_void, u64, u32, u64, u32) =
-        unsafe { vslot(cons_list.list.0, 74) };
+    let raw_wait: unsafe extern "system" fn(*mut c_void, u64, u32, u64, u32) = unsafe { vslot(cons_list.list.0, 74) };
     unsafe {
-        raw_wait(
-            cons_list.list.0,
-            mem.addr(0),
-            D3D12_COMPARISON_FUNC_GREATER_EQUAL.0 as u32,
-            1,
-            2,
-        );
+        raw_wait(cons_list.list.0, mem.addr(0), D3D12_COMPARISON_FUNC_GREATER_EQUAL.0 as u32, 1, 2);
     }
     assert_eq!(cons_list.close(), E_NOTIMPL);
 
@@ -840,10 +726,7 @@ fn gpu_copy_queue_mid_list_wait_ordering() {
     cons_list.copy_memory(mem.addr(768), mem.addr(256), 64);
     cons_list.write64(mem.addr(16), 1);
     assert_eq!(cons_list.close(), S_OK);
-    assert!(
-        MID_LIST_SPLITS.load(Ordering::Relaxed) > splits_before,
-        "COPY mid-list wait did not split"
-    );
+    assert!(MID_LIST_SPLITS.load(Ordering::Relaxed) > splits_before, "COPY mid-list wait did not split");
 
     let ct = consumer.execute(&[&cons_list]);
 
@@ -869,11 +752,7 @@ fn gpu_copy_queue_mid_list_wait_ordering() {
     assert!(producer.wait_done(pt, 2000), "producer timed out");
     assert!(consumer.wait_done(ct, 2000), "COPY consumer timed out");
     assert_eq!(mem.read64(16), 1);
-    assert_eq!(
-        mem.read64(768),
-        0xAAAA_BBBB_CCCC_DDDD,
-        "post-wait COPY did not observe producer's updated buffer"
-    );
+    assert_eq!(mem.read64(768), 0xAAAA_BBBB_CCCC_DDDD, "post-wait COPY did not observe producer's updated buffer");
     assert_eq!(mem.read64(512), 0x1111_2222_3333_4444);
 }
 
@@ -1017,11 +896,7 @@ fn gpu_negative_control_and_in_batch_write_prevents_unsafe_elision() {
         thread::sleep(Duration::from_millis(1));
     }
     thread::sleep(Duration::from_millis(40));
-    assert_eq!(
-        mem.read64(16),
-        0,
-        "list1 wait was unsafely elided despite prior in-batch write resetting flag"
-    );
+    assert_eq!(mem.read64(16), 0, "list1 wait was unsafely elided despite prior in-batch write resetting flag");
 
     prod_list.write64(mem.addr(0), 5);
     assert_eq!(prod_list.close(), S_OK);
@@ -1093,10 +968,7 @@ fn gpu_persistent_fence_and_1000_presatisfied_wait_elision() {
     }
     let fences_delta_blocking = FENCES_CREATED.load(Ordering::Relaxed) - fences_before_blocking;
     let submitted_delta = WAITS_SUBMITTED.load(Ordering::Relaxed) - submitted_before;
-    assert_eq!(
-        fences_delta_blocking, 1,
-        "100 blocking waits on one queue must allocate exactly 1 persistent fence"
-    );
+    assert_eq!(fences_delta_blocking, 1, "100 blocking waits on one queue must allocate exactly 1 persistent fence");
     assert_eq!(submitted_delta, 100);
     latencies_us.sort_by(|a, b| a.total_cmp(b));
     let median_us = latencies_us[latencies_us.len() / 2];

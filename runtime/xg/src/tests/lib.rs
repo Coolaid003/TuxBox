@@ -123,31 +123,11 @@ fn bgrx_64k_view_keeps_its_x_format_for_render_targets() {
             "format {format} flags {flags:#x}"
         );
         let mut words = [0u32; 8];
-        assert_eq!(
-            unsafe { crate::descriptor::get(&*object, 0, &mut words) },
-            0,
-            "format {format} flags {flags:#x}"
-        );
-        assert_eq!(
-            (words[1] >> 20) & 0x1ff,
-            hw,
-            "hw format, format {format} flags {flags:#x}"
-        );
-        assert_eq!(
-            (words[3] >> 20) & 0xff,
-            swizzle,
-            "swizzle, format {format} flags {flags:#x}"
-        );
-        assert_eq!(
-            words[3] & 0xfff,
-            channels,
-            "components, format {format} flags {flags:#x}"
-        );
-        assert_eq!(
-            unsafe { crate::release(object) },
-            0,
-            "release, format {format} flags {flags:#x}"
-        );
+        assert_eq!(unsafe { crate::descriptor::get(&*object, 0, &mut words) }, 0, "format {format} flags {flags:#x}");
+        assert_eq!((words[1] >> 20) & 0x1ff, hw, "hw format, format {format} flags {flags:#x}");
+        assert_eq!((words[3] >> 20) & 0xff, swizzle, "swizzle, format {format} flags {flags:#x}");
+        assert_eq!(words[3] & 0xfff, channels, "components, format {format} flags {flags:#x}");
+        assert_eq!(unsafe { crate::release(object) }, 0, "release, format {format} flags {flags:#x}");
     }
 }
 
@@ -262,15 +242,8 @@ fn uav_4k_layout_uses_the_x_variant() {
     let mut layout: Layout = unsafe { std::mem::zeroed() };
     assert_eq!(unsafe { crate::get_layout(&*object, &mut layout) }, S_OK);
     assert_eq!(layout.planes[0].image_extent().2, 21);
-    for (x, y, expected) in [
-        (0u64, 0u32, 0u64),
-        (32, 0, 5120),
-        (64, 0, 8448),
-        (0, 32, 18432),
-        (32, 32, 23552),
-    ] {
-        let address =
-            unsafe { crate::addressing::element_offset(&*object, 0, 0, x, y, 0, 0, std::ptr::null_mut()) };
+    for (x, y, expected) in [(0u64, 0u32, 0u64), (32, 0, 5120), (64, 0, 8448), (0, 32, 18432), (32, 32, 23552)] {
+        let address = unsafe { crate::addressing::element_offset(&*object, 0, 0, x, y, 0, 0, std::ptr::null_mut()) };
         assert_eq!(address, expected, "address at ({x}, {y})");
     }
     assert_eq!(unsafe { crate::release(object) }, 0);
@@ -280,8 +253,7 @@ fn uav_4k_layout_uses_the_x_variant() {
     let desc = Desc { slices: 3, ..desc };
     let mut object = std::ptr::null_mut();
     assert_eq!(unsafe { crate::computer::create_inner(&desc, &mut object) }, S_OK);
-    let address =
-        unsafe { crate::addressing::element_offset(&*object, 0, 0, 0, 0, 2, 0, std::ptr::null_mut()) };
+    let address = unsafe { crate::addressing::element_offset(&*object, 0, 0, 0, 0, 2, 0, std::ptr::null_mut()) };
     assert_eq!(address, 2 * 65536 + 0x800);
     assert_eq!(unsafe { crate::release(object) }, 0);
 }
@@ -308,9 +280,7 @@ fn failed_address_query_leaves_the_bit_output_untouched() {
     assert_eq!(unsafe { crate::computer::create_inner(&desc, &mut object) }, S_OK);
     for (plane, sample) in [(1u32, 0u32), (2, 0), (0, 1), (1, 1)] {
         let mut bit = 0xffff_ffffu32;
-        let address = unsafe {
-            crate::addressing::element_offset(&*object, plane, 0, 1, 5, 0, sample, &mut bit)
-        };
+        let address = unsafe { crate::addressing::element_offset(&*object, plane, 0, 1, 5, 0, sample, &mut bit) };
         assert_eq!(address, u64::MAX, "plane {plane} sample {sample}");
         assert_eq!(bit, 0xffff_ffff, "bit, plane {plane} sample {sample}");
     }
@@ -328,11 +298,8 @@ fn depth_swizzle_is_24_for_every_stencil_flag() {
     for format in [19u32, 20, 22, 44, 45, 47, 62, 118, 119, 120] {
         for (compressed, tiled) in [(0u32, 0u32), (1, 0), (0, 1), (1, 1)] {
             let mut out = 0u32;
-            let mode = unsafe {
-                crate::swizzle::optimal_depth_swizzle(
-                    format, 37, 13, 1, 1, 4, compressed, tiled, &mut out,
-                )
-            };
+            let mode =
+                unsafe { crate::swizzle::optimal_depth_swizzle(format, 37, 13, 1, 1, 4, compressed, tiled, &mut out) };
             assert_eq!(mode, 24, "format {format} flags {compressed}/{tiled}");
             assert_eq!(out, 24, "format {format} flags {compressed}/{tiled}");
         }

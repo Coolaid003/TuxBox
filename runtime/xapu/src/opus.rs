@@ -18,16 +18,10 @@ impl Decoder {
 
     /// Return samples per channel. Keep one decoder per voice so consecutive
     /// packets share their prediction and overlap history.
-    pub(crate) fn decode_interleaved(
-        &mut self,
-        packet: &[u8],
-        output: &mut [f32],
-    ) -> Result<usize> {
+    pub(crate) fn decode_interleaved(&mut self, packet: &[u8], output: &mut [f32]) -> Result<usize> {
         let frames = packet_samples(packet)?;
         let samples = frames * self.0.channels();
-        let output = output
-            .get_mut(..samples)
-            .ok_or(Error::InvalidArgument("short PCM output"))?;
+        let output = output.get_mut(..samples).ok_or(Error::InvalidArgument("short PCM output"))?;
         self.0.decode(packet, frames, output)
     }
 }

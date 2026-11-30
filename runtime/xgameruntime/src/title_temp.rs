@@ -64,10 +64,7 @@ fn mount(letter: u8, path: &str, replace: bool) -> io::Result<()> {
         path: [0; 4096],
     };
     drive.path[..path.len()].copy_from_slice(path.as_bytes());
-    let manager = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(r"\\.\MountPointManager")?;
+    let manager = OpenOptions::new().read(true).write(true).open(r"\\.\MountPointManager")?;
     const IOCTL_MOUNTMGR_DEFINE_UNIX_DRIVE: u32 = 0x006d_c080;
     // The input contains its terminating NUL and every offset is relative to its header.
     let mut returned = 0;
@@ -85,11 +82,7 @@ fn mount(letter: u8, path: &str, replace: bool) -> io::Result<()> {
             ptr::null_mut(),
         )
     };
-    if ok == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 pub(super) fn attach() {
@@ -104,10 +97,9 @@ pub(super) fn attach() {
     // Titles read their package through G:, as on the console. The launcher records
     // the prefix's G: before the launch and restores it after the title exits, so
     // the launched package replaces any G: here.
-    for (variable, letter, replace) in [
-        ("TUXBOX_WINE_TITLE_TEMP", b'T', false),
-        ("TUXBOX_WINE_PACKAGE_DRIVE", b'G', true),
-    ] {
+    for (variable, letter, replace) in
+        [("TUXBOX_WINE_TITLE_TEMP", b'T', false), ("TUXBOX_WINE_PACKAGE_DRIVE", b'G', true)]
+    {
         let Ok(path) = std::env::var(variable) else {
             continue;
         };

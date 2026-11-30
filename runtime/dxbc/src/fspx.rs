@@ -13,9 +13,7 @@ pub struct Fspx<'a> {
 fn words<const N: usize>(mut bytes: &[u8]) -> Result<[u32; N], String> {
     let mut values = [0; N];
     for value in &mut values {
-        let (field, rest) = bytes
-            .split_first_chunk::<4>()
-            .ok_or("truncated FSPX record")?;
+        let (field, rest) = bytes.split_first_chunk::<4>().ok_or("truncated FSPX record")?;
         *value = u32::from_le_bytes(*field);
         bytes = rest;
     }
@@ -33,13 +31,9 @@ pub fn parse_fspx(body: &[u8]) -> Result<Fspx<'_>, String> {
         return Err("unrecognized FSPX header".into());
     }
     let file = body.get(..total as usize).ok_or("truncated FSPX image")?;
-    let directory_end = (count as usize)
-        .checked_mul(16)
-        .and_then(|n| n.checked_add(16))
-        .ok_or("FSPX directory size overflow")?;
-    let directory = file
-        .get(16..directory_end)
-        .ok_or("truncated FSPX directory")?;
+    let directory_end =
+        (count as usize).checked_mul(16).and_then(|n| n.checked_add(16)).ok_or("FSPX directory size overflow")?;
+    let directory = file.get(16..directory_end).ok_or("truncated FSPX directory")?;
 
     let mut spans = Vec::with_capacity(directory.len() / 16);
     let mut config = None;
@@ -47,12 +41,8 @@ pub fn parse_fspx(body: &[u8]) -> Result<Fspx<'_>, String> {
     for descriptor in directory.chunks_exact(16) {
         let [kind, offset, length, _reserved] = words(descriptor)?;
         let start = offset as usize;
-        let end = start
-            .checked_add(length as usize)
-            .ok_or("FSPX section length overflow")?;
-        let section = file
-            .get(start..end)
-            .ok_or("FSPX section outside declared image")?;
+        let end = start.checked_add(length as usize).ok_or("FSPX section length overflow")?;
+        let section = file.get(start..end).ok_or("FSPX section outside declared image")?;
         if !section.is_empty() {
             if start < directory_end {
                 return Err("FSPX section overlaps directory".into());
@@ -60,15 +50,12 @@ pub fn parse_fspx(body: &[u8]) -> Result<Fspx<'_>, String> {
             spans.push((start, end));
         }
         match kind {
-            0 => {
-                if config.replace(words::<7>(section)?).is_some() {
-                    return Err("multiple FSPX compute configurations".into());
-                }
+            0 if config.replace(words::<7>(section)?).is_some() => {
+                return Err("multiple FSPX compute configurations".into());
             }
-            6
-                if code.replace(section).is_some() => {
-                    return Err("multiple FSPX code sections".into());
-                }
+            6 if code.replace(section).is_some() => {
+                return Err("multiple FSPX code sections".into());
+            }
             _ => {}
         }
     }
@@ -188,11 +175,7 @@ fn xdat_compute_threads(dxil: &[u8]) -> Option<[u32; 3]> {
     let decoded = crate::fssm::decode(program).ok()?;
     let [_, x, y, z] = decoded.preamble;
     let xyz = [x, y, z];
-    (!xyz.contains(&0)
-        && x.checked_mul(y)
-            .and_then(|n| n.checked_mul(z))
-            .is_some_and(|n| n <= 1024))
-    .then_some(xyz)
+    (!xyz.contains(&0) && x.checked_mul(y).and_then(|n| n.checked_mul(z)).is_some_and(|n| n <= 1024)).then_some(xyz)
 }
 
 #[cfg(test)]

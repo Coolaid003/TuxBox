@@ -22,16 +22,41 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let mut raw = ptr::null_mut();
-        unsafe { crate::device::create(ptr::null_mut(), ID3D12Device::IID, &mut raw) }.ok().expect("hardware device required");
+        unsafe { crate::device::create(ptr::null_mut(), ID3D12Device::IID, &mut raw) }
+            .ok()
+            .expect("hardware device required");
         let owner = unsafe { IUnknown::from_raw(raw) };
-        let create: unsafe extern "system" fn(*mut c_void, D3D12_COMMAND_LIST_TYPE, *const GUID, *mut *mut c_void) -> HRESULT =
-            unsafe { slot(owner.as_raw(), 9) };
-        unsafe { create(owner.as_raw(), D3D12_COMMAND_LIST_TYPE_DIRECT, &ID3D12CommandAllocator::IID, &mut raw) }.ok().unwrap();
+        let create: unsafe extern "system" fn(
+            *mut c_void,
+            D3D12_COMMAND_LIST_TYPE,
+            *const GUID,
+            *mut *mut c_void,
+        ) -> HRESULT = unsafe { slot(owner.as_raw(), 9) };
+        unsafe { create(owner.as_raw(), D3D12_COMMAND_LIST_TYPE_DIRECT, &ID3D12CommandAllocator::IID, &mut raw) }
+            .ok()
+            .unwrap();
         let allocator = unsafe { IUnknown::from_raw(raw) };
-        let create: unsafe extern "system" fn(*mut c_void, *const u32, *mut c_void, *mut c_void, *const GUID, *mut *mut c_void) -> HRESULT =
-            unsafe { slot(owner.as_raw(), 73) };
+        let create: unsafe extern "system" fn(
+            *mut c_void,
+            *const u32,
+            *mut c_void,
+            *mut c_void,
+            *const GUID,
+            *mut *mut c_void,
+        ) -> HRESULT = unsafe { slot(owner.as_raw(), 73) };
         let desc = [D3D12_COMMAND_LIST_TYPE_DIRECT.0 as u32, 0, 1, 0];
-        unsafe { create(owner.as_raw(), desc.as_ptr(), allocator.as_raw(), ptr::null_mut(), &ID3D12GraphicsCommandList::IID, &mut raw) }.ok().unwrap();
+        unsafe {
+            create(
+                owner.as_raw(),
+                desc.as_ptr(),
+                allocator.as_raw(),
+                ptr::null_mut(),
+                &ID3D12GraphicsCommandList::IID,
+                &mut raw,
+            )
+        }
+        .ok()
+        .unwrap();
         let object = unsafe { IUnknown::from_raw(raw) };
         let memory = unsafe { VirtualAlloc(None, 4 * 1024 * 1024, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
         assert!(!memory.is_null());
@@ -48,7 +73,9 @@ impl Fixture {
         device.unwrap()
     }
 
-    fn address(&self) -> u64 { self.memory.addr() as u64 }
+    fn address(&self) -> u64 {
+        self.memory.addr() as u64
+    }
 
     fn target(&self, bytes: u64) -> ID3D12Resource {
         unsafe { blas::build_destination(&self.owner, self.address(), bytes, false) }.unwrap().unwrap().0
@@ -56,7 +83,15 @@ impl Fixture {
 
     fn publish(&self, resource: &ID3D12Resource) {
         let submission = unsafe { blas::begin_submission(&self.owner) };
-        unsafe { blas::publish_destination(&self.owner, self.address(), resource.GetGPUVirtualAddress(), Some(resource), Some(resource.GetDesc().Width)) };
+        unsafe {
+            blas::publish_destination(
+                &self.owner,
+                self.address(),
+                resource.GetGPUVirtualAddress(),
+                Some(resource),
+                Some(resource.GetDesc().Width),
+            )
+        };
         submission.commit();
     }
 
@@ -69,20 +104,31 @@ impl Fixture {
 }
 
 impl Drop for Fixture {
-    fn drop(&mut self) { unsafe { VirtualFree(self.memory, 0, MEM_RELEASE) }.unwrap(); }
+    fn drop(&mut self) {
+        unsafe { VirtualFree(self.memory, 0, MEM_RELEASE) }.unwrap();
+    }
 }
 
 fn buffer(device: &ID3D12Device, bytes: u64, heap: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATES) -> ID3D12Resource {
     let properties = D3D12_HEAP_PROPERTIES { Type: heap, ..Default::default() };
     let desc = D3D12_RESOURCE_DESC {
-        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER, Width: bytes, Height: 1, DepthOrArraySize: 1, MipLevels: 1,
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: bytes,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
         SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-        Flags: if heap == D3D12_HEAP_TYPE_DEFAULT { D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS } else { D3D12_RESOURCE_FLAG_NONE },
+        Flags: if heap == D3D12_HEAP_TYPE_DEFAULT {
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+        } else {
+            D3D12_RESOURCE_FLAG_NONE
+        },
         ..Default::default()
     };
     let mut resource = None;
-    unsafe { device.CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut resource) }.unwrap();
+    unsafe { device.CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut resource) }
+        .unwrap();
     resource.unwrap()
 }
 
@@ -130,45 +176,69 @@ fn build_scene(fixture: &Fixture) -> (ID3D12Resource, ID3D12Resource) {
     let device = fixture.device();
     let device5: ID3D12Device5 = device.cast().unwrap();
     let vertices = upload(&device, bytes(&[0f32, 0., 0., 1., 0., 0., 0., 1., 0.]));
-    let mut geometry = D3D12_RAYTRACING_GEOMETRY_DESC { Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-        Flags: D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE, ..Default::default() };
+    let mut geometry = D3D12_RAYTRACING_GEOMETRY_DESC {
+        Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+        Flags: D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        ..Default::default()
+    };
     geometry.Anonymous.Triangles = D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
-        VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT, VertexCount: 3,
-        VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE { StartAddress: unsafe { vertices.GetGPUVirtualAddress() }, StrideInBytes: 12 },
+        VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
+        VertexCount: 3,
+        VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE {
+            StartAddress: unsafe { vertices.GetGPUVirtualAddress() },
+            StrideInBytes: 12,
+        },
         ..Default::default()
     };
     let mut bottom = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
-        Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, NumDescs: 1,
-        DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY, ..Default::default()
+        Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+        NumDescs: 1,
+        DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
+        ..Default::default()
     };
     bottom.Anonymous.pGeometryDescs = &geometry;
     let mut size = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
     unsafe { device5.GetRaytracingAccelerationStructurePrebuildInfo(&bottom, &mut size) };
-    let blas = buffer(&device, size.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+    let blas = buffer(
+        &device,
+        size.ResultDataMaxSizeInBytes,
+        D3D12_HEAP_TYPE_DEFAULT,
+        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+    );
     // Native instance layout: 3x4 transform, ID/mask, contribution/flags, BLAS VA.
     let mut instance = [0u32; 16];
-    for index in [0, 5, 10] { instance[index] = 1f32.to_bits(); }
+    for index in [0, 5, 10] {
+        instance[index] = 1f32.to_bits();
+    }
     instance[12] = 37 | (255 << 24);
     let address = unsafe { blas.GetGPUVirtualAddress() };
     instance[14] = address as u32;
     instance[15] = (address >> 32) as u32;
     let instances = upload(&device, bytes(&instance));
     let mut top = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
-        Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, NumDescs: 1,
-        DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY, ..Default::default()
+        Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+        NumDescs: 1,
+        DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
+        ..Default::default()
     };
     top.Anonymous.InstanceDescs = unsafe { instances.GetGPUVirtualAddress() };
     let mut top_size = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
     unsafe { device5.GetRaytracingAccelerationStructurePrebuildInfo(&top, &mut top_size) };
     let scene = fixture.target(top_size.ResultDataMaxSizeInBytes);
-    let scratch = buffer(&device, size.ScratchDataSizeInBytes.max(top_size.ScratchDataSizeInBytes),
-                         D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    let scratch = buffer(
+        &device,
+        size.ScratchDataSizeInBytes.max(top_size.ScratchDataSizeInBytes),
+        D3D12_HEAP_TYPE_DEFAULT,
+        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+    );
     let (_allocator, list) = list(&device);
     let list4: ID3D12GraphicsCommandList4 = list.cast().unwrap();
     for (inputs, destination) in [(bottom, &blas), (top, &scene)] {
         let build = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
-            Inputs: inputs, DestAccelerationStructureData: unsafe { destination.GetGPUVirtualAddress() },
-            ScratchAccelerationStructureData: unsafe { scratch.GetGPUVirtualAddress() }, ..Default::default()
+            Inputs: inputs,
+            DestAccelerationStructureData: unsafe { destination.GetGPUVirtualAddress() },
+            ScratchAccelerationStructureData: unsafe { scratch.GetGPUVirtualAddress() },
+            ..Default::default()
         };
         unsafe { list4.BuildRaytracingAccelerationStructure(&build, None) };
         uav_barrier(&list);
@@ -189,12 +259,14 @@ fn ray_shader() -> Vec<u8> {
         result.Store(4,asuint(query.CommittedRayT())); }";
     let module = unsafe { LoadLibraryW(w!("dxcompiler.dll")) }.expect("stage matching x64 DXC for scene GPU test");
     let entry = unsafe { GetProcAddress(module, s!("DxcCreateInstance")) }.unwrap();
-    let create: unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut c_void) -> HRESULT = unsafe { core::mem::transmute(entry) };
+    let create: unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut c_void) -> HRESULT =
+        unsafe { core::mem::transmute(entry) };
     let mut raw = ptr::null_mut();
     unsafe { create(&CLSID_DxcCompiler, &IDxcCompiler3::IID, &mut raw) }.ok().unwrap();
     let compiler = unsafe { IDxcCompiler3::from_raw(raw) };
     let input = DxcBuffer { Ptr: source.as_ptr().cast(), Size: source.len(), Encoding: DXC_CP_UTF8.0 };
-    let result: IDxcResult = unsafe { compiler.Compile(&input, Some(&[w!("-T"), w!("cs_6_5"), w!("-E"), w!("main")]), None) }.unwrap();
+    let result: IDxcResult =
+        unsafe { compiler.Compile(&input, Some(&[w!("-T"), w!("cs_6_5"), w!("-E"), w!("main")]), None) }.unwrap();
     unsafe { result.GetStatus() }.unwrap().ok().unwrap();
     let blob = unsafe { result.GetResult() }.unwrap();
     let code = unsafe { core::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }.to_vec();
@@ -212,11 +284,18 @@ fn query_captured_scene(fixture: &Fixture, scene: &SceneCheck) {
     let mut serialized: Option<ID3DBlob> = None;
     unsafe { D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut serialized, None) }.unwrap();
     let serialized = serialized.unwrap();
-    let root: ID3D12RootSignature = unsafe { device.CreateRootSignature(0, core::slice::from_raw_parts(serialized.GetBufferPointer().cast(), serialized.GetBufferSize())) }.unwrap();
+    let root: ID3D12RootSignature = unsafe {
+        device.CreateRootSignature(
+            0,
+            core::slice::from_raw_parts(serialized.GetBufferPointer().cast(), serialized.GetBufferSize()),
+        )
+    }
+    .unwrap();
     let code = ray_shader();
     let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
         pRootSignature: core::mem::ManuallyDrop::new(Some(root.clone())),
-        CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() }, ..Default::default()
+        CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+        ..Default::default()
     };
     let pipeline: ID3D12PipelineState = unsafe { device.CreateComputePipelineState(&desc) }.unwrap();
     // pRootSignature uses ManuallyDrop in the Windows bindings.
@@ -227,10 +306,15 @@ fn query_captured_scene(fixture: &Fixture, scene: &SceneCheck) {
     let (_allocator, list) = list(&device);
     let transition = |from, to| D3D12_RESOURCE_BARRIER {
         Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-        Anonymous: D3D12_RESOURCE_BARRIER_0 { Transition: core::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
-            pResource: core::mem::ManuallyDrop::new(Some(output.clone())), Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-            StateBefore: from, StateAfter: to,
-        }) }, ..Default::default()
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            Transition: core::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                pResource: core::mem::ManuallyDrop::new(Some(output.clone())),
+                Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                StateBefore: from,
+                StateAfter: to,
+            }),
+        },
+        ..Default::default()
     };
     unsafe {
         list.CopyBufferRegion(&output, 0, &seed, 0, 16);
@@ -262,9 +346,16 @@ fn a_later_recording_allocation_does_not_replace_the_published_inline_scene() {
     let (old, _blas) = build_scene(&fixture);
     let captured = fixture.capture();
     let later = fixture.target(unsafe { old.GetDesc() }.Width + 65536);
-    assert_ne!(unsafe { old.GetGPUVirtualAddress() }, unsafe { later.GetGPUVirtualAddress() }, "real allocator replacement required");
-    assert_eq!(unsafe { blas::submitted_address(&fixture.owner, fixture.address()) }, captured.scenes[0].1,
-               "allocation alone must not publish the later recording");
+    assert_ne!(
+        unsafe { old.GetGPUVirtualAddress() },
+        unsafe { later.GetGPUVirtualAddress() },
+        "real allocator replacement required"
+    );
+    assert_eq!(
+        unsafe { blas::submitted_address(&fixture.owner, fixture.address()) },
+        captured.scenes[0].1,
+        "allocation alone must not publish the later recording"
+    );
     captured.validate(fixture.list()).expect("the earlier published scene must survive a later recording allocation");
     query_captured_scene(&fixture, &captured);
 }
@@ -278,7 +369,11 @@ fn root_scene_checks_are_replayed_and_refuse_a_published_successor_or_removal() 
     let captured = fixture.capture();
     assert!(captured.recheck_on_submit(), "root scenes need queue-ordered checks too");
     let later = fixture.target(unsafe { old.GetDesc() }.Width + 65536);
-    assert_ne!(unsafe { old.GetGPUVirtualAddress() }, unsafe { later.GetGPUVirtualAddress() }, "a real successor is required");
+    assert_ne!(
+        unsafe { old.GetGPUVirtualAddress() },
+        unsafe { later.GetGPUVirtualAddress() },
+        "a real successor is required"
+    );
     fixture.publish(&later);
     assert!(captured.validate(fixture.list()).is_err(), "a submitted successor is not the recorded scene");
     fixture.publish(&old);

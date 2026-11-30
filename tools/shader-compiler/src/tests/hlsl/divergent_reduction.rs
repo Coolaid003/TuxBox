@@ -17,12 +17,8 @@ fn reduction_words(operation: &str) -> Vec<u32> {
     let shader = if operation == "sum" { fixture::shader(32).0 } else { fixture::extrema(32, operation) };
     let insns = crate::rdna2::disassemble(&shader.isa);
     // The fixture's second copy of the tree measures whether the first ran.
-    let end = insns
-        .iter()
-        .find(|i| matches!(i.mnemonic.as_str(), "s_cmp_eq_u32" | "s_endpgm"))
-        .unwrap()
-        .offset as usize
-        / 4;
+    let end =
+        insns.iter().find(|i| matches!(i.mnemonic.as_str(), "s_cmp_eq_u32" | "s_endpgm")).unwrap().offset as usize / 4;
     shader.isa[..end * 4].chunks(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect()
 }
 

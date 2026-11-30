@@ -1,6 +1,16 @@
 //! Guest device-factory ABI for d3d12_xs.dll.
 
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::undocumented_unsafe_blocks,
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::cast_lossless
+    )
+)]
 
 // TuxBox runs on 64-bit hosts only, so a u64 converts to usize without loss
 // (`usize::try_from(..).expect("64-bit usize")` cannot fail).
@@ -9,8 +19,6 @@ const _: () = assert!(usize::BITS == 64);
 mod big_stack;
 mod clwb;
 mod clzero;
-mod insertq;
-mod mwaitx;
 mod commands;
 mod compile_gate;
 mod device;
@@ -19,6 +27,8 @@ mod exports;
 mod failures;
 mod guids;
 mod heap_meter;
+mod insertq;
+mod mwaitx;
 mod performance;
 mod present;
 mod private_driver;
@@ -46,24 +56,7 @@ use windows::Win32::Foundation::{E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINT
 use windows::core::{GUID, HRESULT};
 
 // Release/default record supplied by the 0x20002 caller.
-const PROFILE_20002: [u32; 16] = [
-    0x20002,
-    0,
-    u32::MAX,
-    0,
-    0,
-    0,
-    u32::MAX,
-    u32::MAX,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-];
+const PROFILE_20002: [u32; 16] = [0x20002, 0, u32::MAX, 0, 0, 0, u32::MAX, u32::MAX, 0, 0, 0, 0, 0, 0, 0, 0];
 // DWORDs in the 0x20004 create-device record. D3D12 SDK 2.4 (the 26100 layout)
 // appends `AmplificationShaderIndirectArgsBufferSize` and
 // `AmplificationShaderPayloadBufferSize` at offsets 72 and 76 to the 72-byte
@@ -77,28 +70,8 @@ const RECORD_20004_COMPARED: usize = 18;
 // The 0x20004 wrapper sets the SDK version and three default-size fields.
 // Frosty's direct Xbox factory call also sets word 9 to one. Words 18 and 19
 // are the SDK 2.4 amplification-shader ring sizes, which GTA6 leaves zero.
-const PROFILE_20004_DEFAULT: [u32; RECORD_20004_DWORDS] = [
-    0x20004,
-    0,
-    u32::MAX,
-    0,
-    0,
-    0,
-    u32::MAX,
-    u32::MAX,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-];
+const PROFILE_20004_DEFAULT: [u32; RECORD_20004_DWORDS] =
+    [0x20004, 0, u32::MAX, 0, 0, 0, u32::MAX, u32::MAX, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 /// Whether the compared prefix of a `0x20004` record is one the factory serves.
 ///
@@ -110,9 +83,7 @@ fn accepts_20004(record: &[u32; RECORD_20004_COMPARED]) -> bool {
     let mut compared = *record;
     let mode = compared[9];
     compared[9] = 0;
-    let retail = [
-        0x20004, 0, 0x100000, 0, 0, 0, 0, 0, compared[8], 0, 1, 0, 0, 0, 0, 0x20, 0, 0, 0, 0,
-    ];
+    let retail = [0x20004, 0, 0x100000, 0, 0, 0, 0, 0, compared[8], 0, 1, 0, 0, 0, 0, 0x20, 0, 0, 0, 0];
     mode <= 1
         && (compared[..] == PROFILE_20004_DEFAULT[..RECORD_20004_COMPARED]
             || (compared[8] <= 1 && compared[..] == retail[..RECORD_20004_COMPARED]))

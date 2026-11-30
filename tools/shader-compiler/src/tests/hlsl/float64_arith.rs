@@ -1,10 +1,7 @@
 use crate::{ShaderExtract, Stage};
 
 fn vop3(op: u32, vdst: u8, s0: u32, s1: u32, s2: u32) -> [u32; 2] {
-    [
-        0xd400_0000 | ((op & 0x3ff) << 16) | u32::from(vdst),
-        (s0 & 511) | ((s1 & 511) << 9) | ((s2 & 511) << 18),
-    ]
+    [0xd400_0000 | ((op & 0x3ff) << 16) | u32::from(vdst), (s0 & 511) | ((s1 & 511) << 9) | ((s2 & 511) << 18)]
 }
 
 fn translate_compute(words: &[u32]) -> String {
@@ -65,7 +62,7 @@ fn soft_fp64_arith_and_div_helpers_translate() {
     words.extend_from_slice(&vop3(351, 30, 258, 259, 260)); // v_div_fixup_f32
     words.extend_from_slice(&vop3(352, 32, 258, 260, 262)); // v_div_fixup_f64
     words.extend_from_slice(&vop3(863, 34, 258, 259, 260)); // v_div_fixup_f16
-    words.extend_from_slice(&vop3(372, 36, 258, 260, 0));   // v_trig_preop_f64
+    words.extend_from_slice(&vop3(372, 36, 258, 260, 0)); // v_trig_preop_f64
 
     let hlsl = translate_compute(&words);
     assert!(hlsl.contains("tb_f64_rcp("), "{hlsl}");

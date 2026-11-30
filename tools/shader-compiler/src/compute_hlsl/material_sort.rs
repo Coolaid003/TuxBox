@@ -4,15 +4,15 @@ use crate::ShaderExtract;
 
 pub(super) fn translate(shader: &ShaderExtract) -> Option<String> {
     if shader.entry.as_deref() != Some("MaterialSortLocal")
-        || !shader.resources.iter().map(|r| (r.res_type, r.space, r.lower, r.upper))
-            .eq([(2, 0, 0, 0), (8, 0, 0, 0)])
+        || !shader.resources.iter().map(|r| (r.res_type, r.space, r.lower, r.upper)).eq([(2, 0, 0, 0), (8, 0, 0, 0)])
     {
         return None;
     }
     let [threads, 1, 1] = shader.psv_threads? else { return None };
-    let hash = shader.isa.iter().fold(0xcbf29ce484222325u64, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-    });
+    let hash = shader
+        .isa
+        .iter()
+        .fold(0xcbf29ce484222325u64, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3));
     let records_per_thread = match (threads, shader.isa.len(), hash) {
         (256, 1008, 0x915d83ded0726a3b) => 1,
         (256, 1156, 0x667c4bf10cbe2aa5) | (512, 1156, 0xd2c90a0b82745a36) => 2,
@@ -20,8 +20,7 @@ pub(super) fn translate(shader: &ShaderExtract) -> Option<String> {
         (512, 1652, 0xd05b8f6e9fbb288a) => 8,
         _ => return None,
     };
-    Some(SOURCE.replace("GROUP_SIZE", &threads.to_string())
-        .replace("BATCH_SIZE", &records_per_thread.to_string()))
+    Some(SOURCE.replace("GROUP_SIZE", &threads.to_string()).replace("BATCH_SIZE", &records_per_thread.to_string()))
 }
 
 const SOURCE: &str = r#"

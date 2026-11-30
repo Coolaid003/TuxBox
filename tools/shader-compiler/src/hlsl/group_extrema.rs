@@ -1,15 +1,11 @@
 //! A full wave64 extrema reduction with a saved launch mask. Row permutations
 //! fit in physical subgroups of 32. The two broadcasts and the first set EXEC
 //! bit use logical workgroup lanes, including on a wave32 host.
-use super::{compute_group, wave_sum, Emitter, Enc, Insn, Opnd, ShaderExtract, Stage};
+use super::{Emitter, Enc, Insn, Opnd, ShaderExtract, Stage, compute_group, wave_sum};
 use crate::rdna2::clobbers_scalar;
 
 pub(super) fn is_dpp8(ins: &Insn) -> bool {
-    ins.enc == Enc::Vop2
-        && ins
-            .raw
-            .first()
-            .is_some_and(|w| matches!(w & 0x1ff, 233 | 234))
+    ins.enc == Enc::Vop2 && ins.raw.first().is_some_and(|w| matches!(w & 0x1ff, 233 | 234))
 }
 
 // DPP8 stores its lane selectors in the same bits that hold DPP16 write masks.
@@ -56,10 +52,7 @@ fn wider_exchange(ins: &Insn) -> bool {
 }
 
 fn supported_step(ins: &Insn, op: &str) -> bool {
-    if matches!(
-        ins.mnemonic.as_str(),
-        "v_permlanex16_b32" | "v_readlane_b32"
-    ) {
+    if matches!(ins.mnemonic.as_str(), "v_permlanex16_b32" | "v_readlane_b32") {
         return true; // The existing lane exchange emitters validate the operands.
     }
     ins.enc == Enc::Vop2
@@ -69,11 +62,7 @@ fn supported_step(ins: &Insn, op: &str) -> bool {
             || matches!(
                 &ins.src[..],
                 [
-                    Opnd::Sgpr(_)
-                        | Opnd::Vgpr(_)
-                        | Opnd::ConstInt(_)
-                        | Opnd::ConstF32(_)
-                        | Opnd::Literal(_),
+                    Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_),
                     Opnd::Vgpr(_)
                 ]
             ))
@@ -108,10 +97,7 @@ pub(super) fn prepare_exchanges(ex: &ShaderExtract, code: &mut [Insn]) -> Result
             continue;
         }
         let body = &code[pos + 2..];
-        let count = body
-            .iter()
-            .take_while(|i| supported_step(i, &first.mnemonic))
-            .count();
+        let count = body.iter().take_while(|i| supported_step(i, &first.mnemonic)).count();
         let Some(restore) = body.get(count) else {
             continue;
         };
@@ -124,11 +110,7 @@ pub(super) fn prepare_exchanges(ex: &ShaderExtract, code: &mut [Insn]) -> Result
         }
         // FI=0 on DPP8 relies on NAND_SAVEEXEC having enabled every source lane.
         let targets = targets.get_or_insert_with(|| super::branch_targets(code));
-        if targets
-            .range((save.pc() + 1)..(restore.pc()))
-            .next()
-            .is_some()
-        {
+        if targets.range((save.pc() + 1)..(restore.pc())).next().is_some() {
             return Err("branch enters a saved-EXEC extrema exchange".into());
         }
         pos += 2;
@@ -158,8 +140,7 @@ pub(super) fn prepare(ex: &ShaderExtract, code: &mut [Insn]) -> bool {
         return false;
     }
     let Some(first) = code.iter().position(|i| {
-        matches!(i.mnemonic.as_str(), "v_min_f32" | "v_max_f32")
-            && i.src.first() == Some(&Opnd::Raw(233))
+        matches!(i.mnemonic.as_str(), "v_min_f32" | "v_max_f32") && i.src.first() == Some(&Opnd::Raw(233))
     }) else {
         return false;
     };
@@ -186,9 +167,10 @@ pub(super) fn prepare(ex: &ShaderExtract, code: &mut [Insn]) -> bool {
     {
         return false;
     }
-    let Some(capture) = code[..prologue].iter().position(|i| {
-        i.mnemonic == "s_mov_b64" && i.dst == [Opnd::Sgpr(entry)] && i.src == [Opnd::ExecLo]
-    }) else {
+    let Some(capture) = code[..prologue]
+        .iter()
+        .position(|i| i.mnemonic == "s_mov_b64" && i.dst == [Opnd::Sgpr(entry)] && i.src == [Opnd::ExecLo])
+    else {
         return false;
     };
     if code[..capture].iter().any(|i| {
@@ -196,23 +178,16 @@ pub(super) fn prepare(ex: &ShaderExtract, code: &mut [Insn]) -> bool {
             || i.mnemonic.contains("exec")
             || i.mnemonic.starts_with("v_cmpx")
             || i.dst.contains(&Opnd::ExecLo)
-    }) || code[capture + 1..]
-        .iter()
-        .any(|i| clobbers_scalar(i, entry) || clobbers_scalar(i, entry + 1))
+    }) || code[capture + 1..].iter().any(|i| clobbers_scalar(i, entry) || clobbers_scalar(i, entry + 1))
     {
         return false;
     }
     if code.iter().enumerate().any(|(j, i)| {
         let name = i.mnemonic.as_str();
-        matches!(
-            name,
-            "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "v_writelane_b32"
-        ) || (name == "s_endpgm" && j + 1 != code.len())
+        matches!(name, "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "v_writelane_b32")
+            || (name == "s_endpgm" && j + 1 != code.len())
             || (name.contains("branch")
-                && (i.enc != Enc::Sopp
-                    || Emitter::branch_cond(i.op).is_none()
-                    || i.aux.imm < 0
-                    || j < first + 10))
+                && (i.enc != Enc::Sopp || Emitter::branch_cond(i.op).is_none() || i.aux.imm < 0 || j < first + 10))
     }) {
         return false;
     }
@@ -226,18 +201,11 @@ pub(super) fn prepare(ex: &ShaderExtract, code: &mut [Insn]) -> bool {
         return false;
     }
     let mut elections = Vec::new();
-    for (j, i) in code
-        .iter()
-        .enumerate()
-        .filter(|(_, i)| i.mnemonic == "s_ff1_i32_b64")
-    {
+    for (j, i) in code.iter().enumerate().filter(|(_, i)| i.mnemonic == "s_ff1_i32_b64") {
         let Some(prev) = j.checked_sub(1).and_then(|j| code.get(j)) else {
             return false;
         };
-        if prev.mnemonic != "s_and_b64"
-            || prev.src != [Opnd::Sgpr(entry), Opnd::ExecLo]
-            || prev.dst != i.src
-        {
+        if prev.mnemonic != "s_and_b64" || prev.src != [Opnd::Sgpr(entry), Opnd::ExecLo] || prev.dst != i.src {
             return false;
         }
         elections.push(j);

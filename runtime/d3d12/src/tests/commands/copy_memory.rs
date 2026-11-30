@@ -1,21 +1,13 @@
 use super::*;
 
 fn region(index: u32, offset: u64, span: u64, pitch: u32) -> Region {
-    Region {
-        index,
-        offset,
-        span,
-        pitch,
-    }
+    Region { index, offset, span, pitch }
 }
 
 #[test]
 fn one_plane_matches_its_row_pitch() {
     let regions = [region(0, 0, 8_294_400, 7680)];
-    assert!(matches!(
-        plan(0, 8_294_400, 8_294_400, &regions),
-        Some(Plan::Whole)
-    ));
+    assert!(matches!(plan(0, 8_294_400, 8_294_400, &regions), Some(Plan::Whole)));
 }
 
 #[test]
@@ -33,10 +25,7 @@ fn packed_chain_uses_driver_offsets() {
 #[test]
 fn second_subresource_can_be_addressed_alone() {
     let regions = [region(0, 0, 2048, 256), region(1, 2048, 1024, 256)];
-    assert!(matches!(
-        plan(2048, 1024, 3072, &regions),
-        Some(Plan::One(1))
-    ));
+    assert!(matches!(plan(2048, 1024, 3072, &regions), Some(Plan::One(1))));
 }
 
 #[test]

@@ -14,9 +14,7 @@ fn raw(insns: &[Insn], words: &[&[u32]]) -> bool {
 fn fixed_load(i: &Insn, encoding: u32) -> Option<u32> {
     match i.raw[..] {
         // Bit 20 is the sign of the 21-bit SMEM offset; negative offsets are unsupported here.
-        [op, offset] if op == encoding && offset & 0xfff0_0003 == 0xfa00_0000 => {
-            Some(offset & 0x1f_ffff)
-        }
+        [op, offset] if op == encoding && offset & 0xfff0_0003 == 0xfa00_0000 => Some(offset & 0x1f_ffff),
         _ => None,
     }
 }
@@ -49,24 +47,15 @@ fn check_alu(body: &[Insn], descriptor: usize, end: usize) -> Result<(), String>
             // source registers below are all the scalar inputs of the instruction.
             (Enc::Vop3, _) if i.op < 0x100 => &i.src[..2],
             (Enc::Vop3, "v_mul_lo_u32" | "v_mul_hi_u32") => &i.src[..2],
-            (Enc::Vop3, "v_lshrrev_b64")
-                if i.src == [Opnd::ConstInt(0), Opnd::ConstInt(0), Opnd::Sgpr(0)] =>
-            {
-                continue
-            }
+            (Enc::Vop3, "v_lshrrev_b64") if i.src == [Opnd::ConstInt(0), Opnd::ConstInt(0), Opnd::Sgpr(0)] => continue,
             (Enc::Vop3, "v_add_co_ci_u32") if (i.raw[0] >> 8) & 0x7f == 106 => &i.src[..],
             (Enc::Vop3, "v_cndmask_b32" | "v_add_lshl_u32" | "v_add3_u32") => &i.src[..],
             (Enc::Vopc | Enc::Vop1 | Enc::Vop2, _) if !m.ends_with("64") => &i.src[..],
             (Enc::Sop1, "s_mov_b32") => &i.src[..],
-            (Enc::Sop2, "s_add_u32" | "s_sub_i32" | "s_min_u32" | "s_mul_i32" | "s_andn2_b32") => {
-                &i.src[..]
-            }
+            (Enc::Sop2, "s_add_u32" | "s_sub_i32" | "s_min_u32" | "s_mul_i32" | "s_andn2_b32") => &i.src[..],
             _ => return Err(format!("unsupported FSPX operation {m}")),
         };
-        if inputs
-            .iter()
-            .any(|o| matches!(o, Opnd::Sgpr(n) if defined & (1u128 << n) == 0))
-        {
+        if inputs.iter().any(|o| matches!(o, Opnd::Sgpr(n) if defined & (1u128 << n) == 0)) {
             return Err(format!("unresolved FSPX scalar input at {:#x}", i.offset));
         }
         if let [Opnd::Sgpr(n)] = i.dst[..] {
@@ -122,18 +111,12 @@ impl PackedRoot {
         }
         if sharpen
             || (ex.psv_threads == Some([256, 1, 1])
-                && ex.fspx_config
-                    == Some([
-                        0x4005cf00, 0x6c090102, 0, 0x10100, 0x100001, 0x402c0345, 0x1819c,
-                    ]))
+                && ex.fspx_config == Some([0x4005cf00, 0x6c090102, 0, 0x10100, 0x100001, 0x402c0345, 0x1819c]))
         {
             return prepass::bindings(ex, insns, u, srvs, cbvs.len());
         }
         if ex.psv_threads != Some([32, 1, 1])
-            || ex.fspx_config
-                != Some([
-                    0x4005cf00, 0x6c090102, 0, 0x10020, 0x100001, 0x402c0341, 0x9c,
-                ])
+            || ex.fspx_config != Some([0x4005cf00, 0x6c090102, 0, 0x10020, 0x100001, 0x402c0341, 0x9c])
         {
             return Err("unsupported FSPX compute register layout".into());
         }
@@ -157,38 +140,22 @@ impl PackedRoot {
         // Build the b0 descriptor from s[6:7], load two words, and form the
         // linear dispatch index from s14 (group X) and v0 (local X).
         let start = &insns[first..];
-        if !raw(
-            start,
-            &[&[0xbe880406], &[0xbe8a03c1], &[0xbe8b03ff, 0x31016fac]],
-        ) || !start
-            .get(4)
-            .is_some_and(|i| i.raw == [0xd7460000, 0x04010a0e])
+        if !raw(start, &[&[0xbe880406], &[0xbe8a03c1], &[0xbe8b03ff, 0x31016fac]])
+            || start.get(4).is_none_or(|i| i.raw != [0xd7460000, 0x04010a0e])
         {
             return Err("unsupported FSPX root CBV prologue".into());
         }
-        let cb_off = fixed_load(&start[3], 0xf4240204)
-            .filter(|n| *n <= 65536 - 8)
-            .ok_or("invalid FSPX root CBV load")?
-            / 4;
-        let mut plan = Self {
-            abi: RootAbi::RegisterWave32,
-            ..Self::default()
-        };
-        plan.loads
-            .insert(first + 3, vec![Some((0, cb_off)), Some((0, cb_off + 1))]);
+        let cb_off =
+            fixed_load(&start[3], 0xf4240204).filter(|n| *n <= 65536 - 8).ok_or("invalid FSPX root CBV load")? / 4;
+        let mut plan = Self { abi: RootAbi::RegisterWave32, ..Self::default() };
+        plan.loads.insert(first + 3, vec![Some((0, cb_off)), Some((0, cb_off + 1))]);
 
-        let desc = insns
-            .iter()
-            .position(|i| i.mnemonic == "s_load_dwordx4")
-            .ok_or("missing FSPX UAV descriptor")?;
+        let desc = insns.iter().position(|i| i.mnemonic == "s_load_dwordx4").ok_or("missing FSPX UAV descriptor")?;
         if desc < first + 7 || !raw(&insns[desc - 2..], &[&[0xbe880304], &[0xbe890380]]) {
             return Err("expected FSPX UAV table in s4".into());
         }
         let off = fixed_load(&insns[desc], 0xf4080204).ok_or("invalid FSPX UAV descriptor load")?;
-        if off % 32 != 0
-            || off / 32 >= u.num
-            || u.base_register.checked_add(off / 32) != Some(uav.lower)
-        {
+        if off % 32 != 0 || off / 32 >= u.num || u.base_register.checked_add(off / 32) != Some(uav.lower) {
             return Err("FSPX table offset disagrees with PSV UAV".into());
         }
 
@@ -225,27 +192,13 @@ impl PackedRoot {
             }
             match i.mnemonic.as_str() {
                 "s_waitcnt" | "s_endpgm" => {}
-                "v_lshrrev_b64"
-                    if i.src == [Opnd::ConstInt(0), Opnd::ConstInt(0), Opnd::Sgpr(0)] => {}
+                "v_lshrrev_b64" if i.src == [Opnd::ConstInt(0), Opnd::ConstInt(0), Opnd::Sgpr(0)] => {}
                 "v_and_b32" | "v_add_nc_u32"
-                    if i.src.iter().all(|o| {
-                        matches!(o, Opnd::Vgpr(_) | Opnd::ConstInt(_) | Opnd::Literal(_))
-                    }) => {}
+                    if i.src.iter().all(|o| matches!(o, Opnd::Vgpr(_) | Opnd::ConstInt(_) | Opnd::Literal(_))) => {}
                 "buffer_store_dwordx4"
-                    if normalized
-                        && i.raw[0] == 0xe0781000
-                        && i.raw[1] & 0xffff0000 == 0x80020000 =>
+                    if normalized && i.raw[0] == 0xe0781000 && i.raw[1] & 0xffff0000 == 0x80020000 =>
                 {
-                    plan.buffers.insert(
-                        tail,
-                        (
-                            Binding {
-                                slot: uav.lower,
-                                uav: true,
-                            },
-                            0,
-                        ),
-                    );
+                    plan.buffers.insert(tail, (Binding { slot: uav.lower, uav: true }, 0));
                 }
                 _ => return Err(format!("unsupported FSPX UAV use at {:#x}", i.offset)),
             }

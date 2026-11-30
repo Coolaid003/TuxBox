@@ -7,11 +7,7 @@ use std::fmt::Write;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Edge {
     Jump(usize),
-    Branch {
-        condition: &'static str,
-        taken: usize,
-        fall: usize,
-    },
+    Branch { condition: &'static str, taken: usize, fall: usize },
 }
 
 impl Edge {
@@ -48,18 +44,9 @@ fn fold(graph: &mut Graph, start: usize) {
         let mut changed = false;
         let order: Vec<_> = graph.keys().rev().copied().collect();
         for pc in order {
-            let single = |next: usize| {
-                next != start && counts.get(&next) == Some(&1) && graph.contains_key(&next)
-            };
-            let Edge::Branch {
-                condition,
-                taken,
-                fall,
-            } = graph[&pc].exit
-            else {
-                let Edge::Jump(next) = graph[&pc].exit else {
-                    unreachable!()
-                };
+            let single = |next: usize| next != start && counts.get(&next) == Some(&1) && graph.contains_key(&next);
+            let Edge::Branch { condition, taken, fall } = graph[&pc].exit else {
+                let Edge::Jump(next) = graph[&pc].exit else { unreachable!() };
                 if next == pc || !single(next) {
                     continue;
                 }
@@ -83,11 +70,7 @@ fn fold(graph: &mut Graph, start: usize) {
             if taken == fall {
                 graph.get_mut(&pc).expect("`pc` is a key of the graph").exit = Edge::Jump(taken);
             } else if taken == pc || fall == pc {
-                let repeat = if taken == pc {
-                    condition.into()
-                } else {
-                    format!("!({condition})")
-                };
+                let repeat = if taken == pc { condition.into() } else { format!("!({condition})") };
                 let node = graph.get_mut(&pc).expect("`pc` is a key of the graph");
                 node.body = format!("[loop] do {{\n{}}} while ({repeat});\n", node.body);
                 node.exit = Edge::Jump(if taken == pc { fall } else { taken });
@@ -105,10 +88,7 @@ fn fold(graph: &mut Graph, start: usize) {
                 let then_body = graph.remove(&taken).expect("`single` found it in the graph").body;
                 let else_body = graph.remove(&fall).expect("`single` found it in the graph").body;
                 let node = graph.get_mut(&pc).expect("`pc` is a key of the graph");
-                let _ = writeln!(
-                    node.body,
-                    "if ({condition}) {{\n{then_body}}} else {{\n{else_body}}}"
-                );
+                let _ = writeln!(node.body, "if ({condition}) {{\n{then_body}}} else {{\n{else_body}}}");
                 node.exit = Edge::Jump(join);
             } else if no == Some(pc) || yes == Some(pc) {
                 let (back, exit, quit) = if no == Some(pc) {
@@ -118,10 +98,7 @@ fn fold(graph: &mut Graph, start: usize) {
                 };
                 let again = graph.remove(&back).expect("`single` found it in the graph").body;
                 let node = graph.get_mut(&pc).expect("`pc` is a key of the graph");
-                node.body = format!(
-                    "[loop] while (true) {{\n{}if ({quit}) break;\n{again}}}\n",
-                    node.body
-                );
+                node.body = format!("[loop] while (true) {{\n{}if ({quit}) break;\n{again}}}\n", node.body);
                 node.exit = Edge::Jump(exit);
             } else {
                 continue;
@@ -144,21 +121,12 @@ pub(super) fn emit(mut blocks: Graph, start: usize, end: usize, out: &mut String
     let loops: BTreeSet<_> = blocks
         .iter()
         .flat_map(|(&pc, node)| {
-            node.exit
-                .successors()
-                .into_iter()
-                .filter(move |dest| *dest <= pc)
-                .map(move |dest| (dest, pc))
+            node.exit.successors().into_iter().filter(move |dest| *dest <= pc).map(move |dest| (dest, pc))
         })
         .collect();
-    let dispatch = loops
-        .iter()
-        .any(|&(a, b)| loops.iter().any(|&(c, d)| a < c && c <= b && b < d));
+    let dispatch = loops.iter().any(|&(a, b)| loops.iter().any(|&(c, d)| a < c && c <= b && b < d));
     if dispatch {
-        let _ = writeln!(
-            out,
-            "[loop] while (nextBlock != {end}u) {{ switch (nextBlock) {{"
-        );
+        let _ = writeln!(out, "[loop] while (nextBlock != {end}u) {{ switch (nextBlock) {{");
     }
     for (pc, node) in blocks {
         if dispatch {
@@ -174,11 +142,7 @@ pub(super) fn emit(mut blocks: Graph, start: usize, end: usize, out: &mut String
         out.push_str(&node.body);
         let _ = match node.exit {
             Edge::Jump(to) => writeln!(out, "nextBlock = {to}u;"),
-            Edge::Branch {
-                condition,
-                taken,
-                fall,
-            } => writeln!(out, "nextBlock = ({condition}) ? {taken}u : {fall}u;"),
+            Edge::Branch { condition, taken, fall } => writeln!(out, "nextBlock = ({condition}) ? {taken}u : {fall}u;"),
         };
         if dispatch {
             out.push_str("break;\n}\n");
@@ -186,10 +150,7 @@ pub(super) fn emit(mut blocks: Graph, start: usize, end: usize, out: &mut String
             out.push_str("}\n");
             for &(lo, hi) in &loops {
                 if hi == pc {
-                    let _ = writeln!(
-                        out,
-                        "}} while (nextBlock >= {lo}u && nextBlock <= {pc}u); }}"
-                    );
+                    let _ = writeln!(out, "}} while (nextBlock >= {lo}u && nextBlock <= {pc}u); }}");
                 }
             }
         }

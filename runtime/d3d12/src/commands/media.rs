@@ -1,7 +1,5 @@
 //! Compact Xbox DMA list used by the media renderer to split decoded NV12.
-use super::{
-    CopyLocation, List, ListData, TransitionBarrier, device, parent, recording, translate_batch,
-};
+use super::{CopyLocation, List, ListData, TransitionBarrier, device, parent, recording, translate_batch};
 use crate::device::media::{Plane, alias, native, observe};
 use crate::proxy::{Slots, child_slots};
 use std::{ptr, slice, sync::Arc};
@@ -15,10 +13,7 @@ pub(super) struct Recording {
 }
 impl Recording {
     pub(super) fn new(allocator: &device::Allocator) -> Self {
-        Self {
-            allocator: allocator.state.clone(),
-            pending: None,
-        }
+        Self { allocator: allocator.state.clone(), pending: None }
     }
     fn retain(&self, resources: &[&ID3D12Resource]) -> Result<()> {
         // D3D12 permits list Reset while the GPU is using the old recording.
@@ -58,12 +53,8 @@ pub(super) static SLOTS: Slots<34> = {
 };
 
 fn copy_state(state: D3D12_RESOURCE_STATES) -> std::result::Result<D3D12_RESOURCE_STATES, HRESULT> {
-    if matches!(
-        state,
-        D3D12_RESOURCE_STATE_COMMON
-            | D3D12_RESOURCE_STATE_COPY_SOURCE
-            | D3D12_RESOURCE_STATE_COPY_DEST
-    ) {
+    if matches!(state, D3D12_RESOURCE_STATE_COMMON | D3D12_RESOURCE_STATE_COPY_SOURCE | D3D12_RESOURCE_STATE_COPY_DEST)
+    {
         Ok(state)
     } else if state.0
         & !(D3D12_RESOURCE_STATE_COPY_SOURCE
@@ -105,9 +96,7 @@ unsafe extern "system" fn barriers(list: &List, count: u32, input: *const D3D12_
         guest,
         (),
         |b, ()| {
-            if b.Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION
-                || b.Flags != D3D12_RESOURCE_BARRIER_FLAG_NONE
-            {
+            if b.Type != D3D12_RESOURCE_BARRIER_TYPE_TRANSITION || b.Flags != D3D12_RESOURCE_BARRIER_FLAG_NONE {
                 return Err(E_NOTIMPL);
             }
             // SAFETY: The active union variant was checked above.
@@ -126,13 +115,7 @@ unsafe extern "system" fn barriers(list: &List, count: u32, input: *const D3D12_
             for t in host.iter().filter(|t| t.before != t.after) {
                 // SAFETY: TransitionBarrier has the desktop layout and the
                 // recording allocator owns the resource throughout execution.
-                unsafe {
-                    (cmd.vtable().ResourceBarrier)(
-                        cmd.as_raw(),
-                        1,
-                        ptr::from_ref(t).cast(),
-                    )
-                };
+                unsafe { (cmd.vtable().ResourceBarrier)(cmd.as_raw(), 1, ptr::from_ref(t).cast()) };
             }
             Ok(())
         },
@@ -186,9 +169,7 @@ unsafe fn record_copy(
     src: &CopyLocation,
     region: Option<&D3D12_BOX>,
 ) -> Result<()> {
-    if dst.kind != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX
-        || src.kind != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX
-    {
+    if dst.kind != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX || src.kind != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX {
         return Err(E_NOTIMPL.into());
     }
     // SAFETY: both locations are subresource-index copies (checked above), so the unions hold that variant.
@@ -232,14 +213,8 @@ unsafe fn record_copy(
             (source, sd.Width, sd.Height)
         };
     let width = u32::try_from(width).map_err(|_| E_INVALIDARG)?;
-    let rect = region.copied().unwrap_or(D3D12_BOX {
-        left: 0,
-        top: 0,
-        front: 0,
-        right: width,
-        bottom: height,
-        back: 1,
-    });
+    let rect =
+        region.copied().unwrap_or(D3D12_BOX { left: 0, top: 0, front: 0, right: width, bottom: height, back: 1 });
     if rect.left >= rect.right
         || rect.right > width
         || rect.top >= rect.bottom
@@ -248,9 +223,7 @@ unsafe fn record_copy(
         || rect.back != 1
         || at[2] != 0
         || u64::from(at[0]) + u64::from(rect.right - rect.left) > dd.Width
-        || at[1]
-            .checked_add(rect.bottom - rect.top)
-            .is_none_or(|end| end > dd.Height)
+        || at[1].checked_add(rect.bottom - rect.top).is_none_or(|end| end > dd.Height)
         || dd.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
         || dd.SampleDesc.Count != 1
     {
@@ -258,10 +231,7 @@ unsafe fn record_copy(
     }
     media.retain(&[&source, &destination])?;
     from.resource = source.as_raw();
-    let to = CopyLocation {
-        resource: destination.as_raw(),
-        ..*dst
-    };
+    let to = CopyLocation { resource: destination.as_raw(), ..*dst };
     // SAFETY: both locations name live native resources, and `cmd` is the list's open native list.
     unsafe {
         (cmd.vtable().CopyTextureRegion)(

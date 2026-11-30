@@ -2,15 +2,14 @@
 //! permutations within a row, then exchanging rows. Some passes run one
 //! wave64 per group. Others run several independent 32-lane waves.
 use super::{
-    packed_root::{convolution_layout, RootAbi},
-    r, Emitter, Insn, Opnd, ShaderExtract,
+    Emitter, Insn, Opnd, ShaderExtract,
+    packed_root::{RootAbi, convolution_layout},
+    r,
 };
 
 pub(super) fn width(ex: &ShaderExtract, insns: &[Insn]) -> Option<u32> {
     if ex.fspx_config.is_none()
-        || !insns
-            .iter()
-            .any(|i| i.mnemonic == "v_or_b32" && i.src.first() == Some(&Opnd::Raw(250)))
+        || !insns.iter().any(|i| i.mnemonic == "v_or_b32" && i.src.first() == Some(&Opnd::Raw(250)))
     {
         return None;
     }
@@ -36,16 +35,16 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, i: &Insn, width: u32) -> Re
             let dst = &i.dst[0];
             em.ws(dst, &format!("({} & exec_lo & 1u)", r(&i.src[0])?))?;
             em.ws(&super::hi(dst), "0u")?;
-            em.line(&format!(
-                "scc = any(tb_page_ballot(tb_wave_tid, {} != 0u));",
-                r(dst)?
-            ));
+            em.line(&format!("scc = any(tb_page_ballot(tb_wave_tid, {} != 0u));", r(dst)?));
         }
         "s_andn2_wrexec_b64" if width == 64 => {
             let dst = &i.dst[0];
             em.ws(dst, &format!("({} & ~exec_lo & 1u)", r(&i.src[0])?))?;
             em.ws(&super::hi(dst), "0u")?;
-            em.line(&format!("exec_lo = {}; exec_hi = 0u; scc = any(tb_page_ballot(tb_wave_tid, exec_lo != 0u));", r(dst)?));
+            em.line(&format!(
+                "exec_lo = {}; exec_hi = 0u; scc = any(tb_page_ballot(tb_wave_tid, exec_lo != 0u));",
+                r(dst)?
+            ));
         }
         "v_or_b32" if i.src.first() == Some(&Opnd::Raw(250)) => {
             let word = *i.raw.get(1).ok_or("missing DPP16 control")?;
@@ -60,9 +59,7 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, i: &Insn, width: u32) -> Re
             };
             let src = r(&Opnd::Vgpr((word & 0xff) as u8))?;
             let other = r(&i.src[1])?;
-            em.line(&format!(
-                "uint partner{idx} = tb_page_read(tb_wave_tid, {src}, tb_wave_tid ^ {xor}u);"
-            ));
+            em.line(&format!("uint partner{idx} = tb_page_read(tb_wave_tid, {src}, tb_wave_tid ^ {xor}u);"));
             em.wv(&i.dst[0], &format!("partner{idx} | {other}"))?;
         }
         "v_writelane_b32" => {
@@ -70,10 +67,7 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, i: &Insn, width: u32) -> Re
             let src = r(&i.src[0])?;
             let lane = r(&i.src[1])?;
             let dst = r(&i.dst[0])?;
-            em.line(&format!(
-                "if ((tb_wave_tid & {mask}u) == ({lane} & {mask}u)) {dst} = {src};",
-                mask = width - 1
-            ));
+            em.line(&format!("if ((tb_wave_tid & {mask}u) == ({lane} & {mask}u)) {dst} = {src};", mask = width - 1));
         }
         "s_mov_b32" if width == 32 && i.dst == [Opnd::ExecLo] => {
             // A literal is a physical bit mask. Saved EXEC and VCC registers
@@ -84,15 +78,21 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, i: &Insn, width: u32) -> Re
                     format!("({value} >> (tb_wave_tid & 31u)) & 1u")
                 }
                 Opnd::Sgpr(_) | Opnd::VccLo => format!("{value} & 1u"),
-                Opnd::Vgpr(_) | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => return Err("unexpected source of FidelityFX EXEC mask".into()),
+                Opnd::Vgpr(_)
+                | Opnd::VccHi
+                | Opnd::ExecLo
+                | Opnd::ExecHi
+                | Opnd::M0
+                | Opnd::Scc
+                | Opnd::Null
+                | Opnd::ConstF32(_)
+                | Opnd::Raw(_)
+                | Opnd::Temp(_) => return Err("unexpected source of FidelityFX EXEC mask".into()),
             };
             em.ws(&Opnd::ExecLo, &value)?;
         }
         "v_mbcnt_lo_u32_b32" if width == 32 && i.src[0] == Opnd::ConstInt(-1) => {
-            em.wv(
-                &i.dst[0],
-                &format!("(tb_wave_tid & 31u) + {}", r(&i.src[1])?),
-            )?;
+            em.wv(&i.dst[0], &format!("(tb_wave_tid & 31u) + {}", r(&i.src[1])?))?;
         }
         _ => return Ok(false),
     }

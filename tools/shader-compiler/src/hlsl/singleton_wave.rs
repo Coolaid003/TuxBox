@@ -1,14 +1,12 @@
 //! A 1×1×1 workgroup starts with only lane zero active. Lower its election
 //! and prefix counts when all paths preserve that property.
-use super::{compute_group, writes_scalar, Emitter, Enc, Insn, Opnd, ShaderExtract, Stage};
+use super::{Emitter, Enc, Insn, Opnd, ShaderExtract, Stage, compute_group, writes_scalar};
 use std::collections::{BTreeSet, VecDeque};
 
 pub(super) fn prepare(ex: &ShaderExtract, code: &mut [Insn]) {
     if ex.stage != Stage::Compute
         || compute_group(ex) != [1, 1, 1]
-        || !code
-            .iter()
-            .any(|i| i.mnemonic == "s_ff1_i32_b64" && i.src == [Opnd::ExecLo])
+        || !code.iter().any(|i| i.mnemonic == "s_ff1_i32_b64" && i.src == [Opnd::ExecLo])
     {
         return;
     }
@@ -34,9 +32,8 @@ pub(super) fn prepare(ex: &ShaderExtract, code: &mut [Insn]) {
 /// For an unsigned sum, CNDMASK supplies zero in each one. Keep lane zero's
 /// accumulator, the scalar broadcast, and the intermediate cross-row register.
 fn reduce_singleton_sum(code: &mut [Insn]) -> bool {
-    let Some(first) = code
-        .iter()
-        .position(|op| op.mnemonic == "v_add_nc_u32" && op.src.first() == Some(&Opnd::Raw(233)))
+    let Some(first) =
+        code.iter().position(|op| op.mnemonic == "v_add_nc_u32" && op.src.first() == Some(&Opnd::Raw(233)))
     else {
         return false;
     };
@@ -46,10 +43,7 @@ fn reduce_singleton_sum(code: &mut [Insn]) -> bool {
     if code[..start].iter().any(|op| {
         op.mnemonic.contains("exec")
             || op.mnemonic.starts_with("v_cmpx")
-            || op
-                .dst
-                .iter()
-                .any(|r| matches!(r, Opnd::ExecLo | Opnd::ExecHi))
+            || op.dst.iter().any(|r| matches!(r, Opnd::ExecLo | Opnd::ExecHi))
     }) {
         return false;
     }
@@ -165,11 +159,11 @@ fn only_lane_zero(code: &[Insn]) -> bool {
                 saved &= !(1u128 << r);
             }
         }
-        if (i.mnemonic == "s_and_saveexec_b64"
-            || (i.mnemonic == "s_mov_b64" && i.src == [Opnd::ExecLo]))
-            && let [Opnd::Sgpr(r)] = i.dst[..] {
-                saved |= 1u128 << r;
-            }
+        if (i.mnemonic == "s_and_saveexec_b64" || (i.mnemonic == "s_mov_b64" && i.src == [Opnd::ExecLo]))
+            && let [Opnd::Sgpr(r)] = i.dst[..]
+        {
+            saved |= 1u128 << r;
+        }
         let mut merge = |next: usize| {
             let Some(slot) = inputs.get_mut(next) else {
                 return;

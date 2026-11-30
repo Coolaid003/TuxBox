@@ -1,35 +1,23 @@
 use super::{
-    Action, CpuCacheFeatures, DecodedClwb, PatchState, cpu_features, decide, decode_clwb,
-    handle_with_features, patch_clwb_to_clflushopt,
+    Action, CpuCacheFeatures, DecodedClwb, PatchState, cpu_features, decide, decode_clwb, handle_with_features,
+    patch_clwb_to_clflushopt,
 };
 use std::sync::{Arc, Barrier, Mutex};
 use windows::Win32::System::Diagnostics::Debug::CONTEXT;
 use windows::Win32::System::Memory::{
-    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ,
-    PAGE_EXECUTE_READWRITE, PAGE_GUARD, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READWRITE,
-    VirtualAlloc, VirtualFree, VirtualProtect, VirtualQuery,
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+    PAGE_GUARD, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
+    VirtualQuery,
 };
 
 #[test]
 fn decodes_issue_71_and_addressing_forms() {
     // Exact encodings reported on pre-Ice Lake Intel CPUs (Issue #71),
     // followed by trailing instruction bytes that must not be consumed.
-    assert_eq!(
-        decode_clwb(&[0x66, 0x0F, 0xAE, 0x31, 0x49, 0x83]),
-        Some(DecodedClwb { len: 4, modrm_offset: 3 })
-    );
-    assert_eq!(
-        decode_clwb(&[0x66, 0x41, 0x0F, 0xAE, 0x31, 0x49]),
-        Some(DecodedClwb { len: 5, modrm_offset: 4 })
-    );
-    assert_eq!(
-        decode_clwb(&[0x66, 0x41, 0x0F, 0xAE, 0x30, 0xC3]),
-        Some(DecodedClwb { len: 5, modrm_offset: 4 })
-    );
-    assert_eq!(
-        decode_clwb(&[0x66, 0x0F, 0xAE, 0x30]),
-        Some(DecodedClwb { len: 4, modrm_offset: 3 })
-    );
+    assert_eq!(decode_clwb(&[0x66, 0x0F, 0xAE, 0x31, 0x49, 0x83]), Some(DecodedClwb { len: 4, modrm_offset: 3 }));
+    assert_eq!(decode_clwb(&[0x66, 0x41, 0x0F, 0xAE, 0x31, 0x49]), Some(DecodedClwb { len: 5, modrm_offset: 4 }));
+    assert_eq!(decode_clwb(&[0x66, 0x41, 0x0F, 0xAE, 0x30, 0xC3]), Some(DecodedClwb { len: 5, modrm_offset: 4 }));
+    assert_eq!(decode_clwb(&[0x66, 0x0F, 0xAE, 0x30]), Some(DecodedClwb { len: 4, modrm_offset: 3 }));
 
     // RIP-relative: clwb [rip + disp32]
     assert_eq!(
@@ -37,25 +25,16 @@ fn decodes_issue_71_and_addressing_forms() {
         Some(DecodedClwb { len: 8, modrm_offset: 3 })
     );
     // SIB without displacement: clwb [rsp]
-    assert_eq!(
-        decode_clwb(&[0x66, 0x0F, 0xAE, 0x34, 0x24]),
-        Some(DecodedClwb { len: 5, modrm_offset: 3 })
-    );
+    assert_eq!(decode_clwb(&[0x66, 0x0F, 0xAE, 0x34, 0x24]), Some(DecodedClwb { len: 5, modrm_offset: 3 }));
     // SIB with mod=0, base=5 (disp32): clwb [disp32]
     assert_eq!(
         decode_clwb(&[0x66, 0x0F, 0xAE, 0x34, 0x25, 0x00, 0x10, 0x00, 0x00]),
         Some(DecodedClwb { len: 9, modrm_offset: 3 })
     );
     // mod=1 disp8: clwb [rcx + 0x40]
-    assert_eq!(
-        decode_clwb(&[0x66, 0x0F, 0xAE, 0x71, 0x40]),
-        Some(DecodedClwb { len: 5, modrm_offset: 3 })
-    );
+    assert_eq!(decode_clwb(&[0x66, 0x0F, 0xAE, 0x71, 0x40]), Some(DecodedClwb { len: 5, modrm_offset: 3 }));
     // mod=1 SIB + disp8 with REX: clwb [r12 + 0x40]
-    assert_eq!(
-        decode_clwb(&[0x66, 0x41, 0x0F, 0xAE, 0x74, 0x24, 0x40]),
-        Some(DecodedClwb { len: 7, modrm_offset: 4 })
-    );
+    assert_eq!(decode_clwb(&[0x66, 0x41, 0x0F, 0xAE, 0x74, 0x24, 0x40]), Some(DecodedClwb { len: 7, modrm_offset: 4 }));
     // mod=2 disp32: clwb [rcx + 0x80]
     assert_eq!(
         decode_clwb(&[0x66, 0x0F, 0xAE, 0xB1, 0x80, 0x00, 0x00, 0x00]),
@@ -90,11 +69,7 @@ fn exhaustive_modrm_prefix_and_sib_decoder_adversarial() {
                     (2, _) => 4,
                     _ => unreachable!(),
                 };
-            assert_eq!(
-                decoded,
-                Some(DecodedClwb { len: expected_len, modrm_offset: 3 }),
-                "modrm={modrm:#04x}"
-            );
+            assert_eq!(decoded, Some(DecodedClwb { len: expected_len, modrm_offset: 3 }), "modrm={modrm:#04x}");
             // Flipping bit 3 must turn /6 into /7 and be rejected.
             let mut rewritten = bytes;
             rewritten[3] |= 0x08;
@@ -113,11 +88,7 @@ fn exhaustive_modrm_prefix_and_sib_decoder_adversarial() {
         let bytes = [lead, 0x66, 0x0F, 0xAE, 0x31];
         let decoded = decode_clwb(&bytes);
         if valid_prefixes.contains(&lead) {
-            assert_eq!(
-                decoded,
-                Some(DecodedClwb { len: 5, modrm_offset: 4 }),
-                "lead={lead:#04x}"
-            );
+            assert_eq!(decoded, Some(DecodedClwb { len: 5, modrm_offset: 4 }), "lead={lead:#04x}");
         } else {
             assert_eq!(decoded, None, "unexpectedly accepted lead={lead:#04x}");
         }
@@ -129,16 +100,19 @@ fn exhaustive_modrm_prefix_and_sib_decoder_adversarial() {
         for sib in 0u8..=255 {
             let bytes = [0x66, 0x0F, 0xAE, modrm, sib, 0, 0, 0, 0];
             let expected_disp = match mod_bits {
-                0 => if (sib & 7) == 5 { 4 } else { 0 },
+                0 => {
+                    if (sib & 7) == 5 {
+                        4
+                    } else {
+                        0
+                    }
+                }
                 1 => 1,
                 2 => 4,
                 _ => unreachable!(),
             };
             let expected_len = 5 + expected_disp;
-            assert_eq!(
-                decode_clwb(&bytes),
-                Some(DecodedClwb { len: expected_len, modrm_offset: 3 })
-            );
+            assert_eq!(decode_clwb(&bytes), Some(DecodedClwb { len: expected_len, modrm_offset: 3 }));
             // Truncating by 1 byte must be rejected.
             assert_eq!(decode_clwb(&bytes[..expected_len - 1]), None);
         }
@@ -255,8 +229,7 @@ fn straddling_page_boundary_guard_and_noaccess_adversarial() {
         core::ptr::copy_nonoverlapping(code.as_ptr(), straddle as *mut u8, code.len());
         let mut old = PAGE_PROTECTION_FLAGS(0);
         VirtualProtect(base, 4096, PAGE_EXECUTE_READ, &mut old).unwrap();
-        VirtualProtect((start + 4096) as *const _, 4096, PAGE_EXECUTE_READWRITE, &mut old)
-            .unwrap();
+        VirtualProtect((start + 4096) as *const _, 4096, PAGE_EXECUTE_READWRITE, &mut old).unwrap();
     }
 
     let state = Mutex::new(PatchState { patched: Vec::new(), skipped: Vec::new() });
@@ -292,13 +265,7 @@ fn straddling_page_boundary_guard_and_noaccess_adversarial() {
     // Guard page on page 1 must also be rejected without triggering the guard.
     unsafe {
         let mut old = PAGE_PROTECTION_FLAGS(0);
-        VirtualProtect(
-            (start + 4096) as *const _,
-            4096,
-            PAGE_EXECUTE_READ | PAGE_GUARD,
-            &mut old,
-        )
-        .unwrap();
+        VirtualProtect((start + 4096) as *const _, 4096, PAGE_EXECUTE_READ | PAGE_GUARD, &mut old).unwrap();
     }
     assert_eq!(handle_with_features(&mut ctx2, start, end, skylake, &state), (false, None));
 

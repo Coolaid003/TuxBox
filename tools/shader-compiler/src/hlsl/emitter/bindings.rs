@@ -27,10 +27,12 @@ impl<'a> Emitter<'a> {
         // 7 registers after the swapped PC register pair instead (observed: `s_swappc_b64
         // s12, s12` -> SRV table s19, CBV s20 in a55400ccab602283; `s_swappc_b64 s4, s4` ->
         // SRV s11, CBV s12 in 4d318a496eebf6d3).
-        let chained = self.insns.iter().take(16).find(|i| i.enc == Enc::Sop1 && i.mnemonic == "s_swappc_b64").and_then(|i| match i.dst.first() {
-            Some(Opnd::Sgpr(n)) => Some(*n as usize + 7),
-            _ => None,
-        });
+        let chained = self.insns.iter().take(16).find(|i| i.enc == Enc::Sop1 && i.mnemonic == "s_swappc_b64").and_then(
+            |i| match i.dst.first() {
+                Some(Opnd::Sgpr(n)) => Some(*n as usize + 7),
+                _ => None,
+            },
+        );
         // A vertex shader's own records outrank the chained-entry rule: with a
         // fetch call the tables stay in the registers FSSM names (s8, s9, ...).
         if let Some(parameter) = sampler_heap::vertex_table_parameter(self.ex, sgpr) {
@@ -46,7 +48,9 @@ impl<'a> Emitter<'a> {
             Stage::Geometry => 22,
             // In the NGG ABI s25/s26 are mesh-visible parameter tables 9/10.
             Stage::Mesh => 16,
-            Stage::Pixel | Stage::Vertex | Stage::Hull | Stage::Domain | Stage::Amplification | Stage::Unknown(_) => chained.unwrap_or(8),
+            Stage::Pixel | Stage::Vertex | Stage::Hull | Stage::Domain | Stage::Amplification | Stage::Unknown(_) => {
+                chained.unwrap_or(8)
+            }
         };
         let idx = (sgpr as usize).checked_sub(base)?;
         match &self.ex.root_sig.as_ref()?.params.get(idx)?.kind {
@@ -58,7 +62,12 @@ impl<'a> Emitter<'a> {
     /// Resolve the guest descriptor's physical table element to its shader register.
     /// Resources occupy 32-byte table elements; samplers occupy 16-byte elements.
     /// PS09 0x41 records give the exact offsets of mixed UAV and CBV ranges.
-    pub(in crate::hlsl) fn table_binding(&mut self, sgpr: u8, offset: u32, stride: u32) -> Result<(Option<u32>, u32), String> {
+    pub(in crate::hlsl) fn table_binding(
+        &mut self,
+        sgpr: u8,
+        offset: u32,
+        stride: u32,
+    ) -> Result<(Option<u32>, u32), String> {
         let (kind, slot, space) = self.table_binding_space(sgpr, offset, stride)?;
         if self.pixel_heap && kind.is_none() {
             return Err(format!("unmapped descriptor at s{sgpr} + {offset:#x} in a heap-indexing pixel shader"));
@@ -66,7 +75,8 @@ impl<'a> Emitter<'a> {
         if let Some(kind) = kind {
             // Resources are named after their register. One number used again in another
             // space gets a name of its own.
-            let free = (0..16).map(|n| slot + n * SPACE_ALIAS)
+            let free = (0..16)
+                .map(|n| slot + n * SPACE_ALIAS)
                 .find(|name| self.binding_spaces.get(&(kind, *name)).is_none_or(|&used| used == space));
             let Some(name) = free.filter(|_| slot < SPACE_ALIAS) else {
                 return Err(format!("descriptor class {kind} register {slot} is used in multiple spaces"));
@@ -80,7 +90,10 @@ impl<'a> Emitter<'a> {
     /// The register a resource name stands for (see `table_binding`).
     pub(in crate::hlsl) fn register_of(&self, kind: u32, name: u32) -> u32 {
         let register = name % SPACE_ALIAS;
-        if name >= SPACE_ALIAS && self.binding_spaces.contains_key(&(kind, name)) && self.binding_spaces.contains_key(&(kind, register)) {
+        if name >= SPACE_ALIAS
+            && self.binding_spaces.contains_key(&(kind, name))
+            && self.binding_spaces.contains_key(&(kind, register))
+        {
             register
         } else {
             name
@@ -95,8 +108,16 @@ impl<'a> Emitter<'a> {
         if samplers.next().is_some() || sampler.lower != sampler.upper {
             return None;
         }
-        self.ex.root_sig.as_ref()?.static_samplers.iter()
-            .any(|entry| entry[10] == sampler.lower && entry[11] == sampler.space && (entry[12] == 0 || (self.ex.stage == Stage::Pixel && entry[12] == 5)))
+        self.ex
+            .root_sig
+            .as_ref()?
+            .static_samplers
+            .iter()
+            .any(|entry| {
+                entry[10] == sampler.lower
+                    && entry[11] == sampler.space
+                    && (entry[12] == 0 || (self.ex.stage == Stage::Pixel && entry[12] == 5))
+            })
             .then_some((sampler.lower, sampler.space))
     }
 
@@ -115,9 +136,17 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    pub(in crate::hlsl) fn table_binding_space(&self, sgpr: u8, offset: u32, stride: u32) -> Result<(Option<u32>, u32, u32), String> {
+    pub(in crate::hlsl) fn table_binding_space(
+        &self,
+        sgpr: u8,
+        offset: u32,
+        stride: u32,
+    ) -> Result<(Option<u32>, u32, u32), String> {
         if let Some(mesh) = &self.mesh_bindings {
-            let binding = mesh.tables.get(&(sgpr, offset)).filter(|_| stride == 32)
+            let binding = mesh
+                .tables
+                .get(&(sgpr, offset))
+                .filter(|_| stride == 32)
                 .ok_or_else(|| format!("unverified mesh descriptor at s{sgpr} + {offset:#x}"))?;
             return Ok((Some(binding.kind), binding.register, binding.space));
         }
@@ -130,25 +159,40 @@ impl<'a> Emitter<'a> {
         };
         // Existing FSSM single-range layouts may address beyond the declared range.
         if let [range] = ranges
-            && range.base_register == 0 && range.space == 0 && matches!(range.offset_in_table, 0 | u32::MAX) {
-                // The runtime can append a reflected descriptor beyond a finite 1.1
-                // table. Use that binding before extrapolating the single range.
-                if index >= range.num && stride == 32 && self.ex.root_sig.as_ref().is_some_and(|r| r.version == 2)
-                    && let Some((kind, register, space)) = self.uncovered_fssm_descriptor(sgpr, offset) {
-                        return Ok((Some(kind), register, space));
-                    }
-                return Ok((Some(range.range_type), index, 0));
+            && range.base_register == 0
+            && range.space == 0
+            && matches!(range.offset_in_table, 0 | u32::MAX)
+        {
+            // The runtime can append a reflected descriptor beyond a finite 1.1
+            // table. Use that binding before extrapolating the single range.
+            if index >= range.num
+                && stride == 32
+                && self.ex.root_sig.as_ref().is_some_and(|r| r.version == 2)
+                && let Some((kind, register, space)) = self.uncovered_fssm_descriptor(sgpr, offset)
+            {
+                return Ok((Some(kind), register, space));
             }
+            return Ok((Some(range.range_type), index, 0));
+        }
         let mut next = 0u64;
         for range in ranges {
             let base = if range.offset_in_table == u32::MAX { next } else { u64::from(range.offset_in_table) };
             next = base + u64::from(range.num);
             if (base..next).contains(&u64::from(index)) {
-                if !offset.is_multiple_of(stride) { return Err("unaligned descriptor table offset".into()); }
-                let register = u32::try_from(u64::from(index) - base).ok().and_then(|n| range.base_register.checked_add(n)).ok_or("descriptor register overflow")?;
-                if sgpr == 8 && sampler_heap::index(self.ex, 9).is_some() &&
-                    !sampler_heap::matches_table(self.ex, offset, range.range_type, register, range.space) {
-                    return Err(format!("root table slot at {offset:#x} conflicts with the pixel stage physical binding"));
+                if !offset.is_multiple_of(stride) {
+                    return Err("unaligned descriptor table offset".into());
+                }
+                let register = u32::try_from(u64::from(index) - base)
+                    .ok()
+                    .and_then(|n| range.base_register.checked_add(n))
+                    .ok_or("descriptor register overflow")?;
+                if sgpr == 8
+                    && sampler_heap::index(self.ex, 9).is_some()
+                    && !sampler_heap::matches_table(self.ex, offset, range.range_type, register, range.space)
+                {
+                    return Err(format!(
+                        "root table slot at {offset:#x} conflicts with the pixel stage physical binding"
+                    ));
                 }
                 return Ok((Some(range.range_type), register, range.space));
             }
@@ -164,9 +208,10 @@ impl<'a> Emitter<'a> {
             // 0x540 past a 7-range table). Name the register the FSSM row and PSV agree on;
             // the runtime builds the host table from the same rows.
             if self.ex.stage != Stage::Compute
-                && let Some(found) = self.fssm_descriptor(sgpr, offset, stride) {
-                    return Ok(found);
-                }
+                && let Some(found) = self.fssm_descriptor(sgpr, offset, stride)
+            {
+                return Ok(found);
+            }
         }
         Err(format!("unmapped descriptor at s{sgpr} + {offset:#x}"))
     }
@@ -176,19 +221,31 @@ impl<'a> Emitter<'a> {
     /// (location bits 8..16), dword offset and register; PSV gives its space. Accept a
     /// load only when exactly one row sits at this SGPR and offset and exactly one PSV
     /// binding of the matching class names its register.
-    pub(in crate::hlsl) fn rootless_fssm_descriptor(&self, sgpr: u8, offset: u32, stride: u32) -> Option<(Option<u32>, u32, u32)> {
+    pub(in crate::hlsl) fn rootless_fssm_descriptor(
+        &self,
+        sgpr: u8,
+        offset: u32,
+        stride: u32,
+    ) -> Option<(Option<u32>, u32, u32)> {
         if self.ex.root_sig.is_some() {
             return None;
         }
         self.fssm_descriptor(sgpr, offset, stride)
     }
 
-    pub(in crate::hlsl) fn fssm_descriptor(&self, sgpr: u8, offset: u32, stride: u32) -> Option<(Option<u32>, u32, u32)> {
+    pub(in crate::hlsl) fn fssm_descriptor(
+        &self,
+        sgpr: u8,
+        offset: u32,
+        stride: u32,
+    ) -> Option<(Option<u32>, u32, u32)> {
         if stride != 32 || !offset.is_multiple_of(32) {
             return None;
         }
         let mut rows = tuxbox_dxbc::compute_table::records(&self.ex.fssm)?.filter(|&[class, pos, _, _, loc]| {
-            matches!(class, 0x300 | 0x302 | 0x303) && (loc >> 8) & 0xff == u32::from(sgpr) && pos.checked_mul(4) == Some(offset)
+            matches!(class, 0x300 | 0x302 | 0x303)
+                && (loc >> 8) & 0xff == u32::from(sgpr)
+                && pos.checked_mul(4) == Some(offset)
         });
         let [class, _, register, _, _] = rows.next()?;
         if rows.next().is_some() {
@@ -199,7 +256,10 @@ impl<'a> Emitter<'a> {
             0x303 => (1, &[6, 7, 8]),
             _ => (2, &[2]),
         };
-        let mut spaces = self.ex.resources.iter()
+        let mut spaces = self
+            .ex
+            .resources
+            .iter()
             .filter(|p| types.contains(&p.res_type) && p.lower <= register && register <= p.upper)
             .map(|p| p.space);
         let space = spaces.next()?;

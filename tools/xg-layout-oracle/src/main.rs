@@ -16,7 +16,17 @@
 //! implementations and the resulting `XG_RESOURCE_LAYOUT` bytes are compared.
 //! A mismatch exits 1 and names the first differing byte.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::undocumented_unsafe_blocks,
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::cast_lossless
+    )
+)]
 
 use std::env;
 use std::ffi::c_void;
@@ -165,10 +175,8 @@ fn cases() -> Vec<(String, Desc, Ours)> {
         ("bc1 512x512 10mips 6 slices", desc(71, 512, 512, 10, 6), Ours::Compute),
         ("rgba8 1024x1024 11mips 8 slices", desc(28, 1024, 1024, 11, 8), Ours::Compute),
     ];
-    let mut out: Vec<(String, Desc, Ours)> = base
-        .into_iter()
-        .map(|(name, desc, ours)| (name.to_string(), desc, ours))
-        .collect();
+    let mut out: Vec<(String, Desc, Ours)> =
+        base.into_iter().map(|(name, desc, ours)| (name.to_string(), desc, ours)).collect();
     // A linear copy of the same resources, as a render target or readback uses.
     let mut linear = Vec::new();
     for (name, case, ours) in &out {
@@ -210,16 +218,8 @@ fn cases() -> Vec<(String, Desc, Ours)> {
     // Volumes: linear and 4 KiB swizzled.
     let mut volumes = Vec::new();
     for (format, name) in [(28u32, "rgba8"), (61, "r8"), (71, "bc1")] {
-        for (w, h, d, mips) in [
-            (256u64, 256u32, 64u16, 1u16),
-            (256, 256, 64, 9),
-            (64, 64, 8, 7),
-            (512, 512, 32, 1),
-        ] {
-            for (layout, ours, label) in [
-                (TILE_4K_S, Ours::Volume4k, "4k"),
-                (LINEAR, Ours::VolumeLinear, "linear"),
-            ] {
+        for (w, h, d, mips) in [(256u64, 256u32, 64u16, 1u16), (256, 256, 64, 9), (64, 64, 8, 7), (512, 512, 32, 1)] {
+            for (layout, ours, label) in [(TILE_4K_S, Ours::Volume4k, "4k"), (LINEAR, Ours::VolumeLinear, "linear")] {
                 let mut case = desc(format, w, h, mips, d);
                 case.layout = layout;
                 case.alignment = if layout == LINEAR { 256 } else { 0 };
@@ -305,11 +305,7 @@ fn run_depth(name: &str, desc: &Desc, compute2d: Compute2D, totals: &mut Totals)
         }
     };
     if status < 0 {
-        println!(
-            "{name:<34} console rejected 0x{:08X}, ours produced {} bytes",
-            status.cast_unsigned(),
-            depth.size()
-        );
+        println!("{name:<34} console rejected 0x{:08X}, ours produced {} bytes", status.cast_unsigned(), depth.size());
         totals.rejected += 1;
         return;
     }
@@ -326,18 +322,15 @@ fn run_depth(name: &str, desc: &Desc, compute2d: Compute2D, totals: &mut Totals)
     let data = depth.data_plane(false);
     let start = PLANE_OFFSET + index * PLANE_BYTES;
     let their_data = &theirs[start..start + PLANE_BYTES];
-    if let Some(offset) = bytes_of(&data)
-        .iter()
-        .zip(their_data.iter())
-        .position(|(a, b)| a != b)
-    {
+    if let Some(offset) = bytes_of(&data).iter().zip(their_data.iter()).position(|(a, b)| a != b) {
         diffs.push(format!(
             "data plane byte 0x{offset:03X} ours {:02x?} console {:02x?}",
             &bytes_of(&data)[offset..(offset + 8).min(PLANE_BYTES)],
             &their_data[offset..(offset + 8).min(PLANE_BYTES)]
         ));
     }
-    let their_htile = u64::from_le_bytes(theirs[PLANE_OFFSET + 8..PLANE_OFFSET + 16].try_into().expect("a 8-byte range"));
+    let their_htile =
+        u64::from_le_bytes(theirs[PLANE_OFFSET + 8..PLANE_OFFSET + 16].try_into().expect("a 8-byte range"));
     if their_htile != 0 && their_htile != depth.htile_bytes() {
         diffs.push(format!("htile ours {} console {their_htile}", depth.htile_bytes()));
     }
@@ -417,11 +410,7 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
         }
     };
     if status < 0 {
-        println!(
-            "{name:<34} console rejected 0x{:08X}, ours produced {} bytes",
-            status.cast_unsigned(),
-            plane.size
-        );
+        println!("{name:<34} console rejected 0x{:08X}, ours produced {} bytes", status.cast_unsigned(), plane.size);
         totals.rejected += 1;
         return;
     }
@@ -436,10 +425,7 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
         diffs.push(format!("size ours {} console {total_size}", plane.size));
     }
     if total_align != plane.alignment {
-        diffs.push(format!(
-            "alignment ours {} console {total_align}",
-            plane.alignment
-        ));
+        diffs.push(format!("alignment ours {} console {total_align}", plane.alignment));
     }
     if levels != plane.mip_count() {
         diffs.push(format!("mips ours {} console {levels}", plane.mip_count()));
@@ -449,11 +435,7 @@ fn run(name: &str, desc: &Desc, ours: Ours, compute2d: Compute2D, compute3d: Com
     }
     let mine = bytes_of(&plane);
     let their_plane = &theirs[PLANE_OFFSET..PLANE_OFFSET + PLANE_BYTES];
-    if let Some(offset) = mine
-        .iter()
-        .zip(their_plane.iter())
-        .position(|(a, b)| a != b)
-    {
+    if let Some(offset) = mine.iter().zip(their_plane.iter()).position(|(a, b)| a != b) {
         diffs.push(format!(
             "plane byte 0x{offset:03X} ours {:02x?} console {:02x?}",
             &mine[offset..(offset + 8).min(mine.len())],
@@ -506,12 +488,7 @@ fn main() -> ExitCode {
         )
     };
 
-    let mut totals = Totals {
-        matched: 0,
-        mismatched: 0,
-        unsupported: 0,
-        rejected: 0,
-    };
+    let mut totals = Totals { matched: 0, mismatched: 0, unsupported: 0, rejected: 0 };
     for (name, desc, ours) in cases() {
         run(&name, &desc, ours, compute2d, compute3d, &mut totals);
     }
@@ -520,9 +497,5 @@ fn main() -> ExitCode {
         "summary: {} match, {} mismatch, {} unsupported by us, {} rejected by the console",
         totals.matched, totals.mismatched, totals.unsupported, totals.rejected
     );
-    if totals.mismatched == 0 {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    if totals.mismatched == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }

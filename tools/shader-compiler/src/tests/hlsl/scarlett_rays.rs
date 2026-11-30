@@ -58,13 +58,17 @@ fn only_the_fingerprinted_programs_are_lowered() {
 
 #[test]
 fn scenes_are_numbered_by_space_then_register() {
-    let ex = extract("main", Vec::new(), vec![
-        scene(1, 356),
-        PsvResource { res_type: 3, space: 1, lower: 339, upper: 339 },
-        scene(1, 355),
-        scene(0, 5),
-        PsvResource { res_type: 4, space: 2, lower: 0, upper: 3 },
-    ]);
+    let ex = extract(
+        "main",
+        Vec::new(),
+        vec![
+            scene(1, 356),
+            PsvResource { res_type: 3, space: 1, lower: 339, upper: 339 },
+            scene(1, 355),
+            scene(0, 5),
+            PsvResource { res_type: 4, space: 2, lower: 0, upper: 3 },
+        ],
+    );
     assert_eq!(scene_index(&ex, 0, 5), Some(0));
     assert_eq!(scene_index(&ex, 1, 355), Some(1));
     assert_eq!(scene_index(&ex, 1, 356), Some(2));
@@ -77,7 +81,10 @@ fn scenes_are_numbered_by_space_then_register() {
 fn only_scenes_the_program_reads_are_declared() {
     let hlsl = "v7 = tbScarlettOccluded(tbScarlettScene1, a, b, 0.0, c) ? 1u : 0u;";
     let declared = declarations(hlsl);
-    assert!(declared.contains("RaytracingAccelerationStructure tbScarlettScene1 : register(t1, space900);"), "{declared}");
+    assert!(
+        declared.contains("RaytracingAccelerationStructure tbScarlettScene1 : register(t1, space900);"),
+        "{declared}"
+    );
     assert!(!declared.contains("tbScarlettScene0 :"), "{declared}");
     assert!(declared.contains("bool tbScarlettOccluded("), "{declared}");
 }

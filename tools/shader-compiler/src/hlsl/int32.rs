@@ -3,13 +3,24 @@
 //! absolute differences over bytes, halves and words, and the masked byte SAD. Add/subtract and unsigned MAD
 //! accept integer immediates, and byte SAD accepts an inline zero accumulator.
 //! Signed add/subtract also support saturating arithmetic with clamp.
-use super::{int16::half, r, signed_add_overflow, Enc, Insn, Opnd};
+use super::{Enc, Insn, Opnd, int16::half, r, signed_add_overflow};
 
 pub(super) fn handles(ins: &Insn) -> bool {
-    ins.enc == Enc::Vop3 && matches!(ins.mnemonic.as_str(),
-        "v_add_nc_i32" | "v_sub_nc_i32" | "v_mad_u32_u16" | "v_mad_i32_i16"
-        | "v_cvt_pk_u16_u32" | "v_cvt_pk_i16_i32"
-        | "v_sad_u8" | "v_sad_hi_u8" | "v_sad_u16" | "v_sad_u32" | "v_msad_u8")
+    ins.enc == Enc::Vop3
+        && matches!(
+            ins.mnemonic.as_str(),
+            "v_add_nc_i32"
+                | "v_sub_nc_i32"
+                | "v_mad_u32_u16"
+                | "v_mad_i32_i16"
+                | "v_cvt_pk_u16_u32"
+                | "v_cvt_pk_i16_i32"
+                | "v_sad_u8"
+                | "v_sad_hi_u8"
+                | "v_sad_u16"
+                | "v_sad_u32"
+                | "v_msad_u8"
+        )
 }
 
 pub(super) fn expression(ins: &Insn) -> Result<Option<String>, String> {
@@ -20,13 +31,16 @@ pub(super) fn expression(ins: &Insn) -> Result<Option<String>, String> {
     let add_sub = matches!(ins.mnemonic.as_str(), "v_add_nc_i32" | "v_sub_nc_i32");
     let pack = matches!(ins.mnemonic.as_str(), "v_cvt_pk_u16_u32" | "v_cvt_pk_i16_i32");
     let arity = if add_sub || pack { 2 } else { 3 };
-    if !ins.is_complete() || ins.raw.len() < 2 || ins.src.len() < arity
+    if !ins.is_complete()
+        || ins.raw.len() < 2
+        || ins.src.len() < arity
         || !ins.src[..arity].iter().enumerate().all(|(index, s)| {
             matches!(s, Opnd::Vgpr(_))
                 || (add_sub && matches!(s, Opnd::ConstInt(_) | Opnd::Literal(_)))
                 || (index == 2 && ins.mnemonic == "v_sad_u8" && matches!(s, Opnd::ConstInt(0)))
                 || (index == 2 && ins.mnemonic == "v_mad_u32_u16" && matches!(s, Opnd::ConstInt(_)))
-        }) {
+        })
+    {
         return Err("unsupported ordinary 32-bit integer source or encoding".into());
     }
     let (w0, w1) = (ins.raw[0], ins.raw[1]);
@@ -55,11 +69,14 @@ pub(super) fn expression(ins: &Insn) -> Result<Option<String>, String> {
     // |x - y| of unsigned fields, then the 32-bit accumulator S2 (modular).
     let sad = |width: u32| -> String {
         let mask = (1u64 << width) - 1;
-        (0..32 / width).map(|i| {
-            let x = format!("(({a} >> {}u) & {mask:#x}u)", i * width);
-            let y = format!("(({b} >> {}u) & {mask:#x}u)", i * width);
-            format!("(max({x}, {y}) - min({x}, {y}))")
-        }).collect::<Vec<_>>().join(" + ")
+        (0..32 / width)
+            .map(|i| {
+                let x = format!("(({a} >> {}u) & {mask:#x}u)", i * width);
+                let y = format!("(({b} >> {}u) & {mask:#x}u)", i * width);
+                format!("(max({x}, {y}) - min({x}, {y}))")
+            })
+            .collect::<Vec<_>>()
+            .join(" + ")
     };
     Ok(Some(match ins.mnemonic.as_str() {
         // Convert both full-width inputs with saturation; S0 occupies the low half.

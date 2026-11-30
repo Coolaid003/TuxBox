@@ -1,6 +1,6 @@
 //! A saved EXEC has two views: per-invocation bits for restoring the predicate,
 //! and two uniform words when the shader reads it as integer data.
-use super::{ff1_b64_expr, ElectionLowering, Emitter, Enc, Insn, Opnd};
+use super::{ElectionLowering, Emitter, Enc, Insn, Opnd, ff1_b64_expr};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
@@ -35,16 +35,12 @@ impl Snapshots {
 }
 
 pub(super) fn captures_exec(ins: &Insn) -> bool {
-    (ins.mnemonic == "s_mov_b64" && ins.src == [Opnd::ExecLo])
-        || ins.mnemonic == "s_and_saveexec_b64"
+    (ins.mnemonic == "s_mov_b64" && ins.src == [Opnd::ExecLo]) || ins.mnemonic == "s_and_saveexec_b64"
 }
 
 /// The verified 64-bit EXEC search broadcasts one integer to its guest wave.
 fn first_exec_lane(ins: &Insn) -> bool {
-    matches!(
-        ins.mnemonic.as_str(),
-        "s_ff1_i32_b64" | "tb_first_exec_lane"
-    ) && ins.src == [Opnd::ExecLo]
+    matches!(ins.mnemonic.as_str(), "s_ff1_i32_b64" | "tb_first_exec_lane") && ins.src == [Opnd::ExecLo]
 }
 
 /// Only ordinary integer data operands. In particular CNDMASK's third
@@ -55,16 +51,12 @@ pub(super) fn numeric_sources(ins: &Insn) -> usize {
     }
     match (ins.enc, ins.mnemonic.as_str()) {
         (Enc::Vop1 | Enc::Vop3, "v_mov_b32") => 1,
-        (
-            Enc::Vop2 | Enc::Vop3,
-            "v_add_nc_u32" | "v_and_b32" | "v_lshrrev_b32" | "v_lshlrev_b32" | "v_cndmask_b32",
-        ) => 2,
+        (Enc::Vop2 | Enc::Vop3, "v_add_nc_u32" | "v_and_b32" | "v_lshrrev_b32" | "v_lshlrev_b32" | "v_cndmask_b32") => {
+            2
+        }
         (Enc::Vopc | Enc::Vop3, m)
             if (m.starts_with("v_cmp_") || m.starts_with("v_cmpx_"))
-                && matches!(
-                    m.rsplit('_').next(),
-                    Some("u16" | "i16" | "u32" | "i32" | "u64" | "i64")
-                ) =>
+                && matches!(m.rsplit('_').next(), Some("u16" | "i16" | "u32" | "i32" | "u64" | "i64")) =>
         {
             2
         }
@@ -130,11 +122,7 @@ fn plan_lane_mask(plan: &mut Snapshots, i: usize, mode: ElectionLowering, lo: u8
     if matches!(pair, [Word::Saved(lo, false), Word::Saved(hi, true)] if lo == hi) {
         return;
     }
-    let count = if mode == ElectionLowering::Native32 {
-        1
-    } else {
-        2
-    };
+    let count = if mode == ElectionLowering::Native32 { 1 } else { 2 };
     for (j, word) in pair.iter().take(count).enumerate() {
         if let Word::Saved(def, high) = word {
             if *high == (j == 1) {
@@ -158,9 +146,10 @@ pub(super) fn analyze(code: &[Insn], mode: ElectionLowering) -> Snapshots {
             _ => None,
         };
         if let Some(Opnd::Sgpr(lo)) = predicate
-            && let (Some(&low), Some(&high)) = (words.get(lo), words.get(&(lo + 1))) {
-                plan_lane_mask(&mut plan, i, mode, *lo, [low, high]);
-            }
+            && let (Some(&low), Some(&high)) = (words.get(lo), words.get(&(lo + 1)))
+        {
+            plan_lane_mask(&mut plan, i, mode, *lo, [low, high]);
+        }
         let pair = ins.mnemonic.ends_with("_u64") || ins.mnemonic.ends_with("_i64");
         for src in ins.src.iter().take(numeric_sources(ins)) {
             let Opnd::Sgpr(first) = *src else { continue };
@@ -203,20 +192,11 @@ impl Site {
                 return Ok(false);
             }
             Self::LaneMask(mode, lo, words) => {
-                let lane = if mode == ElectionLowering::Native32 {
-                    "WaveGetLaneIndex()"
-                } else {
-                    "tb_lane"
-                };
+                let lane = if mode == ElectionLowering::Native32 { "WaveGetLaneIndex()" } else { "tb_lane" };
                 let mut bit = |j: usize| -> Result<String, String> {
                     let bits = match words[j] {
-                        Word::Saved(def, _)
-                            if matches!(
-                                em.exec_snapshots.sites.get(&def),
-                                Some(Site::Predicate)
-                            ) =>
-                        {
-                            return Ok(format!("saved_lane{def}"))
+                        Word::Saved(def, _) if matches!(em.exec_snapshots.sites.get(&def), Some(Site::Predicate)) => {
+                            return Ok(format!("saved_lane{def}"));
                         }
                         Word::Saved(def, high) => {
                             format!("saved_exec{def}.{}", if high { "y" } else { "x" })
@@ -243,10 +223,7 @@ impl Site {
                 em.ws(&Opnd::ExecHi, "0u")?;
             }
             Self::First(def) => {
-                em.ws(
-                    &ins.dst[0],
-                    &ff1_b64_expr(&format!("saved_exec{def}.x"), &format!("saved_exec{def}.y")),
-                )?;
+                em.ws(&ins.dst[0], &ff1_b64_expr(&format!("saved_exec{def}.x"), &format!("saved_exec{def}.y")))?;
             }
         }
         Ok(true)

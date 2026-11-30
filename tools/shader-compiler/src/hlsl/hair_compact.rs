@@ -5,10 +5,7 @@
 //! its own returning atomic value. This remains true when the 64-thread group
 //! spans multiple host waves. The three waits publish the initialization,
 //! per-pixel additions and reservation, respectively, before their consumers.
-use super::{
-    compute_group, packed_root::matches_program, Emitter, Enc, Insn, Opnd, Res, ShaderExtract,
-    Stage,
-};
+use super::{Emitter, Enc, Insn, Opnd, Res, ShaderExtract, Stage, compute_group, packed_root::matches_program};
 
 #[derive(Clone, Copy)]
 pub(super) enum Layout {
@@ -105,28 +102,15 @@ pub(super) fn resources(em: &mut Emitter<'_>, layout: Layout) -> Result<(), Stri
                     "image_store" => &[Res::Uav(1, 1), Res::Uav(4, 1)],
                     _ => continue,
                 };
-                if !em
-                    .res
-                    .get(&idx)
-                    .and_then(|r| r.first())
-                    .is_some_and(|r| allowed.contains(r))
-                {
-                    return Err(format!(
-                        "unexpected linked-list hair binding at {:#x}",
-                        op.offset
-                    ));
+                if !em.res.get(&idx).and_then(|r| r.first()).is_some_and(|r| allowed.contains(r)) {
+                    return Err(format!("unexpected linked-list hair binding at {:#x}", op.offset));
                 }
             }
             &[]
         }
     };
     for &(offset, expected) in bindings {
-        let Some((idx, _)) = em
-            .insns
-            .iter()
-            .enumerate()
-            .find(|(_, i)| i.offset == offset)
-        else {
+        let Some((idx, _)) = em.insns.iter().enumerate().find(|(_, i)| i.offset == offset) else {
             return Err("missing hair compaction binding".into());
         };
         if em.res.get(&idx).and_then(|r| r.first()).copied() != Some(expected) {

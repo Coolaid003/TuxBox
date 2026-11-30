@@ -23,7 +23,10 @@ fn stream(code: &[u8], elements: &[D3D12_INPUT_ELEMENT_DESC]) -> Stream {
         },
         layout: Record {
             tag: D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT.0,
-            value: D3D12_INPUT_LAYOUT_DESC { pInputElementDescs: elements.as_ptr(), NumElements: elements.len() as u32 },
+            value: D3D12_INPUT_LAYOUT_DESC {
+                pInputElementDescs: elements.as_ptr(),
+                NumElements: elements.len() as u32,
+            },
         },
         mask: Record { tag: D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK.0, value: 0x1234 },
     }
@@ -59,7 +62,10 @@ fn a_recipe_still_reads_the_same_after_the_title_frees_its_stream() {
     for recipe in &recipes {
         let copy = unsafe { &*recipe.desc().pPipelineStateSubobjectStream.cast::<Stream>() };
         let code = unsafe {
-            core::slice::from_raw_parts(copy.vertex.value.pShaderBytecode.cast::<u8>(), copy.vertex.value.BytecodeLength)
+            core::slice::from_raw_parts(
+                copy.vertex.value.pShaderBytecode.cast::<u8>(),
+                copy.vertex.value.BytecodeLength,
+            )
         };
         assert_eq!(code, [7u8; 64]);
         let element = unsafe { &*copy.layout.value.pInputElementDescs };

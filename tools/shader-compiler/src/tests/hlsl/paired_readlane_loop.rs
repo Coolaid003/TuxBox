@@ -4,28 +4,45 @@ use super::*;
 // with llvm-mc gfx1030 wave64. The scalar loop bound is read from lane 63;
 // different console waves need not execute the loop the same number of times.
 const LOOP: &[u32] = &[
-    0x2c06009f, 0x360000ff, 0x7fffffff, 0x7daa0680, 0xbe8a25c1, 0x36080087, 0x7e1402ff, 0x12345678,
-    0x7e1602ff, 0x76543210, 0xbefe040a, 0xbe950380, 0xbf8a0000, 0xbefe04c1, 0x4a080881, 0xbefe040a,
-    0xd7600014, 0x02017f04, 0x4a141414, 0x80158115, 0xbf0a9114, 0xbf85fff7, 0xbf8a0000, 0x7e160215,
-    0xbf810000,
+    0x2c06009f, 0x360000ff, 0x7fffffff, 0x7daa0680, 0xbe8a25c1, 0x36080087, 0x7e1402ff, 0x12345678, 0x7e1602ff,
+    0x76543210, 0xbefe040a, 0xbe950380, 0xbf8a0000, 0xbefe04c1, 0x4a080881, 0xbefe040a, 0xd7600014, 0x02017f04,
+    0x4a141414, 0x80158115, 0xbf0a9114, 0xbf85fff7, 0xbf8a0000, 0x7e160215, 0xbf810000,
 ];
 
 // Two interleaved back edges require the block dispatcher rather than nested loops.
-const DISPATCH_LOOP: &[u32] = &[
-    0xbe940380, 0xbe950380, 0x80148114, 0x80158115,
-    0xbf0a8314, 0xbf85fffc, 0xbf0a8615, 0xbf85fffb, 0xbf810000,
-];
+const DISPATCH_LOOP: &[u32] =
+    &[0xbe940380, 0xbe950380, 0x80148114, 0x80158115, 0xbf0a8314, 0xbf85fffc, 0xbf0a8615, 0xbf85fffb, 0xbf810000];
 
 fn program(group: [u32; 3], words: &[u32]) -> ShaderExtract {
     let isa: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     ShaderExtract {
-        flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(), stage: Stage::Compute,
-        shader_model: (6, 0), required_features: None, bitcode_stripped: true,
-        fspx_config: None, ps09_pixel_inputs: None, fssm: Vec::new(), entry: Some("main".into()),
-        isa_data: isa.clone(), isa, isa_offset_in_fssm: 0, psv_threads: Some(group),
-        isa_preamble: [0, group[0], group[1], group[2]], has_input_sig: false, has_output_sig: false,
-        has_psv0: true, has_root_sig: false, input_sig: Vec::new(), output_sig: Vec::new(),
-        resources: Vec::new(), gs_info: None, mesh_info: None, primitive_sig: Vec::new(), root_sig: None,
+        flat_inputs: Vec::new(),
+        flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
+        stage: Stage::Compute,
+        shader_model: (6, 0),
+        required_features: None,
+        bitcode_stripped: true,
+        fspx_config: None,
+        ps09_pixel_inputs: None,
+        fssm: Vec::new(),
+        entry: Some("main".into()),
+        isa_data: isa.clone(),
+        isa,
+        isa_offset_in_fssm: 0,
+        psv_threads: Some(group),
+        isa_preamble: [0, group[0], group[1], group[2]],
+        has_input_sig: false,
+        has_output_sig: false,
+        has_psv0: true,
+        has_root_sig: false,
+        input_sig: Vec::new(),
+        output_sig: Vec::new(),
+        resources: Vec::new(),
+        gs_info: None,
+        mesh_info: None,
+        primitive_sig: Vec::new(),
+        root_sig: None,
     }
 }
 
@@ -63,7 +80,7 @@ fn readlane_loop_fallback_keeps_unproved_widths_and_barrier_placements_refused()
         refused(program(group, LOOP));
     }
     for (index, value) in [
-        (0, 0xbf810000), // Early termination can make a later group barrier divergent.
+        (0, 0xbf810000),  // Early termination can make a later group barrier divergent.
         (11, 0xbf880001), // Forward branch bypasses the first barrier.
         (14, 0xbf8a0000), // Group barrier inside the data-dependent loop.
         (21, 0xbf85fff6), // Back edge now includes the first group barrier.
@@ -126,7 +143,11 @@ fn ordinary_loop_and_dispatch_watchdogs_are_unchanged() {
     let mut emitter = Emitter::new(&shader, disassemble(&shader.isa));
     emitter.emit_body(false).unwrap();
     // The ordinary limit, as a skip-flag guard or as a structured loop's bound.
-    assert!(emitter.body.contains(" && ++tb_guard < 65536u") || emitter.body.contains(" == 65536u) break; tb_g"), "{}", emitter.body);
+    assert!(
+        emitter.body.contains(" && ++tb_guard < 65536u") || emitter.body.contains(" == 65536u) break; tb_g"),
+        "{}",
+        emitter.body
+    );
     assert!(!emitter.body.contains("16777216u"));
 
     let shader = program([64, 1, 1], DISPATCH_LOOP);
@@ -145,12 +166,12 @@ fn ordinary_loop_and_dispatch_watchdogs_are_unchanged() {
 
 #[test]
 fn paired_readlane_loop_allows_an_early_end_only_after_the_last_group_barrier() {
-    let words = [LOOP[..LOOP.len()-1].as_ref(), &[0xbf850001, 0xbf810000, 0x7e140280, 0xbf810000]].concat();
+    let words = [LOOP[..LOOP.len() - 1].as_ref(), &[0xbf850001, 0xbf810000, 0x7e140280, 0xbf810000]].concat();
     let shader = program([128, 1, 1], &words);
     ordinary_refusal(&shader);
     assert_eq!(translate(&shader).expect("all group rendezvous precede the exit").required_wave_size, Some(32));
     let mut later_barrier = words;
-    let at = later_barrier.len()-2;
+    let at = later_barrier.len() - 2;
     later_barrier[at] = 0xbf8a0000;
     let unsafe_shader = program([128, 1, 1], &later_barrier);
     assert!(!takes_over(&unsafe_shader, &ordinary_refusal(&unsafe_shader)));

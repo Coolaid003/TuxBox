@@ -20,19 +20,14 @@ struct DebugMethods {
 
 #[repr(C)]
 struct DebugUnknown {
-    query:
-        unsafe extern "system" fn(*const DebugInterface, *const GUID, *mut *mut c_void) -> HRESULT,
+    query: unsafe extern "system" fn(*const DebugInterface, *const GUID, *mut *mut c_void) -> HRESULT,
     add_ref: extern "system" fn(*const DebugInterface) -> u32,
     release: extern "system" fn(*const DebugInterface) -> u32,
 }
 
 static DEBUG: DebugInterface = DebugInterface {
     methods: &DebugMethods { set_flags },
-    unknown: &DebugUnknown {
-        query: debug_query,
-        add_ref,
-        release,
-    },
+    unknown: &DebugUnknown { query: debug_query, add_ref, release },
 };
 
 extern "system" fn set_flags(_: *const DebugInterface, flags: u32) -> HRESULT {
@@ -50,11 +45,7 @@ extern "system" fn release(_: *const DebugInterface) -> u32 {
 /// # Safety
 ///
 /// As `D3D12GetDebugInterface`, reached through the debug object's `QueryInterface` slot.
-unsafe extern "system" fn debug_query(
-    _: *const DebugInterface,
-    iid: *const GUID,
-    out: *mut *mut c_void,
-) -> HRESULT {
+unsafe extern "system" fn debug_query(_: *const DebugInterface, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
     // SAFETY: Both interfaces take the same IID and output pointer contract.
     unsafe { get_debug_interface(iid, out) }
 }
@@ -64,10 +55,7 @@ unsafe extern "system" fn debug_query(
 /// # Safety
 /// The caller supplies a readable IID and a writable output pointer on success.
 #[unsafe(export_name = "D3D12GetDebugInterface")]
-pub unsafe extern "system" fn get_debug_interface(
-    iid: *const GUID,
-    out: *mut *mut c_void,
-) -> HRESULT {
+pub unsafe extern "system" fn get_debug_interface(iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
     if iid.is_null() {
         return E_POINTER;
     }

@@ -65,7 +65,9 @@ pub(crate) fn current(pipeline: &Pipeline) -> Resolved<'_> {
         static REPLACED: AtomicUsize = AtomicUsize::new(0);
         let count = REPLACED.fetch_add(1, Ordering::Relaxed) + 1;
         if count.is_power_of_two() {
-            crate::diagnostics::log(&format!("a finished compile replaced its stand-in compute pipeline ({count} so far)"));
+            crate::diagnostics::log(&format!(
+                "a finished compile replaced its stand-in compute pipeline ({count} so far)"
+            ));
         }
     }
     (native, data)

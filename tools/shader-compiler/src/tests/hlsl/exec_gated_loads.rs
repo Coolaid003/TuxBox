@@ -9,7 +9,10 @@ use crate::{ShaderExtract, Stage};
 
 fn compute_extract(words: &[u32]) -> ShaderExtract {
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
+    ShaderExtract {
+        flat_inputs: Vec::new(),
+        flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
         stage: Stage::Compute,
         shader_model: (6, 0),
         required_features: None,
@@ -116,7 +119,10 @@ fn d16_loads_of_integer_images_saturate_and_preserve_the_odd_high_half() {
         // channel preserves its destination's original high half.
         if ty == 2 {
             assert!(body.contains("v0 = ((asuint(clamp(t0.x, -32768, 32767)) & 0xffffu) | ((asuint(clamp(t0.y, -32768, 32767)) & 0xffffu) << 16));"), "{body}");
-            assert!(body.contains("v1 = ((asuint(clamp(t0.z, -32768, 32767)) & 0xffffu) | (v1 & 0xffff0000u));"), "{body}");
+            assert!(
+                body.contains("v1 = ((asuint(clamp(t0.z, -32768, 32767)) & 0xffffu) | (v1 & 0xffff0000u));"),
+                "{body}"
+            );
         } else {
             assert!(body.contains("v0 = (min(t0.x, 65535u) | (min(t0.y, 65535u) << 16));"), "{body}");
             assert!(body.contains("v1 = (min(t0.z, 65535u) | (v1 & 0xffff0000u));"), "{body}");

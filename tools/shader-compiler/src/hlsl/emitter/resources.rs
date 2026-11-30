@@ -38,7 +38,9 @@ impl<'a> Emitter<'a> {
             }
             if Self::branch_cond(ins.op).is_some() {
                 let t = ins.pc() + 4 + ins.aux.imm * 4;
-                if let Ok(at) = usize::try_from(t) && let Some(&ti) = off2idx.get(&at) {
+                if let Ok(at) = usize::try_from(t)
+                    && let Some(&ti) = off2idx.get(&at)
+                {
                     tgt.insert(i, ti);
                     leaders.insert(ti);
                 }
@@ -75,13 +77,13 @@ impl<'a> Emitter<'a> {
         // behavior for other control transfers, not modeled by this graph.
         let track_heap_origin = (self.resource_heap_base.is_some() || self.sampler_heap_base.is_some())
             && program.iter().enumerate().all(|(i, ins)| {
-            if ins.enc == Enc::Sopp && Self::branch_cond(ins.op).is_some() {
-                tgt.contains_key(&i)
-            } else {
-                !["branch", "setpc", "swappc", "call", "rfe", "trap"]
-                    .iter().any(|name| ins.mnemonic.contains(name))
-            }
-        }) && n <= (usize::MAX >> 17);
+                if ins.enc == Enc::Sopp && Self::branch_cond(ins.op).is_some() {
+                    tgt.contains_key(&i)
+                } else {
+                    !["branch", "setpc", "swappc", "call", "rfe", "trap"].iter().any(|name| ins.mnemonic.contains(name))
+                }
+            })
+            && n <= (usize::MAX >> 17);
         // Fixpoint (analysis only: recordings are rolled back afterwards).
         let saved = (
             self.res.clone(),
@@ -115,7 +117,8 @@ impl<'a> Emitter<'a> {
                 return Err("descriptor dataflow did not converge".into());
             }
             budget -= 1;
-            let (mut sym, mut written) = states[b].clone().ok_or("descriptor dataflow queued a block without a state")?;
+            let (mut sym, mut written) =
+                states[b].clone().ok_or("descriptor dataflow queued a block without a state")?;
             if let Err(e) = self.res_block(&program, &mut sym, &mut written, ranges[b].clone(), track_heap_origin) {
                 if std::env::var_os("TB_DFDEBUG").is_some() {
                     eprintln!("block {b} analysis error: {e}");
@@ -153,8 +156,7 @@ impl<'a> Emitter<'a> {
                                 _ if k >= descriptor_size::KEY => {
                                     osym.insert(k, Sym::Size(descriptor_size::SizePart::Lost));
                                 }
-                                Some(Sym::Address(p) | Sym::MaybeAddress(p))
-                                    if matches!(a, Sym::Address(q) | Sym::MaybeAddress(q) if q.join(p).is_some()) =>
+                                Some(Sym::Address(p) | Sym::MaybeAddress(p)) if matches!(a, Sym::Address(q) | Sym::MaybeAddress(q) if q.join(p).is_some()) =>
                                 {
                                     let (Sym::Address(q) | Sym::MaybeAddress(q)) = a else { unreachable!() };
                                     let joined = q.join(p).expect("checked");
@@ -171,7 +173,10 @@ impl<'a> Emitter<'a> {
                                 },
                                 // Known on one path only. A descriptor stays (see below);
                                 // anything else is dropped.
-                                None if matches!(a, Sym::Desc { .. } | Sym::Multi { .. } | Sym::Table(_) | Sym::MaybeAddress(_)) => {}
+                                None if matches!(
+                                    a,
+                                    Sym::Desc { .. } | Sym::Multi { .. } | Sym::Table(_) | Sym::MaybeAddress(_)
+                                ) => {}
                                 None if let Sym::Address(part) = a => {
                                     osym.insert(k, Sym::MaybeAddress(part));
                                 }
@@ -193,7 +198,9 @@ impl<'a> Emitter<'a> {
                             if let (Sym::Address(part) | Sym::MaybeAddress(part), false) = (*v, osym.contains_key(k)) {
                                 osym.insert(*k, Sym::MaybeAddress(part));
                             }
-                            if matches!(v, Sym::Desc { .. } | Sym::Multi { .. } | Sym::Table(_)) && !osym.contains_key(k) {
+                            if matches!(v, Sym::Desc { .. } | Sym::Multi { .. } | Sym::Table(_))
+                                && !osym.contains_key(k)
+                            {
                                 osym.insert(*k, *v);
                             }
                             if *k >= descriptor_size::KEY && !osym.contains_key(k) {
@@ -212,7 +219,8 @@ impl<'a> Emitter<'a> {
                 }
             }
         }
-        (self.res, self.cb_size, self.tex, self.samp, self.samp_cmp, self.uav, self.sbuf, self.tbuf, self.tbuf_uint) = saved;
+        (self.res, self.cb_size, self.tex, self.samp, self.samp_cmp, self.uav, self.sbuf, self.tbuf, self.tbuf_uint) =
+            saved;
 
         // TB_DFDEBUG=<sgpr>: print that register's symbol at every block entry (diagnostics).
         if let Some(reg) = std::env::var("TB_DFDEBUG").ok().and_then(|v| v.parse::<u16>().ok()) {
@@ -236,11 +244,14 @@ impl<'a> Emitter<'a> {
         // Recording pass with the converged entry states.
         for (b, r) in ranges.iter().enumerate() {
             if let Some((mut sym, mut written)) = states[b].clone() {
-                self.res_block(&program, &mut sym, &mut written, r.clone(), track_heap_origin).map_err(|e| first_err.clone().unwrap_or(e))?;
+                self.res_block(&program, &mut sym, &mut written, r.clone(), track_heap_origin)
+                    .map_err(|e| first_err.clone().unwrap_or(e))?;
             }
         }
         // An address the translation gives a zero base is only right as an address.
-        if let Some((&at, _)) = self.pointer_data.iter().find(|(_, desc)| self.pointer_loads.values().any(|d| d == *desc)) {
+        if let Some((&at, _)) =
+            self.pointer_data.iter().find(|(_, desc)| self.pointer_loads.values().any(|d| d == *desc))
+        {
             return Err(format!("buffer address used as data at {:#x}", self.insns[at].offset));
         }
         Ok(())
@@ -267,9 +278,13 @@ impl<'a> Emitter<'a> {
         // A title acceleration structure: its console-format copy lies in the
         // runtime's buffer, at the offset the runtime gives for its scene index.
         if let Ok((Some(0), register, space)) = self.table_binding_space(table, off, 32)
-            && let Some(index) = super::super::scarlett_rays::scene_index(self.ex, space, register) {
-                return Ok(Res::Raw(super::super::bvh_node::SCENE | u32::try_from(index).expect("a scene slot index"), false));
-            }
+            && let Some(index) = super::super::scarlett_rays::scene_index(self.ex, space, register)
+        {
+            return Ok(Res::Raw(
+                super::super::bvh_node::SCENE | u32::try_from(index).expect("a scene slot index"),
+                false,
+            ));
+        }
         let (kind, slot) = self.table_binding(table, off, 32)?;
         match kind {
             Some(k @ (0 | 1)) => {
@@ -298,7 +313,9 @@ impl<'a> Emitter<'a> {
             let kind = u32::from(uav);
             let space = self.binding_spaces.get(&(kind, slot)).copied().unwrap_or(0);
             let words = self.table_structured_stride(slot, space, uav).or_else(|| {
-                if space != 0 || self.native_binding(uav, slot, space) != (slot, space) { return None; }
+                if space != 0 || self.native_binding(uav, slot, space) != (slot, space) {
+                    return None;
+                }
                 fssm_bindings::stride_words(&self.ex.fssm, &self.ex.resources, self.ex.stage, slot, uav)
             });
             if let Some(words) = words {
@@ -312,14 +329,23 @@ impl<'a> Emitter<'a> {
     /// root. Require the FSSM offset, root range, and structured PSV binding to agree.
     pub(in crate::hlsl) fn table_structured_stride(&self, slot: u32, space: u32, uav: bool) -> Option<u32> {
         if let Some(mesh) = &self.mesh_bindings {
-            return mesh.tables.values().find(|b| (b.kind, b.register, b.space) == (u32::from(uav), slot, space))?.stride_words;
+            return mesh
+                .tables
+                .values()
+                .find(|b| (b.kind, b.register, b.space) == (u32::from(uav), slot, space))?
+                .stride_words;
         }
         let class = if uav { 0x303 } else { 0x300 };
         let slot = self.register_of(u32::from(uav), slot);
         let psv_type = if uav { 8 } else { 5 };
         // The used-resource rows and PSV keep the compiler's own numbering.
         let (native, native_space) = self.native_binding(uav, slot, space);
-        if !self.ex.resources.iter().any(|r| (r.res_type, r.space, r.lower, r.upper) == (psv_type, native_space, native, native)) {
+        if !self
+            .ex
+            .resources
+            .iter()
+            .any(|r| (r.res_type, r.space, r.lower, r.upper) == (psv_type, native_space, native, native))
+        {
             return None;
         }
         let mut rows = tuxbox_dxbc::compute_table::records(&self.ex.fssm)?
@@ -343,10 +369,16 @@ impl<'a> Emitter<'a> {
             Stage::Compute => sgpr.checked_sub(4),
             Stage::Pixel => sgpr.checked_sub(8),
             // A vertex shader's own records name the parameter behind a register.
-            Stage::Vertex => u8::try_from(sgpr).ok().and_then(|sgpr| sampler_heap::vertex_table_parameter(self.ex, sgpr)).map(|p| u32::try_from(p).expect("a root parameter index")),
-            Stage::Geometry | Stage::Hull | Stage::Domain | Stage::Mesh | Stage::Amplification | Stage::Unknown(_) => None,
+            Stage::Vertex => u8::try_from(sgpr)
+                .ok()
+                .and_then(|sgpr| sampler_heap::vertex_table_parameter(self.ex, sgpr))
+                .map(|p| u32::try_from(p).expect("a root parameter index")),
+            Stage::Geometry | Stage::Hull | Stage::Domain | Stage::Mesh | Stage::Amplification | Stage::Unknown(_) => {
+                None
+            }
         };
-        (location & 0xff == 4 && selected == Some(parameter)).then_some(u8::try_from(sgpr).expect("a user-data register"))
+        (location & 0xff == 4 && selected == Some(parameter))
+            .then_some(u8::try_from(sgpr).expect("a user-data register"))
     }
 
     /// The register and space the shader's own metadata gives a resource bound at `slot`.
@@ -355,7 +387,9 @@ impl<'a> Emitter<'a> {
     pub(in crate::hlsl) fn native_binding(&self, uav: bool, slot: u32, space: u32) -> (u32, u32) {
         let class = if uav { 0x303 } else { 0x300 };
         let slot = self.register_of(u32::from(uav), slot);
-        if self.mesh_bindings.is_some() || self.ex.root_sig.is_none() { return (slot, space); }
+        if self.mesh_bindings.is_some() || self.ex.root_sig.is_none() {
+            return (slot, space);
+        }
         let Some(rows) = tuxbox_dxbc::compute_table::records(&self.ex.fssm) else { return (slot, space) };
         let mut found = rows.filter(|&[c, _, _, _, _]| c == class).filter_map(|[_, offset, register, _, location]| {
             let sgpr = self.table_sgpr(location)?;
@@ -364,7 +398,10 @@ impl<'a> Emitter<'a> {
         });
         let (Some(native), None) = (found.next(), found.next()) else { return (slot, space) };
         let types = if uav { 6..=8 } else { 3..=5 };
-        let mut spaces = self.ex.resources.iter()
+        let mut spaces = self
+            .ex
+            .resources
+            .iter()
             .filter(|p| types.contains(&p.res_type) && p.lower <= native && native <= p.upper)
             .map(|p| p.space);
         match (spaces.next(), spaces.next()) {
@@ -399,7 +436,9 @@ impl<'a> Emitter<'a> {
         // the single-instance and general permutations index those words using
         // the descriptor's 8-byte stride. Rounding this SRV to a float4 skips
         // every other work item and leaves part of the visible-instance list unwritten.
-        if raw == 2 && !key.0 && !self.sbuf_flat.contains(&key)
+        if raw == 2
+            && !key.0
+            && !self.sbuf_flat.contains(&key)
             && self.ex.entry.as_deref() == Some("InstanceCullBuildInstanceIdBufferCS")
         {
             return 2;
@@ -413,7 +452,8 @@ impl<'a> Emitter<'a> {
         // It must cover every word this shader reads from one element: the element
         // accessors index w[] within an element.
         let kind = u32::from(key.0);
-        let binding = (key.0, self.register_of(kind, key.1), self.binding_spaces.get(&(kind, key.1)).copied().unwrap_or(0));
+        let binding =
+            (key.0, self.register_of(kind, key.1), self.binding_spaces.get(&(kind, key.1)).copied().unwrap_or(0));
         let hint = super::super::stride_hint(binding);
         let accepted = hint.filter(|&bytes| bytes % 4 == 0 && bytes / 4 >= raw);
         if accepted.is_none() {
@@ -446,15 +486,20 @@ impl<'a> Emitter<'a> {
         if user.next()? != [1, 0, 2, register, location >> 8] || user.next().is_some() {
             return None;
         }
-        let mut raw = self.ex.resources.iter()
-            .filter(|p| p.res_type == 4 && p.lower == register && p.upper == register);
+        let mut raw =
+            self.ex.resources.iter().filter(|p| p.res_type == 4 && p.lower == register && p.upper == register);
         raw.next()?;
-        if raw.next().is_some() { return None; }
+        if raw.next().is_some() {
+            return None;
+        }
         let param = root.params.get((location >> 16) as usize)?;
         let RootParamKind::Descriptor { kind: 3, register: slot, space } = param.kind else { return None };
-        if param.visibility != 0 || slot >= SPACE_ALIAS { return None; }
+        if param.visibility != 0 || slot >= SPACE_ALIAS {
+            return None;
+        }
         // Do not change the meaning of an already allocated resource name.
-        let name = (0..16).map(|n| slot + n * SPACE_ALIAS)
+        let name = (0..16)
+            .map(|n| slot + n * SPACE_ALIAS)
             .find(|name| self.binding_spaces.get(&(0, *name)).is_none_or(|&used| used == space))?;
         self.binding_spaces.insert((0, name), space);
         self.raw.insert((false, name));
@@ -472,7 +517,8 @@ impl<'a> Emitter<'a> {
         if rows.next().is_some() {
             return None;
         }
-        let mut raw = self.ex.resources.iter().filter(|p| p.res_type == 4 && p.lower == register && p.upper == register);
+        let mut raw =
+            self.ex.resources.iter().filter(|p| p.res_type == 4 && p.lower == register && p.upper == register);
         let space = raw.next()?.space;
         if raw.next().is_some() {
             return None;
@@ -487,7 +533,12 @@ impl<'a> Emitter<'a> {
         let ty = if is_uav { 7 } else { 4 };
         let space = self.binding_spaces.get(&(u32::from(is_uav), slot)).copied().unwrap_or(0);
         let (native, space) = self.native_binding(is_uav, slot, space);
-        if self.ex.resources.iter().any(|p| p.res_type == ty && p.space == space && p.lower <= native && native <= p.upper) {
+        if self
+            .ex
+            .resources
+            .iter()
+            .any(|p| p.res_type == ty && p.space == space && p.lower <= native && native <= p.upper)
+        {
             self.raw.insert((is_uav, slot));
             Some(Res::Raw(slot, is_uav))
         } else {
@@ -519,8 +570,13 @@ impl<'a> Emitter<'a> {
             }
             // PSV0 tells typed (6) from structured (8) UAVs. Atomics need a uint element, so
             // a typed UAV used atomically is declared RWBuffer<uint>.
-            let (native, space) = self.native_binding(true, slot, self.binding_spaces.get(&(1, slot)).copied().unwrap_or(0));
-            let structured = self.ex.resources.iter().any(|p| p.res_type == 8 && p.space == space && p.lower <= native && native <= p.upper);
+            let (native, space) =
+                self.native_binding(true, slot, self.binding_spaces.get(&(1, slot)).copied().unwrap_or(0));
+            let structured = self
+                .ex
+                .resources
+                .iter()
+                .any(|p| p.res_type == 8 && p.space == space && p.lower <= native && native <= p.upper);
             if structured {
                 let e = self.sbuf.entry((true, slot)).or_insert(0);
                 *e = (*e).max(crate::rdna2::low_word(ins.aux.imm) / 4 + 1);
@@ -558,7 +614,22 @@ impl<'a> Emitter<'a> {
             match s {
                 Sym::Desc { table, off, k } => Some((vec![(table, off)], k)),
                 Sym::Multi { set, k } => sets.get(set as usize).map(|v| (v.clone(), k)),
-                Sym::DirectRaw(_) | Sym::MeshRawAddress { .. } | Sym::SamplerOffset(_) | Sym::HeapSampler(_) | Sym::HeapOffset | Sym::HeapDescriptor(..) | Sym::HeapWord(..) | Sym::HeapSamplerIndex(_) | Sym::HeapSamplerOffset | Sym::NoLaneRead | Sym::InlineWord(_) | Sym::Table(_) | Sym::Code | Sym::Size(_) | Sym::Address(_) | Sym::MaybeAddress(_) => None,
+                Sym::DirectRaw(_)
+                | Sym::MeshRawAddress { .. }
+                | Sym::SamplerOffset(_)
+                | Sym::HeapSampler(_)
+                | Sym::HeapOffset
+                | Sym::HeapDescriptor(..)
+                | Sym::HeapWord(..)
+                | Sym::HeapSamplerIndex(_)
+                | Sym::HeapSamplerOffset
+                | Sym::NoLaneRead
+                | Sym::InlineWord(_)
+                | Sym::Table(_)
+                | Sym::Code
+                | Sym::Size(_)
+                | Sym::Address(_)
+                | Sym::MaybeAddress(_) => None,
             }
         };
         let (mut ca, ka) = parts(a, &self.multi_sets)?;
@@ -585,28 +656,57 @@ impl<'a> Emitter<'a> {
     // Some Xbox vertex fetch programs assemble a raw buffer descriptor from
     // a root GPU address, a byte stride of one and an unbounded record count.
     // Recognize the complete four-word construction and require a unique SRV.
-    pub(in crate::hlsl) fn direct_raw_descriptor(&mut self, instructions: &[Insn], written: &BTreeSet<u16>) -> Option<(u16, u32)> {
-        let [format, size, low, high] = instructions else { return None; };
+    pub(in crate::hlsl) fn direct_raw_descriptor(
+        &mut self,
+        instructions: &[Insn],
+        written: &BTreeSet<u16>,
+    ) -> Option<(u16, u32)> {
+        let [format, size, low, high] = instructions else {
+            return None;
+        };
         if [format, size, low].iter().any(|op| op.mnemonic != "s_mov_b32")
             || format.src != [Opnd::Literal(0x11014fac)]
-            || size.src != [Opnd::ConstInt(-1)] { return None; }
-        let [Opnd::Sgpr(base)] = low.dst[..] else { return None; };
-        let [Opnd::Sgpr(root)] = low.src[..] else { return None; };
-        if base > 124 || root > 126 || written.contains(&u16::from(root)) || written.contains(&(u16::from(root)+1))
-            || format.dst != [Opnd::Sgpr(base+3)] || size.dst != [Opnd::Sgpr(base+2)]
-            || high.dst != [Opnd::Sgpr(base+1)] || !raw_index::sets_byte_stride(high, root+1) { return None; }
+            || size.src != [Opnd::ConstInt(-1)]
+        {
+            return None;
+        }
+        let [Opnd::Sgpr(base)] = low.dst[..] else {
+            return None;
+        };
+        let [Opnd::Sgpr(root)] = low.src[..] else {
+            return None;
+        };
+        if base > 124
+            || root > 126
+            || written.contains(&u16::from(root))
+            || written.contains(&(u16::from(root) + 1))
+            || format.dst != [Opnd::Sgpr(base + 3)]
+            || size.dst != [Opnd::Sgpr(base + 2)]
+            || high.dst != [Opnd::Sgpr(base + 1)]
+            || !raw_index::sets_byte_stride(high, root + 1)
+        {
+            return None;
+        }
         if self.ex.stage == Stage::Compute && self.ex.root_sig.is_some() {
             return self.compute_root_raw_srv(root).map(|slot| (u16::from(base), slot));
         }
-        let [binding] = &self.ex.resources[..] else { return None; };
-        if binding.res_type != 4 || binding.lower != binding.upper { return None; }
+        let [binding] = &self.ex.resources[..] else {
+            return None;
+        };
+        if binding.res_type != 4 || binding.lower != binding.upper {
+            return None;
+        }
         let slot = binding.lower;
         self.binding_spaces.insert((0, slot), binding.space);
-        self.raw.insert((false,slot));
-        Some((u16::from(base),slot))
+        self.raw.insert((false, slot));
+        Some((u16::from(base), slot))
     }
 
-    pub(in crate::hlsl) fn mesh_raw_descriptor(&mut self, sym: &HashMap<u16, Sym>, base: u16) -> Result<Option<Res>, String> {
+    pub(in crate::hlsl) fn mesh_raw_descriptor(
+        &mut self,
+        sym: &HashMap<u16, Sym>,
+        base: u16,
+    ) -> Result<Option<Res>, String> {
         let Some(Sym::MeshRawAddress { register, word: 0 }) = sym.get(&base).copied() else {
             return Ok(None);
         };
@@ -616,7 +716,11 @@ impl<'a> Emitter<'a> {
         {
             return Err(format!("unverified mesh root SRV descriptor at s{base}"));
         }
-        let (slot, space) = self.mesh_bindings.as_ref().and_then(|mesh| mesh.raw.get(&register)).copied()
+        let (slot, space) = self
+            .mesh_bindings
+            .as_ref()
+            .and_then(|mesh| mesh.raw.get(&register))
+            .copied()
             .ok_or("mesh root SRV missing from signature")?;
         if self.binding_spaces.insert((0, slot), space).is_some_and(|previous| previous != space) {
             return Err(format!("mesh SRV t{slot} is used in multiple spaces"));

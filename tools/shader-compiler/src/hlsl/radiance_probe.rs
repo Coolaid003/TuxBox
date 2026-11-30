@@ -1,8 +1,6 @@
 //! Lower the inline closest-hit walk. Tile addressing, probe ray generation,
 //! card lighting, feedback, sky misses and output packing use the guest ISA.
-use super::{
-    compute_group, packed_root::matches_program, Emitter, Enc, Insn, Opnd, ShaderExtract, Stage,
-};
+use super::{Emitter, Enc, Insn, Opnd, ShaderExtract, Stage, compute_group, packed_root::matches_program};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Probe {
@@ -18,10 +16,7 @@ pub(crate) enum Probe {
 pub(crate) fn identify(ex: &ShaderExtract) -> Option<Probe> {
     if ex.stage != Stage::Compute
         || compute_group(ex) != [32, 1, 1]
-        || !ex
-            .resources
-            .iter()
-            .all(|r| r.space == 0 && r.lower == r.upper)
+        || !ex.resources.iter().all(|r| r.space == 0 && r.lower == r.upper)
     {
         return None;
     }
@@ -75,11 +70,7 @@ pub(crate) fn identify(ex: &ShaderExtract) -> Option<Probe> {
         (8, 1),
     ];
     let extra = (probe != Probe::Radiance).then_some((8, 2));
-    ex.resources
-        .iter()
-        .map(|r| (r.res_type, r.lower))
-        .eq(shared.into_iter().chain(extra))
-        .then_some(probe)
+    ex.resources.iter().map(|r| (r.res_type, r.lower)).eq(shared.into_iter().chain(extra)).then_some(probe)
 }
 
 pub(super) fn prepare(probe: Probe, ops: &mut Vec<Insn>) {
@@ -113,10 +104,7 @@ pub(super) fn prepare(probe: Probe, ops: &mut Vec<Insn>) {
         ),
     };
     ops.retain(|op| !(scratch.contains(&op.offset) || (op.offset > query_pc && op.offset <= last)));
-    let query = ops
-        .iter_mut()
-        .find(|op| op.offset == query_pc)
-        .expect("matched probe ISA");
+    let query = ops.iter_mut().find(|op| op.offset == query_pc).expect("matched probe ISA");
     query.mnemonic = "tb_radiance_query".into();
     query.enc = Enc::Vop1;
     query.src = inputs.iter().copied().map(Opnd::Vgpr).collect();

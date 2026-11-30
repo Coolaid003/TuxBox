@@ -43,8 +43,7 @@ static QUAD_BITS: LazyLock<[[u32; 256]; 4]> = LazyLock::new(|| {
     for (quadrant, (ox, oy)) in [(0, 0), (2, 0), (0, 2), (2, 2)].into_iter().enumerate() {
         for (symbol, codes) in QUADS.iter().enumerate() {
             for (k, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
-                bits[quadrant][symbol] |=
-                    u32::from(codes[k] & 3) << (2 * (4 * (oy + dy) + ox + dx));
+                bits[quadrant][symbol] |= u32::from(codes[k] & 3) << (2 * (4 * (oy + dy) + ox + dx));
             }
         }
     }
@@ -52,15 +51,11 @@ static QUAD_BITS: LazyLock<[[u32; 256]; 4]> = LazyLock::new(|| {
 });
 
 fn map(word: u32, table: &[u32; 4]) -> u32 {
-    (0..16).fold(0, |w, p| {
-        w | table[(word >> (2 * p) & 3) as usize] << (2 * p)
-    })
+    (0..16).fold(0, |w, p| w | table[(word >> (2 * p) & 3) as usize] << (2 * p))
 }
 
 fn add_lines(a: u32, b: u32) -> u32 {
-    (0..16).fold(0, |w, p| {
-        w | ((a >> (2 * p)).wrapping_add(b >> (2 * p)) & 3) << (2 * p)
-    })
+    (0..16).fold(0, |w, p| w | ((a >> (2 * p)).wrapping_add(b >> (2 * p)) & 3) << (2 * p))
 }
 
 /// Decodes a BCPack BC1 stream into `out`, which holds `out.len() / 8`

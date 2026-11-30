@@ -22,8 +22,8 @@
 //! fills it and every later use is right. A structured buffer is counted only
 //! when the translation declares its element with the stride the program's
 //! records give, since a host may divide the view's size by that element.
-use super::*;
 use super::operand_fields::{constant_before, memory, run_start, unused_field};
+use super::*;
 use crate::rdna2::clobbers_scalar;
 
 /// A value on the way from a descriptor to its texture's size. `u32` is the
@@ -66,7 +66,12 @@ fn width_mask(mask: Option<u32>) -> bool {
 impl<'a> Emitter<'a> {
     /// Follow size values through one instruction. Runs before the instruction's
     /// own descriptor transfer, which never touches these keys.
-    pub(super) fn step_texture_size(&mut self, insns: &[Insn], at: usize, sym: &mut HashMap<u16, Sym>) -> Result<(), String> {
+    pub(super) fn step_texture_size(
+        &mut self,
+        insns: &[Insn],
+        at: usize,
+        sym: &mut HashMap<u16, Sym>,
+    ) -> Result<(), String> {
         let ins = &insns[at];
         if ins.mnemonic == "v_nop" {
             return Ok(());
@@ -110,12 +115,20 @@ impl<'a> Emitter<'a> {
             },
             "s_or_b32" => match (part(sym, a), part(sym, b)) {
                 (Some(SizePart::WidthLow(low)), Some(SizePart::WidthHigh(high)))
-                | (Some(SizePart::WidthHigh(high)), Some(SizePart::WidthLow(low))) if low == high => Some(SizePart::WidthAndMore(low)),
+                | (Some(SizePart::WidthHigh(high)), Some(SizePart::WidthLow(low)))
+                    if low == high =>
+                {
+                    Some(SizePart::WidthAndMore(low))
+                }
                 _ => None,
             },
             "s_and_b32" => match (part(sym, a), part(sym, b)) {
-                (Some(SizePart::WidthAndMore(id)), None) if width_mask(constant(insns, at, b)) => Some(SizePart::WidthLessOne(id)),
-                (None, Some(SizePart::WidthAndMore(id))) if width_mask(constant(insns, at, a)) => Some(SizePart::WidthLessOne(id)),
+                (Some(SizePart::WidthAndMore(id)), None) if width_mask(constant(insns, at, b)) => {
+                    Some(SizePart::WidthLessOne(id))
+                }
+                (None, Some(SizePart::WidthAndMore(id))) if width_mask(constant(insns, at, a)) => {
+                    Some(SizePart::WidthLessOne(id))
+                }
                 _ => None,
             },
             "s_add_i32" | "s_add_u32" => {
@@ -140,16 +153,21 @@ impl<'a> Emitter<'a> {
                     continue;
                 }
                 if part(sym, Some(source)).is_some() {
-                    return Err(format!("texture size field from a descriptor used outside its size computation at {:#x}", ins.offset));
+                    return Err(format!(
+                        "texture size field from a descriptor used outside its size computation at {:#x}",
+                        ins.offset
+                    ));
                 }
             }
         }
         self.clear_size(ins, sym);
         if let (Some(part), Some(Opnd::Sgpr(register))) = (result, ins.dst.first()) {
-            if let SizePart::WidthLow(id) | SizePart::WidthHigh(id) | SizePart::HeightLessOne(id) | SizePart::Level(id) = part
-                && ins.mnemonic != "s_mov_b32" {
-                    self.size_reads.insert(id);
-                }
+            if let SizePart::WidthLow(id) | SizePart::WidthHigh(id) | SizePart::HeightLessOne(id) | SizePart::Level(id) =
+                part
+                && ins.mnemonic != "s_mov_b32"
+            {
+                self.size_reads.insert(id);
+            }
             sym.insert(KEY + u16::from(*register), Sym::Size(part));
         }
         Ok(())
@@ -174,24 +192,34 @@ impl<'a> Emitter<'a> {
         let (kind, slot) = self.table_binding(table, offset, 32)?;
         // Dimension codes as the image instructions record them.
         let (texture, outputs) = match kind {
-            Some(0) => (format!("tex{slot}"), match self.tex.get(&slot) {
-                Some(1 | 3) => "0u, w, h, n",
-                Some(5) => "0u, w, h, e, n",
-                Some(2) => "0u, w, h, d, n",
-                _ => return Err("texture size read from a descriptor no supported image instruction uses".into()),
-            }),
-            Some(1) => (format!("uav{slot}"), match self.uav.get(&slot) {
-                Some(1) => "w, h",
-                Some(5) => "w, h, e",
-                Some(2) => "w, h, d",
-                _ => return Err("texture size read from a descriptor no supported image instruction uses".into()),
-            }),
+            Some(0) => (
+                format!("tex{slot}"),
+                match self.tex.get(&slot) {
+                    Some(1 | 3) => "0u, w, h, n",
+                    Some(5) => "0u, w, h, e, n",
+                    Some(2) => "0u, w, h, d, n",
+                    _ => return Err("texture size read from a descriptor no supported image instruction uses".into()),
+                },
+            ),
+            Some(1) => (
+                format!("uav{slot}"),
+                match self.uav.get(&slot) {
+                    Some(1) => "w, h",
+                    Some(5) => "w, h, e",
+                    Some(2) => "w, h, d",
+                    _ => return Err("texture size read from a descriptor no supported image instruction uses".into()),
+                },
+            ),
             _ => return Err("texture size read from a descriptor that is not a texture".into()),
         };
-        let first = u8::try_from(first).ok().filter(|&n| n < 102).ok_or("descriptor words outside the scalar registers")?;
+        let first =
+            u8::try_from(first).ok().filter(|&n| n < 102).ok_or("descriptor words outside the scalar registers")?;
         let t = self.tmp;
         self.tmp += 1;
-        let names: Vec<String> = outputs.split(", ").map(|name| if name == "0u" { name.to_string() } else { format!("{name}{t}") }).collect();
+        let names: Vec<String> = outputs
+            .split(", ")
+            .map(|name| if name == "0u" { name.to_string() } else { format!("{name}{t}") })
+            .collect();
         let declared: Vec<&str> = names.iter().map(String::as_str).filter(|name| *name != "0u").collect();
         self.line(&format!("uint {}; {texture}.GetDimensions({});", declared.join(", "), names.join(", ")));
         // A null view reports no texels. The console's empty descriptor holds zero
@@ -209,8 +237,10 @@ impl<'a> Emitter<'a> {
         let ins = &insns[at];
         // These take a descriptor as a descriptor, and a move carries the fact along,
         // as does a copy `descriptor_broadcast` proved a waterfall reads back.
-        if memory(ins) || matches!(ins.mnemonic.as_str(), "v_nop" | "s_mov_b32" | "s_mov_b64" | "s_getpc_b64")
-            || self.descriptor_copies.contains(&at) {
+        if memory(ins)
+            || matches!(ins.mnemonic.as_str(), "v_nop" | "s_mov_b32" | "s_mov_b64" | "s_getpc_b64")
+            || self.descriptor_copies.contains(&at)
+        {
             return;
         }
         for (index, source) in ins.src.iter().enumerate() {
@@ -220,7 +250,8 @@ impl<'a> Emitter<'a> {
             }
             let Some(Sym::Desc { table, off, k: 2 }) = sym.get(&u16::from(register)).copied() else { continue };
             let id = (u32::from(table) << 24) | off;
-            let loads: Vec<usize> = self.dsel_loads.iter().filter(|&(_, &(_, loaded))| loaded == id).map(|(&load, _)| load).collect();
+            let loads: Vec<usize> =
+                self.dsel_loads.iter().filter(|&(_, &(_, loaded))| loaded == id).map(|(&load, _)| load).collect();
             if loads.is_empty() || loads.iter().any(|&load| insns[load].op != 2) {
                 continue;
             }
@@ -230,12 +261,17 @@ impl<'a> Emitter<'a> {
             // A waterfall's read of the copied word is as sure as the word it copied,
             // except in the loop's own test for the lanes that hold that descriptor.
             let read_back = !ins.mnemonic.starts_with("v_cmp_eq_u")
-                && (run_start(insns, at)..at).rev()
+                && (run_start(insns, at)..at)
+                    .rev()
                     .find(|&k| clobbers_scalar(&insns[k], register))
                     .is_some_and(|k| self.descriptor_reads.contains(&k));
-            let certain = read_back || loads.iter().any(|&load| load < at && load >= run_start(insns, at)
-                && self.dsel_loads[&load].0 + 2 == u16::from(register)
-                && !(load + 1..at).any(|between| clobbers_scalar(&insns[between], register)));
+            let certain = read_back
+                || loads.iter().any(|&load| {
+                    load < at
+                        && load >= run_start(insns, at)
+                        && self.dsel_loads[&load].0 + 2 == u16::from(register)
+                        && !(load + 1..at).any(|between| clobbers_scalar(&insns[between], register))
+                });
             *self.count_reads.entry(id).or_insert(false) |= certain;
         }
     }
@@ -246,13 +282,22 @@ impl<'a> Emitter<'a> {
         let Some(&certain) = self.count_reads.get(&id) else { return Ok(()) };
         let (table, offset) = ((id >> 24) as u8, id & 0x00ff_ffff);
         let query = self.table_binding(table, offset, 32).ok().and_then(|(kind, slot)| {
-            let is_uav = match kind? { 0 => false, 1 => true, _ => return None };
+            let is_uav = match kind? {
+                0 => false,
+                1 => true,
+                _ => return None,
+            };
             // The view type PSV names decides what the console counted.
             let space = self.binding_spaces.get(&(u32::from(is_uav), slot)).copied().unwrap_or(0);
             let (native, space) = self.native_binding(is_uav, slot, space);
             let base = if is_uav { 6 } else { 3 };
-            let mut types = self.ex.resources.iter()
-                .filter(|p| p.space == space && p.lower <= native && native <= p.upper && (base..base + 3).contains(&p.res_type))
+            let mut types = self
+                .ex
+                .resources
+                .iter()
+                .filter(|p| {
+                    p.space == space && p.lower <= native && native <= p.upper && (base..base + 3).contains(&p.res_type)
+                })
                 .map(|p| p.res_type - base);
             let ty = types.next()?;
             if types.next().is_some() {
@@ -262,11 +307,17 @@ impl<'a> Emitter<'a> {
             // A buffer the program asks only for its count is declared for the query.
             if ![self.tbuf.contains(&key), self.raw.contains(&key), self.sbuf.contains_key(&key)].contains(&true) {
                 match ty {
-                    0 => { self.tbuf.insert(key); }
-                    1 => { self.raw.insert(key); }
+                    0 => {
+                        self.tbuf.insert(key);
+                    }
+                    1 => {
+                        self.raw.insert(key);
+                    }
                     _ => {
                         let words = self.table_structured_stride(slot, space, is_uav).or_else(|| {
-                            if space != 0 || (native, space) != (slot, space) { return None; }
+                            if space != 0 || (native, space) != (slot, space) {
+                                return None;
+                            }
                             fssm_bindings::stride_words(&self.ex.fssm, &self.ex.resources, self.ex.stage, slot, is_uav)
                         })?;
                         self.sbuf.insert(key, words);
@@ -281,15 +332,22 @@ impl<'a> Emitter<'a> {
                 (1, [false, true, false]) => Some((name("raw_sbuf", "raw_ubuf"), false)),
                 // A host can count records by the element the shader declares, so
                 // that element must have the stride the program's records give.
-                (2, [false, false, true]) if self.reflected_strides.contains(&key) => Some((name("sbuf", "ubuf"), true)),
+                (2, [false, false, true]) if self.reflected_strides.contains(&key) => {
+                    Some((name("sbuf", "ubuf"), true))
+                }
                 _ => None,
             }
         });
         let Some((buffer, stride)) = query else {
             // A read the dataflow is sure of has no number to use.
-            return if certain { Err("buffer record count read from a descriptor with no one host buffer".into()) } else { Ok(()) };
+            return if certain {
+                Err("buffer record count read from a descriptor with no one host buffer".into())
+            } else {
+                Ok(())
+            };
         };
-        let first = u8::try_from(first).ok().filter(|&n| n < 102).ok_or("descriptor words outside the scalar registers")?;
+        let first =
+            u8::try_from(first).ok().filter(|&n| n < 102).ok_or("descriptor words outside the scalar registers")?;
         let t = self.tmp;
         self.tmp += 1;
         if stride {

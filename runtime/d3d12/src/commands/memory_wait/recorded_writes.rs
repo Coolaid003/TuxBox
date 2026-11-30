@@ -43,18 +43,13 @@ struct Writes {
 impl Writes {
     /// Let go of the lists whose batch has run.
     fn retire(&mut self) {
-        self.running
-            .retain(|list| list.batch.get().is_some_and(|batch| !(batch.done)()));
+        self.running.retain(|list| list.batch.get().is_some_and(|batch| !(batch.done)()));
     }
 }
 
 const PRUNE: usize = 64;
 
-static STILL_TO_RUN: Mutex<Writes> = Mutex::new(Writes {
-    writes: Vec::new(),
-    prune_at: PRUNE,
-    running: Vec::new(),
-});
+static STILL_TO_RUN: Mutex<Writes> = Mutex::new(Writes { writes: Vec::new(), prune_at: PRUNE, running: Vec::new() });
 
 /// Note a label write `list` has recorded.
 pub(in crate::commands) fn note(list: &Arc<LabelWrites>, address: u64, value: u64) {
@@ -64,11 +59,7 @@ pub(in crate::commands) fn note(list: &Arc<LabelWrites>, address: u64, value: u6
         // Twice what is left, so that recording a write stays cheap.
         still.prune_at = (2 * still.writes.len()).max(PRUNE);
     }
-    still.writes.push(Write {
-        list: Arc::downgrade(list),
-        address,
-        value,
-    });
+    still.writes.push(Write { list: Arc::downgrade(list), address, value });
 }
 
 /// `queue` was given `lists` in one batch. `done` tells when that batch has run.
@@ -80,10 +71,7 @@ pub(in crate::commands) fn submitted(
     if lists.is_empty() {
         return;
     }
-    let batch = Arc::new(Batch {
-        queue,
-        done: Box::new(done),
-    });
+    let batch = Arc::new(Batch { queue, done: Box::new(done) });
     let mut still = STILL_TO_RUN.lock().unwrap_or_else(|e| e.into_inner());
     still.retire();
     for list in lists {

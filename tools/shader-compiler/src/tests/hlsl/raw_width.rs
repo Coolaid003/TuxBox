@@ -97,14 +97,18 @@ fn a_stale_address_outside_exec_is_never_read() {
     // root SRV, which has no bounds, the reciprocal faulted the GPU up to 4 GiB past the
     // buffer. Encodings produced by llvm-mc -mcpu=gfx1030.
     let mut ex = compute_extract(&[
-        0xbe8b_03ff, 0x1101_4fac, // s_mov_b32 s11, 0x11014fac: format
-        0xbe8a_03c1,              // s_mov_b32 s10, -1: count
-        0xbe88_030c,              // s_mov_b32 s8, s12: low address
-        0x8809_ff0d, 0x0001_0000, // s_or_b32 s9, s13, 0x10000: high address | byte stride
-        0x7e04_02ff, 0x7fff_ff80, // v_mov_b32 v2, 0x7fffff80
-        0x7da8_000e,              // v_cmpx_gt_u32 s14, v0
-        0x3404_0082,              // v_lshlrev_b32 v2, 2, v0
-        0xe030_1000, 0x8002_0302, // buffer_load_dword v3, v2, s[8:11], 0 offen
+        0xbe8b_03ff,
+        0x1101_4fac, // s_mov_b32 s11, 0x11014fac: format
+        0xbe8a_03c1, // s_mov_b32 s10, -1: count
+        0xbe88_030c, // s_mov_b32 s8, s12: low address
+        0x8809_ff0d,
+        0x0001_0000, // s_or_b32 s9, s13, 0x10000: high address | byte stride
+        0x7e04_02ff,
+        0x7fff_ff80, // v_mov_b32 v2, 0x7fffff80
+        0x7da8_000e, // v_cmpx_gt_u32 s14, v0
+        0x3404_0082, // v_lshlrev_b32 v2, 2, v0
+        0xe030_1000,
+        0x8002_0302, // buffer_load_dword v3, v2, s[8:11], 0 offen
         0xbf81_0000,
     ]);
     ex.resources.push(crate::psv::PsvResource { res_type: 4, space: 0, lower: 0, upper: 0 });
@@ -133,9 +137,16 @@ fn store_beyond_a_single_srv_range_uses_only_a_corroborated_uav() {
     ex.resources.push(crate::psv::PsvResource { res_type: 7, space: 0, lower: 0, upper: 0 });
     let root = ex.root_sig.as_mut().unwrap();
     root.version = 2;
-    root.params.push(RootParam { visibility: 0, kind: RootParamKind::Table(vec![
-        RootRange { range_type: 0, num: 1, base_register: 0, space: 0, offset_in_table: 0 },
-    ]) });
+    root.params.push(RootParam {
+        visibility: 0,
+        kind: RootParamKind::Table(vec![RootRange {
+            range_type: 0,
+            num: 1,
+            base_register: 0,
+            space: 0,
+            offset_in_table: 0,
+        }]),
+    });
     let hlsl = super::translate(&ex).unwrap().hlsl;
     assert!(hlsl.contains("RWByteAddressBuffer raw_ubuf0 : register(u0)"), "{hlsl}");
     assert!(hlsl.contains("raw_ubuf0.Store("), "{hlsl}");
@@ -154,17 +165,19 @@ fn store_beyond_a_single_srv_range_uses_only_a_corroborated_uav() {
 /// Encodings produced by llvm-mc -mcpu=gfx1030.
 fn indexed_fixture() -> ShaderExtract {
     let mut ex = compute_extract(&[
-        0xbe8b_03ff, 0x1101_4fac, // format
+        0xbe8b_03ff,
+        0x1101_4fac, // format
         0xbe8a_03c1, // count
         0xbe88_030c, // low address
-        0x8809_ff0d, 0x0001_0000, // high address | byte stride
-        0xe038_2000, 0x8002_0402, // IDXEN
-        0xe038_300c, 0x8002_0402, // IDXEN + OFFEN, immediate 12
+        0x8809_ff0d,
+        0x0001_0000, // high address | byte stride
+        0xe038_2000,
+        0x8002_0402, // IDXEN
+        0xe038_300c,
+        0x8002_0402, // IDXEN + OFFEN, immediate 12
         0xbf81_0000,
     ]);
-    ex.resources.push(crate::psv::PsvResource {
-        res_type: 4, space: 0, lower: 0, upper: 0,
-    });
+    ex.resources.push(crate::psv::PsvResource { res_type: 4, space: 0, lower: 0, upper: 0 });
     ex
 }
 
@@ -227,8 +240,7 @@ fn byte_index_accepts_commuted_stride_one_in_descriptor_high_word() {
 fn indexed_descriptor_proof_does_not_cross_a_basic_block() {
     let mut ex = indexed_fixture();
     // Insert an unconditional branch between construction and the load.
-    let mut words: Vec<u32> = ex.isa.chunks_exact(4)
-        .map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
+    let mut words: Vec<u32> = ex.isa.chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
     words.insert(6, 0xbf82_0000);
     ex.isa = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     let ops = disassemble(&ex.isa);
@@ -242,10 +254,8 @@ fn static_zero_scalar_offset_matches_immediate_descriptor_load() {
     // s_mov_b32 s66, 0; s_load_dwordx4 s[64:67], s[0:1], 0.
     // The offset register overlaps the destination, so the proof must use
     // the value BEFORE the load, not the outgoing dataflow state.
-    let variants = [
-        [0xbec2_0380, 0xf408_1000, 0xfa00_0000, 0xbf81_0000],
-        [0xbec2_0380, 0xf408_1000, 66u32 << 25, 0xbf81_0000],
-    ];
+    let variants =
+        [[0xbec2_0380, 0xf408_1000, 0xfa00_0000, 0xbf81_0000], [0xbec2_0380, 0xf408_1000, 66u32 << 25, 0xbf81_0000]];
     let mut loads = Vec::new();
     for words in variants {
         let ex = compute_extract(&words);
@@ -265,10 +275,8 @@ fn static_zero_scalar_offset_matches_immediate_descriptor_load() {
 #[test]
 fn exact_nonzero_scalar_offset_matches_static_descriptor_and_unknown_refuses() {
     // s66 = 32; compare a dynamic encoding with the equivalent immediate.
-    let variants = [
-        [0xbec2_03a0, 0xf408_1000, 0xfa00_0020, 0xbf81_0000],
-        [0xbec2_03a0, 0xf408_1000, 66u32 << 25, 0xbf81_0000],
-    ];
+    let variants =
+        [[0xbec2_03a0, 0xf408_1000, 0xfa00_0020, 0xbf81_0000], [0xbec2_03a0, 0xf408_1000, 66u32 << 25, 0xbf81_0000]];
     let mut loads = Vec::new();
     for words in variants {
         let ex = compute_extract(&words);
@@ -279,8 +287,7 @@ fn exact_nonzero_scalar_offset_matches_static_descriptor_and_unknown_refuses() {
     assert_eq!(loads[0], loads[1]);
     assert_eq!(loads[0].get(&1), Some(&(64, 32)));
     // A path can skip the definition; no constant can be inferred.
-    let ex = compute_extract(&[0xbf84_0001, 0xbec2_03a0, 0xf408_1000,
-                               66u32 << 25, 0xbf81_0000]);
+    let ex = compute_extract(&[0xbf84_0001, 0xbec2_03a0, 0xf408_1000, 66u32 << 25, 0xbf81_0000]);
     let mut em = Emitter::new(&ex, disassemble(&ex.isa));
     assert!(em.resolve_resources().unwrap_err().contains("dynamic soffset"));
 }
@@ -291,35 +298,35 @@ fn bounded_runtime_code_offset_uses_real_table_index_without_modulo() {
     // s_load_dword s16,s[8:9],s10 offset:20; endpgm.
     let words = [0xbe881f00, 0x870a830c, 0x8f0a820a, 0xf4000404, 0x14000014, 0xbf810000];
     let mut ex = compute_extract(&words);
-    ex.isa_data.extend([11u32,22,33,44].iter().flat_map(|v| v.to_le_bytes()));
+    ex.isa_data.extend([11u32, 22, 33, 44].iter().flat_map(|v| v.to_le_bytes()));
     let ops = disassemble(&ex.isa);
-    assert_eq!(super::code_offset::prove(&ops,3,24,40), Some(10));
+    assert_eq!(super::code_offset::prove(&ops, 3, 24, 40), Some(10));
     let translated = super::translate(&ex).unwrap();
     assert!(translated.hlsl.contains("tb_code[t"), "{}", translated.hlsl);
     assert!(!translated.hlsl.contains("% 4u]"), "{}", translated.hlsl);
     assert!(translated.hlsl.contains("s8 + s10 + 0x14u - 24u"), "{}", translated.hlsl);
-    println!("BEGIN_HLSL\n{}\nEND_HLSL",translated.hlsl);
-    assert_eq!(super::code_offset::prove(&ops,3,24,36),None); // final dword would exceed table
-    assert_eq!(super::code_offset::prove(&ops,3,24,24),None); // empty table
+    println!("BEGIN_HLSL\n{}\nEND_HLSL", translated.hlsl);
+    assert_eq!(super::code_offset::prove(&ops, 3, 24, 36), None); // final dword would exceed table
+    assert_eq!(super::code_offset::prove(&ops, 3, 24, 24), None); // empty table
     let mut bad = ops.clone();
     bad[2].src[1] = crate::rdna2::Opnd::ConstInt(1);
-    assert_eq!(super::code_offset::prove(&bad,3,24,40),None); // unaligned
+    assert_eq!(super::code_offset::prove(&bad, 3, 24, 40), None); // unaligned
     let mut bad = ops.clone();
     bad[1].src[1] = crate::rdna2::Opnd::ConstInt(7);
-    assert_eq!(super::code_offset::prove(&bad,3,24,40),None); // mask too large
+    assert_eq!(super::code_offset::prove(&bad, 3, 24, 40), None); // mask too large
     let mut bad = ops.clone();
     bad[1].dst[0] = crate::rdna2::Opnd::Sgpr(9);
-    assert_eq!(super::code_offset::prove(&bad,3,24,40),None); // PC high clobber
+    assert_eq!(super::code_offset::prove(&bad, 3, 24, 40), None); // PC high clobber
     let mut bad = ops.clone();
     bad[3].op = 1; // two dwords: the last possible load crosses the table end
-    assert_eq!(super::code_offset::prove(&bad,3,24,40),None);
+    assert_eq!(super::code_offset::prove(&bad, 3, 24, 40), None);
     let mut bad = ops;
     // A branch entering directly at the load invalidates both proofs.
     let branch = disassemble(&0xbf82_fffcu32.to_le_bytes()).remove(0);
     let mut branch = branch;
     branch.offset = 24;
     bad.push(branch);
-    assert_eq!(super::code_offset::prove(&bad,3,24,40),None);
+    assert_eq!(super::code_offset::prove(&bad, 3, 24, 40), None);
 }
 
 #[test]
@@ -365,16 +372,24 @@ fn extracted_bit_fields_bound_the_entire_scalar_table_load() {
 fn bounded_cbv_fixture() -> ShaderExtract {
     // gfx1030: and s10,s8,1; lshl s10,s10,5; load descriptor s[16:19]
     // from s[4:5]+s10; buffer_load s20; endpgm.
-    let mut ex = compute_extract(&[
-        0x870a8108, 0x8f0a850a, 0xf4080402, 0x14000000,
-        0xf4200508, 0xfa000000, 0xbf810000]);
-    ex.isa_preamble = [0,1,1,1];
-    ex.resources.push(crate::psv::PsvResource {res_type:2,space:0,lower:0,upper:1});
+    let mut ex = compute_extract(&[0x870a8108, 0x8f0a850a, 0xf4080402, 0x14000000, 0xf4200508, 0xfa000000, 0xbf810000]);
+    ex.isa_preamble = [0, 1, 1, 1];
+    ex.resources.push(crate::psv::PsvResource { res_type: 2, space: 0, lower: 0, upper: 1 });
     ex.root_sig = Some(crate::meta::RootSig {
-        version:1, flags:0, num_static_samplers:0, static_samplers:Vec::new(),
-        params:vec![crate::meta::RootParam {visibility:0, kind:crate::meta::RootParamKind::Table(vec![
-            crate::meta::RootRange {range_type:2,num:2,base_register:0,space:0,offset_in_table:0}
-        ])}]
+        version: 1,
+        flags: 0,
+        num_static_samplers: 0,
+        static_samplers: Vec::new(),
+        params: vec![crate::meta::RootParam {
+            visibility: 0,
+            kind: crate::meta::RootParamKind::Table(vec![crate::meta::RootRange {
+                range_type: 2,
+                num: 2,
+                base_register: 0,
+                space: 0,
+                offset_in_table: 0,
+            }]),
+        }],
     });
     ex
 }
@@ -384,30 +399,30 @@ fn bounded_dynamic_cbv_descriptors_select_only_reflected_slots() {
     let ex = bounded_cbv_fixture();
     let mut em = Emitter::new(&ex, disassemble(&ex.isa));
     em.resolve_resources().unwrap();
-    assert_eq!(em.dsel_runtime.get(&2),Some(&(16,4,10,0)));
-    assert_eq!(em.bsel.get(&3).map(|x| x.1.len()),Some(2));
+    assert_eq!(em.dsel_runtime.get(&2), Some(&(16, 4, 10, 0)));
+    assert_eq!(em.bsel.get(&3).map(|x| x.1.len()), Some(2));
     let translated = super::translate(&ex).unwrap();
     assert!(translated.hlsl.contains("tb_dsel16 = 0x4000000u | (s10 + 0x0u)"));
     assert!(translated.hlsl.contains("tb_dsel16 == 0x4000020u"));
-    println!("BEGIN_HLSL\n{}\nEND_HLSL",translated.hlsl);
+    println!("BEGIN_HLSL\n{}\nEND_HLSL", translated.hlsl);
     let mut bad = bounded_cbv_fixture();
     bad.resources[0].upper = 0;
-    assert!(Emitter::new(&bad,disassemble(&bad.isa)).resolve_resources().is_err());
+    assert!(Emitter::new(&bad, disassemble(&bad.isa)).resolve_resources().is_err());
     let mut bad = bounded_cbv_fixture();
-    bad.isa.splice(0..0,0xbe850380u32.to_le_bytes()); // clobber base high
-    assert!(Emitter::new(&bad,disassemble(&bad.isa)).resolve_resources().is_err());
+    bad.isa.splice(0..0, 0xbe850380u32.to_le_bytes()); // clobber base high
+    assert!(Emitter::new(&bad, disassemble(&bad.isa)).resolve_resources().is_err());
     let mut bad = bounded_cbv_fixture();
-    bad.isa.splice(24..24,0xbe950310u32.to_le_bytes()); // descriptor word escapes
-    assert!(Emitter::new(&bad,disassemble(&bad.isa)).resolve_resources().is_err());
+    bad.isa.splice(24..24, 0xbe950310u32.to_le_bytes()); // descriptor word escapes
+    assert!(Emitter::new(&bad, disassemble(&bad.isa)).resolve_resources().is_err());
     let mut bad = bounded_cbv_fixture();
-    bad.isa.splice(0..0,0xbf820000u32.to_le_bytes()); // control-flow boundary
-    assert!(Emitter::new(&bad,disassemble(&bad.isa)).resolve_resources().is_err());
+    bad.isa.splice(0..0, 0xbf820000u32.to_le_bytes()); // control-flow boundary
+    assert!(Emitter::new(&bad, disassemble(&bad.isa)).resolve_resources().is_err());
     let mut bad = bounded_cbv_fixture();
     bad.root_sig = None;
-    assert!(Emitter::new(&bad,disassemble(&bad.isa)).resolve_resources().is_err());
+    assert!(Emitter::new(&bad, disassemble(&bad.isa)).resolve_resources().is_err());
     let mut bad = bounded_cbv_fixture();
     bad.isa[4..8].copy_from_slice(&0x8f0a840au32.to_le_bytes());
-    assert!(Emitter::new(&bad,disassemble(&bad.isa)).resolve_resources().is_err());
+    assert!(Emitter::new(&bad, disassemble(&bad.isa)).resolve_resources().is_err());
 }
 
 #[test]
@@ -458,19 +473,20 @@ fn dynamic_cbv_rejects_incompatible_reflection_and_range_bounds() {
     use crate::meta::RootParamKind;
     for variant in 0..8 {
         let mut ex = bounded_cbv_fixture();
-        let RootParamKind::Table(ranges) = &mut ex.root_sig.as_mut().unwrap().params[0].kind
-            else { panic!("fixture root table") };
+        let RootParamKind::Table(ranges) = &mut ex.root_sig.as_mut().unwrap().params[0].kind else {
+            panic!("fixture root table")
+        };
         match variant {
-            0 => ranges[0].range_type = 0, // SRV rather than CBV
-            1 => ranges[0].num = 1, // second candidate out of bounds
-            2 => ranges[0].num = u32::MAX, // unbounded table
-            3 => ranges[0].offset_in_table = 1, // ambiguous physical base
+            0 => ranges[0].range_type = 0,           // SRV rather than CBV
+            1 => ranges[0].num = 1,                  // second candidate out of bounds
+            2 => ranges[0].num = u32::MAX,           // unbounded table
+            3 => ranges[0].offset_in_table = 1,      // ambiguous physical base
             4 => ranges[0].base_register = u32::MAX, // register overflow
-            5 => ex.resources[0].space = 1, // reflection space mismatch
+            5 => ex.resources[0].space = 1,          // reflection space mismatch
             6 => {
-                ex.resources.push(crate::psv::PsvResource {res_type:2,space:0,lower:1,upper:1});
-            }, // overlapping reflection
-            7 => ex.resources[0].res_type = 4, // wrong resource class
+                ex.resources.push(crate::psv::PsvResource { res_type: 2, space: 0, lower: 1, upper: 1 });
+            } // overlapping reflection
+            7 => ex.resources[0].res_type = 4,       // wrong resource class
             _ => unreachable!(),
         }
         let mut em = Emitter::new(&ex, disassemble(&ex.isa));
@@ -480,11 +496,12 @@ fn dynamic_cbv_rejects_incompatible_reflection_and_range_bounds() {
     // descriptors; even a large finite range does not bypass the cap.
     let mut ex = bounded_cbv_fixture();
     ex.isa[0..4].copy_from_slice(&0x870a9f08u32.to_le_bytes()); // AND 31
-    let RootParamKind::Table(ranges) = &mut ex.root_sig.as_mut().unwrap().params[0].kind
-        else { panic!("fixture root table") };
+    let RootParamKind::Table(ranges) = &mut ex.root_sig.as_mut().unwrap().params[0].kind else {
+        panic!("fixture root table")
+    };
     ranges[0].num = 32;
     ex.resources[0].upper = 31;
-    assert!(Emitter::new(&ex,disassemble(&ex.isa)).resolve_resources().is_err());
+    assert!(Emitter::new(&ex, disassemble(&ex.isa)).resolve_resources().is_err());
 }
 
 #[test]
@@ -493,22 +510,31 @@ fn third_compute_table_recovers_a_proven_atomic_uav() {
     // s_load_dwordx4 s[16:19], s[6:7], 0x40; buffer_atomic_add v4,v5,s[16:19],0 offen
     let words = [0xf4080403u32, 0xfa000040, 0xe0c81000, 0x80040405, 0xbf810000];
     let isa: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-    let mut ex = super::mesh::heap_extract(&[[3,16,1,0,0x206]], 0, &isa);
+    let mut ex = super::mesh::heap_extract(&[[3, 16, 1, 0, 0x206]], 0, &isa);
     ex.stage = Stage::Compute;
-    ex.psv_threads = Some([64,1,1]);
+    ex.psv_threads = Some([64, 1, 1]);
     ex.required_features = None;
     let used_at = (ex.fssm.len() - 16) as u64;
     ex.fssm[0xf0..0xf8].copy_from_slice(&used_at.to_le_bytes());
     ex.fssm[0xfc..0x100].copy_from_slice(&1u32.to_le_bytes());
-    ex.fssm.extend([0x303u32,16,0,1,0x20604].into_iter().flat_map(u32::to_le_bytes));
-    let size = (ex.fssm.len()-16) as u32;
+    ex.fssm.extend([0x303u32, 16, 0, 1, 0x20604].into_iter().flat_map(u32::to_le_bytes));
+    let size = (ex.fssm.len() - 16) as u32;
     ex.fssm[8..12].copy_from_slice(&size.to_le_bytes());
     ex.resources.push(crate::psv::PsvResource { res_type: 7, space: 0, lower: 0, upper: 0 });
     let root = ex.root_sig.as_mut().unwrap();
     root.version = 2;
-    root.params = (0..3).map(|_| RootParam { visibility: 0, kind: RootParamKind::Table(vec![
-        RootRange { range_type: 0, num: 1, base_register: 0, space: 0, offset_in_table: 0 },
-    ]) }).collect();
+    root.params = (0..3)
+        .map(|_| RootParam {
+            visibility: 0,
+            kind: RootParamKind::Table(vec![RootRange {
+                range_type: 0,
+                num: 1,
+                base_register: 0,
+                space: 0,
+                offset_in_table: 0,
+            }]),
+        })
+        .collect();
     let hlsl = super::translate(&ex).unwrap().hlsl;
     assert!(hlsl.contains("RWByteAddressBuffer raw_ubuf0 : register(u0)"), "{hlsl}");
     assert!(hlsl.contains("raw_ubuf0.InterlockedAdd("), "{hlsl}");
@@ -542,12 +568,8 @@ fn remapped_compute_root_srv() -> ShaderExtract {
     ex.resources[0].space = 3;
     let mut root = fixture.root_sig.unwrap();
     root.flags = 0;
-    root.params = (0..3).map(|_| RootParam {
-        visibility: 0, kind: RootParamKind::Table(Vec::new()),
-    }).collect();
-    root.params.push(RootParam { visibility: 0, kind: RootParamKind::Descriptor {
-        kind: 3, register: 1, space: 3,
-    }});
+    root.params = (0..3).map(|_| RootParam { visibility: 0, kind: RootParamKind::Table(Vec::new()) }).collect();
+    root.params.push(RootParam { visibility: 0, kind: RootParamKind::Descriptor { kind: 3, register: 1, space: 3 } });
     ex.root_sig = Some(root);
     ex
 }
@@ -571,16 +593,23 @@ fn compute_root_srv_remapping_requires_unambiguous_metadata() {
     for variant in 0..8 {
         let mut ex = remapped_compute_root_srv();
         match variant {
-            0 => ex.fssm[0xf8..0xfc].fill(0), // missing user row
-            1 => ex.resources[0].res_type = 3, // typed instead of raw
+            0 => ex.fssm[0xf8..0xfc].fill(0),                // missing user row
+            1 => ex.resources[0].res_type = 3,               // typed instead of raw
             2 => ex.resources.push(ex.resources[0].clone()), // ambiguous PSV
-            3 => ex.root_sig.as_mut().unwrap().params[3].kind = RootParamKind::Descriptor {
-                kind: 4, register: 1, space: 3,
-            },
+            3 => {
+                ex.root_sig.as_mut().unwrap().params[3].kind =
+                    RootParamKind::Descriptor { kind: 4, register: 1, space: 3 }
+            }
             4 => ex.root_sig.as_mut().unwrap().params[3].visibility = 5,
             5 => ex.root_sig.as_mut().unwrap().params.truncate(3),
-            6 => { let n = ex.fssm.len(); ex.fssm[n-4..].copy_from_slice(&0x30d04u32.to_le_bytes()); },
-            7 => { let n = ex.fssm.len(); ex.fssm[n-8..n-4].copy_from_slice(&2u32.to_le_bytes()); },
+            6 => {
+                let n = ex.fssm.len();
+                ex.fssm[n - 4..].copy_from_slice(&0x30d04u32.to_le_bytes());
+            }
+            7 => {
+                let n = ex.fssm.len();
+                ex.fssm[n - 8..n - 4].copy_from_slice(&2u32.to_le_bytes());
+            }
             _ => unreachable!(),
         }
         let mut em = Emitter::new(&ex, disassemble(&ex.isa));
@@ -597,20 +626,38 @@ fn a_one_of_n_buffer_is_selected_once_for_both_lanes() {
     // s_cmp_eq_u32 s20, 0; s_cbranch_scc1 +3; s_load_dwordx4 s[16:19], s[4:5], 0x0; s_branch +2;
     // s_load_dwordx4 s[16:19], s[4:5], 0x20; buffer_load_dword v1, off, s[16:19], 0 offset:8.
     let mut ex = bounded_cbv_fixture();
-    ex.isa = [0xbf068014u32, 0xbf850003, 0xf4080402, 0xfa000000, 0xbf820002, 0xf4080402, 0xfa000020,
-        0xe0300008, 0x80040100, 0xbf810000]
-        .iter().flat_map(|w| w.to_le_bytes()).collect();
+    ex.isa = [
+        0xbf068014u32,
+        0xbf850003,
+        0xf4080402,
+        0xfa000000,
+        0xbf820002,
+        0xf4080402,
+        0xfa000020,
+        0xe0300008,
+        0x80040100,
+        0xbf810000,
+    ]
+    .iter()
+    .flat_map(|w| w.to_le_bytes())
+    .collect();
     ex.isa_data = ex.isa.clone();
     ex.isa_preamble = [0, 64, 1, 1];
     let hlsl = crate::hlsl::translate_paired_wave64(&ex).unwrap().hlsl;
     // The scalar choice wraps the two lanes, and each copy reads its own buffer.
-    for (choice, buffer) in [("if (tb_dsel16 == 0x4000000u) {", "cb0["), ("else if (tb_dsel16 == 0x4000020u) {", "cb1[")] {
+    for (choice, buffer) in
+        [("if (tb_dsel16 == 0x4000000u) {", "cb0["), ("else if (tb_dsel16 == 0x4000020u) {", "cb1[")]
+    {
         let copy = hlsl.split(choice).nth(1).unwrap_or_else(|| panic!("{hlsl}"));
         let copy = &copy[..copy.find("(1u)\n").unwrap()];
         assert!(copy.contains("#define TB_L") && copy.contains(buffer), "{hlsl}");
     }
     // Each copy has a macro of its own.
-    let names: Vec<&str> = hlsl.lines().filter_map(|line| line.trim().strip_prefix("#define ")).map(|d| d.split('(').next().unwrap()).collect();
+    let names: Vec<&str> = hlsl
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("#define "))
+        .map(|d| d.split('(').next().unwrap())
+        .collect();
     assert!(names.len() == 2 && names[0] != names[1], "{hlsl}");
 }
 
@@ -625,9 +672,17 @@ fn stride_hints_replace_valid_guesses_and_report_refusals() {
     let _ = super::take_stride_report();
     super::set_stride_hints(BTreeMap::new());
     assert_eq!(em.sbuf_words((false, 0)), 28);
-    assert_eq!(super::take_stride_report(), vec![super::StrideGuess {
-        uav: false, register: 0, space: 0, extent_bytes: 100, stride_bytes: 112, rejected_hint: None,
-    }]);
+    assert_eq!(
+        super::take_stride_report(),
+        vec![super::StrideGuess {
+            uav: false,
+            register: 0,
+            space: 0,
+            extent_bytes: 100,
+            stride_bytes: 112,
+            rejected_hint: None,
+        }]
+    );
 
     // Valid hint (multiple of 4 and >= extent): accepted and omitted from report.
     super::set_stride_hints(BTreeMap::from([((false, 0, 0), 104)]));
@@ -637,9 +692,17 @@ fn stride_hints_replace_valid_guesses_and_report_refusals() {
     // Too-small or unaligned hint: rejected, keeps guess, and records rejected_hint.
     super::set_stride_hints(BTreeMap::from([((false, 0, 0), 64)]));
     assert_eq!(em.sbuf_words((false, 0)), 28);
-    assert_eq!(super::take_stride_report(), vec![super::StrideGuess {
-        uav: false, register: 0, space: 0, extent_bytes: 100, stride_bytes: 112, rejected_hint: Some(64),
-    }]);
+    assert_eq!(
+        super::take_stride_report(),
+        vec![super::StrideGuess {
+            uav: false,
+            register: 0,
+            space: 0,
+            extent_bytes: 100,
+            stride_bytes: 112,
+            rejected_hint: Some(64),
+        }]
+    );
 
     super::set_stride_hints(BTreeMap::new());
 }

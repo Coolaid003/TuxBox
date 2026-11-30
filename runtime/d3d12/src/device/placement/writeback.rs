@@ -5,13 +5,9 @@ use crate::device::heap::backing::{self, GuestRuns};
 use crate::submit_profile::{Step, Tally};
 use core::{mem::ManuallyDrop, ops::Range};
 use std::sync::{Arc, OnceLock};
-use windows::Win32::Foundation::{
-    E_ACCESSDENIED, E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, HANDLE, NTSTATUS,
-};
+use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, HANDLE, NTSTATUS};
 use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::DXGI_SAMPLE_DESC};
-use windows::Win32::System::{
-    Diagnostics::Debug::WriteProcessMemory, Memory::*, Threading::GetCurrentProcess,
-};
+use windows::Win32::System::{Diagnostics::Debug::WriteProcessMemory, Memory::*, Threading::GetCurrentProcess};
 use windows::core::{Interface, Result};
 
 #[link(name = "ntdll")]
@@ -67,7 +63,11 @@ impl Parts {
     /// Recordable parts over a spare or shared buffer, or over a new one,
     /// with the buffer's size and whether it is new.
     fn get(
-        device: &ID3D12Device, kind: D3D12_COMMAND_LIST_TYPE, size: u64, spares: &Spares, share: bool,
+        device: &ID3D12Device,
+        kind: D3D12_COMMAND_LIST_TYPE,
+        size: u64,
+        spares: &Spares,
+        share: bool,
     ) -> Result<(Self, u64, bool)> {
         let now = std::time::Instant::now();
         if share {
@@ -100,10 +100,7 @@ pub(super) fn readback_buffer(device: &ID3D12Device, size: u64) -> Result<ID3D12
         Height: 1,
         DepthOrArraySize: 1,
         MipLevels: 1,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         ..Default::default()
     };
@@ -118,7 +115,8 @@ pub(super) fn readback_buffer(device: &ID3D12Device, size: u64) -> Result<ID3D12
 }
 
 pub(super) fn recording(
-    device: &ID3D12Device, kind: D3D12_COMMAND_LIST_TYPE,
+    device: &ID3D12Device,
+    kind: D3D12_COMMAND_LIST_TYPE,
 ) -> Result<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)> {
     // SAFETY: the new allocator and command list belong to this device.
     let allocator = unsafe { device.CreateCommandAllocator(kind)? };
@@ -183,10 +181,7 @@ impl Readback {
             }
             textures.push((texture.clone(), offsets));
         }
-        let size = usize::try_from(total)
-            .ok()
-            .filter(|&n| n <= isize::MAX as usize)
-            .ok_or(E_OUTOFMEMORY)?;
+        let size = usize::try_from(total).ok().filter(|&n| n <= isize::MAX as usize).ok_or(E_OUTOFMEMORY)?;
         let capacity = super::spares::rounded(total).ok_or(E_OUTOFMEMORY)?;
         let (parts, capacity, created) = Parts::get(device, kind, capacity, spares, share)?;
         if super::readback_stats::enabled() {
@@ -218,9 +213,7 @@ impl Readback {
                 let mut dst = D3D12_TEXTURE_COPY_LOCATION {
                     pResource: ManuallyDrop::new(Some(ID3D12Resource::clone(buffer))),
                     Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                        PlacedFootprint: footprint,
-                    },
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
                 };
                 // SAFETY: each tag selects its initialized union field. A separate
                 // ExecuteCommandLists boundary decays the simultaneous-access image.
@@ -235,15 +228,7 @@ impl Readback {
         // has seen this list complete.
         // SAFETY: the list was recorded above and is closed once.
         unsafe { list.Close()? };
-        Ok(Self {
-            list: list.cast()?,
-            parts,
-            capacity,
-            spares: spares.clone(),
-            share,
-            size,
-            textures,
-        })
+        Ok(Self { list: list.cast()?, parts, capacity, spares: spares.clone(), share, size, textures })
     }
 
     /// Keep the buffer and recording for the queue's next publication. The
@@ -286,10 +271,18 @@ impl Readback {
                 tiled.resize(size, 0u8);
                 let element = mip.element_bytes as usize;
                 let mut covered = vec![0u64; size.div_ceil(element).div_ceil(64)];
-                let linear = data.get(usize::try_from(offset).expect("64-bit usize")..usize::try_from(offset + mip.bytes).expect("64-bit usize")).ok_or(E_INVALIDARG)?;
+                let linear = data
+                    .get(
+                        usize::try_from(offset).expect("64-bit usize")
+                            ..usize::try_from(offset + mip.bytes).expect("64-bit usize"),
+                    )
+                    .ok_or(E_INVALIDARG)?;
                 let mut bytes = 0;
                 texture.layout_runs(level, |target, source| {
-                    tiled.get_mut(target.clone()).ok_or(E_INVALIDARG)?.copy_from_slice(linear.get(source).ok_or(E_INVALIDARG)?);
+                    tiled
+                        .get_mut(target.clone())
+                        .ok_or(E_INVALIDARG)?
+                        .copy_from_slice(linear.get(source).ok_or(E_INVALIDARG)?);
                     bytes += target.len();
                     mark_valid(&mut covered, target.start / element..target.end / element);
                     Ok(())
@@ -316,10 +309,7 @@ impl Readback {
     /// memory are both as its last publication left them.
     fn publish(&self, compare: bool, tally: &mut Tally) -> Result<()> {
         let mut mapped = core::ptr::null_mut();
-        let range = D3D12_RANGE {
-            Begin: 0,
-            End: self.size,
-        };
+        let range = D3D12_RANGE { Begin: 0, End: self.size };
         // SAFETY: the readback buffer is live, and `range` and `mapped` are locals.
         unsafe { self.parts.buffer.Map(0, Some(&range), Some(&mut mapped))? };
         // SAFETY: this is a completed GPU readback. The mapping covers this
@@ -356,7 +346,10 @@ impl Readback {
                     continue;
                 }
                 let linear = data
-                    .get(usize::try_from(offset).expect("64-bit usize")..usize::try_from(offset + mip.bytes).expect("64-bit usize"))
+                    .get(
+                        usize::try_from(offset).expect("64-bit usize")
+                            ..usize::try_from(offset + mip.bytes).expect("64-bit usize"),
+                    )
                     .ok_or(E_INVALIDARG)?;
                 let texels = if compare {
                     let begin = tally.begin();
@@ -366,7 +359,10 @@ impl Readback {
                     if same {
                         if stats {
                             super::readback_stats::published(
-                                Arc::as_ptr(texture).addr(), size as u64, super::readback_stats::Outcome::Skipped);
+                                Arc::as_ptr(texture).addr(),
+                                size as u64,
+                                super::readback_stats::Outcome::Skipped,
+                            );
                         }
                         continue;
                     }
@@ -462,7 +458,12 @@ impl TitleRuns {
     /// upload that has since replaced the baseline, a title store, or another
     /// texture's publication makes one of the comparisons fail.
     fn hold(
-        &mut self, texture: &Texture, level: usize, state: &Contents, texels: Digest, guest: &mut Vec<u8>,
+        &mut self,
+        texture: &Texture,
+        level: usize,
+        state: &Contents,
+        texels: Digest,
+        guest: &mut Vec<u8>,
     ) -> Result<bool> {
         let Some((published, baseline)) = state.published[level] else { return Ok(false) };
         if published != texels || state.previous[level] != Some(baseline) {
@@ -477,11 +478,13 @@ impl TitleRuns {
             }
             let start = texture.mips.iter().map(|mip| mip.source.start).min().unwrap_or(0);
             let end = texture.mips.iter().map(|mip| mip.source.end).max().unwrap_or(0);
-            backing::guest_runs_mapped(texture.address + start, usize::try_from(end - start).expect("64-bit usize")).map_err(|_| ())
+            backing::guest_runs_mapped(texture.address + start, usize::try_from(end - start).expect("64-bit usize"))
+                .map_err(|_| ())
         });
         Ok(match runs {
             Ok(Some(runs)) => {
-                runs.mapped(address, size) && super::guest_read::digest_runs(runs.map(), address, size) == Some(baseline)
+                runs.mapped(address, size)
+                    && super::guest_read::digest_runs(runs.map(), address, size) == Some(baseline)
             }
             Ok(None) => snapshot(address, size, guest)? && Digest::of(guest) == baseline,
             Err(()) => false,
@@ -608,20 +611,11 @@ type Region = (usize, MEMORY_BASIC_INFORMATION, bool);
 fn query_region(address: usize) -> Result<Region> {
     let mut info = MEMORY_BASIC_INFORMATION::default();
     // SAFETY: VirtualQuery probes the address and fills a local structure.
-    if unsafe {
-        VirtualQuery(
-            Some(address as *const _),
-            &mut info,
-            size_of::<MEMORY_BASIC_INFORMATION>(),
-        )
-    } == 0
-    {
+    if unsafe { VirtualQuery(Some(address as *const _), &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
         return Err(E_FAIL.into());
     }
-    let end = (info.BaseAddress as usize)
-        .checked_add(info.RegionSize)
-        .filter(|&end| end > address)
-        .ok_or(E_INVALIDARG)?;
+    let end =
+        (info.BaseAddress as usize).checked_add(info.RegionSize).filter(|&end| end > address).ok_or(E_INVALIDARG)?;
     Ok((end, info, stores_directly(&info)))
 }
 
@@ -672,7 +666,8 @@ impl XmemPages {
     fn write(&mut self, address: usize, bytes: &[u8], range: Range<usize>) -> bool {
         let (runs, host) = (&self.runs, &mut self.host);
         let visited = runs.visit((address + range.start) as u64, range.len(), |at, offset, length| {
-            let (mut at, mut piece) = (usize::try_from(at).expect("64-bit usize"), &bytes[range.start + offset..][..length]);
+            let (mut at, mut piece) =
+                (usize::try_from(at).expect("64-bit usize"), &bytes[range.start + offset..][..length]);
             while !piece.is_empty() {
                 let queried = &host.1;
                 if at >= host.0 || at < queried.BaseAddress.addr() {
@@ -715,14 +710,10 @@ fn mapped_region(info: &MEMORY_BASIC_INFORMATION) -> bool {
 
 /// Xbox can reserve a GPU address with no accessible CPU backing. Preserve its
 /// native texture until pages are supplied. Never change guest page protection.
-fn write_mapped(
-    base: usize,
-    bytes: &[u8],
-    range: Range<usize>,
-    region: &mut Region,
-) -> Result<()> {
+fn write_mapped(base: usize, bytes: &[u8], range: Range<usize>, region: &mut Region) -> Result<()> {
     if let Some(addr) = base.checked_add(range.start)
-        && let Some(result) = super::super::heap::backing::try_write_xmem_bytes(addr as u64, &bytes[range.start..range.end])
+        && let Some(result) =
+            super::super::heap::backing::try_write_xmem_bytes(addr as u64, &bytes[range.start..range.end])
     {
         return result;
     }
@@ -739,13 +730,7 @@ fn write_mapped(
         if mapped_region(info) {
             let access = PAGE_PROTECTION_FLAGS(info.Protect.0 & 0xff);
             if info.Protect.contains(PAGE_GUARD)
-                || !matches!(
-                    access,
-                    PAGE_READWRITE
-                        | PAGE_WRITECOPY
-                        | PAGE_EXECUTE_READWRITE
-                        | PAGE_EXECUTE_WRITECOPY
-                )
+                || !matches!(access, PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)
             {
                 return Err(E_ACCESSDENIED.into());
             }

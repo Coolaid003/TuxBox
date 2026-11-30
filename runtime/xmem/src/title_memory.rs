@@ -93,9 +93,7 @@ fn subtract(counter: &AtomicU64, value: u64) {
     }
     // A caller can release memory that was never charged (for example a raw
     // HeapAlloc pointer passed to XMemFreeDefault); never wrap the ledger.
-    let _ = counter.try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-        Some(current.saturating_sub(value))
-    });
+    let _ = counter.try_update(Ordering::AcqRel, Ordering::Acquire, |current| Some(current.saturating_sub(value)));
 }
 
 fn raise_peak(total: u64) {

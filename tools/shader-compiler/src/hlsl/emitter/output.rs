@@ -13,8 +13,10 @@ impl<'a> Emitter<'a> {
         h.push_str(if self.single_wave32 { HALF_RNE_STRAIGHT_LINE } else { HALF_RNE });
         h.push_str(HALF_HELPERS);
         let has_fp_mode = self.regs.contains("tb_fp_mode");
-        if self.insns.iter().any(|ins| matches!(ins.mnemonic.as_str(), "v_cvt_u32_f32" | "v_cvt_i32_f32" | "v_cvt_pk_u8_f32")
-            || (has_fp_mode && matches!(ins.mnemonic.as_str(), "v_cvt_f32_i32" | "v_cvt_f32_u32"))) {
+        if self.insns.iter().any(|ins| {
+            matches!(ins.mnemonic.as_str(), "v_cvt_u32_f32" | "v_cvt_i32_f32" | "v_cvt_pk_u8_f32")
+                || (has_fp_mode && matches!(ins.mnemonic.as_str(), "v_cvt_f32_i32" | "v_cvt_f32_u32"))
+        }) {
             h.push_str(include_str!("../../float_to_integer.hlsl"));
         }
         if self.insns.iter().any(|ins| ins.mnemonic == "v_fract_f32") {
@@ -23,8 +25,10 @@ impl<'a> Emitter<'a> {
         if self.insns.iter().any(|ins| ins.mnemonic == "v_ldexp_f32") {
             h.push_str(include_str!("../../ldexp_f32.hlsl"));
         }
-        if self.insns.iter().any(|i| i.op == OP_DPP_BINARY && matches!(i.mnemonic.as_str(), "v_min_f32" | "v_max_f32")) {
-            h.push_str(r#"
+        if self.insns.iter().any(|i| i.op == OP_DPP_BINARY && matches!(i.mnemonic.as_str(), "v_min_f32" | "v_max_f32"))
+        {
+            h.push_str(
+                r#"
 uint tb_quad_extrema(uint a, uint b, bool maximum, uint mode) {
     if ((mode & 0x10u) == 0u) {
         if ((a & 0x7fffffffu) < 0x00800000u) a &= 0x80000000u;
@@ -39,9 +43,13 @@ uint tb_quad_extrema(uint a, uint b, bool maximum, uint mode) {
     if ((mode & 0x20u) == 0u && (result & 0x7fffffffu) < 0x00800000u) result &= 0x80000000u;
     return result;
 }
-"#);
+"#,
+            );
         }
-        if self.insns.iter().any(|i| i.mnemonic.starts_with("v_cmp") && (i.mnemonic.ends_with("_f64") || i.mnemonic.ends_with("_f32") || i.mnemonic.ends_with("_f16"))) {
+        if self.insns.iter().any(|i| {
+            i.mnemonic.starts_with("v_cmp")
+                && (i.mnemonic.ends_with("_f64") || i.mnemonic.ends_with("_f32") || i.mnemonic.ends_with("_f16"))
+        }) {
             h.push_str(compare::FLOAT_HELPERS);
         }
         let needs_f64_arith = self.insns.iter().any(|i| float64_arith::handles(&i.mnemonic));
@@ -61,8 +69,13 @@ uint tb_quad_extrema(uint a, uint b, bool maximum, uint mode) {
         if self.uses_lds64 || self.uses_int64_atomics {
             h.push_str(lds64::HELPERS);
         }
-        if self.insns.iter().any(|i| matches!(i.mnemonic.as_str(), "s_lshr_b64" | "s_ashr_i64" | "s_bfe_u64" | "s_bfe_i64")) {
-            h.push_str(r#"
+        if self
+            .insns
+            .iter()
+            .any(|i| matches!(i.mnemonic.as_str(), "s_lshr_b64" | "s_ashr_i64" | "s_bfe_u64" | "s_bfe_i64"))
+        {
+            h.push_str(
+                r#"
 uint2 tb_shr64(uint lo, uint hi, uint n, bool sign) {
     n &= 63u;
     uint fill = sign ? asuint(asint(hi) >> 31) : 0u;
@@ -81,23 +94,31 @@ uint2 tb_field64(uint lo, uint hi, uint control, bool sign) {
                        width == 64u ? ~0u : width <= 32u ? 0u : (1u << (width-32u))-1u);
     return (v & mask) | (fill & ~mask);
 }
-"#);
+"#,
+            );
         }
         if self.insns.iter().any(|i| half_exact::needs_helpers(&i.mnemonic)) {
             h.push_str(half_exact::HELPERS);
         }
-        if self.insns.iter().any(|i| normalized_half_to_integer(&i.mnemonic) || half_exact::uses_normalized_half(&i.mnemonic)) {
+        if self
+            .insns
+            .iter()
+            .any(|i| normalized_half_to_integer(&i.mnemonic) || half_exact::uses_normalized_half(&i.mnemonic))
+        {
             h.push_str(include_str!("../../normalized_half.hlsl"));
         }
         let uses_half_unary = self.insns.iter().any(|i| half_unary_op(&i.mnemonic).is_some());
         let uses_half_output = self.insns.iter().any(|i| {
             let modified = (i.enc == Enc::Vop3 && (i.aux.imm != 0 || i.aux.imm2 != 0))
                 || i.aux.sdwa.is_some_and(|sd| sd & 0xe000 != 0);
-            modified && (half_unary_op(&i.mnemonic).is_some()
-                || integer_to_half(&i.mnemonic) || i.mnemonic == "v_cvt_f16_f32")
+            modified
+                && (half_unary_op(&i.mnemonic).is_some()
+                    || integer_to_half(&i.mnemonic)
+                    || i.mnemonic == "v_cvt_f16_f32")
         });
         if self.regs.contains("tb_fp_mode") || uses_half_unary || uses_half_output {
-            h.push_str(r#"
+            h.push_str(
+                r#"
 // V_CVT_F16_F32 uses the destination round mode. Work with magnitudes
 // so tiny directed results survive the host's single-precision FTZ mode.
 uint tb_mode_half(float value, uint mode) {
@@ -113,13 +134,15 @@ uint tb_mode_half(float value, uint mode) {
     if (away && magnitude < 0x7f800000u && asuint(f16tof32(h & 0x7fffu)) < magnitude) h++;
     return (h & 0x7fffu) < 0x400u && (mode & 0x80u) == 0u ? h & 0x8000u : h;
 }
-"#);
+"#,
+            );
         }
         if uses_half_unary {
             h.push_str(include_str!("../../half_unary.hlsl"));
         }
         if uses_half_output {
-            h.push_str(r#"
+            h.push_str(
+                r#"
 uint tb_half_output(uint bits, uint mode, float scale, bool clampResult) {
     // Scaling preserves NaN payloads. CLAMP clears them only in DX10 mode.
     if ((bits & 0x7fffu) > 0x7c00u)
@@ -132,10 +155,16 @@ uint tb_half_output(uint bits, uint mode, float scale, bool clampResult) {
     if (!clampResult) return bits;
     return (bits & 0x8000u) != 0u ? 0u : min(bits, 0x3c00u);
 }
-"#);
+"#,
+            );
         }
-        if self.insns.iter().any(|i| matches!(i.mnemonic.as_str(), "v_fma_f16" | "v_pk_fmac_f16" | "v_fmaak_f16" | "v_fmamk_f16")) {
-            h.push_str(r#"
+        if self
+            .insns
+            .iter()
+            .any(|i| matches!(i.mnemonic.as_str(), "v_fma_f16" | "v_pk_fmac_f16" | "v_fmaak_f16" | "v_fmamk_f16"))
+        {
+            h.push_str(
+                r#"
 // A binary16 product is exact in binary32. Recover the residual of the addition
 // before rounding to half: a rounded float sum alone can land on the wrong tie.
 float tb_fma_half(float a, float b, float addend) {
@@ -151,7 +180,8 @@ float tb_fma_half(float a, float b, float addend) {
 uint tb_fmac_half(uint a, uint b, uint c) {
     return tb_f16_rne(tb_fma_half(f16tof32(a & 65535u), f16tof32(b & 65535u), f16tof32(c & 65535u)));
 }
-"#);
+"#,
+            );
         }
     }
 
@@ -164,19 +194,15 @@ uint tb_fmac_half(uint a, uint b, uint c) {
         let mut out = String::new();
         // The VCC and other special registers are always declared by the header,
         // so never repeat them here.
-        const ALWAYS_DECLARED: [&str; 7] = [
-            "exec_lo", "exec_hi", "vcc_lo", "vcc_hi", "scc", "m0", "nul",
-        ];
-        let scalars: Vec<String> =
-            self.regs.iter()
-                .filter(|r| {
-                    !ALWAYS_DECLARED.contains(&r.as_str())
-                        && !(self.vreg_array && is_v(r))
-                        && !(self.sreg_array && is_s(r))
-                })
-                .map(|r| {
-                if r == "tb_fp_mode" { format!("{r} = 0xc0u") } else { format!("{r} = 0u") }
-            }).collect();
+        const ALWAYS_DECLARED: [&str; 7] = ["exec_lo", "exec_hi", "vcc_lo", "vcc_hi", "scc", "m0", "nul"];
+        let scalars: Vec<String> = self
+            .regs
+            .iter()
+            .filter(|r| {
+                !(ALWAYS_DECLARED.contains(&r.as_str()) || self.vreg_array && is_v(r) || self.sreg_array && is_s(r))
+            })
+            .map(|r| if r == "tb_fp_mode" { format!("{r} = 0xc0u") } else { format!("{r} = 0u") })
+            .collect();
         if !scalars.is_empty() {
             out.push_str(&format!("    uint {};", scalars.join(", ")));
         }
@@ -215,13 +241,18 @@ uint tb_fmac_half(uint a, uint b, uint c) {
             return Err(format!("sampler s{slot} is used from the root signature and from the heap"));
         }
         let mut h = String::new();
-        if let Some(ref packed) = self.packed { packed.declarations(&mut h); }
+        if let Some(ref packed) = self.packed {
+            packed.declarations(&mut h);
+        }
         let root_constants = sampler_heap::constants(ex).or_else(|| {
             // A packed plan already reads its arguments by name.
-            if self.packed.is_some() { return None; }
+            if self.packed.is_some() {
+                return None;
+            }
             sampler_heap::rootless_constants(ex)
         });
-        if root_constants.is_none() && self.packed.is_none()
+        if root_constants.is_none()
+            && self.packed.is_none()
             && (self.pixel_heap || (self.compute_heap && ex.stage == Stage::Vertex))
         {
             // A heap index taken from an unresolved root constant would silently be zero.
@@ -231,12 +262,17 @@ uint tb_fmac_half(uint a, uint b, uint c) {
         }
         if let Some((_, key)) = root_constants {
             let (slot, space, count) = (key.register, key.space, key.count);
-            if self.cb_size.contains_key(&slot) && self.binding_spaces.get(&(2, slot)).copied().unwrap_or(0) == space { return Err("root constants overlap a table CBV".into()); }
+            if self.cb_size.contains_key(&slot) && self.binding_spaces.get(&(2, slot)).copied().unwrap_or(0) == space {
+                return Err("root constants overlap a table CBV".into());
+            }
             let members = match count {
                 1 => format!("uint tb_index{slot}_{space};"),
                 2..=4 => format!("uint{count} tb_index{slot}_{space};"),
                 // Scalars pack without padding: the buffer is exactly the constants.
-                _ => (0..count).map(|k| format!("uint {};", sampler_heap::constant_name(&key, k))).collect::<Vec<_>>().join(" "),
+                _ => (0..count)
+                    .map(|k| format!("uint {};", sampler_heap::constant_name(&key, k)))
+                    .collect::<Vec<_>>()
+                    .join(" "),
             };
             let _ = writeln!(h, "cbuffer TBIndex{slot}_{space} : register(b{slot}, space{space}) {{ {members} }};");
         }
@@ -250,10 +286,13 @@ uint tb_fmac_half(uint a, uint b, uint c) {
             use tuxbox_dxbc::heap_writes::{REGISTER, SLOTS, SPACE};
             // Bit 0: a slot the translation could not name; slot n is bit n + 1.
             // A load first keeps a slot every pixel stores through to a few atomics.
-            let _ = writeln!(h, "RWByteAddressBuffer tb_heap_writes : register(u{REGISTER}, space{SPACE});\n\
+            let _ = writeln!(
+                h,
+                "RWByteAddressBuffer tb_heap_writes : register(u{REGISTER}, space{SPACE});\n\
                 void tb_note_heap_write(uint slot) {{ uint bit = slot < {SLOTS}u ? slot + 1u : 0u; \
                 uint at = (bit >> 5) * 4u, mask = 1u << (bit & 31u); \
-                if ((tb_heap_writes.Load(at) & mask) == 0u) tb_heap_writes.InterlockedOr(at, mask); }}");
+                if ((tb_heap_writes.Load(at) & mask) == 0u) tb_heap_writes.InterlockedOr(at, mask); }}"
+            );
         }
         if self.heap_strides_used {
             // One buffer stride per guest heap slot, kept by the runtime.
@@ -261,7 +300,12 @@ uint tb_fmac_half(uint a, uint b, uint c) {
         }
         for (slot, dwords) in &self.cb_size {
             let space = self.space_suffix(2, *slot);
-            let _ = writeln!(h, "cbuffer CB{slot} : register(b{}{space}) {{ uint4 cb{slot}[{}]; }};", self.register_of(2, *slot), dwords.div_ceil(4).max(1));
+            let _ = writeln!(
+                h,
+                "cbuffer CB{slot} : register(b{}{space}) {{ uint4 cb{slot}[{}]; }};",
+                self.register_of(2, *slot),
+                dwords.div_ceil(4).max(1)
+            );
         }
         for (slot, dim) in &self.tex {
             let ty = match dim {
@@ -294,34 +338,57 @@ uint tb_fmac_half(uint a, uint b, uint c) {
             if self.heap_sampler_slots.contains(slot) {
                 continue;
             }
-            let _ = writeln!(h, "SamplerComparisonState scmp{slot} : register(s{}{space});", self.register_of(3, *slot));
+            let _ =
+                writeln!(h, "SamplerComparisonState scmp{slot} : register(s{}{space});", self.register_of(3, *slot));
         }
-        let device_fence = self.persistent_queue || self.packed.as_ref().is_some_and(|p| !p.device_sync_before.is_empty() || !p.device_sync_barriers.is_empty())
+        let device_fence = self.persistent_queue
+            || self
+                .packed
+                .as_ref()
+                .is_some_and(|p| !p.device_sync_before.is_empty() || !p.device_sync_barriers.is_empty())
             || (self.is_cs && self.insns.iter().any(|i| i.enc == Enc::Mubuf && matches!(i.op, 0x71 | 0x72)));
         let coherent = if device_fence { "globallycoherent " } else { "" };
         for (is_uav, slot) in &self.raw {
             let space = self.space_suffix(u32::from(*is_uav), *slot);
             if *is_uav {
-                let _ = writeln!(h, "{coherent}RWByteAddressBuffer raw_ubuf{slot} : register(u{}{space});", self.register_of(1, *slot));
+                let _ = writeln!(
+                    h,
+                    "{coherent}RWByteAddressBuffer raw_ubuf{slot} : register(u{}{space});",
+                    self.register_of(1, *slot)
+                );
             } else {
-                let _ = writeln!(h, "ByteAddressBuffer raw_sbuf{slot} : register(t{}{space});", self.register_of(0, *slot));
+                let _ =
+                    writeln!(h, "ByteAddressBuffer raw_sbuf{slot} : register(t{}{space});", self.register_of(0, *slot));
             }
         }
         if self.bvh_heap {
             // The runtime's console-format copies of the title's scenes.
             let _ = writeln!(h, "ByteAddressBuffer {} : register(t0, space901);", super::super::bvh_node::HEAP);
-            let _ = writeln!(h, "cbuffer tb_scenes : register(b0, space901) {{ uint4 tb_scene_base[{}]; }};", super::super::bvh_node::SCENES / 4);
+            let _ = writeln!(
+                h,
+                "cbuffer tb_scenes : register(b0, space901) {{ uint4 tb_scene_base[{}]; }};",
+                super::super::bvh_node::SCENES / 4
+            );
         }
         for (is_uav, slot) in self.sbuf.keys() {
             let space = self.space_suffix(u32::from(*is_uav), *slot);
-            let (ty, nm, reg) = if *is_uav { ("RWStructuredBuffer", "ubuf", "u") } else { ("StructuredBuffer", "sbuf", "t") };
+            let (ty, nm, reg) =
+                if *is_uav { ("RWStructuredBuffer", "ubuf", "u") } else { ("StructuredBuffer", "sbuf", "t") };
             let qualifier = if *is_uav { coherent } else { "" };
-            let _ = writeln!(h, "struct TbElem_{nm}{slot} {{ uint w[{}]; }};
-{qualifier}{ty}<TbElem_{nm}{slot}> {nm}{slot} : register({reg}{}{space});", self.sbuf_words((*is_uav, *slot)), self.register_of(u32::from(*is_uav), *slot));
+            let _ = writeln!(
+                h,
+                "struct TbElem_{nm}{slot} {{ uint w[{}]; }};
+{qualifier}{ty}<TbElem_{nm}{slot}> {nm}{slot} : register({reg}{}{space});",
+                self.sbuf_words((*is_uav, *slot)),
+                self.register_of(u32::from(*is_uav), *slot)
+            );
             if self.sbuf_flat.contains(&(*is_uav, *slot)) {
                 // Word at a byte offset: the element stride is a property of the view, not of
                 // the shader, so it is queried.
-                let _ = writeln!(h, "uint tb_sbw_{nm}{slot}(uint off) {{ uint n, st; {nm}{slot}.GetDimensions(n, st); st = max(st, 4u); uint e = off / st; return {nm}{slot}[e].w[(off - e * st) >> 2]; }}");
+                let _ = writeln!(
+                    h,
+                    "uint tb_sbw_{nm}{slot}(uint off) {{ uint n, st; {nm}{slot}.GetDimensions(n, st); st = max(st, 4u); uint e = off / st; return {nm}{slot}[e].w[(off - e * st) >> 2]; }}"
+                );
             }
         }
         for (is_uav, slot) in &self.tbuf {
@@ -377,7 +444,12 @@ uint tb_fmac_half(uint a, uint b, uint c) {
                 .chunks_exact(4)
                 .map(|c| format!("{:#x}", u32::from_le_bytes([c[0], c[1], c[2], c[3]])))
                 .collect();
-            let _ = writeln!(h, "static const uint tb_code[{}] = {{ {} }};", words.len().max(1), if words.is_empty() { "0".to_string() } else { words.join(", ") });
+            let _ = writeln!(
+                h,
+                "static const uint tb_code[{}] = {{ {} }};",
+                words.len().max(1),
+                if words.is_empty() { "0".to_string() } else { words.join(", ") }
+            );
         }
         let lds_words = if self.micropoly_vote.is_some() {
             Some(784)
@@ -396,7 +468,9 @@ uint tb_fmac_half(uint a, uint b, uint c) {
                 h.push_str("void tb_lds_store(uint byte, uint value) { uint i = byte >> 2; if (i < TB_LDS_WORDS) { uint qi = i >> 1; uint64_t sh = (uint64_t)((i & 1u) * 32u); uint64_t m = (uint64_t)0xffffffffu << sh; uint64_t ov, s; InterlockedOr(tb_lds64[qi], 0ULL, s); [allow_uav_condition] do { ov = s; InterlockedCompareExchange(tb_lds64[qi], ov, (ov & ~m) | ((uint64_t)value << sh), s); } while (s != ov); } }\n");
             } else {
                 let _ = writeln!(h, "#define TB_LDS_WORDS {words}u\ngroupshared uint tb_lds[TB_LDS_WORDS];");
-                h.push_str("uint tb_lds_load(uint byte) { uint i = byte >> 2; return i < TB_LDS_WORDS ? tb_lds[i] : 0u; }\n");
+                h.push_str(
+                    "uint tb_lds_load(uint byte) { uint i = byte >> 2; return i < TB_LDS_WORDS ? tb_lds[i] : 0u; }\n",
+                );
                 h.push_str("void tb_lds_store(uint byte, uint value) { uint i = byte >> 2; if (i < TB_LDS_WORDS) tb_lds[i] = value; }\n");
             }
         }
@@ -406,10 +480,20 @@ uint tb_fmac_half(uint a, uint b, uint c) {
         Ok(h)
     }
 
-    pub(in crate::hlsl) fn finish(&mut self, is_ps: bool, output_order: &[String], stencil_target: Option<u32>) -> Result<String, String> {
+    pub(in crate::hlsl) fn finish(
+        &mut self,
+        is_ps: bool,
+        output_order: &[String],
+        stencil_target: Option<u32>,
+    ) -> Result<String, String> {
         let ex = self.ex;
         let mut h = String::new();
-        let _ = writeln!(h, "// Generated by tuxbox-xshader from RDNA2 microcode ({:?}, {} instrs).", ex.stage, self.insns.len());
+        let _ = writeln!(
+            h,
+            "// Generated by tuxbox-xshader from RDNA2 microcode ({:?}, {} instrs).",
+            ex.stage,
+            self.insns.len()
+        );
         self.push_helpers(&mut h);
         h.push_str(&self.resource_decls()?);
         if self.is_cs {
@@ -417,27 +501,44 @@ uint tb_fmac_half(uint a, uint b, uint c) {
             // the descriptor-table ABI places group IDs after the root parameters.
             let [tx, ty_, tz] = compute_group(ex);
             if self.paired {
-                for r in ["v0", "v1", "v2"] { self.regs.insert(r.to_string()); }
+                for r in ["v0", "v1", "v2"] {
+                    self.regs.insert(r.to_string());
+                }
             }
             let guest_params = ex.root_sig.as_ref().map(sampler_heap::guest_params);
             let nparams = guest_params.map_or(4, <[_]>::len);
             let g = match self.packed.as_ref().map(|p| &p.abi) {
-                None if (self.resolve_wave32 || lone_lane::on()) && ray_resolve::applies(ex) => ray_resolve::group_x_register(ex)
-                    .ok_or("unverified resolve compute user-data layout")?,
+                None if (self.resolve_wave32 || lone_lane::on()) && ray_resolve::applies(ex) => {
+                    ray_resolve::group_x_register(ex).ok_or("unverified resolve compute user-data layout")?
+                }
                 Some(RootAbi::RegisterWave32 | RootAbi::RegisterWave64) => 6 + 2 * (nparams - 2), // two tables followed by root CBV pairs
                 Some(RootAbi::ArgumentBlock) => 4,
                 Some(RootAbi::Ps09Raster) => 11,
-                None if ex.root_sig.as_ref().is_some_and(|r| r.flags & 0x400 != 0) && guest_params.is_some_and(|params| params.len() == 2 && params.iter().all(|p| matches!(p.kind, crate::meta::RootParamKind::Table(_))))
-                    && tuxbox_dxbc::compute_table::two_tables_and_heap(&ex.fssm) => 7,
-                None if sampler_heap::user_data_end(ex).is_some() =>
-                    sampler_heap::user_data_end(ex).expect("checked by the guard"),
-                None => sampler_heap::constants(ex).map_or(4 + nparams, |(start, c)| usize::from(start) + c.count as usize),
+                None if ex.root_sig.as_ref().is_some_and(|r| r.flags & 0x400 != 0)
+                    && guest_params.is_some_and(|params| {
+                        params.len() == 2
+                            && params.iter().all(|p| matches!(p.kind, crate::meta::RootParamKind::Table(_)))
+                    })
+                    && tuxbox_dxbc::compute_table::two_tables_and_heap(&ex.fssm) =>
+                {
+                    7
+                }
+                None if sampler_heap::user_data_end(ex).is_some() => {
+                    sampler_heap::user_data_end(ex).expect("checked by the guard")
+                }
+                None => {
+                    sampler_heap::constants(ex).map_or(4 + nparams, |(start, c)| usize::from(start) + c.count as usize)
+                }
             };
             if self.paired {
-                for k in 0..3 { self.regs.insert(format!("s{}", g + k)); }
+                for k in 0..3 {
+                    self.regs.insert(format!("s{}", g + k));
+                }
                 paired_wave64::prologue(self, &mut h, g);
                 sampler_heap::init_constants(ex, self.packed.is_some(), &self.regs, &mut h);
-                if let Some(plan) = &self.packed { plan.init_args(&mut h); }
+                if let Some(plan) = &self.packed {
+                    plan.init_args(&mut h);
+                }
                 h.push_str(&self.heap_handle_decls());
                 h.push_str(&self.body);
                 h.push_str("}\n");
@@ -446,7 +547,11 @@ uint tb_fmac_half(uint a, uint b, uint c) {
             if self.compute_swizzle || self.indexed_lane {
                 // A group of 32 or 96 lanes ends in half a guest wave64. A lane
                 // read can name a lane of its missing half, past the array.
-                let _ = writeln!(h, "#define TB_SWIZZLE_WORDS {}u\ngroupshared uint tb_swizzle[TB_SWIZZLE_WORDS];", tx * ty_ * tz);
+                let _ = writeln!(
+                    h,
+                    "#define TB_SWIZZLE_WORDS {}u\ngroupshared uint tb_swizzle[TB_SWIZZLE_WORDS];",
+                    tx * ty_ * tz
+                );
                 h.push_str("uint tb_swizzle_read(uint i) { return i < TB_SWIZZLE_WORDS ? tb_swizzle[i] : 0u; }\n");
             }
             if let Some(width) = self.required_wave_size.filter(|_| !self.portable_wave64) {
@@ -456,11 +561,22 @@ uint tb_fmac_half(uint a, uint b, uint c) {
             // rows inactive so they never participate in the guest's memory work.
             let padded = self.wave_cull && matches!([tx, ty_, tz], [4, 4, 1] | [32, 1, 1]);
             let host_y = if padded { 64 / tx } else { ty_ };
-            let _ = writeln!(h, "[numthreads({tx}, {host_y}, {tz})]
-void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
-            let active = if self.resolve_wave32 { "0xffffffffu".to_owned() }
-                else if padded { format!("uint(gtid.y < {ty_}u)") } else { "1u".to_owned() };
-            let _ = writeln!(h, "    uint exec_lo = {active}, exec_hi = 0u, vcc_lo = 0u, vcc_hi = 0u, scc = 0u, m0 = 0u, nul = 0u;");
+            let _ = writeln!(
+                h,
+                "[numthreads({tx}, {host_y}, {tz})]
+void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{"
+            );
+            let active = if self.resolve_wave32 {
+                "0xffffffffu".to_owned()
+            } else if padded {
+                format!("uint(gtid.y < {ty_}u)")
+            } else {
+                "1u".to_owned()
+            };
+            let _ = writeln!(
+                h,
+                "    uint exec_lo = {active}, exec_hi = 0u, vcc_lo = 0u, vcc_hi = 0u, scc = 0u, m0 = 0u, nul = 0u;"
+            );
             self.heap_sampler_locals(&mut h);
             for r in ["v0", "v1", "v2"] {
                 self.regs.insert(r.to_string());
@@ -474,7 +590,11 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
             // with tools/measure_compute_quads.py. A lane numbered from the thread follows.
             let blocks = self.compute_derivatives && (ty_ > 1 || tz > 1) && tx % 2 == 0 && ty_ % 2 == 0;
             let lane = if blocks {
-                format!("((gtid.z * {}u + gtid.y / 2u) * {}u + gtid.x / 2u) * 4u + (gtid.y & 1u) * 2u + (gtid.x & 1u)", ty_ / 2, tx / 2)
+                format!(
+                    "((gtid.z * {}u + gtid.y / 2u) * {}u + gtid.x / 2u) * 4u + (gtid.y & 1u) * 2u + (gtid.x & 1u)",
+                    ty_ / 2,
+                    tx / 2
+                )
             } else {
                 format!("gtid.x + {tx}u * (gtid.y + {ty_}u * gtid.z)")
             };
@@ -485,7 +605,8 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
             if self.page_waves || self.wave_cull {
                 let _ = writeln!(h, "    uint tb_wave_tid = {lane};");
             }
-            let masked_dpp = self.insns.iter().any(|i| i.op == OP_DPP_BINARY && group_extrema::destination_mask(i).is_some());
+            let masked_dpp =
+                self.insns.iter().any(|i| i.op == OP_DPP_BINARY && group_extrema::destination_mask(i).is_some());
             let remap_wave = self.resolve_wave32 && [tx, ty_, tz] != [32, 1, 1];
             if !remap_wave && (self.compute_swizzle || self.indexed_lane || self.single_wave32 || masked_dpp) {
                 let _ = writeln!(h, "    uint tb_lane = {lane};");
@@ -493,19 +614,27 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
             if remap_wave {
                 // A full wave uses its immutable physical lane to reconstruct guest XYZ.
                 let _ = writeln!(h, "    uint tb_lane = WaveGetLaneIndex(); uint tb_lane_bit = 1u << tb_lane;");
-                let _ = writeln!(h, "    v0 = tb_lane % {tx}u; v1 = (tb_lane / {tx}u) % {ty_}u; v2 = tb_lane / ({tx}u * {ty_}u);");
+                let _ = writeln!(
+                    h,
+                    "    v0 = tb_lane % {tx}u; v1 = (tb_lane / {tx}u) % {ty_}u; v2 = tb_lane / ({tx}u * {ty_}u);"
+                );
             } else if self.resolve_wave32 {
-                let _ = writeln!(h, "    v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z; uint tb_lane_bit = 1u << v0;");
+                let _ =
+                    writeln!(h, "    v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z; uint tb_lane_bit = 1u << v0;");
             } else {
                 let _ = writeln!(h, "    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;");
             }
             let _ = writeln!(h, "    s{} = gid.x; s{} = gid.y; s{} = gid.z;", g, g + 1, g + 2);
             sampler_heap::init_constants(ex, self.packed.is_some(), &self.regs, &mut h);
-            if let Some(plan) = &self.packed { plan.init_args(&mut h); }
+            if let Some(plan) = &self.packed {
+                plan.init_args(&mut h);
+            }
             h.push_str(&self.heap_handle_decls());
             h.push_str(&self.body);
-            h.push_str("}
-");
+            h.push_str(
+                "}
+",
+            );
             return Ok(h);
         }
         // Outputs matching per-vertex pixel-shader inputs must use the same modifier, so the
@@ -610,14 +739,16 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
             );
         } else {
             let _ = writeln!(h, "}};");
-            if is_ps && ex.output_sig.iter().all(|out| out.sysval == 64)
+            if is_ps
+                && ex.output_sig.iter().all(|out| out.sysval == 64)
                 && crate::meta::pixel_depth_before_shader(&ex.fssm)
             {
                 h.push_str("[earlydepthstencil]\n");
             }
             let _ = writeln!(h, "SOut main(SIn i) {{\n    SOut o = (SOut)0;");
         }
-        let _ = writeln!(h, "    uint exec_lo = 1u, exec_hi = 0u, vcc_lo = 0u, vcc_hi = 0u, scc = 0u, m0 = 0u, nul = 0u;");
+        let _ =
+            writeln!(h, "    uint exec_lo = 1u, exec_hi = 0u, vcc_lo = 0u, vcc_hi = 0u, scc = 0u, m0 = 0u, nul = 0u;");
         self.heap_sampler_locals(&mut h);
         // Vertex attributes arrive after the fetch call in consecutive groups of four VGPRs
         // from v4, one group per input register the shader reads. A register none of whose
@@ -630,16 +761,28 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
             // bits [15:8]; v0/v1 hold the vertex offsets (v0 = offset0 | offset1 << 16, v1 =
             // offset2), in dwords. One invocation = one primitive.
             let (nv, in_dw, out_dw, _, _) = self.gs_dims()?;
-            let _ = writeln!(init, "    uint tb_in[{nv}][{in_dw}]; uint tb_gs[{}]; uint tb_emit = 0u;", out_dw * self.gs_max_vertices());
-            let _ = writeln!(init, "    {{ for (uint a = 0u; a < {}u; a++) tb_gs[a] = 0u; }}", out_dw * self.gs_max_vertices());
-            let _ = writeln!(init, "    {{ for (uint k = 0u; k < {nv}u; k++) for (uint a = 0u; a < {in_dw}u; a++) tb_in[k][a] = 0u; }}");
+            let _ = writeln!(
+                init,
+                "    uint tb_in[{nv}][{in_dw}]; uint tb_gs[{}]; uint tb_emit = 0u;",
+                out_dw * self.gs_max_vertices()
+            );
+            let _ = writeln!(
+                init,
+                "    {{ for (uint a = 0u; a < {}u; a++) tb_gs[a] = 0u; }}",
+                out_dw * self.gs_max_vertices()
+            );
+            let _ = writeln!(
+                init,
+                "    {{ for (uint k = 0u; k < {nv}u; k++) for (uint a = 0u; a < {in_dw}u; a++) tb_in[k][a] = 0u; }}"
+            );
             for k in 0..nv {
                 for (ei, e) in ex.input_sig.iter().enumerate() {
                     let mut n = 0;
                     for c in 0..4usize {
                         if (e.mask >> c) & 1 != 0 {
                             let acc = format!("i[{k}].i{ei}.{}", XYZW[n]);
-                            let val = if e.comp_type == 3 { format!("asuint({acc})") } else { format!("(uint)({acc})") };
+                            let val =
+                                if e.comp_type == 3 { format!("asuint({acc})") } else { format!("(uint)({acc})") };
                             let _ = writeln!(init, "    tb_in[{k}][{}] = {val};", e.register as usize * 4 + c);
                             n += 1;
                         }
@@ -653,22 +796,25 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
         }
         // In the merged vertex-stage prologue, s3[7:0] is the vertex count.
         // The per-invocation HLSL register model handles one active vertex.
-        let merged_count = ex.stage == Stage::Vertex && self.insns.windows(2).take(8).any(|pair| {
-            let (count, mask) = (&pair[0], &pair[1]);
-            matches!(count.mnemonic.as_str(), "s_bfe_i32" | "s_bfe_u32")
-                && count.src == [Opnd::Sgpr(3), Opnd::Literal(0x80000)]
-                && mask.mnemonic == "s_bfm_b64" && mask.dst == [Opnd::ExecLo]
-                && matches!(mask.src.as_slice(), [width, Opnd::ConstInt(0)] if count.dst == [*width])
-        });
+        let merged_count = ex.stage == Stage::Vertex
+            && self.insns.windows(2).take(8).any(|pair| {
+                let (count, mask) = (&pair[0], &pair[1]);
+                matches!(count.mnemonic.as_str(), "s_bfe_i32" | "s_bfe_u32")
+                    && count.src == [Opnd::Sgpr(3), Opnd::Literal(0x80000)]
+                    && mask.mnemonic == "s_bfm_b64"
+                    && mask.dst == [Opnd::ExecLo]
+                    && matches!(mask.src.as_slice(), [width, Opnd::ConstInt(0)] if count.dst == [*width])
+            });
         if merged_count {
             init.push_str("    s3 = 1u;\n");
         }
         // ES-GS puts five GS parameters before the ordinary four VS input registers.
         // A standalone VS receives vertex and instance IDs even when it pulls its
         // own buffers and never calls a hardware fetch shader.
-        let merged_fetch = merged_count && self.insns.iter().take(16).any(|ins| {
-            ins.mnemonic == "s_swappc_b64" && ins.dst == [Opnd::Sgpr(12)] && ins.src == [Opnd::Sgpr(12)]
-        });
+        let merged_fetch = merged_count
+            && self.insns.iter().take(16).any(|ins| {
+                ins.mnemonic == "s_swappc_b64" && ins.dst == [Opnd::Sgpr(12)] && ins.src == [Opnd::Sgpr(12)]
+            });
         let standalone_vs = ex.stage == Stage::Vertex && !merged_count;
         if merged_fetch || standalone_vs {
             for (i, elem) in ex.input_sig.iter().enumerate() {
@@ -693,7 +839,13 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
                 if ex.stage == Stage::Vertex && !read {
                     continue;
                 }
-                let first = if merged_fetch { 9 + 4 * group } else if ex.stage == Stage::Vertex { 4 + 4 * group } else { 4 + 4 * reg as usize };
+                let first = if merged_fetch {
+                    9 + 4 * group
+                } else if ex.stage == Stage::Vertex {
+                    4 + 4 * group
+                } else {
+                    4 + 4 * reg as usize
+                };
                 group += 1;
                 for c in 0..4usize {
                     let v = format!("v{}", first + c);
@@ -701,7 +853,11 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
                     let val = match sig_lookup(&ex.input_sig, reg, c) {
                         Some((ei, k)) => {
                             let acc = format!("i.i{ei}.{}", XYZW[k]);
-                            if ex.input_sig[ei].comp_type == 3 { format!("asuint({acc})") } else { format!("(uint)({acc})") }
+                            if ex.input_sig[ei].comp_type == 3 {
+                                format!("asuint({acc})")
+                            } else {
+                                format!("(uint)({acc})")
+                            }
                         }
                         // Unsupplied components default to (0,0,0,1) like the hardware fetch.
                         None => (if c == 3 { "0x3f800000u" } else { "0u" }).to_string(),
@@ -714,7 +870,8 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
             let _ = writeln!(h, "{}", self.reg_decls());
         }
         if is_ps && self.uses_quad {
-            let _ = writeln!(init, "    uint tb_quad = ((uint){pos_field}.x & 1u) | (((uint){pos_field}.y & 1u) << 1);");
+            let _ =
+                writeln!(init, "    uint tb_quad = ((uint){pos_field}.x & 1u) | (((uint){pos_field}.y & 1u) << 1);");
         }
         if ex.stage == Stage::Vertex {
             sampler_heap::init_constants(ex, self.packed.is_some(), &self.regs, &mut init);
@@ -722,14 +879,18 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
         if is_ps {
             if !self.pulled_attrs.is_empty() {
                 init.push_str("#if __SHADER_TARGET_MAJOR >= 6\n");
-                for (reg, weight) in [("v0","y"),("v1","z")] {
-                    if self.regs.contains(reg) { let _ = writeln!(init, "    {reg} = asuint(i.tb_bary.{weight});"); }
+                for (reg, weight) in [("v0", "y"), ("v1", "z")] {
+                    if self.regs.contains(reg) {
+                        let _ = writeln!(init, "    {reg} = asuint(i.tb_bary.{weight});");
+                    }
                 }
                 init.push_str("#endif\n");
             }
             // The native rasterizer packs enabled inputs into consecutive VGPRs.
             sampler_heap::init_constants(ex, self.packed.is_some(), &self.regs, &mut init);
-            if let Some(plan) = &self.packed { plan.init_args(&mut init); }
+            if let Some(plan) = &self.packed {
+                plan.init_args(&mut init);
+            }
             if let Some(mask) = ex.ps09_pixel_inputs {
                 // Bit 7 (line stipple) occupies v0 in both observed layouts.
                 // Neither shader reads it. The next enabled input occupies v1.
@@ -738,13 +899,15 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
                 }
                 match mask {
                     0x8080 => {
-                        let ei = ex.input_sig.iter().position(|e| e.sysval == 1).ok_or("missing PS09 raster position")?;
+                        let ei =
+                            ex.input_sig.iter().position(|e| e.sysval == 1).ok_or("missing PS09 raster position")?;
                         if self.regs.contains("v1") {
                             let _ = writeln!(init, "    v1 = (uint(i.i{ei}.x) & 65535u) | (uint(i.i{ei}.y) << 16);");
                         }
                     }
                     0x1080 => {
-                        let ei = ex.input_sig.iter().position(|e| e.sysval == 9).ok_or("missing PS09 front-face input")?;
+                        let ei =
+                            ex.input_sig.iter().position(|e| e.sysval == 9).ok_or("missing PS09 front-face input")?;
                         if self.regs.contains("v1") {
                             let _ = writeln!(init, "    v1 = asuint(i.i{ei} != 0u ? 1.0 : -1.0);");
                         }
@@ -752,7 +915,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
                     _ => return Err(format!("unsupported PS09 pixel input mask {mask:#x}")),
                 }
             } else {
-                use crate::meta::{pixel_system_vgpr, PixelSystemInput};
+                use crate::meta::{PixelSystemInput, pixel_system_vgpr};
                 let layer = ex.input_sig.iter().position(|e| e.sysval == 4 && e.rw_mask != 0);
                 let ancillary = layer.and_then(|field| {
                     pixel_system_vgpr(&ex.fssm, PixelSystemInput::Ancillary).map(|slot| (format!("v{slot}"), field))
@@ -766,9 +929,11 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
                     let exprs = [format!("{p}.x"), format!("{p}.y"), format!("{p}.z"), w];
                     let positions = positions.unwrap_or([Some(2), Some(3), Some(4), Some(5)]);
                     for (slot, expr) in positions.into_iter().zip(&exprs) {
-                        let Some(slot) = slot else { continue; };
+                        let Some(slot) = slot else {
+                            continue;
+                        };
                         let v = format!("v{slot}");
-                        if self.live.contains(&v) && !ancillary.as_ref().is_some_and(|(reg, _)| *reg == v) {
+                        if self.live.contains(&v) && ancillary.as_ref().is_none_or(|(reg, _)| *reg != v) {
                             let _ = writeln!(init, "    {v} = asuint({expr});");
                         }
                     }

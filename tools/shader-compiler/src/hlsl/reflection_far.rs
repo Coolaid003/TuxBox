@@ -1,6 +1,6 @@
 //! Far-field Lumen reflection permutations share the world-ray, geometry,
 //! normal and budget contract. The guest keeps its material and sky paths.
-use super::{packed_root::matches_program, Emitter, Enc, Insn, Opnd, ShaderExtract};
+use super::{Emitter, Enc, Insn, Opnd, ShaderExtract, packed_root::matches_program};
 
 pub(super) fn matches(ex: &ShaderExtract) -> bool {
     if ex.entry.as_deref() != Some("LumenReflectionHardwareRayTracingCS")
@@ -64,8 +64,17 @@ pub(super) fn prepare(ops: &mut Vec<Insn>) {
 }
 
 pub(super) fn emit(em: &mut Emitter<'_>, ins: &Insn) {
-    let [Opnd::Vgpr(x), Opnd::Vgpr(y), Opnd::Vgpr(z), Opnd::Vgpr(dx), Opnd::Vgpr(dy), Opnd::Vgpr(dz), Opnd::Vgpr(near), Opnd::Vgpr(far), Opnd::Sgpr(budget)] =
-        ins.src.as_slice()
+    let [
+        Opnd::Vgpr(x),
+        Opnd::Vgpr(y),
+        Opnd::Vgpr(z),
+        Opnd::Vgpr(dx),
+        Opnd::Vgpr(dy),
+        Opnd::Vgpr(dz),
+        Opnd::Vgpr(near),
+        Opnd::Vgpr(far),
+        Opnd::Sgpr(budget),
+    ] = ins.src.as_slice()
     else {
         unreachable!()
     };

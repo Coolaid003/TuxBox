@@ -20,11 +20,7 @@ fn code32(from: u32, to: u32, bits: u32) -> u32 {
     if r >= size / 2 {
         r -= size;
     }
-    if r >= 0 {
-        (2 * r) as u32
-    } else {
-        (-2 * r - 1) as u32
-    }
+    if r >= 0 { (2 * r) as u32 } else { (-2 * r - 1) as u32 }
 }
 
 #[derive(Clone, Copy)]
@@ -40,11 +36,7 @@ struct TargetBlock {
 
 fn random_target(m_sym: usize, random: &mut Random) -> TargetBlock {
     let mdesc = &MODES[m_sym];
-    let part = if mdesc.regions == 2 {
-        random.below(32) as u32
-    } else {
-        0
-    };
+    let part = if mdesc.regions == 2 { random.below(32) as u32 } else { 0 };
     let mw = (1u32 << mdesc.base_bits) - 1;
     let mut w = [0u32; 3];
     let mut x = [0u32; 3];
@@ -65,15 +57,7 @@ fn random_target(m_sym: usize, random: &mut Random) -> TargetBlock {
     for slot in &mut ix {
         *slot = (random.next() as u8) & imask;
     }
-    TargetBlock {
-        m_sym,
-        part,
-        w,
-        x,
-        y,
-        z,
-        ix,
-    }
+    TargetBlock { m_sym, part, w, x, y, z, ix }
 }
 
 fn encode_blocks(blocks: &[TargetBlock], refs: &[(usize, usize)]) -> (Vec<Vec<u16>>, Vec<u8>) {
@@ -189,11 +173,7 @@ fn decodes_prechunk_dictionary_endpoints_and_indices() {
     // Block 0, Mode 1 (m_sym=0, code=0x00, 2 regions, base=10, deltas=[5,5,5], part=0).
     // interleave(0, 1) == 2 -> di = de = 2 -> DICTIONARY[1].
     symbols[2 + 1] = 1;
-    let lanes = Symbols {
-        per_lane: 2,
-        symbols,
-        consumed: 0,
-    };
+    let lanes = Symbols { per_lane: 2, symbols, consumed: 0 };
     let mut out = [0u8; 16];
     let report = assemble(&lanes, &mut out).expect("BC6H dictionary decode");
     assert_eq!(report.dictionary_references, 2);
@@ -217,11 +197,7 @@ fn decodes_prechunk_dictionary_endpoints_and_indices() {
 fn rejects_invalid_mode_and_bad_sizes() {
     let mut symbols = vec![0u16; 16 * 2];
     symbols[15 * 2] = 14;
-    let lanes = Symbols {
-        per_lane: 2,
-        symbols,
-        consumed: 0,
-    };
+    let lanes = Symbols { per_lane: 2, symbols, consumed: 0 };
     let mut out = [0u8; 16];
     assert_eq!(assemble(&lanes, &mut out), Err(Error::BadState));
 

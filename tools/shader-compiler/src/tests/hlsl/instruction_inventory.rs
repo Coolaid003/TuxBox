@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use crate::rdna2::{disassemble, Enc};
+use crate::rdna2::{Enc, disassemble};
 use crate::{ShaderExtract, Stage};
 
 const RECORD: &str = include_str!("instruction_inventory.txt");
@@ -42,21 +42,55 @@ fn encode(enc: Enc, op: u32) -> Vec<u32> {
 }
 
 const FAMILIES: [(Enc, u32); 17] = [
-    (Enc::Sop2, 0x60), (Enc::Sopk, 29), (Enc::Sop1, 0x100), (Enc::Sopc, 0x80), (Enc::Sopp, 0x80),
-    (Enc::Smem, 0x100), (Enc::Vop2, 0x3e), (Enc::Vop1, 0x100), (Enc::Vopc, 0x100), (Enc::Vop3, 0x480),
-    (Enc::Vinterp, 4), (Enc::Ds, 0x100), (Enc::Flat, 0x80), (Enc::Mubuf, 0x100), (Enc::Mtbuf, 16),
-    (Enc::Mimg, 0x100), (Enc::Exp, 1),
+    (Enc::Sop2, 0x60),
+    (Enc::Sopk, 29),
+    (Enc::Sop1, 0x100),
+    (Enc::Sopc, 0x80),
+    (Enc::Sopp, 0x80),
+    (Enc::Smem, 0x100),
+    (Enc::Vop2, 0x3e),
+    (Enc::Vop1, 0x100),
+    (Enc::Vopc, 0x100),
+    (Enc::Vop3, 0x480),
+    (Enc::Vinterp, 4),
+    (Enc::Ds, 0x100),
+    (Enc::Flat, 0x80),
+    (Enc::Mubuf, 0x100),
+    (Enc::Mtbuf, 16),
+    (Enc::Mimg, 0x100),
+    (Enc::Exp, 1),
 ];
 
 fn program(stage: Stage, words: &[u32]) -> ShaderExtract {
     let isa: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     ShaderExtract {
-        flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(), stage, shader_model: (6, 0),
-        required_features: None, bitcode_stripped: true, fspx_config: None, ps09_pixel_inputs: None,
-        fssm: Vec::new(), entry: Some("main".into()), isa_data: isa.clone(), isa, isa_offset_in_fssm: 0,
-        psv_threads: None, isa_preamble: [0, 64, 1, 1], has_input_sig: false, has_output_sig: false,
-        has_psv0: false, has_root_sig: false, input_sig: Vec::new(), output_sig: Vec::new(),
-        resources: Vec::new(), gs_info: None, mesh_info: None, primitive_sig: Vec::new(), root_sig: None,
+        flat_inputs: Vec::new(),
+        flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
+        stage,
+        shader_model: (6, 0),
+        required_features: None,
+        bitcode_stripped: true,
+        fspx_config: None,
+        ps09_pixel_inputs: None,
+        fssm: Vec::new(),
+        entry: Some("main".into()),
+        isa_data: isa.clone(),
+        isa,
+        isa_offset_in_fssm: 0,
+        psv_threads: None,
+        isa_preamble: [0, 64, 1, 1],
+        has_input_sig: false,
+        has_output_sig: false,
+        has_psv0: false,
+        has_root_sig: false,
+        input_sig: Vec::new(),
+        output_sig: Vec::new(),
+        resources: Vec::new(),
+        gs_info: None,
+        mesh_info: None,
+        primitive_sig: Vec::new(),
+        root_sig: None,
     }
 }
 
@@ -70,7 +104,10 @@ fn reason(text: &str) -> String {
 /// Whether the translation holds a statement for the instruction at offset 0.
 fn emits(hlsl: &str) -> bool {
     let Some(start) = hlsl.find("// 0x0000 ") else { return false };
-    hlsl[start..].lines().skip(1).take_while(|line| !line.trim_start().starts_with("// 0x"))
+    hlsl[start..]
+        .lines()
+        .skip(1)
+        .take_while(|line| !line.trim_start().starts_with("// 0x"))
         .any(|line| !line.trim().is_empty() && !line.trim_start().starts_with("//") && line.trim() != "}")
 }
 
@@ -78,12 +115,20 @@ fn emits(hlsl: &str) -> bool {
 /// translates to no statement, else why compute refuses it.
 /// The DXC target `xshader` writes for a translation, as `main.rs` chooses it.
 fn target(stage: Stage, done: &super::Translated) -> String {
-    let model = if done.required_wave_size.is_some() || done.typed_int64_atomics
-        || matches!(done.profile, "ps_6_6" | "cs_6_6" | "ms_6_6") { "6_6" }
-        else if stage == Stage::Mesh || done.profile == "cs_6_5" { "6_5" }
-        else if done.packed_dot_product { "6_4" }
-        else if done.needs_barycentrics { "6_1" }
-        else { "6_0" };
+    let model = if done.required_wave_size.is_some()
+        || done.typed_int64_atomics
+        || matches!(done.profile, "ps_6_6" | "cs_6_6" | "ms_6_6")
+    {
+        "6_6"
+    } else if stage == Stage::Mesh || done.profile == "cs_6_5" {
+        "6_5"
+    } else if done.packed_dot_product {
+        "6_4"
+    } else if done.needs_barycentrics {
+        "6_1"
+    } else {
+        "6_0"
+    };
     format!("{}_{model}", done.profile.split('_').next().unwrap_or("cs"))
 }
 
@@ -119,7 +164,9 @@ fn instruction_inventory_matches_the_record() {
             let words = encode(enc, op);
             let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
             let decoded = &disassemble(&bytes)[0];
-            if decoded.mnemonic.contains('<') { continue; }
+            if decoded.mnemonic.contains('<') {
+                continue;
+            }
             assert_eq!((decoded.enc, decoded.op, decoded.dwords), (enc, op, words.len()), "{}", decoded.mnemonic);
             *seen.entry(format!("{enc:?}")).or_insert(0) += 1;
             let (result, translated) = outcome(&words);
@@ -140,6 +187,10 @@ fn instruction_inventory_matches_the_record() {
     }
     let recorded = RECORD.replace("\r\n", "\n");
     let changed: Vec<&str> = now.lines().filter(|line| !recorded.lines().any(|old| old == *line)).collect();
-    assert!(now == recorded, "these instructions translate differently from the record:\n{}\nIf this is intended, \
-        rerun with TUXBOX_BLESS_INSTRUCTIONS=1, regenerate docs/INSTRUCTIONS.md and commit both.", changed.join("\n"));
+    assert!(
+        now == recorded,
+        "these instructions translate differently from the record:\n{}\nIf this is intended, \
+        rerun with TUXBOX_BLESS_INSTRUCTIONS=1, regenerate docs/INSTRUCTIONS.md and commit both.",
+        changed.join("\n")
+    );
 }

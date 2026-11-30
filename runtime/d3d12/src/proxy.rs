@@ -52,9 +52,7 @@ pub(crate) fn fail_call(reason: std::fmt::Arguments<'_>) -> ! {
         let mut base = ptr::null_mut();
         // SAFETY: it only looks `pc` up in the loaded-module list, writing the local `base`.
         unsafe { RtlPcToFileHeader(pc, &mut base) };
-        image
-            .filter(|m| m.0 == base)
-            .map(|_| pc.addr() - base.addr())
+        image.filter(|m| m.0 == base).map(|_| pc.addr() - base.addr())
     });
     let message = match title_rva {
         Some(rva) => format!("Project TuxBox: {reason}, title return RVA {rva:#x}\n\0"),
@@ -91,14 +89,12 @@ macro_rules! missing_slots {
 }
 
 const MISSING: [Slot; 160] = missing_slots![
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-    26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
-    50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
-    74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97,
-    98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
-    117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135,
-    136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154,
-    155, 156, 157, 158, 159,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+    31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
+    60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88,
+    89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113,
+    114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136,
+    137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159,
 ];
 
 /// Allocate a proxy with one reference and write it to `out`.
@@ -172,10 +168,7 @@ pub(crate) unsafe fn unwrap<'a, N, S>(
 /// # Safety
 ///
 /// `iid` must be null or point to a GUID, and `out` null or writable.
-pub(crate) unsafe fn check_output<N: Interface>(
-    iid: *const GUID,
-    out: *mut *mut c_void,
-) -> HRESULT {
+pub(crate) unsafe fn check_output<N: Interface>(iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
     if out.is_null() {
         return E_POINTER;
     }
@@ -185,11 +178,7 @@ pub(crate) unsafe fn check_output<N: Interface>(
         return E_POINTER;
     }
     // SAFETY: `iid` is non-null (checked above) and points to a GUID (`# Safety`).
-    if unsafe { iid.read_unaligned() } == N::IID {
-        S_OK
-    } else {
-        E_NOINTERFACE
-    }
+    if unsafe { iid.read_unaligned() } == N::IID { S_OK } else { E_NOINTERFACE }
 }
 
 /// # Safety
@@ -305,11 +294,7 @@ where
 /// # Safety
 ///
 /// The proxy contract (module docs).
-unsafe extern "system" fn set_interface<N, S>(
-    this: *mut Proxy<N, S>,
-    key: *const GUID,
-    data: *mut c_void,
-) -> HRESULT
+unsafe extern "system" fn set_interface<N, S>(this: *mut Proxy<N, S>, key: *const GUID, data: *mut c_void) -> HRESULT
 where
     for<'a> &'a N: Into<&'a ID3D12Object>,
 {
@@ -337,11 +322,7 @@ where
 /// # Safety
 ///
 /// The proxy contract (module docs).
-unsafe extern "system" fn get_device<N, S>(
-    this: *mut Proxy<N, S>,
-    iid: *const GUID,
-    out: *mut *mut c_void,
-) -> HRESULT {
+unsafe extern "system" fn get_device<N, S>(this: *mut Proxy<N, S>, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
     // Only child tables carry this slot. Query the guest's parent, retaining
     // its identity across device and child calls.
     // SAFETY: `this` is a live proxy (the proxy contract).

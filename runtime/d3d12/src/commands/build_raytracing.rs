@@ -29,17 +29,11 @@ const _: () = assert!(size_of::<Entry>() == 80);
 pub(super) enum Instances {
     Direct(u64),
     Gpu(blas::instance_fixup::Instances),
-    Upload {
-        address: u64,
-        count: usize,
-        indirect: bool,
-        patched: ID3D12Resource,
-    },
+    Upload { address: u64, count: usize, indirect: bool, patched: ID3D12Resource },
 }
 
 const INSTANCE_BYTES: usize = size_of::<D3D12_RAYTRACING_INSTANCE_DESC>();
-const AS_OFFSET: usize =
-    core::mem::offset_of!(D3D12_RAYTRACING_INSTANCE_DESC, AccelerationStructure);
+const AS_OFFSET: usize = core::mem::offset_of!(D3D12_RAYTRACING_INSTANCE_DESC, AccelerationStructure);
 const _: () = assert!(INSTANCE_BYTES == 64 && AS_OFFSET == 56);
 
 /// # Safety
@@ -52,10 +46,7 @@ unsafe fn read_upload(owner: &IUnknown, address: u64, out: &mut [u8]) -> Result<
         return Err(E_INVALIDARG.into());
     }
     let begin = usize::try_from(offset).expect("64-bit usize");
-    let range = D3D12_RANGE {
-        Begin: begin,
-        End: begin + out.len(),
-    };
+    let range = D3D12_RANGE { Begin: begin, End: begin + out.len() };
     let mut data = core::ptr::null_mut();
     // SAFETY: `buffer` is a live upload buffer; mapping subresource 0 only writes the CPU address to `data`.
     unsafe { buffer.Map(0, Some(&range), Some(&mut data))? };
@@ -91,22 +82,18 @@ impl Instances {
             // requires.
             return unsafe { instances.prepare(owner) };
         }
-        let Self::Upload {
-            address,
-            count,
-            indirect,
-            patched,
-        } = self
-        else {
+        let Self::Upload { address, count, indirect, patched } = self else {
             // Foreign addresses and GPU arrays of pointers have no safely resolved
             // input range. Native traversal remains valid until a BLAS moves.
             // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
             if unsafe { blas::has_relocations(owner) } {
                 if let Self::Direct(address) = self {
                     static FIRST: std::sync::Once = std::sync::Once::new();
-                    crate::diagnostics::log_once(&FIRST, || format!(
-                        "TLAS instances at {address:#x} cannot be patched for relocated structures; rejecting the submission"
-                    ));
+                    crate::diagnostics::log_once(&FIRST, || {
+                        format!(
+                            "TLAS instances at {address:#x} cannot be patched for relocated structures; rejecting the submission"
+                        )
+                    });
                 }
                 return Err(E_NOTIMPL.into());
             }
@@ -114,23 +101,16 @@ impl Instances {
         };
         let bytes = *count * INSTANCE_BYTES;
         let mut records = Vec::new();
-        records
-            .try_reserve_exact(bytes)
-            .map_err(|_| E_OUTOFMEMORY)?;
+        records.try_reserve_exact(bytes).map_err(|_| E_OUTOFMEMORY)?;
         records.resize(bytes, 0u8);
         if *indirect {
             let mut pointers = Vec::new();
             let pointer_bytes = count * 8;
-            pointers
-                .try_reserve_exact(pointer_bytes)
-                .map_err(|_| E_OUTOFMEMORY)?;
+            pointers.try_reserve_exact(pointer_bytes).map_err(|_| E_OUTOFMEMORY)?;
             pointers.resize(pointer_bytes, 0u8);
             // SAFETY: `owner` is the recording device (`# Safety`), as `read_upload` requires.
             unsafe { read_upload(owner, *address, &mut pointers) }?;
-            for (ptr, record) in pointers
-                .chunks_exact(8)
-                .zip(records.chunks_exact_mut(INSTANCE_BYTES))
-            {
+            for (ptr, record) in pointers.chunks_exact(8).zip(records.chunks_exact_mut(INSTANCE_BYTES)) {
                 let va = u64::from_le_bytes(ptr.try_into().expect("an 8-byte chunk"));
                 if !va.is_multiple_of(u64::from(D3D12_RAYTRACING_INSTANCE_DESCS_BYTE_ALIGNMENT)) {
                     return Err(E_INVALIDARG.into());
@@ -146,7 +126,9 @@ impl Instances {
         let relocated = unsafe { blas::relocated(owner) };
         for record in records.chunks_exact_mut(INSTANCE_BYTES) {
             let field = &mut record[AS_OFFSET..];
-            let address = u64::from_le_bytes((*field).try_into().expect("the 8-byte structure address ending an instance record"));
+            let address = u64::from_le_bytes(
+                (*field).try_into().expect("the 8-byte structure address ending an instance record"),
+            );
             if let Ok(index) = relocated.binary_search_by_key(&address, |&(guest, _)| guest) {
                 field.copy_from_slice(&relocated[index].1.to_le_bytes());
             // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
@@ -163,13 +145,7 @@ impl Instances {
         unsafe {
             patched.Map(0, Some(&D3D12_RANGE::default()), Some(&mut dest))?;
             core::ptr::copy_nonoverlapping(records.as_ptr(), dest.cast(), bytes);
-            patched.Unmap(
-                0,
-                Some(&D3D12_RANGE {
-                    Begin: 0,
-                    End: bytes,
-                }),
-            );
+            patched.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: bytes }));
         }
         Ok(())
     }
@@ -235,11 +211,7 @@ unsafe fn translate(
     unsafe { host.GetDevice(&mut device)? };
     // SAFETY: `desc.Inputs`' arrays are valid for `NumDescs` (`# Safety`) or point into `geometry`, alive for
     // this call, and `info` is a local.
-    unsafe {
-        device
-            .ok_or(E_NOTIMPL)?
-            .GetRaytracingAccelerationStructurePrebuildInfo(&desc.Inputs, &mut info)
-    };
+    unsafe { device.ok_or(E_NOTIMPL)?.GetRaytracingAccelerationStructurePrebuildInfo(&desc.Inputs, &mut info) };
     // The destination can get new storage below. An update must not read that:
     // take the source's storage first.
     let source = match desc.SourceAccelerationStructureData {
@@ -247,30 +219,16 @@ unsafe fn translate(
         // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
         address => unsafe { blas::resolve(owner, address) }?,
     };
-    let update = desc
-        .Inputs
-        .Flags
-        .contains(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE);
-    let scratch = if update {
-        info.UpdateScratchDataSizeInBytes
-    } else {
-        info.ScratchDataSizeInBytes
-    };
-    if info.ResultDataMaxSizeInBytes == 0
-        || (desc.ScratchAccelerationStructureData == 0 && scratch != 0)
-    {
+    let update = desc.Inputs.Flags.contains(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE);
+    let scratch = if update { info.UpdateScratchDataSizeInBytes } else { info.ScratchDataSizeInBytes };
+    if info.ResultDataMaxSizeInBytes == 0 || (desc.ScratchAccelerationStructureData == 0 && scratch != 0) {
         return Err(E_INVALIDARG.into());
     }
     let in_place = update && desc.SourceAccelerationStructureData == desc.DestAccelerationStructureData;
     let mut dest_storage = None;
     // SAFETY: `owner` is the recording device (`# Safety`), as `build_destination` requires.
     let relocated = unsafe {
-        blas::build_destination(
-            owner,
-            desc.DestAccelerationStructureData,
-            info.ResultDataMaxSizeInBytes,
-            in_place,
-        )
+        blas::build_destination(owner, desc.DestAccelerationStructureData, info.ResultDataMaxSizeInBytes, in_place)
     }?;
     if let Some((target, released)) = relocated {
         // SAFETY: the resource is live; the call only reads its description.
@@ -356,12 +314,7 @@ unsafe fn translate(
             // SAFETY: the resource is live; the call only reads its GPU address.
             desc.Inputs.Anonymous.InstanceDescs = unsafe { patched.GetGPUVirtualAddress() };
             desc.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-            Instances::Upload {
-                address,
-                count,
-                indirect,
-                patched,
-            }
+            Instances::Upload { address, count, indirect, patched }
         }
         Err(e) if e.code() != E_INVALIDARG => return Err(e),
         // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
@@ -426,7 +379,14 @@ unsafe fn gpu_instances(
     count: usize,
 ) -> Result<Instances> {
     // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
-    let patched = unsafe { blas::instance_fixup::Instances::record(owner, host, source, u32::try_from(count).expect("at most the D3D12 instance limit"))? };
+    let patched = unsafe {
+        blas::instance_fixup::Instances::record(
+            owner,
+            host,
+            source,
+            u32::try_from(count).expect("at most the D3D12 instance limit"),
+        )?
+    };
     // SAFETY: `host` is the open recording list, as `restore` requires.
     unsafe {
         state.bindings.restore(host);
@@ -486,27 +446,20 @@ fn refusal(entry: &Entry) -> Option<(&'static str, windows::core::HRESULT)> {
     }
     let b = &entry.build;
     let alignment = u64::from(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
-    let update = b
-        .Inputs
-        .Flags
-        .contains(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE);
+    let update = b.Inputs.Flags.contains(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE);
     // SAFETY: the entry's geometry pointers are the title's, valid for `NumDescs` as for the build call (the
     // proxy contract).
     if !unsafe { ray_build::valid(&b.Inputs) } {
         return Some(("invalid inputs", E_INVALIDARG));
     }
     if b.DestAccelerationStructureData == 0
-        || !(b.DestAccelerationStructureData
-            | b.ScratchAccelerationStructureData
-            | b.SourceAccelerationStructureData)
+        || !(b.DestAccelerationStructureData | b.ScratchAccelerationStructureData | b.SourceAccelerationStructureData)
             .is_multiple_of(alignment)
         || (update && b.SourceAccelerationStructureData == 0)
     {
         return Some(("destination, scratch or source address", E_INVALIDARG));
     }
-    if b.Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL
-        && b.Inputs.NumDescs != 0
-    {
+    if b.Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL && b.Inputs.NumDescs != 0 {
         // SAFETY: both arms of the inputs union are 64-bit addresses, so reading `InstanceDescs` is defined
         // whichever the title set.
         let va = unsafe { b.Inputs.Anonymous.InstanceDescs };
@@ -552,10 +505,7 @@ unsafe fn record_builds(
             Ok(()) => true,
             Err(error) => {
                 super::Recording::skip(
-                    &format!(
-                        "acceleration structure report type {} at {:#x}",
-                        output.InfoType.0, output.DestBuffer
-                    ),
+                    &format!("acceleration structure report type {} at {:#x}", output.InfoType.0, output.DestBuffer),
                     error.code(),
                 );
                 false
@@ -586,18 +536,11 @@ unsafe fn record_builds(
             Some((reason, code)) => Err((reason, code)),
             // SAFETY: `owner` is the list's parent, the guest device recording it (`commands` module docs), and
             // `refusal` accepted the entry's inputs, which the title keeps valid for this call (`# Safety`).
-            None => unsafe { translate(&mut state, owner, &host, entry.build) }
-                .map_err(|e| ("translation", e.code())),
+            None => unsafe { translate(&mut state, owner, &host, entry.build) }.map_err(|e| ("translation", e.code())),
         };
         // The geometry descriptions must outlive the recorded build call.
-        let Translated {
-            build,
-            dest_storage,
-            source_storage,
-            instances,
-            bytes,
-            geometry: _geometry,
-        } = match translated {
+        let Translated { build, dest_storage, source_storage, instances, bytes, geometry: _geometry } = match translated
+        {
             Ok(build) => build,
             Err((reason, code)) => {
                 let b = &entry.build;
@@ -669,9 +612,7 @@ unsafe fn record_builds(
                             let _ = write!(
                                 text,
                                 " g{i}(aabb={:#x} c={} s={})",
-                                a.AABBs.StartAddress,
-                                a.AABBCount,
-                                a.AABBs.StrideInBytes
+                                a.AABBs.StartAddress, a.AABBCount, a.AABBs.StrideInBytes
                             );
                         }
                     }
@@ -683,30 +624,34 @@ unsafe fn record_builds(
                 core::ptr::from_ref(list).addr(),
                 "build_as",
                 label.as_ref(),
-                || host.BuildRaytracingAccelerationStructure(&build, (!outputs.is_empty()).then_some(outputs.as_slice())),
+                || {
+                    host.BuildRaytracingAccelerationStructure(
+                        &build,
+                        (!outputs.is_empty()).then_some(outputs.as_slice()),
+                    )
+                },
             );
             let guest_va = entry.build.DestAccelerationStructureData;
             let native_va = build.DestAccelerationStructureData;
-            let command =
-                if build.Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL {
-                    blas::set_inline_instances(owner, guest_va, native_va, instances.clone());
-                    SceneCommand::Instances {
-                        guest: guest_va,
-                        native: native_va,
-                        storage: dest_storage,
-                        records: instances,
-                        pin_blas: build.Inputs.NumDescs != 0,
-                        bytes,
-                    }
-                } else {
-                    SceneCommand::Native {
-                        guest: guest_va,
-                        native: native_va,
-                        storage: dest_storage,
-                        bytes,
-                        build: blas::NativeBuild::record(owner, guest_va, native_va, &entry.build.Inputs),
-                    }
-                };
+            let command = if build.Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL {
+                blas::set_inline_instances(owner, guest_va, native_va, instances.clone());
+                SceneCommand::Instances {
+                    guest: guest_va,
+                    native: native_va,
+                    storage: dest_storage,
+                    records: instances,
+                    pin_blas: build.Inputs.NumDescs != 0,
+                    bytes,
+                }
+            } else {
+                SceneCommand::Native {
+                    guest: guest_va,
+                    native: native_va,
+                    storage: dest_storage,
+                    bytes,
+                    build: blas::NativeBuild::record(owner, guest_va, native_va, &entry.build.Inputs),
+                }
+            };
             state.scene_commands.push(command);
         }
     }

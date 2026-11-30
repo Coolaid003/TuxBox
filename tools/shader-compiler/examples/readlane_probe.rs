@@ -1,6 +1,6 @@
 //! Emit synthetic RDNA2 constant and indexed `v_readlane_b32` compute shaders through
 //! the real HLSL translator for DXC/DXV validation and D3D12 GPU readback.
-use tuxbox_xshader::{hlsl, ShaderExtract, Stage};
+use tuxbox_xshader::{ShaderExtract, Stage, hlsl};
 
 fn shader(group: [u32; 3], words: &[u32]) -> ShaderExtract {
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
@@ -36,24 +36,15 @@ fn shader(group: [u32; 3], words: &[u32]) -> ShaderExtract {
 }
 
 const fn readlane(dst: u8, vsrc: u8, lane: u32) -> [u32; 2] {
-    [
-        0xd760_0000 | dst as u32,
-        ((128 + lane) << 9) | 256 | vsrc as u32,
-    ]
+    [0xd760_0000 | dst as u32, ((128 + lane) << 9) | 256 | vsrc as u32]
 }
 
 const fn readlane_sgpr(dst: u8, vsrc: u8, s_lane: u8) -> [u32; 2] {
-    [
-        0xd760_0000 | dst as u32,
-        ((s_lane as u32) << 9) | 256 | vsrc as u32,
-    ]
+    [0xd760_0000 | dst as u32, ((s_lane as u32) << 9) | 256 | vsrc as u32]
 }
 
 const fn writelane(vdst: u8, ssrc: u8, lane: u32) -> [u32; 2] {
-    [
-        0xd761_0000 | vdst as u32,
-        ((128 + lane) << 9) | ssrc as u32,
-    ]
+    [0xd761_0000 | vdst as u32, ((128 + lane) << 9) | ssrc as u32]
 }
 
 fn instrument(hlsl: &str, lanes: u32, end_marker: &str, result_reg: &str) -> String {
@@ -68,15 +59,14 @@ fn instrument(hlsl: &str, lanes: u32, end_marker: &str, result_reg: &str) -> Str
     } else {
         format!("    GroupMemoryBarrierWithGroupSync();\n    output[gtid.x] = {result_reg};\n{end_marker}")
     };
-    let body = hlsl
-        .replace(init_src, init_dst)
-        .replace(end_marker, &store);
+    let body = hlsl.replace(init_src, init_dst).replace(end_marker, &store);
     format!("RWBuffer<uint> output : register(u0);\n{body}")
 }
 
 fn main() {
     let case = std::env::args().nth(1).expect("case name");
-    let mixed_lane = matches!(case.as_str(), "wave32_mixed_dynamic_11" | "wave32_mixed_empty_exec" | "wave32_mixed_lds_dpp_11");
+    let mixed_lane =
+        matches!(case.as_str(), "wave32_mixed_dynamic_11" | "wave32_mixed_empty_exec" | "wave32_mixed_lds_dpp_11");
     let (group, words, result_reg, expect_wave32): ([u32; 3], Vec<u32>, &str, bool) = match case.as_str() {
         "wave32_active_0" => {
             let [r0, r1] = readlane(7, 1, 0);
@@ -98,12 +88,14 @@ fn main() {
             (
                 [32, 1, 1],
                 vec![
-                    0x7e04_029f,             // v_mov_b32 v2, 31
-                    0x7d82_0500,             // v_cmp_lt_u32 vcc, v0, v2
-                    0xbe84_3c6a,             // s_and_saveexec_b32 s4, vcc_lo (lane 31 EXEC = 0)
-                    0x7e02_02ff, 0xdead0000, // v_mov_b32 v1, 0xdead0000 (lane 31 keeps input!)
-                    r0, r1,                  // v_readlane_b32 s7, v1, 31 (MUST read pre-mask v1!)
-                    0xbefe_0304,             // s_mov_b32 exec_lo, s4 (restore EXEC)
+                    0x7e04_029f, // v_mov_b32 v2, 31
+                    0x7d82_0500, // v_cmp_lt_u32 vcc, v0, v2
+                    0xbe84_3c6a, // s_and_saveexec_b32 s4, vcc_lo (lane 31 EXEC = 0)
+                    0x7e02_02ff,
+                    0xdead0000, // v_mov_b32 v1, 0xdead0000 (lane 31 keeps input!)
+                    r0,
+                    r1,          // v_readlane_b32 s7, v1, 31 (MUST read pre-mask v1!)
+                    0xbefe_0304, // s_mov_b32 exec_lo, s4 (restore EXEC)
                     0xbf81_0000,
                 ],
                 "s7",
@@ -118,14 +110,16 @@ fn main() {
             (
                 [32, 1, 1],
                 vec![
-                    0xbe87_0380,             // s_mov_b32 s7, 0
-                    0x7e04_029f,             // v_mov_b32 v2, 31
-                    0x7d82_0500,             // v_cmp_lt_u32 vcc, v0, v2
-                    0xbe84_3c6a,             // s_and_saveexec_b32 s4, vcc_lo
-                    0x7e02_02ff, 0xdead0000, // v_mov_b32 v1, 0xdead0000
-                    0xbf88_0002,             // s_cbranch_execz +2 (skip r0, r1)
-                    r0, r1,                  // v_readlane_b32 s7, v1, 31
-                    0xbefe_0304,             // s_mov_b32 exec_lo, s4
+                    0xbe87_0380, // s_mov_b32 s7, 0
+                    0x7e04_029f, // v_mov_b32 v2, 31
+                    0x7d82_0500, // v_cmp_lt_u32 vcc, v0, v2
+                    0xbe84_3c6a, // s_and_saveexec_b32 s4, vcc_lo
+                    0x7e02_02ff,
+                    0xdead0000,  // v_mov_b32 v1, 0xdead0000
+                    0xbf88_0002, // s_cbranch_execz +2 (skip r0, r1)
+                    r0,
+                    r1,          // v_readlane_b32 s7, v1, 31
+                    0xbefe_0304, // s_mov_b32 exec_lo, s4
                     0xbf81_0000,
                 ],
                 "s7",
@@ -139,13 +133,15 @@ fn main() {
             (
                 [64, 1, 1],
                 vec![
-                    0x3604_009f,             // v_and_b32 v2, 31, v0 (lane in wave32)
-                    0x7e06_029f,             // v_mov_b32 v3, 31
-                    0x7d82_0702,             // v_cmp_lt_u32 vcc, v2, v3 (lane 31 of EACH wave -> 0)
-                    0xbe84_3c6a,             // s_and_saveexec_b32 s4, vcc_lo
-                    0x7e02_02ff, 0xbad00000, // v_mov_b32 v1, 0xbad00000
-                    r0, r1,                  // v_readlane_b32 s7, v1, 31
-                    0xbefe_0304,             // s_mov_b32 exec_lo, s4
+                    0x3604_009f, // v_and_b32 v2, 31, v0 (lane in wave32)
+                    0x7e06_029f, // v_mov_b32 v3, 31
+                    0x7d82_0702, // v_cmp_lt_u32 vcc, v2, v3 (lane 31 of EACH wave -> 0)
+                    0xbe84_3c6a, // s_and_saveexec_b32 s4, vcc_lo
+                    0x7e02_02ff,
+                    0xbad00000, // v_mov_b32 v1, 0xbad00000
+                    r0,
+                    r1,          // v_readlane_b32 s7, v1, 31
+                    0xbefe_0304, // s_mov_b32 exec_lo, s4
                     0xbf81_0000,
                 ],
                 "s7",
@@ -165,12 +161,14 @@ fn main() {
             (
                 [64, 1, 1],
                 vec![
-                    0x7e04_02bf,             // v_mov_b32 v2, 63
-                    0x7d82_0500,             // v_cmp_lt_u32 vcc, v0, v2
-                    0xbe84_246a,             // s_and_saveexec_b64 s[4:5], vcc (lane 63 EXEC = 0)
-                    0x7e02_02ff, 0xdeadbeef, // v_mov_b32 v1, 0xdeadbeef (lane 63 keeps input!)
-                    r0, r1,                  // v_readlane_b32 s7, v1, 63
-                    0xbefe_0404,             // s_mov_b64 exec, s[4:5]
+                    0x7e04_02bf, // v_mov_b32 v2, 63
+                    0x7d82_0500, // v_cmp_lt_u32 vcc, v0, v2
+                    0xbe84_246a, // s_and_saveexec_b64 s[4:5], vcc (lane 63 EXEC = 0)
+                    0x7e02_02ff,
+                    0xdeadbeef, // v_mov_b32 v1, 0xdeadbeef (lane 63 keeps input!)
+                    r0,
+                    r1,          // v_readlane_b32 s7, v1, 63
+                    0xbefe_0404, // s_mov_b64 exec, s[4:5]
                     0xbf81_0000,
                 ],
                 "s7",
@@ -193,15 +191,18 @@ fn main() {
             (
                 [64, 1, 1],
                 vec![
-                    0xbe88_038a,          // s_mov_b32 s8, 10
-                    wl0, wl1,             // v_writelane_b32 v72, s8, 0
-                    0xbe8a_0383,          // s_mov_b32 s10, 3
-                    rl_l0, rl_l1,         // L_loop: v_readlane_b32 s7, v1, 31
-                    0x818a_810a,          // s_sub_i32 s10, s10, 1
-                    0xbf07_800a,          // s_cmp_lg_u32 s10, 0
-                    0xbf85_fffb,          // s_cbranch_scc1 L_loop
-                    rl_s0, rl_s1,         // v_readlane_b32 s9, v72, 0
-                    0x8007_0907,          // s_add_u32 s7, s7, s9 (lane31(v1) + 10)
+                    0xbe88_038a, // s_mov_b32 s8, 10
+                    wl0,
+                    wl1,         // v_writelane_b32 v72, s8, 0
+                    0xbe8a_0383, // s_mov_b32 s10, 3
+                    rl_l0,
+                    rl_l1,       // L_loop: v_readlane_b32 s7, v1, 31
+                    0x818a_810a, // s_sub_i32 s10, s10, 1
+                    0xbf07_800a, // s_cmp_lg_u32 s10, 0
+                    0xbf85_fffb, // s_cbranch_scc1 L_loop
+                    rl_s0,
+                    rl_s1,       // v_readlane_b32 s9, v72, 0
+                    0x8007_0907, // s_add_u32 s7, s7, s9 (lane31(v1) + 10)
                     0xbf81_0000,
                 ],
                 "s7",
@@ -215,15 +216,17 @@ fn main() {
             (
                 [32, 1, 1],
                 vec![
-                    0xbe87_0380,             // s_mov_b32 s7, 0
-                    0xbe8a_0380,             // s_mov_b32 s10, 0
-                    0x7d84_009f,             // v_cmp_eq_u32 vcc, 31, v0
-                    0xbf87_0001,             // s_cbranch_vccnz +1 (lane 31 keeps s10=0)
-                    0xbe8a_0381,             // s_mov_b32 s10, 1 (lanes 0..30 get s10=1)
-                    0xbf06_800a,             // s_cmp_eq_u32 s10, 0
-                    0xbf85_0004,             // s_cbranch_scc1 +4 (lane 31 skips)
-                    0x7e02_02ff, 0xdead0000, // v_mov_b32 v1, 0xdead0000
-                    r0, r1,                  // v_readlane_b32 s7, v1, 31
+                    0xbe87_0380, // s_mov_b32 s7, 0
+                    0xbe8a_0380, // s_mov_b32 s10, 0
+                    0x7d84_009f, // v_cmp_eq_u32 vcc, 31, v0
+                    0xbf87_0001, // s_cbranch_vccnz +1 (lane 31 keeps s10=0)
+                    0xbe8a_0381, // s_mov_b32 s10, 1 (lanes 0..30 get s10=1)
+                    0xbf06_800a, // s_cmp_eq_u32 s10, 0
+                    0xbf85_0004, // s_cbranch_scc1 +4 (lane 31 skips)
+                    0x7e02_02ff,
+                    0xdead0000, // v_mov_b32 v1, 0xdead0000
+                    r0,
+                    r1, // v_readlane_b32 s7, v1, 31
                     0xbf81_0000,
                 ],
                 "s7",
@@ -237,13 +240,16 @@ fn main() {
             (
                 [64, 1, 1],
                 vec![
-                    0x3604_009f,             // v_and_b32 v2, 31, v0
-                    0x7e06_029f,             // v_mov_b32 v3, 31
-                    0xd4c1_0005, 0x0002_0702, // v_cmp_lt_u32 s5, v2, v3 (odd SGPR -> Wave32)
-                    0x877e_057e,             // s_and_b32 exec_lo, exec_lo, s5
-                    0x7e02_02ff, 0xbad00000, // v_mov_b32 v1, 0xbad00000
-                    r0, r1,                  // v_readlane_b32 s7, v1, 31
-                    0x887e_c17e,             // s_or_b32 exec_lo, exec_lo, -1
+                    0x3604_009f, // v_and_b32 v2, 31, v0
+                    0x7e06_029f, // v_mov_b32 v3, 31
+                    0xd4c1_0005,
+                    0x0002_0702, // v_cmp_lt_u32 s5, v2, v3 (odd SGPR -> Wave32)
+                    0x877e_057e, // s_and_b32 exec_lo, exec_lo, s5
+                    0x7e02_02ff,
+                    0xbad00000, // v_mov_b32 v1, 0xbad00000
+                    r0,
+                    r1,          // v_readlane_b32 s7, v1, 31
+                    0x887e_c17e, // s_or_b32 exec_lo, exec_lo, -1
                     0xbf81_0000,
                 ],
                 "s7",
@@ -258,16 +264,19 @@ fn main() {
             (
                 [32, 1, 1],
                 vec![
-                    0x7e04_029f,              // v_mov_b32 v2, 31
-                    0x7d82_0500,              // v_cmp_lt_u32 vcc, v0, v2 (lanes 0..30 active)
-                    0xbe84_3c6a,              // s_and_saveexec_b32 s4, vcc_lo
-                    0xd765_0002, 0x0001_007e, // v_mbcnt_lo_u32_b32 v2, exec_lo, 0 (0..30)
-                    r0, r1,                   // v_readlane_b32 s7, v1, 31
-                    0xbefe_0304,              // s_mov_b32 exec_lo, s4 (restore all 32 lanes)
-                    0x3404_0498,              // v_lshlrev_b32 v2, 24, v2
-                    0x7e06_0207,              // v_mov_b32 v3, s7
-                    0x3606_06ff, 0x00ffffff,  // v_and_b32 v3, 0x00ffffff, v3
-                    0x3804_0702,              // v_or_b32 v2, v2, v3
+                    0x7e04_029f, // v_mov_b32 v2, 31
+                    0x7d82_0500, // v_cmp_lt_u32 vcc, v0, v2 (lanes 0..30 active)
+                    0xbe84_3c6a, // s_and_saveexec_b32 s4, vcc_lo
+                    0xd765_0002,
+                    0x0001_007e, // v_mbcnt_lo_u32_b32 v2, exec_lo, 0 (0..30)
+                    r0,
+                    r1,          // v_readlane_b32 s7, v1, 31
+                    0xbefe_0304, // s_mov_b32 exec_lo, s4 (restore all 32 lanes)
+                    0x3404_0498, // v_lshlrev_b32 v2, 24, v2
+                    0x7e06_0207, // v_mov_b32 v3, s7
+                    0x3606_06ff,
+                    0x00ffffff,  // v_and_b32 v3, 0x00ffffff, v3
+                    0x3804_0702, // v_or_b32 v2, v2, v3
                     0xbf81_0000,
                 ],
                 "v2",
@@ -282,17 +291,21 @@ fn main() {
             (
                 [64, 1, 1],
                 vec![
-                    0xbe87_0380,              // s_mov_b32 s7, 0
-                    0x7e08_02ff, 0x0000_003f, // v_mov_b32 v4, 63
-                    0x7e0a_0504,              // v_readfirstlane_b32 s5, v4 (unproven dynamic SGPR = 63)
-                    0x7e04_02bf,              // v_mov_b32 v2, 63
-                    0x7d82_0500,              // v_cmp_lt_u32 vcc, v0, v2 (lanes 0..62 active)
-                    0xbe88_246a,              // s_and_saveexec_b64 s[8:9], vcc
-                    0x7e02_02ff, 0xdead_0000, // v_mov_b32 v1, 0xdead0000 (lane 63 keeps input!)
-                    0xd8d4_041f, 0x0300_0001, // ds_swizzle_b32 v3, v1 offset:0x041f
-                    0xbf88_0002,              // s_cbranch_execz +2 (lane 63 skips readlane)
-                    r0, r1,                   // v_readlane_b32 s7, v1, s5 (reads skipped lane 63!)
-                    0xbefe_0408,              // s_mov_b64 exec, s[8:9]
+                    0xbe87_0380, // s_mov_b32 s7, 0
+                    0x7e08_02ff,
+                    0x0000_003f, // v_mov_b32 v4, 63
+                    0x7e0a_0504, // v_readfirstlane_b32 s5, v4 (unproven dynamic SGPR = 63)
+                    0x7e04_02bf, // v_mov_b32 v2, 63
+                    0x7d82_0500, // v_cmp_lt_u32 vcc, v0, v2 (lanes 0..62 active)
+                    0xbe88_246a, // s_and_saveexec_b64 s[8:9], vcc
+                    0x7e02_02ff,
+                    0xdead_0000, // v_mov_b32 v1, 0xdead0000 (lane 63 keeps input!)
+                    0xd8d4_041f,
+                    0x0300_0001, // ds_swizzle_b32 v3, v1 offset:0x041f
+                    0xbf88_0002, // s_cbranch_execz +2 (lane 63 skips readlane)
+                    r0,
+                    r1,          // v_readlane_b32 s7, v1, s5 (reads skipped lane 63!)
+                    0xbefe_0408, // s_mov_b64 exec, s[8:9]
                     0xbf81_0000,
                 ],
                 "s7",
@@ -306,9 +319,11 @@ fn main() {
             (
                 [64, 1, 1],
                 vec![
-                    0x7e08_02ff, 0x0000_102f, // v_mov_b32 v4, 0x102f
-                    0x7e0a_0504,              // v_readfirstlane_b32 s5, v4 (unproven dynamic SGPR)
-                    r0, r1,                   // v_readlane_b32 s7, v1, s5 (must mask & 63 -> lane 47)
+                    0x7e08_02ff,
+                    0x0000_102f, // v_mov_b32 v4, 0x102f
+                    0x7e0a_0504, // v_readfirstlane_b32 s5, v4 (unproven dynamic SGPR)
+                    r0,
+                    r1, // v_readlane_b32 s7, v1, s5 (must mask & 63 -> lane 47)
                     0xbf81_0000,
                 ],
                 "s7",
@@ -322,15 +337,18 @@ fn main() {
             (
                 [64, 1, 1],
                 vec![
-                    0x7e08_02ff, 0x0000_201f, // v_mov_b32 v4, 0x201f
-                    0x7e0a_0504,              // v_readfirstlane_b32 s5, v4
-                    0x3604_009f,              // v_and_b32 v2, 31, v0
-                    0x7e06_029f,              // v_mov_b32 v3, 31
-                    0x7d82_0702,              // v_cmp_lt_u32 vcc, v2, v3
-                    0xbe84_3c6a,              // s_and_saveexec_b32 s4, vcc_lo (Wave32)
-                    0x7e02_02ff, 0xbad0_0000, // v_mov_b32 v1, 0xbad00000
-                    r0, r1,                   // v_readlane_b32 s7, v1, s5
-                    0xbefe_0304,              // s_mov_b32 exec_lo, s4
+                    0x7e08_02ff,
+                    0x0000_201f, // v_mov_b32 v4, 0x201f
+                    0x7e0a_0504, // v_readfirstlane_b32 s5, v4
+                    0x3604_009f, // v_and_b32 v2, 31, v0
+                    0x7e06_029f, // v_mov_b32 v3, 31
+                    0x7d82_0702, // v_cmp_lt_u32 vcc, v2, v3
+                    0xbe84_3c6a, // s_and_saveexec_b32 s4, vcc_lo (Wave32)
+                    0x7e02_02ff,
+                    0xbad0_0000, // v_mov_b32 v1, 0xbad00000
+                    r0,
+                    r1,          // v_readlane_b32 s7, v1, s5
+                    0xbefe_0304, // s_mov_b32 exec_lo, s4
                     0xbf81_0000,
                 ],
                 "s7",
@@ -346,42 +364,58 @@ fn main() {
             // The LDS and DPP case then gives every lane its neighbour's v6 through
             // group memory and a quad permute, and long-jumps over a move that would
             // clear the result: v15 = v6 ^ (lds << 1) ^ (dpp << 2).
-            let extra: &[u32] = if case == "wave32_mixed_lds_dpp_11" { &[
-                0x3414_0882,              // v_lshlrev_b32 v10, 2, v4
-                0xd834_0000, 0x0000_060a, // ds_write_b32 v10, v6
-                0x3a16_1484,              // v_xor_b32 v11, 4, v10
-                0xbf8c_c07f,              // s_waitcnt lgkmcnt(0)
-                0xd8d8_0000, 0x0c00_000b, // ds_read_b32 v12, v11
-                0x7e1a_02fa, 0xff0c_b106, // v_mov_b32_dpp v13, v6 quad_perm:[1,0,3,2] bound_ctrl:1 fi:1
-                0xbf8c_c07f,              // s_waitcnt lgkmcnt(0)
-                0x3418_1881,              // v_lshlrev_b32 v12, 1, v12
-                0x341a_1a82,              // v_lshlrev_b32 v13, 2, v13
-                0x3a1e_1b0c,              // v_xor_b32 v15, v12, v13
-                0xbe94_1f00,              // s_getpc_b64 s[20:21]
-                0x8014_9014,              // s_add_u32 s20, s20, 16
-                0x8215_8015,              // s_addc_u32 s21, s21, 0
-                0xbe80_2014,              // s_setpc_b64 s[20:21]
-                0x7e1e_0280,              // v_mov_b32 v15, 0 (jumped over)
-                0x3a1e_0d0f,              // v_xor_b32 v15, v15, v6
-            ] } else { &[] };
+            let extra: &[u32] = if case == "wave32_mixed_lds_dpp_11" {
+                &[
+                    0x3414_0882, // v_lshlrev_b32 v10, 2, v4
+                    0xd834_0000,
+                    0x0000_060a, // ds_write_b32 v10, v6
+                    0x3a16_1484, // v_xor_b32 v11, 4, v10
+                    0xbf8c_c07f, // s_waitcnt lgkmcnt(0)
+                    0xd8d8_0000,
+                    0x0c00_000b, // ds_read_b32 v12, v11
+                    0x7e1a_02fa,
+                    0xff0c_b106, // v_mov_b32_dpp v13, v6 quad_perm:[1,0,3,2] bound_ctrl:1 fi:1
+                    0xbf8c_c07f, // s_waitcnt lgkmcnt(0)
+                    0x3418_1881, // v_lshlrev_b32 v12, 1, v12
+                    0x341a_1a82, // v_lshlrev_b32 v13, 2, v13
+                    0x3a1e_1b0c, // v_xor_b32 v15, v12, v13
+                    0xbe94_1f00, // s_getpc_b64 s[20:21]
+                    0x8014_9014, // s_add_u32 s20, s20, 16
+                    0x8215_8015, // s_addc_u32 s21, s21, 0
+                    0xbe80_2014, // s_setpc_b64 s[20:21]
+                    0x7e1e_0280, // v_mov_b32 v15, 0 (jumped over)
+                    0x3a1e_0d0f, // v_xor_b32 v15, v15, v6
+                ]
+            } else {
+                &[]
+            };
             (
                 [8, 4, 1],
-                [vec![
-                    0x3408_0283,             // v_lshlrev_b32 v4, 3, v1
-                    0x3808_0900,             // v_or_b32 v4, v0, v4
-                    0x4a12_0891,             // v_add_nc_u32 v9, 17, v4
-                    0x4a0a_08bf,             // v_add_nc_u32 v5, 63, v4
-                    0xbe87_0383,             // s_mov_b32 s7, 3
-                    0xd4c6_000b, 0x0201_0104 | ((128 + threshold) << 9), // v_cmp_ge_u32 s11, v4, threshold
-                    0xbe84_3c0b,             // s_and_saveexec_b32 s4, s11
-                    0xbf88_0007,             // s_cbranch_execz done
-                    0xbe88_03ff, 0x5a5a_31f2, // s_mov_b32 s8, 0x5a5a31f2
-                    0xd761_0009, 0x0201_1608, // v_writelane_b32 v9, s8, 11
-                    0x7e0e_0505,             // v_readfirstlane_b32 s7, v5
-                    0xd760_0007, 0x0200_0f09, // v_readlane_b32 s7, v9, s7
-                    0xbefe_0304,             // done: s_mov_b32 exec_lo, s4
-                    0x3a0c_1207,             // v_xor_b32 v6, s7, v9
-                ], extra.to_vec(), vec![0xbf81_0000]].concat(), // s_endpgm
+                [
+                    vec![
+                        0x3408_0283, // v_lshlrev_b32 v4, 3, v1
+                        0x3808_0900, // v_or_b32 v4, v0, v4
+                        0x4a12_0891, // v_add_nc_u32 v9, 17, v4
+                        0x4a0a_08bf, // v_add_nc_u32 v5, 63, v4
+                        0xbe87_0383, // s_mov_b32 s7, 3
+                        0xd4c6_000b,
+                        0x0201_0104 | ((128 + threshold) << 9), // v_cmp_ge_u32 s11, v4, threshold
+                        0xbe84_3c0b,                            // s_and_saveexec_b32 s4, s11
+                        0xbf88_0007,                            // s_cbranch_execz done
+                        0xbe88_03ff,
+                        0x5a5a_31f2, // s_mov_b32 s8, 0x5a5a31f2
+                        0xd761_0009,
+                        0x0201_1608, // v_writelane_b32 v9, s8, 11
+                        0x7e0e_0505, // v_readfirstlane_b32 s7, v5
+                        0xd760_0007,
+                        0x0200_0f09, // v_readlane_b32 s7, v9, s7
+                        0xbefe_0304, // done: s_mov_b32 exec_lo, s4
+                        0x3a0c_1207, // v_xor_b32 v6, s7, v9
+                    ],
+                    extra.to_vec(),
+                    vec![0xbf81_0000],
+                ]
+                .concat(), // s_endpgm
                 if extra.is_empty() { "v6" } else { "v15" },
                 true,
             )

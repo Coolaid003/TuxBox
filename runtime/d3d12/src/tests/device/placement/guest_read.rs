@@ -5,7 +5,9 @@ use crate::submit_profile::{Count, Step, Tally};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
-use windows::Win32::Foundation::{ERROR_INVALID_ADDRESS, ERROR_MORE_DATA, ERROR_NOT_FOUND, ERROR_NOT_SUPPORTED, SetLastError, WIN32_ERROR};
+use windows::Win32::Foundation::{
+    ERROR_INVALID_ADDRESS, ERROR_MORE_DATA, ERROR_NOT_FOUND, ERROR_NOT_SUPPORTED, SetLastError, WIN32_ERROR,
+};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::System::Memory::{
@@ -69,9 +71,17 @@ fn fake_access_runs(address: u64, bytes: u64) -> Vec<BackingRun> {
 }
 
 /// `TuxBoxAcquirePhysicalAccess`: as `fake_acquire_runs`, but a hole is a run at address zero.
-unsafe extern "system" fn fake_access(address: u64, bytes: u64, output: *mut BackingRun, count: *mut u32, hold: *mut u64) -> i32 {
+unsafe extern "system" fn fake_access(
+    address: u64,
+    bytes: u64,
+    output: *mut BackingRun,
+    count: *mut u32,
+    hold: *mut u64,
+) -> i32 {
     let hole = (HOLE.load(Ordering::Acquire), HOLE_END.load(Ordering::Acquire));
-    let runs = if hole.0 == hole.1 { fake_runs(address, bytes) } else {
+    let runs = if hole.0 == hole.1 {
+        fake_runs(address, bytes)
+    } else {
         HOLE_END.store(hole.0, Ordering::Release);
         let checked = fake_runs(address, bytes);
         HOLE_END.store(hole.1, Ordering::Release);
@@ -193,7 +203,6 @@ struct Setup {
     textures: Vec<Arc<Texture>>,
     guest: *mut core::ffi::c_void,
     host: *mut core::ffi::c_void,
-
 }
 
 impl Setup {
@@ -209,7 +218,8 @@ impl Setup {
         // The guest range is only reserved, so reading it rather than its
         // backing fails.
         let guest = unsafe { VirtualAlloc(None, (stride * (count + 1)) as usize, MEM_RESERVE, PAGE_NOACCESS) };
-        let host = unsafe { VirtualAlloc(None, ((pages + 1) * PAGE) as usize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        let host =
+            unsafe { VirtualAlloc(None, ((pages + 1) * PAGE) as usize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
         assert!(!guest.is_null() && !host.is_null());
         let first = (guest as u64).next_multiple_of(PAGE.max(plane.alignment));
         GUEST.store(first, Ordering::Release);
@@ -221,9 +231,8 @@ impl Setup {
         HOLE_END.store(0, Ordering::Release);
         TEST_EXPORTS.set(Some(Exports::with_runs(fake_acquire, fake_acquire_runs, fake_release)));
         let images = Arc::new(Images::default());
-        let textures = (0..count)
-            .map(|i| Texture::new(&device, &images, first + i * stride, desc, None).unwrap())
-            .collect();
+        let textures =
+            (0..count).map(|i| Texture::new(&device, &images, first + i * stride, desc, None).unwrap()).collect();
         let bytes = unsafe { std::slice::from_raw_parts_mut(host.cast::<u8>(), ((pages + 1) * PAGE) as usize) };
         bytes.iter_mut().enumerate().for_each(|(i, b)| *b = (i as u8).wrapping_mul(31) ^ (i >> 13) as u8);
         let transfer = Transfer::new(&device).unwrap();
@@ -232,7 +241,9 @@ impl Setup {
 
     fn refresh(&mut self) -> Tally {
         let mut tally = Tally::on();
-        self.transfer.refresh(&self.device, &self.textures, crate::device::placement::tracking::arrival(), &mut tally).unwrap();
+        self.transfer
+            .refresh(&self.device, &self.textures, crate::device::placement::tracking::arrival(), &mut tally)
+            .unwrap();
         tally
     }
 
@@ -389,11 +400,19 @@ fn a_texture_with_an_unmapped_mip_is_still_read_in_place() {
     let Some(mut setup) = Setup::new(&chain(), 2) else { return };
     let texture = setup.textures[1].clone();
     let mips = texture.mips.len() as u64;
-    let largest = (0..texture.mips.len()).max_by_key(|&level| texture.mips[level].source.end - texture.mips[level].source.start).unwrap();
+    let largest = (0..texture.mips.len())
+        .max_by_key(|&level| texture.mips[level].source.end - texture.mips[level].source.start)
+        .unwrap();
     setup.unmap_mip(&texture, largest);
     // Mips that share a page with the hole cannot be read either.
-    let unmapped = texture.mips.iter()
-        .filter(|mip| (texture.address + mip.source.start..texture.address + mip.source.end).step_by(4096).any(|at| in_hole(at & !(PAGE - 1))))
+    let unmapped = texture
+        .mips
+        .iter()
+        .filter(|mip| {
+            (texture.address + mip.source.start..texture.address + mip.source.end)
+                .step_by(4096)
+                .any(|at| in_hole(at & !(PAGE - 1)))
+        })
         .count() as u64;
     assert!((1..mips).contains(&unmapped));
     assert_eq!(setup.refresh().units(Step::Upload).0, 2 * mips - unmapped);
@@ -424,7 +443,14 @@ fn memory_outside_xmem_is_read_at_its_address() {
     let mut transfer = Transfer::new(&setup.device).unwrap();
     let mut refresh = || {
         let mut tally = Tally::on();
-        transfer.refresh(&setup.device, std::slice::from_ref(&texture), crate::device::placement::tracking::arrival(), &mut tally).unwrap();
+        transfer
+            .refresh(
+                &setup.device,
+                std::slice::from_ref(&texture),
+                crate::device::placement::tracking::arrival(),
+                &mut tally,
+            )
+            .unwrap();
         tally
     };
     let mips = texture.mips.len() as u64;
@@ -453,9 +479,11 @@ fn cases() -> [(&'static str, D3D12_RESOURCE_DESC, u64); 3] {
 /// those two are forced by noting every texture written, and a third line
 /// times the refresh as it then runs: a scan and one look per texture.
 fn report(name: &str, device: &ID3D12Device, transfer: &mut Transfer, textures: &[Arc<Texture>]) {
-    let mib = textures.iter()
+    let mib = textures
+        .iter()
         .flat_map(|texture| texture.mips.iter().map(|mip| (mip.source.end - mip.source.start) as f64))
-        .sum::<f64>() / 1048576.0;
+        .sum::<f64>()
+        / 1048576.0;
     let mips: usize = textures.iter().map(|texture| texture.mips.len()).sum();
     transfer.refresh(device, textures, crate::device::placement::tracking::arrival(), &mut Tally::on()).unwrap();
     transfer.refresh(device, textures, crate::device::placement::tracking::arrival(), &mut Tally::on()).unwrap();
@@ -477,7 +505,9 @@ fn report(name: &str, device: &ID3D12Device, transfer: &mut Transfer, textures: 
                 texture.noted.store(true, Ordering::Release);
             }
             let start = Instant::now();
-            transfer.refresh(device, textures, crate::device::placement::tracking::arrival(), &mut Tally::default()).unwrap();
+            transfer
+                .refresh(device, textures, crate::device::placement::tracking::arrival(), &mut Tally::default())
+                .unwrap();
             elapsed += start.elapsed().as_secs_f64() * 1e3;
         }
         // Nothing was uploaded, and the in-place read did not fault.
@@ -497,7 +527,9 @@ fn report(name: &str, device: &ID3D12Device, transfer: &mut Transfer, textures: 
         let mut elapsed = 0.0;
         for _ in 0..ROUNDS {
             let start = Instant::now();
-            transfer.refresh(device, textures, crate::device::placement::tracking::arrival(), &mut Tally::default()).unwrap();
+            transfer
+                .refresh(device, textures, crate::device::placement::tracking::arrival(), &mut Tally::default())
+                .unwrap();
             elapsed += start.elapsed().as_secs_f64() * 1e3;
         }
         let mut tally = Tally::on();
@@ -538,17 +570,26 @@ fn unchanged_refresh_cost_xmem() {
         println!("no hardware adapter");
         return;
     };
-    type VirtualAllocFn = unsafe extern "system" fn(*mut core::ffi::c_void, usize, u32, u64, u32) -> *mut core::ffi::c_void;
+    type VirtualAllocFn =
+        unsafe extern "system" fn(*mut core::ffi::c_void, usize, u32, u64, u32) -> *mut core::ffi::c_void;
     type AllocateFn = unsafe extern "system" fn(u64, *mut usize, *mut u64) -> i32;
     type MapFn = unsafe extern "system" fn(*mut core::ffi::c_void, usize, *const u64) -> *mut core::ffi::c_void;
     type FreeFn = unsafe extern "system" fn(usize, *const u64) -> i32;
     let module = unsafe { LoadLibraryW(&HSTRING::from(path.as_os_str())) }.expect("load xmem.dll");
     let (virtual_alloc, allocate, map, free): (VirtualAllocFn, AllocateFn, MapFn, FreeFn) = unsafe {
         (
-            core::mem::transmute::<unsafe extern "system" fn() -> isize, VirtualAllocFn>(GetProcAddress(module, s!("XMemVirtualAlloc")).unwrap()),
-            core::mem::transmute::<unsafe extern "system" fn() -> isize, AllocateFn>(GetProcAddress(module, s!("XMemAllocatePhysicalPages")).unwrap()),
-            core::mem::transmute::<unsafe extern "system" fn() -> isize, MapFn>(GetProcAddress(module, s!("XMemMapPhysicalPages")).unwrap()),
-            core::mem::transmute::<unsafe extern "system" fn() -> isize, FreeFn>(GetProcAddress(module, s!("XMemFreePhysicalPages")).unwrap()),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, VirtualAllocFn>(
+                GetProcAddress(module, s!("XMemVirtualAlloc")).unwrap(),
+            ),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, AllocateFn>(
+                GetProcAddress(module, s!("XMemAllocatePhysicalPages")).unwrap(),
+            ),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, MapFn>(
+                GetProcAddress(module, s!("XMemMapPhysicalPages")).unwrap(),
+            ),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, FreeFn>(
+                GetProcAddress(module, s!("XMemFreePhysicalPages")).unwrap(),
+            ),
         )
     };
     let mut transfer = Transfer::new(&device).unwrap();
@@ -557,7 +598,8 @@ fn unchanged_refresh_cost_xmem() {
         let stride = plane.size.next_multiple_of(PAGE.max(plane.alignment));
         let pages = (stride * count / PAGE) as usize;
         // A CPU aperture of XMem physical pages, as titles map them.
-        let aperture = unsafe { virtual_alloc(core::ptr::null_mut(), pages * PAGE as usize, 0x2040_2000, 0x23, 0x2404) };
+        let aperture =
+            unsafe { virtual_alloc(core::ptr::null_mut(), pages * PAGE as usize, 0x2040_2000, 0x23, 0x2404) };
         assert!(!aperture.is_null());
         let mut tokens = vec![0u64; pages];
         let mut allocated = pages;

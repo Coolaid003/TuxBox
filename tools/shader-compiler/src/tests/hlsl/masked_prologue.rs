@@ -17,7 +17,8 @@ fn masked_insn(mnemonic: &str, enc: Enc, dst: Vec<Opnd>, src: Vec<Opnd>) -> Insn
 }
 
 fn masked_shuffle(mnemonic: &str, selector: u32, acc: u8, ctrl: u32) -> Insn {
-    let mut ins = masked_insn(mnemonic, Enc::Vop2, vec![Opnd::Vgpr(acc)], vec![Opnd::Raw(selector as u16), Opnd::Vgpr(acc)]);
+    let mut ins =
+        masked_insn(mnemonic, Enc::Vop2, vec![Opnd::Vgpr(acc)], vec![Opnd::Raw(selector as u16), Opnd::Vgpr(acc)]);
     ins.raw = vec![0x4a0606e9, ctrl << 8 | u32::from(acc)];
     ins
 }
@@ -38,16 +39,15 @@ fn masked_cross_row(mnemonic: &str, acc: u8, tmp: u8) -> Insn {
 }
 
 fn masked_perm(acc: u8, tmp: u8) -> Insn {
-    masked_insn("v_permlanex16_b32", Enc::Vop3, vec![Opnd::Vgpr(tmp)], vec![Opnd::Vgpr(acc), Opnd::ConstInt(0), Opnd::ConstInt(0)])
+    masked_insn(
+        "v_permlanex16_b32",
+        Enc::Vop3,
+        vec![Opnd::Vgpr(tmp)],
+        vec![Opnd::Vgpr(acc), Opnd::ConstInt(0), Opnd::ConstInt(0)],
+    )
 }
 
-fn masked_reduction_insns(
-    width: u32,
-    op: &str,
-    data_reg: u8,
-    float_bits: Option<u32>,
-    ident_reg: u8,
-) -> Vec<Insn> {
+fn masked_reduction_insns(width: u32, op: &str, data_reg: u8, float_bits: Option<u32>, ident_reg: u8) -> Vec<Insn> {
     let is_float = float_bits.is_some();
     let acc = 1u8;
     let ctrl = [0xde54c1u32, 0x936012, 0x000924, 0xff0940];

@@ -113,10 +113,7 @@ fn image_store_mip_d16_and_heap_stores_translate_cleanly() {
     assert!(refused.contains("statically zero relative mip"), "{refused}");
 
     // D16 integer image_store unpacks sign-extended halves.
-    let insns_d16 = vec![
-        vop1(0, "v_mov_b32", 4, Opnd::ConstInt(1)),
-        mimg(4, "image_store", 1, 0x3, true, false, 0, 2),
-    ];
+    let insns_d16 = vec![vop1(0, "v_mov_b32", 4, Opnd::ConstInt(1)), mimg(4, "image_store", 1, 0x3, true, false, 0, 2)];
     let mut em2 = Emitter::new(&ex, insns_d16);
     em2.uav.insert(0, 1);
     em2.img_ty.insert((true, 0), 2);
@@ -124,7 +121,9 @@ fn image_store_mip_d16_and_heap_stores_translate_cleanly() {
     let store = em2.insns[1].clone();
     em2.emit_mimg(1, &store).unwrap();
     assert!(
-        em2.body.contains("int4((asint(((v0 >> 0u) & 0xffffu) << 16) >> 16), (asint(((v0 >> 16u) & 0xffffu) << 16) >> 16), 0, 0)"),
+        em2.body.contains(
+            "int4((asint(((v0 >> 0u) & 0xffffu) << 16) >> 16), (asint(((v0 >> 16u) & 0xffffu) << 16) >> 16), 0, 0)"
+        ),
         "{}",
         em2.body
     );

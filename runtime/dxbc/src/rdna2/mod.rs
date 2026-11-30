@@ -127,9 +127,9 @@ impl Insn {
     /// Whether all dwords required by this instruction's encoding are present.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        self.raw.first().is_some_and(|&first| {
-            self.raw.len() == encoding::instr_len(self.enc, first, self.raw.get(1).copied())
-        })
+        self.raw
+            .first()
+            .is_some_and(|&first| self.raw.len() == encoding::instr_len(self.enc, first, self.raw.get(1).copied()))
     }
 }
 
@@ -166,7 +166,19 @@ pub fn writes_scalar(op: &Insn, register: u8) -> bool {
         let base = match *dst {
             Opnd::Sgpr(n) => n,
             Opnd::Vgpr(n) if m == "v_readlane_b32" => n, // scalar destination in the VOP3 encoding
-            Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => return false,
+            Opnd::Vgpr(_)
+            | Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecLo
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::Null
+            | Opnd::ConstInt(_)
+            | Opnd::ConstF32(_)
+            | Opnd::Literal(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => return false,
         };
         (base..base.saturating_add(width)).contains(&register)
     })
@@ -188,11 +200,8 @@ pub fn clobbers_scalar(op: &Insn, reg: u8) -> bool {
         let dst = ((op.raw[0] >> 8) & 127) as u8;
         return reg == dst || reg == dst + 1;
     }
-    op.enc == Enc::Vop3
-        && op.mnemonic == "v_readfirstlane_b32"
-        && op.raw[0] & 127 == u32::from(reg)
+    op.enc == Enc::Vop3 && op.mnemonic == "v_readfirstlane_b32" && op.raw[0] & 127 == u32::from(reg)
 }
-
 
 /// Iterate over complete dwords, including available words of a truncated final
 /// instruction. Offsets are relative to the start of `isa`, in bytes.
@@ -205,33 +214,17 @@ pub fn instructions(isa: &[u8]) -> impl Iterator<Item = Insn> + '_ {
         let next = rest.get(1).copied().map(u32::from_le_bytes);
         let enc = encoding::classify(first);
         let dwords = encoding::instr_len(enc, first, next).min(rest.len());
-        let raw: Vec<_> = rest[..dwords]
-            .iter()
-            .copied()
-            .map(u32::from_le_bytes)
-            .collect();
+        let raw: Vec<_> = rest[..dwords].iter().copied().map(u32::from_le_bytes).collect();
         let op = encoding::opcode_field(enc, first, next);
-        let mnemonic = opcodes::lookup(enc, op).map_or_else(
-            || format!("{enc:?}<{op:#x}>").to_ascii_lowercase(),
-            str::to_owned,
-        );
+        let mnemonic =
+            opcodes::lookup(enc, op).map_or_else(|| format!("{enc:?}<{op:#x}>").to_ascii_lowercase(), str::to_owned);
         // Note: VOPC V_CMPX_* decodes with VCC as its destination although
         // GFX10 writes only EXEC. Translator passes rely on that shape and the
         // emitter writes EXEC; changing it here needs those passes audited.
         let (dst, src, aux) = operands::decode_operands(enc, &raw);
         let offset = cursor * 4;
         cursor += dwords;
-        Some(Insn {
-            offset,
-            dwords,
-            enc,
-            op,
-            raw,
-            mnemonic,
-            dst,
-            src,
-            aux,
-        })
+        Some(Insn { offset, dwords, enc, op, raw, mnemonic, dst, src, aux })
     })
 }
 
@@ -276,8 +269,11 @@ pub fn pc_relative_jump(seq: &[Insn]) -> Option<i64> {
         "s_sub_u32" => true,
         _ => return None,
     };
-    if pc.mnemonic != "s_getpc_b64" || jump.mnemonic != "s_setpc_b64" || jump.src.first() != low
-        || step.dst.first() != low || step.src.first() != low
+    if pc.mnemonic != "s_getpc_b64"
+        || jump.mnemonic != "s_setpc_b64"
+        || jump.src.first() != low
+        || step.dst.first() != low
+        || step.src.first() != low
     {
         return None;
     }

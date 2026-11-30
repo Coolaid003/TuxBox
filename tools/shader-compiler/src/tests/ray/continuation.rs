@@ -7,15 +7,7 @@ const NOP: u32 = 0xbf80_0000;
 fn lift(words: &[u32]) -> Result<String, String> {
     let bytes: Vec<_> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     let mut out = String::new();
-    continuation(
-        &bytes,
-        0,
-        bytes.len(),
-        &mut out,
-        &resources::Bindings::default(),
-        None,
-        false,
-    )?;
+    continuation(&bytes, 0, bytes.len(), &mut out, &resources::Bindings::default(), None, false)?;
     Ok(out)
 }
 
@@ -262,38 +254,14 @@ fn ray_export_uses_declared_register_space_and_table_offsets() {
     let table = RootParam {
         visibility: 0,
         kind: RootParamKind::Table(vec![
-            RootRange {
-                range_type: 0,
-                num: 2,
-                base_register: 7,
-                space: 3,
-                offset_in_table: 2,
-            },
-            RootRange {
-                range_type: 1,
-                num: 1,
-                base_register: 5,
-                space: 6,
-                offset_in_table: u32::MAX,
-            },
+            RootRange { range_type: 0, num: 2, base_register: 7, space: 3, offset_in_table: 2 },
+            RootRange { range_type: 1, num: 1, base_register: 5, space: 6, offset_in_table: u32::MAX },
         ]),
     };
-    let root = RootSig {
-        version: 2,
-        flags: 0,
-        params: vec![table],
-        num_static_samplers: 0,
-        static_samplers: vec![],
-    };
+    let root = RootSig { version: 2, flags: 0, params: vec![table], num_static_samplers: 0, static_samplers: vec![] };
     let binding = super::super::binding;
-    assert_eq!(
-        binding(&root, 0, 3, 0).as_deref(),
-        Some("register(t8, space3)")
-    );
-    assert_eq!(
-        binding(&root, 0, 4, 1).as_deref(),
-        Some("register(u5, space6)")
-    );
+    assert_eq!(binding(&root, 0, 3, 0).as_deref(), Some("register(t8, space3)"));
+    assert_eq!(binding(&root, 0, 4, 1).as_deref(), Some("register(u5, space6)"));
     assert!(binding(&root, 0, 4, 0).is_none());
     assert!(binding(&root, 0, 0, 0).is_none());
 }

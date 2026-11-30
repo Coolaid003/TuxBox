@@ -62,9 +62,7 @@ pub(super) unsafe extern "system" fn element_offset(
     bit: *mut u32,
 ) -> u64 {
     if let Some(depth) = this.depth_stencil {
-        let Some((sample_offset, address)) = depth
-            .query_sample(plane, sample)
-            .zip(depth.offset(plane, x, y, slice))
+        let Some((sample_offset, address)) = depth.query_sample(plane, sample).zip(depth.offset(plane, x, y, slice))
         else {
             return u64::MAX;
         };
@@ -92,12 +90,7 @@ pub(super) unsafe extern "system" fn element_offset(
             u64::MAX
         };
     }
-    if plane == 1
-        && this.color_metadata != 0
-        && sample == 0
-        && mip == 0
-        && slice < this.plane.array_size()
-    {
+    if plane == 1 && this.color_metadata != 0 && sample == 0 && mip == 0 && slice < this.plane.array_size() {
         if x >= 16384 || y >= 16384 {
             return u64::MAX;
         }
@@ -123,10 +116,9 @@ pub(super) unsafe extern "system" fn element_offset(
                     &[0, 0, 0, 0x10, 0x1000, 0x2040, 0x880, 0x200, 0x4000],
                     &[0, 0, 8, 0x20, 0x1800, 0x2000, 0x900, 0x400, 0],
                 ),
-                (_, 16) => (
-                    &[0, 0, 8, 0x20, 0x1000, 0x2080, 0x900, 0x400],
-                    &[0, 0, 0x10, 0x40, 0x1800, 0x2000, 0xa00, 0x4000],
-                ),
+                (_, 16) => {
+                    (&[0, 0, 8, 0x20, 0x1000, 0x2080, 0x900, 0x400], &[0, 0, 0x10, 0x40, 0x1800, 0x2000, 0xa00, 0x4000])
+                }
                 _ => return u64::MAX,
             }
         } else if this.color_metadata == 2 {
@@ -196,8 +188,7 @@ pub(super) unsafe extern "system" fn element_offset(
     let offset = if this.dimension == 4 {
         this.plane.element_offset_in_volume(slice, mip, x, y)
     } else {
-        this.plane
-            .element_offset_for_hardware(slice, mip, x, y, this.version_four)
+        this.plane.element_offset_for_hardware(slice, mip, x, y, this.version_four)
     };
     let Some(offset) = offset else {
         return u64::MAX;

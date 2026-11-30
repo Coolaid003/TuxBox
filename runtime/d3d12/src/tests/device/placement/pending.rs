@@ -48,6 +48,10 @@ fn pending_lookup_cost() {
     let start = std::time::Instant::now();
     let index = Overlaps::new(writes.iter());
     let indexed: usize = textures.iter().map(|texture| index.of(texture).count()).sum();
-    println!("every pair: {:.3} ms; sorted once: {:.3} ms", compared.as_secs_f64() * 1e3, start.elapsed().as_secs_f64() * 1e3);
+    println!(
+        "every pair: {:.3} ms; sorted once: {:.3} ms",
+        compared.as_secs_f64() * 1e3,
+        start.elapsed().as_secs_f64() * 1e3
+    );
     assert_eq!((each, indexed), (1_500, 1_500));
 }

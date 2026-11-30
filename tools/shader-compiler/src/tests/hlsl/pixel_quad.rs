@@ -4,11 +4,8 @@ use crate::rdna2::disassemble;
 /// Assemble a pixel program with saved coverage, WQM, X/Y swaps, and a masked export.
 fn axis_words() -> Vec<u32> {
     vec![
-        0xbe88047e, 0xbefe0a7e, 0x7e040f02, 0x7e060f03,
-        0x34060685, 0x4a080702, 0x4a0808ff, 99,
-        0x7e0a02fa, 0xff0cb104, 0x4a0c0905, 0x7e0e02fa,
-        0xff0c4e06, 0x4a140f06, 0x87fe087e, 0xf800180f,
-        0x040a0705, 0xbf810000,
+        0xbe88047e, 0xbefe0a7e, 0x7e040f02, 0x7e060f03, 0x34060685, 0x4a080702, 0x4a0808ff, 99, 0x7e0a02fa, 0xff0cb104,
+        0x4a0c0905, 0x7e0e02fa, 0xff0c4e06, 0x4a140f06, 0x87fe087e, 0xf800180f, 0x040a0705, 0xbf810000,
     ]
 }
 
@@ -16,17 +13,41 @@ fn axis_words() -> Vec<u32> {
 fn pixel(words: &[u32]) -> crate::ShaderExtract {
     let isa: Vec<_> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     crate::ShaderExtract {
-        stage: crate::Stage::Pixel, shader_model: (5, 0), required_features: None,
-        bitcode_stripped: true, fspx_config: None, ps09_pixel_inputs: None,
-        fssm: Vec::new(), entry: Some("main".into()), isa_data: isa.clone(), isa,
-        isa_offset_in_fssm: 0, psv_threads: None, flat_inputs: Vec::new(),
-        flat_outputs: Vec::new(), half_inputs: Vec::new(), isa_preamble: [0, 64, 1, 1], has_input_sig: false,
-        has_output_sig: false, has_psv0: false, has_root_sig: false,
-        input_sig: Vec::new(), output_sig: vec![super::super::SigElement {
-            name: "SV_Target".into(), index: 0, sysval: 64, comp_type: 1,
-            register: 0, mask: 15, rw_mask: 15,
-        }], resources: Vec::new(),
-        gs_info: None, mesh_info: None, primitive_sig: Vec::new(), root_sig: None,
+        stage: crate::Stage::Pixel,
+        shader_model: (5, 0),
+        required_features: None,
+        bitcode_stripped: true,
+        fspx_config: None,
+        ps09_pixel_inputs: None,
+        fssm: Vec::new(),
+        entry: Some("main".into()),
+        isa_data: isa.clone(),
+        isa,
+        isa_offset_in_fssm: 0,
+        psv_threads: None,
+        flat_inputs: Vec::new(),
+        flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
+        isa_preamble: [0, 64, 1, 1],
+        has_input_sig: false,
+        has_output_sig: false,
+        has_psv0: false,
+        has_root_sig: false,
+        input_sig: Vec::new(),
+        output_sig: vec![super::super::SigElement {
+            name: "SV_Target".into(),
+            index: 0,
+            sysval: 64,
+            comp_type: 1,
+            register: 0,
+            mask: 15,
+            rw_mask: 15,
+        }],
+        resources: Vec::new(),
+        gs_info: None,
+        mesh_info: None,
+        primitive_sig: Vec::new(),
+        root_sig: None,
     }
 }
 
@@ -121,9 +142,9 @@ fn straight_prefix_requires_fi_full_masks_and_axis_controls() {
 fn straight_prefix_checks_raw_and_lowered_move_provenance() {
     let code = lowered(&axis_words());
     let at = code.iter().position(is_quad_exchange).unwrap();
-    for (word, mask) in [(0, 1), (0, 1 << 9), (1, 1 << 17), (1, 1 << 20),
-                         (1, 1 << 21), (1, 1 << 22), (1, 1 << 23),
-                         (1, 1), (1, 1 << 8)] {
+    for (word, mask) in
+        [(0, 1), (0, 1 << 9), (1, 1 << 17), (1, 1 << 20), (1, 1 << 21), (1, 1 << 22), (1, 1 << 23), (1, 1), (1, 1 << 8)]
+    {
         let mut changed = code.clone();
         changed[at].raw[word] ^= mask;
         assert_eq!(straight_prefix(&changed), None, "word={word} mask={mask:x}");
@@ -177,9 +198,7 @@ fn straight_prefix_checks_entry_and_implicit_exec_writes() {
 fn distinguishes_saved_coverage_from_scalar_bits() {
     // save EXEC, mask it with VCC, subtract it from the saved coverage,
     // skip an empty result, expand to whole quads, restore working EXEC.
-    let words: [u32; 6] = [
-        0xbe9a047e, 0xbe8c246a, 0x8a9a7e1a, 0xbf840002, 0xbe8e0a1a, 0x87fe0e0c,
-    ];
+    let words: [u32; 6] = [0xbe9a047e, 0xbe8c246a, 0x8a9a7e1a, 0xbf840002, 0xbe8e0a1a, 0x87fe0e0c];
     let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
     let mut code = disassemble(&bytes);
     assert!(guards_expansion(&code, 2));
@@ -192,8 +211,8 @@ fn distinguishes_saved_coverage_from_scalar_bits() {
 #[test]
 fn pixel_embedded_table_offset_is_bounded_and_aligned() {
     // gfx1030: getpc; mask and scale a scalar offset; load; export uint.
-    let words = [0xbe881f00, 0x870a830c, 0x8f0a820a, 0xf4000404,
-                 0x14000020, 0x7e080210, 0xf800080f, 0x04040404, 0xbf810000];
+    let words =
+        [0xbe881f00, 0x870a830c, 0x8f0a820a, 0xf4000404, 0x14000020, 0x7e080210, 0xf800080f, 0x04040404, 0xbf810000];
     let mut ex = pixel(&words);
     ex.isa_data.extend([101u32, 217, 333, 449].iter().flat_map(|x| x.to_le_bytes()));
     let translated = super::super::translate(&ex).unwrap();

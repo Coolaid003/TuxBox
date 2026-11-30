@@ -32,8 +32,8 @@ fn every_execz_around_a_reduction_votes() {
 fn reduction_execz_accepts_direct_rejoin_at_vote() {
     for width in [32, 64] {
         // Skip one local vector instruction and rejoin exactly at the guard.
-        let translated = translate(&guarded_shader(width, &[0xbf88_0002, 0x4a00_0081]))
-            .expect("direct rejoin before wave vote");
+        let translated =
+            translate(&guarded_shader(width, &[0xbf88_0002, 0x4a00_0081])).expect("direct rejoin before wave vote");
         assert_eq!(translated.hlsl.matches("!WaveActiveAnyTrue((exec_lo & 1u) != 0u)").count(), 3);
         assert!(!translated.hlsl.contains("uint((exec_lo & 1u) == 0u) * "));
     }
@@ -60,18 +60,28 @@ fn reduction_execz_behind_a_bypass_branches_with_the_whole_wave() {
 #[test]
 fn dispatched_lanes_wait_for_their_wave_at_a_barrier() {
     let op = |offset, op, mnemonic: &str, imm| Insn {
-        offset, dwords: 1, enc: Enc::Sopp, op, raw: vec![0xbf80_0000 | op << 16], mnemonic: mnemonic.into(),
-        dst: Vec::new(), src: Vec::new(), aux: tuxbox_dxbc::rdna2::InsnAux { imm, ..Default::default() },
+        offset,
+        dwords: 1,
+        enc: Enc::Sopp,
+        op,
+        raw: vec![0xbf80_0000 | op << 16],
+        mnemonic: mnemonic.into(),
+        dst: Vec::new(),
+        src: Vec::new(),
+        aux: tuxbox_dxbc::rdna2::InsnAux { imm, ..Default::default() },
     };
     let emit = |barrier: bool| {
         let shader = guarded_shader(32, &[]);
         // A lane leaves the loop at its first EXECZ and may reach the barrier before the others.
-        let mut emitter = Emitter::new(&shader, vec![
-            op(0, 8, "s_cbranch_execz", 1),
-            op(4, 2, "s_branch", -2),
-            if barrier { op(8, 0x0a, "s_barrier", 0) } else { op(8, 0, "s_nop", 0) },
-            op(12, 1, "s_endpgm", 0),
-        ]);
+        let mut emitter = Emitter::new(
+            &shader,
+            vec![
+                op(0, 8, "s_cbranch_execz", 1),
+                op(4, 2, "s_branch", -2),
+                if barrier { op(8, 0x0a, "s_barrier", 0) } else { op(8, 0, "s_nop", 0) },
+                op(12, 1, "s_endpgm", 0),
+            ],
+        );
         emitter.emit_body_dispatch(false, 0).unwrap();
         emitter.body
     };
@@ -89,8 +99,15 @@ fn dispatched_lanes_wait_for_their_wave_at_a_barrier() {
 #[test]
 fn dispatched_blocks_run_in_program_order_within_ranges() {
     let op = |offset, op, mnemonic: &str, imm| Insn {
-        offset, dwords: 1, enc: Enc::Sopp, op, raw: vec![0xbf80_0000 | op << 16], mnemonic: mnemonic.into(),
-        dst: Vec::new(), src: Vec::new(), aux: tuxbox_dxbc::rdna2::InsnAux { imm, ..Default::default() },
+        offset,
+        dwords: 1,
+        enc: Enc::Sopp,
+        op,
+        raw: vec![0xbf80_0000 | op << 16],
+        mnemonic: mnemonic.into(),
+        dst: Vec::new(),
+        src: Vec::new(),
+        aux: tuxbox_dxbc::rdna2::InsnAux { imm, ..Default::default() },
     };
     // Each branch skips the next one, so every instruction starts a block.
     let emit = |branches: usize| {
@@ -104,7 +121,8 @@ fn dispatched_blocks_run_in_program_order_within_ranges() {
     };
     for (branches, ranges) in [(10, 0), (40, 2), (600, 2 + 26)] {
         let body = emit(branches);
-        let blocks: Vec<_> = (0..branches + 2).map(|k| body.find(&format!("if (tb_pc == {k}u) {{")).expect("block")).collect();
+        let blocks: Vec<_> =
+            (0..branches + 2).map(|k| body.find(&format!("if (tb_pc == {k}u) {{")).expect("block")).collect();
         // A forward jump lands in a block that is still to come in the same pass.
         assert!(blocks.is_sorted(), "{branches}");
         assert_eq!(body.matches("if (tb_pc - ").count(), ranges, "{branches}");

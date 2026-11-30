@@ -21,10 +21,12 @@ pub(super) fn restored_write_waits(insns: &[Insn], loops: &[(usize, usize)]) -> 
         let name = ins.mnemonic.as_str();
         match name {
             "s_mov_b64" if ins.dst.first() == Some(&Opnd::ExecLo) => restored = wrote,
-            "s_waitcnt" if restored && ins.aux.imm & 0x3f00 == 0 => {
-                if !loops.iter().any(|&(head, back)| head <= i && i <= back) {
-                    wait.get_or_insert(i);
-                }
+            "s_waitcnt"
+                if restored
+                    && ins.aux.imm & 0x3f00 == 0
+                    && !loops.iter().any(|&(head, back)| head <= i && i <= back) =>
+            {
+                wait.get_or_insert(i);
             }
             "s_barrier" | "s_endpgm" => {
                 wrote = false;
@@ -61,10 +63,7 @@ pub(super) fn exchange_waits(insns: &[Insn], loops: &[(usize, usize)]) -> BTreeS
         } else if ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some() {
             resume_at = resume_at.max(ins.pc() + 4 + 4 * ins.aux.imm);
         }
-        if loops
-            .iter()
-            .any(|&(head, back)| head <= index && index <= back)
-        {
+        if loops.iter().any(|&(head, back)| head <= index && index <= back) {
             previous = None;
             drained = None;
             continue;

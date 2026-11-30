@@ -4,15 +4,13 @@ use super::*;
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG};
 
 fn queue_signal(queue: &ComObj, fence: &ComObj, value: u64) {
-    let sig: unsafe extern "system" fn(*mut c_void, *mut c_void, u64) -> HRESULT =
-        unsafe { vslot(queue.0, 16) };
+    let sig: unsafe extern "system" fn(*mut c_void, *mut c_void, u64) -> HRESULT = unsafe { vslot(queue.0, 16) };
     let hr = unsafe { sig(queue.0, fence.0, value) };
     assert!(hr.is_ok(), "Queue::Signal failed: {hr:?}");
 }
 
 fn queue_wait(queue: &ComObj, fence: &ComObj, value: u64) {
-    let wait: unsafe extern "system" fn(*mut c_void, *mut c_void, u64) -> HRESULT =
-        unsafe { vslot(queue.0, 17) };
+    let wait: unsafe extern "system" fn(*mut c_void, *mut c_void, u64) -> HRESULT = unsafe { vslot(queue.0, 17) };
     let hr = unsafe { wait(queue.0, fence.0, value) };
     assert!(hr.is_ok(), "Queue::Wait failed: {hr:?}");
 }
@@ -26,15 +24,7 @@ fn create_fence(device: &ComObj) -> ComObj {
         *const windows::core::GUID,
         *mut *mut c_void,
     ) -> HRESULT = unsafe { vslot(device.0, 36) };
-    let hr = unsafe {
-        create_f(
-            device.0,
-            0,
-            D3D12_FENCE_FLAG_NONE,
-            &ID3D12Fence::IID,
-            &mut fence,
-        )
-    };
+    let hr = unsafe { create_f(device.0, 0, D3D12_FENCE_FLAG_NONE, &ID3D12Fence::IID, &mut fence) };
     assert!(hr.is_ok(), "CreateFence failed: {hr:?}");
     ComObj(fence)
 }
@@ -78,24 +68,14 @@ fn gpu_cross_submission_in_flight_write_blocks_unsafe_elision() {
     mem.write64(0, 1);
     let deadline = Instant::now();
     while mem.read64(8) != 0 {
-        assert!(
-            deadline.elapsed() < Duration::from_secs(2),
-            "list0 did not reset flag to 0"
-        );
+        assert!(deadline.elapsed() < Duration::from_secs(2), "list0 did not reset flag to 0");
         thread::sleep(Duration::from_millis(1));
     }
     thread::sleep(Duration::from_millis(40));
-    assert_eq!(
-        mem.read64(16),
-        0,
-        "F1 regression: list1 unsafely elided Wait(flag >= 5) across separate submissions"
-    );
+    assert_eq!(mem.read64(16), 0, "F1 regression: list1 unsafely elided Wait(flag >= 5) across separate submissions");
 
     mem.write64(8, 5);
-    assert!(
-        compute.wait_done(t1, 2000),
-        "list1 did not release after flag reached 5"
-    );
+    assert!(compute.wait_done(t1, 2000), "list1 did not release after flag reached 5");
     assert_eq!(mem.read64(16), 0xDEAD);
 
     // Part 2: Cross-queue ordered via Queue::Signal / Queue::Wait (COPY -> COMPUTE).
@@ -122,24 +102,14 @@ fn gpu_cross_submission_in_flight_write_blocks_unsafe_elision() {
     mem.write64(0, 2);
     let deadline = Instant::now();
     while mem.read64(8) != 0 {
-        assert!(
-            deadline.elapsed() < Duration::from_secs(2),
-            "copy_list did not reset flag to 0"
-        );
+        assert!(deadline.elapsed() < Duration::from_secs(2), "copy_list did not reset flag to 0");
         thread::sleep(Duration::from_millis(1));
     }
     thread::sleep(Duration::from_millis(40));
-    assert_eq!(
-        mem.read64(16),
-        0,
-        "F1 regression: cross-queue ordered list1 unsafely elided Wait(flag >= 5)"
-    );
+    assert_eq!(mem.read64(16), 0, "F1 regression: cross-queue ordered list1 unsafely elided Wait(flag >= 5)");
 
     mem.write64(8, 5);
-    assert!(
-        compute.wait_done(t2, 2000),
-        "cross-queue list1 did not release after flag reached 5"
-    );
+    assert!(compute.wait_done(t2, 2000), "cross-queue list1 did not release after flag reached 5");
     assert_eq!(mem.read64(16), 0xBEEF);
 
     // Part 3: After in-flight writes retire, a read-only pre-satisfied wait on a
@@ -157,11 +127,7 @@ fn gpu_cross_submission_in_flight_write_blocks_unsafe_elision() {
         0,
         "retired write must not prevent zero-fence elision"
     );
-    assert_eq!(
-        WAITS_ELIDED.load(Ordering::Relaxed) - elided_before,
-        1,
-        "retired pre-satisfied wait should elide"
-    );
+    assert_eq!(WAITS_ELIDED.load(Ordering::Relaxed) - elided_before, 1, "retired pre-satisfied wait should elide");
 }
 
 /// F2 regression: when `split_active()` fails inside `native.Close()`, `phase`
@@ -186,10 +152,7 @@ fn gpu_failed_mid_list_split_close_does_not_double_close_or_clobber_error() {
     // Windows D3D12, while `state.phase` still expects `native_open: true`.
     let guest = unsafe { &*(list.list.0 as *const List) };
     let pre_close = unsafe { recording(guest).active.native.Close() };
-    assert!(
-        pre_close.is_ok(),
-        "pre-closing native list failed: {pre_close:?}"
-    );
+    assert!(pre_close.is_ok(), "pre-closing native list failed: {pre_close:?}");
 
     // Mid-list wait triggers split_active() -> native.Close() returns E_FAIL
     // and must immediately mark `native_open: false`.
@@ -204,10 +167,7 @@ fn gpu_failed_mid_list_split_close_does_not_double_close_or_clobber_error() {
     // `native.Close()` again and preserves the earlier error instead of overwriting it.
     recording(guest).error = E_INVALIDARG;
     let hr = list.close();
-    assert_eq!(
-        hr, E_INVALIDARG,
-        "F2 regression: guest Close() returned {hr:?} instead of original E_INVALIDARG"
-    );
+    assert_eq!(hr, E_INVALIDARG, "F2 regression: guest Close() returned {hr:?} instead of original E_INVALIDARG");
     assert!(matches!(recording(guest).phase, ListState::Closed));
 
     // A second GuestList on the same device remains completely healthy.
@@ -233,8 +193,7 @@ fn gpu_null_blend_factor_defaults_to_ones_and_survives_mid_list_split() {
     mem.write64(16, 0);
 
     let list = GuestList::new(&device, D3D12_COMMAND_LIST_TYPE_DIRECT);
-    let set_blend: unsafe extern "system" fn(*mut c_void, *const f32) =
-        unsafe { vslot(list.list.0, 23) };
+    let set_blend: unsafe extern "system" fn(*mut c_void, *const f32) = unsafe { vslot(list.list.0, 23) };
     // Must not access-violate when guest passes NULL.
     unsafe { set_blend(list.list.0, ptr::null()) };
 
@@ -297,8 +256,7 @@ fn pending_waits_and_job_drop_guards_never_leak_or_double_decrement() {
     let mut native_device: Option<ID3D12Device> = None;
     unsafe { proxy.native.GetDevice(&mut native_device).unwrap() };
     let native_device = native_device.unwrap();
-    let fence: ID3D12Fence =
-        unsafe { native_device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap() };
+    let fence: ID3D12Fence = unsafe { native_device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap() };
     let word = Word::map(proxy, mem.addr(0)).unwrap();
     let segment = Arc::new(Segment {
         prefix: None,

@@ -52,11 +52,7 @@ unsafe extern "system" fn from_descriptor(words: *const [u32; 8], out: *mut *mut
     };
     let swizzle = (view >> 20) & 31;
     let last = (view >> 16) & 15;
-    if (view >> 12) & 15 != 0
-        || (levels >> 4) & 15 != last
-        || array >> 16 != 0
-        || metadata & (1 << 21) != 0
-    {
+    if (view >> 12) & 15 != 0 || (levels >> 4) & 15 != last || array >> 16 != 0 || metadata & (1 << 21) != 0 {
         return E_NOTIMPL;
     }
     let multisampled = kind == 15;
@@ -87,11 +83,7 @@ unsafe extern "system" fn from_descriptor(words: *const [u32; 8], out: *mut *mut
         (3, 27) => {
             desc.layout = 0;
             desc.flags = 0x100001;
-            if desc.mips == 1 {
-                Plane::compute_64k_color(&desc)
-            } else {
-                Plane::compute_64k_mips(&desc)
-            }
+            if desc.mips == 1 { Plane::compute_64k_color(&desc) } else { Plane::compute_64k_mips(&desc) }
         }
         (4, 0 | 5) => {
             if swizzle == 0 {
@@ -225,16 +217,27 @@ pub(super) unsafe extern "system" fn get(this: &Computer, plane: u32, out: *mut 
                 // A UAV flag does not suppress the typed view for these four
                 // formats, unlike the other formats below.
                 let bgrx = matches!(format, 88 | 90 | 92 | 93);
-                let typed_view =
-                    last == 0 && swizzle == 27 && (bgrx || this.flags & 0x4 == 0);
+                let typed_view = last == 0 && swizzle == 27 && (bgrx || this.flags & 0x4 == 0);
                 let view_format = if typed_view {
                     match format {
                         1 | 9 | 15 | 23 | 27 | 33 | 53 | 60 => format + 1,
                         39 => 41,
                         48 => 49,
-                        88 | 92 => if x_variant { 88 } else { 87 },
+                        88 | 92 => {
+                            if x_variant {
+                                88
+                            } else {
+                                87
+                            }
+                        }
                         90 => 87,
-                        93 => if x_variant { 93 } else { 91 },
+                        93 => {
+                            if x_variant {
+                                93
+                            } else {
+                                91
+                            }
+                        }
                         _ => format,
                     }
                 } else {
@@ -250,9 +253,7 @@ pub(super) unsafe extern "system" fn get(this: &Computer, plane: u32, out: *mut 
             } else {
                 return E_INVALIDARG;
             };
-            let samples = this
-                .depth_stencil
-                .map_or_else(|| this.plane.color_samples(), |depth| depth.samples());
+            let samples = this.depth_stencil.map_or_else(|| this.plane.color_samples(), |depth| depth.samples());
             let kind = match this.dimension {
                 3 if samples > 1 => 15,
                 2 => 12,
@@ -262,23 +263,16 @@ pub(super) unsafe extern "system" fn get(this: &Computer, plane: u32, out: *mut 
             };
             let sample_levels = samples.trailing_zeros();
             let width = width - 1;
-            let sample_word = (plane == 0
-                && last == 0
-                && matches!(swizzle, 24 | 27)
-                && this.depth_stencil.is_none()
-                && samples > 1)
-                || (this.depth_stencil.is_some() && last == 0);
+            let sample_word =
+                (plane == 0 && last == 0 && matches!(swizzle, 24 | 27) && this.depth_stencil.is_none() && samples > 1)
+                    || (this.depth_stencil.is_some() && last == 0);
             [
                 0,
                 (width & 3) << 30 | hw_format << 20,
                 0x8000_0000 | (height - 1) << 14 | width >> 2,
                 kind << 28 | swizzle << 20 | (last | sample_levels) << 16 | channels,
                 this.plane.array_size() - 1,
-                if sample_word {
-                    0x8040_0000 | sample_levels << 4
-                } else {
-                    0x8040_0000 | last << 4
-                },
+                if sample_word { 0x8040_0000 | sample_levels << 4 } else { 0x8040_0000 | last << 4 },
                 0,
                 0,
             ]

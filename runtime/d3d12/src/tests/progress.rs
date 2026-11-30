@@ -43,7 +43,8 @@ fn a_program_is_counted_once_however_many_requests_it_takes() {
     shaders.sources.insert(digest('a'), digest('p'));
     shaders.sources.insert(digest('b'), digest('p'));
     assert!(shaders.record(&digest('a'), Shader::Translated));
-    for key in [digest('b'), format!("{}_{}_{}", digest('b'), digest('c'), digest('d')), format!("{}_w32", digest('a'))] {
+    for key in [digest('b'), format!("{}_{}_{}", digest('b'), digest('c'), digest('d')), format!("{}_w32", digest('a'))]
+    {
         assert!(!shaders.record(&key, Shader::Cached), "{key}");
     }
     assert!(shaders.record(&digest('e'), Shader::Cached));
@@ -107,7 +108,11 @@ fn lines_describe_the_counts() {
     assert_eq!(text[2], "12 unsupported");
     assert_eq!(text[3], "pipelines 5,120 | failed 32 | empty 1,024");
     assert_eq!(lines(&Snapshot::default())[0], "TuxBox  |  idle");
-    let of_pack = Snapshot { total: 25_889, shaders: ShaderCounts { cached: 18_818, ..ShaderCounts::default() }, ..Snapshot::default() };
+    let of_pack = Snapshot {
+        total: 25_889,
+        shaders: ShaderCounts { cached: 18_818, ..ShaderCounts::default() },
+        ..Snapshot::default()
+    };
     assert_eq!(lines(&of_pack)[1], "18,818 / 25,889 shaders (0 new)");
     let es = lines_for(&of_pack, crate::present::overlay::Locale::Es);
     assert_eq!(es[0], "TuxBox  |  inactivo");

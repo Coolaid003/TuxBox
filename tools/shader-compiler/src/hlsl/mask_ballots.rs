@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 thread_local!(static OFF: Cell<bool> = const { Cell::new(false) });
 
 /// Whether this translation leaves lane masks as each lane's own bit.
-pub(super) fn off() -> bool { OFF.with(Cell::get) }
+pub(super) fn off() -> bool {
+    OFF.with(Cell::get)
+}
 
 /// Translate without whole-mask ballots, as before they were taken.
 pub(super) fn without<T>(run: impl FnOnce() -> T) -> T {
@@ -29,11 +31,23 @@ pub(super) fn register(o: &Opnd) -> Option<u8> {
         Opnd::Sgpr(n) => Some(n),
         Opnd::VccLo => Some(VCC),
         Opnd::VccHi => Some(VCC + 1),
-        Opnd::Vgpr(_) | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+        Opnd::Vgpr(_)
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => None,
     }
 }
 
-pub(super) fn name(register: u8) -> String { format!("tb_bal{register}") }
+pub(super) fn name(register: u8) -> String {
+    format!("tb_bal{register}")
+}
 
 /// The scalar registers written: the first of each group and how many.
 fn written(ins: &Insn, wide: bool) -> Vec<(u8, u8)> {
@@ -42,51 +56,131 @@ fn written(ins: &Insn, wide: bool) -> Vec<(u8, u8)> {
     let Some(d) = ins.dst.first() else { return Vec::new() };
     let one = |count: u8| register(d).map(|n| (n, count)).into_iter().collect::<Vec<_>>();
     if m.starts_with("s_load_") || m.starts_with("s_buffer_load_") {
-        return one(["x16", "x8", "x4", "x2"].iter().zip([16, 8, 4, 2]).find(|(s, _)| m.ends_with(*s)).map_or(1, |(_, w)| w));
+        return one(["x16", "x8", "x4", "x2"]
+            .iter()
+            .zip([16, 8, 4, 2])
+            .find(|(s, _)| m.ends_with(*s))
+            .map_or(1, |(_, w)| w));
     }
     if m.starts_with("s_") {
-        if m.starts_with("s_cmp") || m.starts_with("s_bitcmp") { return Vec::new(); }
+        if m.starts_with("s_cmp") || m.starts_with("s_bitcmp") {
+            return Vec::new();
+        }
         let single = ["s_bcnt", "s_ff", "s_flbit"].iter().any(|p| m.starts_with(p));
         let pair = m.ends_with("64") || matches!(m, "s_bitreplicate_b64_b32" | "s_memtime" | "s_memrealtime");
         return one(if pair && !single { 2 } else { 1 });
     }
     if matches!(m, "v_readlane_b32" | "v_readfirstlane_b32") {
         // The VOP3 encoding keeps the scalar destination in the vector field.
-        return match *d { Opnd::Vgpr(n) => vec![(n, 1)], Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => one(1) };
+        return match *d {
+            Opnd::Vgpr(n) => vec![(n, 1)],
+            Opnd::Sgpr(_)
+            | Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecLo
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::Null
+            | Opnd::ConstInt(_)
+            | Opnd::ConstF32(_)
+            | Opnd::Literal(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => one(1),
+        };
     }
-    if m.starts_with("v_cmpx") { return Vec::new(); }
-    if m.starts_with("v_cmp") { return one(mask); }
+    if m.starts_with("v_cmpx") {
+        return Vec::new();
+    }
+    if m.starts_with("v_cmp") {
+        return one(mask);
+    }
     if m.starts_with("v_") {
         let carry = m.contains("_co_");
         return match ins.enc {
-            Enc::Vop3 if carry || matches!(m, "v_mad_u64_u32" | "v_mad_i64_i32") || m.starts_with("v_div_scale") =>
-                vec![(((ins.raw[0] >> 8) & 127) as u8, mask)],
+            Enc::Vop3 if carry || matches!(m, "v_mad_u64_u32" | "v_mad_i64_i32") || m.starts_with("v_div_scale") => {
+                vec![(((ins.raw[0] >> 8) & 127) as u8, mask)]
+            }
             Enc::Vop2 if carry => vec![(VCC, mask)],
-            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => ins.dst.iter().filter_map(register).map(|n| (n, mask)).collect(),
+            Enc::Sop2
+            | Enc::Sopk
+            | Enc::Sop1
+            | Enc::Sopc
+            | Enc::Sopp
+            | Enc::Smem
+            | Enc::Vop2
+            | Enc::Vop1
+            | Enc::Vopc
+            | Enc::Vop3
+            | Enc::Vinterp
+            | Enc::Ds
+            | Enc::Mubuf
+            | Enc::Mtbuf
+            | Enc::Mimg
+            | Enc::Flat
+            | Enc::Exp
+            | Enc::Unknown => ins.dst.iter().filter_map(register).map(|n| (n, mask)).collect(),
         };
     }
     one(if m.starts_with("tb_") && m.ends_with("64") { 2 } else { 1 })
 }
 
-const BITWISE: [&str; 11] = ["s_mov_b", "s_and_b", "s_or_b", "s_xor_b", "s_andn2_b", "s_orn2_b", "s_nand_b", "s_nor_b",
-    "s_xnor_b", "s_not_b", "s_cselect_b"];
+const BITWISE: [&str; 11] = [
+    "s_mov_b",
+    "s_and_b",
+    "s_or_b",
+    "s_xor_b",
+    "s_andn2_b",
+    "s_orn2_b",
+    "s_nand_b",
+    "s_nor_b",
+    "s_xnor_b",
+    "s_not_b",
+    "s_cselect_b",
+];
 
-enum Kind { Mask, Of(Vec<u8>), AllLanes, Number }
+enum Kind {
+    Mask,
+    Of(Vec<u8>),
+    AllLanes,
+    Number,
+}
 
 /// What an instruction's scalar result is made of.
 fn kind(ins: &Insn, wide: bool) -> Kind {
     let m = ins.mnemonic.as_str();
-    if m.starts_with("v_cmp") || m.contains("_co_") || m.starts_with("v_div_scale") { return Kind::Mask; }
+    if m.starts_with("v_cmp") || m.contains("_co_") || m.starts_with("v_div_scale") {
+        return Kind::Mask;
+    }
     let size = if wide { "64" } else { "32" };
-    if m.contains("saveexec") { return if m.ends_with(size) { Kind::Mask } else { Kind::Number }; }
+    if m.contains("saveexec") {
+        return if m.ends_with(size) { Kind::Mask } else { Kind::Number };
+    }
     // A mask is moved and combined as a whole.
-    if !BITWISE.iter().any(|p| m.strip_prefix(p) == Some(size)) { return Kind::Number; }
+    if !BITWISE.iter().any(|p| m.strip_prefix(p) == Some(size)) {
+        return Kind::Number;
+    }
     let (mut exec, mut from) = (false, Vec::new());
     for o in &ins.src {
         match o {
             Opnd::ExecLo => exec = true,
             Opnd::ConstInt(0 | -1) => (),
-            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => match register(o) { Some(n) => from.push(n), None => return Kind::Number },
+            Opnd::Sgpr(_)
+            | Opnd::Vgpr(_)
+            | Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::Null
+            | Opnd::ConstInt(_)
+            | Opnd::ConstF32(_)
+            | Opnd::Literal(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => match register(o) {
+                Some(n) => from.push(n),
+                None => return Kind::Number,
+            },
         }
     }
     match (exec, from.is_empty()) {
@@ -102,26 +196,37 @@ fn predecessors(insns: &[Insn]) -> Vec<Vec<usize>> {
     let mut from = vec![Vec::new(); insns.len()];
     for (i, ins) in insns.iter().enumerate() {
         let sopp = ins.enc == Enc::Sopp;
-        if i + 1 < insns.len() && !(sopp && matches!(ins.op, 1 | 2)) { from[i + 1].push(i); }
-        if sopp && Emitter::branch_cond(ins.op).is_some()
-            && let Some(&t) = at.get(&(ins.pc() + 4 + 4 * ins.aux.imm)) { from[t].push(i); }
+        if i + 1 < insns.len() && !(sopp && matches!(ins.op, 1 | 2)) {
+            from[i + 1].push(i);
+        }
+        if sopp
+            && Emitter::branch_cond(ins.op).is_some()
+            && let Some(&t) = at.get(&(ins.pc() + 4 + 4 * ins.aux.imm))
+        {
+            from[t].push(i);
+        }
     }
     from
 }
 
 /// Which lanes of a wave run an instruction together.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Together { All, Some }
+enum Together {
+    All,
+    Some,
+}
 
 /// Branches of the console take the whole wave. Those on EXEC or VCC take it here too (see
 /// `Ballots::branches`); a branch on SCC that can come from a mask takes one lane, so lanes
 /// part in what it jumps over or repeats, and after an early exit.
 fn together(insns: &[Insn]) -> Vec<Together> {
-    let branches = || insns.iter().enumerate().filter(|(_, x)| x.enc == Enc::Sopp && Emitter::branch_cond(x.op).is_some());
+    let branches =
+        || insns.iter().enumerate().filter(|(_, x)| x.enc == Enc::Sopp && Emitter::branch_cond(x.op).is_some());
     let target = |x: &Insn| x.pc() + 4 + 4 * x.aux.imm;
     let targets: BTreeSet<i64> = branches().map(|(_, x)| target(x)).collect();
     let end = |x: &Insn| x.enc == Enc::Sopp && x.op == 1;
-    let exits = insns.iter().position(end).is_some_and(|first| insns[first..].iter().any(|x| !end(x) && x.enc != Enc::Sopp));
+    let exits =
+        insns.iter().position(end).is_some_and(|first| insns[first..].iter().any(|x| !end(x) && x.enc != Enc::Sopp));
     let mut found = vec![Together::All; insns.len()];
     for (i, branch) in branches() {
         let (from, to) = (branch.pc(), target(branch));
@@ -132,7 +237,9 @@ fn together(insns: &[Insn]) -> Vec<Together> {
             _ => Together::Some,
         };
         for (k, x) in insns.iter().enumerate() {
-            if (from.min(to)..from.max(to)).contains(&(x.pc())) || exits && k > i { found[k] = found[k].max(lanes); }
+            if (from.min(to)..from.max(to)).contains(&(x.pc())) || exits && k > i {
+                found[k] = found[k].max(lanes);
+            }
         }
     }
     found
@@ -144,12 +251,18 @@ fn uniform_condition(insns: &[Insn], branch: usize, targets: &BTreeSet<i64>) -> 
     let mask = |x: &Insn| {
         let m = x.mnemonic.as_str();
         let number = |o: &Opnd| matches!(o, Opnd::Literal(_)) || matches!(o, Opnd::ConstInt(n) if !matches!(n, 0 | -1));
-        m.starts_with("v_") && !m.contains("lane") || m.contains("saveexec") || m.starts_with("s_bcnt") || m.starts_with("s_ff")
-            || BITWISE.iter().any(|p| m.starts_with(p)) && !x.src.iter().any(number)
+        m.starts_with("v_") && !m.contains("lane")
+            || m.contains("saveexec")
+            || m.starts_with("s_bcnt")
+            || m.starts_with("s_ff")
+            || BITWISE.iter().any(|p| m.starts_with(p))
+                && !x.src.iter().any(number)
                 && x.src.iter().any(|o| register(o).is_some() || matches!(o, Opnd::ExecLo | Opnd::ExecHi))
     };
     let number = |o: &Opnd| match register(o) {
-        Some(n) => !insns.iter().any(|x| mask(x) && written(x, true).iter().any(|&(first, count)| (first..first + count).contains(&n))),
+        Some(n) => !insns
+            .iter()
+            .any(|x| mask(x) && written(x, true).iter().any(|&(first, count)| (first..first + count).contains(&n))),
         None => matches!(o, Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_)),
     };
     let mut at = branch;
@@ -162,24 +275,50 @@ fn uniform_condition(insns: &[Insn], branch: usize, targets: &BTreeSet<i64>) -> 
             return x.src.iter().chain(compared).all(number);
         }
         // These leave the condition code alone.
-        let leaves = ["s_mov", "s_cselect", "s_cmov", "s_ff1", "s_mul", "s_load", "s_buffer_load", "s_nop", "s_waitcnt", "s_inst_prefetch"];
-        if m.starts_with("s_") && !leaves.iter().any(|p| m.starts_with(p)) { return false; }
+        let leaves = [
+            "s_mov",
+            "s_cselect",
+            "s_cmov",
+            "s_ff1",
+            "s_mul",
+            "s_load",
+            "s_buffer_load",
+            "s_nop",
+            "s_waitcnt",
+            "s_inst_prefetch",
+        ];
+        if m.starts_with("s_") && !leaves.iter().any(|p| m.starts_with(p)) {
+            return false;
+        }
     }
     false
 }
 
-struct Reach<'a> { insns: &'a [Insn], from: Vec<Vec<usize>>, together: Vec<Together>, wide: bool }
+struct Reach<'a> {
+    insns: &'a [Insn],
+    from: Vec<Vec<usize>>,
+    together: Vec<Together>,
+    wide: bool,
+}
 
 impl Reach<'_> {
     /// The writes of `register` that reach `at`. None when its entry value does.
     fn defs(&self, at: usize, register: u8) -> Option<BTreeSet<usize>> {
         let (mut found, mut seen, mut todo) = (BTreeSet::new(), BTreeSet::new(), vec![at]);
         while let Some(i) = todo.pop() {
-            if i == 0 { return None; }
+            if i == 0 {
+                return None;
+            }
             // Padding after an unconditional branch is never entered.
             for &p in &self.from[i] {
-                if !seen.insert(p) { continue; }
-                if self.writes(p, register).is_some() { found.insert(p); } else { todo.push(p); }
+                if !seen.insert(p) {
+                    continue;
+                }
+                if self.writes(p, register).is_some() {
+                    found.insert(p);
+                } else {
+                    todo.push(p);
+                }
             }
         }
         Some(found)
@@ -187,7 +326,9 @@ impl Reach<'_> {
 
     /// The group of registers instruction `at` writes that `register` is part of.
     fn writes(&self, at: usize, register: u8) -> Option<(u8, u8)> {
-        written(&self.insns[at], self.wide).into_iter().find(|&(first, count)| (first..first.saturating_add(count)).contains(&register))
+        written(&self.insns[at], self.wide)
+            .into_iter()
+            .find(|&(first, count)| (first..first.saturating_add(count)).contains(&register))
     }
 
     /// The definitions of a mask read at `at` and its first register, if every value that
@@ -198,27 +339,39 @@ impl Reach<'_> {
         let mut first = None;
         for &d in &direct {
             let (n, count) = self.writes(d, register)?;
-            if count != words || first.is_some_and(|f| f != n) { return None; }
+            if count != words || first.is_some_and(|f| f != n) {
+                return None;
+            }
             first = Some(n);
         }
         let first = first?;
         // The words of a pair are read and written together.
-        if (first..first + words).any(|n| self.defs(at, n).as_ref() != Some(&direct)) { return None; }
+        if (first..first + words).any(|n| self.defs(at, n).as_ref() != Some(&direct)) {
+            return None;
+        }
         let (mut seen, mut todo, mut rooted) = (BTreeSet::new(), direct.iter().copied().collect::<Vec<_>>(), false);
         while let Some(d) = todo.pop() {
-            if !seen.insert(d) { continue; }
+            if !seen.insert(d) {
+                continue;
+            }
             let captured = direct.contains(&d);
             // Lanes that went another way would be missing from its ballot.
-            if captured && self.together[d] == Together::Some { return None; }
+            if captured && self.together[d] == Together::Some {
+                return None;
+            }
             match kind(&self.insns[d], self.wide) {
                 Kind::Number => return None,
                 // Counted itself, it holds lanes that are not running.
                 Kind::AllLanes if captured => return None,
                 Kind::AllLanes => (),
                 Kind::Mask => rooted = true,
-                Kind::Of(regs) => for n in regs {
-                    for word in n..n + words { todo.extend(self.defs(d, word)?); }
-                },
+                Kind::Of(regs) => {
+                    for n in regs {
+                        for word in n..n + words {
+                            todo.extend(self.defs(d, word)?);
+                        }
+                    }
+                }
             }
         }
         rooted.then_some((first, direct))
@@ -226,8 +379,15 @@ impl Reach<'_> {
 }
 
 fn counted(ins: &Insn) -> bool {
-    matches!(ins.mnemonic.as_str(), "s_bcnt1_i32_b32" | "s_bcnt1_i32_b64" | "s_ff1_i32_b32" | "s_ff1_i32_b64"
-        | "v_mbcnt_lo_u32_b32" | "v_mbcnt_hi_u32_b32")
+    matches!(
+        ins.mnemonic.as_str(),
+        "s_bcnt1_i32_b32"
+            | "s_bcnt1_i32_b64"
+            | "s_ff1_i32_b32"
+            | "s_ff1_i32_b64"
+            | "v_mbcnt_lo_u32_b32"
+            | "v_mbcnt_hi_u32_b32"
+    )
 }
 
 pub(super) struct Ballots {
@@ -252,32 +412,59 @@ impl Ballots {
 
 /// Masks of a compute program that are read as numbers.
 pub(super) fn find(insns: &[Insn]) -> Option<Ballots> {
-    if insns.iter().any(|i| matches!(i.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64")
-        || i.mnemonic.starts_with("s_movrel")) { return None; }
-    let masks = |bits: &str| insns.iter().any(|i| i.mnemonic.starts_with("s_") && i.mnemonic.ends_with(bits)
-        && (i.mnemonic.contains("saveexec") || i.src.contains(&Opnd::ExecLo) || i.dst.contains(&Opnd::ExecLo)));
+    if insns.iter().any(|i| {
+        matches!(i.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64")
+            || i.mnemonic.starts_with("s_movrel")
+    }) {
+        return None;
+    }
+    let masks = |bits: &str| {
+        insns.iter().any(|i| {
+            i.mnemonic.starts_with("s_")
+                && i.mnemonic.ends_with(bits)
+                && (i.mnemonic.contains("saveexec") || i.src.contains(&Opnd::ExecLo) || i.dst.contains(&Opnd::ExecLo))
+        })
+    };
     // Only a wave of 64 lanes has a second word.
-    let second = insns.iter().any(|i| i.mnemonic == "v_mbcnt_hi_u32_b32" || i.src.iter().chain(&i.dst).any(|o| *o == Opnd::ExecHi));
+    let second = insns
+        .iter()
+        .any(|i| i.mnemonic == "v_mbcnt_hi_u32_b32" || i.src.iter().chain(&i.dst).any(|o| *o == Opnd::ExecHi));
     let wide = match (masks("_b32"), masks("_b64")) {
         (true, false) if !second => false,
         (_, true) if !masks("_b32") || second => true,
         _ => return None,
     };
     let reach = Reach { insns, from: predecessors(insns), together: together(insns), wide };
-    let mut found = Ballots { defs: BTreeMap::new(), uses: BTreeSet::new(), branches: BTreeSet::new(), width: if wide { 64 } else { 32 } };
-    found.branches = insns.iter().enumerate().filter(|(_, i)| i.enc == Enc::Sopp && (6..=9).contains(&i.op)).map(|(k, _)| k).collect();
+    let mut found = Ballots {
+        defs: BTreeMap::new(),
+        uses: BTreeSet::new(),
+        branches: BTreeSet::new(),
+        width: if wide { 64 } else { 32 },
+    };
+    found.branches = insns
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.enc == Enc::Sopp && (6..=9).contains(&i.op))
+        .map(|(k, _)| k)
+        .collect();
     for (i, ins) in insns.iter().enumerate().filter(|(_, i)| counted(i)) {
         let Some(source) = ins.src.first() else { continue };
         // The emitter already takes the ballot of EXEC for the other two.
         if matches!(source, Opnd::ExecLo | Opnd::ExecHi) {
-            if ins.mnemonic.starts_with("s_bcnt1") || ins.mnemonic == "s_ff1_i32_b32" { found.uses.insert(i); }
+            if ins.mnemonic.starts_with("s_bcnt1") || ins.mnemonic == "s_ff1_i32_b32" {
+                found.uses.insert(i);
+            }
             continue;
         }
         let Some(register) = register(source) else { continue };
         let Some((first, defs)) = reach.mask(i, register) else { continue };
         // A 64-bit count starts at the mask's first word, and narrow waves have no second.
-        if ins.mnemonic.ends_with("_b64") && (!wide || register != first) { continue; }
-        for d in defs { found.defs.entry(d).or_default().insert(first); }
+        if ins.mnemonic.ends_with("_b64") && (!wide || register != first) {
+            continue;
+        }
+        for d in defs {
+            found.defs.entry(d).or_default().insert(first);
+        }
         found.uses.insert(i);
     }
     (!found.uses.is_empty() || !found.branches.is_empty()).then_some(found)
@@ -286,7 +473,13 @@ pub(super) fn find(insns: &[Insn]) -> Option<Ballots> {
 /// The condition of branch `at` when the whole wave decides it.
 pub(super) fn branch(em: &Emitter<'_>, at: usize, op: u32) -> Option<String> {
     em.mask_ballots.as_ref().filter(|b| b.branches.contains(&at))?;
-    let (mask, empty) = match op { 6 => ("vcc_lo", true), 7 => ("vcc_lo", false), 8 => ("exec_lo", true), 9 => ("exec_lo", false), _ => return None };
+    let (mask, empty) = match op {
+        6 => ("vcc_lo", true),
+        7 => ("vcc_lo", false),
+        8 => ("exec_lo", true),
+        9 => ("exec_lo", false),
+        _ => return None,
+    };
     Some(format!("{}WaveActiveAnyTrue(({mask} & 1u) != 0u)", if empty { "!" } else { "" }))
 }
 
@@ -295,22 +488,45 @@ pub(super) fn word(em: &Emitter<'_>, at: usize, o: &Opnd) -> Option<String> {
     let ballots = em.mask_ballots.as_ref().filter(|b| b.uses.contains(&at))?;
     match o {
         Opnd::ExecLo => Some("WaveActiveBallot((exec_lo & 1u) != 0u).x".into()),
-        Opnd::ExecHi => Some(if ballots.width == 64 { "WaveActiveBallot((exec_lo & 1u) != 0u).y" } else { "0u" }.into()),
-        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => register(o).map(name),
+        Opnd::ExecHi => {
+            Some(if ballots.width == 64 { "WaveActiveBallot((exec_lo & 1u) != 0u).y" } else { "0u" }.into())
+        }
+        Opnd::Sgpr(_)
+        | Opnd::Vgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => register(o).map(name),
     }
 }
 
 /// Statements that take the ballots due after instruction `at`.
 pub(super) fn capture(em: &Emitter<'_>, at: usize) -> Vec<String> {
     let Some(ballots) = &em.mask_ballots else { return Vec::new() };
-    ballots.defs.get(&at).into_iter().flatten().map(|&n| {
-        let mask = if n == VCC { "vcc_lo".to_owned() } else { format!("s{n}") };
-        if ballots.width == 64 {
-            format!("{{ uint4 tb_b = WaveActiveBallot(({mask} & 1u) != 0u); {} = tb_b.x; {} = tb_b.y; }}", name(n), name(n + 1))
-        } else {
-            format!("{} = WaveActiveBallot(({mask} & 1u) != 0u).x;", name(n))
-        }
-    }).collect()
+    ballots
+        .defs
+        .get(&at)
+        .into_iter()
+        .flatten()
+        .map(|&n| {
+            let mask = if n == VCC { "vcc_lo".to_owned() } else { format!("s{n}") };
+            if ballots.width == 64 {
+                format!(
+                    "{{ uint4 tb_b = WaveActiveBallot(({mask} & 1u) != 0u); {} = tb_b.x; {} = tb_b.y; }}",
+                    name(n),
+                    name(n + 1)
+                )
+            } else {
+                format!("{} = WaveActiveBallot(({mask} & 1u) != 0u).x;", name(n))
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

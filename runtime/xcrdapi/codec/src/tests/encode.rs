@@ -82,11 +82,7 @@ impl Source for Queues {
 /// The single stream that feeds `symbols[lane]` to each lane.
 pub fn stream(widths: &[u8], symbols: &[Vec<u16>], longest: usize, random: &mut Random) -> Vec<u8> {
     let mut queues = Queues {
-        lanes: widths
-            .iter()
-            .zip(symbols)
-            .map(|(&w, s)| lane(w, s, longest, random).into())
-            .collect(),
+        lanes: widths.iter().zip(symbols).map(|(&w, s)| lane(w, s, longest, random).into()).collect(),
         stream: Vec::new(),
     };
     let decoded = lanes::decode(&mut queues, widths, symbols[0].len(), &MODELS).unwrap();
@@ -104,11 +100,7 @@ pub fn code(from: u8, to: u8, bits: u32) -> u16 {
     if r >= size / 2 {
         r -= size;
     }
-    if r >= 0 {
-        2 * r as u16
-    } else {
-        (-2 * r - 1) as u16
-    }
+    if r >= 0 { 2 * r as u16 } else { (-2 * r - 1) as u16 }
 }
 
 /// Random endpoint and index references for block `i`: zero, a block of the

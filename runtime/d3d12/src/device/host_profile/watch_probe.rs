@@ -49,7 +49,8 @@ fn written(memory: *mut c_void) -> Option<usize> {
     let mut pages = [core::ptr::null_mut(); BYTES / 4096];
     let (mut count, mut granularity) = (pages.len(), 0u32);
     // SAFETY: `pages` has `count` slots; no reset flag, so nothing changes.
-    let status = unsafe { GetWriteWatch(0, memory, BYTES, Some(pages.as_mut_ptr()), Some(&mut count), Some(&mut granularity)) };
+    let status =
+        unsafe { GetWriteWatch(0, memory, BYTES, Some(pages.as_mut_ptr()), Some(&mut count), Some(&mut granularity)) };
     (status == 0).then_some(count)
 }
 
@@ -70,7 +71,9 @@ fn committed(device: &ID3D12Device, kind: D3D12_HEAP_TYPE, state: D3D12_RESOURCE
     let properties = D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() };
     let mut resource: Option<ID3D12Resource> = None;
     // SAFETY: a plain 16-byte buffer.
-    unsafe { device.CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &buffer(), state, None, &mut resource)? };
+    unsafe {
+        device.CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &buffer(), state, None, &mut resource)?
+    };
     resource.ok_or_else(|| windows::Win32::Foundation::E_POINTER.into())
 }
 

@@ -1,5 +1,8 @@
 //! Bounded weak lookup of exact live page imports. Ownership remains with resources.
-use std::{collections::{HashMap, VecDeque}, sync::{Arc, Weak}};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Weak},
+};
 
 const LIMIT: usize = 4096;
 const SWEEP: usize = 16;
@@ -20,13 +23,20 @@ pub(super) struct PageCache<T> {
 }
 
 impl<T> Default for PageCache<T> {
-    fn default() -> Self { Self { entries: HashMap::new(), sweep: VecDeque::new() } }
+    fn default() -> Self {
+        Self { entries: HashMap::new(), sweep: VecDeque::new() }
+    }
 }
 
 impl<T> PageCache<T> {
     /// Reuse the live import at `base` while `usable` accepts it. A rejected
     /// entry (for example, one whose pages were since remapped) is replaced.
-    pub(super) fn get_or_open<E>(&mut self, base: u64, usable: impl Fn(&T) -> bool, open: impl FnOnce() -> Result<Arc<T>, E>) -> Result<Arc<T>, E> {
+    pub(super) fn get_or_open<E>(
+        &mut self,
+        base: u64,
+        usable: impl Fn(&T) -> bool,
+        open: impl FnOnce() -> Result<Arc<T>, E>,
+    ) -> Result<Arc<T>, E> {
         if let Some(value) = self.entries.get(&base).and_then(Weak::upgrade).filter(|value| usable(value)) {
             return Ok(value);
         }

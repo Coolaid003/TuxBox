@@ -5,7 +5,13 @@ use super::*;
 impl Emitter<'_> {
     /// `image_store_mip`'s relative mip is statically zero on every path that
     /// reaches `idx` in the same basic block, with `EXEC` unchanged.
-    pub(in crate::hlsl) fn zero_mip_before(&self, idx: usize, ncoord: usize, a16: bool, addr_reg: impl Fn(usize) -> Opnd) -> bool {
+    pub(in crate::hlsl) fn zero_mip_before(
+        &self,
+        idx: usize,
+        ncoord: usize,
+        a16: bool,
+        addr_reg: impl Fn(usize) -> Opnd,
+    ) -> bool {
         use crate::rdna2::clobbers_scalar;
         let idx_off = self.insns[idx].pc();
         let mut block_start_off = 0i64;
@@ -26,9 +32,25 @@ impl Emitter<'_> {
                 Enc::Mtbuf => (ins.op & 3) as u8 + 1,
                 Enc::Mubuf => Self::mubuf_dwords(&ins.mnemonic).map_or(1, |n| u8::try_from(n).expect("1 to 4 dwords")),
                 _ if float64::pair_result(&ins.mnemonic) => 2,
-                Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Flat | Enc::Exp | Enc::Unknown => 1,
+                Enc::Sop2
+                | Enc::Sopk
+                | Enc::Sop1
+                | Enc::Sopc
+                | Enc::Sopp
+                | Enc::Smem
+                | Enc::Vop2
+                | Enc::Vop1
+                | Enc::Vopc
+                | Enc::Vop3
+                | Enc::Vinterp
+                | Enc::Ds
+                | Enc::Flat
+                | Enc::Exp
+                | Enc::Unknown => 1,
             };
-            ins.dst.iter().any(|o| matches!(*o, Opnd::Vgpr(d) if (d..=d.saturating_add(width.saturating_sub(1))).contains(&reg)))
+            ins.dst
+                .iter()
+                .any(|o| matches!(*o, Opnd::Vgpr(d) if (d..=d.saturating_add(width.saturating_sub(1))).contains(&reg)))
         };
         let barrier = |ins: &Insn| -> bool {
             (ins.enc == Enc::Sopp && (Self::branch_cond(ins.op).is_some() || matches!(ins.op, 1 | 2)))
@@ -41,7 +63,17 @@ impl Emitter<'_> {
                 Opnd::ConstInt(c) => Some(crate::rdna2::low_word(c)),
                 Opnd::Literal(v) => Some(v),
                 Opnd::ConstF32(f) => Some(f.to_bits()),
-                Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::Raw(_) | Opnd::Temp(_) => None,
+                Opnd::Sgpr(_)
+                | Opnd::Vgpr(_)
+                | Opnd::VccLo
+                | Opnd::VccHi
+                | Opnd::ExecLo
+                | Opnd::ExecHi
+                | Opnd::M0
+                | Opnd::Scc
+                | Opnd::Null
+                | Opnd::Raw(_)
+                | Opnd::Temp(_) => None,
             }
         };
         if a16 {
@@ -73,17 +105,31 @@ impl Emitter<'_> {
                                 return prev.dst.first() == Some(&Opnd::Vgpr(target))
                                     && prev.aux.sdwa.is_none()
                                     && prev.mnemonic == "v_mov_b32"
-                                    && prev.src.first().and_then(imm_const).is_some_and(|c| if hi { c >> 16 == 0 } else { c & 0xffff == 0 });
+                                    && prev
+                                        .src
+                                        .first()
+                                        .and_then(imm_const)
+                                        .is_some_and(|c| if hi { c >> 16 == 0 } else { c & 0xffff == 0 });
                             }
                             false
                         }
                         Some(o) => imm_const(o).is_some_and(|c| if hi { c >> 16 == 0 } else { c & 0xffff == 0 }),
                         None => false,
                     },
-                    "v_and_b32_e32" | "v_and_b32_e64" => ins.src.iter().filter_map(imm_const).any(|mask| if hi { mask >> 16 == 0 } else { mask & 0xffff == 0 }),
-                    "v_lshlrev_b32_e32" | "v_lshlrev_b32_e64" if !hi => ins.src.first().and_then(imm_const).is_some_and(|shift| shift >= 16),
-                    "v_lshrrev_b32_e32" | "v_lshrrev_b32_e64" if hi => ins.src.first().and_then(imm_const).is_some_and(|shift| shift >= 16),
-                    "v_xor_b32_e32" | "v_xor_b32_e64" => ins.src.len() >= 2 && ins.src[0] == ins.src[1] && matches!(ins.src[0], Opnd::Vgpr(_)),
+                    "v_and_b32_e32" | "v_and_b32_e64" => ins
+                        .src
+                        .iter()
+                        .filter_map(imm_const)
+                        .any(|mask| if hi { mask >> 16 == 0 } else { mask & 0xffff == 0 }),
+                    "v_lshlrev_b32_e32" | "v_lshlrev_b32_e64" if !hi => {
+                        ins.src.first().and_then(imm_const).is_some_and(|shift| shift >= 16)
+                    }
+                    "v_lshrrev_b32_e32" | "v_lshrrev_b32_e64" if hi => {
+                        ins.src.first().and_then(imm_const).is_some_and(|shift| shift >= 16)
+                    }
+                    "v_xor_b32_e32" | "v_xor_b32_e64" => {
+                        ins.src.len() >= 2 && ins.src[0] == ins.src[1] && matches!(ins.src[0], Opnd::Vgpr(_))
+                    }
                     _ => false,
                 };
             }
@@ -123,7 +169,8 @@ impl Emitter<'_> {
                             }
                             if clobbers_scalar(producer, *s) {
                                 return producer.dst == [Opnd::Sgpr(*s)]
-                                    && ((producer.mnemonic == "s_mov_b32" && producer.src.first().and_then(imm_const) == Some(0))
+                                    && ((producer.mnemonic == "s_mov_b32"
+                                        && producer.src.first().and_then(imm_const) == Some(0))
                                         || (producer.mnemonic == "s_movk_i32" && producer.aux.imm == 0));
                             }
                         }
@@ -145,14 +192,20 @@ impl Emitter<'_> {
     /// A literal move immediately preceding the use, with no branch entering after
     /// the move. The two instructions therefore see the same active lanes.
     pub(in crate::hlsl) fn immediate_zero_before(&self, idx: usize, reg: Opnd) -> bool {
-        let Some(mov) = self.insns[..idx].iter().rev().find(|i| i.mnemonic != "s_waitcnt") else { return false; };
-        mov.enc == Enc::Vop1 && mov.mnemonic == "v_mov_b32" && mov.aux.sdwa.is_none()
+        let Some(mov) = self.insns[..idx].iter().rev().find(|i| i.mnemonic != "s_waitcnt") else {
+            return false;
+        };
+        mov.enc == Enc::Vop1
+            && mov.mnemonic == "v_mov_b32"
+            && mov.aux.sdwa.is_none()
             && mov.dst.first() == Some(&reg)
             && matches!(mov.src.first(), Some(Opnd::ConstInt(0) | Opnd::Literal(0)))
             && !self.insns.iter().any(|i| {
                 let target = i.pc() + 4 + 4 * i.aux.imm;
-                i.enc == Enc::Sopp && Self::branch_cond(i.op).is_some()
-                    && target > mov.pc() && target <= self.insns[idx].pc()
+                i.enc == Enc::Sopp
+                    && Self::branch_cond(i.op).is_some()
+                    && target > mov.pc()
+                    && target <= self.insns[idx].pc()
             })
     }
 

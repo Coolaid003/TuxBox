@@ -5,11 +5,7 @@ const SECOND: u64 = 1_000_000_000;
 #[test]
 fn window_reports_each_queue_stage_and_restarts() {
     let profile = Profile::default();
-    assert_eq!(
-        profile.take_window(SECOND),
-        None,
-        "the first call opens the window"
-    );
+    assert_eq!(profile.take_window(SECOND), None, "the first call opens the window");
     profile.batch_start(2, 3, SECOND);
     profile.record(2, Stage::Lock, 4_000_000);
     profile.record(2, Stage::Lock, 1_000_000);
@@ -24,11 +20,7 @@ fn window_reports_each_queue_stage_and_restarts() {
             "submit profile 5.0s compute: lists=4 lock=2x/5.000ms/max4.000ms commit=1x/5500.000ms/max5500.000ms gap=1x/1000.000ms/max1000.000ms"
         ]
     );
-    assert_eq!(
-        profile.take_window(7 * SECOND),
-        None,
-        "one caller per window"
-    );
+    assert_eq!(profile.take_window(7 * SECOND), None, "one caller per window");
     profile.record(0, Stage::Batch, 2_000_000);
     profile.record(3, Stage::Fence, 250_000);
     let lines = profile.take_window(12 * SECOND).expect("next window");

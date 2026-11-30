@@ -16,9 +16,9 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use windows::Win32::System::Memory::{VirtualAlloc, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE};
+use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
 
-use super::{recording, List};
+use super::{List, recording};
 
 const CHUNK: usize = 1 << 20;
 
@@ -88,8 +88,9 @@ pub(super) unsafe extern "system" fn allocate_slot(list: &List, bytes: u32, alig
     let allocator = std::sync::Arc::as_ptr(&recording(list).resources) as usize;
     let result = allocate(allocator, bytes as usize, (alignment as usize).max(1));
     static FIRST: std::sync::Once = std::sync::Once::new();
-    crate::diagnostics::log_once(&FIRST, || format!(
-        "slot 148 list memory bytes={bytes} alignment={alignment} -> {:#x}", result.unwrap_or(0)));
+    crate::diagnostics::log_once(&FIRST, || {
+        format!("slot 148 list memory bytes={bytes} alignment={alignment} -> {:#x}", result.unwrap_or(0))
+    });
     result.map_or(core::ptr::null_mut(), |address| address as *mut _)
 }
 

@@ -5,8 +5,8 @@ use std::sync::{LazyLock, Mutex};
 use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE};
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
 use windows_sys::Win32::System::Memory::{
-    GetWriteWatch, MEM_COMMIT, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READWRITE,
-    PAGE_READONLY, PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_GUARD, VirtualAlloc,
+    GetWriteWatch, MEM_COMMIT, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ,
+    PAGE_EXECUTE_READWRITE, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, VirtualAlloc,
 };
 
 use windows_sys::Win32::System::SystemServices::{MEM_TOP_DOWN, MEM_WRITE_WATCH};
@@ -22,8 +22,8 @@ pub(super) fn allocate_placement(bytes: usize, alignment: usize) -> *mut c_void 
         return ptr::null_mut();
     }
     use windows_sys::Win32::System::Memory::{
-        MEM_ADDRESS_REQUIREMENTS, MEM_EXTENDED_PARAMETER, MEM_EXTENDED_PARAMETER_0,
-        MEM_EXTENDED_PARAMETER_1, MemExtendedParameterAddressRequirements, VirtualAlloc2,
+        MEM_ADDRESS_REQUIREMENTS, MEM_EXTENDED_PARAMETER, MEM_EXTENDED_PARAMETER_0, MEM_EXTENDED_PARAMETER_1,
+        MemExtendedParameterAddressRequirements, VirtualAlloc2,
     };
     let Some(extent) = bytes.checked_next_multiple_of(alignment) else {
         crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
@@ -36,8 +36,17 @@ pub(super) fn allocate_placement(bytes: usize, alignment: usize) -> *mut c_void 
     };
     // SAFETY: a new allocation at an address the OS picks; `param` points to `requirements`, locals that
     // outlive the call.
-    let base = unsafe { VirtualAlloc2(windows_sys::Win32::System::Threading::GetCurrentProcess(),
-        ptr::null(), extent, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE, &raw mut param, 1) };
+    let base = unsafe {
+        VirtualAlloc2(
+            windows_sys::Win32::System::Threading::GetCurrentProcess(),
+            ptr::null(),
+            extent,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE,
+            &raw mut param,
+            1,
+        )
+    };
     if !base.is_null() {
         bases.insert(base.addr(), extent);
         super::title_memory::charge(extent);
@@ -50,7 +59,7 @@ pub(super) fn allocate_placement(bytes: usize, alignment: usize) -> *mut c_void 
 ///
 /// `base` must be a placement from `allocate_placement` that the title no longer uses.
 pub(super) unsafe fn free_placement(base: *mut c_void) {
-    use windows_sys::Win32::System::Memory::{VirtualFree, MEM_RELEASE};
+    use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
     let mut bases = PLACEMENTS.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: `base` is a placement `allocate_placement` made (`# Safety`), title memory the title is done
     // with (the memory contract).
@@ -64,7 +73,11 @@ pub(super) unsafe fn free_placement(base: *mut c_void) {
 
 // Direct CPU allocations own their tag until XMemFreeDefault releases them.
 #[derive(Clone, Copy)]
-struct DirectAllocation { extent: usize, tag: u64, optimal: bool }
+struct DirectAllocation {
+    extent: usize,
+    tag: u64,
+    optimal: bool,
+}
 static DIRECT: LazyLock<Mutex<HashMap<usize, DirectAllocation>>> = LazyLock::new(Default::default);
 
 fn direct_tag() -> u64 {
@@ -147,8 +160,8 @@ pub(super) fn allocate_device_pages(bytes: usize, attributes: u64) -> *mut c_voi
         return allocate_direct_class(extent, true);
     }
     use windows_sys::Win32::System::Memory::{
-        MEM_ADDRESS_REQUIREMENTS, MEM_EXTENDED_PARAMETER, MEM_EXTENDED_PARAMETER_0,
-        MEM_EXTENDED_PARAMETER_1, MemExtendedParameterAddressRequirements, VirtualAlloc2,
+        MEM_ADDRESS_REQUIREMENTS, MEM_EXTENDED_PARAMETER, MEM_EXTENDED_PARAMETER_0, MEM_EXTENDED_PARAMETER_1,
+        MemExtendedParameterAddressRequirements, VirtualAlloc2,
     };
     let mut allocations = DIRECT.lock().unwrap_or_else(|e| e.into_inner());
     if allocations.try_reserve(1).is_err() {
@@ -182,9 +195,11 @@ pub(super) fn allocate_device_pages(bytes: usize, attributes: u64) -> *mut c_voi
 }
 
 pub(super) fn release_direct(base: *mut c_void) -> bool {
-    use windows_sys::Win32::System::Memory::{VirtualFree, MEM_RELEASE};
+    use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
     let mut allocations = DIRECT.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(allocation) = allocations.get(&base.addr()).copied() else { return false; };
+    let Some(allocation) = allocations.get(&base.addr()).copied() else {
+        return false;
+    };
     // SAFETY: `base` is a live direct allocation (found in `DIRECT` above), title memory the title is done
     // with (the memory contract).
     if unsafe { VirtualFree(base, 0, MEM_RELEASE) } != 0 {
@@ -218,10 +233,7 @@ struct WatchState {
     suspended: bool,
 }
 
-static WATCH_STATE: Mutex<WatchState> = Mutex::new(WatchState {
-    suspension_requested: false,
-    suspended: false,
-});
+static WATCH_STATE: Mutex<WatchState> = Mutex::new(WatchState { suspension_requested: false, suspended: false });
 
 /// Set the process-wide allocation policy selected by the low DWORD payload.
 ///
@@ -237,7 +249,9 @@ pub unsafe extern "system" fn set_option(option: *const XmemOption) {
     }
     // SAFETY: `option` is non-null (checked above), and every option starts with its 4-byte id (`# Safety`).
     let id = unsafe { option.cast::<u32>().read_unaligned() };
-    if !matches!(id, 1..=4 | 0x10000 | 0x10001) { return; }
+    if !matches!(id, 1..=4 | 0x10000 | 0x10001) {
+        return;
+    }
     // SAFETY: a recognized option (checked above) has 12 readable bytes (`# Safety`).
     let value = unsafe { option.cast::<u8>().add(8).cast::<u32>().read_unaligned() };
     match id {
@@ -248,7 +262,9 @@ pub unsafe extern "system" fn set_option(option: *const XmemOption) {
         0x10000 => {
             let mut state = WATCH_STATE.lock().unwrap_or_else(|e| e.into_inner());
             state.suspension_requested = value != 0;
-            if state.suspension_requested { state.suspended = true; }
+            if state.suspension_requested {
+                state.suspended = true;
+            }
         }
         0x10001 => super::options::AUTO_WATCH.store(value != 0, Release),
         _ => unreachable!(),
@@ -342,9 +358,13 @@ pub unsafe extern "system" fn virtual_query(
     use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetProcessId};
     // SAFETY: both only read process identity; an invalid handle makes `GetProcessId` return 0.
     let current = unsafe { GetProcessId(process) == GetCurrentProcessId() };
-    let ordinary_protect = matches!(area.AllocationProtect & !PAGE_GUARD,
-        PAGE_READONLY | PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE);
-    let writable_private = current && area.Type == MEM_PRIVATE && area.AllocationProtect == PAGE_READWRITE
+    let ordinary_protect = matches!(
+        area.AllocationProtect & !PAGE_GUARD,
+        PAGE_READONLY | PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE
+    );
+    let writable_private = current
+        && area.Type == MEM_PRIVATE
+        && area.AllocationProtect == PAGE_READWRITE
         && !PLACEMENTS.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&area.AllocationBase.addr())
         && !super::pools::is_arena(area.AllocationBase.addr());
     let cpu_private = area.Type == MEM_PRIVATE && (ordinary_protect || writable_private);
@@ -356,7 +376,9 @@ pub unsafe extern "system" fn virtual_query(
     let Some(title_id) = super::partitions::title_partition_id() else { return 0 };
     let direct = if current && area.Type == MEM_PRIVATE {
         DIRECT.lock().unwrap_or_else(|e| e.into_inner()).get(&area.AllocationBase.addr()).copied()
-    } else { None };
+    } else {
+        None
+    };
     let mut state = area.State;
     if writable_private {
         // A read-only query of the host watch list distinguishes MEM_WRITE_WATCH
@@ -413,8 +435,9 @@ pub unsafe extern "system" fn virtual_alloc(
     if !result.is_null() && allocation_type & MEM_RESERVE != 0 {
         super::physical_pages::tracking::allocated(result.addr(), bytes, provider_watch);
     }
-    super::diagnostics::watch("XMemVirtualAlloc", result as usize, bytes, || format!(
-        "requested={address:p} type={allocation_type:#x} profile={profile:#x} protect={protect:#x}"));
+    super::diagnostics::watch("XMemVirtualAlloc", result as usize, bytes, || {
+        format!("requested={address:p} type={allocation_type:#x} profile={profile:#x} protect={protect:#x}")
+    });
     result
 }
 
@@ -433,12 +456,13 @@ unsafe fn virtual_alloc_inner(
     // GTA's startup heap requests a single committed read/write range with
     // console page and cache attributes. Back its CPU accesses with ordinary
     // host pages so the original base can also be released with VirtualFree.
-    if matches!((profile, allocation_type, protect),
+    if matches!(
+        (profile, allocation_type, protect),
         (0x183 | 0x383, 0x2000_3000, 0x22004)
             | (0x283, 0x2000_3000, 0x2004 | 0x2404)
             | (0x181, 0x2040_3000, PAGE_READWRITE)
-            | (7, 0x2040_3000, 0x30004))
-    {
+            | (7, 0x2040_3000, 0x30004)
+    ) {
         // The D3D12 provider reads textures the title places here. A write
         // watch of XMem's own lets it skip the ones the title has not written.
         let watch = super::physical_pages::tracking::plain_watch_flag();
@@ -470,7 +494,10 @@ unsafe fn virtual_alloc_inner(
     // Frosty's physical-page pool reserves an aperture, then backs individual
     // 64 KiB pages as needed. The D3D12 placement uploader reads these CPU pages.
     if allocation_type == 0x2040_2000
-        && matches!((profile, protect), (3, 0x801) | (0x21, PAGE_READWRITE) | (0x23, 0x2004 | 0x2404 | 0x10404 | 0x22004))
+        && matches!(
+            (profile, protect),
+            (3, 0x801) | (0x21, PAGE_READWRITE) | (0x23, 0x2004 | 0x2404 | 0x10404 | 0x22004)
+        )
     {
         // CPU physical pages and the GPU-only NOACCESS aperture both
         // acquire backing later. A Windows placeholder supports both.
@@ -492,23 +519,26 @@ unsafe fn virtual_alloc_inner(
         let host = match (allocation_type, protect) {
             (0x2040_2000, 0x2404 | 0x10404) => Some((MEM_RESERVE, PAGE_NOACCESS)),
             (0x2040_3000, 0x2404 | 0x10404) => Some((MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)),
-            (0x2040_1000, 0x2404 | 0x10404) if !address.is_null() => {
-                Some((MEM_COMMIT, PAGE_READWRITE))
-            }
+            (0x2040_1000, 0x2404 | 0x10404) if !address.is_null() => Some((MEM_COMMIT, PAGE_READWRITE)),
             _ => None,
         };
         if let Some((kind, protection)) = host {
             let watch = kind & MEM_RESERVE != 0 && super::options::auto_watch_available();
             // SAFETY: a non-null `address` is the title's to reserve or commit (`# Safety`): a reservation
             // fails on memory in use, and a commit stays in the title's reservation (the memory contract).
-            return unsafe { VirtualAlloc(address, bytes, if watch { kind | MEM_WRITE_WATCH } else { kind }, protection) };
+            return unsafe {
+                VirtualAlloc(address, bytes, if watch { kind | MEM_WRITE_WATCH } else { kind }, protection)
+            };
         }
     }
     let operation = allocation_type & !MEM_TOP_DOWN;
     let base_protect = protect & !PAGE_GUARD;
     let guard_allowed = protect & PAGE_GUARD == 0 || base_protect != PAGE_NOACCESS;
-    let plain = guard_allowed && matches!(base_protect, PAGE_NOACCESS | PAGE_READONLY | PAGE_READWRITE |
-        PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE)
+    let plain = guard_allowed
+        && matches!(
+            base_protect,
+            PAGE_NOACCESS | PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE
+        )
         && (operation == MEM_RESERVE || operation == MEM_COMMIT || operation == MEM_RESERVE | MEM_COMMIT);
     let watched = (operation == MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH && protect == PAGE_READWRITE)
         || (operation == MEM_RESERVE | MEM_WRITE_WATCH && protect == PAGE_NOACCESS);
@@ -521,7 +551,10 @@ unsafe fn virtual_alloc_inner(
         }
         return base;
     }
-    if profile == 7 && allocation_type == (MEM_RESERVE | windows_sys::Win32::System::Memory::MEM_RESERVE_PLACEHOLDER) && protect == PAGE_NOACCESS {
+    if profile == 7
+        && allocation_type == (MEM_RESERVE | windows_sys::Win32::System::Memory::MEM_RESERVE_PLACEHOLDER)
+        && protect == PAGE_NOACCESS
+    {
         let base = super::shared_pages::reserve(address, bytes);
         if !base.is_null() {
             super::physical_pages::record_aperture_kind(base.addr(), bytes, false);

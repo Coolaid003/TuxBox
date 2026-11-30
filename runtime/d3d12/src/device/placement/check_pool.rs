@@ -41,8 +41,7 @@ static POOL: OnceLock<&'static CheckPool> = OnceLock::new();
 impl CheckPool {
     fn global() -> &'static Self {
         POOL.get_or_init(|| {
-            let target = std::thread::available_parallelism()
-                .map_or(4, |n| (n.get() / 2).clamp(2, 12));
+            let target = std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).clamp(2, 12));
             let pool: &'static CheckPool = Box::leak(Box::new(Self {
                 workers: AtomicUsize::new(1),
                 next: AtomicUsize::new(0),
@@ -78,9 +77,7 @@ impl CheckPool {
                 (job.items_ptr, job.len, job.profile_on)
             };
             // SAFETY: `check_chunk` keeps `prepared` alive until `remaining == 0`.
-            let items = unsafe {
-                core::slice::from_raw_parts(items_ptr as *const guest_read::PreparedInPlace, len)
-            };
+            let items = unsafe { core::slice::from_raw_parts(items_ptr as *const guest_read::PreparedInPlace, len) };
             let result = self.run_worker(items, profile_on, &mut spares);
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let job = state.active.as_mut().expect("active job until remaining hits zero");
@@ -170,8 +167,7 @@ pub(super) fn check_chunk(
                 }
                 state.active.take().expect("active job taken once complete")
             };
-            let worker_tallies: Vec<Tally> =
-                job.results.iter_mut().map(|r| core::mem::take(&mut r.tally)).collect();
+            let worker_tallies: Vec<Tally> = job.results.iter_mut().map(|r| core::mem::take(&mut r.tally)).collect();
             tally.merge_parallel(&worker_tallies);
             for result in &mut job.results {
                 if let Some(err) = result.error.take() {

@@ -15,8 +15,8 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, Weak};
 use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY};
 use windows::Win32::Graphics::Direct3D12::{ID3D12Device3, ID3D12Device13};
 use windows::Win32::System::Memory::{
-    MEM_COMMIT, MEM_MAPPED, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_GUARD,
-    PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualQuery,
+    MEM_COMMIT, MEM_MAPPED, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS,
+    PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualQuery,
 };
 use windows::core::Result;
 
@@ -104,14 +104,10 @@ impl ShadowPages {
             return Err(E_INVALIDARG.into());
         }
         let mut baseline = Vec::new();
-        baseline
-            .try_reserve_exact(size)
-            .map_err(|_| E_OUTOFMEMORY)?;
+        baseline.try_reserve_exact(size).map_err(|_| E_OUTOFMEMORY)?;
         let block_count = size.div_ceil(BLOCK_BYTES);
         let mut block_digests = Vec::new();
-        block_digests
-            .try_reserve_exact(block_count)
-            .map_err(|_| E_OUTOFMEMORY)?;
+        block_digests.try_reserve_exact(block_count).map_err(|_| E_OUTOFMEMORY)?;
         // SAFETY: `None` base asks the OS for an anonymous private region of `size` bytes.
         let shadow_ptr = unsafe { VirtualAlloc(None, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
         if shadow_ptr.is_null() {
@@ -136,10 +132,7 @@ impl ShadowPages {
             size,
             pin_live,
             retired: AtomicBool::new(false),
-            state: UnsafeCell::new(ShadowState {
-                baseline,
-                block_digests,
-            }),
+            state: UnsafeCell::new(ShadowState { baseline, block_digests }),
             _charge: crate::device::charges::host(crate::device::charges::Category::Shadow, 2 * size as u64),
         }))
     }
@@ -193,9 +186,7 @@ impl ShadowTarget {
             // SAFETY: `[start..end)` is within `0..self.size` and exclusive to block `b`.
             let baseline = unsafe { core::slice::from_raw_parts_mut(self.baseline_ptr.add(start), len) };
             // SAFETY: `start..start + len` lies in the shadow's `size` bytes and belongs to block `b` alone.
-            let shadow = unsafe {
-                core::slice::from_raw_parts_mut((self.shadow_base + start) as *mut u8, len)
-            };
+            let shadow = unsafe { core::slice::from_raw_parts_mut((self.shadow_base + start) as *mut u8, len) };
             diff_copy_chunks(guest, baseline, shadow);
             *block_digest = Digest::of(guest);
         };
@@ -273,10 +264,7 @@ fn is_guest_readable(address: u64, size: usize) -> bool {
         // SAFETY: `VirtualQuery` only inspects the process memory map.
         let queried = unsafe { VirtualQuery(Some(cursor as _), &mut info, size_of_val(&info)) };
         let protect = info.Protect.0;
-        if queried == 0
-            || info.State != MEM_COMMIT
-            || protect & PAGE_GUARD.0 != 0
-            || protect & 0xff == PAGE_NOACCESS.0
+        if queried == 0 || info.State != MEM_COMMIT || protect & PAGE_GUARD.0 != 0 || protect & 0xff == PAGE_NOACCESS.0
         {
             return false;
         }
@@ -295,19 +283,12 @@ fn is_guest_readable(address: u64, size: usize) -> bool {
 /// diverged from `baseline`, leaving any GPU-written chunks in `shadow` intact.
 fn diff_copy_chunks(guest: &[u8], baseline: &mut [u8], shadow: &mut [u8]) -> usize {
     let mut copied = 0usize;
-    for ((gp, bp), sp) in guest
-        .chunks(PAGE_STEP)
-        .zip(baseline.chunks_mut(PAGE_STEP))
-        .zip(shadow.chunks_mut(PAGE_STEP))
+    for ((gp, bp), sp) in guest.chunks(PAGE_STEP).zip(baseline.chunks_mut(PAGE_STEP)).zip(shadow.chunks_mut(PAGE_STEP))
     {
         if gp == &*bp {
             continue;
         }
-        for ((g, b), s) in gp
-            .chunks(CHUNK_BYTES)
-            .zip(bp.chunks_mut(CHUNK_BYTES))
-            .zip(sp.chunks_mut(CHUNK_BYTES))
-        {
+        for ((g, b), s) in gp.chunks(CHUNK_BYTES).zip(bp.chunks_mut(CHUNK_BYTES)).zip(sp.chunks_mut(CHUNK_BYTES)) {
             if g != &*b {
                 s.copy_from_slice(g);
                 b.copy_from_slice(g);
@@ -347,8 +328,7 @@ static SYNC_POOL: OnceLock<&'static ShadowSyncPool> = OnceLock::new();
 impl ShadowSyncPool {
     fn global() -> &'static Self {
         SYNC_POOL.get_or_init(|| {
-            let target = std::thread::available_parallelism()
-                .map_or(4, |n| (n.get() / 2).clamp(2, 12));
+            let target = std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).clamp(2, 12));
             let pool: &'static ShadowSyncPool = Box::leak(Box::new(Self {
                 workers: AtomicUsize::new(1),
                 next: AtomicUsize::new(0),
@@ -380,24 +360,13 @@ impl ShadowSyncPool {
                 }
                 seen_gen = state.generation;
                 let job = state.active.as_ref().expect("active job for generation");
-                (
-                    job.targets_ptr,
-                    job.targets_len,
-                    job.stripes_ptr,
-                    job.stripes_len,
-                    job.steal_chunk,
-                    job.guarded,
-                )
+                (job.targets_ptr, job.targets_len, job.stripes_ptr, job.stripes_len, job.steal_chunk, job.guarded)
             };
             // SAFETY: `dispatch` keeps `targets` and `stripes` alive until `remaining == 0`.
-            let targets = unsafe {
-                core::slice::from_raw_parts(targets_ptr as *const ShadowTarget, targets_len)
-            };
+            let targets = unsafe { core::slice::from_raw_parts(targets_ptr as *const ShadowTarget, targets_len) };
             // SAFETY: `dispatch` keeps `stripes` alive until `remaining == 0`, and it holds `stripes_len`
             // entries.
-            let stripes = unsafe {
-                core::slice::from_raw_parts(stripes_ptr as *const Stripe, stripes_len)
-            };
+            let stripes = unsafe { core::slice::from_raw_parts(stripes_ptr as *const Stripe, stripes_len) };
             self.run_worker(targets, stripes, steal_chunk, guarded, &mut scratch);
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let job = state.active.as_mut().expect("active job until remaining hits zero");
@@ -433,13 +402,7 @@ impl ShadowSyncPool {
         }
     }
 
-    fn dispatch(
-        &self,
-        targets: &[ShadowTarget],
-        stripes: &[Stripe],
-        guarded: bool,
-        caller_scratch: &mut Vec<u8>,
-    ) {
+    fn dispatch(&self, targets: &[ShadowTarget], stripes: &[Stripe], guarded: bool, caller_scratch: &mut Vec<u8>) {
         let workers = self.workers.load(Ordering::Acquire);
         let steal_chunk = (stripes.len() / (workers * 16)).clamp(1, 32);
         self.next.store(0, Ordering::Release);
@@ -528,11 +491,7 @@ pub(crate) fn sync_shadow_imports() {
         let mut block_start = 0usize;
         while block_start < blocks {
             let block_end = (block_start + STRIPE_BLOCKS).min(blocks);
-            work.stripes.push(Stripe {
-                target_idx,
-                block_start,
-                block_end,
-            });
+            work.stripes.push(Stripe { target_idx, block_start, block_end });
             block_start = block_end;
         }
     }
@@ -547,12 +506,7 @@ pub(crate) fn sync_shadow_imports() {
                 }
             }
         } else {
-            ShadowSyncPool::global().dispatch(
-                &work.targets,
-                &work.stripes,
-                guarded,
-                &mut work.caller_scratch,
-            );
+            ShadowSyncPool::global().dispatch(&work.targets, &work.stripes, guarded, &mut work.caller_scratch);
         }
     }
     work.targets.clear();

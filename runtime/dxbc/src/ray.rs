@@ -36,15 +36,9 @@ fn name(bytes: &mut &[u8]) -> Option<String> {
     if data.len() > 8192 || data.len() % 2 != 0 {
         return None;
     }
-    char::decode_utf16(
-        data.as_chunks::<2>()
-            .0
-            .iter()
-            .copied()
-            .map(u16::from_le_bytes),
-    )
-    .map(|ch| ch.ok().filter(|ch| *ch != '\0'))
-    .collect()
+    char::decode_utf16(data.as_chunks::<2>().0.iter().copied().map(u16::from_le_bytes))
+        .map(|ch| ch.ok().filter(|ch| *ch != '\0'))
+        .collect()
 }
 
 struct Exports {
@@ -103,20 +97,10 @@ fn exports(metadata: &[u8]) -> Option<Exports> {
         {
             return None;
         }
-        Some(Exports {
-            primary,
-            kind: 2,
-            group: Some(group),
-            any_hit,
-        })
+        Some(Exports { primary, kind: 2, group: Some(group), any_hit })
     } else if functions.len() == 1 {
         let (primary, kind) = functions.pop()?;
-        Some(Exports {
-            primary,
-            kind,
-            group: None,
-            any_hit: None,
-        })
+        Some(Exports { primary, kind, group: None, any_hit: None })
     } else {
         None
     }

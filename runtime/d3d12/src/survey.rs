@@ -31,8 +31,7 @@ const CONTINUE_SEARCH: i32 = 0;
 static VEH_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 
 pub(crate) fn enabled() -> bool {
-    static ENABLED: LazyLock<bool> =
-        LazyLock::new(|| std::env::var_os("TUXBOX_SURVEY").is_some_and(|v| v == "1"));
+    static ENABLED: LazyLock<bool> = LazyLock::new(|| std::env::var_os("TUXBOX_SURVEY").is_some_and(|v| v == "1"));
     *ENABLED
 }
 
@@ -67,10 +66,7 @@ const RETURN_EARLY: [(usize, [u8; 9], usize); 1] =
     [(0x51d251e, [0xcc, 0xeb, 0xc5, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc], 0x10)];
 
 fn early_return_distance(rva: usize, bytes: &[u8]) -> Option<usize> {
-    RETURN_EARLY
-        .iter()
-        .find(|&&(site, expected, _)| rva == site && bytes == expected)
-        .map(|&(_, _, back)| back)
+    RETURN_EARLY.iter().find(|&&(site, expected, _)| rva == site && bytes == expected).map(|&(_, _, back)| back)
 }
 
 /// Register the vectored exception handler once. Safe to call from `DllMain`
@@ -160,7 +156,8 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     let Some(info) = (unsafe { info.as_mut() }) else { return CONTINUE_SEARCH };
     // SAFETY: both records are null or the OS's, alive while the handler runs; the handler may edit the
     // context.
-    let (Some(record_), Some(context)) = (unsafe { info.ExceptionRecord.as_ref() }, unsafe { info.ContextRecord.as_mut() })
+    let (Some(record_), Some(context)) =
+        (unsafe { info.ExceptionRecord.as_ref() }, unsafe { info.ContextRecord.as_mut() })
     else {
         return CONTINUE_SEARCH;
     };
@@ -170,9 +167,9 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
                 || crate::clzero::handle_illegal_instruction(context, start, end)
                 || crate::mwaitx::handle_illegal_instruction(context, start, end)
                 || crate::insertq::handle_illegal_instruction(context, start, end))
-            {
-                return CONTINUE_EXECUTION;
-            }
+        {
+            return CONTINUE_EXECUTION;
+        }
         return CONTINUE_SEARCH;
     }
     // A texture publication stores into pages the title may have just unmapped.
@@ -284,19 +281,34 @@ fn describe_fault(context: &windows::Win32::System::Diagnostics::Debug::CONTEXT)
     if !(start..end).contains(&rip) || record(&FAULTS, rip - start) != 1 {
         return;
     }
-    let registers = [("rax", context.Rax), ("rbx", context.Rbx), ("rcx", context.Rcx), ("rdx", context.Rdx),
-        ("rsi", context.Rsi), ("rdi", context.Rdi), ("r8", context.R8), ("r9", context.R9),
-        ("r12", context.R12), ("r13", context.R13), ("r14", context.R14), ("r15", context.R15)];
+    let registers = [
+        ("rax", context.Rax),
+        ("rbx", context.Rbx),
+        ("rcx", context.Rcx),
+        ("rdx", context.Rdx),
+        ("rsi", context.Rsi),
+        ("rdi", context.Rdi),
+        ("r8", context.R8),
+        ("r9", context.R9),
+        ("r12", context.R12),
+        ("r13", context.R13),
+        ("r14", context.R14),
+        ("r15", context.R15),
+    ];
     let mut line = format!("survey: title access violation at RVA {:#x};", rip - start);
     for (name, value) in registers {
         let mut region = MEMORY_BASIC_INFORMATION::default();
-        // SAFETY: VirtualQuery only reads the address space map; `region` is a local of the size passed.
-        if value < 0x10000 || unsafe { VirtualQuery(Some(value as _), &mut region, size_of_val(&region)) } == 0
-            || region.State.0 != 0x1000 {
+        if value < 0x10000
+            // SAFETY: VirtualQuery only reads the address space map; `region` is a local of the size passed.
+            || unsafe { VirtualQuery(Some(value as _), &mut region, size_of_val(&region)) } == 0
+            || region.State.0 != 0x1000
+        {
             continue;
         }
-        line += &format!(" {name}={value:#x} in allocation {:p} (region {:p}+{:#x} protect={:#x} type={:#x});",
-            region.AllocationBase, region.BaseAddress, region.RegionSize, region.Protect.0, region.Type.0);
+        line += &format!(
+            " {name}={value:#x} in allocation {:p} (region {:p}+{:#x} protect={:#x} type={:#x});",
+            region.AllocationBase, region.BaseAddress, region.RegionSize, region.Protect.0, region.Type.0
+        );
     }
     log(line);
     // Extent of a repeated 16-byte pattern at rcx (a fill over title memory).
@@ -305,7 +317,9 @@ fn describe_fault(context: &windows::Win32::System::Diagnostics::Debug::CONTEXT)
         let mut region = MEMORY_BASIC_INFORMATION::default();
         // SAFETY: VirtualQuery only reads the address space map; `region` is a local of the size passed.
         if unsafe { VirtualQuery(Some(at as _), &mut region, size_of_val(&region)) } == 0
-            || region.State.0 != 0x1000 || region.Protect.0 & 0x66 == 0 {
+            || region.State.0 != 0x1000
+            || region.Protect.0 & 0x66 == 0
+        {
             break 'fill;
         }
         let (low, high) = (region.BaseAddress as usize, region.BaseAddress as usize + region.RegionSize);
@@ -313,10 +327,18 @@ fn describe_fault(context: &windows::Win32::System::Diagnostics::Debug::CONTEXT)
         let read = |a: usize| unsafe { (a as *const u128).read_unaligned() };
         let pattern = read(at);
         let (mut start, mut end) = (at, at + 16);
-        while start >= low + 16 && read(start - 16) == pattern { start -= 16; }
-        while end + 16 <= high && read(end) == pattern { end += 16; }
-        log(format!("survey: fill {pattern:#034x} covers {start:#x}..{end:#x} ({:#x} bytes; before {:#034x} after {:#034x})",
-            end - start, if start >= low + 16 { read(start - 16) } else { 0 }, if end + 16 <= high { read(end) } else { 0 }));
+        while start >= low + 16 && read(start - 16) == pattern {
+            start -= 16;
+        }
+        while end + 16 <= high && read(end) == pattern {
+            end += 16;
+        }
+        log(format!(
+            "survey: fill {pattern:#034x} covers {start:#x}..{end:#x} ({:#x} bytes; before {:#034x} after {:#034x})",
+            end - start,
+            if start >= low + 16 { read(start - 16) } else { 0 },
+            if end + 16 <= high { read(end) } else { 0 }
+        ));
     }
     // Contents around each pointer register that lies in readable memory.
     for (name, value) in [("rax", context.Rax), ("rcx", context.Rcx), ("rsi", context.Rsi)] {
@@ -324,8 +346,10 @@ fn describe_fault(context: &windows::Win32::System::Diagnostics::Debug::CONTEXT)
         let mut region = MEMORY_BASIC_INFORMATION::default();
         // SAFETY: VirtualQuery only reads the address space map; `region` is a local of the size passed.
         if unsafe { VirtualQuery(Some(base as _), &mut region, size_of_val(&region)) } == 0
-            || region.State.0 != 0x1000 || region.Protect.0 & 0x66 == 0
-            || base + 0x180 > region.BaseAddress as usize + region.RegionSize {
+            || region.State.0 != 0x1000
+            || region.Protect.0 & 0x66 == 0
+            || base + 0x180 > region.BaseAddress as usize + region.RegionSize
+        {
             continue;
         }
         for row in (0..0x180).step_by(32) {

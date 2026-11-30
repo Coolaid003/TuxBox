@@ -80,21 +80,13 @@ fn empty_wave_fallback_cannot_be_entered_from_another_edge() {
     let pruned = |words: &[u32]| {
         let isa: Vec<_> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         let mut ops = crate::rdna2::disassemble(&isa);
-        skip_empty_wave_fallback(&mut ops)
-            && !ops.iter().any(|op| op.mnemonic == "v_readlane_b32")
+        skip_empty_wave_fallback(&mut ops) && !ops.iter().any(|op| op.mnemonic == "v_readlane_b32")
     };
-    let words = [
-        0xbf800000, 0xbeea037e, 0xbf870002, 0xd760000b, 0x00000d01, 0xbf800000, 0xbf810000,
-    ];
+    let words = [0xbf800000, 0xbeea037e, 0xbf870002, 0xd760000b, 0x00000d01, 0xbf800000, 0xbf810000];
     assert!(pruned(&words));
-    for (index, word) in [
-        (0, 0xbefe0380),
-        (1, 0xbeea0380),
-        (2, 0xbf860002),
-        (5, 0xbf82fffd),
-        (5, 0xbf82fffb),
-        (5, 0xbe802000),
-    ] {
+    for (index, word) in
+        [(0, 0xbefe0380), (1, 0xbeea0380), (2, 0xbf860002), (5, 0xbf82fffd), (5, 0xbf82fffb), (5, 0xbe802000)]
+    {
         let mut changed = words;
         changed[index] = word;
         assert!(!pruned(&changed));
@@ -157,24 +149,15 @@ fn compute_shader(group: [u32; 3], words: &[u32], fspx_config: Option<[u32; 7]>)
 }
 
 const fn readlane_const(dst: u8, vsrc: u8, lane: u32) -> [u32; 2] {
-    [
-        0xd760_0000 | dst as u32,
-        ((128 + lane) << 9) | 256 | vsrc as u32,
-    ]
+    [0xd760_0000 | dst as u32, ((128 + lane) << 9) | 256 | vsrc as u32]
 }
 
 const fn readlane_sgpr(dst: u8, vsrc: u8, s_lane: u8) -> [u32; 2] {
-    [
-        0xd760_0000 | dst as u32,
-        ((s_lane as u32) << 9) | 256 | vsrc as u32,
-    ]
+    [0xd760_0000 | dst as u32, ((s_lane as u32) << 9) | 256 | vsrc as u32]
 }
 
 const fn writelane_const(vdst: u8, ssrc: u8, lane: u32) -> [u32; 2] {
-    [
-        0xd761_0000 | vdst as u32,
-        ((128 + lane) << 9) | ssrc as u32,
-    ]
+    [0xd761_0000 | vdst as u32, ((128 + lane) << 9) | ssrc as u32]
 }
 
 #[test]
@@ -183,7 +166,8 @@ fn native_wave32_constant_reads_use_wave_read_lane_at_when_all_lanes_active() {
         let [w0, w1] = readlane_const(7, 1, lane);
         let words = [
             0x7e02_0285, // v_mov_b32 v1, 5
-            w0, w1,      // v_readlane_b32 s7, v1, lane
+            w0,
+            w1,          // v_readlane_b32 s7, v1, lane
             0x7e04_0207, // v_mov_b32 v2, s7
             0xbf81_0000, // s_endpgm
         ];
@@ -191,11 +175,7 @@ fn native_wave32_constant_reads_use_wave_read_lane_at_when_all_lanes_active() {
         let tr = crate::hlsl::translate(&ex).expect("native wave32 constant readlane");
         assert_eq!(tr.required_wave_size, Some(32));
         assert!(tr.hlsl.contains("[WaveSize(32)]"), "{}", tr.hlsl);
-        assert!(
-            tr.hlsl.contains(&format!("s7 = WaveReadLaneAt(v1, {lane}u);")),
-            "{}",
-            tr.hlsl
-        );
+        assert!(tr.hlsl.contains(&format!("s7 = WaveReadLaneAt(v1, {lane}u);")), "{}", tr.hlsl);
         assert!(!tr.hlsl.contains("groupshared uint tb_swizzle"), "{}", tr.hlsl);
         assert!(!tr.hlsl.contains("GroupMemoryBarrierWithGroupSync"), "{}", tr.hlsl);
     }
@@ -212,20 +192,21 @@ fn wave32_masked_exec_readlane_stages_through_groupshared_and_ignores_exec() {
         0x7da2_0500, // v_cmpx_lt_u32 exec, v0, v2 (lane 31 -> EXEC = 0)
         0x7e02_0280, // v_mov_b32 v1, 0 (active lanes overwrite v1; lane 31 keeps 31)
         0xbf88_0002, // s_cbranch_execz +2 (lane 31 skips past readlane)
-        r0, r1,      // v_readlane_b32 s7, v1, 31
+        r0,
+        r1,          // v_readlane_b32 s7, v1, 31
         0x7e06_0207, // v_mov_b32 v3, s7
         0xbf81_0000, // s_endpgm
     ];
     let ex = compute_shader([32, 1, 1], &words, None);
     let tr = crate::hlsl::translate(&ex).expect("masked wave32 readlane");
     assert_eq!(tr.required_wave_size, None);
-    assert!(tr.hlsl.contains("#define TB_SWIZZLE_WORDS 32u\ngroupshared uint tb_swizzle[TB_SWIZZLE_WORDS];"), "{}", tr.hlsl);
-    assert!(tr.hlsl.contains("tb_swizzle[tb_lane] = v1;"), "{}", tr.hlsl);
     assert!(
-        tr.hlsl.contains("tb_swizzle_read((tb_lane & ~31u) | (0x1fu & 31u))"),
+        tr.hlsl.contains("#define TB_SWIZZLE_WORDS 32u\ngroupshared uint tb_swizzle[TB_SWIZZLE_WORDS];"),
         "{}",
         tr.hlsl
     );
+    assert!(tr.hlsl.contains("tb_swizzle[tb_lane] = v1;"), "{}", tr.hlsl);
+    assert!(tr.hlsl.contains("tb_swizzle_read((tb_lane & ~31u) | (0x1fu & 31u))"), "{}", tr.hlsl);
     assert!(!tr.hlsl.contains("WaveReadLaneAt("), "{}", tr.hlsl);
     // Staging must be hoisted BEFORE the skip guard `if (tb_skip < ...)`.
     let stage_pos = tr.hlsl.find("tb_swizzle[tb_lane] = v1;").unwrap();
@@ -245,21 +226,23 @@ fn wave32_multiwave_group_uses_32_lane_stride_and_restored_exec_uses_native() {
         0x7e04_029f, // v_mov_b32 v2, 31
         0x7d82_0500, // v_cmp_lt_u32 vcc, v0, v2
         0xbe84_3c6a, // s_and_saveexec_b32 s4, vcc_lo
-        r_masked0, r_masked1, // v_readlane_b32 s7, v1, 31 (EXEC narrowed)
+        r_masked0,
+        r_masked1,   // v_readlane_b32 s7, v1, 31 (EXEC narrowed)
         0xbefe_0304, // s_mov_b32 exec_lo, s4 (restores full EXEC)
-        r_full0, r_full1,     // v_readlane_b32 s8, v1, 15 (EXEC full again)
+        r_full0,
+        r_full1, // v_readlane_b32 s8, v1, 15 (EXEC full again)
         0xbf81_0000,
     ];
     let ex = compute_shader([64, 1, 1], &words, None);
     let tr = crate::hlsl::translate(&ex).expect("multi-wave wave32 readlane");
     assert_eq!(tr.required_wave_size, Some(32));
     assert!(tr.hlsl.contains("[WaveSize(32)]"), "{}", tr.hlsl);
-    assert!(tr.hlsl.contains("#define TB_SWIZZLE_WORDS 64u\ngroupshared uint tb_swizzle[TB_SWIZZLE_WORDS];"), "{}", tr.hlsl);
     assert!(
-        tr.hlsl.contains("tb_swizzle_read((tb_lane & ~31u) | (0x1fu & 31u))"),
+        tr.hlsl.contains("#define TB_SWIZZLE_WORDS 64u\ngroupshared uint tb_swizzle[TB_SWIZZLE_WORDS];"),
         "{}",
         tr.hlsl
     );
+    assert!(tr.hlsl.contains("tb_swizzle_read((tb_lane & ~31u) | (0x1fu & 31u))"), "{}", tr.hlsl);
     assert!(tr.hlsl.contains("s8 = WaveReadLaneAt(v1, 15u);"), "{}", tr.hlsl);
 }
 
@@ -271,9 +254,12 @@ fn portable_wave64_constant_reads_cross_wave32_boundary_without_wavesize64() {
         let [c0, c1] = readlane_const(8, 1, 63);
         let words = [
             0x7e02_0300, // v_mov_b32 v1, v0
-            a0, a1,
-            b0, b1,
-            c0, c1,
+            a0,
+            a1,
+            b0,
+            b1,
+            c0,
+            c1,
             0xbf81_0000,
         ];
         let ex = compute_shader(group, &words, None);
@@ -281,7 +267,10 @@ fn portable_wave64_constant_reads_cross_wave32_boundary_without_wavesize64() {
         assert_eq!(tr.required_wave_size, None);
         assert!(!tr.hlsl.contains("[WaveSize(64)]"), "{}", tr.hlsl);
         assert!(
-            tr.hlsl.contains(&format!("#define TB_SWIZZLE_WORDS {}u\ngroupshared uint tb_swizzle[TB_SWIZZLE_WORDS];", group[0])),
+            tr.hlsl.contains(&format!(
+                "#define TB_SWIZZLE_WORDS {}u\ngroupshared uint tb_swizzle[TB_SWIZZLE_WORDS];",
+                group[0]
+            )),
             "{}",
             tr.hlsl
         );
@@ -299,15 +288,18 @@ fn constant_readlane_coexists_with_sgpr_spills_and_uniform_loops() {
     let [rl_spill0, rl_spill1] = readlane_const(9, 72, 0);
     let [rl_lane0, rl_lane1] = readlane_const(7, 1, 31);
     let words = [
-        0xbe88_0383,          // s_mov_b32 s8, 3
-        wl0, wl1,             // v_writelane_b32 v72, s8, 0
-        0xbe8a_0384,          // s_mov_b32 s10, 4 (uniform loop counter)
-        0x7e02_0300,          // L_loop: v_mov_b32 v1, v0
-        rl_lane0, rl_lane1,   // v_readlane_b32 s7, v1, 31
-        0x818a_810a,          // s_sub_i32 s10, s10, 1
-        0xbf07_800a,          // s_cmp_lg_u32 s10, 0
-        0xbf85_fffa,          // s_cbranch_scc1 L_loop (-6 dwords = 24 bytes back to 0x10)
-        rl_spill0, rl_spill1, // v_readlane_b32 s9, v72, 0
+        0xbe88_0383, // s_mov_b32 s8, 3
+        wl0,
+        wl1,         // v_writelane_b32 v72, s8, 0
+        0xbe8a_0384, // s_mov_b32 s10, 4 (uniform loop counter)
+        0x7e02_0300, // L_loop: v_mov_b32 v1, v0
+        rl_lane0,
+        rl_lane1,    // v_readlane_b32 s7, v1, 31
+        0x818a_810a, // s_sub_i32 s10, s10, 1
+        0xbf07_800a, // s_cmp_lg_u32 s10, 0
+        0xbf85_fffa, // s_cbranch_scc1 L_loop (-6 dwords = 24 bytes back to 0x10)
+        rl_spill0,
+        rl_spill1, // v_readlane_b32 s9, v72, 0
         0xbf81_0000,
     ];
     let ex = compute_shader([64, 1, 1], &words, None);
@@ -333,13 +325,9 @@ fn refuses_out_of_range_unproven_dynamic_and_non_uniform_loop_readlanes() {
     assert!(err.contains("out of range"), "{err}");
 
     // 3. Lane 32 in a Wave32 64-thread group (s_and_saveexec_b32 present).
-    let err = crate::hlsl::translate(&compute_shader(
-        [64, 1, 1],
-        &[0xbe84_3c6a, o32_0, o32_1, 0xbf81_0000],
-        None,
-    ))
-    .err()
-    .expect("lane 32 in wave32 shader must be refused");
+    let err = crate::hlsl::translate(&compute_shader([64, 1, 1], &[0xbe84_3c6a, o32_0, o32_1, 0xbf81_0000], None))
+        .err()
+        .expect("lane 32 in wave32 shader must be refused");
     assert!(err.contains("conflicting wave32 and wave64"), "{err}");
 
     // 4. Unproven dynamic SGPR lane selector on partial / non-wave-multiple groups
@@ -353,10 +341,7 @@ fn refuses_out_of_range_unproven_dynamic_and_non_uniform_loop_readlanes() {
         let err = crate::hlsl::translate(&compute_shader(group, &words, None))
             .err()
             .expect("unproven dynamic SGPR selector on partial wave must be refused");
-        assert!(
-            err.contains("upper-bound proof") || err.contains("multiple of 64"),
-            "{group:?}: {err}"
-        );
+        assert!(err.contains("upper-bound proof") || err.contains("multiple of 64"), "{group:?}: {err}");
     }
 
     // 5. Dynamic SGPR selector masked above limit (`s5 & 63` in 32-thread group).
@@ -375,7 +360,8 @@ fn refuses_out_of_range_unproven_dynamic_and_non_uniform_loop_readlanes() {
         [64, 1, 1],
         &[
             0x7e02_0300, // L_loop: v_mov_b32 v1, v0
-            r0, r1,      // v_readlane_b32 s7, v1, 31
+            r0,
+            r1,          // v_readlane_b32 s7, v1, 31
             0xbf87_fffc, // s_cbranch_vccnz L_loop (-4 dwords)
             0xbf81_0000,
         ],
@@ -390,7 +376,8 @@ fn refuses_out_of_range_unproven_dynamic_and_non_uniform_loop_readlanes() {
         [64, 1, 1],
         &[
             0x7e02_0300, // L_loop: v_mov_b32 v1, v0
-            r0, r1,      // v_readlane_b32 s7, v1, 31
+            r0,
+            r1,          // v_readlane_b32 s7, v1, 31
             0xbf07_8007, // s_cmp_lg_u32 s7, 0 (tainted SCC!)
             0xbf85_fffb, // s_cbranch_scc1 L_loop (-5 dwords)
             0xbf81_0000,
@@ -402,25 +389,18 @@ fn refuses_out_of_range_unproven_dynamic_and_non_uniform_loop_readlanes() {
     assert!(err.contains("non-uniform loop"), "{err}");
 
     // 8. Early s_endpgm before v_readlane_b32.
-    let err = crate::hlsl::translate(&compute_shader(
-        [64, 1, 1],
-        &[0xbf88_0001, 0xbf81_0000, r0, r1, 0xbf81_0000],
-        None,
-    ))
-    .err()
-    .expect("readlane after early s_endpgm must be refused");
+    let err =
+        crate::hlsl::translate(&compute_shader([64, 1, 1], &[0xbf88_0001, 0xbf81_0000, r0, r1, 0xbf81_0000], None))
+            .err()
+            .expect("readlane after early s_endpgm must be refused");
     assert!(err.contains("early s_endpgm"), "{err}");
 
     // 9. Spill VGPR read of unwritten lane still refused by lower_lane_spills.
     let [wl0, wl1] = writelane_const(72, 8, 0);
     let [bad_rl0, bad_rl1] = readlane_const(9, 72, 1);
-    let err = crate::hlsl::translate(&compute_shader(
-        [64, 1, 1],
-        &[wl0, wl1, bad_rl0, bad_rl1, 0xbf81_0000],
-        None,
-    ))
-    .err()
-    .expect("unwritten spill lane must stay refused");
+    let err = crate::hlsl::translate(&compute_shader([64, 1, 1], &[wl0, wl1, bad_rl0, bad_rl1, 0xbf81_0000], None))
+        .err()
+        .expect("unwritten spill lane must stay refused");
     assert!(err.contains("v72 lane 1 read before any v_writelane"), "{err}");
 }
 
@@ -432,7 +412,8 @@ fn f1_non_uniform_branch_skipping_a_readlane_loop_takes_the_whole_wave_and_prior
         0xbe8a_0384, // 0x00: s_mov_b32 s10, 4
         0xbe84_3c6a, // 0x04: s_and_saveexec_b32 s4, vcc_lo
         0xbf88_0005, // 0x08: s_cbranch_execz +5 -> 0x20 (past loop end!)
-        r0, r1,      // 0x0c: L_loop: v_readlane_b32 s7, v1, 31
+        r0,
+        r1,          // 0x0c: L_loop: v_readlane_b32 s7, v1, 31
         0x818a_810a, // 0x14: s_sub_i32 s10, s10, 1
         0xbf07_800a, // 0x18: s_cmp_lg_u32 s10, 0
         0xbf85_fffb, // 0x1c: s_cbranch_scc1 L_loop
@@ -449,7 +430,8 @@ fn f1_non_uniform_branch_skipping_a_readlane_loop_takes_the_whole_wave_and_prior
         0x7e02_0300, // 0x00: L0: v_mov_b32 v1, v0
         0xbf87_fffe, // 0x04: s_cbranch_vccnz L0 (non-uniform!)
         0xbe8a_0384, // 0x08: s_mov_b32 s10, 4
-        r0, r1,      // 0x0c: L1: v_readlane_b32 s7, v1, 31
+        r0,
+        r1,          // 0x0c: L1: v_readlane_b32 s7, v1, 31
         0x818a_810a, // 0x14: s_sub_i32 s10, s10, 1
         0xbf07_800a, // 0x18: s_cmp_lg_u32 s10, 0
         0xbf85_fffb, // 0x1c: s_cbranch_scc1 L1
@@ -464,7 +446,8 @@ fn f1_non_uniform_branch_skipping_a_readlane_loop_takes_the_whole_wave_and_prior
     // would also desync function-wide `tb_guard` across lanes.
     let nested_non_uniform = [
         0xbe8a_0384, // 0x00: s_mov_b32 s10, 4
-        r0, r1,      // 0x04: L_outer: v_readlane_b32 s7, v1, 31
+        r0,
+        r1,          // 0x04: L_outer: v_readlane_b32 s7, v1, 31
         0x7e02_0300, // 0x0c: L_inner: v_mov_b32 v1, v0
         0xbf87_fffe, // 0x10: s_cbranch_vccnz L_inner (non-uniform inner loop!)
         0x818a_810a, // 0x14: s_sub_i32 s10, s10, 1
@@ -487,7 +470,8 @@ fn f2_control_dependence_taints_sgpr_and_scc_under_non_uniform_branch() {
         0x7d84_0080, // v_cmp_eq_u32 vcc, 0, v0
         0xbf87_0001, // s_cbranch_vccnz +1 (lane 0 keeps s10=4, others set s10=1)
         0xbe8a_0381, // s_mov_b32 s10, 1
-        r0, r1,      // L_loop: v_readlane_b32 s7, v1, 31
+        r0,
+        r1,          // L_loop: v_readlane_b32 s7, v1, 31
         0x818a_810a, // s_sub_i32 s10, s10, 1
         0xbf07_800a, // s_cmp_lg_u32 s10, 0
         0xbf85_fffb, // s_cbranch_scc1 L_loop
@@ -500,14 +484,16 @@ fn f2_control_dependence_taints_sgpr_and_scc_under_non_uniform_branch() {
 
     // F2b: Control-dependent guard over v_readlane_b32 on [32,1,1] MUST NOT use WaveReadLaneAt.
     let divergent_guard = [
-        0xbe8a_0380,             // s_mov_b32 s10, 0
-        0x7d84_009f,             // v_cmp_eq_u32 vcc, 31, v0 (lane 31 sets vcc=1)
-        0xbf87_0001,             // s_cbranch_vccnz +1 (lane 31 keeps s10=0)
-        0xbe8a_0381,             // s_mov_b32 s10, 1 (lanes 0..30 get s10=1)
-        0xbf06_800a,             // s_cmp_eq_u32 s10, 0 (lane 31 sets scc=1)
-        0xbf85_0004,             // s_cbranch_scc1 +4 (lane 31 skips overwrite+readlane!)
-        0x7e02_02ff, 0xdead0000, // v_mov_b32 v1, 0xdead0000
-        r0, r1,                  // v_readlane_b32 s7, v1, 31
+        0xbe8a_0380, // s_mov_b32 s10, 0
+        0x7d84_009f, // v_cmp_eq_u32 vcc, 31, v0 (lane 31 sets vcc=1)
+        0xbf87_0001, // s_cbranch_vccnz +1 (lane 31 keeps s10=0)
+        0xbe8a_0381, // s_mov_b32 s10, 1 (lanes 0..30 get s10=1)
+        0xbf06_800a, // s_cmp_eq_u32 s10, 0 (lane 31 sets scc=1)
+        0xbf85_0004, // s_cbranch_scc1 +4 (lane 31 skips overwrite+readlane!)
+        0x7e02_02ff,
+        0xdead0000, // v_mov_b32 v1, 0xdead0000
+        r0,
+        r1, // v_readlane_b32 s7, v1, 31
         0xbf81_0000,
     ];
     let tr = crate::hlsl::translate(&compute_shader([32, 1, 1], &divergent_guard, None))
@@ -522,7 +508,8 @@ fn f2_control_dependence_taints_sgpr_and_scc_under_non_uniform_branch() {
         0x7d84_0080, // v_cmp_eq_u32 vcc, 0, v0
         0xbf87_0001, // s_cbranch_vccnz +1
         0xbe8a_0383, // s_mov_b32 s10, 3
-        rs0, rs1,    // v_readlane_b32 s7, v1, s10
+        rs0,
+        rs1, // v_readlane_b32 s7, v1, s10
         0xbf81_0000,
     ];
     let tr = crate::hlsl::translate(&compute_shader([32, 1, 1], &divergent_sel, None))
@@ -536,11 +523,13 @@ fn f3_uniformity_tracks_sop1_rmw_scc_preserving_ops_and_smem_soffset() {
     let [r0, r1] = readlane_const(7, 1, 31);
     // F3a-1: SOP1 RMW `s_bitset0_b32 s6, 31` must keep tainted s6 tainted.
     let bitset_poc = [
-        0xd4c2_0006, 0x0002_0080, // v_cmp_eq_u32 s[6:7], 0, v0
-        0xbe86_1b9f,              // s_bitset0_b32 s6, 31
-        r0, r1,                   // L_loop: v_readlane_b32 s7, v1, 31
-        0xbf07_8006,              // s_cmp_lg_u32 s6, 0
-        0xbf85_fffc,              // s_cbranch_scc1 L_loop
+        0xd4c2_0006,
+        0x0002_0080, // v_cmp_eq_u32 s[6:7], 0, v0
+        0xbe86_1b9f, // s_bitset0_b32 s6, 31
+        r0,
+        r1,          // L_loop: v_readlane_b32 s7, v1, 31
+        0xbf07_8006, // s_cmp_lg_u32 s6, 0
+        0xbf85_fffc, // s_cbranch_scc1 L_loop
         0xbf81_0000,
     ];
     let err = crate::hlsl::translate(&compute_shader([64, 1, 1], &bitset_poc, None))
@@ -550,12 +539,14 @@ fn f3_uniformity_tracks_sop1_rmw_scc_preserving_ops_and_smem_soffset() {
 
     // F3a-2: SOP1 RMW `s_cmov_b32 s6, 0` must keep tainted s6 tainted.
     let cmov_poc = [
-        0xd4c2_0006, 0x0002_0080, // v_cmp_eq_u32 s[6:7], 0, v0
-        0xbf06_8180,              // s_cmp_eq_u32 0, 1 (uniform scc = 0)
-        0xbe86_0580,              // s_cmov_b32 s6, 0 (preserves tainted s6!)
-        r0, r1,                   // L_loop: v_readlane_b32 s7, v1, 31
-        0xbf07_8006,              // s_cmp_lg_u32 s6, 0
-        0xbf85_fffc,              // s_cbranch_scc1 L_loop
+        0xd4c2_0006,
+        0x0002_0080, // v_cmp_eq_u32 s[6:7], 0, v0
+        0xbf06_8180, // s_cmp_eq_u32 0, 1 (uniform scc = 0)
+        0xbe86_0580, // s_cmov_b32 s6, 0 (preserves tainted s6!)
+        r0,
+        r1,          // L_loop: v_readlane_b32 s7, v1, 31
+        0xbf07_8006, // s_cmp_lg_u32 s6, 0
+        0xbf85_fffc, // s_cbranch_scc1 L_loop
         0xbf81_0000,
     ];
     let err = crate::hlsl::translate(&compute_shader([64, 1, 1], &cmov_poc, None))
@@ -565,12 +556,14 @@ fn f3_uniformity_tracks_sop1_rmw_scc_preserving_ops_and_smem_soffset() {
 
     // F3b: SCC-preserving `s_mulk_i32 s10, 2` after non-uniform `s_cmp_lg_u32` must keep scc tainted.
     let mulk_poc = [
-        0xd4c2_0006, 0x0002_0080, // v_cmp_eq_u32 s[6:7], 0, v0
-        0xbe8a_0384,              // s_mov_b32 s10, 4
-        r0, r1,                   // L_loop: v_readlane_b32 s7, v1, 31
-        0xbf07_8006,              // s_cmp_lg_u32 s6, 0 (tainted scc)
-        0xb80a_0002,              // s_mulk_i32 s10, 2 (preserves scc!)
-        0xbf85_fffb,              // s_cbranch_scc1 L_loop
+        0xd4c2_0006,
+        0x0002_0080, // v_cmp_eq_u32 s[6:7], 0, v0
+        0xbe8a_0384, // s_mov_b32 s10, 4
+        r0,
+        r1,          // L_loop: v_readlane_b32 s7, v1, 31
+        0xbf07_8006, // s_cmp_lg_u32 s6, 0 (tainted scc)
+        0xb80a_0002, // s_mulk_i32 s10, 2 (preserves scc!)
+        0xbf85_fffb, // s_cbranch_scc1 L_loop
         0xbf81_0000,
     ];
     let err = crate::hlsl::translate(&compute_shader([64, 1, 1], &mulk_poc, None))
@@ -580,10 +573,12 @@ fn f3_uniformity_tracks_sop1_rmw_scc_preserving_ops_and_smem_soffset() {
 
     // F3c: SMEM with non-NULL special soffset (106 = VCC_LO) must be non-uniform.
     let smem_vcc_soffset = [
-        0xf400_0180, 0xd400_0000, // s_load_dword s6, s[0:1], vcc_lo (soffset=106)
-        r0, r1,                   // L_loop: v_readlane_b32 s7, v1, 31
-        0xbf07_8006,              // s_cmp_lg_u32 s6, 0
-        0xbf85_fffc,              // s_cbranch_scc1 L_loop
+        0xf400_0180,
+        0xd400_0000, // s_load_dword s6, s[0:1], vcc_lo (soffset=106)
+        r0,
+        r1,          // L_loop: v_readlane_b32 s7, v1, 31
+        0xbf07_8006, // s_cmp_lg_u32 s6, 0
+        0xbf85_fffc, // s_cbranch_scc1 L_loop
         0xbf81_0000,
     ];
     let err = crate::hlsl::translate(&compute_shader([64, 1, 1], &smem_vcc_soffset, None))
@@ -599,7 +594,8 @@ fn f4_detects_all_exec_width_ops_and_checks_conflicts_on_small_groups() {
     // conclusive Wave32 or Wave64 marker has ambiguous wave width and MUST be refused.
     let ambiguous_logic_exec = [
         0x877e_6a7e, // s_and_b32 exec_lo, exec_lo, vcc_lo
-        r0, r1,      // v_readlane_b32 s7, v1, 31
+        r0,
+        r1,          // v_readlane_b32 s7, v1, 31
         0x887e_c17e, // s_or_b32 exec_lo, exec_lo, -1
         0xbf81_0000,
     ];
@@ -611,26 +607,25 @@ fn f4_detects_all_exec_width_ops_and_checks_conflicts_on_small_groups() {
     // With a conclusive Wave32 marker (odd SGPR VOP3 v_cmp_lt_u32 s5), [64, 1, 1]
     // classifies as Wave32 (stride 31u, NOT 63u).
     let conclusive_wave32 = [
-        0xd4c1_0005, 0x0002_0702, // v_cmp_lt_u32 s5, v2, v3 (odd SGPR -> Wave32)
-        0x877e_057e,              // s_and_b32 exec_lo, exec_lo, s5
-        r0, r1,                   // v_readlane_b32 s7, v1, 31
-        0x887e_c17e,              // s_or_b32 exec_lo, exec_lo, -1
+        0xd4c1_0005,
+        0x0002_0702, // v_cmp_lt_u32 s5, v2, v3 (odd SGPR -> Wave32)
+        0x877e_057e, // s_and_b32 exec_lo, exec_lo, s5
+        r0,
+        r1,          // v_readlane_b32 s7, v1, 31
+        0x887e_c17e, // s_or_b32 exec_lo, exec_lo, -1
         0xbf81_0000,
     ];
     let tr = crate::hlsl::translate(&compute_shader([64, 1, 1], &conclusive_wave32, None))
         .expect("conclusive wave32 readlane");
-    assert!(
-        tr.hlsl.contains("tb_swizzle_read((tb_lane & ~31u) | (0x1fu & 31u))"),
-        "{}",
-        tr.hlsl
-    );
+    assert!(tr.hlsl.contains("tb_swizzle_read((tb_lane & ~31u) | (0x1fu & 31u))"), "{}", tr.hlsl);
     assert!(!tr.hlsl.contains("~63u"), "{}", tr.hlsl);
 
     // F4b: [32, 1, 1] with conflicting 32-bit and 64-bit EXEC saves MUST be refused.
     let conflict_small = [
         0xbe84_3c6a, // s_and_saveexec_b32 s4, vcc_lo
         0xbe86_246a, // s_and_saveexec_b64 s[6:7], vcc
-        r0, r1,
+        r0,
+        r1,
         0xbf81_0000,
     ];
     let err = crate::hlsl::translate(&compute_shader([32, 1, 1], &conflict_small, None))
@@ -641,7 +636,8 @@ fn f4_detects_all_exec_width_ops_and_checks_conflicts_on_small_groups() {
     // F4c: [32, 1, 1] with Wave64 EXEC marker stays portable (no [WaveSize(32)]).
     let wave64_small = [
         0xbefe_04c1, // s_mov_b64 exec, -1
-        r0, r1,
+        r0,
+        r1,
         0xbf81_0000,
     ];
     let tr = crate::hlsl::translate(&compute_shader([32, 1, 1], &wave64_small, None))
@@ -655,20 +651,18 @@ fn f4_detects_all_exec_width_ops_and_checks_conflicts_on_small_groups() {
 fn f5_indexed_lane_preserves_exec_ballot_for_v_mbcnt_lo() {
     let [r0, r1] = readlane_const(7, 1, 31);
     let words = [
-        0xbe84_3c6a,              // s_and_saveexec_b32 s4, vcc_lo
-        0xd765_0002, 0x0001_007e, // v_mbcnt_lo_u32_b32 v2, exec_lo, 0
-        r0, r1,                   // v_readlane_b32 s7, v1, 31
-        0xbefe_0304,              // s_mov_b32 exec_lo, s4
+        0xbe84_3c6a, // s_and_saveexec_b32 s4, vcc_lo
+        0xd765_0002,
+        0x0001_007e, // v_mbcnt_lo_u32_b32 v2, exec_lo, 0
+        r0,
+        r1,          // v_readlane_b32 s7, v1, 31
+        0xbefe_0304, // s_mov_b32 exec_lo, s4
         0xbf81_0000,
     ];
     let tr = crate::hlsl::translate(&compute_shader([32, 1, 1], &words, None))
         .expect("wave32 indexed_lane with v_mbcnt_lo(exec_lo)");
     assert_eq!(tr.required_wave_size, Some(32));
-    assert!(
-        tr.hlsl.contains("WaveActiveBallot((exec_lo & 1u) != 0u).x"),
-        "{}",
-        tr.hlsl
-    );
+    assert!(tr.hlsl.contains("WaveActiveBallot((exec_lo & 1u) != 0u).x"), "{}", tr.hlsl);
     assert!(!tr.hlsl.contains("countbits(exec_lo &"), "{}", tr.hlsl);
 }
 
@@ -682,12 +676,17 @@ fn f6_hoisted_indexed_read_guards_load_against_oob_on_partial_groups() {
         0x7d84_0080, // v_cmp_eq_u32 vcc, 0, v0
         0xbf87_0003, // s_cbranch_vccnz +3 (lane 0 skips s24=5 and readlane)
         0xbe98_0385, // s_mov_b32 s24, 5
-        rs0, rs1,    // v_readlane_b32 s7, v1, s24
+        rs0,
+        rs1, // v_readlane_b32 s7, v1, s24
         0xbf81_0000,
     ];
     let tr = crate::hlsl::translate(&compute_shader([7, 3, 1], &words, None))
         .expect("partial group guarded hoisted readlane");
-    assert!(tr.hlsl.contains("#define TB_SWIZZLE_WORDS 21u\ngroupshared uint tb_swizzle[TB_SWIZZLE_WORDS];"), "{}", tr.hlsl);
+    assert!(
+        tr.hlsl.contains("#define TB_SWIZZLE_WORDS 21u\ngroupshared uint tb_swizzle[TB_SWIZZLE_WORDS];"),
+        "{}",
+        tr.hlsl
+    );
     assert!(
         tr.hlsl.contains("((tb_skip < 5u)) ? tb_swizzle_read((tb_lane & ~31u) | (s24 & 31u)) : 0u;"),
         "{}",
@@ -699,13 +698,9 @@ fn f6_hoisted_indexed_read_guards_load_against_oob_on_partial_groups() {
 fn minor_refuses_flagged_vop3_readlane_encoding() {
     // Set CLAMP bit (bit 15) on v_readlane_b32 VOP3 word 0.
     let [r0, r1] = readlane_const(7, 1, 31);
-    let err = crate::hlsl::translate(&compute_shader(
-        [32, 1, 1],
-        &[r0 | (1 << 15), r1, 0xbf81_0000],
-        None,
-    ))
-    .err()
-    .expect("CLAMP-flagged v_readlane_b32 must be refused");
+    let err = crate::hlsl::translate(&compute_shader([32, 1, 1], &[r0 | (1 << 15), r1, 0xbf81_0000], None))
+        .err()
+        .expect("CLAMP-flagged v_readlane_b32 must be refused");
     assert!(err.contains("modifiers"), "{err}");
 }
 
@@ -717,39 +712,34 @@ fn wave64_exec_lo_b32_inspect_keeps_wave64_and_ambiguous_b32_exec_refuses() {
     let wave64_inspect_exec_lo = [
         0xbe84_037e, // s_mov_b32 s4, exec_lo
         0xbe85_037f, // s_mov_b32 s5, exec_hi
-        r31_0, r31_1,
+        r31_0,
+        r31_1,
         0xbf81_0000,
     ];
     let tr = crate::hlsl::translate(&compute_shader([64, 1, 1], &wave64_inspect_exec_lo, None))
         .expect("wave64 reading exec_lo and exec_hi via s_mov_b32 must keep wave64");
     assert_eq!(tr.required_wave_size, None);
-    assert!(
-        tr.hlsl.contains("tb_swizzle_read((tb_lane & ~63u) | (0x1fu & 63u))"),
-        "{}",
-        tr.hlsl
-    );
+    assert!(tr.hlsl.contains("tb_swizzle_read((tb_lane & ~63u) | (0x1fu & 63u))"), "{}", tr.hlsl);
     assert!(!tr.hlsl.contains("~31u"), "{}", tr.hlsl);
 
     // 2. Wave64 shader (s_mov_b64 exec, -1) inspecting exec_lo with s_and_b32 MUST keep Wave64.
     let wave64_and_exec_lo = [
         0xbefe_04c1, // s_mov_b64 exec, -1
         0x8704_057e, // s_and_b32 s4, exec_lo, s5
-        r31_0, r31_1,
+        r31_0,
+        r31_1,
         0xbf81_0000,
     ];
     let tr = crate::hlsl::translate(&compute_shader([64, 1, 1], &wave64_and_exec_lo, None))
         .expect("wave64 s_and_b32 reading exec_lo must keep wave64");
     assert_eq!(tr.required_wave_size, None);
-    assert!(
-        tr.hlsl.contains("tb_swizzle_read((tb_lane & ~63u) | (0x1fu & 63u))"),
-        "{}",
-        tr.hlsl
-    );
+    assert!(tr.hlsl.contains("tb_swizzle_read((tb_lane & ~63u) | (0x1fu & 63u))"), "{}", tr.hlsl);
 
     // 3. Ambiguous s_mov_b32 exec_lo, s0 without conclusive wave32/wave64 markers MUST refuse.
     let ambiguous_mov_exec_lo = [
         0xbefe_0300, // s_mov_b32 exec_lo, s0
-        r31_0, r31_1,
+        r31_0,
+        r31_1,
         0xbf81_0000,
     ];
     for group in [[64, 1, 1], [32, 1, 1]] {
@@ -766,38 +756,35 @@ fn unproven_swizzle_fallback_refuses_partial_groups_and_preserves_skipped_lanes(
     // 1. Partial/non-64-multiple groups with ds_swizzle_b32 + s_mov_b64 + unproven dynamic
     // v_readlane_b32 MUST refuse instead of emitting unbounded tb_swizzle[(tb_lane & ~63u) | s5].
     let swizzle_unproven = [
-        0xbefe_04c1,             // s_mov_b64 exec, -1
-        0xd8d4_041f, 0x0000_0001, // ds_swizzle_b32 v0, v1 offset:0x041f
-        dyn0, dyn1,              // v_readlane_b32 s7, v1, s5 (unproven!)
+        0xbefe_04c1, // s_mov_b64 exec, -1
+        0xd8d4_041f,
+        0x0000_0001, // ds_swizzle_b32 v0, v1 offset:0x041f
+        dyn0,
+        dyn1, // v_readlane_b32 s7, v1, s5 (unproven!)
         0xbf81_0000,
     ];
     for group in [[32, 1, 1], [7, 3, 1], [96, 1, 1]] {
         let err = crate::hlsl::translate(&compute_shader(group, &swizzle_unproven, None))
             .err()
             .expect("unproven swizzle fallback must be refused when count % 64 != 0");
-        assert!(
-            err.contains("upper-bound proof") || err.contains("multiple of 64"),
-            "{group:?}: {err}"
-        );
+        assert!(err.contains("upper-bound proof") || err.contains("multiple of 64"), "{group:?}: {err}");
     }
 
     // 2. Wave32 [64, 1, 1] shader with ds_swizzle_b32 + non-exec s_mov_b64 + unproven selector
     // falls back to Wave32-masked GROUP_READ (~31u / & 31u), NEVER hardcoded 64-lane base (~63u).
     let wave32_swizzle_unproven = [
-        0xbe84_3c6a,             // s_and_saveexec_b32 s4, vcc_lo (Wave32)
-        0xbe8a_040c,             // s_mov_b64 s[10:11], s[12:13]
-        0xd8d4_041f, 0x0000_0001, // ds_swizzle_b32 v0, v1 offset:0x041f
-        dyn0, dyn1,              // v_readlane_b32 s7, v1, s5
-        0xbefe_0304,             // s_mov_b32 exec_lo, s4
+        0xbe84_3c6a, // s_and_saveexec_b32 s4, vcc_lo (Wave32)
+        0xbe8a_040c, // s_mov_b64 s[10:11], s[12:13]
+        0xd8d4_041f,
+        0x0000_0001, // ds_swizzle_b32 v0, v1 offset:0x041f
+        dyn0,
+        dyn1,        // v_readlane_b32 s7, v1, s5
+        0xbefe_0304, // s_mov_b32 exec_lo, s4
         0xbf81_0000,
     ];
     let tr = crate::hlsl::translate(&compute_shader([64, 1, 1], &wave32_swizzle_unproven, None))
         .expect("wave32 complete-wave unproven selector falls back to 32-lane GROUP_READ");
-    assert!(
-        tr.hlsl.contains("tb_swizzle_read((tb_lane & ~31u) | (s5 & 31u))"),
-        "{}",
-        tr.hlsl
-    );
+    assert!(tr.hlsl.contains("tb_swizzle_read((tb_lane & ~31u) | (s5 & 31u))"), "{}", tr.hlsl);
     assert!(!tr.hlsl.contains("~63u"), "{}", tr.hlsl);
 
     // 2b. Standalone (no ds_swizzle_b32) unproven dynamic SGPR v_readlane_b32 on complete
@@ -812,12 +799,9 @@ fn unproven_swizzle_fallback_refuses_partial_groups_and_preserves_skipped_lanes(
         .expect("standalone [64,1,1] unproven dynamic SGPR falls back to 64-lane GROUP_READ");
     assert!(tr_w64_64.hlsl.contains("tb_swizzle_read((tb_lane & ~63u) | (s5 & 63u))"), "{}", tr_w64_64.hlsl);
 
-    let tr_w32_64 = crate::hlsl::translate(&compute_shader(
-        [64, 1, 1],
-        &[0xbe84_3c6a, dyn0, dyn1, 0xbefe_0304, 0xbf81_0000],
-        None,
-    ))
-    .expect("standalone wave32 [64,1,1] unproven dynamic SGPR falls back to 32-lane GROUP_READ");
+    let tr_w32_64 =
+        crate::hlsl::translate(&compute_shader([64, 1, 1], &[0xbe84_3c6a, dyn0, dyn1, 0xbefe_0304, 0xbf81_0000], None))
+            .expect("standalone wave32 [64,1,1] unproven dynamic SGPR falls back to 32-lane GROUP_READ");
     assert!(tr_w32_64.hlsl.contains("tb_swizzle_read((tb_lane & ~31u) | (s5 & 31u))"), "{}", tr_w32_64.hlsl);
     assert!(!tr_w32_64.hlsl.contains("~63u"), "{}", tr_w32_64.hlsl);
 
@@ -825,25 +809,27 @@ fn unproven_swizzle_fallback_refuses_partial_groups_and_preserves_skipped_lanes(
     // MUST publish each lane's actual VGPR unconditionally (preserving skipped lanes' values),
     // guard ONLY the load on the skip flag, and mask the selector with `& 63u`.
     let swizzle_branch_read = [
-        0x7e02_0300,             // v_mov_b32 v1, v0
-        0x7e04_02bf,             // v_mov_b32 v2, 63
-        0x7d82_0500,             // v_cmp_lt_u32 vcc, v0, v2
-        0xbe84_246a,             // s_and_saveexec_b64 s[4:5], vcc (lane 63 EXEC = 0)
-        0xd8d4_041f, 0x0000_0001, // ds_swizzle_b32 v0, v1 offset:0x041f
-        0xbf88_0002,             // s_cbranch_execz +2 (lane 63 skips readlane)
-        dyn0, dyn1,              // v_readlane_b32 s7, v1, s5 (lowered via GROUP_READ)
-        0xbefe_0404,             // s_mov_b64 exec, s[4:5]
+        0x7e02_0300, // v_mov_b32 v1, v0
+        0x7e04_02bf, // v_mov_b32 v2, 63
+        0x7d82_0500, // v_cmp_lt_u32 vcc, v0, v2
+        0xbe84_246a, // s_and_saveexec_b64 s[4:5], vcc (lane 63 EXEC = 0)
+        0xd8d4_041f,
+        0x0000_0001, // ds_swizzle_b32 v0, v1 offset:0x041f
+        0xbf88_0002, // s_cbranch_execz +2 (lane 63 skips readlane)
+        dyn0,
+        dyn1,        // v_readlane_b32 s7, v1, s5 (lowered via GROUP_READ)
+        0xbefe_0404, // s_mov_b64 exec, s[4:5]
         0xbf81_0000,
     ];
     let tr = crate::hlsl::translate(&compute_shader([64, 1, 1], &swizzle_branch_read, None))
         .expect("wave64 64-lane swizzle GROUP_READ inside forward branch");
-    assert!(tr.hlsl.contains("#define TB_SWIZZLE_WORDS 64u\ngroupshared uint tb_swizzle[TB_SWIZZLE_WORDS];"), "{}", tr.hlsl);
-    assert!(tr.hlsl.contains("tb_swizzle[tb_lane] = v1;"), "{}", tr.hlsl);
     assert!(
-        tr.hlsl.contains("tb_swizzle_read((tb_lane & ~63u) | (s5 & 63u)) : 0u;"),
+        tr.hlsl.contains("#define TB_SWIZZLE_WORDS 64u\ngroupshared uint tb_swizzle[TB_SWIZZLE_WORDS];"),
         "{}",
         tr.hlsl
     );
+    assert!(tr.hlsl.contains("tb_swizzle[tb_lane] = v1;"), "{}", tr.hlsl);
+    assert!(tr.hlsl.contains("tb_swizzle_read((tb_lane & ~63u) | (s5 & 63u)) : 0u;"), "{}", tr.hlsl);
     assert!(
         !tr.hlsl.contains("tb_swizzle[tb_lane] = (tb_skip"),
         "GROUP_READ must not zero branch-skipped lanes:\n{}",
@@ -857,13 +843,12 @@ fn refused_readlane_is_not_swallowed_by_lone_lane_retry() {
     // (rewriting `v_readlane_b32` to `v_readfirstlane_b32`), while on the primary path it
     // reaches `lower_constant_reads` so every cross-lane refusal must propagate as `Err`.
     const ELECT_ATOMIC: [u32; 4] = [
-        0xbe88_137e,             // s_ff1_i32_b32 s8, exec_lo
-        0x7da4_0008,             // v_cmpx_eq_u32 exec, s8, v0
-        0xd800_0000, 0x0000_0403, // ds_add_u32 v3, v4
+        0xbe88_137e, // s_ff1_i32_b32 s8, exec_lo
+        0x7da4_0008, // v_cmpx_eq_u32 exec, s8, v0
+        0xd800_0000,
+        0x0000_0403, // ds_add_u32 v3, v4
     ];
-    let prefix_ops = crate::rdna2::disassemble(
-        &ELECT_ATOMIC.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>(),
-    );
+    let prefix_ops = crate::rdna2::disassemble(&ELECT_ATOMIC.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
     assert_eq!(prefix_ops[0].mnemonic, "s_ff1_i32_b32");
     assert_eq!(prefix_ops[1].mnemonic, "v_cmpx_eq_u32");
     assert_eq!(prefix_ops[2].mnemonic, "ds_add_u32");
@@ -871,14 +856,9 @@ fn refused_readlane_is_not_swallowed_by_lone_lane_retry() {
     let assert_refused_despite_lone_lane = |group: [u32; 3], words: &[u32], expected: &str| {
         let ex = compute_shader(group, words, None);
         // Prove the shader really would have been swallowed by `lone_lane::retry`.
-        let retry_ok = crate::hlsl::lone_lane::retry(|| {
-            crate::hlsl::translate_outputs_once(&ex, None, &[], None)
-        })
-        .and_then(|t| crate::hlsl::lone_lane::check(&t.hlsl));
-        assert!(
-            retry_ok.is_ok(),
-            "test fixture must be accepted by lone_lane::retry (got {retry_ok:?})"
-        );
+        let retry_ok = crate::hlsl::lone_lane::retry(|| crate::hlsl::translate_outputs_once(&ex, None, &[], None))
+            .and_then(|t| crate::hlsl::lone_lane::check(&t.hlsl));
+        assert!(retry_ok.is_ok(), "test fixture must be accepted by lone_lane::retry (got {retry_ok:?})");
         let err = crate::hlsl::translate(&ex)
             .err()
             .unwrap_or_else(|| panic!("expected refusal containing {expected:?}, got Ok"));
@@ -890,9 +870,13 @@ fn refused_readlane_is_not_swallowed_by_lone_lane_retry() {
     assert_refused_despite_lone_lane(
         [32, 1, 1],
         &[
-            ELECT_ATOMIC[0], ELECT_ATOMIC[1], ELECT_ATOMIC[2], ELECT_ATOMIC[3],
+            ELECT_ATOMIC[0],
+            ELECT_ATOMIC[1],
+            ELECT_ATOMIC[2],
+            ELECT_ATOMIC[3],
             0xbefe_04c1, // s_mov_b64 exec, -1
-            o63_0, o63_1,
+            o63_0,
+            o63_1,
             0xbf81_0000,
         ],
         "out of range",
@@ -904,9 +888,13 @@ fn refused_readlane_is_not_swallowed_by_lone_lane_retry() {
     assert_refused_despite_lone_lane(
         [32, 1, 1],
         &[
-            ELECT_ATOMIC[0], ELECT_ATOMIC[1], ELECT_ATOMIC[2], ELECT_ATOMIC[3],
+            ELECT_ATOMIC[0],
+            ELECT_ATOMIC[1],
+            ELECT_ATOMIC[2],
+            ELECT_ATOMIC[3],
             0xbefe_04c1, // s_mov_b64 exec, -1
-            dyn0, dyn1,
+            dyn0,
+            dyn1,
             0xbf81_0000,
         ],
         "upper-bound proof",
@@ -917,10 +905,14 @@ fn refused_readlane_is_not_swallowed_by_lone_lane_retry() {
     assert_refused_despite_lone_lane(
         [64, 1, 1],
         &[
-            ELECT_ATOMIC[0], ELECT_ATOMIC[1], ELECT_ATOMIC[2], ELECT_ATOMIC[3],
+            ELECT_ATOMIC[0],
+            ELECT_ATOMIC[1],
+            ELECT_ATOMIC[2],
+            ELECT_ATOMIC[3],
             0xbefe_04c1, // s_mov_b64 exec, -1
             0x7e02_0300, // L_loop: v_mov_b32 v1, v0
-            r31_0, r31_1,
+            r31_0,
+            r31_1,
             0xbf87_fffc, // s_cbranch_vccnz L_loop
             0xbf81_0000,
         ],
@@ -931,9 +923,13 @@ fn refused_readlane_is_not_swallowed_by_lone_lane_retry() {
     assert_refused_despite_lone_lane(
         [64, 1, 1],
         &[
-            ELECT_ATOMIC[0], ELECT_ATOMIC[1], ELECT_ATOMIC[2], ELECT_ATOMIC[3],
+            ELECT_ATOMIC[0],
+            ELECT_ATOMIC[1],
+            ELECT_ATOMIC[2],
+            ELECT_ATOMIC[3],
             0xbefe_0300, // s_mov_b32 exec_lo, s0
-            r31_0, r31_1,
+            r31_0,
+            r31_1,
             0xbf81_0000,
         ],
         "ambiguous wave width",
@@ -952,10 +948,12 @@ fn smem_loads_are_not_treated_as_workgroup_uniform_for_readlane_loops() {
         assert_eq!(ops[0].mnemonic, expected_mnemonic, "{label}");
 
         let program = [
-            load_words[0], load_words[1], // s_[buffer_]load_dword s6, s[0:1/3], 0 (NULL soffset)
-            r0, r1,                       // L_loop: v_readlane_b32 s7, v1, 31
-            0xbf07_8006,                  // s_cmp_lg_u32 s6, 0
-            0xbf85_fffc,                  // s_cbranch_scc1 L_loop
+            load_words[0],
+            load_words[1], // s_[buffer_]load_dword s6, s[0:1/3], 0 (NULL soffset)
+            r0,
+            r1,          // L_loop: v_readlane_b32 s7, v1, 31
+            0xbf07_8006, // s_cmp_lg_u32 s6, 0
+            0xbf85_fffc, // s_cbranch_scc1 L_loop
             0xbf81_0000,
         ];
         let err = crate::hlsl::translate(&compute_shader([64, 1, 1], &program, None))
@@ -973,20 +971,19 @@ fn non_readlane_failure_still_allows_lone_lane_retry_when_readlane_present() {
     // early return lets `lone_lane::retry` rescue this shader just like on `main`.
     let [r0, r1] = readlane_const(7, 1, 0);
     let words = [
-        0xbe88_147e,              // s_ff1_i32_b64 s8, exec_lo (fails verify_lane_election on primary)
-        0x7da4_0008,              // v_cmpx_eq_u32 exec, s8, v0
-        0xd800_0000, 0x0000_0403, // ds_add_u32 v3, v4
-        0xbefe_04c1,              // s_mov_b64 exec, -1
-        r0, r1,                   // v_readlane_b32 s7, v1, 0
+        0xbe88_147e, // s_ff1_i32_b64 s8, exec_lo (fails verify_lane_election on primary)
+        0x7da4_0008, // v_cmpx_eq_u32 exec, s8, v0
+        0xd800_0000,
+        0x0000_0403, // ds_add_u32 v3, v4
+        0xbefe_04c1, // s_mov_b64 exec, -1
+        r0,
+        r1, // v_readlane_b32 s7, v1, 0
         0xbf81_0000,
     ];
     let ex = compute_shader([64, 1, 1], &words, None);
     let primary = crate::hlsl::translate_outputs_once(&ex, None, &[], None);
-    assert!(
-        primary.is_err(),
-        "primary path must fail on unverified election before lower_constant_reads"
-    );
-    let tr = crate::hlsl::translate(&ex)
-        .expect("non-readlane primary failure must still fall back to lone_lane::retry");
+    assert!(primary.is_err(), "primary path must fail on unverified election before lower_constant_reads");
+    let tr =
+        crate::hlsl::translate(&ex).expect("non-readlane primary failure must still fall back to lone_lane::retry");
     assert!(!tr.hlsl.contains("Wave"), "{}", tr.hlsl);
 }

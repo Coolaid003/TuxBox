@@ -21,26 +21,17 @@ fn zlib_continuation_cache_handles_multislice_and_purge() {
     let base_offset = 0x2000;
 
     let mut read_at = |_off: u64, _buf: &mut [u8]| -> Option<usize> { None };
-    let slice0 = run(
-        &compressed,
-        ZLIB,
-        4096,
-        0,
-        Some(FileSource {
-            file_id,
-            offset: base_offset,
-            read_at: &mut read_at,
-        }),
-    )
-    .expect("slice 0 should inflate and cache");
+    let slice0 =
+        run(&compressed, ZLIB, 4096, 0, Some(FileSource { file_id, offset: base_offset, read_at: &mut read_at }))
+            .expect("slice 0 should inflate and cache");
     assert_eq!(slice0.as_ref(), &payload[0..4096]);
 
-    let slice1 = zlib_continuation(file_id, base_offset + 4096, compressed.len(), 4096)
-        .expect("slice 1 continuation hit");
+    let slice1 =
+        zlib_continuation(file_id, base_offset + 4096, compressed.len(), 4096).expect("slice 1 continuation hit");
     assert_eq!(slice1.as_slice(), &payload[4096..8192]);
 
-    let slice2 = zlib_continuation(file_id, base_offset + 8192, compressed.len(), 4096)
-        .expect("slice 2 continuation hit");
+    let slice2 =
+        zlib_continuation(file_id, base_offset + 8192, compressed.len(), 4096).expect("slice 2 continuation hit");
     assert_eq!(slice2.as_slice(), &payload[8192..12288]);
 
     assert!(zlib_continuation(file_id, base_offset + 12288, compressed.len(), 4096).is_none());
@@ -87,18 +78,8 @@ fn partial_file_chunk_scans_backward_and_uses_covering_cache() {
     let skip1 = 1024usize;
     let offset1 = (chunk_start + skip1) as u64;
     let truncated_input = &image[chunk_start + skip1..chunk_start + skip1 + 32];
-    let out1 = run(
-        truncated_input,
-        ZLIB,
-        512,
-        0,
-        Some(FileSource {
-            file_id,
-            offset: offset1,
-            read_at: &mut read_at,
-        }),
-    )
-    .expect("backward scan recovers partial mip read");
+    let out1 = run(truncated_input, ZLIB, 512, 0, Some(FileSource { file_id, offset: offset1, read_at: &mut read_at }))
+        .expect("backward scan recovers partial mip read");
     assert_eq!(out1.as_ref(), &chunk[skip1..skip1 + 512]);
 
     // Non-uniform skip inside the same cached chunk hits zlib_cache_covering even
@@ -110,11 +91,7 @@ fn partial_file_chunk_scans_backward_and_uses_covering_cache() {
         ZLIB,
         256,
         0,
-        Some(FileSource {
-            file_id,
-            offset: (chunk_start + skip2) as u64,
-            read_at: &mut empty_read,
-        }),
+        Some(FileSource { file_id, offset: (chunk_start + skip2) as u64, read_at: &mut empty_read }),
     )
     .expect("covering cache satisfies non-uniform skip");
     assert_eq!(out2.as_ref(), &chunk[skip2..skip2 + 256]);
@@ -126,11 +103,7 @@ fn partial_file_chunk_scans_backward_and_uses_covering_cache() {
         ZLIB,
         512,
         0,
-        Some(FileSource {
-            file_id,
-            offset: (chunk_start + skip3) as u64,
-            read_at: &mut empty_read,
-        }),
+        Some(FileSource { file_id, offset: (chunk_start + skip3) as u64, read_at: &mut empty_read }),
     )
     .expect("tail slice zero-pads past stream end");
     assert_eq!(&out3[..196], &chunk[3900..4096]);

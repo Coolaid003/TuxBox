@@ -11,10 +11,7 @@ fn launch_requires_the_packed_group_and_wave64_lane_definitions() {
         0xd7460001, 0x04010c01, // v1 = (s1 << 6) + v0
     ];
     let check = |words: &[u32]| {
-        let bytes = words
-            .iter()
-            .flat_map(|w| w.to_le_bytes())
-            .collect::<Vec<_>>();
+        let bytes = words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
         validate_launch(&disassemble(&bytes), 8, Opnd::Vgpr(1))
     };
     assert!(check(&words).is_ok());
@@ -35,19 +32,26 @@ fn launch_requires_the_packed_group_and_wave64_lane_definitions() {
 /// identifier from a field extract that skips its low bits instead of a shift.
 const EQUIVALENT_LAUNCH: [u32; 10] = [
     0x9001_9803, // s_lshr_b32 s1, s3, 24
-    0xd765_0000, 0x0001_00c1, // v0 = mbcnt_lo(-1, 0)
-    0xd766_0000, 0x0002_00c1, // v0 = mbcnt_hi(-1, v0)
-    0xd746_0001, 0x0401_0c01, // v1 = (s1 << 6) + v0
+    0xd765_0000,
+    0x0001_00c1, // v0 = mbcnt_lo(-1, 0)
+    0xd766_0000,
+    0x0002_00c1, // v0 = mbcnt_hi(-1, v0)
+    0xd746_0001,
+    0x0401_0c01, // v1 = (s1 << 6) + v0
     0x7e00_0505, // s0 = readfirstlane(v5)
-    0x938a_ff00, 0x0010_0007, // s10 = s_bfe_u32(s0, offset 7, width 16)
+    0x938a_ff00,
+    0x0010_0007, // s10 = s_bfe_u32(s0, offset 7, width 16)
 ];
 
 /// The same indices again, with the group shift taken before the broadcast and
 /// the wave number built by a vector field extract, a shift and an add.
 const OTHER_LAUNCH: [u32; 10] = [
-    0xd765_0000, 0x0001_00c1, // v0 = mbcnt_lo(-1, 0)
-    0xd766_0000, 0x0002_00c1, // v0 = mbcnt_hi(-1, v0)
-    0xd548_0002, 0x0211_3003, // v2 = v_bfe_u32(s3, 24, 4)
+    0xd765_0000,
+    0x0001_00c1, // v0 = mbcnt_lo(-1, 0)
+    0xd766_0000,
+    0x0002_00c1, // v0 = mbcnt_hi(-1, v0)
+    0xd548_0002,
+    0x0211_3003, // v2 = v_bfe_u32(s3, 24, 4)
     0x3406_0486, // v3 = v2 << 6
     0x4a02_0103, // v1 = v3 + v0
     0x2c08_0a87, // v4 = v5 >> 7
@@ -65,7 +69,14 @@ fn the_equivalent_launch_words_decode_as_named() {
     let names: Vec<_> = disassemble(&bytes).into_iter().map(|op| op.mnemonic).collect();
     assert_eq!(
         names,
-        ["s_lshr_b32", "v_mbcnt_lo_u32_b32", "v_mbcnt_hi_u32_b32", "v_lshl_add_u32", "v_readfirstlane_b32", "s_bfe_u32"]
+        [
+            "s_lshr_b32",
+            "v_mbcnt_lo_u32_b32",
+            "v_mbcnt_hi_u32_b32",
+            "v_lshl_add_u32",
+            "v_readfirstlane_b32",
+            "s_bfe_u32"
+        ]
     );
     let bytes = OTHER_LAUNCH.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
     let names: Vec<_> = disassemble(&bytes).into_iter().map(|op| op.mnemonic).collect();
@@ -127,10 +138,13 @@ fn launch_refuses_a_lane_broadcast_of_a_lane_dependent_number() {
     // count, not its own, so the sum is the start of the lane's wave, not the
     // logical lane index.
     let words = [
-        0xd765_0000u32, 0x0001_00c1, // v0 = mbcnt_lo(-1, 0)
+        0xd765_0000u32,
+        0x0001_00c1, // v0 = mbcnt_lo(-1, 0)
         0x7e04_0500, // s2 = readfirstlane(v0)
-        0x9381_ff03, 0x0004_0018, // s1 = s3[27:24]
-        0xd746_0001, 0x0009_0c01, // v1 = (s1 << 6) + s2
+        0x9381_ff03,
+        0x0004_0018, // s1 = s3[27:24]
+        0xd746_0001,
+        0x0009_0c01, // v1 = (s1 << 6) + s2
         0x7e00_0505, // s0 = readfirstlane(v5)
         0x900a_8700, // s10 = s0 >> 7
     ];
@@ -156,7 +170,7 @@ fn launch_refuses_a_lane_index_rewritten_after_the_prologue() {
 #[test]
 fn a_mesh_program_with_an_equivalent_launch_calculation_translates() {
     use crate::hlsl::{
-        group_loops::tests::{mesh, LOOP_67},
+        group_loops::tests::{LOOP_67, mesh},
         translate,
     };
 
@@ -171,11 +185,11 @@ fn a_mesh_program_with_an_equivalent_launch_calculation_translates() {
 #[test]
 fn only_uniform_values_can_bypass_a_wave_broadcast() {
     let validate = |words: &[u32]| {
-        let bytes = words
-            .iter()
-            .flat_map(|w| w.to_le_bytes())
-            .collect::<Vec<_>>();
-        { let body = disassemble(&bytes); validate_lane_ops(&body, &waterfall_reads(&body), false, false, false) }
+        let bytes = words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
+        {
+            let body = disassemble(&bytes);
+            validate_lane_ops(&body, &waterfall_reads(&body), false, false, false)
+        }
     };
     // Entry v5 holds the same packed group identifier in every lane.
     assert!(validate(&[0x7e000505]).is_ok());
@@ -260,18 +274,14 @@ fn class5_descriptor_load_uses_the_guest_heap_index() {
 /// One register holds both output counts, so the compiler checks it once and
 /// combines each mask with itself. Assembled with llvm-mc for wave64.
 const ONE_COUNT: [u32; 70] = [
-    0x7e3c0280, 0xbf068014, 0x8580807e, 0xb5940080, 0x8582807e, 0x88800000,
-    0x88820202, 0x88800002, 0xd5010001, 0x00010280, 0x7e000501, 0x87000081,
-    0xbf068100, 0xbe80047e, 0x8582807e, 0xd5010001, 0x00090214, 0x8984c102,
-    0x7e0c0501, 0x7da40080, 0xbf88000d, 0x8f078c06, 0x8aea027e, 0x88060607,
-    0xbefc0306, 0xbf900009, 0xbf8c0000, 0xbf870006, 0xbf8a0000, 0x7e027081,
-    0xf80008c0, 0x00000000, 0xf8000941, 0x00000001, 0xbf8cff0f, 0xbefe0400,
-    0xbf8a0000, 0x7d880014, 0x8780046a, 0xbe862400, 0xbf880012, 0xd5480001,
-    0x02291513, 0xd5480002, 0x02292913, 0x363026ff, 0x000003ff, 0x7d860214,
-    0xd4c30002, 0x00020414, 0xd4c30000, 0x00023014, 0x8882026a, 0x88800200,
-    0xd5010001, 0x0001ff13, 0x80000000, 0xf8000941, 0x00000001, 0xbf8cff0f,
-    0xbefe0406, 0x7d880014, 0x8780046a, 0xbe802400, 0xbf880004, 0xf80008cf,
-    0x33323130, 0xf800020f, 0x1211100f, 0xbf810000,
+    0x7e3c0280, 0xbf068014, 0x8580807e, 0xb5940080, 0x8582807e, 0x88800000, 0x88820202, 0x88800002, 0xd5010001,
+    0x00010280, 0x7e000501, 0x87000081, 0xbf068100, 0xbe80047e, 0x8582807e, 0xd5010001, 0x00090214, 0x8984c102,
+    0x7e0c0501, 0x7da40080, 0xbf88000d, 0x8f078c06, 0x8aea027e, 0x88060607, 0xbefc0306, 0xbf900009, 0xbf8c0000,
+    0xbf870006, 0xbf8a0000, 0x7e027081, 0xf80008c0, 0x00000000, 0xf8000941, 0x00000001, 0xbf8cff0f, 0xbefe0400,
+    0xbf8a0000, 0x7d880014, 0x8780046a, 0xbe862400, 0xbf880012, 0xd5480001, 0x02291513, 0xd5480002, 0x02292913,
+    0x363026ff, 0x000003ff, 0x7d860214, 0xd4c30002, 0x00020414, 0xd4c30000, 0x00023014, 0x8882026a, 0x88800200,
+    0xd5010001, 0x0001ff13, 0x80000000, 0xf8000941, 0x00000001, 0xbf8cff0f, 0xbefe0406, 0x7d880014, 0x8780046a,
+    0xbe802400, 0xbf880004, 0xf80008cf, 0x33323130, 0xf800020f, 0x1211100f, 0xbf810000,
 ];
 
 #[test]
@@ -376,8 +386,14 @@ fn a_half_result_is_kept_only_behind_the_vertex_count_guard() {
     // Without the guard, or with one that tests another count or lane, lanes past
     // the vertex count never execute the 16-bit write.
     assert!(!kept(&[HALF, LOW, END]));
-    assert!(!kept(&guarded(&[HALF, LOW], &[]).iter().map(|&w| if w == GUARD { 0x7da80030 } else { w }).collect::<Vec<_>>()), "s48 counts primitives");
-    assert!(!kept(&guarded(&[HALF, LOW], &[]).iter().map(|&w| if w == GUARD { 0x7da8022e } else { w }).collect::<Vec<_>>()), "v1 is not the lane");
+    assert!(
+        !kept(&guarded(&[HALF, LOW], &[]).iter().map(|&w| if w == GUARD { 0x7da80030 } else { w }).collect::<Vec<_>>()),
+        "s48 counts primitives"
+    );
+    assert!(
+        !kept(&guarded(&[HALF, LOW], &[]).iter().map(|&w| if w == GUARD { 0x7da8022e } else { w }).collect::<Vec<_>>()),
+        "v1 is not the lane"
+    );
     assert!(!kept(&guarded(&[0x812e812e, HALF, LOW], &[])), "s_add_i32 s46, s46, 1 after the guard");
     assert!(!kept(&guarded(&[HALF, LOW], &[0x7e000301])), "v_mov_b32 v0, v1 after the guard");
     // (A) A branch from before the 16-bit write to after the full write.
@@ -443,7 +459,10 @@ fn a_guarded_half_result_ahead_of_one_shared_count() {
         words.extend(exports);
         let insns = disassemble(&bytes(&words));
         let found = super::mesh_exports::recognize(&insns, 128, None).unwrap_or_else(|reason| panic!("{reason}"));
-        assert_eq!((found.vertices, found.primitives, found.lane_index), (Opnd::Sgpr(20), Opnd::Sgpr(20), Opnd::Vgpr(0)));
+        assert_eq!(
+            (found.vertices, found.primitives, found.lane_index),
+            (Opnd::Sgpr(20), Opnd::Sgpr(20), Opnd::Vgpr(0))
+        );
         (insns, found)
     };
     let kept = |(insns, found): (Vec<Insn>, super::mesh_exports::MeshExports)| kept_half_unread(&insns, 7, &found);
@@ -471,7 +490,10 @@ fn a_guarded_half_result_ahead_of_one_shared_count() {
     // The primitive part reads v7 as the packed triangle. With one count its lanes
     // are those of the guard, but the proof stops at the vertex exports.
     let mut triangle = position;
-    assert_eq!((triangle[42], triangle[44], triangle[45], triangle[55]), (0x02291513, 0x02292913, 0x363026ff, 0x0001ff13));
+    assert_eq!(
+        (triangle[42], triangle[44], triangle[45], triangle[55]),
+        (0x02291513, 0x02292913, 0x363026ff, 0x0001ff13)
+    );
     (triangle[42], triangle[44], triangle[45], triangle[55]) = (0x02291507, 0x02292907, 0x36300eff, 0x0001ff07);
     assert!(!kept(program(&[HALF, WIDEN], &[], &triangle)));
 }
@@ -574,11 +596,14 @@ fn sampler_heap_binding_uses_the_reaching_pointer() {
 
     let words = [
         0xbe99_0380u32, // s_mov_b32 s25, 0
-        0xbf82_0001, // s_branch past the write to s24
-        0xbe98_0380, // s_mov_b32 s24, 0
-        0xf408_050c, 0xfa00_0410, // s_load_dwordx4 s[20:23], s[24:25], 0x410
-        0xf40c_0808, 0xfa00_0000, // s_load_dwordx8 s[32:39], s[16:17], 0
-        0xf09c_0108, 0x00a8_0401, // image_sample_lz v4, v[1:2], s[32:39], s[20:23]
+        0xbf82_0001,    // s_branch past the write to s24
+        0xbe98_0380,    // s_mov_b32 s24, 0
+        0xf408_050c,
+        0xfa00_0410, // s_load_dwordx4 s[20:23], s[24:25], 0x410
+        0xf40c_0808,
+        0xfa00_0000, // s_load_dwordx8 s[32:39], s[16:17], 0
+        0xf09c_0108,
+        0x00a8_0401, // image_sample_lz v4, v[1:2], s[32:39], s[20:23]
         0xbf81_0000,
     ];
     let emit = |words: [u32; 10]| -> Result<String, String> {
@@ -587,9 +612,8 @@ fn sampler_heap_binding_uses_the_reaching_pointer() {
         let insns = disassemble(&isa);
         let mut em = Emitter::new(&ex, insns.clone());
         em.mesh_bindings = Some(super::mesh_bindings::MeshBindings {
-            tables: [((16, 0), MeshTableBinding {
-                parameter: 0, kind: 0, register: 1, space: 0, stride_words: None,
-            })].into(),
+            tables: [((16, 0), MeshTableBinding { parameter: 0, kind: 0, register: 1, space: 0, stride_words: None })]
+                .into(),
             raw: Default::default(),
             constants: Default::default(),
             replacements: Default::default(),
@@ -614,13 +638,18 @@ fn sampler_heap_binding_uses_the_reaching_pointer() {
 #[test]
 fn validate_launch_ignores_readlane_sgpr_destination_matching_lane_vgpr() {
     let words = [
-        0xd765_0002u32, 0x0001_00c1, // v_mbcnt_lo_u32_b32 v2, -1, 0
-        0x7e00_0505,                 // v_readfirstlane_b32 s0, v5
-        0x9381_ff03, 0x0004_0018,    // s_bfe_u32 s1, s3, 0x00040018
-        0xd766_0002, 0x0002_04c1,    // v_mbcnt_hi_u32_b32 v2, -1, v2
-        0x9016_8700,                 // s_lshr_b32 s22, s0, 7
-        0xd746_0002, 0x0409_0c01,    // v_lshl_add_u32 v2, s1, 6, v2
-        0xd760_0002, 0x0001_0100,    // v_readlane_b32 s2, v0, 0 (writes s2, not v2)
+        0xd765_0002u32,
+        0x0001_00c1, // v_mbcnt_lo_u32_b32 v2, -1, 0
+        0x7e00_0505, // v_readfirstlane_b32 s0, v5
+        0x9381_ff03,
+        0x0004_0018, // s_bfe_u32 s1, s3, 0x00040018
+        0xd766_0002,
+        0x0002_04c1, // v_mbcnt_hi_u32_b32 v2, -1, v2
+        0x9016_8700, // s_lshr_b32 s22, s0, 7
+        0xd746_0002,
+        0x0409_0c01, // v_lshl_add_u32 v2, s1, 6, v2
+        0xd760_0002,
+        0x0001_0100, // v_readlane_b32 s2, v0, 0 (writes s2, not v2)
     ];
     let isa: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
     let body = disassemble(&isa);
@@ -662,8 +691,9 @@ fn a_spare_third_operand_never_reads_the_mesh_raw_address() {
     // v_fmac_f32 carries a spare SRC2 field that decodes as s0; the unused
     // spare is never a shader-data use of the raw address either.
     let words = [
-        0xd52b0017u32, 0x20022b16, // v23 = v22 * v21 (spare s0)
-        0xbf810000,                 // s_endpgm
+        0xd52b0017u32,
+        0x20022b16, // v23 = v22 * v21 (spare s0)
+        0xbf810000, // s_endpgm
     ];
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     let ex = heap_extract(&[], 0x800, &isa);

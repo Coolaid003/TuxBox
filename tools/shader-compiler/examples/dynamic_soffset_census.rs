@@ -28,10 +28,7 @@ fn main() {
         let soffset = insn.raw.get(1).map_or(0, |word| word >> 25);
         let mut definition = String::from("none-found");
         for earlier in insns[..load].iter().rev().take(80) {
-            let writes = earlier
-                .dst
-                .iter()
-                .any(|dst| format!("{dst:?}") == format!("Sgpr({soffset})"));
+            let writes = earlier.dst.iter().any(|dst| format!("{dst:?}") == format!("Sgpr({soffset})"));
             if writes {
                 let mut sources = String::new();
                 for source in &earlier.src {

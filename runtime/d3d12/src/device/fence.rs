@@ -27,10 +27,7 @@ struct Monitor {
     running: bool,
 }
 
-static MONITOR: Mutex<Monitor> = Mutex::new(Monitor {
-    watches: Vec::new(),
-    running: false,
-});
+static MONITOR: Mutex<Monitor> = Mutex::new(Monitor { watches: Vec::new(), running: false });
 // D3D12 can retain registrations past the release of a guest proxy. Keep the
 // one shared notification handle valid for the lifetime of this provider.
 static EVENT: LazyLock<Result<OwnedHandle>> = LazyLock::new(|| {
@@ -41,10 +38,7 @@ static EVENT: LazyLock<Result<OwnedHandle>> = LazyLock::new(|| {
 });
 
 fn event() -> Result<HANDLE> {
-    EVENT
-        .as_ref()
-        .map(|e| HANDLE(e.as_raw_handle()))
-        .map_err(Clone::clone)
+    EVENT.as_ref().map(|e| HANDLE(e.as_raw_handle())).map_err(Clone::clone)
 }
 
 fn refresh(word: &Word) -> (u64, bool) {
@@ -75,9 +69,7 @@ fn monitor() {
                 {
                     // Normal queue progress wakes this thread immediately.
                     // SAFETY: the word's fence is live, and `event` is the provider's process-lifetime event.
-                    watch.target = unsafe { word.native.SetEventOnCompletion(next, event) }
-                        .ok()
-                        .map(|()| next);
+                    watch.target = unsafe { word.native.SetEventOnCompletion(next, event) }.ok().map(|()| next);
                 }
                 true
             });
@@ -115,16 +107,10 @@ fn address(this: &Fence) -> Result<*const u64> {
         value: AtomicU64::new(unsafe { this.native.GetCompletedValue() }),
     });
     if !state.running {
-        std::thread::Builder::new()
-            .name("TuxBox fence completion".into())
-            .spawn(monitor)
-            .map_err(|_| E_OUTOFMEMORY)?;
+        std::thread::Builder::new().name("TuxBox fence completion".into()).spawn(monitor).map_err(|_| E_OUTOFMEMORY)?;
         state.running = true;
     }
-    state.watches.push(Watch {
-        word: Arc::downgrade(&word),
-        target: None,
-    });
+    state.watches.push(Watch { word: Arc::downgrade(&word), target: None });
     let result = word.value.as_ptr();
     this.state.set(word).map_err(|_| E_FAIL)?;
     // SAFETY: `event` is the provider's process-lifetime event.
@@ -136,9 +122,7 @@ fn address(this: &Fence) -> Result<*const u64> {
 ///
 /// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn cpu_address(this: &Fence) -> *const u64 {
-    address(this).unwrap_or_else(|e| {
-        crate::proxy::fail_call(format_args!("fence completion address: {:?}", e.code()))
-    })
+    address(this).unwrap_or_else(|e| crate::proxy::fail_call(format_args!("fence completion address: {:?}", e.code())))
 }
 
 /// # Safety
@@ -168,13 +152,23 @@ mod stalls {
     use windows::Win32::Graphics::Direct3D12::ID3D12Fence;
     use windows::core::Interface;
 
-    struct Pending { fence: ID3D12Fence, value: u64, since: Instant, rva: usize, reported: bool }
+    struct Pending {
+        fence: ID3D12Fence,
+        value: u64,
+        since: Instant,
+        rva: usize,
+        reported: bool,
+    }
     static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
 
     pub(super) fn register(fence: &ID3D12Fence, value: u64) {
-        if !crate::survey::enabled() { return; }
+        if !crate::survey::enabled() {
+            return;
+        }
         static START: std::sync::Once = std::sync::Once::new();
-        START.call_once(|| { let _ = std::thread::Builder::new().name("TuxBox fence stalls".into()).spawn(scan); });
+        START.call_once(|| {
+            let _ = std::thread::Builder::new().name("TuxBox fence stalls".into()).spawn(scan);
+        });
         let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
         if pending.len() < 4096 {
             let rva = crate::survey::title_rva().unwrap_or(0);
@@ -192,8 +186,13 @@ mod stalls {
                 p.reported = true;
                 // SAFETY: the pending fence is live; the call only reads its value.
                 let completed = unsafe { p.fence.GetCompletedValue() };
-                let line = format!("survey: fence {:p} event for value {} still pending after {:?} (completed {completed}), registered from title RVA {:#x}",
-                    p.fence.as_raw(), p.value, p.since.elapsed(), p.rva);
+                let line = format!(
+                    "survey: fence {:p} event for value {} still pending after {:?} (completed {completed}), registered from title RVA {:#x}",
+                    p.fence.as_raw(),
+                    p.value,
+                    p.since.elapsed(),
+                    p.rva
+                );
                 crate::diagnostics::log_once(&std::sync::Once::new(), || line);
             }
         }
@@ -233,12 +232,8 @@ pub(super) static TABLE: Slots<16> = {
 /// # Safety
 ///
 /// `object` must be null or a live guest COM object, and `owner` the guest device that would own it.
-pub(super) unsafe fn native<'a>(
-    object: *mut c_void,
-    owner: *mut c_void,
-) -> Option<&'a ID3D12Fence> {
+pub(super) unsafe fn native<'a>(object: *mut c_void, owner: *mut c_void) -> Option<&'a ID3D12Fence> {
     // SAFETY: `object` is null or a live COM object and `owner` the guest device (`# Safety`), and `TABLE` is
     // the fence proxies' table, as `unwrap` requires.
-    unsafe { unwrap::<ID3D12Fence, State>(object, owner, &TABLE) }
-        .map(|proxy| &proxy.native)
+    unsafe { unwrap::<ID3D12Fence, State>(object, owner, &TABLE) }.map(|proxy| &proxy.native)
 }

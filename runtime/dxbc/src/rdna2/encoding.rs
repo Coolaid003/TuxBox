@@ -68,16 +68,12 @@ pub(super) fn instr_len(enc: Enc, word: u32, next: Option<u32>) -> usize {
             let extended = matches!(word & 0x1ff, 233 | 234 | 249 | 250 | 255);
             // MADAK/MADMK (RDNA 1) and the FMAAK/FMAMK family encode K in
             // the following word regardless of the source-zero selector.
-            let has_k = matches!(enc, Enc::Vop2)
-                && matches!(opcode_field(enc, word, next), 32 | 33 | 44 | 45 | 55 | 56);
+            let has_k =
+                matches!(enc, Enc::Vop2) && matches!(opcode_field(enc, word, next), 32 | 33 | 44 | 45 | 55 | 56);
             1 + usize::from(extended || has_k)
         }
         Enc::Vop3 => {
-            let literal = next.is_some_and(|sources| {
-                [0, 9, 18]
-                    .iter()
-                    .any(|shift| (sources >> shift) & 0x1ff == 255)
-            });
+            let literal = next.is_some_and(|sources| [0, 9, 18].iter().any(|shift| (sources >> shift) & 0x1ff == 255));
             2 + usize::from(literal)
         }
         Enc::Mimg => 2 + ((word >> 1) & 3) as usize,

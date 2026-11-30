@@ -37,11 +37,7 @@ use emit::RegionEmitter;
 pub(super) enum Terminator {
     Exit,
     Jump(usize),
-    Branch {
-        cond: String,
-        taken: usize,
-        fallthrough: usize,
-    },
+    Branch { cond: String, taken: usize, fallthrough: usize },
 }
 
 #[derive(Clone, Debug)]
@@ -63,8 +59,7 @@ impl FlowGraph {
     /// `em.loop_depth` to `emit_insn` when rendering blocks inside loops).
     fn build_skeleton(em: &Emitter<'_>, entry: usize) -> Result<(Self, Vec<(usize, usize)>), String> {
         let n = em.insns.len();
-        let mut off2idx: HashMap<usize, usize> =
-            em.insns.iter().enumerate().map(|(i, x)| (x.offset, i)).collect();
+        let mut off2idx: HashMap<usize, usize> = em.insns.iter().enumerate().map(|(i, x)| (x.offset, i)).collect();
         let prog_end = em.insns.last().map_or(0, |l| l.offset + l.dwords * 4);
         if em.insns.last().is_some() {
             off2idx.insert(prog_end, n);
@@ -82,9 +77,9 @@ impl FlowGraph {
                 let ti = if at.is_some_and(|at| at >= prog_end) {
                     n
                 } else {
-                    *off2idx.get(&at.unwrap_or(usize::MAX)).ok_or_else(|| {
-                        format!("branch at {:#x} targets mid-instruction {t:#x}", ins.offset)
-                    })?
+                    *off2idx
+                        .get(&at.unwrap_or(usize::MAX))
+                        .ok_or_else(|| format!("branch at {:#x} targets mid-instruction {t:#x}", ins.offset))?
                 };
                 tgt.insert(i, ti);
                 if ti < n {
@@ -112,77 +107,38 @@ impl FlowGraph {
             let end = starts.get(bi + 1).copied().unwrap_or(n);
             ranges.push((start, end));
             let last = &em.insns[end - 1];
-            let map_target = |idx: usize| -> usize {
-                if idx >= n {
-                    exit
-                } else {
-                    start_to_block[&idx]
-                }
-            };
+            let map_target = |idx: usize| -> usize { if idx >= n { exit } else { start_to_block[&idx] } };
             let term = if last.enc == Enc::Sopp && matches!(last.op, 1 | 0x1e) {
                 Terminator::Exit
-            } else if let (Some(c), Some(&t)) = (
-                if last.enc == Enc::Sopp {
-                    Emitter::branch_cond(last.op)
-                } else {
-                    None
-                },
-                tgt.get(&(end - 1)),
-            ) {
+            } else if let (Some(c), Some(&t)) =
+                (if last.enc == Enc::Sopp { Emitter::branch_cond(last.op) } else { None }, tgt.get(&(end - 1)))
+            {
                 let taken = map_target(t);
                 let fall = map_target(end);
                 if last.op == 2 || taken == fall {
-                    if taken == exit {
-                        Terminator::Exit
-                    } else {
-                        Terminator::Jump(taken)
-                    }
+                    if taken == exit { Terminator::Exit } else { Terminator::Jump(taken) }
                 } else {
                     let whole_wave = super::mask_ballots::branch(em, end - 1, last.op);
-                    let cond = super::wave_cull::branch_condition(
-                        em,
-                        last,
-                        whole_wave.as_deref().unwrap_or(c),
-                    );
-                    Terminator::Branch {
-                        cond,
-                        taken,
-                        fallthrough: fall,
-                    }
+                    let cond = super::wave_cull::branch_condition(em, last, whole_wave.as_deref().unwrap_or(c));
+                    Terminator::Branch { cond, taken, fallthrough: fall }
                 }
             } else {
                 let fall = map_target(end);
-                if fall == exit {
-                    Terminator::Exit
-                } else {
-                    Terminator::Jump(fall)
-                }
+                if fall == exit { Terminator::Exit } else { Terminator::Jump(fall) }
             };
 
             match &term {
                 Terminator::Exit => succs[bi].push(exit),
                 Terminator::Jump(t) => succs[bi].push(*t),
-                Terminator::Branch {
-                    taken, fallthrough, ..
-                } => {
+                Terminator::Branch { taken, fallthrough, .. } => {
                     succs[bi].push(*taken);
                     succs[bi].push(*fallthrough);
                 }
             }
-            blocks.push(BasicBlock {
-                lines: Vec::new(),
-                term,
-            });
+            blocks.push(BasicBlock { lines: Vec::new(), term });
         }
 
-        Ok((
-            FlowGraph {
-                blocks,
-                succs,
-                exit,
-            },
-            ranges,
-        ))
+        Ok((FlowGraph { blocks, succs, exit }, ranges))
     }
 
     fn render_blocks(
@@ -224,13 +180,9 @@ impl FlowGraph {
                         return Err(e);
                     }
                 }
-                let is_ctl = ins.enc == Enc::Sopp
-                    && (Emitter::branch_cond(ins.op).is_some() || matches!(ins.op, 1 | 0x1e));
-                if !is_ctl
-                    || matches!(
-                        ins.mnemonic.as_str(),
-                        "s_swappc_b64" | "s_call_b64" | "s_subvector_loop_begin"
-                    )
+                let is_ctl =
+                    ins.enc == Enc::Sopp && (Emitter::branch_cond(ins.op).is_some() || matches!(ins.op, 1 | 0x1e));
+                if !is_ctl || matches!(ins.mnemonic.as_str(), "s_swappc_b64" | "s_call_b64" | "s_subvector_loop_begin")
                 {
                     let res = em
                         .emit_insn(i, ins, is_ps, None)
@@ -246,11 +198,7 @@ impl FlowGraph {
                 }
             }
             let rendered = std::mem::replace(&mut em.body, saved_body);
-            self.blocks[bi].lines = rendered
-                .lines()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect();
+            self.blocks[bi].lines = rendered.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         }
         em.loop_depth = saved_depth;
         em.drop_heap_handles();
@@ -342,11 +290,7 @@ impl DominatorTree {
         }
         idom[entry] = None;
 
-        DominatorTree {
-            order,
-            rpo_index,
-            idom,
-        }
+        DominatorTree { order, rpo_index, idom }
     }
 
     pub(super) fn dominates(&self, a: usize, mut b: usize) -> bool {
@@ -408,7 +352,9 @@ impl LoopForest {
                 }
                 if dom.dominates(v, u) {
                     back_by_header.entry(v).or_default().push(u);
-                } else if dom.rpo_index[v].expect("checked above") <= dom.rpo_index[u].expect("`order` holds reachable blocks") {
+                } else if dom.rpo_index[v].expect("checked above")
+                    <= dom.rpo_index[u].expect("`order` holds reachable blocks")
+                {
                     // Non-dominating retreating edge => irreducible loop.
                     return Err(());
                 }
@@ -456,12 +402,7 @@ impl LoopForest {
             if exit_set.is_empty() {
                 exit_set.insert(succs.len() - 1);
             }
-            loops.push(NaturalLoop {
-                header,
-                body,
-                exits: exit_set.into_iter().collect(),
-                parent: None,
-            });
+            loops.push(NaturalLoop { header, body, exits: exit_set.into_iter().collect(), parent: None });
         }
 
         // Compute loop nesting: parent is the smallest strictly enclosing loop.
@@ -524,12 +465,7 @@ pub(in crate::hlsl) fn try_emit(em: &mut Emitter<'_>, is_ps: bool, entry: usize)
     let Ok(forest) = LoopForest::build(&graph.succs, &dom) else {
         return Ok(false);
     };
-    if forest.loops.is_empty()
-        && !graph
-            .blocks
-            .iter()
-            .any(|b| matches!(b.term, Terminator::Branch { .. }))
-    {
+    if forest.loops.is_empty() && !graph.blocks.iter().any(|b| matches!(b.term, Terminator::Branch { .. })) {
         return Ok(false);
     }
     graph.render_blocks(em, is_ps, &ranges, &forest)?;

@@ -1,18 +1,14 @@
 //! A 64-thread Nanite group appends visible instances in increasing guest lane
 //! order. Capture participating lanes after culling and reconverge even those
 //! that took a branch to ENDPGM before performing the group collectives.
-use super::{compute_group, instance_cull_tail, r, Emitter, Enc, Insn, ShaderExtract, Stage};
+use super::{Emitter, Enc, Insn, ShaderExtract, Stage, compute_group, instance_cull_tail, r};
 
 pub(super) fn resources(em: &mut Emitter<'_>) -> Result<(), String> {
     use crate::meta::RootParamKind;
     // Four one-word table pointers precede the three dispatch-group SGPRs.
     // The replacement append sequence assumes the same four space-0 tables
     // and field types as the original resource descriptor loads.
-    let root = em
-        .ex
-        .root_sig
-        .as_ref()
-        .ok_or("missing InstanceCull root signature")?;
+    let root = em.ex.root_sig.as_ref().ok_or("missing InstanceCull root signature")?;
     let tables = [(0, 5), (2, 1), (3, 0), (1, 4)];
     if root.params.len() != tables.len()
         || !root.params.iter().zip(tables).all(|(p, (kind, minimum))| {
@@ -25,35 +21,17 @@ pub(super) fn resources(em: &mut Emitter<'_>) -> Result<(), String> {
     {
         return Err("unsupported InstanceCull descriptor tables".into());
     }
-    let bindings = [
-        (2, 0),
-        (5, 0),
-        (5, 1),
-        (5, 2),
-        (5, 3),
-        (4, 4),
-        (6, 0),
-        (7, 1),
-        (8, 2),
-        (8, 3),
-    ];
+    let bindings = [(2, 0), (5, 0), (5, 1), (5, 2), (5, 3), (4, 4), (6, 0), (7, 1), (8, 2), (8, 3)];
     if em.ex.resources.len() != bindings.len()
         || !bindings.iter().all(|&(kind, slot)| {
-            em.ex
-                .resources
-                .iter()
-                .any(|r| (r.res_type, r.space, r.lower, r.upper) == (kind, 0, slot, slot))
+            em.ex.resources.iter().any(|r| (r.res_type, r.space, r.lower, r.upper) == (kind, 0, slot, slot))
         })
     {
         return Err("unsupported InstanceCull resource binding list".into());
     }
     // The depth-only and visibility permutations use the same typed UAV slot.
     // DMASK=1 updates a uint depth, DMASK=3 updates a packed depth/ID pair.
-    let mut images = em
-        .insns
-        .iter()
-        .enumerate()
-        .filter(|(_, i)| i.enc == Enc::Mimg);
+    let mut images = em.insns.iter().enumerate().filter(|(_, i)| i.enc == Enc::Mimg);
     let Some((index, atomic)) = images.next() else {
         return Err("missing InstanceCull image atomic".into());
     };
@@ -65,7 +43,9 @@ pub(super) fn resources(em: &mut Emitter<'_>) -> Result<(), String> {
     }
     match atomic.raw.as_slice() {
         [0xf05c1108, _] => {}
-        [0xf05c1308, _] => { em.wide_visibility_uavs.insert(0); }
+        [0xf05c1308, _] => {
+            em.wide_visibility_uavs.insert(0);
+        }
         _ => return Err("unsupported InstanceCull image atomic flags".into()),
     };
     // Every packed-view read uses a byte offset in the first structure. Give
@@ -125,13 +105,7 @@ pub(super) fn emit(em: &mut Emitter<'_>, op: &Insn) -> Result<bool, String> {
         return Err("incomplete instance queue capture".into());
     };
     em.line("cull_candidate = (exec_lo & 1u) != 0u;");
-    em.line(&format!(
-        "cull_record = uint4({}, {}, {}, {});",
-        r(node)?,
-        r(limit)?,
-        r(address)?,
-        r(flags)?
-    ));
+    em.line(&format!("cull_record = uint4({}, {}, {}, {});", r(node)?, r(limit)?, r(address)?, r(flags)?));
     Ok(true)
 }
 
@@ -140,14 +114,16 @@ pub(super) fn emit(em: &mut Emitter<'_>, op: &Insn) -> Result<bool, String> {
 pub(super) fn queue_declarations(nodes: u32) -> String {
     let queue = nodes + 1;
     let stats = nodes + 2;
-    format!(r#"
+    format!(
+        r#"
 struct CullQueueCounters {{ uint4 reserved; uint nodes; uint candidates; }};
 struct CullStatistics {{ uint4 reserved; uint instances; }};
 RWByteAddressBuffer cull_nodes : register(u{nodes});
 RWStructuredBuffer<CullQueueCounters> cull_queue : register(u{queue});
 RWStructuredBuffer<CullStatistics> cull_stats : register(u{stats});
 groupshared uint cull_mask[2], cull_base;
-"#)
+"#
+    )
 }
 
 pub(super) const EPILOGUE: &str = r#"

@@ -39,10 +39,7 @@ fn accepts_a_64_kib_texture_and_a_row_major_buffer() {
 #[test]
 fn refuses_console_layouts_and_ordinary_textures() {
     assert_eq!(reserved_desc(&texture(D3D12_TEXTURE_LAYOUT(0x101))).unwrap_err(), E_NOTIMPL);
-    assert_eq!(
-        reserved_desc(&texture(D3D12_TEXTURE_LAYOUT_UNKNOWN)).unwrap_err(),
-        E_INVALIDARG
-    );
+    assert_eq!(reserved_desc(&texture(D3D12_TEXTURE_LAYOUT_UNKNOWN)).unwrap_err(), E_INVALIDARG);
     let mut wide = texture(D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE);
     wide.Alignment = 4096;
     assert_eq!(reserved_desc(&wide).unwrap_err(), E_INVALIDARG);

@@ -17,19 +17,7 @@ pub(super) unsafe extern "system" fn into(
     slice: u32,
 ) -> i32 {
     // SAFETY: the caller's buffers, under the contract `transfer` shares with this method.
-    unsafe {
-        transfer(
-            this,
-            plane,
-            subresource,
-            texture,
-            source.cast_mut(),
-            row,
-            slice,
-            0,
-            true,
-        )
-    }
+    unsafe { transfer(this, plane, subresource, texture, source.cast_mut(), row, slice, 0, true) }
 }
 
 // The fifth argument is the sample index. In particular, the source address
@@ -48,27 +36,11 @@ pub(super) unsafe extern "system" fn from(
     row: u32,
     slice: u32,
 ) -> i32 {
-    if sample
-        >= this
-            .depth_stencil
-            .map_or_else(|| this.plane.color_samples(), |depth| depth.samples())
-    {
+    if sample >= this.depth_stencil.map_or_else(|| this.plane.color_samples(), |depth| depth.samples()) {
         return E_INVALIDARG;
     }
     // SAFETY: as above.
-    unsafe {
-        transfer(
-            this,
-            plane,
-            subresource,
-            source.cast_mut(),
-            dest,
-            row,
-            slice,
-            sample,
-            false,
-        )
-    }
+    unsafe { transfer(this, plane, subresource, source.cast_mut(), dest, row, slice, sample, false) }
 }
 
 /// # Safety
@@ -107,11 +79,7 @@ unsafe fn transfer(
             return E_NOTIMPL;
         }
     } else if plane != 0 {
-        return if plane == 1 && this.color_metadata != 0 {
-            E_NOTIMPL
-        } else {
-            E_INVALIDARG
-        };
+        return if plane == 1 && this.color_metadata != 0 { E_NOTIMPL } else { E_INVALIDARG };
     } else {
         &this.plane
     };
@@ -141,9 +109,7 @@ unsafe fn transfer(
             let row_start = z as usize * slice_pitch + y as usize * row_pitch;
             for x in (0..width).step_by(copy_width as usize) {
                 let offset = if let Some(depth) = this.depth_stencil {
-                    depth
-                        .offset(plane, x.into(), y, layer)
-                        .map(|offset| offset + u64::from(sample) * bpe as u64)
+                    depth.offset(plane, x.into(), y, layer).map(|offset| offset + u64::from(sample) * bpe as u64)
                 } else if surface.color_samples() > 1 {
                     surface.color_sample_offset(layer, x.into(), y, sample)
                 } else if this.dimension == 4 {

@@ -237,10 +237,8 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
 }
 
 fn number<T: TryFrom<u64>>(value: Option<&str>, what: &str) -> Result<T, String> {
-    let value: u64 = value
-        .ok_or_else(|| format!("{what} is missing"))?
-        .parse()
-        .map_err(|_| format!("{what} is not a number"))?;
+    let value: u64 =
+        value.ok_or_else(|| format!("{what} is missing"))?.parse().map_err(|_| format!("{what} is not a number"))?;
     T::try_from(value).map_err(|_| format!("{what} {value} is out of range"))
 }
 

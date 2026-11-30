@@ -23,20 +23,39 @@ const OPS: [(&str, u32); 15] = [
 
 fn extract(words: &[u32]) -> ShaderExtract {
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
-        stage: Stage::Compute, shader_model: (6, 0), required_features: None,
-        bitcode_stripped: true, fspx_config: None, ps09_pixel_inputs: None,
-        fssm: Vec::new(), entry: Some("main".into()), isa_data: isa.clone(),
-        isa, isa_offset_in_fssm: 0, psv_threads: None, isa_preamble: [0, 64, 1, 1],
-        has_input_sig: false, has_output_sig: false, has_psv0: false, has_root_sig: false,
-        input_sig: Vec::new(), output_sig: Vec::new(), resources: Vec::new(),
-        gs_info: None, mesh_info: None, primitive_sig: Vec::new(), root_sig: None,
+    ShaderExtract {
+        flat_inputs: Vec::new(),
+        flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
+        stage: Stage::Compute,
+        shader_model: (6, 0),
+        required_features: None,
+        bitcode_stripped: true,
+        fspx_config: None,
+        ps09_pixel_inputs: None,
+        fssm: Vec::new(),
+        entry: Some("main".into()),
+        isa_data: isa.clone(),
+        isa,
+        isa_offset_in_fssm: 0,
+        psv_threads: None,
+        isa_preamble: [0, 64, 1, 1],
+        has_input_sig: false,
+        has_output_sig: false,
+        has_psv0: false,
+        has_root_sig: false,
+        input_sig: Vec::new(),
+        output_sig: Vec::new(),
+        resources: Vec::new(),
+        gs_info: None,
+        mesh_info: None,
+        primitive_sig: Vec::new(),
+        root_sig: None,
     }
 }
 
 fn program(op: u32, lo: u32, hi: u32, index: u32) -> Vec<u32> {
-    vec![0xbe82_03ff, lo, 0xbe83_03ff, hi, 0xbe84_03ff, index,
-         0xbf06_8004, op, 0xbf81_0000]
+    vec![0xbe82_03ff, lo, 0xbe83_03ff, hi, 0xbe84_03ff, index, 0xbf06_8004, op, 0xbf81_0000]
 }
 
 #[test]
@@ -105,29 +124,68 @@ fn quad_masks_and_replication_of_wave_masks_are_refused() {
 fn minimized_dependent_scalar_reproducers_translate() {
     let cases: &[&[u32]] = &[
         // s_bitset0_b64
-        &[0xbe8203c1, 0xbe8303ff, 0x80000000, 0xbe8403ff, 0xbc8b1cb8, 0xbe8503bf, 0xbe8603ff, 0x55555555, 0xbe8703ff, 0x9bf61b12, 0xbe8803ff, 0x75ce92b4, 0xbe8903a1, 0xbf068180, 0x84020202, 0xbe881c02, 0xbf810000],
+        &[
+            0xbe8203c1, 0xbe8303ff, 0x80000000, 0xbe8403ff, 0xbc8b1cb8, 0xbe8503bf, 0xbe8603ff, 0x55555555, 0xbe8703ff,
+            0x9bf61b12, 0xbe8803ff, 0x75ce92b4, 0xbe8903a1, 0xbf068180, 0x84020202, 0xbe881c02, 0xbf810000,
+        ],
         // s_bitcmp1_b64
-        &[0xbe8203ff, 0xb9dd7fd1, 0xbe830388, 0xbe8403ff, 0x0db1cdd1, 0xbe8503ff, 0x80000001, 0xbe8603ff, 0x9c6888b6, 0xbe870387, 0xbe88038f, 0xbe8903ff, 0xd810ae0c, 0xbf068180, 0x84050808, 0xbf0f0904, 0xbf810000],
+        &[
+            0xbe8203ff, 0xb9dd7fd1, 0xbe830388, 0xbe8403ff, 0x0db1cdd1, 0xbe8503ff, 0x80000001, 0xbe8603ff, 0x9c6888b6,
+            0xbe870387, 0xbe88038f, 0xbe8903ff, 0xd810ae0c, 0xbf068180, 0x84050808, 0xbf0f0904, 0xbf810000,
+        ],
         // s_bitset1_b64
-        &[0xbe8203ff, 0x3ba04cb5, 0xbe8303ff, 0xc8d3983d, 0xbe8403ff, 0x00010000, 0xbe8503ff, 0x25eeccdb, 0xbe8603ff, 0xc248236a, 0xbe8703ff, 0x80000001, 0xbe8803ff, 0x645c5573, 0xbe8903a0, 0xbf068080, 0x83840904, 0xbe841e09, 0xbf810000],
+        &[
+            0xbe8203ff, 0x3ba04cb5, 0xbe8303ff, 0xc8d3983d, 0xbe8403ff, 0x00010000, 0xbe8503ff, 0x25eeccdb, 0xbe8603ff,
+            0xc248236a, 0xbe8703ff, 0x80000001, 0xbe8803ff, 0x645c5573, 0xbe8903a0, 0xbf068080, 0x83840904, 0xbe841e09,
+            0xbf810000,
+        ],
         // s_bitcmp0_b64
-        &[0xbe8203ff, 0x00000100, 0xbe8303a0, 0xbe8403ff, 0x7fffffff, 0xbe8503ff, 0x000000ff, 0xbe8603c2, 0xbe8703ff, 0x7ffffffe, 0xbe8803ff, 0x000000ff, 0xbe8903c1, 0xbf068180, 0x91840402, 0xbf0e0406, 0xbf810000],
+        &[
+            0xbe8203ff, 0x00000100, 0xbe8303a0, 0xbe8403ff, 0x7fffffff, 0xbe8503ff, 0x000000ff, 0xbe8603c2, 0xbe8703ff,
+            0x7ffffffe, 0xbe8803ff, 0x000000ff, 0xbe8903c1, 0xbf068180, 0x91840402, 0xbf0e0406, 0xbf810000,
+        ],
         // s_brev_b64
-        &[0xbe8203ff, 0xbd2baec6, 0xbe8303ff, 0x29e91062, 0xbe8403ff, 0x7ad5cb5c, 0xbe8503c0, 0xbe8603ff, 0xccf05f96, 0xbe8703ff, 0x0460aaa4, 0xbe8803bf, 0xbe8903ff, 0x2ee85d25, 0xbf068080, 0x91880506, 0xbe880c08, 0xbf810000],
+        &[
+            0xbe8203ff, 0xbd2baec6, 0xbe8303ff, 0x29e91062, 0xbe8403ff, 0x7ad5cb5c, 0xbe8503c0, 0xbe8603ff, 0xccf05f96,
+            0xbe8703ff, 0x0460aaa4, 0xbe8803bf, 0xbe8903ff, 0x2ee85d25, 0xbf068080, 0x91880506, 0xbe880c08, 0xbf810000,
+        ],
         // s_flbit_i32_i64
-        &[0xbe8203ff, 0xe4149976, 0xbe8303ff, 0x05258a0f, 0xbe8403ff, 0xcbf61b70, 0xbe8503ff, 0x091be210, 0xbe8603ff, 0xdce41137, 0xbe8703ff, 0x647f0a11, 0xbe8803ff, 0xc10f13b4, 0xbe8903ff, 0x80000001, 0xbf068180, 0x84870407, 0xbe861806, 0xbf810000],
+        &[
+            0xbe8203ff, 0xe4149976, 0xbe8303ff, 0x05258a0f, 0xbe8403ff, 0xcbf61b70, 0xbe8503ff, 0x091be210, 0xbe8603ff,
+            0xdce41137, 0xbe8703ff, 0x647f0a11, 0xbe8803ff, 0xc10f13b4, 0xbe8903ff, 0x80000001, 0xbf068180, 0x84870407,
+            0xbe861806, 0xbf810000,
+        ],
         // s_flbit_i32_b64
-        &[0xbe8203ff, 0x7ffffffe, 0xbe8303ff, 0x99cba70d, 0xbe8403c2, 0xbe8503ff, 0x0000ffff, 0xbe8603ff, 0xa7614058, 0xbe8703ff, 0x9b2fa762, 0xbe8803ff, 0x3bd2391b, 0xbe890381, 0xbf068180, 0x82020206, 0xbe821602, 0xbf810000],
+        &[
+            0xbe8203ff, 0x7ffffffe, 0xbe8303ff, 0x99cba70d, 0xbe8403c2, 0xbe8503ff, 0x0000ffff, 0xbe8603ff, 0xa7614058,
+            0xbe8703ff, 0x9b2fa762, 0xbe8803ff, 0x3bd2391b, 0xbe890381, 0xbf068180, 0x82020206, 0xbe821602, 0xbf810000,
+        ],
         // s_bcnt0_i32_b32
-        &[0xbe820381, 0xbe8303bf, 0xbe840382, 0xbe8503ff, 0x00000100, 0xbe8603bf, 0xbe8703ff, 0x6cf23272, 0xbe8803ff, 0xbdd72c70, 0xbe8903ff, 0x0000007f, 0xbf068080, 0xbe821d02, 0xbe820d02, 0xbf810000],
+        &[
+            0xbe820381, 0xbe8303bf, 0xbe840382, 0xbe8503ff, 0x00000100, 0xbe8603bf, 0xbe8703ff, 0x6cf23272, 0xbe8803ff,
+            0xbdd72c70, 0xbe8903ff, 0x0000007f, 0xbf068080, 0xbe821d02, 0xbe820d02, 0xbf810000,
+        ],
         // s_bcnt0_i32_b64
-        &[0xbe8203ff, 0xa8ae996e, 0xbe8303ff, 0xfa02d9b9, 0xbe8403ff, 0xef7870b5, 0xbe8503ff, 0x8b5e42a8, 0xbe86038f, 0xbe8703ff, 0xce2ded13, 0xbe8803a0, 0xbe8903c0, 0xbf068080, 0x82080708, 0xbe890e08, 0xbf810000],
+        &[
+            0xbe8203ff, 0xa8ae996e, 0xbe8303ff, 0xfa02d9b9, 0xbe8403ff, 0xef7870b5, 0xbe8503ff, 0x8b5e42a8, 0xbe86038f,
+            0xbe8703ff, 0xce2ded13, 0xbe8803a0, 0xbe8903c0, 0xbf068080, 0x82080708, 0xbe890e08, 0xbf810000,
+        ],
         // s_ff0_i32_b64
-        &[0xbe8203ff, 0x6266612d, 0xbe8303ff, 0x7b329ec3, 0xbe840382, 0xbe8503ff, 0x6a02fd24, 0xbe8603ff, 0x0000ffff, 0xbe8703c1, 0xbe8803ff, 0x000000ff, 0xbe8903ff, 0x80000001, 0xbf068180, 0x84020302, 0xbe831202, 0xbf810000],
+        &[
+            0xbe8203ff, 0x6266612d, 0xbe8303ff, 0x7b329ec3, 0xbe840382, 0xbe8503ff, 0x6a02fd24, 0xbe8603ff, 0x0000ffff,
+            0xbe8703c1, 0xbe8803ff, 0x000000ff, 0xbe8903ff, 0x80000001, 0xbf068180, 0x84020302, 0xbe831202, 0xbf810000,
+        ],
         // s_flbit_i32
-        &[0xbe8203ff, 0xb350e3e7, 0xbe8303ff, 0xcd470b2d, 0xbe8403ff, 0x73b11dbb, 0xbe8503ff, 0x2f47a3d1, 0xbe8603bf, 0xbe8703ff, 0x00010000, 0xbe8803ff, 0xffecd869, 0xbe8903ff, 0x2a22dc0d, 0xbf068080, 0x82030304, 0xbe831703, 0xbf810000],
+        &[
+            0xbe8203ff, 0xb350e3e7, 0xbe8303ff, 0xcd470b2d, 0xbe8403ff, 0x73b11dbb, 0xbe8503ff, 0x2f47a3d1, 0xbe8603bf,
+            0xbe8703ff, 0x00010000, 0xbe8803ff, 0xffecd869, 0xbe8903ff, 0x2a22dc0d, 0xbf068080, 0x82030304, 0xbe831703,
+            0xbf810000,
+        ],
         // s_ff0_i32_b32
-        &[0xbe8203ff, 0x233e34b0, 0xbe8303ff, 0x7ffffffe, 0xbe840381, 0xbe850388, 0xbe8603ff, 0x49f406bb, 0xbe8703ff, 0x63a6caa0, 0xbe8803ff, 0x440e9dfe, 0xbe8903ff, 0x8b91e34f, 0xbf068080, 0x85080908, 0xbe841108, 0xbf810000],
+        &[
+            0xbe8203ff, 0x233e34b0, 0xbe8303ff, 0x7ffffffe, 0xbe840381, 0xbe850388, 0xbe8603ff, 0x49f406bb, 0xbe8703ff,
+            0x63a6caa0, 0xbe8803ff, 0x440e9dfe, 0xbe8903ff, 0x8b91e34f, 0xbf068080, 0x85080908, 0xbe841108, 0xbf810000,
+        ],
     ];
     for words in cases {
         let ex = extract(words);
@@ -149,9 +207,9 @@ fn dependent_scalar_chains_do_not_promote_unknown_flags_or_halves() {
         words.extend([0x8504_0302, 0xbe85_1104, 0xbf81_0000]);
         let ex = extract(&words);
         let ops = disassemble(&ex.isa);
-        assert_eq!(ops[ops.len()-3].mnemonic, "s_cselect_b32");
+        assert_eq!(ops[ops.len() - 3].mnemonic, "s_cselect_b32");
         let em = Emitter::new(&ex, ops.clone());
-        assert_eq!(ordinary_sites(&em).contains(&(ops.len()-2)), accepted, "{words:x?}");
+        assert_eq!(ordinary_sites(&em).contains(&(ops.len() - 2)), accepted, "{words:x?}");
     }
     // A known low half plus an unproven high half must not become
     // ordinary after a 64-bit shift.
@@ -180,15 +238,15 @@ fn local_move_and_arithmetic_proof_carries_ordinary_words() {
 #[test]
 fn ordinary_runtime_constant_buffer_values_are_not_restricted_to_literals() {
     let mut ex = extract(&[
-        0xf408_0200, 0xfa00_0000, // s_load_dwordx4 descriptor from s[0:1]
-        0xf424_0084, 0xfa00_0000, // s_buffer_load_dwordx2 s[2:3]
-        0xbf8c_c07f,             // s_waitcnt lgkmcnt(0)
-        0xbe82_0c02,             // reverse both loaded words
+        0xf408_0200,
+        0xfa00_0000, // s_load_dwordx4 descriptor from s[0:1]
+        0xf424_0084,
+        0xfa00_0000, // s_buffer_load_dwordx2 s[2:3]
+        0xbf8c_c07f, // s_waitcnt lgkmcnt(0)
+        0xbe82_0c02, // reverse both loaded words
         0xbf81_0000,
     ]);
-    ex.resources.push(crate::psv::PsvResource {
-        res_type: 2, space: 0, lower: 0, upper: 0,
-    });
+    ex.resources.push(crate::psv::PsvResource { res_type: 2, space: 0, lower: 0, upper: 0 });
     let out = super::super::translate(&ex).unwrap();
     assert!(out.hlsl.contains("cb0"));
     assert!(out.hlsl.contains("reversebits(s3)"));
@@ -202,10 +260,15 @@ fn scalar_bit_cpu_oracle_fixture() {
     // oracle folds the emitted statements and checks every output against
     // Python's independent integer operations, with no GPU involved.
     let mut vectors = vec![
-        (0, 0, 0), (u32::MAX, u32::MAX, 31),
-        (u32::MAX, 0, 32), (0, u32::MAX, 63),
-        (1, 0, 64), (0, 1, 65), (0x80000000, 0, 127),
-        (0, 0x80000000, u32::MAX), (0xaaaaaaaa, 0x55555555, 1),
+        (0, 0, 0),
+        (u32::MAX, u32::MAX, 31),
+        (u32::MAX, 0, 32),
+        (0, u32::MAX, 63),
+        (1, 0, 64),
+        (0, 1, 65),
+        (0x80000000, 0, 127),
+        (0, 0x80000000, u32::MAX),
+        (0xaaaaaaaa, 0x55555555, 1),
         (0x55555555, 0xaaaaaaaa, 33),
     ];
     for bit in 0..64 {
@@ -225,7 +288,8 @@ fn scalar_bit_cpu_oracle_fixture() {
         vectors.push((next(), next(), next()));
     }
     for (name, op) in OPS {
-        let mut hlsl = String::from("RWStructuredBuffer<uint> output : register(u0);\n[numthreads(1,1,1)] void main() {\n");
+        let mut hlsl =
+            String::from("RWStructuredBuffer<uint> output : register(u0);\n[numthreads(1,1,1)] void main() {\n");
         for (n, &(lo, hi, index)) in vectors.iter().enumerate() {
             let ex = extract(&program(op, lo, hi, index));
             let ops = disassemble(&ex.isa);

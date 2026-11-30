@@ -43,10 +43,8 @@ unsafe fn link(
     // SAFETY: `desc` is null or the title's state object description (`# Safety`).
     let desc = unsafe { desc.as_ref() }.ok_or(E_POINTER)?;
     let n = desc.NumSubobjects as usize;
-    if !matches!(
-        desc.Type,
-        D3D12_STATE_OBJECT_TYPE_COLLECTION | D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE
-    ) || (n != 0 && desc.pSubobjects.is_null())
+    if !matches!(desc.Type, D3D12_STATE_OBJECT_TYPE_COLLECTION | D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE)
+        || (n != 0 && desc.pSubobjects.is_null())
     {
         return Err(E_INVALIDARG.into());
     }
@@ -71,8 +69,7 @@ unsafe fn link(
             return Err(E_INVALIDARG.into());
         }
         let body = match sub.Type {
-            D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE
-            | D3D12_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE => {
+            D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE | D3D12_STATE_SUBOBJECT_TYPE_LOCAL_ROOT_SIGNATURE => {
                 // SAFETY: a subobject of this type has this payload at its non-null `pDesc`: a root signature
                 // pointer (`# Safety`).
                 let guest = unsafe { *data.cast::<*mut c_void>() };
@@ -92,19 +89,14 @@ unsafe fn link(
                 if guest.count != 0 && guest.exports.is_null() {
                     return Err(E_INVALIDARG.into());
                 }
-                Payload::Collection(Collection {
-                    object: object.as_raw(),
-                    count: guest.count,
-                    exports: guest.exports,
-                })
+                Payload::Collection(Collection { object: object.as_raw(), count: guest.count, exports: guest.exports })
             }
             D3D12_STATE_SUBOBJECT_TYPE_SUBOBJECT_TO_EXPORTS_ASSOCIATION => {
                 // SAFETY: a subobject of this type has this payload at its non-null `pDesc`: an association
                 // description (`# Safety`).
                 let mut assoc = unsafe { *data.cast::<D3D12_SUBOBJECT_TO_EXPORTS_ASSOCIATION>() };
-                let offset = (assoc.pSubobjectToAssociate as usize)
-                    .checked_sub(inputs.as_ptr() as usize)
-                    .ok_or(E_INVALIDARG)?;
+                let offset =
+                    (assoc.pSubobjectToAssociate as usize).checked_sub(inputs.as_ptr() as usize).ok_or(E_INVALIDARG)?;
                 let stride = size_of::<D3D12_STATE_SUBOBJECT>();
                 if !offset.is_multiple_of(stride)
                     || offset / stride >= n
@@ -150,10 +142,7 @@ unsafe fn link(
         // SAFETY: `base` points at `host`, which holds `n` subobjects, and `i < payloads.len() == n`.
         unsafe { (*base.add(i)).pDesc = payload.address() };
     }
-    let translated = D3D12_STATE_OBJECT_DESC {
-        pSubobjects: host.as_ptr(),
-        ..*desc
-    };
+    let translated = D3D12_STATE_OBJECT_DESC { pSubobjects: host.as_ptr(), ..*desc };
     crate::diagnostics::log_once(&std::sync::Once::new(), || {
         let mut collections = 0;
         let mut root_count = 0;
@@ -174,17 +163,14 @@ unsafe fn link(
                 D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG => {
                     // SAFETY: a subobject of this type has this payload at its non-null `pDesc`: a pipeline
                     // config (`# Safety`).
-                    recursion = Some(unsafe {
-                        (*sub.pDesc.cast::<D3D12_RAYTRACING_PIPELINE_CONFIG>())
-                            .MaxTraceRecursionDepth
-                    });
+                    recursion =
+                        Some(unsafe { (*sub.pDesc.cast::<D3D12_RAYTRACING_PIPELINE_CONFIG>()).MaxTraceRecursionDepth });
                 }
                 D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG1 => {
                     // SAFETY: a subobject of this type has this payload at its non-null `pDesc`: a pipeline
                     // config1 (`# Safety`).
                     recursion = Some(unsafe {
-                        (*sub.pDesc.cast::<D3D12_RAYTRACING_PIPELINE_CONFIG1>())
-                            .MaxTraceRecursionDepth
+                        (*sub.pDesc.cast::<D3D12_RAYTRACING_PIPELINE_CONFIG1>()).MaxTraceRecursionDepth
                     });
                 }
                 _ => {}
@@ -229,9 +215,7 @@ pub(super) unsafe extern "system" fn create(
     match unsafe { link(device, desc, None) } {
         // SAFETY: `out` was checked above (the proxy contract), and `desc` is the title's description, as
         // `wrap_pipeline` requires.
-        Ok(native) => unsafe {
-            state_object::wrap_pipeline(device, native, desc, ptr::null_mut(), out)
-        },
+        Ok(native) => unsafe { state_object::wrap_pipeline(device, native, desc, ptr::null_mut(), out) },
         Err(err) => err.code(),
     }
 }
@@ -264,9 +248,7 @@ pub(super) unsafe extern "system" fn add(
     match unsafe { link(device, desc, Some(previous)) } {
         // SAFETY: `out` was checked above (the proxy contract), and `desc` is the title's description, as
         // `wrap_pipeline` requires.
-        Ok(native) => unsafe {
-            state_object::wrap_pipeline(device, native, desc, previous_guest, out)
-        },
+        Ok(native) => unsafe { state_object::wrap_pipeline(device, native, desc, previous_guest, out) },
         Err(err) => err.code(),
     }
 }

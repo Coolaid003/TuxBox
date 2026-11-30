@@ -16,8 +16,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{LazyLock, Mutex};
 use windows::Win32::System::Diagnostics::Debug::{CONTEXT, FlushInstructionCache};
 use windows::Win32::System::Memory::{
-    MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_PROTECTION_FLAGS, VirtualProtect,
-    VirtualQuery,
+    MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_PROTECTION_FLAGS, VirtualProtect, VirtualQuery,
 };
 use windows::Win32::System::Threading::GetCurrentProcess;
 
@@ -62,20 +61,13 @@ fn detect_cpu_features() -> CpuCacheFeatures {
         // others exist.
         let (max_leaf, ebx) = unsafe {
             let max_leaf = core::arch::x86_64::__cpuid(0).eax;
-            let ebx = if max_leaf >= 7 {
-                core::arch::x86_64::__cpuid_count(7, 0).ebx
-            } else {
-                0
-            };
+            let ebx = if max_leaf >= 7 { core::arch::x86_64::__cpuid_count(7, 0).ebx } else { 0 };
             (max_leaf, ebx)
         };
         if max_leaf < 7 {
             return CpuCacheFeatures { clwb: false, clflushopt: false };
         }
-        CpuCacheFeatures {
-            clflushopt: (ebx & (1 << 23)) != 0,
-            clwb: (ebx & (1 << 24)) != 0,
-        }
+        CpuCacheFeatures { clflushopt: (ebx & (1 << 23)) != 0, clwb: (ebx & (1 << 24)) != 0 }
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
@@ -142,14 +134,26 @@ pub(crate) fn decode_clwb(bytes: &[u8]) -> Option<DecodedClwb> {
         let sib = bytes[next];
         next += 1;
         match mod_bits {
-            0 => if (sib & 0x7) == 5 { 4 } else { 0 },
+            0 => {
+                if (sib & 0x7) == 5 {
+                    4
+                } else {
+                    0
+                }
+            }
             1 => 1,
             2 => 4,
             _ => unreachable!(),
         }
     } else {
         match mod_bits {
-            0 => if rm_bits == 5 { 4 } else { 0 },
+            0 => {
+                if rm_bits == 5 {
+                    4
+                } else {
+                    0
+                }
+            }
             1 => 1,
             2 => 4,
             _ => unreachable!(),
@@ -173,11 +177,7 @@ fn decide(bytes: &[u8], rip: usize, features: CpuCacheFeatures, patched: &[usize
     let Some(inst) = decode_clwb(bytes) else {
         return Action::Unhandled;
     };
-    if features.clflushopt {
-        Action::PatchToClflushopt(inst)
-    } else {
-        Action::Skip(inst.len)
-    }
+    if features.clflushopt { Action::PatchToClflushopt(inst) } else { Action::Skip(inst.len) }
 }
 
 /// Safely copy up to 15 committed, readable, non-guard bytes starting at `rip`
@@ -192,9 +192,7 @@ pub(crate) fn read_code_bytes(rip: usize, end: usize) -> ([u8; MAX_X86_INSN_LEN]
         let addr = rip + copied;
         let mut region = MEMORY_BASIC_INFORMATION::default();
         // SAFETY: `VirtualQuery` inspects the caller's own address space.
-        let queried = unsafe {
-            VirtualQuery(Some(addr as *const c_void), &mut region, size_of_val(&region))
-        };
+        let queried = unsafe { VirtualQuery(Some(addr as *const c_void), &mut region, size_of_val(&region)) };
         if queried == 0
             || region.State.0 != MEM_COMMIT_STATE
             || (region.Protect.0 & PAGE_GUARD_FLAG) != 0
@@ -227,15 +225,8 @@ unsafe fn patch_clwb_to_clflushopt(rip: usize, inst: DecodedClwb) -> Result<(), 
     let mut old_protect = PAGE_PROTECTION_FLAGS(0);
     // SAFETY: Protecting the single ModRM byte leaves execute and read enabled
     // on the page while allowing an atomic 1-byte store.
-    unsafe {
-        VirtualProtect(
-            modrm_addr as *const c_void,
-            1,
-            PAGE_EXECUTE_READWRITE,
-            &mut old_protect,
-        )
-    }
-    .map_err(|_| ())?;
+    unsafe { VirtualProtect(modrm_addr as *const c_void, 1, PAGE_EXECUTE_READWRITE, &mut old_protect) }
+        .map_err(|_| ())?;
 
     // SAFETY: `modrm_addr` is writable and valid for 1 byte; flipping bit 3
     // turns ModRM `/6` (`clwb`) into `/7` (`clflushopt`) atomically.
@@ -284,21 +275,12 @@ fn handle_with_features(
             // SAFETY: `inst` was decoded from `rip..rip + avail`.
             if unsafe { patch_clwb_to_clflushopt(rip, inst) }.is_ok() {
                 state.patched.push(rip);
-                (
-                    true,
-                    Some(format!(
-                        "rewrote unsupported clwb at RVA {:#x} to clflushopt",
-                        rip - start
-                    )),
-                )
+                (true, Some(format!("rewrote unsupported clwb at RVA {:#x} to clflushopt", rip - start)))
             } else {
                 context.Rip = context.Rip.wrapping_add(inst.len as u64);
                 let line = if !state.skipped.contains(&rip) {
                     state.skipped.push(rip);
-                    Some(format!(
-                        "skipped unsupported clwb at RVA {:#x} (page not writable)",
-                        rip - start
-                    ))
+                    Some(format!("skipped unsupported clwb at RVA {:#x} (page not writable)", rip - start))
                 } else {
                     None
                 };
@@ -309,10 +291,7 @@ fn handle_with_features(
             context.Rip = context.Rip.wrapping_add(len as u64);
             let line = if !state.skipped.contains(&rip) {
                 state.skipped.push(rip);
-                Some(format!(
-                    "skipped unsupported clwb at RVA {:#x} (host lacks clflushopt)",
-                    rip - start
-                ))
+                Some(format!("skipped unsupported clwb at RVA {:#x} (host lacks clflushopt)", rip - start))
             } else {
                 None
             };
@@ -329,8 +308,7 @@ pub(crate) fn handle_illegal_instruction(context: &mut CONTEXT, start: usize, en
     if features.clwb {
         return false;
     }
-    static STATE: Mutex<PatchState> =
-        Mutex::new(PatchState { patched: Vec::new(), skipped: Vec::new() });
+    static STATE: Mutex<PatchState> = Mutex::new(PatchState { patched: Vec::new(), skipped: Vec::new() });
 
     let (handled, log_line) = handle_with_features(context, start, end, features, &STATE);
     if let Some(line) = log_line {

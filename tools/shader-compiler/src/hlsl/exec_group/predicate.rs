@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use super::{is_pure_expr, is_sdwa_temp, is_vgpr_name, parse_guarded, parse_temp_decl, speculable, LineKind};
+use super::{LineKind, is_pure_expr, is_sdwa_temp, is_vgpr_name, parse_guarded, parse_temp_decl, speculable};
 
 enum InnerItem<'a> {
     Comment(&'a str),
@@ -13,8 +13,7 @@ enum InnerItem<'a> {
 fn parse_unwrapped_write(line: &str) -> Option<(&str, &str)> {
     let stmt = line.trim_start_matches(' ');
     let (dest, expr) = stmt.strip_suffix(';')?.split_once(" = ")?;
-    ((is_vgpr_name(dest) || is_sdwa_temp(dest)) && is_pure_expr(expr) && speculable(expr))
-        .then_some((dest, expr))
+    ((is_vgpr_name(dest) || is_sdwa_temp(dest)) && is_pure_expr(expr) && speculable(expr)).then_some((dest, expr))
 }
 
 /// Turn guarded groups and lines of pure VGPR writes into non-branching `select()`s:
@@ -44,9 +43,7 @@ pub(in crate::hlsl) fn predicate(body: &str) -> String {
         let line = lines[i];
         let trimmed = line.trim_start_matches(' ');
         let indent = &line[..line.len() - trimmed.len()];
-        let guard = ["exec_lo & 1u", "exec_lo & tb_lane_bit"]
-            .into_iter()
-            .find(|g| trimmed == format!("if ({g}) {{"));
+        let guard = ["exec_lo & 1u", "exec_lo & tb_lane_bit"].into_iter().find(|g| trimmed == format!("if ({g}) {{"));
 
         if let Some(g) = guard {
             let close = format!("{indent}}}");
@@ -98,7 +95,9 @@ pub(in crate::hlsl) fn predicate(body: &str) -> String {
                     let _ = writeln!(out, "{indent}{{ bool tb_p = ({g}) != 0u;");
                     for item in &items {
                         match item {
-                            InnerItem::Comment(c) | InnerItem::TempDecl(c) => { let _ = writeln!(out, "{c}"); },
+                            InnerItem::Comment(c) | InnerItem::TempDecl(c) => {
+                                let _ = writeln!(out, "{c}");
+                            }
                             InnerItem::Write { dest, expr } => {
                                 let _ = writeln!(out, "{indent}    {dest} = select(tb_p, (uint)({expr}), {dest});");
                             }
@@ -111,18 +110,15 @@ pub(in crate::hlsl) fn predicate(body: &str) -> String {
             }
         } else if let Some(LineKind::Guarded { indent, guard, stmt, expr }) = parse_guarded(line)
             && speculable(expr)
-                && let Some((dest, _)) = stmt.split_once(" = ") {
-                    let _ = write!(
-                        out,
-                        "{indent}{dest} = select(({}) != 0u, (uint)({expr}), {dest});",
-                        guard.expr()
-                    );
-                    if i + 1 < lines.len() || trailing_newline {
-                        out.push('\n');
-                    }
-                    i += 1;
-                    continue;
-                }
+            && let Some((dest, _)) = stmt.split_once(" = ")
+        {
+            let _ = write!(out, "{indent}{dest} = select(({}) != 0u, (uint)({expr}), {dest});", guard.expr());
+            if i + 1 < lines.len() || trailing_newline {
+                out.push('\n');
+            }
+            i += 1;
+            continue;
+        }
 
         push_line(&mut out, line, i + 1 < lines.len());
         i += 1;

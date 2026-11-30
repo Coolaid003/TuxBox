@@ -7,11 +7,7 @@ impl Plane {
     pub fn metadata_block(&self, kind: u8) -> (u32, u32, u64) {
         let version_four = self.mips[0].reserved[1] == 0xe000;
         if kind == 1 {
-            return if version_four {
-                (1024, 512, 4096)
-            } else {
-                (1024, 1024, 8192)
-            };
+            return if version_four { (1024, 512, 4096) } else { (1024, 1024, 8192) };
         }
         if version_four {
             let (w, h) = match self.element_bytes {
@@ -34,10 +30,8 @@ impl Plane {
     ///
     /// `E_NOTIMPL` for a description outside this layout.
     pub fn compute_64k_mips(desc: &Desc) -> Result<Self, i32> {
-        let forced = matches!(
-            desc.flags,
-            1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
-        ) && color_64k_format(desc.format);
+        let forced = matches!(desc.flags, 1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005)
+            && color_64k_format(desc.format);
         // A UAV-only resource uses this placement only once it outgrows one
         // 64 KiB bank.
         let uav = uav_64k(desc);
@@ -71,18 +65,11 @@ impl Plane {
             _ => return Err(E_NOTIMPL),
         };
         let levels = usize::from(desc.mips);
-        let block = if matches!(desc.format, 70..=84 | 94..=99) {
-            4
-        } else {
-            1
-        };
+        let block = if matches!(desc.format, 70..=84 | 94..=99) { 4 } else { 1 };
         let width = u32::try_from(desc.width).expect("at most 16384 (checked by `place`)").div_ceil(block);
         let height = desc.height.div_ceil(block);
-        let first_tail = (0..levels)
-            .find(|i| {
-                width.div_ceil(1 << i) <= tw / 2 && height.div_ceil(1 << i) <= th
-            })
-            .unwrap_or(levels);
+        let first_tail =
+            (0..levels).find(|i| width.div_ceil(1 << i) <= tw / 2 && height.div_ceil(1 << i) <= th).unwrap_or(levels);
         // A BC mip chain continues down to one texel inside its last 4×4 block.
         let max_tail = ((tw / 2).max(th) * block).ilog2() as usize + 1;
         if levels - first_tail > max_tail {
@@ -95,16 +82,8 @@ impl Plane {
         for (i, mip) in plane.mips[..levels].iter_mut().enumerate() {
             let tail = i >= first_tail;
             let idx = i.saturating_sub(first_tail);
-            let pitch = if tail {
-                (tw >> (idx + 1)).max(tw / 16)
-            } else {
-                width.div_ceil(1 << i).next_multiple_of(tw)
-            };
-            let rows = if tail {
-                (th >> idx).max(th / 16)
-            } else {
-                height.div_ceil(1 << i).next_multiple_of(th)
-            };
+            let pitch = if tail { (tw >> (idx + 1)).max(tw / 16) } else { width.div_ceil(1 << i).next_multiple_of(tw) };
+            let rows = if tail { (th >> idx).max(th / 16) } else { height.div_ceil(1 << i).next_multiple_of(th) };
             mip.size = u64::from(pitch) * u64::from(rows) * u64::from(plane.element_bytes);
             mip.slice_bytes = mip.size;
             mip.pitch_texels = pitch * block;
@@ -137,11 +116,7 @@ impl Plane {
                 mip.offset = end;
             } else {
                 let idx = i - first_tail;
-                mip.offset = if idx < 5 {
-                    32768 >> idx
-                } else {
-                    1536 - ((idx - 5) as u64) * 256
-                };
+                mip.offset = if idx < 5 { 32768 >> idx } else { 1536 - ((idx - 5) as u64) * 256 };
             }
         }
         Ok(plane)
@@ -154,8 +129,10 @@ impl Plane {
     /// `E_NOTIMPL` for a description outside this layout or an element size without microtiles, and the
     /// errors of placing the plane.
     pub fn compute_microtile(desc: &Desc) -> Result<Self, i32> {
-        if !matches!(desc.layout, 257 | 258) || desc.flags & !0x0030_0004 != 0
-            || !matches!(desc.alignment, 0 | 256 | 4096) {
+        if !matches!(desc.layout, 257 | 258)
+            || desc.flags & !0x0030_0004 != 0
+            || !matches!(desc.alignment, 0 | 256 | 4096)
+        {
             return Err(E_NOTIMPL);
         }
         let base = Desc { layout: LINEAR, flags: 0, alignment: 0, ..*desc };
@@ -190,12 +167,9 @@ impl Plane {
     ///
     /// `E_NOTIMPL` for a description outside this layout.
     pub fn compute_64k_color(desc: &Desc) -> Result<Self, i32> {
-        let forced = matches!(
-            desc.flags,
-            1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
-        ) && color_64k_format(desc.format);
-        let color_family = color_64k_format(desc.format)
-            && matches!(desc.flags, 0xc00001 | 0xc00005);
+        let forced = matches!(desc.flags, 1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005)
+            && color_64k_format(desc.format);
+        let color_family = color_64k_format(desc.format) && matches!(desc.flags, 0xc00001 | 0xc00005);
         // A UAV-only resource uses this placement only once it outgrows one
         // 64 KiB bank.
         let uav = uav_64k(desc);
@@ -213,11 +187,7 @@ impl Plane {
         {
             return Err(E_NOTIMPL);
         }
-        if desc.samples == 1 {
-            Self::single_64k_plane(desc, 27)
-        } else {
-            Self::multisampled_color(desc)
-        }
+        if desc.samples == 1 { Self::single_64k_plane(desc, 27) } else { Self::multisampled_color(desc) }
     }
 
     /// 64 KiB display swizzle. The packed image factory can mark this layout sparse.
@@ -239,11 +209,7 @@ impl Plane {
         {
             return Err(E_NOTIMPL);
         }
-        if desc.mips == 1 {
-            Self::single_64k_plane(desc, desc.layout - 256)
-        } else {
-            Self::tiled_64k_mips(desc, 10)
-        }
+        if desc.mips == 1 { Self::single_64k_plane(desc, desc.layout - 256) } else { Self::tiled_64k_mips(desc, 10) }
     }
 
     pub(super) fn single_64k_plane(desc: &Desc, swizzle: u32) -> Result<Self, i32> {

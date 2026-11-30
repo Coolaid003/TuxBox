@@ -24,9 +24,8 @@ use windows::core::{HRESULT, Result};
 /// Off by default: frames reach the screen up to one PresentX later, and
 /// PresentX no longer returns DXGI's status codes.
 pub(super) fn enabled() -> bool {
-    static ON: LazyLock<bool> = LazyLock::new(|| {
-        std::env::var_os("TUXBOX_ASYNC_PRESENT").as_deref() == Some(std::ffi::OsStr::new("1"))
-    });
+    static ON: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("TUXBOX_ASYNC_PRESENT").as_deref() == Some(std::ffi::OsStr::new("1")));
     *ON
 }
 
@@ -114,12 +113,8 @@ impl PresentThread {
             if self.thread.as_ref().is_none_or(JoinHandle::is_finished) {
                 return Err(E_FAIL.into());
             }
-            state = self
-                .shared
-                .wake
-                .wait_timeout(state, Duration::from_millis(100))
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
+            state =
+                self.shared.wake.wait_timeout(state, Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
         }
         Ok(state)
     }

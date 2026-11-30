@@ -26,7 +26,8 @@ fn a_dispatch_thread_id_moves_by_the_base_times_the_group_size() {
     let out = offset(kernel).unwrap();
     assert!(out.contains("void main(uint lane : SV_GroupIndex, uint3 tb_launch_tid : SV_DispatchThreadID, uint3 tb_launch_group : SV_GroupID)\n{\n    uint3 tid = tb_launch_tid + tb_group_base * uint3(8u, 4u, 2u);\n    uint3 group = tb_launch_group + tb_group_base;\n    store(tid, group);"), "{out}");
     // Unspaced parameters, as `persistent.rs` writes them.
-    let out = offset("[numthreads(64,1,1)]\nvoid main(uint3 gid:SV_GroupID, uint groupIndex:SV_GroupIndex) {\n}\n").unwrap();
+    let out =
+        offset("[numthreads(64,1,1)]\nvoid main(uint3 gid:SV_GroupID, uint groupIndex:SV_GroupIndex) {\n}\n").unwrap();
     assert!(out.contains("void main(uint3 tb_launch_gid : SV_GroupID, uint groupIndex:SV_GroupIndex) {\n    uint3 gid = tb_launch_gid + tb_group_base;\n}"), "{out}");
 }
 
@@ -64,8 +65,10 @@ fn refuses_a_group_id_it_cannot_correct() {
 fn takes_the_group_base_only_from_a_compute_root() {
     use tuxbox_dxbc::group_base::{REGISTER, SPACE, WORDS};
     use tuxbox_dxbc::rootsig::{RootParam, RootParamKind, RootSig};
-    let base = RootParam { visibility: 0, kind: RootParamKind::Constants { register: REGISTER, space: SPACE, num32: WORDS } };
-    let root = RootSig { version: 2, flags: 0, params: vec![base], num_static_samplers: 0, static_samplers: Vec::new() };
+    let base =
+        RootParam { visibility: 0, kind: RootParamKind::Constants { register: REGISTER, space: SPACE, num32: WORDS } };
+    let root =
+        RootSig { version: 2, flags: 0, params: vec![base], num_static_samplers: 0, static_samplers: Vec::new() };
     let mut shader = compute_extract();
     shader.root_sig = Some(root.clone());
     assert!(take(&mut shader));

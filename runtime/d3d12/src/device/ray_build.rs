@@ -2,9 +2,7 @@
 use super::Device;
 use windows::Win32::Graphics::{
     Direct3D12::*,
-    Dxgi::Common::{
-        DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32_FLOAT,
-    },
+    Dxgi::Common::{DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32_FLOAT},
 };
 use windows::core::Interface;
 
@@ -38,10 +36,7 @@ pub(super) fn normalize_prebuild_geometry(geometry: &mut D3D12_RAYTRACING_GEOMET
 /// entries readable.
 unsafe fn normalize_prebuild_inputs(
     inputs: &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS,
-) -> Option<(
-    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS,
-    Vec<D3D12_RAYTRACING_GEOMETRY_DESC>,
-)> {
+) -> Option<(D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS, Vec<D3D12_RAYTRACING_GEOMETRY_DESC>)> {
     if inputs.Type != D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL || inputs.NumDescs == 0 {
         return None;
     }
@@ -83,10 +78,7 @@ const _: () = assert!(
 /// `inputs`' geometry pointers must each be null or valid for `NumDescs` entries.
 pub(crate) unsafe fn valid(inputs: &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS) -> bool {
     let n = inputs.NumDescs as usize;
-    if !matches!(
-        inputs.DescsLayout,
-        D3D12_ELEMENTS_LAYOUT_ARRAY | D3D12_ELEMENTS_LAYOUT_ARRAY_OF_POINTERS
-    ) {
+    if !matches!(inputs.DescsLayout, D3D12_ELEMENTS_LAYOUT_ARRAY | D3D12_ELEMENTS_LAYOUT_ARRAY_OF_POINTERS) {
         return false;
     }
     match inputs.Type {

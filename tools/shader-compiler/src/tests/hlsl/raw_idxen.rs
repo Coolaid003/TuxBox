@@ -10,7 +10,10 @@ use crate::{ShaderExtract, Stage};
 
 fn compute_extract(words: &[u32]) -> ShaderExtract {
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
+    ShaderExtract {
+        flat_inputs: Vec::new(),
+        flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
         stage: Stage::Compute,
         shader_model: (6, 0),
         required_features: None,
@@ -56,41 +59,35 @@ fn address(words: [u32; 2]) -> String {
 fn indexed_raw_load_is_a_byte_address() {
     // buffer_load_dword, IDXEN, vaddr v2, soffset 0, offset 4.
     let body = address([0xe030_2004, 0x8002_0402]);
-    assert!(
-        body.contains("uint raw_addr0 = v2 + 0x0u + 4u;"),
-        "{body}"
-    );
+    assert!(body.contains("uint raw_addr0 = v2 + 0x0u + 4u;"), "{body}");
 }
 
 #[test]
 fn indexed_and_offset_raw_load_uses_consecutive_vgprs() {
     // IDXEN|OFFEN. v2 is the index and v3 is the byte offset.
     let body = address([0xe030_3008, 0x8002_0402]);
-    assert!(
-        body.contains("uint raw_addr0 = (v2 + v3) + 0x0u + 8u;"),
-        "{body}"
-    );
+    assert!(body.contains("uint raw_addr0 = (v2 + v3) + 0x0u + 8u;"), "{body}");
 }
 
 #[test]
 fn offset_only_raw_load_keeps_the_byte_formula() {
     // OFFEN only, the form already lowered before IDXEN was accepted.
     let body = address([0xe030_1000, 0x8002_0402]);
-    assert!(
-        body.contains("uint raw_addr0 = v2 + 0x0u + 0u;"),
-        "{body}"
-    );
+    assert!(body.contains("uint raw_addr0 = v2 + 0x0u + 0u;"), "{body}");
 }
 
 // A v_nop between the shift and the corroborating load must not be mistaken for
 // a write to the shifted address; it is a no-op in this translator.
 fn stride_fixture_words() -> Vec<u32> {
     [
-        0xd746_0002u32, 0x0401_0901u32, // v_lshl_add_u32 v2, v1, 4, v0
-        0x7e00_0000u32,                  // v_nop
-        0xe030_1000u32, 0x8002_0302u32,  // buffer_load_dword v3, v2, s[8:11], 0 offen
-        0xe030_2000u32, 0x8002_0401u32,  // buffer_load_dword v4, v1, s[8:11], 0 idxen
-        0xbf81_0000u32,                  // s_endpgm
+        0xd746_0002u32,
+        0x0401_0901u32, // v_lshl_add_u32 v2, v1, 4, v0
+        0x7e00_0000u32, // v_nop
+        0xe030_1000u32,
+        0x8002_0302u32, // buffer_load_dword v3, v2, s[8:11], 0 offen
+        0xe030_2000u32,
+        0x8002_0401u32, // buffer_load_dword v4, v1, s[8:11], 0 idxen
+        0xbf81_0000u32, // s_endpgm
     ]
     .to_vec()
 }

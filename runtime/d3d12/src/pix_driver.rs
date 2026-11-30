@@ -1,12 +1,10 @@
 //! Prefix of the Series PIX device callback table used for capture setup.
 use std::sync::Mutex;
 use windows::Win32::Foundation::{
-    CloseHandle, E_FAIL, E_INVALIDARG, E_NOTIMPL, E_POINTER, ERROR_INVALID_HANDLE, GENERIC_READ,
-    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, S_OK,
+    CloseHandle, E_FAIL, E_INVALIDARG, E_NOTIMPL, E_POINTER, ERROR_INVALID_HANDLE, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    INVALID_HANDLE_VALUE, S_OK,
 };
-use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_MODE, OPEN_EXISTING,
-};
+use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_MODE, OPEN_EXISTING};
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::core::{HRESULT, w};
 
@@ -115,12 +113,8 @@ pub unsafe extern "system" fn get_entry_points(table: *mut u8) -> HRESULT {
     }
     // SAFETY: `table` is non-null (checked above) and starts with a readable size DWORD (`# Safety`).
     let size = unsafe { table.cast::<u32>().read_unaligned() };
-    let prefix = [
-        size as usize,
-        open as *const () as usize,
-        close as *const () as usize,
-        command as *const () as usize,
-    ];
+    let prefix =
+        [size as usize, open as *const () as usize, close as *const () as usize, command as *const () as usize];
     if size as usize > size_of_val(&prefix) {
         return E_NOTIMPL;
     }

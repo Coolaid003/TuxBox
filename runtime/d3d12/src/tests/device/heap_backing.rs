@@ -1,11 +1,11 @@
-use super::*;
 use super::super::PagePools;
+use super::*;
 use crate::commands::page_mapping::GPU_APERTURE;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{
-    E_INVALIDARG, E_NOTIMPL, ERROR_INVALID_ADDRESS, ERROR_MORE_DATA, ERROR_NOT_FOUND,
-    ERROR_NOT_SUPPORTED, SetLastError, WAIT_OBJECT_0,
+    E_INVALIDARG, E_NOTIMPL, ERROR_INVALID_ADDRESS, ERROR_MORE_DATA, ERROR_NOT_FOUND, ERROR_NOT_SUPPORTED,
+    SetLastError, WAIT_OBJECT_0,
 };
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -244,8 +244,7 @@ fn committed(device: &ID3D12Device13, kind: D3D12_HEAP_TYPE, state: D3D12_RESOUR
     let heap = D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() };
     let desc = D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAG_NONE, ..buffer_desc(PAGE) };
     let mut resource = None;
-    unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut resource) }
-        .unwrap();
+    unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut resource) }.unwrap();
     resource.unwrap()
 }
 
@@ -255,8 +254,10 @@ fn submit(device: &ID3D12Device13, record: impl FnOnce(&ID3D12GraphicsCommandLis
     let queue: ID3D12CommandQueue = unsafe { device.CreateCommandQueue(&desc) }.unwrap();
     let allocator: ID3D12CommandAllocator =
         unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) }.unwrap();
-    let list: ID3D12GraphicsCommandList =
-        unsafe { device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None::<&ID3D12PipelineState>) }.unwrap();
+    let list: ID3D12GraphicsCommandList = unsafe {
+        device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None::<&ID3D12PipelineState>)
+    }
+    .unwrap();
     record(&list);
     unsafe { list.Close() }.unwrap();
     let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
@@ -376,9 +377,8 @@ fn scattered_backing_runs_are_acquired_and_released_once() {
 
 #[test]
 fn scattered_backing_retries_when_runs_exceed_inline_capacity() {
-    let expected: Vec<BackingRun> = (0..20u64)
-        .map(|i| BackingRun { address: 0x7_1000_0000 + i * (2 * PAGE), bytes: PAGE })
-        .collect();
+    let expected: Vec<BackingRun> =
+        (0..20u64).map(|i| BackingRun { address: 0x7_1000_0000 + i * (2 * PAGE), bytes: PAGE }).collect();
     let _xmem = FakeXmem::install_runs(&[(0x7_0005_0000, expected.clone())]);
     let AcquiredBacking::Scattered { runs, hold } = acquire_backing(0x7_0005_0000, 20 * PAGE).unwrap() else {
         panic!("expected scattered backing after retry");
@@ -392,18 +392,13 @@ fn scattered_backing_retries_when_runs_exceed_inline_capacity() {
 #[test]
 #[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn scattered_backing_invalid_runs_release_hold_and_fail() {
-    let unaligned = vec![
-        BackingRun { address: 0x7_0100_1000, bytes: PAGE },
-        BackingRun { address: 0x7_0200_0000, bytes: PAGE },
-    ];
+    let unaligned =
+        vec![BackingRun { address: 0x7_0100_1000, bytes: PAGE }, BackingRun { address: 0x7_0200_0000, bytes: PAGE }];
     let wrong_total = vec![
         BackingRun { address: 0x7_0100_0000, bytes: PAGE },
         BackingRun { address: 0x7_0200_0000, bytes: 2 * PAGE },
     ];
-    let _xmem = FakeXmem::install_runs(&[
-        (0x7_0006_0000, unaligned),
-        (0x7_0007_0000, wrong_total),
-    ]);
+    let _xmem = FakeXmem::install_runs(&[(0x7_0006_0000, unaligned), (0x7_0007_0000, wrong_total)]);
     let err1 = acquire_backing(0x7_0006_0000, 2 * PAGE).err().expect("unaligned run must fail");
     let err2 = acquire_backing(0x7_0007_0000, 2 * PAGE).err().expect("mismatched run total must fail");
     assert_eq!(err1.code(), E_INVALIDARG);
@@ -450,10 +445,7 @@ fn scattered_alias_imports_through_reserved_buffer_and_aliases_cpu_and_gpu() {
         ),
         (
             alias_bc.address(),
-            vec![
-                BackingRun { address: b.address(), bytes: PAGE },
-                BackingRun { address: c.address(), bytes: PAGE },
-            ],
+            vec![BackingRun { address: b.address(), bytes: PAGE }, BackingRun { address: c.address(), bytes: PAGE }],
         ),
     ]);
     let pools = PagePools::default();
@@ -464,10 +456,7 @@ fn scattered_alias_imports_through_reserved_buffer_and_aliases_cpu_and_gpu() {
             panic!("expected scattered backing");
         };
         let pin = GPU_APERTURE.pin(guest.address(), size).unwrap();
-        let desc = D3D12_RESOURCE_DESC {
-            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-            ..buffer_desc(width)
-        };
+        let desc = D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, ..buffer_desc(width) };
         super::super::import::import_scattered_buffer(
             &native,
             &pools,
@@ -484,9 +473,7 @@ fn scattered_alias_imports_through_reserved_buffer_and_aliases_cpu_and_gpu() {
     };
 
     // Sub-page offsets fail cleanly and still release the acquired hold.
-    let offset_err = import(&alias_abc, 256, 2 * PAGE + 256)
-        .err()
-        .expect("non-zero offset must return E_NOTIMPL");
+    let offset_err = import(&alias_abc, 256, 2 * PAGE + 256).err().expect("non-zero offset must return E_NOTIMPL");
     assert_eq!(offset_err.code(), E_NOTIMPL);
     assert_eq!((ACQUIRED.load(Ordering::Acquire), RELEASED.load(Ordering::Acquire)), (1, 1));
 
@@ -494,10 +481,7 @@ fn scattered_alias_imports_through_reserved_buffer_and_aliases_cpu_and_gpu() {
     let (res_abc, heap_abc) = import(&alias_abc, 0, 2 * PAGE + 1024).unwrap();
     let (res_bc, heap_bc) = import(&alias_bc, 0, 2 * PAGE).unwrap();
     assert!(!heap_abc.reusable_for(0));
-    assert_eq!(
-        heap_abc.buffer_alias(&native, 256, 256, 16, D3D12_RESOURCE_FLAG_NONE).err().unwrap().code(),
-        E_NOTIMPL
-    );
+    assert_eq!(heap_abc.buffer_alias(&native, 256, 256, 16, D3D12_RESOURCE_FLAG_NONE).err().unwrap().code(), E_NOTIMPL);
 
     let upload = committed(&device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
     let readback = committed(&device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -586,8 +570,7 @@ fn placed_resource_keeps_backing_hold_alive_after_imported_heap_drops() {
 #[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
 fn adjacent_placeholder_private_spans_import_check() {
     use windows::Win32::System::Memory::{
-        MEM_PRESERVE_PLACEHOLDER, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE_PLACEHOLDER,
-        VIRTUAL_FREE_TYPE, VirtualAlloc2,
+        MEM_PRESERVE_PLACEHOLDER, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE_PLACEHOLDER, VIRTUAL_FREE_TYPE, VirtualAlloc2,
     };
     use windows::Win32::System::Threading::GetCurrentProcess;
 
@@ -638,14 +621,7 @@ fn adjacent_placeholder_private_spans_import_check() {
         .expect("adjacent placeholder PrivateSpans import as one heap");
     let mut res: Option<ID3D12Resource> = None;
     unsafe {
-        device.CreatePlacedResource(
-            &heap,
-            0,
-            &buffer_desc(2 * PAGE),
-            D3D12_RESOURCE_STATE_COMMON,
-            None,
-            &mut res,
-        )
+        device.CreatePlacedResource(&heap, 0, &buffer_desc(2 * PAGE), D3D12_RESOURCE_STATE_COMMON, None, &mut res)
     }
     .unwrap();
     let res = res.unwrap();
@@ -659,10 +635,7 @@ fn adjacent_placeholder_private_spans_import_check() {
     let seen = unsafe { core::slice::from_raw_parts(out.cast::<u32>(), 8) };
     assert_eq!(
         seen,
-        &[
-            0x1010_0001, 0x1010_0002, 0x1010_0003, 0x1010_0004,
-            0x2020_0001, 0x2020_0002, 0x2020_0003, 0x2020_0004,
-        ]
+        &[0x1010_0001, 0x1010_0002, 0x1010_0003, 0x1010_0004, 0x2020_0001, 0x2020_0002, 0x2020_0003, 0x2020_0004,]
     );
     drop((res, readback, heap));
 
@@ -682,9 +655,7 @@ fn retire_range_invalidates_imported_heap_and_prevents_cache_reuse() {
     let pools = PagePools::default();
     let backing_a = acquire(guest.address(), PAGE).unwrap();
     let pin_a = GPU_APERTURE.pin(guest.address(), PAGE).unwrap();
-    let heap_a = pools
-        .import(&device, guest.address(), backing_a, PAGE, pin_a, "test", false)
-        .unwrap();
+    let heap_a = pools.import(&device, guest.address(), backing_a, PAGE, pin_a, "test", false).unwrap();
     assert!(heap_a.is_live());
 
     unsafe { crate::commands::page_mapping::retire_from_xmem(guest.address(), PAGE) };
@@ -694,9 +665,7 @@ fn retire_range_invalidates_imported_heap_and_prevents_cache_reuse() {
     *MAP.lock().unwrap() = vec![(guest.address(), home_b.address())];
     let backing_b = acquire(guest.address(), PAGE).unwrap();
     let pin_b = GPU_APERTURE.pin(guest.address(), PAGE).unwrap();
-    let heap_b = pools
-        .import(&device, guest.address(), backing_b, PAGE, pin_b, "test", false)
-        .unwrap();
+    let heap_b = pools.import(&device, guest.address(), backing_b, PAGE, pin_b, "test", false).unwrap();
     assert!(!Arc::ptr_eq(&heap_a, &heap_b));
     assert!(heap_b.is_live());
 
@@ -720,17 +689,11 @@ fn scattered_imports_reuse_cached_piece_heaps() {
     let xmem = FakeXmem::install_runs(&[
         (
             guest_ab.address(),
-            vec![
-                BackingRun { address: a.address(), bytes: PAGE },
-                BackingRun { address: b.address(), bytes: PAGE },
-            ],
+            vec![BackingRun { address: a.address(), bytes: PAGE }, BackingRun { address: b.address(), bytes: PAGE }],
         ),
         (
             guest_ac.address(),
-            vec![
-                BackingRun { address: a.address(), bytes: PAGE },
-                BackingRun { address: c.address(), bytes: PAGE },
-            ],
+            vec![BackingRun { address: a.address(), bytes: PAGE }, BackingRun { address: c.address(), bytes: PAGE }],
         ),
     ]);
 
@@ -782,12 +745,7 @@ fn try_write_xmem_bytes_skips_unmapped_xmem_pages_without_failing() {
     let guest = Region::reserved((2 * PAGE) as usize);
     let backing = Region::private(PAGE as usize);
     let xmem = FakeXmem::install(&[(guest.address(), backing.address())]);
-    unsafe extern "system" fn partial_acquire(
-        address: u64,
-        bytes: u64,
-        out_backing: *mut u64,
-        hold: *mut u64,
-    ) -> i32 {
+    unsafe extern "system" fn partial_acquire(address: u64, bytes: u64, out_backing: *mut u64, hold: *mut u64) -> i32 {
         let map = MAP.lock().unwrap();
         if bytes == PAGE
             && let Some(&(_, start)) = map.iter().find(|(g, _)| *g == address)
@@ -828,7 +786,9 @@ fn write_watch_import_probe() {
     let dirty = |base: *mut core::ffi::c_void| {
         let mut pages = vec![core::ptr::null_mut(); BYTES / 4096];
         let (mut count, mut granularity) = (pages.len(), 0u32);
-        let status = unsafe { GetWriteWatch(0, base, BYTES, Some(pages.as_mut_ptr()), Some(&mut count), Some(&mut granularity)) };
+        let status = unsafe {
+            GetWriteWatch(0, base, BYTES, Some(pages.as_mut_ptr()), Some(&mut count), Some(&mut granularity))
+        };
         (status == 0).then_some(count)
     };
     for written in [true, false] {

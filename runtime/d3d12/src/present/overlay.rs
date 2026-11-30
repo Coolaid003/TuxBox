@@ -21,8 +21,7 @@ use std::time::Instant;
 use windows::Win32::Foundation::{COLORREF, E_POINTER};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_UNKNOWN,
-    DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Gdi::*;
 use windows::core::{Result, w};
@@ -164,7 +163,11 @@ impl Overlay {
         if !progress::visible(self.mode, &snapshot) {
             return None;
         }
-        let phase = if snapshot.working() { u32::try_from((self.started.elapsed().as_millis() / STEP_MS) % u128::from(PERIOD)).expect("below PERIOD") } else { 0 };
+        let phase = if snapshot.working() {
+            u32::try_from((self.started.elapsed().as_millis() / STEP_MS) % u128::from(PERIOD)).expect("below PERIOD")
+        } else {
+            0
+        };
         let text = progress::lines_for(&snapshot, Locale::from_env());
         let key = (text.clone(), phase);
         if self.key.as_ref() != Some(&key) {
@@ -244,7 +247,8 @@ unsafe fn write_pixels(upload: &Upload, pixels: &[u32], size: (u32, u32), format
         let line = (upload.mapped + row * upload.pitch as usize) as *mut u32;
         for column in 0..width {
             let rgb = pixels.get(row * width + column).copied().unwrap_or(0);
-            let packed = layout::pack(format, [((rgb >> 16) & 0xff) as u8, ((rgb >> 8) & 0xff) as u8, (rgb & 0xff) as u8]);
+            let packed =
+                layout::pack(format, [((rgb >> 16) & 0xff) as u8, ((rgb >> 8) & 0xff) as u8, (rgb & 0xff) as u8]);
             // SAFETY: row and column are inside the pitch-by-height buffer.
             unsafe { line.add(column).write(packed) };
         }
@@ -291,7 +295,13 @@ impl Drawing {
         let gap = (header_gap * scale).cast_signed();
         for (index, (line, colour)) in lines.into_iter().enumerate() {
             let extra = if index > 0 { gap } else { 0 };
-            self.texts.push((left, top + i32::try_from(index).expect("a few lines") * step + extra, line, colour, index == 0));
+            self.texts.push((
+                left,
+                top + i32::try_from(index).expect("a few lines") * step + extra,
+                line,
+                colour,
+                index == 0,
+            ));
         }
     }
 }
@@ -314,7 +324,10 @@ fn progress_drawing(size: (u32, u32), scale: u32, text: [String; 5], snapshot: &
 
     // Right-aligned percentage badge in the header row when total is known.
     if snapshot.total > 0 {
-        let pct = u32::try_from((u64::from(snapshot.shaders.compiled().min(snapshot.total)) * 100) / u64::from(snapshot.total)).expect("at most 100");
+        let pct = u32::try_from(
+            (u64::from(snapshot.shaders.compiled().min(snapshot.total)) * 100) / u64::from(snapshot.total),
+        )
+        .expect("at most 100");
         let badge = format!("{pct}%");
         let badge_w = u32::try_from(badge.len()).expect("a short badge") * layout::CELL_WIDTH * scale;
         let badge_x = (size.0 - right_pad).saturating_sub(badge_w).cast_signed();

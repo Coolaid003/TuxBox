@@ -104,24 +104,13 @@ pub fn parse_psv0(body: &[u8]) -> Result<Vec<PsvResource>, String> {
     if count == 0 {
         return Ok(Vec::new());
     }
-    let stride = word(table, 4)
-        .filter(|&n| n >= 16)
-        .ok_or("invalid PSV binding stride")? as usize;
-    let bytes = count
-        .checked_mul(stride)
-        .ok_or("PSV binding table size overflow")?;
-    let records = table
-        .get(8..)
-        .and_then(|data| data.get(..bytes))
-        .ok_or("truncated PSV binding table")?;
+    let stride = word(table, 4).filter(|&n| n >= 16).ok_or("invalid PSV binding stride")? as usize;
+    let bytes = count.checked_mul(stride).ok_or("PSV binding table size overflow")?;
+    let records = table.get(8..).and_then(|data| data.get(..bytes)).ok_or("truncated PSV binding table")?;
     records
         .chunks_exact(stride)
         .map(|row| {
-            let fields = row
-                .first_chunk::<16>()
-                .ok_or("truncated PSV binding")?
-                .as_chunks::<4>()
-                .0;
+            let fields = row.first_chunk::<16>().ok_or("truncated PSV binding")?.as_chunks::<4>().0;
             Ok(PsvResource {
                 res_type: u32::from_le_bytes(fields[0]),
                 space: u32::from_le_bytes(fields[1]),
@@ -164,24 +153,37 @@ pub fn portable_pixel_interface(code: &[u8]) -> Option<PortablePixelInterface> {
     };
     let dxil = part(b"DXIL")?;
     let version = word(dxil, 0)?;
-    if version >> 16 != 0 || version & 0xf0 != 0x60 || dxil.get(8..12)? != b"DXIL"
-        || (word(dxil, 4)? as usize).checked_mul(4)? != dxil.len() { return None; }
+    if version >> 16 != 0
+        || version & 0xf0 != 0x60
+        || dxil.get(8..12)? != b"DXIL"
+        || (word(dxil, 4)? as usize).checked_mul(4)? != dxil.len()
+    {
+        return None;
+    }
     let start = 8usize.checked_add(word(dxil, 16)? as usize)?;
     let end = start.checked_add(word(dxil, 20)? as usize)?;
-    if start < 24 || !dxil.get(start..end)?.starts_with(b"BC\xc0\xde") { return None; }
+    if start < 24 || !dxil.get(start..end)?.starts_with(b"BC\xc0\xde") {
+        return None;
+    }
     let tag = if part(b"ISG1").is_some() { b"ISG1" } else { b"ISGN" };
     let input = parse_signature_part(tag, part(tag)?).ok()?;
     let (runtime, mut data) = sections(part(b"PSV0")?)?;
-    if runtime.len() < 36 || runtime[24] != 0 { return None; }
+    if runtime.len() < 36 || runtime[24] != 0 {
+        return None;
+    }
     let count = word(data, 0)? as usize;
     data = data.get(4..)?;
     if count != 0 {
         let stride = word(data, 0)? as usize;
-        if stride < 16 { return None; }
-        data = data.get(4usize.checked_add(count.checked_mul(stride)?)? ..)?;
+        if stride < 16 {
+            return None;
+        }
+        data = data.get(4usize.checked_add(count.checked_mul(stride)?)?..)?;
     }
     let strings_size = word(data, 0)? as usize;
-    if !strings_size.is_multiple_of(4) { return None; }
+    if !strings_size.is_multiple_of(4) {
+        return None;
+    }
     let (strings, rest) = data.get(4..)?.split_at_checked(strings_size)?;
     let index_count = word(rest, 0)? as usize;
     let (indexes, rest) = rest.get(4..)?.split_at_checked(index_count.checked_mul(4)?)?;
@@ -191,7 +193,9 @@ pub fn portable_pixel_interface(code: &[u8]) -> Option<PortablePixelInterface> {
         return input.is_empty().then_some(PortablePixelInterface { interpolation: Vec::new(), inputs: input });
     }
     let stride = word(rest, 0)? as usize;
-    if stride < 16 { return None; }
+    if stride < 16 {
+        return None;
+    }
     let records = rest.get(4..)?.get(..total_elements.checked_mul(stride)?)?;
     let mut found = std::collections::BTreeSet::new();
     let mut result = Vec::new();
@@ -199,10 +203,14 @@ pub fn portable_pixel_interface(code: &[u8]) -> Option<PortablePixelInterface> {
         let rows = usize::from(row[8]);
         let cols = row[10] & 15;
         let col = (row[10] >> 4) & 3;
-        if rows == 0 || cols == 0 || cols + col > 4 { return None; }
+        if rows == 0 || cols == 0 || cols + col > 4 {
+            return None;
+        }
         // Unallocated system values are not interpolated by the producer.
         if row[10] & 0x40 == 0 {
-            if row[11] == 0 { return None; }
+            if row[11] == 0 {
+                return None;
+            }
             continue;
         }
         let mask = u8::try_from(((1u16 << cols) - 1) << col).expect("at most 4 columns (checked above)");
@@ -212,15 +220,25 @@ pub fn portable_pixel_interface(code: &[u8]) -> Option<PortablePixelInterface> {
         for n in 0..rows {
             let reg = u32::from(row[9]).checked_add(u32::try_from(n).ok()?)?;
             // System-generated names may be omitted from the PSV string table.
-            let matches: Vec<_> = input.iter().enumerate().filter(|(_, e)| {
-                e.register == reg && e.mask == mask && if row[11] == 0 {
-                    e.sysval == 0 && e.name.eq_ignore_ascii_case(name)
-                } else { e.sysval != 0 }
-            }).collect();
+            let matches: Vec<_> = input
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| {
+                    e.register == reg
+                        && e.mask == mask
+                        && if row[11] == 0 { e.sysval == 0 && e.name.eq_ignore_ascii_case(name) } else { e.sysval != 0 }
+                })
+                .collect();
             let [(i, e)] = matches.as_slice() else { return None };
-            if row[11] == 0 && e.index != word(indexes, index.checked_add(n)?.checked_mul(4)?)? { return None; }
-            if !found.insert(*i) { return None; }
-            if e.sysval == 1 { continue; } // SV_Position has its own producer declaration.
+            if row[11] == 0 && e.index != word(indexes, index.checked_add(n)?.checked_mul(4)?)? {
+                return None;
+            }
+            if !found.insert(*i) {
+                return None;
+            }
+            if e.sysval == 1 {
+                continue;
+            } // SV_Position has its own producer declaration.
             let mode = match row[13] {
                 1 => "nointerpolation",
                 2 => "linear",
@@ -235,7 +253,10 @@ pub fn portable_pixel_interface(code: &[u8]) -> Option<PortablePixelInterface> {
             result.push((format!("{}{}", e.name, e.index), mode.to_owned()));
         }
     }
-    input.iter().enumerate().all(|(i, e)| (e.sysval != 0 && e.register == u32::MAX) || found.contains(&i))
+    input
+        .iter()
+        .enumerate()
+        .all(|(i, e)| (e.sysval != 0 && e.register == u32::MAX) || found.contains(&i))
         .then_some(PortablePixelInterface { interpolation: result, inputs: input })
 }
 

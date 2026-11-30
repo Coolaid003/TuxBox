@@ -62,16 +62,18 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn) -> Result<(), S
         other => return Err(format!("{} at {:#x}: nodes resolved to {other:?}", ins.mnemonic, ins.offset)),
     };
     let r = |o: &Opnd| super::r(o);
-    let words: Vec<String> = (0..4u8).map(|k| super::sreg_opnd(*rsrc + k)).map(|o| { em.touch(&o); r(&o) }).collect::<Result<_, _>>()?;
+    let words: Vec<String> = (0..4u8)
+        .map(|k| super::sreg_opnd(*rsrc + k))
+        .map(|o| {
+            em.touch(&o);
+            r(&o)
+        })
+        .collect::<Result<_, _>>()?;
     for o in &vaddr {
         em.touch(o);
     }
     let v: Vec<String> = vaddr.iter().map(|o| r(o)).collect::<Result<_, _>>()?;
-    let (node, rest) = if wide {
-        (format!("{}, {}", v[0], v[1]), &v[2..])
-    } else {
-        (format!("{}, 0u", v[0]), &v[1..])
-    };
+    let (node, rest) = if wide { (format!("{}, {}", v[0], v[1]), &v[2..]) } else { (format!("{}, 0u", v[0]), &v[1..]) };
     let t = em.tmp;
     em.tmp += 1;
     // Its own scope: the paired wave64 form emits an instruction once per

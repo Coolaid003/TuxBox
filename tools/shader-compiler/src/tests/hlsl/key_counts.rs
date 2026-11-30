@@ -38,20 +38,28 @@ fn every_counting_lane_adds_one_at_its_own_key() {
                 let [add] = adds[..] else { panic!("one add, found {adds:?}") };
                 assert_eq!(insns[add].mnemonic, "buffer_atomic_add");
                 // The count and the element come from the lane itself.
-                let moves: Vec<&Insn> = insns[..add].iter().rev().filter(|i| i.mnemonic == "v_mov_b32").take(2).collect();
+                let moves: Vec<&Insn> =
+                    insns[..add].iter().rev().filter(|i| i.mnemonic == "v_mov_b32").take(2).collect();
                 assert_eq!((&moves[0].dst, &moves[0].src), (&vec![Opnd::Vgpr(15)], &vec![Opnd::Vgpr(3)]));
                 assert_eq!((&moves[1].dst, &moves[1].src), (&vec![Opnd::Vgpr(14)], &vec![Opnd::ConstInt(1)]));
                 // Nothing reads another lane or branches any more.
-                let wave = |i: &&Insn| i.mnemonic.contains("lane") || i.mnemonic.contains("mbcnt") || i.mnemonic.contains("branch")
-                    || i.mnemonic.starts_with("s_ff1") || i.mnemonic.starts_with("s_bcnt") || i.mnemonic.starts_with("s_or_saveexec")
-                    || i.src.iter().any(|s| matches!(s, Opnd::Raw(_)));
+                let wave = |i: &&Insn| {
+                    i.mnemonic.contains("lane")
+                        || i.mnemonic.contains("mbcnt")
+                        || i.mnemonic.contains("branch")
+                        || i.mnemonic.starts_with("s_ff1")
+                        || i.mnemonic.starts_with("s_bcnt")
+                        || i.mnemonic.starts_with("s_or_saveexec")
+                        || i.src.iter().any(|s| matches!(s, Opnd::Raw(_)))
+                };
                 assert_eq!(insns.iter().filter(wave).count(), 0, "wide={wide}");
                 // EXEC narrows to the counting lanes and returns to what it was.
                 let suffix = if wide { "b64" } else { "b32" };
                 let mask = if valid == Valid::Before { Opnd::Sgpr(12) } else { Opnd::VccLo };
                 let and = insns.iter().find(|i| i.mnemonic == format!("s_and_{suffix}")).unwrap();
                 assert_eq!(and.src, vec![mask, mask]);
-                let exec: Vec<&Insn> = insns.iter().filter(|i| i.dst == [Opnd::ExecLo] && i.mnemonic.starts_with("s_mov")).collect();
+                let exec: Vec<&Insn> =
+                    insns.iter().filter(|i| i.dst == [Opnd::ExecLo] && i.mnemonic.starts_with("s_mov")).collect();
                 assert_eq!(exec.iter().map(|i| i.src[0]).take(2).collect::<Vec<_>>(), [Opnd::Sgpr(18), Opnd::Sgpr(14)]);
             }
         }
@@ -170,13 +178,14 @@ fn counters_another_instruction_uses_keep_the_refusal() {
     // so this negative control cannot accidentally pass through that route.
     let insns = disassemble(&shader.isa);
     let error = with_key_counts(&insns, || crate::hlsl::translate(&shader))
-        .expect("eligible count loop").err().expect("shared-counter rewrite refused");
+        .expect("eligible count loop")
+        .err()
+        .expect("shared-counter rewrite refused");
     assert!(error.contains("counters in u0 are used elsewhere"), "{error}");
     let original = crate::hlsl::translate(&shader).expect("paired execution of the original loop");
     assert_eq!(original.required_wave_size, Some(32));
     assert_eq!(original.hlsl, crate::hlsl::translate_paired_wave64(&shader).unwrap().hlsl);
 }
-
 
 #[test]
 fn a_loop_the_whole_wave_mode_translates_is_not_rewritten() {

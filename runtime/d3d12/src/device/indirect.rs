@@ -17,10 +17,7 @@ static SIGNATURE: Slots<8> = child_slots::<ID3D12CommandSignature, Action, 8>();
 /// # Safety
 ///
 /// `guest` must be null or a live guest COM object, and `device` the guest device that would own it.
-pub(crate) unsafe fn signature<'a>(
-    guest: *mut c_void,
-    device: *mut c_void,
-) -> Option<&'a Signature> {
+pub(crate) unsafe fn signature<'a>(guest: *mut c_void, device: *mut c_void) -> Option<&'a Signature> {
     // SAFETY: `guest` is null or a live guest COM object and `device` the list's device (`# Safety`), and
     // `SIGNATURE` is the signature proxies' table, as `unwrap` requires.
     unsafe { unwrap(guest, device, &SIGNATURE) }
@@ -45,10 +42,7 @@ pub(super) unsafe extern "system" fn create_signature(
     let Some(desc) = (unsafe { desc.as_ref() }) else {
         return E_INVALIDARG;
     };
-    if desc.NumArgumentDescs == 0
-        || desc.pArgumentDescs.is_null()
-        || !desc.ByteStride.is_multiple_of(4)
-    {
+    if desc.NumArgumentDescs == 0 || desc.pArgumentDescs.is_null() || !desc.ByteStride.is_multiple_of(4) {
         return E_INVALIDARG;
     }
     if desc.NumArgumentDescs != 1 {
@@ -60,18 +54,13 @@ pub(super) unsafe extern "system" fn create_signature(
     let guest_kind = unsafe { (*desc.pArgumentDescs).Type };
     let (kind, record_size) = match (guest_kind, desc.ByteStride) {
         (D3D12_INDIRECT_ARGUMENT_TYPE_DRAW, _) => (guest_kind, size_of::<D3D12_DRAW_ARGUMENTS>()),
-        (D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, _) => {
-            (guest_kind, size_of::<D3D12_DRAW_INDEXED_ARGUMENTS>())
+        (D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, _) => (guest_kind, size_of::<D3D12_DRAW_INDEXED_ARGUMENTS>()),
+        (D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, _) | (D3D12_INDIRECT_ARGUMENT_TYPE(105), 12) => {
+            (D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, size_of::<D3D12_DISPATCH_ARGUMENTS>())
         }
-        (D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, _) | (D3D12_INDIRECT_ARGUMENT_TYPE(105), 12) => (
-            D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH,
-            size_of::<D3D12_DISPATCH_ARGUMENTS>(),
-        ),
         (D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH, _) => (guest_kind, size_of::<D3D12_DISPATCH_MESH_ARGUMENTS>()),
         (D3D12_INDIRECT_ARGUMENT_TYPE(107), 16) => (D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH, 16),
-        (D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_RAYS, _) => {
-            (guest_kind, size_of::<D3D12_DISPATCH_RAYS_DESC>())
-        }
+        (D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_RAYS, _) => (guest_kind, size_of::<D3D12_DISPATCH_RAYS_DESC>()),
         _ => return E_NOTIMPL,
     };
     if (desc.ByteStride as usize) < record_size {
@@ -100,14 +89,8 @@ pub(super) unsafe extern "system" fn create_signature(
     if !runs {
         return E_NOTIMPL;
     }
-    let argument = D3D12_INDIRECT_ARGUMENT_DESC {
-        Type: kind,
-        ..Default::default()
-    };
-    let host = D3D12_COMMAND_SIGNATURE_DESC {
-        pArgumentDescs: &argument,
-        ..*desc
-    };
+    let argument = D3D12_INDIRECT_ARGUMENT_DESC { Type: kind, ..Default::default() };
+    let host = D3D12_COMMAND_SIGNATURE_DESC { pArgumentDescs: &argument, ..*desc };
     let mut native = None;
     // The native call reads only these stack descriptors, synchronously.
     // SAFETY: the native device is live, and the call reads only the local descriptions.
@@ -122,17 +105,10 @@ pub(super) unsafe extern "system" fn create_signature(
     unsafe {
         allocate(
             &SIGNATURE,
-            &[
-                ID3D12DeviceChild::IID,
-                ID3D12Pageable::IID,
-                ID3D12CommandSignature::IID,
-            ],
+            &[ID3D12DeviceChild::IID, ID3D12Pageable::IID, ID3D12CommandSignature::IID],
             native,
             Some(&parent),
-            Action {
-                stride: desc.ByteStride,
-                kind,
-            },
+            Action { stride: desc.ByteStride, kind },
             out,
         )
     }

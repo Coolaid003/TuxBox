@@ -206,10 +206,17 @@ pub(crate) struct RasterDraw {
 }
 
 impl RasterDraw {
-    pub(crate) fn trace(vertex: Option<&[u8]>, pixel: Option<&[u8]>, digest: impl Fn(&[u8]) -> Option<String>) -> Option<std::sync::Arc<Self>> {
-        static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(||
-            std::env::var_os("TUXBOX_TRACE_RASTER_DRAWS").as_deref() == Some(OsStr::new("1")));
-        if !*ENABLED { return None; }
+    pub(crate) fn trace(
+        vertex: Option<&[u8]>,
+        pixel: Option<&[u8]>,
+        digest: impl Fn(&[u8]) -> Option<String>,
+    ) -> Option<std::sync::Arc<Self>> {
+        static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            std::env::var_os("TUXBOX_TRACE_RASTER_DRAWS").as_deref() == Some(OsStr::new("1"))
+        });
+        if !*ENABLED {
+            return None;
+        }
         Some(std::sync::Arc::new(Self {
             first: Once::new(),
             samples: Default::default(),
@@ -240,10 +247,7 @@ pub(super) fn device_created(device: &ID3D12Device) {
     log_once(&FIRST_DEVICE, || {
         // SAFETY: The factory holds this native device reference through the call.
         let luid = unsafe { device.GetAdapterLuid() };
-        format!(
-            "created host D3D12 device (adapter LUID {:08x}:{:08x})",
-            luid.HighPart, luid.LowPart
-        )
+        format!("created host D3D12 device (adapter LUID {:08x}:{:08x})", luid.HighPart, luid.LowPart)
     });
 }
 
@@ -262,9 +266,7 @@ pub(super) fn submitted(kind: D3D12_COMMAND_LIST_TYPE, count: u32) {
 
 pub(super) fn presented(width: u64, height: u32) {
     static FIRST_PRESENT: Once = Once::new();
-    log_once(&FIRST_PRESENT, || {
-        format!("PresentX presented first frame ({width}x{height})")
-    });
+    log_once(&FIRST_PRESENT, || format!("PresentX presented first frame ({width}x{height})"));
 }
 
 fn describe_dxbc(shader: &[u8], id: Option<[u8; 16]>) -> String {
@@ -293,18 +295,14 @@ fn log_compute_failure(seen: &Seen<Option<[u8; 16]>>, shader: &[u8], reason: &st
         Sighting::Repeat => return,
         Sighting::Full => {
             return log_once(&Once::new(), || {
-                "compute pipeline failures exceeded 64 distinct shaders; further ones are not logged"
-                    .to_owned()
+                "compute pipeline failures exceeded 64 distinct shaders; further ones are not logged".to_owned()
             });
         }
         Sighting::New => {}
     }
     log_once(&Once::new(), || {
         let description = describe_dxbc(shader, id);
-        format!(
-            "compute pipeline creation failed ({reason}, {} bytes, {description})",
-            shader.len()
-        )
+        format!("compute pipeline creation failed ({reason}, {} bytes, {description})", shader.len())
     });
 }
 
@@ -327,12 +325,8 @@ pub(super) fn pipeline_stream(bytes: usize, error: Option<i32>) {
     static SUCCESS: Once = Once::new();
     static FAILURE: Once = Once::new();
     match error {
-        Some(code) => log_once(&FAILURE, || {
-            format!("slot 86 pipeline stream ({bytes} bytes) failed: {code:#010x}")
-        }),
-        None => log_once(&SUCCESS, || {
-            format!("created pipeline from Xbox slot 86 stream ({bytes} bytes)")
-        }),
+        Some(code) => log_once(&FAILURE, || format!("slot 86 pipeline stream ({bytes} bytes) failed: {code:#010x}")),
+        None => log_once(&SUCCESS, || format!("created pipeline from Xbox slot 86 stream ({bytes} bytes)")),
     }
 }
 
@@ -351,12 +345,9 @@ pub(crate) fn pipeline_stages(stages: &[Option<(String, bool)>; 8], status: i32,
         .iter()
         .zip(stages)
         .filter_map(|(stage, entry)| {
-            entry.as_ref().map(|(hash, cached)| {
-                format!(
-                    "{stage}={hash}({})",
-                    if *cached { "prepared" } else { "original" }
-                )
-            })
+            entry
+                .as_ref()
+                .map(|(hash, cached)| format!("{stage}={hash}({})", if *cached { "prepared" } else { "original" }))
         })
         .collect();
     let key = format!("{status:#010x}/{linked}/{}", shaders.join(" "));
@@ -372,10 +363,7 @@ pub(crate) fn pipeline_stages(stages: &[Option<(String, bool)>; 8], status: i32,
     // messages. Carry a shared number and keep at most two stages per line.
     for pair in shaders.chunks(2) {
         log_once(&Once::new(), || {
-            format!(
-                "slot 86 pipeline stage failure #{id} {status:#010x} linked={linked} {}",
-                pair.join(" ")
-            )
+            format!("slot 86 pipeline stage failure #{id} {status:#010x} linked={linked} {}", pair.join(" "))
         });
     }
 }
@@ -383,22 +371,42 @@ pub(crate) fn pipeline_stages(stages: &[Option<(String, bool)>; 8], status: i32,
 // A title checks the returned resource, not the HRESULT. Report the first
 // distinct failed creations so the unsupported description is visible.
 pub(crate) fn resource_failure(
-    slot: u32, status: windows::core::HRESULT, initial: i32,
+    slot: u32,
+    status: windows::core::HRESULT,
+    initial: i32,
     desc: Option<&windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC>,
 ) {
     use std::sync::Mutex;
     static SEEN: Mutex<Vec<(u32, i32, i32, u32)>> = Mutex::new(Vec::new());
-    if status.is_ok() { return; }
+    if status.is_ok() {
+        return;
+    }
     let key = desc.map_or((slot, status.0, 0, 0), |d| (slot, status.0, d.Format.0, d.Flags.0.cast_unsigned()));
     {
         let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-        if seen.len() >= 32 || seen.contains(&key) { return; }
+        if seen.len() >= 32 || seen.contains(&key) {
+            return;
+        }
         seen.push(key);
     }
-    let detail = desc.map_or_else(|| "no description".to_owned(), |d| format!(
-        "dim={} {}x{}x{} mips={} format={} samples={} layout={:#x} flags={:#x} align={:#x}",
-        d.Dimension.0, d.Width, d.Height, d.DepthOrArraySize, d.MipLevels, d.Format.0,
-        d.SampleDesc.Count, d.Layout.0, d.Flags.0, d.Alignment));
+    let detail = desc.map_or_else(
+        || "no description".to_owned(),
+        |d| {
+            format!(
+                "dim={} {}x{}x{} mips={} format={} samples={} layout={:#x} flags={:#x} align={:#x}",
+                d.Dimension.0,
+                d.Width,
+                d.Height,
+                d.DepthOrArraySize,
+                d.MipLevels,
+                d.Format.0,
+                d.SampleDesc.Count,
+                d.Layout.0,
+                d.Flags.0,
+                d.Alignment
+            )
+        },
+    );
     log_once(&Once::new(), || format!("resource slot {slot} failed {:#010x}: {detail} initial={initial:#x}", status.0));
 }
 
@@ -441,7 +449,9 @@ pub(crate) mod display {
     }
 
     pub(crate) fn trace_views() -> bool {
-        static TRACE: LazyLock<bool> = LazyLock::new(|| std::env::var_os("TUXBOX_TRACE_RASTER_INPUTS").as_deref() == Some(std::ffi::OsStr::new("1")));
+        static TRACE: LazyLock<bool> = LazyLock::new(|| {
+            std::env::var_os("TUXBOX_TRACE_RASTER_INPUTS").as_deref() == Some(std::ffi::OsStr::new("1"))
+        });
         *TRACE
     }
 
@@ -449,16 +459,31 @@ pub(crate) mod display {
     type TextureView = (usize, u64, u32, i32, i32);
     static TEXTURE_VIEWS: LazyLock<Mutex<HashMap<usize, TextureView>>> = LazyLock::new(Default::default);
 
-    pub(crate) fn texture_view(handle: usize, resource: Option<&windows::Win32::Graphics::Direct3D12::ID3D12Resource>, format: Option<i32>) {
+    pub(crate) fn texture_view(
+        handle: usize,
+        resource: Option<&windows::Win32::Graphics::Direct3D12::ID3D12Resource>,
+        format: Option<i32>,
+    ) {
         use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DIMENSION_TEXTURE2D;
         use windows::core::Interface;
-        if !trace_views() { return; }
+        if !trace_views() {
+            return;
+        }
         let mut map = TEXTURE_VIEWS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(resource) = resource {
             // SAFETY: the resource is live; the call only reads its description.
             let desc = unsafe { resource.GetDesc() };
             if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D {
-                map.insert(handle, (resource.as_raw() as usize, desc.Width, desc.Height, desc.Format.0, format.unwrap_or(desc.Format.0)));
+                map.insert(
+                    handle,
+                    (
+                        resource.as_raw() as usize,
+                        desc.Width,
+                        desc.Height,
+                        desc.Format.0,
+                        format.unwrap_or(desc.Format.0),
+                    ),
+                );
                 return;
             }
         }
@@ -466,12 +491,17 @@ pub(crate) mod display {
     }
 
     pub(crate) fn copy_texture_views(dst: usize, src: usize, count: u32, stride: usize) {
-        if !trace_views() { return; }
+        if !trace_views() {
+            return;
+        }
         let mut map = TEXTURE_VIEWS.lock().unwrap_or_else(|e| e.into_inner());
         for index in 0..count as usize {
             let offset = index * stride;
-            if let Some(view) = map.get(&(src + offset)).copied() { map.insert(dst + offset, view); }
-            else { map.remove(&(dst + offset)); }
+            if let Some(view) = map.get(&(src + offset)).copied() {
+                map.insert(dst + offset, view);
+            } else {
+                map.remove(&(dst + offset));
+            }
         }
     }
 
@@ -481,7 +511,9 @@ pub(crate) mod display {
     }
 
     pub(crate) fn capture_draws() -> bool {
-        static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("TUXBOX_CAPTURE_DRAW_READBACK").as_deref() == Some(std::ffi::OsStr::new("1")));
+        static ON: LazyLock<bool> = LazyLock::new(|| {
+            std::env::var_os("TUXBOX_CAPTURE_DRAW_READBACK").as_deref() == Some(std::ffi::OsStr::new("1"))
+        });
         *ON
     }
     use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
@@ -492,14 +524,20 @@ pub(crate) mod display {
 
     pub(crate) fn capture_target(handle: usize, resource: Option<&ID3D12Resource>) {
         use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
-        if !capture_draws() { return; }
+        if !capture_draws() {
+            return;
+        }
         let mut targets = DRAW_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
         targets.remove(&handle);
         if let Some(resource) = resource {
             // SAFETY: the resource is live; the call only reads its description.
             let desc = unsafe { resource.GetDesc() };
-            if targets.len() < 256 && desc.Width >= 512 && desc.Height >= 256
-                && desc.MipLevels == 1 && desc.DepthOrArraySize == 1 && desc.SampleDesc.Count == 1
+            if targets.len() < 256
+                && desc.Width >= 512
+                && desc.Height >= 256
+                && desc.MipLevels == 1
+                && desc.DepthOrArraySize == 1
+                && desc.SampleDesc.Count == 1
                 && desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM
             {
                 targets.insert(handle, resource.clone());
@@ -514,25 +552,35 @@ pub(crate) mod display {
     static COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
     pub(crate) fn mark_resource(native: *mut core::ffi::c_void) {
-        if enabled() { RESOURCES.lock().unwrap_or_else(|e| e.into_inner()).insert(native as usize); }
+        if enabled() {
+            RESOURCES.lock().unwrap_or_else(|e| e.into_inner()).insert(native as usize);
+        }
     }
     pub(crate) fn is_display(native: *mut core::ffi::c_void) -> bool {
         enabled() && RESOURCES.lock().unwrap_or_else(|e| e.into_inner()).contains(&(native as usize))
     }
     pub(crate) fn rtv(handle: usize, native: Option<*mut core::ffi::c_void>) {
-        if !enabled() { return; }
+        if !enabled() {
+            return;
+        }
         let display = native.is_some_and(is_display);
         RTVS.lock().unwrap_or_else(|e| e.into_inner()).insert(handle, display);
     }
     pub(crate) fn bound(handles: &[usize]) -> bool {
-        if !enabled() { return false; }
+        if !enabled() {
+            return false;
+        }
         let rtvs = RTVS.lock().unwrap_or_else(|e| e.into_inner());
         let any = handles.iter().any(|h| rtvs.get(h).copied().unwrap_or(false));
-        if any { COUNTS[5].fetch_add(1, Ordering::Relaxed); }
+        if any {
+            COUNTS[5].fetch_add(1, Ordering::Relaxed);
+        }
         any
     }
     pub(crate) fn record_null(tag: &std::sync::Arc<super::null_usage::Tag>, display: bool) {
-        if !enabled() { return; }
+        if !enabled() {
+            return;
+        }
         let rows = {
             let mut usage = NULL_USAGE.lock().unwrap_or_else(|e| e.into_inner());
             usage.record(tag, display).then(|| usage.drain())
@@ -544,7 +592,9 @@ pub(crate) mod display {
     // Retain the previous direct-dispatch shape samples, but deduplicate
     // by shader identity instead of a potentially recycled native pointer.
     pub(crate) fn sample_null_dispatch(tag: &std::sync::Arc<super::null_usage::Tag>, groups: [u32; 3]) {
-        if !enabled() || tag.kind != "compute" { return; }
+        if !enabled() || tag.kind != "compute" {
+            return;
+        }
         type Sample = (std::sync::Arc<super::null_usage::Tag>, [u32; 3]);
         static SEEN: LazyLock<Mutex<HashSet<Sample>>> = LazyLock::new(Default::default);
         let report = {
@@ -552,12 +602,15 @@ pub(crate) mod display {
             seen.len() < 120 && seen.insert((tag.clone(), groups))
         };
         if report {
-            super::log_once(&std::sync::Once::new(), || format!(
-                "null compute dispatch {} groups=({},{},{})", tag.stages, groups[0], groups[1], groups[2]));
+            super::log_once(&std::sync::Once::new(), || {
+                format!("null compute dispatch {} groups=({},{},{})", tag.stages, groups[0], groups[1], groups[2])
+            });
         }
     }
     pub(crate) fn report_null_usage() {
-        if !enabled() { return; }
+        if !enabled() {
+            return;
+        }
         let rows = NULL_USAGE.lock().unwrap_or_else(|e| e.into_inner()).drain();
         log_null_usage(rows, "present_sample");
     }
@@ -567,11 +620,15 @@ pub(crate) mod display {
         }
     }
     pub(crate) fn draw(display_bound: bool, null_pipeline: bool) {
-        if !enabled() { return; }
+        if !enabled() {
+            return;
+        }
         COUNTS[4].fetch_add(1, Ordering::Relaxed);
         if display_bound {
             COUNTS[0].fetch_add(1, Ordering::Relaxed);
-            if null_pipeline { COUNTS[1].fetch_add(1, Ordering::Relaxed); }
+            if null_pipeline {
+                COUNTS[1].fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
     pub(crate) fn clear(handle: usize) {
@@ -580,13 +637,23 @@ pub(crate) mod display {
         }
     }
     pub(crate) fn copy(dst: *mut core::ffi::c_void) {
-        if is_display(dst) { COUNTS[3].fetch_add(1, Ordering::Relaxed); }
+        if is_display(dst) {
+            COUNTS[3].fetch_add(1, Ordering::Relaxed);
+        }
     }
     /// Counters since the previous summary (recorded, not necessarily executed).
     pub(crate) fn summary() -> String {
         let c: Vec<u64> = COUNTS.iter().map(|c| c.swap(0, Ordering::Relaxed)).collect();
-        format!("display writes recorded: draws={} (null pipeline {}) clears={} copies={} rtv-binds={} | all draws={} | display resources={}",
-            c[0], c[1], c[2], c[3], c[5], c[4], RESOURCES.lock().unwrap_or_else(|e| e.into_inner()).len())
+        format!(
+            "display writes recorded: draws={} (null pipeline {}) clears={} copies={} rtv-binds={} | all draws={} | display resources={}",
+            c[0],
+            c[1],
+            c[2],
+            c[3],
+            c[5],
+            c[4],
+            RESOURCES.lock().unwrap_or_else(|e| e.into_inner()).len()
+        )
     }
 }
 

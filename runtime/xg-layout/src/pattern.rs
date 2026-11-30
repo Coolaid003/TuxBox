@@ -99,16 +99,7 @@ impl Plane {
             }
             _ => return None,
         };
-        let equation = if base == u32::MAX {
-            base
-        } else {
-            base + bytes.trailing_zeros()
-        };
-        Some(SwizzlePatternInfo {
-            equation,
-            block_width,
-            block_height,
-            block_slices,
-        })
+        let equation = if base == u32::MAX { base } else { base + bytes.trailing_zeros() };
+        Some(SwizzlePatternInfo { equation, block_width, block_height, block_slices })
     }
 }

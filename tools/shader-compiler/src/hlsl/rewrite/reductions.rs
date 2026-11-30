@@ -34,7 +34,9 @@ pub(in crate::hlsl) fn lower_wave_reductions(insns: &mut [Insn]) -> Result<Optio
 }
 
 fn lower_reductions(insns: &mut [Insn]) -> Result<Option<u32>, String> {
-    for op in insns.iter_mut().filter(|op| op.enc == Enc::Vop1 && op.mnemonic == "v_mov_b32" && op.src == [Opnd::Raw(250)]) {
+    for op in
+        insns.iter_mut().filter(|op| op.enc == Enc::Vop1 && op.mnemonic == "v_mov_b32" && op.src == [Opnd::Raw(250)])
+    {
         let ctrl = *op.raw.get(1).ok_or("missing DPP16 move controls")?;
         let src0_reg = ctrl & 0xff;
         let ctrl_field = i64::from((ctrl >> 8) & 0x1ff);
@@ -49,10 +51,10 @@ fn lower_reductions(insns: &mut [Insn]) -> Result<Option<u32>, String> {
             0x101..=0x10f => (OP_ROW_SHIFT_MOVE, ctrl_field - 0x100), // row_shl
             0x111..=0x11f => (OP_ROW_SHIFT_MOVE, 0x110 - ctrl_field), // row_shr
             0x121..=0x12f => (OP_ROW_ROR_MOVE, ctrl_field - 0x120),
-            0x140 => (OP_ROW_XOR_MOVE, 15), // row_mirror
-            0x141 => (OP_ROW_XOR_MOVE, 7),  // row_half_mirror
+            0x140 => (OP_ROW_XOR_MOVE, 15),                           // row_mirror
+            0x141 => (OP_ROW_XOR_MOVE, 7),                            // row_half_mirror
             0x150..=0x15f => (OP_ROW_SHARE_MOVE, ctrl_field - 0x150), // row_share
-            0x160..=0x16f => (OP_ROW_XOR_MOVE, ctrl_field - 0x160), // row_xmask
+            0x160..=0x16f => (OP_ROW_XOR_MOVE, ctrl_field - 0x160),   // row_xmask
             _ => return Err(unsupported()),
         };
         op.op = opcode;
@@ -61,8 +63,9 @@ fn lower_reductions(insns: &mut [Insn]) -> Result<Option<u32>, String> {
     }
     // DPP8 moves: the control word holds the source register (bits 0..7) and
     // eight 3-bit lane selectors (bits 8..31); source code 234 sets FI.
-    for op in insns.iter_mut().filter(|op| op.enc == Enc::Vop1 && op.mnemonic == "v_mov_b32"
-        && matches!(op.src[..], [Opnd::Raw(233 | 234)]))
+    for op in insns
+        .iter_mut()
+        .filter(|op| op.enc == Enc::Vop1 && op.mnemonic == "v_mov_b32" && matches!(op.src[..], [Opnd::Raw(233 | 234)]))
     {
         let ctrl = *op.raw.get(1).ok_or("missing DPP8 move controls")?;
         op.op = OP_DPP8_MOVE;
@@ -82,14 +85,18 @@ fn lower_reductions(insns: &mut [Insn]) -> Result<Option<u32>, String> {
         // then combine different quads. A quad followed solely by a lane read
         // still selects within its quad and must not become a whole-wave min/max.
         let starts_wave_extrema = matches!(red.as_str(), "v_min_f32" | "v_max_f32")
-            && first >= 3 && (insns[first - 3].enc, insns[first - 3].op) == (Enc::Sop1, 0x29)
-            && insns[first - 2].mnemonic == "v_mov_b32" && insns[first - 1].mnemonic == "v_cndmask_b32"
-            && insns[first + 1..].iter()
+            && first >= 3
+            && (insns[first - 3].enc, insns[first - 3].op) == (Enc::Sop1, 0x29)
+            && insns[first - 2].mnemonic == "v_mov_b32"
+            && insns[first - 1].mnemonic == "v_cndmask_b32"
+            && insns[first + 1..]
+                .iter()
                 .take_while(|i| is_dpp(i) && i.mnemonic == red && i.dst == insns[first].dst)
                 .any(|i| !is_binary_quad_perm(i));
         if is_binary_quad_perm(&insns[first]) && !starts_wave_extrema {
-            if red == "v_cndmask_b32" && !proven_cndmasks
-                .get_or_insert_with(|| quad_cndmasks_with_lane_vcc(insns)).contains(&first) {
+            if red == "v_cndmask_b32"
+                && !proven_cndmasks.get_or_insert_with(|| quad_cndmasks_with_lane_vcc(insns)).contains(&first)
+            {
                 return Err(bad("quad CNDMASK requires a known per-lane VCC predicate"));
             }
             lower_dpp_binary(&mut insns[first]);
@@ -100,7 +107,9 @@ fn lower_reductions(insns: &mut [Insn]) -> Result<Option<u32>, String> {
             return Err(bad("unsupported DPP16 FP32 add controls"));
         }
         let saved_extrema = matches!(red.as_str(), "v_min_f32" | "v_max_f32")
-            && (first.checked_sub(3).is_some_and(|p| matches!(insns[p].mnemonic.as_str(), "s_or_saveexec_b32" | "s_or_saveexec_b64"))
+            && (first
+                .checked_sub(3)
+                .is_some_and(|p| matches!(insns[p].mnemonic.as_str(), "s_or_saveexec_b32" | "s_or_saveexec_b64"))
                 || wave_sum::masked_floating(insns, first));
         if let Some(next) = (red == "v_add_nc_u32").then(|| wave_sum::lower_row_scan(insns, first)).flatten() {
             if width.replace(32).is_some_and(|w| w != 32) {
@@ -109,7 +118,20 @@ fn lower_reductions(insns: &mut [Insn]) -> Result<Option<u32>, String> {
             at = next;
             continue;
         }
-        if matches!(red.as_str(), "v_add_nc_u32" | "v_min_u32" | "v_max_u32" | "v_min_i32" | "v_max_i32" | "v_add_f32" | "v_add_f16" | "v_and_b32" | "v_or_b32" | "v_xor_b32") || saved_extrema {
+        if matches!(
+            red.as_str(),
+            "v_add_nc_u32"
+                | "v_min_u32"
+                | "v_max_u32"
+                | "v_min_i32"
+                | "v_max_i32"
+                | "v_add_f32"
+                | "v_add_f16"
+                | "v_and_b32"
+                | "v_or_b32"
+                | "v_xor_b32"
+        ) || saved_extrema
+        {
             let (required, next) = wave_sum::lower(insns, first).map_err(bad)?;
             if width.replace(required).is_some_and(|w| w != required) {
                 return Err(bad("conflicting integer sum wave widths"));
@@ -148,7 +170,10 @@ fn lower_reductions(insns: &mut [Insn]) -> Result<Option<u32>, String> {
         let mut last_read = None;
         for i in first..insns.len() {
             let x = &insns[i];
-            if x.mnemonic == "s_mov_b64" && x.dst.first() == Some(&Opnd::ExecLo) && x.src.first() == Some(&Opnd::Sgpr(saved)) {
+            if x.mnemonic == "s_mov_b64"
+                && x.dst.first() == Some(&Opnd::ExecLo)
+                && x.src.first() == Some(&Opnd::Sgpr(saved))
+            {
                 end = Some(i);
                 break;
             }

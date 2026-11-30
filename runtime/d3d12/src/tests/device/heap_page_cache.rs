@@ -43,8 +43,12 @@ fn spans_and_pages_at_one_base_keep_separate_imports() {
     let again = cache.get_or_open(span_key(base, 17 * PAGE).unwrap(), |_| true, || Err(())).unwrap();
     assert!(Arc::ptr_eq(&long, &again));
     // Once every holder is gone the range is imported afresh.
-    drop(long); drop(again);
-    assert_eq!(*cache.get_or_open(span_key(base, 17 * PAGE).unwrap(), |_| true, || Ok::<_, ()>(Arc::new(18))).unwrap(), 18);
+    drop(long);
+    drop(again);
+    assert_eq!(
+        *cache.get_or_open(span_key(base, 17 * PAGE).unwrap(), |_| true, || Ok::<_, ()>(Arc::new(18))).unwrap(),
+        18
+    );
 }
 
 #[test]
@@ -55,7 +59,8 @@ fn interleaved_live_pages_reuse_exact_heap_and_expired_pages_reopen() {
     let same = cache.get_or_open(0, |_| true, || Err(())).unwrap();
     assert!(Arc::ptr_eq(&a, &same));
     assert!(!Arc::ptr_eq(&b, &same));
-    drop(a); drop(same);
+    drop(a);
+    drop(same);
     assert_eq!(*cache.get_or_open(0, |_| true, || Ok::<_, ()>(Arc::new(11))).unwrap(), 11);
 }
 
@@ -73,7 +78,8 @@ fn rejected_live_entry_is_replaced_by_a_new_import() {
 #[test]
 fn full_cache_replaces_same_key_without_duplicate_queue_entries() {
     let mut cache = PageCache::default();
-    let live: Vec<_> = (0..LIMIT).map(|n| cache.get_or_open(n as u64, |_| true, || Ok::<_, ()>(Arc::new(n))).unwrap()).collect();
+    let live: Vec<_> =
+        (0..LIMIT).map(|n| cache.get_or_open(n as u64, |_| true, || Ok::<_, ()>(Arc::new(n))).unwrap()).collect();
     let replacement = cache.get_or_open(0, |_| false, || Ok::<_, ()>(Arc::new(99999))).unwrap();
     assert!(!Arc::ptr_eq(&live[0], &replacement));
     let hit = cache.get_or_open(0, |v| *v == 99999, || Err(())).unwrap();
@@ -85,14 +91,15 @@ fn full_cache_replaces_same_key_without_duplicate_queue_entries() {
 #[test]
 fn sweep_reaches_expired_key_behind_live_entries() {
     let mut cache = PageCache::default();
-    let mut live: Vec<_> = (0..LIMIT).map(|n| Some(cache.get_or_open(n as u64, |_| true, || Ok::<_, ()>(Arc::new(n))).unwrap())).collect();
+    let mut live: Vec<_> =
+        (0..LIMIT).map(|n| Some(cache.get_or_open(n as u64, |_| true, || Ok::<_, ()>(Arc::new(n))).unwrap())).collect();
     live[LIMIT - 1] = None;
     let mut found = None;
     for n in 0..LIMIT.div_ceil(SWEEP) {
         let base = 100000 + n as u64;
         let value = cache.get_or_open(base, |_| true, || Ok::<_, ()>(Arc::new(n))).unwrap();
         if cache.entries.contains_key(&base) {
-            found = Some((base,value));
+            found = Some((base, value));
             break;
         }
     }
@@ -107,7 +114,9 @@ fn failed_imports_are_not_cached_and_live_entries_are_bounded() {
     let mut cache = PageCache::default();
     assert!(cache.get_or_open(0, |_| true, || Err::<Arc<u32>, _>(())).is_err());
     assert!(cache.entries.is_empty());
-    let live: Vec<_> = (0..=LIMIT).map(|n| cache.get_or_open(n as u64, |_| true, || Ok::<_, ()>(Arc::new(n as u32))).unwrap()).collect();
+    let live: Vec<_> = (0..=LIMIT)
+        .map(|n| cache.get_or_open(n as u64, |_| true, || Ok::<_, ()>(Arc::new(n as u32))).unwrap())
+        .collect();
     assert_eq!(cache.entries.len(), LIMIT);
     drop(live);
     cache.get_or_open(99999, |_| true, || Ok::<_, ()>(Arc::new(1))).unwrap();

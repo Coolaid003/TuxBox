@@ -3,8 +3,8 @@
 use super::{ABORT, INVALID, OK, Object, POINTER};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
-use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 pub(super) type Callback = unsafe extern "system" fn(*mut c_void, bool);
@@ -62,12 +62,7 @@ struct Handles {
     queues: HashMap<Handle, Arc<Queue>>,
 }
 
-static HANDLES: LazyLock<Mutex<Handles>> = LazyLock::new(|| {
-    Mutex::new(Handles {
-        last: 0,
-        queues: HashMap::new(),
-    })
-});
+static HANDLES: LazyLock<Mutex<Handles>> = LazyLock::new(|| Mutex::new(Handles { last: 0, queues: HashMap::new() }));
 static PROCESS_QUEUE: LazyLock<Arc<Queue>> = LazyLock::new(|| Queue::new([1, 1]));
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -107,10 +102,7 @@ impl Queue {
     fn new(modes: [u32; 2]) -> Arc<Self> {
         Arc::new(Self {
             modes,
-            state: Mutex::new(State {
-                ports: Default::default(),
-                ending: Ending::Open,
-            }),
+            state: Mutex::new(State { ports: Default::default(), ending: Ending::Open }),
             changed: Condvar::new(),
         })
     }
@@ -144,10 +136,7 @@ impl Queue {
     }
 
     fn settle(&self, s: &mut State) {
-        if matches!(s.ending, Ending::Draining(None))
-            && s.ports
-                .iter()
-                .all(|p| p.running == 0 && p.pending.is_empty())
+        if matches!(s.ending, Ending::Draining(None)) && s.ports.iter().all(|p| p.running == 0 && p.pending.is_empty())
         {
             s.ending = Ending::Finished;
         }
@@ -203,9 +192,7 @@ impl Queue {
             if automatic && p.pending.is_empty() && !waiting_final {
                 return false;
             }
-            let next = if matches!(s.ending, Ending::Open)
-                && !(self.modes[port] == SERIAL && p.running != 0)
-            {
+            let next = if matches!(s.ending, Ending::Open) && !(self.modes[port] == SERIAL && p.running != 0) {
                 p.pending.iter().map(|j| j.due).min()
             } else {
                 None
@@ -243,12 +230,7 @@ impl Queue {
 /// # Safety
 ///
 /// The slot contract (`services` module docs).
-pub(super) unsafe extern "system" fn create(
-    _: &Object,
-    work: u32,
-    completion: u32,
-    out: *mut Handle,
-) -> i32 {
+pub(super) unsafe extern "system" fn create(_: &Object, work: u32, completion: u32, out: *mut Handle) -> i32 {
     if out.is_null() {
         return POINTER;
     }
@@ -265,11 +247,7 @@ pub(super) unsafe extern "system" fn create(
 /// # Safety
 ///
 /// The slot contract (`services` module docs).
-pub(super) unsafe extern "system" fn duplicate(
-    _: &Object,
-    handle: Handle,
-    out: *mut Handle,
-) -> i32 {
+pub(super) unsafe extern "system" fn duplicate(_: &Object, handle: Handle, out: *mut Handle) -> i32 {
     if out.is_null() {
         return POINTER;
     }
@@ -293,20 +271,14 @@ pub(super) unsafe extern "system" fn process_queue(_: &Object, out: *mut Handle)
 pub(super) extern "system" fn close(_: &Object, handle: Handle) {
     lock(&HANDLES).queues.remove(&handle);
 }
-pub(super) extern "system" fn dispatch(
-    _: &Object,
-    handle: Handle,
-    port: u32,
-    timeout: u32,
-) -> bool {
+pub(super) extern "system" fn dispatch(_: &Object, handle: Handle, port: u32, timeout: u32) -> bool {
     let Some(q) = lookup(handle) else {
         return false;
     };
     if port > 1 {
         return false;
     }
-    let deadline =
-        (timeout != INFINITE).then(|| Instant::now() + Duration::from_millis(timeout.into()));
+    let deadline = (timeout != INFINITE).then(|| Instant::now() + Duration::from_millis(timeout.into()));
     q.drive(port as usize, deadline, false)
 }
 /// # Safety
@@ -394,11 +366,7 @@ pub(super) unsafe extern "system" fn terminate(
     s.ending = Ending::Draining(callback.map(|cb| (cb, context as usize)));
     q.settle(&mut s);
     if wait {
-        drop(
-            q.changed
-                .wait_while(s, |s| !matches!(s.ending, Ending::Finished))
-                .unwrap_or_else(|e| e.into_inner()),
-        );
+        drop(q.changed.wait_while(s, |s| !matches!(s.ending, Ending::Finished)).unwrap_or_else(|e| e.into_inner()));
     }
     OK
 }
@@ -501,7 +469,12 @@ pub(super) unsafe extern "system" fn get_port(_: &Object, handle: Handle, port: 
 /// # Safety
 ///
 /// The slot contract (`services` module docs).
-pub(super) unsafe extern "system" fn create_composite(_: &Object, work: usize, completion: usize, out: *mut Handle) -> i32 {
+pub(super) unsafe extern "system" fn create_composite(
+    _: &Object,
+    work: usize,
+    completion: usize,
+    out: *mut Handle,
+) -> i32 {
     if out.is_null() {
         return POINTER;
     }
@@ -509,10 +482,9 @@ pub(super) unsafe extern "system" fn create_composite(_: &Object, work: usize, c
     unsafe { out.write(0) };
     let mut ports = lock(&PORTS);
     ports.retain(|_, (weak, _)| weak.strong_count() > 0);
-    let (Some(work_queue), Some(_completion_queue)) = (
-        ports.get(&work).and_then(|(w, _)| w.upgrade()),
-        ports.get(&completion).and_then(|(w, _)| w.upgrade()),
-    ) else {
+    let (Some(work_queue), Some(_completion_queue)) =
+        (ports.get(&work).and_then(|(w, _)| w.upgrade()), ports.get(&completion).and_then(|(w, _)| w.upgrade()))
+    else {
         return INVALID;
     };
     if !Arc::ptr_eq(&work_queue, &_completion_queue) {

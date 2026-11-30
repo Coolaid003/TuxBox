@@ -8,15 +8,24 @@
 //! `s_load_dwordx4`. The loop is replaced like the BVH64 walk; the header's
 //! root-node load becomes a constant valid node so the code that guards the
 //! walk on an empty scene still runs the query.
-use super::{branch_target, sg, vg, CullMode, HitInfo, InlineQuery, Planned, QueryKind};
+use super::{CullMode, HitInfo, InlineQuery, Planned, QueryKind, branch_target, sg, vg};
 use super::{Insn, Opnd};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Memory other than the walk's node fetches, stack and scalar header loads.
 fn is_external_mem(ins: &Insn) -> bool {
-    ["image_sample", "image_load", "image_store", "image_atomic", "buffer_load", "buffer_store", "buffer_atomic", "s_buffer_load"]
-        .iter()
-        .any(|p| ins.mnemonic.starts_with(p))
+    [
+        "image_sample",
+        "image_load",
+        "image_store",
+        "image_atomic",
+        "buffer_load",
+        "buffer_store",
+        "buffer_atomic",
+        "s_buffer_load",
+    ]
+    .iter()
+    .any(|p| ins.mnemonic.starts_with(p))
         || ins.mnemonic == "s_barrier"
 }
 
@@ -41,35 +50,46 @@ pub(super) fn extract_instance_mask(body: &[Insn], tlas_rel: usize, blas_rel: us
                     }
                 }
                 "s_cmp_lt_u32" => match src {
-                    [Opnd::Sgpr(c), Opnd::Sgpr(h)] if top_bits == Some(*c) && *h == hdr0 => return Some(Opnd::Literal(0xC0)),
+                    [Opnd::Sgpr(c), Opnd::Sgpr(h)] if top_bits == Some(*c) && *h == hdr0 => {
+                        return Some(Opnd::Literal(0xC0));
+                    }
                     [Opnd::Literal(0x00ff_ffff), Opnd::Sgpr(h)] if *h == hdr0 => return Some(Opnd::Literal(0xFF)),
                     _ => {}
                 },
                 "s_cmp_gt_u32" if matches!(src, [Opnd::Sgpr(h), Opnd::Literal(0x00ff_ffff)] if *h == hdr0) => {
                     return Some(Opnd::Literal(0xFF));
                 }
-                "s_cmp_lt_i32" if matches!(src, [Opnd::Sgpr(h), Opnd::ConstInt(0)] if *h == hdr0) => return Some(Opnd::Literal(0x80)),
+                "s_cmp_lt_i32" if matches!(src, [Opnd::Sgpr(h), Opnd::ConstInt(0)] if *h == hdr0) => {
+                    return Some(Opnd::Literal(0x80));
+                }
                 "s_lshr_b32" => {
                     if let ([Opnd::Sgpr(h), Opnd::ConstInt(bit)], Some(dst)) = (src, ins.dst.first().and_then(sg))
-                        && *h == hdr0 && (24..=31).contains(bit) {
-                            one_bit = Some((dst, 1u32 << (bit - 24)));
-                        }
+                        && *h == hdr0
+                        && (24..=31).contains(bit)
+                    {
+                        one_bit = Some((dst, 1u32 << (bit - 24)));
+                    }
                 }
                 "s_and_b32" => match src {
                     // A literal mask in bits 31:24.
-                    [Opnd::Sgpr(h), Opnd::Literal(lit)] if *h == hdr0 && lit & 0xff00_0000 != 0 && lit & 0x00ff_ffff == 0 => {
+                    [Opnd::Sgpr(h), Opnd::Literal(lit)]
+                        if *h == hdr0 && lit & 0xff00_0000 != 0 && lit & 0x00ff_ffff == 0 =>
+                    {
                         return Some(Opnd::Literal((lit >> 24) & 0xff));
                     }
                     // One mask bit: `s_lshr_b32 t, hdr0, bit` then `t & 1`.
-                    [Opnd::Sgpr(t), Opnd::ConstInt(1)] | [Opnd::ConstInt(1), Opnd::Sgpr(t)] if one_bit.is_some_and(|(b, _)| b == *t) => {
+                    [Opnd::Sgpr(t), Opnd::ConstInt(1)] | [Opnd::ConstInt(1), Opnd::Sgpr(t)]
+                        if one_bit.is_some_and(|(b, _)| b == *t) =>
+                    {
                         return one_bit.map(|(_, m)| Opnd::Literal(m));
                     }
                     // A dynamic mask shifted into place by `s_lshl_b32 tmp, m, 24`.
                     [Opnd::Sgpr(a), Opnd::Sgpr(b)] => {
                         if let Some((tmp, m)) = shifted_mask
-                            && ((*a == hdr0 && *b == tmp) || (*a == tmp && *b == hdr0)) {
-                                return Some(Opnd::Sgpr(m));
-                            }
+                            && ((*a == hdr0 && *b == tmp) || (*a == tmp && *b == hdr0))
+                        {
+                            return Some(Opnd::Sgpr(m));
+                        }
                     }
                     _ => {}
                 },
@@ -85,7 +105,9 @@ pub(super) fn extract_instance_mask(body: &[Insn], tlas_rel: usize, blas_rel: us
     }
     let branch = (hdr_pos + 2..blas_rel).find(|&i| {
         body[i].mnemonic == "s_cbranch_vccnz"
-            && body[i.saturating_sub(6)..i].iter().any(|k| k.mnemonic == "s_andn2_b32" && k.dst.first() == Some(&Opnd::VccLo))
+            && body[i.saturating_sub(6)..i]
+                .iter()
+                .any(|k| k.mnemonic == "s_andn2_b32" && k.dst.first() == Some(&Opnd::VccLo))
     });
     if let Some(mask) = branch.and_then(|b| scan(&body[b + 1..blas_rel.min(b + 18)])) {
         return Some(mask);
@@ -103,7 +125,9 @@ pub(super) fn extract_cull_mode(body: &[Insn], tlas_rel: usize, blas_rel: usize)
         }
         let Some(v) = ins.dst.first().and_then(vg) else { continue };
         let scaled = body[i + 1..blas_rel.min(i + 8)].iter().find(|next| {
-            next.mnemonic == "v_mul_i32_i24" && next.dst.first() == Some(&Opnd::Vgpr(v)) && next.src.get(1) == Some(&Opnd::Vgpr(v))
+            next.mnemonic == "v_mul_i32_i24"
+                && next.dst.first() == Some(&Opnd::Vgpr(v))
+                && next.src.get(1) == Some(&Opnd::Vgpr(v))
         });
         if let Some(next) = scaled {
             return match next.src.first() {
@@ -148,7 +172,9 @@ pub(super) fn extract_hit_info(body: &[Insn], blas_rel: usize, blas_dst: u8, tma
             saw_tmax_cmp = true;
         } else if !saw_tmax_cmp {
             continue;
-        } else if ins.mnemonic == "v_cndmask_b32" && matches!(ins.src.as_slice(), [Opnd::ConstInt(3), Opnd::ConstInt(0), ..]) {
+        } else if ins.mnemonic == "v_cndmask_b32"
+            && matches!(ins.src.as_slice(), [Opnd::ConstInt(3), Opnd::ConstInt(0), ..])
+        {
             first_hit_pos = Some(rel);
             break;
         } else if ins.mnemonic == "v_cndmask_b32" && ins.dst.first() == ins.src.first() {
@@ -239,7 +265,11 @@ pub(super) fn extract_hit_info(body: &[Insn], blas_rel: usize, blas_dst: u8, tma
     if !updated_tmax || nodes.is_empty() {
         return None;
     }
-    Some(HitInfo { tmin, kind: QueryKind::ClosestHit { bary_x, bary_y, front_face, committed_nodes: nodes }, cull_non_opaque })
+    Some(HitInfo {
+        tmin,
+        kind: QueryKind::ClosestHit { bary_x, bary_y, front_face, committed_nodes: nodes },
+        cull_non_opaque,
+    })
 }
 
 /// The walk's iteration counter (`v_add_nc_u32 w, 1, w` at its head), which
@@ -247,7 +277,9 @@ pub(super) fn extract_hit_info(body: &[Insn], blas_rel: usize, blas_dst: u8, tma
 fn extract_watchdog_reg(body: &[Insn], tlas_rel: usize) -> Option<u8> {
     body[..tlas_rel.min(12)].iter().find_map(|ins| {
         let dst = ins.dst.first().and_then(vg)?;
-        (ins.mnemonic == "v_add_nc_u32" && matches!(ins.src.as_slice(), [Opnd::ConstInt(1), Opnd::Vgpr(v)] if *v == dst)).then_some(dst)
+        (ins.mnemonic == "v_add_nc_u32"
+            && matches!(ins.src.as_slice(), [Opnd::ConstInt(1), Opnd::Vgpr(v)] if *v == dst))
+        .then_some(dst)
     })
 }
 
@@ -265,11 +297,13 @@ pub(super) fn find_preloop_setup(ops: &[Insn], head_idx: usize) -> Option<PreLoo
     let load_idx = (start..head_idx).rev().find(|&i| ops[i].mnemonic == "s_load_dword" && ops[i].aux.imm == 0)?;
     let s_va = sg(ops[load_idx].src.first()?)?;
     let or_idx = (start..load_idx).rev().find(|&i| {
-        ops[i].mnemonic == "s_or_b32" && ops[i].dst.first() == Some(&Opnd::Sgpr(s_va)) && ops[i].src.get(1) == Some(&Opnd::ConstInt(48))
+        ops[i].mnemonic == "s_or_b32"
+            && ops[i].dst.first() == Some(&Opnd::Sgpr(s_va))
+            && ops[i].src.get(1) == Some(&Opnd::ConstInt(48))
     })?;
-    let lshr_idx = (start..or_idx)
-        .rev()
-        .find(|&i| ops[i].mnemonic == "s_lshr_b64" && matches!(ops[i].src.as_slice(), [Opnd::Sgpr(_), Opnd::ConstInt(8)]))?;
+    let lshr_idx = (start..or_idx).rev().find(|&i| {
+        ops[i].mnemonic == "s_lshr_b64" && matches!(ops[i].src.as_slice(), [Opnd::Sgpr(_), Opnd::ConstInt(8)])
+    })?;
     if ops[lshr_idx..head_idx].iter().any(|o| o.mnemonic.starts_with("image_bvh")) {
         return None;
     }

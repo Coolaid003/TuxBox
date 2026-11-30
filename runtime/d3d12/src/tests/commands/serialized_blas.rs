@@ -40,22 +40,8 @@ fn quad() -> Vec<u8> {
 fn decodes_paired_triangle_winding_and_primitive_ids() {
     let ts = decode(&quad()).unwrap();
     assert_eq!(ts.len(), 2);
-    assert_eq!(
-        ts[0],
-        Triangle {
-            geometry: 0,
-            primitive: 0,
-            vertices: [[1., 0., 0.], [1., 1., 0.], [0., 1., 0.]]
-        }
-    );
-    assert_eq!(
-        ts[1],
-        Triangle {
-            geometry: 0,
-            primitive: 1,
-            vertices: [[1., 0., 0.], [0., 1., 0.], [0., 0., 0.]]
-        }
-    );
+    assert_eq!(ts[0], Triangle { geometry: 0, primitive: 0, vertices: [[1., 0., 0.], [1., 1., 0.], [0., 1., 0.]] });
+    assert_eq!(ts[1], Triangle { geometry: 0, primitive: 1, vertices: [[1., 0., 0.], [0., 1., 0.], [0., 0., 0.]] });
 }
 
 #[test]
@@ -67,10 +53,7 @@ fn accepts_shared_leaf_and_preserves_missing_geometry_and_primitive_indices() {
     store(&mut bytes, 184, 1);
     let dense = decode_for_build(&bytes).unwrap();
     let ids: Vec<_> = dense.iter().map(|t| (t.geometry, t.primitive)).collect();
-    assert_eq!(
-        ids,
-        [(0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (2, 3), (2, 4)]
-    );
+    assert_eq!(ids, [(0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (2, 3), (2, 4)]);
     for (i, triangle) in dense.iter().enumerate() {
         assert_eq!(triangle.vertices[0][0].is_nan(), ![3, 6].contains(&i));
     }
@@ -105,10 +88,7 @@ fn rejects_invalid_fields_cycles_and_unknown_nodes() {
     ] {
         let mut bytes = good.clone();
         store(&mut bytes, offset, bad);
-        assert!(
-            decode(&bytes).is_err(),
-            "accepted field offset {offset} = {bad:#x}"
-        );
+        assert!(decode(&bytes).is_err(), "accepted field offset {offset} = {bad:#x}");
     }
     for end in 0..good.len() {
         assert!(decode(&good[..end]).is_err());

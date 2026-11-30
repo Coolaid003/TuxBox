@@ -52,10 +52,7 @@ impl Targets {
         dsv: D3D12_CPU_DESCRIPTOR_HANDLE,
     ) {
         // SAFETY: the device is live; the call only reads a constant.
-        let stride = unsafe {
-            self.device
-                .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV)
-        } as usize;
+        let stride = unsafe { self.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) } as usize;
         // SAFETY: `host_rtv` is a live heap; the call only reads its start.
         let first = unsafe { self.host_rtv.GetCPUDescriptorHandleForHeapStart() }.ptr;
         for i in 0..count as usize {
@@ -68,33 +65,20 @@ impl Targets {
                 // SAFETY: `rtvs` holds `count` handles (`# Safety`), and `i < count`.
                 unsafe { *rtvs.add(i) }
             };
-            let copy = D3D12_CPU_DESCRIPTOR_HANDLE {
-                ptr: first + i * stride,
-            };
+            let copy = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: first + i * stride };
             // SAFETY: `copy` is a slot of this object's live RTV heap and `handle` the title's descriptor;
             // the call copies one.
-            unsafe {
-                self.device
-                    .CopyDescriptorsSimple(1, copy, handle, D3D12_DESCRIPTOR_HEAP_TYPE_RTV)
-            };
+            unsafe { self.device.CopyDescriptorsSimple(1, copy, handle, D3D12_DESCRIPTOR_HEAP_TYPE_RTV) };
             self.handles[i] = copy;
         }
         // SAFETY: `self.dsv` is this object's live DSV heap slot and `dsv` the title's descriptor; the call
         // copies one.
-        unsafe {
-            self.device
-                .CopyDescriptorsSimple(1, self.dsv, dsv, D3D12_DESCRIPTOR_HEAP_TYPE_DSV)
-        };
+        unsafe { self.device.CopyDescriptorsSimple(1, self.dsv, dsv, D3D12_DESCRIPTOR_HEAP_TYPE_DSV) };
         self.surface = Some(surface);
         self.count = count as usize;
     }
 
-    pub(super) fn draw(
-        &self,
-        list: &ID3D12GraphicsCommandList,
-        slot: u32,
-        draw: impl FnOnce(),
-    ) -> Result<()> {
+    pub(super) fn draw(&self, list: &ID3D12GraphicsCommandList, slot: u32, draw: impl FnOnce()) -> Result<()> {
         if self.count != slot as usize || self.count >= 8 {
             return Err(E_NOTIMPL.into());
         }
@@ -117,35 +101,23 @@ impl Targets {
     }
 }
 
-fn copy_plane(
-    list: &ID3D12GraphicsCommandList,
-    depth: &ID3D12Resource,
-    mirror: &Mirror,
-    save: bool,
-) {
+fn copy_plane(list: &ID3D12GraphicsCommandList, depth: &ID3D12Resource, mirror: &Mirror, save: bool) {
     let image = |res: &ID3D12Resource, sub| CopyLocation {
         resource: res.as_raw(),
         kind: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-        data: D3D12_TEXTURE_COPY_LOCATION_0 {
-            SubresourceIndex: sub,
-        },
+        data: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: sub },
     };
     let a = image(depth, 1);
     let b = image(&mirror.color, 0);
     let through = CopyLocation {
         resource: mirror.transfer.as_raw(),
         kind: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-        data: D3D12_TEXTURE_COPY_LOCATION_0 {
-            PlacedFootprint: mirror.layout,
-        },
+        data: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: mirror.layout },
     };
     let depth_state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
     let rtv_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
-    let (src, src_state, dst, dst_state) = if save {
-        (&a, depth_state, &b, rtv_state)
-    } else {
-        (&b, rtv_state, &a, depth_state)
-    };
+    let (src, src_state, dst, dst_state) =
+        if save { (&a, depth_state, &b, rtv_state) } else { (&b, rtv_state, &a, depth_state) };
     let transition = |loc: &CopyLocation, sub, before, after| {
         let b = TransitionBarrier {
             resource: loc.resource,

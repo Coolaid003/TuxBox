@@ -29,11 +29,8 @@ pub fn pixel(shader: &[u8]) -> Option<[u32; 13]> {
     if stride < 16 || count > 128 {
         return None;
     }
-    let mut samplers = resources
-        .get(8..)?
-        .get(..count.checked_mul(stride)?)?
-        .chunks_exact(stride)
-        .filter(|r| word(r, 0) == Some(1));
+    let mut samplers =
+        resources.get(8..)?.get(..count.checked_mul(stride)?)?.chunks_exact(stride).filter(|r| word(r, 0) == Some(1));
     let row = samplers.next()?;
     let reg = word(row, 8)?;
     let space = word(row, 4)?;
@@ -86,13 +83,7 @@ fn comparison(op: u32) -> bool {
     )
 }
 
-fn descriptor(
-    words: [u32; 4],
-    reg: u32,
-    space: u32,
-    visibility: u32,
-    compare: bool,
-) -> Option<[u32; 13]> {
+fn descriptor(words: [u32; 4], reg: u32, space: u32, visibility: u32, compare: bool) -> Option<[u32; 13]> {
     let [address, lod_word, filters, border_word] = words;
     if address & 0x9fff_8000 != 0
         || lod_word & 0xff00_0000 != 0
@@ -122,11 +113,7 @@ fn descriptor(
     if min_raw > max_raw {
         return None;
     }
-    let min_lod = if min_raw == 0 {
-        0
-    } else {
-        (min_raw as f32 / 256.0).to_bits()
-    };
+    let min_lod = if min_raw == 0 { 0 } else { (min_raw as f32 / 256.0).to_bits() };
     let max_lod = if max_raw == 0xfff {
         f32::MAX.to_bits()
     } else if max_raw == 0 {
@@ -154,10 +141,7 @@ fn descriptor(
     let (filter, aniso) = if xy_min == 3 && xy_mag == 3 && mip == 2 && (1..=4).contains(&aniso_ratio) {
         (0x55 | (reduction << 7), 1 << aniso_ratio)
     } else if xy_min <= 1 && xy_mag <= 1 {
-        (
-            (xy_min << 4) | (xy_mag << 2) | u32::from(mip == 2) | (reduction << 7),
-            1,
-        )
+        ((xy_min << 4) | (xy_mag << 2) | u32::from(mip == 2) | (reduction << 7), 1)
     } else {
         return None;
     };
@@ -177,26 +161,8 @@ fn descriptor(
         _ => None,
     };
     let bias_raw = (filters & 0x3fff).cast_signed() << 18 >> 18;
-    let bias = if bias_raw == 0 {
-        0
-    } else {
-        (bias_raw as f32 / 256.0).to_bits()
-    };
-    Some([
-        filter,
-        axis(0)?,
-        axis(3)?,
-        axis(6)?,
-        bias,
-        aniso,
-        func,
-        border,
-        min_lod,
-        max_lod,
-        reg,
-        space,
-        visibility,
-    ])
+    let bias = if bias_raw == 0 { 0 } else { (bias_raw as f32 / 256.0).to_bits() };
+    Some([filter, axis(0)?, axis(3)?, axis(6)?, bias, aniso, func, border, min_lod, max_lod, reg, space, visibility])
 }
 
 /// Match a literal state to a serialized D3D12 static sampler. The
@@ -277,9 +243,7 @@ fn guarded_inline_words(
         return None;
     }
     let target = |i: &rdna2::Insn| i.pc() + 4 + i.aux.imm * 4;
-    let branch = ops[..restore]
-        .iter()
-        .rposition(|i| i.mnemonic == "s_cbranch_execz" && target(i) == r.pc())?;
+    let branch = ops[..restore].iter().rposition(|i| i.mnemonic == "s_cbranch_execz" && target(i) == r.pc())?;
     let guard = &ops[branch.checked_sub(1)?];
     let [Opnd::Sgpr(entry)] = *guard.src.as_slice() else {
         return None;
@@ -289,9 +253,9 @@ fn guarded_inline_words(
         return None;
     }
     let capture_name = if wave32 { "s_mov_b32" } else { "s_mov_b64" };
-    let capture = ops[..branch - 1].iter().position(|i| {
-        i.mnemonic == capture_name && i.dst == [Opnd::Sgpr(entry)] && i.src == [Opnd::ExecLo]
-    })?;
+    let capture = ops[..branch - 1]
+        .iter()
+        .position(|i| i.mnemonic == capture_name && i.dst == [Opnd::Sgpr(entry)] && i.src == [Opnd::ExecLo])?;
     if ops[..capture].iter().any(|i| {
         i.mnemonic.contains("branch")
             || i.mnemonic.contains("exec")
@@ -311,8 +275,7 @@ fn guarded_inline_words(
             || (i.enc == Enc::Sopp
                 && matches!(i.op, 2 | 4..=9)
                 && (target(i) <= ops[capture].pc()
-                    || ((guard.pc() + 1..=ops[image].pc()).contains(&target(i))
-                        && j != branch)))
+                    || ((guard.pc() + 1..=ops[image].pc()).contains(&target(i)) && j != branch)))
     });
     if jumps_elsewhere {
         return None;
@@ -441,12 +404,8 @@ fn classify(isa: &[u8], visibility: u32, partial: bool) -> Option<InlineSamplers
             if op.enc != Enc::Sopp || !matches!(op.op, 2 | 4..=9) {
                 return None;
             }
-            let to = (op.pc())
-                .checked_add(4)?
-                .checked_add(op.aux.imm.checked_mul(4)?)?;
-            let target = ops
-                .binary_search_by_key(&usize::try_from(to).ok()?, |i| i.offset)
-                .ok()?;
+            let to = (op.pc()).checked_add(4)?.checked_add(op.aux.imm.checked_mul(4)?)?;
+            let target = ops.binary_search_by_key(&usize::try_from(to).ok()?, |i| i.offset).ok()?;
             successors[i][0] = Some(target);
             branch_targets.insert(target);
         }
@@ -493,8 +452,9 @@ fn classify(isa: &[u8], visibility: u32, partial: bool) -> Option<InlineSamplers
     }
     // A wave64 mask occupies an even-aligned pair, so an odd VOP3 comparison
     // destination proves one-word masks throughout the program.
-    let one_word = ops.iter().any(|op| op.enc == Enc::Vop3 && op.mnemonic.starts_with("v_cmp_")
-        && matches!(op.dst[..], [Opnd::Sgpr(n)] if n & 1 != 0));
+    let one_word = ops.iter().any(|op| {
+        op.enc == Enc::Vop3 && op.mnemonic.starts_with("v_cmp_") && matches!(op.dst[..], [Opnd::Sgpr(n)] if n & 1 != 0)
+    });
     // Accept a literal only if every reaching definition supplies exactly
     // that value, including loop backedges and moves between SGPRs.
     let reaching = |pc: usize, reg: u8| -> Option<u32> {
@@ -521,7 +481,9 @@ fn classify(isa: &[u8], visibility: u32, partial: bool) -> Option<InlineSamplers
                         return None;
                     }
                     let half = r.checked_sub(dst)?;
-                    if half > 1 { return None; }
+                    if half > 1 {
+                        return None;
+                    }
                     r = src.checked_add(half)?;
                     None
                 } else {
@@ -568,7 +530,9 @@ fn classify(isa: &[u8], visibility: u32, partial: bool) -> Option<InlineSamplers
         let mut words = [0; 4];
         let mut literal = (0u8..).zip(words.iter_mut()).all(|(n, word)| {
             let value = base.checked_add(n).and_then(|reg| reaching(i, reg));
-            if let Some(v) = value { *word = v; }
+            if let Some(v) = value {
+                *word = v;
+            }
             value.is_some()
         });
         if !literal && let Some(guarded) = guarded_inline_words(&ops, i, base, &clobbers) {
@@ -578,7 +542,9 @@ fn classify(isa: &[u8], visibility: u32, partial: bool) -> Option<InlineSamplers
         // A sampler loaded from a descriptor keeps the binding it came from.
         let compare = comparison(op.op);
         if !literal || descriptor(words, 0, 32765, visibility, compare).is_none() {
-            if !partial { return None; }
+            if !partial {
+                return None;
+            }
             continue;
         }
         states.insert(op.offset, (words, compare));
@@ -594,13 +560,7 @@ fn classify(isa: &[u8], visibility: u32, partial: bool) -> Option<InlineSamplers
         descriptors.push(descriptor(words, slot, 32765, visibility, compare)?);
         slots.insert((words, compare), slot);
     }
-    Some(InlineSamplers {
-        descriptors,
-        sites: states
-            .into_iter()
-            .map(|(pc, words)| (pc, slots[&words]))
-            .collect(),
-    })
+    Some(InlineSamplers { descriptors, sites: states.into_iter().map(|(pc, words)| (pc, slots[&words])).collect() })
 }
 
 /// Validate original static sampler declarations in both PSV and FSSM before
@@ -639,7 +599,9 @@ pub fn rootless_private(shader: &[u8], stage: u32) -> Option<Vec<[u32; 13]>> {
     if count > 128 || stride < 16 {
         return None;
     }
-    let samplers = resources.get(8..)?.get(..count.checked_mul(stride)?)?
+    let samplers = resources
+        .get(8..)?
+        .get(..count.checked_mul(stride)?)?
         .chunks_exact(stride)
         .filter(|r| word(r, 0) == Some(1))
         .count();
@@ -673,14 +635,8 @@ fn validated_private(shader: &[u8], stage: u32) -> Option<Vec<[u32; 13]>> {
         return None;
     }
     let mut names = std::collections::BTreeSet::new();
-    for r in resources
-        .get(8..)?
-        .get(..count.checked_mul(stride)?)?
-        .chunks_exact(stride)
-    {
-        if word(r, 0)? == 1
-            && (word(r, 8)? != word(r, 12)? || word(r, 4)? == 32765 || !names.insert(word(r, 8)?))
-        {
+    for r in resources.get(8..)?.get(..count.checked_mul(stride)?)?.chunks_exact(stride) {
+        if word(r, 0)? == 1 && (word(r, 8)? != word(r, 12)? || word(r, 4)? == 32765 || !names.insert(word(r, 8)?)) {
             return None;
         }
     }
@@ -722,9 +678,7 @@ pub fn omitted(shader: &[u8], root: &crate::rootsig::RootSig) -> Option<Vec<[u32
     };
     let dxil = chunk(b"DXIL")?;
     // Samplers indexed from the sampler heap need the guest's actual heap.
-    if word(dxil, 0)? >> 16 != 0
-        || u64::from_le_bytes(chunk(b"SFI0")?.try_into().ok()?) & (3 << 25) != 0
-    {
+    if word(dxil, 0)? >> 16 != 0 || u64::from_le_bytes(chunk(b"SFI0")?.try_into().ok()?) & (3 << 25) != 0 {
         return None;
     }
     let psv = chunk(b"PSV0")?;
@@ -747,8 +701,7 @@ pub fn omitted(shader: &[u8], root: &crate::rootsig::RootSig) -> Option<Vec<[u32
     let [program] = programs.as_slice() else {
         return None;
     };
-    let recorded: Vec<_> =
-        compute_table::records(program)?.filter(|r| r[0] == 0x401).map(|r| r[2]).collect();
+    let recorded: Vec<_> = compute_table::records(program)?.filter(|r| r[0] == 0x401).map(|r| r[2]).collect();
     omitted_states(&fssm::decode(program).ok()?.isa, &declared, &recorded, &root.static_samplers)
 }
 
@@ -856,10 +809,8 @@ fn omitted_states(
         .collect();
     free.sort_unstable();
     let states = literal_sites(isa, 5)?.descriptors;
-    let missing: Vec<_> = states
-        .into_iter()
-        .filter(|state| !statics.iter().filter(pixel).any(|s| same_state(state, s)))
-        .collect();
+    let missing: Vec<_> =
+        states.into_iter().filter(|state| !statics.iter().filter(pixel).any(|s| same_state(state, s))).collect();
     // Every missing state needs a declared register of its own. Which of several
     // takes which is only a name: the translation reads the same root.
     if missing.is_empty() || missing.len() > free.len() {

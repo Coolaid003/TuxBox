@@ -21,7 +21,10 @@ fn records_scale_from_the_origin_in_axis_order() {
     let plain = header([10.0, 20.0, 30.0], 2, [0.5, 0.25, 2.0]);
     assert_eq!(
         decode(&plain, &records, 2, 8),
-        Some(vec![[10.5, 20.5, 36.0], [10.0 + 0x00ff_ffff as f32 * 0.5, 20.0 + 0x00ff_ffff as f32 * 0.25, 30.0 + 0xffff as f32 * 2.0]])
+        Some(vec![
+            [10.5, 20.5, 36.0],
+            [10.0 + 0x00ff_ffff as f32 * 0.5, 20.0 + 0x00ff_ffff as f32 * 0.25, 30.0 + 0xffff as f32 * 2.0]
+        ])
     );
     assert_eq!(decode(&header([0.0; 3], 0, [1.0; 3]), &record(1, 2, 3), 1, 8), Some(vec![[3.0, 2.0, 1.0]]));
     assert_eq!(decode(&header([0.0; 3], 1, [1.0; 3]), &record(1, 2, 3), 1, 8), Some(vec![[2.0, 3.0, 1.0]]));

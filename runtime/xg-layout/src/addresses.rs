@@ -26,7 +26,12 @@ impl Plane {
     /// `None` when the mip is multisampled or out of range.
     #[must_use]
     pub fn mip_addresses(&self, slice: u32, level: u32, width: u32, rows: u32) -> Option<MipAddresses> {
-        if slice >= self.array_size() || level >= self.mip_count() || self.color_samples() > 1 || width == 0 || rows == 0 {
+        if slice >= self.array_size()
+            || level >= self.mip_count()
+            || self.color_samples() > 1
+            || width == 0
+            || rows == 0
+        {
             return None;
         }
         let mip = &self.mips[level as usize];
@@ -41,9 +46,7 @@ impl Plane {
             3 => (slice_base, 0xffff),
             _ => (slice_base + mip.offset, 0xfff),
         };
-        let offset = |x: u32, y: u32| {
-            self.element_offset_in_slice(slice, level, u64::from(x), y)?.checked_sub(base)
-        };
+        let offset = |x: u32, y: u32| self.element_offset_in_slice(slice, level, u64::from(x), y)?.checked_sub(base);
         let corner = offset(0, 0)?;
         if corner & !low != 0 {
             return None;
@@ -134,7 +137,9 @@ impl MipAddresses {
         let run_bytes = self.run as usize * element;
         let whole = row_bytes.checked_div(N).unwrap_or(0);
         for (y, &row) in self.rows.iter().enumerate() {
-            let Some(output) = y.checked_mul(pitch).and_then(|start| linear.get_mut(start..start.checked_add(row_bytes)?)) else {
+            let Some(output) =
+                y.checked_mul(pitch).and_then(|start| linear.get_mut(start..start.checked_add(row_bytes)?))
+            else {
                 return false;
             };
             let mut q = 0;

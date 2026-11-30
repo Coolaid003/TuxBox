@@ -23,20 +23,13 @@ const ABSENT: u64 = 0xdead_beef_dead_beef;
 const CODE_END: u32 = 0xbf9f_0000;
 
 fn field<const N: usize>(bytes: &[u8], at: usize) -> Result<[u8; N], String> {
-    bytes
-        .get(at..)
-        .and_then(|rest| rest.first_chunk())
-        .copied()
-        .ok_or_else(|| "truncated FSSM record".into())
+    bytes.get(at..).and_then(|rest| rest.first_chunk()).copied().ok_or_else(|| "truncated FSSM record".into())
 }
 
 fn extent(image: &[u8], offset: u64, length: u64) -> Result<&[u8], String> {
     let start = usize::try_from(offset).map_err(|_| "FSSM offset overflow")?;
     let size = usize::try_from(length).map_err(|_| "FSSM length overflow")?;
-    image
-        .get(start..)
-        .and_then(|tail| tail.get(..size))
-        .ok_or_else(|| "FSSM section outside declared image".into())
+    image.get(start..).and_then(|tail| tail.get(..size)).ok_or_else(|| "FSSM section outside declared image".into())
 }
 
 fn entry_name(image: &[u8], descriptor: &[u8], layout: u64) -> Result<Option<String>, String> {
@@ -85,17 +78,13 @@ pub fn executable_extent(program: &[u8]) -> Result<usize, String> {
         // The last instructions of this block, to resolve a PC-relative jump.
         let mut recent: Vec<crate::rdna2::Insn> = Vec::new();
         loop {
-            let ins = block
-                .next()
-                .ok_or("shader control flow falls past the code region")?;
+            let ins = block.next().ok_or("shader control flow falls past the code region")?;
             if !ins.is_complete() {
                 return Err("truncated shader instruction".into());
             }
             let at = start + ins.offset;
             let end = at + ins.dwords * 4;
-            let marks = visited
-                .get_mut(at / 4..end / 4)
-                .ok_or("truncated shader instruction")?;
+            let marks = visited.get_mut(at / 4..end / 4).ok_or("truncated shader instruction")?;
             let (head, operands) = marks.split_first_mut().ok_or("empty shader instruction")?;
             if *head == 1 {
                 break;
@@ -107,8 +96,7 @@ pub fn executable_extent(program: &[u8]) -> Result<usize, String> {
             operands.fill(2);
             if end > furthest {
                 furthest = end;
-                ends_in_transfer =
-                    matches!((ins.enc, ins.op), (Enc::Sopp, 2) | (Enc::Sop1, 32 | 34));
+                ends_in_transfer = matches!((ins.enc, ins.op), (Enc::Sopp, 2) | (Enc::Sop1, 32 | 34));
             }
             match (ins.enc, ins.op) {
                 (Enc::Sopp, 1 | 27 | 30) => {

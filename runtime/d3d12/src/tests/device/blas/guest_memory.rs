@@ -62,23 +62,11 @@ fn tlas_dependencies_replace_retire_and_roll_back() {
     let mut deps = BTreeMap::new();
     let mut previous = Vec::new();
     let mut retired = Vec::new();
-    super::super::lifetime::replace_tlas_dep(
-        &mut deps,
-        &mut previous,
-        &mut retired,
-        0x5000,
-        Some(10u32),
-    );
+    super::super::lifetime::replace_tlas_dep(&mut deps, &mut previous, &mut retired, 0x5000, Some(10u32));
     assert_eq!(deps.get(&0x5000), Some(&10));
     assert!(retired.is_empty());
 
-    super::super::lifetime::replace_tlas_dep(
-        &mut deps,
-        &mut previous,
-        &mut retired,
-        0x5000,
-        Some(20u32),
-    );
+    super::super::lifetime::replace_tlas_dep(&mut deps, &mut previous, &mut retired, 0x5000, Some(20u32));
     assert_eq!(deps.get(&0x5000), Some(&20));
     assert_eq!(retired, vec![10]);
 
@@ -92,13 +80,7 @@ fn tlas_dependencies_replace_retire_and_roll_back() {
     let mut previous = Vec::new();
     let mut retired = Vec::new();
     deps.insert(0x6000, 1u32);
-    super::super::lifetime::replace_tlas_dep(
-        &mut deps,
-        &mut previous,
-        &mut retired,
-        0x6000,
-        Some(2u32),
-    );
+    super::super::lifetime::replace_tlas_dep(&mut deps, &mut previous, &mut retired, 0x6000, Some(2u32));
     assert_eq!(retired, vec![1]);
     super::super::lifetime::rollback_tlas_deps(&mut deps, previous);
     assert_eq!(deps.get(&0x6000), Some(&1));

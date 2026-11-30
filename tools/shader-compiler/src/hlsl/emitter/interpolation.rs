@@ -11,12 +11,18 @@ impl<'a> Emitter<'a> {
         }
         let attr = usize::try_from(ins.aux.imm).expect("a 6-bit VINTRP attribute");
         let chan = usize::try_from(ins.aux.imm2).expect("a 2-bit VINTRP channel");
-        let Param::Full(reg) = *self.ps_attrs.get(attr).ok_or_else(|| format!("PS attr{attr} has no signature register"))? else {
+        let Param::Full(reg) =
+            *self.ps_attrs.get(attr).ok_or_else(|| format!("PS attr{attr} has no signature register"))?
+        else {
             return Err(format!("32-bit read of half-float PS attr{attr}"));
         };
         let val = if let Some((ei, k)) = sig_lookup(&self.ex.input_sig, reg, chan) {
             let acc = format!("i.i{ei}.{}", XYZW[k]);
-            if matches!(self.ex.input_sig[ei].comp_type, 3 | 6) { format!("asuint({acc})") } else { format!("(uint)({acc})") }
+            if matches!(self.ex.input_sig[ei].comp_type, 3 | 6) {
+                format!("asuint({acc})")
+            } else {
+                format!("(uint)({acc})")
+            }
         } else if chan == 3 {
             "0x3f800000u".to_string()
         } else {
@@ -37,7 +43,10 @@ impl<'a> Emitter<'a> {
                     0 => format!("{p0} + {} * {}", f(&s[0])?, delta(1)),
                     1 => format!("{} + {} * {}", f(&dst)?, f(&s[0])?, delta(2)),
                     2 => match ins.raw[0] & 255 {
-                        0 => delta(1), 1 => delta(2), 2 => p0, _ => return Err("invalid interpolation parameter".into()),
+                        0 => delta(1),
+                        1 => delta(2),
+                        2 => p0,
+                        _ => return Err("invalid interpolation parameter".into()),
                     },
                     _ => return Err("unsupported interpolation opcode".into()),
                 };

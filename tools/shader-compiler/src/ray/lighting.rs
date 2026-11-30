@@ -7,9 +7,7 @@ use std::{collections::BTreeMap, fmt::Write, ops::Range};
 use tuxbox_dxbc::ray::State;
 
 pub(super) fn matches(state: &State<'_>) -> bool {
-    state.kind == 4
-        && state.program.len() == 95336
-        && fingerprint(state.program, &[]) == 0xecea6123650fae56
+    state.kind == 4 && state.program.len() == 95336 && fingerprint(state.program, &[]) == 0xecea6123650fae56
 }
 
 const DECLARATIONS: &str = r#"
@@ -44,30 +42,19 @@ void {}(inout LightingPayload payload) {{
     ))
 }
 
-pub(super) fn bindings(
-    state: &State<'_>,
-    span: &Range<usize>,
-) -> Result<(String, BTreeMap<usize, String>), String> {
+pub(super) fn bindings(state: &State<'_>, span: &Range<usize>) -> Result<(String, BTreeMap<usize, String>), String> {
     let mut code: Vec<_> = instructions(&state.program[span.clone()]).collect();
     for ins in &mut code {
         ins.offset += span.start;
     }
     let mut emitted = BTreeMap::new();
     for (i, ins) in code.iter().enumerate() {
-        if !matches!(ins.enc, Enc::Smem | Enc::Flat | Enc::Mimg | Enc::Mubuf)
-            || continuation::scratch(ins)
-        {
+        if !matches!(ins.enc, Enc::Smem | Enc::Flat | Enc::Mimg | Enc::Mubuf) || continuation::scratch(ins) {
             continue;
         }
-        let next = code[i + 1..]
-            .iter()
-            .find(|op| !matches!(op.mnemonic.as_str(), "s_nop" | "s_waitcnt"));
-        let body = memory(ins, next).ok_or_else(|| {
-            format!(
-                "unsupported lighting resource {} at {:#x}",
-                ins.mnemonic, ins.offset
-            )
-        })?;
+        let next = code[i + 1..].iter().find(|op| !matches!(op.mnemonic.as_str(), "s_nop" | "s_waitcnt"));
+        let body = memory(ins, next)
+            .ok_or_else(|| format!("unsupported lighting resource {} at {:#x}", ins.mnemonic, ins.offset))?;
         emitted.insert(ins.offset, body);
     }
     Ok((resources::local_record(&state.name) + DECLARATIONS, emitted))
@@ -81,14 +68,10 @@ fn memory(ins: &Insn, next: Option<&Insn>) -> Option<String> {
         // FLAT reads one of the three table handles at record bytes 64/72/80.
         // DXR selects the record for this invocation. The guest only adds byte
         // offsets to those handles before loading a descriptor from one table.
-        (Enc::Flat, Opnd::Vgpr(d), [Opnd::Vgpr(_), _, Opnd::Sgpr(_)])
-            if ins.op == 13 && ins.aux.imm == 0 =>
-        {
+        (Enc::Flat, Opnd::Vgpr(d), [Opnd::Vgpr(_), _, Opnd::Sgpr(_)]) if ins.op == 13 && ins.aux.imm == 0 => {
             Some(format!("v[{d}] = 0u; v[{}] = 0u;", d + 1))
         }
-        (Enc::Smem, Opnd::Sgpr(d), [Opnd::Sgpr(base)])
-            if ins.aux.imm == 0 && ins.raw[1] >> 25 == 125 =>
-        {
+        (Enc::Smem, Opnd::Sgpr(d), [Opnd::Sgpr(base)]) if ins.aux.imm == 0 && ins.raw[1] >> 25 == 125 => {
             let op = next?.mnemonic.as_str();
             let body = match (ins.op, op) {
                 (3, "v_lshrrev_b32" | "v_lshl_or_b32" | "s_bfe_u32") => {
@@ -145,10 +128,7 @@ fn memory(ins: &Insn, next: Option<&Insn>) -> Option<String> {
             let sampler = format!("lightSampler[NonUniformResourceIndex(s[{samp}])]");
             let sample = match ins.op {
                 0 => format!("{texture}.Load(int3({uv},0))"),
-                36 => format!(
-                    "{texture}.SampleLevel({sampler},asfloat({uv}),asfloat(v[{}]))",
-                    coords[2]
-                ),
+                36 => format!("{texture}.SampleLevel({sampler},asfloat({uv}),asfloat(v[{}]))", coords[2]),
                 39 => format!("{texture}.SampleLevel({sampler},asfloat({uv}),0.0f)"),
                 _ => return None,
             };

@@ -11,7 +11,10 @@ use crate::{ShaderExtract, Stage};
 
 fn compute_extract(words: &[u32]) -> ShaderExtract {
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
+    ShaderExtract {
+        flat_inputs: Vec::new(),
+        flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
         stage: Stage::Compute,
         shader_model: (6, 0),
         required_features: None,
@@ -86,8 +89,14 @@ fn returning_3d_nsa_compare_swap() {
 /// index, and only a uint UAV has an atomic. Each says why it is refused.
 fn other_compare_swap_forms_stay_refused() {
     // image_atomic_cmpswap v[2:5], v[0:1], s[0:7] dmask:0xf dim:SQ_RSRC_IMG_2D unorm glc
-    assert_eq!(emit(&[0xf0403f08, 0x00000200, END], 1).unwrap_err(), "64-bit image_atomic_cmpswap (DMASK 0xf) unsupported");
-    assert_eq!(emit(&[0xf0403308, 0x00000200, END], 6).unwrap_err(), "image_atomic_cmpswap on a multisampled image unsupported");
+    assert_eq!(
+        emit(&[0xf0403f08, 0x00000200, END], 1).unwrap_err(),
+        "64-bit image_atomic_cmpswap (DMASK 0xf) unsupported"
+    );
+    assert_eq!(
+        emit(&[0xf0403308, 0x00000200, END], 6).unwrap_err(),
+        "image_atomic_cmpswap on a multisampled image unsupported"
+    );
     let ex = compute_extract(&[0xf0403308, 0x00000200, END]);
     let mut em = Emitter::new(&ex, disassemble(&ex.isa));
     em.res.insert(0, vec![Res::Uav(0, 1)]);
@@ -107,10 +116,22 @@ fn table_extract(op: [u32; 2]) -> ShaderExtract {
     // s_load_dwordx8 s[8:15], s[4:5], 0x0; s_waitcnt lgkmcnt(0)
     let mut ex = compute_extract(&[0xf40c0202, 0xfa000000, 0xbf8cc07f, op[0], op[1], END]);
     ex.resources.push(crate::psv::PsvResource { res_type: 6, space: 0, lower: 0, upper: 0 });
-    ex.root_sig = Some(RootSig { version: 1, flags: 0, num_static_samplers: 0, static_samplers: Vec::new(),
-        params: vec![RootParam { visibility: 0, kind: RootParamKind::Table(vec![
-            RootRange { range_type: 1, num: 1, base_register: 0, space: 0, offset_in_table: 0 },
-        ]) }] });
+    ex.root_sig = Some(RootSig {
+        version: 1,
+        flags: 0,
+        num_static_samplers: 0,
+        static_samplers: Vec::new(),
+        params: vec![RootParam {
+            visibility: 0,
+            kind: RootParamKind::Table(vec![RootRange {
+                range_type: 1,
+                num: 1,
+                base_register: 0,
+                space: 0,
+                offset_in_table: 0,
+            }]),
+        }],
+    });
     ex
 }
 

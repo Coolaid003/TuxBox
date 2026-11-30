@@ -12,12 +12,12 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use windows::core::{Interface, Result};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+use windows::core::{Interface, Result};
 
-use super::{parent, recording, List};
+use super::{List, parent, recording};
 use crate::device::{self, LinearResource};
 
 const PLACEMENT: u64 = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT as u64;
@@ -55,9 +55,7 @@ fn plan(guest_offset: u64, guest_bytes: u64, total: u64, regions: &[Region]) -> 
         slack = slack.max(u64::from(region.pitch));
     }
     let whole = guest_offset == 0
-        && regions
-            .iter()
-            .all(|region| region.offset.is_multiple_of(PLACEMENT))
+        && regions.iter().all(|region| region.offset.is_multiple_of(PLACEMENT))
         && last_end <= guest_bytes
         && fits(guest_bytes, last_end, slack)
         && guest_bytes.saturating_add(slack) >= total
@@ -83,11 +81,7 @@ fn plan(guest_offset: u64, guest_bytes: u64, total: u64, regions: &[Region]) -> 
         .find(|region| {
             let at_start = guest_offset == 0 && region.index == 0;
             (at_start || guest_offset == region.offset)
-                && fits(
-                    guest_bytes,
-                    region.span,
-                    u64::from(region.pitch).max(PLACEMENT),
-                )
+                && fits(guest_bytes, region.span, u64::from(region.pitch).max(PLACEMENT))
         })
         .map(|region| Plan::One(region.index))
 }
@@ -105,9 +99,7 @@ fn tile_padded(guest_bytes: u64, region: &Region) -> bool {
 }
 
 fn footprint_bytes(pitch: u32, rows: u32, depth: u32) -> Option<u64> {
-    u64::from(pitch)
-        .checked_mul(u64::from(rows))?
-        .checked_mul(u64::from(depth))
+    u64::from(pitch).checked_mul(u64::from(rows))?.checked_mul(u64::from(depth))
 }
 
 fn note(detail: &str) {
@@ -125,10 +117,7 @@ fn staging_buffer(device: &ID3D12Device, bytes: u64) -> Result<ID3D12Resource> {
         Height: 1,
         DepthOrArraySize: 1,
         MipLevels: 1,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         ..Default::default()
     };
@@ -177,14 +166,8 @@ fn staging_becomes_source(list: &ID3D12GraphicsCommandList, buffer: &ID3D12Resou
     }
 }
 
-fn plane_count(
-    device: &ID3D12Device,
-    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
-) -> u32 {
-    let mut info = D3D12_FEATURE_DATA_FORMAT_INFO {
-        Format: format,
-        PlaneCount: 1,
-    };
+fn plane_count(device: &ID3D12Device, format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT) -> u32 {
+    let mut info = D3D12_FEATURE_DATA_FORMAT_INFO { Format: format, PlaneCount: 1 };
     // SAFETY: info is a live FORMAT_INFO record and the size matches that struct.
     let queried = unsafe {
         device.CheckFeatureSupport(
@@ -193,27 +176,20 @@ fn plane_count(
             u32::try_from(core::mem::size_of_val(&info)).expect("a small record"),
         )
     };
-    if queried.is_ok() && info.PlaneCount > 0 {
-        u32::from(info.PlaneCount)
-    } else {
-        1
-    }
+    if queried.is_ok() && info.PlaneCount > 0 { u32::from(info.PlaneCount) } else { 1 }
 }
 
 fn subresource_count(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> Option<u32> {
     let mips = u32::from(desc.MipLevels);
     // NV12 and the other planar video formats have one subresource per plane.
     let (slices, planes) = match desc.Dimension {
-        D3D12_RESOURCE_DIMENSION_TEXTURE1D | D3D12_RESOURCE_DIMENSION_TEXTURE2D => (
-            u32::from(desc.DepthOrArraySize),
-            plane_count(device, desc.Format),
-        ),
+        D3D12_RESOURCE_DIMENSION_TEXTURE1D | D3D12_RESOURCE_DIMENSION_TEXTURE2D => {
+            (u32::from(desc.DepthOrArraySize), plane_count(device, desc.Format))
+        }
         D3D12_RESOURCE_DIMENSION_TEXTURE3D => (1, 1),
         _ => return None,
     };
-    mips.checked_mul(slices)?
-        .checked_mul(planes)
-        .filter(|count| (1..=2048).contains(count))
+    mips.checked_mul(slices)?.checked_mul(planes).filter(|count| (1..=2048).contains(count))
 }
 
 fn regions_for(
@@ -249,12 +225,7 @@ fn regions_for(
         let footprint = &layout.Footprint;
         let pitch = footprint.RowPitch;
         let row = row_bytes[index];
-        if footprint.Width == 0
-            || rows[index] == 0
-            || footprint.Depth == 0
-            || row == 0
-            || row > u64::from(pitch)
-        {
+        if footprint.Width == 0 || rows[index] == 0 || footprint.Depth == 0 || row == 0 || row > u64::from(pitch) {
             crate::diagnostics::recording_error(format_args!(
                 "slot 62 subresource {index} of {}x{} format {} has no copyable footprint",
                 desc.Width, desc.Height, desc.Format.0
@@ -292,16 +263,12 @@ fn record_texture(
     let mut linear = D3D12_TEXTURE_COPY_LOCATION {
         pResource: std::mem::ManuallyDrop::new(Some(buffer.clone())),
         Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-            PlacedFootprint: footprint,
-        },
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
     };
     let mut image = D3D12_TEXTURE_COPY_LOCATION {
         pResource: std::mem::ManuallyDrop::new(Some(texture.clone())),
         Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-            SubresourceIndex: subresource,
-        },
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
     };
     // SAFETY: each location's active union field matches its type tag.
     // CopyTextureRegion copies the resource pointers before returning.
@@ -331,32 +298,26 @@ fn texture_layout(
             .iter()
             .take(4)
             .map(|region| {
-                format!(
-                    "#{} off={:#x} span={:#x} pitch={}",
-                    region.index, region.offset, region.span, region.pitch
-                )
+                format!("#{} off={:#x} span={:#x} pitch={}", region.index, region.offset, region.span, region.pitch)
             })
             .collect();
         crate::diagnostics::recording_error(format_args!(
             "slot 62 texture {}x{}x{} format={} mips={} offset={guest_offset:#x} bytes={guest_bytes:#x} total={total:#x} [{}]",
-            desc.Width, desc.Height, desc.DepthOrArraySize, desc.Format.0, desc.MipLevels, heads.join(", ")
+            desc.Width,
+            desc.Height,
+            desc.DepthOrArraySize,
+            desc.Format.0,
+            desc.MipLevels,
+            heads.join(", ")
         ));
         return Err(E_INVALIDARG.into());
     };
     match plan {
-        Plan::Whole => Ok((
-            total,
-            total.min(guest_bytes),
-            regions.iter().map(|r| r.index).zip(layouts).collect(),
-        )),
+        Plan::Whole => Ok((total, total.min(guest_bytes), regions.iter().map(|r| r.index).zip(layouts).collect())),
         Plan::One(index) => {
             let mut layout = *layouts.get(index as usize).ok_or(E_INVALIDARG)?;
             layout.Offset = 0;
-            let span = regions
-                .iter()
-                .find(|r| r.index == index)
-                .ok_or(E_INVALIDARG)?
-                .span;
+            let span = regions.iter().find(|r| r.index == index).ok_or(E_INVALIDARG)?.span;
             Ok((span, span.min(guest_bytes), vec![(index, layout)]))
         }
     }
@@ -373,9 +334,7 @@ fn track_address_copy(
     bytes: u64,
 ) -> Result<bool> {
     let source_end = from_offset.saturating_add(bytes);
-    let needs_barrier = writes
-        .get(&from_key)
-        .is_some_and(|range| from_offset < range.end && range.start < source_end);
+    let needs_barrier = writes.get(&from_key).is_some_and(|range| from_offset < range.end && range.start < source_end);
     if needs_barrier {
         writes.clear();
     }
@@ -476,9 +435,7 @@ fn record_copy(
             }
         }
         (Texture { .. }, Texture { .. }) => {
-            crate::diagnostics::recording_error(format_args!(
-                "slot 62 texture-to-texture copy of {bytes:#x} bytes"
-            ));
+            crate::diagnostics::recording_error(format_args!("slot 62 texture-to-texture copy of {bytes:#x} bytes"));
             return Err(E_NOTIMPL.into());
         }
     }
@@ -488,13 +445,7 @@ fn record_copy(
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-pub(super) unsafe extern "system" fn copy_memory(
-    list: &List,
-    destination: u64,
-    source: u64,
-    bytes: u64,
-    flags: u32,
-) {
+pub(super) unsafe extern "system" fn copy_memory(list: &List, destination: u64, source: u64, bytes: u64, flags: u32) {
     let mut state = recording(list);
     if !state.prepare_state() {
         return;
@@ -528,9 +479,7 @@ pub(super) unsafe extern "system" fn copy_memory(
         unsafe { state.native().GetDevice(&mut native_device)? };
         record_copy(&mut state, &native_device.ok_or(E_FAIL)?, to, from, bytes)?;
         state.record_write(destination, bytes);
-        note(&format!(
-            "slot 62 copied {bytes:#x} bytes from {from_kind} {source:#x} to {to_kind} {destination:#x}"
-        ));
+        note(&format!("slot 62 copied {bytes:#x} bytes from {from_kind} {source:#x} to {to_kind} {destination:#x}"));
         Ok(())
     })();
     if let Err(error) = result {

@@ -9,7 +9,9 @@
 //! Versions are unique across the device: a ring indexed by version keeps the
 //! views most recently replaced.
 use super::{Arena, INLINE_BYTES, RetiredViews};
-use crate::device::{Device, blas::SceneView, placement::DescriptorRange, placement::PlacedView, views::DescriptorBacking};
+use crate::device::{
+    Device, blas::SceneView, placement::DescriptorRange, placement::PlacedView, views::DescriptorBacking,
+};
 use std::sync::Mutex;
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::Graphics::Direct3D12::*;

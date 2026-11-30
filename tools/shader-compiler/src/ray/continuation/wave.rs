@@ -10,9 +10,12 @@ fn writes_sgpr(ins: &Insn, register: u8) -> bool {
         let Opnd::Sgpr(first) = *dst else { return false };
         // A descriptor load and a scalar pair both declare their first SGPR.
         let width = if ins.enc == Enc::Smem {
-            ins.mnemonic.split_once("dwordx")
-                .and_then(|(_, n)| n.parse::<u8>().ok()).unwrap_or(1)
-        } else if ins.mnemonic.ends_with("64") { 2 } else { 1 };
+            ins.mnemonic.split_once("dwordx").and_then(|(_, n)| n.parse::<u8>().ok()).unwrap_or(1)
+        } else if ins.mnemonic.ends_with("64") {
+            2
+        } else {
+            1
+        };
         register.checked_sub(first).is_some_and(|delta| delta < width)
     })
 }
@@ -21,9 +24,13 @@ pub(super) fn saved_exec_counts(code: &[Insn], declarations: &mut String) -> Res
     let mut statements = BTreeMap::new();
     for (i, count) in code.iter().enumerate() {
         let [Opnd::Sgpr(src)] = count.src.as_slice() else { continue };
-        if count.mnemonic != "s_bcnt1_i32_b32" { continue; }
+        if count.mnemonic != "s_bcnt1_i32_b32" {
+            continue;
+        }
         let Some(save) = code[..i].iter().rev().find(|ins| writes_sgpr(ins, *src)) else { continue };
-        if save.mnemonic != "s_mov_b32" || save.src != [Opnd::ExecLo] { continue; }
+        if save.mnemonic != "s_mov_b32" || save.src != [Opnd::ExecLo] {
+            continue;
+        }
         if code.iter().any(|edge| {
             target(edge).is_some_and(|dest| save.offset < dest && dest <= count.offset)
                 && !(save.offset..count.offset).contains(&edge.offset)

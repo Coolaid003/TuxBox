@@ -8,11 +8,7 @@ fn blob(layout: u64, program: &[u32]) -> Vec<u8> {
     let mut image = vec![0; 0x170];
     write_u64(&mut image, 0, layout);
     for slot in 0..12 {
-        write_u64(
-            &mut image,
-            8 + 8 * slot,
-            if slot == 7 { 0x80 } else { ABSENT },
-        );
+        write_u64(&mut image, 8 + 8 * slot, if slot == 7 { 0x80 } else { ABSENT });
     }
     write_u64(&mut image, 0x80, 0x170);
     write_u64(&mut image, 0x88, program.len() as u64 * 4);
@@ -36,16 +32,7 @@ fn blob(layout: u64, program: &[u32]) -> Vec<u8> {
 fn follows_branch_after_early_exit_and_keeps_separate_table() {
     // The conditional jump reaches offset 12, whose block returns to the
     // endpgm at offset 4. The word at 20 is a table value.
-    let words = [
-        0xbf85_0002,
-        0xbf81_0000,
-        0,
-        0xbf80_0000,
-        0xbf82_fffc,
-        0x3f80_0000,
-        CODE_END,
-        CODE_END,
-    ];
+    let words = [0xbf85_0002, 0xbf81_0000, 0, 0xbf80_0000, 0xbf82_fffc, 0x3f80_0000, CODE_END, CODE_END];
     for layout in [5, 6] {
         let p = decode(&blob(layout, &words)).unwrap();
         assert_eq!(p.isa_offset, 0x180);
@@ -59,13 +46,7 @@ fn follows_branch_after_early_exit_and_keeps_separate_table() {
 #[test]
 fn handles_explicit_export_end_marker_and_rejects_unlinked_return() {
     let ret = 0xbe80_2020; // s_setpc_b64 s[32:33]
-    assert_eq!(
-        decode(&blob(6, &[ret, 0xbf81_0000, CODE_END]))
-            .unwrap()
-            .isa
-            .len(),
-        8
-    );
+    assert_eq!(decode(&blob(6, &[ret, 0xbf81_0000, CODE_END])).unwrap().isa.len(), 8);
     assert!(decode(&blob(6, &[ret, CODE_END])).is_err());
     // A reachable endpgm may be followed by a table whose first word
     // happens to have the same bits as another endpgm.
@@ -77,12 +58,7 @@ fn handles_explicit_export_end_marker_and_rejects_unlinked_return() {
 fn rejects_a_truncated_transfer_even_when_another_path_terminates() {
     // s_cbranch_scc1 branches past s_endpgm to a setpc with a literal.
     let mut words = vec![0xbf85_0001, 0xbf81_0000, 0xbe80_20ff];
-    assert_eq!(
-        decode(&blob(6, &words))
-            .map(|program| program.isa.len())
-            .unwrap_err(),
-        "truncated shader instruction"
-    );
+    assert_eq!(decode(&blob(6, &words)).map(|program| program.isa.len()).unwrap_err(), "truncated shader instruction");
     words.push(0x1234_5678);
     assert_eq!(decode(&blob(6, &words)).unwrap().isa.len(), 16);
 }

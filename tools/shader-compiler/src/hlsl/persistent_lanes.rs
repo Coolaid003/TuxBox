@@ -1,10 +1,10 @@
 //! Cross-lane and local-data-share operations for one logical RDNA2 wave64.
 //! The dispatcher keeps all 64 invocations at the same scalar PC. A gather
 //! must execute before masking the destination, even for lanes outside EXEC.
-use super::{r, Emitter};
+use super::{Emitter, r};
 use crate::{
-    rdna2::{Enc, Insn, Opnd},
     ShaderExtract,
+    rdna2::{Enc, Insn, Opnd},
 };
 use Opnd::{ConstInt, Raw, Sgpr, Vgpr};
 
@@ -12,25 +12,17 @@ pub(super) fn declarations(ex: &ShaderExtract) -> Result<String, String> {
     // FSSM declares the guest LDS allocation in bytes. This is 92 or 124
     // bytes across the observed persistent kernels; the staging space for
     // exchanges between native subgroups is declared independently.
-    let bytes = ex
-        .fssm
-        .get(0x10c..0x110)
-        .ok_or("missing compute LDS allocation")?;
+    let bytes = ex.fssm.get(0x10c..0x110).ok_or("missing compute LDS allocation")?;
     let size = u32::from_le_bytes(bytes.try_into().expect("a 4-byte range"));
     if !matches!(size, 92 | 124) {
         return Err(format!("unverified persistent LDS allocation: {size}"));
     }
-    Ok(format!(
-        "#define TB_LDS_WORDS {}u\ngroupshared uint tb_lds[TB_LDS_WORDS];\n",
-        size / 4
-    ))
+    Ok(format!("#define TB_LDS_WORDS {}u\ngroupshared uint tb_lds[TB_LDS_WORDS];\n", size / 4))
 }
 
 fn local_memory(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
     let m = ins.mnemonic.as_str();
-    let ([Vgpr(dest)], [addr @ Vgpr(_), data @ Vgpr(_), data2 @ Vgpr(_)]) =
-        (&ins.dst[..], &ins.src[..])
-    else {
+    let ([Vgpr(dest)], [addr @ Vgpr(_), data @ Vgpr(_), data2 @ Vgpr(_)]) = (&ins.dst[..], &ins.src[..]) else {
         return Err("invalid persistent LDS operands".into());
     };
     if ins.raw.len() != 2 || ins.raw[0] & (1 << 17) != 0 {
@@ -45,28 +37,19 @@ fn local_memory(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
     // Snapshot the address before any destinations (which can alias it) are written.
     em.line(&format!("{{ uint base = {address};"));
     for word in 0..if paired { 2 } else { 1 } {
-        let byte = if paired {
-            ((offset >> (word * 8)) & 255) * 4
-        } else {
-            offset
-        };
+        let byte = if paired { ((offset >> (word * 8)) & 255) * 4 } else { offset };
         em.line(&format!("{{ uint at = (base + {byte}u) >> 2;"));
         let value = r(if word == 0 { data } else { data2 })?;
         match m {
             "ds_read_b32" | "ds_read2_b32" => {
                 let dst = Vgpr(dest.checked_add(word).ok_or("LDS read register overflow")?);
                 em.touch(&dst);
-                em.line(&format!(
-                    "if (tb_active) {} = at < TB_LDS_WORDS ? tb_lds[at] : 0u;",
-                    r(&dst)?
-                ));
+                em.line(&format!("if (tb_active) {} = at < TB_LDS_WORDS ? tb_lds[at] : 0u;", r(&dst)?));
             }
-            "ds_write_b32" | "ds_write2_b32" => em.line(&format!(
-                "if (tb_active && at < TB_LDS_WORDS) tb_lds[at] = {value};"
-            )),
-            "ds_or_b32" => em.line(&format!(
-                "if (tb_active && at < TB_LDS_WORDS) InterlockedOr(tb_lds[at], {value});"
-            )),
+            "ds_write_b32" | "ds_write2_b32" => {
+                em.line(&format!("if (tb_active && at < TB_LDS_WORDS) tb_lds[at] = {value};"))
+            }
+            "ds_or_b32" => em.line(&format!("if (tb_active && at < TB_LDS_WORDS) InterlockedOr(tb_lds[at], {value});")),
             "ds_add_rtn_u32" => {
                 em.touch(&Vgpr(*dest));
                 em.line(&format!("if (tb_active) {{ uint old = 0u; if (at < TB_LDS_WORDS) InterlockedAdd(tb_lds[at], {value}, old); v{dest} = old; }}"));
@@ -80,9 +63,7 @@ fn local_memory(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
 }
 
 fn dpp_add(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
-    let ([Vgpr(dst)], [Raw(selector), rhs @ Vgpr(_)], [_, ctrl]) =
-        (&ins.dst[..], &ins.src[..], &ins.raw[..])
-    else {
+    let ([Vgpr(dst)], [Raw(selector), rhs @ Vgpr(_)], [_, ctrl]) = (&ins.dst[..], &ins.src[..], &ins.raw[..]) else {
         return Err("invalid persistent DPP operands".into());
     };
     let src = Vgpr((*ctrl & 0xff) as u8); // The DPP word's low byte names src0.
@@ -92,10 +73,7 @@ fn dpp_add(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
     let (lane, valid, zero_invalid) = match selector {
         // All 8 relative lane selectors are packed into the 24-bit control.
         233 => (
-            format!(
-                "(tb_lane & ~7u) | ((0x{:06x}u >> (3u*(tb_lane & 7u))) & 7u)",
-                ctrl >> 8
-            ),
+            format!("(tb_lane & ~7u) | ((0x{:06x}u >> (3u*(tb_lane & 7u))) & 7u)", ctrl >> 8),
             String::from("true"),
             true,
         ),
@@ -108,10 +86,7 @@ fn dpp_add(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
                 0x140 => (String::from("tb_lane ^ 15u"), String::from("true")),
                 op @ 0x111..=0x11f => {
                     let shift = op & 15;
-                    (
-                        format!("(tb_lane - {shift}u) & 63u"),
-                        format!("(tb_lane & 15u) >= {shift}u"),
-                    )
+                    (format!("(tb_lane - {shift}u) & 63u"), format!("(tb_lane & 15u) >= {shift}u"))
                 }
                 op => return Err(format!("unsupported DPP16 control {op:#x}")),
             };
@@ -119,20 +94,13 @@ fn dpp_add(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
         }
         _ => return Err("unsupported DPP lane selector".into()),
     };
-    em.line(&format!(
-        "{{ uint peer = {lane}; uint shuffled = tb_read({}, peer);",
-        r(&src)?
-    ));
+    em.line(&format!("{{ uint peer = {lane}; uint shuffled = tb_read({}, peer);", r(&src)?));
     em.line(&format!("bool available = ({valid}) && (((peer < 32u ? exec_lo : exec_hi) >> (peer & 31u)) & 1u) != 0u;"));
     let rhs = r(rhs)?;
     if zero_invalid {
-        em.line(&format!(
-            "if (tb_active) v{dst} = {rhs} + (available ? shuffled : 0u); }}"
-        ));
+        em.line(&format!("if (tb_active) v{dst} = {rhs} + (available ? shuffled : 0u); }}"));
     } else {
-        em.line(&format!(
-            "if (tb_active && available) v{dst} = {rhs} + shuffled; }}"
-        ));
+        em.line(&format!("if (tb_active && available) v{dst} = {rhs} + shuffled; }}"));
     }
     Ok(())
 }
@@ -175,16 +143,12 @@ pub(super) fn emit(em: &mut Emitter<'_>, ins: &Insn) -> Result<bool, String> {
             em.touch(dst);
             em.touch(mask);
             em.touch(add);
-            let half = if ins.mnemonic == "v_mbcnt_lo_u32_b32" {
-                "min(tb_lane, 32u)"
-            } else {
-                "max(tb_lane, 32u) - 32u"
-            };
+            let half =
+                if ins.mnemonic == "v_mbcnt_lo_u32_b32" { "min(tb_lane, 32u)" } else { "max(tb_lane, 32u) - 32u" };
             em.line(&format!("{{ uint n = {half}; uint prior = n == 32u ? ~0u : ((1u << (n & 31u)) - 1u); if (tb_active) {} = {} + countbits({} & prior); }}", r(dst)?, r(add)?, r(mask)?));
         }
         "v_permlanex16_b32" => {
-            let ([dst @ Vgpr(_)], [src @ Vgpr(_), lo, hi], [word, arg]) =
-                (&ins.dst[..], &ins.src[..], &ins.raw[..])
+            let ([dst @ Vgpr(_)], [src @ Vgpr(_), lo, hi], [word, arg]) = (&ins.dst[..], &ins.src[..], &ins.raw[..])
             else {
                 return Err("invalid cross-row permute".into());
             };
@@ -204,15 +168,9 @@ pub(super) fn emit(em: &mut Emitter<'_>, ins: &Insn) -> Result<bool, String> {
                 "{{ uint peer = ((tb_lane & ~15u) ^ 16u) | {at}u; uint value = tb_read({}, peer);",
                 r(src)?
             ));
-            let source_guard = if fetch_inactive {
-                ""
-            } else {
-                " && (((peer < 32u ? exec_lo : exec_hi) >> (peer & 31u)) & 1u)"
-            };
-            em.line(&format!(
-                "if (tb_active{source_guard}) {} = value; }}",
-                r(dst)?
-            ));
+            let source_guard =
+                if fetch_inactive { "" } else { " && (((peer < 32u ? exec_lo : exec_hi) >> (peer & 31u)) & 1u)" };
+            em.line(&format!("if (tb_active{source_guard}) {} = value; }}", r(dst)?));
         }
         _ => return Ok(false),
     }

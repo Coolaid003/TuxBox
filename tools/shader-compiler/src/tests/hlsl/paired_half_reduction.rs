@@ -6,10 +6,9 @@ mod fixture {
 
 // Synthetic half_reduce_program() encoded by llvm-mc, not a title shader.
 const TREE: &[u32] = &[
-    0x2c06009f, 0x360000ff, 0x7fffffff, 0x7daa0680, 0xbe8a25c1, 0xd501000a, 0x002a0080, 0x641414e9,
-    0xde54c10a, 0x641414e9, 0xb3e21a0a, 0x641414e9, 0x688fac0a, 0x641414fa, 0xff01280a, 0xd778000b,
-    0x0201010a, 0x6414150b, 0xd7600014, 0x0201410a, 0x64141414, 0xd7600014, 0x0201010a, 0x7e16030a,
-    0xbefe040a, 0xbe95107e, 0xbf810000,
+    0x2c06009f, 0x360000ff, 0x7fffffff, 0x7daa0680, 0xbe8a25c1, 0xd501000a, 0x002a0080, 0x641414e9, 0xde54c10a,
+    0x641414e9, 0xb3e21a0a, 0x641414e9, 0x688fac0a, 0x641414fa, 0xff01280a, 0xd778000b, 0x0201010a, 0x6414150b,
+    0xd7600014, 0x0201410a, 0x64141414, 0xd7600014, 0x0201010a, 0x7e16030a, 0xbefe040a, 0xbe95107e, 0xbf810000,
 ];
 
 fn shader(threads: u32) -> ShaderExtract {
@@ -35,8 +34,10 @@ fn half_reduction_selects_paired_without_replacing_its_rounding_tree() {
 
 #[test]
 fn half_reduction_fallback_keeps_unproved_width_and_group_rendezvous_refused() {
-    for reason in ["wave reduction at 0x1c: unsupported reduction op v_add_f16",
-                   "wave reduction at 0x1c: unrecognized DPP reduction shuffle"] {
+    for reason in [
+        "wave reduction at 0x1c: unsupported reduction op v_add_f16",
+        "wave reduction at 0x1c: unrecognized DPP reduction shuffle",
+    ] {
         assert!(takes_over(&shader(64), reason));
         for threads in [32, 96] {
             assert!(!takes_over(&shader(threads), reason));

@@ -3,39 +3,28 @@ use crate::rdna2::disassemble;
 
 #[test]
 fn signed_half_add_and_subtract_preserve_the_untouched_half_with_immediates() {
-    use crate::hlsl::float64::tests::translate;
     use crate::Stage;
+    use crate::hlsl::float64::tests::translate;
 
     // LLVM gfx1030: v_add_nc_i16 v7, v4, -1
     //              v_sub_nc_i16 v8, 0x1234, v5 op_sel:[0,1,1]
-    let hlsl = translate(
-        Stage::Compute,
-        &[0xd70d_0007, 0x0001_8304, 0xd70e_5008, 0x0002_0aff, 0x1234],
-    )
-    .unwrap();
-    assert!(
-        hlsl.contains("(v7 & 0xffff0000u) | (((v4 & 0xffffu) + (0xffffffffu & 0xffffu)) & 0xffffu)"),
-        "{hlsl}"
-    );
-    assert!(
-        hlsl.contains("(v8 & 0xffffu) | (((0x1234u & 0xffffu) - (v5 >> 16)) << 16)"),
-        "{hlsl}"
-    );
+    let hlsl = translate(Stage::Compute, &[0xd70d_0007, 0x0001_8304, 0xd70e_5008, 0x0002_0aff, 0x1234]).unwrap();
+    assert!(hlsl.contains("(v7 & 0xffff0000u) | (((v4 & 0xffffu) + (0xffffffffu & 0xffffu)) & 0xffffu)"), "{hlsl}");
+    assert!(hlsl.contains("(v8 & 0xffffu) | (((0x1234u & 0xffffu) - (v5 >> 16)) << 16)"), "{hlsl}");
     // v_add_nc_i16 v7, v4, -1 op_sel:[0,1,0]
     assert!(translate(Stage::Compute, &[0xd70d_1007, 0x0001_8304]).is_err());
 }
 
 #[test]
 fn inline_half_multiply_preserves_the_high_half() {
-    use crate::hlsl::float64::tests::translate;
     use crate::Stage;
+    use crate::hlsl::float64::tests::translate;
 
     // LLVM gfx1030: v_mul_lo_u16 v4, v0, 7
     //               v_mul_lo_u16 v4, -1, v0
-    for (sources, product) in [
-        (0x0001_0f00, "(v0 & 0xffffu) * (0x7u & 0xffffu)"),
-        (0x0002_00c1, "(0xffffffffu & 0xffffu) * (v0 & 0xffffu)"),
-    ] {
+    for (sources, product) in
+        [(0x0001_0f00, "(v0 & 0xffffu) * (0x7u & 0xffffu)"), (0x0002_00c1, "(0xffffffffu & 0xffffu) * (v0 & 0xffffu)")]
+    {
         let hlsl = translate(Stage::Compute, &[0xd705_0004, sources]).unwrap();
         assert!(hlsl.contains(&format!("(v4 & 0xffff0000u) | (({product}) & 0xffffu)")), "{hlsl}");
     }
@@ -47,24 +36,22 @@ fn inline_half_multiply_preserves_the_high_half() {
 
 #[test]
 fn ordinary_half_forms_preserve_the_other_half() {
-    for (first, mnemonic) in [
-        (0xd705_4804u32, "v_mul_lo_u16"),
-        (0xd709_4804u32, "v_max_u16"),
-        (0xd70b_4804u32, "v_min_u16"),
-    ] {
+    for (first, mnemonic) in
+        [(0xd705_4804u32, "v_mul_lo_u16"), (0xd709_4804u32, "v_max_u16"), (0xd70b_4804u32, "v_min_u16")]
+    {
         let decode = |a: u32, b: u32| {
-            let bytes: Vec<u8> = [a,b].iter().flat_map(|v| v.to_le_bytes()).collect();
+            let bytes: Vec<u8> = [a, b].iter().flat_map(|v| v.to_le_bytes()).collect();
             disassemble(&bytes).remove(0)
         };
-        let ins=decode(first,0x0202_0b04);
-        assert_eq!(ins.mnemonic,mnemonic);
+        let ins = decode(first, 0x0202_0b04);
+        assert_eq!(ins.mnemonic, mnemonic);
         assert!(new_half(&ins));
-        let expr=expression(&ins).unwrap().unwrap();
+        let expr = expression(&ins).unwrap().unwrap();
         assert!(expr.contains("v4 & 0xffffu"));
-        let expr=expression(&decode(first & !0x4000,0x0202_0b04)).unwrap().unwrap();
+        let expr = expression(&decode(first & !0x4000, 0x0202_0b04)).unwrap().unwrap();
         assert!(expr.contains("v4 & 0xffff0000u"));
-        assert!(expression(&decode(first | 0x8000,0x0202_0b04)).is_err());
-        assert!(expression(&decode(first,0x0202_0a04)).is_err());
+        assert!(expression(&decode(first | 0x8000, 0x0202_0b04)).is_err());
+        assert!(expression(&decode(first, 0x0202_0a04)).is_err());
     }
 }
 
@@ -119,10 +106,10 @@ fn new_packed_integer_forms_accept_ordinary_sources_only() {
         (0xcc0d_4004, 0x1a02_0b04, "v_pk_min_u16"),
     ] {
         let native = |a: u32, b: u32| {
-            let bytes: Vec<u8> = [a,b].iter().flat_map(|v| v.to_le_bytes()).collect();
+            let bytes: Vec<u8> = [a, b].iter().flat_map(|v| v.to_le_bytes()).collect();
             disassemble(&bytes).remove(0)
         };
-        let ins = native(first,second);
+        let ins = native(first, second);
         assert_eq!(ins.mnemonic, name);
         assert!(expression(&ins).unwrap().is_some());
         if matches!(name, "v_pk_max_u16" | "v_pk_min_u16") {
@@ -138,7 +125,7 @@ fn new_packed_integer_forms_accept_ordinary_sources_only() {
         assert!(expression(&native(first, (second & !511) | 4)).is_err());
         assert!(expression(&native(first | 0x100, second)).is_err());
     }
-    let bytes: Vec<u8> = [0xcc09_4004u32,0x1c1a_0b04].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let bytes: Vec<u8> = [0xcc09_4004u32, 0x1c1a_0b04].iter().flat_map(|v| v.to_le_bytes()).collect();
     let expr = expression(&disassemble(&bytes)[0]).unwrap().unwrap();
     assert!(expr.contains("(v6 & 0xffffu)"));
     assert!(expr.contains("(v6 >> 16)"));
@@ -146,15 +133,13 @@ fn new_packed_integer_forms_accept_ordinary_sources_only() {
 
 #[test]
 fn unread_half_operand_selects_are_refused() {
-    use crate::hlsl::float64::tests::translate;
     use crate::Stage;
+    use crate::hlsl::float64::tests::translate;
 
     // Each form selects the high half of a source; the translation reads only the low half.
-    for (word, mnemonic) in [
-        (0xd532_0803u32, "v_add_f16"),
-        (0xd58b_0803, "v_cvt_f32_f16"),
-        (0xd4ca_0800, "v_cmp_eq_f16"),
-    ] {
+    for (word, mnemonic) in
+        [(0xd532_0803u32, "v_add_f16"), (0xd58b_0803, "v_cvt_f32_f16"), (0xd4ca_0800, "v_cmp_eq_f16")]
+    {
         let words = [word & !0x7800, 0x0005_0501u32];
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         assert_eq!(disassemble(&bytes)[0].mnemonic, mnemonic);

@@ -33,9 +33,17 @@ impl Texture {
         let d = &self.desc;
         let key = (
             [
-                u64::from(d.Dimension.0.cast_unsigned()), d.Alignment, d.Width, u64::from(d.Height), u64::from(d.DepthOrArraySize),
-                u64::from(d.MipLevels), u64::from(d.Format.0.cast_unsigned()), u64::from(d.SampleDesc.Count),
-                u64::from(d.SampleDesc.Quality), u64::from(d.Layout.0.cast_unsigned()), u64::from(d.Flags.0.cast_unsigned()),
+                u64::from(d.Dimension.0.cast_unsigned()),
+                d.Alignment,
+                d.Width,
+                u64::from(d.Height),
+                u64::from(d.DepthOrArraySize),
+                u64::from(d.MipLevels),
+                u64::from(d.Format.0.cast_unsigned()),
+                u64::from(d.SampleDesc.Count),
+                u64::from(d.SampleDesc.Quality),
+                u64::from(d.Layout.0.cast_unsigned()),
+                u64::from(d.Flags.0.cast_unsigned()),
             ],
             [u32::try_from(index).expect("a mip index"), mip.elements, mip.rows],
         );

@@ -1,7 +1,7 @@
 use super::merge_page_tokens;
 use crate::{
-    DStorageGetFactory, E_NOINTERFACE, IFactory, IFactory1, IFactory2, IFile, IQueue, IQueue1,
-    IQueue2, IStatus, QueueDesc, QueueDesc1, QueueInfo1, Request, StorageStats,
+    DStorageGetFactory, E_NOINTERFACE, IFactory, IFactory1, IFactory2, IFile, IQueue, IQueue1, IQueue2, IStatus,
+    QueueDesc, QueueDesc1, QueueInfo1, Request, StorageStats,
 };
 use core::ffi::c_void;
 use miniz_oxide::deflate::compress_to_vec_zlib;
@@ -42,7 +42,9 @@ fn merge_handles_mixed_multi_page_array() {
 #[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn a_destination_that_is_only_partly_committed_is_not_writable() {
     use super::unwritable;
-    use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READONLY, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect};
+    use windows::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READONLY, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
+    };
     const PAGE: usize = 0x1_0000;
     unsafe {
         let base = VirtualAlloc(None, 3 * PAGE, MEM_RESERVE, PAGE_READWRITE);
@@ -89,7 +91,9 @@ fn a_read_into_a_partly_committed_destination_fails_instead_of_faulting() {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
     use windows::Win32::Foundation::ERROR_NOACCESS;
-    use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+    use windows::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+    };
     use windows::core::HRESULT;
     const PAGE: usize = 0x1_0000;
     let stream = stored_zeros(3 * PAGE);
@@ -130,12 +134,7 @@ fn request_abi_and_interface_chains_are_consistent() {
     let mut stats = StorageStats::default();
     unsafe { (f1.vtable().GetStats)(f1.as_raw(), &mut stats) };
 
-    let desc = QueueDesc {
-        source_type: 0,
-        capacity: 0x80,
-        priority: 0,
-        name: c"chain-test".as_ptr(),
-    };
+    let desc = QueueDesc { source_type: 0, capacity: 0x80, priority: 0, name: c"chain-test".as_ptr() };
     for iid in [IQueue::IID, IQueue1::IID, IQueue2::IID, IUnknown::IID] {
         let mut qraw: *mut c_void = core::ptr::null_mut();
         assert!(unsafe { (factory.vtable().CreateQueue)(factory.as_raw(), &desc, &iid, &mut qraw) }.is_ok());
@@ -183,49 +182,26 @@ fn overlapped_file_reads_and_zlib_continuation_complete_in_pool() {
     disk_bytes[0x100..0x200].copy_from_slice(&raw_block);
     disk_bytes.extend_from_slice(&compressed);
 
-    let temp_path = std::env::temp_dir().join(format!(
-        "tuxbox-xcrdapi-test-{}.bin",
-        std::process::id()
-    ));
+    let temp_path = std::env::temp_dir().join(format!("tuxbox-xcrdapi-test-{}.bin", std::process::id()));
     std::fs::write(&temp_path, &disk_bytes).expect("write temp file");
-    let wide: Vec<u16> = temp_path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
+    let wide: Vec<u16> = temp_path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
 
     let mut fraw: *mut c_void = core::ptr::null_mut();
-    assert!(
-        unsafe { (factory.vtable().OpenFile)(factory.as_raw(), wide.as_ptr(), &IFile::IID, &mut fraw) }
-            .is_ok()
-    );
+    assert!(unsafe { (factory.vtable().OpenFile)(factory.as_raw(), wide.as_ptr(), &IFile::IID, &mut fraw) }.is_ok());
     let file: IFile = unsafe { IFile::from_raw(fraw) };
 
     let desc1 = QueueDesc1 {
-        desc: QueueDesc {
-            source_type: 0,
-            capacity: 0x80,
-            priority: 0,
-            name: core::ptr::null(),
-        },
+        desc: QueueDesc { source_type: 0, capacity: 0x80, priority: 0, name: core::ptr::null() },
         options: 1,
     };
     let mut qraw: *mut c_void = core::ptr::null_mut();
-    assert!(
-        unsafe { (f2.vtable().CreateQueue1)(f2.as_raw(), &desc1, &IQueue2::IID, &mut qraw) }.is_ok()
-    );
+    assert!(unsafe { (f2.vtable().CreateQueue1)(f2.as_raw(), &desc1, &IQueue2::IID, &mut qraw) }.is_ok());
     let queue: IQueue2 = unsafe { IQueue2::from_raw(qraw) };
 
     let mut sraw: *mut c_void = core::ptr::null_mut();
     assert!(
         unsafe {
-            (factory.vtable().CreateStatusArray)(
-                factory.as_raw(),
-                3,
-                core::ptr::null(),
-                &IStatus::IID,
-                &mut sraw,
-            )
+            (factory.vtable().CreateStatusArray)(factory.as_raw(), 3, core::ptr::null(), &IStatus::IID, &mut sraw)
         }
         .is_ok()
     );

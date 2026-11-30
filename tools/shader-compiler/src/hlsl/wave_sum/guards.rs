@@ -6,7 +6,12 @@ use super::*;
 // Restrict the proof to a small straight-line scalar slice. Only literals and
 // the final broadcast from the previous verified reduction can supply its inputs.
 // The caller checks all control-flow edges crossing this entire slice.
-pub(super) fn uniform_scalar_chain(insns: &[Insn], end: usize, operand: Opnd, previous_read: Option<usize>) -> Option<usize> {
+pub(super) fn uniform_scalar_chain(
+    insns: &[Insn],
+    end: usize,
+    operand: Opnd,
+    previous_read: Option<usize>,
+) -> Option<usize> {
     use std::collections::BTreeSet;
     let Opnd::Sgpr(reg @ 0..=105) = operand else { return None };
     let mut needed = BTreeSet::from([reg]);
@@ -17,26 +22,55 @@ pub(super) fn uniform_scalar_chain(insns: &[Insn], end: usize, operand: Opnd, pr
             return (needed.len() == 1 && needed.contains(&result)).then_some(read);
         }
         let ins = &insns[index];
-        if matches!(ins.mnemonic.as_str(), "s_nop" | "s_waitcnt") { continue; }
+        if matches!(ins.mnemonic.as_str(), "s_nop" | "s_waitcnt") {
+            continue;
+        }
         let [Opnd::Sgpr(dst @ 0..=105)] = ins.dst.as_slice() else { return None };
         let ordinary = matches!(
             (ins.enc, ins.mnemonic.as_str(), ins.src.len()),
             (Enc::Sop1, "s_mov_b32", 1)
-                | (Enc::Sop2, "s_add_u32" | "s_add_i32" | "s_sub_u32" | "s_sub_i32"
-                    | "s_and_b32" | "s_or_b32" | "s_xor_b32"
-                    | "s_lshl_b32" | "s_lshr_b32", 2)
+                | (
+                    Enc::Sop2,
+                    "s_add_u32"
+                        | "s_add_i32"
+                        | "s_sub_u32"
+                        | "s_sub_i32"
+                        | "s_and_b32"
+                        | "s_or_b32"
+                        | "s_xor_b32"
+                        | "s_lshl_b32"
+                        | "s_lshr_b32",
+                    2
+                )
         );
-        if !ordinary { return None; }
+        if !ordinary {
+            return None;
+        }
         if needed.remove(dst) {
             for source in &ins.src {
                 match source {
-                    Opnd::Sgpr(r @ 0..=105) => { needed.insert(*r); }
+                    Opnd::Sgpr(r @ 0..=105) => {
+                        needed.insert(*r);
+                    }
                     Opnd::ConstInt(_) | Opnd::Literal(_) => (),
-                    Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => return None,
+                    Opnd::Sgpr(_)
+                    | Opnd::Vgpr(_)
+                    | Opnd::VccLo
+                    | Opnd::VccHi
+                    | Opnd::ExecLo
+                    | Opnd::ExecHi
+                    | Opnd::M0
+                    | Opnd::Scc
+                    | Opnd::Null
+                    | Opnd::ConstF32(_)
+                    | Opnd::Raw(_)
+                    | Opnd::Temp(_) => return None,
                 }
             }
         }
-        if needed.is_empty() { return Some(index); }
+        if needed.is_empty() {
+            return Some(index);
+        }
     }
     None
 }
@@ -64,7 +98,9 @@ pub(super) fn uniform_forward_guard(
         // checked by its own guard. Only unbounded (indirect) edges and early
         // exits are unsafe here.
         return insns.iter().enumerate().all(|(i, op)| {
-            if i == branch_index { return true; }
+            if i == branch_index {
+                return true;
+            }
             if matches!(op.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_rfe_b64" | "s_trap") {
                 return false;
             }
@@ -74,10 +110,21 @@ pub(super) fn uniform_forward_guard(
     let Some(compare_index) = branch_index.checked_sub(1) else { return false };
     let compare = &insns[compare_index];
     if compare.enc != Enc::Sopc
-        || !matches!(compare.mnemonic.as_str(),
-            "s_cmp_eq_u32" | "s_cmp_lg_u32" | "s_cmp_gt_u32" | "s_cmp_ge_u32"
-            | "s_cmp_lt_u32" | "s_cmp_le_u32" | "s_cmp_eq_i32" | "s_cmp_lg_i32"
-            | "s_cmp_gt_i32" | "s_cmp_ge_i32" | "s_cmp_lt_i32" | "s_cmp_le_i32")
+        || !matches!(
+            compare.mnemonic.as_str(),
+            "s_cmp_eq_u32"
+                | "s_cmp_lg_u32"
+                | "s_cmp_gt_u32"
+                | "s_cmp_ge_u32"
+                | "s_cmp_lt_u32"
+                | "s_cmp_le_u32"
+                | "s_cmp_eq_i32"
+                | "s_cmp_lg_i32"
+                | "s_cmp_gt_i32"
+                | "s_cmp_ge_i32"
+                | "s_cmp_lt_i32"
+                | "s_cmp_le_i32"
+        )
         || compare.src.len() != 2
     {
         return false;
@@ -100,7 +147,17 @@ pub(super) fn uniform_forward_guard(
                 let Some(first) = uniform_scalar_chain(insns, compare_index, *src, previous_read) else { return false };
                 proof_start = proof_start.min(insns[first].pc());
             }
-            Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => return false,
+            Opnd::Vgpr(_)
+            | Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecLo
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::Null
+            | Opnd::ConstF32(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => return false,
         }
     }
 
@@ -109,9 +166,7 @@ pub(super) fn uniform_forward_guard(
             continue;
         }
         // Indirect edges do not have a statically bounded target.
-        if matches!(op.mnemonic.as_str(),
-            "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_rfe_b64" | "s_trap")
-        {
+        if matches!(op.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_rfe_b64" | "s_trap") {
             return false;
         }
         if op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some() {
@@ -146,12 +201,12 @@ pub(super) fn execz_forward_guard(
 ) -> bool {
     let branch = &insns[branch_index];
     if branch.op == 8 {
-        let masked = masked_identity(operation)
-            .map(|id| masked_prologue(insns, first, id).is_some())
-            .unwrap_or(false);
+        let masked = masked_identity(operation).map(|id| masked_prologue(insns, first, id).is_some()).unwrap_or(false);
         if !masked {
             if std::env::var("TUXBOX_WAVE_DEBUG").is_ok() {
-                eprintln!("WAVEDEBUG execz_guard: not masked (region_start={region_start:#x}, reduction_end={reduction_end:#x}, op={operation})");
+                eprintln!(
+                    "WAVEDEBUG execz_guard: not masked (region_start={region_start:#x}, reduction_end={reduction_end:#x}, op={operation})"
+                );
             }
             return false;
         }
@@ -174,9 +229,7 @@ pub(super) fn execz_forward_guard(
             if index == branch_index {
                 continue;
             }
-            if matches!(op.mnemonic.as_str(),
-                "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_rfe_b64" | "s_trap")
-            {
+            if matches!(op.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_rfe_b64" | "s_trap") {
                 return false;
             }
             if op.enc == Enc::Sopp && (Emitter::branch_cond(op.op).is_some() || op.op == 1) {
@@ -191,9 +244,7 @@ pub(super) fn execz_forward_guard(
                 }
                 // Every invocation must reach the guard's wave vote. A forward
                 // rejoin at the guard is safe; bypasses and enclosing loops are not.
-                if (from < pc && target_edge > pc)
-                    || (target_edge <= pc && pc <= from)
-                {
+                if (from < pc && target_edge > pc) || (target_edge <= pc && pc <= from) {
                     return false;
                 }
                 if from < pc || from >= crate::rdna2::pc(region_start) {
@@ -206,7 +257,10 @@ pub(super) fn execz_forward_guard(
                     // partially. Only a divergent (VCC) skip is non-uniform.
                     if matches!(op.op, 6 | 7) {
                         if std::env::var("TUXBOX_WAVE_DEBUG").is_ok() {
-                            eprintln!("WAVEDEBUG execz_guard: divergent skip idx={} pc={from:#x} target={target_edge:#x} op={} region_start={region_start:#x} region_end={reduction_end:#x}", index, op.op);
+                            eprintln!(
+                                "WAVEDEBUG execz_guard: divergent skip idx={} pc={from:#x} target={target_edge:#x} op={} region_start={region_start:#x} region_end={reduction_end:#x}",
+                                index, op.op
+                            );
                         }
                         return false;
                     }
@@ -221,7 +275,10 @@ pub(super) fn execz_forward_guard(
                         continue;
                     }
                     if std::env::var("TUXBOX_WAVE_DEBUG").is_ok() {
-                        eprintln!("WAVEDEBUG execz_guard: offending branch idx={} pc={from:#x} target={target_edge:#x} op={} region_start={region_start:#x} region_end={reduction_end:#x}", index, op.op);
+                        eprintln!(
+                            "WAVEDEBUG execz_guard: offending branch idx={} pc={from:#x} target={target_edge:#x} op={} region_start={region_start:#x} region_end={reduction_end:#x}",
+                            index, op.op
+                        );
                     }
                     return false;
                 }
@@ -233,9 +290,10 @@ pub(super) fn execz_forward_guard(
 }
 
 /// Instruction ranges from the save-EXEC prologue through the EXEC restore.
-pub(in crate::hlsl) fn reduction_regions(insns: &[Insn], width: u32)
-    -> impl Iterator<Item = (usize, std::ops::RangeInclusive<usize>)> + '_
-{
+pub(in crate::hlsl) fn reduction_regions(
+    insns: &[Insn],
+    width: u32,
+) -> impl Iterator<Item = (usize, std::ops::RangeInclusive<usize>)> + '_ {
     insns.iter().enumerate().filter_map(move |(first, ins)| {
         if ins.op == DPP_SCAN {
             // From the SAVEEXEC through the scan's own EXEC restore to -1.
@@ -282,9 +340,7 @@ pub(super) fn scc_forward_guard(
         if index == branch_index {
             continue;
         }
-        if matches!(op.mnemonic.as_str(),
-            "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_rfe_b64" | "s_trap")
-        {
+        if matches!(op.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_rfe_b64" | "s_trap") {
             return false;
         }
         if op.enc == Enc::Sopp && (Emitter::branch_cond(op.op).is_some() || op.op == 1) {
@@ -354,9 +410,7 @@ pub(super) fn guard_region(
         // the region, so the reduction is reached by all active lanes together.
         // Any divergent branch on the fall-through path is rejected by its own
         // check, so nothing further needs to be proven here.
-        if matches!(branch.op, 2 | 4 | 5)
-            && pc + 4 + 4 * branch.aux.imm == crate::rdna2::pc(region_start)
-        {
+        if matches!(branch.op, 2 | 4 | 5) && pc + 4 + 4 * branch.aux.imm == crate::rdna2::pc(region_start) {
             return true;
         }
         // A forward SCC branch that skips the region is uniform (the SCC is a
@@ -366,15 +420,7 @@ pub(super) fn guard_region(
         }
         // Forward branch: the existing forward guards handle it (they reject
         // divergent branches and accept uniform skips of a masked region).
-        return execz_forward_guard(
-            insns,
-            branch_index,
-            region_start,
-            reduction_end,
-            first,
-            operation,
-            verified_reads,
-        );
+        return execz_forward_guard(insns, branch_index, region_start, reduction_end, first, operation, verified_reads);
     }
     if pc > crate::rdna2::pc(reduction_end) {
         // Backward branch entering the region: the back-edge of a loop whose
@@ -388,9 +434,7 @@ pub(super) fn guard_region(
         // The back-edge itself must be uniform: a divergent (VCC) loop condition
         // makes different lanes iterate different numbers of times, so the
         // reduction in the body would run on a partial lane set.
-        if branch.op == 1 || !Emitter::branch_cond(branch.op).is_some()
-            || matches!(branch.op, 6 | 7)
-        {
+        if branch.op == 1 || Emitter::branch_cond(branch.op).is_none() || matches!(branch.op, 6 | 7) {
             return false;
         }
         let target = pc + 4 + 4 * branch.aux.imm;

@@ -22,12 +22,7 @@ pub(in crate::commands) fn note_list(list: usize, fate: Fate, labels: &[Label]) 
     if history.len() >= 4096 {
         history.pop_front();
     }
-    history.push_back(Seen {
-        order: ORDER.fetch_add(1, Ordering::Relaxed),
-        list,
-        fate,
-        labels: labels.to_vec(),
-    });
+    history.push_back(Seen { order: ORDER.fetch_add(1, Ordering::Relaxed), list, fate, labels: labels.to_vec() });
 }
 
 fn fate(seen: &Seen) -> String {
@@ -72,9 +67,7 @@ pub(super) fn explain(address: u64, comparison: Comparison, target: u64) {
         }
     }
     if !history.iter().any(|seen| {
-        seen.labels
-            .iter()
-            .any(|l| l.wait.is_none() && l.address == address && comparison.matches(l.value, target))
+        seen.labels.iter().any(|l| l.wait.is_none() && l.address == address && comparison.matches(l.value, target))
     }) {
         crate::diagnostics::log(&format!(
             "stalled label {address:#x} {} {target:#x}: no submitted or rejected list writes it",
@@ -120,9 +113,7 @@ pub(in crate::commands) fn trace_write(source: &str, address: u64, bytes: u64, v
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .any(|(waited, _)| {
-            address < waited.saturating_add(8) && *waited < address.saturating_add(bytes)
-        });
+        .any(|(waited, _)| address < waited.saturating_add(8) && *waited < address.saturating_add(bytes));
     if hit {
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let count = COUNT.fetch_add(1, Ordering::Relaxed) + 1;

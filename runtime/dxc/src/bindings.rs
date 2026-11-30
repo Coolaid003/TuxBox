@@ -67,10 +67,7 @@ impl Bindings {
     /// `info`'s root signature pointers must be null or readable descriptions, and
     /// its name a NUL-terminated wide string when a local signature is given.
     pub(super) unsafe fn from_single(info: &Single) -> Result<Self> {
-        let entry = Association {
-            name: info.name,
-            local: info.local,
-        };
+        let entry = Association { name: info.name, local: info.local };
         // SAFETY: the caller's description holds readable root signatures or nulls, as `new` requires.
         unsafe { Self::new(info.global, &[entry], info.identifier_bytes) }
     }
@@ -114,10 +111,7 @@ impl Bindings {
     ///
     /// `root` must be null or a readable description whose arrays hold the counts
     /// they state.
-    unsafe fn ranges(
-        root: *const D3D12_VERSIONED_ROOT_SIGNATURE_DESC,
-        local: bool,
-    ) -> Result<Vec<Range>> {
+    unsafe fn ranges(root: *const D3D12_VERSIONED_ROOT_SIGNATURE_DESC, local: bool) -> Result<Vec<Range>> {
         let mut ranges = Vec::new();
         if root.is_null() {
             return Ok(ranges);
@@ -130,11 +124,7 @@ impl Bindings {
         }
         // SAFETY: `Version` is 1.0, so `Desc_1_0` is the active union member.
         let desc = unsafe { root.Anonymous.Desc_1_0 };
-        if desc
-            .Flags
-            .contains(D3D12_ROOT_SIGNATURE_FLAG_LOCAL_ROOT_SIGNATURE)
-            != local
-        {
+        if desc.Flags.contains(D3D12_ROOT_SIGNATURE_FLAG_LOCAL_ROOT_SIGNATURE) != local {
             return Err(E_INVALIDARG.into());
         }
         // SAFETY: the description's parameter array holds `NumParameters` entries.
@@ -160,9 +150,7 @@ impl Bindings {
                         });
                     }
                 }
-                D3D12_ROOT_PARAMETER_TYPE_CBV
-                | D3D12_ROOT_PARAMETER_TYPE_SRV
-                | D3D12_ROOT_PARAMETER_TYPE_UAV => {
+                D3D12_ROOT_PARAMETER_TYPE_CBV | D3D12_ROOT_PARAMETER_TYPE_SRV | D3D12_ROOT_PARAMETER_TYPE_UAV => {
                     // SAFETY: the root CBV, SRV and UAV types select `Descriptor`.
                     let binding = unsafe { parameter.Anonymous.Descriptor };
                     let kind = match parameter.ParameterType {
@@ -200,11 +188,7 @@ impl Bindings {
     /// # Safety
     ///
     /// `function` must be null or a NUL-terminated string.
-    pub(super) unsafe fn resolves(
-        &self,
-        function: PCSTR,
-        resource: &D3D12_SHADER_INPUT_BIND_DESC,
-    ) -> bool {
+    pub(super) unsafe fn resolves(&self, function: PCSTR, resource: &D3D12_SHADER_INPUT_BIND_DESC) -> bool {
         let kind = match resource.Type {
             D3D_SIT_CBUFFER => D3D12_DESCRIPTOR_RANGE_TYPE_CBV,
             D3D_SIT_SAMPLER => D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,
@@ -252,13 +236,9 @@ impl Bindings {
             return false;
         };
         let decorated = name.trim_start_matches('\u{1}');
-        let plain = decorated
-            .strip_prefix('?')
-            .and_then(|n| n.split_once("@@"))
-            .map_or(decorated, |(n, _)| n);
+        let plain = decorated.strip_prefix('?').and_then(|n| n.split_once("@@")).map_or(decorated, |(n, _)| n);
         self.locals.iter().any(|(export, ranges)| {
-            (export == &name || export == decorated || export == plain)
-                && ranges.iter().any(matches)
+            (export == &name || export == decorated || export == plain) && ranges.iter().any(matches)
         })
     }
 }

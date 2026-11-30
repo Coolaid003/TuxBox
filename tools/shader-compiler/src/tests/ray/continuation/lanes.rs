@@ -30,10 +30,7 @@ fn scalar_lane_pair_must_dominate_restore_and_own_the_vgpr() {
     let ops = code(&pair);
     declarations(&ops, &mut output).unwrap();
     assert_eq!(output, "uint savedLane72_0;\n");
-    assert_eq!(
-        emit(&ops[1]).unwrap().as_deref(),
-        Some("s[8] = savedLane72_0;")
-    );
+    assert_eq!(emit(&ops[1]).unwrap().as_deref(), Some("s[8] = savedLane72_0;"));
     let mut alternate = save.to_vec();
     alternate.push(0xbf84_0003); // conditional branch to the second restore
     alternate.extend(restore);

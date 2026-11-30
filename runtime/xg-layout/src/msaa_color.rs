@@ -4,10 +4,7 @@ use windows_sys::Win32::Foundation::E_NOTIMPL;
 
 impl Plane {
     pub(super) fn multisampled_color(desc: &Desc) -> Result<Self, i32> {
-        if !matches!(
-            desc.flags,
-            0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
-        ) {
+        if !matches!(desc.flags, 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005) {
             return Err(E_NOTIMPL);
         }
         let (tile_width, tile_height) = tile_shape(desc.samples).ok_or(E_NOTIMPL)?;
@@ -36,11 +33,7 @@ impl Plane {
     /// Samples of a multisampled color surface; 1 otherwise.
     #[must_use]
     pub fn color_samples(&self) -> u32 {
-        if self.mips[0].swizzle == 27 {
-            self.mips[0].slices
-        } else {
-            1
-        }
+        if self.mips[0].swizzle == 27 { self.mips[0].slices } else { 1 }
     }
 
     /// Width and height of one multisample tile, if the surface is multisampled.
@@ -68,25 +61,19 @@ impl Plane {
             (false, 8) => (X, Y, &[0x8000, 0x1000, 0x800], &[0x400, 0x200]),
             (true, 2) => (
                 &[4, 8, 0x40, 0x800, 0x200, 0x2400, 0x8100, 0x4000],
-                &[
-                    0x10, 0x20, 0x80, 0x1000, 0x300, 0x400, 0x4100, 0x8000, 0x2000,
-                ],
+                &[0x10, 0x20, 0x80, 0x1000, 0x300, 0x400, 0x4100, 0x8000, 0x2000],
                 &[0x8000],
                 &[0x400, 0x200],
             ),
             (true, 4) => (
                 &[4, 8, 0x40, 0x800, 0x200, 0x2400, 0x4100, 0x8000],
-                &[
-                    0x10, 0x20, 0x80, 0x1000, 0x300, 0x400, 0x8100, 0x4000, 0x2000,
-                ],
+                &[0x10, 0x20, 0x80, 0x1000, 0x300, 0x400, 0x8100, 0x4000, 0x2000],
                 &[0x4000, 0x8000],
                 &[0x400, 0x200],
             ),
             (true, 8) => (
                 &[4, 8, 0x40, 0x800, 0x200, 0x2400, 0x8100, 0x4000],
-                &[
-                    0x10, 0x20, 0x80, 0x1000, 0x300, 0x400, 0x4100, 0x8000, 0x2000,
-                ],
+                &[0x10, 0x20, 0x80, 0x1000, 0x300, 0x400, 0x4100, 0x8000, 0x2000],
                 &[0x2000, 0x4000, 0x8000],
                 &[0x400, 0x200],
             ),
@@ -100,9 +87,7 @@ impl Plane {
 }
 
 const X: &[u16] = &[4, 8, 0x40, 0x2000, 0x200, 0x800, 0x8400, 0x100, 0x1000];
-const Y: &[u16] = &[
-    0x10, 0x20, 0x80, 0x4000, 0x300, 0x400, 0x8800, 0x100, 0x1000,
-];
+const Y: &[u16] = &[0x10, 0x20, 0x80, 0x4000, 0x300, 0x400, 0x8800, 0x100, 0x1000];
 
 fn tile_shape(samples: u32) -> Option<(u32, u32)> {
     match samples {
@@ -114,11 +99,5 @@ fn tile_shape(samples: u32) -> Option<(u32, u32)> {
 }
 
 fn bank(value: u32, basis: &[u16]) -> u16 {
-    basis.iter().enumerate().fold(0, |mask, (i, bit)| {
-        if value & (1 << i) == 0 {
-            mask
-        } else {
-            mask ^ bit
-        }
-    })
+    basis.iter().enumerate().fold(0, |mask, (i, bit)| if value & (1 << i) == 0 { mask } else { mask ^ bit })
 }

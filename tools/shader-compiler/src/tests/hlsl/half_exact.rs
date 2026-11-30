@@ -1,11 +1,11 @@
-use crate::hlsl::float64::tests::translate;
 use crate::Stage;
+use crate::hlsl::float64::tests::translate;
 
 // LLVM gfx1030 encodings; the test prologue writes v4 and v5.
 const FORMS: [(&[u32], &str); 7] = [
-    (&[0x7e10_b304], "tb_f16_frexp_mant(v4, 0xc0u)"),           // v_frexp_mant_f16_e32 v8, v4
-    (&[0x7e10_b504], "tb_f16_frexp_exp(v4, 0xc0u)"),            // v_frexp_exp_i16_f16_e32 v8, v4
-    (&[0x7610_0b04], "tb_f16_ldexp(v4, v5, 0xc0u)"),            // v_ldexp_f16_e32 v8, v4, v5
+    (&[0x7e10_b304], "tb_f16_frexp_mant(v4, 0xc0u)"), // v_frexp_mant_f16_e32 v8, v4
+    (&[0x7e10_b504], "tb_f16_frexp_exp(v4, 0xc0u)"),  // v_frexp_exp_i16_f16_e32 v8, v4
+    (&[0x7610_0b04], "tb_f16_ldexp(v4, v5, 0xc0u)"),  // v_ldexp_f16_e32 v8, v4, v5
     (&[0xd53b_0008, 0x0202_0b04], "tb_f16_ldexp(v4, v5, 0xc0u)"), // v_ldexp_f16_e64 v8, v4, v5
     (&[0xd712_0008, 0x0202_0b04], "(tb_norm_f16(v4, 0xc0u, true) | (tb_norm_f16(v5, 0xc0u, true) << 16))"),
     (&[0xd713_0008, 0x0202_0b04], "(tb_norm_f16(v4, 0xc0u, false) | (tb_norm_f16(v5, 0xc0u, false) << 16))"),

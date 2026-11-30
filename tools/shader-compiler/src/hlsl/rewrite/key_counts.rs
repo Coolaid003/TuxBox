@@ -63,11 +63,15 @@ thread_local!(static REWRITING: Cell<bool> = const { Cell::new(false) });
 /// Whether this translation takes the rewrite. It is a last resort: a program
 /// the translator handles without it keeps that translation, and only one it
 /// refuses is translated again with the loops rewritten (`with_key_counts`).
-pub(in crate::hlsl) fn rewriting() -> bool { REWRITING.with(Cell::get) }
+pub(in crate::hlsl) fn rewriting() -> bool {
+    REWRITING.with(Cell::get)
+}
 
 /// Run `translate` again with the rewrite, when the program has a loop it takes.
-pub(in crate::hlsl) fn with_key_counts<T>(insns: &[Insn], translate: impl FnOnce() -> Result<T, String>)
-    -> Option<Result<T, String>> {
+pub(in crate::hlsl) fn with_key_counts<T>(
+    insns: &[Insn],
+    translate: impl FnOnce() -> Result<T, String>,
+) -> Option<Result<T, String>> {
     if rewriting() || lower_key_counts(&mut insns.to_vec()).is_empty() {
         return None;
     }
@@ -84,16 +88,22 @@ const SCC: u8 = 108;
 /// indices of the remaining atomic adds.
 pub(in crate::hlsl) fn lower_key_counts(insns: &mut [Insn]) -> Vec<usize> {
     // A computed jump could enter a loop past its head.
-    if insns.iter().any(|i| matches!(i.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_rfe_b64")
-        || i.mnemonic.contains("movrel") || i.enc == Enc::Unknown || !i.is_complete())
-    {
+    if insns.iter().any(|i| {
+        matches!(i.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_rfe_b64")
+            || i.mnemonic.contains("movrel")
+            || i.enc == Enc::Unknown
+            || !i.is_complete()
+    }) {
         return Vec::new();
     }
     let index: HashMap<i64, usize> = insns.iter().enumerate().map(|(i, x)| (x.pc(), i)).collect();
     let mut found: Vec<Loop> = (0..insns.len()).filter_map(|first| key_count_loop(insns, first, &index)).collect();
-    found.retain(|l| !insns.iter().enumerate().any(|(i, b)| {
-        !(l.first..=l.last).contains(&i) && target(b).and_then(|t| index.get(&t)).is_some_and(|&t| t > l.first && t <= l.last)
-    }));
+    found.retain(|l| {
+        !insns.iter().enumerate().any(|(i, b)| {
+            !(l.first..=l.last).contains(&i)
+                && target(b).and_then(|t| index.get(&t)).is_some_and(|&t| t > l.first && t <= l.last)
+        })
+    });
     // A loop is judged against the rewritten form of the others, so one
     // refusal can expose a read in another: settle before changing anything.
     while let Some(live) = (0..found.len()).find(|&k| !dead_after(insns, &index, &found[k], &found)) {
@@ -101,12 +111,29 @@ pub(in crate::hlsl) fn lower_key_counts(insns: &mut [Insn]) -> Vec<usize> {
     }
     for l in &found {
         for slot in l.first..=l.last {
-            if !l.keep.contains(&slot) { nop(&mut insns[slot]); }
+            if !l.keep.contains(&slot) {
+                nop(&mut insns[slot]);
+            }
         }
         let mask = l.valid;
         let and = &mut insns[l.and];
         and.src = vec![mask, mask];
-        let code = match mask { Opnd::Sgpr(n) => u32::from(n), Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => u32::from(VCC) };
+        let code = match mask {
+            Opnd::Sgpr(n) => u32::from(n),
+            Opnd::Vgpr(_)
+            | Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecLo
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::Null
+            | Opnd::ConstInt(_)
+            | Opnd::ConstF32(_)
+            | Opnd::Literal(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => u32::from(VCC),
+        };
         and.raw[0] = (and.raw[0] & !0xffff) | (code << 8) | code;
         let count = &mut insns[l.count];
         count.src = vec![Opnd::ConstInt(1)];
@@ -173,31 +200,53 @@ fn nop(op: &mut Insn) {
 
 /// No modifier the operand lists do not show.
 fn plain(op: &Insn) -> bool {
-    op.aux.sdwa.is_none() && op.aux.imm == 0 && op.aux.imm2 == 0 && op.aux.mask == 0
+    op.aux.sdwa.is_none()
+        && op.aux.imm == 0
+        && op.aux.imm2 == 0
+        && op.aux.mask == 0
         && match op.enc {
             Enc::Vop3 => op.raw.len() == 2 && op.raw[0] & 0xff00 == 0 && op.raw[1] >> 27 == 0,
             // A literal operand follows in a word of its own.
             Enc::Vop1 | Enc::Vop2 | Enc::Vopc | Enc::Sop1 | Enc::Sop2 => {
                 op.raw.len() == 1 + op.src.iter().filter(|s| matches!(s, Opnd::Literal(_))).count()
             }
-            Enc::Sopk | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => false,
+            Enc::Sopk
+            | Enc::Sopc
+            | Enc::Sopp
+            | Enc::Smem
+            | Enc::Vinterp
+            | Enc::Ds
+            | Enc::Mubuf
+            | Enc::Mtbuf
+            | Enc::Mimg
+            | Enc::Flat
+            | Enc::Exp
+            | Enc::Unknown => false,
         }
 }
 
 /// Whether `op` writes SGPR `r`. A comparison writes one mask word in a
 /// 32-lane wave and a pair in a 64-lane one.
 fn writes(op: &Insn, r: u8, wide: bool) -> bool {
-    if !wide && op.mnemonic.starts_with("v_cmp") { return op.dst == [Opnd::Sgpr(r)]; }
+    if !wide && op.mnemonic.starts_with("v_cmp") {
+        return op.dst == [Opnd::Sgpr(r)];
+    }
     clobbers_scalar(op, r)
 }
 
 fn sgpr(op: Option<&Opnd>) -> Option<u8> {
-    match op { Some(&Opnd::Sgpr(n @ 0..=105)) => Some(n), _ => None }
+    match op {
+        Some(&Opnd::Sgpr(n @ 0..=105)) => Some(n),
+        _ => None,
+    }
 }
 
 /// The destination of a lane read, which decodes as a VGPR.
 fn scalar_dst(op: &Insn) -> Option<u8> {
-    match op.dst[..] { [Opnd::Sgpr(n @ 0..=105) | Opnd::Vgpr(n @ 0..=105)] => Some(n), _ => None }
+    match op.dst[..] {
+        [Opnd::Sgpr(n @ 0..=105) | Opnd::Vgpr(n @ 0..=105)] => Some(n),
+        _ => None,
+    }
 }
 
 struct Cursor<'a> {
@@ -208,7 +257,9 @@ struct Cursor<'a> {
 impl<'a> Cursor<'a> {
     /// The next instruction that is not padding, and its index.
     fn next(&mut self) -> Option<(usize, &'a Insn)> {
-        while padding(self.insns.get(self.at)?) { self.at += 1; }
+        while padding(self.insns.get(self.at)?) {
+            self.at += 1;
+        }
         self.at += 1;
         Some((self.at - 1, &self.insns[self.at - 1]))
     }
@@ -221,7 +272,9 @@ impl<'a> Cursor<'a> {
     fn mov(&mut self, value: impl Fn(&Opnd) -> bool) -> Option<(usize, u8)> {
         let (i, op) = self.next()?;
         match (&op.dst[..], &op.src[..]) {
-            ([Opnd::Vgpr(d)], [s]) if op.mnemonic == "v_mov_b32" && op.enc == Enc::Vop1 && plain(op) && value(s) => Some((i, *d)),
+            ([Opnd::Vgpr(d)], [s]) if op.mnemonic == "v_mov_b32" && op.enc == Enc::Vop1 && plain(op) && value(s) => {
+                Some((i, *d))
+            }
             _ => None,
         }
     }
@@ -254,7 +307,9 @@ fn lands(insns: &[Insn], index: &HashMap<i64, usize>, to: i64, at: usize) -> boo
 fn wave_sum(c: &mut Cursor<'_>, wide: bool, a: u8, b: u8) -> Option<u8> {
     let mut ahead = c.insns[c.at..].iter().filter(|op| !padding(op)).map(|op| &op.dst[..]);
     let (Some(&[Opnd::Vgpr(t)]), Some(&[Opnd::Vgpr(u)])) = (ahead.next(), ahead.next()) else { return None };
-    if [a, b, t, u].iter().enumerate().any(|(i, r)| [a, b, t, u][..i].contains(r)) { return None; }
+    if [a, b, t, u].iter().enumerate().any(|(i, r)| [a, b, t, u][..i].contains(r)) {
+        return None;
+    }
     let (a, b, t, u) = (u32::from(a), u32::from(b), u32::from(t), u32::from(u));
     let add = |c: &mut Cursor<'_>, low: u32, high: u32| {
         // v_add_co_u32 vA, vcc, low, vA; v_add_co_ci_u32 vB, vcc, high, vB, vcc
@@ -282,7 +337,9 @@ fn wave_sum(c: &mut Cursor<'_>, wide: bool, a: u8, b: u8) -> Option<u8> {
         // The other half of a 64-lane wave, from its first lane.
         let low = read(c, a, 32)?;
         let high = read(c, b, 32)?;
-        if low == high { return None; }
+        if low == high {
+            return None;
+        }
         add(c, u32::from(low), u32::from(high))?;
     }
     let count = read(c, a, 0)?;
@@ -293,7 +350,9 @@ fn wave_sum(c: &mut Cursor<'_>, wide: bool, a: u8, b: u8) -> Option<u8> {
 /// The loop starting at `first`, by shape and by the lifetimes its proof needs.
 fn key_count_loop(insns: &[Insn], first: usize, index: &HashMap<i64, usize>) -> Option<Loop> {
     use Opnd::{ConstInt as K, ExecLo, Sgpr as S, VccLo, Vgpr as V};
-    if padding(&insns[first]) { return None; }
+    if padding(&insns[first]) {
+        return None;
+    }
     let mut c = Cursor { insns, at: first };
     let one = |o: &Opnd| *o == K(1);
     let zero = |o: &Opnd| *o == K(0);
@@ -311,14 +370,23 @@ fn key_count_loop(insns: &[Insn], first: usize, index: &HashMap<i64, usize>) -> 
     let (_, exit) = c.branch(8)?;
     let (read, op) = c.next()?;
     let (key, vkey) = match (&op.dst[..], &op.src[..]) {
-        ([S(k @ 0..=105)], [V(v)]) if op.mnemonic == "v_readfirstlane_b32" && op.enc == Enc::Vop1 && plain(op) => (*k, *v),
+        ([S(k @ 0..=105)], [V(v)]) if op.mnemonic == "v_readfirstlane_b32" && op.enc == Enc::Vop1 && plain(op) => {
+            (*k, *v)
+        }
         _ => return None,
     };
     // A comparison of the key with a constant may limit the lanes that count.
-    let filter = c.peek().filter(|op| {
-        op.enc == Enc::Vopc && op.mnemonic.starts_with("v_cmp_") && plain(op) && op.dst == [VccLo]
-            && matches!(op.src[..], [K(_) | Opnd::Literal(_), V(v)] if v == vkey)
-    }).and_then(|_| c.next()).map(|(i, _)| i);
+    let filter = c
+        .peek()
+        .filter(|op| {
+            op.enc == Enc::Vopc
+                && op.mnemonic.starts_with("v_cmp_")
+                && plain(op)
+                && op.dst == [VccLo]
+                && matches!(op.src[..], [K(_) | Opnd::Literal(_), V(v)] if v == vkey)
+        })
+        .and_then(|_| c.next())
+        .map(|(i, _)| i);
     let (same, op) = c.next()?;
     let matched = sgpr(op.dst.first()).filter(|_| {
         op.mnemonic == "v_cmp_eq_u32" && op.enc == Enc::Vop3 && plain(op) && op.src.get(..2) == Some(&[S(key), V(vkey)])
@@ -328,29 +396,37 @@ fn key_count_loop(insns: &[Insn], first: usize, index: &HashMap<i64, usize>) -> 
         [x, m] | [m, x] if m == S(matched) && x != m => x,
         _ => return None,
     };
-    let active = sgpr(op.dst.first()).filter(|_| op.mnemonic == format!("s_and_{w}") && op.enc == Enc::Sop2 && plain(op))?;
+    let active =
+        sgpr(op.dst.first()).filter(|_| op.mnemonic == format!("s_and_{w}") && op.enc == Enc::Sop2 && plain(op))?;
     match (filter, valid) {
         (Some(_), VccLo) | (None, S(0..=105)) => {}
         _ => return None,
     }
     let (narrow, op) = c.next()?;
-    let pending = sgpr(op.dst.first()).filter(|_| op.mnemonic == format!("s_and_saveexec_{w}") && plain(op) && op.src == [S(active)])?;
+    let pending = sgpr(op.dst.first())
+        .filter(|_| op.mnemonic == format!("s_and_saveexec_{w}") && plain(op) && op.src == [S(active)])?;
     let (_, tail) = c.branch(8)?;
     let (_, ones) = c.mov(one)?;
     let (_, zeros) = c.mov(zero)?;
     let (widen, op) = c.next()?;
-    let all = sgpr(op.dst.first()).filter(|_| op.mnemonic == format!("s_or_saveexec_{w}") && plain(op) && op.src == [K(-1)])?;
+    let all = sgpr(op.dst.first())
+        .filter(|_| op.mnemonic == format!("s_or_saveexec_{w}") && plain(op) && op.src == [K(-1)])?;
     let (_, low) = c.mov(zero)?;
     let (_, high) = c.mov(zero)?;
     c.exact("v_cndmask_b32", Enc::Vop3, &[V(low)], &[V(low), V(ones), S(all)])?;
     c.exact("v_cndmask_b32", Enc::Vop3, &[V(high)], &[V(high), V(zeros), S(all)])?;
-    if [low, high].contains(&ones) || [low, high].contains(&zeros) || ones == zeros { return None; }
+    if [low, high].contains(&ones) || [low, high].contains(&zeros) || ones == zeros {
+        return None;
+    }
     let sum_at = c.at;
     let count = wave_sum(&mut c, wide, low, high)?;
-    let temporaries: Vec<u8> = insns[sum_at..c.at].iter().filter_map(|op| match op.dst[..] {
-        [V(n)] if op.mnemonic != "v_readlane_b32" => Some(n),
-        _ => None,
-    }).collect();
+    let temporaries: Vec<u8> = insns[sum_at..c.at]
+        .iter()
+        .filter_map(|op| match op.dst[..] {
+            [V(n)] if op.mnemonic != "v_readlane_b32" => Some(n),
+            _ => None,
+        })
+        .collect();
     let restore = c.exact(&format!("s_mov_{w}"), Enc::Sop1, &[ExecLo], &[S(all)])?;
     let (_, op) = c.next()?;
     let lane = match op.dst[..] {
@@ -361,23 +437,39 @@ fn key_count_loop(insns: &[Insn], first: usize, index: &HashMap<i64, usize>) -> 
     let (mut elected, mut upper) = (None, !wide);
     loop {
         let op = c.peek()?;
-        let first_lane = op.mnemonic == format!("s_ff1_i32_{w}") && elected.is_none() && plain(op) && op.src == [ExecLo];
-        if op.mnemonic == "v_mbcnt_hi_u32_b32" && !upper && plain(op) && op.dst == [V(lane)] && op.src.get(..2) == Some(&[K(-1), V(lane)]) {
+        let first_lane =
+            op.mnemonic == format!("s_ff1_i32_{w}") && elected.is_none() && plain(op) && op.src == [ExecLo];
+        if op.mnemonic == "v_mbcnt_hi_u32_b32"
+            && !upper
+            && plain(op)
+            && op.dst == [V(lane)]
+            && op.src.get(..2) == Some(&[K(-1), V(lane)])
+        {
             upper = true;
-        } else if !first_lane && !(op.mnemonic == format!("s_mov_{w}") && plain(op) && op.src == [ExecLo] && sgpr(op.dst.first()).is_some()) {
+        } else if !(first_lane
+            || op.mnemonic == format!("s_mov_{w}") && plain(op) && op.src == [ExecLo] && sgpr(op.dst.first()).is_some())
+        {
             break;
         }
         let (at, _) = c.next()?;
-        if first_lane { elected = Some((sgpr(op.dst.first())?, at)); }
+        if first_lane {
+            elected = Some((sgpr(op.dst.first())?, at));
+        }
     }
     let (elected, election) = elected.filter(|_| upper)?;
     let (elect, op) = c.next()?;
-    if !matches!(op.mnemonic.as_str(), "v_cmpx_eq_i32" | "v_cmpx_eq_u32") || op.enc != Enc::Vopc || !plain(op) || op.src != [S(elected), V(lane)] {
+    if !matches!(op.mnemonic.as_str(), "v_cmpx_eq_i32" | "v_cmpx_eq_u32")
+        || op.enc != Enc::Vopc
+        || !plain(op)
+        || op.src != [S(elected), V(lane)]
+    {
         return None;
     }
     let (_, none) = c.branch(8)?;
     let mut moves = [c.next()?, c.next()?];
-    if moves[0].1.src == [S(key)] { moves.swap(0, 1); }
+    if moves[0].1.src == [S(key)] {
+        moves.swap(0, 1);
+    }
     let [(count_at, set_count), (index_at, set_index)] = moves;
     let vector_move = |op: &Insn, source: u8| match op.dst[..] {
         [V(d)] if op.mnemonic == "v_mov_b32" && op.enc == Enc::Vop1 && plain(op) && op.src == [S(source)] => Some(d),
@@ -385,12 +477,23 @@ fn key_count_loop(insns: &[Insn], first: usize, index: &HashMap<i64, usize>) -> 
     };
     let (data, address) = (vector_move(set_count, count)?, vector_move(set_index, key)?);
     let mut waits = Vec::new();
-    while c.peek()?.mnemonic == "s_waitcnt" { waits.push(c.next()?.0); }
+    while c.peek()?.mnemonic == "s_waitcnt" {
+        waits.push(c.next()?.0);
+    }
     let (atomic, op) = c.next()?;
     // IDXEN alone: the key is the element, and the old value is not returned.
     let descriptor = match (&op.dst[..], &op.src[..]) {
-        ([V(d)], [V(i), S(desc @ 0..=102), K(0)]) if op.mnemonic == "buffer_atomic_add" && op.enc == Enc::Mubuf
-            && op.aux.mask == 2 && op.aux.imm == 0 && *d == data && *i == address && data != address => *desc,
+        ([V(d)], [V(i), S(desc @ 0..=102), K(0)])
+            if op.mnemonic == "buffer_atomic_add"
+                && op.enc == Enc::Mubuf
+                && op.aux.mask == 2
+                && op.aux.imm == 0
+                && *d == data
+                && *i == address
+                && data != address =>
+        {
+            *desc
+        }
         _ => return None,
     };
     let rejoin = c.exact(&format!("s_mov_{w}"), Enc::Sop1, &[ExecLo], &[S(pending)])?;
@@ -399,22 +502,34 @@ fn key_count_loop(insns: &[Insn], first: usize, index: &HashMap<i64, usize>) -> 
     let leave = c.exact(&format!("s_mov_{w}"), Enc::Sop1, &[ExecLo], &[S(outer)])?;
     c.exact("v_cmp_ne_u32", Enc::Vopc, &[VccLo], &[K(0), V(flag)])?;
     let (_, op) = c.next()?;
-    if op.mnemonic != format!("s_bcnt1_i32_{w}") || !plain(op) || op.src != [VccLo] || sgpr(op.dst.first()).is_none() { return None; }
+    if op.mnemonic != format!("s_bcnt1_i32_{w}") || !plain(op) || op.src != [VccLo] || sgpr(op.dst.first()).is_none() {
+        return None;
+    }
     let (last, again) = c.branch(5)?;
-    if !lands(insns, index, exit, leave) || !lands(insns, index, tail, rejoin) || !lands(insns, index, none, rejoin)
+    if !lands(insns, index, exit, leave)
+        || !lands(insns, index, tail, rejoin)
+        || !lands(insns, index, none, rejoin)
         || !lands(insns, index, again, head)
     {
         return None;
     }
     // The flag is rewritten for every pending lane only if the whole-wave sum leaves it alone.
-    let vectors: Vec<u8> = [flag, ones, zeros, low, high, lane, data, address].into_iter().chain(temporaries.iter().copied()).collect();
-    if temporaries.contains(&flag) || [low, high].contains(&flag) || vectors.contains(&vkey) { return None; }
+    let vectors: Vec<u8> =
+        [flag, ones, zeros, low, high, lane, data, address].into_iter().chain(temporaries.iter().copied()).collect();
+    if temporaries.contains(&flag) || [low, high].contains(&flag) || vectors.contains(&vkey) {
+        return None;
+    }
     let pair = |r: u8| if wide { vec![r, r + 1] } else { vec![r] };
-    let written = |range: std::ops::Range<usize>, regs: &[u8]| insns[range].iter().any(|op| regs.iter().any(|&r| writes(op, r, wide)));
+    let written = |range: std::ops::Range<usize>, regs: &[u8]| {
+        insns[range].iter().any(|op| regs.iter().any(|&r| writes(op, r, wide)))
+    };
     // Each value must reach its last reader, on every pass.
-    if written(save + 1..leave, &pair(outer)) || written(narrow + 1..rejoin, &pair(pending))
-        || written(same + 1..remain, &pair(matched)) || written(read + 1..atomic, &[key])
-        || written(widen + 1..restore, &pair(all)) || written(restore..atomic, &[count])
+    if written(save + 1..leave, &pair(outer))
+        || written(narrow + 1..rejoin, &pair(pending))
+        || written(same + 1..remain, &pair(matched))
+        || written(read + 1..atomic, &[key])
+        || written(widen + 1..restore, &pair(all))
+        || written(restore..atomic, &[count])
         || written(election + 1..elect, &[elected])
         || written(first..last + 1, &[descriptor, descriptor + 1, descriptor + 2, descriptor + 3])
         || matches!(valid, S(v) if written(first..last + 1, &pair(v)))
@@ -425,14 +540,30 @@ fn key_count_loop(insns: &[Insn], first: usize, index: &HashMap<i64, usize>) -> 
     let mut scalars = 0b11u128 << VCC | 1 << SCC;
     for op in &insns[first..=last] {
         for r in 0..106 {
-            if writes(op, r, wide) { scalars |= 1 << r; }
+            if writes(op, r, wide) {
+                scalars |= 1 << r;
+            }
         }
     }
     let mut keep: Vec<usize> = insns[first..=save].iter().enumerate().map(|(i, _)| first + i).collect();
     keep.extend(filter);
     keep.extend([and, narrow, count_at, index_at, atomic, rejoin, leave]);
     keep.extend(waits);
-    Some(Loop { first, last, keep, and, count: count_at, index: index_at, atomic, key: vkey, valid, descriptor, wide, vectors, scalars })
+    Some(Loop {
+        first,
+        last,
+        keep,
+        and,
+        count: count_at,
+        index: index_at,
+        atomic,
+        key: vkey,
+        valid,
+        descriptor,
+        wide,
+        vectors,
+        scalars,
+    })
 }
 
 /// What an instruction reads, generously: descriptors and wide operands span
@@ -446,16 +577,48 @@ fn reads(op: &Insn) -> (u128, Vec<u8>) {
         Enc::Smem | Enc::Mubuf | Enc::Mtbuf => 4,
         // A lane mask is a pair in a 64-lane wave.
         _ if vop || m.contains("64") => 2,
-        Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Flat | Enc::Exp | Enc::Unknown => 1,
+        Enc::Sop2
+        | Enc::Sopk
+        | Enc::Sop1
+        | Enc::Sopc
+        | Enc::Sopp
+        | Enc::Vop2
+        | Enc::Vop1
+        | Enc::Vopc
+        | Enc::Vop3
+        | Enc::Vinterp
+        | Enc::Ds
+        | Enc::Flat
+        | Enc::Exp
+        | Enc::Unknown => 1,
     };
     // Further registers an address or a value can occupy: (as a source, as stored data).
     let (address, stored) = match op.enc {
         _ if vop => (u8::from(m.contains("64")), 0),
         Enc::Mubuf | Enc::Mtbuf => (1, 3),
         Enc::Ds => (1, 1),
-        Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => (7, 7),
+        Enc::Sop2
+        | Enc::Sopk
+        | Enc::Sop1
+        | Enc::Sopc
+        | Enc::Sopp
+        | Enc::Smem
+        | Enc::Vop2
+        | Enc::Vop1
+        | Enc::Vopc
+        | Enc::Vop3
+        | Enc::Vinterp
+        | Enc::Mimg
+        | Enc::Flat
+        | Enc::Exp
+        | Enc::Unknown => (7, 7),
     };
-    let fills = m.contains("load") || m.contains("sample") || m.contains("gather") || m.contains("resinfo") || m.contains("bvh") || m.starts_with("ds_read");
+    let fills = m.contains("load")
+        || m.contains("sample")
+        || m.contains("gather")
+        || m.contains("resinfo")
+        || m.contains("bvh")
+        || m.starts_with("ds_read");
     let data = op.dst.iter().filter(|_| !vop && !scalar && !fills).map(|d| (d, stored));
     let mut scalars = 0u128;
     let mut vectors = Vec::new();
@@ -467,7 +630,15 @@ fn reads(op: &Insn) -> (u128, Vec<u8>) {
             Opnd::Vgpr(n) => vectors.extend(n..=n.saturating_add(further)),
             // A DPP source names its register in the control word.
             Opnd::Raw(_) => vectors.extend(op.raw.get(1).map(|w| (*w & 0xff) as u8)),
-            Opnd::Sgpr(_) | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Temp(_) => {}
+            Opnd::Sgpr(_)
+            | Opnd::ExecLo
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Null
+            | Opnd::ConstInt(_)
+            | Opnd::ConstF32(_)
+            | Opnd::Literal(_)
+            | Opnd::Temp(_) => {}
         }
     }
     // Read-modify-write and conditional forms read their destination.
@@ -475,13 +646,19 @@ fn reads(op: &Insn) -> (u128, Vec<u8>) {
         op.dst.iter().filter_map(|d| sgpr(Some(d))).for_each(|r| scalars |= 0b11 << r);
     }
     if op.enc == Enc::Smem
-        && let Some(r) = op.raw.get(1).map(|w| w >> 25).filter(|r| *r <= 105) { scalars |= 1 << r; }
-    if op.enc == Enc::Sopp && matches!(op.op, 4 | 5) || ["s_cselect", "s_cmov", "s_addc", "s_subb"].iter().any(|p| m.starts_with(p)) {
+        && let Some(r) = op.raw.get(1).map(|w| w >> 25).filter(|r| *r <= 105)
+    {
+        scalars |= 1 << r;
+    }
+    if op.enc == Enc::Sopp && matches!(op.op, 4 | 5)
+        || ["s_cselect", "s_cmov", "s_addc", "s_subb"].iter().any(|p| m.starts_with(p))
+    {
         scalars |= 1 << SCC;
     }
     // VOP2 selects and carries read VCC without naming it.
     if op.enc == Enc::Sopp && matches!(op.op, 6 | 7)
-        || op.enc == Enc::Vop2 && (m.starts_with("v_cndmask") || m.contains("_co_ci") || m.contains("_subb") || m.contains("_addc"))
+        || op.enc == Enc::Vop2
+            && (m.starts_with("v_cndmask") || m.contains("_co_ci") || m.contains("_subb") || m.contains("_addc"))
     {
         scalars |= 0b11 << VCC;
     }
@@ -494,9 +671,24 @@ fn sets_scc(op: &Insn) -> bool {
     match op.enc {
         Enc::Sopc => true,
         Enc::Sopk => m.starts_with("s_cmpk_"),
-        Enc::Sop2 => ["s_add_", "s_sub_", "s_and_", "s_or_", "s_xor_", "s_lshl_", "s_lshr_", "s_min_", "s_max_"].iter().any(|p| m.starts_with(p)),
+        Enc::Sop2 => ["s_add_", "s_sub_", "s_and_", "s_or_", "s_xor_", "s_lshl_", "s_lshr_", "s_min_", "s_max_"]
+            .iter()
+            .any(|p| m.starts_with(p)),
         Enc::Sop1 => m.starts_with("s_bcnt") || m.starts_with("s_not_") || m.contains("saveexec"),
-        Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => false,
+        Enc::Sopp
+        | Enc::Smem
+        | Enc::Vop2
+        | Enc::Vop1
+        | Enc::Vopc
+        | Enc::Vop3
+        | Enc::Vinterp
+        | Enc::Ds
+        | Enc::Mubuf
+        | Enc::Mtbuf
+        | Enc::Mimg
+        | Enc::Flat
+        | Enc::Exp
+        | Enc::Unknown => false,
     }
 }
 
@@ -516,7 +708,8 @@ fn dead_after(insns: &[Insn], index: &HashMap<i64, usize>, l: &Loop, accepted: &
         /// Vectors rewritten under the EXEC of this straight run.
         fresh: Vec<u8>,
     }
-    let joins: BTreeSet<usize> = insns.iter().filter_map(|op| target(op).and_then(|t| index.get(&t).copied())).collect();
+    let joins: BTreeSet<usize> =
+        insns.iter().filter_map(|op| target(op).and_then(|t| index.get(&t).copied())).collect();
     let mut seen: HashMap<usize, State> = HashMap::new();
     let mut work = vec![(l.last + 1, State { scalars: l.scalars, passed: BTreeSet::new(), fresh: Vec::new() })];
     while let Some((mut at, mut state)) = work.pop() {
@@ -529,20 +722,40 @@ fn dead_after(insns: &[Insn], index: &HashMap<i64, usize>, l: &Loop, accepted: &
                         passed: old.passed.intersection(&state.passed).copied().collect(),
                         fresh: Vec::new(),
                     };
-                    if merged == *old { break; }
+                    if merged == *old {
+                        break;
+                    }
                     state = merged;
                 }
                 seen.insert(at, state.clone());
             }
-            let dirty = |state: &State, v: u8| l.vectors.contains(&v) && !state.passed.contains(&v) && !state.fresh.contains(&v);
+            let dirty = |state: &State, v: u8| {
+                l.vectors.contains(&v) && !state.passed.contains(&v) && !state.fresh.contains(&v)
+            };
             // Back at its own head, the loop leaves what this scan started with.
-            if at == l.first { break; }
+            if at == l.first {
+                break;
+            }
             if let Some(other) = accepted.iter().find(|o| o.first == at) {
                 let mask = match other.valid {
                     Opnd::Sgpr(v) => (if other.wide { 0b11u128 } else { 1 }) << v,
-                    Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => 0,
+                    Opnd::Vgpr(_)
+                    | Opnd::VccLo
+                    | Opnd::VccHi
+                    | Opnd::ExecLo
+                    | Opnd::ExecHi
+                    | Opnd::M0
+                    | Opnd::Scc
+                    | Opnd::Null
+                    | Opnd::ConstInt(_)
+                    | Opnd::ConstF32(_)
+                    | Opnd::Literal(_)
+                    | Opnd::Raw(_)
+                    | Opnd::Temp(_) => 0,
                 };
-                if state.scalars & (mask | 0b1111 << other.descriptor) != 0 || dirty(&state, other.key) { return false; }
+                if state.scalars & (mask | 0b1111 << other.descriptor) != 0 || dirty(&state, other.key) {
+                    return false;
+                }
                 state.scalars &= !other.scalars;
                 state.passed.extend(other.vectors.iter().copied());
                 state.fresh.clear();
@@ -555,29 +768,50 @@ fn dead_after(insns: &[Insn], index: &HashMap<i64, usize>, l: &Loop, accepted: &
                 continue;
             }
             let (scalars, vectors) = reads(op);
-            if scalars & state.scalars != 0 || vectors.iter().any(|&v| dirty(&state, v)) { return false; }
-            if m == "s_endpgm" { break; }
+            if scalars & state.scalars != 0 || vectors.iter().any(|&v| dirty(&state, v)) {
+                return false;
+            }
+            if m == "s_endpgm" {
+                break;
+            }
             let vop = matches!(op.enc, Enc::Vop1 | Enc::Vop2 | Enc::Vop3 | Enc::Vopc);
             // EXEC only narrows through these two forms.
             let narrows = m.starts_with("s_and_saveexec_") || m.starts_with("v_cmpx_");
-            let exec = op.dst.iter().any(|d| matches!(d, Opnd::ExecLo | Opnd::ExecHi)) || m.contains("exec") || m.starts_with("v_cmpx_");
-            if exec && !narrows { state.fresh.clear(); }
+            let exec = op.dst.iter().any(|d| matches!(d, Opnd::ExecLo | Opnd::ExecHi))
+                || m.contains("exec")
+                || m.starts_with("v_cmpx_");
+            if exec && !narrows {
+                state.fresh.clear();
+            }
             for r in 0..106 {
-                if writes(op, r, l.wide) { state.scalars &= !(1 << r); }
+                if writes(op, r, l.wide) {
+                    state.scalars &= !(1 << r);
+                }
             }
             // A CMPX form names VCC but writes only EXEC.
-            if op.dst.contains(&Opnd::VccLo) && !m.starts_with("v_cmpx_") { state.scalars &= !(0b11 << VCC); }
-            if sets_scc(op) { state.scalars &= !(1 << SCC); }
+            if op.dst.contains(&Opnd::VccLo) && !m.starts_with("v_cmpx_") {
+                state.scalars &= !(0b11 << VCC);
+            }
+            if sets_scc(op) {
+                state.scalars &= !(1 << SCC);
+            }
             if let [Opnd::Vgpr(d)] = op.dst[..] {
-                let whole = vop && plain(op) && !m.contains("64") && !m.contains("lane")
+                let whole = vop
+                    && plain(op)
+                    && !m.contains("64")
+                    && !m.contains("lane")
                     && !op.src.iter().any(|s| matches!(s, Opnd::Raw(_)));
-                if whole && !state.fresh.contains(&d) { state.fresh.push(d); }
+                if whole && !state.fresh.contains(&d) {
+                    state.fresh.push(d);
+                }
             }
             if op.enc == Enc::Sopp {
                 if let Some(to) = target(op) {
                     let Some(&to) = index.get(&to) else { return false };
                     work.push((to, State { fresh: Vec::new(), ..state.clone() }));
-                    if op.op == 2 { break; }
+                    if op.op == 2 {
+                        break;
+                    }
                     state.fresh.clear();
                 } else if !matches!(m, "s_nop" | "s_inst_prefetch" | "s_clause" | "s_code_end") {
                     return false;

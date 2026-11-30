@@ -1,24 +1,24 @@
 //! Device memory heaps and resources sharing their native GPU allocation.
 pub(in super::super) mod backing;
 mod import;
+mod pages;
 mod shadow;
 mod virtual_place;
-mod pages;
-use import::trace_import_failure;
+pub(super) use import::ImportedHeap;
+use import::buffer_standin;
 pub(super) use import::import_buffer_with_heap;
 use import::import_with_commit;
-use import::buffer_standin;
-pub(super) use import::ImportedHeap;
+use import::trace_import_failure;
+pub(super) use pages::PagePools;
+pub(super) use pages::register_pages;
 pub(crate) use shadow::{has_shadow_imports, sync_shadow_imports};
 pub(super) use virtual_place::place_virtual;
 pub(super) use virtual_place::place_virtual_layout;
-pub(super) use pages::register_pages;
-pub(super) use pages::PagePools;
 
 use super::{Device, Out, RESOURCE, identity, wrap_pageable};
+use crate::commands::page_mapping::{GPU_APERTURE, ImportPin};
 use crate::proxy::{Proxy, Slots, check_output, child_slots, unwrap};
 use core::ffi::c_void;
-use crate::commands::page_mapping::{GPU_APERTURE, ImportPin};
 use std::sync::Arc;
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, S_OK};
 use windows::Win32::Graphics::Direct3D12::{ID3D12Pageable, *};
@@ -28,10 +28,11 @@ use windows::core::{GUID, HRESULT, Interface};
 // allocation. Keep default behaviour unchanged; strict mode is for diagnosis.
 fn trace_buffer_path(path: &'static str, count: &std::sync::atomic::AtomicU64, source: &'static str, bytes: u64) {
     use std::sync::atomic::Ordering;
-    static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        std::env::var("TUXBOX_TRACE_BUFFER_BACKING").as_deref() == Ok("1")
-    });
-    if !*ENABLED || !crate::diagnostics::logging() { return; }
+    static ENABLED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("TUXBOX_TRACE_BUFFER_BACKING").as_deref() == Ok("1"));
+    if !*ENABLED || !crate::diagnostics::logging() {
+        return;
+    }
     let n = count.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
     if n <= 8 || n.is_power_of_two() {
         crate::diagnostics::log(&format!("buffer backing path={path} count={n} source={source} bytes={bytes}"));
@@ -39,9 +40,8 @@ fn trace_buffer_path(path: &'static str, count: &std::sync::atomic::AtomicU64, s
 }
 
 fn strict_buffer_import() -> bool {
-    static STRICT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        std::env::var("TUXBOX_REQUIRE_BUFFER_IMPORT").as_deref() == Ok("1")
-    });
+    static STRICT: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("TUXBOX_REQUIRE_BUFFER_IMPORT").as_deref() == Ok("1"));
     *STRICT
 }
 
@@ -56,10 +56,7 @@ pub(super) struct BackingGuard {
 }
 
 impl BackingGuard {
-    fn new(
-        shadow: Option<Arc<shadow::ShadowPages>>,
-        backing: Option<backing::Hold>,
-    ) -> Option<Arc<Self>> {
+    fn new(shadow: Option<Arc<shadow::ShadowPages>>, backing: Option<backing::Hold>) -> Option<Arc<Self>> {
         if shadow.is_none() && backing.is_none() {
             return None;
         }
@@ -67,11 +64,7 @@ impl BackingGuard {
     }
 
     fn with_parent(shadow: Arc<shadow::ShadowPages>, parent: &Arc<BackingGuard>) -> Arc<Self> {
-        Arc::new(Self {
-            _shadow: Some(shadow),
-            _backing: None,
-            _parent: Some(Arc::clone(parent)),
-        })
+        Arc::new(Self { _shadow: Some(shadow), _backing: None, _parent: Some(Arc::clone(parent)) })
     }
 }
 
@@ -103,10 +96,7 @@ unsafe extern "system" fn unknown_query<N, S>(
     windows::Win32::Foundation::S_OK
 }
 
-fn attach_heap_guard(
-    heap: &ID3D12Heap,
-    guard: &Arc<BackingGuard>,
-) -> windows::core::Result<()> {
+fn attach_heap_guard(heap: &ID3D12Heap, guard: &Arc<BackingGuard>) -> windows::core::Result<()> {
     static GUARD_SLOTS: Slots<3> = [
         crate::slot!(unknown_query::<(), Arc<BackingGuard>>),
         crate::slot!(crate::proxy::add_ref::<(), Arc<BackingGuard>>),
@@ -154,10 +144,7 @@ static HEAP: Slots<11> = {
 /// # Safety
 ///
 /// `object` must be null or a live guest COM object, and `owner` the guest device that would own it.
-pub(super) unsafe fn memory_heap<'a>(
-    object: *mut c_void,
-    owner: *mut c_void,
-) -> Option<&'a ID3D12Heap> {
+pub(super) unsafe fn memory_heap<'a>(object: *mut c_void, owner: *mut c_void) -> Option<&'a ID3D12Heap> {
     // SAFETY: unwrap checks the heap vtable and the owning device.
     unsafe { unwrap::<ID3D12Heap, D3D12_HEAP_DESC>(object, owner, &HEAP).map(|heap| &heap.native) }
 }
@@ -204,10 +191,7 @@ pub(super) unsafe extern "system" fn create(
     if desc.SizeInBytes == 0 {
         return E_INVALIDARG;
     }
-    if !matches!(
-        desc.Properties.Type,
-        D3D12_HEAP_TYPE_DEFAULT | D3D12_HEAP_TYPE_UPLOAD | D3D12_HEAP_TYPE_READBACK
-    ) {
+    if !matches!(desc.Properties.Type, D3D12_HEAP_TYPE_DEFAULT | D3D12_HEAP_TYPE_UPLOAD | D3D12_HEAP_TYPE_READBACK) {
         return E_NOTIMPL;
     }
     let mut native = None;
@@ -266,8 +250,7 @@ pub(super) unsafe extern "system" fn residency_priority(
                 committed(resource).then(|| resource.as_raw())
             } else if let Some(heap) = unwrap::<ID3D12Heap, D3D12_HEAP_DESC>(object, owner, &HEAP) {
                 Some(heap.native.as_raw())
-            } else if super::descriptor_heap(object, owner).is_some()
-                || super::queries::native(object, owner).is_some()
+            } else if super::descriptor_heap(object, owner).is_some() || super::queries::native(object, owner).is_some()
             {
                 None
             } else {
@@ -332,8 +315,7 @@ pub(super) unsafe extern "system" fn place(
     }
     // SAFETY: `heap` is null or a live guest COM object (the proxy contract), `HEAP` the heap proxies' table
     // and the identity this device's, as `unwrap` requires.
-    let Some(heap): Option<&Heap> = (unsafe { unwrap(heap, identity(device).as_raw(), &HEAP) })
-    else {
+    let Some(heap): Option<&Heap> = (unsafe { unwrap(heap, identity(device).as_raw(), &HEAP) }) else {
         return E_INVALIDARG;
     };
     // SAFETY: `desc` is null or the title's resource description (the proxy contract).
@@ -360,16 +342,12 @@ pub(super) unsafe extern "system" fn place(
     }
     let mut host = primary.unwrap_or(*desc);
     host.Flags.0 &= super::format::HOST_FLAGS;
-    let allocation = |host: &D3D12_RESOURCE_DESC| {
-        super::allocation::allocation_info_for(&device.native, 0, host)
-    };
+    let allocation = |host: &D3D12_RESOURCE_DESC| super::allocation::allocation_info_for(&device.native, 0, host);
     let fits = |info: &D3D12_RESOURCE_ALLOCATION_INFO| {
         info.SizeInBytes != u64::MAX
             && info.Alignment != 0
             && offset.is_multiple_of(info.Alignment)
-            && offset
-                .checked_add(info.SizeInBytes)
-                .is_some_and(|end| end <= heap.state.SizeInBytes)
+            && offset.checked_add(info.SizeInBytes).is_some_and(|end| end <= heap.state.SizeInBytes)
     };
     let mut info = allocation(&host);
     let small_msaa = u64::from(D3D12_SMALL_MSAA_RESOURCE_PLACEMENT_ALIGNMENT);
@@ -380,10 +358,7 @@ pub(super) unsafe extern "system" fn place(
     {
         // The guest can suballocate MSAA targets on 64 KiB boundaries. Ask
         // this adapter whether it can place this image at the exact guest offset.
-        let small = D3D12_RESOURCE_DESC {
-            Alignment: small_msaa,
-            ..host
-        };
+        let small = D3D12_RESOURCE_DESC { Alignment: small_msaa, ..host };
         let small_info = allocation(&small);
         if small_info.Alignment == small_msaa && fits(&small_info) {
             host = small;
@@ -446,8 +421,7 @@ pub(super) unsafe extern "system" fn place(
             return report("host", error.code());
         }
         if let Some(res) = native.as_ref()
-            && let Err(hr) =
-                super::allocation::transition_initial_state(device, res, host_initial, host.Flags)
+            && let Err(hr) = super::allocation::transition_initial_state(device, res, host_initial, host.Flags)
         {
             return report("host", hr);
         }
@@ -466,32 +440,30 @@ pub(super) unsafe extern "system" fn place(
         return report("host", error.code());
     }
     // SAFETY: `out` was checked above (the proxy contract), as `depth::wrap` requires.
-    unsafe {
-        super::depth::wrap::<false>(
-            device,
-            &heap.state.Properties,
-            desc,
-            primary.as_ref(),
-            initial,
-            native,
-            out,
-        )
-    }
+    unsafe { super::depth::wrap::<false>(device, &heap.state.Properties, desc, primary.as_ref(), initial, native, out) }
 }
 
 fn commit_guest_pages(start: u64, bytes: u64) -> bool {
-    use windows::Win32::System::Memory::{VirtualAlloc, MEM_COMMIT, PAGE_READWRITE};
+    use windows::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
     if bytes == 0 || bytes > 1 << 30 || start.checked_add(bytes).is_none() {
         return false;
     }
     // Commit only this view. The surrounding reservation stays a reservation.
     // SAFETY: `start..start + bytes` is title memory the title placed this heap at, where no Rust value
     // lives; a commit only makes reserved pages usable, and fails outside a reservation.
-    !unsafe { VirtualAlloc(Some(start as _), usize::try_from(bytes).expect("64-bit usize"), MEM_COMMIT, PAGE_READWRITE) }.is_null()
+    !unsafe {
+        VirtualAlloc(Some(start as _), usize::try_from(bytes).expect("64-bit usize"), MEM_COMMIT, PAGE_READWRITE)
+    }
+    .is_null()
 }
 
-fn import_or_back(device: &Device, address: u64, desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES, source: &'static str)
-    -> windows::core::Result<ID3D12Resource> {
+fn import_or_back(
+    device: &Device,
+    address: u64,
+    desc: &D3D12_RESOURCE_DESC,
+    state: D3D12_RESOURCE_STATES,
+    source: &'static str,
+) -> windows::core::Result<ID3D12Resource> {
     match import_with_commit(device, address, desc, state, source) {
         Ok((native, _)) => Ok(native),
         Err(error) => buffer_standin(device, address, desc, state, source, error),
@@ -524,14 +496,26 @@ impl RenderHeaps {
         *self.1.get_or_init(|| {
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
             // SAFETY: `options` is a local of the size passed.
-            unsafe { device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, (&raw mut options).cast(),
-                u32::try_from(size_of_val(&options)).expect("a small record")) }.is_ok()
+            unsafe {
+                device.CheckFeatureSupport(
+                    D3D12_FEATURE_D3D12_OPTIONS,
+                    (&raw mut options).cast(),
+                    u32::try_from(size_of_val(&options)).expect("a small record"),
+                )
+            }
+            .is_ok()
                 && options.ResourceHeapTier.0 >= D3D12_RESOURCE_HEAP_TIER_2.0
         })
     }
 
-    fn acquire(&self, device: &ID3D12Device, address: u64, end: u64, alignment: u64, renderable: bool)
-        -> windows::core::Result<(std::sync::Arc<RenderHeap>, u64)> {
+    fn acquire(
+        &self,
+        device: &ID3D12Device,
+        address: u64,
+        end: u64,
+        alignment: u64,
+        renderable: bool,
+    ) -> windows::core::Result<(std::sync::Arc<RenderHeap>, u64)> {
         use std::sync::Arc;
         let mixed = self.mixed(device);
         if !renderable && !mixed {
@@ -541,7 +525,10 @@ impl RenderHeaps {
         heaps.retain(|&base, heap| Arc::strong_count(heap) > 1 || any_committed(base, heap.end));
         if let Some((&base, heap)) = heaps.range(..end).next_back()
             && heap.end > address
-            && base <= address && end <= heap.end && (address - base).is_multiple_of(alignment) {
+            && base <= address
+            && end <= heap.end
+            && (address - base).is_multiple_of(alignment)
+        {
             return Ok((heap.clone(), address - base));
         }
         // The title reuses guest memory for a larger or differently placed
@@ -562,9 +549,19 @@ impl RenderHeaps {
             heaps.remove(&base);
         }
         let desc = D3D12_HEAP_DESC {
-            SizeInBytes: stop - start, Alignment: alignment.max(65536),
-            Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, CreationNodeMask: 1, VisibleNodeMask: 1, ..Default::default() },
-            Flags: if mixed { D3D12_HEAP_FLAG_ALLOW_ALL_BUFFERS_AND_TEXTURES } else { D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES },
+            SizeInBytes: stop - start,
+            Alignment: alignment.max(65536),
+            Properties: D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_DEFAULT,
+                CreationNodeMask: 1,
+                VisibleNodeMask: 1,
+                ..Default::default()
+            },
+            Flags: if mixed {
+                D3D12_HEAP_FLAG_ALLOW_ALL_BUFFERS_AND_TEXTURES
+            } else {
+                D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES
+            },
         };
         let mut native = None;
         // SAFETY: `device` is live, the description is a local, and `native` a local `Option` the call fills.
@@ -603,8 +600,12 @@ fn any_committed(start: u64, end: u64) -> bool {
 /// `clear` must be null or one clear value, `out` writable for the created interface pointer, and `address`
 /// title memory the title placed the resource at.
 unsafe fn place_gpu_target(
-    device: &Device, address: u64, desc: &D3D12_RESOURCE_DESC,
-    initial: D3D12_BARRIER_LAYOUT, clear: *const D3D12_CLEAR_VALUE, out: Out,
+    device: &Device,
+    address: u64,
+    desc: &D3D12_RESOURCE_DESC,
+    initial: D3D12_BARRIER_LAYOUT,
+    clear: *const D3D12_CLEAR_VALUE,
+    out: Out,
 ) -> HRESULT {
     let initial = super::format::host_initial_layout(desc, initial);
     let primary = super::depth::primary(desc);
@@ -612,9 +613,16 @@ unsafe fn place_gpu_target(
         return E_NOTIMPL;
     }
     let mut host = D3D12_RESOURCE_DESC1 {
-        Dimension: desc.Dimension, Alignment: desc.Alignment, Width: desc.Width, Height: desc.Height,
-        DepthOrArraySize: desc.DepthOrArraySize, MipLevels: desc.MipLevels, Format: desc.Format,
-        SampleDesc: desc.SampleDesc, Layout: desc.Layout, Flags: D3D12_RESOURCE_FLAGS(desc.Flags.0 & 0x1ff),
+        Dimension: desc.Dimension,
+        Alignment: desc.Alignment,
+        Width: desc.Width,
+        Height: desc.Height,
+        DepthOrArraySize: desc.DepthOrArraySize,
+        MipLevels: desc.MipLevels,
+        Format: desc.Format,
+        SampleDesc: desc.SampleDesc,
+        Layout: desc.Layout,
+        Flags: D3D12_RESOURCE_FLAGS(desc.Flags.0 & 0x1ff),
         ..Default::default()
     };
     if let Some(primary) = &primary {
@@ -641,7 +649,8 @@ unsafe fn place_gpu_target(
                 .unwrap_or_else(|| unsafe { api.GetResourceAllocationInfo2(0, 1, desc, None) })
         };
         let mut allocation = requirements(&host);
-        if desc.SampleDesc.Count == 1 && desc.Alignment == 0
+        if desc.SampleDesc.Count == 1
+            && desc.Alignment == 0
             && address.is_multiple_of(u64::from(D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT))
             && allocation.Alignment > u64::from(D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT)
             && !address.is_multiple_of(allocation.Alignment)
@@ -655,58 +664,104 @@ unsafe fn place_gpu_target(
             }
         }
         let small = u64::from(D3D12_SMALL_MSAA_RESOURCE_PLACEMENT_ALIGNMENT);
-        if desc.SampleDesc.Count > 1 && desc.Alignment == 0 && address.is_multiple_of(small)
-            && allocation.Alignment > small && !address.is_multiple_of(allocation.Alignment) {
+        if desc.SampleDesc.Count > 1
+            && desc.Alignment == 0
+            && address.is_multiple_of(small)
+            && allocation.Alignment > small
+            && !address.is_multiple_of(allocation.Alignment)
+        {
             host.Alignment = small;
             allocation = requirements(&host);
         }
-        if allocation.Alignment == 0 || allocation.SizeInBytes == u64::MAX || !address.is_multiple_of(allocation.Alignment) {
-            crate::diagnostics::recording_error(format_args!("adapter image requirements {:#x}/{:#x}, array={} mips={} format={} samples={}/{}", allocation.SizeInBytes, allocation.Alignment, desc.DepthOrArraySize, desc.MipLevels, desc.Format.0, desc.SampleDesc.Count, desc.SampleDesc.Quality));
+        if allocation.Alignment == 0
+            || allocation.SizeInBytes == u64::MAX
+            || !address.is_multiple_of(allocation.Alignment)
+        {
+            crate::diagnostics::recording_error(format_args!(
+                "adapter image requirements {:#x}/{:#x}, array={} mips={} format={} samples={}/{}",
+                allocation.SizeInBytes,
+                allocation.Alignment,
+                desc.DepthOrArraySize,
+                desc.MipLevels,
+                desc.Format.0,
+                desc.SampleDesc.Count,
+                desc.SampleDesc.Quality
+            ));
             return Err(E_INVALIDARG.into());
         }
-        let renderable = (host.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)).0 != 0;
+        let renderable =
+            (host.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)).0 != 0;
         step = "guest memory";
-        crate::diagnostics::watch("device-memory image", address, allocation.SizeInBytes, || format!(
-            "{}x{}x{} format={} flags={:#x}", desc.Width, desc.Height, desc.DepthOrArraySize, desc.Format.0, desc.Flags.0));
+        crate::diagnostics::watch("device-memory image", address, allocation.SizeInBytes, || {
+            format!(
+                "{}x{}x{} format={} flags={:#x}",
+                desc.Width, desc.Height, desc.DepthOrArraySize, desc.Format.0, desc.Flags.0
+            )
+        });
         let footprint = address.checked_add(allocation.SizeInBytes).ok_or(E_INVALIDARG)?;
         if validate_shared_range(address, footprint).is_err() && !backing::is_backed_range(address, footprint) {
             let base = address & !0xffff;
             let end = footprint.saturating_add(0xffff) & !0xffff;
             if !commit_guest_pages(base, end.saturating_sub(base))
-                || (validate_shared_range(address, footprint).is_err()
-                    && !backing::is_backed_range(address, footprint)) {
+                || (validate_shared_range(address, footprint).is_err() && !backing::is_backed_range(address, footprint))
+            {
                 static RESERVED: std::sync::Once = std::sync::Once::new();
-                crate::diagnostics::log_once(&RESERVED, || format!(
-                    "placed GPU image at {address:#x} is not committed guest memory; keeping a device image"));
+                crate::diagnostics::log_once(&RESERVED, || {
+                    format!("placed GPU image at {address:#x} is not committed guest memory; keeping a device image")
+                });
             }
         }
         // A heap opened from guest memory holds only buffers. Driver-tiled
         // images live in device memory; the guest reaches their texels through
         // GPU copies and views, not through its CPU mapping of this range.
         step = "host heap";
-        let (entry, offset) = device.state.render_heaps.acquire(&device.native, address,
-            address + allocation.SizeInBytes, allocation.Alignment, renderable)?;
+        let (entry, offset) = device.state.render_heaps.acquire(
+            &device.native,
+            address,
+            address + allocation.SizeInBytes,
+            allocation.Alignment,
+            renderable,
+        )?;
         let heap = entry.native.clone();
         render_heap = Some(entry);
         step = "host placement";
         let mut resource = None;
         // SAFETY: `heap` is live, and the description, clear value and formats are locals or the title's for
         // this call; `resource` is a local `Option` the call fills.
-        unsafe { api.CreatePlacedResource2(&heap, offset, &host, initial, clear.as_ref().map(core::ptr::from_ref),
-            (!formats.is_empty()).then_some(formats), &mut resource)? };
+        unsafe {
+            api.CreatePlacedResource2(
+                &heap,
+                offset,
+                &host,
+                initial,
+                clear.as_ref().map(core::ptr::from_ref),
+                (!formats.is_empty()).then_some(formats),
+                &mut resource,
+            )?
+        };
         let resource: ID3D12Resource = resource.ok_or(E_POINTER)?;
         // SAFETY: `resource` and `heap` are live; the resource takes its own reference to the heap.
         unsafe { resource.SetPrivateDataInterface(&IMPORTED_HEAP, &heap)? };
         if crate::diagnostics::display::enabled() && renderable && desc.Width >= 1920 {
-            crate::diagnostics::log_once(&std::sync::Once::new(), || format!(
-                "placed render image res={:#x} at {address:#x}+{:#x} {}x{} format={}",
-                windows::core::Interface::as_raw(&resource) as usize, allocation.SizeInBytes, desc.Width, desc.Height, desc.Format.0));
+            crate::diagnostics::log_once(&std::sync::Once::new(), || {
+                format!(
+                    "placed render image res={:#x} at {address:#x}+{:#x} {}x{} format={}",
+                    windows::core::Interface::as_raw(&resource) as usize,
+                    allocation.SizeInBytes,
+                    desc.Width,
+                    desc.Height,
+                    desc.Format.0
+                )
+            });
         }
         if !renderable {
             static SAMPLED: std::sync::Once = std::sync::Once::new();
-            crate::diagnostics::log_once(&SAMPLED, || format!(
-                "driver-tiled sampled image in device memory at {address:#x}: {}x{} format={} (guest CPU writes to this range are not uploaded)",
-                desc.Width, desc.Height, desc.Format.0));
+            crate::diagnostics::log_once(&SAMPLED, || {
+                format!(
+                    "driver-tiled sampled image in device memory at {address:#x}: {}x{} format={} (guest CPU writes to this range are not uploaded)",
+                    desc.Width, desc.Height, desc.Format.0
+                )
+            });
         }
         Ok(resource)
     })();
@@ -714,41 +769,89 @@ unsafe fn place_gpu_target(
         Ok(resource) => resource,
         Err(e) => {
             static BAD_IMAGE: std::sync::Once = std::sync::Once::new();
-            crate::diagnostics::log_once(&BAD_IMAGE, || format!("placed GPU image {step} at {address:#x} {}x{} format={} flags={:#x} alignment={} initial={} failed {:?}", desc.Width, desc.Height, desc.Format.0, desc.Flags.0, desc.Alignment, initial.0, e.code()));
+            crate::diagnostics::log_once(&BAD_IMAGE, || {
+                format!(
+                    "placed GPU image {step} at {address:#x} {}x{} format={} flags={:#x} alignment={} initial={} failed {:?}",
+                    desc.Width,
+                    desc.Height,
+                    desc.Format.0,
+                    desc.Flags.0,
+                    desc.Alignment,
+                    initial.0,
+                    e.code()
+                )
+            });
             return e.code();
         }
     };
     let depth = if let Some(primary) = primary.as_ref().filter(|_| super::depth::paired(desc)) {
-        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT,
-            CreationNodeMask: 1, VisibleNodeMask: 1, ..Default::default() };
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            CreationNodeMask: 1,
+            VisibleNodeMask: 1,
+            ..Default::default()
+        };
         match super::depth::Pair::new(&device.native, &heap, desc, primary) {
             Ok(pair) => Some(Box::new(pair)),
             Err(error) => return error.code(),
         }
-    } else { None };
-    let backing = super::views::TextureAddress::with_heap(device, &native, usize::try_from(address).expect("64-bit usize"), false, None, render_heap, depth, 0, None);
+    } else {
+        None
+    };
+    let backing = super::views::TextureAddress::with_heap(
+        device,
+        &native,
+        usize::try_from(address).expect("64-bit usize"),
+        false,
+        None,
+        render_heap,
+        depth,
+        0,
+        None,
+    );
     // SAFETY: `RESOURCE` is the table for resource proxies with this state, and `out` was checked above (the
     // proxy contract).
-    unsafe { wrap_pageable(Ok(native), &RESOURCE, device, super::ResourceState::from(super::Backing::Addressed(backing, *desc)), out) }
+    unsafe {
+        wrap_pageable(
+            Ok(native),
+            &RESOURCE,
+            device,
+            super::ResourceState::from(super::Backing::Addressed(backing, *desc)),
+            out,
+        )
+    }
 }
 
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn committed_layout(
-    device: &Device, heap: *const D3D12_HEAP_PROPERTIES, flags: D3D12_HEAP_FLAGS,
-    guest: *const D3D12_RESOURCE_DESC, initial: D3D12_BARRIER_LAYOUT,
-    clear: *const D3D12_CLEAR_VALUE, protected: *mut c_void, count: u32,
-    formats: *const windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT, iid: *const GUID, out: Out,
+    device: &Device,
+    heap: *const D3D12_HEAP_PROPERTIES,
+    flags: D3D12_HEAP_FLAGS,
+    guest: *const D3D12_RESOURCE_DESC,
+    initial: D3D12_BARRIER_LAYOUT,
+    clear: *const D3D12_CLEAR_VALUE,
+    protected: *mut c_void,
+    count: u32,
+    formats: *const windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+    iid: *const GUID,
+    out: Out,
 ) -> HRESULT {
     // SAFETY: `iid` and `out` are null or valid (the proxy contract), as `check_output` requires.
     let status = unsafe { check_output::<ID3D12Resource>(iid, out) };
-    if status.is_err() { return status; }
+    if status.is_err() {
+        return status;
+    }
     // SAFETY: `heap` and `guest` are null or the title's heap properties and description (the proxy
     // contract).
     let (Some(heap), Some(desc)) = (unsafe { (heap.as_ref(), guest.as_ref()) }) else { return E_INVALIDARG };
-    if !protected.is_null() { return E_NOTIMPL; }
-    if count > 0 && formats.is_null() { return E_INVALIDARG; }
+    if !protected.is_null() {
+        return E_NOTIMPL;
+    }
+    if count > 0 && formats.is_null() {
+        return E_INVALIDARG;
+    }
     let packed = super::allocation::packed_uav_formats(desc.Format, desc.Flags);
     let needs_cast = !packed.is_empty() && !super::dxgi::supports_native_packed_uav(device, desc.Format);
     let mut merged_castable = Vec::new();
@@ -778,27 +881,67 @@ pub(super) unsafe extern "system" fn committed_layout(
     let host_clear = unsafe { super::format::host_clear(clear) };
     let clear = host_clear.as_ref().map_or(clear, core::ptr::from_ref);
     let host = D3D12_RESOURCE_DESC1 {
-        Dimension: desc.Dimension, Alignment: desc.Alignment, Width: desc.Width, Height: desc.Height,
-        DepthOrArraySize: desc.DepthOrArraySize, MipLevels: desc.MipLevels,
+        Dimension: desc.Dimension,
+        Alignment: desc.Alignment,
+        Width: desc.Width,
+        Height: desc.Height,
+        DepthOrArraySize: desc.DepthOrArraySize,
+        MipLevels: desc.MipLevels,
         Format: translated.map_or(desc.Format, |t| t.Format),
-        SampleDesc: desc.SampleDesc, Layout: if desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER && desc.Layout.0 >= 0x100 {
+        SampleDesc: desc.SampleDesc,
+        Layout: if desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER && desc.Layout.0 >= 0x100 {
             D3D12_TEXTURE_LAYOUT_UNKNOWN
-        } else { desc.Layout },
-        Flags: translated.map_or(D3D12_RESOURCE_FLAGS(desc.Flags.0 & 0x1ff), |t| t.Flags), ..Default::default()
+        } else {
+            desc.Layout
+        },
+        Flags: translated.map_or(D3D12_RESOURCE_FLAGS(desc.Flags.0 & 0x1ff), |t| t.Flags),
+        ..Default::default()
     };
     static FIRST_DISPLAY: std::sync::Once = std::sync::Once::new();
     if flags.contains(D3D12_HEAP_FLAG_ALLOW_DISPLAY) {
-        crate::diagnostics::log_once(&FIRST_DISPLAY, || format!("display resource {}x{} format={} layout={:#x} flags={:#x} initial={}", desc.Width, desc.Height, desc.Format.0, desc.Layout.0, desc.Flags.0, initial.0));
+        crate::diagnostics::log_once(&FIRST_DISPLAY, || {
+            format!(
+                "display resource {}x{} format={} layout={:#x} flags={:#x} initial={}",
+                desc.Width, desc.Height, desc.Format.0, desc.Layout.0, desc.Flags.0, initial.0
+            )
+        });
     }
-    let api: ID3D12Device10 = match device.native.cast() { Ok(device) => device, Err(e) => return e.code() };
+    let api: ID3D12Device10 = match device.native.cast() {
+        Ok(device) => device,
+        Err(e) => return e.code(),
+    };
     let mut native = None;
     // SAFETY: the native device is live, the descriptions are locals or the title's for this call, and
     // `native` is a local `Option` the call fills.
-    if let Err(error) = unsafe { api.CreateCommittedResource3::<_, ID3D12Resource>(heap, flags, &host, initial, clear.as_ref().map(core::ptr::from_ref), None, castable, &mut native) } {
-        crate::diagnostics::recording_error(format_args!("committed resource dim={} size={}x{} fmt={} layout={:#x} flags={:#x} initial={} heap={:#x} failed {:?}", desc.Dimension.0, desc.Width, desc.Height, desc.Format.0, desc.Layout.0, desc.Flags.0, initial.0, flags.0, error.code()));
+    if let Err(error) = unsafe {
+        api.CreateCommittedResource3::<_, ID3D12Resource>(
+            heap,
+            flags,
+            &host,
+            initial,
+            clear.as_ref().map(core::ptr::from_ref),
+            None,
+            castable,
+            &mut native,
+        )
+    } {
+        crate::diagnostics::recording_error(format_args!(
+            "committed resource dim={} size={}x{} fmt={} layout={:#x} flags={:#x} initial={} heap={:#x} failed {:?}",
+            desc.Dimension.0,
+            desc.Width,
+            desc.Height,
+            desc.Format.0,
+            desc.Layout.0,
+            desc.Flags.0,
+            initial.0,
+            flags.0,
+            error.code()
+        ));
         return error.code();
     }
-    let Some(native) = native else { return E_POINTER; };
+    let Some(native) = native else {
+        return E_POINTER;
+    };
     super::charges::committed(&device.native, &native, heap, super::charges::Category::TitleCommitted);
     if flags.contains(D3D12_HEAP_FLAG_ALLOW_DISPLAY) {
         crate::diagnostics::display::mark_resource(native.as_raw());
@@ -807,13 +950,29 @@ pub(super) unsafe extern "system" fn committed_layout(
         // Scanout allocations go through the title's D3D large-page allocator.
         // Keep the tiled guest extent and its native render target paired.
         let plane = match super::placement::color_plane(desc) {
-            Ok(plane) => plane, Err(e) => { crate::diagnostics::recording_error(format_args!("display surface layout {:?}", e.code())); return e.code(); },
+            Ok(plane) => plane,
+            Err(e) => {
+                crate::diagnostics::recording_error(format_args!("display surface layout {:?}", e.code()));
+                return e.code();
+            }
         };
-        let memory = match super::title_memory::GuestMemory::allocate(usize::try_from(plane.size).expect("64-bit usize"), 0x3080_8000) {
-            Ok(memory) => memory, Err(e) => { crate::diagnostics::recording_error(format_args!("display allocation {} bytes failed {:?}", plane.size, e.code())); return e.code(); },
+        let memory = match super::title_memory::GuestMemory::allocate(
+            usize::try_from(plane.size).expect("64-bit usize"),
+            0x3080_8000,
+        ) {
+            Ok(memory) => memory,
+            Err(e) => {
+                crate::diagnostics::recording_error(format_args!(
+                    "display allocation {} bytes failed {:?}",
+                    plane.size,
+                    e.code()
+                ));
+                return e.code();
+            }
         };
-        crate::diagnostics::log_once(&std::sync::Once::new(), || format!(
-            "display surface res={:#x} at {:#x}+{:#x}", native.as_raw() as usize, memory.address, plane.size));
+        crate::diagnostics::log_once(&std::sync::Once::new(), || {
+            format!("display surface res={:#x} at {:#x}+{:#x}", native.as_raw() as usize, memory.address, plane.size)
+        });
         let address = super::views::TextureAddress::at(device, &native, memory.address, false, Some(memory));
         super::Backing::Addressed(address, *desc)
     } else if let Some(primary) = translated.as_ref().filter(|_| paired) {
@@ -838,7 +997,9 @@ fn validate_shared_range(start: u64, end: u64) -> windows::core::Result<()> {
         let mut region = MEMORY_BASIC_INFORMATION::default();
         // SAFETY: VirtualQuery only reads the address space map; `region` is a local of the size passed.
         if unsafe { VirtualQuery(Some(cursor as _), &mut region, size_of_val(&region)) } == 0
-            || region.State != MEM_COMMIT || region.Protect != PAGE_READWRITE {
+            || region.State != MEM_COMMIT
+            || region.Protect != PAGE_READWRITE
+        {
             return Err(E_INVALIDARG.into());
         }
         cursor = (region.BaseAddress as u64).checked_add(region.RegionSize as u64).ok_or(E_INVALIDARG)?;

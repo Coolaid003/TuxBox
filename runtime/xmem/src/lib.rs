@@ -13,7 +13,17 @@
 //! helpers that take a bare address rely on their callers in this crate to pass
 //! only title memory. SAFETY comments call all this "the memory contract".
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::undocumented_unsafe_blocks,
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::cast_lossless
+    )
+)]
 // TuxBox runs on 64-bit hosts only, so a u64 converts to usize without loss
 // (`usize::try_from(..).expect("64-bit usize")` cannot fail).
 const _: () = assert!(usize::BITS == 64);
@@ -33,9 +43,7 @@ use core::{ffi::c_void, ptr};
 use std::sync::{LazyLock, RwLock};
 
 use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, SetLastError};
-use windows_sys::Win32::System::Memory::{
-    GetProcessHeap, HeapCreate, HEAP_NO_SERIALIZE,
-};
+use windows_sys::Win32::System::Memory::{GetProcessHeap, HEAP_NO_SERIALIZE, HeapCreate};
 
 // Series audio working memory uses 64 KiB aligned, CPU-writable pages.
 const AUDIO_PLACEMENT: u64 = 0xf081_4000;
@@ -63,7 +71,10 @@ static ALLOCATION_HOOKS: LazyLock<RwLock<Option<AllocationHooks>>> = LazyLock::n
     // the process lifetime. A title can replace or clear it with SetAllocationHooks.
     let hooks = exported.and_then(|symbol| {
         #[repr(C)]
-        struct TitleHooks { allocate: Option<AllocateHook>, release: Option<FreeHook> }
+        struct TitleHooks {
+            allocate: Option<AllocateHook>,
+            release: Option<FreeHook>,
+        }
         // SAFETY: the export, when a title has one, is a pair of function pointers that live as long as the
         // process (above); the read is unaligned.
         let pair = unsafe { (symbol as *const TitleHooks).read_unaligned() };
@@ -123,10 +134,7 @@ pub extern "system" fn create_win32_heap(flags: u64, base: *mut c_void) -> *mut 
 /// Nonnull callbacks must obey the Xbox allocation ABI and remain valid until
 /// no in-flight allocation or free call can invoke them.
 #[unsafe(export_name = "XMemSetAllocationHooks")]
-pub unsafe extern "system" fn set_allocation_hooks(
-    allocate: Option<AllocateHook>,
-    release: Option<FreeHook>,
-) {
+pub unsafe extern "system" fn set_allocation_hooks(allocate: Option<AllocateHook>, release: Option<FreeHook>) {
     let mut hooks = ALLOCATION_HOOKS.write().unwrap_or_else(|e| e.into_inner());
     *hooks = allocate.map(|allocate| AllocationHooks { allocate, release });
 }
@@ -140,7 +148,9 @@ pub extern "system" fn alloc(bytes: usize, attributes: u64) -> *mut c_void {
         Some(hooks) => unsafe { (hooks.allocate)(bytes, attributes) },
         None => alloc_default(bytes, attributes),
     };
-    if options::VERIFY.load(std::sync::atomic::Ordering::Acquire) { options::validate(result, bytes, attributes); }
+    if options::VERIFY.load(std::sync::atomic::Ordering::Acquire) {
+        options::validate(result, bytes, attributes);
+    }
     result
 }
 
@@ -187,9 +197,7 @@ fn process_heap_attributes(attributes: u64) -> bool {
     // The supplied Xbox DLL routes selector 0 with ordinary CPU allocation
     // types 0..4 and no special alignment bits through its partition heap.
     // The remaining low attribute bits are metadata and do not change this path.
-    (attributes >> 29) & 0xf == 0
-        && attributes & 0x1f00_0000 <= 0x0400_0000
-        && attributes & 0xc000 == 0
+    (attributes >> 29) & 0xf == 0 && attributes & 0x1f00_0000 <= 0x0400_0000 && attributes & 0xc000 == 0
 }
 
 fn device_memory(attributes: u64) -> bool {
@@ -236,9 +244,8 @@ fn alloc_default_inner(bytes: usize, attributes: u64) -> *mut c_void {
             let result = virtual_memory::allocate_device_pages(bytes, attr);
             static NOTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             if NOTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4 {
-                let line = format!(
-                    "TuxBox xmem: device allocation attributes={attr:#x} bytes={bytes} address={result:p}\0"
-                );
+                let line =
+                    format!("TuxBox xmem: device allocation attributes={attr:#x} bytes={bytes} address={result:p}\0");
                 // SAFETY: `line` ends in a NUL (formatted above) and outlives the call.
                 unsafe { windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA(line.as_ptr()) };
             }
@@ -247,7 +254,8 @@ fn alloc_default_inner(bytes: usize, attributes: u64) -> *mut c_void {
         _ => {
             static NOTED: std::sync::Once = std::sync::Once::new();
             NOTED.call_once(|| {
-                let line = format!("TuxBox xmem: unsupported XMemAllocDefault attributes={attributes:#x} bytes={bytes}\0");
+                let line =
+                    format!("TuxBox xmem: unsupported XMemAllocDefault attributes={attributes:#x} bytes={bytes}\0");
                 // SAFETY: `line` ends in a NUL (formatted above) and outlives the call.
                 unsafe { windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA(line.as_ptr()) };
             });
@@ -277,7 +285,8 @@ pub unsafe extern "system" fn free_default(memory: *mut c_void, attributes: u64)
             // SAFETY: The caller supplies the reservation base; MEM_RELEASE requires size zero.
             unsafe { virtual_memory::free_placement(memory) };
         }
-        attr if pools::cpu_attributes(attr) && (virtual_memory::release_direct(memory) || pools::release(memory.addr())) => {}
+        attr if pools::cpu_attributes(attr)
+            && (virtual_memory::release_direct(memory) || pools::release(memory.addr())) => {}
         attr if device_memory(attr) && virtual_memory::release_direct(memory) => {}
         _ => crate::set_last_error(ERROR_NOT_SUPPORTED),
     }
@@ -332,10 +341,8 @@ struct GraphicsBudget {
     bytes: [u8; 24],
 }
 
-static GRAPHICS_BUDGET: std::sync::Mutex<GraphicsBudget> = std::sync::Mutex::new(GraphicsBudget {
-    registered: false,
-    bytes: [0; 24],
-});
+static GRAPHICS_BUDGET: std::sync::Mutex<GraphicsBudget> =
+    std::sync::Mutex::new(GraphicsBudget { registered: false, bytes: [0; 24] });
 
 /// Record the one-shot 24-byte graphics budget. Later calls are ignored.
 /// The first dword is the GPU page-table size, and zero means 20 MiB.

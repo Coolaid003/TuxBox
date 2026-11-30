@@ -81,9 +81,7 @@ fn bindings(shader: &[u8]) -> Option<Vec<Binding>> {
 }
 
 fn word(bytes: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(
-        bytes.get(offset..offset + 4)?.try_into().ok()?,
-    ))
+    Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?))
 }
 
 /// The private SRVs a translated program declares, and the title register
@@ -135,11 +133,7 @@ pub(crate) fn inline_layout(guest: &[Binding], host: &[Binding]) -> Option<Layou
             return None;
         }
     }
-    Some(Layout {
-        space: 1,
-        scenes: vec![(0, (0, scene?))],
-        triangle_geometry: private == 7,
-    })
+    Some(Layout { space: 1, scenes: vec![(0, (0, scene?))], triangle_geometry: private == 7 })
 }
 
 fn scene_space_layout(guest: &[Binding], host: &[Binding]) -> Option<Layout> {
@@ -168,11 +162,7 @@ fn scene_space_layout(guest: &[Binding], host: &[Binding]) -> Option<Layout> {
     if scenes.is_empty() || scenes.len() > MAX_SCENES || scenes.windows(2).any(|w| w[0].0 == w[1].0) {
         return None;
     }
-    Some(Layout {
-        space: SCENE_SPACE,
-        scenes,
-        triangle_geometry: false,
-    })
+    Some(Layout { space: SCENE_SPACE, scenes, triangle_geometry: false })
 }
 
 // Keep the guest-provided serialization for cloning a selected PSO's layout.
@@ -199,29 +189,52 @@ impl RootSource {
         use tuxbox_dxbc::rootsig::RootParamKind;
         let root = tuxbox_dxbc::rootsig::parse_rts0(&bytes[payload.clone()]).ok();
         let placed_tables = root.as_ref().and_then(|root| root.placed_texture_tables());
-        let direct_resources = root.as_ref().is_some_and(|root| root.flags & D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED.0 as u32 != 0);
-        let inline_ranges = root.as_ref().map(|signature| signature.params.iter().map(|param| {
-            let RootParamKind::Table(ranges) = &param.kind else { return Vec::new(); };
-            let mut next = 0;
-            ranges.iter().filter_map(|range| {
-                let start = if range.offset_in_table == u32::MAX { next } else { range.offset_in_table };
-                next = start.checked_add(range.num)?;
-                (range.range_type <= 2 && range.num != u32::MAX).then_some(start..next)
-            }).collect()
-        }).collect::<Arc<[_]>>()).unwrap_or_default();
-        let paged_tables = root
-            .map(|root| root.params.iter().map(|param| {
-                let RootParamKind::Table(ranges) = &param.kind else { return None };
-                let mut end = 0;
-                let mut extent = 0;
-                for r in ranges {
-                    if r.num == u32::MAX { return None; }
-                    let start = if r.offset_in_table == u32::MAX { end } else { r.offset_in_table };
-                    end = start.checked_add(r.num)?;
-                    extent = extent.max(end);
-                }
-                Some(extent)
-            }).collect::<Arc<[_]>>());
+        let direct_resources = root
+            .as_ref()
+            .is_some_and(|root| root.flags & D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED.0 as u32 != 0);
+        let inline_ranges = root
+            .as_ref()
+            .map(|signature| {
+                signature
+                    .params
+                    .iter()
+                    .map(|param| {
+                        let RootParamKind::Table(ranges) = &param.kind else {
+                            return Vec::new();
+                        };
+                        let mut next = 0;
+                        ranges
+                            .iter()
+                            .filter_map(|range| {
+                                let start =
+                                    if range.offset_in_table == u32::MAX { next } else { range.offset_in_table };
+                                next = start.checked_add(range.num)?;
+                                (range.range_type <= 2 && range.num != u32::MAX).then_some(start..next)
+                            })
+                            .collect()
+                    })
+                    .collect::<Arc<[_]>>()
+            })
+            .unwrap_or_default();
+        let paged_tables = root.map(|root| {
+            root.params
+                .iter()
+                .map(|param| {
+                    let RootParamKind::Table(ranges) = &param.kind else { return None };
+                    let mut end = 0;
+                    let mut extent = 0;
+                    for r in ranges {
+                        if r.num == u32::MAX {
+                            return None;
+                        }
+                        let start = if r.offset_in_table == u32::MAX { end } else { r.offset_in_table };
+                        end = start.checked_add(r.num)?;
+                        extent = extent.max(end);
+                    }
+                    Some(extent)
+                })
+                .collect::<Arc<[_]>>()
+        });
         Self {
             direct_resources,
             paged_tables,
@@ -237,8 +250,7 @@ impl RootSource {
     }
 
     pub(crate) fn matches(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.bytes, &other.bytes)
-            || self.bytes[self.payload.clone()] == other.bytes[other.payload.clone()]
+        Arc::ptr_eq(&self.bytes, &other.bytes) || self.bytes[self.payload.clone()] == other.bytes[other.payload.clone()]
     }
 
     pub(super) fn payload(&self) -> &[u8] {
@@ -260,10 +272,8 @@ pub(crate) enum SceneSource {
 /// and the scene offsets at b0 in BVH_SPACE, a space the title leaves alone.
 /// `None` when it uses that space any other way.
 pub(crate) fn bvh_bindings(guest: &[Binding], host: &[Binding]) -> Option<bool> {
-    let mut private: Vec<(u32, u32, u32)> = host.iter()
-        .filter(|r| r.space == BVH_SPACE)
-        .map(|r| (r.class, r.lower, r.upper))
-        .collect();
+    let mut private: Vec<(u32, u32, u32)> =
+        host.iter().filter(|r| r.space == BVH_SPACE).map(|r| (r.class, r.lower, r.upper)).collect();
     if private.is_empty() {
         return Some(false);
     }
@@ -334,7 +344,9 @@ pub(crate) struct SceneRoot {
 impl SceneRoot {
     /// The first root slot after the private scene and geometry SRVs.
     pub(crate) fn bvh_slot(&self) -> u32 {
-        self.appended + u32::try_from(self.sources.len()).expect("a few scene sources") + if self.program.triangle_geometry { 2 } else { 0 }
+        self.appended
+            + u32::try_from(self.sources.len()).expect("a few scene sources")
+            + if self.program.triangle_geometry { 2 } else { 0 }
     }
 }
 
@@ -344,11 +356,7 @@ impl SceneRoot {
 unsafe fn describe(params: &[D3D12_ROOT_PARAMETER1]) -> String {
     let mut text = String::new();
     for (i, p) in params.iter().enumerate() {
-        let _ = write!(
-            text,
-            " p{i}(type={},vis={})",
-            p.ParameterType.0, p.ShaderVisibility.0
-        );
+        let _ = write!(text, " p{i}(type={},vis={})", p.ParameterType.0, p.ShaderVisibility.0);
         // SAFETY: each parameter's union is read by its `ParameterType`, and its range pointers belong to the
         // description, which the caller keeps alive.
         unsafe {
@@ -356,10 +364,7 @@ unsafe fn describe(params: &[D3D12_ROOT_PARAMETER1]) -> String {
                 D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE => {
                     let t = p.Anonymous.DescriptorTable;
                     if t.NumDescriptorRanges != 0 {
-                        for r in core::slice::from_raw_parts(
-                            t.pDescriptorRanges,
-                            t.NumDescriptorRanges as usize,
-                        ) {
+                        for r in core::slice::from_raw_parts(t.pDescriptorRanges, t.NumDescriptorRanges as usize) {
                             let _ = write!(
                                 text,
                                 "[type={} reg={} space={} n={} off={:#x} flags={:#x}]",
@@ -375,19 +380,12 @@ unsafe fn describe(params: &[D3D12_ROOT_PARAMETER1]) -> String {
                 }
                 D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS => {
                     let c = p.Anonymous.Constants;
-                    let _ = write!(
-                        text,
-                        "[b{} space={} dwords={}]",
-                        c.ShaderRegister, c.RegisterSpace, c.Num32BitValues
-                    );
+                    let _ =
+                        write!(text, "[b{} space={} dwords={}]", c.ShaderRegister, c.RegisterSpace, c.Num32BitValues);
                 }
                 _ => {
                     let d = p.Anonymous.Descriptor;
-                    let _ = write!(
-                        text,
-                        "[reg={} space={} flags={:#x}]",
-                        d.ShaderRegister, d.RegisterSpace, d.Flags.0
-                    );
+                    let _ = write!(text, "[reg={} space={} flags={:#x}]", d.ShaderRegister, d.RegisterSpace, d.Flags.0);
                 }
             }
         }
@@ -398,16 +396,10 @@ unsafe fn describe(params: &[D3D12_ROOT_PARAMETER1]) -> String {
 /// # Safety
 ///
 /// Each parameter's table ranges must be valid, as in a description whose deserializer is still alive.
-unsafe fn scene_sources(
-    params: &[D3D12_ROOT_PARAMETER1],
-    layout: &Layout,
-    bvh: bool,
-) -> Result<Vec<SceneSource>> {
+unsafe fn scene_sources(params: &[D3D12_ROOT_PARAMETER1], layout: &Layout, bvh: bool) -> Result<Vec<SceneSource>> {
     let private = layout.private_registers();
     let mut sources: Vec<Option<SceneSource>> = vec![None; layout.scenes.len()];
-    let index_of = |space: u32, register: u32| {
-        layout.scenes.iter().position(|&(_, title)| title == (space, register))
-    };
+    let index_of = |space: u32, register: u32| layout.scenes.iter().position(|&(_, title)| title == (space, register));
     let mut place = |index: usize, source: SceneSource| -> Result<()> {
         if sources[index].replace(source).is_some() {
             return Err(E_INVALIDARG.into());
@@ -428,15 +420,11 @@ unsafe fn scene_sources(
                     if !visible || table.NumDescriptorRanges == 0 {
                         continue;
                     }
-                    let ranges = core::slice::from_raw_parts(
-                        table.pDescriptorRanges,
-                        table.NumDescriptorRanges as usize,
-                    );
+                    let ranges =
+                        core::slice::from_raw_parts(table.pDescriptorRanges, table.NumDescriptorRanges as usize);
                     let mut next = 0u64;
                     for r in ranges {
-                        let offset = if r.OffsetInDescriptorsFromTableStart
-                            == D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND
-                        {
+                        let offset = if r.OffsetInDescriptorsFromTableStart == D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND {
                             next
                         } else {
                             u64::from(r.OffsetInDescriptorsFromTableStart)
@@ -456,19 +444,14 @@ unsafe fn scene_sources(
                                 && let Some(within) = register.checked_sub(r.BaseShaderRegister)
                                 && within < r.NumDescriptors
                             {
-                                let offset = u32::try_from(offset + u64::from(within))
-                                    .map_err(|_| E_INVALIDARG)?;
+                                let offset = u32::try_from(offset + u64::from(within)).map_err(|_| E_INVALIDARG)?;
                                 place(index, SceneSource::Table { slot, offset })?;
                             }
                         }
                     }
                 }
-                D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS => {
-                    cost += u64::from(p.Anonymous.Constants.Num32BitValues)
-                }
-                D3D12_ROOT_PARAMETER_TYPE_CBV
-                | D3D12_ROOT_PARAMETER_TYPE_UAV
-                | D3D12_ROOT_PARAMETER_TYPE_SRV => {
+                D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS => cost += u64::from(p.Anonymous.Constants.Num32BitValues),
+                D3D12_ROOT_PARAMETER_TYPE_CBV | D3D12_ROOT_PARAMETER_TYPE_UAV | D3D12_ROOT_PARAMETER_TYPE_SRV => {
                     cost += 2;
                     if !visible || p.ParameterType != D3D12_ROOT_PARAMETER_TYPE_SRV {
                         continue;
@@ -490,10 +473,7 @@ unsafe fn scene_sources(
     if cost > 64 {
         return Err(E_INVALIDARG.into());
     }
-    sources
-        .into_iter()
-        .map(|source| source.ok_or_else(|| E_INVALIDARG.into()))
-        .collect()
+    sources.into_iter().map(|source| source.ok_or_else(|| E_INVALIDARG.into())).collect()
 }
 
 // Clone the root actually supplied by the caller, appending only the private
@@ -543,14 +523,9 @@ pub(super) fn private_root(
             (&raw mut reader).cast(),
         )?;
         let reader = reader.ok_or(E_POINTER)?;
-        let original_desc = reader
-            .GetUnconvertedRootSignatureDesc()
-            .as_ref()
-            .ok_or(E_POINTER)?;
+        let original_desc = reader.GetUnconvertedRootSignatureDesc().as_ref().ok_or(E_POINTER)?;
         let mut desc = match original_desc.Version {
-            D3D_ROOT_SIGNATURE_VERSION_1_0 => {
-                *reader.GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1)?
-            }
+            D3D_ROOT_SIGNATURE_VERSION_1_0 => *reader.GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1)?,
             D3D_ROOT_SIGNATURE_VERSION_1_1 | D3D_ROOT_SIGNATURE_VERSION_1_2 => *original_desc,
             _ => return Err(E_INVALIDARG.into()),
         };
@@ -567,8 +542,7 @@ pub(super) fn private_root(
         let mut params = core::slice::from_raw_parts(ptr, count as usize).to_vec();
         let binding = scene_sources(&params, &layout, bvh);
         crate::diagnostics::log_once(&Once::new(), || {
-            let hash = super::shader_cache::source_digest(&bytes[base.payload.clone()])
-                .unwrap_or_default();
+            let hash = super::shader_cache::source_digest(&bytes[base.payload.clone()]).unwrap_or_default();
             format!(
                 "shader {} root {hash} v{} flags={:#x} staticSamplers={samplers} scene={binding:?}{}",
                 program.source_hash,
@@ -617,8 +591,7 @@ pub(super) fn private_root(
         let mut serialized = None;
         D3D12SerializeVersionedRootSignature(&desc, &mut serialized, None)?;
         let blob = serialized.ok_or(E_POINTER)?;
-        let bytes =
-            core::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
+        let bytes = core::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
         Ok(Some(SceneRoot {
             serialized: base.bytes.clone(),
             program,

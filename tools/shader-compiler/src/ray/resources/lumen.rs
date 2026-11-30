@@ -22,7 +22,20 @@ float3 tb_cube_direction(float s, float t, uint face) {
 fn vgpr(op: &Opnd) -> Option<usize> {
     match op {
         Opnd::Vgpr(n) if *n < 128 => Some(usize::from(*n)),
-        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+        Opnd::Sgpr(_)
+        | Opnd::Vgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => None,
     }
 }
 
@@ -32,9 +45,7 @@ pub(in crate::ray) fn coords(ins: &Insn, count: usize) -> Option<Vec<usize>> {
     let first = vgpr(ins.src.first()?)?;
     match usize::try_from(ins.aux.imm2).ok()? {
         0 if first + count <= 128 => Some((first..first + count).collect()),
-        words @ 1..=3
-            if count <= 1 + 4 * words && ins.src.len() == 3 + 4 * words =>
-        {
+        words @ 1..=3 if count <= 1 + 4 * words && ins.src.len() == 3 + 4 * words => {
             ins.src[..count].iter().map(vgpr).collect()
         }
         _ => None,
@@ -63,11 +74,7 @@ impl Usage {
         // words 124, 148 and 172. Scalar byte addressing and vector IDXEN
         // select elements in these same arrays.
         let words = self.constants.entry(0).or_default();
-        *words = (*words).max(if self.family == Family::Reflection {
-            65 * 4
-        } else {
-            49 * 4
-        });
+        *words = (*words).max(if self.family == Family::Reflection { 65 * 4 } else { 49 * 4 });
     }
 
     pub(super) fn lumen_memory(&mut self, ins: &Insn, regs: &Registers) -> Option<String> {
@@ -81,10 +88,7 @@ impl Usage {
             (0, 2, Origin::Descriptor(0, index)) if ins.aux.mask == 1 => {
                 let c = coords(ins, 3)?;
                 self.srv(index, Srv::Volume)?;
-                Some(format!(
-                    "v[{dst}] = volume{index}.Load(int4(v[{}], v[{}], v[{}], 0));",
-                    c[0], c[1], c[2]
-                ))
+                Some(format!("v[{dst}] = volume{index}.Load(int4(v[{}], v[{}], v[{}], 0));", c[0], c[1], c[2]))
             }
             (8, 2, Origin::Descriptor(3, index)) if ins.aux.mask == 15 && dst + 4 <= 128 => {
                 let c = coords(ins, 3)?;
@@ -94,10 +98,7 @@ impl Usage {
                     2 => format!("asfloat(v[{dst}])"),
                     _ => return None,
                 };
-                Some(format!(
-                    "target{index}[uint3(v[{}], v[{}], v[{}])] = {value};",
-                    c[0], c[1], c[2]
-                ))
+                Some(format!("target{index}[uint3(v[{}], v[{}], v[{}])] = {value};", c[0], c[1], c[2]))
             }
             (71, 1, Origin::Descriptor(0, index)) if self.family == Family::Radiosity => {
                 let Origin::Descriptor(2, sampler) = regs.address(ins.src.last()?)? else {
@@ -140,16 +141,9 @@ impl Usage {
                     )
                 } else {
                     self.srv(index, Srv::Texture)?;
-                    (
-                        format!("tex{index}"),
-                        format!("asfloat(uint2(v[{}],v[{}]))", c[0], c[1]),
-                    )
+                    (format!("tex{index}"), format!("asfloat(uint2(v[{}],v[{}]))", c[0], c[1]))
                 };
-                let level = if ins.op == 36 {
-                    format!("asfloat(v[{}])", c[n])
-                } else {
-                    "0.0".into()
-                };
+                let level = if ins.op == 36 { format!("asfloat(v[{}])", c[n]) } else { "0.0".into() };
                 self.samplers.insert(samp);
                 save_components(
                     dst,
@@ -161,14 +155,7 @@ impl Usage {
         }
     }
 
-    fn record_word(
-        &mut self,
-        ins: &Insn,
-        index: u32,
-        words: usize,
-        addr: usize,
-        data: usize,
-    ) -> Option<String> {
+    fn record_word(&mut self, ins: &Insn, index: u32, words: usize, addr: usize, data: usize) -> Option<String> {
         let offset = usize::try_from(ins.aux.imm).ok()?;
         if !offset.is_multiple_of(4) || offset / 4 >= words {
             return None;
@@ -195,9 +182,7 @@ impl Usage {
             // The shadow atlas stores 32 independent bit tests in each DWORD.
             (Family::CardDirectLighting, 3, 0, 58, 2, 0) => {
                 self.buffer_outputs.insert(index);
-                return Some(format!(
-                    "InterlockedOr(writable{index}[v[{at}]], v[{dst}]);"
-                ));
+                return Some(format!("InterlockedOr(writable{index}[v[{at}]], v[{dst}]);"));
             }
             (Family::CardDirectLighting, 3, 0, 12, 2, 0) => {
                 self.buffer_outputs.insert(index);
@@ -248,11 +233,7 @@ impl Usage {
                     }
                     (1, true, 7) | (1, false, 3) => {
                         self.srv(index, Srv::BufferUint2)?;
-                        save_components(
-                            dst,
-                            3,
-                            &format!("uint4(pairs{index}.Load({element}), 0, 0)"),
-                        )
+                        save_components(dst, 3, &format!("uint4(pairs{index}.Load({element}), 0, 0)"))
                     }
                     (3, true, 6) | (3, false, 2) => {
                         self.srv(index, Srv::BufferFloat4)?;
@@ -289,11 +270,7 @@ impl Usage {
         if self.family == Family::Reflection && table == 0 && ins.aux.imm == 0 {
             match (ins.op, ins.aux.mask, index) {
                 (0, 2, 2) | (0, 0, 8 | 11 | 13 | 16) => {
-                    let element = if ins.aux.mask == 0 {
-                        "0".into()
-                    } else {
-                        format!("v[{at}]")
-                    };
+                    let element = if ins.aux.mask == 0 { "0".into() } else { format!("v[{at}]") };
                     self.srv(index, Srv::PageIndices)?;
                     return Some(format!("v[{dst}] = pages{index}.Load({element});"));
                 }
@@ -335,13 +312,7 @@ impl Usage {
             {
                 self.srv(index, Srv::Raw)?;
                 for lane in 0..n {
-                    write!(
-                        out,
-                        " v[{}] = raw{index}.Load(at + {}u);",
-                        dst + lane,
-                        offset + lane * 4
-                    )
-                    .ok()?;
+                    write!(out, " v[{}] = raw{index}.Load(at + {}u);", dst + lane, offset + lane * 4).ok()?;
                 }
             }
             (1, 0, 2) if offset == 0 => {
@@ -376,13 +347,7 @@ impl Usage {
                 }
                 self.srv(index, Srv::Structured(words))?;
                 for lane in 0..n {
-                    write!(
-                        out,
-                        " v[{}] = structured{index}[at].words[{}];",
-                        dst + lane,
-                        offset / 4 + lane
-                    )
-                    .ok()?;
+                    write!(out, " v[{}] = structured{index}[at].words[{}];", dst + lane, offset / 4 + lane).ok()?;
                 }
             }
             _ => return None,

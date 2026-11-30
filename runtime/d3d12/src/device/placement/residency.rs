@@ -129,19 +129,11 @@ pub(super) fn reserve(
     if !enabled() || host.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D {
         return None;
     }
-    let desc = D3D12_RESOURCE_DESC {
-        Layout: D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE,
-        ..*host
-    };
+    let desc = D3D12_RESOURCE_DESC { Layout: D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE, ..*host };
     let mut native: Option<ID3D12Resource> = None;
     // SAFETY: D3D12 only borrows the input structures during creation.
     let created = unsafe {
-        device.CreateReservedResource(
-            &desc,
-            D3D12_RESOURCE_STATE_COMMON,
-            clear.map(core::ptr::from_ref),
-            &mut native,
-        )
+        device.CreateReservedResource(&desc, D3D12_RESOURCE_STATE_COMMON, clear.map(core::ptr::from_ref), &mut native)
     };
     let native = match (created, native) {
         (Ok(()), Some(native)) => native,
@@ -151,8 +143,15 @@ pub(super) fn reserve(
             if count <= 8 || count.is_power_of_two() {
                 crate::diagnostics::log(&format!(
                     "placed texture created committed, reserved image refused (#{count}): {}x{}x{} format={} dimension={} mips={} samples={} flags={:#x}: {:?}",
-                    host.Width, host.Height, host.DepthOrArraySize, host.Format.0, host.Dimension.0,
-                    host.MipLevels, host.SampleDesc.Count, host.Flags.0, result.err().map(|e| e.code()),
+                    host.Width,
+                    host.Height,
+                    host.DepthOrArraySize,
+                    host.Format.0,
+                    host.Dimension.0,
+                    host.MipLevels,
+                    host.SampleDesc.Count,
+                    host.Flags.0,
+                    result.err().map(|e| e.code()),
                 ));
             }
             return None;
@@ -198,16 +197,13 @@ fn heap(device: &ID3D12Device, bytes: u64, system: bool) -> Result<ID3D12Heap> {
             ..Default::default()
         }
     };
-    let desc = D3D12_HEAP_DESC {
-        SizeInBytes: bytes,
-        Properties: properties,
-        Alignment: TILE,
-        Flags: D3D12_HEAP_FLAG_NONE,
-    };
+    let desc =
+        D3D12_HEAP_DESC { SizeInBytes: bytes, Properties: properties, Alignment: TILE, Flags: D3D12_HEAP_FLAG_NONE };
     let mut created: Option<ID3D12Heap> = None;
     // SAFETY: D3D12 only borrows the description during creation.
     unsafe { device.CreateHeap(&desc, &mut created)? };
-    let created: ID3D12Heap = created.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?;
+    let created: ID3D12Heap =
+        created.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?;
     crate::device::charges::heap(&created, crate::device::charges::Category::Residency);
     Ok(created)
 }
@@ -231,15 +227,13 @@ impl Residency {
     pub(super) fn place(&self) -> Place {
         match self {
             Self::Committed => Place::Committed,
-            Self::Reserved { tiles, backing, .. } => {
-                match lock(backing).as_ref() {
-                    None => Place::Unbacked(u64::from(*tiles) * TILE),
-                    Some(backing) => {
-                        let bytes = u64::from(backing.tiles) * TILE;
-                        if backing.system { Place::System(bytes) } else { Place::Card(bytes) }
-                    }
+            Self::Reserved { tiles, backing, .. } => match lock(backing).as_ref() {
+                None => Place::Unbacked(u64::from(*tiles) * TILE),
+                Some(backing) => {
+                    let bytes = u64::from(backing.tiles) * TILE;
+                    if backing.system { Place::System(bytes) } else { Place::Card(bytes) }
                 }
-            }
+            },
         }
     }
 
@@ -255,9 +249,9 @@ impl Residency {
     pub(super) fn left_out(&self) -> u64 {
         match self {
             Self::Committed => 0,
-            Self::Reserved { tiles, backing, .. } => lock(backing)
-                .as_ref()
-                .map_or(0, |backing| u64::from(tiles - backing.tiles) * TILE),
+            Self::Reserved { tiles, backing, .. } => {
+                lock(backing).as_ref().map_or(0, |backing| u64::from(tiles - backing.tiles) * TILE)
+            }
         }
     }
 
@@ -296,9 +290,9 @@ impl Residency {
     fn can_grow(&self, first: u32) -> bool {
         match self {
             Self::Committed => false,
-            Self::Reserved { backing, whole, .. } => lock(backing).as_ref().is_none_or(|backing| {
-                backing.first != 0 && (first < backing.first || whole.load(Ordering::Relaxed))
-            }),
+            Self::Reserved { backing, whole, .. } => lock(backing)
+                .as_ref()
+                .is_none_or(|backing| backing.first != 0 && (first < backing.first || whole.load(Ordering::Relaxed))),
         }
     }
 
@@ -373,8 +367,16 @@ impl Residency {
         // all their tiles from heap offset zero.
         unsafe {
             queue.UpdateTileMappings(
-                native, u32::try_from(list.len()).expect("a batch of regions"), Some(starts.as_ptr()), Some(sizes.as_ptr()), &created, 1,
-                Some(&range), Some(&offset), Some(&tiles), D3D12_TILE_MAPPING_FLAG_NONE,
+                native,
+                u32::try_from(list.len()).expect("a batch of regions"),
+                Some(starts.as_ptr()),
+                Some(sizes.as_ptr()),
+                &created,
+                1,
+                Some(&range),
+                Some(&offset),
+                Some(&tiles),
+                D3D12_TILE_MAPPING_FLAG_NONE,
             );
         }
         match backing.as_mut() {

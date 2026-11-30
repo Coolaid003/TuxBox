@@ -1,5 +1,5 @@
 //! FSSM descriptor-table and root-constant entry registers.
-use crate::{meta::RootParamKind, ShaderExtract, Stage};
+use crate::{ShaderExtract, Stage, meta::RootParamKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct DirectSampler {
@@ -14,7 +14,10 @@ pub(super) struct DirectSampler {
 /// console program was compiled without those, so they take no launch register
 /// and are no part of the layout its registers follow.
 pub(super) fn guest_params(root: &crate::meta::RootSig) -> &[crate::meta::RootParam] {
-    let private = root.params.iter().rev()
+    let private = root
+        .params
+        .iter()
+        .rev()
         .take_while(|p| matches!(p.kind, RootParamKind::Descriptor { kind: 3, space: 32766, .. }))
         .count();
     &root.params[..root.params.len() - private]
@@ -36,53 +39,33 @@ pub(super) fn constants(ex: &ShaderExtract) -> Option<(u8, DirectSampler)> {
         }
         (Stage::Compute, [table, _]) if matches!(table.kind, RootParamKind::Table(_)) => (1, 5),
         (Stage::Compute, [first, second, _])
-            if matches!(first.kind, RootParamKind::Table(_))
-                && matches!(second.kind, RootParamKind::Table(_)) =>
+            if matches!(first.kind, RootParamKind::Table(_)) && matches!(second.kind, RootParamKind::Table(_)) =>
         {
             (2, 6)
         }
         _ => return None,
     };
     let constants = &root.params[index];
-    let RootParamKind::Constants {
-        register,
-        space,
-        num32,
-    } = constants.kind
-    else {
+    let RootParamKind::Constants { register, space, num32 } = constants.kind else {
         return None;
     };
     let index = u32::try_from(index).ok()?;
     if ex.stage == Stage::Compute
-        && let Some(count) = renamed_constants(ex, index, start, num32, register) {
-            return Some((start, DirectSampler { register, space, count, component: 0 }));
-        }
+        && let Some(count) = renamed_constants(ex, index, start, num32, register)
+    {
+        return Some((start, DirectSampler { register, space, count, component: 0 }));
+    }
     if !(1..=4).contains(&num32)
         || !records(&ex.fssm)?.any(|[class, offset, reg, _, location]| {
-            class == 2
-                && offset == 0
-                && reg == register
-                && location == (index << 16 | (u32::from(start) << 8) | 4)
+            class == 2 && offset == 0 && reg == register && location == (index << 16 | (u32::from(start) << 8) | 4)
         })
     {
         return None;
     }
-    if !ex
-        .resources
-        .iter()
-        .any(|r| (r.res_type, r.space, r.lower, r.upper) == (2, space, register, register))
-    {
+    if !ex.resources.iter().any(|r| (r.res_type, r.space, r.lower, r.upper) == (2, space, register, register)) {
         return None;
     }
-    Some((
-        start,
-        DirectSampler {
-            register,
-            space,
-            count: num32,
-            component: 0,
-        },
-    ))
+    Some((start, DirectSampler { register, space, count: num32, component: 0 }))
 }
 
 /// Root constants whose register differs between the program and the pipeline's root
@@ -126,19 +109,14 @@ pub(super) fn rootless_constants(ex: &ShaderExtract) -> Option<(u8, DirectSample
     if used.next()? != [2, 0, register, 0, location << 8 | 4] || used.next().is_some() {
         return None;
     }
-    let mut bound = ex.resources.iter()
-        .filter(|r| r.res_type == 2 && r.lower <= register && register <= r.upper);
+    let mut bound = ex.resources.iter().filter(|r| r.res_type == 2 && r.lower <= register && register <= r.upper);
     let binding = bound.next()?;
     if bound.next().is_some() || binding.lower != binding.upper {
         return None;
     }
     let start = (location & 0xff) as u8;
-    (u32::from(start) + count <= 104).then_some((start, DirectSampler {
-        register,
-        space: binding.space,
-        count,
-        component: 0,
-    }))
+    (u32::from(start) + count <= 104)
+        .then_some((start, DirectSampler { register, space: binding.space, count, component: 0 }))
 }
 
 /// First SGPR after the user data of a compute program, where the hardware puts the group
@@ -162,9 +140,10 @@ pub(super) fn user_data_end(ex: &ShaderExtract) -> Option<usize> {
 
 /// User SGPRs that root constants fill in a root-less program, read or not.
 pub(super) fn rootless_constant_sgprs(ex: &ShaderExtract) -> Vec<String> {
-    let rows = ex.root_sig.is_none()
-        .then(|| tuxbox_dxbc::compute_table::user_data_records(&ex.fssm)).flatten();
-    rows.into_iter().flatten().filter(|&[class, ..]| class == 0)
+    let rows = ex.root_sig.is_none().then(|| tuxbox_dxbc::compute_table::user_data_records(&ex.fssm)).flatten();
+    rows.into_iter()
+        .flatten()
+        .filter(|&[class, ..]| class == 0)
         .flat_map(|[_, _, count, _, location]| (0..count.min(104)).map(move |k| format!("s{}", (location & 0xff) + k)))
         .collect()
 }
@@ -208,8 +187,7 @@ pub(super) fn index(ex: &ShaderExtract, entry: u8) -> Option<DirectSampler> {
 pub(super) fn vertex_s8_table(ex: &ShaderExtract) -> bool {
     ex.stage == Stage::Vertex
         && tuxbox_dxbc::compute_table::records(&ex.fssm).is_some_and(|mut rows| {
-            rows.len() != 0
-                && rows.all(|[class, _, _, _, loc]| matches!(class, 0x302 | 0x300) && loc >> 8 == 8)
+            rows.len() != 0 && rows.all(|[class, _, _, _, loc]| matches!(class, 0x302 | 0x300) && loc >> 8 == 8)
         })
 }
 
@@ -230,13 +208,7 @@ pub(super) fn vertex_table_parameter(ex: &ShaderExtract, sgpr: u8) -> Option<usi
 }
 
 /// Confirm that the pixel-stage resource uses the table slot in the shared raster root.
-pub(super) fn matches_table(
-    ex: &ShaderExtract,
-    offset: u32,
-    kind: u32,
-    reg: u32,
-    space: u32,
-) -> bool {
+pub(super) fn matches_table(ex: &ShaderExtract, offset: u32, kind: u32, reg: u32, space: u32) -> bool {
     let (class, psv_type) = match kind {
         0 => (0x300, 3),
         1 => (0x303, 6),
@@ -244,13 +216,8 @@ pub(super) fn matches_table(
         _ => return false,
     };
     tuxbox_dxbc::compute_table::records(&ex.fssm).is_some_and(|mut rows| {
-        rows.any(|[ty, pos, slot, _, _]| {
-            ty == class && pos.checked_mul(4) == Some(offset) && slot == reg
-        })
-    }) && ex
-        .resources
-        .iter()
-        .any(|r| (r.res_type, r.lower, r.upper, r.space) == (psv_type, reg, reg, space))
+        rows.any(|[ty, pos, slot, _, _]| ty == class && pos.checked_mul(4) == Some(offset) && slot == reg)
+    }) && ex.resources.iter().any(|r| (r.res_type, r.lower, r.upper, r.space) == (psv_type, reg, reg, space))
 }
 
 /// Requires the actual resource heap, its FSSM user-data location, and the
@@ -266,10 +233,7 @@ pub(super) fn resource_base(ex: &ShaderExtract) -> Option<u8> {
     }
     let (_, c) = constants(ex)?;
     tuxbox_dxbc::compute_table::scalar_heap_operand(&ex.isa, c.count)?;
-    u8::try_from(tuxbox_dxbc::compute_table::pixel_heap_base(
-        &ex.fssm, c.count,
-    )?)
-    .ok()
+    u8::try_from(tuxbox_dxbc::compute_table::pixel_heap_base(&ex.fssm, c.count)?).ok()
 }
 
 /// Match the literal RDNA2 state of the normalized, isotropic samplers used
@@ -290,8 +254,7 @@ pub(super) fn inline_sampler(ex: &ShaderExtract, literal: [u32; 4], compare: boo
         {
             return None;
         }
-        tuxbox_dxbc::inline_sampler::matches_static(literal, s, compare)
-            .then_some((s[10], s[11]))
+        tuxbox_dxbc::inline_sampler::matches_static(literal, s, compare).then_some((s[10], s[11]))
     };
     let Some(root) = ex.root_sig.as_ref() else {
         // Root-less programs: the title's own root signature supplies the static
@@ -312,8 +275,7 @@ pub(super) fn inline_sampler(ex: &ShaderExtract, literal: [u32; 4], compare: boo
     let declared = |&(slot, space): &(u32, u32)| {
         ex.resources.iter().any(|r| (r.res_type, r.lower, r.upper, r.space) == (1, slot, slot, space))
     };
-    samplers.iter().filter_map(state).find(declared)
-        .or_else(|| samplers.iter().find_map(state))
+    samplers.iter().filter_map(state).find(declared).or_else(|| samplers.iter().find_map(state))
 }
 
 /// The register after every sampler register the root uses, static or in a table.
@@ -360,8 +322,13 @@ pub(super) fn missing_private_samplers(ex: &ShaderExtract) -> Option<std::collec
     let sites = tuxbox_dxbc::inline_sampler::literal_sites(&ex.isa, visibility)?;
     let visible = |s: &&[u32; 13]| s[12] == 0 || s[12] == visibility;
     let first = private_sampler_base(root)?;
-    let missing: Vec<usize> = sites.descriptors.iter().enumerate()
-        .filter(|(_, desc)| !root.static_samplers.iter().filter(visible).any(|s| tuxbox_dxbc::inline_sampler::same_state(desc, s)))
+    let missing: Vec<usize> = sites
+        .descriptors
+        .iter()
+        .enumerate()
+        .filter(|(_, desc)| {
+            !root.static_samplers.iter().filter(visible).any(|s| tuxbox_dxbc::inline_sampler::same_state(desc, s))
+        })
         .map(|(i, _)| i)
         .collect();
     if missing.is_empty() || u32::try_from(missing.len()).ok().and_then(|n| first.checked_add(n)).is_none() {
@@ -383,12 +350,7 @@ pub(super) fn missing_private_samplers(ex: &ShaderExtract) -> Option<std::collec
 /// An empty EXEC branch can skip inline sampler initialization only when the
 /// immediately following image instruction is also inactive. In a full
 /// compute wave ANDing EXEC with the preserved launch mask changes no bits.
-pub(super) fn guarded_words(
-    insns: &[super::Insn],
-    image: usize,
-    base: u8,
-    group: [u32; 3],
-) -> Option<[u32; 4]> {
+pub(super) fn guarded_words(insns: &[super::Insn], image: usize, base: u8, group: [u32; 3]) -> Option<[u32; 4]> {
     use super::{Emitter, Enc, Opnd};
     use crate::rdna2::clobbers_scalar;
     let n = group.into_iter().try_fold(1u32, |n, w| n.checked_mul(w))?;
@@ -406,50 +368,37 @@ pub(super) fn guarded_words(
         return None;
     }
     let target = |i: &super::Insn| i.pc() + 4 + i.aux.imm * 4;
-    let branch = insns[..restore]
-        .iter()
-        .rposition(|i| i.mnemonic == "s_cbranch_execz" && target(i) == r.pc())?;
+    let branch = insns[..restore].iter().rposition(|i| i.mnemonic == "s_cbranch_execz" && target(i) == r.pc())?;
     let guard = &insns[branch.checked_sub(1)?];
     let [Opnd::Sgpr(entry)] = *guard.src.as_slice() else {
         return None;
     };
     let saveexec_mnemonic = if wave32 { "s_and_saveexec_b32" } else { "s_and_saveexec_b64" };
     let capture_mnemonic = if wave32 { "s_mov_b32" } else { "s_mov_b64" };
-    if guard.mnemonic != saveexec_mnemonic || guard.dst != [Opnd::Sgpr(saved)] || saved == entry
-    {
+    if guard.mnemonic != saveexec_mnemonic || guard.dst != [Opnd::Sgpr(saved)] || saved == entry {
         return None;
     }
-    let capture = insns[..branch - 1].iter().position(|i| {
-        i.mnemonic == capture_mnemonic && i.dst == [Opnd::Sgpr(entry)] && i.src == [Opnd::ExecLo]
-    })?;
+    let capture = insns[..branch - 1]
+        .iter()
+        .position(|i| i.mnemonic == capture_mnemonic && i.dst == [Opnd::Sgpr(entry)] && i.src == [Opnd::ExecLo])?;
     if insns[..capture].iter().any(|i| {
         i.mnemonic.contains("branch")
             || i.mnemonic.contains("exec")
             || i.mnemonic.starts_with("v_cmpx")
-            || i.dst
-                .iter()
-                .any(|d| matches!(d, Opnd::ExecLo | Opnd::ExecHi))
+            || i.dst.iter().any(|d| matches!(d, Opnd::ExecLo | Opnd::ExecHi))
     }) {
         return None;
     }
-    let pair_clobbered = |i: &super::Insn, reg: u8| {
-        clobbers_scalar(i, reg) || (!wave32 && clobbers_scalar(i, reg + 1))
-    };
-    if insns[capture + 1..branch - 1]
-        .iter()
-        .any(|i| pair_clobbered(i, entry))
-    {
+    let pair_clobbered = |i: &super::Insn, reg: u8| clobbers_scalar(i, reg) || (!wave32 && clobbers_scalar(i, reg + 1));
+    if insns[capture + 1..branch - 1].iter().any(|i| pair_clobbered(i, entry)) {
         return None;
     }
     if insns.iter().enumerate().any(|(j, i)| {
-        matches!(
-            i.mnemonic.as_str(),
-            "s_setpc_b64" | "s_swappc_b64" | "s_call_b64"
-        ) || (i.enc == Enc::Sopp
-            && Emitter::branch_cond(i.op).is_some()
-            && (target(i) <= insns[capture].pc()
-                || ((guard.pc() + 1..=insns[image].pc()).contains(&target(i))
-                    && j != branch)))
+        matches!(i.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64")
+            || (i.enc == Enc::Sopp
+                && Emitter::branch_cond(i.op).is_some()
+                && (target(i) <= insns[capture].pc()
+                    || ((guard.pc() + 1..=insns[image].pc()).contains(&target(i)) && j != branch)))
     }) {
         return None;
     }

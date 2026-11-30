@@ -7,8 +7,7 @@ use core::{ffi::c_void, ptr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, EXCEPTION_ACCESS_VIOLATION, GENERIC_READ, GENERIC_WRITE, GetLastError,
-    INVALID_HANDLE_VALUE,
+    CloseHandle, EXCEPTION_ACCESS_VIOLATION, GENERIC_READ, GENERIC_WRITE, GetLastError, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_ALWAYS, CreateFileW, DeleteFileW, FILE_ATTRIBUTE_TEMPORARY, ReadFile, WriteFile,
@@ -17,9 +16,8 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, EXCEPTION_POINTERS, RemoveVectoredExceptionHandler,
 };
 use windows_sys::Win32::System::Memory::{
-    GetWriteWatch, MEM_COMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER,
-    MEM_RESERVE, PAGE_READONLY, PAGE_READWRITE, ResetWriteWatch, VirtualAlloc,
-    VirtualAlloc2, VirtualFree, VirtualProtect,
+    GetWriteWatch, MEM_COMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE,
+    PAGE_READONLY, PAGE_READWRITE, ResetWriteWatch, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect,
 };
 use windows_sys::Win32::System::SystemServices::MEM_WRITE_WATCH;
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -105,7 +103,8 @@ fn plain_watch_at_released_placeholder() {
     let placeholder = reserve(ptr::null(), 4 * PAGE);
     release(placeholder);
     // SAFETY: the address was just released; another thread could take it, which only fails the probe.
-    let view = unsafe { VirtualAlloc(placeholder, 4 * PAGE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE) };
+    let view =
+        unsafe { VirtualAlloc(placeholder, 4 * PAGE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE) };
     if view.is_null() {
         println!("plain MEM_WRITE_WATCH at a released placeholder: refused, error {}", unsafe { GetLastError() });
         return;
@@ -137,7 +136,11 @@ fn scan_cost(view: *mut c_void, bytes: usize) {
             total += microseconds(start);
             assert_eq!(found, written);
         }
-        println!("  GetWriteWatch with reset over {} MiB, {written} dirty pages: {:.1} us", bytes >> 20, total / ROUNDS as f64);
+        println!(
+            "  GetWriteWatch with reset over {} MiB, {written} dirty pages: {:.1} us",
+            bytes >> 20,
+            total / ROUNDS as f64
+        );
     }
     // The fixed cost of one call, as a scan per private span would pay it.
     const CALLS: usize = 1000;
@@ -215,7 +218,15 @@ fn read_only_fault_cost() {
 fn file_read_into(view: *mut c_void, what: &str, watched: bool) {
     let name: Vec<u16> = "tuxbox-write-watch-probe.bin\0".encode_utf16().collect();
     let file = unsafe {
-        CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE, 0, ptr::null(), CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, ptr::null_mut())
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            ptr::null(),
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_TEMPORARY,
+            ptr::null_mut(),
+        )
     };
     assert_ne!(file, INVALID_HANDLE_VALUE);
     let data = vec![0x5au8; 2 * HOST_PAGE];
@@ -223,7 +234,15 @@ fn file_read_into(view: *mut c_void, what: &str, watched: bool) {
     assert_ne!(unsafe { WriteFile(file, data.as_ptr(), data.len() as u32, &mut moved, ptr::null_mut()) }, 0);
     unsafe { CloseHandle(file) };
     let file = unsafe {
-        CreateFileW(name.as_ptr(), GENERIC_READ, 0, ptr::null(), windows_sys::Win32::Storage::FileSystem::OPEN_EXISTING, 0, ptr::null_mut())
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ,
+            0,
+            ptr::null(),
+            windows_sys::Win32::Storage::FileSystem::OPEN_EXISTING,
+            0,
+            ptr::null_mut(),
+        )
     };
     if watched {
         dirty(view, PAGE, true).unwrap();
@@ -232,7 +251,8 @@ fn file_read_into(view: *mut c_void, what: &str, watched: bool) {
     let error = unsafe { GetLastError() };
     unsafe { CloseHandle(file) };
     unsafe { DeleteFileW(name.as_ptr()) };
-    let reported = if watched { format!("; reported dirty pages {:?}", dirty(view, PAGE, true)) } else { String::new() };
+    let reported =
+        if watched { format!("; reported dirty pages {:?}", dirty(view, PAGE, true)) } else { String::new() };
     println!(
         "ReadFile into {what}: {}{reported}",
         if ok { format!("ok, {moved} bytes") } else { format!("failed, error {error}") }
@@ -248,7 +268,8 @@ fn write_watch_probe() {
     let (placeholder, view) = if replaced {
         replaced_view(bytes)
     } else {
-        let view = unsafe { VirtualAlloc(ptr::null(), bytes, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE) };
+        let view =
+            unsafe { VirtualAlloc(ptr::null(), bytes, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE) };
         (view, Ok(view))
     };
     let view = view.expect("a 1 GiB watched view");

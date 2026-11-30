@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_ADDRESS, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NOT_ENOUGH_MEMORY,
-    ERROR_NOT_FOUND, ERROR_NOT_SUPPORTED,
+    ERROR_INVALID_ADDRESS, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NOT_ENOUGH_MEMORY, ERROR_NOT_FOUND,
+    ERROR_NOT_SUPPORTED,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
 use windows_sys::Win32::System::Memory::{
@@ -37,7 +37,8 @@ impl PrivateArena {
         }
         let flag = shared_pages::watch_flag(super::tracking::enabled());
         // SAFETY: `ptr::null()` asks the OS for a private anonymous region.
-        let allocate = |flag| unsafe { VirtualAlloc(ptr::null(), bytes, MEM_RESERVE | MEM_COMMIT | flag, PAGE_READWRITE) };
+        let allocate =
+            |flag| unsafe { VirtualAlloc(ptr::null(), bytes, MEM_RESERVE | MEM_COMMIT | flag, PAGE_READWRITE) };
         let mut base = allocate(flag);
         let watched = flag != 0 && !base.is_null();
         if base.is_null() && flag != 0 {
@@ -55,11 +56,7 @@ impl PrivateArena {
                 error => error,
             });
         }
-        Ok(Arc::new(Self {
-            base: base.addr(),
-            bytes,
-            watched,
-        }))
+        Ok(Arc::new(Self { base: base.addr(), bytes, watched }))
     }
 
     pub(super) fn base(&self) -> usize {
@@ -186,16 +183,12 @@ pub(super) fn notify_backing_invalidated(vas: &[usize]) {
 
 pub(super) fn trace_backing_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var("TUXBOX_TRACE_XMEM_BACKING").as_deref() == Ok("1")
-    })
+    *ENABLED.get_or_init(|| std::env::var("TUXBOX_TRACE_XMEM_BACKING").as_deref() == Ok("1"))
 }
 
 impl Pool {
     pub(super) fn has_hold(&self, start: usize, end: usize) -> bool {
-        (start..end)
-            .step_by(PAGE)
-            .any(|va| self.view_holds.get(&va).copied().unwrap_or(0) > 0)
+        (start..end).step_by(PAGE).any(|va| self.view_holds.get(&va).copied().unwrap_or(0) > 0)
     }
 
     pub(super) fn arena_page_has_hold(&self, page_addr: usize) -> bool {
@@ -226,10 +219,7 @@ impl Pool {
             }
         }
         let arena = PrivateArena::new(ARENA_SLAB_PAGES * PAGE)?;
-        self.arena_slabs.push(ArenaSlab {
-            arena: Arc::clone(&arena),
-            next: pages,
-        });
+        self.arena_slabs.push(ArenaSlab { arena: Arc::clone(&arena), next: pages });
         Ok((arena, 0))
     }
 
@@ -249,9 +239,7 @@ impl Pool {
         }
         let count = bytes / PAGE;
         let mut guest_tokens = Vec::new();
-        guest_tokens
-            .try_reserve_exact(count)
-            .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+        guest_tokens.try_reserve_exact(count).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
         let mut mapped_count = 0usize;
         let mut unmapped_count = 0usize;
         for va in (address..end).step_by(PAGE) {
@@ -265,15 +253,9 @@ impl Pool {
         }
         if mapped_count == 0 {
             let in_xmem_aperture = (address..end).step_by(PAGE).any(|va| {
-                self.deferred_unmaps.contains_key(&va)
-                    || self.private_span(va).is_some()
-                    || self.aperture(va).is_some()
+                self.deferred_unmaps.contains_key(&va) || self.private_span(va).is_some() || self.aperture(va).is_some()
             });
-            return Err(if in_xmem_aperture {
-                ERROR_INVALID_ADDRESS
-            } else {
-                ERROR_NOT_FOUND
-            });
+            return Err(if in_xmem_aperture { ERROR_INVALID_ADDRESS } else { ERROR_NOT_FOUND });
         }
         if unmapped_count != 0 {
             return Err(ERROR_INVALID_ADDRESS);
@@ -311,10 +293,8 @@ impl Pool {
             for (slot, &token) in unbacked.iter().enumerate() {
                 let page = self.pages.get_mut(&token).expect("mapped token exists");
                 page.saved = Vec::new();
-                page.backing = PageBacking::PrivateArena {
-                    arena: Arc::clone(&arena),
-                    offset: base_offset + slot * PAGE,
-                };
+                page.backing =
+                    PageBacking::PrivateArena { arena: Arc::clone(&arena), offset: base_offset + slot * PAGE };
                 self.touch(token);
             }
         }
@@ -446,14 +426,8 @@ impl Pool {
         }
         if record.import {
             let tracking = &mut self.tracking;
-            tracking
-                .import_views
-                .try_reserve(record.pinned_views.len())
-                .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
-            tracking
-                .import_arenas
-                .try_reserve(record.pinned_arena_pages.len())
-                .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+            tracking.import_views.try_reserve(record.pinned_views.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+            tracking.import_arenas.try_reserve(record.pinned_arena_pages.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
             for &va in &record.pinned_views {
                 *tracking.import_views.entry(va).or_insert(0) += 1;
             }
@@ -467,15 +441,9 @@ impl Pool {
         }
         self.next_hold += 1;
         let id = self.next_hold;
-        self.holds
-            .try_reserve(1)
-            .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
-        self.view_holds
-            .try_reserve(record.pinned_views.len())
-            .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
-        self.arena_holds
-            .try_reserve(record.pinned_arena_pages.len())
-            .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+        self.holds.try_reserve(1).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+        self.view_holds.try_reserve(record.pinned_views.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+        self.arena_holds.try_reserve(record.pinned_arena_pages.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
         for &va in &record.pinned_views {
             *self.view_holds.entry(va).or_insert(0) += 1;
         }
@@ -642,10 +610,7 @@ impl Pool {
             return;
         };
         let live_runs = self.collect_live_runs(lo, hi);
-        let Some(&first_token) = live_runs
-            .first()
-            .and_then(|&(a, _)| self.mappings.get(&a))
-        else {
+        let Some(&first_token) = live_runs.first().and_then(|&(a, _)| self.mappings.get(&a)) else {
             if shared_pages::unmap(lo).is_ok() {
                 for va in (lo..hi).step_by(PAGE) {
                     self.deferred_unmaps.remove(&va);
@@ -923,7 +888,11 @@ pub const CLASSIFY_KINDS: usize = 6;
 /// # Safety
 /// `output` must be a writable array of [`CLASSIFY_KINDS`] `u64`s.
 #[unsafe(export_name = "TuxBoxClassifyPhysicalRange")]
-pub unsafe extern "system" fn classify_physical_range(address: u64, bytes: u64, output: *mut [u64; CLASSIFY_KINDS]) -> i32 {
+pub unsafe extern "system" fn classify_physical_range(
+    address: u64,
+    bytes: u64,
+    output: *mut [u64; CLASSIFY_KINDS],
+) -> i32 {
     let (Ok(addr), Ok(len)) = (usize::try_from(address), usize::try_from(bytes)) else {
         return failure(ERROR_INVALID_PARAMETER);
     };
@@ -969,9 +938,7 @@ pub unsafe extern "system" fn classify_physical_range(address: u64, bytes: u64, 
 /// `callback` must be safe to call with a guest address and length, from any
 /// thread, until it is replaced.
 #[unsafe(export_name = "TuxBoxSetBackingInvalidationCallback")]
-pub unsafe extern "system" fn set_backing_invalidation_callback(
-    callback: Option<BackingInvalidationCallback>,
-) {
+pub unsafe extern "system" fn set_backing_invalidation_callback(callback: Option<BackingInvalidationCallback>) {
     BACKING_INVALIDATION_CB.store(callback.map_or(0, |f| f as usize), Ordering::Release);
 }
 

@@ -54,24 +54,11 @@ struct Layout {
 
 fn layout(format: Format) -> Layout {
     match format {
-        Format::Bc3 => Layout {
-            ep_bits: &[8, 8, 5, 6, 5, 5, 6, 5],
-            alpha: 16,
-            colour: 16,
-            pairs: &bc3::PAIRS,
-        },
-        Format::Bc4 => Layout {
-            ep_bits: &[8, 8],
-            alpha: 16,
-            colour: 0,
-            pairs: &bc4::PAIRS,
-        },
-        Format::Bc1 | Format::Bc5 | Format::Bc6h | Format::Bc7 => Layout {
-            ep_bits: &[8, 8, 8, 8],
-            alpha: 32,
-            colour: 0,
-            pairs: &bc5::PAIRS,
-        },
+        Format::Bc3 => Layout { ep_bits: &[8, 8, 5, 6, 5, 5, 6, 5], alpha: 16, colour: 16, pairs: &bc3::PAIRS },
+        Format::Bc4 => Layout { ep_bits: &[8, 8], alpha: 16, colour: 0, pairs: &bc4::PAIRS },
+        Format::Bc1 | Format::Bc5 | Format::Bc6h | Format::Bc7 => {
+            Layout { ep_bits: &[8, 8, 8, 8], alpha: 32, colour: 0, pairs: &bc5::PAIRS }
+        }
     }
 }
 

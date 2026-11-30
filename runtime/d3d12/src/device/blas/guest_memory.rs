@@ -248,12 +248,7 @@ fn note_range(event: &str, guest: u64, storage: &ID3D12Resource) {
 // is submitted. A scene can be submitted before the list that builds one of
 // its structures, when that list waits for a title fence; its instances must
 // still reach this storage, never the guest address.
-fn publish_locked(
-    pool: &Buffer,
-    address: u64,
-    native: u64,
-    storage: Option<&ID3D12Resource>,
-) {
+fn publish_locked(pool: &Buffer, address: u64, native: u64, storage: Option<&ID3D12Resource>) {
     let mut mappings = lock(&pool.mappings);
     let addr_changed = mappings.addresses.insert(address, native) != Some(native);
     let res_changed = match storage {
@@ -323,9 +318,7 @@ fn note_storage(change: i64) {
     let mib = total >> 20;
     let step = mib.checked_ilog2().map_or(0, |bit| 1u64 << bit);
     if step != 0 && REPORTED.fetch_max(step, Ordering::Relaxed) < step {
-        crate::diagnostics::log(&format!(
-            "acceleration structures in guest memory hold {mib} MiB of private storage"
-        ));
+        crate::diagnostics::log(&format!("acceleration structures in guest memory hold {mib} MiB of private storage"));
     }
 }
 

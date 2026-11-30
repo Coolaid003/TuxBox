@@ -1,4 +1,4 @@
-use super::{matches, CHECKS};
+use super::{CHECKS, matches};
 
 #[test]
 fn recognizes_only_the_exact_watchdog() {

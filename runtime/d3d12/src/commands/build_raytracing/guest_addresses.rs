@@ -76,9 +76,8 @@ pub(in crate::commands) fn imported(
     }
     // SAFETY: `owner` is a guest device (the owner rule, `commands` module docs), so its pointer is a live
     // `Device`, as `command_buffer_address_flags` requires.
-    let (buffer, native) = unsafe {
-        crate::device::command_buffer_address_flags(owner.as_raw(), address, bytes, flags)
-    }?;
+    let (buffer, native) =
+        unsafe { crate::device::command_buffer_address_flags(owner.as_raw(), address, bytes, flags) }?;
     let Some(buffer) = buffer else { return Ok(None) };
     retain(state, &[&buffer])?;
     Ok(Some(native))
@@ -119,12 +118,8 @@ fn title_vertices_named(address: u64, bytes: u64, width: u64) -> Option<u32> {
 
 fn vertex_bytes(format: DXGI_FORMAT) -> u64 {
     match format {
-        DXGI_FORMAT_R32G32B32A32_FLOAT
-        | DXGI_FORMAT_R32G32B32A32_UINT
-        | DXGI_FORMAT_R32G32B32A32_SINT => 16,
-        DXGI_FORMAT_R32G32B32_FLOAT
-        | DXGI_FORMAT_R32G32B32_UINT
-        | DXGI_FORMAT_R32G32B32_SINT => 12,
+        DXGI_FORMAT_R32G32B32A32_FLOAT | DXGI_FORMAT_R32G32B32A32_UINT | DXGI_FORMAT_R32G32B32A32_SINT => 16,
+        DXGI_FORMAT_R32G32B32_FLOAT | DXGI_FORMAT_R32G32B32_UINT | DXGI_FORMAT_R32G32B32_SINT => 12,
         DXGI_FORMAT_R32G32_FLOAT
         | DXGI_FORMAT_R16G16B16A16_FLOAT
         | DXGI_FORMAT_R16G16B16A16_SNORM
@@ -162,8 +157,10 @@ impl Late {
     pub(in crate::commands) fn decode(&self, owner: &IUnknown) -> core::result::Result<(), &'static str> {
         let title = |address, bytes| {
             // SAFETY: `owner` is the list's controlling guest device.
-            unsafe { crate::device::command_buffer_address_flags(owner.as_raw(), address, bytes, D3D12_RESOURCE_FLAG_NONE) }
-                .is_ok_and(|(buffer, _)| buffer.is_some())
+            unsafe {
+                crate::device::command_buffer_address_flags(owner.as_raw(), address, bytes, D3D12_RESOURCE_FLAG_NONE)
+            }
+            .is_ok_and(|(buffer, _)| buffer.is_some())
         };
         let mut vertices = self.vertices;
         let mut indices = None;
@@ -256,8 +253,8 @@ pub(super) fn geometry_with(
                 } else if decoded {
                     // Only a stream in title memory can be read on the CPU at its address.
                     imported(state, owner, triangles.IndexBuffer, 12, D3D12_RESOURCE_FLAG_NONE)?.ok_or(E_NOTIMPL)?;
-                    let indices = super::meshlet_indices::at(triangles.IndexBuffer, triangles.IndexCount)
-                        .ok_or(E_NOTIMPL)?;
+                    let indices =
+                        super::meshlet_indices::at(triangles.IndexBuffer, triangles.IndexCount).ok_or(E_NOTIMPL)?;
                     let bytes: Vec<u8> = indices.iter().flat_map(|index| index.to_le_bytes()).collect();
                     // SAFETY: `owner` is the list's controlling guest device.
                     let buffer = unsafe { crate::device::blas::geometry_upload(owner, &bytes) }?;
@@ -276,7 +273,9 @@ pub(super) fn geometry_with(
                         _ => return Err(E_NOTIMPL.into()),
                     };
                     let bytes = u64::from(triangles.IndexCount) * width;
-                    if let Some(native) = imported(state, owner, triangles.IndexBuffer, bytes, D3D12_RESOURCE_FLAG_NONE)? {
+                    if let Some(native) =
+                        imported(state, owner, triangles.IndexBuffer, bytes, D3D12_RESOURCE_FLAG_NONE)?
+                    {
                         // Read as they are when the build is recorded. A count
                         // never shrinks, so indices written later that stay
                         // within the title's VertexCount still fit.
@@ -287,8 +286,9 @@ pub(super) fn geometry_with(
                     }
                 }
                 let vertices = &mut triangles.VertexBuffer;
-                let bytes = span(triangles.VertexCount.into(), vertices.StrideInBytes, vertex_bytes(triangles.VertexFormat))
-                    .ok_or(E_INVALIDARG)?;
+                let bytes =
+                    span(triangles.VertexCount.into(), vertices.StrideInBytes, vertex_bytes(triangles.VertexFormat))
+                        .ok_or(E_INVALIDARG)?;
                 let packed = triangles.VertexFormat == DXGI_FORMAT_R32G32_FLOAT && triangles.VertexCount != 0;
                 if packed && late.is_some() {
                     let (buffer, address) = late_upload(state, owner, u64::from(triangles.VertexCount) * 12)?;
@@ -308,9 +308,8 @@ pub(super) fn geometry_with(
                     let header = vertices.StartAddress.checked_sub(super::packed_positions::HEADER).ok_or(E_NOTIMPL)?;
                     let whole = bytes.checked_add(super::packed_positions::HEADER).ok_or(E_INVALIDARG)?;
                     imported(state, owner, header, whole, D3D12_RESOURCE_FLAG_NONE)?.ok_or(E_NOTIMPL)?;
-                    let positions =
-                        super::packed_positions::at(vertices.StartAddress, triangles.VertexCount, stride)
-                            .ok_or(E_NOTIMPL)?;
+                    let positions = super::packed_positions::at(vertices.StartAddress, triangles.VertexCount, stride)
+                        .ok_or(E_NOTIMPL)?;
                     let bytes: Vec<u8> = positions.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
                     // SAFETY: `owner` is the list's controlling guest device.
                     let buffer = unsafe { crate::device::blas::geometry_upload(owner, &bytes) }?;
@@ -322,7 +321,8 @@ pub(super) fn geometry_with(
                 } else {
                     // An import of title memory refuses a range with a page
                     // the title has not committed.
-                    vertices.StartAddress = native(state, owner, vertices.StartAddress, bytes, D3D12_RESOURCE_FLAG_NONE)?;
+                    vertices.StartAddress =
+                        native(state, owner, vertices.StartAddress, bytes, D3D12_RESOURCE_FLAG_NONE)?;
                 }
                 triangles.Transform3x4 = native(state, owner, triangles.Transform3x4, 48, D3D12_RESOURCE_FLAG_NONE)?;
                 if let Some(late) = late.as_deref_mut()
@@ -336,7 +336,8 @@ pub(super) fn geometry_with(
                 // SAFETY: the descriptor's discriminant selects AABBs.
                 let boxes = unsafe { &mut geometry.Anonymous.AABBs };
                 let bytes = span(boxes.AABBCount, boxes.AABBs.StrideInBytes, 24).ok_or(E_INVALIDARG)?;
-                boxes.AABBs.StartAddress = native(state, owner, boxes.AABBs.StartAddress, bytes, D3D12_RESOURCE_FLAG_NONE)?;
+                boxes.AABBs.StartAddress =
+                    native(state, owner, boxes.AABBs.StartAddress, bytes, D3D12_RESOURCE_FLAG_NONE)?;
             }
             _ => return Err(E_NOTIMPL.into()),
         }

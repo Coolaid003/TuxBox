@@ -1,11 +1,11 @@
 use super::{
-    Plan, SCARLETT_CLEAR, SCARLETT_CLEAR_AVX, SCARLETT_CLEAR_FAST_PATH, Site, decode,
-    handle_unchecked, patch_scarlett_clear, plan_loop, plan_single,
+    Plan, SCARLETT_CLEAR, SCARLETT_CLEAR_AVX, SCARLETT_CLEAR_FAST_PATH, Site, decode, handle_unchecked,
+    patch_scarlett_clear, plan_loop, plan_single,
 };
 use windows::Win32::System::Diagnostics::Debug::CONTEXT;
 use windows::Win32::System::Memory::{
-    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READONLY, PAGE_PROTECTION_FLAGS,
-    PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_PROTECTION_FLAGS, PAGE_READONLY, PAGE_READWRITE,
+    VirtualAlloc, VirtualFree, VirtualProtect,
 };
 
 /// The first loop of the ProjectScarlett 1.0.2.1 clearing routine at RVA
@@ -76,10 +76,7 @@ fn plans_match_the_instruction_sequence() {
         }
     }
     assert_eq!(plan_loop(rip, u64::MAX - 10, u64::MAX), None);
-    assert_eq!(
-        plan_single(rip, 0x1234),
-        Plan { first: 0x1200, bytes: 64, rax: 0x1234, resume: rip + 3 }
-    );
+    assert_eq!(plan_single(rip, 0x1234), Plan { first: 0x1200, bytes: 64, rax: 0x1234, resume: rip + 3 });
 }
 
 /// Offset of the routine's shared tail (`vxorps xmm0, xmm0, xmm0`).
@@ -88,10 +85,7 @@ const SCARLETT_TAIL: usize = 0xEC;
 #[test]
 fn scarlett_routine_has_five_loops_and_the_replacement_joins_its_tail() {
     for offset in [0x60, 0x80, 0xA0, 0xC0, 0xE0] {
-        assert!(
-            matches!(decode(&SCARLETT_CLEAR[offset..]), Some(Site::Loop { .. })),
-            "loop at {offset:#x}"
-        );
+        assert!(matches!(decode(&SCARLETT_CLEAR[offset..]), Some(Site::Loop { .. })), "loop at {offset:#x}");
     }
     assert_eq!(SCARLETT_CLEAR[SCARLETT_TAIL..SCARLETT_TAIL + 4], [0xC5, 0xF8, 0x57, 0xC0]);
     let jmp = SCARLETT_CLEAR_AVX.len() - 5;
@@ -116,10 +110,7 @@ fn patched_routine_clears_what_the_clzero_loops_clear() {
     unsafe { VirtualProtect(code.0.cast(), 0x1000, PAGE_EXECUTE_READ, &mut old) }.unwrap();
     // SAFETY: mapped, and no thread executes it yet.
     unsafe { patch_scarlett_clear(code.0 as usize) }.unwrap();
-    assert_eq!(
-        code.bytes()[SCARLETT_CLEAR_FAST_PATH..][..SCARLETT_CLEAR_AVX.len()],
-        SCARLETT_CLEAR_AVX
-    );
+    assert_eq!(code.bytes()[SCARLETT_CLEAR_FAST_PATH..][..SCARLETT_CLEAR_AVX.len()], SCARLETT_CLEAR_AVX);
     // A second attempt sees changed bytes and leaves them alone.
     assert_eq!(unsafe { patch_scarlett_clear(code.0 as usize) }, Err("routine bytes differ"));
 
@@ -220,8 +211,7 @@ fn falls_back_to_one_line_and_refuses_unwritable_memory() {
     let base = data.0 as u64;
     let mut old = PAGE_PROTECTION_FLAGS(0);
     // SAFETY: protects the second page of the guard's own allocation.
-    unsafe { VirtualProtect(data.0.add(0x1000).cast(), 0x1000, PAGE_READONLY, &mut old) }
-        .unwrap();
+    unsafe { VirtualProtect(data.0.add(0x1000).cast(), 0x1000, PAGE_READONLY, &mut old) }.unwrap();
 
     // The loop would run into the read-only page: clear only the first line.
     let mut ctx = context(code.0, base + 0xFC0, base + 0x1100);

@@ -2,7 +2,13 @@
 use super::*;
 
 impl<'a> Emitter<'a> {
-    pub(in crate::hlsl) fn emit_insn(&mut self, idx: usize, ins: &Insn, is_ps: bool, br: Option<usize>) -> Result<(), String> {
+    pub(in crate::hlsl) fn emit_insn(
+        &mut self,
+        idx: usize,
+        ins: &Insn,
+        is_ps: bool,
+        br: Option<usize>,
+    ) -> Result<(), String> {
         if self.paired {
             return paired_wave64::emit(self, idx, ins, is_ps, br);
         }
@@ -28,7 +34,13 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    pub(in crate::hlsl) fn emit_insn_body(&mut self, idx: usize, ins: &Insn, is_ps: bool, br: Option<usize>) -> Result<(), String> {
+    pub(in crate::hlsl) fn emit_insn_body(
+        &mut self,
+        idx: usize,
+        ins: &Insn,
+        is_ps: bool,
+        br: Option<usize>,
+    ) -> Result<(), String> {
         let m = ins.mnemonic.as_str();
         let s = &ins.src;
         let d = ins.dst.first().cloned();
@@ -37,7 +49,10 @@ impl<'a> Emitter<'a> {
         }
         self.cur_idx = idx;
         if let Some(&site) = self.exec_snapshots.sites.get(&idx)
-            && site.emit(self, idx, ins)? { return Ok(()); }
+            && site.emit(self, idx, ins)?
+        {
+            return Ok(());
+        }
         if m == "tb_reflection_far_query" {
             reflection_far::emit(self, ins);
             return Ok(());
@@ -62,17 +77,28 @@ impl<'a> Emitter<'a> {
             self.line(&format!("s{reg} &= exec_lo; scc = uint(WaveActiveAnyTrue((s{reg} & 1u) != 0u));"));
             return Ok(());
         }
-        if ins.enc == Enc::Ds && m != "ds_swizzle_b32" && !self.hoist_wave_exchanges && wave_cull::lds_words(self).is_some() {
+        if ins.enc == Enc::Ds
+            && m != "ds_swizzle_b32"
+            && !self.hoist_wave_exchanges
+            && wave_cull::lds_words(self).is_some()
+        {
             // Publish writes and finish reads before the next guest LDS access.
             self.line("GroupMemoryBarrierWithGroupSync();");
         }
         if let Some(width) = self.fspx_wave
-            && fspx_wave::emit(self, idx, ins, width)? { return Ok(()); }
+            && fspx_wave::emit(self, idx, ins, width)?
+        {
+            return Ok(());
+        }
         if self.wave_cull {
             wave_cull::prepare_insn(self, idx, ins)?;
-            if wave_cull::emit(self, idx, ins, br)? { return Ok(()); }
+            if wave_cull::emit(self, idx, ins, br)? {
+                return Ok(());
+            }
         }
-        if self.page_waves && page_waves::emit(self, idx, ins, br)? { return Ok(()); }
+        if self.page_waves && page_waves::emit(self, idx, ins, br)? {
+            return Ok(());
+        }
         match m {
             "tb_light_grid_reserve" => {
                 self.line(light_grid::RESERVE);
@@ -80,7 +106,9 @@ impl<'a> Emitter<'a> {
             }
             "tb_first_exec_lane" => return self.ws(&d.ok_or("missing election result")?, &format!("election{idx}")),
             "tb_indexed_readlane" => {
-                if self.hoisted_swizzle != Some(idx) { self.emit_indexed_read(idx, ins, &[])?; }
+                if self.hoisted_swizzle != Some(idx) {
+                    self.emit_indexed_read(idx, ins, &[])?;
+                }
                 self.ws(&d.ok_or("missing lane-read destination")?, &format!("readlane{idx}"))?;
                 return Ok(());
             }
@@ -99,7 +127,20 @@ impl<'a> Emitter<'a> {
                 let value = r(&s[0])?;
                 let lane = match s[1] {
                     Opnd::ConstInt(k @ 0..=31) => format!("{k}u"),
-                    Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => format!("({} & 31u)", r(&s[1])?),
+                    Opnd::Sgpr(_)
+                    | Opnd::Vgpr(_)
+                    | Opnd::VccLo
+                    | Opnd::VccHi
+                    | Opnd::ExecLo
+                    | Opnd::ExecHi
+                    | Opnd::M0
+                    | Opnd::Scc
+                    | Opnd::Null
+                    | Opnd::ConstInt(_)
+                    | Opnd::ConstF32(_)
+                    | Opnd::Literal(_)
+                    | Opnd::Raw(_)
+                    | Opnd::Temp(_) => format!("({} & 31u)", r(&s[1])?),
                 };
                 self.ws(&d.ok_or("missing lane-read destination")?, &format!("WaveReadLaneAt({value}, {lane})"))?;
                 return Ok(());
@@ -110,10 +151,17 @@ impl<'a> Emitter<'a> {
             }
             "tb_view_candidate" => {
                 self.line("cull_candidate = (exec_lo & 1u) != 0u;");
-                self.line(&format!("cull_record = uint3({}, {}, {});", r(&ins.src[0])?, r(&ins.src[1])?, r(&ins.src[2])?));
+                self.line(&format!(
+                    "cull_record = uint3({}, {}, {});",
+                    r(&ins.src[0])?,
+                    r(&ins.src[1])?,
+                    r(&ins.src[2])?
+                ));
                 return Ok(());
             }
-            "s_ff1_i32_b64" | "s_ff1_i32_b32" | "tb_first_active_lane" if lone_lane::on() && ins.src == [Opnd::ExecLo] => {
+            "s_ff1_i32_b64" | "s_ff1_i32_b32" | "tb_first_active_lane"
+                if lone_lane::on() && ins.src == [Opnd::ExecLo] =>
+            {
                 return self.ws(&d.ok_or("missing elected lane register")?, "((exec_lo & 1u) ? 0u : 0xffffffffu)");
             }
             "s_ff1_i32_b64" if ins.src == [Opnd::ExecLo] && !self.paired => {
@@ -152,17 +200,30 @@ impl<'a> Emitter<'a> {
             }
             _ => {}
         }
-        if wave_alloc::emit(self, ins)? { return Ok(()); }
-        if hair_cluster::emit(self, ins) { return Ok(()); }
-        if hair_cluster_export::emit(self, ins) { return Ok(()); }
+        if wave_alloc::emit(self, ins)? {
+            return Ok(());
+        }
+        if hair_cluster::emit(self, ins) {
+            return Ok(());
+        }
+        if hair_cluster_export::emit(self, ins) {
+            return Ok(());
+        }
         if m == "tb_hidden_instance" {
             self.line("hidden = (exec_lo & 1u) != 0u; hidden_id = v0; if (hidden) v42 = v28;");
             return Ok(());
         }
-        if instance_cull::emit(self, ins)? { return Ok(()); }
-        if ps09_classify::emit(self, ins) { return Ok(()); }
+        if instance_cull::emit(self, ins)? {
+            return Ok(());
+        }
+        if ps09_classify::emit(self, ins) {
+            return Ok(());
+        }
         if let Some(tile) = self.lds_tile
-            && tile.emit(self, idx)? { return Ok(()); }
+            && tile.emit(self, idx)?
+        {
+            return Ok(());
+        }
         if let Some(&id) = self.epilog_pack.get(&idx) {
             // Export epilogue: keep the unpacked operands (see `find_export_epilogs`).
             for (k, sfx) in ["a", "b"].iter().enumerate() {
@@ -193,8 +254,7 @@ impl<'a> Emitter<'a> {
                 let offset = Opnd::Sgpr(reg);
                 self.touch(&offset);
                 self.regs.insert(format!("tb_dsel{d}"));
-                self.line(&format!("tb_dsel{d} = {:#x}u | ({} + {imm:#x}u);",
-                    u32::from(table) << 24, r(&offset)?));
+                self.line(&format!("tb_dsel{d} = {:#x}u | ({} + {imm:#x}u);", u32::from(table) << 24, r(&offset)?));
             }
             if let Some(&(d, id)) = self.dsel_loads.get(&idx) {
                 self.regs.insert(format!("tb_dsel{d}"));
@@ -207,37 +267,40 @@ impl<'a> Emitter<'a> {
             }
         }
         if ins.enc == Enc::Mimg
-            && let Some(sel) = self.msel.get(&idx).cloned() {
-                // One guarded copy of the op per (texture, sampler) candidate pair.
-                self.regs.insert(format!("tb_dsel{}", sel.tex_reg));
-                self.regs.insert(format!("tb_dsel{}", sel.samp_reg));
-                let samps: Vec<Option<(u32, Res)>> =
-                    if sel.samp.is_empty() { vec![None] } else { sel.samp.iter().copied().map(Some).collect() };
-                let mut first = true;
-                for (tid, tres) in &sel.tex {
-                    for s in &samps {
-                        let mut cond = vec![];
-                        if sel.tex.len() > 1 {
-                            cond.push(format!("tb_dsel{} == {tid:#x}u", sel.tex_reg));
-                        }
-                        let mut v = vec![*tres];
-                        if let Some((sid, sres)) = s {
-                            if sel.samp.len() > 1 {
-                                cond.push(format!("tb_dsel{} == {sid:#x}u", sel.samp_reg));
-                            }
-                            v.push(*sres);
-                        }
-                        self.line(&format!("{}if ({}) {{", if first { "" } else { "else " }, cond.join(" && ")));
-                        first = false;
-                        self.res.insert(idx, v);
-                        self.emit_mimg(idx, ins)?;
-                        self.line("}");
-                        self.drop_heap_handles();
+            && let Some(sel) = self.msel.get(&idx).cloned()
+        {
+            // One guarded copy of the op per (texture, sampler) candidate pair.
+            self.regs.insert(format!("tb_dsel{}", sel.tex_reg));
+            self.regs.insert(format!("tb_dsel{}", sel.samp_reg));
+            let samps: Vec<Option<(u32, Res)>> =
+                if sel.samp.is_empty() { vec![None] } else { sel.samp.iter().copied().map(Some).collect() };
+            let mut first = true;
+            for (tid, tres) in &sel.tex {
+                for s in &samps {
+                    let mut cond = vec![];
+                    if sel.tex.len() > 1 {
+                        cond.push(format!("tb_dsel{} == {tid:#x}u", sel.tex_reg));
                     }
+                    let mut v = vec![*tres];
+                    if let Some((sid, sres)) = s {
+                        if sel.samp.len() > 1 {
+                            cond.push(format!("tb_dsel{} == {sid:#x}u", sel.samp_reg));
+                        }
+                        v.push(*sres);
+                    }
+                    self.line(&format!("{}if ({}) {{", if first { "" } else { "else " }, cond.join(" && ")));
+                    first = false;
+                    self.res.insert(idx, v);
+                    self.emit_mimg(idx, ins)?;
+                    self.line("}");
+                    self.drop_heap_handles();
                 }
-                return Ok(());
             }
-        if scalar_bits::emit(self, idx, ins)? { return Ok(()); }
+            return Ok(());
+        }
+        if scalar_bits::emit(self, idx, ins)? {
+            return Ok(());
+        }
         match ins.enc {
             Enc::Sopp => self.emit_sopp(idx, ins, br),
             Enc::Vop2 | Enc::Vop1 | Enc::Vop3 | Enc::Vopc => self.emit_vec(ins),

@@ -258,10 +258,7 @@ impl Tracking {
 
     fn token_has_tracked_handle(&self, token: u64) -> bool {
         self.watched.get(&token).is_some_and(|watched| {
-            watched
-                .handles
-                .iter()
-                .any(|other| self.handles.get(other).is_some_and(|h| h.tracked))
+            watched.handles.iter().any(|other| self.handles.get(other).is_some_and(|h| h.tracked))
         })
     }
 
@@ -316,10 +313,7 @@ impl Pool {
         // an aperture the title reserved through XMem.
         let ours = self.private_span(at).map(|(lo, span)| (lo, span.end));
         let aperture = self.aperture(at).map(|(base, bytes)| (base, base + bytes)).or_else(|| {
-            self.aperture_kinds
-                .range(..=at)
-                .next_back()
-                .and_then(|(&lo, &(end, _))| (at < end).then_some((lo, end)))
+            self.aperture_kinds.range(..=at).next_back().and_then(|(&lo, &(end, _))| (at < end).then_some((lo, end)))
         });
         let (range_lo, range_hi) = ours.or(aperture)?;
         let info = super::shared_pages::region(at).ok()?;
@@ -355,7 +349,9 @@ impl Pool {
         let (mut address, mut count, mut granularity) = (0usize, 1usize, 0u32);
         // SAFETY: the outputs are locals for one address. With no reset flag
         // the query changes nothing, and fails on unwatched memory.
-        let watched = unsafe { GetWriteWatch(0, at as *const c_void, 4096, (&raw mut address).cast(), &mut count, &mut granularity) } == 0;
+        let watched = unsafe {
+            GetWriteWatch(0, at as *const c_void, 4096, (&raw mut address).cast(), &mut count, &mut granularity)
+        } == 0;
         watched.then(|| (region_start.max(base), region_end))
     }
 
@@ -403,7 +399,9 @@ impl Pool {
         // Nothing is known about the range until its first rearm.
         let cell = Box::new(AtomicU32::new(WRITTEN | UNTRACKED));
         let pointer: *const AtomicU32 = &*cell;
-        tracking.handles.insert(id, Handle { start, pages, cell, tracked: false, tokens: Vec::new(), waiting: Vec::new() });
+        tracking
+            .handles
+            .insert(id, Handle { start, pages, cell, tracked: false, tokens: Vec::new(), waiting: Vec::new() });
         Some((id, pointer))
     }
 
@@ -469,10 +467,7 @@ impl Pool {
                     }
                     empty_span.is_some_and(|(lo, hi)| at >= lo && at + PAGE <= hi)
                 };
-                if is_empty
-                    && waiting.try_reserve(1).is_ok()
-                    && self.tracking.waiting.try_reserve(1).is_ok()
-                {
+                if is_empty && waiting.try_reserve(1).is_ok() && self.tracking.waiting.try_reserve(1).is_ok() {
                     waiting.push(at);
                     self.tracking.waiting.entry(at).or_default().push(id);
                 } else {
@@ -610,7 +605,12 @@ impl Pool {
                         Some((_, span)) => span.end,
                         None => match self.pages.get(&token).map(|page| &page.backing) {
                             Some(PageBacking::PrivateArena { arena, .. }) => arena.base() + arena.bytes(),
-                            _ => self.tracking.own.range(..=host).next_back().map_or(host + PAGE, |(_, &end)| end.max(host + PAGE)),
+                            _ => self
+                                .tracking
+                                .own
+                                .range(..=host)
+                                .next_back()
+                                .map_or(host + PAGE, |(_, &end)| end.max(host + PAGE)),
                         },
                     };
                     runs.push(Run { start: host, bytes: PAGE, first: run_tokens.len() });
@@ -715,10 +715,7 @@ impl Pool {
                 .scan_trace
                 .gww_ns
                 .fetch_add(u64::try_from(begin.elapsed().as_nanos()).unwrap_or(u64::MAX), Ordering::Relaxed);
-            tracking
-                .scan_trace
-                .dirty_pages
-                .fetch_add(dirty_pages, Ordering::Relaxed);
+            tracking.scan_trace.dirty_pages.fetch_add(dirty_pages, Ordering::Relaxed);
         }
         tracking.buffer = buffer;
     }
@@ -760,7 +757,8 @@ pub(crate) fn allocated(base: usize, bytes: usize, watched: bool) {
     if tracking.own.is_empty() && !watched {
         return;
     }
-    let stale: Vec<usize> = tracking.own.range(..end).filter(|&(_, &last)| last > base).map(|(&first, _)| first).collect();
+    let stale: Vec<usize> =
+        tracking.own.range(..end).filter(|&(_, &last)| last > base).map(|(&first, _)| first).collect();
     for first in stale {
         tracking.own.remove(&first);
     }

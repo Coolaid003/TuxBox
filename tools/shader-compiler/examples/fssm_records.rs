@@ -5,7 +5,10 @@ fn main() {
         let bytes = std::fs::read(&path).expect("read shader");
         let ex = match tuxbox_xshader::extract(&bytes) {
             Ok(ex) => ex,
-            Err(e) => { println!("{path}: {e}"); continue; }
+            Err(e) => {
+                println!("{path}: {e}");
+                continue;
+            }
         };
         println!("{path} stage={:?} entry={:?}", ex.stage, ex.entry);
         for (label, rows) in [

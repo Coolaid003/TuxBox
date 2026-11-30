@@ -60,7 +60,14 @@ unsafe extern "system" fn fake_rearm(id: u64) -> u32 {
     let reason = {
         let ranges = RANGES.lock().unwrap();
         let range = ranges.iter().find(|range| range.id == id).expect("a live watch");
-        range.cell.store(match range.reason { 0 => 0, tracking::HELD_WATCHED => HELD, _ => UNTRACKED }, Ordering::Release);
+        range.cell.store(
+            match range.reason {
+                0 => 0,
+                tracking::HELD_WATCHED => HELD,
+                _ => UNTRACKED,
+            },
+            Ordering::Release,
+        );
         range.reason
     };
     if let Some(during) = IN_REARM.lock().unwrap().take() {
@@ -93,7 +100,14 @@ impl Watched {
         let setup = Setup::new(desc, count)?;
         RANGES.lock().unwrap().clear();
         SEEN.lock().unwrap().clear();
-        tracking::TEST_EXPORTS.set(Some(Exports { watch: fake_watch, rearm: fake_rearm, scan: fake_scan, note: fake_note, unwatch: fake_unwatch, watch_held: None }));
+        tracking::TEST_EXPORTS.set(Some(Exports {
+            watch: fake_watch,
+            rearm: fake_rearm,
+            scan: fake_scan,
+            note: fake_note,
+            unwatch: fake_unwatch,
+            watch_held: None,
+        }));
         super::super::super::gpu_writes::reset();
         Some(Self(setup))
     }
@@ -106,7 +120,8 @@ impl Watched {
 
     fn untracked(&self, texture: &Texture, reason: u32) {
         let mut ranges = RANGES.lock().unwrap();
-        let range = ranges.iter_mut().find(|range| range.start <= texture.address && texture.address < range.end).unwrap();
+        let range =
+            ranges.iter_mut().find(|range| range.start <= texture.address && texture.address < range.end).unwrap();
         range.reason = reason;
         range.cell.fetch_or(WRITTEN, Ordering::AcqRel);
     }
@@ -296,7 +311,9 @@ fn a_texture_that_could_not_be_read_is_checked_until_it_can_be() {
 fn a_texture_with_an_unmapped_mip_rests_until_its_pages_arrive() {
     let Some(mut watched) = Watched::new(&chain(), 2) else { return };
     let texture = watched.0.textures[0].clone();
-    let largest = (0..texture.mips.len()).max_by_key(|&level| texture.mips[level].source.end - texture.mips[level].source.start).unwrap();
+    let largest = (0..texture.mips.len())
+        .max_by_key(|&level| texture.mips[level].source.end - texture.mips[level].source.start)
+        .unwrap();
     watched.0.unmap_mip(&texture, largest);
     assert_ne!(watched.0.refresh().units(Step::Upload).0, 0);
     let second = watched.0.refresh();
@@ -361,7 +378,14 @@ fn a_held_texture_rests_until_the_cpu_or_the_gpu_writes_it() {
     assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2, "then it rests");
     // A write beside the texture, on the same 64 KiB page, is not its own.
     let end = second.address + second.mips.iter().map(|mip| mip.source.end).max().unwrap();
-    gpu_writes::submitted_for_test(&[end..end + 4096, second.address.saturating_sub(64)..second.address + second.mips.iter().map(|mip| mip.source.start).min().unwrap()], false);
+    gpu_writes::submitted_for_test(
+        &[
+            end..end + 4096,
+            second.address.saturating_sub(64)
+                ..second.address + second.mips.iter().map(|mip| mip.source.start).min().unwrap(),
+        ],
+        false,
+    );
     assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2);
     gpu_writes::finish();
     assert_eq!(watched.0.refresh().counted(Count::HeldUnwritten).0, 2);
@@ -484,7 +508,11 @@ fn every_cache_flush_scans_unless_lazy_flushes_are_asked_for() {
     watched.title_writes(at + 8);
     let second = flush(&mut watched, tracking::arrival_of_flush());
     assert_eq!(scans() - before, 1, "no second scan");
-    assert_eq!((second.counted(Count::Noted).0, second.units(Step::Upload).0), (1, 1), "the texture was due a check anyway");
+    assert_eq!(
+        (second.counted(Count::Noted).0, second.units(Step::Upload).0),
+        (1, 1),
+        "the texture was due a check anyway"
+    );
     // A write to a texture that was resting is left for the next submission.
     let other = watched.0.textures[1].clone();
     watched.title_writes(other.address + other.mips[0].source.start);
@@ -515,7 +543,9 @@ fn a_note_by_a_known_writer_checks_every_texture_over_the_memory() {
     // A second layout over the first texture's memory.
     let first = watched.0.textures[0].clone();
     let images = Arc::new(Images::default());
-    let alias = Texture::new(&watched.0.device, &images, first.address, &desc(512, DXGI_FORMAT_BC1_UNORM, 0x105, 1), None).unwrap();
+    let alias =
+        Texture::new(&watched.0.device, &images, first.address, &desc(512, DXGI_FORMAT_BC1_UNORM, 0x105, 1), None)
+            .unwrap();
     watched.0.textures.push(alias.clone());
     watched.settle();
     assert_eq!(watched.0.refresh().counted(Count::Unwritten).0, 4);
@@ -562,14 +592,33 @@ fn watched_refresh_with_xmem() {
         return;
     };
     let module = unsafe { LoadLibraryW(&HSTRING::from(path.as_os_str())) }.expect("load xmem.dll");
-    let (virtual_alloc, allocate, map, free, acquire, release): (VirtualAllocFn, AllocateFn, MapFn, FreeFn, AcquireFn, ReleaseFn) = unsafe {
+    let (virtual_alloc, allocate, map, free, acquire, release): (
+        VirtualAllocFn,
+        AllocateFn,
+        MapFn,
+        FreeFn,
+        AcquireFn,
+        ReleaseFn,
+    ) = unsafe {
         (
-            core::mem::transmute::<unsafe extern "system" fn() -> isize, VirtualAllocFn>(GetProcAddress(module, s!("XMemVirtualAlloc")).unwrap()),
-            core::mem::transmute::<unsafe extern "system" fn() -> isize, AllocateFn>(GetProcAddress(module, s!("XMemAllocatePhysicalPages")).unwrap()),
-            core::mem::transmute::<unsafe extern "system" fn() -> isize, MapFn>(GetProcAddress(module, s!("XMemMapPhysicalPages")).unwrap()),
-            core::mem::transmute::<unsafe extern "system" fn() -> isize, FreeFn>(GetProcAddress(module, s!("XMemFreePhysicalPages")).unwrap()),
-            core::mem::transmute::<unsafe extern "system" fn() -> isize, AcquireFn>(GetProcAddress(module, s!("TuxBoxAcquirePhysicalBackingRuns")).unwrap()),
-            core::mem::transmute::<unsafe extern "system" fn() -> isize, ReleaseFn>(GetProcAddress(module, s!("TuxBoxReleasePhysicalBacking")).unwrap()),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, VirtualAllocFn>(
+                GetProcAddress(module, s!("XMemVirtualAlloc")).unwrap(),
+            ),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, AllocateFn>(
+                GetProcAddress(module, s!("XMemAllocatePhysicalPages")).unwrap(),
+            ),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, MapFn>(
+                GetProcAddress(module, s!("XMemMapPhysicalPages")).unwrap(),
+            ),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, FreeFn>(
+                GetProcAddress(module, s!("XMemFreePhysicalPages")).unwrap(),
+            ),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, AcquireFn>(
+                GetProcAddress(module, s!("TuxBoxAcquirePhysicalBackingRuns")).unwrap(),
+            ),
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, ReleaseFn>(
+                GetProcAddress(module, s!("TuxBoxReleasePhysicalBacking")).unwrap(),
+            ),
         )
     };
     let desc = chain();
@@ -608,7 +657,8 @@ fn watched_refresh_with_xmem() {
     // CPU stores: the first and last byte of a mip chain, and both sides of a page boundary.
     let texture = &textures[5];
     let start = (texture.address + texture.mips[0].source.start - aperture as u64) as usize;
-    let end = (texture.address + texture.mips.iter().map(|mip| mip.source.end).max().unwrap() - aperture as u64) as usize;
+    let end =
+        (texture.address + texture.mips.iter().map(|mip| mip.source.end).max().unwrap() - aperture as u64) as usize;
     let boundary = (start + 1).next_multiple_of(PAGE as usize);
     for at in [start, end - 1, boundary - 1, boundary] {
         memory[at] ^= 0x10;
@@ -698,7 +748,11 @@ fn watched_refresh_with_xmem() {
         let at = (held.address + held.mips[0].source.start - aperture as u64) as usize;
         memory[at] ^= 0x04;
         let tally = refresh();
-        assert_eq!((tally.counted(Count::Written).0, tally.units(Step::Upload).0), (1, 1), "a CPU write to a held texture");
+        assert_eq!(
+            (tally.counted(Count::Written).0, tally.units(Step::Upload).0),
+            (1, 1),
+            "a CPU write to a held texture"
+        );
         refresh();
         assert_eq!(refresh().counted(Count::HeldUnwritten).0, 2);
         gpu_writes::submitted_for_test(&[aperture as u64 + at as u64..aperture as u64 + at as u64 + 8], false);
@@ -715,7 +769,9 @@ fn watched_refresh_with_xmem() {
     // not physical pages, so it is read at its address, yet watched too.
     let plain = unsafe { virtual_alloc(core::ptr::null_mut(), (stride + PAGE) as usize, 0x2000_3000, 0x283, 0x2404) };
     assert!(!plain.is_null());
-    let direct = Texture::new(&device, &images, (plain as u64).next_multiple_of(PAGE.max(plane.alignment)), &desc, None).unwrap();
+    let direct =
+        Texture::new(&device, &images, (plain as u64).next_multiple_of(PAGE.max(plane.alignment)), &desc, None)
+            .unwrap();
     let mut refresh_direct = || {
         let mut tally = Tally::on();
         transfer.refresh(&device, std::slice::from_ref(&direct), tracking::arrival(), &mut tally).unwrap();

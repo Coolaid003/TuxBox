@@ -1,13 +1,12 @@
 //! Private anonymous placeholder mappings and VEH-triggered lazy section
 //! promotion for XMem physical pages with one canonical `MEM_PRIVATE` backing.
-use super::{PAGE, POOL, Pool, PrivateSpan, shared_pages};
 use super::backing::{DeferredKind, PageBacking};
+use super::{PAGE, POOL, Pool, PrivateSpan, shared_pages};
 use core::ptr;
 use std::collections::HashSet;
 use std::sync::Once;
 use windows_sys::Win32::Foundation::{
-    ERROR_BUSY, ERROR_INVALID_ADDRESS, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY,
-    EXCEPTION_ACCESS_VIOLATION,
+    ERROR_BUSY, ERROR_INVALID_ADDRESS, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, EXCEPTION_ACCESS_VIOLATION,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, EXCEPTION_POINTERS, OutputDebugStringA,
@@ -75,9 +74,7 @@ unsafe extern "system" fn secondary_alias_veh(info: *mut EXCEPTION_POINTERS) -> 
                     return -1;
                 }
                 Err(ERROR_BUSY) => {
-                    if attempt < MAX_TRANSIENT_RETRIES
-                        && pool.is_transient_promotion_hold(fault_page)
-                    {
+                    if attempt < MAX_TRANSIENT_RETRIES && pool.is_transient_promotion_hold(fault_page) {
                         true
                     } else if !write && pool.mirror_readonly_secondary_alias(fault_page).is_ok() {
                         return -1;
@@ -124,35 +121,17 @@ fn protect_runs(pages: &mut [usize], protect: u32) -> Result<(), u32> {
 }
 
 impl Pool {
-    fn private_span_bounds(
-        &self,
-        start: usize,
-        end: usize,
-        info: &MEMORY_BASIC_INFORMATION,
-    ) -> (usize, usize) {
+    fn private_span_bounds(&self, start: usize, end: usize, info: &MEMORY_BASIC_INFORMATION) -> (usize, usize) {
         let region_lo = info.BaseAddress.addr();
         let region_hi = region_lo + info.RegionSize;
         let aligned_lo = (start & !(PRIVATE_SPAN_CHUNK - 1)).max(region_lo);
-        let aligned_hi = end
-            .checked_next_multiple_of(PRIVATE_SPAN_CHUNK)
-            .map_or(region_hi, |hi| hi.min(region_hi));
+        let aligned_hi = end.checked_next_multiple_of(PRIVATE_SPAN_CHUNK).map_or(region_hi, |hi| hi.min(region_hi));
         if aligned_lo < aligned_hi
             && self.private_views.range(aligned_lo..aligned_hi).next().is_none()
             && self.views.range(aligned_lo..aligned_hi).next().is_none()
-            && !self
-                .private_views
-                .range(..=aligned_lo)
-                .next_back()
-                .is_some_and(|(_, s)| s.end > aligned_lo)
-            && !self
-                .views
-                .range(..=aligned_lo)
-                .next_back()
-                .is_some_and(|(_, &hi)| hi > aligned_lo)
-            && !self
-                .deferred_unmaps
-                .keys()
-                .any(|&va| va >= aligned_lo && va < aligned_hi)
+            && self.private_views.range(..=aligned_lo).next_back().is_none_or(|(_, s)| s.end <= aligned_lo)
+            && self.views.range(..=aligned_lo).next_back().is_none_or(|(_, &hi)| hi <= aligned_lo)
+            && !self.deferred_unmaps.keys().any(|&va| va >= aligned_lo && va < aligned_hi)
         {
             (aligned_lo, aligned_hi)
         } else {
@@ -186,12 +165,7 @@ impl Pool {
     ///
     /// `dst` must be writable for `PAGE` bytes and must not overlap the
     /// page's backing or saved copy.
-    pub(super) unsafe fn populate_page_bytes(
-        &self,
-        token: u64,
-        dst: *mut u8,
-        zero_if_empty: bool,
-    ) -> Result<(), u32> {
+    pub(super) unsafe fn populate_page_bytes(&self, token: u64, dst: *mut u8, zero_if_empty: bool) -> Result<(), u32> {
         let page = &self.pages[&token];
         match &page.backing {
             PageBacking::PrivateView(src) => {
@@ -238,17 +212,11 @@ impl Pool {
         let page = &self.pages[&token];
         match &page.backing {
             PageBacking::Unbacked => SlotRole::Canonical,
-            PageBacking::PrivateArena { arena, offset }
-                if !self.arena_page_has_hold(arena.base() + *offset) =>
-            {
+            PageBacking::PrivateArena { arena, offset } if !self.arena_page_has_hold(arena.base() + *offset) => {
                 SlotRole::Canonical
             }
-            PageBacking::PrivateView(old_va) if is_cpu && !page.backing_is_cpu => {
-                SlotRole::Upgrade(*old_va)
-            }
-            PageBacking::PrivateView(_) | PageBacking::PrivateArena { .. } => {
-                SlotRole::SecondaryAlias
-            }
+            PageBacking::PrivateView(old_va) if is_cpu && !page.backing_is_cpu => SlotRole::Upgrade(*old_va),
+            PageBacking::PrivateView(_) | PageBacking::PrivateArena { .. } => SlotRole::SecondaryAlias,
             PageBacking::SharedSection => unreachable!("shared section handled separately"),
         }
     }
@@ -296,16 +264,11 @@ impl Pool {
         self.touch(token);
     }
 
-    pub(super) fn detach_private_slot(
-        &mut self,
-        at: usize,
-        release_slot_from_aperture: bool,
-    ) -> Result<(), u32> {
+    pub(super) fn detach_private_slot(&mut self, at: usize, release_slot_from_aperture: bool) -> Result<(), u32> {
         let Some((lo, span)) = self.private_span(at) else {
             return Err(ERROR_INVALID_ADDRESS);
         };
-        if self.has_hold(lo, span.end)
-            || (lo..span.end).step_by(PAGE).any(|va| self.deferred_unmaps.contains_key(&va))
+        if self.has_hold(lo, span.end) || (lo..span.end).step_by(PAGE).any(|va| self.deferred_unmaps.contains_key(&va))
         {
             return Err(ERROR_BUSY);
         }
@@ -316,8 +279,7 @@ impl Pool {
         for &(r_lo, r_hi) in &live_runs {
             let sub_len = r_hi - r_lo;
             let mut buf = Vec::new();
-            buf.try_reserve_exact(sub_len)
-                .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+            buf.try_reserve_exact(sub_len).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
             buf.resize(sub_len, 0);
             let mut masked = Vec::new();
             for (i, va) in (r_lo..r_hi).step_by(PAGE).enumerate() {
@@ -328,13 +290,7 @@ impl Pool {
                     // SAFETY: `va` is a live page of this span and not a secondary alias, so committed
                     // read-write (the pool invariants); `buf` holds `sub_len` bytes, and page `i` lies inside
                     // them.
-                    unsafe {
-                        ptr::copy_nonoverlapping(
-                            va as *const u8,
-                            buf.as_mut_ptr().add(i * PAGE),
-                            PAGE,
-                        )
-                    };
+                    unsafe { ptr::copy_nonoverlapping(va as *const u8, buf.as_mut_ptr().add(i * PAGE), PAGE) };
                 }
             }
             snapshots.push((r_lo, r_hi, buf, masked));
@@ -345,7 +301,8 @@ impl Pool {
         for (sub_lo, sub_hi, buf, mut masked) in snapshots {
             let sub_len = sub_hi - sub_lo;
             shared_pages::isolate_range(sub_lo, sub_len, &shared_pages::region(sub_lo)?)?;
-            let watched = shared_pages::map_private_range_protect(sub_lo, sub_len, PAGE_READWRITE, super::tracking::enabled())?;
+            let watched =
+                shared_pages::map_private_range_protect(sub_lo, sub_len, PAGE_READWRITE, super::tracking::enabled())?;
             // SAFETY: `sub_lo..sub_hi` was mapped read-write just above, and `buf` holds its `sub_len` bytes.
             unsafe { ptr::copy_nonoverlapping(buf.as_ptr(), sub_lo as *mut u8, sub_len) };
             // The pages are in a new allocation, whose write watch starts over.
@@ -356,15 +313,7 @@ impl Pool {
             }
             protect_runs(&mut masked, PAGE_NOACCESS)?;
             let count = sub_len / PAGE;
-            self.private_views.insert(
-                sub_lo,
-                PrivateSpan {
-                    end: sub_hi,
-                    mapped: count,
-                    deferred: 0,
-                    watched,
-                },
-            );
+            self.private_views.insert(sub_lo, PrivateSpan { end: sub_hi, mapped: count, deferred: 0, watched });
             restored_pages += count;
         }
         if let Some((base, extent)) = base_and_extent {
@@ -378,9 +327,7 @@ impl Pool {
     }
 
     pub(super) fn has_import_hold(&self, start: usize, end: usize) -> bool {
-        (start..end)
-            .step_by(PAGE)
-            .any(|va| self.tracking.import_views.get(&va).copied().unwrap_or(0) > 0)
+        (start..end).step_by(PAGE).any(|va| self.tracking.import_views.get(&va).copied().unwrap_or(0) > 0)
     }
 
     fn is_transient_promotion_hold(&self, fault_page: usize) -> bool {
@@ -412,10 +359,7 @@ impl Pool {
                 continue;
             }
             if let Some((lo, span)) = self.private_span(va) {
-                let def = (lo..span.end)
-                    .step_by(PAGE)
-                    .filter(|p| self.deferred_unmaps.contains_key(p))
-                    .count();
+                let def = (lo..span.end).step_by(PAGE).filter(|p| self.deferred_unmaps.contains_key(p)).count();
                 let span_held = self.has_hold(lo, span.end);
                 if span_held || def != 0 {
                     let page_import_held = self.has_import_hold(va, va + PAGE);
@@ -429,9 +373,9 @@ impl Pool {
 
     fn format_blocker(blocker: Option<(usize, usize, usize, bool, bool, bool, usize)>) -> String {
         match blocker {
-            Some((va, lo, end, p_imp, s_imp, s_held, def)) => format!(
-                "{va:#x}@{lo:#x}..{end:#x}(page_imp={p_imp},span_imp={s_imp},span_held={s_held},def={def})"
-            ),
+            Some((va, lo, end, p_imp, s_imp, s_held, def)) => {
+                format!("{va:#x}@{lo:#x}..{end:#x}(page_imp={p_imp},span_imp={s_imp},span_held={s_held},def={def})")
+            }
             None => "none".into(),
         }
     }
@@ -488,21 +432,13 @@ impl Pool {
             return;
         }
         let token = self.mappings.get(&fault_page).copied().unwrap_or(0);
-        let (span_desc, span_import_held, span_held, deferred) =
-            if let Some((lo, span)) = self.private_span(fault_page) {
-                let def = (lo..span.end)
-                    .step_by(PAGE)
-                    .filter(|p| self.deferred_unmaps.contains_key(p))
-                    .count();
-                (
-                    format!("{lo:#x}..{:#x}", span.end),
-                    self.has_import_hold(lo, span.end),
-                    self.has_hold(lo, span.end),
-                    def,
-                )
-            } else {
-                ("none".into(), false, false, 0)
-            };
+        let (span_desc, span_import_held, span_held, deferred) = if let Some((lo, span)) = self.private_span(fault_page)
+        {
+            let def = (lo..span.end).step_by(PAGE).filter(|p| self.deferred_unmaps.contains_key(p)).count();
+            (format!("{lo:#x}..{:#x}", span.end), self.has_import_hold(lo, span.end), self.has_hold(lo, span.end), def)
+        } else {
+            ("none".into(), false, false, 0)
+        };
         let page_import_held = self.has_import_hold(fault_page, fault_page + PAGE);
         let page_held = self.has_hold(fault_page, fault_page + PAGE);
         let blocker = Self::format_blocker(self.blocking_promotion_span(token));
@@ -517,17 +453,10 @@ impl Pool {
         let was_held_arena = match &self.pages.get(&token).ok_or(ERROR_INVALID_PARAMETER)?.backing {
             PageBacking::SharedSection => return Ok(Vec::new()),
             PageBacking::Unbacked => return Err(ERROR_INVALID_ADDRESS),
-            PageBacking::PrivateArena { arena, offset } => {
-                self.arena_page_has_hold(arena.base() + *offset)
-            }
+            PageBacking::PrivateArena { arena, offset } => self.arena_page_has_hold(arena.base() + *offset),
             PageBacking::PrivateView(_) => false,
         };
-        let mut all_vas: Vec<usize> = self
-            .mappings
-            .iter()
-            .filter(|&(_, &t)| t == token)
-            .map(|(&va, _)| va)
-            .collect();
+        let mut all_vas: Vec<usize> = self.mappings.iter().filter(|&(_, &t)| t == token).map(|(&va, _)| va).collect();
         all_vas.sort_unstable();
         if all_vas.is_empty() {
             return Err(ERROR_INVALID_ADDRESS);
@@ -570,18 +499,15 @@ impl Pool {
         Ok(if was_held_arena { all_vas } else { Vec::new() })
     }
 
-    pub(super) fn eager_promote_dual_cpu_aliases(
-        &mut self,
-        address: usize,
-        tokens: &[u64],
-    ) -> Vec<usize> {
+    pub(super) fn eager_promote_dual_cpu_aliases(&mut self, address: usize, tokens: &[u64]) -> Vec<usize> {
         let mut invalidated = Vec::new();
         for (i, &token) in tokens.iter().enumerate() {
             let at = address + i * PAGE;
             if self.is_cpu_aperture(at)
-                && self.pages.get(&token).is_some_and(|p| {
-                    p.backing_is_cpu && !matches!(p.backing, PageBacking::SharedSection)
-                })
+                && self
+                    .pages
+                    .get(&token)
+                    .is_some_and(|p| p.backing_is_cpu && !matches!(p.backing, PageBacking::SharedSection))
                 && let Ok(inv) = self.promote_token_to_section(token)
             {
                 invalidated.extend(inv);
@@ -616,9 +542,7 @@ impl Pool {
                 self.touch(token);
                 Ok(Vec::new())
             }
-            PageBacking::PrivateArena { .. } | PageBacking::PrivateView(_) => {
-                self.promote_token_to_section(token)
-            }
+            PageBacking::PrivateArena { .. } | PageBacking::PrivateView(_) => self.promote_token_to_section(token),
         }
     }
 
@@ -662,22 +586,13 @@ impl Pool {
         }
     }
 
-    pub(super) fn map_private_page(
-        &mut self,
-        at: usize,
-        token: u64,
-        gpu_alias: bool,
-    ) -> Result<bool, u32> {
+    pub(super) fn map_private_page(&mut self, at: usize, token: u64, gpu_alias: bool) -> Result<bool, u32> {
         if self.pages.get(&token).ok_or(ERROR_INVALID_PARAMETER)?.mapped {
             return Err(ERROR_BUSY);
         }
         let role = self.classify_private_slot(at, token, gpu_alias);
         let mask_slot = matches!(role, SlotRole::SecondaryAlias) && !self.has_hold(at, at + PAGE);
-        let protect = if mask_slot {
-            PAGE_NOACCESS
-        } else {
-            PAGE_READWRITE
-        };
+        let protect = if mask_slot { PAGE_NOACCESS } else { PAGE_READWRITE };
         if let Some((lo, mut span)) = self.private_span(at) {
             if self.mappings.contains_key(&at) {
                 return Err(ERROR_INVALID_ADDRESS);
@@ -721,11 +636,7 @@ impl Pool {
         let existing = self.aperture(at);
         let info = shared_pages::region(at)?;
         if info.State != MEM_RESERVE || info.AllocationProtect != PAGE_NOACCESS {
-            return if existing.is_some() {
-                Err(ERROR_INVALID_ADDRESS)
-            } else {
-                Ok(false)
-            };
+            return if existing.is_some() { Err(ERROR_INVALID_ADDRESS) } else { Ok(false) };
         }
         let (base, extent) = existing.unwrap_or((
             info.AllocationBase.addr(),
@@ -776,15 +687,7 @@ impl Pool {
         if mask_slot {
             ensure_secondary_alias_veh();
         }
-        self.private_views.insert(
-            chunk_lo,
-            PrivateSpan {
-                end: chunk_hi,
-                mapped: 1,
-                deferred: 0,
-                watched,
-            },
-        );
+        self.private_views.insert(chunk_lo, PrivateSpan { end: chunk_hi, mapped: 1, deferred: 0, watched });
         self.apertures.entry(base).or_insert((extent, 0)).1 += chunk_bytes / PAGE;
         self.apply_slot_role(at, token, role);
         Ok(true)
@@ -802,34 +705,20 @@ impl Pool {
         let bytes = tokens.len() * PAGE;
         let end = start + bytes;
         let mut seen = HashSet::new();
-        seen.try_reserve(tokens.len())
-            .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+        seen.try_reserve(tokens.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
         let mut roles = Vec::new();
-        roles
-            .try_reserve_exact(tokens.len())
-            .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+        roles.try_reserve_exact(tokens.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
         for (i, &token) in tokens.iter().enumerate() {
             let p = &self.pages[&token];
-            if p.mapped
-                || matches!(p.backing, PageBacking::SharedSection)
-                || !seen.insert(token)
-            {
+            if p.mapped || matches!(p.backing, PageBacking::SharedSection) || !seen.insert(token) {
                 return Ok(false);
             }
             roles.push(self.classify_private_slot(start + i * PAGE, token, gpu_alias));
         }
-        let mask_slot = |va: usize, role: SlotRole| {
-            matches!(role, SlotRole::SecondaryAlias) && !self.has_hold(va, va + PAGE)
-        };
-        let all_secondary = roles
-            .iter()
-            .enumerate()
-            .all(|(i, &r)| mask_slot(start + i * PAGE, r));
-        let base_protect = if all_secondary {
-            PAGE_NOACCESS
-        } else {
-            PAGE_READWRITE
-        };
+        let mask_slot =
+            |va: usize, role: SlotRole| matches!(role, SlotRole::SecondaryAlias) && !self.has_hold(va, va + PAGE);
+        let all_secondary = roles.iter().enumerate().all(|(i, &r)| mask_slot(start + i * PAGE, r));
+        let base_protect = if all_secondary { PAGE_NOACCESS } else { PAGE_READWRITE };
         let mut mask_new = Vec::new();
         let mut demote_old = Vec::new();
         for (i, &role) in roles.iter().enumerate() {
@@ -844,8 +733,7 @@ impl Pool {
                 SlotRole::GpuAlias | SlotRole::Canonical | SlotRole::Upgrade(_) | SlotRole::SecondaryAlias => {}
             }
         }
-        let needs_veh = !gpu_alias
-            && (all_secondary || !mask_new.is_empty() || !demote_old.is_empty());
+        let needs_veh = !gpu_alias && (all_secondary || !mask_new.is_empty() || !demote_old.is_empty());
 
         if let Some((lo, mut span)) = self.private_span(start) {
             if end > span.end || (start..end).step_by(PAGE).any(|va| self.mappings.contains_key(&va)) {
@@ -919,9 +807,7 @@ impl Pool {
         }
 
         if self.private_views.range(start..end).next().is_some()
-            || (start..end)
-                .step_by(PAGE)
-                .any(|va| self.deferred_unmaps.contains_key(&va))
+            || (start..end).step_by(PAGE).any(|va| self.deferred_unmaps.contains_key(&va))
         {
             return Ok(false);
         }
@@ -934,8 +820,7 @@ impl Pool {
         }
         let raw_base = info.AllocationBase.addr();
         let existing = self.aperture(start);
-        let (base, extent) =
-            existing.unwrap_or((raw_base, info.BaseAddress.addr() + info.RegionSize - raw_base));
+        let (base, extent) = existing.unwrap_or((raw_base, info.BaseAddress.addr() + info.RegionSize - raw_base));
         let (chunk_lo, chunk_hi) = self.private_span_bounds(start, end, &info);
         let chunk_bytes = chunk_hi - chunk_lo;
         if shared_pages::isolate_range(chunk_lo, chunk_bytes, &info).is_err() {
@@ -985,15 +870,7 @@ impl Pool {
         if needs_veh {
             ensure_secondary_alias_veh();
         }
-        self.private_views.insert(
-            chunk_lo,
-            PrivateSpan {
-                end: chunk_hi,
-                mapped: tokens.len(),
-                deferred: 0,
-                watched,
-            },
-        );
+        self.private_views.insert(chunk_lo, PrivateSpan { end: chunk_hi, mapped: tokens.len(), deferred: 0, watched });
         self.apertures.entry(base).or_insert((extent, 0)).1 += chunk_bytes / PAGE;
         for (i, &token) in tokens.iter().enumerate() {
             self.apply_slot_role(start + i * PAGE, token, roles[i]);
@@ -1001,12 +878,7 @@ impl Pool {
         Ok(true)
     }
 
-    pub(super) fn unmap_private_view_range(
-        &mut self,
-        at: usize,
-        bytes: usize,
-        save_bytes: bool,
-    ) -> Result<bool, u32> {
+    pub(super) fn unmap_private_view_range(&mut self, at: usize, bytes: usize, save_bytes: bool) -> Result<bool, u32> {
         let Some((lo, mut span)) = self.private_span(at) else {
             return Ok(false);
         };

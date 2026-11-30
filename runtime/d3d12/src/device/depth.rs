@@ -88,10 +88,7 @@ impl Pair {
         };
         let mut depth_plane = footprint(device, primary, DXGI_FORMAT_R32_TYPELESS)?;
         let mut image_plane = footprint(device, &companion, DXGI_FORMAT_R32_FLOAT)?;
-        let pitch = depth_plane
-            .Footprint
-            .RowPitch
-            .max(image_plane.Footprint.RowPitch);
+        let pitch = depth_plane.Footprint.RowPitch.max(image_plane.Footprint.RowPitch);
         depth_plane.Footprint.RowPitch = pitch;
         image_plane.Footprint.RowPitch = pitch;
         let staging = D3D12_RESOURCE_DESC {
@@ -101,25 +98,13 @@ impl Pair {
             DepthOrArraySize: 1,
             MipLevels: 1,
             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             ..Default::default()
         };
         let allocate = |desc: &D3D12_RESOURCE_DESC, state| {
             let mut result = None;
             // SAFETY: the heap properties and description are locals, and `result` a local output.
-            unsafe {
-                device.CreateCommittedResource(
-                    heap,
-                    D3D12_HEAP_FLAG_NONE,
-                    desc,
-                    state,
-                    None,
-                    &mut result,
-                )?
-            };
+            unsafe { device.CreateCommittedResource(heap, D3D12_HEAP_FLAG_NONE, desc, state, None, &mut result)? };
             let result: ID3D12Resource = result.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
             crate::device::charges::committed(device, &result, heap, crate::device::charges::Category::DepthStencil);
             Ok::<_, windows::core::Error>(result)
@@ -159,10 +144,7 @@ pub(super) unsafe fn wrap<const CONSOLE_LAYOUT: bool>(
         },
     };
     let mut state = super::ResourceState::from(backing);
-    state.blas_buffer = device
-        .state
-        .blas
-        .register(&native, heap.Type, guest, initial);
+    state.blas_buffer = device.state.blas.register(&native, heap.Type, guest, initial);
     // SAFETY: `out` is null or the title's writable output (`# Safety`), and `RESOURCE` matches the resource
     // proxy, as `wrap_pageable` requires.
     unsafe { wrap_pageable(Ok(native), &RESOURCE, device, state, out) }

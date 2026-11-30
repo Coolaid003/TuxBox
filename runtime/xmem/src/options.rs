@@ -4,9 +4,7 @@ use core::{
     mem::MaybeUninit,
 };
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use windows_sys::Win32::Foundation::{
-    E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, FreeLibrary,
-};
+use windows_sys::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, FreeLibrary};
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleExA, GetProcAddress, LoadLibraryA};
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE};
@@ -33,8 +31,7 @@ pub(super) fn auto_watch_available() -> bool {
     // signature, and is only asked whether partition 2 exists, with no outputs.
     let available = unsafe {
         GetProcAddress(module, c"XbGetPartitionHandleAndId".as_ptr().cast()).is_some_and(|f| {
-            let query: unsafe extern "system" fn(u32, *mut *mut c_void, *mut u32) -> u8 =
-                std::mem::transmute(f);
+            let query: unsafe extern "system" fn(u32, *mut *mut c_void, *mut u32) -> u8 = std::mem::transmute(f);
             query(2, core::ptr::null_mut(), core::ptr::null_mut()) != 0
         })
     };
@@ -83,12 +80,7 @@ pub(super) fn realloc_notifications(value: u32) {
     // below.
     if unsafe { GetModuleHandleExA(0, c"xbthunk.dll".as_ptr().cast(), &raw mut module) } != 0 {
         // SAFETY: `module` is loaded (above) and the name a NUL-terminated literal.
-        if let Some(f) = unsafe {
-            GetProcAddress(
-                module,
-                c"XbSetCallHeapFreeCallbackForRealloc".as_ptr().cast(),
-            )
-        } {
+        if let Some(f) = unsafe { GetProcAddress(module, c"XbSetCallHeapFreeCallbackForRealloc".as_ptr().cast()) } {
             // SAFETY: `XbSetCallHeapFreeCallbackForRealloc` has this signature.
             let f: unsafe extern "system" fn(u32) = unsafe { std::mem::transmute(f) };
             // SAFETY: calls the export with its one flag, then releases the module after its last use.
@@ -145,31 +137,18 @@ pub(super) fn validate(p: *mut c_void, size: usize, attr: u64) {
         report(E_INVALIDARG, c"XMem: invalid allocation alignment.");
     }
     if !p.addr().is_multiple_of(1 << exponent) {
-        report(
-            E_POINTER,
-            c"XMem: allocation does not satisfy the requested alignment.",
-        );
+        report(E_POINTER, c"XMem: allocation does not satisfy the requested alignment.");
     }
-    if attr & (1 << 33) != 0
-        && (p.addr() as u64).saturating_add(size.saturating_sub(1) as u64) >= 1 << 32
-    {
-        report(
-            E_POINTER,
-            c"XMem: allocation exceeds the requested 4 GiB boundary.",
-        );
+    if attr & (1 << 33) != 0 && (p.addr() as u64).saturating_add(size.saturating_sub(1) as u64) >= 1 << 32 {
+        report(E_POINTER, c"XMem: allocation exceeds the requested 4 GiB boundary.");
     }
     let mut covered = 0;
     while covered < size {
         let mut info = MaybeUninit::<super::virtual_memory::VirtualInfo>::uninit();
         let address = p.addr().saturating_add(covered);
         // SAFETY: `info` is a local `VirtualInfo`, aligned and writable, as `virtual_query` requires.
-        if unsafe {
-            super::virtual_memory::virtual_query(
-                GetCurrentProcess(),
-                address as *const _,
-                info.as_mut_ptr(),
-            )
-        } == 0
+        if unsafe { super::virtual_memory::virtual_query(GetCurrentProcess(), address as *const _, info.as_mut_ptr()) }
+            == 0
         {
             report(E_FAIL, c"XMem: unable to query allocation backing.");
             break;
@@ -185,8 +164,7 @@ pub(super) fn validate(p: *mut c_void, size: usize, attr: u64) {
             report(E_FAIL, c"XMem: CPU allocation requires writable pages.");
             break;
         }
-        if (page_class == 2 && matches!(pages, 0 | 0x2040_0000)) || (page_class == 1 && pages == 0)
-        {
+        if (page_class == 2 && matches!(pages, 0 | 0x2040_0000)) || (page_class == 1 && pages == 0) {
             report(E_FAIL, c"XMem: backing pages are smaller than requested.");
             break;
         }

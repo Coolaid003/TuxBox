@@ -4,13 +4,13 @@ use core::{ffi::c_void, ptr};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicPtr, AtomicU64, Ordering};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HINSTANCE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
-    PAGE_READWRITE, UnmapViewOfFile,
+    CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READWRITE,
+    UnmapViewOfFile,
 };
 use windows_sys::Win32::System::SystemServices::{DLL_PROCESS_ATTACH, DLL_PROCESS_DETACH};
 use windows_sys::Win32::System::Threading::{
-    CloseThreadpoolTimer, CreateThreadpoolTimer, PTP_CALLBACK_INSTANCE, PTP_TIMER,
-    SetThreadpoolTimer, WaitForThreadpoolTimerCallbacks,
+    CloseThreadpoolTimer, CreateThreadpoolTimer, PTP_CALLBACK_INSTANCE, PTP_TIMER, SetThreadpoolTimer,
+    WaitForThreadpoolTimerCallbacks,
 };
 
 #[unsafe(export_name = "XMemHistoryData")]
@@ -60,16 +60,8 @@ unsafe extern "system" fn sample(_: PTP_CALLBACK_INSTANCE, context: *mut c_void,
 /// Call once, at process attach: what it publishes is never replaced.
 unsafe fn start() {
     // SAFETY: a new anonymous pagefile section of one page: no file, name or security attributes are read.
-    let section = unsafe {
-        CreateFileMappingW(
-            INVALID_HANDLE_VALUE,
-            ptr::null(),
-            PAGE_READWRITE,
-            0,
-            4096,
-            ptr::null(),
-        )
-    };
+    let section =
+        unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, ptr::null(), PAGE_READWRITE, 0, 4096, ptr::null()) };
     if section.is_null() {
         return;
     }
@@ -100,10 +92,7 @@ unsafe fn start() {
     TIMER.store(timer, Ordering::Release);
     // Negative relative FILETIME in 100 ns units.
     let relative = (-5_000_000i64).cast_unsigned();
-    let due = FILETIME {
-        dwLowDateTime: (relative & 0xffff_ffff) as u32,
-        dwHighDateTime: (relative >> 32) as u32,
-    };
+    let due = FILETIME { dwLowDateTime: (relative & 0xffff_ffff) as u32, dwHighDateTime: (relative >> 32) as u32 };
     // SAFETY: `timer` was created above, and the call copies the local `due`.
     unsafe { SetThreadpoolTimer(timer, &due, 500, 0) };
 }
@@ -125,9 +114,7 @@ extern "system" fn DllMain(_: HINSTANCE, event: u32, reserved: *const c_void) ->
                 CloseThreadpoolTimer(timer);
             }
             for view in [&VIEW, &WRITER] {
-                let address = MEMORY_MAPPED_VIEW_ADDRESS {
-                    Value: view.swap(ptr::null_mut(), Ordering::AcqRel),
-                };
+                let address = MEMORY_MAPPED_VIEW_ADDRESS { Value: view.swap(ptr::null_mut(), Ordering::AcqRel) };
                 // SAFETY: the timer has stopped (above), so nothing writes the view, and the swap leaves xmem
                 // no other copy of its address; once the DLL unloads, the title no longer reads the page.
                 unsafe { UnmapViewOfFile(address) };

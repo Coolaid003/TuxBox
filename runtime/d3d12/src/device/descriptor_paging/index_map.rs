@@ -31,10 +31,7 @@ impl Upload {
         }
         // SAFETY: `data` is the mapped upload buffer, at least 4 bytes; the CPU only writes it.
         unsafe { data.cast::<u32>().write_volatile(u32::from(count != 0)) };
-        Ok(Self::Native {
-            native,
-            address: data.addr(),
-        })
+        Ok(Self::Native { native, address: data.addr() })
     }
 
     fn set(&mut self, logical: usize, resident: u32) {
@@ -44,11 +41,7 @@ impl Upload {
                 // mapped for its lifetime; no CPU read from write-combined memory.
                 // SAFETY: the buffer holds `1 + count` words and `logical < count` (`assign` indexes `slots`,
                 // `count` long, first); it stays mapped while this lives.
-                unsafe {
-                    (*address as *mut u32)
-                        .add(1 + logical)
-                        .write_volatile(resident)
-                };
+                unsafe { (*address as *mut u32).add(1 + logical).write_volatile(resident) };
             }
             #[cfg(test)]
             Self::Mock(words) => words[1 + logical] = resident,
@@ -222,10 +215,8 @@ impl Resident {
     }
 
     fn missing_in(&self, range: Range<u32>) -> u32 {
-        let missing = self.slots[range.start as usize..range.end as usize]
-            .iter()
-            .filter(|&&slot| slot == u32::MAX)
-            .count();
+        let missing =
+            self.slots[range.start as usize..range.end as usize].iter().filter(|&&slot| slot == u32::MAX).count();
         u32::try_from(missing).expect("at most the range's length")
     }
 
@@ -284,9 +275,7 @@ impl Direct {
     }
 
     pub(super) fn missing_in_range(&self, range: Range<u32>) -> u32 {
-        self.resident
-            .as_ref()
-            .map_or(0, |resident| resident.missing_in(range))
+        self.resident.as_ref().map_or(0, |resident| resident.missing_in(range))
     }
 
     pub(super) fn publish_resident(
@@ -337,12 +326,7 @@ pub(crate) unsafe fn index_map(owner: &IUnknown, arena: Option<&Arena>) -> Resul
     // SAFETY: `owner` is the controlling unknown of the live guest device (`# Safety`), a `Device` proxy.
     let device = unsafe { &*owner.as_raw().cast::<Device>() };
     let Some(arena) = arena else {
-        let mut identity = device
-            .state
-            .descriptor_arenas
-            .identity_map
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut identity = device.state.descriptor_arenas.identity_map.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(buffer) = identity.as_ref() {
             return Ok(buffer.clone());
         }
@@ -362,14 +346,7 @@ pub(crate) unsafe fn index_map(owner: &IUnknown, arena: Option<&Arena>) -> Resul
 
         let resident = Resident::new(Upload::new(&device.native, arena.count)?, arena.count)?;
         activate_with_resident(arena, &mut tables, resident, &mut retired)?;
-        Ok(tables
-            .direct
-            .resident
-            .as_ref()
-            .expect("activated resident map")
-            .upload
-            .native_resource()
-            .clone())
+        Ok(tables.direct.resident.as_ref().expect("activated resident map").upload.native_resource().clone())
     })();
     drop(retired);
     result
@@ -401,12 +378,7 @@ fn activate_with_resident(
             adopted_keys.push(key);
         }
     }
-    let missing: u32 = tables
-        .direct
-        .written
-        .iter()
-        .map(|(&first, &end)| resident.missing_in(first..end))
-        .sum();
+    let missing: u32 = tables.direct.written.iter().map(|(&first, &end)| resident.missing_in(first..end)).sum();
     if missing > 0
         && let Err(error) = tables.ensure_direct_capacity(arena, missing, retired)
     {
@@ -417,12 +389,7 @@ fn activate_with_resident(
         }
         return Err(error);
     }
-    let Tables {
-        direct,
-        free,
-        used,
-        ..
-    } = tables;
+    let Tables { direct, free, used, .. } = tables;
     for (&first, &end) in &direct.written {
         resident.copy(arena, first..end, free, used, retired);
     }
@@ -432,11 +399,7 @@ fn activate_with_resident(
 }
 
 #[cfg(test)]
-pub(super) fn activate_for_test(
-    arena: &Arena,
-    tables: &mut Tables,
-    retired: &mut RetiredViews,
-) -> Result<()> {
+pub(super) fn activate_for_test(arena: &Arena, tables: &mut Tables, retired: &mut RetiredViews) -> Result<()> {
     let resident = Resident::new(Upload::Mock(vec![0; 1 + arena.count as usize]), arena.count)?;
     activate_with_resident(arena, tables, resident, retired)
 }

@@ -1,6 +1,6 @@
 //! The 8x8 compute filter fills a nine-element LDS stencil before all 64 lanes
 //! consume it. Host subgroups may be smaller than the guest workgroup.
-use super::{compute_group, Emitter, Enc, Insn, Opnd, ShaderExtract, Stage};
+use super::{Emitter, Enc, Insn, Opnd, ShaderExtract, Stage, compute_group};
 
 #[derive(Clone, Copy)]
 pub(super) struct LdsTile {
@@ -23,12 +23,8 @@ impl LdsTile {
         let restore = pos(&[0xbefe04c1])?; // s_mov_b64 exec, -1
         if !(count_lo < count_hi && count_hi < mask && mask < restore)
             || insns.get(restore.checked_sub(1)?)?.raw != [0xd8380605, 0x00090403]
-            || !insns[mask..restore]
-                .iter()
-                .any(|i| i.raw == [0xd87c0000, 0x00000701])
-            || insns[..restore]
-                .iter()
-                .any(|i| i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some())
+            || !insns[mask..restore].iter().any(|i| i.raw == [0xd87c0000, 0x00000701])
+            || insns[..restore].iter().any(|i| i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some())
         {
             return None;
         }
@@ -41,19 +37,12 @@ impl LdsTile {
                 || insns[..i].iter().any(|b| {
                     b.enc == Enc::Sopp
                         && Emitter::branch_cond(b.op).is_some()
-                        && (b.aux.imm < 0
-                            || b.pc() + 4 + b.aux.imm * 4 > insns[i].pc())
+                        && (b.aux.imm < 0 || b.pc() + 4 + b.aux.imm * 4 > insns[i].pc())
                 }))
-            {
-                return None;
-            }
-        Some(Self {
-            count_lo,
-            count_hi,
-            mask,
-            restore,
-            pair_move,
-        })
+        {
+            return None;
+        }
+        Some(Self { count_lo, count_hi, mask, restore, pair_move })
     }
 
     pub(super) fn emit(self, em: &mut Emitter<'_>, i: usize) -> Result<bool, String> {
@@ -69,13 +58,9 @@ impl LdsTile {
             return Ok(false); // emit the original EXEC restore
         } else if self.pair_move.is_some()
             && em.insns[i].mnemonic == "s_mov_b32"
-            && matches!(
-                em.insns[i].raw.as_slice(),
-                [0xbeea03ff, 0x55555555 | 0xaaaaaaaa] | [0xbe8c03ff, 0xaaaaaaaa]
-            )
+            && matches!(em.insns[i].raw.as_slice(), [0xbeea03ff, 0x55555555 | 0xaaaaaaaa] | [0xbe8c03ff, 0xaaaaaaaa])
             && em.insns.get(i + 1).is_some_and(|hi| {
-                hi.raw[0] == em.insns[i].raw[0] + (1 << 16)
-                    && hi.raw.get(1) == em.insns[i].raw.get(1)
+                hi.raw[0] == em.insns[i].raw[0] + (1 << 16) && hi.raw.get(1) == em.insns[i].raw.get(1)
             })
         {
             // These adjacent uniform mask words select low/high nibbles via
@@ -92,7 +77,7 @@ impl LdsTile {
             em.wv(&Opnd::Vgpr(10), &format!("tb_lds[{LANE} ^ 1u]"))?;
         } else if self.pair_move.is_some_and(|p| p + 1 == i) {
             em.line(&format!("exec_lo = (({LANE} & 1u) == 0u); exec_hi = 0u;"));
-        } else if !self.pair_move.is_some_and(|p| p + 2 == i) {
+        } else if self.pair_move.is_none_or(|p| p + 2 != i) {
             return Ok(false);
         }
         Ok(true)

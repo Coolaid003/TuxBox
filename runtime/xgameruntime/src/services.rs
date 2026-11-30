@@ -170,9 +170,9 @@ pub(super) unsafe extern "system" fn async_run(_: &Object, block: *mut c_void, w
         return INVALID;
     }
     type Work = unsafe extern "system" fn(*mut c_void) -> i32;
-/// # Safety
-///
-/// `ptr` must be zero or a record `async_run` boxed, not yet freed.
+    /// # Safety
+    ///
+    /// `ptr` must be zero or a record `async_run` boxed, not yet freed.
     unsafe fn drop_run_record(ptr: usize) {
         if ptr != 0 {
             // SAFETY: a non-zero `ptr` is the record boxed below, which the queue hands back exactly once
@@ -180,9 +180,9 @@ pub(super) unsafe extern "system" fn async_run(_: &Object, block: *mut c_void, w
             unsafe { drop(Box::from_raw(ptr as *mut (usize, usize))) };
         }
     }
-/// # Safety
-///
-/// `record` must be a record `async_run` boxed, consumed here once.
+    /// # Safety
+    ///
+    /// `record` must be a record `async_run` boxed, consumed here once.
     unsafe extern "system" fn run(record: *mut c_void, _canceled: bool) {
         // SAFETY: allocated below and consumed exactly once.
         let record = unsafe { Box::from_raw(record.cast::<(usize, usize)>()) };
@@ -196,15 +196,16 @@ pub(super) unsafe extern "system" fn async_run(_: &Object, block: *mut c_void, w
         // `complete` requires.
         unsafe { complete(block, status, 0, Payload::Empty) };
     }
-    OPERATIONS.lock().unwrap_or_else(|e| e.into_inner())
+    OPERATIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
         .insert(block as usize, Operation { status: E_PENDING, size: 0, payload: Payload::Empty, run_only: true });
     // SAFETY: `block` was checked non-null, and an XAsyncBlock begins with its queue handle.
     let queue = unsafe { block.cast::<usize>().read() };
     let record = Box::into_raw(Box::new((block as usize, work as usize)));
     // SAFETY: the queue owns `record` from here; `run` or `drop_run_record` consumes it, once.
-    let status = unsafe {
-        queue::submit_port(queue, 0, record.cast(), run, std::time::Duration::ZERO, Some(drop_run_record))
-    };
+    let status =
+        unsafe { queue::submit_port(queue, 0, record.cast(), run, std::time::Duration::ZERO, Some(drop_run_record)) };
     if status != OK {
         // SAFETY: the queue refused the work, so `record` is still ours to free, once.
         unsafe { drop(Box::from_raw(record)) };
@@ -286,10 +287,12 @@ fn next_token() -> u64 {
 
 fn title_id() -> u32 {
     static ID: LazyLock<u32> = LazyLock::new(|| {
-        let config = std::env::current_exe().ok()
+        let config = std::env::current_exe()
+            .ok()
             .and_then(|exe| std::fs::read_to_string(exe.with_file_name("MicrosoftGame.Config")).ok())
             .unwrap_or_default();
-        config.split_once("<TitleId>")
+        config
+            .split_once("<TitleId>")
             .and_then(|(_, rest)| rest.split_once('<'))
             .and_then(|(id, _)| u32::from_str_radix(id.trim(), 16).ok())
             .unwrap_or(0)
@@ -301,7 +304,9 @@ fn title_id() -> u32 {
 ///
 /// The slot contract (module docs).
 pub(super) unsafe extern "system" fn game_title_id(_: &Object, out: *mut u32) -> i32 {
-    if out.is_null() { return POINTER; }
+    if out.is_null() {
+        return POINTER;
+    }
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(title_id()) };
     OK
@@ -311,13 +316,15 @@ pub(super) unsafe extern "system" fn game_title_id(_: &Object, out: *mut u32) ->
 // XPackage (class af406016)
 
 fn game_config() -> String {
-    std::env::current_exe().ok()
+    std::env::current_exe()
+        .ok()
         .and_then(|exe| std::fs::read_to_string(exe.with_file_name("MicrosoftGame.Config")).ok())
         .unwrap_or_default()
 }
 
 fn package_name_in(config: &str) -> String {
-    config.split_once("<Identity Name=\"")
+    config
+        .split_once("<Identity Name=\"")
         .and_then(|(_, rest)| rest.split_once('"'))
         .map_or_else(|| format!("{:08X}", title_id()), |(name, _)| name.to_owned())
 }
@@ -342,9 +349,13 @@ fn package_identifier_bytes(name: &str) -> Vec<u8> {
 /// The slot contract (module docs).
 pub(super) unsafe extern "system" fn package_identifier(_: &Object, size: usize, buffer: *mut u8) -> i32 {
     super::report(format_args!("called package_identifier"));
-    if buffer.is_null() { return POINTER; }
+    if buffer.is_null() {
+        return POINTER;
+    }
     let name = package_identifier_bytes(&package_name());
-    if size <= name.len() { return INSUFFICIENT_BUFFER; }
+    if size <= name.len() {
+        return INSUFFICIENT_BUFFER;
+    }
     // SAFETY: `buffer` was checked non-null and holds `size` bytes (the slot contract); the size check above
     // leaves room for the name and its terminator.
     unsafe {
@@ -384,18 +395,27 @@ static MONITOR_QUEUE: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomic
 ///
 /// The slot contract (module docs).
 pub(super) unsafe extern "system" fn package_create_monitor(
-    _: &Object, _identifier: *const u8, _count: u32, _selectors: *const c_void, _interval: u32,
-    queue: usize, out: *mut *const u8,
+    _: &Object,
+    _identifier: *const u8,
+    _count: u32,
+    _selectors: *const c_void,
+    _interval: u32,
+    queue: usize,
+    out: *mut *const u8,
 ) -> i32 {
     MONITOR_QUEUE.store(queue, std::sync::atomic::Ordering::Relaxed);
     super::report(format_args!("called package_create_monitor"));
-    if out.is_null() { return POINTER; }
+    if out.is_null() {
+        return POINTER;
+    }
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(&raw const MONITOR) };
     OK
 }
 /// XPackageCloseInstallationMonitorHandle.
-pub(super) extern "system" fn package_close_monitor(_: &Object, _monitor: *const u8) { super::report(format_args!("called package_close_monitor")); }
+pub(super) extern "system" fn package_close_monitor(_: &Object, _monitor: *const u8) {
+    super::report(format_args!("called package_close_monitor"));
+}
 #[repr(C)]
 struct PackageInstallationProgress {
     total_bytes: u64,
@@ -419,7 +439,9 @@ const _: () = assert!(
 /// The slot contract (module docs).
 pub(super) unsafe extern "system" fn package_progress(_: &Object, _monitor: *const u8, out: *mut u8) {
     super::report(format_args!("called package_progress"));
-    if out.is_null() { return; }
+    if out.is_null() {
+        return;
+    }
     // SAFETY: `out` was checked non-null and holds a `PackageInstallationProgress` (the slot contract); it is
     // zeroed, then written unaligned.
     unsafe {
@@ -440,14 +462,20 @@ pub(super) unsafe extern "system" fn package_progress(_: &Object, _monitor: *con
 ///
 /// The slot contract (module docs).
 pub(super) unsafe extern "system" fn package_register_progress(
-    _: &Object, monitor: *const u8, context: *mut c_void, callback: *mut c_void, token: *mut u64,
+    _: &Object,
+    monitor: *const u8,
+    context: *mut c_void,
+    callback: *mut c_void,
+    token: *mut u64,
 ) -> i32 {
     super::report(format_args!("called package_register_progress"));
-    if callback.is_null() || token.is_null() { return POINTER; }
+    if callback.is_null() || token.is_null() {
+        return POINTER;
+    }
     type Changed = unsafe extern "system" fn(*mut c_void, *const u8);
-/// # Safety
-///
-/// `record` must be a record the registration boxed, consumed here once.
+    /// # Safety
+    ///
+    /// `record` must be a record the registration boxed, consumed here once.
     unsafe extern "system" fn notify(record: *mut c_void, _canceled: bool) {
         // SAFETY: allocated below and consumed exactly once.
         let record = unsafe { Box::from_raw(record.cast::<(usize, usize, usize)>()) };
@@ -458,9 +486,9 @@ pub(super) unsafe extern "system" fn package_register_progress(
         unsafe { callback(record.1 as *mut c_void, record.2 as *const u8) };
         super::report(format_args!("installation progress callback returned"));
     }
-/// # Safety
-///
-/// `ptr` must be zero or a record the registration boxed, not yet freed.
+    /// # Safety
+    ///
+    /// `ptr` must be zero or a record the registration boxed, not yet freed.
     unsafe fn drop_progress_record(ptr: usize) {
         if ptr != 0 {
             // SAFETY: a non-zero `ptr` is the record boxed below, which the queue hands back once.
@@ -482,7 +510,8 @@ pub(super) unsafe extern "system" fn package_register_progress(
             std::time::Duration::from_millis(100),
             Some(drop_progress_record),
         )
-    } != OK {
+    } != OK
+    {
         // SAFETY: the queue refused the record, so it is still ours to free, once.
         unsafe { drop(Box::from_raw(record)) };
     }
@@ -493,13 +522,18 @@ pub(super) unsafe extern "system" fn package_register_progress(
 /// no installed DLC or related package to report; the title enumerates
 /// Content/ThisOnly and an empty, successful enumeration means "none owned".
 pub(super) extern "system" fn package_enumerate(
-    _: &Object, kind: u32, scope: u32, _context: *mut c_void, callback: *mut c_void,
+    _: &Object,
+    kind: u32,
+    scope: u32,
+    _context: *mut c_void,
+    callback: *mut c_void,
 ) -> i32 {
     super::report(format_args!("called package_enumerate kind {kind} scope {scope}"));
-    if callback.is_null() { return POINTER; }
+    if callback.is_null() {
+        return POINTER;
+    }
     OK
 }
-
 
 fn gamertag_bytes(component: u32) -> Option<&'static [u8]> {
     match component {
@@ -515,14 +549,29 @@ fn gamertag_bytes(component: u32) -> Option<&'static [u8]> {
 ///
 /// The slot contract (module docs).
 pub(super) unsafe extern "system" fn user_gamertag(
-    _: &Object, user: *mut c_void, component: u32, size: usize, buffer: *mut u8, used: *mut usize,
+    _: &Object,
+    user: *mut c_void,
+    component: u32,
+    size: usize,
+    buffer: *mut u8,
+    used: *mut usize,
 ) -> i32 {
-    if !is_user(user) { return INVALID; }
-    let Some(name) = gamertag_bytes(component) else { return INVALID; };
-    // SAFETY: `used` is non-null here and writable (the slot contract).
-    if !used.is_null() { unsafe { used.write(name.len()) } };
-    if buffer.is_null() { return POINTER; }
-    if size < name.len() { return INSUFFICIENT_BUFFER; }
+    if !is_user(user) {
+        return INVALID;
+    }
+    let Some(name) = gamertag_bytes(component) else {
+        return INVALID;
+    };
+    if !used.is_null() {
+        // SAFETY: `used` is non-null here and writable (the slot contract).
+        unsafe { used.write(name.len()) }
+    };
+    if buffer.is_null() {
+        return POINTER;
+    }
+    if size < name.len() {
+        return INSUFFICIENT_BUFFER;
+    }
     // SAFETY: `buffer` was checked non-null and holds `size` bytes (the slot contract), and the size check
     // above covers the name.len() written; the source is a local value.
     unsafe { core::ptr::copy_nonoverlapping(name.as_ptr(), buffer, name.len()) };
@@ -535,8 +584,12 @@ pub(super) unsafe extern "system" fn user_gamertag(
 ///
 /// The slot contract (module docs).
 pub(super) unsafe extern "system" fn user_age_group(_: &Object, user: *mut c_void, out: *mut u32) -> i32 {
-    if out.is_null() { return POINTER; }
-    if !is_user(user) { return INVALID; }
+    if out.is_null() {
+        return POINTER;
+    }
+    if !is_user(user) {
+        return INVALID;
+    }
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(3) };
     OK
@@ -553,13 +606,24 @@ pub(super) extern "system" fn unregister(_: &Object, _monitor: usize, _token: u6
 /// # Safety
 ///
 /// The slot contract (module docs).
-pub(super) unsafe extern "system" fn system_console_id(_: &Object, size: usize, buffer: *mut u8, used: *mut usize) -> i32 {
+pub(super) unsafe extern "system" fn system_console_id(
+    _: &Object,
+    size: usize,
+    buffer: *mut u8,
+    used: *mut usize,
+) -> i32 {
     const ID: &[u8] = b"54555842-4F58-4C4F-4341-4C434F4E534F\0";
     let id = &ID[..ID.len()];
-    // SAFETY: `used` is non-null here and writable (the slot contract).
-    if !used.is_null() { unsafe { used.write(id.len()) } };
-    if buffer.is_null() { return POINTER; }
-    if size < id.len() { return INSUFFICIENT_BUFFER; }
+    if !used.is_null() {
+        // SAFETY: `used` is non-null here and writable (the slot contract).
+        unsafe { used.write(id.len()) }
+    };
+    if buffer.is_null() {
+        return POINTER;
+    }
+    if size < id.len() {
+        return INSUFFICIENT_BUFFER;
+    }
     // SAFETY: `buffer` was checked non-null and holds `size` bytes (the slot contract), and the size check
     // above covers the id.len() written; the source is a local value.
     unsafe { core::ptr::copy_nonoverlapping(id.as_ptr(), buffer, id.len()) };
@@ -573,12 +637,23 @@ pub(super) unsafe extern "system" fn system_console_id(_: &Object, size: usize, 
 /// # Safety
 ///
 /// The slot contract (module docs).
-pub(super) unsafe extern "system" fn system_app_device_id(_: &Object, size: usize, buffer: *mut u8, used: *mut usize) -> i32 {
+pub(super) unsafe extern "system" fn system_app_device_id(
+    _: &Object,
+    size: usize,
+    buffer: *mut u8,
+    used: *mut usize,
+) -> i32 {
     const ID: &[u8] = b"VHV4Qm94TG9jYWxBcHBTcGVjaWZpY0RldmljZUlkMDA=\0";
-    // SAFETY: `used` is non-null here and writable (the slot contract).
-    if !used.is_null() { unsafe { used.write(ID.len()) } };
-    if buffer.is_null() { return POINTER; }
-    if size < ID.len() { return INSUFFICIENT_BUFFER; }
+    if !used.is_null() {
+        // SAFETY: `used` is non-null here and writable (the slot contract).
+        unsafe { used.write(ID.len()) }
+    };
+    if buffer.is_null() {
+        return POINTER;
+    }
+    if size < ID.len() {
+        return INSUFFICIENT_BUFFER;
+    }
     // SAFETY: `buffer` was checked non-null and holds `size` bytes (the slot contract), and the size check
     // above covers the ID.len() written; the source is a local value.
     unsafe { core::ptr::copy_nonoverlapping(ID.as_ptr(), buffer, ID.len()) };
@@ -610,7 +685,9 @@ const _: () = assert!(size_of::<PersistentLocalStorageSpaceInfo>() == 32);
 ///
 /// The slot contract (module docs).
 pub(super) unsafe extern "system" fn storage_get_path_size(_: &Object, out: *mut usize) -> i32 {
-    if out.is_null() { return POINTER; }
+    if out.is_null() {
+        return POINTER;
+    }
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(storage_path().len() + 1) };
     OK
@@ -621,13 +698,24 @@ pub(super) unsafe extern "system" fn storage_get_path_size(_: &Object, out: *mut
 /// # Safety
 ///
 /// The slot contract (module docs).
-pub(super) unsafe extern "system" fn storage_get_path(_: &Object, size: usize, buffer: *mut u8, used: *mut usize) -> i32 {
+pub(super) unsafe extern "system" fn storage_get_path(
+    _: &Object,
+    size: usize,
+    buffer: *mut u8,
+    used: *mut usize,
+) -> i32 {
     let path = storage_path();
     let needed = path.len() + 1;
-    // SAFETY: `used` is non-null here and writable (the slot contract).
-    if !used.is_null() { unsafe { used.write(needed) } };
-    if buffer.is_null() { return POINTER; }
-    if size < needed { return INSUFFICIENT_BUFFER; }
+    if !used.is_null() {
+        // SAFETY: `used` is non-null here and writable (the slot contract).
+        unsafe { used.write(needed) }
+    };
+    if buffer.is_null() {
+        return POINTER;
+    }
+    if size < needed {
+        return INSUFFICIENT_BUFFER;
+    }
     // SAFETY: `buffer` was checked non-null and holds `size` bytes (the slot contract); the size check above
     // leaves room for the path and its terminator.
     unsafe {
@@ -644,7 +732,9 @@ pub(super) unsafe extern "system" fn storage_get_path(_: &Object, size: usize, b
 ///
 /// The slot contract (module docs).
 pub(super) unsafe extern "system" fn storage_get_space_info(_: &Object, out: *mut u8) -> i32 {
-    if out.is_null() { return POINTER; }
+    if out.is_null() {
+        return POINTER;
+    }
     const TOTAL: u64 = 1 << 30;
     // SAFETY: `out` was checked non-null and holds a space-info record (the slot contract), written
     // unaligned.
@@ -666,10 +756,10 @@ pub(super) unsafe extern "system" fn storage_get_space_info(_: &Object, out: *mu
 /// # Safety
 ///
 /// The slot contract (module docs).
-pub(super) unsafe extern "system" fn storage_mount(
-    _: &Object, identifier: *const u8, out: *mut *mut c_void,
-) -> i32 {
-    if out.is_null() { return POINTER; }
+pub(super) unsafe extern "system" fn storage_mount(_: &Object, identifier: *const u8, out: *mut *mut c_void) -> i32 {
+    if out.is_null() {
+        return POINTER;
+    }
     // SAFETY: `identifier` is null or NUL-terminated (the slot contract), as `identifier_text` requires.
     let Some(name) = (unsafe { identifier_text(identifier) }) else { return NOT_FOUND };
     if !is_this_package(&name) {
@@ -678,7 +768,9 @@ pub(super) unsafe extern "system" fn storage_mount(
     }
     let path = storage_path();
     let handle = open_mount(&path);
-    if handle.is_null() { return INVALID; }
+    if handle.is_null() {
+        return INVALID;
+    }
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(handle) };
     super::report(format_args!("persistent local storage mounted at {path}"));
@@ -694,7 +786,9 @@ pub(super) unsafe extern "system" fn storage_mount(
 ///
 /// The slot contract (module docs).
 pub(super) unsafe extern "system" fn network_hint(_: &Object, out: *mut u8) -> i32 {
-    if out.is_null() { return POINTER; }
+    if out.is_null() {
+        return POINTER;
+    }
     // { level, cost, ianaInterfaceType: u32; networkInitialized,
     //   approachingDataLimit, overDataLimit, roaming: bool } = 16 bytes.
     // SAFETY: `out` was checked non-null and holds the 16-byte connectivity hint (the slot contract).
@@ -709,10 +803,16 @@ pub(super) unsafe extern "system" fn network_hint(_: &Object, out: *mut u8) -> i
 ///
 /// The slot contract (module docs).
 pub(super) unsafe extern "system" fn network_register(
-    _: &Object, _queue: usize, _context: *mut c_void, _callback: *mut c_void, token: *mut u64,
+    _: &Object,
+    _queue: usize,
+    _context: *mut c_void,
+    _callback: *mut c_void,
+    token: *mut u64,
 ) -> i32 {
-    // SAFETY: `token` is non-null here and writable (the slot contract).
-    if !token.is_null() { unsafe { token.write(next_token()) } };
+    if !token.is_null() {
+        // SAFETY: `token` is non-null here and writable (the slot contract).
+        unsafe { token.write(next_token()) }
+    };
     OK
 }
 pub(super) extern "system" fn network_unregister(_: &Object, _token: u64, _wait: bool) -> bool {
@@ -750,12 +850,22 @@ pub(super) fn save_root() -> String {
 ///
 /// The slot contract (module docs).
 pub(super) unsafe extern "system" fn save_initialize(
-    _: &Object, user: *mut c_void, _scid: *const u8, _sync_on_demand: bool, out: *mut *const u8,
+    _: &Object,
+    user: *mut c_void,
+    _scid: *const u8,
+    _sync_on_demand: bool,
+    out: *mut *const u8,
 ) -> i32 {
-    if out.is_null() { return POINTER; }
-    if !is_user(user) { return INVALID; }
+    if out.is_null() {
+        return POINTER;
+    }
+    if !is_user(user) {
+        return INVALID;
+    }
     let choice = super::save::use_containers();
-    if choice != OK { return choice; }
+    if choice != OK {
+        return choice;
+    }
     super::report(format_args!("game save provider at {}", save_root()));
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(&raw const SAVE_PROVIDER) };
@@ -767,11 +877,19 @@ pub(super) unsafe extern "system" fn save_initialize(
 ///
 /// The slot contract (module docs).
 pub(super) unsafe extern "system" fn save_initialize_async(
-    _: &Object, user: *mut c_void, _scid: *const u8, _sync_on_demand: bool, block: *mut c_void,
+    _: &Object,
+    user: *mut c_void,
+    _scid: *const u8,
+    _sync_on_demand: bool,
+    block: *mut c_void,
 ) -> i32 {
-    if !is_user(user) { return INVALID; }
+    if !is_user(user) {
+        return INVALID;
+    }
     let choice = super::save::use_containers();
-    if choice != OK { return choice; }
+    if choice != OK {
+        return choice;
+    }
     super::report(format_args!("game save provider (async) at {}", save_root()));
     // SAFETY: `block` is the title's XAsyncBlock, alive until it completes (the slot contract), as `complete`
     // requires.
@@ -782,8 +900,14 @@ pub(super) unsafe extern "system" fn save_initialize_async(
 /// # Safety
 ///
 /// The slot contract (module docs).
-pub(super) unsafe extern "system" fn save_initialize_result(_: &Object, block: *mut c_void, out: *mut *const u8) -> i32 {
-    if out.is_null() { return POINTER; }
+pub(super) unsafe extern "system" fn save_initialize_result(
+    _: &Object,
+    block: *mut c_void,
+    out: *mut *const u8,
+) -> i32 {
+    if out.is_null() {
+        return POINTER;
+    }
     match take(block) {
         Ok(Payload::SaveProvider) => {
             // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
@@ -818,11 +942,13 @@ fn store_context() -> *mut c_void {
 /// # Safety
 ///
 /// The slot contract (module docs).
-pub(super) unsafe extern "system" fn store_create_context(
-    _: &Object, user: *mut c_void, out: *mut *mut c_void,
-) -> i32 {
-    if out.is_null() { return POINTER; }
-    if !user.is_null() && !is_user(user) { return INVALID; }
+pub(super) unsafe extern "system" fn store_create_context(_: &Object, user: *mut c_void, out: *mut *mut c_void) -> i32 {
+    if out.is_null() {
+        return POINTER;
+    }
+    if !user.is_null() && !is_user(user) {
+        return INVALID;
+    }
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(store_context()) };
     OK
@@ -876,9 +1002,13 @@ fn local_game_license() -> StoreGameLicense {
 ///
 /// The slot contract (module docs).
 pub(super) unsafe extern "system" fn store_game_license_async(
-    _: &Object, context: *mut c_void, block: *mut c_void,
+    _: &Object,
+    context: *mut c_void,
+    block: *mut c_void,
 ) -> i32 {
-    if context != store_context() { return INVALID; }
+    if context != store_context() {
+        return INVALID;
+    }
     // SAFETY: `block` is the title's XAsyncBlock, alive until it completes (the slot contract), as `complete`
     // requires.
     unsafe { complete(block, OK, size_of::<StoreGameLicense>(), Payload::StoreLicense) }
@@ -888,10 +1018,10 @@ pub(super) unsafe extern "system" fn store_game_license_async(
 /// # Safety
 ///
 /// The slot contract (module docs).
-pub(super) unsafe extern "system" fn store_game_license_result(
-    _: &Object, block: *mut c_void, out: *mut u8,
-) -> i32 {
-    if out.is_null() { return POINTER; }
+pub(super) unsafe extern "system" fn store_game_license_result(_: &Object, block: *mut c_void, out: *mut u8) -> i32 {
+    if out.is_null() {
+        return POINTER;
+    }
     match take(block) {
         Ok(Payload::StoreLicense) => {
             // SAFETY: `out` was checked non-null and holds a license record (the slot contract), written
@@ -905,7 +1035,8 @@ pub(super) unsafe extern "system" fn store_game_license_result(
 }
 
 fn store_id_in(config: &str) -> Option<&str> {
-    config.split_once("<StoreId>")
+    config
+        .split_once("<StoreId>")
         .and_then(|(_, rest)| rest.split_once('<'))
         .map(|(id, _)| id.trim())
         .filter(|id| !id.is_empty())
@@ -928,10 +1059,17 @@ fn package_identifier_for(requested: &str, config: &str) -> Option<String> {
 ///
 /// The slot contract (module docs).
 pub(super) unsafe extern "system" fn store_package_identifier(
-    _: &Object, store_id: *const u8, size: usize, buffer: *mut u8,
+    _: &Object,
+    store_id: *const u8,
+    size: usize,
+    buffer: *mut u8,
 ) -> i32 {
-    if store_id.is_null() || buffer.is_null() { return POINTER; }
-    if size < PACKAGE_IDENTIFIER_MAX_LENGTH { return INVALID; }
+    if store_id.is_null() || buffer.is_null() {
+        return POINTER;
+    }
+    if size < PACKAGE_IDENTIFIER_MAX_LENGTH {
+        return INVALID;
+    }
     // SAFETY: `store_id` was checked non-null and is the title's NUL-terminated Store ID (the slot contract).
     let requested = unsafe { CStr::from_ptr(store_id.cast()) }.to_string_lossy();
     let Some(identifier) = package_identifier_for(&requested, &game_config()) else {
@@ -1001,7 +1139,9 @@ static CAPTIONS_ENABLED: AtomicBool = AtomicBool::new(false);
 ///
 /// The slot contract (module docs).
 pub(super) unsafe extern "system" fn captions_get_properties(_: &Object, out: *mut u8) -> i32 {
-    if out.is_null() { return POINTER; }
+    if out.is_null() {
+        return POINTER;
+    }
     // SAFETY: `out` was checked non-null and holds a caption properties record (the slot contract), written
     // unaligned.
     unsafe {
@@ -1010,7 +1150,7 @@ pub(super) unsafe extern "system" fn captions_get_properties(_: &Object, out: *m
             font_color: CAPTION_FONT,
             window_color: CAPTION_BACKGROUND,
             font_edge_attribute: 0, // XClosedCaptionFontEdgeAttribute::Default
-            font_style: 0, // XClosedCaptionFontStyle::Default
+            font_style: 0,          // XClosedCaptionFontStyle::Default
             font_scale: 1.0,
             enabled: CAPTIONS_ENABLED.load(Ordering::Relaxed),
         });
@@ -1029,7 +1169,9 @@ pub(super) extern "system" fn captions_set_enabled(_: &Object, enabled: bool) ->
 ///
 /// The slot contract (module docs).
 pub(super) unsafe extern "system" fn high_contrast_mode(_: &Object, out: *mut u32) -> i32 {
-    if out.is_null() { return POINTER; }
+    if out.is_null() {
+        return POINTER;
+    }
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(0) };
     OK

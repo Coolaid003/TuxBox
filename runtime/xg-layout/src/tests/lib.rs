@@ -5,10 +5,7 @@ use super::*;
 use std::collections::HashSet;
 
 fn desc(format: u32, width: u64, height: u32, slices: u16, mips: u16, layout: u32) -> Desc {
-    Desc {
-        dimension: 3, alignment: 0, width, height, slices, mips, format,
-        samples: 1, quality: 0, layout, flags: 0,
-    }
+    Desc { dimension: 3, alignment: 0, width, height, slices, mips, format, samples: 1, quality: 0, layout, flags: 0 }
 }
 
 // One format per element size: R8, RG8, RGBA8, RGBA16, RGBA32, BC1, BC3.
@@ -114,37 +111,16 @@ fn tail_offset_elements_name_the_image_in_the_tail() {
     // 4 KiB tails have at most seven images for a block-compressed format;
     // 64 KiB tails have at most nine.
     let cases: [(Desc, &[u32]); 4] = [
-        (
-            desc(28, 256, 256, 1, 9, TILE_4K),
-            &[0x10, 0x8008, 0xc000, 0x8000, 0x4008],
-        ),
-        (
-            desc(71, 2048, 2048, 1, 12, TILE_4K),
-            &[0x10, 0x4008, 0x6000, 0x4000, 0x2008, 0x8, 0x2000],
-        ),
-        (
-            desc(28, 512, 512, 1, 10, 266),
-            &[0x40, 0x20000, 0x20, 0x10000, 0x10, 0x8008, 0xc000],
-        ),
-        (
-            desc(71, 512, 512, 1, 10, 266),
-            &[0x40, 0x10000, 0x20, 0x8000, 0x10, 0x4008, 0x6000, 0x4000, 0x2008],
-        ),
+        (desc(28, 256, 256, 1, 9, TILE_4K), &[0x10, 0x8008, 0xc000, 0x8000, 0x4008]),
+        (desc(71, 2048, 2048, 1, 12, TILE_4K), &[0x10, 0x4008, 0x6000, 0x4000, 0x2008, 0x8, 0x2000]),
+        (desc(28, 512, 512, 1, 10, 266), &[0x40, 0x20000, 0x20, 0x10000, 0x10, 0x8008, 0xc000]),
+        (desc(71, 512, 512, 1, 10, 266), &[0x40, 0x10000, 0x20, 0x8000, 0x10, 0x4008, 0x6000, 0x4000, 0x2008]),
     ];
     for (d, expected) in cases {
-        let p = Plane::compute_sparse_64k(&d)
-            .or_else(|_| Plane::compute(&d))
-            .expect("supported descriptor");
+        let p = Plane::compute_sparse_64k(&d).or_else(|_| Plane::compute(&d)).expect("supported descriptor");
         let first = p.unpacked_mip_count() as usize;
-        let actual: Vec<u32> = p.mips[first..p.mip_count() as usize]
-            .iter()
-            .map(|mip| mip.padding[0])
-            .collect();
-        assert_eq!(
-            actual, expected,
-            "format {} {}x{} mips {}",
-            d.format, d.width, d.height, d.mips
-        );
+        let actual: Vec<u32> = p.mips[first..p.mip_count() as usize].iter().map(|mip| mip.padding[0]).collect();
+        assert_eq!(actual, expected, "format {} {}x{} mips {}", d.format, d.width, d.height, d.mips);
     }
 }
 
@@ -154,12 +130,8 @@ fn packed_64k_tail_keeps_the_bank_marker_and_element_offsets() {
     // mips packs every level into the shared 64 KiB tail. A packed level keeps
     // the image's bank marker, and the version-4 bank rotation swaps the X and
     // Y contribution of the upper bits.
-    let plane = Plane::compute_64k_mips(&Desc {
-        layout: 0,
-        flags: 0x100001,
-        ..desc(61, 128, 64, 1, 3, 0)
-    })
-    .expect("64 KiB mip chain");
+    let plane = Plane::compute_64k_mips(&Desc { layout: 0, flags: 0x100001, ..desc(61, 128, 64, 1, 3, 0) })
+        .expect("64 KiB mip chain");
     assert_eq!((plane.size, plane.alignment), (65536, 65536));
     assert_eq!((plane.unpacked_mip_count(), plane.tail_mips), (0, 3));
     let expected = [(32768u64, 32768u64, 0x80u32), (8192, 16384, 0x40000), (2048, 8192, 0x40)];
@@ -191,22 +163,10 @@ fn packed_64k_tail_keeps_the_bank_marker_and_element_offsets() {
     version_four.select_version_four();
     for (level, x, y, three, four) in offsets {
         let context = format!("level {level} ({x},{y})");
-        assert_eq!(
-            plane.element_offset_for_hardware(0, level, x, y, false),
-            Some(three),
-            "{context}"
-        );
-        assert_eq!(
-            version_four.element_offset_for_hardware(0, level, x, y, true),
-            Some(four),
-            "{context}"
-        );
+        assert_eq!(plane.element_offset_for_hardware(0, level, x, y, false), Some(three), "{context}");
+        assert_eq!(version_four.element_offset_for_hardware(0, level, x, y, true), Some(four), "{context}");
         // The stored marker alone selects the version-4 equation for tables.
-        assert_eq!(
-            version_four.element_offset_for_hardware(0, level, x, y, false),
-            Some(four),
-            "{context}"
-        );
+        assert_eq!(version_four.element_offset_for_hardware(0, level, x, y, false), Some(four), "{context}");
         assert_eq!(version_four.mips[level as usize].reserved[1], 0xe000, "level {level}");
     }
     // Whole-chain hashes over every element offset in level, row, column order.
@@ -215,9 +175,8 @@ fn packed_64k_tail_keeps_the_bank_marker_and_element_offsets() {
         for (level, (width, height)) in [(128u64, 64u32), (64, 32), (32, 16)].into_iter().enumerate() {
             for y in 0..height {
                 for x in 0..width {
-                    let offset = plane
-                        .element_offset_for_hardware(0, level as u32, x, y, four)
-                        .expect("visible element");
+                    let offset =
+                        plane.element_offset_for_hardware(0, level as u32, x, y, four).expect("visible element");
                     for byte in offset.to_le_bytes() {
                         hash = (hash ^ u64::from(byte)).wrapping_mul(1099511628211);
                     }
@@ -252,7 +211,13 @@ fn swizzle_pattern_matches_the_console() {
         ("rgba8 volume 4k", Plane::compute_4k_volume(&desc(28, 64, 64, 8, 1, TILE_4K)).unwrap(), 4, 0x52, (8, 16, 8)),
         ("r8 volume 4k", Plane::compute_4k_volume(&desc(61, 64, 64, 8, 1, TILE_4K)).unwrap(), 4, 0x50, (16, 16, 16)),
         ("bc3 volume 4k", Plane::compute_4k_volume(&desc(77, 64, 64, 8, 1, TILE_4K)).unwrap(), 4, 0x54, (4, 8, 8)),
-        ("rgba8 volume linear", Plane::compute_linear_volume(&desc(28, 64, 64, 8, 1, LINEAR)).unwrap(), 4, 0xffff_ffff, (64, 1, 1)),
+        (
+            "rgba8 volume linear",
+            Plane::compute_linear_volume(&desc(28, 64, 64, 8, 1, LINEAR)).unwrap(),
+            4,
+            0xffff_ffff,
+            (64, 1, 1),
+        ),
     ];
     for (label, plane, dimension, equation, block) in cases {
         let info = plane.swizzle_pattern_info(dimension).expect(label);
@@ -349,7 +314,11 @@ fn element_offsets_distinct_aligned_and_in_mip() {
                 for y in 0..h.min(70) {
                     for x in 0..u64::from(w.min(70)) {
                         let o = p.element_offset_in_slice(slice, level, x, y).unwrap();
-                        assert!(r.contains(&o) && o + eb <= r.end, "fmt {} level {level} ({x},{y}) {o:#x} !in {r:?}", d.format);
+                        assert!(
+                            r.contains(&o) && o + eb <= r.end,
+                            "fmt {} level {level} ({x},{y}) {o:#x} !in {r:?}",
+                            d.format
+                        );
                         assert_eq!(o % eb, 0);
                         assert!(seen.insert(o), "fmt {} level {level} ({x},{y}) aliases {o:#x}", d.format);
                     }
@@ -369,10 +338,14 @@ fn tiled_4k_swizzle_is_a_bijection_on_one_tile() {
         let p = Plane::compute(&desc(format, 1024, 1024, 1, 1, TILE_4K)).unwrap();
         let elems = 4096 / bytes;
         let (gw, gh) = p.standard_tile_grid(0, 1, 1).unwrap();
-        let tw = (1..=elems).find(|tw| elems % tw == 0 && {
-            let o = p.element_offset(0, u64::from(*tw), 0).unwrap();
-            o >= 4096
-        }).unwrap();
+        let tw = (1..=elems)
+            .find(|tw| {
+                elems % tw == 0 && {
+                    let o = p.element_offset(0, u64::from(*tw), 0).unwrap();
+                    o >= 4096
+                }
+            })
+            .unwrap();
         let th = elems / tw;
         assert_eq!(gw % tw, 0);
         assert_eq!(gh % th, 0);
@@ -404,8 +377,12 @@ fn linear_round_trip() {
             for y in [0, h / 2, h - 1] {
                 for x in [0, u64::from(w / 2), u64::from(w - 1)] {
                     let o = p.element_offset_in_slice(slice, 0, x, y).unwrap();
-                    assert_eq!(o, u64::from(slice) * p.slice_bytes
-                        + u64::from(y) * u64::from(p.mips[0].pitch_bytes) + x * u64::from(p.element_bytes()));
+                    assert_eq!(
+                        o,
+                        u64::from(slice) * p.slice_bytes
+                            + u64::from(y) * u64::from(p.mips[0].pitch_bytes)
+                            + x * u64::from(p.element_bytes())
+                    );
                     assert_eq!(p.linear_coordinate(o), Some((0, x, y, slice)));
                 }
             }
@@ -535,8 +512,7 @@ fn color_metadata_plane_reports_its_tile_and_slice() {
         (28, 1024, 513, 8, 0, 0, 1, 65536, 8192, 65536),
     ] {
         let mut layout: Layout = unsafe { core::mem::zeroed() };
-        layout.planes[0] =
-            Plane::compute(&desc(format, width, height, slices, 1, TILE_4K)).expect("color plane");
+        layout.planes[0] = Plane::compute(&desc(format, width, height, slices, 1, TILE_4K)).expect("color plane");
         layout.plane_count = 1;
         layout.bytes = layout.planes[0].size;
         layout.append_color_metadata(kind);

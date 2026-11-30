@@ -23,7 +23,10 @@ pub(super) fn fssm_rows(rows: &[[u32; 5]]) -> Vec<u8> {
 }
 
 pub(super) fn heap_extract(isa: &[u8]) -> ShaderExtract {
-    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
+    ShaderExtract {
+        flat_inputs: Vec::new(),
+        flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
         stage: Stage::Compute,
         shader_model: (6, 6),
         required_features: Some(1 << 25),
@@ -139,22 +142,13 @@ fn compute_heap_1d_and_array_resinfo_use_each_views_own_fields() {
 fn other_resinfo_shapes_stay_refused() {
     // dim:1D asks for a height the view does not have.
     let tall_1d = lower(&resinfo_words(0xf038_1300, 0x0002_0113)).unwrap_err();
-    assert!(
-        tall_1d.contains("image_get_resinfo supports 2D width, height and mip count"),
-        "{tall_1d}"
-    );
+    assert!(tall_1d.contains("image_get_resinfo supports 2D width, height and mip count"), "{tall_1d}");
     // dmask bit 2 asks for depth of a 2D view.
     let depth = lower(&resinfo_words(0xf038_1708, 0x0002_0113)).unwrap_err();
-    assert!(
-        depth.contains("image_get_resinfo supports 2D width, height and mip count"),
-        "{depth}"
-    );
+    assert!(depth.contains("image_get_resinfo supports 2D width, height and mip count"), "{depth}");
     // A16.
     let a16 = lower(&resinfo_words(0xf038_1308, 0x4002_0113)).unwrap_err();
-    assert!(
-        a16.contains("image_get_resinfo supports 2D width, height and mip count"),
-        "{a16}"
-    );
+    assert!(a16.contains("image_get_resinfo supports 2D width, height and mip count"), "{a16}");
 }
 
 #[test]
@@ -179,9 +173,20 @@ fn aligned_immediate_is_added_to_verified_dynamic_heap_offset() {
 ///   v_readlane_b32 s20, v0, 5;  v_mov_b32 v12, s20
 /// ```
 fn quad_program(group: [u32; 3], sample: bool) -> ShaderExtract {
-    let mut words = vec![0x7e300502u32, 0x8f188518, 0xf40c0805, 0x30000000, 0x8f198418, 0xf4080a07, 0x32000000,
-        0x7e080d00, 0x7e0a0d01];
-    if sample { words.extend([0xf0800108, 0x01480a04]); }
+    let mut words = vec![
+        0x7e300502u32,
+        0x8f188518,
+        0xf40c0805,
+        0x30000000,
+        0x8f198418,
+        0xf4080a07,
+        0x32000000,
+        0x7e080d00,
+        0x7e0a0d01,
+    ];
+    if sample {
+        words.extend([0xf0800108, 0x01480a04]);
+    }
     words.extend([0xd8d4801b, 0x0b000000, 0xd7600014, 0x00010b00, 0x7e180214, 0xbf810000]);
     let mut ex = heap_extract(&words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
     // The resource heap in s10 and the sampler heap in s14.
@@ -194,14 +199,22 @@ fn quad_program(group: [u32; 3], sample: bool) -> ShaderExtract {
 fn a_derivative_taking_group_with_rows_numbers_its_lanes_two_by_two() {
     let lane = |group, sample| {
         let hlsl = crate::hlsl::translate(&quad_program(group, sample)).unwrap().hlsl;
-        hlsl.lines().find(|line| line.contains("uint tb_lane = ")).unwrap_or_else(|| panic!("{hlsl}")).trim().to_string()
+        hlsl.lines()
+            .find(|line| line.contains("uint tb_lane = "))
+            .unwrap_or_else(|| panic!("{hlsl}"))
+            .trim()
+            .to_string()
     };
     let rows = |x, y| format!("uint tb_lane = gtid.x + {x}u * (gtid.y + {y}u * gtid.z);");
     // Lanes 4k to 4k+3 are the block k of a row pair.
-    assert_eq!(lane([8, 4, 1], true),
-        "uint tb_lane = ((gtid.z * 2u + gtid.y / 2u) * 4u + gtid.x / 2u) * 4u + (gtid.y & 1u) * 2u + (gtid.x & 1u);");
-    assert_eq!(lane([4, 4, 2], true),
-        "uint tb_lane = ((gtid.z * 2u + gtid.y / 2u) * 2u + gtid.x / 2u) * 4u + (gtid.y & 1u) * 2u + (gtid.x & 1u);");
+    assert_eq!(
+        lane([8, 4, 1], true),
+        "uint tb_lane = ((gtid.z * 2u + gtid.y / 2u) * 4u + gtid.x / 2u) * 4u + (gtid.y & 1u) * 2u + (gtid.x & 1u);"
+    );
+    assert_eq!(
+        lane([4, 4, 2], true),
+        "uint tb_lane = ((gtid.z * 2u + gtid.y / 2u) * 2u + gtid.x / 2u) * 4u + (gtid.y & 1u) * 2u + (gtid.x & 1u);"
+    );
     // Without a derivative, and in one row, threads are numbered as before.
     assert_eq!(lane([8, 4, 1], false), rows(8, 4));
     assert_eq!(lane([32, 1, 1], true), rows(32, 1));
@@ -215,15 +228,20 @@ fn derivatives_in_a_wide_group_of_several_waves_are_refused_with_wave_intrinsics
         let mut ex = quad_program(group, sample);
         let mut words: Vec<u32> = ex.isa.chunks(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
         words.truncate(words.len() - 6);
-        words.extend([0xbe8025c1, 0xd5010002, 0x00020080, 0x4a0404e9, 0xde54c102, 0x4a0404e9, 0x93601202, 0x4a0404e9,
-            0x00092402, 0x4a0404fa, 0xff094002, 0xd7780003, 0x02010102, 0x4a040503, 0xd7600006, 0x00014102, 0x4a040406,
-            0xd7600007, 0x00010102, 0xbefe0400, 0xbf810000]);
+        words.extend([
+            0xbe8025c1, 0xd5010002, 0x00020080, 0x4a0404e9, 0xde54c102, 0x4a0404e9, 0x93601202, 0x4a0404e9, 0x00092402,
+            0x4a0404fa, 0xff094002, 0xd7780003, 0x02010102, 0x4a040503, 0xd7600006, 0x00014102, 0x4a040406, 0xd7600007,
+            0x00010102, 0xbefe0400, 0xbf810000,
+        ]);
         ex.isa = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         ex.isa_data = ex.isa.clone();
         crate::hlsl::translate(&ex).map(|t| (t.required_wave_size, t.hlsl))
     };
     // Two 64-lane waves of a group 32 wide: a host wave is then not the console's.
-    assert_eq!(program([32, 4, 1], true).unwrap_err(), "derivatives in a group wider than 16 threads that spans several waves");
+    assert_eq!(
+        program([32, 4, 1], true).unwrap_err(),
+        "derivatives in a group wider than 16 threads that spans several waves"
+    );
     // Without the derivative, or no wider than 16, the same program translates.
     assert_eq!(program([32, 4, 1], false).unwrap().0, Some(64));
     assert_eq!(program([16, 8, 1], true).unwrap().0, Some(64));

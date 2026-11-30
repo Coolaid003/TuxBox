@@ -89,10 +89,7 @@ pub unsafe extern "system" fn XCrdOpenAdapter(out: *mut *mut c_void) -> HRESULT 
 ///
 /// Takes no pointer it dereferences; any argument is accepted.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn XCrdUnmount(
-    _adapter: *mut c_void,
-    _mount: *mut c_void,
-) -> HRESULT {
+pub unsafe extern "system" fn XCrdUnmount(_adapter: *mut c_void, _mount: *mut c_void) -> HRESULT {
     E_NOTIMPL
 }
 
@@ -102,10 +99,7 @@ pub unsafe extern "system" fn XCrdUnmount(
 ///
 /// Takes no pointer it dereferences; any argument is accepted.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn XCrdUnmountByPath(
-    _adapter: *mut c_void,
-    _path: *const u16,
-) -> HRESULT {
+pub unsafe extern "system" fn XCrdUnmountByPath(_adapter: *mut c_void, _path: *const u16) -> HRESULT {
     E_NOTIMPL
 }
 
@@ -184,10 +178,7 @@ pub unsafe extern "system" fn XCrdMountContentType(
 ///
 /// `out` must be null or writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn XCrdQueryDevicePath(
-    out: *mut *mut u16,
-    _mount: *mut c_void,
-) -> HRESULT {
+pub unsafe extern "system" fn XCrdQueryDevicePath(out: *mut *mut u16, _mount: *mut c_void) -> HRESULT {
     // SAFETY: `out` is null or writable (the contract), which is all `clear` needs.
     unsafe { clear(out) };
     E_NOTIMPL
@@ -242,11 +233,7 @@ pub unsafe extern "system" fn XCrdQueryCrdInformation(
 /// # Safety
 /// `out` must be null or point to 32 writable bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn XCrdQueryWriteStats(
-    _handle: *mut c_void,
-    _reserved: u32,
-    _out: *mut c_void,
-) -> HRESULT {
+pub unsafe extern "system" fn XCrdQueryWriteStats(_handle: *mut c_void, _reserved: u32, _out: *mut c_void) -> HRESULT {
     E_NOTIMPL
 }
 
@@ -256,10 +243,7 @@ pub unsafe extern "system" fn XCrdQueryWriteStats(
 /// # Safety
 /// `out_id` must be null or writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn XCrdIsInternalStorageDevice(
-    _device_id: *const c_void,
-    out_id: *mut u32,
-) -> i32 {
+pub unsafe extern "system" fn XCrdIsInternalStorageDevice(_device_id: *const c_void, out_id: *mut u32) -> i32 {
     // SAFETY: `out_id` is null or writable (the contract), which is all `clear_count` needs.
     unsafe { clear_count(out_id) };
     0

@@ -7,18 +7,41 @@ use super::Sym;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind { Resource(u32), Sampler, Word(u8) }
+enum Kind {
+    Resource(u32),
+    Sampler,
+    Word(u8),
+}
 
 fn parts(s: Sym) -> Option<(Kind, usize)> {
     match s {
         Sym::HeapDescriptor(n, Some(o)) => Some((Kind::Resource(n), o)),
         Sym::HeapSamplerIndex(Some(o)) => Some((Kind::Sampler, o)),
         Sym::HeapWord(k, Some(o)) => Some((Kind::Word(k), o)),
-        Sym::DirectRaw(_) | Sym::MeshRawAddress { .. } | Sym::SamplerOffset(_) | Sym::HeapSampler(_) | Sym::HeapOffset | Sym::HeapDescriptor(..) | Sym::HeapWord(..) | Sym::HeapSamplerIndex(_) | Sym::HeapSamplerOffset | Sym::NoLaneRead | Sym::InlineWord(_) | Sym::Table(_) | Sym::Desc { .. } | Sym::Multi { .. } | Sym::Code | Sym::Size(_) | Sym::Address(_) | Sym::MaybeAddress(_) => None,
+        Sym::DirectRaw(_)
+        | Sym::MeshRawAddress { .. }
+        | Sym::SamplerOffset(_)
+        | Sym::HeapSampler(_)
+        | Sym::HeapOffset
+        | Sym::HeapDescriptor(..)
+        | Sym::HeapWord(..)
+        | Sym::HeapSamplerIndex(_)
+        | Sym::HeapSamplerOffset
+        | Sym::NoLaneRead
+        | Sym::InlineWord(_)
+        | Sym::Table(_)
+        | Sym::Desc { .. }
+        | Sym::Multi { .. }
+        | Sym::Code
+        | Sym::Size(_)
+        | Sym::Address(_)
+        | Sym::MaybeAddress(_) => None,
     }
 }
 
-pub(super) fn tracked(s: Sym) -> bool { parts(s).is_some() }
+pub(super) fn tracked(s: Sym) -> bool {
+    parts(s).is_some()
+}
 
 fn symbol(kind: Kind, origin: usize) -> Sym {
     match kind {
@@ -34,11 +57,14 @@ fn block_origin(block: usize, register: u16) -> usize {
 }
 
 pub(super) fn intersection(a: &HashMap<u16, Sym>, b: &HashMap<u16, Sym>, block: usize) -> Vec<(u16, Sym)> {
-    let rows: Vec<_> = a.iter().filter_map(|(&r, &s)| {
-        let (kind, x) = parts(s)?;
-        let (other, y) = parts(*b.get(&r)?)?;
-        (kind == other).then_some((r, kind, (x, y)))
-    }).collect();
+    let rows: Vec<_> = a
+        .iter()
+        .filter_map(|(&r, &s)| {
+            let (kind, x) = parts(s)?;
+            let (other, y) = parts(*b.get(&r)?)?;
+            (kind == other).then_some((r, kind, (x, y)))
+        })
+        .collect();
     let mut groups = HashMap::new();
     for &(r, _, pair) in &rows {
         groups.entry(pair).and_modify(|min: &mut u16| *min = (*min).min(r)).or_insert(r);

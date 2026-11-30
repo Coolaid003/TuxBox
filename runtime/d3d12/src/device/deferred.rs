@@ -21,9 +21,8 @@ const RESIDENT: usize = 4096;
 
 /// `TUXBOX_RESIDENT_PIPELINES`: how many stay resident. `0` releases every one
 /// after the first; `all` keeps them all.
-static LIMIT: LazyLock<usize> = LazyLock::new(|| {
-    parse_limit(std::env::var("TUXBOX_RESIDENT_PIPELINES").ok().as_deref())
-});
+static LIMIT: LazyLock<usize> =
+    LazyLock::new(|| parse_limit(std::env::var("TUXBOX_RESIDENT_PIPELINES").ok().as_deref()));
 
 fn parse_limit(value: Option<&str>) -> usize {
     match value.map(str::trim) {
@@ -231,13 +230,16 @@ impl Lazy {
                     static REBUILT: AtomicUsize = AtomicUsize::new(0);
                     let count = REBUILT.fetch_add(1, Ordering::Relaxed) + 1;
                     if count.is_power_of_two() {
-                        crate::diagnostics::log(&format!("rebuilt a released graphics pipeline on first use ({count} so far)"));
+                        crate::diagnostics::log(&format!(
+                            "rebuilt a released graphics pipeline on first use ({count} so far)"
+                        ));
                     }
                     Some((native, data))
                 }
                 Err(error) => {
                     crate::diagnostics::log(&format!(
-                        "a released graphics pipeline could not be rebuilt: {:#010x}", error.code().0
+                        "a released graphics pipeline could not be rebuilt: {:#010x}",
+                        error.code().0
                     ));
                     None
                 }

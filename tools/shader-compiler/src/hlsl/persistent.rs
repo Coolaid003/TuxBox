@@ -2,8 +2,8 @@
 //! The group's scalar PC and both words of each mask remain uniform, even
 //! when its vector instructions have only one participating lane.
 use super::{
-    compute_group, disassemble, hi, persistent_lanes, persistent_resources, r, Emitter, Enc, Insn,
-    Opnd, ShaderExtract, Stage, Translated,
+    Emitter, Enc, Insn, Opnd, ShaderExtract, Stage, Translated, compute_group, disassemble, hi, persistent_lanes,
+    persistent_resources, r,
 };
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -56,12 +56,7 @@ pub(super) fn translate(ex: &ShaderExtract) -> Result<Translated, String> {
     let code = em.insns.clone();
     emit_blocks(&mut em, &code)?;
     let [x, y, z] = compute_group(ex);
-    let g = 4 + ex
-        .root_sig
-        .as_ref()
-        .ok_or("missing persistent compute root signature")?
-        .params
-        .len();
+    let g = 4 + ex.root_sig.as_ref().ok_or("missing persistent compute root signature")?.params.len();
     let mut h = em.resource_decls()?;
     em.push_helpers(&mut h);
     if !instances {
@@ -74,16 +69,11 @@ pub(super) fn translate(ex: &ShaderExtract) -> Result<Translated, String> {
     for k in 0..3 {
         em.regs.insert(format!("s{}", g + k));
     }
-    let _ = writeln!(h,"[numthreads({x},{y},{z})]\nvoid main(uint3 gid:SV_GroupID, uint groupIndex:SV_GroupIndex) {{");
+    let _ = writeln!(h, "[numthreads({x},{y},{z})]\nvoid main(uint3 gid:SV_GroupID, uint groupIndex:SV_GroupIndex) {{");
     h.push_str("    uint tb_lane = WaveGetLaneCount() == 64 ? WaveGetLaneIndex() : groupIndex;\n");
     h.push_str("    uint exec_lo=~0u, exec_hi=~0u, vcc_lo=0u, vcc_hi=0u, scc=0u, m0=0u, nul=0u;\n");
     h.push_str(&em.reg_decls());
-    let _ = writeln!(
-        h,
-        "    v0=tb_lane; v1=0; v2=0; s{g}=gid.x; s{}=gid.y; s{}=gid.z;",
-        g + 1,
-        g + 2
-    );
+    let _ = writeln!(h, "    v0=tb_lane; v1=0; v2=0; s{g}=gid.x; s{}=gid.y; s{}=gid.z;", g + 1, g + 2);
     h.push_str(&em.heap_handle_decls());
     h.push_str(&em.body);
     h.push_str("}\n");
@@ -119,12 +109,7 @@ fn condition(i: &Insn) -> Option<&'static str> {
 fn target(code: &[Insn], branch: &Insn) -> Result<usize, String> {
     let dest = usize::try_from(branch.pc() + 4 + branch.aux.imm * 4).unwrap_or(usize::MAX);
     code.binary_search_by_key(&dest, |op| op.offset)
-        .map_err(|_| {
-            format!(
-                "persistent branch at {:#x} targets invalid {dest:#x}",
-                branch.offset
-            )
-        })
+        .map_err(|_| format!("persistent branch at {:#x} targets invalid {dest:#x}", branch.offset))
 }
 
 fn emit_blocks(em: &mut Emitter<'_>, code: &[Insn]) -> Result<(), String> {
@@ -140,10 +125,7 @@ fn emit_blocks(em: &mut Emitter<'_>, code: &[Insn]) -> Result<(), String> {
     }
     let leaders: Vec<_> = leaders.into_iter().collect();
     em.line("uint tb_pc=0;");
-    em.line(&format!(
-        "[allow_uav_condition] while (tb_pc < {}u) {{",
-        code.len()
-    ));
+    em.line(&format!("[allow_uav_condition] while (tb_pc < {}u) {{", code.len()));
     // A switch gives the driver a single structured merge for the wave PC.
     // A long chain of nested SSA joins exhausts the retail render thread's
     // 1 MiB stack during host pipeline compilation for larger instance kernels.
@@ -215,9 +197,7 @@ fn emit_op(em: &mut Emitter<'_>, idx: usize, op: &Insn) -> Result<(), String> {
         };
         let lo = op.dst[0];
         let high = hi(&lo);
-        em.line(&format!(
-            "uint2 tb_result{idx}=tb_ballot(tb_active && ({condition}));"
-        ));
+        em.line(&format!("uint2 tb_result{idx}=tb_ballot(tb_active && ({condition}));"));
         em.ws(&lo, &format!("tb_result{idx}.x"))?;
         return em.ws(&high, &format!("tb_result{idx}.y"));
     }
@@ -248,22 +228,13 @@ fn emit_op(em: &mut Emitter<'_>, idx: usize, op: &Insn) -> Result<(), String> {
         return Ok(());
     }
     match op.enc {
-        Enc::Sop1 | Enc::Sop2 | Enc::Sopk | Enc::Sopc | Enc::Sopp | Enc::Smem => {
-            em.emit_insn(idx, op, false, None)
-        }
+        Enc::Sop1 | Enc::Sop2 | Enc::Sopk | Enc::Sopc | Enc::Sopp | Enc::Smem => em.emit_insn(idx, op, false, None),
         Enc::Vop1 | Enc::Vop2 | Enc::Vop3 | Enc::Vopc | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg => {
             // The general emitter guards lane-local instructions with bit zero.
             // Narrow its predicate to the current lane only for this instruction;
             // the scalar EXEC pair remains live for the next wave operation.
-            if op
-                .src
-                .iter()
-                .chain(&op.dst)
-                .any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi))
-                || op
-                    .dst
-                    .iter()
-                    .any(|o| matches!(o, Opnd::VccLo | Opnd::VccHi | Opnd::Sgpr(_)))
+            if op.src.iter().chain(&op.dst).any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi))
+                || op.dst.iter().any(|o| matches!(o, Opnd::VccLo | Opnd::VccHi | Opnd::Sgpr(_)))
             {
                 return Err("unrecognized operation consuming a wave mask".into());
             }
@@ -272,6 +243,8 @@ fn emit_op(em: &mut Emitter<'_>, idx: usize, op: &Insn) -> Result<(), String> {
             em.line("exec_lo = saved_lo; }");
             Ok(())
         }
-        Enc::Vinterp | Enc::Ds | Enc::Flat | Enc::Exp | Enc::Unknown => Err("unsupported persistent instruction encoding".into()),
+        Enc::Vinterp | Enc::Ds | Enc::Flat | Enc::Exp | Enc::Unknown => {
+            Err("unsupported persistent instruction encoding".into())
+        }
     }
 }

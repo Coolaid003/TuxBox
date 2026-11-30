@@ -58,8 +58,11 @@ fn a_heap_named_by_every_list_is_walked_once() {
         reads.sort_unstable_by_key(Arc::as_ptr);
         reads.dedup_by(|a, b| Arc::ptr_eq(a, b));
         let unique = begin.elapsed();
-        println!("gather of {COUNT} views, {} sampled and {} read ranges: walk {walk:?}, unique {unique:?}",
-            sampled.len(), read.len());
+        println!(
+            "gather of {COUNT} views, {} sampled and {} read ranges: walk {walk:?}, unique {unique:?}",
+            sampled.len(),
+            read.len()
+        );
     }
 }
 

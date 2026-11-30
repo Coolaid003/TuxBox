@@ -22,10 +22,7 @@ fn null_heap_requires_null_ranges() {
     let none_flag = [D3D12_TILE_RANGE_FLAG_NONE];
     let offset = [0u32];
     assert!(ranges(1, null_flag.as_ptr(), core::ptr::null(), false).is_ok());
-    assert_eq!(
-        ranges(1, none_flag.as_ptr(), offset.as_ptr(), false).unwrap_err(),
-        E_INVALIDARG
-    );
+    assert_eq!(ranges(1, none_flag.as_ptr(), offset.as_ptr(), false).unwrap_err(), E_INVALIDARG);
     assert_eq!(ranges(1, core::ptr::null(), core::ptr::null(), false).unwrap_err(), E_INVALIDARG);
     assert!(ranges(1, core::ptr::null(), offset.as_ptr(), true).is_ok());
     let unknown = [D3D12_TILE_RANGE_FLAGS(0x8)];

@@ -28,8 +28,7 @@ impl Drop for AccessHold {
 }
 
 fn physical_access_exports() -> Option<(AcquireAccess, ReleaseBacking)> {
-    static EXPORTS: std::sync::OnceLock<Option<(AcquireAccess, ReleaseBacking)>> =
-        std::sync::OnceLock::new();
+    static EXPORTS: std::sync::OnceLock<Option<(AcquireAccess, ReleaseBacking)>> = std::sync::OnceLock::new();
     // SAFETY: a module lookup and two export lookups by NUL-terminated literal names; xmem exports both
     // functions with the signatures `AcquireAccess` and `ReleaseBacking` declare.
     *EXPORTS.get_or_init(|| unsafe {
@@ -44,10 +43,7 @@ fn physical_access_exports() -> Option<(AcquireAccess, ReleaseBacking)> {
     })
 }
 
-pub(crate) fn acquire_physical_access(
-    address: usize,
-    bytes: usize,
-) -> Option<(Vec<BackingRun>, usize, AccessHold)> {
+pub(crate) fn acquire_physical_access(address: usize, bytes: usize) -> Option<(Vec<BackingRun>, usize, AccessHold)> {
     if address == 0 || bytes == 0 {
         return None;
     }
@@ -64,27 +60,19 @@ pub(crate) fn acquire_physical_access(
     let mut cookie = 0u64;
     // SAFETY: `acquire` is xmem's export with this signature; it writes at most `count` runs into `inline`,
     // which holds `count`, and the two outputs are locals.
-    let slice = if unsafe {
-        acquire(base as u64, span as u64, inline.as_mut_ptr(), &mut count, &mut cookie)
-    } != 0
-    {
+    let slice = if unsafe { acquire(base as u64, span as u64, inline.as_mut_ptr(), &mut count, &mut cookie) } != 0 {
         // xmem fills at most the capacity it was given; checked anyway, as below.
         inline.get(..count as usize)?
     } else {
         // SAFETY: reads this thread's last error; no arguments.
         let error = unsafe { GetLastError() };
-        if !matches!(error, ERROR_MORE_DATA | ERROR_INSUFFICIENT_BUFFER)
-            || count as usize <= inline.len()
-        {
+        if !matches!(error, ERROR_MORE_DATA | ERROR_INSUFFICIENT_BUFFER) || count as usize <= inline.len() {
             return None;
         }
         overflow.try_reserve_exact(count as usize).ok()?;
         overflow.resize(count as usize, BackingRun { address: 0, bytes: 0 });
         // SAFETY: as above, with `overflow` holding `count` runs.
-        if unsafe {
-            acquire(base as u64, span as u64, overflow.as_mut_ptr(), &mut count, &mut cookie)
-        } == 0
-        {
+        if unsafe { acquire(base as u64, span as u64, overflow.as_mut_ptr(), &mut count, &mut cookie) } == 0 {
             return None;
         }
         overflow.get(..count as usize)?

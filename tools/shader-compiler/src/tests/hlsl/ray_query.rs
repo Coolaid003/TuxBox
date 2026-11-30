@@ -21,7 +21,8 @@ const WALK: [u32; 45] = [
     // 0x40: the walk pops a node, then intersects it
     0xd8d80000, 0x18000000, // ds_read_b32 v24, v0
     0xbf8cc07f, // s_waitcnt lgkmcnt(0)
-    0xf19c9f07, 0x00031e18, 0x02010719, 0x06050403, 0x000a0908, // image_bvh64_intersect_ray v[30:33], [v24, v25, v7, v1, v2, v3, v4, v5, v6, v8, v9, v10], s[12:15]
+    0xf19c9f07, 0x00031e18, 0x02010719, 0x06050403,
+    0x000a0908, // image_bvh64_intersect_ray v[30:33], [v24, v25, v7, v1, v2, v3, v4, v5, v6, v8, v9, v10], s[12:15]
     0xbf8c3f70, // s_waitcnt vmcnt(0)
     0xdc380000, 0x287d0014, // flat_load_dwordx4 v[40:43], v[20:21]
     0x7da45886, // v_cmpx_eq_u32 6, v44
@@ -50,21 +51,44 @@ fn extract(words: &[u32], scene_register: u32) -> ShaderExtract {
         RootRange { range_type: 0, num: 1, base_register: scene_register, space: 1, offset_in_table: 0 },
         RootRange { range_type: 1, num: 1, base_register: 0, space: 0, offset_in_table: 1 },
     ];
-    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
-        stage: Stage::Compute, shader_model: (6, 0), required_features: None,
-        bitcode_stripped: true, fspx_config: None, ps09_pixel_inputs: None,
-        fssm: Vec::new(), entry: Some("main".into()), isa_data: isa.clone(),
-        isa, isa_offset_in_fssm: 0, psv_threads: Some([32, 1, 1]), isa_preamble: [0, 32, 1, 1],
-        has_input_sig: false, has_output_sig: false, has_psv0: true, has_root_sig: true,
-        input_sig: Vec::new(), output_sig: Vec::new(),
+    ShaderExtract {
+        flat_inputs: Vec::new(),
+        flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
+        stage: Stage::Compute,
+        shader_model: (6, 0),
+        required_features: None,
+        bitcode_stripped: true,
+        fspx_config: None,
+        ps09_pixel_inputs: None,
+        fssm: Vec::new(),
+        entry: Some("main".into()),
+        isa_data: isa.clone(),
+        isa,
+        isa_offset_in_fssm: 0,
+        psv_threads: Some([32, 1, 1]),
+        isa_preamble: [0, 32, 1, 1],
+        has_input_sig: false,
+        has_output_sig: false,
+        has_psv0: true,
+        has_root_sig: true,
+        input_sig: Vec::new(),
+        output_sig: Vec::new(),
         resources: vec![
             PsvResource { res_type: 4, space: 1, lower: 354, upper: 354 },
             PsvResource { res_type: 4, space: 1, lower: scene_register, upper: scene_register },
             PsvResource { res_type: 7, space: 0, lower: 0, upper: 0 },
         ],
-        gs_info: None, mesh_info: None, primitive_sig: Vec::new(),
-        root_sig: Some(RootSig { version: 1, flags: 0, num_static_samplers: 0, static_samplers: Vec::new(),
-            params: vec![RootParam { visibility: 0, kind: RootParamKind::Table(ranges) }] }),
+        gs_info: None,
+        mesh_info: None,
+        primitive_sig: Vec::new(),
+        root_sig: Some(RootSig {
+            version: 1,
+            flags: 0,
+            num_static_samplers: 0,
+            static_samplers: Vec::new(),
+            params: vec![RootParam { visibility: 0, kind: RootParamKind::Table(ranges) }],
+        }),
     }
 }
 
@@ -123,19 +147,27 @@ fn committed_accessors_after_the_walk_read_the_query() {
     ];
     // The bound keeps the first walk's scan out of the second walk's block.
     let first = find_postloop_attrs(&ops, 0, 3, 0x100);
-    assert!(matches!(first[..], [PostFlatEdit::Attr(1, AttrRead { query_offset: 0x100, kind: AttrKind::InstanceContribution, dst: 10 })]));
+    assert!(matches!(
+        first[..],
+        [PostFlatEdit::Attr(1, AttrRead { query_offset: 0x100, kind: AttrKind::InstanceContribution, dst: 10 })]
+    ));
     let second = find_postloop_attrs(&ops, 3, ops.len(), 0x200);
-    assert!(matches!(second[..], [PostFlatEdit::Attr(4, AttrRead { query_offset: 0x200, kind: AttrKind::InstanceID, dst: 11 })]));
+    assert!(matches!(
+        second[..],
+        [PostFlatEdit::Attr(4, AttrRead { query_offset: 0x200, kind: AttrKind::InstanceID, dst: 11 })]
+    ));
 }
 
 #[test]
 fn instance_masks_and_cull_modes_are_read_from_the_walk() {
-    let header = |test: Insn| vec![
-        insn(0x00, "image_bvh64_intersect_ray", vec![Opnd::Vgpr(32)], vec![]),
-        insn(0x10, "flat_load_dwordx4", vec![Opnd::Vgpr(19)], vec![Opnd::Vgpr(19)]),
-        insn(0x20, "v_cmpx_eq_u32", vec![Opnd::VccLo], vec![Opnd::ConstInt(6), Opnd::Vgpr(37)]),
-        test,
-    ];
+    let header = |test: Insn| {
+        vec![
+            insn(0x00, "image_bvh64_intersect_ray", vec![Opnd::Vgpr(32)], vec![]),
+            insn(0x10, "flat_load_dwordx4", vec![Opnd::Vgpr(19)], vec![Opnd::Vgpr(19)]),
+            insn(0x20, "v_cmpx_eq_u32", vec![Opnd::VccLo], vec![Opnd::ConstInt(6), Opnd::Vgpr(37)]),
+            test,
+        ]
+    };
     let bit30 = header(insn(0x24, "v_lshrrev_b32", vec![Opnd::Vgpr(29)], vec![Opnd::ConstInt(30), Opnd::Vgpr(19)]));
     assert_eq!(extract_instance_mask(&bit30, 0), Some(Opnd::Literal(0x40)));
     let top = header(insn(0x24, "v_cmp_lt_u32", vec![Opnd::Sgpr(2)], vec![Opnd::Literal(0x3fff_ffff), Opnd::Vgpr(19)]));
@@ -151,7 +183,17 @@ fn instance_masks_and_cull_modes_are_read_from_the_walk() {
 }
 
 fn insn(offset: usize, mnemonic: &str, dst: Vec<Opnd>, src: Vec<Opnd>) -> Insn {
-    Insn { offset, dwords: 1, enc: Enc::Vop1, op: 0, mnemonic: mnemonic.into(), dst, src, aux: Default::default(), raw: Vec::new() }
+    Insn {
+        offset,
+        dwords: 1,
+        enc: Enc::Vop1,
+        op: 0,
+        mnemonic: mnemonic.into(),
+        dst,
+        src,
+        aux: Default::default(),
+        raw: Vec::new(),
+    }
 }
 
 /// Closest-hit BVH32 walk over the scene in table slot 0; the nearest distance
@@ -168,14 +210,16 @@ const BVH32_WALK: [u32; 47] = [
     0x7e340280, // v_mov_b32_e32 v26, 0
     // 0x34: BVH32 loop head
     0x4a343481, // v_add_nc_u32_e32 v26, 1, v26
-    0xf1989f07, 0x00031e18, 0x03020107, 0x08060504, 0x00000a09, // image_bvh_intersect_ray v[30:33], [v24, v7, v1..v6, v8..v10], s[12:15]
+    0xf1989f07, 0x00031e18, 0x03020107, 0x08060504,
+    0x00000a09, // image_bvh_intersect_ray v[30:33], [v24, v7, v1..v6, v8..v10], s[12:15]
     0xbf8c3f70, // s_waitcnt vmcnt(0)
     0xf4080601, 0xfa000000, // s_load_dwordx4 s[24:27], s[2:3], null
     0xbf8cc07f, // s_waitcnt lgkmcnt(0)
     0x871cff18, 0x01000000, // s_and_b32 s28, s24, 0x1000000
     0xd509001b, 0x02003218, // v_mul_i32_i24_e64 v27, s24, s25
     0x12363681, // v_mul_i32_i24_e32 v27, 1, v27
-    0xf1989f07, 0x00031e18, 0x03020107, 0x08060504, 0x00000a09, // image_bvh_intersect_ray v[30:33], [v24, v7, v1..v6, v8..v10], s[12:15]
+    0xf1989f07, 0x00031e18, 0x03020107, 0x08060504,
+    0x00000a09, // image_bvh_intersect_ray v[30:33], [v24, v7, v1..v6, v8..v10], s[12:15]
     0xbf8c3f70, // s_waitcnt vmcnt(0)
     0x7e60551f, // v_rcp_f32_e32 v48, v31
     0x10623d30, // v_mul_f32_e32 v49, v48, v30
@@ -259,7 +303,8 @@ fn bvh32_instance_masks_cull_modes_and_hit_variants_are_extracted() {
             insn(0x40, "image_bvh_intersect_ray", vec![Opnd::Vgpr(30)], vec![]),
         ]
     };
-    let lit = mask_body(insn(0x0c, "s_and_b32", vec![Opnd::Sgpr(28)], vec![Opnd::Sgpr(24), Opnd::Literal(0x4000_0000)]));
+    let lit =
+        mask_body(insn(0x0c, "s_and_b32", vec![Opnd::Sgpr(28)], vec![Opnd::Sgpr(24), Opnd::Literal(0x4000_0000)]));
     assert_eq!(bvh32::extract_instance_mask(&lit, 0, 3), Some(Opnd::Literal(0x40)));
     let ff = mask_body(insn(0x0c, "s_cmp_lt_u32", vec![], vec![Opnd::Literal(0x00ff_ffff), Opnd::Sgpr(24)]));
     assert_eq!(bvh32::extract_instance_mask(&ff, 0, 3), Some(Opnd::Literal(0xff)));
@@ -348,13 +393,9 @@ fn a_bvh32_walk_in_a_mixed_lane_wave32_program_keeps_uniform_dispatch() {
     let mut mixed = BVH32_WALK.to_vec();
     // Insert v_writelane_b32 v41, s4, 0; v_readlane_b32 s22, v41, s4; v_cmp_eq_u32_e64 s21, v0, v1 before buffer_store_dword.
     let store_idx = mixed.len() - 3;
-    mixed.splice(
-        store_idx..store_idx,
-        [0xd761_0029, 0x0201_0004, 0xd760_0016, 0x0200_0929, 0xd4c2_0015, 0x0202_0300],
-    );
+    mixed.splice(store_idx..store_idx, [0xd761_0029, 0x0201_0004, 0xd760_0016, 0x0200_0929, 0xd4c2_0015, 0x0202_0300]);
     let translated = translate(&extract(&mixed, 355)).expect("mixed-lane wave32 BVH32 walk should translate");
     let hlsl = translated.hlsl;
     assert!(hlsl.contains("exec_lo & tb_lane_bit"), "{hlsl}");
     assert!(hlsl.contains(".TraceRayInline(tbScarlettScene1"), "{hlsl}");
 }
-

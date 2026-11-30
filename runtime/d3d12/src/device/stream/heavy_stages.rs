@@ -11,10 +11,7 @@ struct HeavyStageLocks {
 
 impl HeavyStageLocks {
     fn new(prune_at: usize) -> Self {
-        Self {
-            map: std::sync::Mutex::new(std::collections::HashMap::new()),
-            prune_at,
-        }
+        Self { map: std::sync::Mutex::new(std::collections::HashMap::new()), prune_at }
     }
 
     fn lock_for_digest(&self, digest: String) -> std::sync::Arc<std::sync::Mutex<()>> {
@@ -33,12 +30,8 @@ impl HeavyStageLocks {
 }
 
 pub(super) fn largest_heavy_stage_lock(stages: &[Vec<u8>]) -> Option<std::sync::Arc<std::sync::Mutex<()>>> {
-    static LOCKS: std::sync::LazyLock<HeavyStageLocks> =
-        std::sync::LazyLock::new(|| HeavyStageLocks::new(1024));
-    let largest = stages
-        .iter()
-        .filter(|code| code.len() >= HEAVY_STAGE_BYTES)
-        .max_by_key(|code| code.len())?;
+    static LOCKS: std::sync::LazyLock<HeavyStageLocks> = std::sync::LazyLock::new(|| HeavyStageLocks::new(1024));
+    let largest = stages.iter().filter(|code| code.len() >= HEAVY_STAGE_BYTES).max_by_key(|code| code.len())?;
     let digest = shader_cache::sha256(largest)?;
     Some(LOCKS.lock_for_digest(digest))
 }

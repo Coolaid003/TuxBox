@@ -3,11 +3,7 @@
 use super::*;
 use crate::meta::RootSig;
 
-pub(super) fn bindings(
-    ex: &ShaderExtract,
-    root: &RootSig,
-    insns: &[Insn],
-) -> Result<Option<PackedRoot>, String> {
+pub(super) fn bindings(ex: &ShaderExtract, root: &RootSig, insns: &[Insn]) -> Result<Option<PackedRoot>, String> {
     if !matches_program(&ex.isa, 244, 0x2245d7f914038cd8) {
         return Ok(None);
     }
@@ -32,14 +28,7 @@ pub(super) fn bindings(
         || !table(tex, 1, 0)
         || root.params.iter().any(|p| !matches!(p.visibility, 0 | 5))
         || root.num_static_samplers != 0
-        || !matches!(
-            tag.kind,
-            RootParamKind::Constants {
-                register: 0,
-                space: 0,
-                num32: 1
-            }
-        )
+        || !matches!(tag.kind, RootParamKind::Constants { register: 0, space: 0, num32: 1 })
         || !matches!(ex.input_sig.as_slice(), [p] if p.sysval == 1)
         || !matches!(ex.output_sig.as_slice(), [d] if d.sysval == 65)
     {
@@ -59,29 +48,10 @@ pub(super) fn bindings(
                 plan.loads.insert(idx, vec![None; 4]);
             }
             (Enc::Mimg, 0x20) => {
-                plan.images.insert(
-                    idx,
-                    (
-                        Binding {
-                            slot: 1,
-                            uav: false,
-                        },
-                        1,
-                        None,
-                    ),
-                );
+                plan.images.insert(idx, (Binding { slot: 1, uav: false }, 1, None));
             }
             (Enc::Mubuf, 0xa0) => {
-                plan.buffers.insert(
-                    idx,
-                    (
-                        Binding {
-                            slot: 0,
-                            uav: false,
-                        },
-                        0,
-                    ),
-                );
+                plan.buffers.insert(idx, (Binding { slot: 0, uav: false }, 0));
             }
             _ => {}
         }

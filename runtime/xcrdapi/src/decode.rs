@@ -35,30 +35,15 @@ pub(crate) fn purge_zlib_cache(file_id: u64) {
     }
 }
 
-fn zlib_cache_put(
-    file_id: u64,
-    base_offset: u64,
-    source_size: usize,
-    chunk_step: u64,
-    inflated: Arc<Vec<u8>>,
-) {
+fn zlib_cache_put(file_id: u64, base_offset: u64, source_size: usize, chunk_step: u64, inflated: Arc<Vec<u8>>) {
     if inflated.is_empty() || inflated.len() > ZLIB_CACHE_MAX_BYTES {
         return;
     }
     let mut cache = crate::lock(zlib_cache());
-    if let Some(pos) = cache
-        .iter()
-        .position(|e| e.file_id == file_id && e.base_offset == base_offset)
-    {
+    if let Some(pos) = cache.iter().position(|e| e.file_id == file_id && e.base_offset == base_offset) {
         cache.remove(pos);
     }
-    cache.push_back(CachedZlib {
-        file_id,
-        base_offset,
-        source_size,
-        chunk_step: chunk_step.max(1),
-        inflated,
-    });
+    cache.push_back(CachedZlib { file_id, base_offset, source_size, chunk_step: chunk_step.max(1), inflated });
     let mut total: usize = cache.iter().map(|e| e.inflated.len()).sum();
     while cache.len() > ZLIB_CACHE_MAX_ENTRIES || (total > ZLIB_CACHE_MAX_BYTES && cache.len() > 1) {
         if let Some(evicted) = cache.pop_front() {
@@ -80,10 +65,7 @@ pub(crate) fn zlib_continuation(
 ) -> Option<Vec<u8>> {
     let cache = crate::lock(zlib_cache());
     for entry in cache.iter().rev() {
-        if entry.file_id != file_id
-            || entry.source_size != source_size
-            || file_offset <= entry.base_offset
-        {
+        if entry.file_id != file_id || entry.source_size != source_size || file_offset <= entry.base_offset {
             continue;
         }
         let delta = file_offset - entry.base_offset;
@@ -101,12 +83,7 @@ pub(crate) fn zlib_continuation(
 
 /// Fallback lookup in `ZLIB_CACHE` when a direct zlib inflate failed (covers
 /// non-uniform mip skips inside an already-inflated multi-mip chunk).
-fn zlib_cache_covering(
-    file_id: u64,
-    file_offset: u64,
-    source_size: usize,
-    capacity: usize,
-) -> Option<Vec<u8>> {
+fn zlib_cache_covering(file_id: u64, file_offset: u64, source_size: usize, capacity: usize) -> Option<Vec<u8>> {
     let cache = crate::lock(zlib_cache());
     let mut partial: Option<(&CachedZlib, usize, bool)> = None;
     for entry in cache.iter().rev() {
@@ -161,11 +138,7 @@ fn bcpack_mode(options: u64) -> u64 {
 /// backward up to 4 MiB in 0x100 steps for a valid zlib header whose stream
 /// inflates past `skip`, then returns `[skip..skip + capacity]` (zero-padded
 /// if the chunk ends early).
-fn inflate_partial_file_chunk(
-    file: FileSource<'_>,
-    source_size: usize,
-    capacity: usize,
-) -> Option<Vec<u8>> {
+fn inflate_partial_file_chunk(file: FileSource<'_>, source_size: usize, capacity: usize) -> Option<Vec<u8>> {
     const STEP: usize = 0x100;
     const MAX_BACK: u64 = 4 * 1024 * 1024;
     const EXTRA_READ: usize = 4 * 1024 * 1024;
@@ -173,10 +146,7 @@ fn inflate_partial_file_chunk(
     let aligned_end = file.offset & !(STEP as u64 - 1);
     let back_limit = aligned_end.min(MAX_BACK);
     let scan_start = aligned_end - back_limit;
-    let max_read = (back_limit as usize)
-        .saturating_add(source_size)
-        .saturating_add(EXTRA_READ)
-        .min(16 * 1024 * 1024);
+    let max_read = (back_limit as usize).saturating_add(source_size).saturating_add(EXTRA_READ).min(16 * 1024 * 1024);
     let mut buf = vec![0u8; max_read];
     let got = (file.read_at)(scan_start, &mut buf).unwrap_or(0);
     if got < 2 {
@@ -191,17 +161,12 @@ fn inflate_partial_file_chunk(
         }
         let cmf = data[cand];
         let flg = data[cand + 1];
-        if (cmf & 0x0f) != 8
-            || (cmf >> 4) > 7
-            || ((u16::from(cmf) << 8 | u16::from(flg)) % 31) != 0
-        {
+        if (cmf & 0x0f) != 8 || (cmf >> 4) > 7 || ((u16::from(cmf) << 8 | u16::from(flg)) % 31) != 0 {
             return None;
         }
         let skip = rel_offset.saturating_sub(cand);
         let need = skip.saturating_add(capacity);
-        let limit = need
-            .saturating_add(4 * 1024 * 1024)
-            .min(ZLIB_CACHE_MAX_BYTES);
+        let limit = need.saturating_add(4 * 1024 * 1024).min(ZLIB_CACHE_MAX_BYTES);
         let inflated = decompress_to_vec_zlib_with_limit(&data[cand..], limit).ok()?;
         if inflated.len() <= skip {
             return None;
@@ -213,13 +178,7 @@ fn inflate_partial_file_chunk(
         let avail = (inflated.len() - skip).min(capacity);
         let mut out = vec![0u8; capacity];
         out[..avail].copy_from_slice(&inflated[skip..skip + avail]);
-        zlib_cache_put(
-            file.file_id,
-            scan_start + cand as u64,
-            source_size,
-            capacity as u64,
-            Arc::new(inflated),
-        );
+        zlib_cache_put(file.file_id, scan_start + cand as u64, source_size, capacity as u64, Arc::new(inflated));
         out
     };
 
@@ -277,11 +236,7 @@ pub(crate) fn run<'a>(
     let mode = bcpack_mode(options);
     let packed = if options & ZLIB != 0 {
         let limit = if mode == 0 {
-            if intermediate != 0 {
-                intermediate.min(capacity)
-            } else {
-                capacity
-            }
+            if intermediate != 0 { intermediate.min(capacity) } else { capacity }
         } else {
             intermediate
         };
@@ -292,29 +247,18 @@ pub(crate) fn run<'a>(
                     && let Some(file) = file
                 {
                     if e.status == TINFLStatus::HasMoreOutput
-                        && let Ok(full) =
-                            decompress_to_vec_zlib_with_limit(input, ZLIB_CACHE_MAX_BYTES)
+                        && let Ok(full) = decompress_to_vec_zlib_with_limit(input, ZLIB_CACHE_MAX_BYTES)
                         && full.len() >= limit
                     {
                         let out = full[..limit].to_vec();
-                        zlib_cache_put(
-                            file.file_id,
-                            file.offset,
-                            input.len(),
-                            capacity as u64,
-                            Arc::new(full),
-                        );
+                        zlib_cache_put(file.file_id, file.offset, input.len(), capacity as u64, Arc::new(full));
                         return Ok(Cow::Owned(out));
                     }
                     if let Some(out) = inflate_partial_file_chunk(file, input.len(), capacity) {
                         return Ok(Cow::Owned(out));
                     }
                 }
-                return Err(format!(
-                    "zlib {:?} after {} of at most {limit} bytes",
-                    e.status,
-                    e.output.len()
-                ));
+                return Err(format!("zlib {:?} after {} of at most {limit} bytes", e.status, e.output.len()));
             }
         }
     } else {
@@ -325,9 +269,7 @@ pub(crate) fn run<'a>(
     }
     let format = Format::from_mode(mode).ok_or_else(|| format!("BCPack mode {mode}"))?;
     let mut blocks = Vec::new();
-    blocks
-        .try_reserve_exact(capacity)
-        .map_err(|_| "out of memory".to_owned())?;
+    blocks.try_reserve_exact(capacity).map_err(|_| "out of memory".to_owned())?;
     blocks.resize(capacity, 0);
     record::decode(format, &packed, &mut blocks)
         .map_err(|e| format!("{format:?} {e:?} from {} bytes", packed.len()))?;

@@ -2,7 +2,7 @@
 //! The title compiles each query into a loop over raw console BVH nodes. The
 //! loop is replaced by one native query against the scene the runtime binds
 //! in its private space; the code around it keeps the guest ISA.
-use super::{packed_root::matches_program, Emitter, Enc, Insn, Opnd, ShaderExtract, Stage};
+use super::{Emitter, Enc, Insn, Opnd, ShaderExtract, Stage, packed_root::matches_program};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Walk {
@@ -24,9 +24,7 @@ pub(crate) fn identify(ex: &ShaderExtract) -> Option<Walk> {
         return None;
     }
     match ex.entry.as_deref()? {
-        "CS_IrradianceCache_ShadowTrace_ad5ad774_Wrapped"
-            if matches_program(&ex.isa, 2832, 0x43fba5aebffdef56) =>
-        {
+        "CS_IrradianceCache_ShadowTrace_ad5ad774_Wrapped" if matches_program(&ex.isa, 2832, 0x43fba5aebffdef56) => {
             Some(Walk::IrradianceShadow)
         }
         "CS_IrradianceCache_ShadowTrace_WithFar_ad5ad774_Wrapped"
@@ -34,14 +32,10 @@ pub(crate) fn identify(ex: &ShaderExtract) -> Option<Walk> {
         {
             Some(Walk::IrradianceShadowFar)
         }
-        "CS_RaytraceShadows_Mixed_22f3acbc_Wrapped"
-            if matches_program(&ex.isa, 7728, 0x49e8da1f58f8e753) =>
-        {
+        "CS_RaytraceShadows_Mixed_22f3acbc_Wrapped" if matches_program(&ex.isa, 7728, 0x49e8da1f58f8e753) => {
             Some(Walk::RaytraceShadows)
         }
-        "CS_LaserLightShadowRaytracing_c3ab3042_Wrapped"
-            if matches_program(&ex.isa, 3332, 0xab98828801484e03) =>
-        {
+        "CS_LaserLightShadowRaytracing_c3ab3042_Wrapped" if matches_program(&ex.isa, 3332, 0xab98828801484e03) => {
             Some(Walk::LaserLightShadow)
         }
         _ => None,
@@ -212,8 +206,7 @@ pub(super) fn prepare(walk: Walk, ops: &mut Vec<Insn>) {
     for l in loops(walk) {
         let at = l.at;
         ops.retain(|op| {
-            op.offset == at
-                || !(l.scratch.contains(&op.offset) || (op.offset >= l.first && op.offset <= l.last))
+            op.offset == at || !(l.scratch.contains(&op.offset) || (op.offset >= l.first && op.offset <= l.last))
         });
         if let Some((offset, sgpr)) = l.root {
             let load = ops.iter_mut().find(|op| op.offset == offset).expect("matched walk ISA");
@@ -226,16 +219,13 @@ pub(super) fn prepare(walk: Walk, ops: &mut Vec<Insn>) {
         let query = ops.iter_mut().find(|op| op.offset == at).expect("matched walk ISA");
         query.mnemonic = MNEMONIC.into();
         query.enc = Enc::Vop1;
-        query.src = l.ray.iter().map(|&r| Opnd::Vgpr(r)).chain([
-            l.min.map_or(Opnd::ConstInt(0), Opnd::Vgpr),
-            Opnd::Sgpr(l.table),
-            Opnd::Literal(l.scene),
-        ]).collect();
-        query.dst = if l.closest {
-            vec![Opnd::Vgpr(l.hit), Opnd::Vgpr(l.ray[6])]
-        } else {
-            vec![Opnd::Vgpr(l.hit)]
-        };
+        query.src = l
+            .ray
+            .iter()
+            .map(|&r| Opnd::Vgpr(r))
+            .chain([l.min.map_or(Opnd::ConstInt(0), Opnd::Vgpr), Opnd::Sgpr(l.table), Opnd::Literal(l.scene)])
+            .collect();
+        query.dst = if l.closest { vec![Opnd::Vgpr(l.hit), Opnd::Vgpr(l.ray[6])] } else { vec![Opnd::Vgpr(l.hit)] };
     }
 }
 
@@ -251,7 +241,19 @@ pub(super) fn scene_index(ex: &ShaderExtract, space: u32, register: u32) -> Opti
 pub(super) fn emit(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
     let v = |n: usize| match ins.src[n] {
         Opnd::Vgpr(r) => Ok(format!("v{r}")),
-        Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => Err(format!("{MNEMONIC} at {:#x}: bad ray operand", ins.offset)),
+        Opnd::Sgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => Err(format!("{MNEMONIC} at {:#x}: bad ray operand", ins.offset)),
     };
     let (Some(Opnd::Vgpr(hit)), Opnd::Sgpr(table), Opnd::Literal(offset)) = (ins.dst.first(), &ins.src[8], &ins.src[9])
     else {
@@ -263,7 +265,19 @@ pub(super) fn emit(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
     })?;
     let min = match ins.src[7] {
         Opnd::Vgpr(r) => format!("asfloat(v{r})"),
-        Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => "0.0".into(),
+        Opnd::Sgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => "0.0".into(),
     };
     if let Some(Opnd::Vgpr(distance)) = ins.dst.get(1) {
         // The walk keeps the nearest triangle with minimum <= t < maximum;

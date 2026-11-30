@@ -34,11 +34,7 @@ fn interleaved_lanes_round_trip() {
     let mut random = Random(0x5eed);
     for (widths, per_lane, longest) in [
         (&[8u8, 8, 5, 6, 5, 5, 6, 5, 8, 8, 8, 8][..], 700, 150),
-        (
-            &[4, 4, 8, 8, 8, 8, 8, 7, 7, 5, 6, 8, 8, 8, 8, 5][..],
-            300,
-            1000,
-        ),
+        (&[4, 4, 8, 8, 8, 8, 8, 7, 7, 5, 6, 8, 8, 8, 8, 5][..], 300, 1000),
         (&[1, 9, 3][..], 1, 1),
         (&[2; 16][..], 64, 7),
     ] {
@@ -60,29 +56,14 @@ fn malformed_streams_are_refused() {
     let widths = [8u8, 5, 6];
     let symbols = random_lanes(&widths, 40, &mut random);
     let data = stream(&widths, &symbols, 13, &mut random);
-    assert_eq!(
-        decode_slice(&data[..data.len() - 1], &widths, 40, &MODELS).map(|_| ()),
-        Err(Error::Truncated)
-    );
+    assert_eq!(decode_slice(&data[..data.len() - 1], &widths, 40, &MODELS).map(|_| ()), Err(Error::Truncated));
     let mut trailing = data.clone();
     trailing.push(1);
-    assert_eq!(
-        decode_slice(&trailing, &widths, 40, &MODELS).map(|_| ()),
-        Err(Error::TrailingData)
-    );
+    assert_eq!(decode_slice(&trailing, &widths, 40, &MODELS).map(|_| ()), Err(Error::TrailingData));
     // One block too few leaves bytes unread with symbols still in a lane.
     assert!(decode_slice(&data, &widths, 39, &MODELS).is_err());
     assert!(decode_slice(&data, &widths, 41, &MODELS).is_err());
-    assert_eq!(
-        decode_slice(&data, &[], 40, &MODELS).map(|_| ()),
-        Err(Error::BadAlphabet)
-    );
-    assert_eq!(
-        decode_slice(&data, &[10], 40, &MODELS).map(|_| ()),
-        Err(Error::BadAlphabet)
-    );
-    assert_eq!(
-        decode_slice(&data, &widths, 0, &MODELS).map(|_| ()),
-        Err(Error::BadAlphabet)
-    );
+    assert_eq!(decode_slice(&data, &[], 40, &MODELS).map(|_| ()), Err(Error::BadAlphabet));
+    assert_eq!(decode_slice(&data, &[10], 40, &MODELS).map(|_| ()), Err(Error::BadAlphabet));
+    assert_eq!(decode_slice(&data, &widths, 0, &MODELS).map(|_| ()), Err(Error::BadAlphabet));
 }

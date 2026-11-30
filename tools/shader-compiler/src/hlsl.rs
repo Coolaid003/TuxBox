@@ -14,7 +14,7 @@
 //! naming the instruction — the caller must fall back; nothing is guessed.
 
 use crate::meta::SigElement;
-use crate::rdna2::{disassemble, Enc, Insn, Opnd};
+use crate::rdna2::{Enc, Insn, Opnd, disassemble};
 use crate::{ShaderExtract, Stage};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -72,145 +72,145 @@ pub(in crate::hlsl) fn record_stride_guess(guess: StrideGuess) {
         r.borrow_mut().insert((guess.uav, guess.register, guess.space), guess);
     });
 }
-mod code_table;
-mod wave_alloc;
-mod group_extrema;
-mod compare;
-mod uniform_texel;
-mod pixel_quad;
-mod mubuf_offsets;
-mod scalar_values;
-mod code_offset;
-mod scalar_bits;
-mod float64_arith;
-mod float64_div;
-#[cfg(test)]
-#[path = "tests/hlsl/instruction_inventory.rs"]
-mod instruction_inventory;
 #[cfg(test)]
 #[path = "tests/hlsl/buffer_loads.rs"]
 mod buffer_loads;
-#[cfg(test)]
-#[path = "tests/hlsl/image_ops.rs"]
-mod image_ops;
-#[cfg(test)]
-#[path = "tests/hlsl/raw_width.rs"]
-mod raw_width;
-#[cfg(test)]
-#[path = "tests/hlsl/raw_idxen.rs"]
-mod raw_idxen;
-#[cfg(test)]
-#[path = "tests/hlsl/heap_image_store.rs"]
-mod heap_image_store;
-#[cfg(test)]
-#[path = "tests/hlsl/wide_atomic_test.rs"]
-mod wide_atomic_test;
-#[cfg(test)]
-#[path = "tests/hlsl/image_cmpswap.rs"]
-mod image_cmpswap;
-#[cfg(test)]
-#[path = "tests/hlsl/exec_gated_loads.rs"]
-mod exec_gated_loads_tests;
-#[cfg(test)]
-#[path = "tests/hlsl/cpu_oracle.rs"]
-mod cpu_oracle;
-#[cfg(test)]
-#[path = "tests/hlsl/heap_resinfo.rs"]
-mod heap_resinfo;
-#[cfg(test)]
-#[path = "tests/hlsl/heap_atomics.rs"]
-mod heap_atomics;
-#[cfg(test)]
-#[path = "tests/hlsl/heap_writes.rs"]
-mod heap_writes;
-#[cfg(test)]
-#[path = "tests/hlsl/descriptor_waterfall.rs"]
-mod descriptor_waterfall;
+mod classify_materials;
+mod code_offset;
+mod code_table;
+mod compare;
 #[cfg(test)]
 #[path = "tests/hlsl/compute_swizzle.rs"]
 mod compute_swizzle;
 #[cfg(test)]
-#[path = "tests/hlsl/sat_pk_u8_i16.rs"]
-mod sat_pk_u8_i16;
-mod fssm_bindings;
-mod micropoly;
-mod mesh;
-mod mesh_exports;
-mod mesh_min_waterfall;
+#[path = "tests/hlsl/cpu_oracle.rs"]
+mod cpu_oracle;
+#[cfg(test)]
+#[path = "tests/hlsl/descriptor_waterfall.rs"]
+mod descriptor_waterfall;
+#[cfg(test)]
+#[path = "tests/hlsl/exec_gated_loads.rs"]
+mod exec_gated_loads_tests;
 mod exec_group;
 mod exec_snapshot;
-pub mod structured_cfg;
+mod float64;
+mod float64_arith;
+mod float64_div;
+mod fssm_bindings;
+mod group_extrema;
 mod hair_cluster;
 mod hair_cluster_export;
+mod hair_compact;
+mod hair_multisample;
+mod hair_visibility_indirect;
+mod hair_visibility_single;
+mod half_exact;
+#[cfg(test)]
+#[path = "tests/hlsl/heap_atomics.rs"]
+mod heap_atomics;
+#[cfg(test)]
+#[path = "tests/hlsl/heap_image_store.rs"]
+mod heap_image_store;
+#[cfg(test)]
+#[path = "tests/hlsl/heap_resinfo.rs"]
+mod heap_resinfo;
+#[cfg(test)]
+#[path = "tests/hlsl/heap_writes.rs"]
+mod heap_writes;
+#[cfg(test)]
+#[path = "tests/hlsl/image_cmpswap.rs"]
+mod image_cmpswap;
+#[cfg(test)]
+#[path = "tests/hlsl/image_ops.rs"]
+mod image_ops;
+mod indexed_lane;
 mod instance_cull;
-mod instance_cull_tail;
 mod instance_cull_hzb;
 mod instance_cull_post;
+mod instance_cull_tail;
 mod instance_cull_views;
-mod classify_materials;
+#[cfg(test)]
+#[path = "tests/hlsl/instruction_inventory.rs"]
+mod instruction_inventory;
 mod int16;
 mod int32;
-mod float64;
-mod quad_sad;
-mod half_exact;
-mod indexed_lane;
+mod lds_order;
+mod lds_tile;
+mod mesh;
+mod mesh_bindings;
+mod mesh_exports;
+mod mesh_launch;
+mod mesh_lds;
+mod mesh_min_waterfall;
+mod micropoly;
 mod mixed_lane;
+mod mubuf_offsets;
+mod packed_root;
+mod params;
 mod particle_sort;
 mod persistent;
 mod persistent_lanes;
 mod persistent_resources;
-mod lds_tile;
-mod lds_order;
+mod pixel_quad;
 mod ps09_classify;
+mod quad_sad;
+#[cfg(test)]
+#[path = "tests/hlsl/raw_idxen.rs"]
+mod raw_idxen;
+#[cfg(test)]
+#[path = "tests/hlsl/raw_width.rs"]
+mod raw_width;
+#[cfg(test)]
+#[path = "tests/hlsl/sat_pk_u8_i16.rs"]
+mod sat_pk_u8_i16;
+mod scalar_bits;
+mod scalar_values;
+pub mod structured_cfg;
 mod subsurface_setup;
-mod hair_compact;
-mod hair_multisample;
-mod hair_visibility_single;
-mod hair_visibility_indirect;
-mod packed_root;
-mod mesh_bindings;
-mod mesh_launch;
-mod mesh_lds;
-mod params;
-pub(crate) use params::{flat_registers, half_inputs};
+mod uniform_texel;
+mod wave_alloc;
+#[cfg(test)]
+#[path = "tests/hlsl/wide_atomic_test.rs"]
+mod wide_atomic_test;
 use params::Param;
-mod light_grid;
-mod lone_lane;
-mod page_waves;
-mod group_loops;
-mod wave_cull;
-mod ray_resolve;
+pub(crate) use params::{flat_registers, half_inputs};
 mod fspx_wave;
-mod singleton_wave;
-mod wave_sum;
+mod group_loops;
+mod light_grid;
 mod lockstep;
+mod lone_lane;
 mod mask_ballots;
-mod wave_loops;
+mod page_waves;
 mod paired_wave64;
+mod ray_resolve;
+mod singleton_wave;
+mod wave_cull;
+mod wave_loops;
+mod wave_sum;
 pub use paired_wave64::translate_paired_wave64;
 /// Generated HLSL above this size would need more than about 9 GB of DXC memory.
 pub const MAX_HLSL_BYTES: usize = 8 << 20;
-mod raw_index;
-mod reflection_compact;
-pub(crate) mod radiance_probe;
-pub(crate) mod scarlett_rays;
-mod ray_query;
-mod screen_gather;
-mod reflection_far;
-mod sampler_heap;
-mod lane_reads;
-mod descriptor_broadcast;
-mod heap_offsets;
-mod heap_origins;
-mod operand_fields;
 mod bvh_node;
 mod descriptor_address;
-mod lane_slots;
+mod descriptor_broadcast;
 mod descriptor_size;
+mod heap_offsets;
+mod heap_origins;
+mod lane_reads;
+mod lane_slots;
+mod operand_fields;
+pub(crate) mod radiance_probe;
+mod raw_index;
+mod ray_query;
+mod reflection_compact;
+mod reflection_far;
+mod sampler_heap;
+pub(crate) mod scarlett_rays;
+mod screen_gather;
 use sampler_heap::DirectSampler;
+mod coverage;
 mod reflection_probe;
 mod wave_scan;
-mod coverage;
 use packed_root::{PackedRoot, RootAbi};
 
 /// A translated program and what compiling it needs.
@@ -261,7 +261,10 @@ impl InputInterp {
 enum Sym {
     DirectRaw(u32),
     /// Root SRV address words 0 and 1, or word 1 after setting the byte stride.
-    MeshRawAddress { register: u8, word: u8 },
+    MeshRawAddress {
+        register: u8,
+        word: u8,
+    },
     SamplerOffset(DirectSampler),
     HeapSampler(DirectSampler),
     HeapOffset,
@@ -277,11 +280,18 @@ enum Sym {
     NoLaneRead,
     InlineWord(u32),
     Table(u8),
-    Desc { table: u8, off: u32, k: u32 },
+    Desc {
+        table: u8,
+        off: u32,
+        k: u32,
+    },
     /// Dword `k` of one of several descriptors (control-flow join of different `s_load`s,
     /// e.g. a loop that picks texture i of N). `set` indexes `Emitter::multi_sets`; which
     /// candidate is live is tracked at run time in a `tb_dsel<reg>` variable.
-    Multi { set: u16, k: u32 },
+    Multi {
+        set: u16,
+        k: u32,
+    },
     /// A PC-relative pointer into the shader's own code section (`s_getpc_b64` + offsets),
     /// used to read constant tables embedded after the program.
     Code,
@@ -319,9 +329,9 @@ enum Res {
     HeapSamplerLoad(u16),
     /// Sampler named by the sampler-heap index held in this SGPR.
     HeapSamplerDyn(u16),
-    Uav(u32, u32), // slot, dim
-    Buf(u32, bool), // slot, is_uav (structured buffer)
-    Raw(u32, bool), // slot, is_uav (byte-address buffer)
+    Uav(u32, u32),   // slot, dim
+    Buf(u32, bool),  // slot, is_uav (structured buffer)
+    Raw(u32, bool),  // slot, is_uav (byte-address buffer)
     TBuf(u32, bool), // slot, is_uav (typed buffer)
     CbDyn(u32),      // constant buffer read through MUBUF (per-lane offset)
     CodeTbl,         // s_load from the code section (embedded constant table)
@@ -337,10 +347,10 @@ struct Emitter<'a> {
     zero_buffer_offsets: std::cell::OnceCell<BTreeSet<(usize, u8)>>,
     ordinary_bit_sites: std::cell::OnceCell<BTreeSet<usize>>,
     smem_constants: std::cell::OnceCell<BTreeMap<(usize, u8), u32>>,
-    tex: BTreeMap<u32, u32>,       // slot -> dim
+    tex: BTreeMap<u32, u32>, // slot -> dim
     samp: BTreeSet<u32>,
     samp_cmp: BTreeSet<u32>,
-    uav: BTreeMap<u32, u32>,       // slot -> dim
+    uav: BTreeMap<u32, u32>,          // slot -> dim
     sbuf: BTreeMap<(bool, u32), u32>, // (is_uav, slot) -> element dwords used
     reflected_strides: BTreeSet<(bool, u32)>,
     /// PersistentClusterCull's validated buffer layout and cross-group UAV queue.
@@ -348,8 +358,8 @@ struct Emitter<'a> {
     raw: BTreeSet<(bool, u32)>,
     // Native sites with a proven byte-stride-one linear descriptor.
     raw_byte_index: BTreeSet<usize>,
-    tbuf: BTreeSet<(bool, u32)>,      // typed buffers (is_uav, slot)
-    tbuf_uint: BTreeSet<u32>,         // typed UAV slots whose element must be uint (atomics)
+    tbuf: BTreeSet<(bool, u32)>, // typed buffers (is_uav, slot)
+    tbuf_uint: BTreeSet<u32>,    // typed UAV slots whose element must be uint (atomics)
     /// Inferred integer element type of typed buffers: (is_uav, slot) -> 1 uint, 2 sint.
     tbuf_ty: BTreeMap<(bool, u32), u8>,
     /// Inferred integer texel type of textures read with texel fetches / written with image
@@ -728,10 +738,19 @@ pub(in crate::hlsl) fn touches_fp_mode(insns: &[Insn]) -> bool {
 fn heap_image_atomic(mnemonic: &str) -> bool {
     matches!(
         mnemonic,
-        "image_atomic_add" | "image_atomic_sub" | "image_atomic_umin" | "image_atomic_umax"
-            | "image_atomic_smin" | "image_atomic_smax" | "image_atomic_and" | "image_atomic_or"
-            | "image_atomic_xor" | "image_atomic_swap" | "image_atomic_cmpswap"
-            | "image_atomic_inc" | "image_atomic_dec"
+        "image_atomic_add"
+            | "image_atomic_sub"
+            | "image_atomic_umin"
+            | "image_atomic_umax"
+            | "image_atomic_smin"
+            | "image_atomic_smax"
+            | "image_atomic_and"
+            | "image_atomic_or"
+            | "image_atomic_xor"
+            | "image_atomic_swap"
+            | "image_atomic_cmpswap"
+            | "image_atomic_inc"
+            | "image_atomic_dec"
     )
 }
 

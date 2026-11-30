@@ -58,7 +58,12 @@ fn buffer(device: &ID3D12Device, kind: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_ST
 }
 
 /// Copy `source` to `destination` on `queue` and wait for it.
-fn copy(device: &ID3D12Device, queue: &ID3D12CommandQueue, destination: &D3D12_TEXTURE_COPY_LOCATION, source: &D3D12_TEXTURE_COPY_LOCATION) {
+fn copy(
+    device: &ID3D12Device,
+    queue: &ID3D12CommandQueue,
+    destination: &D3D12_TEXTURE_COPY_LOCATION,
+    source: &D3D12_TEXTURE_COPY_LOCATION,
+) {
     unsafe {
         let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
         let list: ID3D12GraphicsCommandList =
@@ -94,10 +99,7 @@ fn gpu_images_without_room_use_system_memory_and_keep_their_contents() {
         Flags: D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS,
         ..Default::default()
     };
-    let queue: ID3D12CommandQueue = unsafe {
-        device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default())
-    }
-    .unwrap();
+    let queue: ID3D12CommandQueue = unsafe { device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()) }.unwrap();
     let images: Vec<_> = (0..IMAGES).filter_map(|_| reserve(&device, &desc, None)).collect();
     if images.len() != IMAGES {
         return; // No reserved images on this adapter.
@@ -177,8 +179,7 @@ fn gpu_an_image_holds_its_small_mips_and_grows_to_the_whole_chain() {
         Flags: D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS,
         ..Default::default()
     };
-    let queue: ID3D12CommandQueue =
-        unsafe { device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()) }.unwrap();
+    let queue: ID3D12CommandQueue = unsafe { device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()) }.unwrap();
     let Some((native, residency)) = reserve(&device, &desc, None) else { return };
     let Place::Unbacked(total) = residency.place() else { panic!("not reserved") };
     let mut room = Room(None);
@@ -251,8 +252,7 @@ fn gpu_residency_generation_check_skips_unchanged_and_rechecks_after_advance_or_
         Flags: D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS,
         ..Default::default()
     };
-    let queue: ID3D12CommandQueue =
-        unsafe { device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()) }.unwrap();
+    let queue: ID3D12CommandQueue = unsafe { device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()) }.unwrap();
     let Some((native, residency)) = reserve(&device, &desc, None) else { return };
     assert!(residency.needs_check(0), "unbacked reserved image needs check");
 

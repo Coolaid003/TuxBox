@@ -1,7 +1,7 @@
 //! MSAA strand visibility compaction uses one guest wave per workgroup. The
 //! native sample loop merges matching IDs and depth-tests each sample before
 //! allocating its nodes. Keep the texture reads, mask loops and atomics intact.
-use super::{compute_group, packed_root::matches_program, Emitter, ShaderExtract, Stage};
+use super::{Emitter, ShaderExtract, Stage, compute_group, packed_root::matches_program};
 
 pub(super) fn recognize(ex: &ShaderExtract) -> bool {
     if ex.stage != Stage::Compute || ex.entry.as_deref() != Some("MainCS") {

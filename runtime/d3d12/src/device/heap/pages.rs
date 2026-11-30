@@ -5,15 +5,26 @@ use super::*;
 ///
 /// The proxy contract (`proxy` module docs).
 pub(in super::super) unsafe extern "system" fn register_pages(
-    device: &Device, address: u64, count: u32, out: *mut usize,
+    device: &Device,
+    address: u64,
+    count: u32,
+    out: *mut usize,
 ) -> HRESULT {
-    if out.is_null() { return E_POINTER; }
+    if out.is_null() {
+        return E_POINTER;
+    }
     // SAFETY: `out` is non-null (checked above) and writable (the proxy contract).
     unsafe { out.write(0) };
-    if address == 0 || !address.is_multiple_of(65536) || count == 0 { return E_INVALIDARG; }
+    if address == 0 || !address.is_multiple_of(65536) || count == 0 {
+        return E_INVALIDARG;
+    }
     let bytes = u64::from(count) * 65536;
-    let Some(end) = address.checked_add(bytes) else { return E_INVALIDARG; };
-    if let Err(e) = validate_shared_range(address, end) { return e.code(); }
+    let Some(end) = address.checked_add(bytes) else {
+        return E_INVALIDARG;
+    };
+    if let Err(e) = validate_shared_range(address, end) {
+        return e.code();
+    }
     static FIRST: std::sync::Once = std::sync::Once::new();
     crate::diagnostics::log_once(&FIRST, || format!("registered Xbox GPU page pool: {count} pages at {address:#x}"));
     let token = device.state.page_pools.register(address, end);
@@ -65,23 +76,18 @@ impl PagePools {
         mirror: bool,
     ) -> windows::core::Result<Arc<PieceHeap>> {
         if mirror {
-            let native = super::shadow::open_shadow_piece(
-                device,
-                address,
-                bytes,
-                pin_live,
-                guard,
-                source,
-            )?;
+            let native = super::shadow::open_shadow_piece(device, address, bytes, pin_live, guard, source)?;
             return Ok(Arc::new(PieceHeap { native }));
         }
         let open = || -> windows::core::Result<Arc<PieceHeap>> {
             // SAFETY: the range is title memory xmem holds for this import, and stays held while the heap
             // lives; the heap only references it.
-            let native = unsafe { device.OpenExistingHeapFromAddress1(address as _, usize::try_from(bytes).expect("64-bit usize")) }
-                .inspect_err(|error| {
-                    trace_import_failure(source, "scattered-sized", bytes, error.code());
-                })?;
+            let native = unsafe {
+                device.OpenExistingHeapFromAddress1(address as _, usize::try_from(bytes).expect("64-bit usize"))
+            }
+            .inspect_err(|error| {
+                trace_import_failure(source, "scattered-sized", bytes, error.code());
+            })?;
             attach_heap_guard(&native, guard)?;
             Ok(Arc::new(PieceHeap { native }))
         };
@@ -96,10 +102,14 @@ impl PagePools {
             static HIT: AtomicU64 = AtomicU64::new(0);
             let mut opened = false;
             let mut pieces = self.pieces.lock().unwrap_or_else(|e| e.into_inner());
-            let result = pieces.get_or_open(key, |_| true, || {
-                opened = true;
-                open()
-            });
+            let result = pieces.get_or_open(
+                key,
+                |_| true,
+                || {
+                    opened = true;
+                    open()
+                },
+            );
             if result.is_ok() {
                 if opened {
                     trace_buffer_path("piece_open", &OPEN, source, bytes);
@@ -115,8 +125,16 @@ impl PagePools {
     /// Import the guest pages at `base` from `backing`. Caches stay keyed on
     /// the guest address: a remap retires imports by the address it changes.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn import(&self, device: &ID3D12Device13, base: u64, backing: super::backing::Backing, size: u64,
-        pin: ImportPin, source: &'static str, mirror: bool) -> windows::core::Result<Arc<ImportedHeap>> {
+    pub(super) fn import(
+        &self,
+        device: &ID3D12Device13,
+        base: u64,
+        backing: super::backing::Backing,
+        size: u64,
+        pin: ImportPin,
+        source: &'static str,
+        mirror: bool,
+    ) -> windows::core::Result<Arc<ImportedHeap>> {
         let memory = backing.address;
         let open = || -> windows::core::Result<Arc<ImportedHeap>> {
             if mirror {
@@ -124,7 +142,10 @@ impl PagePools {
             }
             // SAFETY: the range is title memory xmem holds for this import, and stays held while the heap
             // lives; the heap only references it.
-            let native = unsafe { device.OpenExistingHeapFromAddress1(memory as _, usize::try_from(size).expect("64-bit usize")) }.inspect_err(|error| {
+            let native = unsafe {
+                device.OpenExistingHeapFromAddress1(memory as _, usize::try_from(size).expect("64-bit usize"))
+            }
+            .inspect_err(|error| {
                 trace_import_failure(source, "sized", size, error.code());
             })?;
             Ok(Arc::new(ImportedHeap::direct(native, pin, backing)?))
@@ -135,13 +156,29 @@ impl PagePools {
             if let Some(pool) = pools.values_mut().find(|pool| pool.start <= base && base + size <= pool.end) {
                 static OPEN: AtomicU64 = AtomicU64::new(0);
                 static HIT: AtomicU64 = AtomicU64::new(0);
-                return reuse_page(&mut pool.pages, base, memory, open, [("pool_open", &OPEN), ("pool_hit", &HIT)], source, size);
+                return reuse_page(
+                    &mut pool.pages,
+                    base,
+                    memory,
+                    open,
+                    [("pool_open", &OPEN), ("pool_hit", &HIT)],
+                    source,
+                    size,
+                );
             }
             drop(pools);
             static OPEN: AtomicU64 = AtomicU64::new(0);
             static HIT: AtomicU64 = AtomicU64::new(0);
             let mut loose = self.loose.lock().unwrap_or_else(|e| e.into_inner());
-            return reuse_page(&mut loose, base, memory, open, [("page_open", &OPEN), ("page_hit", &HIT)], source, size);
+            return reuse_page(
+                &mut loose,
+                base,
+                memory,
+                open,
+                [("page_open", &OPEN), ("page_hit", &HIT)],
+                source,
+                size,
+            );
         }
         if let Some(key) = span_key(base, size) {
             use std::sync::atomic::AtomicU64;
@@ -158,16 +195,23 @@ impl PagePools {
 // resource. Reuse only that exact live import, while its pages are unchanged
 // and still backed by the same `memory`.
 pub(super) fn reuse_page(
-    pages: &mut PageCache<ImportedHeap>, base: u64, memory: u64,
+    pages: &mut PageCache<ImportedHeap>,
+    base: u64,
+    memory: u64,
     open: impl FnOnce() -> windows::core::Result<Arc<ImportedHeap>>,
     [(open_path, opens), (hit_path, hits)]: [(&'static str, &std::sync::atomic::AtomicU64); 2],
-    source: &'static str, size: u64,
+    source: &'static str,
+    size: u64,
 ) -> windows::core::Result<Arc<ImportedHeap>> {
     let mut opened = false;
-    let result = pages.get_or_open(base, |heap| heap.reusable_for(memory), || {
-        opened = true;
-        open()
-    });
+    let result = pages.get_or_open(
+        base,
+        |heap| heap.reusable_for(memory),
+        || {
+            opened = true;
+            open()
+        },
+    );
     // The native resource owns the Arc; the cache is weak.
     // Count only successful imports and hits, not failed opens.
     if result.is_ok() {

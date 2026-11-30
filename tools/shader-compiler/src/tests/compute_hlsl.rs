@@ -3,8 +3,8 @@ use super::*;
 // s[2:3] = {s7, 0}; v0 = -1, v1 = 1; s_load_dwordx4 s[0:3],
 // s[2:3], 0; wait; store v[0:1] at byte 8; endpgm.
 const STORE: [u32; 10] = [
-    0xbe820307, 0xbe830380, 0x7e0002c1, 0x7e020281, 0xf4080001, 0xfa000000, 0xbf8cc07f,
-    0xe0740008, 0x80000000, 0xbf810000,
+    0xbe820307, 0xbe830380, 0x7e0002c1, 0x7e020281, 0xf4080001, 0xfa000000, 0xbf8cc07f, 0xe0740008, 0x80000000,
+    0xbf810000,
 ];
 
 fn bytes(words: &[u32]) -> Vec<u8> {
@@ -53,23 +53,14 @@ fn validates_table_pointer_registers_and_structured_stride() {
     }
     for i in 0..4 {
         let at = 0x120 + i * 20;
-        for (j, val) in [3, 0, 1, 0, (i as u32) << 8 | (4 + i as u32)]
-            .into_iter()
-            .enumerate()
-        {
+        for (j, val) in [3, 0, 1, 0, (i as u32) << 8 | (4 + i as u32)].into_iter().enumerate() {
             set(&mut image, at + j * 4, val);
         }
     }
     assert_eq!(single_uav_stride(&image), Some(12));
-    for (off, replacement) in [
-        (0x64, 1),
-        (0xc8, 3),
-        (0x16c, 0x306),
-        (0x1b4, 4),
-        (0x1bc, 3),
-        (0x1bc, 2052),
-        (0x1c0, 0x20704),
-    ] {
+    for (off, replacement) in
+        [(0x64, 1), (0xc8, 3), (0x16c, 0x306), (0x1b4, 4), (0x1bc, 3), (0x1bc, 2052), (0x1c0, 0x20704)]
+    {
         let mut bad = image.clone();
         set(&mut bad, off, replacement);
         assert_eq!(single_uav_stride(&bad), None, "image offset {off:#x}");

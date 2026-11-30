@@ -23,8 +23,8 @@
 //! every list has.
 use super::Emitter;
 use crate::rdna2::{Enc, Insn, Opnd};
-use std::collections::BTreeSet;
 use Opnd::{ConstInt as I, ExecLo, Raw, Scc, Sgpr as S, Vgpr as V};
+use std::collections::BTreeSet;
 
 fn skip_waits(body: &[Insn], mut at: usize) -> usize {
     while body.get(at).is_some_and(|op| matches!(op.mnemonic.as_str(), "s_waitcnt" | "s_nop" | "v_nop")) {
@@ -111,9 +111,9 @@ pub(super) fn lower(body: &mut [Insn]) -> BTreeSet<usize> {
         };
         // Outside its loop the scan would run only the minimum's lanes once.
         let exit = target(&body[select - 2]);
-        let repeated = loops.iter().any(|&(head, back)| {
-            head <= save && select < back && exit.is_some_and(|t| t > body[back].offset)
-        });
+        let repeated = loops
+            .iter()
+            .any(|&(head, back)| head <= save && select < back && exit.is_some_and(|t| t > body[back].offset));
         if repeated {
             let k = read - 9;
             for op in &mut body[k + 1..read] {
@@ -130,7 +130,22 @@ pub(super) fn lower(body: &mut [Insn]) -> BTreeSet<usize> {
             op.enc = Enc::Vop1;
             op.op = 2;
             op.mnemonic = "v_readfirstlane_b32".into();
-            op.dst = vec![match s { V(n) => S(n), other @ (Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_)) => other }];
+            op.dst = vec![match s {
+                V(n) => S(n),
+                other @ (Opnd::Sgpr(_)
+                | Opnd::VccLo
+                | Opnd::VccHi
+                | Opnd::ExecLo
+                | Opnd::ExecHi
+                | Opnd::M0
+                | Opnd::Scc
+                | Opnd::Null
+                | Opnd::ConstInt(_)
+                | Opnd::ConstF32(_)
+                | Opnd::Literal(_)
+                | Opnd::Raw(_)
+                | Opnd::Temp(_)) => other,
+            }];
             op.src = vec![t];
             op.aux = Default::default();
             found.insert(read);
@@ -151,23 +166,30 @@ pub(super) mod tests;
 pub(super) fn waterfall_reads(body: &[Insn]) -> BTreeSet<usize> {
     let mut found = BTreeSet::new();
     for (head, back) in super::mesh::loops(body) {
-        let closes = |name: &str| body[back].mnemonic == "s_cbranch_execnz" && back > head && body[back - 1].mnemonic == name;
+        let closes =
+            |name: &str| body[back].mnemonic == "s_cbranch_execnz" && back > head && body[back - 1].mnemonic == name;
         let (wrexec, xor) = (closes("s_andn2_wrexec_b64"), closes("s_xor_b64") && body[back - 1].dst == [Opnd::ExecLo]);
         if !wrexec && !xor {
             continue;
         }
         for i in head..back {
             let read = &body[i];
-            let ([s @ Opnd::Sgpr(_)], [v @ Opnd::Vgpr(_)]) = (read.dst.as_slice(), read.src.as_slice()) else { continue };
+            let ([s @ Opnd::Sgpr(_)], [v @ Opnd::Vgpr(_)]) = (read.dst.as_slice(), read.src.as_slice()) else {
+                continue;
+            };
             if read.mnemonic != "v_readfirstlane_b32" {
                 continue;
             }
             // Only waits, scalar loads and further reads may come before the comparison.
-            let compare = body[i + 1..back].iter().position(|op| {
-                !(op.mnemonic == "v_readfirstlane_b32" || op.mnemonic == "v_nop"
-                    || op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_none())
-                    && (op.mnemonic.starts_with("v_cmpx") || op.enc != Enc::Smem || op.src.contains(s))
-            }).map(|at| i + 1 + at);
+            let compare = body[i + 1..back]
+                .iter()
+                .position(|op| {
+                    !(op.mnemonic == "v_readfirstlane_b32"
+                        || op.mnemonic == "v_nop"
+                        || op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_none())
+                        && (op.mnemonic.starts_with("v_cmpx") || op.enc != Enc::Smem || op.src.contains(s))
+                })
+                .map(|at| i + 1 + at);
             let Some(at) = compare else { continue };
             let op = &body[at];
             if op.aux.sdwa.is_some() || op.src.len() < 2 || (op.src[..2] != [*s, *v] && op.src[..2] != [*v, *s]) {
@@ -175,10 +197,16 @@ pub(super) fn waterfall_reads(body: &[Insn]) -> BTreeSet<usize> {
             }
             // The saved EXEC that the close flips back must be the one saved here.
             let save = &body[at + 1];
-            let kept = |m: &Opnd| body.get(at + 2..back - 1).is_some_and(|rest| rest.iter().all(|op| !op.dst.contains(m)));
+            let kept =
+                |m: &Opnd| body.get(at + 2..back - 1).is_some_and(|rest| rest.iter().all(|op| !op.dst.contains(m)));
             if (wrexec && op.mnemonic == "v_cmpx_eq_u32")
-                || (xor && op.mnemonic == "v_cmp_eq_u32" && save.mnemonic == "s_and_saveexec_b64" && save.src == op.dst
-                    && save.dst.len() == 1 && body[back - 1].src.contains(&save.dst[0]) && kept(&save.dst[0]))
+                || (xor
+                    && op.mnemonic == "v_cmp_eq_u32"
+                    && save.mnemonic == "s_and_saveexec_b64"
+                    && save.src == op.dst
+                    && save.dst.len() == 1
+                    && body[back - 1].src.contains(&save.dst[0])
+                    && kept(&save.dst[0]))
             {
                 found.insert(i);
             }

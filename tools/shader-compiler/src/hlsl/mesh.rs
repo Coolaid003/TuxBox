@@ -1,18 +1,18 @@
 //! Translate the Scarlett NGG mesh ABI. The program computes one logical
 //! invocation per vertex/primitive, then asks the geometry engine to allocate
 //! export space. A desktop workgroup can service several such logical lanes.
+use super::mesh_lds;
 use super::{
-    disassemble, distinct_regs, mesh_bindings, mesh_exports, mesh_min_waterfall, params, r, semantic, sig_type, Emitter, Param,
-    InputInterp, Translated,
+    Emitter, InputInterp, Param, Translated, disassemble, distinct_regs, mesh_bindings, mesh_exports,
+    mesh_min_waterfall, params, r, semantic, sig_type,
 };
-use mesh_min_waterfall::waterfall_reads;
 use crate::{
+    ShaderExtract,
     meta::SigElement,
     rdna2::{Enc, Insn, Opnd},
-    ShaderExtract,
 };
+use mesh_min_waterfall::waterfall_reads;
 use std::{collections::BTreeSet, fmt::Write};
-use super::mesh_lds;
 
 /// A mesh shader may write at most 32 KiB of vertex and primitive output. DXC
 /// charges 16 bytes per packed signature row, a vertex row for every vertex,
@@ -46,16 +46,9 @@ pub(super) fn translate(
         || !mesh_lds::fits(info.vertices, info.shared_bytes)
         || info.payload != 0
     {
-        return Err(format!(
-            "unsupported mesh launch or output configuration: {info:?}"
-        ));
+        return Err(format!("unsupported mesh launch or output configuration: {info:?}"));
     }
-    if ex
-        .output_sig
-        .iter()
-        .filter(|e| e.sysval == 1 && e.comp_type == 3 && e.mask == 15)
-        .count()
-        != 1
+    if ex.output_sig.iter().filter(|e| e.sysval == 1 && e.comp_type == 3 && e.mask == 15).count() != 1
         || !ex.input_sig.is_empty()
     {
         return Err("mesh stage requires a full position and no incoming vertex signature".into());
@@ -116,9 +109,7 @@ pub(super) fn translate(
     // Every invocation of a 128-vertex shader evaluates exactly once. Votes
     // can rendezvous across both logical waves at forward branch boundaries.
     let wave_control = info.vertices == 128
-        && (body
-            .iter()
-            .any(|op| matches!(op.mnemonic.as_str(), "s_cbranch_vccz" | "s_cbranch_vccnz"))
+        && (body.iter().any(|op| matches!(op.mnemonic.as_str(), "s_cbranch_vccz" | "s_cbranch_vccnz"))
             || validate_lane_ops(&body, &own_reads, false, true, lds).is_err_and(|e| e.starts_with("mesh broadcast")));
     // A swizzle exchanges values inside blocks of 32 lanes. Each of the 128
     // threads is one lane, so they can meet at barriers as compute groups do.
@@ -165,7 +156,11 @@ pub(super) fn translate(
             return false;
         }
         // A 16-bit result can keep launch bits that no reader takes.
-        if reg.strip_prefix('v').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| kept_half_unread(&program, n, &exports)) {
+        if reg
+            .strip_prefix('v')
+            .and_then(|n| n.parse::<u8>().ok())
+            .is_some_and(|n| kept_half_unread(&program, n, &exports))
+        {
             return false;
         }
         match &bindings {
@@ -190,11 +185,7 @@ pub(super) fn translate(
     em.resolve_structured_strides();
     if let Some(mesh) = &em.mesh_bindings {
         for &(slot, space, count) in mesh.constants.values() {
-            if em
-                .binding_spaces
-                .insert((2, slot), space)
-                .is_some_and(|prior| prior != space)
-            {
+            if em.binding_spaces.insert((2, slot), space).is_some_and(|prior| prior != space) {
                 return Err(format!("mesh constant b{slot} is used in multiple spaces"));
             }
             em.cb_size.insert(slot, count);
@@ -210,39 +201,22 @@ pub(super) fn translate(
     em.line(&format!("result.counts = uint2({verts}, {prims});"));
     em.line(&format!("uint conn = {key};"));
     em.line("result.indices = uint3(conn, conn >> 10, conn >> 20) & 1023u;");
-    em.line(&format!(
-        "uint checkedConn = any(result.indices >= {verts}) ? 0x80000000u : conn;"
-    ));
+    em.line(&format!("uint checkedConn = any(result.indices >= {verts}) ? 0x80000000u : conn;"));
     em.line("result.dropPrimitive = (checkedConn >> 31) != 0;");
     let vertex_regs = params::outputs(ex, &ex.output_sig);
-    let prim_regs: Vec<_> = distinct_regs(ex.primitive_sig.iter().filter(|e| e.sysval == 0)).into_iter().map(Param::Full).collect();
+    let prim_regs: Vec<_> =
+        distinct_regs(ex.primitive_sig.iter().filter(|e| e.sysval == 0)).into_iter().map(Param::Full).collect();
     // NGG reserves at least PARAM0 for per-vertex outputs. In a position-only
     // program there is no vertex PARAM instruction; its first primitive is PARAM1.
     let first_primitive = 32 + i64::try_from(vertex_regs.len().max(1)).expect("a few registers");
-    write_exports(
-        &mut em,
-        "primitive",
-        &ex.primitive_sig,
-        &exports.primitive_exports,
-        &prim_regs,
-        first_primitive,
-    )?;
+    write_exports(&mut em, "primitive", &ex.primitive_sig, &exports.primitive_exports, &prim_regs, first_primitive)?;
     // The bounds check can also change a register read by the vertex exports.
     em.touch(&exports.connectivity_without_primitive);
     em.touch(&exports.guarded_connectivity);
     let guarded = r(&exports.guarded_connectivity)?;
     let unguarded = r(&exports.connectivity_without_primitive)?;
-    em.line(&format!(
-        "{guarded} = lane < {prims} ? checkedConn : {unguarded};"
-    ));
-    write_exports(
-        &mut em,
-        "vertex",
-        &ex.output_sig,
-        &exports.vertex_exports,
-        &vertex_regs,
-        32,
-    )?;
+    em.line(&format!("{guarded} = lane < {prims} ? checkedConn : {unguarded};"));
+    write_exports(&mut em, "vertex", &ex.output_sig, &exports.vertex_exports, &vertex_regs, 32)?;
     // A dropped primitive is also degenerate, so its cull flag can go where the outputs
     // would exceed the 32 KiB a mesh shader may write.
     let elements = ex.output_sig.len() + ex.primitive_sig.len() + 1;
@@ -270,8 +244,11 @@ pub(super) fn translate(
     if !cull {
         h = h.replace("    bool cull : SV_CullPrimitive;\n", "");
     }
-    let _ = writeln!(h, "struct MeshLane {{ uint2 counts; Vertex vertex; {}uint3 indices; bool dropPrimitive; }};",
-        if primitives { "Primitive primitive; " } else { "" });
+    let _ = writeln!(
+        h,
+        "struct MeshLane {{ uint2 counts; Vertex vertex; {}uint3 indices; bool dropPrimitive; }};",
+        if primitives { "Primitive primitive; " } else { "" }
+    );
     h.push_str("MeshLane evaluate(uint lane, uint group) {\n");
     if wave_control {
         h.push_str("    uint tb_wave_tid = lane;\n");
@@ -284,10 +261,7 @@ pub(super) fn translate(
         em.regs.insert(register.into());
     }
     let _ = writeln!(h, "{}", em.reg_decls());
-    let _ = writeln!(
-        h,
-        "    s3 = (lane >> 6) << 24; v5 = group << {group_shift};"
-    );
+    let _ = writeln!(h, "    s3 = (lane >> 6) << 24; v5 = group << {group_shift};");
     if let Some(mesh) = &em.mesh_bindings {
         for (&base, &(slot, _, count)) in &mesh.constants {
             for (offset, channel) in super::XYZW.iter().take(count as usize).enumerate() {
@@ -313,11 +287,8 @@ groupshared uint2 counts;
     // program that votes can get wrong register values while the compiler can
     // recognise `lane >> 5`, one value for each 32 lanes that share a wave. A
     // dispatch dimension is at most 65535, so what hides it here is zero.
-    let (index, opaque) = if wave_control {
-        ("tb_index", "    uint lane = tb_index ^ (group.x >> 16u);\n")
-    } else {
-        ("lane", "")
-    };
+    let (index, opaque) =
+        if wave_control { ("tb_index", "    uint lane = tb_index ^ (group.x >> 16u);\n") } else { ("lane", "") };
     let _ = writeln!(h, "void main(uint {index} : SV_GroupIndex, uint3 group : SV_GroupID,");
     let _ = writeln!(
         h,
@@ -333,11 +304,7 @@ groupshared uint2 counts;
     uint2 sizes = counts;
 "#,
     );
-    let _ = writeln!(
-        h,
-        "    if (any(sizes == 0) || any(sizes > uint2({},128))) sizes = 0;",
-        max_vertices
-    );
+    let _ = writeln!(h, "    if (any(sizes == 0) || any(sizes > uint2({},128))) sizes = 0;", max_vertices);
     h.push_str(
         r#"
     SetMeshOutputCounts(sizes.x, sizes.y);
@@ -428,7 +395,9 @@ fn kept_half_unread(insns: &[Insn], reg: u8, exports: &mesh_exports::MeshExports
         let m = op.mnemonic.as_str();
         matches!(op.enc, Enc::Vop1 | Enc::Vop2 | Enc::Vop3)
             && op.aux.sdwa.is_none()
-            && (m == "v_cvt_f32_f16" || m == "v_pack_b32_f16" || !["16", "64", "mac", "lane", "movrel"].iter().any(|s| m.contains(s)))
+            && (m == "v_cvt_f32_f16"
+                || m == "v_pack_b32_f16"
+                || !["16", "64", "mac", "lane", "movrel"].iter().any(|s| m.contains(s)))
     };
     // A register range that may include `reg` without naming it, or an operand
     // the decoder leaves raw (such as a DPP source).
@@ -437,10 +406,13 @@ fn kept_half_unread(insns: &[Insn], reg: u8, exports: &mesh_exports::MeshExports
         if op.src.iter().any(|o| matches!(o, Opnd::Raw(_))) {
             return true;
         }
-        if matches!(op.enc, Enc::Mubuf | Enc::Mtbuf) && (m.starts_with("buffer_load_") || m.starts_with("tbuffer_load_")) {
+        if matches!(op.enc, Enc::Mubuf | Enc::Mtbuf)
+            && (m.starts_with("buffer_load_") || m.starts_with("tbuffer_load_"))
+        {
             // VDATA holds the loaded dwords (one more with TFE, bit 55); VADDR is one
             // register, or an index and an offset with IDXEN and OFFEN (bits 13 and 12).
-            let words = Emitter::mubuf_dwords(m).or_else(|| m.split('_').next_back().map(|s| u32::try_from(s.len()).expect("a short list")));
+            let words = Emitter::mubuf_dwords(m)
+                .or_else(|| m.split('_').next_back().map(|s| u32::try_from(s.len()).expect("a short list")));
             let words = words.unwrap_or(16) + u32::from(op.raw.get(1).is_some_and(|w| w >> 23 & 1 != 0));
             let addresses = 1 + u8::from(op.raw[0] >> 12 & 3 == 3);
             let inside = |base: u8, count: u32| reg > base && u32::from(reg - base) < count;
@@ -457,29 +429,46 @@ fn kept_half_unread(insns: &[Insn], reg: u8, exports: &mesh_exports::MeshExports
     let writes = |op: &Insn, target: Opnd| {
         let m = op.mnemonic.as_str();
         let lane_read = m == "v_readlane_b32";
-        m != "v_nop" && !m.starts_with("s_cmpk_") && op.dst.iter().any(|dst| {
-            // V_READLANE_B32 names its scalar destination as a vector register.
-            let dst = match *dst {
-                Opnd::Vgpr(n) if lane_read => Opnd::Sgpr(n),
-                dst @ (Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_)) => dst,
-            };
-            let width: u16 = match (op.enc, dst) {
-                // The dwords an SMEM load writes, as `live_in` counts them.
-                (Enc::Smem, _) => 1 << (op.op & 7),
-                (Enc::Sop1 | Enc::Sop2 | Enc::Sopk, _) | (Enc::Vop1 | Enc::Vop2 | Enc::Vop3, Opnd::Vgpr(_)) => {
-                    1 + u16::from(m.contains("64"))
+        m != "v_nop"
+            && !m.starts_with("s_cmpk_")
+            && op.dst.iter().any(|dst| {
+                // V_READLANE_B32 names its scalar destination as a vector register.
+                let dst = match *dst {
+                    Opnd::Vgpr(n) if lane_read => Opnd::Sgpr(n),
+                    dst @ (Opnd::Sgpr(_)
+                    | Opnd::Vgpr(_)
+                    | Opnd::VccLo
+                    | Opnd::VccHi
+                    | Opnd::ExecLo
+                    | Opnd::ExecHi
+                    | Opnd::M0
+                    | Opnd::Scc
+                    | Opnd::Null
+                    | Opnd::ConstInt(_)
+                    | Opnd::ConstF32(_)
+                    | Opnd::Literal(_)
+                    | Opnd::Raw(_)
+                    | Opnd::Temp(_)) => dst,
+                };
+                let width: u16 = match (op.enc, dst) {
+                    // The dwords an SMEM load writes, as `live_in` counts them.
+                    (Enc::Smem, _) => 1 << (op.op & 7),
+                    (Enc::Sop1 | Enc::Sop2 | Enc::Sopk, _) | (Enc::Vop1 | Enc::Vop2 | Enc::Vop3, Opnd::Vgpr(_)) => {
+                        1 + u16::from(m.contains("64"))
+                    }
+                    _ if lane_read || m == "v_readfirstlane_b32" => 1,
+                    // A wave64 lane mask.
+                    (Enc::Vopc | Enc::Vop3, _) => 2,
+                    // A destination this check does not size.
+                    _ => 16,
+                };
+                match (dst, target) {
+                    (Opnd::Sgpr(b), Opnd::Sgpr(n)) | (Opnd::Vgpr(b), Opnd::Vgpr(n)) => {
+                        n >= b && u16::from(n - b) < width
+                    }
+                    _ => false,
                 }
-                _ if lane_read || m == "v_readfirstlane_b32" => 1,
-                // A wave64 lane mask.
-                (Enc::Vopc | Enc::Vop3, _) => 2,
-                // A destination this check does not size.
-                _ => 16,
-            };
-            match (dst, target) {
-                (Opnd::Sgpr(b), Opnd::Sgpr(n)) | (Opnd::Vgpr(b), Opnd::Vgpr(n)) => n >= b && u16::from(n - b) < width,
-                _ => false,
-            }
-        })
+            })
     };
     let target = |op: &Insn| {
         (op.enc == Enc::Sopp && op.mnemonic.contains("branch"))
@@ -531,7 +520,10 @@ fn kept_half_unread(insns: &[Insn], reg: u8, exports: &mesh_exports::MeshExports
     let Some(open) = restore(&insns[close]).and_then(|pair| saved(close, pair)) else {
         return false;
     };
-    if !(test.mnemonic == "v_cmpx_gt_u32" && test.enc == Enc::Vopc && test.aux.sdwa.is_none() && test.src[..] == [count, lane])
+    if !(test.mnemonic == "v_cmpx_gt_u32"
+        && test.enc == Enc::Vopc
+        && test.aux.sdwa.is_none()
+        && test.src[..] == [count, lane])
         || open >= guard
         || first >= close
         || close >= exports.start
@@ -608,7 +600,13 @@ fn kept_half_unread(insns: &[Insn], reg: u8, exports: &mesh_exports::MeshExports
 
 /// The logical 64-lane wave is split across desktop invocations. A first-lane
 /// broadcast can be scalarized only when its source is already uniform.
-fn validate_lane_ops(body: &[Insn], own: &BTreeSet<usize>, wave_control: bool, swizzles: bool, lds: bool) -> Result<(), String> {
+fn validate_lane_ops(
+    body: &[Insn],
+    own: &BTreeSet<usize>,
+    wave_control: bool,
+    swizzles: bool,
+    lds: bool,
+) -> Result<(), String> {
     // Flat loads read the constant tables that follow the code.
     let program_counter = body.iter().any(|op| op.mnemonic == "s_getpc_b64");
     if wave_control {
@@ -632,7 +630,15 @@ fn validate_lane_ops(body: &[Insn], own: &BTreeSet<usize>, wave_control: bool, s
         let uniform_source = |source: &Opnd| match source {
             Opnd::Vgpr(v) => uniform.contains(v),
             Opnd::Sgpr(_) | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) => true,
-            Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::Raw(_) | Opnd::Temp(_) => false,
+            Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecLo
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::Null
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => false,
         };
         if !wave_control
             && m == "v_readfirstlane_b32"
@@ -640,10 +646,7 @@ fn validate_lane_ops(body: &[Insn], own: &BTreeSet<usize>, wave_control: bool, s
             && !ins.src.first().is_some_and(uniform_source)
             && !uniform_reciprocal(body, index)
         {
-            return Err(format!(
-                "mesh broadcast of a lane-dependent value at {:#x}",
-                ins.offset
-            ));
+            return Err(format!("mesh broadcast of a lane-dependent value at {:#x}", ins.offset));
         }
         if swizzles && m == "ds_swizzle_b32" {
             if let Some(Opnd::Vgpr(dst)) = ins.dst.first() {
@@ -660,9 +663,9 @@ fn validate_lane_ops(body: &[Insn], own: &BTreeSet<usize>, wave_control: bool, s
             || (ins.enc == Enc::Mubuf && !m.starts_with("buffer_load"))
             || (ins.enc == Enc::Vop1 && m.contains("lane") && m != "v_readfirstlane_b32")
             || (wave_control && !wave_mask_operands(ins) && !scalar_in_vcc(body, index))
-            || (ins.enc == Enc::Sopp
-                && !shared
-                && !matches!(
+            || !(ins.enc != Enc::Sopp
+                || shared
+                || matches!(
                     m,
                     "s_nop"
                         | "s_waitcnt"
@@ -673,14 +676,11 @@ fn validate_lane_ops(body: &[Insn], own: &BTreeSet<usize>, wave_control: bool, s
                         | "s_cbranch_execz"
                         | "s_cbranch_execnz"
                 )
-                && !(wave_control && matches!(m, "s_cbranch_vccz" | "s_cbranch_vccnz")))
+                || wave_control && matches!(m, "s_cbranch_vccz" | "s_cbranch_vccnz"))
             || (matches!(ins.enc, Enc::Vop2 | Enc::Vop3) && m.contains("lane"))
             || ins.src.iter().any(|op| matches!(op, Opnd::Raw(_)))
         {
-            return Err(format!(
-                "unsupported mesh operation {m} at {:#x}",
-                ins.offset
-            ));
+            return Err(format!("unsupported mesh operation {m} at {:#x}", ins.offset));
         }
         if let Some(Opnd::Vgpr(dst)) = ins.dst.first() {
             // The observed scalarized view loads and 24-bit products have
@@ -737,42 +737,68 @@ fn sampler_waterfalls(body: &[Insn], base: u8) -> Vec<([usize; 4], usize)> {
             })))
             .is_some_and(|op| op.mnemonic == "s_load_dwordx4" && op.src.first() == Some(&S(base)) && op.aux.imm % 16 == 0)
     };
-    loops(body).into_iter().filter_map(|(head, back)| {
-        let code = body.get(head..back)?;
-        let kind = |op: &Insn, name: &str| op.mnemonic == name && op.aux.sdwa.is_none();
-        let (S(k), V(n)) = (*code.first()?.dst.first()?, *code[0].src.first()?) else { return None };
-        let k8 = k;
-        for i in 0..4 {
-            let op = code.get(i)?;
-            if !kind(op, "v_readfirstlane_b32") || op.dst != [S(k8 + u8::try_from(i).expect("a register offset under 256"))] || op.src != [V(n + u8::try_from(i).expect("a register offset under 256"))] {
+    loops(body)
+        .into_iter()
+        .filter_map(|(head, back)| {
+            let code = body.get(head..back)?;
+            let kind = |op: &Insn, name: &str| op.mnemonic == name && op.aux.sdwa.is_none();
+            let (S(k), V(n)) = (*code.first()?.dst.first()?, *code[0].src.first()?) else { return None };
+            let k8 = k;
+            for i in 0..4 {
+                let op = code.get(i)?;
+                if !kind(op, "v_readfirstlane_b32")
+                    || op.dst != [S(k8 + u8::try_from(i).expect("a register offset under 256"))]
+                    || op.src != [V(n + u8::try_from(i).expect("a register offset under 256"))]
+                {
+                    return None;
+                }
+                // Every value the lane may hold is a word of a sampler-heap entry.
+                let mut defs = body[..head]
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter(|(_, d)| d.dst.contains(&V(n + u8::try_from(i).expect("a register offset under 256"))));
+                let (at, first) = defs.next()?;
+                let source =
+                    |at: usize, d: &Insn| kind(d, "v_mov_b32") && matches!(d.src.as_slice(), [S(s)] if entry(at, *s));
+                if !source(at, first) {
+                    return None;
+                }
+            }
+            let rest: Vec<(usize, &Insn)> = code
+                .iter()
+                .enumerate()
+                .skip(4)
+                .filter(|(_, op)| {
+                    !(op.enc == Enc::Smem
+                        || op.mnemonic == "v_nop"
+                        || op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_none())
+                })
+                .collect();
+            let [(_, low), (_, high), (_, both), (_, save), tail @ ..] = rest.as_slice() else { return None };
+            let pair = |op: &Insn, i: u8| kind(op, "v_cmp_eq_u64") && op.src.get(..2) == Some(&[S(k8 + i), V(n + i)]);
+            let masks = [*low.dst.first()?, *high.dst.first()?];
+            if !pair(low, 0)
+                || !pair(high, 2)
+                || both.mnemonic != "s_and_b64"
+                || both.src != masks
+                || save.mnemonic != "s_and_saveexec_b64"
+                || save.src != both.dst
+            {
                 return None;
             }
-            // Every value the lane may hold is a word of a sampler-heap entry.
-            let mut defs = body[..head].iter().enumerate().rev().filter(|(_, d)| d.dst.contains(&V(n + u8::try_from(i).expect("a register offset under 256"))));
-            let (at, first) = defs.next()?;
-            let source = |at: usize, d: &Insn| kind(d, "v_mov_b32") && matches!(d.src.as_slice(), [S(s)] if entry(at, *s));
-            if !source(at, first) {
+            let [image, (_, left)] = tail else { return None };
+            if !image.1.mnemonic.starts_with("image_sample")
+                || image.1.src.last() != Some(&S(k8))
+                || left.mnemonic != "s_xor_b64"
+                || left.dst != [ExecLo]
+                || body[back].mnemonic != "s_cbranch_execnz"
+            {
                 return None;
             }
-        }
-        let rest: Vec<(usize, &Insn)> = code.iter().enumerate().skip(4)
-            .filter(|(_, op)| !(op.enc == Enc::Smem || op.mnemonic == "v_nop"
-                || op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_none()))
-            .collect();
-        let [(_, low), (_, high), (_, both), (_, save), tail @ ..] = rest.as_slice() else { return None };
-        let pair = |op: &Insn, i: u8| kind(op, "v_cmp_eq_u64") && op.src.get(..2) == Some(&[S(k8 + i), V(n + i)]);
-        let masks = [*low.dst.first()?, *high.dst.first()?];
-        if !pair(low, 0) || !pair(high, 2) || both.mnemonic != "s_and_b64" || both.src != masks
-            || save.mnemonic != "s_and_saveexec_b64" || save.src != both.dst {
-            return None;
-        }
-        let [image, (_, left)] = tail else { return None };
-        if !image.1.mnemonic.starts_with("image_sample") || image.1.src.last() != Some(&S(k8))
-            || left.mnemonic != "s_xor_b64" || left.dst != [ExecLo] || body[back].mnemonic != "s_cbranch_execnz" {
-            return None;
-        }
-        Some(([head, head + 1, head + 2, head + 3], head + image.0))
-    }).collect()
+            Some(([head, head + 1, head + 2, head + 3], head + image.0))
+        })
+        .collect()
 }
 
 /// Image reads with an explicit level: no implicit derivatives, no writes.
@@ -783,26 +809,29 @@ fn image_read(mnemonic: &str) -> bool {
 }
 
 fn wave_mask_operands(ins: &Insn) -> bool {
-    if ins
-        .src
-        .iter()
-        .chain(&ins.dst)
-        .any(|op| matches!(op, Opnd::ExecHi | Opnd::VccHi))
-    {
+    if ins.src.iter().chain(&ins.dst).any(|op| matches!(op, Opnd::ExecHi | Opnd::VccHi)) {
         return false;
     }
-    if ins
-        .src
-        .iter()
-        .any(|op| matches!(op, Opnd::ExecLo | Opnd::VccLo))
-    {
+    if ins.src.iter().any(|op| matches!(op, Opnd::ExecLo | Opnd::VccLo)) {
         // Each invocation stores one bit of a guest mask. These instructions
         // can use that bit directly. Numeric reads of a mask need both words.
         return matches!(
             ins.mnemonic.as_str(),
-            "s_cselect_b64" | "s_mov_b64" | "s_and_b64" | "s_andn2_b64" | "v_cndmask_b32"
-                | "s_or_b64" | "s_xor_b64" | "s_orn2_b64" | "s_nand_b64" | "s_nor_b64" | "s_xnor_b64"
-                | "s_not_b64" | "s_and_saveexec_b64" | "s_or_saveexec_b64" | "s_andn2_saveexec_b64"
+            "s_cselect_b64"
+                | "s_mov_b64"
+                | "s_and_b64"
+                | "s_andn2_b64"
+                | "v_cndmask_b32"
+                | "s_or_b64"
+                | "s_xor_b64"
+                | "s_orn2_b64"
+                | "s_nand_b64"
+                | "s_nor_b64"
+                | "s_xnor_b64"
+                | "s_not_b64"
+                | "s_and_saveexec_b64"
+                | "s_or_saveexec_b64"
+                | "s_andn2_saveexec_b64"
         );
     }
     ins.mnemonic != "s_mov_b32" || ins.dst != [Opnd::ExecLo]
@@ -815,14 +844,14 @@ fn wave_mask_operands(ins: &Insn) -> bool {
 fn scalar_in_vcc(body: &[Insn], index: usize) -> bool {
     use Opnd::VccLo;
     let ins = &body[index];
-    if !matches!(ins.mnemonic.as_str(), "s_add_i32" | "s_add_u32") || ins.dst.contains(&VccLo)
+    if !matches!(ins.mnemonic.as_str(), "s_add_i32" | "s_add_u32")
+        || ins.dst.contains(&VccLo)
         || ins.src.iter().chain(&ins.dst).any(|op| matches!(op, Opnd::ExecLo | Opnd::ExecHi | Opnd::VccHi))
     {
         return false;
     }
     let start = super::operand_fields::run_start(body, index);
-    body[start..index].iter().rev().find(|op| op.dst.contains(&VccLo))
-        .is_some_and(|op| op.mnemonic == "s_mul_i32")
+    body[start..index].iter().rev().find(|op| op.dst.contains(&VccLo)).is_some_and(|op| op.mnemonic == "s_mul_i32")
 }
 
 // The guest builds a division seed from a scalar divisor through four VALU
@@ -835,8 +864,7 @@ fn uniform_reciprocal(body: &[Insn], index: usize) -> bool {
         return false;
     };
     use Opnd::{ConstInt, ExecHi, ExecLo, Literal, Sgpr, Vgpr};
-    let ([lane @ Vgpr(_)], [divisor @ Sgpr(_)]) = (convert.dst.as_slice(), convert.src.as_slice())
-    else {
+    let ([lane @ Vgpr(_)], [divisor @ Sgpr(_)]) = (convert.dst.as_slice(), convert.src.as_slice()) else {
         return false;
     };
     if convert.mnemonic != "v_cvt_f32_u32"
@@ -849,9 +877,7 @@ fn uniform_reciprocal(body: &[Insn], index: usize) -> bool {
         || to_integer.mnemonic != "v_cvt_u32_f32"
         || to_integer.src != [*lane]
         || read.src != [*lane]
-        || [reciprocal, multiply, to_integer]
-            .iter()
-            .any(|op| op.dst != [*lane])
+        || [reciprocal, multiply, to_integer].iter().any(|op| op.dst != [*lane])
         || [convert, reciprocal, multiply, to_integer, read]
             .iter()
             .any(|op| !matches!(op.enc, Enc::Vop1 | Enc::Vop2) || op.aux.sdwa.is_some())
@@ -867,8 +893,7 @@ fn uniform_reciprocal(body: &[Insn], index: usize) -> bool {
             || name.contains("_wrexec_")
             || (op.enc == Enc::Sopp
                 && Emitter::branch_cond(op.op).is_some()
-                && (convert.pc() + 1..=read.pc())
-                    .contains(&(op.pc() + 4 + op.aux.imm * 4)))
+                && (convert.pc() + 1..=read.pc()).contains(&(op.pc() + 4 + op.aux.imm * 4)))
     })
 }
 
@@ -896,21 +921,14 @@ fn signature(
             || !(matches!(e.sysval, 0 | 1) || name == "Vertex" && e.sysval == 2)
             || e.mask == 0
             || e.mask > 15
-            || !e
-                .name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || !e.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         {
             return Err(format!("unsupported mesh output signature element {e:?}"));
         }
         let sem = semantic(e);
-        let modifier = interp
-            .and_then(|mods| mods.get(&sem))
-            .unwrap_or(if e.comp_type == 3 || e.comp_type == 6 && !flat.contains(&e.register) {
-                ""
-            } else {
-                "nointerpolation"
-            });
+        let modifier = interp.and_then(|mods| mods.get(&sem)).unwrap_or(
+            if e.comp_type == 3 || e.comp_type == 6 && !flat.contains(&e.register) { "" } else { "nointerpolation" },
+        );
         // A pixel consumer that pulls attributes declares them with the
         // TB_VERTEX_INPUT macro (nointerpolation on SM 6); mesh shaders are SM 6.
         let modifier = if modifier == "TB_VERTEX_INPUT" { "nointerpolation" } else { modifier };
@@ -944,10 +962,7 @@ fn write_exports(
             if e.sysval == 0 && field == "vertex" && exports.iter().all(|ins| ins.aux.imm < last) {
                 continue;
             }
-            return Err(format!(
-                "missing mesh export for {}{} (target {target})",
-                e.name, e.index
-            ));
+            return Err(format!("missing mesh export for {}{} (target {target})", e.name, e.index));
         };
         if export.aux.imm2 & 1 != 0 {
             return Err(format!("unsupported packed mesh export {target}"));
@@ -962,7 +977,11 @@ fn write_exports(
                 Some(p) => registers[p].channel(e.register, ch).ok_or("unmapped mesh parameter")?,
                 None => (ch, None),
             };
-            let op = if export.aux.mask & (1 << ch) == 0 { &Opnd::ConstInt(0) } else { export.src.get(ch).ok_or("missing mesh export operand")? };
+            let op = if export.aux.mask & (1 << ch) == 0 {
+                &Opnd::ConstInt(0)
+            } else {
+                export.src.get(ch).ok_or("missing mesh export operand")?
+            };
             em.touch(op);
             let value = r(op)?;
             if let Some(high) = high {
@@ -975,11 +994,7 @@ fn write_exports(
                 _ => value,
             });
         }
-        em.line(&format!(
-            "result.{field}.attr{i} = {}({});",
-            sig_type(e).0,
-            values.join(", ")
-        ));
+        em.line(&format!("result.{field}.attr{i} = {}({});", sig_type(e).0, values.join(", ")));
     }
     Ok(())
 }

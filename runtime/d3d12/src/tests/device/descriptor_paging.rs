@@ -89,10 +89,7 @@ fn pin_blocks_eviction_and_out_of_order_multi_queue_fences_retire() {
 
     // Both batches are in-flight: heap full, eviction blocked by pins.
     let mut l3 = DescriptorLeases::default();
-    assert_eq!(
-        arena.gpu_table(addr_of(&arena, 20), 4, &[], &mut l3).unwrap_err().code(),
-        E_OUTOFMEMORY
-    );
+    assert_eq!(arena.gpu_table(addr_of(&arena, 20), 4, &[], &mut l3).unwrap_err().code(), E_OUTOFMEMORY);
 
     // COMPUTE completes BEFORE DIRECT (out of order! DIRECT is still at 0).
     compute_fence.store(1, Ordering::Release);
@@ -100,10 +97,7 @@ fn pin_blocks_eviction_and_out_of_order_multi_queue_fences_retire() {
     assert_eq!(slot_of(&arena, h3), 4);
 
     // DIRECT's slots [0..4) are still pinned, so asking for 4 more fails.
-    assert_eq!(
-        arena.gpu_table(addr_of(&arena, 30), 4, &[], &mut l3).unwrap_err().code(),
-        E_OUTOFMEMORY
-    );
+    assert_eq!(arena.gpu_table(addr_of(&arena, 30), 4, &[], &mut l3).unwrap_err().code(), E_OUTOFMEMORY);
 
     // Now DIRECT completes too.
     direct_fence.store(10, Ordering::Release);
@@ -126,10 +120,7 @@ fn device_removed_sentinel_never_retires_pins() {
     // u64::MAX indicates device removed — must NOT be treated as completed.
     fence.store(u64::MAX, Ordering::Release);
     let mut next = DescriptorLeases::default();
-    assert_eq!(
-        arena.gpu_table(addr_of(&arena, 10), 4, &[], &mut next).unwrap_err().code(),
-        E_OUTOFMEMORY
-    );
+    assert_eq!(arena.gpu_table(addr_of(&arena, 10), 4, &[], &mut next).unwrap_err().code(), E_OUTOFMEMORY);
 }
 
 #[test]
@@ -156,19 +147,14 @@ fn execute_rollback_and_clear_state_pin_retention() {
     // bindings reset, so binding table 1 (size 4) cannot evict table 0 while list is open.
     let mut clear_state_survivor = leases;
     assert_eq!(
-        arena
-            .gpu_table(addr_of(&arena, 10), 4, &[], &mut clear_state_survivor)
-            .unwrap_err()
-            .code(),
+        arena.gpu_table(addr_of(&arena, 10), 4, &[], &mut clear_state_survivor).unwrap_err().code(),
         E_OUTOFMEMORY
     );
 
     // Only Reset() / Drop clears the lease so a new recording can reclaim [0..4).
     clear_state_survivor.clear();
     let mut after_reset = DescriptorLeases::default();
-    let h = arena
-        .gpu_table(addr_of(&arena, 10), 4, &[], &mut after_reset)
-        .unwrap();
+    let h = arena.gpu_table(addr_of(&arena, 10), 4, &[], &mut after_reset).unwrap();
     assert_eq!(slot_of(&arena, h), 0);
 }
 
@@ -202,10 +188,7 @@ fn direct_pinned_index_map_slots_are_never_evicted_while_unpinned_evicts() {
     }
 
     // Asking for 1 more slot must NOT evict direct_pinned Table A (even though A.pins == 0).
-    assert_eq!(
-        arena.gpu_table(addr_of(&arena, 30), 1, &[], &mut leases).unwrap_err().code(),
-        E_OUTOFMEMORY
-    );
+    assert_eq!(arena.gpu_table(addr_of(&arena, 30), 1, &[], &mut leases).unwrap_err().code(), E_OUTOFMEMORY);
 }
 
 #[test]
@@ -235,10 +218,7 @@ fn sustained_turnover_exceeding_limit_and_pinned_oom() {
     for i in 0..4 {
         arena.gpu_table(addr_of(&arena, i * 16), 16, &[], &mut open).unwrap();
     }
-    assert_eq!(
-        arena.gpu_table(addr_of(&arena, 64), 1, &[], &mut open).unwrap_err().code(),
-        E_OUTOFMEMORY
-    );
+    assert_eq!(arena.gpu_table(addr_of(&arena, 64), 1, &[], &mut open).unwrap_err().code(), E_OUTOFMEMORY);
     // in_flight should never leak across steady-state turnover.
     assert!(arena.in_flight.lock().unwrap().is_empty());
 }

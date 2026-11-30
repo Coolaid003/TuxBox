@@ -5,7 +5,7 @@
 //! S1 byte is zero, and without clamp the 16-bit fields wrap. Native RDNA2
 //! execution settled both (tools/native_rdna2/check_sad.py). Plain VGPR
 //! operands without modifiers, in compute shaders only.
-use super::{r, Emitter, Enc, Insn, Opnd};
+use super::{Emitter, Enc, Insn, Opnd, r};
 use crate::Stage;
 
 pub(super) fn handles(m: &str) -> bool {
@@ -38,12 +38,15 @@ pub(super) fn source_highs(ins: &Insn) -> Vec<u32> {
 
 /// Sum of byte differences between `x` and `y`, skipping zero bytes of `y` when masked.
 pub(super) fn sad(x: &str, y: &str, masked: bool) -> String {
-    (0..4).map(|i| {
-        let p = format!("(({x} >> {}u) & 0xffu)", 8 * i);
-        let q = format!("(({y} >> {}u) & 0xffu)", 8 * i);
-        let diff = format!("(max({p}, {q}) - min({p}, {q}))");
-        if masked { format!("({q} != 0u ? {diff} : 0u)") } else { diff }
-    }).collect::<Vec<_>>().join(" + ")
+    (0..4)
+        .map(|i| {
+            let p = format!("(({x} >> {}u) & 0xffu)", 8 * i);
+            let q = format!("(({y} >> {}u) & 0xffu)", 8 * i);
+            let diff = format!("(max({p}, {q}) - min({p}, {q}))");
+            if masked { format!("({q} != 0u ? {diff} : 0u)") } else { diff }
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
 }
 
 impl Emitter<'_> {
@@ -53,7 +56,9 @@ impl Emitter<'_> {
             return Ok(false);
         }
         let extra = u8::try_from(words(m)).expect("a few words");
-        let (Some(Opnd::Vgpr(dst)), [Opnd::Vgpr(a), Opnd::Vgpr(b), Opnd::Vgpr(c), ..]) = (ins.dst.first(), &ins.src[..]) else {
+        let (Some(Opnd::Vgpr(dst)), [Opnd::Vgpr(a), Opnd::Vgpr(b), Opnd::Vgpr(c), ..]) =
+            (ins.dst.first(), &ins.src[..])
+        else {
             return Err("unsupported quad SAD operand".into());
         };
         let (dst, a, b, c) = (*dst, *a, *b, *c);
@@ -77,7 +82,8 @@ impl Emitter<'_> {
         let masked = m.starts_with("v_mqsad");
         let mut sums = Vec::new();
         for k in 0..4u8 {
-            let window = if k == 0 { lo.clone() } else { format!("(({lo} >> {}u) | ({hi} << {}u))", 8 * k, 32 - 8 * k) };
+            let window =
+                if k == 0 { lo.clone() } else { format!("(({lo} >> {}u) | ({hi} << {}u))", 8 * k, 32 - 8 * k) };
             self.line(&format!("uint t{t}w{k} = {window};"));
             sums.push(sad(&format!("t{t}w{k}"), &y, masked));
         }

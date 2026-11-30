@@ -4,12 +4,9 @@ use super::*;
 fn delivers_the_console_record_and_normalizes_driver_status() {
     let payloads: [&[u8]; 3] = [&[1; 3], &[2; 5], &[3; 7]];
     let images = payloads.map(|bytes| (bytes.len(), bytes.as_ptr()));
-    for (status, expected) in [
-        (STATUS_SUCCESS, S_OK),
-        (NTSTATUS(1), E_FAIL),
-        (NTSTATUS(0x40000001), E_FAIL),
-        (STATUS_UNSUCCESSFUL, E_FAIL),
-    ] {
+    for (status, expected) in
+        [(STATUS_SUCCESS, S_OK), (NTSTATUS(1), E_FAIL), (NTSTATUS(0x40000001), E_FAIL), (STATUS_UNSUCCESSFUL, E_FAIL)]
+    {
         let mut called = false;
         let actual = submit(0x12345678, images, |request| {
             called = true;
@@ -24,8 +21,5 @@ fn delivers_the_console_record_and_normalizes_driver_status() {
         assert!(called);
         assert_eq!(actual, expected);
     }
-    assert_eq!(
-        submit(0, images, |_| panic!("invalid selector reached driver")),
-        E_INVALIDARG
-    );
+    assert_eq!(submit(0, images, |_| panic!("invalid selector reached driver")), E_INVALIDARG);
 }

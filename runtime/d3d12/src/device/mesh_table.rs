@@ -147,10 +147,7 @@ pub(super) fn reflected(
                     if table.NumDescriptorRanges == 0 || table.pDescriptorRanges.is_null() {
                         return Err(E_INVALIDARG.into());
                     }
-                    let old = std::slice::from_raw_parts(
-                        table.pDescriptorRanges,
-                        table.NumDescriptorRanges as usize,
-                    );
+                    let old = std::slice::from_raw_parts(table.pDescriptorRanges, table.NumDescriptorRanges as usize);
                     let storage = &mut range_storage[index];
                     for range in ranges {
                         let kind = D3D12_DESCRIPTOR_RANGE_TYPE(range.range_type.cast_signed());
@@ -176,15 +173,11 @@ pub(super) fn reflected(
                         pDescriptorRanges: storage.as_ptr(),
                     };
                 }
-                RootParamKind::Descriptor {
-                    register, space, ..
-                } => {
+                RootParamKind::Descriptor { register, space, .. } => {
                     parameter.Anonymous.Descriptor.ShaderRegister = register;
                     parameter.Anonymous.Descriptor.RegisterSpace = space;
                 }
-                RootParamKind::Constants {
-                    register, space, ..
-                } => {
+                RootParamKind::Constants { register, space, .. } => {
                     parameter.Anonymous.Constants.ShaderRegister = register;
                     parameter.Anonymous.Constants.RegisterSpace = space;
                 }
@@ -246,7 +239,10 @@ pub(super) fn reflected(
             if let Some(table) = pixel_table(guest) {
                 copy.Anonymous.DescriptorTable = table;
             }
-            mirrors.push((u32::try_from(params.len()).expect("a short list"), u32::try_from(guest).expect("a root parameter index")));
+            mirrors.push((
+                u32::try_from(params.len()).expect("a short list"),
+                u32::try_from(guest).expect("a root parameter index"),
+            ));
             params.push(copy);
         }
         // A pixel program whose image stores no table slot accounts for records
@@ -278,10 +274,7 @@ pub(super) fn reflected(
             let mut blob = None;
             D3D12SerializeVersionedRootSignature(&pixel_desc, &mut blob, None)?;
             let blob = blob.ok_or(E_POINTER)?;
-            Some(RootSource::new(std::slice::from_raw_parts(
-                blob.GetBufferPointer().cast(),
-                blob.GetBufferSize(),
-            )))
+            Some(RootSource::new(std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize())))
         };
         if lengths.len() < params.len() {
             lengths.resize(params.len(), 0);
@@ -291,8 +284,7 @@ pub(super) fn reflected(
         let mut blob = None;
         D3D12SerializeVersionedRootSignature(&desc, &mut blob, None)?;
         let blob = blob.ok_or(E_POINTER)?;
-        let bytes =
-            std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
+        let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
         Ok(Some(Arc::new(ComputeTable {
             native: device.CreateRootSignature(node, bytes)?,
             original: original.clone(),
@@ -312,20 +304,35 @@ pub(super) fn reflected(
 /// Refine pixel-only mirrors using the actual portable stage selected for the
 /// driver, not the original console metadata. Unknown metadata stays conservative.
 pub(super) fn refine_pixel_tables(table: &mut ComputeTable, pixel: &[u8]) {
-    if table.mirrors.is_empty() || !super::shader_cache::portable_pixel(pixel) { return; }
-    let Some(resources) = shader_resources(pixel) else { return; };
-    let Ok(root) = parse_rts0(table.layout.payload()) else { return; };
-    let Some(required) = pixel_mirror_accesses(&root, &table.mirrors, &resources) else { return; };
-    if required.iter().any(|(host, _)| *host >= table.lengths.len()) { return; }
-    let mut active = table.active_tables.clone().unwrap_or_else(|| (0..table.lengths.len())
-        .map(|slot| table.layout.inline_ranges(slot).to_vec()).collect());
-    if active.len() != table.lengths.len() { return; }
+    if table.mirrors.is_empty() || !super::shader_cache::portable_pixel(pixel) {
+        return;
+    }
+    let Some(resources) = shader_resources(pixel) else {
+        return;
+    };
+    let Ok(root) = parse_rts0(table.layout.payload()) else {
+        return;
+    };
+    let Some(required) = pixel_mirror_accesses(&root, &table.mirrors, &resources) else {
+        return;
+    };
+    if required.iter().any(|(host, _)| *host >= table.lengths.len()) {
+        return;
+    }
+    let mut active = table
+        .active_tables
+        .clone()
+        .unwrap_or_else(|| (0..table.lengths.len()).map(|slot| table.layout.inline_ranges(slot).to_vec()).collect());
+    if active.len() != table.lengths.len() {
+        return;
+    }
     for (host, accesses) in required {
         table.lengths[host] = accesses.iter().map(|(_, range)| range.end).max().unwrap_or(0);
         active[host] = accesses.iter().map(|(_, range)| range.clone()).collect();
         table.accessed_views.retain(|(slot, _)| *slot != host);
-        table.accessed_views.extend(accesses.into_iter()
-            .filter_map(|(kind, range)| (kind != 2).then_some((host, range))));
+        table
+            .accessed_views
+            .extend(accesses.into_iter().filter_map(|(kind, range)| (kind != 2).then_some((host, range))));
     }
     table.active_tables = Some(active);
 }
@@ -337,13 +344,19 @@ fn pixel_mirror_accesses(root: &RootSig, mirrors: &[(u32, u32)], resources: &[[u
     for &(host, _) in mirrors {
         let host = host as usize;
         let param = root.params.get(host)?;
-        if !matches!(param.visibility, 0 | 5) { return None; }
-        let RootParamKind::Table(ranges) = &param.kind else { return None; };
+        if !matches!(param.visibility, 0 | 5) {
+            return None;
+        }
+        let RootParamKind::Table(ranges) = &param.kind else {
+            return None;
+        };
         // Validate even an unused mirror before treating it as resource-free.
         let mut next = 0u32;
         let mut offsets = Vec::new();
         for range in ranges {
-            if range.range_type > 2 || range.num == u32::MAX { return None; }
+            if range.range_type > 2 || range.num == u32::MAX {
+                return None;
+            }
             range.base_register.checked_add(range.num)?;
             let start = if range.offset_in_table == u32::MAX { next } else { range.offset_in_table };
             next = start.checked_add(range.num)?;
@@ -351,7 +364,9 @@ fn pixel_mirror_accesses(root: &RootSig, mirrors: &[(u32, u32)], resources: &[[u
         }
         let mut accesses = Vec::new();
         for &[ty, space, low, high] in resources {
-            if low > high { return None; }
+            if low > high {
+                return None;
+            }
             let kind = match ty {
                 1 => continue, // Samplers have no resource descriptors to consume.
                 2 => 2,
@@ -360,11 +375,15 @@ fn pixel_mirror_accesses(root: &RootSig, mirrors: &[(u32, u32)], resources: &[[u
                 _ => return None,
             };
             for (range, &start) in ranges.iter().zip(&offsets) {
-                if range.range_type != kind || range.space != space { continue; }
+                if range.range_type != kind || range.space != space {
+                    continue;
+                }
                 let base = u64::from(range.base_register);
                 let from = base.max(u64::from(low));
                 let to = (base + u64::from(range.num)).min(u64::from(high) + 1);
-                if from >= to { continue; }
+                if from >= to {
+                    continue;
+                }
                 let first = start.checked_add(u32::try_from(from - base).ok()?)?;
                 let end = first.checked_add(u32::try_from(to - from).ok()?)?;
                 accesses.push((kind, first..end));
@@ -394,22 +413,14 @@ fn collect_pixel_accesses(
             _ => return Err(E_NOTIMPL.into()),
         };
         let last = u64::from(high) + 1;
-        for (index, param) in root
-            .params
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| matches!(p.visibility, 0 | 5))
-        {
+        for (index, param) in root.params.iter().enumerate().filter(|(_, p)| matches!(p.visibility, 0 | 5)) {
             let rewritten = mesh.replacements.contains_key(&index);
             match &param.kind {
                 RootParamKind::Table(ranges) => {
                     let mut next = 0;
                     for range in ranges {
-                        let start = if range.offset_in_table == u32::MAX {
-                            next
-                        } else {
-                            u64::from(range.offset_in_table)
-                        };
+                        let start =
+                            if range.offset_in_table == u32::MAX { next } else { u64::from(range.offset_in_table) };
                         next = start.checked_add(u64::from(range.num)).ok_or(E_NOTIMPL)?;
                         if range.range_type != kind || range.space != space {
                             continue;
@@ -445,26 +456,17 @@ fn collect_pixel_accesses(
                         }
                     }
                 }
-                RootParamKind::Descriptor {
-                    kind: descriptor,
-                    register,
-                    space: owner,
-                } if rewritten
-                    && *descriptor == 3
-                    && kind == 0
-                    && *owner == space
-                    && (low..=high).contains(register) =>
+                RootParamKind::Descriptor { kind: descriptor, register, space: owner }
+                    if rewritten
+                        && *descriptor == 3
+                        && kind == 0
+                        && *owner == space
+                        && (low..=high).contains(register) =>
                 {
                     return Err(E_NOTIMPL.into());
                 }
-                RootParamKind::Constants {
-                    register,
-                    space: owner,
-                    ..
-                } if rewritten
-                    && kind == 2
-                    && *owner == space
-                    && (low..=high).contains(register) =>
+                RootParamKind::Constants { register, space: owner, .. }
+                    if rewritten && kind == 2 && *owner == space && (low..=high).contains(register) =>
                 {
                     return Err(E_NOTIMPL.into());
                 }

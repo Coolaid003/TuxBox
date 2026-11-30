@@ -44,14 +44,10 @@ unsafe extern "system" fn query(this: *mut Object, iid: *const GUID, out: Out) -
 /// # Safety
 ///
 /// `guest` must be null or a live guest COM object, and `owner` the guest device that would own it.
-pub(super) unsafe fn native<'a>(
-    guest: *mut c_void,
-    owner: *mut c_void,
-) -> Option<&'a ID3D12StateObject> {
+pub(super) unsafe fn native<'a>(guest: *mut c_void, owner: *mut c_void) -> Option<&'a ID3D12StateObject> {
     // SAFETY: `guest` is null or a live guest COM object and `owner` the guest device (`# Safety`), and
     // `TABLE` is the state object proxies' table, as `unwrap` requires.
-    unsafe { proxy::unwrap::<ID3D12StateObject, Inspection>(guest, owner, &TABLE) }
-        .map(|s| &s.native)
+    unsafe { proxy::unwrap::<ID3D12StateObject, Inspection>(guest, owner, &TABLE) }.map(|s| &s.native)
 }
 
 /// # Safety
@@ -70,8 +66,8 @@ pub(super) unsafe fn wrap_pipeline(
     let mut import = |guest, count, names| -> Result<()> {
         // SAFETY: `guest` is null or a live guest COM object, `owner` this device, and `TABLE` the state
         // object proxies' table, as `unwrap` requires.
-        let obj = unsafe { proxy::unwrap::<ID3D12StateObject, Inspection>(guest, owner, &TABLE) }
-            .ok_or(E_INVALIDARG)?;
+        let obj =
+            unsafe { proxy::unwrap::<ID3D12StateObject, Inspection>(guest, owner, &TABLE) }.ok_or(E_INVALIDARG)?;
         // SAFETY: `names` holds `count` export names (`# Safety`), as `import` requires.
         unsafe { obj.state.import(count, names, &mut entries) }
     };
@@ -89,10 +85,7 @@ pub(super) unsafe fn wrap_pipeline(
             if sub.Type == D3D12_STATE_SUBOBJECT_TYPE_EXISTING_COLLECTION {
                 // SAFETY: a collection subobject has a collection description at its `pDesc` (`# Safety`).
                 let collection = unsafe { &*sub.pDesc.cast::<D3D12_EXISTING_COLLECTION_DESC>() };
-                let guest = collection
-                    .pExistingCollection
-                    .as_ref()
-                    .map_or(ptr::null_mut(), Interface::as_raw);
+                let guest = collection.pExistingCollection.as_ref().map_or(ptr::null_mut(), Interface::as_raw);
                 if let Err(e) = import(guest, collection.NumExports, collection.pExports) {
                     return e.code();
                 }
@@ -107,12 +100,7 @@ pub(super) unsafe fn wrap_pipeline(
 /// # Safety
 ///
 /// `out` must be writable for the created interface pointer.
-unsafe fn wrap(
-    device: &Device,
-    native: ID3D12StateObject,
-    inspection: Result<Inspection>,
-    out: Out,
-) -> HRESULT {
+unsafe fn wrap(device: &Device, native: ID3D12StateObject, inspection: Result<Inspection>, out: Out) -> HRESULT {
     match inspection {
         // SAFETY: `TABLE` is the table for state object proxies with an `Inspection` state, and `out` is
         // writable (`# Safety`).
@@ -126,10 +114,7 @@ fn wide(name: &str) -> Vec<u16> {
 }
 
 fn subobject<T>(kind: D3D12_STATE_SUBOBJECT_TYPE, data: &T) -> D3D12_STATE_SUBOBJECT {
-    D3D12_STATE_SUBOBJECT {
-        Type: kind,
-        pDesc: ptr::from_ref(data).cast(),
-    }
+    D3D12_STATE_SUBOBJECT { Type: kind, pDesc: ptr::from_ref(data).cast() }
 }
 
 fn collection(
@@ -143,10 +128,7 @@ fn collection(
     let group = state.hit_group.as_deref().map(wide);
     let any = state.any_hit.as_deref().map(wide);
     let library = D3D12_DXIL_LIBRARY_DESC {
-        DXILLibrary: D3D12_SHADER_BYTECODE {
-            pShaderBytecode: dxil.as_ptr().cast(),
-            BytecodeLength: dxil.len(),
-        },
+        DXILLibrary: D3D12_SHADER_BYTECODE { pShaderBytecode: dxil.as_ptr().cast(), BytecodeLength: dxil.len() },
         ..Default::default()
     };
     let hit_group = D3D12_HIT_GROUP_DESC {
@@ -158,31 +140,18 @@ fn collection(
     };
     // Keep shader-config capacities compatible across linked collections.
     // The supported continuations carry up to sixteen dwords and triangle attributes.
-    let config = D3D12_RAYTRACING_SHADER_CONFIG {
-        MaxPayloadSizeInBytes: 64,
-        MaxAttributeSizeInBytes: 8,
-    };
-    let pipeline = D3D12_RAYTRACING_PIPELINE_CONFIG {
-        MaxTraceRecursionDepth: 1,
-    };
-    let flags = D3D12_STATE_OBJECT_CONFIG {
-        Flags: D3D12_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS,
-    };
+    let config = D3D12_RAYTRACING_SHADER_CONFIG { MaxPayloadSizeInBytes: 64, MaxAttributeSizeInBytes: 8 };
+    let pipeline = D3D12_RAYTRACING_PIPELINE_CONFIG { MaxTraceRecursionDepth: 1 };
+    let flags = D3D12_STATE_OBJECT_CONFIG { Flags: D3D12_STATE_OBJECT_FLAG_ALLOW_STATE_OBJECT_ADDITIONS };
     let mut subs = vec![
         subobject(D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &library),
         subobject(D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_SHADER_CONFIG, &config),
-        subobject(
-            D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG,
-            &pipeline,
-        ),
+        subobject(D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG, &pipeline),
         subobject(D3D12_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG, &flags),
     ];
     let root = root.map_or(ptr::null_mut(), Interface::as_raw);
     if !root.is_null() {
-        subs.push(subobject(
-            D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE,
-            &root,
-        ));
+        subs.push(subobject(D3D12_STATE_SUBOBJECT_TYPE_GLOBAL_ROOT_SIGNATURE, &root));
     }
     if group.is_some() {
         subs.push(subobject(D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP, &hit_group));
@@ -248,8 +217,7 @@ pub(super) unsafe extern "system" fn deserialize(
     if flags != 0 || digest.is_empty() {
         return E_NOTIMPL;
     }
-    static TRACE: LazyLock<bool> =
-        LazyLock::new(|| std::env::var("TUXBOX_TRACE_RAYTRACING").as_deref() == Ok("1"));
+    static TRACE: LazyLock<bool> = LazyLock::new(|| std::env::var("TUXBOX_TRACE_RAYTRACING").as_deref() == Ok("1"));
     if *TRACE && let Some(root) = root {
         crate::diagnostics::log_once(&Once::new(), || {
             let bytes = root.state.serialized();
@@ -279,8 +247,6 @@ pub(super) unsafe extern "system" fn deserialize(
         }
         Err(error) => error.code(),
     };
-    crate::diagnostics::log_once(&Once::new(), || {
-        format!("ray collection {} host result {result:?}", state.name)
-    });
+    crate::diagnostics::log_once(&Once::new(), || format!("ray collection {} host result {result:?}", state.name));
     result
 }

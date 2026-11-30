@@ -1,5 +1,5 @@
 //! CFG for the structured emitter. Each instruction has at most two successors.
-use super::super::{branch_pc, ray_resolve, Emitter, Enc, Insn};
+use super::super::{Emitter, Enc, Insn, branch_pc, ray_resolve};
 use std::collections::{BTreeSet, HashMap};
 
 pub(super) struct Flow {
@@ -36,11 +36,7 @@ impl Flow {
     pub(super) fn graph(code: &[Insn]) -> Option<Self> {
         let n = code.len();
         let end = code.last()?.offset + 4 * code.last()?.dwords;
-        let offsets: HashMap<_, _> = code
-            .iter()
-            .enumerate()
-            .map(|(i, op)| (op.offset, i))
-            .collect();
+        let offsets: HashMap<_, _> = code.iter().enumerate().map(|(i, op)| (op.offset, i)).collect();
         let mut flow = Self {
             edges: vec![[None; 2]; n],
             incoming: vec![Vec::new(); n + 1],
@@ -51,8 +47,8 @@ impl Flow {
             let branch = op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some();
             // Lowered reads retain the complete original VOP3 encoding, including literals.
             let lane_spill = op.enc == Enc::Sop1
-                && (op.raw.len() == 2 || op.raw.len() == 3
-                    && [0, 9, 18].iter().any(|shift| (op.raw[1] >> shift) & 511 == 255))
+                && (op.raw.len() == 2
+                    || op.raw.len() == 3 && [0, 9, 18].iter().any(|shift| (op.raw[1] >> shift) & 511 == 255))
                 && matches!(op.raw[0] >> 16, 0xd760 | 0xd761)
                 && matches!(op.mnemonic.as_str(), "s_mov_b32" | ray_resolve::READ_LANE);
             if (!op.is_complete() && !lane_spill)
@@ -69,11 +65,7 @@ impl Flow {
             if branch {
                 let target = branch_pc(op);
                 let target = usize::try_from(target).ok()?;
-                let to = if target >= end {
-                    n
-                } else {
-                    *offsets.get(&target)?
-                };
+                let to = if target >= end { n } else { *offsets.get(&target)? };
                 flow.edges[i] = [Some(to), (op.op != 2).then_some(i + 1)];
                 if to <= i {
                     flow.loops.push((to, i));
@@ -144,12 +136,7 @@ impl Flow {
         (found, complete)
     }
 
-    pub(super) fn definition(
-        &self,
-        at: usize,
-        head: usize,
-        writes: impl Fn(usize) -> bool,
-    ) -> Option<usize> {
+    pub(super) fn definition(&self, at: usize, head: usize, writes: impl Fn(usize) -> bool) -> Option<usize> {
         let defs = self.definitions(at, head, None, writes)?;
         defs.first().copied().filter(|_| defs.len() == 1)
     }

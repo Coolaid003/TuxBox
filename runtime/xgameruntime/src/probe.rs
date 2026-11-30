@@ -43,18 +43,29 @@ fn caller_rva() -> usize {
     let mut frames = [core::ptr::null_mut(); 8];
     // SAFETY: `frames` holds the 8 entries the call may write, and the hash output is optional (null).
     let count = unsafe { RtlCaptureStackBackTrace(0, 8, frames.as_mut_ptr(), core::ptr::null_mut()) } as usize;
-    frames[..count].iter().map(|&p| p as usize)
-        .find(|&p| p >= image && p - image < 0x2000_0000).map_or(0, |p| p - image)
+    frames[..count]
+        .iter()
+        .map(|&p| p as usize)
+        .find(|&p| p >= image && p - image < 0x2000_0000)
+        .map_or(0, |p| p - image)
 }
 
 /// # Safety
 ///
 /// None beyond the slot contract (`services` module docs): it only logs its arguments as integers.
 unsafe extern "system" fn method<const K: usize, const N: usize>(
-    _this: &Object, a: usize, b: usize, c: usize, d: usize, e: usize,
+    _this: &Object,
+    a: usize,
+    b: usize,
+    c: usize,
+    d: usize,
+    e: usize,
 ) -> i32 {
-    report(format_args!("probe {} slot {N} args {a:#x} {b:#x} {c:#x} {d:#x} {e:#x} from title RVA {:#x}",
-        CLASSES[K].1, caller_rva()));
+    report(format_args!(
+        "probe {} slot {N} args {a:#x} {b:#x} {c:#x} {d:#x} {e:#x} from title RVA {:#x}",
+        CLASSES[K].1,
+        caller_rva()
+    ));
     NOT_IMPLEMENTED
 }
 
@@ -78,12 +89,27 @@ macro_rules! table {
 }
 
 macro_rules! service {
-    ($f:path) => { Slot($f as *const ()) };
+    ($f:path) => {
+        Slot($f as *const ())
+    };
 }
 
 static TABLES: [[Slot; SLOTS]; 12] = {
     use super::services::*;
-    let mut t = [table!(0), table!(1), table!(2), table!(3), table!(4), table!(5), table!(6), table!(7), table!(8), table!(9), table!(10), table!(11)];
+    let mut t = [
+        table!(0),
+        table!(1),
+        table!(2),
+        table!(3),
+        table!(4),
+        table!(5),
+        table!(6),
+        table!(7),
+        table!(8),
+        table!(9),
+        table!(10),
+        table!(11),
+    ];
     // XUser
     t[0][3] = service!(user_duplicate);
     t[0][4] = service!(user_close);

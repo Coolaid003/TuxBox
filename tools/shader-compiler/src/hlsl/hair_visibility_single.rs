@@ -1,15 +1,11 @@
 //! Single-sample hair visibility compaction. Local lane zero is the only
 //! reservation participant; the group barriers publish the shared counts.
-use super::{
-    compute_group, packed_root::matches_program, Emitter, Enc, Insn, Opnd, Res, ShaderExtract,
-    Stage,
-};
+use super::{Emitter, Enc, Insn, Opnd, Res, ShaderExtract, Stage, compute_group, packed_root::matches_program};
 pub(super) fn prepare(ex: &ShaderExtract, insns: &mut [Insn]) -> bool {
     if ex.stage != Stage::Compute
         || ex.entry.as_deref() != Some("MainCS")
         || !((compute_group(ex) == [8, 4, 1] && matches_program(&ex.isa, 816, 0x17f7cf03fb1cfbd5))
-            || (compute_group(ex) == [8, 8, 1]
-                && matches_program(&ex.isa, 816, 0x01cb72bde582d06c)))
+            || (compute_group(ex) == [8, 8, 1] && matches_program(&ex.isa, 816, 0x01cb72bde582d06c)))
     {
         return false;
     }
@@ -45,12 +41,7 @@ pub(super) fn resources(em: &mut Emitter<'_>) -> Result<(), String> {
         (0x2b0, Res::TBuf(3, true)),
         (0x31c, Res::Uav(1, 1)),
     ] {
-        let Some((idx, _)) = em
-            .insns
-            .iter()
-            .enumerate()
-            .find(|(_, op)| op.offset == offset)
-        else {
+        let Some((idx, _)) = em.insns.iter().enumerate().find(|(_, op)| op.offset == offset) else {
             return Err("missing hair visibility binding".into());
         };
         if em.res.get(&idx).and_then(|r| r.first()).copied() != Some(expected) {

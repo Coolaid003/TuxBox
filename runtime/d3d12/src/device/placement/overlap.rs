@@ -99,10 +99,8 @@ pub(super) fn classify(images: &mut [Image]) -> Report {
     for group in images.chunk_by(|a, b| a.address == b.address) {
         for (index, image) in group.iter().enumerate() {
             let found = if index == 0 {
-                (image.address < end).then_some((
-                    if image.missing_mips != 0 { Kind::InsidePartial } else { Kind::Inside },
-                    None,
-                ))
+                (image.address < end)
+                    .then_some((if image.missing_mips != 0 { Kind::InsidePartial } else { Kind::Inside }, None))
             } else {
                 group[..index]
                     .iter()

@@ -57,9 +57,7 @@ impl Composer {
                     D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                 )?,
                 targets: heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, FRAMES, D3D12_DESCRIPTOR_HEAP_FLAG_NONE)?,
-                view_step: device
-                    .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
-                    as usize,
+                view_step: device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize,
                 target_step: device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize,
                 root,
             })
@@ -97,7 +95,12 @@ impl Composer {
                 MaxDepth: 1.0,
                 ..Default::default()
             }]);
-            list.RSSetScissorRects(&[RECT { left: 0, top: 0, right: width.cast_signed(), bottom: height.cast_signed() }]);
+            list.RSSetScissorRects(&[RECT {
+                left: 0,
+                top: 0,
+                right: width.cast_signed(),
+                bottom: height.cast_signed(),
+            }]);
             list.SetDescriptorHeaps(&[Some(self.views.clone())]);
             list.SetGraphicsRootSignature(&self.root);
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
@@ -106,9 +109,7 @@ impl Composer {
                 device.CreateShaderResourceView(
                     layer.source,
                     None,
-                    D3D12_CPU_DESCRIPTOR_HANDLE {
-                        ptr: self.views.GetCPUDescriptorHandleForHeapStart().ptr + slot,
-                    },
+                    D3D12_CPU_DESCRIPTOR_HANDLE { ptr: self.views.GetCPUDescriptorHandleForHeapStart().ptr + slot },
                 );
                 let desc = layer.source.GetDesc();
                 let (w, h) = (desc.Width as f32, desc.Height as f32);
@@ -131,12 +132,7 @@ impl Composer {
     }
 }
 
-fn transition(
-    list: &ID3D12GraphicsCommandList,
-    sources: &[&ID3D12Resource],
-    buffer: &ID3D12Resource,
-    begin: bool,
-) {
+fn transition(list: &ID3D12GraphicsCommandList, sources: &[&ID3D12Resource], buffer: &ID3D12Resource, begin: bool) {
     let barrier = |resource: &ID3D12Resource, idle, busy| D3D12_RESOURCE_BARRIER {
         Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
         Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
@@ -208,10 +204,7 @@ fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
         let mut blob = None;
         D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None)?;
         let blob = blob.ok_or(E_POINTER)?;
-        device.CreateRootSignature(
-            0,
-            std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()),
-        )
+        device.CreateRootSignature(0, std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()))
     }
 }
 

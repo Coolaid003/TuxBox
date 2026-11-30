@@ -13,9 +13,7 @@ impl Plane {
         let levels = &self.mips[..self.mip_count() as usize];
         if self.mips[0].swizzle != 0
             || self.slice_bytes == 0
-            || !levels
-                .iter()
-                .any(|m| (m.offset..m.offset + m.size).contains(&offset))
+            || !levels.iter().any(|m| (m.offset..m.offset + m.size).contains(&offset))
         {
             return None;
         }
@@ -27,9 +25,7 @@ impl Plane {
             if position < bytes {
                 let x = position % pitch / u64::from(self.element_bytes);
                 let y = u32::try_from(position / pitch).ok()?;
-                return (x < u64::from(mip.width_elements)
-                    && y < mip.height_elements
-                    && slice < mip.depth)
+                return (x < u64::from(mip.width_elements) && y < mip.height_elements && slice < mip.depth)
                     .then_some((u32::try_from(index).expect("at most 15 mips"), x, y, slice));
             }
             position -= bytes;
@@ -39,17 +35,9 @@ impl Plane {
 
     /// Tiles of `tile_width` by `tile_height` elements covering mip `level`, if it is not in the packed tail.
     #[must_use]
-    pub fn standard_tile_grid(
-        &self,
-        level: u32,
-        tile_width: u32,
-        tile_height: u32,
-    ) -> Option<(u32, u32)> {
+    pub fn standard_tile_grid(&self, level: u32, tile_width: u32, tile_height: u32) -> Option<(u32, u32)> {
         let mip = self.mips.get(level as usize)?;
-        (level < self.unpacked_mips).then_some((
-            mip.pitch_elements / tile_width,
-            mip.padded_rows / tile_height,
-        ))
+        (level < self.unpacked_mips).then_some((mip.pitch_elements / tile_width, mip.padded_rows / tile_height))
     }
 
     /// Byte offset of element `(x, y)` of mip `level` in `slice`, in the hardware's own arrangement.
@@ -112,46 +100,32 @@ impl Plane {
         if mip.swizzle == 27 || mip.swizzle == 3 {
             let (x_basis, y_basis, tw, th): (&[u64], &[u64], u32, u32) = match self.element_bytes {
                 16 => (
-                    &[
-                        0x10, 0x40, 0x2000, 0x1000, 0x200, 0x800, 0x8400, 0x100, 0x1000, 0,
-                    ],
-                    &[
-                        0x20, 0x80, 0x4000, 0x8000, 0x300, 0x400, 0x800, 0x100, 0x1000, 0,
-                    ],
+                    &[0x10, 0x40, 0x2000, 0x1000, 0x200, 0x800, 0x8400, 0x100, 0x1000, 0],
+                    &[0x20, 0x80, 0x4000, 0x8000, 0x300, 0x400, 0x800, 0x100, 0x1000, 0],
                     64,
                     64,
                 ),
                 8 => (
-                    &[
-                        8, 0x20, 0x40, 0x4000, 0x200, 0x800, 0x1400, 0x8100, 0x1000, 0,
-                    ],
-                    &[
-                        0x10, 0x80, 0x2000, 0x8000, 0x300, 0x400, 0x800, 0x100, 0x1000, 0,
-                    ],
+                    &[8, 0x20, 0x40, 0x4000, 0x200, 0x800, 0x1400, 0x8100, 0x1000, 0],
+                    &[0x10, 0x80, 0x2000, 0x8000, 0x300, 0x400, 0x800, 0x100, 0x1000, 0],
                     128,
                     64,
                 ),
                 4 => (
                     &[4, 8, 0x40, 0x2000, 0x200, 0x800, 0x1400, 0x8100, 0x1000, 0],
-                    &[
-                        0x10, 0x20, 0x80, 0x4000, 0x300, 0x400, 0x8800, 0x100, 0x1000, 0,
-                    ],
+                    &[0x10, 0x20, 0x80, 0x4000, 0x300, 0x400, 0x8800, 0x100, 0x1000, 0],
                     128,
                     128,
                 ),
                 2 => (
                     &[2, 4, 8, 0x80, 0x200, 0x800, 0x1400, 0x8100, 0x1000, 0],
-                    &[
-                        0x10, 0x20, 0x40, 0x2000, 0x300, 0x400, 0x4800, 0x8100, 0x1000, 0,
-                    ],
+                    &[0x10, 0x20, 0x40, 0x2000, 0x300, 0x400, 0x4800, 0x8100, 0x1000, 0],
                     256,
                     128,
                 ),
                 1 => (
                     &[1, 2, 4, 8, 0x200, 0x800, 0x1400, 0x4100, 0x9000, 0],
-                    &[
-                        0x10, 0x20, 0x40, 0x80, 0x300, 0x400, 0x2800, 0x8100, 0x1000, 0,
-                    ],
+                    &[0x10, 0x20, 0x40, 0x80, 0x300, 0x400, 0x2800, 0x8100, 0x1000, 0],
                     256,
                     256,
                 ),
@@ -162,33 +136,23 @@ impl Plane {
                 match self.element_bytes {
                     1 => (
                         &[1, 2, 4, 8, 0x200, 0xc00, 0x1100, 0x4000, 0x8000, 0x2000],
-                        &[
-                            0x10, 0x20, 0x40, 0x80, 0x300, 0x400, 0x2100, 0x8000, 0x4000, 0,
-                        ],
+                        &[0x10, 0x20, 0x40, 0x80, 0x300, 0x400, 0x2100, 0x8000, 0x4000, 0],
                     ),
                     2 => (
                         &[2, 4, 8, 0x80, 0x200, 0x1400, 0x2100, 0x8000, 0x4000, 0],
-                        &[
-                            0x10, 0x20, 0x40, 0x800, 0x300, 0x400, 0x4100, 0x8000, 0x2000, 0,
-                        ],
+                        &[0x10, 0x20, 0x40, 0x800, 0x300, 0x400, 0x4100, 0x8000, 0x2000, 0],
                     ),
                     4 => (
                         &[4, 8, 0x40, 0x800, 0x200, 0x2400, 0x4100, 0x8000, 0, 0],
-                        &[
-                            0x10, 0x20, 0x80, 0x1000, 0x300, 0x400, 0x8100, 0x4000, 0x2000, 0,
-                        ],
+                        &[0x10, 0x20, 0x80, 0x1000, 0x300, 0x400, 0x8100, 0x4000, 0x2000, 0],
                     ),
                     8 => (
                         &[8, 0x20, 0x40, 0x1000, 0x200, 0x4400, 0x8100, 0x2000, 0, 0],
-                        &[
-                            0x10, 0x80, 0x800, 0x2000, 0x300, 0x400, 0x8100, 0x4000, 0, 0,
-                        ],
+                        &[0x10, 0x80, 0x800, 0x2000, 0x300, 0x400, 0x8100, 0x4000, 0, 0],
                     ),
                     16 => (
                         &[0x10, 0x40, 0x800, 0x2000, 0x200, 0x8400, 0x4100, 0, 0, 0],
-                        &[
-                            0x20, 0x80, 0x1000, 0x4000, 0x300, 0x400, 0x8100, 0x2000, 0, 0,
-                        ],
+                        &[0x20, 0x80, 0x1000, 0x4000, 0x300, 0x400, 0x8100, 0x2000, 0, 0],
                     ),
                     _ => return None,
                 }
@@ -215,9 +179,7 @@ impl Plane {
             }
             if mip.swizzle == 3 {
                 let origins: &[u64] = match (self.element_bytes, version_four) {
-                    (1, true) => &[
-                        0x4000, 0x8000, 0x1100, 0x2100, 0xc00, 0x600, 0x700, 0x400, 0x100,
-                    ],
+                    (1, true) => &[0x4000, 0x8000, 0x1100, 0x2100, 0xc00, 0x600, 0x700, 0x400, 0x100],
                     (2, true) => &[0x8000, 0x4100, 0x2100, 0x400, 0x1400, 0x100, 0xb00, 0x300],
                     (4, true) => &[0x4100, 0x8100, 0x2400, 0x400, 0x200, 0xb00, 0x1300, 0x300],
                     (8, true) => &[0x8100, 0x400, 0x4400, 0x300, 0x200, 0x3000, 0x2800],
@@ -226,14 +188,11 @@ impl Plane {
                     (8, false) => &[0x1400, 0x400, 0x800, 0x300, 0x200, 0xc000, 0xa000],
                     (4, false) => &[0x1400, 0x8800, 0x800, 0x400, 0x200, 0x2300, 0x4300, 0x300],
                     (2, false) => &[0x8100, 0x4800, 0x1400, 0x400, 0x800, 0x100, 0x2300, 0x300],
-                    (1, false) => &[
-                        0x4100, 0x8100, 0x1400, 0x2800, 0x800, 0x600, 0x700, 0x400, 0x100,
-                    ],
+                    (1, false) => &[0x4100, 0x8100, 0x1400, 0x2800, 0x800, 0x600, 0x700, 0x400, 0x100],
                     _ => return None,
                 };
                 return Some(
-                    u64::from(slice) * self.slice_bytes
-                        + (origins.get((level - self.unpacked_mips) as usize)? ^ inner),
+                    u64::from(slice) * self.slice_bytes + (origins.get((level - self.unpacked_mips) as usize)? ^ inner),
                 );
             }
             let tile = (y / th) * (mip.pitch_elements / tw) + x / tw;
@@ -241,15 +200,14 @@ impl Plane {
         }
         // These are byte-address bit positions for the X and Y element coordinates
         // within one 4 KiB tile. Compressed formats address 4x4 blocks.
-        let (tile_width, tile_height, x_bits, y_bits): (u32, u32, &[u8], &[u8]) =
-            match self.element_bytes {
-                1 => (64, 64, &[0, 1, 2, 3, 9, 11], &[4, 5, 6, 7, 8, 10]),
-                2 => (64, 32, &[1, 2, 3, 7, 9, 11], &[4, 5, 6, 8, 10]),
-                4 => (32, 32, &[2, 3, 7, 9, 11], &[4, 5, 6, 8, 10]),
-                8 => (32, 16, &[3, 6, 7, 9, 11], &[4, 5, 8, 10]),
-                16 => (16, 16, &[6, 7, 9, 11], &[4, 5, 8, 10]),
-                _ => return None,
-            };
+        let (tile_width, tile_height, x_bits, y_bits): (u32, u32, &[u8], &[u8]) = match self.element_bytes {
+            1 => (64, 64, &[0, 1, 2, 3, 9, 11], &[4, 5, 6, 7, 8, 10]),
+            2 => (64, 32, &[1, 2, 3, 7, 9, 11], &[4, 5, 6, 8, 10]),
+            4 => (32, 32, &[2, 3, 7, 9, 11], &[4, 5, 6, 8, 10]),
+            8 => (32, 16, &[3, 6, 7, 9, 11], &[4, 5, 8, 10]),
+            16 => (16, 16, &[6, 7, 9, 11], &[4, 5, 8, 10]),
+            _ => return None,
+        };
         let tile_x = x / tile_width;
         let tile_y = y / tile_height;
         let tile = tile_y * (mip.pitch_elements / tile_width) + tile_x;

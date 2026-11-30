@@ -148,15 +148,27 @@ impl Window {
             "placed texture readback {seconds:.1}s: batches={} textures={} copied={:.1}MiB largest={:.1}MiB/{} textures \
              | mips changed={} ({:.1}MiB) unchanged={} ({:.1}MiB, {} written again) unmapped={} \
              | buffers created={} ({:.1}MiB) reused={}",
-            self.batches, self.textures.len(), mib(self.copied), mib(self.largest.0), self.largest.1,
-            changed.0, mib(changed.1), rewritten.0 + skipped.0, mib(rewritten.1 + skipped.1), rewritten.0,
-            unmapped.0, self.created.0, mib(self.created.1), self.reused,
+            self.batches,
+            self.textures.len(),
+            mib(self.copied),
+            mib(self.largest.0),
+            self.largest.1,
+            changed.0,
+            mib(changed.1),
+            rewritten.0 + skipped.0,
+            mib(rewritten.1 + skipped.1),
+            rewritten.0,
+            unmapped.0,
+            self.created.0,
+            mib(self.created.1),
+            self.reused,
         )];
         let mut top: Vec<_> = self.textures.values().collect();
         top.sort_by_key(|entry| std::cmp::Reverse(entry.copied));
         for (rank, entry) in top.iter().take(TOP).enumerate() {
             let desc = &entry.desc;
-            let sources: Vec<_> = SOURCE_NAMES.iter().filter(|(bit, _)| entry.sources & bit != 0).map(|(_, name)| *name).collect();
+            let sources: Vec<_> =
+                SOURCE_NAMES.iter().filter(|(bit, _)| entry.sources & bit != 0).map(|(_, name)| *name).collect();
             let queues: Vec<_> = [(0, "direct"), (2, "compute"), (3, "copy")]
                 .iter()
                 .filter(|(kind, _)| entry.queues & (1 << kind) != 0)

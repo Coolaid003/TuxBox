@@ -21,9 +21,8 @@ extern "system" fn enter() -> i32 {
     }
     let id = thread::current().id();
     let owner = OWNER.lock().unwrap_or_else(|e| e.into_inner());
-    let mut owner = RELEASED
-        .wait_while(owner, |held| held.is_some_and(|(who, _)| who != id))
-        .unwrap_or_else(|e| e.into_inner());
+    let mut owner =
+        RELEASED.wait_while(owner, |held| held.is_some_and(|(who, _)| who != id)).unwrap_or_else(|e| e.into_inner());
     owner.get_or_insert((id, 0)).1 += 1;
     1
 }

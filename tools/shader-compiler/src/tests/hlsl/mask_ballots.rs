@@ -1,19 +1,31 @@
 use super::*;
-use crate::{hlsl::translate, ShaderExtract, Stage};
+use crate::{ShaderExtract, Stage, hlsl::translate};
 
 mod fixture {
     include!("../../../examples/support/wave_guard_fixture.rs");
 }
 
 fn insn(mnemonic: &str, enc: Enc, dst: Vec<Opnd>, src: Vec<Opnd>) -> Insn {
-    Insn { offset: 0, dwords: 1, enc, op: 0, raw: vec![0], mnemonic: mnemonic.into(), dst, src, aux: Default::default() }
+    Insn {
+        offset: 0,
+        dwords: 1,
+        enc,
+        op: 0,
+        raw: vec![0],
+        mnemonic: mnemonic.into(),
+        dst,
+        src,
+        aux: Default::default(),
+    }
 }
 
 fn program(mut ops: Vec<Insn>) -> Vec<Insn> {
     // Something that tells the wave's width.
     ops.insert(0, scalar("s_mov_b32", 100, vec![Opnd::ExecLo]));
     ops.push(Insn { op: 1, ..insn("s_endpgm", Enc::Sopp, vec![], vec![]) });
-    for (i, op) in ops.iter_mut().enumerate() { op.offset = i * 4; }
+    for (i, op) in ops.iter_mut().enumerate() {
+        op.offset = i * 4;
+    }
     ops
 }
 
@@ -25,7 +37,9 @@ fn compare() -> Insn {
     insn("v_cmp_gt_u32", Enc::Vopc, vec![Opnd::VccLo], vec![Opnd::Vgpr(0), Opnd::Vgpr(1)])
 }
 
-fn count(source: Opnd) -> Insn { scalar("s_bcnt1_i32_b32", 20, vec![source]) }
+fn count(source: Opnd) -> Insn {
+    scalar("s_bcnt1_i32_b32", 20, vec![source])
+}
 
 fn branch(op: u32, over: i64) -> Insn {
     let mut branch = insn("s_cbranch", Enc::Sopp, vec![], vec![]);
@@ -90,12 +104,16 @@ fn numbers_are_not_masks() {
 fn wide(mut ops: Vec<Insn>) -> Option<Vec<(usize, u8)>> {
     ops.insert(0, scalar("s_mov_b64", 98, vec![Opnd::ExecLo]));
     ops.push(Insn { op: 1, ..insn("s_endpgm", Enc::Sopp, vec![], vec![]) });
-    for (i, op) in ops.iter_mut().enumerate() { op.offset = i * 4; }
+    for (i, op) in ops.iter_mut().enumerate() {
+        op.offset = i * 4;
+    }
     let found = find(&ops).filter(|found| !found.uses.is_empty())?;
     Some(found.defs.iter().flat_map(|(&at, regs)| regs.iter().map(move |&r| (at, r))).collect())
 }
 
-fn count64(source: Opnd) -> Insn { scalar("s_bcnt1_i32_b64", 20, vec![source]) }
+fn count64(source: Opnd) -> Insn {
+    scalar("s_bcnt1_i32_b64", 20, vec![source])
+}
 
 /// A VOP3 operation whose carry or borrow goes to `mask`.
 fn carry(mnemonic: &str, mask: u8) -> Insn {
@@ -117,7 +135,12 @@ fn both_words_of_a_mask_come_from_the_same_place() {
         vec![compare(), scalar("s_mov_b32", 107, vec![Opnd::Sgpr(0)]), count64(Opnd::VccLo)],
         vec![compare(), branch(4, 1), scalar("s_mov_b32", 107, vec![Opnd::Sgpr(0)]), count64(Opnd::VccLo)],
         // Two halves of different masks.
-        vec![compare(), scalar("s_mov_b32", 10, vec![Opnd::VccLo]), scalar("s_mov_b32", 11, vec![Opnd::VccLo]), count64(Opnd::Sgpr(10))],
+        vec![
+            compare(),
+            scalar("s_mov_b32", 10, vec![Opnd::VccLo]),
+            scalar("s_mov_b32", 11, vec![Opnd::VccLo]),
+            count64(Opnd::Sgpr(10)),
+        ],
         // A pair that starts in the middle of a mask.
         vec![
             compare(),
@@ -156,13 +179,15 @@ fn every_scalar_write_is_seen() {
 #[test]
 fn a_pair_is_not_a_mask_of_32_lanes() {
     // Two masks moved at once, and one mask with its neighbour.
-    let pair = |from, read| ballots(vec![
-        compare(),
-        scalar("s_mov_b32", 12, vec![Opnd::VccLo]),
-        scalar("s_mov_b32", 13, vec![Opnd::VccLo]),
-        scalar("s_mov_b64", 10, vec![from]),
-        count(read),
-    ]);
+    let pair = |from, read| {
+        ballots(vec![
+            compare(),
+            scalar("s_mov_b32", 12, vec![Opnd::VccLo]),
+            scalar("s_mov_b32", 13, vec![Opnd::VccLo]),
+            scalar("s_mov_b64", 10, vec![from]),
+            count(read),
+        ])
+    };
     assert_eq!(pair(Opnd::Sgpr(12), Opnd::Sgpr(10)), None);
     assert_eq!(pair(Opnd::Sgpr(12), Opnd::Sgpr(11)), None);
     assert_eq!(ballots(vec![compare(), count64(Opnd::VccLo)]), None);
@@ -178,7 +203,11 @@ fn lanes_that_parted_are_not_counted() {
     let empty = || scalar("s_mov_b32", 11, vec![Opnd::ConstInt(0)]);
     // A branch on EXEC or VCC takes the whole wave, so no lanes part.
     for op in [6, 7, 8, 9] {
-        assert_eq!(ballots(vec![empty(), compare(), branch(op, 1), gather(), count(Opnd::Sgpr(11))]), Some(vec![(1, 11), (4, 11)]), "{op}");
+        assert_eq!(
+            ballots(vec![empty(), compare(), branch(op, 1), gather(), count(Opnd::Sgpr(11))]),
+            Some(vec![(1, 11), (4, 11)]),
+            "{op}"
+        );
     }
     // The condition code of a mask operation, and of a comparison with a mask.
     let code = |op: Insn| ballots(vec![empty(), compare(), op, branch(5, 1), gather(), count(Opnd::Sgpr(11))]);
@@ -186,15 +215,24 @@ fn lanes_that_parted_are_not_counted() {
     let compared = |o| insn("s_cmp_eq_u32", Enc::Sopc, vec![Opnd::Scc], vec![o, Opnd::ConstInt(0)]);
     assert_eq!(code(compared(Opnd::VccLo)), None);
     assert!(code(compared(Opnd::Sgpr(0))).is_some());
-    let saved = vec![compare(), branch(8, 1), scalar("s_mov_b32", 11, vec![Opnd::ExecLo]), branch(8, 0), count(Opnd::Sgpr(11))];
+    let saved =
+        vec![compare(), branch(8, 1), scalar("s_mov_b32", 11, vec![Opnd::ExecLo]), branch(8, 0), count(Opnd::Sgpr(11))];
     assert_eq!(ballots(saved), None, "entry value");
-    let inside = |op| ballots(vec![compare(), branch(op, 2), scalar("s_mov_b32", 11, vec![Opnd::ExecLo]), count(Opnd::Sgpr(11))]);
+    let inside = |op| {
+        ballots(vec![compare(), branch(op, 2), scalar("s_mov_b32", 11, vec![Opnd::ExecLo]), count(Opnd::Sgpr(11))])
+    };
     assert_eq!(inside(8), Some(vec![(3, 11)]));
     assert_eq!(inside(6), Some(vec![(3, 11)]));
     // Some left the program after a branch on a mask's condition code.
-    let left = vec![compare(), scalar("s_and_b32", 30, vec![Opnd::VccLo, Opnd::ExecLo]), branch(5, 1),
+    let left = vec![
+        compare(),
+        scalar("s_and_b32", 30, vec![Opnd::VccLo, Opnd::ExecLo]),
+        branch(5, 1),
         Insn { op: 1, ..insn("s_endpgm", Enc::Sopp, vec![], vec![]) },
-        scalar("s_mov_b32", 11, vec![Opnd::ConstInt(0)]), gather(), count(Opnd::Sgpr(11))];
+        scalar("s_mov_b32", 11, vec![Opnd::ConstInt(0)]),
+        gather(),
+        count(Opnd::Sgpr(11)),
+    ];
     assert_eq!(ballots(left), None);
 }
 
@@ -238,7 +276,9 @@ fn counts_read_the_ballot() {
 fn branches_on_exec_and_vcc_are_decided_by_the_whole_wave() {
     // s_mov_b32 s12, exec_lo; v_cmp_lt_u32 vcc, 1000, v0; s_and_saveexec_b32 s20, vcc_lo;
     // s_cbranch_execz (or vccz) over s_mov_b32 s22, 2; s_mov_b32 exec_lo, s20; v_mov_b32 v10, s22
-    let words = |branch: u32| [0xbe8c_037e, 0x7d82_00ff, 1000, 0xbe94_3c6a, branch, 0xbe96_0382, 0xbefe_0314, 0x7e14_0216, 0xbf81_0000u32];
+    let words = |branch: u32| {
+        [0xbe8c_037e, 0x7d82_00ff, 1000, 0xbe94_3c6a, branch, 0xbe96_0382, 0xbefe_0314, 0x7e14_0216, 0xbf81_0000u32]
+    };
     for (branch, whole, lane) in [
         (0xbf88_0001, "WaveActiveAnyTrue((exec_lo & 1u) != 0u)", "if ((exec_lo & 1u) != 0u)"),
         (0xbf86_0001, "WaveActiveAnyTrue((vcc_lo & 1u) != 0u)", "if ((vcc_lo & 1u) != 0u)"),
@@ -263,8 +303,17 @@ fn a_loop_ends_when_the_whole_wave_says_so() {
     // s_cbranch_execz over the loop; loop: v_cmp_lt_u32 vcc, 1000, v0; s_cbranch_vccz loop;
     // s_mov_b32 exec_lo, s20; v_mov_b32 v10, s22
     let words = [
-        0xbe8c_037e, 0x7d82_00ff, 1000, 0xbe94_3c6a, 0xbf88_0003, 0x7d82_00ff, 1000, 0xbf86_fffd, 0xbefe_0314,
-        0x7e14_0216, 0xbf81_0000u32,
+        0xbe8c_037e,
+        0x7d82_00ff,
+        1000,
+        0xbe94_3c6a,
+        0xbf88_0003,
+        0x7d82_00ff,
+        1000,
+        0xbf86_fffd,
+        0xbefe_0314,
+        0x7e14_0216,
+        0xbf81_0000u32,
     ];
     // A lane the compare left out of EXEC enters the loop with its wave, where
     // the branch before it is the wave's. Its own VCC bit never sets: the loop

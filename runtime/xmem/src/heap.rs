@@ -2,12 +2,9 @@
 use core::{ffi::c_void, mem::size_of, ptr};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, RwLock};
-use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_PARAMETER, ERROR_NO_MORE_ITEMS, HANDLE,
-};
+use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NO_MORE_ITEMS, HANDLE};
 use windows_sys::Win32::System::Memory::{
-    HeapAlloc, HeapFree, HeapLock, HeapUnlock, HeapWalk, MEMORY_BASIC_INFORMATION,
-    PROCESS_HEAP_ENTRY, VirtualQuery,
+    HeapAlloc, HeapFree, HeapLock, HeapUnlock, HeapWalk, MEMORY_BASIC_INFORMATION, PROCESS_HEAP_ENTRY, VirtualQuery,
 };
 use windows_sys::Win32::System::SystemServices::{PROCESS_HEAP_ENTRY_BUSY, PROCESS_HEAP_REGION};
 
@@ -27,11 +24,7 @@ struct Hooks {
     freed: Option<Freed>,
 }
 
-static HOOKS: RwLock<Hooks> = RwLock::new(Hooks {
-    allocated: None,
-    _reallocated: None,
-    freed: None,
-});
+static HOOKS: RwLock<Hooks> = RwLock::new(Hooks { allocated: None, _reallocated: None, freed: None });
 
 /// Register the title's heap tracking hooks, replacing any before.
 ///
@@ -45,11 +38,7 @@ unsafe extern "system" fn set_hooks(
     reallocated: Option<Reallocated>,
     freed: Option<Freed>,
 ) {
-    *HOOKS.write().unwrap_or_else(|e| e.into_inner()) = Hooks {
-        allocated,
-        _reallocated: reallocated,
-        freed,
-    };
+    *HOOKS.write().unwrap_or_else(|e| e.into_inner()) = Hooks { allocated, _reallocated: reallocated, freed };
 }
 
 /// # Safety
@@ -126,10 +115,8 @@ unsafe extern "system" fn segment_counters(item: *const u8, out: *mut NativeStat
         // SAFETY: the record is at least `0xa8` bytes (checked above), and `out` is the `NativeStats` the
         // query passed (`# Safety`).
         unsafe {
-            (*out).bytes = [
-                item.add(0x80).cast::<usize>().read_unaligned(),
-                item.add(0xa0).cast::<usize>().read_unaligned(),
-            ];
+            (*out).bytes =
+                [item.add(0x80).cast::<usize>().read_unaligned(), item.add(0xa0).cast::<usize>().read_unaligned()];
             (*out).received = true;
         }
     }
@@ -176,15 +163,8 @@ unsafe extern "system" fn statistics(heap: HANDLE, out: *mut [usize; 2]) -> i32 
     // so walk it instead.
     // SAFETY: `query` is a local of the size passed; its callback is `segment_counters`, and its context the
     // local `native`, which outlives the call.
-    let status = unsafe {
-        RtlQueryHeapInformation(
-            ptr::null_mut(),
-            2,
-            &mut query,
-            size_of::<ExtendedQuery>(),
-            ptr::null_mut(),
-        )
-    };
+    let status =
+        unsafe { RtlQueryHeapInformation(ptr::null_mut(), 2, &mut query, size_of::<ExtendedQuery>(), ptr::null_mut()) };
     if status >= 0 && native.received && native.bytes[0] != 0 {
         // SAFETY: `out` is non-null (checked above) and writable for two `usize`s (`# Safety`); the write is
         // unaligned.
@@ -201,29 +181,17 @@ unsafe extern "system" fn statistics(heap: HANDLE, out: *mut [usize; 2]) -> i32 
         // SAFETY: `heap` is locked (above) and live, and `entry` is the local the walk keeps its place in.
         if unsafe { HeapWalk(heap, &mut entry) } == 0 {
             let error = crate::last_error();
-            break if error == ERROR_NO_MORE_ITEMS {
-                0
-            } else {
-                error
-            };
+            break if error == ERROR_NO_MORE_ITEMS { 0 } else { error };
         }
         if u32::from(entry.wFlags) & PROCESS_HEAP_REGION != 0 {
             // SAFETY: `PROCESS_HEAP_REGION` says the union holds the region variant.
             totals[0] += unsafe { entry.Anonymous.Region.dwCommittedSize } as usize;
-        } else if u32::from(entry.wFlags) & PROCESS_HEAP_ENTRY_BUSY != 0 && entry.iRegionIndex >= 64
-        {
+        } else if u32::from(entry.wFlags) & PROCESS_HEAP_ENTRY_BUSY != 0 && entry.iRegionIndex >= 64 {
             // Large heap blocks have a separate virtual allocation. Include the
             // committed prefix and allocator headers in its backing size.
             let mut info = MEMORY_BASIC_INFORMATION::default();
             // SAFETY: VirtualQuery only reads the address space map; `info` is a local of the size passed.
-            if unsafe {
-                VirtualQuery(
-                    entry.lpData,
-                    &mut info,
-                    size_of::<MEMORY_BASIC_INFORMATION>(),
-                )
-            } == 0
-            {
+            if unsafe { VirtualQuery(entry.lpData, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
                 break crate::last_error();
             }
             totals[1] += info.RegionSize;
@@ -280,12 +248,7 @@ pub unsafe extern "system" fn set_heap_name(heap: HANDLE, name: *const u8, bytes
 /// `name` must have room for `bytes` when non-zero. `written` must be null or
 /// point at one writable `usize`.
 #[unsafe(export_name = "XMemGetWin32HeapName")]
-pub unsafe extern "system" fn get_heap_name(
-    heap: HANDLE,
-    name: *mut u8,
-    bytes: usize,
-    written: *mut usize,
-) -> i32 {
+pub unsafe extern "system" fn get_heap_name(heap: HANDLE, name: *mut u8, bytes: usize, written: *mut usize) -> i32 {
     if bytes == 0 {
         crate::set_last_error(ERROR_INVALID_PARAMETER);
         return 0;

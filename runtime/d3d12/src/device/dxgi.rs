@@ -42,8 +42,7 @@ pub(super) struct DxgiDevice {
     pub(super) deferred: super::deferred::Deferred,
 }
 
-const _: () =
-    assert!(offset_of!(Device, state) + offset_of!(DxgiDevice, use_descriptor_api) == 0x18);
+const _: () = assert!(offset_of!(Device, state) + offset_of!(DxgiDevice, use_descriptor_api) == 0x18);
 
 impl DxgiDevice {
     pub(super) fn new(
@@ -99,11 +98,7 @@ unsafe fn device(this: *mut c_void) -> *mut Device {
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-pub(super) unsafe extern "system" fn query(
-    this: *mut Device,
-    iid: *const GUID,
-    out: Out,
-) -> HRESULT {
+pub(super) unsafe extern "system" fn query(this: *mut Device, iid: *const GUID, out: Out) -> HRESULT {
     if !out.is_null() && !iid.is_null() {
         // SAFETY: `iid` is the title's GUID, checked non-null above (the proxy contract).
         let id = unsafe { iid.read_unaligned() };
@@ -168,9 +163,7 @@ pub(super) fn supports_native_packed_uav(
     device: &Device,
     format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
 ) -> bool {
-    use windows::Win32::Graphics::Dxgi::Common::{
-        DXGI_FORMAT_B5G5R5A1_UNORM, DXGI_FORMAT_R9G9B9E5_SHAREDEXP,
-    };
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B5G5R5A1_UNORM, DXGI_FORMAT_R9G9B9E5_SHAREDEXP};
     let &(bgra5551, rgb9e5) = device.state.packed_uav_native.get_or_init(|| {
         (
             super::allocation::supports_typed_uav(&device.native, DXGI_FORMAT_B5G5R5A1_UNORM),
@@ -227,12 +220,7 @@ unsafe extern "system" fn get_adapter(this: *mut c_void, out: Out) -> HRESULT {
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-unsafe extern "system" fn set_private(
-    this: *mut c_void,
-    key: *const GUID,
-    size: u32,
-    data: *const c_void,
-) -> HRESULT {
+unsafe extern "system" fn set_private(this: *mut c_void, key: *const GUID, size: u32, data: *const c_void) -> HRESULT {
     // SAFETY: `this` is the `state` member of a live device (the proxy contract), so `device(this)` is that
     // device.
     let obj: &ID3D12Object = unsafe { &(*device(this)).native }.into();
@@ -244,11 +232,7 @@ unsafe extern "system" fn set_private(
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-unsafe extern "system" fn set_interface(
-    this: *mut c_void,
-    key: *const GUID,
-    value: *mut c_void,
-) -> HRESULT {
+unsafe extern "system" fn set_interface(this: *mut c_void, key: *const GUID, value: *mut c_void) -> HRESULT {
     // SAFETY: `this` is the `state` member of a live device (the proxy contract), so `device(this)` is that
     // device.
     let obj: &ID3D12Object = unsafe { &(*device(this)).native }.into();
@@ -326,11 +310,7 @@ unsafe extern "system" fn get_latency(_: *mut c_void, _: *mut u32) -> HRESULT {
 static TABLE: IDXGIDevice1_Vtbl = IDXGIDevice1_Vtbl {
     base__: IDXGIDevice_Vtbl {
         base__: IDXGIObject_Vtbl {
-            base__: IUnknown_Vtbl {
-                QueryInterface: dxgi_query,
-                AddRef: add_ref,
-                Release: release,
-            },
+            base__: IUnknown_Vtbl { QueryInterface: dxgi_query, AddRef: add_ref, Release: release },
             SetPrivateData: set_private,
             SetPrivateDataInterface: set_interface,
             GetPrivateData: get_private,

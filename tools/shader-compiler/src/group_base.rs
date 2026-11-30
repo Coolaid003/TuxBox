@@ -10,8 +10,7 @@ use crate::{ShaderExtract, Stage};
 /// Take the group base from a compute program's root, so the translation
 /// sees only the title's parameters. Returns whether the root had it.
 pub fn take(shader: &mut ShaderExtract) -> bool {
-    shader.stage == Stage::Compute
-        && shader.root_sig.as_mut().is_some_and(tuxbox_dxbc::group_base::take)
+    shader.stage == Stage::Compute && shader.root_sig.as_mut().is_some_and(tuxbox_dxbc::group_base::take)
 }
 
 const BASE: &str = "tb_group_base";

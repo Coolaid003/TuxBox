@@ -19,16 +19,19 @@ pub fn translate_lds_exchange_probe(ex: &ShaderExtract, offset: usize) -> Result
     if ex.stage != Stage::Compute {
         return Err("LDS probe needs a compute shader".into());
     }
-    let ins = disassemble(&ex.isa).into_iter().find(|i| i.offset == offset)
-        .ok_or("missing LDS probe instruction")?;
+    let ins = disassemble(&ex.isa).into_iter().find(|i| i.offset == offset).ok_or("missing LDS probe instruction")?;
     let (addr, data, dst) = match (ins.mnemonic.as_str(), ins.src.as_slice(), ins.dst.as_slice()) {
         ("ds_wrxchg_rtn_b32", [Opnd::Vgpr(a), Opnd::Vgpr(v), _], [Opnd::Vgpr(d)]) => (*a, *v, *d),
         _ => return Err("expected one LDS write-exchange instruction".into()),
     };
     let mut em = Emitter::new(ex, vec![ins.clone()]);
-    for op in ins.src.iter().chain(ins.dst.iter()) { em.touch(op); }
+    for op in ins.src.iter().chain(ins.dst.iter()) {
+        em.touch(op);
+    }
     em.emit_insn(0, &ins, false, None)?;
-    let mut h = String::from("RWBuffer<uint> tb_io : register(u0);\ngroupshared uint tb_lds[8192];\n[numthreads(32,1,1)] void main(uint3 tid : SV_DispatchThreadID) {\n");
+    let mut h = String::from(
+        "RWBuffer<uint> tb_io : register(u0);\ngroupshared uint tb_lds[8192];\n[numthreads(32,1,1)] void main(uint3 tid : SV_DispatchThreadID) {\n",
+    );
     h.push_str("uint exec_lo=1u, exec_hi=0u, vcc_lo=0u, vcc_hi=0u, scc=0u, m0=0u, nul=0u;\n");
     h.push_str(&em.reg_decls());
     let _ = writeln!(h, "\nuint lane=tid.x; tb_lds[lane]=tb_io[lane*4+2]; GroupMemoryBarrierWithGroupSync();");
@@ -98,9 +101,9 @@ pub fn translate_valu_probe(words: &[u32], nvgprs: u32) -> Result<String, String
     for n in 0..nvgprs {
         em.regs.insert(format!("v{n}"));
     }
-    if let Some(r) = em.regs.iter().find(|r| {
-        r.strip_prefix('v').and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= nvgprs)
-    }) {
+    if let Some(r) =
+        em.regs.iter().find(|r| r.strip_prefix('v').and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= nvgprs))
+    {
         return Err(format!("probe code uses {r}, beyond the {nvgprs} VGPRs loaded"));
     }
     let stride = valu_probe_stride(nvgprs) * 4;
@@ -166,7 +169,13 @@ pub fn translate_mem_probe(words: &[u32], nvgprs: u32) -> Result<(String, MemPro
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     let table = |range_type: u32| RootParam {
         visibility: 0,
-        kind: RootParamKind::Table(vec![RootRange { range_type, num: 1, base_register: 0, space: 0, offset_in_table: 0 }]),
+        kind: RootParamKind::Table(vec![RootRange {
+            range_type,
+            num: 1,
+            base_register: 0,
+            space: 0,
+            offset_in_table: 0,
+        }]),
     };
     let ex = ShaderExtract {
         stage: Stage::Compute,
@@ -196,7 +205,13 @@ pub fn translate_mem_probe(words: &[u32], nvgprs: u32) -> Result<(String, MemPro
         mesh_info: None,
         primitive_sig: vec![],
         // Root parameters 0, 1, 2 arrive in s4, s5, s6 (compute user-data base 4).
-        root_sig: Some(RootSig { version: 1, flags: 0, params: vec![table(0), table(3), table(1)], num_static_samplers: 0, static_samplers: vec![] }),
+        root_sig: Some(RootSig {
+            version: 1,
+            flags: 0,
+            params: vec![table(0), table(3), table(1)],
+            num_static_samplers: 0,
+            static_samplers: vec![],
+        }),
     };
     let insns = disassemble(&ex.isa);
     let mut em = Emitter::new(&ex, insns.clone());
@@ -211,7 +226,15 @@ pub fn translate_mem_probe(words: &[u32], nvgprs: u32) -> Result<(String, MemPro
             Enc::Smem => ins.op <= 4 || (8..=12).contains(&ins.op), // descriptor and buffer loads
             Enc::Sop1 => ins.mnemonic == "s_mov_b32" || ins.mnemonic == "s_mov_b64", // table-pointer copies
             Enc::Sopp => ins.mnemonic == "s_waitcnt" || ins.mnemonic == "s_nop",
-            Enc::Sop2 | Enc::Sopk | Enc::Sopc | Enc::Vinterp | Enc::Ds | Enc::Mtbuf | Enc::Flat | Enc::Exp | Enc::Unknown => false,
+            Enc::Sop2
+            | Enc::Sopk
+            | Enc::Sopc
+            | Enc::Vinterp
+            | Enc::Ds
+            | Enc::Mtbuf
+            | Enc::Flat
+            | Enc::Exp
+            | Enc::Unknown => false,
         };
         if !ok {
             return Err(format!("{} ({:?}) is not supported in a memory probe", ins.mnemonic, ins.enc));
@@ -226,9 +249,9 @@ pub fn translate_mem_probe(words: &[u32], nvgprs: u32) -> Result<(String, MemPro
     for n in [MEM_PROBE_SRV_TABLE, MEM_PROBE_SAMPLER_TABLE, MEM_PROBE_UAV_TABLE] {
         em.regs.insert(format!("s{n}"));
     }
-    if let Some(r) = em.regs.iter().find(|r| {
-        r.strip_prefix('v').and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= nvgprs)
-    }) {
+    if let Some(r) =
+        em.regs.iter().find(|r| r.strip_prefix('v').and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= nvgprs))
+    {
         return Err(format!("probe code uses {r}, beyond the {nvgprs} VGPRs loaded"));
     }
     // Table sizes: highest slot used + 1.

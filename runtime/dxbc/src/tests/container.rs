@@ -37,23 +37,12 @@ fn preserves_directory_order_and_respects_embedded_size() {
 #[test]
 fn rejects_directory_and_part_ranges_outside_declared_bounds() {
     let file = container_with(&[(b"TEST", &[0; 8])]);
-    for (position, invalid) in [
-        (24, 16),
-        (24, 51),
-        (24, 53),
-        (28, u32::MAX),
-        (32, 4),
-        (32, 34),
-        (32, 49),
-        (32, u32::MAX),
-        (40, u32::MAX),
-    ] {
+    for (position, invalid) in
+        [(24, 16), (24, 51), (24, 53), (28, u32::MAX), (32, 4), (32, 34), (32, 49), (32, u32::MAX), (40, u32::MAX)]
+    {
         let mut corrupt = file.clone();
         corrupt[position..position + 4].copy_from_slice(&invalid.to_le_bytes());
-        assert!(
-            Dxbc::parse(&corrupt).is_err(),
-            "field {position} value {invalid}"
-        );
+        assert!(Dxbc::parse(&corrupt).is_err(), "field {position} value {invalid}");
     }
     for n in 0..file.len() {
         assert!(Dxbc::parse(&file[..n]).is_err(), "length {n}");

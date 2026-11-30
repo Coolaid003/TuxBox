@@ -1,6 +1,16 @@
 //! Translate a cooked shader, optionally linking its outputs to a pixel shader.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::undocumented_unsafe_blocks,
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::cast_lossless
+    )
+)]
 use std::{
     collections::BTreeMap,
     env,
@@ -8,7 +18,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use tuxbox_xshader::{extract, ShaderExtract, Stage};
+use tuxbox_xshader::{ShaderExtract, Stage, extract};
 
 // Used only for deterministic refusals by the HLSL emitter.
 const UNSUPPORTED_HLSL: u8 = 65;
@@ -17,18 +27,17 @@ use tuxbox_xshader::hlsl::MAX_HLSL_BYTES;
 /// SHA-256 (FIPS 180-4) for printing the variant digest the host records.
 fn sha256_hex(bytes: &[u8]) -> String {
     const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
+        0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+        0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
+        0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
+        0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+        0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
     ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
+    let mut h: [u32; 8] =
+        [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
     let bit_len = (bytes.len() as u64) * 8;
     let mut message = bytes.to_vec();
     message.push(0x80);
@@ -86,11 +95,15 @@ enum Error {
 }
 
 impl From<String> for Error {
-    fn from(message: String) -> Self { Self::Other(message) }
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
 }
 
 impl From<&str> for Error {
-    fn from(message: &str) -> Self { Self::Other(message.into()) }
+    fn from(message: &str) -> Self {
+        Self::Other(message.into())
+    }
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
@@ -118,50 +131,62 @@ fn translate(
         let portable = tuxbox_xshader::psv::portable_pixel_interface(&bytes);
         let is_portable = portable.is_some();
         let mut producer = shader.clone();
-        let interp = if let Some(interface) = portable {
-            if actual.as_deref().is_some_and(|code| code != bytes.as_slice()) {
-                return Err(Error::Unsupported("portable pixel consumer differs from its bound bytecode".into()));
-            }
-            // Portable consumers need the same component-type repair as
-            // native consumers. Only established 32-bit types are supported.
-            // Mesh programs also feed per-primitive attributes to the pixel stage.
-            for output in producer.output_sig.iter_mut().chain(producer.primitive_sig.iter_mut()).filter(|o| o.sysval == 0) {
-                let mut matches = interface.inputs.iter().filter(|i| i.sysval == 0
-                    && i.index == output.index && i.name.eq_ignore_ascii_case(&output.name));
-                if let Some(input) = matches.next() {
-                    // A packed half output has no integer form.
-                    if matches.next().is_some() || !matches!(input.comp_type, 1..=3)
-                        || output.comp_type == 6 && input.comp_type != 3 {
-                        return Err(Error::Unsupported("ambiguous or unsupported portable pixel component type".into()));
+        let interp =
+            if let Some(interface) = portable {
+                if actual.as_deref().is_some_and(|code| code != bytes.as_slice()) {
+                    return Err(Error::Unsupported("portable pixel consumer differs from its bound bytecode".into()));
+                }
+                // Portable consumers need the same component-type repair as
+                // native consumers. Only established 32-bit types are supported.
+                // Mesh programs also feed per-primitive attributes to the pixel stage.
+                for output in
+                    producer.output_sig.iter_mut().chain(producer.primitive_sig.iter_mut()).filter(|o| o.sysval == 0)
+                {
+                    let mut matches = interface.inputs.iter().filter(|i| {
+                        i.sysval == 0 && i.index == output.index && i.name.eq_ignore_ascii_case(&output.name)
+                    });
+                    if let Some(input) = matches.next() {
+                        // A packed half output has no integer form.
+                        if matches.next().is_some()
+                            || !matches!(input.comp_type, 1..=3)
+                            || output.comp_type == 6 && input.comp_type != 3
+                        {
+                            return Err(Error::Unsupported(
+                                "ambiguous or unsupported portable pixel component type".into(),
+                            ));
+                        }
+                        output.comp_type = input.comp_type;
                     }
-                    output.comp_type = input.comp_type;
                 }
-            }
-            hlsl::InputInterp(interface.interpolation)
-        } else {
-            let pixel = extract(&bytes)?;
-            if pixel.stage != Stage::Pixel {
-                return Err("expected a pixel consumer".into());
-            }
-            // Console interpolants are raw dwords, so a title may write an element
-            // as float and read it as uint (or the reverse). Desktop drivers reject
-            // the pair (vkd3d: "signature element ... not compatible"). Give each
-            // producer output the consumer's component type; exports keep the bits.
-            for output in producer.output_sig.iter_mut().chain(producer.primitive_sig.iter_mut()).filter(|o| o.sysval == 0) {
-                let input = pixel.input_sig.iter().find(|i| {
-                    i.sysval == 0 && i.index == output.index && i.name.eq_ignore_ascii_case(&output.name)
-                });
-                // 1 = uint, 2 = sint; 0, 3 (float) and 6 (float16) all emit as float.
-                let integer = |t: u32| matches!(t, 1 | 2);
-                match input.map(|i| i.comp_type) {
-                    Some(t) if integer(t) => output.comp_type = t,
-                    Some(_) if integer(output.comp_type) => output.comp_type = 3,
-                    _ => {}
+                hlsl::InputInterp(interface.interpolation)
+            } else {
+                let pixel = extract(&bytes)?;
+                if pixel.stage != Stage::Pixel {
+                    return Err("expected a pixel consumer".into());
                 }
-            }
-            hlsl::pixel_input_interp(&pixel).map_err(Error::Unsupported)?
-        };
-        let order = actual.as_deref().map(meta::pixel_input_order)
+                // Console interpolants are raw dwords, so a title may write an element
+                // as float and read it as uint (or the reverse). Desktop drivers reject
+                // the pair (vkd3d: "signature element ... not compatible"). Give each
+                // producer output the consumer's component type; exports keep the bits.
+                for output in
+                    producer.output_sig.iter_mut().chain(producer.primitive_sig.iter_mut()).filter(|o| o.sysval == 0)
+                {
+                    let input = pixel.input_sig.iter().find(|i| {
+                        i.sysval == 0 && i.index == output.index && i.name.eq_ignore_ascii_case(&output.name)
+                    });
+                    // 1 = uint, 2 = sint; 0, 3 (float) and 6 (float16) all emit as float.
+                    let integer = |t: u32| matches!(t, 1 | 2);
+                    match input.map(|i| i.comp_type) {
+                        Some(t) if integer(t) => output.comp_type = t,
+                        Some(_) if integer(output.comp_type) => output.comp_type = 3,
+                        _ => {}
+                    }
+                }
+                hlsl::pixel_input_interp(&pixel).map_err(Error::Unsupported)?
+            };
+        let order = actual
+            .as_deref()
+            .map(meta::pixel_input_order)
             .unwrap_or_else(|| if is_portable { meta::pixel_input_order(&bytes) } else { Vec::new() });
         hlsl::translate_ordered(&producer, Some(&interp), &order)
     } else if let Some(target) = stencil_target {
@@ -170,7 +195,8 @@ fn translate(
         hlsl::translate_for_wave32_host(shader)
     } else {
         hlsl::translate(shader)
-    }.map_err(Error::Unsupported)?;
+    }
+    .map_err(Error::Unsupported)?;
     let model = if translated.required_wave_size.is_some()
         || translated.typed_int64_atomics
         || matches!(translated.profile, "ps_6_6" | "cs_6_6" | "ms_6_6")
@@ -202,12 +228,9 @@ fn translate(
     if stencil_target.is_some() {
         return Err(Error::Unsupported("independent HLSL emitter does not support stencil exports".into()));
     }
-    let hlsl = tuxbox_xshader::independent_hlsl(shader).ok_or_else(|| {
-        format!(
-            "unsupported {:?} program for the independent HLSL emitter",
-            shader.stage
-        )
-    }).map_err(Error::Unsupported)?;
+    let hlsl = tuxbox_xshader::independent_hlsl(shader)
+        .ok_or_else(|| format!("unsupported {:?} program for the independent HLSL emitter", shader.stage))
+        .map_err(Error::Unsupported)?;
     Ok((hlsl, if tuxbox_xshader::requires_inline_ray_query(shader) { "6_5" } else { "6_0" }))
 }
 
@@ -279,10 +302,7 @@ fn run() -> Result<(), Error> {
             Some("--stride-hints") => &mut stride_hints,
             _ => return Err(format!("unknown option {argument:?}").into()),
         };
-        if slot
-            .replace(PathBuf::from(args.next().ok_or("missing path")?))
-            .is_some()
-        {
+        if slot.replace(PathBuf::from(args.next().ok_or("missing path")?)).is_some() {
             return Err(format!("duplicate option {argument:?}").into());
         }
     }
@@ -331,34 +351,26 @@ fn run() -> Result<(), Error> {
         let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         tuxbox_xshader::hlsl::set_stride_hints(parse_stride_hints(&text)?);
     }
-    let translate_shader = || translate(
-        &shader,
-        consumer.as_deref(),
-        pixel_order.as_deref(),
-        stencil_target,
-        wave32_host,
-    );
+    let translate_shader =
+        || translate(&shader, consumer.as_deref(), pixel_order.as_deref(), stencil_target, wave32_host);
     let (mut hlsl, mut model) = translate_shader()?;
     let mut guesses = tuxbox_xshader::hlsl::take_stride_report();
     // Structured control flow clones short tails, which can grow a program
     // that is already near the budget past it. The block dispatcher form of
     // the same program is then the one to keep.
     if hlsl.len() > MAX_HLSL_BYTES
-        && let Ok((flat, flat_model)) = tuxbox_xshader::hlsl::structured_cfg::without(translate_shader) {
-            let flat_guesses = tuxbox_xshader::hlsl::take_stride_report();
-            if flat.len() < hlsl.len() {
-                (hlsl, model) = (flat, flat_model);
-                guesses = flat_guesses;
-            }
+        && let Ok((flat, flat_model)) = tuxbox_xshader::hlsl::structured_cfg::without(translate_shader)
+    {
+        let flat_guesses = tuxbox_xshader::hlsl::take_stride_report();
+        if flat.len() < hlsl.len() {
+            (hlsl, model) = (flat, flat_model);
+            guesses = flat_guesses;
         }
+    }
     if let Some(path) = &stride_report {
         fs::write(path, format_stride_report(&guesses)).map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    let hlsl = if group_base {
-        tuxbox_xshader::group_base::offset(&hlsl).map_err(Error::Unsupported)?
-    } else {
-        hlsl
-    };
+    let hlsl = if group_base { tuxbox_xshader::group_base::offset(&hlsl).map_err(Error::Unsupported)? } else { hlsl };
     // DXC needs about 1.1 GB of memory per MB of generated HLSL at -O0: two
     // 10 MB programs took 11 GB each and starved the running title. Refuse such
     // a translation rather than hand it to the compiler.
@@ -376,10 +388,11 @@ fn run() -> Result<(), Error> {
             Stage::Geometry => "gs",
             Stage::Compute => "cs",
             Stage::Mesh => "ms",
-            Stage::Hull | Stage::Domain | Stage::Amplification | Stage::Unknown(_) => return Err("unsupported DXC stage".into()),
+            Stage::Hull | Stage::Domain | Stage::Amplification | Stage::Unknown(_) => {
+                return Err("unsupported DXC stage".into());
+            }
         };
-        fs::write(&path, format!("{stage}_{model}"))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        fs::write(&path, format!("{stage}_{model}")).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     let mut instructions = 0;
     let mut consumed = 0;

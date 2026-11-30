@@ -92,9 +92,7 @@ pub(crate) fn note(
             }
             let device = device?;
             // SAFETY: a plain fence on the queue's device.
-            let Ok(progress) =
-                (unsafe { device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) })
-            else {
+            let Ok(progress) = (unsafe { device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }) else {
                 return None;
             };
             tracks.push(Track { queue: key, kind, progress, mark: 0, armed: None, ops: VecDeque::new() });
@@ -138,10 +136,7 @@ pub(crate) fn report() {
                 let now = unsafe { fence.GetCompletedValue() };
                 format!(" fence {:#x} value {value} (now {now})", fence.as_raw().addr())
             });
-            crate::diagnostics::log(&format!(
-                "queue {:#x} pending #{}: {}{fence}",
-                track.queue, op.mark, op.text
-            ));
+            crate::diagnostics::log(&format!("queue {:#x} pending #{}: {}{fence}", track.queue, op.mark, op.text));
         }
     }
 }

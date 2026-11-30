@@ -5,10 +5,7 @@ pub(in crate::hlsl) fn is_flat_mem(m: &str) -> bool {
     m.starts_with("flat_load_")
         || m.starts_with("flat_store_")
         || m.starts_with("flat_atomic_")
-        || matches!(
-            m,
-            "global_load_dword_addtid" | "global_store_dword_addtid" | "global_atomic_csub"
-        )
+        || matches!(m, "global_load_dword_addtid" | "global_store_dword_addtid" | "global_atomic_csub")
 }
 
 impl<'a> Emitter<'a> {
@@ -128,7 +125,22 @@ impl<'a> Emitter<'a> {
                     self.line(&format!("uint t{t}fw = ({base_addr}) >> 2;"));
                     (String::new(), format!("ubuf{slot}[t{t}fw / {nwords}u].w[t{t}fw % {nwords}u]"))
                 }
-                Res::HeapLoad(_) | Res::HeapBuffer(_) | Res::HeapRaw(_) | Res::HeapTexture(..) | Res::Cb(_) | Res::Tex(..) | Res::Samp(_) | Res::HeapSampler(_) | Res::HeapSamplerLoad(_) | Res::HeapSamplerDyn(_) | Res::Uav(..) | Res::Buf(..) | Res::Raw(..) | Res::TBuf(..) | Res::CbDyn(_) | Res::CodeTbl => return Err("flat/global atomic requires a proven UAV buffer".into()),
+                Res::HeapLoad(_)
+                | Res::HeapBuffer(_)
+                | Res::HeapRaw(_)
+                | Res::HeapTexture(..)
+                | Res::Cb(_)
+                | Res::Tex(..)
+                | Res::Samp(_)
+                | Res::HeapSampler(_)
+                | Res::HeapSamplerLoad(_)
+                | Res::HeapSamplerDyn(_)
+                | Res::Uav(..)
+                | Res::Buf(..)
+                | Res::Raw(..)
+                | Res::TBuf(..)
+                | Res::CbDyn(_)
+                | Res::CodeTbl => return Err("flat/global atomic requires a proven UAV buffer".into()),
             };
             return self.emit_atomic32_target(op, &receiver, &target, s[1], d, glc);
         }
@@ -138,7 +150,10 @@ impl<'a> Emitter<'a> {
             match res {
                 Res::Raw(slot, true) => {
                     let buf = format!("raw_ubuf{slot}");
-                    if matches!(m, "flat_store_byte" | "flat_store_byte_d16_hi" | "flat_store_short" | "flat_store_short_d16_hi") {
+                    if matches!(
+                        m,
+                        "flat_store_byte" | "flat_store_byte_d16_hi" | "flat_store_short" | "flat_store_short_d16_hi"
+                    ) {
                         return self.emit_subword_raw(&buf, true, m, &base_addr, vdata);
                     }
                     let n: u8 = match m {
@@ -156,7 +171,11 @@ impl<'a> Emitter<'a> {
                     for k in 0..n {
                         let o = Opnd::Vgpr(vd.checked_add(k).ok_or("flat store VGPR overflow")?);
                         self.touch(&o);
-                        self.line(&format!("if (exec_lo & 1u) {buf}.Store(t{t}fa + {}u, {});", 4 * u32::from(k), r(&o)?));
+                        self.line(&format!(
+                            "if (exec_lo & 1u) {buf}.Store(t{t}fa + {}u, {});",
+                            4 * u32::from(k),
+                            r(&o)?
+                        ));
                     }
                     return Ok(());
                 }
@@ -165,13 +184,20 @@ impl<'a> Emitter<'a> {
                     let t = self.tmp;
                     self.tmp += 1;
                     self.line(&format!("uint t{t}fa = {base_addr};"));
-                    if matches!(m, "flat_store_byte" | "flat_store_byte_d16_hi" | "flat_store_short" | "flat_store_short_d16_hi") {
+                    if matches!(
+                        m,
+                        "flat_store_byte" | "flat_store_byte_d16_hi" | "flat_store_short" | "flat_store_short_d16_hi"
+                    ) {
                         let bits = if m.contains("short") { 16u32 } else { 8 };
                         let mask = (1u32 << bits) - 1;
                         let align = if bits == 16 { 2u32 } else { 3 };
                         self.touch(&vdata);
                         let src = r(&vdata)?;
-                        let val = if m.ends_with("_d16_hi") { format!("(({src} >> 16) & {mask:#x}u)") } else { format!("({src} & {mask:#x}u)") };
+                        let val = if m.ends_with("_d16_hi") {
+                            format!("(({src} >> 16) & {mask:#x}u)")
+                        } else {
+                            format!("({src} & {mask:#x}u)")
+                        };
                         self.line(&format!(
                             "uint t{t}w = t{t}fa >> 2; uint t{t}sh = (t{t}fa & {align}u) * 8u; if (exec_lo & 1u) {{ uint t{t}o, t{t}s = 0u; InterlockedOr(ubuf{slot}[t{t}w / {nwords}u].w[t{t}w % {nwords}u], 0u, t{t}s); [allow_uav_condition] do {{ t{t}o = t{t}s; uint t{t}n = (t{t}o & ~({mask:#x}u << t{t}sh)) | ({val} << t{t}sh); InterlockedCompareExchange(ubuf{slot}[t{t}w / {nwords}u].w[t{t}w % {nwords}u], t{t}o, t{t}n, t{t}s); }} while (t{t}s != t{t}o); }}"
                         ));
@@ -186,19 +212,43 @@ impl<'a> Emitter<'a> {
                     let Opnd::Vgpr(vd) = vdata else { return Err("bad flat store data".into()) };
                     self.line(&format!("uint t{t}w = t{t}fa >> 2;"));
                     for k in 0..n {
-                        let o = Opnd::Vgpr(u8::try_from(k).ok().and_then(|k| vd.checked_add(k)).ok_or("flat store VGPR overflow")?);
+                        let o = Opnd::Vgpr(
+                            u8::try_from(k).ok().and_then(|k| vd.checked_add(k)).ok_or("flat store VGPR overflow")?,
+                        );
                         self.touch(&o);
                         self.line(&format!("if (exec_lo & 1u) ubuf{slot}[(t{t}w + {k}u) / {nwords}u].w[(t{t}w + {k}u) % {nwords}u] = {};", r(&o)?));
                     }
                     return Ok(());
                 }
-                Res::HeapLoad(_) | Res::HeapBuffer(_) | Res::HeapRaw(_) | Res::HeapTexture(..) | Res::Cb(_) | Res::Tex(..) | Res::Samp(_) | Res::HeapSampler(_) | Res::HeapSamplerLoad(_) | Res::HeapSamplerDyn(_) | Res::Uav(..) | Res::Buf(..) | Res::Raw(..) | Res::TBuf(..) | Res::CbDyn(_) | Res::CodeTbl => return Err("flat/global store requires a proven UAV buffer".into()),
+                Res::HeapLoad(_)
+                | Res::HeapBuffer(_)
+                | Res::HeapRaw(_)
+                | Res::HeapTexture(..)
+                | Res::Cb(_)
+                | Res::Tex(..)
+                | Res::Samp(_)
+                | Res::HeapSampler(_)
+                | Res::HeapSamplerLoad(_)
+                | Res::HeapSamplerDyn(_)
+                | Res::Uav(..)
+                | Res::Buf(..)
+                | Res::Raw(..)
+                | Res::TBuf(..)
+                | Res::CbDyn(_)
+                | Res::CodeTbl => return Err("flat/global store requires a proven UAV buffer".into()),
             }
         }
 
         // Load path (`flat_load_*`, `global_load_dword_addtid`).
         let dst = d.ok_or("bad flat load vdst")?;
-        if matches!(m, "flat_load_dword" | "flat_load_dwordx2" | "flat_load_dwordx3" | "flat_load_dwordx4" | "global_load_dword_addtid") {
+        if matches!(
+            m,
+            "flat_load_dword"
+                | "flat_load_dwordx2"
+                | "flat_load_dwordx3"
+                | "flat_load_dwordx4"
+                | "global_load_dword_addtid"
+        ) {
             let n: u32 = match m {
                 "flat_load_dwordx2" => 2,
                 "flat_load_dwordx3" => 3,
@@ -206,7 +256,13 @@ impl<'a> Emitter<'a> {
                 _ => 1,
             };
             let Opnd::Vgpr(vd) = dst else { return Err("bad vdst".into()) };
-            return self.pointer_words(idx, &base_addr, n, |k| Opnd::Vgpr(vd + u8::try_from(k).expect("at most 4 words")), false);
+            return self.pointer_words(
+                idx,
+                &base_addr,
+                n,
+                |k| Opnd::Vgpr(vd + u8::try_from(k).expect("at most 4 words")),
+                false,
+            );
         }
         match res {
             Res::Raw(slot, is_uav) => {
@@ -239,7 +295,20 @@ impl<'a> Emitter<'a> {
                 }
                 self.wv(&dst, &field)
             }
-            Res::HeapLoad(_) | Res::HeapBuffer(_) | Res::HeapRaw(_) | Res::HeapTexture(..) | Res::Cb(_) | Res::Tex(..) | Res::Samp(_) | Res::HeapSampler(_) | Res::HeapSamplerLoad(_) | Res::HeapSamplerDyn(_) | Res::Uav(..) | Res::TBuf(..) | Res::CbDyn(_) | Res::CodeTbl => Err("flat/global load requires a proven buffer descriptor".into()),
+            Res::HeapLoad(_)
+            | Res::HeapBuffer(_)
+            | Res::HeapRaw(_)
+            | Res::HeapTexture(..)
+            | Res::Cb(_)
+            | Res::Tex(..)
+            | Res::Samp(_)
+            | Res::HeapSampler(_)
+            | Res::HeapSamplerLoad(_)
+            | Res::HeapSamplerDyn(_)
+            | Res::Uav(..)
+            | Res::TBuf(..)
+            | Res::CbDyn(_)
+            | Res::CodeTbl => Err("flat/global load requires a proven buffer descriptor".into()),
         }
     }
 }

@@ -7,9 +7,7 @@ use windows::core::Result;
 fn read(registry: &Buffers, address: u64, size: usize) -> Result<Vec<u8>> {
     // A DEFAULT buffer may only be accessible on the GPU. Its current contents
     // cannot be inferred from the last CPU upload to that address.
-    let buffer = registry
-        .find(address, Kind::Upload)
-        .map_err(|_| E_NOTIMPL)?;
+    let buffer = registry.find(address, Kind::Upload).map_err(|_| E_NOTIMPL)?;
     let offset = usize::try_from(address - buffer.start).map_err(|_| E_INVALIDARG)?;
     Upload { buffer, offset }.bytes(size)
 }
@@ -18,21 +16,14 @@ fn read_f32(bytes: &[u8]) -> f32 {
     f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
 
-fn triangle_normals(
-    registry: &Buffers,
-    triangles: &D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC,
-) -> Result<Vec<[f32; 3]>> {
+fn triangle_normals(registry: &Buffers, triangles: &D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC) -> Result<Vec<[f32; 3]>> {
     let index_size = match (triangles.IndexFormat, triangles.IndexBuffer) {
         (DXGI_FORMAT_UNKNOWN, 0) if triangles.IndexCount == 0 => 0,
         (DXGI_FORMAT_R16_UINT, _) => 2,
         (DXGI_FORMAT_R32_UINT, _) => 4,
         _ => return Err(E_NOTIMPL.into()),
     };
-    let count = if index_size == 0 {
-        triangles.VertexCount
-    } else {
-        triangles.IndexCount
-    } as usize;
+    let count = if index_size == 0 { triangles.VertexCount } else { triangles.IndexCount } as usize;
     if count == 0 {
         return Ok(Vec::new());
     }
@@ -53,25 +44,17 @@ fn triangle_normals(
     let indices = if index_size == 0 {
         Vec::new()
     } else {
-        read(
-            registry,
-            triangles.IndexBuffer,
-            count.checked_mul(index_size).ok_or(E_INVALIDARG)?,
-        )?
+        read(registry, triangles.IndexBuffer, count.checked_mul(index_size).ok_or(E_INVALIDARG)?)?
     };
     let transform = if triangles.Transform3x4 == 0 {
         None
     } else {
         let bytes = read(registry, triangles.Transform3x4, 48)?;
-        Some(core::array::from_fn::<_, 12, _>(|i| {
-            read_f32(&bytes[4 * i..])
-        }))
+        Some(core::array::from_fn::<_, 12, _>(|i| read_f32(&bytes[4 * i..])))
     };
 
     let mut normals = Vec::new();
-    normals
-        .try_reserve_exact(count / 3)
-        .map_err(|_| E_OUTOFMEMORY)?;
+    normals.try_reserve_exact(count / 3).map_err(|_| E_OUTOFMEMORY)?;
     for first in (0..count).step_by(3) {
         let mut points = [[0.; 3]; 3];
         for (corner, point) in points.iter_mut().enumerate() {
@@ -93,11 +76,7 @@ fn triangle_normals(
             let bytes = &vertices[vertex * stride..];
             let x = read_f32(bytes);
             let y = read_f32(&bytes[4..]);
-            let z = if vertex_size == 12 {
-                read_f32(&bytes[8..])
-            } else {
-                0.
-            };
+            let z = if vertex_size == 12 { read_f32(&bytes[8..]) } else { 0. };
             *point = if let Some(m) = transform {
                 core::array::from_fn(|i| {
                     let row = &m[4 * i..];
@@ -131,16 +110,12 @@ impl Inputs {
 /// # Safety
 /// The caller supplies live native geometry descriptors in the declared array
 /// layout, as required for the D3D12 build call.
-pub(super) unsafe fn inputs(
-    inputs: &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS,
-) -> Result<Inputs> {
+pub(super) unsafe fn inputs(inputs: &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS) -> Result<Inputs> {
     if inputs.Type != D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL {
         return Err(E_INVALIDARG.into());
     }
     let mut geometries = Vec::new();
-    geometries
-        .try_reserve_exact(inputs.NumDescs as usize)
-        .map_err(|_| E_OUTOFMEMORY)?;
+    geometries.try_reserve_exact(inputs.NumDescs as usize).map_err(|_| E_OUTOFMEMORY)?;
     for index in 0..inputs.NumDescs as usize {
         // SAFETY: the two layouts select the active union member and the caller
         // supplies NumDescs contiguous descriptors or descriptor pointers.
@@ -149,12 +124,8 @@ pub(super) unsafe fn inputs(
                 D3D12_ELEMENTS_LAYOUT_ARRAY if !inputs.Anonymous.pGeometryDescs.is_null() => {
                     &*inputs.Anonymous.pGeometryDescs.add(index)
                 }
-                D3D12_ELEMENTS_LAYOUT_ARRAY_OF_POINTERS
-                    if !inputs.Anonymous.ppGeometryDescs.is_null() =>
-                {
-                    (*inputs.Anonymous.ppGeometryDescs.add(index))
-                        .as_ref()
-                        .ok_or(E_INVALIDARG)?
+                D3D12_ELEMENTS_LAYOUT_ARRAY_OF_POINTERS if !inputs.Anonymous.ppGeometryDescs.is_null() => {
+                    (*inputs.Anonymous.ppGeometryDescs.add(index)).as_ref().ok_or(E_INVALIDARG)?
                 }
                 _ => return Err(E_INVALIDARG.into()),
             }

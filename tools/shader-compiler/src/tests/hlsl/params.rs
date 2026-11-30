@@ -11,12 +11,18 @@ fn slice(register: u32, component: usize, channel: usize, count: usize) -> Slice
 
 #[test]
 fn half_registers_share_parameters_by_channel() {
-    let sig = [element(1, 6, 15), element(2, 1, 3), element(3, 6, 7), element(4, 6, 3), element(5, 6, 7), element(6, 6, 15)];
+    let sig =
+        [element(1, 6, 15), element(2, 1, 3), element(3, 6, 7), element(4, 6, 3), element(5, 6, 7), element(6, 6, 15)];
     let params = assign(&sig, &[6], |_| true);
-    assert_eq!(params, vec![
-        Param::Half(vec![slice(1, 0, 0, 4), slice(3, 0, 2, 3)]), Param::Full(2),
-        Param::Half(vec![slice(4, 0, 0, 2), slice(5, 0, 1, 3)]), Param::Full(6),
-    ]);
+    assert_eq!(
+        params,
+        vec![
+            Param::Half(vec![slice(1, 0, 0, 4), slice(3, 0, 2, 3)]),
+            Param::Full(2),
+            Param::Half(vec![slice(4, 0, 0, 2), slice(5, 0, 1, 3)]),
+            Param::Full(6),
+        ]
+    );
     assert_eq!(params[0].component(3, false), Some((3, 2)));
     assert_eq!(params[2].component(1, true), Some((5, 1)));
     assert_eq!(params[2].channel(5, 2), Some((2, Some(false))));
@@ -42,14 +48,28 @@ fn the_reads_choose_among_parameters_the_declarations_call_read() {
     // float4, a register the program never interpolates although it is declared
     // read, a pair of halves, and a float2; the hardware says four parameters.
     let sig = [
-        read(3, 1, 12, 12), read(4, 3, 15, 15), read(5, 3, 3, 0), read(5, 3, 12, 12),
-        read(6, 6, 7, 0), read(7, 6, 7, 7), read(18, 3, 3, 3),
+        read(3, 1, 12, 12),
+        read(4, 3, 15, 15),
+        read(5, 3, 3, 0),
+        read(5, 3, 12, 12),
+        read(6, 6, 7, 0),
+        read(7, 6, 7, 7),
+        read(18, 3, 3, 3),
     ];
     let flat = [3];
     let all = assign(&sig, &flat, |_| true);
-    let reads = wanted(&[(0, 2, None, true), (1, 0, None, false), (1, 3, None, false), (2, 2, Some(false), false), (3, 1, None, false)]);
+    let reads = wanted(&[
+        (0, 2, None, true),
+        (1, 0, None, false),
+        (1, 3, None, false),
+        (2, 2, Some(false), false),
+        (3, 1, None, false),
+    ]);
     let chosen = forced(&all, &sig, &flat, 4, &reads).unwrap();
-    assert_eq!(chosen, vec![Param::Full(3), Param::Full(4), Param::Half(vec![slice(6, 0, 0, 3), slice(7, 0, 2, 3)]), Param::Full(18)]);
+    assert_eq!(
+        chosen,
+        vec![Param::Full(3), Param::Full(4), Param::Half(vec![slice(6, 0, 0, 3), slice(7, 0, 2, 3)]), Param::Full(18)]
+    );
 }
 
 #[test]
@@ -80,7 +100,10 @@ fn half_inputs_keep_declaration_order() {
     }
     // Rows, first register, columns (start << 4 | count), kind, component type, interpolation.
     for (rows, register, columns, kind, comp_type, mode) in [
-        (1, 3, 0x03, 0, 6, 2), (1, 0, 0x22, 0, 6, 2), (2, 1, 0x04, 0, 6, 2), (1, 4, 0x04, 0, 6, 1),
+        (1, 3, 0x03, 0, 6, 2),
+        (1, 0, 0x22, 0, 6, 2),
+        (2, 1, 0x04, 0, 6, 2),
+        (1, 4, 0x04, 0, 6, 1),
         (1, 0, 0x04, 0, 6, 2),
     ] {
         psv.extend([0; 8]);

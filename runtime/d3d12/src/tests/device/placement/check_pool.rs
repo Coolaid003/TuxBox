@@ -35,9 +35,8 @@ fn check_chunk_collects_all_changes_and_merges_profile() {
     assert!(!mem.is_null());
     let first = (mem as u64).next_multiple_of(65536.max(plane.alignment));
     let images = Arc::new(Images::default());
-    let textures: Vec<Arc<Texture>> = (0..count)
-        .map(|i| Texture::new(&device, &images, first + i as u64 * stride, &desc, None).unwrap())
-        .collect();
+    let textures: Vec<Arc<Texture>> =
+        (0..count).map(|i| Texture::new(&device, &images, first + i as u64 * stride, &desc, None).unwrap()).collect();
     let mut tally = Tally::on();
     let mut scratch = guest_read::Scratch::default();
     let mut spares = upload::ByteSpares::default();
@@ -130,9 +129,8 @@ fn check_chunk_runs_xmem_access_only_on_caller_thread() {
     assert!(!mem.is_null());
     let first = (mem as u64).next_multiple_of(65536.max(plane.alignment));
     let images = Arc::new(Images::default());
-    let textures: Vec<Arc<Texture>> = (0..count)
-        .map(|i| Texture::new(&device, &images, first + i as u64 * stride, &desc, None).unwrap())
-        .collect();
+    let textures: Vec<Arc<Texture>> =
+        (0..count).map(|i| Texture::new(&device, &images, first + i as u64 * stride, &desc, None).unwrap()).collect();
 
     CALLER_TID.store(u64::from(unsafe { GetCurrentThreadId() }), Ordering::Release);
     ACCESS_CALLS.store(0, Ordering::Release);
@@ -219,9 +217,8 @@ fn check_chunk_reuses_cached_runs_and_retries_active_mapping_state() {
     assert!(!mem.is_null());
     let first = (mem as u64).next_multiple_of(65536.max(plane.alignment));
     let images = Arc::new(Images::default());
-    let textures: Vec<Arc<Texture>> = (0..count)
-        .map(|i| Texture::new(&device, &images, first + i as u64 * stride, &desc, None).unwrap())
-        .collect();
+    let textures: Vec<Arc<Texture>> =
+        (0..count).map(|i| Texture::new(&device, &images, first + i as u64 * stride, &desc, None).unwrap()).collect();
 
     CALLER_TID.store(u64::from(unsafe { GetCurrentThreadId() }), Ordering::Release);
     ACCESS_CALLS.store(0, Ordering::Release);

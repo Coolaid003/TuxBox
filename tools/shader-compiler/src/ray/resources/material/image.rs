@@ -15,12 +15,14 @@ pub(super) fn packed_load(ins: &Insn, following: &[u8]) -> bool {
     let mut fields = 0;
     for next in instructions(following).take(32) {
         if let [value, Opnd::ConstInt(shift @ (10 | 20)), Opnd::ConstInt(10)] = next.src.as_slice()
-            && value == source && next.mnemonic == "v_bfe_u32" {
-                fields |= if *shift == 10 { 1 } else { 2 };
-                if fields == 3 {
-                    return true;
-                }
+            && value == source
+            && next.mnemonic == "v_bfe_u32"
+        {
+            fields |= if *shift == 10 { 1 } else { 2 };
+            if fields == 3 {
+                return true;
             }
+        }
         if next.dst.contains(source) {
             break;
         }
@@ -68,15 +70,10 @@ impl Layout {
                 let (x, y) = (c[0], c[1]);
                 let xyz = match dim {
                     1 => format!("asfloat(uint2(v[{x}],v[{y}]))"),
-                    3 => format!(
-                        "tb_cube_direction(asfloat(v[{x}]),asfloat(v[{y}]),uint(asfloat(v[{}])))",
-                        c[2]
-                    ),
+                    3 => format!("tb_cube_direction(asfloat(v[{x}]),asfloat(v[{y}]),uint(asfloat(v[{}])))", c[2]),
                     _ => format!("asfloat(uint3(v[{x}],v[{y}],v[{}]))", c[2]),
                 };
-                let lod = c
-                    .get(n)
-                    .map_or("0.0".to_string(), |r| format!("asfloat(v[{r}])"));
+                let lod = c.get(n).map_or("0.0".to_string(), |r| format!("asfloat(v[{r}])"));
                 format!("asuint({texture}.SampleLevel({sampler},{xyz},{lod}))")
             }
             _ => return None,

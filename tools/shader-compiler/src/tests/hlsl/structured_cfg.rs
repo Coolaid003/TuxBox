@@ -4,10 +4,7 @@ use crate::hlsl::translate;
 use crate::{ShaderExtract, Stage};
 
 fn block(line: &str, term: Terminator) -> BasicBlock {
-    BasicBlock {
-        lines: vec![line.to_string()],
-        term,
-    }
+    BasicBlock { lines: vec![line.to_string()], term }
 }
 
 fn run_graph(blocks: Vec<BasicBlock>) -> Option<String> {
@@ -17,21 +14,13 @@ fn run_graph(blocks: Vec<BasicBlock>) -> Option<String> {
         match &b.term {
             Terminator::Exit => succs[i].push(exit),
             Terminator::Jump(t) => succs[i].push(*t),
-            Terminator::Branch {
-                taken,
-                fallthrough,
-                ..
-            } => {
+            Terminator::Branch { taken, fallthrough, .. } => {
                 succs[i].push(*taken);
                 succs[i].push(*fallthrough);
             }
         }
     }
-    let g = FlowGraph {
-        blocks,
-        succs,
-        exit,
-    };
+    let g = FlowGraph { blocks, succs, exit };
     let dom = DominatorTree::build(&g.succs, 0);
     let forest = LoopForest::build(&g.succs, &dom).ok()?;
     let (mut em, top) = RegionEmitter::new(&g, &forest).ok()?;
@@ -42,14 +31,7 @@ fn run_graph(blocks: Vec<BasicBlock>) -> Option<String> {
 #[test]
 fn emits_structured_diamond_if_else() {
     let hlsl = run_graph(vec![
-        block(
-            "v0 = 1u;",
-            Terminator::Branch {
-                cond: "scc != 0u".into(),
-                taken: 1,
-                fallthrough: 2,
-            },
-        ),
+        block("v0 = 1u;", Terminator::Branch { cond: "scc != 0u".into(), taken: 1, fallthrough: 2 }),
         block("v1 = 10u;", Terminator::Jump(3)),
         block("v1 = 20u;", Terminator::Jump(3)),
         block("v2 = v1;", Terminator::Exit),
@@ -65,22 +47,8 @@ fn emits_structured_diamond_if_else() {
 fn emits_natural_loop_with_break_and_continue() {
     let hlsl = run_graph(vec![
         block("v0 = 0u;", Terminator::Jump(1)),
-        block(
-            "v0 += 1u;",
-            Terminator::Branch {
-                cond: "scc == 0u".into(),
-                taken: 4,
-                fallthrough: 2,
-            },
-        ),
-        block(
-            "v1 = v0;",
-            Terminator::Branch {
-                cond: "v0 == 0u".into(),
-                taken: 1,
-                fallthrough: 3,
-            },
-        ),
+        block("v0 += 1u;", Terminator::Branch { cond: "scc == 0u".into(), taken: 4, fallthrough: 2 }),
+        block("v1 = v0;", Terminator::Branch { cond: "v0 == 0u".into(), taken: 1, fallthrough: 3 }),
         block("v2 = v1;", Terminator::Jump(1)),
         block("v3 = v2;", Terminator::Exit),
     ])
@@ -96,30 +64,9 @@ fn emits_natural_loop_with_break_and_continue() {
 fn detects_irreducible_loop_cleanly() {
     // Entry 0 -> (1 or 2); 1 <-> 2 (two entries into cycle = irreducible).
     let res = run_graph(vec![
-        block(
-            "v0 = 0u;",
-            Terminator::Branch {
-                cond: "scc != 0u".into(),
-                taken: 1,
-                fallthrough: 2,
-            },
-        ),
-        block(
-            "v1 = 1u;",
-            Terminator::Branch {
-                cond: "v0 == 0u".into(),
-                taken: 2,
-                fallthrough: 3,
-            },
-        ),
-        block(
-            "v2 = 2u;",
-            Terminator::Branch {
-                cond: "v0 == 1u".into(),
-                taken: 1,
-                fallthrough: 3,
-            },
-        ),
+        block("v0 = 0u;", Terminator::Branch { cond: "scc != 0u".into(), taken: 1, fallthrough: 2 }),
+        block("v1 = 1u;", Terminator::Branch { cond: "v0 == 0u".into(), taken: 2, fallthrough: 3 }),
+        block("v2 = 2u;", Terminator::Branch { cond: "v0 == 1u".into(), taken: 1, fallthrough: 3 }),
         block("v3 = 3u;", Terminator::Exit),
     ]);
     assert!(res.is_none());
@@ -130,14 +77,7 @@ fn emits_loop_whose_only_exit_is_iteration_guard() {
     // 0 -> 1; 1 <-> 2 with no exit edge out of {1, 2}.
     let hlsl = run_graph(vec![
         block("v0 = 0u;", Terminator::Jump(1)),
-        block(
-            "v1 += 1u;",
-            Terminator::Branch {
-                cond: "scc != 0u".into(),
-                taken: 2,
-                fallthrough: 1,
-            },
-        ),
+        block("v1 += 1u;", Terminator::Branch { cond: "scc != 0u".into(), taken: 2, fallthrough: 1 }),
         block("v2 = v1;", Terminator::Jump(1)),
     ])
     .expect("guard-only loop stays structured");
@@ -158,22 +98,8 @@ fn lowers_reducible_interleaved_loops() {
         block("v0 = 0u;", Terminator::Jump(1)),
         block("v1 = 1u;", Terminator::Jump(2)),
         block("v2 = 2u;", Terminator::Jump(3)),
-        block(
-            "v3 = 3u;",
-            Terminator::Branch {
-                cond: "scc != 0u".into(),
-                taken: 1,
-                fallthrough: 4,
-            },
-        ),
-        block(
-            "v4 = 4u;",
-            Terminator::Branch {
-                cond: "scc == 0u".into(),
-                taken: 2,
-                fallthrough: 5,
-            },
-        ),
+        block("v3 = 3u;", Terminator::Branch { cond: "scc != 0u".into(), taken: 1, fallthrough: 4 }),
+        block("v4 = 4u;", Terminator::Branch { cond: "scc == 0u".into(), taken: 2, fallthrough: 5 }),
         block("v5 = 5u;", Terminator::Exit),
     ]);
     // 1..=3 and 2..=4 have interleaved textual bounds; LoopForest identifies whether reducible.
@@ -190,15 +116,15 @@ fn translates_branching_compute_program_with_structured_cfg() {
     //   0: s_cmp_eq_u32 s0, 0           (bf00_0000 -wait / wait, let's encode real SOPC)
     //   Using explicit RDNA2 SOPC / SOP1 / VOP1 / SOPP opcodes:
     let words: [u32; 9] = [
-        0xbf00_0000 | 0x80, // s_cmp_eq_u32 s0, 0
-        0xbf84_0002,                                // s_cbranch_scc0 +2 -> insn 4 (+2 dwords after pc+4)
-        0x7e00_0281,                                // v_mov_b32 v0, 1
-        0xbf82_0001,                                // s_branch +1 -> insn 5
-        0x7e00_0282,                                // v_mov_b32 v0, 2
-        0x7e02_0280,                                // v_mov_b32 v1, 0
+        0xbf00_0000 | 0x80,               // s_cmp_eq_u32 s0, 0
+        0xbf84_0002,                      // s_cbranch_scc0 +2 -> insn 4 (+2 dwords after pc+4)
+        0x7e00_0281,                      // v_mov_b32 v0, 1
+        0xbf82_0001,                      // s_branch +1 -> insn 5
+        0x7e00_0282,                      // v_mov_b32 v0, 2
+        0x7e02_0280,                      // v_mov_b32 v1, 0
         (0xbf00_0000 | (1 << 16)) | 0x80, // s_cmp_eq_u32 s0, 1
-        0xbf85_fffe,                                // s_cbranch_scc1 -2 -> insn 5
-        0xbf81_0000,                                // s_endpgm
+        0xbf85_fffe,                      // s_cbranch_scc1 -2 -> insn 5
+        0xbf81_0000,                      // s_endpgm
     ];
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     let ex = ShaderExtract {

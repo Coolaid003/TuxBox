@@ -47,14 +47,13 @@ fn unsigned_mad_accepts_a_full_width_inline_integer_accumulator() {
 
 #[test]
 fn integer_packs_clamp_each_word_before_combining_halves() {
-    use crate::hlsl::float64::tests::translate;
     use crate::Stage;
+    use crate::hlsl::float64::tests::translate;
 
     // LLVM gfx1030: v_cvt_pk_{u16_u32,i16_i32} v4, v1, v2
     for (opcode, low, high) in [
         (0xd76a_0004, "min(v1, 65535u)", "min(v2, 65535u)"),
-        (0xd76b_0004, "(asuint(clamp(asint(v1), -32768, 32767)) & 0xffffu)",
-                      "asuint(clamp(asint(v2), -32768, 32767))"),
+        (0xd76b_0004, "(asuint(clamp(asint(v1), -32768, 32767)) & 0xffffu)", "asuint(clamp(asint(v2), -32768, 32767))"),
     ] {
         let body = [opcode, 0x0002_0501];
         let hlsl = translate(Stage::Compute, &body).unwrap();
@@ -66,8 +65,8 @@ fn integer_packs_clamp_each_word_before_combining_halves() {
 
 #[test]
 fn signed_add_and_subtract_accept_clamp() {
-    use crate::hlsl::float64::tests::translate;
     use crate::Stage;
+    use crate::hlsl::float64::tests::translate;
 
     // LLVM gfx1030: v_add_nc_i32 / v_sub_nc_i32 v4, v1, v2 clamp
     for (opcode, result) in [(0xd77f_8004, "(v1 + v2)"), (0xd776_8004, "(v1 - v2)")] {
@@ -79,16 +78,12 @@ fn signed_add_and_subtract_accept_clamp() {
 
 #[test]
 fn signed_add_and_subtract_accept_immediate_operands() {
-    use crate::hlsl::float64::tests::translate;
     use crate::Stage;
+    use crate::hlsl::float64::tests::translate;
 
     // LLVM gfx1030: v_add_nc_i32 v7, v4, -1
     //              v_sub_nc_i32 v8, 0x80000000, v7
-    let hlsl = translate(
-        Stage::Compute,
-        &[0xd77f_0007, 0x0001_8304, 0xd776_0008, 0x0002_0eff, 0x8000_0000],
-    )
-    .unwrap();
+    let hlsl = translate(Stage::Compute, &[0xd77f_0007, 0x0001_8304, 0xd776_0008, 0x0002_0eff, 0x8000_0000]).unwrap();
     assert!(hlsl.contains("v4 + 0xffffffffu"), "{hlsl}");
     assert!(hlsl.contains("0x80000000u - v7"), "{hlsl}");
 }
@@ -113,8 +108,10 @@ fn byte_sad_accepts_inline_zero_only_as_the_accumulator() {
 fn sums_of_absolute_differences_accumulate_into_source_2() {
     // LLVM gfx1030 words for `v7, v4, v5, v6`.
     for (first, name, fields) in [
-        (0xd55a_0007u32, "v_sad_u8", 4), (0xd55b_0007, "v_sad_hi_u8", 4),
-        (0xd55c_0007, "v_sad_u16", 2), (0xd55d_0007, "v_sad_u32", 1),
+        (0xd55a_0007u32, "v_sad_u8", 4),
+        (0xd55b_0007, "v_sad_hi_u8", 4),
+        (0xd55c_0007, "v_sad_u16", 2),
+        (0xd55d_0007, "v_sad_u32", 1),
     ] {
         let ins = native(first, 0x041a_0b04);
         assert_eq!(ins.mnemonic, name);
@@ -133,8 +130,8 @@ fn sums_of_absolute_differences_accumulate_into_source_2() {
 
 #[test]
 fn signed_64_bit_multiply_add_models_null_and_vcc_carry() {
-    use crate::hlsl::float64::tests::translate;
     use crate::Stage;
+    use crate::hlsl::float64::tests::translate;
     // v_mad_i64_i32 v[10:11], null, v4, v5, v[8:9]
     let hlsl = translate(Stage::Compute, &[0xd577_7d0a, 0x0422_0b04]).unwrap();
     assert!(hlsl.contains("tb_mulhi_i32(v4, v5)") && hlsl.contains("v9 + uint("), "{hlsl}");

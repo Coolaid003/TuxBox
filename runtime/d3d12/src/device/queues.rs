@@ -15,20 +15,13 @@ pub(super) unsafe fn make_queue(this: &Device, desc: &D3D12_COMMAND_QUEUE_DESC, 
 }
 
 pub(super) fn supported_queue_kind(kind: D3D12_COMMAND_LIST_TYPE) -> bool {
-    matches!(
-        kind,
-        D3D12_COMMAND_LIST_TYPE_DIRECT
-            | D3D12_COMMAND_LIST_TYPE_COMPUTE
-            | D3D12_COMMAND_LIST_TYPE_COPY
-    )
+    matches!(kind, D3D12_COMMAND_LIST_TYPE_DIRECT | D3D12_COMMAND_LIST_TYPE_COMPUTE | D3D12_COMMAND_LIST_TYPE_COPY)
 }
 
 pub(super) fn unsupported_queue(slot: u32, words: [u32; 4]) -> HRESULT {
     use windows::Win32::System::Diagnostics::Debug::OutputDebugStringA;
     use windows::core::PCSTR;
-    let message = format!(
-        "Project TuxBox: unsupported queue descriptor at slot {slot}, words {words:x?}\n\0"
-    );
+    let message = format!("Project TuxBox: unsupported queue descriptor at slot {slot}, words {words:x?}\n\0");
     // SAFETY: `message` ends in a NUL (formatted above) and outlives the call.
     unsafe { OutputDebugStringA(PCSTR(message.as_ptr())) };
     E_NOTIMPL
@@ -59,20 +52,12 @@ pub(super) unsafe extern "system" fn create_queue(
                 | D3D12_COMMAND_QUEUE_PRIORITY_HIGH
                 | D3D12_COMMAND_QUEUE_PRIORITY_GLOBAL_REALTIME
         )
-        || !matches!(
-            desc.Flags,
-            D3D12_COMMAND_QUEUE_FLAG_NONE | D3D12_COMMAND_QUEUE_FLAG_DISABLE_GPU_TIMEOUT
-        )
+        || !matches!(desc.Flags, D3D12_COMMAND_QUEUE_FLAG_NONE | D3D12_COMMAND_QUEUE_FLAG_DISABLE_GPU_TIMEOUT)
         || desc.NodeMask > 1
     {
         return unsupported_queue(
             8,
-            [
-                desc.Type.0.cast_unsigned(),
-                desc.Priority.cast_unsigned(),
-                desc.Flags.0.cast_unsigned(),
-                desc.NodeMask,
-            ],
+            [desc.Type.0.cast_unsigned(), desc.Priority.cast_unsigned(), desc.Flags.0.cast_unsigned(), desc.NodeMask],
         );
     }
     // SAFETY: `out` was checked above, as `make_queue` requires.
@@ -106,19 +91,8 @@ pub(super) unsafe extern "system" fn create_queue_x(
     let Some(desc) = (unsafe { desc.as_ref() }) else {
         return E_INVALIDARG;
     };
-    if desc.kind != D3D12_COMMAND_LIST_TYPE_COMPUTE
-        || desc.options != 0
-        || desc.queue_index > 3
-    {
-        return unsupported_queue(
-            48,
-            [
-                desc.kind.0.cast_unsigned(),
-                desc.options,
-                desc.queue_index,
-                desc.engine_index,
-            ],
-        );
+    if desc.kind != D3D12_COMMAND_LIST_TYPE_COMPUTE || desc.options != 0 || desc.queue_index > 3 {
+        return unsupported_queue(48, [desc.kind.0.cast_unsigned(), desc.options, desc.queue_index, desc.engine_index]);
     }
     let native = D3D12_COMMAND_QUEUE_DESC {
         Type: D3D12_COMMAND_LIST_TYPE_COMPUTE,
@@ -156,9 +130,8 @@ pub(super) unsafe extern "system" fn create_list_x(
     let host_iid = ID3D12GraphicsCommandList::IID;
     // SAFETY: the IID is a static or the title's, and `out` is null or valid (the proxy contract), as
     // `check_output` requires.
-    let status = unsafe {
-        check_output::<ID3D12GraphicsCommandList>(if compact || extended { &host_iid } else { iid }, out)
-    };
+    let status =
+        unsafe { check_output::<ID3D12GraphicsCommandList>(if compact || extended { &host_iid } else { iid }, out) };
     if status.is_err() {
         return status;
     }
@@ -181,10 +154,8 @@ pub(super) unsafe extern "system" fn create_list_x(
     let valid_node = desc.node_mask == 1 || (compact && desc.node_mask == 0);
     // GTA creates standard graphics lists with the console recording flags
     // 0x6. The host owns the command stream storage in either mode.
-    let supported_flags = desc.reserved1 == 0 || (!compact && desc.reserved1 == 6)
-        || (extended && desc.reserved1 == 2);
-    if !supported_queue_kind(desc.kind) || !supported_flags || !valid_node || desc.reserved3 != 0
-    {
+    let supported_flags = desc.reserved1 == 0 || (!compact && desc.reserved1 == 6) || (extended && desc.reserved1 == 2);
+    if !supported_queue_kind(desc.kind) || !supported_flags || !valid_node || desc.reserved3 != 0 {
         return E_NOTIMPL;
     }
     // SAFETY: the caller keeps its optional pipeline alive throughout creation.
@@ -213,16 +184,5 @@ pub(super) unsafe extern "system" fn create_list_x(
     }
     // SAFETY: `out` was checked above, the allocator is this device's, and the identity is this device's, as
     // `wrap_command_list` requires.
-    unsafe {
-        wrap_command_list(
-            list,
-            allocator,
-            initial,
-            &parent,
-            compact,
-            extended,
-            this.state.device11_queue,
-            out,
-        )
-    }
+    unsafe { wrap_command_list(list, allocator, initial, &parent, compact, extended, this.state.device11_queue, out) }
 }

@@ -35,19 +35,13 @@ impl RetirementQueue {
             return;
         }
         let entries: Vec<_> = iter
-            .map(|resource| RetiredStorage {
-                _item: RetiredItem::Resource(resource),
-                fences: fences.clone(),
-            })
+            .map(|resource| RetiredStorage { _item: RetiredItem::Resource(resource), fences: fences.clone() })
             .collect();
         lock(&self.entries).extend(entries);
     }
 
     /// Defer releasing `snapshots` until every currently pending queue finishes.
-    pub(super) fn retire_snapshots(
-        &self,
-        snapshots: impl IntoIterator<Item = Arc<[ID3D12Resource]>>,
-    ) {
+    pub(super) fn retire_snapshots(&self, snapshots: impl IntoIterator<Item = Arc<[ID3D12Resource]>>) {
         let entries: Vec<_> = snapshots.into_iter().filter(|s| !s.is_empty()).collect();
         if entries.is_empty() {
             return;
@@ -59,10 +53,7 @@ impl RetirementQueue {
         }
         let queued: Vec<_> = entries
             .into_iter()
-            .map(|snapshot| RetiredStorage {
-                _item: RetiredItem::Snapshot(snapshot),
-                fences: fences.clone(),
-            })
+            .map(|snapshot| RetiredStorage { _item: RetiredItem::Snapshot(snapshot), fences: fences.clone() })
             .collect();
         lock(&self.entries).extend(queued);
     }
@@ -126,10 +117,7 @@ pub(in crate::device::blas) fn copy_tlas_dep<T: Clone>(
 }
 
 /// Replay TLAS dependency transitions in reverse after a failed submission.
-pub(in crate::device::blas) fn rollback_tlas_deps<T>(
-    deps: &mut BTreeMap<u64, T>,
-    previous: Vec<(u64, Option<T>)>,
-) {
+pub(in crate::device::blas) fn rollback_tlas_deps<T>(deps: &mut BTreeMap<u64, T>, previous: Vec<(u64, Option<T>)>) {
     for (tlas, old) in previous.into_iter().rev() {
         if let Some(prev) = old {
             deps.insert(tlas, prev);

@@ -1,15 +1,11 @@
 //! Indirect-tile single-sample hair visibility compaction. Lane zero alone
 //! reserves the group range; barriers publish the LDS count and base.
-use super::{
-    compute_group, packed_root::matches_program, Emitter, Enc, Insn, Opnd, Res, ShaderExtract,
-    Stage,
-};
+use super::{Emitter, Enc, Insn, Opnd, Res, ShaderExtract, Stage, compute_group, packed_root::matches_program};
 pub(super) fn prepare(ex: &ShaderExtract, insns: &mut [Insn]) -> bool {
     if ex.stage != Stage::Compute
         || ex.entry.as_deref() != Some("MainCS")
         || !((compute_group(ex) == [8, 8, 1] && matches_program(&ex.isa, 916, 0x9477caca708f755b))
-            || (compute_group(ex) == [8, 4, 1]
-                && matches_program(&ex.isa, 916, 0xf4ee6f2691eb82b7)))
+            || (compute_group(ex) == [8, 4, 1] && matches_program(&ex.isa, 916, 0xf4ee6f2691eb82b7)))
     {
         return false;
     }
@@ -47,22 +43,14 @@ pub(super) fn resources(em: &mut Emitter<'_>) -> Result<(), String> {
         (0x300, Res::TBuf(3, true)),
         (0x380, Res::Uav(1, 1)),
     ] {
-        let Some((idx, _)) = em
-            .insns
-            .iter()
-            .enumerate()
-            .find(|(_, op)| op.offset == offset)
-        else {
+        let Some((idx, _)) = em.insns.iter().enumerate().find(|(_, op)| op.offset == offset) else {
             return Err("missing indirect hair visibility binding".into());
         };
         if em.res.get(&idx).and_then(|r| r.first()).copied() != Some(expected) {
-            return Err(format!(
-                "unexpected indirect hair visibility binding at {offset:#x}"
-            ));
+            return Err(format!("unexpected indirect hair visibility binding at {offset:#x}"));
         }
     }
-    em.tbuf_ty
-        .extend([((false, 3), 1), ((false, 4), 1), ((true, 3), 1)]);
+    em.tbuf_ty.extend([((false, 3), 1), ((false, 4), 1), ((true, 3), 1)]);
     em.img_ty.insert((true, 1), 1);
     Ok(())
 }

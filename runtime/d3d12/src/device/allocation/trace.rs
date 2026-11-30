@@ -1,5 +1,8 @@
 //! Opt-in, bounded allocation size diagnostics. No resource data is logged.
-use std::sync::{LazyLock, atomic::{AtomicUsize, Ordering}};
+use std::sync::{
+    LazyLock,
+    atomic::{AtomicUsize, Ordering},
+};
 use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_ALLOCATION_INFO, D3D12_RESOURCE_DESC};
 
 fn parse_sizes(value: &str) -> Option<Vec<u64>> {
@@ -14,7 +17,9 @@ fn parse_sizes(value: &str) -> Option<Vec<u64>> {
             item.parse().ok()?
         };
         if !sizes.contains(&bytes) {
-            if sizes.len() == 16 { return None; }
+            if sizes.len() == 16 {
+                return None;
+            }
             sizes.push(bytes);
         }
     }
@@ -23,8 +28,7 @@ fn parse_sizes(value: &str) -> Option<Vec<u64>> {
 
 fn sizes() -> &'static [u64] {
     static SIZES: LazyLock<Vec<u64>> = LazyLock::new(|| {
-        std::env::var("TUXBOX_TRACE_ALLOCATION_BYTES").ok()
-            .and_then(|v| parse_sizes(&v)).unwrap_or_default()
+        std::env::var("TUXBOX_TRACE_ALLOCATION_BYTES").ok().and_then(|v| parse_sizes(&v)).unwrap_or_default()
     });
     &SIZES
 }
@@ -41,18 +45,39 @@ pub(super) fn report(kind: &str, items: &[D3D12_RESOURCE_DESC], answer: &D3D12_R
     use crate::diagnostics::{Seen, Sighting};
     static SEEN: Seen<String> = Seen::new(256);
     static NEXT: AtomicUsize = AtomicUsize::new(1);
-    if items.is_empty() { return; }
+    if items.is_empty() {
+        return;
+    }
     let caller = crate::survey::title_rva().unwrap_or(0);
     // Cap per-batch detail, but show the true count. Avoid copying resource
     // contents or pointers; the log is useful across ASLR and driver builds.
-    let header = format!("allocation trace {kind} caller={caller:#x} count={} bytes={} align={}",
-        items.len(), answer.SizeInBytes, answer.Alignment);
-    let details: Vec<_> = items.iter().take(8).enumerate().map(|(idx, d)| {
-        format!(
-            "item{idx}:dim={} {}x{}x{} mips={} format={} samples={}:{} layout={:#x} flags={:#x} align={}",
-            d.Dimension.0, d.Width, d.Height, d.DepthOrArraySize, d.MipLevels,
-            d.Format.0, d.SampleDesc.Count, d.SampleDesc.Quality, d.Layout.0, d.Flags.0, d.Alignment)
-    }).collect();
+    let header = format!(
+        "allocation trace {kind} caller={caller:#x} count={} bytes={} align={}",
+        items.len(),
+        answer.SizeInBytes,
+        answer.Alignment
+    );
+    let details: Vec<_> = items
+        .iter()
+        .take(8)
+        .enumerate()
+        .map(|(idx, d)| {
+            format!(
+                "item{idx}:dim={} {}x{}x{} mips={} format={} samples={}:{} layout={:#x} flags={:#x} align={}",
+                d.Dimension.0,
+                d.Width,
+                d.Height,
+                d.DepthOrArraySize,
+                d.MipLevels,
+                d.Format.0,
+                d.SampleDesc.Count,
+                d.SampleDesc.Quality,
+                d.Layout.0,
+                d.Flags.0,
+                d.Alignment
+            )
+        })
+        .collect();
     let key = format!("{header} {}", details.join(" "));
     match SEEN.sight(key.as_str()) {
         Sighting::New => {

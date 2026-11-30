@@ -6,11 +6,11 @@ mod compile;
 mod narrow_waves;
 pub(super) use narrow_waves::narrow_wave_variant;
 
+use crate::diagnostics::{Seen, Sighting};
 use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, Once, OnceLock, RwLock};
-use crate::diagnostics::{Seen, Sighting};
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL};
 use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
 use windows::core::HRESULT;
@@ -58,18 +58,14 @@ impl Stage {
             Self::Mesh => ("mesh", &MESH),
             Self::Amplification => ("amplification", &AMPLIFICATION),
         };
-        static TRACE: LazyLock<bool> =
-            LazyLock::new(|| std::env::var("TUXBOX_TRACE_SHADERS").as_deref() == Ok("1"));
+        static TRACE: LazyLock<bool> = LazyLock::new(|| std::env::var("TUXBOX_TRACE_SHADERS").as_deref() == Ok("1"));
         if *TRACE {
-            static SEEN: LazyLock<Mutex<HashSet<String>>> =
-                LazyLock::new(|| Mutex::new(HashSet::new()));
+            static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
             let mut seen = SEEN.lock().unwrap_or_else(|error| error.into_inner());
             if !seen.contains(source) {
                 seen.insert(source.to_owned());
                 drop(seen);
-                crate::diagnostics::log_once(&Once::new(), || {
-                    format!("shader request {name} {source}")
-                });
+                crate::diagnostics::log_once(&Once::new(), || format!("shader request {name} {source}"));
             }
         }
         if hit {
@@ -86,8 +82,7 @@ impl Stage {
                 format!("prepared {name} shader missing or invalid, source SHA-256 {source}")
             }),
             Sighting::Full => crate::diagnostics::log_once(&Once::new(), || {
-                "prepared shader misses exceeded 64 distinct sources; further ones are not logged"
-                    .to_owned()
+                "prepared shader misses exceeded 64 distinct sources; further ones are not logged".to_owned()
             }),
             Sighting::Repeat => {}
         }
@@ -134,10 +129,7 @@ fn shader_code(data: &[u8]) -> Option<(Stage, ShaderCode)> {
         let unique_part = |tag: &[u8; 4]| {
             let mut parts = container.chunks.iter().filter(|part| &part.fourcc == tag);
             let part = parts.next()?;
-            parts
-                .next()
-                .is_none()
-                .then_some(&data[part.offset..part.offset + part.size])
+            parts.next().is_none().then_some(&data[part.offset..part.offset + part.size])
         };
         tuxbox_dxbc::compute_threads(unique_part(b"PSV0")?)?;
         tuxbox_dxbc::parse_fspx(unique_part(b"ACCC")?).ok()?;
@@ -211,19 +203,10 @@ impl PortableCache {
     }
 
     fn get(&self, directory: &'static str, stage: Stage, source: &str) -> Option<Arc<Vec<u8>>> {
-        self.entries
-            .get(&(directory, stage))
-            .and_then(|group| group.get(source))
-            .cloned()
+        self.entries.get(&(directory, stage)).and_then(|group| group.get(source)).cloned()
     }
 
-    fn insert(
-        &mut self,
-        directory: &'static str,
-        stage: Stage,
-        source: &str,
-        bytes: Arc<Vec<u8>>,
-    ) -> Arc<Vec<u8>> {
+    fn insert(&mut self, directory: &'static str, stage: Stage, source: &str, bytes: Arc<Vec<u8>>) -> Arc<Vec<u8>> {
         let capacity = bytes.capacity();
         if capacity > self.max_entry_bytes || self.max_shaders == 0 || capacity > self.max_bytes {
             return bytes;
@@ -233,27 +216,18 @@ impl PortableCache {
             return Arc::clone(existing);
         }
         // Evict only the oldest entries needed to admit this shader; warm hits remain read-only.
-        while self.insertion_order.len() >= self.max_shaders
-            || self.total_bytes + capacity > self.max_bytes
-        {
+        while self.insertion_order.len() >= self.max_shaders || self.total_bytes + capacity > self.max_bytes {
             let Some((old_group, oldest)) = self.insertion_order.pop_front() else {
                 break;
             };
-            if let Some(removed) = self
-                .entries
-                .get_mut(&old_group)
-                .and_then(|map| map.remove(&oldest))
-            {
+            if let Some(removed) = self.entries.get_mut(&old_group).and_then(|map| map.remove(&oldest)) {
                 self.total_bytes -= removed.capacity();
             }
         }
         self.total_bytes += capacity;
         let key = Arc::<str>::from(source);
         self.insertion_order.push_back((group, Arc::clone(&key)));
-        self.entries
-            .entry(group)
-            .or_default()
-            .insert(key, Arc::clone(&bytes));
+        self.entries.entry(group).or_default().insert(key, Arc::clone(&bytes));
         bytes
     }
 }
@@ -300,9 +274,7 @@ fn read_portable_file(path: &std::path::Path, stage: Stage) -> Option<Vec<u8>> {
     bytes.try_reserve_exact(usize::try_from(metadata.len()).ok()?).ok()?;
     // A concurrent change must not turn a bounded cache lookup into an
     // unbounded read. The host normally publishes by atomic replacement.
-    file.take((MAX_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    file.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes).ok()?;
     (shader_code(&bytes) == Some((stage, ShaderCode::Portable))).then_some(bytes)
 }
 
@@ -332,9 +304,7 @@ pub(super) fn sha256(bytes: &[u8]) -> Option<String> {
     let mut digest = [0u8; 32];
     // SAFETY: the system SHA-256 pseudo-handle takes no secret, and the
     // bounded input and 32-byte output remain live through this call.
-    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut digest) }
-        .ok()
-        .ok()?;
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut digest) }.ok().ok()?;
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut source = String::with_capacity(64);
     for byte in digest {
@@ -359,12 +329,11 @@ pub(super) fn link_on_demand(
     pixel_dxil: &[u8],
 ) -> Option<Vec<u8>> {
     if shader_code(pixel_dxil) != Some((Stage::Pixel, ShaderCode::Portable))
-        || !tuxbox_dxbc::has_packing_mismatch(producer_dxil, pixel_dxil) {
+        || !tuxbox_dxbc::has_packing_mismatch(producer_dxil, pixel_dxil)
+    {
         return None;
     }
-    let (stage @ (Stage::Vertex | Stage::Geometry), ShaderCode::Portable) =
-        shader_code(producer_dxil)?
-    else {
+    let (stage @ (Stage::Vertex | Stage::Geometry), ShaderCode::Portable) = shader_code(producer_dxil)? else {
         return None;
     };
     let linked = compile::linked(producer, pixel, pixel_dxil, stage)?;
@@ -386,12 +355,7 @@ pub(super) fn mesh_link_source(shader: &[u8], root: Option<&[u8]>) -> Vec<u8> {
 /// primitive outputs match the consumer's registers and component types.
 /// Desktop drivers reject a mesh/pixel pair whose signatures differ
 /// (vkd3d: "Input signature element ... not compatible with ...").
-pub(super) fn link_mesh(
-    mesh: &[u8],
-    pixel: (&str, &[u8]),
-    mesh_dxil: &[u8],
-    pixel_dxil: &[u8],
-) -> Option<Vec<u8>> {
+pub(super) fn link_mesh(mesh: &[u8], pixel: (&str, &[u8]), mesh_dxil: &[u8], pixel_dxil: &[u8]) -> Option<Vec<u8>> {
     if shader_code(pixel_dxil) != Some((Stage::Pixel, ShaderCode::Portable))
         || shader_code(mesh_dxil) != Some((Stage::Mesh, ShaderCode::Portable))
     {
@@ -481,11 +445,7 @@ pub(super) fn refused_for_heap_strides(shader: &[u8], root: &[u8]) -> bool {
 pub(super) fn compute_for_original_root(shader: &[u8], root: &[u8]) -> Option<ComputeTranslation> {
     let dxbc = tuxbox_dxbc::Dxbc::parse(shader).ok()?;
     let embedded = dxbc.chunk(b"RTS0").and_then(|c| shader.get(c.offset..c.offset + c.size));
-    if embedded == Some(root) {
-        prepared_compute(shader)
-    } else {
-        compute_with_root(shader, root)
-    }
+    if embedded == Some(root) { prepared_compute(shader) } else { compute_with_root(shader, root) }
 }
 
 pub(super) fn raster_with_root(shader: &[u8], root: &[u8]) -> Option<Vec<u8>> {
@@ -500,16 +460,22 @@ pub(super) fn raster_with_root(shader: &[u8], root: &[u8]) -> Option<Vec<u8>> {
 fn with_root(shader: &[u8], root: &[u8]) -> Option<Vec<u8>> {
     use tuxbox_dxbc::Dxbc;
     let dxbc = Dxbc::parse(shader).ok()?;
-    if root.is_empty() { return None; }
+    if root.is_empty() {
+        return None;
+    }
     if let Some(embedded) = dxbc.chunk(b"RTS0") {
-        if shader.get(embedded.offset..embedded.offset + embedded.size)? == root { return None; }
+        if shader.get(embedded.offset..embedded.offset + embedded.size)? == root {
+            return None;
+        }
         return replace_mesh_root(shader, root, &dxbc, embedded);
     }
     let count = dxbc.chunks.len();
     let end = 32 + count * 4;
     let root_offset = (shader.len() + 4).next_multiple_of(4);
     let size = root_offset.checked_add(8)?.checked_add(root.len())?;
-    if size > MAX_BYTES { return None; }
+    if size > MAX_BYTES {
+        return None;
+    }
     let mut input = Vec::with_capacity(size);
     input.extend_from_slice(&shader[..24]);
     input[4..20].fill(0);
@@ -537,7 +503,9 @@ fn replace_mesh_root(
     let padding = (embedded.size % 4 + 4 - root.len() % 4) % 4;
     let span = root.len().checked_add(padding)?;
     let size = (shader.len() - embedded.size).checked_add(span)?;
-    if size > MAX_BYTES || root.is_empty() { return None; }
+    if size > MAX_BYTES || root.is_empty() {
+        return None;
+    }
     let mut input = Vec::with_capacity(size);
     input.extend_from_slice(&shader[..embedded.offset - 4]);
     input[4..20].fill(0);
@@ -640,11 +608,7 @@ fn portable_wave_range_ignores_xbox_and_unconstrained_shaders() {
 
 /// Console mesh stages always use a DXIL container. Resolve stripped programs
 /// before the host call and require portable replacements to match the stage.
-pub(super) fn mesh_stage(
-    shader: &[u8],
-    expected: Stage,
-    root: Option<&[u8]>,
-) -> Result<Option<Vec<u8>>, HRESULT> {
+pub(super) fn mesh_stage(shader: &[u8], expected: Stage, root: Option<&[u8]>) -> Result<Option<Vec<u8>>, HRESULT> {
     match shader_code(shader) {
         Some((stage, ShaderCode::Portable)) if stage == expected => Ok(None),
         Some((stage, ShaderCode::Xbox)) if stage == expected => {
@@ -682,11 +646,12 @@ fn translate(shader: &[u8], stage: Stage) -> Option<Vec<u8>> {
 }
 
 fn translate_keyed(shader: &[u8], stage: Stage, source: &str) -> Option<Vec<u8>> {
-    let translation = read_portable("by_source", source, stage)
-        .or_else(|| compile::on_demand(shader, source, stage));
+    let translation = read_portable("by_source", source, stage).or_else(|| compile::on_demand(shader, source, stage));
     stage.report(source, translation.is_some());
     crate::failures::lookup(stage.short(), source, translation.is_some());
-    if stage == Stage::Compute && let Some(code) = translation.as_deref() {
+    if stage == Stage::Compute
+        && let Some(code) = translation.as_deref()
+    {
         narrow_waves::remember(code, shader);
     }
     translation

@@ -1,32 +1,32 @@
 //! Standard Xbox resource views and samplers, device slots 17 through 22.
-mod mirrors;
 mod addressed;
 mod creation;
-pub(super) use mirrors::cbv;
-pub(crate) use mirrors::snapshot_cbv_mirrors;
-use mirrors::srv_mirror;
+mod mirrors;
 pub(super) use addressed::AddressSrv;
+pub(super) use addressed::AddressUav;
+pub(crate) use addressed::LinearResource;
+use addressed::PlacedView;
+pub(super) use addressed::address_srv;
+pub(super) use addressed::address_uav;
 use addressed::buffer_at;
 #[cfg(test)]
 use addressed::earlier_page;
-pub(crate) use addressed::{command_buffer_address, command_buffer_address_flags};
-pub(crate) use addressed::LinearResource;
 pub(crate) use addressed::linear_resource;
+use addressed::placed_view;
 use addressed::rebase_view;
 use addressed::{buffer_stride, element_stride};
-use addressed::PlacedView;
-use addressed::placed_view;
-pub(super) use addressed::address_srv;
-pub(super) use addressed::AddressUav;
-pub(super) use addressed::address_uav;
+pub(crate) use addressed::{command_buffer_address, command_buffer_address_flags};
 #[cfg(test)]
 use creation::default_texture_uav_desc;
-pub(super) use creation::srv;
-pub(super) use creation::uav;
-pub(super) use creation::rtv;
 pub(super) use creation::dsv;
+pub(super) use creation::rtv;
 pub(super) use creation::sampler;
 pub(super) use creation::sampler_x;
+pub(super) use creation::srv;
+pub(super) use creation::uav;
+pub(super) use mirrors::cbv;
+pub(crate) use mirrors::snapshot_cbv_mirrors;
+use mirrors::srv_mirror;
 
 mod byte_offset;
 pub(super) use byte_offset::AddressViews;
@@ -57,9 +57,7 @@ unsafe fn view_resource<'a, D>(
     check_destination(handle);
     if object.is_null() {
         if desc.is_null() {
-            fail_call(format_args!(
-                "null D3D12 view needs an explicit description"
-            ));
+            fail_call(format_args!("null D3D12 view needs an explicit description"));
         }
         return None;
     }
@@ -96,23 +94,51 @@ impl TextureAddress {
         self.buffer_heap.as_ref().is_some_and(|heap| !heap.is_live())
     }
 
-    pub(super) fn register(device: &Device, native: &ID3D12Resource, desc: &D3D12_RESOURCE_DESC) -> std::sync::Arc<Self> {
-        use windows::Win32::System::Memory::{VirtualAlloc, MEM_RESERVE, PAGE_NOACCESS};
+    pub(super) fn register(
+        device: &Device,
+        native: &ID3D12Resource,
+        desc: &D3D12_RESOURCE_DESC,
+    ) -> std::sync::Arc<Self> {
+        use windows::Win32::System::Memory::{MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc};
         let size = super::allocation::allocation_info_for(&device.native, 0, desc).SizeInBytes;
         // SAFETY: reserving fresh address space takes no pointers and touches no existing memory.
-        let base = unsafe { VirtualAlloc(None, usize::try_from(size).expect("64-bit usize"), MEM_RESERVE, PAGE_NOACCESS) }.addr();
+        let base =
+            unsafe { VirtualAlloc(None, usize::try_from(size).expect("64-bit usize"), MEM_RESERVE, PAGE_NOACCESS) }
+                .addr();
         Self::at(device, native, base, true, None)
     }
 
-    pub(super) fn at(device: &Device, native: &ID3D12Resource, base: usize, owns_address: bool, memory: Option<super::title_memory::GuestMemory>) -> std::sync::Arc<Self> {
+    pub(super) fn at(
+        device: &Device,
+        native: &ID3D12Resource,
+        base: usize,
+        owns_address: bool,
+        memory: Option<super::title_memory::GuestMemory>,
+    ) -> std::sync::Arc<Self> {
         Self::with_heap(device, native, base, owns_address, memory, None, None, 0, None)
     }
 
-    pub(super) fn with_heap(device: &Device, native: &ID3D12Resource, base: usize, owns_address: bool,
-        memory: Option<super::title_memory::GuestMemory>, heap: Option<std::sync::Arc<super::heap::RenderHeap>>, depth: Option<Box<super::depth::Pair>>, buffer_offset: u64,
-        buffer_heap: Option<std::sync::Arc<super::heap::ImportedHeap>>) -> std::sync::Arc<Self> {
+    pub(super) fn with_heap(
+        device: &Device,
+        native: &ID3D12Resource,
+        base: usize,
+        owns_address: bool,
+        memory: Option<super::title_memory::GuestMemory>,
+        heap: Option<std::sync::Arc<super::heap::RenderHeap>>,
+        depth: Option<Box<super::depth::Pair>>,
+        buffer_offset: u64,
+        buffer_heap: Option<std::sync::Arc<super::heap::ImportedHeap>>,
+    ) -> std::sync::Arc<Self> {
         let entry = std::sync::Arc::new(Self {
-            base, buffer_offset, native: native.clone(), registry: device.state.texture_addresses.clone(), owns_address, _title_memory: memory, _render_heap: heap, depth, buffer_heap,
+            base,
+            buffer_offset,
+            native: native.clone(),
+            registry: device.state.texture_addresses.clone(),
+            owns_address,
+            _title_memory: memory,
+            _render_heap: heap,
+            depth,
+            buffer_heap,
         });
         if base != 0 {
             entry.registry.set(base, Some(&entry));
@@ -123,11 +149,13 @@ impl TextureAddress {
 
 impl Drop for TextureAddress {
     fn drop(&mut self) {
-        use windows::Win32::System::Memory::{VirtualFree, MEM_RELEASE};
+        use windows::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
         if self.base != 0 {
             self.registry.remove_if(self.base, self);
-            // SAFETY: `owns_address` means `base` is the reservation `register` made, released only here.
-            if self.owns_address { let _ = unsafe { VirtualFree(self.base as _, 0, MEM_RELEASE) }; }
+            if self.owns_address {
+                // SAFETY: `owns_address` means `base` is the reservation `register` made, released only here.
+                let _ = unsafe { VirtualFree(self.base as _, 0, MEM_RELEASE) };
+            }
         }
     }
 }
@@ -144,17 +172,10 @@ fn desktop_cbv_bytes(guest: u32) -> u32 {
 #[derive(Clone)]
 pub(crate) enum DescriptorBacking {
     ConstantBuffer { _address: Option<std::sync::Arc<TextureAddress>> },
-    Registered {
-        _address: std::sync::Arc<TextureAddress>,
-        _counter: Option<std::sync::Arc<TextureAddress>>,
-    },
+    Registered { _address: std::sync::Arc<TextureAddress>, _counter: Option<std::sync::Arc<TextureAddress>> },
     BufferAlias { native: ID3D12Resource, original: std::sync::Arc<TextureAddress> },
     Placed { _texture: std::sync::Arc<super::placement::Texture> },
-    Resource {
-        _native: ID3D12Resource,
-        _depth: Option<ID3D12Resource>,
-        _counter: Option<ID3D12Resource>,
-    },
+    Resource { _native: ID3D12Resource, _depth: Option<ID3D12Resource>, _counter: Option<ID3D12Resource> },
 }
 
 pub(super) fn view_backing(
@@ -165,29 +186,32 @@ pub(super) fn view_backing(
 ) -> Option<DescriptorBacking> {
     if let Some(proxy) = proxy {
         return match &proxy.state.backing {
-            super::Backing::Placed(texture) => Some(DescriptorBacking::Placed {
-                _texture: std::sync::Arc::clone(texture),
-            }),
+            super::Backing::Placed(texture) => {
+                Some(DescriptorBacking::Placed { _texture: std::sync::Arc::clone(texture) })
+            }
             super::Backing::Addressed(address, _) => {
                 let counter = counter_proxy.and_then(|c| match &c.state.backing {
                     super::Backing::Addressed(addr, _) => Some(std::sync::Arc::clone(addr)),
-                    super::Backing::Native | super::Backing::ConsoleLayout(..) | super::Backing::Placed(_) | super::Backing::Depth(_) | super::Backing::Translated(_) => None,
+                    super::Backing::Native
+                    | super::Backing::ConsoleLayout(..)
+                    | super::Backing::Placed(_)
+                    | super::Backing::Depth(_)
+                    | super::Backing::Translated(_) => None,
                 });
-                Some(DescriptorBacking::Registered {
-                    _address: std::sync::Arc::clone(address),
-                    _counter: counter,
-                })
+                Some(DescriptorBacking::Registered { _address: std::sync::Arc::clone(address), _counter: counter })
             }
             super::Backing::Depth(pair) => Some(DescriptorBacking::Resource {
                 _native: proxy.native.clone(),
                 _depth: Some(pair.image.clone()),
                 _counter: counter_native.cloned(),
             }),
-            super::Backing::Native | super::Backing::ConsoleLayout(..) | super::Backing::Translated(_) => Some(DescriptorBacking::Resource {
-                _native: proxy.native.clone(),
-                _depth: None,
-                _counter: counter_native.cloned(),
-            }),
+            super::Backing::Native | super::Backing::ConsoleLayout(..) | super::Backing::Translated(_) => {
+                Some(DescriptorBacking::Resource {
+                    _native: proxy.native.clone(),
+                    _depth: None,
+                    _counter: counter_native.cloned(),
+                })
+            }
         };
     }
     native.map(|native| DescriptorBacking::Resource {
@@ -201,12 +225,15 @@ pub(super) fn view_backing(
 ///
 /// `device` must point to a live guest `Device`.
 pub(crate) unsafe fn clear_buffer_alias(
-    device: *mut c_void, cpu: usize, resource: &super::Resource,
+    device: *mut c_void,
+    cpu: usize,
+    resource: &super::Resource,
 ) -> windows::core::Result<Option<ID3D12Resource>> {
     // SAFETY: the caller passes a live guest `Device` (`# Safety`).
     let device = unsafe { &*device.cast::<Device>() };
-    let Some(DescriptorBacking::BufferAlias { native, original }) = device.state.imported_views.lookup(cpu)
-        else { return Ok(None) };
+    let Some(DescriptorBacking::BufferAlias { native, original }) = device.state.imported_views.lookup(cpu) else {
+        return Ok(None);
+    };
     if !matches!(&resource.state.backing, super::Backing::Addressed(a, _) if std::sync::Arc::ptr_eq(a, &original)) {
         return Err(windows::Win32::Foundation::E_INVALIDARG.into());
     }

@@ -7,7 +7,7 @@
 //! signed exponent and tests tininess after rounding, the frexp and ldexp
 //! forms keep the high destination half, and the packs ignore MODE except
 //! f16 input denormals. Plain VGPR operands, in compute shaders only.
-use super::{r, Emitter, Enc, Insn, Opnd};
+use super::{Emitter, Enc, Insn, Opnd, r};
 use crate::Stage;
 
 pub(super) const HELPERS: &str = r#"
@@ -115,7 +115,21 @@ impl Emitter<'_> {
         let plain = match ins.enc {
             Enc::Vop1 | Enc::Vop2 => !packs(m) && ins.aux.sdwa.is_none() && ins.raw.len() == 1,
             Enc::Vop3 => ins.raw.len() == 2 && ins.raw[0] & 0xff00 == 0 && ins.raw[1] >> 27 == 0,
-            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vopc | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => false,
+            Enc::Sop2
+            | Enc::Sopk
+            | Enc::Sop1
+            | Enc::Sopc
+            | Enc::Sopp
+            | Enc::Smem
+            | Enc::Vopc
+            | Enc::Vinterp
+            | Enc::Ds
+            | Enc::Mubuf
+            | Enc::Mtbuf
+            | Enc::Mimg
+            | Enc::Flat
+            | Enc::Exp
+            | Enc::Unknown => false,
         };
         let Some(d @ Opnd::Vgpr(_)) = ins.dst.first().copied() else {
             return Err("unsupported exact half operand".into());
@@ -135,10 +149,15 @@ impl Emitter<'_> {
             "v_frexp_mant_f16" => format!("tb_f16_frexp_mant({a}, {mode})"),
             "v_frexp_exp_i16_f16" => format!("tb_f16_frexp_exp({a}, {mode})"),
             "v_ldexp_f16" => format!("tb_f16_ldexp({a}, {}, {mode})", r(&ins.src[1])?),
-            "v_cvt_pknorm_i16_f32" => format!("(tb_norm_f32({a}, true) | (tb_norm_f32({}, true) << 16))", r(&ins.src[1])?),
+            "v_cvt_pknorm_i16_f32" => {
+                format!("(tb_norm_f32({a}, true) | (tb_norm_f32({}, true) << 16))", r(&ins.src[1])?)
+            }
             _ => {
                 let signed = m == "v_cvt_pknorm_i16_f16";
-                format!("(tb_norm_f16({a}, {mode}, {signed}) | (tb_norm_f16({}, {mode}, {signed}) << 16))", r(&ins.src[1])?)
+                format!(
+                    "(tb_norm_f16({a}, {mode}, {signed}) | (tb_norm_f16({}, {mode}, {signed}) << 16))",
+                    r(&ins.src[1])?
+                )
             }
         };
         if keeps_high_half(m) {

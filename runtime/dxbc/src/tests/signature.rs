@@ -44,21 +44,12 @@ fn reads_each_format_with_relocated_parameter_table() {
 
 #[test]
 fn reads_two_rows_referencing_a_shared_semantic_name() {
-    let body = parameter_words(
-        &[
-            2, 8, 0, 72, 0, 0, 3, 12, 0x0f0f, 0, 0, 72, 1, 0, 3, 13, 0x0303, 0,
-        ],
-        b"TexCoord\0",
-    );
+    let body = parameter_words(&[2, 8, 0, 72, 0, 0, 3, 12, 0x0f0f, 0, 0, 72, 1, 0, 3, 13, 0x0303, 0], b"TexCoord\0");
     let params = parse_signature(&body).unwrap();
     assert_eq!(params.len(), 2);
     assert_eq!(params[0].name, params[1].name);
     assert_eq!((params[1].index, params[1].register), (1, 13));
-    assert!(
-        parse_signature(&parameter_words(&[0, 8], &[]))
-            .unwrap()
-            .is_empty()
-    );
+    assert!(parse_signature(&parameter_words(&[0, 8], &[])).unwrap().is_empty());
 }
 
 #[test]
@@ -70,10 +61,7 @@ fn counts_each_owned_copy_of_a_shared_name_toward_the_limit() {
     let body = parameter_words(&words, b"UV\0");
     let bytes = 2 * (size_of::<SigElement>() + 2);
     let params = read_parameters(&body, Layout::Legacy, bytes).unwrap();
-    assert_eq!(
-        (params[0].name.as_str(), params[1].name.as_str()),
-        ("UV", "UV")
-    );
+    assert_eq!((params[0].name.as_str(), params[1].name.as_str()), ("UV", "UV"));
     assert!(read_parameters(&body, Layout::Legacy, bytes - 1).is_err());
 }
 
@@ -90,11 +78,7 @@ fn checks_table_extent_and_semantic_string_extent() {
         (1, 8, 40, b"\0"),
         (1, 8, 40, b"ABC"),
     ] {
-        let body =
-            parameter_words(&[count, start, 0, name_offset, 0, 0, 1, 1, 0x101, 0], names);
-        assert!(
-            parse_signature(&body).is_err(),
-            "count {count} offset {start} name {name_offset}"
-        );
+        let body = parameter_words(&[count, start, 0, name_offset, 0, 0, 1, 1, 0x101, 0], names);
+        assert!(parse_signature(&body).is_err(), "count {count} offset {start} name {name_offset}");
     }
 }

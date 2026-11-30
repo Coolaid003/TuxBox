@@ -5,9 +5,7 @@ use core::ffi::c_void;
 
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY};
 use windows::Win32::Graphics::Direct3D12::*;
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B4G4R4A4_UNORM, DXGI_FORMAT_UNKNOWN,
-};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_B4G4R4A4_UNORM, DXGI_FORMAT_UNKNOWN};
 use windows::core::{HRESULT, Interface};
 
 use super::{List, ListState, Recording, parent, recording};
@@ -21,10 +19,7 @@ pub(super) unsafe extern "system" fn clear_state(list: &List, pipeline: *mut c_v
         return;
     }
     // Bundles and copy lists have no graphics state to restore.
-    if !matches!(
-        state.list_type,
-        D3D12_COMMAND_LIST_TYPE_DIRECT | D3D12_COMMAND_LIST_TYPE_COMPUTE
-    ) {
+    if !matches!(state.list_type, D3D12_COMMAND_LIST_TYPE_DIRECT | D3D12_COMMAND_LIST_TYPE_COMPUTE) {
         state.error = E_INVALIDARG;
         return;
     }
@@ -86,11 +81,7 @@ pub(super) unsafe extern "system" fn copy_texture_region(
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-pub(super) unsafe extern "system" fn copy_whole_resource(
-    list: &List,
-    dst: *mut c_void,
-    src: *mut c_void,
-) {
+pub(super) unsafe extern "system" fn copy_whole_resource(list: &List, dst: *mut c_void, src: *mut c_void) {
     // SAFETY: the arguments are this slot's own (the proxy contract), as `copy_resource` requires.
     unsafe { super::copy_resource(list, dst, src, 0) }
 }
@@ -225,16 +216,7 @@ pub(super) unsafe extern "system" fn copy_tiles(
     }
     // SAFETY: both resources are live, the coordinate and region are the title's own (the proxy contract),
     // and the list's native list is open.
-    unsafe {
-        state.native().CopyTiles(
-            &tiled.native,
-            coordinate,
-            region,
-            &buffer.native,
-            offset,
-            flags,
-        )
-    };
+    unsafe { state.native().CopyTiles(&tiled.native, coordinate, region, &buffer.native, offset, flags) };
 }
 
 fn resolve_format(format: DXGI_FORMAT) -> bool {
@@ -290,18 +272,11 @@ pub(super) unsafe extern "system" fn resolve_subresource(
         return;
     }
     // SAFETY: both native resources are live, and the list's native list is open.
-    unsafe {
-        state
-            .native()
-            .ResolveSubresource(&dst.native, dst_subresource, &src.native, src_subresource, format)
-    };
+    unsafe { state.native().ResolveSubresource(&dst.native, dst_subresource, &src.native, src_subresource, format) };
 }
 
 fn predication_op(operation: D3D12_PREDICATION_OP) -> Result<(), HRESULT> {
-    if matches!(
-        operation,
-        D3D12_PREDICATION_OP_EQUAL_ZERO | D3D12_PREDICATION_OP_NOT_EQUAL_ZERO
-    ) {
+    if matches!(operation, D3D12_PREDICATION_OP_EQUAL_ZERO | D3D12_PREDICATION_OP_NOT_EQUAL_ZERO) {
         Ok(())
     } else {
         Err(E_INVALIDARG)
@@ -346,11 +321,7 @@ pub(super) unsafe extern "system" fn set_predication(
         state.error = E_INVALIDARG;
         return;
     };
-    state.predication = Some(super::recording::Predication {
-        resource: buffer.native.clone(),
-        offset,
-        operation,
-    });
+    state.predication = Some(super::recording::Predication { resource: buffer.native.clone(), offset, operation });
     // SAFETY: the list's native list is open, and the buffer is a live native resource.
     unsafe { state.native().SetPredication(&buffer.native, offset, operation) };
 }
@@ -400,10 +371,7 @@ pub(super) unsafe extern "system" fn stream_output(
         if view.BufferLocation == 0 && view.SizeInBytes == 0 && view.BufferFilledSizeLocation == 0 {
             continue;
         }
-        if view.BufferLocation == 0
-            || view.SizeInBytes == 0
-            || !view.BufferLocation.is_multiple_of(4)
-        {
+        if view.BufferLocation == 0 || view.SizeInBytes == 0 || !view.BufferLocation.is_multiple_of(4) {
             state.error = E_INVALIDARG;
             return;
         }
@@ -436,18 +404,11 @@ fn adopt_bundle(parent_state: &mut Recording, bundle: &Recording) -> Result<(), 
     if !bundle.segments.is_empty() || !bundle.scene_commands.is_empty() {
         static FIRST: std::sync::Once = std::sync::Once::new();
         crate::diagnostics::log_once(&FIRST, || {
-            format!(
-                "ExecuteBundle has {} waits, {} scene commands",
-                bundle.segments.len(),
-                bundle.scene_commands.len()
-            )
+            format!("ExecuteBundle has {} waits, {} scene commands", bundle.segments.len(), bundle.scene_commands.len())
         });
         return Err(E_NOTIMPL);
     }
-    parent_state
-        .sampled_heaps
-        .try_reserve(bundle.sampled_heaps.len())
-        .map_err(|_| E_OUTOFMEMORY)?;
+    parent_state.sampled_heaps.try_reserve(bundle.sampled_heaps.len()).map_err(|_| E_OUTOFMEMORY)?;
     for texture in &bundle.placed_reads {
         Recording::track_texture(&mut parent_state.placed_reads, texture)?;
     }
@@ -457,10 +418,7 @@ fn adopt_bundle(parent_state: &mut Recording, bundle: &Recording) -> Result<(), 
     for range in &bundle.sampled_heaps {
         super::descriptors::include_range(&mut parent_state.sampled_heaps, range.clone());
     }
-    parent_state
-        .read_heaps
-        .try_reserve(bundle.read_heaps.len())
-        .map_err(|_| E_OUTOFMEMORY)?;
+    parent_state.read_heaps.try_reserve(bundle.read_heaps.len()).map_err(|_| E_OUTOFMEMORY)?;
     for range in &bundle.read_heaps {
         super::descriptors::include_range(&mut parent_state.read_heaps, range.clone());
     }
@@ -471,18 +429,10 @@ fn adopt_bundle(parent_state: &mut Recording, bundle: &Recording) -> Result<(), 
         parent_state.indexed_arenas.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
         parent_state.indexed_arenas.push(std::sync::Arc::clone(arena));
     }
-    parent_state
-        .descriptor_leases
-        .extend_from(&bundle.descriptor_leases)?;
-    parent_state
-        .scalar_descriptors
-        .try_reserve(bundle.scalar_descriptors.len())
-        .map_err(|_| E_OUTOFMEMORY)?;
+    parent_state.descriptor_leases.extend_from(&bundle.descriptor_leases)?;
+    parent_state.scalar_descriptors.try_reserve(bundle.scalar_descriptors.len()).map_err(|_| E_OUTOFMEMORY)?;
     parent_state.scalar_descriptors.extend(bundle.scalar_descriptors.iter().copied());
-    parent_state
-        .trace_samples
-        .try_reserve(bundle.trace_samples.len())
-        .map_err(|_| E_OUTOFMEMORY)?;
+    parent_state.trace_samples.try_reserve(bundle.trace_samples.len()).map_err(|_| E_OUTOFMEMORY)?;
     parent_state.trace_samples.extend(bundle.trace_samples.iter().cloned());
     parent_state.written_ranges.extend_from(&bundle.written_ranges);
     Ok(())
@@ -534,22 +484,13 @@ pub(super) unsafe extern "system" fn execute_bundle(list: &List, bundle: *mut c_
 }
 
 fn event_data(data: *const c_void, size: u32) -> Result<(), HRESULT> {
-    if size != 0 && data.is_null() {
-        Err(E_INVALIDARG)
-    } else {
-        Ok(())
-    }
+    if size != 0 && data.is_null() { Err(E_INVALIDARG) } else { Ok(()) }
 }
 
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-pub(super) unsafe extern "system" fn set_marker(
-    list: &List,
-    _metadata: u32,
-    data: *const c_void,
-    size: u32,
-) {
+pub(super) unsafe extern "system" fn set_marker(list: &List, _metadata: u32, data: *const c_void, size: u32) {
     let mut state = recording(list);
     if !state.prepare_state() {
         return;
@@ -565,12 +506,7 @@ pub(super) unsafe extern "system" fn set_marker(
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-pub(super) unsafe extern "system" fn begin_event(
-    list: &List,
-    _metadata: u32,
-    data: *const c_void,
-    size: u32,
-) {
+pub(super) unsafe extern "system" fn begin_event(list: &List, _metadata: u32, data: *const c_void, size: u32) {
     let mut state = recording(list);
     if !state.prepare_state() {
         return;

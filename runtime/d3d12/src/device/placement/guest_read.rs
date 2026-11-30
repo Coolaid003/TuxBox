@@ -56,7 +56,9 @@ fn copy_runs(runs: &RunMap, address: u64, output: &mut [u8]) -> bool {
 /// Which counter a failed read belongs to. Only asked while profiling, since it
 /// queries the page.
 fn unread_count(unread: Unread) -> Count {
-    use windows::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery};
+    use windows::Win32::System::Memory::{
+        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery,
+    };
     match unread {
         Unread::Xmem(code) if code == HRESULT::from_win32(ERROR_INVALID_ADDRESS.0) => Count::UnreadUnmapped,
         Unread::Xmem(_) => Count::UnreadRefused,
@@ -188,8 +190,14 @@ impl Texture {
         REPORTED.fetch_add(1, Ordering::Relaxed);
         crate::diagnostics::log(&format!(
             "placed texture at {:#x} ({} bytes) is in memory XMem does not track: allocation {:#x}, region {:#x} bytes, state {:#x}, type {:#x}, protect {:#x}, allocated as {:#x}",
-            self.address, self.size, info.AllocationBase.addr(), info.RegionSize, info.State.0, info.Type.0,
-            info.Protect.0, info.AllocationProtect.0,
+            self.address,
+            self.size,
+            info.AllocationBase.addr(),
+            info.RegionSize,
+            info.State.0,
+            info.Type.0,
+            info.Protect.0,
+            info.AllocationProtect.0,
         ));
     }
 
@@ -369,12 +377,7 @@ impl Texture {
         Ok(fault)
     }
 
-    fn try_cache_resolved(
-        &self,
-        runs: &RunMap,
-        not_xmem: bool,
-        mapping_state: Option<&'static AtomicU64>,
-    ) {
+    fn try_cache_resolved(&self, runs: &RunMap, not_xmem: bool, mapping_state: Option<&'static AtomicU64>) {
         let Some(state) = mapping_state else {
             return;
         };
@@ -496,9 +499,10 @@ impl Texture {
         let begin = tally.begin();
         let span = self.mip_span();
         let resolved = match span.as_ref() {
-            Some(span) if !faulted && in_place_ok => {
-                Some(backing::guest_runs_mapped(self.address + span.start, usize::try_from(span.end - span.start).expect("64-bit usize")))
-            }
+            Some(span) if !faulted && in_place_ok => Some(backing::guest_runs_mapped(
+                self.address + span.start,
+                usize::try_from(span.end - span.start).expect("64-bit usize"),
+            )),
             _ => None,
         };
         tally.add(begin, Step::Resolve, u64::from(resolved.is_some()), 0);
@@ -512,7 +516,10 @@ impl Texture {
                 if let Some(span) = span
                     && !faulted
                     && in_place_ok
-                    && let Ok(identity) = RunMap::identity(self.address + span.start, usize::try_from(span.end - span.start).expect("64-bit usize"))
+                    && let Ok(identity) = RunMap::identity(
+                        self.address + span.start,
+                        usize::try_from(span.end - span.start).expect("64-bit usize"),
+                    )
                 {
                     self.try_cache_resolved(&identity, true, mapping_state);
                     check.settled = true;
@@ -526,15 +533,7 @@ impl Texture {
         let mut contents = lock(&self.contents);
         let found = changes.len();
         let held = self.residency.first() as usize;
-        let all_read = self.check_fallback_mips(
-            &mut contents,
-            held,
-            fallback,
-            changes,
-            scratch,
-            spares,
-            tally,
-        )?;
+        let all_read = self.check_fallback_mips(&mut contents, held, fallback, changes, scratch, spares, tally)?;
         if all_read {
             contents.faulted = false;
         }
@@ -628,15 +627,8 @@ impl Texture {
                         };
                         contents.faulted = true;
                         self.clear_cached(contents);
-                        let all_read = self.check_fallback_mips(
-                            contents,
-                            level,
-                            Count::Faulted,
-                            changes,
-                            scratch,
-                            spares,
-                            tally,
-                        )?;
+                        let all_read =
+                            self.check_fallback_mips(contents, level, Count::Faulted, changes, scratch, spares, tally)?;
                         check.settled = all_read && !had_changes;
                         return Ok(());
                     }
@@ -658,9 +650,10 @@ impl Texture {
         let mut contents = lock(&self.contents);
         self.clear_cached(&mut contents);
         let resolved = match span.as_ref() {
-            Some(span) if !contents.faulted && in_place_ok => {
-                Some(backing::guest_runs_mapped(self.address + span.start, usize::try_from(span.end - span.start).expect("64-bit usize")))
-            }
+            Some(span) if !contents.faulted && in_place_ok => Some(backing::guest_runs_mapped(
+                self.address + span.start,
+                usize::try_from(span.end - span.start).expect("64-bit usize"),
+            )),
             _ => None,
         };
         tally.add(begin, Step::Resolve, u64::from(resolved.is_some()), 0);
@@ -678,13 +671,17 @@ impl Texture {
                 if let Some(span) = span
                     && !contents.faulted
                     && in_place_ok
-                    && let Ok(identity) = RunMap::identity(self.address + span.start, usize::try_from(span.end - span.start).expect("64-bit usize"))
+                    && let Ok(identity) = RunMap::identity(
+                        self.address + span.start,
+                        usize::try_from(span.end - span.start).expect("64-bit usize"),
+                    )
                 {
                     let mut s_cached = None;
                     if let Some(state) = mapping_state {
                         let s = state.load(Ordering::Acquire);
                         if (s & MAPPING_ACTIVE_MASK) == 0 {
-                            contents.cached = Some(CachedRuns { map: identity.clone(), not_xmem: true, mapping_state: s });
+                            contents.cached =
+                                Some(CachedRuns { map: identity.clone(), not_xmem: true, mapping_state: s });
                             s_cached = Some(s);
                         }
                     }
@@ -724,43 +721,22 @@ impl Texture {
             None => (None, Count::Faulted, Count::InPlace),
         };
         if let Some(runs) = runs {
-            if let Some(level) = self.check_mips_in_place(
-                runs.map(),
-                &mut contents,
-                held,
-                hit_count,
-                changes,
-                spares,
-                tally,
-            )? {
+            if let Some(level) =
+                self.check_mips_in_place(runs.map(), &mut contents, held, hit_count, changes, spares, tally)?
+            {
                 // A page faulted: read the remaining mips and future checks
                 // the old way until a full fallback read succeeds.
                 contents.faulted = true;
                 self.clear_cached(&mut contents);
-                let all_read = self.check_fallback_mips(
-                    &mut contents,
-                    level,
-                    fallback,
-                    changes,
-                    scratch,
-                    spares,
-                    tally,
-                )?;
+                let all_read =
+                    self.check_fallback_mips(&mut contents, level, fallback, changes, scratch, spares, tally)?;
                 check.settled = all_read && changes.len() == found;
                 return Ok(());
             }
             check.settled = changes.len() == found;
             return Ok(());
         }
-        let all_read = self.check_fallback_mips(
-            &mut contents,
-            held,
-            fallback,
-            changes,
-            scratch,
-            spares,
-            tally,
-        )?;
+        let all_read = self.check_fallback_mips(&mut contents, held, fallback, changes, scratch, spares, tally)?;
         if all_read {
             contents.faulted = false;
         }
@@ -774,13 +750,8 @@ impl Texture {
 
 enum PreparedSource {
     Held(GuestRuns),
-    NotXmem {
-        map: RunMap,
-        state: Option<&'static AtomicU64>,
-    },
-    Cached {
-        state: &'static AtomicU64,
-    },
+    NotXmem { map: RunMap, state: Option<&'static AtomicU64> },
+    Cached { state: &'static AtomicU64 },
 }
 
 /// A texture resolved for in-place `CheckPool` checking on worker threads.
@@ -916,11 +887,7 @@ impl PreparedInPlace {
                 let valid = if !contents.faulted
                     && let Some(cached) = contents.cached.as_ref()
                 {
-                    if cached.not_xmem {
-                        cached.mapping_state == s1
-                    } else {
-                        self.texture.watch_cacheable()
-                    }
+                    if cached.not_xmem { cached.mapping_state == s1 } else { self.texture.watch_cacheable() }
                 } else {
                     false
                 };

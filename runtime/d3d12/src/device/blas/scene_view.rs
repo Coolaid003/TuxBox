@@ -23,7 +23,9 @@ impl SceneView {
         let pool = self.owner.upgrade().ok_or(E_INVALIDARG)?;
         // A recycled or ambiguous address cannot resurrect the recorded view.
         let current = registry.find(self.address, Kind::Structure)?;
-        if !Arc::ptr_eq(&current, &pool) { return Err(E_NOTIMPL.into()); }
+        if !Arc::ptr_eq(&current, &pool) {
+            return Err(E_NOTIMPL.into());
+        }
         Ok(pool)
     }
 
@@ -90,9 +92,7 @@ impl Buffers {
             }
             _ => return None,
         };
-        if !address.is_multiple_of(u64::from(
-            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT,
-        )) {
+        if !address.is_multiple_of(u64::from(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT)) {
             return None;
         }
         Some(SceneView { owner, address })
@@ -103,10 +103,7 @@ impl Buffers {
 ///
 /// # Safety
 /// The owner must be the live controlling TuxBox device for this descriptor.
-pub(crate) unsafe fn inline_scene(
-    owner: &IUnknown,
-    cpu: D3D12_CPU_DESCRIPTOR_HANDLE,
-) -> Result<SceneView> {
+pub(crate) unsafe fn inline_scene(owner: &IUnknown, cpu: D3D12_CPU_DESCRIPTOR_HANDLE) -> Result<SceneView> {
     // SAFETY: `owner` is the controlling guest device (`# Safety`), as `guest` requires.
     let registry = &unsafe { guest(owner) }.state.blas;
     let view = registry.views.lookup(cpu.ptr).ok_or(E_INVALIDARG)?;
@@ -118,15 +115,8 @@ pub(crate) unsafe fn inline_scene(
 ///
 /// # Safety
 /// The controlling TuxBox device must own the command list setting this root SRV.
-pub(crate) unsafe fn inline_scene_address(
-    owner: &IUnknown,
-    address: u64,
-) -> Result<SceneView> {
-    if address == 0
-        || !address.is_multiple_of(u64::from(
-            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT,
-        ))
-    {
+pub(crate) unsafe fn inline_scene_address(owner: &IUnknown, address: u64) -> Result<SceneView> {
+    if address == 0 || !address.is_multiple_of(u64::from(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT)) {
         return Err(E_INVALIDARG.into());
     }
     // SAFETY: `owner` is the controlling guest device (`# Safety`), as `guest` requires.

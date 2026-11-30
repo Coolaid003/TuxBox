@@ -10,16 +10,16 @@ use windows::Win32::System::{Diagnostics::Debug::ReadProcessMemory, Threading::G
 use windows::core::{IUnknown, Interface, Result};
 
 mod buffers;
-pub(crate) use buffers::{empty_instance_buffer, fill_upload, geometry_upload, instance_buffer, private_scratch, scratch_buffer};
+pub(crate) use buffers::{
+    empty_instance_buffer, fill_upload, geometry_upload, instance_buffer, private_scratch, scratch_buffer,
+};
 mod guest_memory;
 mod inline_geometry;
 pub(crate) mod instance_fixup;
 mod lifetime;
 mod native_normals;
 mod scene_view;
-pub(crate) use inline_geometry::{
-    NativeBuild, copy_geometry, inline_geometry, set_inline_instances,
-};
+pub(crate) use inline_geometry::{NativeBuild, copy_geometry, inline_geometry, set_inline_instances};
 pub(crate) use scene_view::SceneView;
 pub(crate) use scene_view::{inline_scene, inline_scene_address};
 mod rebuild;
@@ -85,19 +85,12 @@ impl Mappings {
 
     fn snapshot(&mut self) -> Arc<[(u64, u64)]> {
         self.snapshot
-            .get_or_insert_with(|| {
-                self.addresses
-                    .iter()
-                    .map(|(&guest, &native)| (guest, native))
-                    .collect()
-            })
+            .get_or_insert_with(|| self.addresses.iter().map(|(&guest, &native)| (guest, native)).collect())
             .clone()
     }
 
     fn keep(&mut self) -> Arc<[ID3D12Resource]> {
-        self.keep
-            .get_or_insert_with(|| self.resources.values().cloned().collect())
-            .clone()
+        self.keep.get_or_insert_with(|| self.resources.values().cloned().collect()).clone()
     }
 }
 
@@ -118,11 +111,7 @@ pub(super) struct Registration {
 }
 
 pub(crate) fn is_structure(resource: &super::Resource) -> bool {
-    resource
-        .state
-        .blas_buffer
-        .as_ref()
-        .is_some_and(|r| r.buffer.kind == Kind::Structure)
+    resource.state.blas_buffer.as_ref().is_some_and(|r| r.buffer.kind == Kind::Structure)
 }
 
 impl Drop for Registration {
@@ -146,11 +135,8 @@ impl Drop for Registration {
                 }
             }
             let end = self.buffer.start.saturating_add(self.buffer.bytes);
-            let stale_tlas: Vec<u64> = mappings
-                .tlas_deps
-                .range(self.buffer.start..end)
-                .map(|(&addr, _)| addr)
-                .collect();
+            let stale_tlas: Vec<u64> =
+                mappings.tlas_deps.range(self.buffer.start..end).map(|(&addr, _)| addr).collect();
             for addr in stale_tlas {
                 if let Some(snap) = mappings.tlas_deps.remove(&addr) {
                     evicted_snapshots.push(snap);
@@ -225,10 +211,7 @@ impl Buffers {
             extents: Mutex::default(),
             mappings: self.mappings.clone(),
         });
-        lock(&self.index)
-            .entry((kind, start))
-            .or_default()
-            .push(buffer.clone());
+        lock(&self.index).entry((kind, start)).or_default().push(buffer.clone());
         if kind == Kind::Structure {
             // The fixup table leaves this range out of the unbacked ones.
             lock(&self.mappings).dirty();
@@ -246,10 +229,8 @@ impl Buffers {
     /// An instance naming an address there that no mapping covers would make
     /// the host traverse raw title memory. Sorted [start, end) ranges.
     fn unbacked_ranges(&self) -> Vec<(u64, u64)> {
-        let pools: Vec<_> = lock(&self.guest_pools)
-            .values()
-            .map(|pool| (pool.start, pool.start.saturating_add(pool.bytes)))
-            .collect();
+        let pools: Vec<_> =
+            lock(&self.guest_pools).values().map(|pool| (pool.start, pool.start.saturating_add(pool.bytes))).collect();
         let registered: Vec<_> = lock(&self.index)
             .iter()
             .filter(|((kind, _), _)| *kind == Kind::Structure)
@@ -294,9 +275,7 @@ fn subtract(mut pools: Vec<(u64, u64)>, registered: &[(u64, u64)]) -> Vec<(u64, 
     for &(cut_start, cut_end) in registered {
         ranges = ranges
             .into_iter()
-            .flat_map(|(start, end)| {
-                [(start, end.min(cut_start)), (start.max(cut_end), end)]
-            })
+            .flat_map(|(start, end)| [(start, end.min(cut_start)), (start.max(cut_end), end)])
             .filter(|(start, end)| start < end)
             .collect();
     }
@@ -315,9 +294,7 @@ unsafe fn guest(owner: &IUnknown) -> &Device {
 /// The owner must identify the controlling guest device.
 pub(crate) unsafe fn has_relocations(owner: &IUnknown) -> bool {
     // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
-    !lock(&unsafe { guest(owner) }.state.blas.mappings)
-        .addresses
-        .is_empty()
+    !lock(&unsafe { guest(owner) }.state.blas.mappings).addresses.is_empty()
 }
 
 /// # Safety
@@ -353,11 +330,7 @@ pub(crate) unsafe fn unbacked(owner: &IUnknown, address: u64, relocated: &[(u64,
 /// `owner` must be the controlling unknown of a live guest device.
 pub(crate) unsafe fn submitted_address(owner: &IUnknown, address: u64) -> u64 {
     // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
-    lock(&unsafe { guest(owner) }.state.blas.mappings)
-        .addresses
-        .get(&address)
-        .copied()
-        .unwrap_or(address)
+    lock(&unsafe { guest(owner) }.state.blas.mappings).addresses.get(&address).copied().unwrap_or(address)
 }
 
 /// Whether the structure at `address` lies in a title's own memory, whose
@@ -368,11 +341,7 @@ pub(crate) unsafe fn submitted_address(owner: &IUnknown, address: u64) -> u64 {
 /// The owner must identify the controlling guest device.
 pub(crate) unsafe fn published_when_recorded(owner: &IUnknown, address: u64) -> bool {
     // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
-    unsafe { guest(owner) }
-        .state
-        .blas
-        .find(address, Kind::Structure)
-        .is_ok_and(|pool| pool.native.is_none())
+    unsafe { guest(owner) }.state.blas.find(address, Kind::Structure).is_ok_and(|pool| pool.native.is_none())
 }
 
 pub(crate) struct MappingSubmission<'a> {
@@ -390,11 +359,7 @@ pub(crate) struct MappingSubmission<'a> {
 pub(crate) unsafe fn begin_submission(owner: &IUnknown) -> MappingSubmission<'_> {
     // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
     let registry = &unsafe { guest(owner) }.state.blas;
-    MappingSubmission {
-        blas: registry,
-        mappings: &registry.mappings,
-        _submission: lock(&registry.submission),
-    }
+    MappingSubmission { blas: registry, mappings: &registry.mappings, _submission: lock(&registry.submission) }
 }
 
 impl MappingSubmission<'_> {
@@ -469,9 +434,7 @@ pub(crate) unsafe fn publish_destination(
         let mut sizes = lock(&pool.sizes);
         let old = sizes.get(&address).copied();
         if old != bytes {
-            mappings
-                .previous_sizes
-                .push((Arc::downgrade(&pool), address, old));
+            mappings.previous_sizes.push((Arc::downgrade(&pool), address, old));
             if let Some(bytes) = bytes {
                 sizes.insert(address, bytes);
             } else {
@@ -483,12 +446,7 @@ pub(crate) unsafe fn publish_destination(
 }
 
 /// Make `address` resolve to `native` for the commands submitted from here on.
-fn publish_address(
-    mappings: &mut Mappings,
-    address: u64,
-    native: u64,
-    storage: Option<&ID3D12Resource>,
-) {
+fn publish_address(mappings: &mut Mappings, address: u64, native: u64, storage: Option<&ID3D12Resource>) {
     let old = mappings.addresses.get(&address).copied();
     let old_res = mappings.resources.get(&address).cloned();
     let same_res = old_res.as_ref() == storage;
@@ -536,12 +494,7 @@ pub(crate) unsafe fn publish_release(owner: &IUnknown, address: u64, native: u64
 ///
 /// # Safety
 /// The owner must identify the controlling guest device.
-pub(crate) unsafe fn publish_recorded(
-    owner: &IUnknown,
-    address: u64,
-    native: u64,
-    storage: Option<&ID3D12Resource>,
-) {
+pub(crate) unsafe fn publish_recorded(owner: &IUnknown, address: u64, native: u64, storage: Option<&ID3D12Resource>) {
     publish_address(
         // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest`
         // requires.
@@ -562,56 +515,26 @@ pub(crate) unsafe fn bind_tlas_dependencies(owner: &IUnknown, tlas: u64, pin_cur
     // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
     let mut maps = lock(&unsafe { guest(owner) }.state.blas.mappings);
     let next = pin_current.then(|| maps.keep()).filter(|keep| !keep.is_empty());
-    let Mappings {
-        tlas_deps,
-        previous_tlas_deps,
-        pending_retire_snapshots,
-        ..
-    } = &mut *maps;
-    lifetime::replace_tlas_dep(
-        tlas_deps,
-        previous_tlas_deps,
-        pending_retire_snapshots,
-        tlas,
-        next,
-    );
+    let Mappings { tlas_deps, previous_tlas_deps, pending_retire_snapshots, .. } = &mut *maps;
+    lifetime::replace_tlas_dep(tlas_deps, previous_tlas_deps, pending_retire_snapshots, tlas, next);
 }
 
 /// Propagate `source_guest`'s pinned BLAS snapshot to `dest_guest` on TLAS copy.
 ///
 /// # Safety
 /// The owner must identify the controlling guest device.
-pub(crate) unsafe fn copy_tlas_dependencies(
-    owner: &IUnknown,
-    source_guest: u64,
-    dest_guest: u64,
-) {
+pub(crate) unsafe fn copy_tlas_dependencies(owner: &IUnknown, source_guest: u64, dest_guest: u64) {
     // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
     let mut maps = lock(&unsafe { guest(owner) }.state.blas.mappings);
-    let Mappings {
-        tlas_deps,
-        previous_tlas_deps,
-        pending_retire_snapshots,
-        ..
-    } = &mut *maps;
-    lifetime::copy_tlas_dep(
-        tlas_deps,
-        previous_tlas_deps,
-        pending_retire_snapshots,
-        source_guest,
-        dest_guest,
-    );
+    let Mappings { tlas_deps, previous_tlas_deps, pending_retire_snapshots, .. } = &mut *maps;
+    lifetime::copy_tlas_dep(tlas_deps, previous_tlas_deps, pending_retire_snapshots, source_guest, dest_guest);
 }
 
 /// # Safety
 /// The owner must identify the list's controlling TuxBox device.
 pub(crate) unsafe fn resolve(owner: &IUnknown, address: u64) -> Result<Option<ID3D12Resource>> {
     // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
-    let buffer = match unsafe { guest(owner) }
-        .state
-        .blas
-        .find(address, Kind::Structure)
-    {
+    let buffer = match unsafe { guest(owner) }.state.blas.find(address, Kind::Structure) {
         Ok(buffer) => buffer,
         // An unregistered address can be a native resource owned outside the
         // guest provider. Overlapping registered resources are different: the
@@ -648,11 +571,7 @@ pub(crate) unsafe fn build_destination(
         let storage = lock(&pool.targets).get(&address).and_then(Clone::clone);
         return Ok(storage.map(|storage| (storage, Vec::new())));
     }
-    let extent = if in_place {
-        guest_memory::updated_extent(&lock(&pool.extents), address, bytes)
-    } else {
-        bytes
-    };
+    let extent = if in_place { guest_memory::updated_extent(&lock(&pool.extents), address, bytes) } else { bytes };
     // Published once the build is recorded, so a refused build leaves none.
     guest_memory::target(&device.native, registry, &pool, address, extent, bytes, false)
         .map(|(storage, _, released)| Some((storage, released)))
@@ -714,18 +633,11 @@ struct Upload {
 
 impl Upload {
     fn bytes(&self, len: usize) -> Result<Vec<u8>> {
-        let end = self
-            .offset
-            .checked_add(len)
-            .filter(|&v| (v as u64) <= self.buffer.bytes)
-            .ok_or(E_INVALIDARG)?;
+        let end = self.offset.checked_add(len).filter(|&v| (v as u64) <= self.buffer.bytes).ok_or(E_INVALIDARG)?;
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(len).map_err(|_| E_OUTOFMEMORY)?;
         bytes.resize(len, 0);
-        let range = D3D12_RANGE {
-            Begin: self.offset,
-            End: end,
-        };
+        let range = D3D12_RANGE { Begin: self.offset, End: end };
         let mut ptr = core::ptr::null_mut();
         // SAFETY: restrict the mapping to the validated suballocation extent. Nested
         // Map/Unmap preserves existing guest uploads and their flush ranges.
@@ -760,10 +672,7 @@ impl Upload {
         let length = usize::try_from(u64::from_le_bytes(header[32..40].try_into().expect("an 8-byte range")))
             .map_err(|_| E_INVALIDARG)?;
         let guest_bytes = u64::from_le_bytes(header[40..48].try_into().expect("an 8-byte range"));
-        if length < 64
-            || guest_bytes.checked_add(64) != Some(length as u64)
-            || guest_bytes > guest_capacity
-        {
+        if length < 64 || guest_bytes.checked_add(64) != Some(length as u64) || guest_bytes > guest_capacity {
             return Err(E_INVALIDARG.into());
         }
         let bytes = self.bytes(length)?;
@@ -804,24 +713,17 @@ impl Input {
             // and `publish_destination` require.
             unsafe {
                 bind_tlas_dependencies(owner, self.guest_destination, false);
-                publish_destination(
-                    owner,
-                    self.guest_destination,
-                    self.native_destination,
-                    storage,
-                    Some(previous.2),
-                )
+                publish_destination(owner, self.guest_destination, self.native_destination, storage, Some(previous.2))
             };
             inline_geometry::set_decoded(registry, &pool, self.native_destination, &previous.1);
             return Ok(());
         }
         let src = self.upload.buffer.start + self.upload.offset as u64;
         let dst = self.guest_destination;
-        let triangles =
-            crate::commands::serialized_blas::decode_for_build(&bytes).map_err(|e| {
-                failure(src, dst, "updated triangle decoder", e, Some(&bytes));
-                E_NOTIMPL
-            })?;
+        let triangles = crate::commands::serialized_blas::decode_for_build(&bytes).map_err(|e| {
+            failure(src, dst, "updated triangle decoder", e, Some(&bytes));
+            E_NOTIMPL
+        })?;
         // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest`
         // requires.
         let mut builder_guard = lock(&unsafe { guest(owner) }.state.blas.builder);
@@ -830,37 +732,19 @@ impl Input {
             .build(&triangles)
             .inspect_err(|e| failure(src, dst, "updated native build", e.code(), Some(&bytes)))?;
         if compacted > self.host_capacity {
-            failure(
-                src,
-                dst,
-                "updated compacted size exceeds backing",
-                compacted,
-                Some(&bytes),
-            );
+            failure(src, dst, "updated compacted size exceeds backing", compacted, Some(&bytes));
             return Err(E_NOTIMPL.into());
         }
-        builder.replace(&self.source, updated).inspect_err(|e| {
-            failure(
-                src,
-                dst,
-                "updated source replacement",
-                e.code(),
-                Some(&bytes),
-            )
-        })?;
+        builder
+            .replace(&self.source, updated)
+            .inspect_err(|e| failure(src, dst, "updated source replacement", e.code(), Some(&bytes)))?;
         drop(builder_guard);
         let normals = Arc::new(inline_geometry::decoded(&triangles));
         // SAFETY: `owner` is the device that recorded the list (`# Safety`), as `bind_tlas_dependencies` and
         // `publish_destination` require.
         unsafe {
             bind_tlas_dependencies(owner, self.guest_destination, false);
-            publish_destination(
-                owner,
-                self.guest_destination,
-                self.native_destination,
-                storage,
-                Some(compacted),
-            )
+            publish_destination(owner, self.guest_destination, self.native_destination, storage, Some(compacted))
         };
         inline_geometry::set_decoded(registry, &pool, self.native_destination, &normals);
         *previous = (bytes, normals, compacted);
@@ -881,8 +765,7 @@ pub(crate) struct Rebuilt {
 fn failure(src: u64, dst: u64, stage: &str, why: impl std::fmt::Debug, bytes: Option<&[u8]>) {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     static CAPTURE_BYTES: Mutex<usize> = Mutex::new(0);
-    static TRACE: LazyLock<bool> =
-        LazyLock::new(|| std::env::var("TUXBOX_TRACE_RAYTRACING").as_deref() == Ok("1"));
+    static TRACE: LazyLock<bool> = LazyLock::new(|| std::env::var("TUXBOX_TRACE_RAYTRACING").as_deref() == Ok("1"));
     static CAPTURE: LazyLock<Option<std::path::PathBuf>> =
         LazyLock::new(|| std::env::var_os("TUXBOX_CAPTURE_BLAS").map(Into::into));
     if (!*TRACE && CAPTURE.is_none()) || COUNT.fetch_add(1, Ordering::Relaxed) >= 64 {
@@ -903,9 +786,7 @@ fn failure(src: u64, dst: u64, stage: &str, why: impl std::fmt::Debug, bytes: Op
         {
             *written += bytes.len();
             if let Err(error) = file.write_all(bytes) {
-                crate::diagnostics::log_once(&Once::new(), || {
-                    format!("Xbox BLAS capture failed: {error}")
-                });
+                crate::diagnostics::log_once(&Once::new(), || format!("Xbox BLAS capture failed: {error}"));
             }
         }
     }
@@ -917,16 +798,11 @@ pub(crate) unsafe fn deserialize(owner: &IUnknown, src: u64, dst: u64) -> Result
     // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
     let device = unsafe { guest(owner) };
     let registry = &device.state.blas;
-    let buffer = registry
-        .find(src, Kind::Upload)
-        .inspect_err(|e| failure(src, dst, "source lookup", e.code(), None))?;
-    let upload = Upload {
-        offset: usize::try_from(src - buffer.start).expect("64-bit usize"),
-        buffer,
-    };
-    let buffer = registry
-        .structure_pool(dst)
-        .inspect_err(|e| failure(src, dst, "destination lookup", e.code(), None))?;
+    let buffer =
+        registry.find(src, Kind::Upload).inspect_err(|e| failure(src, dst, "source lookup", e.code(), None))?;
+    let upload = Upload { offset: usize::try_from(src - buffer.start).expect("64-bit usize"), buffer };
+    let buffer =
+        registry.structure_pool(dst).inspect_err(|e| failure(src, dst, "destination lookup", e.code(), None))?;
     let (snapshot, guest_bytes) = upload
         .snapshot(buffer.bytes - (dst - buffer.start))
         .inspect_err(|e| failure(src, dst, "upload header", e.code(), None))?;
@@ -947,8 +823,7 @@ pub(crate) unsafe fn deserialize(owner: &IUnknown, src: u64, dst: u64) -> Result
     let (destination, destination_address, released) =
         target(&device.native, registry, &buffer, dst, guest_bytes, compacted)
             .inspect_err(|e| failure(src, dst, "placement", e.code(), Some(&snapshot)))?;
-    static TRACE: LazyLock<bool> =
-        LazyLock::new(|| std::env::var("TUXBOX_TRACE_RAYTRACING").as_deref() == Ok("1"));
+    static TRACE: LazyLock<bool> = LazyLock::new(|| std::env::var("TUXBOX_TRACE_RAYTRACING").as_deref() == Ok("1"));
     static FIRST: Once = Once::new();
     if *TRACE {
         crate::diagnostics::log_once(&FIRST, || {
@@ -1014,9 +889,8 @@ fn target(
     }
     // A committed buffer already consumes whole placement-alignment units.
     // Expose that space for later meshes reusing the same guest address.
-    let capacity = bytes
-        .checked_next_multiple_of(u64::from(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT))
-        .ok_or(E_INVALIDARG)?;
+    let capacity =
+        bytes.checked_next_multiple_of(u64::from(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT)).ok_or(E_INVALIDARG)?;
     let resource = rebuild::as_buffer(device, capacity)?;
     // SAFETY: `resource` is a live resource; the call only reads its GPU address.
     let host = unsafe { resource.GetGPUVirtualAddress() };
@@ -1074,10 +948,7 @@ pub(crate) unsafe fn withdraw(owner: &IUnknown, address: u64) -> Option<Released
 /// `owner` must be the controlling unknown of a live guest device.
 pub(crate) unsafe fn direct_source(owner: &IUnknown, address: u64) -> Result<ID3D12Resource> {
     // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
-    let pool = unsafe { guest(owner) }
-        .state
-        .blas
-        .find(address, Kind::Structure)?;
+    let pool = unsafe { guest(owner) }.state.blas.find(address, Kind::Structure)?;
     pool.storage().cloned()
 }
 
@@ -1089,26 +960,16 @@ pub(crate) unsafe fn direct_source(owner: &IUnknown, address: u64) -> Result<ID3
 /// `owner` must be the controlling unknown of a live guest device.
 pub(crate) unsafe fn submitted_size(owner: &IUnknown, address: u64, native: u64) -> Option<u64> {
     // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
-    let pool = unsafe { guest(owner) }
-        .state
-        .blas
-        .find(address, Kind::Structure)
-        .ok()?;
+    let pool = unsafe { guest(owner) }.state.blas.find(address, Kind::Structure).ok()?;
     let size = lock(&pool.sizes).get(&address).copied();
     size.or_else(|| (address == native).then(|| pool.bytes - (address - pool.start)))
 }
 
 /// # Safety
 /// The owner must identify the controlling guest device.
-pub(crate) unsafe fn upload_range(
-    owner: &IUnknown,
-    address: u64,
-) -> Result<(ID3D12Resource, u64, u64)> {
+pub(crate) unsafe fn upload_range(owner: &IUnknown, address: u64) -> Result<(ID3D12Resource, u64, u64)> {
     // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
-    let buffer = unsafe { guest(owner) }
-        .state
-        .blas
-        .find(address, Kind::Upload)?;
+    let buffer = unsafe { guest(owner) }.state.blas.find(address, Kind::Upload)?;
     let offset = address - buffer.start;
     Ok((buffer.storage()?.clone(), offset, buffer.bytes - offset))
 }
@@ -1119,19 +980,10 @@ pub(crate) unsafe fn upload_range(
 /// # Safety
 ///
 /// `owner` must be the controlling unknown of a live guest device.
-pub(crate) unsafe fn default_instances(
-    owner: &IUnknown,
-    address: u64,
-) -> Result<(ID3D12Resource, u64)> {
+pub(crate) unsafe fn default_instances(owner: &IUnknown, address: u64) -> Result<(ID3D12Resource, u64)> {
     // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
-    let buffer = unsafe { guest(owner) }
-        .state
-        .blas
-        .find(address, Kind::Default)?;
-    Ok((
-        buffer.storage()?.clone(),
-        buffer.bytes - (address - buffer.start),
-    ))
+    let buffer = unsafe { guest(owner) }.state.blas.find(address, Kind::Default)?;
+    Ok((buffer.storage()?.clone(), buffer.bytes - (address - buffer.start)))
 }
 
 #[cfg(test)]

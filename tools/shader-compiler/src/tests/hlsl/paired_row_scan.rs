@@ -8,11 +8,10 @@ mod fixture {
 // first scans itself, then the top row of each half receives the preceding
 // row's total, and the upper half receives lane 31's subtotal.
 const SCAN: &[u32] = &[
-    0x2c06009f, 0x360000ff, 0x7fffffff, 0x7daa0680, 0xbe8a25c1, 0xd501000c, 0x002a0080, 0x7e14030c,
-    0x4a1414fa, 0xff09110a, 0x4a1414fa, 0xff01120a, 0x4a1414fa, 0xff01140a, 0x4a1414fa, 0xff01180a,
-    0xbefe03ff, 0xffff0000, 0xbeff03ff, 0xffff0000, 0xd778080b, 0x0305830a, 0x4a14150b, 0xd7600014,
-    0x02013f0a, 0xbefe0380, 0xbeff03c1, 0x4a141414, 0xbefe03c1, 0xbeff03c1, 0x4c14190a, 0xd7600015,
-    0x02017f0a, 0xbefe040a, 0x7e16030c, 0xbf810000,
+    0x2c06009f, 0x360000ff, 0x7fffffff, 0x7daa0680, 0xbe8a25c1, 0xd501000c, 0x002a0080, 0x7e14030c, 0x4a1414fa,
+    0xff09110a, 0x4a1414fa, 0xff01120a, 0x4a1414fa, 0xff01140a, 0x4a1414fa, 0xff01180a, 0xbefe03ff, 0xffff0000,
+    0xbeff03ff, 0xffff0000, 0xd778080b, 0x0305830a, 0x4a14150b, 0xd7600014, 0x02013f0a, 0xbefe0380, 0xbeff03c1,
+    0x4a141414, 0xbefe03c1, 0xbeff03c1, 0x4c14190a, 0xd7600015, 0x02017f0a, 0xbefe040a, 0x7e16030c, 0xbf810000,
 ];
 
 fn shader(threads: u32, words: &[u32]) -> ShaderExtract {
@@ -46,7 +45,7 @@ fn split_exec_scan_does_not_make_partial_or_ambiguous_waves_eligible() {
         assert!(!takes_over(&shader(threads, SCAN), reason));
     }
     for (index, word) in [
-        (4, 0xbe8a3dc1), // A wave32 save-EXEC conflicts with the high-word scan.
+        (4, 0xbe8a3dc1),  // A wave32 save-EXEC conflicts with the high-word scan.
         (18, 0xbe9a03ff), // Write s26 instead of EXEC_HI: the low-word move is unpaired.
         (28, 0xbefe0380), // Both halves still exist, but not an implicit all-lane restore.
     ] {

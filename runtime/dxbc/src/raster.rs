@@ -36,10 +36,7 @@ pub fn exports_stencil_reference(code: &[u8]) -> bool {
     const STENCIL_REF: u32 = 69;
     signature(code, OUTPUTS).is_some_and(|elements| {
         elements.iter().any(|element| {
-            element.sysval == STENCIL_REF
-                && element.index == 0
-                && element.comp_type == UINT32
-                && element.mask == 1
+            element.sysval == STENCIL_REF && element.index == 0 && element.comp_type == UINT32 && element.mask == 1
         })
     })
 }

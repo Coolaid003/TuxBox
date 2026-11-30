@@ -2,9 +2,7 @@ use super::{List, parent, recording};
 use crate::device::compute::root_proxy;
 use core::ffi::c_void;
 use windows::Win32::Foundation::{E_INVALIDARG, RECT};
-use windows::Win32::Graphics::Direct3D::{
-    D3D_PRIMITIVE_TOPOLOGY, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
-};
+use windows::Win32::Graphics::Direct3D::{D3D_PRIMITIVE_TOPOLOGY, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::{BOOL, Interface};
 
@@ -35,11 +33,8 @@ pub(super) unsafe extern "system" fn root(list: &List, signature: *mut c_void) {
 pub(super) unsafe extern "system" fn topology(list: &List, primitive: D3D_PRIMITIVE_TOPOLOGY) {
     let mut state = recording(list);
     if state.prepare_state() {
-        let native = if primitive.0 == crate::device::rectangle::LIST {
-            D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST
-        } else {
-            primitive
-        };
+        let native =
+            if primitive.0 == crate::device::rectangle::LIST { D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST } else { primitive };
         state.graphics_state.topology = Some(native);
         // SAFETY: the list's native list is open, and the call takes values only.
         unsafe { state.native().IASetPrimitiveTopology(native) };
@@ -75,18 +70,12 @@ pub(super) unsafe extern "system" fn pipeline(list: &List, guest: *mut c_void) {
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-pub(super) unsafe extern "system" fn viewports(
-    list: &List,
-    count: u32,
-    views: *const D3D12_VIEWPORT,
-) {
+pub(super) unsafe extern "system" fn viewports(list: &List, count: u32, views: *const D3D12_VIEWPORT) {
     let mut state = recording(list);
     if !state.prepare_state() {
         return;
     }
-    if count > D3D12_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE
-        || (count != 0 && views.is_null())
-    {
+    if count > D3D12_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE || (count != 0 && views.is_null()) {
         state.error = E_INVALIDARG;
         return;
     }
@@ -112,9 +101,7 @@ pub(super) unsafe extern "system" fn scissors(list: &List, count: u32, rects: *c
     if !state.prepare_state() {
         return;
     }
-    if count > D3D12_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE
-        || (count != 0 && rects.is_null())
-    {
+    if count > D3D12_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE || (count != 0 && rects.is_null()) {
         state.error = E_INVALIDARG;
         return;
     }
@@ -158,7 +145,11 @@ pub(super) unsafe extern "system" fn targets(
     // list's device (commands module docs).
     if let Err(error) = unsafe {
         crate::device::placement::render_targets(
-            parent(&list.parent), count, rtvs, contiguous.as_bool(), &mut state.bound_placed_targets,
+            parent(&list.parent),
+            count,
+            rtvs,
+            contiguous.as_bool(),
+            &mut state.bound_placed_targets,
         )
     } {
         state.error = error.code();
@@ -170,7 +161,9 @@ pub(super) unsafe extern "system" fn targets(
             // SAFETY: `count` is 1, so `rtvs` is non-null (checked above) and holds one handle (the proxy
             // contract).
             crate::diagnostics::display::draw_target(unsafe { (*rtvs).ptr })
-        } else { None };
+        } else {
+            None
+        };
     }
     if crate::diagnostics::display::enabled() {
         // Contiguous ranges: the display target is bound alone in practice.
@@ -209,16 +202,8 @@ pub(super) unsafe extern "system" fn targets(
     // SAFETY: `rtvs` holds `count` handles (one when contiguous) and `dsv` is null or one handle (the proxy
     // contract), which is all both calls read; `cmd` is open.
     unsafe {
-        state
-            .graphics_state
-            .set_render_targets(&cmd, count, rtvs, contiguous.as_bool(), dsv);
-        (cmd.vtable().OMSetRenderTargets)(
-            cmd.as_raw(),
-            count,
-            rtvs,
-            contiguous,
-            dsv,
-        )
+        state.graphics_state.set_render_targets(&cmd, count, rtvs, contiguous.as_bool(), dsv);
+        (cmd.vtable().OMSetRenderTargets)(cmd.as_raw(), count, rtvs, contiguous, dsv)
     };
 }
 
@@ -238,7 +223,9 @@ pub(super) unsafe extern "system" fn draw(
         state.draw(list, vertices != 0 && instances != 0, |native| unsafe {
             native.DrawInstanced(vertices, instances, start_vertex, start_instance);
             static FIRST: std::sync::Once = std::sync::Once::new();
-            crate::diagnostics::log_once(&FIRST, || format!("recorded DrawInstanced list={list:p} vertices={vertices} instances={instances}"));
+            crate::diagnostics::log_once(&FIRST, || {
+                format!("recorded DrawInstanced list={list:p} vertices={vertices} instances={instances}")
+            });
         });
     }
 }
@@ -261,17 +248,22 @@ pub(super) unsafe extern "system" fn shading_rate(
         // SAFETY: `combiners` is non-null here and points at the two combiners the call takes (the proxy
         // contract).
         || (!combiners.is_null() && unsafe { std::slice::from_raw_parts(combiners, 2) }.iter()
-            .any(|op| !(0..=4).contains(&op.0))) {
+            .any(|op| !(0..=4).contains(&op.0)))
+    {
         state.error = E_INVALIDARG;
         return;
     }
     let native = match state.native().cast::<ID3D12GraphicsCommandList5>() {
         Ok(native) => native,
-        Err(error) => { state.error = error.code(); return; }
+        Err(error) => {
+            state.error = error.code();
+            return;
+        }
     };
     // SAFETY: `combiners` is non-null here and points at the two combiners the call takes (the proxy
     // contract).
-    let saved_combiners = (!combiners.is_null()).then(|| unsafe { *combiners.cast::<[D3D12_SHADING_RATE_COMBINER; 2]>() });
+    let saved_combiners =
+        (!combiners.is_null()).then(|| unsafe { *combiners.cast::<[D3D12_SHADING_RATE_COMBINER; 2]>() });
     state.graphics_state.shading_rate = Some((rate, saved_combiners));
     // SAFETY: `combiners` is null or two combiners (the proxy contract), and `native` is open.
     unsafe { native.RSSetShadingRate(rate, (!combiners.is_null()).then_some(combiners)) };
@@ -334,10 +326,7 @@ pub(super) unsafe extern "system" fn dispatch_mesh(list: &List, x: u32, y: u32, 
     }
     if x.max(y).max(z) > D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION
         || u64::from(x) * u64::from(y) * u64::from(z) > 1 << 22
-        || !matches!(
-            state.list_type,
-            D3D12_COMMAND_LIST_TYPE_DIRECT | D3D12_COMMAND_LIST_TYPE_BUNDLE
-        )
+        || !matches!(state.list_type, D3D12_COMMAND_LIST_TYPE_DIRECT | D3D12_COMMAND_LIST_TYPE_BUNDLE)
     {
         state.error = E_INVALIDARG;
         return;
@@ -349,9 +338,7 @@ pub(super) unsafe extern "system" fn dispatch_mesh(list: &List, x: u32, y: u32, 
     // SAFETY: `native` is the list's open mesh list, and the dispatch takes values only.
     state.draw(list, x != 0 && y != 0 && z != 0, |_| unsafe { native.DispatchMesh(x, y, z) });
     static FIRST_MESH: std::sync::Once = std::sync::Once::new();
-    crate::diagnostics::log_once(&FIRST_MESH, || {
-        format!("recorded Xbox slot 127 DispatchMesh ({x}, {y}, {z})")
-    });
+    crate::diagnostics::log_once(&FIRST_MESH, || format!("recorded Xbox slot 127 DispatchMesh ({x}, {y}, {z})"));
 }
 
 // Frosty's RHIDrawIndexedPrimitive chooses DXGI_FORMAT_R16_UINT or R32_UINT
@@ -359,16 +346,16 @@ pub(super) unsafe extern "system" fn dispatch_mesh(list: &List, x: u32, y: u32, 
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-pub(super) unsafe extern "system" fn index_buffer(
-    list: &List,
-    view: *const D3D12_INDEX_BUFFER_VIEW,
-) {
+pub(super) unsafe extern "system" fn index_buffer(list: &List, view: *const D3D12_INDEX_BUFFER_VIEW) {
     let mut state = recording(list);
     if state.prepare_state() {
         // SAFETY: `view` is null or an index buffer view (the proxy contract).
         let mut host = unsafe { view.as_ref() }.copied();
         if let Some(v) = &mut host {
-            let Some(address) = super::compute::address(list, &mut state, v.BufferLocation, v.SizeInBytes.into()) else { return; };
+            let Some(address) = super::compute::address(list, &mut state, v.BufferLocation, v.SizeInBytes.into())
+            else {
+                return;
+            };
             v.BufferLocation = address;
         }
         state.graphics_state.index_buffer = host;
@@ -390,9 +377,7 @@ pub(super) unsafe extern "system" fn vertex_buffers(
     if !state.prepare_state() {
         return;
     }
-    if start > D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT
-        || count > D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT - start
-    {
+    if start > D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT || count > D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT - start {
         state.error = E_INVALIDARG;
         return;
     }
@@ -413,7 +398,9 @@ pub(super) unsafe extern "system" fn vertex_buffers(
     // SAFETY: `views` is non-null with a non-zero `count` here and holds `count` views (the proxy contract).
     host.copy_from_slice(unsafe { core::slice::from_raw_parts(views, count as usize) });
     for v in host.iter_mut() {
-        let Some(address) = super::compute::address(list, &mut state, v.BufferLocation, v.SizeInBytes.into()) else { return; };
+        let Some(address) = super::compute::address(list, &mut state, v.BufferLocation, v.SizeInBytes.into()) else {
+            return;
+        };
         v.BufferLocation = address;
     }
     for (i, &v) in host.iter().enumerate() {
@@ -441,7 +428,9 @@ pub(super) unsafe extern "system" fn draw_indexed(
         state.draw(list, indices != 0 && instances != 0, |native| unsafe {
             native.DrawIndexedInstanced(indices, instances, first, base_vertex, first_instance);
             static FIRST: std::sync::Once = std::sync::Once::new();
-            crate::diagnostics::log_once(&FIRST, || format!("recorded DrawIndexedInstanced list={list:p} indices={indices} instances={instances}"));
+            crate::diagnostics::log_once(&FIRST, || {
+                format!("recorded DrawIndexedInstanced list={list:p} indices={indices} instances={instances}")
+            });
         });
     }
 }

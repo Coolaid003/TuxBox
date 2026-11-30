@@ -17,7 +17,9 @@ fn main() {
         shader.psv_threads = Some(group);
     }
     match std::env::args().nth(2).as_deref() {
-        Some("literal") => { words.insert(cmp, 0xbe87_0381); } // s_mov_b32 s7, 1
+        Some("literal") => {
+            words.insert(cmp, 0xbe87_0381);
+        } // s_mov_b32 s7, 1
         Some("chain") => {
             // s_mov_b32 s9, 1; s_add_u32 s7, s9, 1.
             words.splice(cmp..cmp, [0xbe89_0381, 0x8007_8109]);

@@ -65,14 +65,14 @@ fn every(groups: [u32; 3]) -> Vec<[u32; 3]> {
 #[test]
 fn splits_only_the_dimension_over_the_limit() {
     let parts = split([70_000, 1, 1], LIMIT, 64).unwrap();
-    assert_eq!(parts, [
-        Part { base: [0, 0, 0], groups: [65_535, 1, 1] },
-        Part { base: [65_535, 0, 0], groups: [4_465, 1, 1] },
-    ]);
-    assert_eq!(split([2, 70_000, 3], LIMIT, 64).unwrap(), [
-        Part { base: [0, 0, 0], groups: [2, 65_535, 3] },
-        Part { base: [0, 65_535, 0], groups: [2, 4_465, 3] },
-    ]);
+    assert_eq!(
+        parts,
+        [Part { base: [0, 0, 0], groups: [65_535, 1, 1] }, Part { base: [65_535, 0, 0], groups: [4_465, 1, 1] },]
+    );
+    assert_eq!(
+        split([2, 70_000, 3], LIMIT, 64).unwrap(),
+        [Part { base: [0, 0, 0], groups: [2, 65_535, 3] }, Part { base: [0, 65_535, 0], groups: [2, 4_465, 3] },]
+    );
     // A count on the limit is one dispatch.
     assert_eq!(split([LIMIT, LIMIT, 1], LIMIT, 64).unwrap(), [Part { base: [0; 3], groups: [LIMIT, LIMIT, 1] }]);
 }

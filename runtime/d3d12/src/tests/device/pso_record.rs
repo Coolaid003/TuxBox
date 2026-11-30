@@ -54,10 +54,7 @@ fn element(name: &'static std::ffi::CStr, index: u32, slot: u32, offset: u32) ->
 #[test]
 fn a_layout_record_keeps_every_field_the_device_reads() {
     let elements = [element(c"POSITION", 0, 0, 0), element(c"TEXCOORD", 1, 1, 12)];
-    let layout = D3D12_INPUT_LAYOUT_DESC {
-        pInputElementDescs: elements.as_ptr(),
-        NumElements: elements.len() as u32,
-    };
+    let layout = D3D12_INPUT_LAYOUT_DESC { pInputElementDescs: elements.as_ptr(), NumElements: elements.len() as u32 };
     let bytes = encode_layout(&layout);
     let mut reader = Reader::new(&bytes);
     assert_eq!(reader.u32(), 2);

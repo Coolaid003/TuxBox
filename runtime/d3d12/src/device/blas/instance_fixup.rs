@@ -5,12 +5,8 @@ use super::{guest, lock, rebuild};
 use core::{ffi::c_void, mem::ManuallyDrop, slice};
 use std::sync::Mutex;
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, FreeLibrary};
-use windows::Win32::Graphics::{
-    Direct3D::ID3DBlob, Direct3D12::*, Dxgi::Common::DXGI_FORMAT_R32_TYPELESS,
-};
-use windows::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-};
+use windows::Win32::Graphics::{Direct3D::ID3DBlob, Direct3D12::*, Dxgi::Common::DXGI_FORMAT_R32_TYPELESS};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::core::{GUID, HRESULT, IUnknown, Interface, Result, s, w};
 
 // The allocator retains the private output through completed GPU work. Tie the
@@ -64,10 +60,7 @@ fn shader() -> Result<Vec<u8>> {
         )
         .ok()?;
         let blob = ID3DBlob::from_raw(raw);
-        Ok(
-            slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
-                .to_vec(),
-        )
+        Ok(slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()).to_vec())
     })();
     // SAFETY: `library` was loaded above, and nothing from it is used after.
     let _ = unsafe { FreeLibrary(library) };
@@ -84,9 +77,7 @@ impl Kernel {
         };
         let desc = |kind| D3D12_ROOT_PARAMETER {
             ParameterType: kind,
-            Anonymous: D3D12_ROOT_PARAMETER_0 {
-                Descriptor: D3D12_ROOT_DESCRIPTOR::default(),
-            },
+            Anonymous: D3D12_ROOT_PARAMETER_0 { Descriptor: D3D12_ROOT_DESCRIPTOR::default() },
             ..Default::default()
         };
         let args = [
@@ -94,10 +85,7 @@ impl Kernel {
             D3D12_ROOT_PARAMETER {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
                 Anonymous: D3D12_ROOT_PARAMETER_0 {
-                    DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
-                        NumDescriptorRanges: 1,
-                        pDescriptorRanges: &range,
-                    },
+                    DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: 1, pDescriptorRanges: &range },
                 },
                 ..Default::default()
             },
@@ -105,10 +93,7 @@ impl Kernel {
             D3D12_ROOT_PARAMETER {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
                 Anonymous: D3D12_ROOT_PARAMETER_0 {
-                    Constants: D3D12_ROOT_CONSTANTS {
-                        Num32BitValues: 2,
-                        ..Default::default()
-                    },
+                    Constants: D3D12_ROOT_CONSTANTS { Num32BitValues: 2, ..Default::default() },
                 },
                 ..Default::default()
             },
@@ -126,18 +111,13 @@ impl Kernel {
         let blob = blob.ok_or(E_NOTIMPL)?;
         // SAFETY: `device` is live, and the call reads the serialized blob, alive here.
         let root: ID3D12RootSignature = unsafe {
-            device.CreateRootSignature(
-                0,
-                slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()),
-            )?
+            device
+                .CreateRootSignature(0, slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()))?
         };
         let shader = shader()?;
         let mut desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
             pRootSignature: ManuallyDrop::new(Some(root.clone())),
-            CS: D3D12_SHADER_BYTECODE {
-                pShaderBytecode: shader.as_ptr().cast(),
-                BytecodeLength: shader.len(),
-            },
+            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: shader.as_ptr().cast(), BytecodeLength: shader.len() },
             ..Default::default()
         };
         // SAFETY: `desc` is a local whose shader bytes and root signature outlive the call.
@@ -146,10 +126,7 @@ impl Kernel {
         unsafe {
             ManuallyDrop::drop(&mut desc.pRootSignature);
         }
-        Ok(Self {
-            root,
-            pipeline: pipeline?,
-        })
+        Ok(Self { root, pipeline: pipeline? })
     }
 }
 
@@ -189,24 +166,18 @@ impl Instances {
         )?;
         // SAFETY: `device.native` is live, and the description is a local.
         let heap: ID3D12DescriptorHeap = unsafe {
-            device
-                .native
-                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
-                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                    NumDescriptors: 1,
-                    Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
-                    NodeMask: 0,
-                })?
+            device.native.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                NumDescriptors: 1,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            })?
         };
         // SAFETY: `output` and `heap` are live; the resource takes its own reference to the heap.
         unsafe {
             output.SetPrivateDataInterface(&RECORD_HEAP, &heap)?;
         }
-        let instances = Self {
-            output,
-            heap,
-            latest: Mutex::new(None),
-        };
+        let instances = Self { output, heap, latest: Mutex::new(None) };
         // Initialize the table before setting it, even on drivers which inspect
         // the descriptor as soon as the root table is recorded.
         // SAFETY: `owner` is the controlling guest device (`# Safety`), as `prepare` requires.
@@ -226,10 +197,7 @@ impl Instances {
             host.SetComputeRootSignature(&kernel.root);
             host.SetPipelineState(&kernel.pipeline);
             host.SetComputeRootShaderResourceView(0, address);
-            host.SetComputeRootDescriptorTable(
-                1,
-                instances.heap.GetGPUDescriptorHandleForHeapStart(),
-            );
+            host.SetComputeRootDescriptorTable(1, instances.heap.GetGPUDescriptorHandleForHeapStart());
             host.SetComputeRootUnorderedAccessView(2, instances.output.GetGPUVirtualAddress());
             host.SetComputeRoot32BitConstants(3, 2, bounds.as_ptr().cast(), 0);
             let label = crate::diagnostics::gpu_trace::enabled().then(|| {
@@ -238,13 +206,9 @@ impl Instances {
                     instances.output.GetGPUVirtualAddress()
                 ))
             });
-            crate::diagnostics::gpu_trace::around(
-                host,
-                host.as_raw().addr(),
-                "instance_fixup",
-                label.as_ref(),
-                || host.Dispatch(x, groups.div_ceil(x), 1),
-            );
+            crate::diagnostics::gpu_trace::around(host, host.as_raw().addr(), "instance_fixup", label.as_ref(), || {
+                host.Dispatch(x, groups.div_ceil(x), 1)
+            });
             instances.barrier(host, true);
         }
         Ok(instances)
@@ -258,10 +222,7 @@ impl Instances {
     ///
     /// `host` must be open for recording.
     unsafe fn barrier(&self, host: &ID3D12GraphicsCommandList4, read: bool) {
-        let (write, srv) = (
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        );
+        let (write, srv) = (D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         let mut barrier = D3D12_RESOURCE_BARRIER {
             Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
             Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
@@ -308,8 +269,7 @@ impl Instances {
         }
         // SAFETY: `self.heap` and the table are live; the heap takes its own reference to the table.
         unsafe {
-            self.heap
-                .SetPrivateDataInterface(&TABLE_BUFFER, &table.resource)?;
+            self.heap.SetPrivateDataInterface(&TABLE_BUFFER, &table.resource)?;
             device.native.CreateShaderResourceView(
                 &table.resource,
                 Some(&D3D12_SHADER_RESOURCE_VIEW_DESC {
@@ -362,9 +322,6 @@ impl Table {
             }
             table.Unmap(0, None);
         }
-        Ok(Self {
-            resource: table,
-            words: size / 4,
-        })
+        Ok(Self { resource: table, words: size / 4 })
     }
 }

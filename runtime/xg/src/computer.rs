@@ -46,9 +46,7 @@ pub(super) fn log_rejected_desc(result: i32, desc: &Desc) {
     static FAILURES_LOGGED: AtomicU32 = AtomicU32::new(0);
     let target = std::env::var_os("TUXBOX_LOG");
     let stderr = target.as_deref() == Some(OsStr::new("stderr"));
-    if !(stderr
-        || target.as_deref() == Some(OsStr::new("1"))
-        || std::env::var_os("TUXBOX_XG_TRACE").is_some())
+    if !(stderr || target.as_deref() == Some(OsStr::new("1")) || std::env::var_os("TUXBOX_XG_TRACE").is_some())
         || FAILURES_LOGGED.fetch_add(1, Ordering::Relaxed) >= 128
     {
         return;
@@ -72,9 +70,7 @@ pub(super) fn log_rejected_desc(result: i32, desc: &Desc) {
     } else {
         message.push('\0');
         // SAFETY: `message` ends with the NUL pushed above.
-        unsafe {
-            windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA(message.as_ptr())
-        };
+        unsafe { windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA(message.as_ptr()) };
     }
 }
 
@@ -117,14 +113,7 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
         };
         // SAFETY: `out` was checked non-null and is writable and disjoint from the new object.
         let result = unsafe {
-            allocate_computer(
-                depth.data_plane(false),
-                3,
-                0,
-                desc.flags,
-                descriptor::Image::Typed(desc.format),
-                out,
-            )
+            allocate_computer(depth.data_plane(false), 3, 0, desc.flags, descriptor::Image::Typed(desc.format), out)
         };
         if result == S_OK {
             // SAFETY: on success `*out` is the new computer, which nothing else references yet.
@@ -154,11 +143,13 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
             }
         }
         4 => {
-            let allowed_flags = if desc.layout == 261 && !matches!(desc.format, 70..=84 | 94..=99) {
-                0x300005
-            } else { 0x300004 };
+            let allowed_flags =
+                if desc.layout == 261 && !matches!(desc.format, 70..=84 | 94..=99) { 0x300005 } else { 0x300004 };
             if !(desc.alignment == 0 || (desc.layout == 261 && desc.alignment == 4096))
-                || desc.flags & !allowed_flags != 0 || desc.samples != 1 || desc.quality != 0 {
+                || desc.flags & !allowed_flags != 0
+                || desc.samples != 1
+                || desc.quality != 0
+            {
                 return E_NOTIMPL;
             }
             let Ok(width) = u32::try_from(desc.width) else { return E_NOTIMPL };
@@ -194,11 +185,7 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
             Err(hr) => return hr,
         },
         3 if desc.layout == 0 && uav_64k(desc) => {
-            let placed = if desc.mips > 1 {
-                Plane::compute_64k_mips(desc)
-            } else {
-                Plane::compute_64k_color(desc)
-            };
+            let placed = if desc.mips > 1 { Plane::compute_64k_mips(desc) } else { Plane::compute_64k_color(desc) };
             // A shape the 64 KiB profiles cannot hold keeps the 4 KiB placement.
             match placed {
                 Ok(plane) => (plane, 3),
@@ -210,12 +197,9 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
         }
         3 if desc.layout == 0
             && desc.mips > 1
-            && matches!(
-                desc.flags,
-                1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005
-            )
-            && matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
-        => {
+            && matches!(desc.flags, 1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005)
+            && matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93) =>
+        {
             match Plane::compute_64k_mips(desc) {
                 Ok(plane) => (plane, 3),
                 Err(hr) => return hr,
@@ -224,29 +208,19 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
         3 if desc.layout == 0
             && matches!(
                 desc.flags,
-                1 | 5
-                    | 0x100001
-                    | 0x100005
-                    | 0x200001
-                    | 0x200005
-                    | 0x300001
-                    | 0x300005
-                    | 0xc00001
-                    | 0xc00005
+                1 | 5 | 0x100001 | 0x100005 | 0x200001 | 0x200005 | 0x300001 | 0x300005 | 0xc00001 | 0xc00005
             )
-            && matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93)
-        => {
+            && matches!(desc.format, 1..=4 | 9..=18 | 23..=39 | 41..=43 | 48..=54 | 56..=65 | 87 | 88 | 90..=93) =>
+        {
             match Plane::compute_64k_color(desc) {
                 Ok(plane) => (plane, 3),
                 Err(hr) => return hr,
             }
         }
-        3 if matches!(desc.layout, 0 | 261) => {
-            match color_4k(desc) {
-                Ok(plane) => (plane, 3),
-                Err(hr) => return hr,
-            }
-        }
+        3 if matches!(desc.layout, 0 | 261) => match color_4k(desc) {
+            Ok(plane) => (plane, 3),
+            Err(hr) => return hr,
+        },
         _ => match Plane::compute(desc) {
             Ok(plane) => (plane, 3),
             Err(hr) => return hr,
@@ -256,24 +230,13 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
         0
     } else if matches!(desc.flags, 0xc00001 | 0xc00005) {
         2
-    } else if matches!(desc.flags, 1 | 5)
-        && dimension == 3
-        && desc.layout == 0
-        && plane.element_bytes() <= 8
-    {
+    } else if matches!(desc.flags, 1 | 5) && dimension == 3 && desc.layout == 0 && plane.element_bytes() <= 8 {
         1
     } else {
         0
     };
     // SAFETY: as above.
     unsafe {
-        allocate_computer(
-            plane,
-            dimension,
-            color_metadata,
-            desc.flags,
-            descriptor::Image::Typed(desc.format),
-            out,
-        )
+        allocate_computer(plane, dimension, color_metadata, desc.flags, descriptor::Image::Typed(desc.format), out)
     }
 }

@@ -89,7 +89,12 @@ impl Deferred {
 
     /// Read the bitmaps and publish the textures they name. The batch and the
     /// bitmap copies have completed.
-    pub(super) fn publish(self, device: &ID3D12Device, copier: &mut Option<Copier>, spares: &Arc<Spares>) -> Result<()> {
+    pub(super) fn publish(
+        self,
+        device: &ID3D12Device,
+        copier: &mut Option<Copier>,
+        spares: &Arc<Spares>,
+    ) -> Result<()> {
         let Self { parts, pool, heaps, candidates, .. } = self;
         let words = (parts.bitmaps * BYTES / 4) as usize;
         let mut mapped = core::ptr::null_mut();
@@ -109,7 +114,10 @@ impl Deferred {
         super::lock(&pool).push(parts);
         let places: Vec<(Range<usize>, usize)> = heaps.iter().map(|heap| (heap.range.clone(), heap.stride)).collect();
         let written: Vec<Arc<Texture>> =
-            named(unknown, &slots, &places, |heap, slot| heaps[heap].position(slot), &candidates).into_iter().cloned().collect();
+            named(unknown, &slots, &places, |heap, slot| heaps[heap].position(slot), &candidates)
+                .into_iter()
+                .cloned()
+                .collect();
         if written.is_empty() {
             return Ok(());
         }

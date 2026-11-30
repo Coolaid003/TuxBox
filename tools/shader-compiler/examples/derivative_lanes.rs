@@ -40,7 +40,11 @@ fn main() {
     shader.required_features = Some(1 << 25);
     shader.has_root_sig = true;
     shader.root_sig = Some(tuxbox_dxbc::rootsig::RootSig {
-        version: 1, flags: 0x400, params: Vec::new(), num_static_samplers: 0, static_samplers: Vec::new(),
+        version: 1,
+        flags: 0x400,
+        params: Vec::new(),
+        num_static_samplers: 0,
+        static_samplers: Vec::new(),
     });
     match hlsl::translate(&shader) {
         Ok(result) => print!("{}", result.hlsl),

@@ -58,11 +58,11 @@ pub(super) fn is_this_package(identifier: &str) -> bool {
 /// # Safety
 ///
 /// The slot contract (module docs).
-pub(crate) unsafe extern "system" fn package_mount(
-    _: &Object, identifier: *const u8, block: *mut c_void,
-) -> i32 {
+pub(crate) unsafe extern "system" fn package_mount(_: &Object, identifier: *const u8, block: *mut c_void) -> i32 {
     crate::report(format_args!("called package_mount"));
-    if block.is_null() { return INVALID; }
+    if block.is_null() {
+        return INVALID;
+    }
     // SAFETY: `identifier` is null or NUL-terminated (the slot contract), as `identifier_text` requires.
     let status = match unsafe { identifier_text(identifier) } {
         Some(name) if is_this_package(&name) && package_drive_mounted() => OK,
@@ -86,13 +86,19 @@ pub(crate) unsafe extern "system" fn package_mount(
 ///
 /// The slot contract (module docs).
 pub(crate) unsafe extern "system" fn package_mount_result(
-    _: &Object, block: *mut c_void, out: *mut *mut c_void,
+    _: &Object,
+    block: *mut c_void,
+    out: *mut *mut c_void,
 ) -> i32 {
-    if out.is_null() { return POINTER; }
+    if out.is_null() {
+        return POINTER;
+    }
     match take(block) {
         Ok(Payload::Mount) => {
             let handle = open_mount(PACKAGE_MOUNT_PATH);
-            if handle.is_null() { return INVALID; }
+            if handle.is_null() {
+                return INVALID;
+            }
             // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
             unsafe { out.write(handle) };
             OK
@@ -108,7 +114,9 @@ pub(crate) unsafe extern "system" fn package_mount_result(
 ///
 /// The slot contract (module docs).
 pub(crate) unsafe extern "system" fn mount_path_size(_: &Object, handle: *const c_void, out: *mut usize) -> i32 {
-    if out.is_null() { return POINTER; }
+    if out.is_null() {
+        return POINTER;
+    }
     let Some(path) = mounted_path(handle) else { return INVALID };
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(path.as_bytes_with_nul().len()) };
@@ -120,13 +128,15 @@ pub(crate) unsafe extern "system" fn mount_path_size(_: &Object, handle: *const 
 /// # Safety
 ///
 /// The slot contract (module docs).
-pub(crate) unsafe extern "system" fn mount_path(
-    _: &Object, handle: *const c_void, size: usize, out: *mut u8,
-) -> i32 {
+pub(crate) unsafe extern "system" fn mount_path(_: &Object, handle: *const c_void, size: usize, out: *mut u8) -> i32 {
     let Some(path) = mounted_path(handle) else { return INVALID };
-    if out.is_null() { return POINTER; }
+    if out.is_null() {
+        return POINTER;
+    }
     let needed = path.as_bytes_with_nul().len();
-    if size < needed { return INSUFFICIENT_BUFFER; }
+    if size < needed {
+        return INSUFFICIENT_BUFFER;
+    }
     // SAFETY: `out` was checked non-null and holds `size` bytes (the slot contract), and the size check above
     // covers the needed written; the source is a local value.
     unsafe { core::ptr::copy_nonoverlapping(path.as_ptr().cast::<u8>(), out, needed) };

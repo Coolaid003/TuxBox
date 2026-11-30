@@ -37,7 +37,13 @@ fn each_repeat_is_counted_by_its_kind() {
         image(500, 30, 28, 64, 3),
     ];
     let report = classify(&mut images);
-    let expect = [(Kind::Cast, 90), (Kind::Reinterpreted, 80), (Kind::Subset, 70), (Kind::OtherAtAddress, 60), (Kind::Inside, 40)];
+    let expect = [
+        (Kind::Cast, 90),
+        (Kind::Reinterpreted, 80),
+        (Kind::Subset, 70),
+        (Kind::OtherAtAddress, 60),
+        (Kind::Inside, 40),
+    ];
     for (kind, bytes) in expect {
         assert_eq!(report.kinds[&kind], (1, bytes), "{kind:?}");
     }

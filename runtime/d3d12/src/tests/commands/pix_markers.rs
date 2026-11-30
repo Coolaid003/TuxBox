@@ -75,10 +75,7 @@ fn the_decoder_reads_wide_names() {
     }
     for chunk in units.chunks_exact(4) {
         words.push(
-            u64::from(chunk[0])
-                | u64::from(chunk[1]) << 16
-                | u64::from(chunk[2]) << 32
-                | u64::from(chunk[3]) << 48,
+            u64::from(chunk[0]) | u64::from(chunk[1]) << 16 | u64::from(chunk[2]) << 32 | u64::from(chunk[3]) << 48,
         );
     }
     let size = words.len() as u64;

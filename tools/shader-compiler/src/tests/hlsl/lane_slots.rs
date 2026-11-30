@@ -53,8 +53,19 @@ const SKIP_BASE: u32 = 0xbf840002; // s_cbranch_scc0 2 (over BASE)
 
 #[test]
 fn a_wave64_slot_with_flags_above_its_row_is_private() {
-    assert!(exchange_is_private(&[&[EXEC64], &LOW9, &HIGH9, &[SLOT16], &ROW16, &FLAG16, &KEEP_HIGH16, &FIELD31, &CHOOSE16,
-        &MASK31, &EXCHANGE31]));
+    assert!(exchange_is_private(&[
+        &[EXEC64],
+        &LOW9,
+        &HIGH9,
+        &[SLOT16],
+        &ROW16,
+        &FLAG16,
+        &KEEP_HIGH16,
+        &FIELD31,
+        &CHOOSE16,
+        &MASK31,
+        &EXCHANGE31
+    ]));
 }
 
 #[test]

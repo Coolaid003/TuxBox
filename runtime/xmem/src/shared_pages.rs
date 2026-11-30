@@ -5,11 +5,10 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Foundation::{ERROR_INVALID_ADDRESS, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEM_COMMIT, MEM_DECOMMIT,
-    MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE,
-    MEM_RESERVE_PLACEHOLDER, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
-    MapViewOfFile3, PAGE_NOACCESS, PAGE_READWRITE, SEC_RESERVE, UnmapViewOfFile, UnmapViewOfFile2,
-    VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect, VirtualQuery,
+    CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEM_COMMIT, MEM_DECOMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE,
+    MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, MEMORY_BASIC_INFORMATION,
+    MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, MapViewOfFile3, PAGE_NOACCESS, PAGE_READWRITE, SEC_RESERVE,
+    UnmapViewOfFile, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect, VirtualQuery,
 };
 use windows_sys::Win32::System::SystemServices::{MEM_COALESCE_PLACEHOLDERS, MEM_WRITE_WATCH};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -38,8 +37,15 @@ pub(super) fn replace_aperture(address: *mut c_void, bytes: usize) -> *mut c_voi
     // SAFETY: replacing a placeholder succeeds only on a placeholder spanning exactly this range, which holds
     // nothing (the memory contract).
     let base = unsafe {
-        VirtualAlloc2(GetCurrentProcess(), address, bytes, MEM_RESERVE | MEM_REPLACE_PLACEHOLDER,
-            PAGE_NOACCESS, ptr::null_mut(), 0)
+        VirtualAlloc2(
+            GetCurrentProcess(),
+            address,
+            bytes,
+            MEM_RESERVE | MEM_REPLACE_PLACEHOLDER,
+            PAGE_NOACCESS,
+            ptr::null_mut(),
+            0,
+        )
     };
     // SAFETY: `base..base + bytes` is the reservation just made from a placeholder and still empty; releasing
     // it back to a placeholder frees nothing in use.
@@ -64,10 +70,7 @@ pub(super) struct Section {
 
 impl Section {
     pub(super) fn new(count: usize) -> Self {
-        Self {
-            bytes: count as u64 * PAGE as u64,
-            handle: OnceLock::new(),
-        }
+        Self { bytes: count as u64 * PAGE as u64, handle: OnceLock::new() }
     }
 
     fn handle(&self) -> Result<(*mut c_void, bool), u32> {
@@ -154,9 +157,8 @@ impl Section {
         let within = usize::try_from(offset - base).expect("within one page");
         let span = within + len;
         // SAFETY: a new view of the open section, at an address the OS picks.
-        let view = unsafe {
-            MapViewOfFile(handle, FILE_MAP_WRITE, (base >> 32) as u32, (base & 0xffff_ffff) as u32, span)
-        };
+        let view =
+            unsafe { MapViewOfFile(handle, FILE_MAP_WRITE, (base >> 32) as u32, (base & 0xffff_ffff) as u32, span) };
         if view.Value.is_null() {
             return Err(crate::last_error());
         }
@@ -190,15 +192,8 @@ impl Section {
     pub(super) unsafe fn read_into(&self, offset: u64, dest: *mut u8) -> Result<(), u32> {
         let (handle, _) = self.handle()?;
         // SAFETY: a new read-only view of the open section, at an address the OS picks.
-        let view = unsafe {
-            MapViewOfFile(
-                handle,
-                FILE_MAP_READ,
-                (offset >> 32) as u32,
-                (offset & 0xffff_ffff) as u32,
-                PAGE,
-            )
-        };
+        let view =
+            unsafe { MapViewOfFile(handle, FILE_MAP_READ, (offset >> 32) as u32, (offset & 0xffff_ffff) as u32, PAGE) };
         if view.Value.is_null() {
             return Err(crate::last_error());
         }
@@ -230,9 +225,7 @@ fn commit_whole(handle: *mut c_void, bytes: usize) -> bool {
 }
 
 pub(super) fn unmap(address: usize) -> Result<(), u32> {
-    let view = MEMORY_MAPPED_VIEW_ADDRESS {
-        Value: address as _,
-    };
+    let view = MEMORY_MAPPED_VIEW_ADDRESS { Value: address as _ };
     // SAFETY: `address` is a view xmem mapped into title memory (the memory contract); the call fails on
     // anything else, and unmapping to a placeholder invalidates no Rust reference.
     if unsafe { UnmapViewOfFile2(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER) } == 0 {
@@ -258,12 +251,7 @@ pub(super) fn watch_refused() {
 
 /// Replaces a placeholder with private memory. With `watch`, asks the OS to
 /// record writes to it, and returns whether it does.
-pub(super) fn map_private_range_protect(
-    address: usize,
-    bytes: usize,
-    protect: u32,
-    watch: bool,
-) -> Result<bool, u32> {
+pub(super) fn map_private_range_protect(address: usize, bytes: usize, protect: u32, watch: bool) -> Result<bool, u32> {
     // SAFETY: replacing a placeholder succeeds only on a placeholder spanning exactly this range, which holds
     // nothing (the memory contract).
     let allocate = |flag| unsafe {
@@ -293,11 +281,7 @@ pub(super) fn map_private_range_protect(
 /// Replaces a placeholder with reserved (uncommitted) private memory so
 /// individual 64 KiB pages can be committed on demand inside one OS
 /// allocation. With `watch`, asks the OS to record writes (`MEM_WRITE_WATCH`).
-pub(super) fn reserve_private_range(
-    address: usize,
-    bytes: usize,
-    watch: bool,
-) -> Result<bool, u32> {
+pub(super) fn reserve_private_range(address: usize, bytes: usize, watch: bool) -> Result<bool, u32> {
     // SAFETY: replacing a placeholder succeeds only on a placeholder spanning exactly this range, which holds
     // nothing (the memory contract).
     let allocate = |flag| unsafe {
@@ -333,11 +317,7 @@ pub(super) fn unmap_private_range(address: usize, bytes: usize) -> Result<(), u3
     }
 }
 
-pub(super) fn commit_private_range_protect(
-    address: usize,
-    bytes: usize,
-    protect: u32,
-) -> Result<(), u32> {
+pub(super) fn commit_private_range_protect(address: usize, bytes: usize, protect: u32) -> Result<(), u32> {
     // SAFETY: `address..address + bytes` lies in a title reservation (the memory contract); committing there
     // only makes pages usable, and the call fails outside a reservation.
     if unsafe { VirtualAlloc(address as _, bytes, MEM_COMMIT, protect) }.is_null() {
@@ -347,11 +327,7 @@ pub(super) fn commit_private_range_protect(
     }
 }
 
-pub(super) fn protect_private_range(
-    address: usize,
-    bytes: usize,
-    protect: u32,
-) -> Result<(), u32> {
+pub(super) fn protect_private_range(address: usize, bytes: usize, protect: u32) -> Result<(), u32> {
     let mut ignored = 0u32;
     // SAFETY: `address..address + bytes` is title memory (the memory contract), so a protection change
     // invalidates no Rust reference; `ignored` is a local.
@@ -365,24 +341,13 @@ pub(super) fn protect_private_range(
 pub(super) fn decommit_private_range(address: usize, bytes: usize) -> Result<(), u32> {
     // SAFETY: `address..address + bytes` is title memory (the memory contract); decommitting it invalidates
     // no Rust reference.
-    if unsafe { VirtualFree(address as _, bytes, MEM_DECOMMIT) } == 0 {
-        Err(crate::last_error())
-    } else {
-        Ok(())
-    }
+    if unsafe { VirtualFree(address as _, bytes, MEM_DECOMMIT) } == 0 { Err(crate::last_error()) } else { Ok(()) }
 }
 
 pub(super) fn region(address: usize) -> Result<MEMORY_BASIC_INFORMATION, u32> {
     let mut info = MEMORY_BASIC_INFORMATION::default();
     // SAFETY: VirtualQuery only reads the address space map; `info` is a local of the size passed.
-    if unsafe {
-        VirtualQuery(
-            address as _,
-            &mut info,
-            size_of::<MEMORY_BASIC_INFORMATION>(),
-        )
-    } == 0
-    {
+    if unsafe { VirtualQuery(address as _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
         return Err(crate::last_error());
     }
     Ok(info)

@@ -17,10 +17,7 @@ fn session() -> Option<&'static PathBuf> {
     SESSION
         .get_or_init(|| {
             let name = std::env::var("TUXBOX_SHADER_SESSION").ok()?;
-            if !name.starts_with("run-")
-                || !name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            if !name.starts_with("run-") || !name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
             {
                 return None;
             }
@@ -77,16 +74,10 @@ fn compiler_cache(session: &Path) -> Option<&'static PathBuf> {
         Some(cache)
     } else {
         let id = read_digest(&session.join("compiler-id"))?;
-        if !id
-            .iter()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
-        {
+        if !id.iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c)) {
             return None;
         }
-        let directory = session
-            .parent()?
-            .join("runtime")
-            .join(str::from_utf8(&id).ok()?);
+        let directory = session.parent()?.join("runtime").join(str::from_utf8(&id).ok()?);
         Some(CACHE.get_or_init(|| directory))
     }
 }
@@ -136,22 +127,12 @@ struct RuntimeCache {
 
 impl Default for RuntimeCache {
     fn default() -> Self {
-        Self::with_limits(
-            MAX_RUNTIME_SHADERS,
-            MAX_RUNTIME_BYTES,
-            MAX_RUNTIME_ENTRY_BYTES,
-            MAX_REFUSALS,
-        )
+        Self::with_limits(MAX_RUNTIME_SHADERS, MAX_RUNTIME_BYTES, MAX_RUNTIME_ENTRY_BYTES, MAX_REFUSALS)
     }
 }
 
 impl RuntimeCache {
-    fn with_limits(
-        max_shaders: usize,
-        max_bytes: usize,
-        max_entry_bytes: usize,
-        max_refusals: usize,
-    ) -> Self {
+    fn with_limits(max_shaders: usize, max_bytes: usize, max_entry_bytes: usize, max_refusals: usize) -> Self {
         Self {
             translations: HashMap::new(),
             insertion_order: VecDeque::new(),
@@ -177,34 +158,21 @@ impl RuntimeCache {
         if capacity > self.max_entry_bytes || self.max_shaders == 0 || capacity > self.max_bytes {
             return;
         }
-        if self
-            .translations
-            .get(&stage)
-            .is_some_and(|entries| entries.contains_key(key))
-        {
+        if self.translations.get(&stage).is_some_and(|entries| entries.contains_key(key)) {
             return;
         }
-        while self.insertion_order.len() >= self.max_shaders
-            || self.total_bytes + capacity > self.max_bytes
-        {
+        while self.insertion_order.len() >= self.max_shaders || self.total_bytes + capacity > self.max_bytes {
             let Some((old_stage, oldest)) = self.insertion_order.pop_front() else {
                 break;
             };
-            if let Some(removed) = self
-                .translations
-                .get_mut(&old_stage)
-                .and_then(|entries| entries.remove(&oldest))
-            {
+            if let Some(removed) = self.translations.get_mut(&old_stage).and_then(|entries| entries.remove(&oldest)) {
                 self.total_bytes -= removed.capacity();
             }
         }
         self.total_bytes += capacity;
         let key: Arc<str> = Arc::from(key);
         self.insertion_order.push_back((stage, Arc::clone(&key)));
-        self.translations
-            .entry(stage)
-            .or_default()
-            .insert(key, Arc::new(bytes));
+        self.translations.entry(stage).or_default().insert(key, Arc::new(bytes));
     }
 
     fn remember_refusal(&mut self, key: &str) {
@@ -228,31 +196,19 @@ fn runtime_cache() -> &'static RwLock<RuntimeCache> {
 }
 
 fn runtime_lookup(stage: Stage, key: &str) -> Option<RuntimeHit> {
-    runtime_cache()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .lookup(stage, key)
+    runtime_cache().read().unwrap_or_else(|e| e.into_inner()).lookup(stage, key)
 }
 
 fn remember_translation(stage: Stage, key: &str, bytes: Vec<u8>) {
-    runtime_cache()
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .remember_translation(stage, key, bytes);
+    runtime_cache().write().unwrap_or_else(|e| e.into_inner()).remember_translation(stage, key, bytes);
 }
 
 fn remember_refusal(key: &str) {
-    runtime_cache()
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .remember_refusal(key);
+    runtime_cache().write().unwrap_or_else(|e| e.into_inner()).remember_refusal(key);
 }
 
 fn publish_translation(pending: &Path, result: &Path, bytes: &[u8]) -> bool {
-    if fs::write(pending, bytes)
-        .and_then(|()| fs::rename(pending, result))
-        .is_ok()
-    {
+    if fs::write(pending, bytes).and_then(|()| fs::rename(pending, result)).is_ok() {
         return true;
     }
     let _ = fs::remove_file(pending);
@@ -486,11 +442,7 @@ fn pause_after(waited: Duration) -> Duration {
 ///
 /// The host answers a shader it has compiled before in a few milliseconds, and
 /// a title that creates its shaders one at a time waits for each answer.
-fn await_reply<T>(
-    limit: Duration,
-    mut pause: impl FnMut(Duration),
-    mut look: impl FnMut() -> Option<T>,
-) -> Option<T> {
+fn await_reply<T>(limit: Duration, mut pause: impl FnMut(Duration), mut look: impl FnMut() -> Option<T>) -> Option<T> {
     let start = Instant::now();
     loop {
         if let Some(reply) = look() {

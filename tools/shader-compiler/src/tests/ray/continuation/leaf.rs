@@ -34,10 +34,7 @@ fn renamed_payload_address_must_reach_each_store() {
         0xbe80201e, // return
     ];
     let analyze = |words: &[u32]| {
-        let bytes = words
-            .iter()
-            .flat_map(|w| w.to_le_bytes())
-            .collect::<Vec<_>>();
+        let bytes = words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
         Stack::analyze(&bytes, &(0..bytes.len()), 16)
     };
     assert!(analyze(&words).is_ok());

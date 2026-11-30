@@ -16,11 +16,22 @@ fn bounded_psv_range_requires_every_physical_binding() {
     }
     let size = (program.len() - 16) as u32;
     program[8..12].copy_from_slice(&size.to_le_bytes());
-    let root = RootSig { version: 2, flags: 0,
-        params: vec![RootParam { visibility: 7,
-            kind: RootParamKind::Table(vec![RootRange { range_type: 0, num: 2,
-                base_register: 7, space: 1, offset_in_table: 0 }]) }],
-        num_static_samplers: 0, static_samplers: Vec::new() };
+    let root = RootSig {
+        version: 2,
+        flags: 0,
+        params: vec![RootParam {
+            visibility: 7,
+            kind: RootParamKind::Table(vec![RootRange {
+                range_type: 0,
+                num: 2,
+                base_register: 7,
+                space: 1,
+                offset_in_table: 0,
+            }]),
+        }],
+        num_static_samplers: 0,
+        static_samplers: Vec::new(),
+    };
     let layout = MeshLayout::read(&program, &[[5, 1, 7, 8]], &root).unwrap();
     assert_eq!(layout.tables[&(17, 0)].register, 7);
     assert_eq!(layout.tables[&(17, 32)].register, 8);
@@ -38,11 +49,7 @@ fn remaps_mesh_slots_only_if_both_fssm_tables_agree() {
     program[..8].copy_from_slice(b"FSSM\x01\x01\0\0");
     for (field, count, rows) in [
         (0xe8, 0xf8, [[3, 16, 1, 7, 0x109u32], [0, 0, 2, 500, 0x20a]]),
-        (
-            0xf0,
-            0xfc,
-            [[0x300, 16, 7, 64, 0x10904], [2, 0, 500, 0, 0x20a04]],
-        ),
+        (0xf0, 0xfc, [[0x300, 16, 7, 64, 0x10904], [2, 0, 500, 0, 0x20a04]]),
     ] {
         let offset = (program.len() - 16) as u64;
         program[field..field + 8].copy_from_slice(&offset.to_le_bytes());
@@ -67,23 +74,14 @@ fn remaps_mesh_slots_only_if_both_fssm_tables_agree() {
         params: vec![
             table.clone(),
             table,
-            RootParam {
-                visibility: 0,
-                kind: RootParamKind::Constants {
-                    register: 500,
-                    space: 0,
-                    num32: 2,
-                },
-            },
+            RootParam { visibility: 0, kind: RootParamKind::Constants { register: 500, space: 0, num32: 2 } },
         ],
         num_static_samplers: 0,
         static_samplers: Vec::new(),
     };
     let resources = [[5, 1, 7, 7], [2, 0, 500, 500]];
     let layout = MeshLayout::read(&program, &resources, &root).unwrap();
-    let RootParamKind::Table(ranges) = &layout.replacements[&1] else {
-        panic!("expected a table")
-    };
+    let RootParamKind::Table(ranges) = &layout.replacements[&1] else { panic!("expected a table") };
     assert_eq!((ranges[0].offset_in_table, ranges[0].base_register), (2, 7));
     assert_eq!(layout.tables[&(17, 64)].stride_words, Some(16));
     assert!(layout.takes_sgpr(19));
@@ -128,9 +126,7 @@ fn pixel_programs_can_hold_unordered_access_textures() {
         let layout = MeshLayout::read_stage(&program, &resources, &root(visibility), true).unwrap();
         let texture = layout.tables[&(16, 32)];
         assert_eq!((texture.kind, texture.register, texture.space), (1, 2, 0));
-        let RootParamKind::Table(ranges) = &layout.replacements[&0] else {
-            panic!("expected a table")
-        };
+        let RootParamKind::Table(ranges) = &layout.replacements[&0] else { panic!("expected a table") };
         let slots: Vec<_> = ranges.iter().map(|r| (r.range_type, r.base_register, r.offset_in_table)).collect();
         assert_eq!(slots, [(0, 4, 0), (1, 2, 1)]);
     }
@@ -181,9 +177,7 @@ fn pixel_layout_replaces_a_table_the_root_declares_one_slot_short() {
     let resources = [[2, 1, 5, 5], [3, 1, 75, 75]];
     let layout = MeshLayout::read_stage(&program, &resources, &root, true).unwrap();
     assert!(!layout.replacements.contains_key(&0));
-    let RootParamKind::Table(ranges) = &layout.replacements[&1] else {
-        panic!("expected a table")
-    };
+    let RootParamKind::Table(ranges) = &layout.replacements[&1] else { panic!("expected a table") };
     let slots: Vec<_> = ranges.iter().map(|r| (r.range_type, r.base_register, r.space, r.offset_in_table)).collect();
     assert_eq!(slots, [(0, 75, 1, 2), (2, 5, 1, 3)]);
 }
@@ -195,7 +189,9 @@ fn pixel_layout_reads_four_word_typed_unordered_access_views() {
     let build = |rows: [[u32; 5]; 2]| {
         let mut program = vec![0; 0x100];
         program[..8].copy_from_slice(b"FSSM\x01\x01\0\0");
-        for (field, count, rows) in [(0xe8, 0xf8, [[3, 16, 1, 91, 0x008u32], [3, 24, 1, 13, 0x008]]), (0xf0, 0xfc, rows)] {
+        for (field, count, rows) in
+            [(0xe8, 0xf8, [[3, 16, 1, 91, 0x008u32], [3, 24, 1, 13, 0x008]]), (0xf0, 0xfc, rows)]
+        {
             let offset = (program.len() - 16) as u64;
             program[field..field + 8].copy_from_slice(&offset.to_le_bytes());
             program[count..count + 4].copy_from_slice(&2u32.to_le_bytes());
@@ -206,7 +202,13 @@ fn pixel_layout_reads_four_word_typed_unordered_access_views() {
         program
     };
     let program = build([[0x300, 16, 91, 4, 0x00808], [0x303, 24, 13, 4, 0x00804]]);
-    let range = |range_type, base_register| RootRange { range_type, num: 1, base_register, space: 0, offset_in_table: u32::MAX };
+    let range = |range_type, base_register| RootRange {
+        range_type,
+        num: 1,
+        base_register,
+        space: 0,
+        offset_in_table: u32::MAX,
+    };
     let root = RootSig {
         version: 2,
         flags: 0xc00,
@@ -221,15 +223,16 @@ fn pixel_layout_reads_four_word_typed_unordered_access_views() {
     let layout = MeshLayout::read_stage(&program, &resources, &root, true).unwrap();
     let view = layout.tables[&(16, 96)];
     assert_eq!((view.kind, view.register, view.space), (1, 13, 0));
-    let RootParamKind::Table(ranges) = &layout.replacements[&0] else {
-        panic!("expected a table")
-    };
+    let RootParamKind::Table(ranges) = &layout.replacements[&0] else { panic!("expected a table") };
     let slots: Vec<_> = ranges.iter().map(|r| (r.range_type, r.base_register, r.offset_in_table)).collect();
     assert_eq!(slots, [(0, 91, 2), (1, 13, 3)]);
     // A mesh program records the same view (ProjectScarlett declares u7 so).
     let mesh = MeshLayout::read(&program, &resources, &root).unwrap();
     let (seen, wanted) = (mesh.tables[&(16, 96)], layout.tables[&(16, 96)]);
-    assert_eq!((seen.parameter, seen.kind, seen.register, seen.space), (wanted.parameter, 1, wanted.register, wanted.space));
+    assert_eq!(
+        (seen.parameter, seen.kind, seen.register, seen.space),
+        (wanted.parameter, 1, wanted.register, wanted.space)
+    );
     // Only a typed view takes this shape, in either stage.
     assert!(MeshLayout::read(&program, &[[3, 0, 91, 91], [8, 0, 13, 13]], &root).is_none());
     assert!(MeshLayout::read_stage(&program, &[[3, 0, 91, 91], [8, 0, 13, 13]], &root, true).is_none());

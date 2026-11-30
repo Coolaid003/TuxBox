@@ -4,7 +4,7 @@
 //! Like the f64 comparisons they use bit operations on `uint2` (low, high)
 //! pairs, so no host FP64 support is required. The results follow MODE:
 //! round (bits 3:0), denormals (bits 7:4) and IEEE NaN quieting (bit 9).
-use super::{r, Emitter, Enc, Insn, Opnd};
+use super::{Emitter, Enc, Insn, Opnd, r};
 
 pub(super) const HELPERS: &str = r#"
 uint2 tb_f64_round(uint2 x, uint mode, uint fpMode) {
@@ -259,29 +259,47 @@ uint tb_f32_frexp_mant(uint a, uint mode) {
 /// Number of leading sources that are f64 register pairs.
 fn base_pair_sources(m: &str) -> usize {
     match m {
-        "v_trunc_f64" | "v_floor_f64" | "v_ceil_f64" | "v_rndne_f64" | "v_cvt_i32_f64" | "v_cvt_u32_f64"
-        | "v_cvt_f32_f64" | "v_frexp_exp_i32_f64" | "v_frexp_mant_f64" | "v_fract_f64" | "v_ldexp_f64" => 1,
+        "v_trunc_f64"
+        | "v_floor_f64"
+        | "v_ceil_f64"
+        | "v_rndne_f64"
+        | "v_cvt_i32_f64"
+        | "v_cvt_u32_f64"
+        | "v_cvt_f32_f64"
+        | "v_frexp_exp_i32_f64"
+        | "v_frexp_mant_f64"
+        | "v_fract_f64"
+        | "v_ldexp_f64" => 1,
         "v_min_f64" | "v_max_f64" => 2,
         _ => 0,
     }
 }
 
 fn pair_sources(m: &str) -> usize {
-    base_pair_sources(m)
-        .max(super::float64_arith::pair_sources(m))
-        .max(super::float64_div::pair_sources(m))
+    base_pair_sources(m).max(super::float64_arith::pair_sources(m)).max(super::float64_div::pair_sources(m))
 }
 
 fn base_pair_result(m: &str) -> bool {
-    matches!(m, "v_trunc_f64" | "v_floor_f64" | "v_ceil_f64" | "v_rndne_f64" | "v_cvt_f64_i32" | "v_cvt_f64_u32"
-        | "v_cvt_f64_f32" | "v_min_f64" | "v_max_f64" | "v_frexp_mant_f64" | "v_fract_f64" | "v_ldexp_f64")
+    matches!(
+        m,
+        "v_trunc_f64"
+            | "v_floor_f64"
+            | "v_ceil_f64"
+            | "v_rndne_f64"
+            | "v_cvt_f64_i32"
+            | "v_cvt_f64_u32"
+            | "v_cvt_f64_f32"
+            | "v_min_f64"
+            | "v_max_f64"
+            | "v_frexp_mant_f64"
+            | "v_fract_f64"
+            | "v_ldexp_f64"
+    )
 }
 
 /// Forms whose result is an f64 register pair.
 pub(super) fn pair_result(m: &str) -> bool {
-    base_pair_result(m)
-        || super::float64_arith::pair_result(m)
-        || super::float64_div::pair_result(m)
+    base_pair_result(m) || super::float64_arith::pair_result(m) || super::float64_div::pair_result(m)
 }
 
 /// The f32 forms implemented here, with one 32-bit source.
@@ -295,10 +313,26 @@ pub(super) fn handles(m: &str) -> bool {
 
 /// High registers of the pair sources, for the live-in analysis.
 pub(super) fn pair_source_highs(ins: &Insn) -> Vec<u32> {
-    ins.src.iter().take(pair_sources(&ins.mnemonic)).filter_map(|o| match o {
-        Opnd::Vgpr(n) => Some(u32::from(*n) + 1),
-        Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
-    }).collect()
+    ins.src
+        .iter()
+        .take(pair_sources(&ins.mnemonic))
+        .filter_map(|o| match o {
+            Opnd::Vgpr(n) => Some(u32::from(*n) + 1),
+            Opnd::Sgpr(_)
+            | Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecLo
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::Null
+            | Opnd::ConstInt(_)
+            | Opnd::ConstF32(_)
+            | Opnd::Literal(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => None,
+        })
+        .collect()
 }
 
 impl Emitter<'_> {
@@ -312,16 +346,48 @@ impl Emitter<'_> {
         let plain = match ins.enc {
             Enc::Vop1 => ins.aux.sdwa.is_none() && ins.raw.len() == 1,
             Enc::Vop3 => ins.raw.len() == 2 && ins.raw[0] & 0xff00 == 0 && ins.raw[1] >> 27 == 0,
-            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vopc | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => false,
+            Enc::Sop2
+            | Enc::Sopk
+            | Enc::Sop1
+            | Enc::Sopc
+            | Enc::Sopp
+            | Enc::Smem
+            | Enc::Vop2
+            | Enc::Vopc
+            | Enc::Vinterp
+            | Enc::Ds
+            | Enc::Mubuf
+            | Enc::Mtbuf
+            | Enc::Mimg
+            | Enc::Flat
+            | Enc::Exp
+            | Enc::Unknown => false,
         };
         let arity = if matches!(m, "v_min_f64" | "v_max_f64" | "v_ldexp_f64") { 2 } else { 1 };
         let Some(Opnd::Vgpr(dst)) = ins.dst.first() else {
             return Err("unsupported f64 operand".into());
         };
-        let sources: Vec<u8> = ins.src.iter().take(arity).filter_map(|o| match o {
-            Opnd::Vgpr(n) => Some(*n),
-            Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
-        }).collect();
+        let sources: Vec<u8> = ins
+            .src
+            .iter()
+            .take(arity)
+            .filter_map(|o| match o {
+                Opnd::Vgpr(n) => Some(*n),
+                Opnd::Sgpr(_)
+                | Opnd::VccLo
+                | Opnd::VccHi
+                | Opnd::ExecLo
+                | Opnd::ExecHi
+                | Opnd::M0
+                | Opnd::Scc
+                | Opnd::Null
+                | Opnd::ConstInt(_)
+                | Opnd::ConstF32(_)
+                | Opnd::Literal(_)
+                | Opnd::Raw(_)
+                | Opnd::Temp(_) => None,
+            })
+            .collect();
         if sources.len() != arity {
             return Err("unsupported f64 operand".into());
         }

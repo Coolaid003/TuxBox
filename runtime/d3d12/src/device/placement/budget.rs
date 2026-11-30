@@ -11,11 +11,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct3D12::*;
-use windows::core::Interface;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::core::Interface;
 use windows::core::{s, w};
 
 /// Card memory left free for everything that is not a sampled placed image.
@@ -28,10 +28,7 @@ pub(super) fn parse_reserve(value: Option<&str>) -> Option<u64> {
     match value.map(str::trim) {
         Some("off") => None,
         value => Some(
-            value
-                .and_then(|text| text.parse::<u64>().ok())
-                .and_then(|mib| mib.checked_mul(1 << 20))
-                .unwrap_or(RESERVE),
+            value.and_then(|text| text.parse::<u64>().ok()).and_then(|mib| mib.checked_mul(1 << 20)).unwrap_or(RESERVE),
         ),
     }
 }
@@ -70,8 +67,7 @@ impl Meter {
     pub(super) fn new(device: &ID3D12Device) -> Self {
         // SAFETY: the LUID names the adapter behind this live device.
         let adapter = unsafe {
-            CreateDXGIFactory1::<IDXGIFactory4>()
-                .and_then(|factory| factory.EnumAdapterByLuid(device.GetAdapterLuid()))
+            CreateDXGIFactory1::<IDXGIFactory4>().and_then(|factory| factory.EnumAdapterByLuid(device.GetAdapterLuid()))
         };
         Self(adapter.ok())
     }
@@ -156,7 +152,9 @@ fn textures(live: &[Arc<Texture>]) -> (String, overlap::Report, String) {
     // Two views of one native image count once: its memory is shared.
     let mut seen = std::collections::HashSet::new();
     for texture in live {
-        if !seen.insert(texture.native.as_raw().addr()) { continue }
+        if !seen.insert(texture.native.as_raw().addr()) {
+            continue;
+        }
         let left_out = texture.residency.left_out();
         if left_out != 0 {
             partial.add(left_out);
@@ -179,7 +177,12 @@ fn textures(live: &[Arc<Texture>]) -> (String, overlap::Report, String) {
     let distinct = covered(&mut guest);
     let line = format!(
         "unbacked {}, card {} (title ranges {} MiB, {} MiB distinct), system {}, committed {}",
-        unbacked.text(), card.text(), spans >> 20, distinct >> 20, system.text(), committed.text()
+        unbacked.text(),
+        card.text(),
+        spans >> 20,
+        distinct >> 20,
+        system.text(),
+        committed.text()
     );
     (line, overlap::classify(&mut backed), partial.text())
 }
@@ -249,7 +252,9 @@ impl Ledger {
         let [video, system] = crate::device::charges::totals();
         let mut line = format!(
             "allocation ledger: provider heap {} MiB, driver video {} MiB, system {} MiB:",
-            crate::heap_meter::held() >> 20, video >> 20, system >> 20
+            crate::heap_meter::held() >> 20,
+            video >> 20,
+            system >> 20
         );
         for part in crate::device::charges::text().split(", ") {
             if line.len() + part.len() > 240 {

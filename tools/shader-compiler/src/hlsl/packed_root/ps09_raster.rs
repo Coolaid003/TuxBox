@@ -3,14 +3,8 @@
 use super::*;
 use crate::meta::RootSig;
 
-pub(super) fn bindings(
-    ex: &ShaderExtract,
-    root: &RootSig,
-    insns: &[Insn],
-) -> Result<Option<PackedRoot>, String> {
-    if !(matches_program(&ex.isa, 3004, 0xf592a180ae458db7)
-        || matches_program(&ex.isa, 2956, 0x28eadf1adfb088ed))
-    {
+pub(super) fn bindings(ex: &ShaderExtract, root: &RootSig, insns: &[Insn]) -> Result<Option<PackedRoot>, String> {
+    if !(matches_program(&ex.isa, 3004, 0xf592a180ae458db7) || matches_program(&ex.isa, 2956, 0x28eadf1adfb088ed)) {
         return Ok(None);
     }
     let [first, second, inline] = root.params.as_slice() else {
@@ -22,44 +16,19 @@ pub(super) fn bindings(
         };
         ranges.len() == layout.len()
             && ranges.iter().zip(layout).all(|(r, &(ty, reg, offset))| {
-                (
-                    r.range_type,
-                    r.base_register,
-                    r.offset_in_table,
-                    r.space,
-                    r.num,
-                ) == (ty, reg, offset, 0, 1)
+                (r.range_type, r.base_register, r.offset_in_table, r.space, r.num) == (ty, reg, offset, 0, 1)
             })
     };
     if compute_group(ex) != [64, 1, 1]
         || root.num_static_samplers != 0
         || root.params.iter().any(|p| p.visibility != 0)
-        || !table(
-            first,
-            &[
-                (0, 13, 13),
-                (0, 73, 15),
-                (0, 72, 18),
-                (0, 71, 21),
-                (0, 74, 29),
-            ],
-        )
+        || !table(first, &[(0, 13, 13), (0, 73, 15), (0, 72, 18), (0, 71, 21), (0, 74, 29)])
         || !table(second, &[(1, 10, 0), (2, 15, 1), (2, 0, 2)])
-        || !matches!(
-            inline.kind,
-            RootParamKind::Constants {
-                register: 500,
-                space: 0,
-                num32: 5
-            }
-        )
+        || !matches!(inline.kind, RootParamKind::Constants { register: 500, space: 0, num32: 5 })
     {
         return Err("unsupported PS09 raster descriptor layout".into());
     }
-    let mut plan = PackedRoot {
-        abi: RootAbi::Ps09Raster,
-        ..Default::default()
-    };
+    let mut plan = PackedRoot { abi: RootAbi::Ps09Raster, ..Default::default() };
     plan.entry_constants.extend([(6, 500, 0), (9, 500, 3)]);
     // The s4 and s5 pointers are copied to s12:13 and s20:21 respectively.
     // Remember the logical binding of each subsequent descriptor fetch. The
@@ -103,24 +72,15 @@ pub(super) fn bindings(
                     // fixes the original stride at one; the backend supplies
                     // the raw SRV and enforces buffer bounds at the access.
                     resources.insert(dst, slot);
-                    plan.loads
-                        .insert(idx, vec![None; n("s_load_dword")? as usize]);
+                    plan.loads.insert(idx, vec![None; n("s_load_dword")? as usize]);
                 } else {
-                    let slot = *resources
-                        .get(&base)
-                        .ok_or("unresolved PS09 scalar buffer")?;
+                    let slot = *resources.get(&base).ok_or("unresolved PS09 scalar buffer")?;
                     let count = n("s_buffer_load_dword")?;
                     let soffset = (i.raw[1] >> 25) as u8;
                     if matches!(slot, 0 | 15) && soffset == 125 {
-                        plan.loads.insert(
-                            idx,
-                            (0..u32::from(count))
-                                .map(|k| Some((slot, offset / 4 + k)))
-                                .collect(),
-                        );
+                        plan.loads.insert(idx, (0..u32::from(count)).map(|k| Some((slot, offset / 4 + k))).collect());
                     } else if matches!(slot, 13 | 71 | 72) {
-                        plan.raw_scalar
-                            .insert(idx, (Binding { slot, uav: false }, offset, count));
+                        plan.raw_scalar.insert(idx, (Binding { slot, uav: false }, offset, count));
                         if soffset != 125 {
                             plan.raw_offsets.insert(idx, soffset);
                         }
@@ -136,37 +96,32 @@ pub(super) fn bindings(
                 if resources.get(&base) != Some(&73) {
                     return Err("unresolved PS09 vertex buffer".into());
                 }
-                plan.buffers.insert(
-                    idx,
-                    (
-                        Binding {
-                            slot: 73,
-                            uav: false,
-                        },
-                        0,
-                    ),
-                );
+                plan.buffers.insert(idx, (Binding { slot: 73, uav: false }, 0));
             }
             Enc::Mimg => match resources.get(&40) {
                 Some(74) => {
-                    plan.images.insert(
-                        idx,
-                        (
-                            Binding {
-                                slot: 74,
-                                uav: false,
-                            },
-                            1,
-                            None,
-                        ),
-                    );
+                    plan.images.insert(idx, (Binding { slot: 74, uav: false }, 1, None));
                 }
                 Some(10) => {
                     plan.wide_images.insert(idx);
                 }
                 _ => return Err("unresolved PS09 raster image".into()),
             },
-            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mtbuf | Enc::Flat | Enc::Exp | Enc::Unknown => {}
+            Enc::Sop2
+            | Enc::Sopk
+            | Enc::Sop1
+            | Enc::Sopc
+            | Enc::Sopp
+            | Enc::Vop2
+            | Enc::Vop1
+            | Enc::Vopc
+            | Enc::Vop3
+            | Enc::Vinterp
+            | Enc::Ds
+            | Enc::Mtbuf
+            | Enc::Flat
+            | Enc::Exp
+            | Enc::Unknown => {}
         }
     }
     Ok(Some(plan))
@@ -201,15 +156,9 @@ pub(in crate::hlsl) fn emit_wide_image(em: &mut Emitter<'_>, ins: &Insn, image: 
     em.line("if (exec_lo & 1u) {");
     if ins.mnemonic == "image_load" {
         em.line(&format!("uint64_t val{temp} = {image}[{uv}];"));
-        em.line(&format!(
-            "v{d} = (uint)val{temp}; v{} = (uint)(val{temp} >> 32);",
-            d1
-        ));
+        em.line(&format!("v{d} = (uint)val{temp}; v{} = (uint)(val{temp} >> 32);", d1));
     } else {
-        em.line(&format!(
-            "InterlockedMax({image}[{uv}], (uint64_t(v{}) << 32) | v{d});",
-            d1
-        ));
+        em.line(&format!("InterlockedMax({image}[{uv}], (uint64_t(v{}) << 32) | v{d});", d1));
     }
     em.line("}");
     Ok(())

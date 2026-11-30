@@ -12,11 +12,7 @@ use windows::Win32::System::Diagnostics::Debug::OutputDebugStringA;
 use windows::core::{HRESULT, PCSTR};
 
 fn mapping_flags(flags: D3D12_TILE_MAPPING_FLAGS) -> Result<(), HRESULT> {
-    if flags.0 & !D3D12_TILE_MAPPING_FLAG_NO_HAZARD.0 != 0 {
-        Err(E_NOTIMPL)
-    } else {
-        Ok(())
-    }
+    if flags.0 & !D3D12_TILE_MAPPING_FLAG_NO_HAZARD.0 != 0 { Err(E_NOTIMPL) } else { Ok(()) }
 }
 
 fn regions(
@@ -33,12 +29,7 @@ fn regions(
     Ok(())
 }
 
-fn ranges(
-    count: u32,
-    flags: *const D3D12_TILE_RANGE_FLAGS,
-    offsets: *const u32,
-    heap: bool,
-) -> Result<(), HRESULT> {
+fn ranges(count: u32, flags: *const D3D12_TILE_RANGE_FLAGS, offsets: *const u32, heap: bool) -> Result<(), HRESULT> {
     if count == 0 {
         return Err(E_INVALIDARG);
     }
@@ -58,17 +49,11 @@ fn ranges(
         if !heap && flag.0 != D3D12_TILE_RANGE_FLAG_NULL.0 {
             return Err(E_INVALIDARG);
         }
-        if flag.0 == D3D12_TILE_RANGE_FLAG_NONE.0
-            || flag.0 == D3D12_TILE_RANGE_FLAG_REUSE_SINGLE_TILE.0
-        {
+        if flag.0 == D3D12_TILE_RANGE_FLAG_NONE.0 || flag.0 == D3D12_TILE_RANGE_FLAG_REUSE_SINGLE_TILE.0 {
             needs_offset = true;
         }
     }
-    if needs_offset && offsets.is_null() {
-        Err(E_INVALIDARG)
-    } else {
-        Ok(())
-    }
+    if needs_offset && offsets.is_null() { Err(E_INVALIDARG) } else { Ok(()) }
 }
 
 fn is_reserved(resource: &ID3D12Resource) -> Result<bool, HRESULT> {
@@ -82,12 +67,7 @@ fn is_reserved(resource: &ID3D12Resource) -> Result<bool, HRESULT> {
 }
 
 fn poison(queue: &Queue, error: HRESULT, detail: &str) {
-    let _ = queue.state.placement.error.compare_exchange(
-        HRESULT(0).0,
-        error.0,
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    );
+    let _ = queue.state.placement.error.compare_exchange(HRESULT(0).0, error.0, Ordering::AcqRel, Ordering::Acquire);
     static FIRST: std::sync::Once = std::sync::Once::new();
     FIRST.call_once(|| {
         let message = format!("Project TuxBox: tile mapping failed {detail} ({:#010x})\n\0", error.0);

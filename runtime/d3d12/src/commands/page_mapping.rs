@@ -51,22 +51,13 @@ impl Mappings {
         // to `GetProcAddress`.
         let module = unsafe { GetModuleHandleW(w!("xmem.dll"))? };
         // SAFETY: xmem exports `TuxBoxCopyPageMappings` with the `Apply` signature.
-        let apply: Apply = unsafe {
-            std::mem::transmute(
-                GetProcAddress(module, s!("TuxBoxCopyPageMappings")).ok_or(E_NOTIMPL)?,
-            )
-        };
+        let apply: Apply =
+            unsafe { std::mem::transmute(GetProcAddress(module, s!("TuxBoxCopyPageMappings")).ok_or(E_NOTIMPL)?) };
         let mut copied = Vec::new();
         let mut spans = Vec::new();
-        copied
-            .try_reserve_exact(count as usize)
-            .map_err(|_| E_OUTOFMEMORY)?;
-        spans
-            .try_reserve_exact(count as usize)
-            .map_err(|_| E_OUTOFMEMORY)?;
-        let pool_end = source
-            .checked_add(u64::from(pages) * PAGE)
-            .ok_or(E_INVALIDARG)?;
+        copied.try_reserve_exact(count as usize).map_err(|_| E_OUTOFMEMORY)?;
+        spans.try_reserve_exact(count as usize).map_err(|_| E_OUTOFMEMORY)?;
+        let pool_end = source.checked_add(u64::from(pages) * PAGE).ok_or(E_INVALIDARG)?;
         // SAFETY: `batches` is non-null with a non-zero `count` (checked above) and holds `count` batches (`#
         // Safety`).
         for batch in unsafe { slice::from_raw_parts(batches, count as usize) } {
@@ -85,19 +76,13 @@ impl Mappings {
             let mut end = batch.destination;
             for range in ranges {
                 match range.kind {
-                    0 if range
-                        .source
-                        .checked_add(range.count)
-                        .is_some_and(|v| v <= pages)
-                        && source != 0 => {}
+                    0 if range.source.checked_add(range.count).is_some_and(|v| v <= pages) && source != 0 => {}
                     1 if range.source < pages && source != 0 => (),
                     2 => (),
                     3 => continue,
                     _ => return Err(E_INVALIDARG.into()),
                 }
-                end = end
-                    .checked_add(u64::from(range.count) * PAGE)
-                    .ok_or(E_INVALIDARG)?;
+                end = end.checked_add(u64::from(range.count) * PAGE).ok_or(E_INVALIDARG)?;
             }
             if batch.destination < pool_end && source < end {
                 return Err(E_INVALIDARG.into());
@@ -106,19 +91,11 @@ impl Mappings {
                 spans.push(batch.destination..end);
             }
             let mut owned = Vec::new();
-            owned
-                .try_reserve_exact(ranges.len())
-                .map_err(|_| E_OUTOFMEMORY)?;
+            owned.try_reserve_exact(ranges.len()).map_err(|_| E_OUTOFMEMORY)?;
             owned.extend_from_slice(ranges);
             copied.push((batch.destination, owned));
         }
-        Ok(Self {
-            source,
-            pages,
-            batches: copied,
-            spans: spans.into(),
-            apply,
-        })
+        Ok(Self { source, pages, batches: copied, spans: spans.into(), apply })
     }
 
     /// Record which imported GPU range a remap collided with, so the lifetime
@@ -148,27 +125,17 @@ impl Mappings {
 
     fn apply(&self, imports: &mut HashMap<usize, (Range<u64>, Arc<AtomicBool>)>) -> Result<()> {
         let mut batches = Vec::new();
-        batches
-            .try_reserve_exact(self.batches.len())
-            .map_err(|_| E_OUTOFMEMORY)?;
+        batches.try_reserve_exact(self.batches.len()).map_err(|_| E_OUTOFMEMORY)?;
         for (destination, ranges) in &self.batches {
             batches.push(Batch {
                 destination: *destination,
                 count: u32::try_from(ranges.len()).expect("a batch of tile ranges"),
-                ranges: if ranges.is_empty() {
-                    ptr::null()
-                } else {
-                    ranges.as_ptr()
-                },
+                ranges: if ranges.is_empty() { ptr::null() } else { ranges.as_ptr() },
             });
         }
         let overlapping: Vec<(usize, Range<u64>)> = imports
             .iter()
-            .filter(|(_, (import, _))| {
-                self.spans
-                    .iter()
-                    .any(|r| r.start < import.end && import.start < r.end)
-            })
+            .filter(|(_, (import, _))| self.spans.iter().any(|r| r.start < import.end && import.start < r.end))
             .map(|(key, (import, _))| (*key, import.clone()))
             .collect();
         // Imports whose backing pages this batch really replaces. A GPU import
@@ -182,10 +149,7 @@ impl Mappings {
             let module = unsafe { GetModuleHandleW(w!("xmem.dll"))? };
             // SAFETY: xmem exports `TuxBoxValidatePinnedPageMappings` with the `ValidatePinned` signature.
             let validate: ValidatePinned = unsafe {
-                std::mem::transmute(
-                    GetProcAddress(module, s!("TuxBoxValidatePinnedPageMappings"))
-                        .ok_or(E_NOTIMPL)?,
-                )
+                std::mem::transmute(GetProcAddress(module, s!("TuxBoxValidatePinnedPageMappings")).ok_or(E_NOTIMPL)?)
             };
             for (key, import) in &overlapping {
                 // SAFETY: `batches` is a local array whose ranges point into `self.batches`, valid until this
@@ -271,22 +235,12 @@ impl ImportPin {
 impl Drop for ImportPin {
     fn drop(&mut self) {
         self.live.store(false, Ordering::Release);
-        GPU_APERTURE
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .imports
-            .remove(&self.key);
+        GPU_APERTURE.0.lock().unwrap_or_else(|e| e.into_inner()).imports.remove(&self.key);
     }
 }
 
 impl Registry {
-    fn after_pending<T>(
-        &self,
-        address: u64,
-        bytes: u64,
-        ready: impl FnOnce(&mut State) -> Result<T>,
-    ) -> Result<T> {
+    fn after_pending<T>(&self, address: u64, bytes: u64, ready: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
         let end = address.checked_add(bytes).ok_or(E_INVALIDARG)?;
         loop {
             let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -301,9 +255,7 @@ impl Registry {
             // SAFETY: the pending fence is live; the call only reads its value.
             if unsafe { item.fence.GetCompletedValue() } == 2 {
                 HRESULT(item.result.load(Ordering::Acquire)).ok()?;
-                state
-                    .pending
-                    .retain(|weak| !weak.ptr_eq(&Arc::downgrade(&item)));
+                state.pending.retain(|weak| !weak.ptr_eq(&Arc::downgrade(&item)));
                 continue;
             }
             drop(state);
@@ -327,9 +279,7 @@ impl Registry {
             let key = state.next_import;
             state.next_import = key.checked_add(1).ok_or(E_OUTOFMEMORY)?;
             let live = Arc::new(AtomicBool::new(true));
-            state
-                .imports
-                .insert(key, (address..address + bytes, live.clone()));
+            state.imports.insert(key, (address..address + bytes, live.clone()));
             Ok(ImportPin { key, live })
         })
     }
@@ -341,13 +291,7 @@ impl Registry {
 
     #[cfg(test)]
     pub(crate) fn retire_pin_for_test(&self, key: usize) {
-        if let Some((_, live)) = self
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .imports
-            .remove(&key)
-        {
+        if let Some((_, live)) = self.0.lock().unwrap_or_else(|e| e.into_inner()).imports.remove(&key) {
             live.store(false, Ordering::Release);
         }
     }
@@ -403,22 +347,18 @@ impl Worker {
                 let ready = crate::diagnostics::WorkerFenceWait::new();
                 for job in jobs {
                     let fence = &job.pending.fence;
-                    let result = ready.wait("page_mapping", fence, 1)
-                        .and_then(|()| {
-                            // SAFETY: `fence` is live; the call only reads its value.
-                            if unsafe { fence.GetCompletedValue() } == u64::MAX {
-                                Err(E_FAIL.into())
-                            } else {
-                                GPU_APERTURE.apply(&job.mappings, Some(&job.pending))
-                            }
-                        });
+                    let result = ready.wait("page_mapping", fence, 1).and_then(|()| {
+                        // SAFETY: `fence` is live; the call only reads its value.
+                        if unsafe { fence.GetCompletedValue() } == u64::MAX {
+                            Err(E_FAIL.into())
+                        } else {
+                            GPU_APERTURE.apply(&job.mappings, Some(&job.pending))
+                        }
+                    });
                     if let Err(e) = result {
                         job.pending.result.store(e.code().0, Ordering::Release);
                         error.store(e.code().0, Ordering::Release);
-                        crate::diagnostics::recording_error(format_args!(
-                            "GPU page mapping failed: {:?}",
-                            e.code()
-                        ));
+                        crate::diagnostics::recording_error(format_args!("GPU page mapping failed: {:?}", e.code()));
                     }
                     // SAFETY: `fence` is live, and the call takes a value.
                     let _ = unsafe { fence.Signal(2) };
@@ -440,11 +380,7 @@ pub(super) unsafe extern "system" fn copy(
     pages: u32,
     flags: u32,
 ) -> HRESULT {
-    let submitted = queue
-        .state
-        .submission
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let submitted = queue.state.submission.lock().unwrap_or_else(|e| e.into_inner());
     let result = (|| -> Result<()> {
         HRESULT(queue.state.placement.error.load(Ordering::Acquire)).ok()?;
         if flags != 0 {
@@ -501,20 +437,10 @@ pub(super) unsafe extern "system" fn copy(
                 let _ = GPU_APERTURE.after_pending(span.start, span.end - span.start, |_| Ok(()));
             }
         }
-        let pending = Arc::new(Pending {
-            spans: mappings.spans.clone(),
-            fence: fence.clone(),
-            result: AtomicI32::new(S_OK.0),
-        });
+        let pending =
+            Arc::new(Pending { spans: mappings.spans.clone(), fence: fence.clone(), result: AtomicI32::new(S_OK.0) });
         GPU_APERTURE.register(&pending);
-        if worker
-            .0
-            .send(Job {
-                mappings,
-                pending: pending.clone(),
-            })
-            .is_err()
-        {
+        if worker.0.send(Job { mappings, pending: pending.clone() }).is_err() {
             pending.result.store(E_FAIL.0, Ordering::Release);
             // SAFETY: `fence` is live, and the call takes a value.
             let _ = unsafe { fence.Signal(2) };

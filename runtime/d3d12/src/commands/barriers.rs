@@ -4,11 +4,7 @@ use super::*;
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-pub(super) unsafe extern "system" fn transition(
-    list: &List,
-    count: u32,
-    barriers: *const D3D12_RESOURCE_BARRIER,
-) {
+pub(super) unsafe extern "system" fn transition(list: &List, count: u32, barriers: *const D3D12_RESOURCE_BARRIER) {
     let mut state = recording(list);
     if !state.prepare_state() || count == 0 {
         return;
@@ -28,8 +24,7 @@ pub(super) unsafe extern "system" fn transition(
         guest,
         Vec::new(),
         |barrier, handoffs| {
-            if barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING
-                && barrier.Flags == D3D12_RESOURCE_BARRIER_FLAG_NONE
+            if barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING && barrier.Flags == D3D12_RESOURCE_BARRIER_FLAG_NONE
             {
                 // SAFETY: every arm of this union is plain data (integers or an optional interface pointer
                 // the title supplied), so reading the arm its type names is defined.
@@ -54,9 +49,7 @@ pub(super) unsafe extern "system" fn transition(
                     },
                 });
             }
-            if barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_UAV
-                && barrier.Flags == D3D12_RESOURCE_BARRIER_FLAG_NONE
-            {
+            if barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_UAV && barrier.Flags == D3D12_RESOURCE_BARRIER_FLAG_NONE {
                 // A null UAV orders all UAV accesses. Only the first pointer of
                 // this union member is initialized by the guest.
                 // SAFETY: every arm of this union is plain data (integers or an optional interface pointer
@@ -67,19 +60,14 @@ pub(super) unsafe extern "system" fn transition(
                         // SAFETY: the UAV names a live COM object the title passed (`# Safety`), and
                         // `parent(&list.parent)` is the list's live guest device (`commands` module docs), as
                         // `resource_proxy` requires.
-                        let r = unsafe {
-                            device::resource_proxy(object.as_raw(), parent(&list.parent))
-                        }
-                        .ok_or(E_INVALIDARG)?;
+                        let r = unsafe { device::resource_proxy(object.as_raw(), parent(&list.parent)) }
+                            .ok_or(E_INVALIDARG)?;
                         if device::blas::is_structure(r) {
                             // A guest AS pool may contain individually relocated structures.
                             // Order their host writes even when the barrier was recorded first.
                             ptr::null_mut()
                         } else {
-                            r.state
-                                .depth()
-                                .map_or(&r.native, |pair| &pair.image)
-                                .as_raw()
+                            r.state.depth().map_or(&r.native, |pair| &pair.image).as_raw()
                         }
                     }
                     None => ptr::null_mut(),
@@ -113,8 +101,8 @@ pub(super) unsafe extern "system" fn transition(
             // SAFETY: the object is null or a live COM object the title passed (`# Safety`), and
             // `parent(&list.parent)` is the list's live guest device (`commands` module docs), as the lookup
             // requires.
-            let resource = unsafe { device::resource_proxy(host.resource, parent(&list.parent)) }
-                .ok_or(E_INVALIDARG)?;
+            let resource =
+                unsafe { device::resource_proxy(host.resource, parent(&list.parent)) }.ok_or(E_INVALIDARG)?;
             let different = host.before != host.after;
             let needs_dimension = (host.before.0 | host.after.0) & device::BUFFER_READ_BITS != 0;
             let texture = needs_dimension
@@ -135,10 +123,7 @@ pub(super) unsafe extern "system" fn transition(
                 && (host.before == D3D12_RESOURCE_STATE_UNORDERED_ACCESS
                     || host.after == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
             {
-                if !matches!(
-                    host.subresource,
-                    0 | 1 | D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES
-                ) {
+                if !matches!(host.subresource, 0 | 1 | D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES) {
                     return Err(E_INVALIDARG);
                 }
                 if host.flags != D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY && different {
@@ -162,9 +147,9 @@ pub(super) unsafe extern "system" fn transition(
                 // Read promotions can accumulate implicitly. An explicit barrier
                 // orders writes against other uses within the same batch.
                 host.resource = if different
-                    && [host.before, host.after].iter().any(|state|
-                        matches!(*state, D3D12_RESOURCE_STATE_COPY_DEST | D3D12_RESOURCE_STATE_RENDER_TARGET))
-                {
+                    && [host.before, host.after].iter().any(|state| {
+                        matches!(*state, D3D12_RESOURCE_STATE_COPY_DEST | D3D12_RESOURCE_STATE_RENDER_TARGET)
+                    }) {
                     resource.native.as_raw()
                 } else {
                     ptr::null_mut()
@@ -196,9 +181,7 @@ pub(super) unsafe extern "system" fn transition(
                 }
             };
             for (index, barrier) in host.iter().enumerate() {
-                if barrier.kind == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION
-                    && barrier.transition.resource.is_null()
-                {
+                if barrier.kind == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION && barrier.transition.resource.is_null() {
                     submit(&host[first..index]);
                     if let Some((_, resource, pair)) = handoffs.next_if(|(at, _, _)| *at == index) {
                         depth::handoff(&cmd, resource, pair, &barrier.transition);
@@ -237,11 +220,7 @@ pub(super) fn enhanced_barriers(native: &ID3D12GraphicsCommandList) -> Option<ID
         )
     }
     .ok()?;
-    if options.EnhancedBarriersSupported.as_bool() {
-        native.cast().ok()
-    } else {
-        None
-    }
+    if options.EnhancedBarriersSupported.as_bool() { native.cast().ok() } else { None }
 }
 
 /// # Safety
@@ -283,7 +262,11 @@ pub(super) unsafe extern "system" fn flush_texture_cache(list: &List, mask: u32,
 ///
 /// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn extended_cache_barrier(
-    list: &List, _cache: u32, _engines: u32, address: u64, bytes: u64,
+    list: &List,
+    _cache: u32,
+    _engines: u32,
+    address: u64,
+    bytes: u64,
 ) {
     let mut state = recording(list);
     if !state.can_record() {
@@ -315,9 +298,7 @@ pub(super) fn global_cache_barrier(state: &mut Recording) {
     let group = D3D12_BARRIER_GROUP {
         Type: D3D12_BARRIER_TYPE_GLOBAL,
         NumBarriers: 1,
-        Anonymous: D3D12_BARRIER_GROUP_0 {
-            pGlobalBarriers: &barrier,
-        },
+        Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &barrier },
     };
     // SAFETY: the native open list consumes the stack-backed group during Barrier.
     unsafe { native.Barrier(&[group]) };
@@ -375,9 +356,7 @@ pub(super) fn order_indirect_reads(state: &mut Recording) {
     let group = D3D12_BARRIER_GROUP {
         Type: D3D12_BARRIER_TYPE_GLOBAL,
         NumBarriers: 1,
-        Anonymous: D3D12_BARRIER_GROUP_0 {
-            pGlobalBarriers: &barrier,
-        },
+        Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &barrier },
     };
     // SAFETY: the native open list consumes the stack-backed group during Barrier.
     unsafe { native.Barrier(&[group]) };

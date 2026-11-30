@@ -76,18 +76,17 @@ pub(super) unsafe extern "system" fn resolve(
         state.error = E_INVALIDARG;
         return;
     };
-    if !offset.is_multiple_of(8) { state.error = E_INVALIDARG; return; }
+    if !offset.is_multiple_of(8) {
+        state.error = E_INVALIDARG;
+        return;
+    }
     if let Some(base) = dst.state.guest_address() {
         state.record_write(base.saturating_add(guest_offset), bytes);
     } else {
         state.record_unknown_write();
     }
     // SAFETY: `heap` and the destination are live native objects, and the list's native list is open.
-    unsafe {
-        state
-            .native()
-            .ResolveQueryData(heap, kind, start, count, &dst.native, offset)
-    };
+    unsafe { state.native().ResolveQueryData(heap, kind, start, count, &dst.native, offset) };
 }
 
 // A Series timestamp packet writes the queue clock directly to title memory.
@@ -106,9 +105,12 @@ pub(super) fn timestamp(list: &List, state: &mut Recording, address: u64) -> win
         unsafe { state.native().GetDevice(&mut device)? };
         let mut heap: Option<ID3D12QueryHeap> = None;
         // SAFETY: the description is a local, and `heap` a local `Option` the call fills.
-        unsafe { device.ok_or(E_INVALIDARG)?.CreateQueryHeap(&D3D12_QUERY_HEAP_DESC {
-            Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: SLOTS, NodeMask: 0,
-        }, &mut heap)? };
+        unsafe {
+            device.ok_or(E_INVALIDARG)?.CreateQueryHeap(
+                &D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: SLOTS, NodeMask: 0 },
+                &mut heap,
+            )?
+        };
         let heap = heap.ok_or(E_INVALIDARG)?;
         let mut keep = state.resources.lock().unwrap_or_else(|e| e.into_inner());
         keep.try_reserve(1).map_err(|_| windows::Win32::Foundation::E_OUTOFMEMORY)?;
@@ -128,14 +130,7 @@ pub(super) fn timestamp(list: &List, state: &mut Recording, address: u64) -> win
     // native list is open.
     unsafe {
         state.native().EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, index);
-        state.native().ResolveQueryData(
-            &heap,
-            D3D12_QUERY_TYPE_TIMESTAMP,
-            index,
-            1,
-            &resource,
-            offset,
-        );
+        state.native().ResolveQueryData(&heap, D3D12_QUERY_TYPE_TIMESTAMP, index, 1, &resource, offset);
     }
     Ok(())
 }
@@ -156,11 +151,7 @@ pub(super) unsafe extern "system" fn frequency(queue: &Queue, hz: *mut u64) -> H
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-pub(super) unsafe extern "system" fn calibrate(
-    queue: &Queue,
-    gpu: *mut u64,
-    cpu: *mut u64,
-) -> HRESULT {
+pub(super) unsafe extern "system" fn calibrate(queue: &Queue, gpu: *mut u64, cpu: *mut u64) -> HRESULT {
     if gpu.is_null() || cpu.is_null() {
         return E_INVALIDARG;
     }

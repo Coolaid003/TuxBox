@@ -8,7 +8,7 @@
 //! values are staged through `groupshared` `tb_swizzle` with explicit barrier
 //! uniformity checks. Unproven dynamic SGPR selectors, out-of-range lanes, and
 //! non-uniform loops are refused with explicit diagnostics.
-use super::{writes_scalar, Emitter, Enc, Insn, Opnd};
+use super::{Emitter, Enc, Insn, Opnd, writes_scalar};
 use crate::rdna2::clobbers_scalar;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
@@ -36,10 +36,7 @@ pub(super) fn skip_empty_wave_fallback(insns: &mut Vec<Insn>) -> bool {
     let Some(guard) = insns.iter().position(branch) else {
         return false;
     };
-    if guard == 0
-        || insns[guard - 1].raw != [0xbeea037e]
-        || insns[guard].mnemonic != "s_cbranch_vccnz"
-    {
+    if guard == 0 || insns[guard - 1].raw != [0xbeea037e] || insns[guard].mnemonic != "s_cbranch_vccnz" {
         return false;
     }
     // The initial copy of EXEC_LO to VCC_LO must still see the launch mask.
@@ -47,10 +44,7 @@ pub(super) fn skip_empty_wave_fallback(insns: &mut Vec<Insn>) -> bool {
         op.mnemonic.contains("exec")
             || op.mnemonic.starts_with("v_cmpx")
             || op.mnemonic == "s_endpgm"
-            || op
-                .dst
-                .iter()
-                .any(|v| matches!(v, Opnd::ExecLo | Opnd::ExecHi))
+            || op.dst.iter().any(|v| matches!(v, Opnd::ExecLo | Opnd::ExecHi))
     }) {
         return false;
     }
@@ -62,14 +56,10 @@ pub(super) fn skip_empty_wave_fallback(insns: &mut Vec<Insn>) -> bool {
     };
     if join <= guard + 1
         || insns.iter().any(|op| {
-            matches!(
-                op.mnemonic.as_str(),
-                "s_setpc_b64" | "s_swappc_b64" | "s_call_b64"
-            ) || (op.mnemonic.contains("branch") && !branch(op))
+            matches!(op.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64")
+                || (op.mnemonic.contains("branch") && !branch(op))
         })
-        || insns[join..]
-            .iter()
-            .any(|op| branch(op) && branch_target(op) < target)
+        || insns[join..].iter().any(|op| branch(op) && branch_target(op) < target)
     {
         return false;
     }
@@ -91,19 +81,15 @@ struct CfgInfo {
 
 fn build_cfg(insns: &[Insn], first_read_offset: usize) -> Result<CfgInfo, String> {
     if let Some(bad) = insns.iter().find(|op| {
-        matches!(
-            op.mnemonic.as_str(),
-            "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_rfe_b64" | "s_trap"
-        ) || (op.mnemonic.contains("branch")
-            && !(op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some()))
+        matches!(op.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_rfe_b64" | "s_trap")
+            || (op.mnemonic.contains("branch") && !(op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some()))
     }) {
         return Err(format!(
             "v_readlane_b32 at {first_read_offset:#x}: cannot prove convergence across {} at {:#x}",
             bad.mnemonic, bad.offset
         ));
     }
-    let mut off2idx: HashMap<usize, usize> =
-        insns.iter().enumerate().map(|(i, x)| (x.offset, i)).collect();
+    let mut off2idx: HashMap<usize, usize> = insns.iter().enumerate().map(|(i, x)| (x.offset, i)).collect();
     if let Some(last) = insns.last() {
         off2idx.insert(last.offset + last.dwords * 4, insns.len());
     }
@@ -136,11 +122,8 @@ fn build_cfg(insns: &[Insn], first_read_offset: usize) -> Result<CfgInfo, String
         let e = heads.entry(l).or_insert(b);
         *e = (*e).max(b);
     }
-    let continues: Vec<(usize, usize)> = back
-        .iter()
-        .filter(|&(&b, &l)| heads[&l] != b)
-        .map(|(&b, &l)| (b, heads[&l]))
-        .collect();
+    let continues: Vec<(usize, usize)> =
+        back.iter().filter(|&(&b, &l)| heads[&l] != b).map(|(&b, &l)| (b, heads[&l])).collect();
     for (b, closing) in continues {
         back.remove(&b);
         target.insert(b, closing);
@@ -152,9 +135,7 @@ fn build_cfg(insns: &[Insn], first_read_offset: usize) -> Result<CfgInfo, String
             let disjoint = b1 < l2 || b2 < l1;
             let nested = (l1 <= l2 && b2 <= b1) || (l2 <= l1 && b1 <= b2);
             if !(disjoint || nested) {
-                return Err(format!(
-                    "v_readlane_b32 at {first_read_offset:#x}: cannot lower across interleaved loops"
-                ));
+                return Err(format!("v_readlane_b32 at {first_read_offset:#x}: cannot lower across interleaved loops"));
             }
         }
     }
@@ -180,11 +161,17 @@ impl UniformState {
         match *op {
             Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) => true,
             Opnd::Scc => self.scc,
-            Opnd::Sgpr(r @ 0..=105) => {
-                self.sgpr[r as usize]
-                    && (!wide || (r < 105 && self.sgpr[r as usize + 1]))
-            }
-            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Null | Opnd::Raw(_) | Opnd::Temp(_) => false,
+            Opnd::Sgpr(r @ 0..=105) => self.sgpr[r as usize] && (!wide || (r < 105 && self.sgpr[r as usize + 1])),
+            Opnd::Sgpr(_)
+            | Opnd::Vgpr(_)
+            | Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecLo
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Null
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => false,
         }
     }
 
@@ -309,7 +296,20 @@ fn scalar_writes_scc(ins: &Insn) -> bool {
                 | "s_bcnt1_i32_b64"
                 | "s_abs_i32"
         ),
-        Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => false,
+        Enc::Sopp
+        | Enc::Smem
+        | Enc::Vop2
+        | Enc::Vop1
+        | Enc::Vopc
+        | Enc::Vop3
+        | Enc::Vinterp
+        | Enc::Ds
+        | Enc::Mubuf
+        | Enc::Mtbuf
+        | Enc::Mimg
+        | Enc::Flat
+        | Enc::Exp
+        | Enc::Unknown => false,
     }
 }
 
@@ -318,20 +318,11 @@ fn scalar_reads_dst(ins: &Insn) -> bool {
     (ins.enc == Enc::Sopk && !m.starts_with("s_movk") && !m.starts_with("s_getreg"))
         || matches!(
             m,
-            "s_bitset0_b32"
-                | "s_bitset0_b64"
-                | "s_bitset1_b32"
-                | "s_bitset1_b64"
-                | "s_cmov_b32"
-                | "s_cmov_b64"
+            "s_bitset0_b32" | "s_bitset0_b64" | "s_bitset1_b32" | "s_bitset1_b64" | "s_cmov_b32" | "s_cmov_b64"
         )
 }
 
-fn analyze_uniformity_pass(
-    insns: &[Insn],
-    cfg: &CfgInfo,
-    non_uniform_ctl: &[bool],
-) -> Vec<UniformState> {
+fn analyze_uniformity_pass(insns: &[Insn], cfg: &CfgInfo, non_uniform_ctl: &[bool]) -> Vec<UniformState> {
     let n = insns.len();
     let mut states: Vec<Option<UniformState>> = vec![None; n];
     if n == 0 {
@@ -387,8 +378,7 @@ fn analyze_uniformity_pass(
                         false
                     } else {
                         let src_ok = ins.src.iter().all(|o| incoming.opnd(o, wide));
-                        let dst_in_ok = !scalar_reads_dst(ins)
-                            || ins.dst.iter().all(|o| incoming.opnd(o, wide));
+                        let dst_in_ok = !scalar_reads_dst(ins) || ins.dst.iter().all(|o| incoming.opnd(o, wide));
                         src_ok && dst_in_ok && (!reads_scc || incoming.scc)
                     };
                     for r in 0..106u8 {
@@ -401,18 +391,28 @@ fn analyze_uniformity_pass(
                     }
                 }
                 Enc::Sopp => {}
-                Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => {
+                Enc::Vop2
+                | Enc::Vop1
+                | Enc::Vopc
+                | Enc::Vop3
+                | Enc::Vinterp
+                | Enc::Ds
+                | Enc::Mubuf
+                | Enc::Mtbuf
+                | Enc::Mimg
+                | Enc::Flat
+                | Enc::Exp
+                | Enc::Unknown => {
                     for r in 0..106u8 {
                         if clobbers_scalar(ins, r) {
                             out.sgpr[r as usize] = false;
                         }
                     }
                     if m == "v_readlane_b32"
-                        && let Some(Opnd::Vgpr(d @ 0..=105) | Opnd::Sgpr(d @ 0..=105)) =
-                            ins.dst.first()
-                        {
-                            out.sgpr[*d as usize] = false;
-                        }
+                        && let Some(Opnd::Vgpr(d @ 0..=105) | Opnd::Sgpr(d @ 0..=105)) = ins.dst.first()
+                    {
+                        out.sgpr[*d as usize] = false;
+                    }
                 }
             }
         }
@@ -441,10 +441,7 @@ fn analyze_uniformity_pass(
             push(i + 1);
         }
     }
-    states
-        .into_iter()
-        .map(|s| s.unwrap_or_else(UniformState::all_tainted))
-        .collect()
+    states.into_iter().map(|s| s.unwrap_or_else(UniformState::all_tainted)).collect()
 }
 
 fn is_uniform_branch(ins: &Insn, state: &UniformState, non_uniform_ctl: bool) -> bool {
@@ -472,9 +469,7 @@ fn is_loop_uniform(
     let bad_body = insns[l..=b].iter().enumerate().any(|(off, op)| {
         let j = l + off;
         op.mnemonic == "s_endpgm"
-            || cfg.target.get(&j).is_some_and(|&t| {
-                t >= b && !is_uniform_branch(op, &states[j], non_uniform_ctl[j])
-            })
+            || cfg.target.get(&j).is_some_and(|&t| t >= b && !is_uniform_branch(op, &states[j], non_uniform_ctl[j]))
     });
     if bad_body {
         return false;
@@ -560,26 +555,26 @@ fn analyze_exec_full(insns: &[Insn], cfg: &CfgInfo, wave64: bool) -> Vec<bool> {
         let incoming = states[i].as_ref().expect("reachable");
         let mut out = incoming.clone();
         let m = ins.mnemonic.as_str();
-        out.saved_full.retain(|&(r, pair)| {
-            !clobbers_scalar(ins, r) && (!pair || !clobbers_scalar(ins, r.saturating_add(1)))
-        });
+        out.saved_full
+            .retain(|&(r, pair)| !clobbers_scalar(ins, r) && (!pair || !clobbers_scalar(ins, r.saturating_add(1))));
         // Track SGPRs that capture a full EXEC mask before EXEC itself changes.
         let is_pair = m.ends_with("_b64");
         let width_matches = is_pair == wave64;
-        let saves_exec = (matches!(m, "s_mov_b32" | "s_mov_b64")
-            && ins.src.first() == Some(&Opnd::ExecLo))
+        let saves_exec = (matches!(m, "s_mov_b32" | "s_mov_b64") && ins.src.first() == Some(&Opnd::ExecLo))
             || m.contains("saveexec");
         if saves_exec && width_matches && incoming.full {
             if let [Opnd::Sgpr(dst @ 0..=105)] = ins.dst.as_slice()
-                && (!is_pair || *dst < 105) {
-                    out.saved_full.insert((*dst, is_pair));
-                }
+                && (!is_pair || *dst < 105)
+            {
+                out.saved_full.insert((*dst, is_pair));
+            }
         } else if matches!(m, "s_mov_b32" | "s_mov_b64")
-            && let ([Opnd::Sgpr(dst @ 0..=105)], [Opnd::Sgpr(src)]) =
-                (ins.dst.as_slice(), ins.src.as_slice())
-                && incoming.saved_full.contains(&(*src, is_pair)) && (!is_pair || *dst < 105) {
-                    out.saved_full.insert((*dst, is_pair));
-                }
+            && let ([Opnd::Sgpr(dst @ 0..=105)], [Opnd::Sgpr(src)]) = (ins.dst.as_slice(), ins.src.as_slice())
+            && incoming.saved_full.contains(&(*src, is_pair))
+            && (!is_pair || *dst < 105)
+        {
+            out.saved_full.insert((*dst, is_pair));
+        }
         // Update whether every lane in the wave is active in EXEC.
         let sets_all = width_matches
             && ((matches!(m, "s_mov_b32" | "s_mov_b64")
@@ -631,10 +626,7 @@ fn analyze_exec_full(insns: &[Insn], cfg: &CfgInfo, wave64: bool) -> Vec<bool> {
 }
 
 fn touches_exec(op: &Insn) -> bool {
-    op.dst
-        .iter()
-        .chain(&op.src)
-        .any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi))
+    op.dst.iter().chain(&op.src).any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi))
 }
 
 fn has_wave32_markers(insns: &[Insn], required_wave_size: Option<u32>, fspx_wave32: bool) -> bool {
@@ -651,18 +643,11 @@ fn has_wave32_markers(insns: &[Insn], required_wave_size: Option<u32>, fspx_wave
     })
 }
 
-fn has_wave64_markers(
-    insns: &[Insn],
-    read_sites: &[usize],
-    required_wave_size: Option<u32>,
-) -> bool {
+fn has_wave64_markers(insns: &[Insn], read_sites: &[usize], required_wave_size: Option<u32>) -> bool {
     if required_wave_size == Some(64) {
         return true;
     }
-    if read_sites
-        .iter()
-        .any(|&i| matches!(insns[i].src.get(1), Some(Opnd::ConstInt(32..=63))))
-    {
+    if read_sites.iter().any(|&i| matches!(insns[i].src.get(1), Some(Opnd::ConstInt(32..=63)))) {
         return true;
     }
     insns.iter().any(|op| {
@@ -734,16 +719,12 @@ pub(super) fn lower_constant_reads(
     let first_off = insns[read_sites[0]].offset;
     let count = group.into_iter().fold(1u32, u32::saturating_mul);
     if count == 0 || count > 1024 {
-        return Err(format!(
-            "v_readlane_b32 at {first_off:#x}: compute group size {count} outside 1..=1024"
-        ));
+        return Err(format!("v_readlane_b32 at {first_off:#x}: compute group size {count} outside 1..=1024"));
     }
     let wave32 = has_wave32_markers(insns, required_wave_size, fspx_wave32);
     let wave64 = has_wave64_markers(insns, &read_sites, required_wave_size);
     if wave32 && wave64 {
-        return Err(format!(
-            "v_readlane_b32 at {first_off:#x}: conflicting wave32 and wave64 instructions"
-        ));
+        return Err(format!("v_readlane_b32 at {first_off:#x}: conflicting wave32 and wave64 instructions"));
     }
     if !wave32 && !wave64 && has_ambiguous_exec_lo_b32(insns) {
         return Err(format!(
@@ -771,9 +752,7 @@ pub(super) fn lower_constant_reads(
         (64u32, 64u32)
     };
 
-    let needs_sgpr_proof = read_sites
-        .iter()
-        .any(|&i| matches!(insns[i].src.get(1), Some(Opnd::Sgpr(_))));
+    let needs_sgpr_proof = read_sites.iter().any(|&i| matches!(insns[i].src.get(1), Some(Opnd::Sgpr(_))));
     let selectors = if needs_sgpr_proof {
         super::scalar_values::at_reads(insns, super::scalar_values::Proof::UpperBound, |op| {
             match (op.mnemonic.as_str(), op.src.get(1)) {
@@ -793,10 +772,7 @@ pub(super) fn lower_constant_reads(
         let dst = match op.dst.as_slice() {
             [Opnd::Vgpr(d @ 0..=105) | Opnd::Sgpr(d @ 0..=105)] => *d,
             other => {
-                return Err(format!(
-                    "v_readlane_b32 at {:#x}: invalid scalar destination {other:?}",
-                    op.offset
-                ));
+                return Err(format!("v_readlane_b32 at {:#x}: invalid scalar destination {other:?}", op.offset));
             }
         };
         if !op.is_complete()
@@ -838,20 +814,14 @@ pub(super) fn lower_constant_reads(
                 }
             },
             other => {
-                return Err(format!(
-                    "v_readlane_b32 at {:#x}: unsupported lane selector {other:?}",
-                    op.offset
-                ));
+                return Err(format!("v_readlane_b32 at {:#x}: unsupported lane selector {other:?}", op.offset));
             }
         }
         dst_regs.push(dst);
     }
 
     if has_unproven_group_read {
-        return Ok(ConstantReadPlan {
-            group_read_width: Some(guest_width),
-            ..ConstantReadPlan::default()
-        });
+        return Ok(ConstantReadPlan { group_read_width: Some(guest_width), ..ConstantReadPlan::default() });
     }
     let cfg = build_cfg(insns, first_off)?;
     let last_read = *read_sites.last().expect("non-empty");
@@ -878,9 +848,7 @@ pub(super) fn lower_constant_reads(
             // A preceding or nested non-uniform loop would desynchronize the
             // function-wide `tb_guard` counter across lanes in this barrier loop.
             if let Some(&(pl, pb)) = cfg.loops.iter().find(|&&(pl, pb)| {
-                (pl, pb) != (l, b)
-                    && pb <= b
-                    && !is_loop_uniform(insns, &cfg, pl, pb, &uniformity, &non_uniform_ctl)
+                (pl, pb) != (l, b) && pb <= b && !is_loop_uniform(insns, &cfg, pl, pb, &uniformity, &non_uniform_ctl)
             }) {
                 return Err(format!(
                     "v_readlane_b32 at {:#x}: loop ({:#x}..={:#x}) follows or contains non-uniform loop ({:#x}..={:#x})",
@@ -900,10 +868,7 @@ pub(super) fn lower_constant_reads(
             Some(Opnd::Sgpr(reg @ 0..=105)) => uniformity[idx].sgpr[*reg as usize],
             _ => false,
         };
-        let native_wave32 = can_wave32_group
-            && exec_full[idx]
-            && !non_uniform_ctl[idx]
-            && uniform_selector;
+        let native_wave32 = can_wave32_group && exec_full[idx] && !non_uniform_ctl[idx] && uniform_selector;
         modes.push(native_wave32);
     }
 
@@ -935,9 +900,7 @@ pub(super) fn constant_reads(group: [u32; 3], insns: &mut [Insn], allow_small_gr
 }
 
 pub(super) fn prepare(group: [u32; 3], insns: &mut [Insn]) -> bool {
-    if !insns
-        .iter()
-        .any(|op| op.mnemonic == "v_readlane_b32" && matches!(op.src.get(1), Some(Opnd::Sgpr(_))))
+    if !insns.iter().any(|op| op.mnemonic == "v_readlane_b32" && matches!(op.src.get(1), Some(Opnd::Sgpr(_))))
         || !insns.iter().any(|op| op.mnemonic == "v_mbcnt_hi_u32_b32")
     {
         return false;
@@ -954,15 +917,9 @@ pub(super) fn prepare(group: [u32; 3], insns: &mut [Insn]) -> bool {
             || op.mnemonic.contains("branch")
             || op.mnemonic.contains("exec")
             || op.mnemonic.starts_with("v_cmpx")
-            || matches!(
-                op.mnemonic.as_str(),
-                "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "v_writelane_b32"
-            )
+            || matches!(op.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "v_writelane_b32")
             || (op.mnemonic == "s_endpgm" && i + 1 < insns.len())
-            || op
-                .dst
-                .iter()
-                .any(|r| matches!(r, Opnd::ExecLo | Opnd::ExecHi))
+            || op.dst.iter().any(|r| matches!(r, Opnd::ExecLo | Opnd::ExecHi))
             || (op.mnemonic.starts_with("v_mbcnt_") && op.src.first() != Some(&Opnd::ConstInt(-1)))
     }) {
         return false;
@@ -970,18 +927,12 @@ pub(super) fn prepare(group: [u32; 3], insns: &mut [Insn]) -> bool {
     let mut reads = Vec::new();
     for i in 0..insns.len() {
         let op = &insns[i];
-        let ([Opnd::Vgpr(dst)], [Opnd::Vgpr(source), Opnd::Sgpr(reg), ..]) =
-            (&op.dst[..], &op.src[..])
-        else {
+        let ([Opnd::Vgpr(dst)], [Opnd::Vgpr(source), Opnd::Sgpr(reg), ..]) = (&op.dst[..], &op.src[..]) else {
             continue;
         };
         let (dst, value, selector) = (*dst, Opnd::Vgpr(*source), Opnd::Sgpr(*reg));
         if op.mnemonic != "v_readlane_b32"
-            || op.raw
-                != [
-                    0xd7600000 | u32::from(dst),
-                    (u32::from(*reg) << 9) | 256 | u32::from(*source),
-                ]
+            || op.raw != [0xd7600000 | u32::from(dst), (u32::from(*reg) << 9) | 256 | u32::from(*source)]
         {
             continue;
         }

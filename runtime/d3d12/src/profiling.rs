@@ -31,18 +31,11 @@ pub extern "system" fn enable(cursor: usize, capacity: usize, timestamps: usize)
     } else {
         if !cursor.is_multiple_of(8)
             || (capacity != 0 && (timestamps == 0 || !timestamps.is_multiple_of(8)))
-            || capacity
-                .checked_mul(8)
-                .and_then(|bytes| timestamps.checked_add(bytes))
-                .is_none()
+            || capacity.checked_mul(8).and_then(|bytes| timestamps.checked_add(bytes)).is_none()
         {
             return E_INVALIDARG;
         }
-        Some(Buffer {
-            cursor,
-            capacity,
-            timestamps,
-        })
+        Some(Buffer { cursor, capacity, timestamps })
     };
     let mut current = BUFFER.lock().unwrap_or_else(|e| e.into_inner());
     *current = buffer;
@@ -69,36 +62,16 @@ pub(crate) fn mapping_released() {
     unsafe {
         let process = GetCurrentProcess();
         if QueryPerformanceCounter(&mut timestamp).is_err()
-            || ReadProcessMemory(
-                process,
-                buffer.cursor as _,
-                (&raw mut index).cast(),
-                8,
-                None,
-            )
-            .is_err()
+            || ReadProcessMemory(process, buffer.cursor as _, (&raw mut index).cast(), 8, None).is_err()
         {
             return;
         }
         let next = index.wrapping_add(1);
-        if WriteProcessMemory(
-            process,
-            buffer.cursor as _,
-            (&raw const next).cast(),
-            8,
-            None,
-        )
-        .is_ok()
+        if WriteProcessMemory(process, buffer.cursor as _, (&raw const next).cast(), 8, None).is_ok()
             && index < buffer.capacity as u64
         {
             let address = buffer.timestamps + usize::try_from(index).expect("64-bit usize") * 8;
-            let _ = WriteProcessMemory(
-                process,
-                address as _,
-                (&raw const timestamp).cast(),
-                8,
-                None,
-            );
+            let _ = WriteProcessMemory(process, address as _, (&raw const timestamp).cast(), 8, None);
         }
     }
 }

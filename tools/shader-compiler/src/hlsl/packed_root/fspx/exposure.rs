@@ -12,11 +12,7 @@ pub(super) fn bindings(
     cbvs: &[RootParam],
 ) -> Result<PackedRoot, String> {
     let table = |r: &RootRange, ty, count| {
-        r.range_type == ty
-            && r.num == count
-            && r.space == 0
-            && r.base_register == 0
-            && r.offset_in_table == u32::MAX
+        r.range_type == ty && r.num == count && r.space == 0 && r.base_register == 0 && r.offset_in_table == u32::MAX
     };
     let resources = [(2, 0), (3, 0), (6, 0), (6, 1), (7, 2)];
     if root.version != 2
@@ -25,21 +21,13 @@ pub(super) fn bindings(
         || root.params.iter().any(|p| p.visibility != 0)
         || !table(uav, 1, 3)
         || !matches!(srvs, [s] if table(s, 0, 1))
-        || !matches!(
-            cbvs,
-            [RootParam {
-                kind: RootParamKind::Descriptor {
-                    kind: 2,
-                    register: 0,
-                    space: 0
-                },
-                ..
-            }]
-        )
+        || !matches!(cbvs, [RootParam { kind: RootParamKind::Descriptor { kind: 2, register: 0, space: 0 }, .. }])
         || ex.resources.len() != resources.len()
-        || !ex.resources.iter().zip(resources).all(|(r, (ty, reg))| {
-            r.res_type == ty && r.space == 0 && r.lower == reg && r.upper == reg
-        })
+        || !ex
+            .resources
+            .iter()
+            .zip(resources)
+            .all(|(r, (ty, reg))| r.res_type == ty && r.space == 0 && r.lower == reg && r.upper == reg)
     {
         return Err("unsupported FSPX exposure root layout".into());
     }
@@ -48,10 +36,7 @@ pub(super) fn bindings(
     if !matches_program(&ex.isa, 5076, 0xbe928344bb17e2ef) {
         return Err("unsupported FSPX exposure instruction layout".into());
     }
-    let mut plan = PackedRoot {
-        abi: RootAbi::RegisterWave64,
-        ..PackedRoot::default()
-    };
+    let mut plan = PackedRoot { abi: RootAbi::RegisterWave64, ..PackedRoot::default() };
     let binding = |slot, uav| Binding { slot, uav };
     for (idx, ins) in insns.iter().enumerate() {
         match ins.offset {
@@ -68,9 +53,7 @@ pub(super) fn bindings(
         match ins.enc {
             Enc::Smem => {
                 let words = match ins.mnemonic.as_str() {
-                    "s_buffer_load_dwordx4" if ins.offset == 0x38 => {
-                        (0..4).map(|n| Some((0, n))).collect()
-                    }
+                    "s_buffer_load_dwordx4" if ins.offset == 0x38 => (0..4).map(|n| Some((0, n))).collect(),
                     "s_buffer_load_dword" if ins.offset == 0x11c => vec![Some((0, 6))],
                     "s_load_dwordx4" => vec![None; 4],
                     "s_load_dwordx8" => vec![None; 8],
@@ -91,7 +74,21 @@ pub(super) fn bindings(
             Enc::Mubuf => {
                 plan.buffers.insert(idx, (binding(2, true), 0));
             }
-            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mtbuf | Enc::Flat | Enc::Exp | Enc::Unknown => {}
+            Enc::Sop2
+            | Enc::Sopk
+            | Enc::Sop1
+            | Enc::Sopc
+            | Enc::Sopp
+            | Enc::Vop2
+            | Enc::Vop1
+            | Enc::Vopc
+            | Enc::Vop3
+            | Enc::Vinterp
+            | Enc::Ds
+            | Enc::Mtbuf
+            | Enc::Flat
+            | Enc::Exp
+            | Enc::Unknown => {}
         }
     }
     Ok(plan)

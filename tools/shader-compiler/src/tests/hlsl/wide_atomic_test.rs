@@ -4,7 +4,10 @@ use crate::{ShaderExtract, Stage, rdna2::disassemble};
 /// Build a synthetic extract from little-endian instruction words.
 fn compute_extract(words: &[u32]) -> ShaderExtract {
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
+    ShaderExtract {
+        flat_inputs: Vec::new(),
+        flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
         stage: Stage::Compute,
         shader_model: (6, 0),
         required_features: None,
@@ -37,9 +40,7 @@ fn fixture() -> ShaderExtract {
     let mut ex = compute_extract(&[0xf05c1308, 0x00000301, 0xbf810000]);
     ex.stage = Stage::Pixel;
     ex.entry = Some("synthetic_visibility".into());
-    ex.resources.push(crate::psv::PsvResource {
-        res_type: 6, space: 0, lower: 0, upper: 0,
-    });
+    ex.resources.push(crate::psv::PsvResource { res_type: 6, space: 0, lower: 0, upper: 0 });
     ex
 }
 
@@ -82,7 +83,7 @@ fn unverified_width_and_mixed_accesses_stay_rejected() {
     let mut other = em.insns[0].clone();
     other.raw[0] = 0xf05c1108;
     em.insns.push(other);
-    em.res.insert(2, vec![Res::Uav(0,1)]);
+    em.res.insert(2, vec![Res::Uav(0, 1)]);
     assert!(em.resolve_wide_image_atomics().is_err());
 
     let mut em = bind(&ex);
@@ -170,9 +171,7 @@ fn nsa_atomic_binding_and_stage_guards_stay_rejected() {
 
     for resource_type in [6, 7] {
         let mut ex = nsa_fixture();
-        ex.resources.push(crate::psv::PsvResource {
-            res_type: resource_type, space: 0, lower: 0, upper: 0,
-        });
+        ex.resources.push(crate::psv::PsvResource { res_type: resource_type, space: 0, lower: 0, upper: 0 });
         let mut em = bind(&ex);
         em.resolve_wide_image_atomics().unwrap();
         assert!(em.wide_visibility_uavs.is_empty());

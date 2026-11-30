@@ -32,8 +32,7 @@ const BYTES_PER_COMPILE: u64 = 2 * GIB;
 /// `TUXBOX_LARGE_COMPILES` overrides the memory-based policy. `0` is unlimited.
 static LARGE: LazyLock<Gate> = LazyLock::new(|| {
     let value = std::env::var("TUXBOX_LARGE_COMPILES").ok();
-    Gate::with_limit(parse_slots(value.as_deref())
-        .map_or(Limit::Adaptive(available_memory), Limit::Fixed))
+    Gate::with_limit(parse_slots(value.as_deref()).map_or(Limit::Adaptive(available_memory), Limit::Fixed))
 });
 
 fn parse_slots(value: Option<&str>) -> Option<usize> {
@@ -53,7 +52,9 @@ fn available_memory() -> Option<u64> {
 }
 
 #[cfg(not(windows))]
-fn available_memory() -> Option<u64> { None }
+fn available_memory() -> Option<u64> {
+    None
+}
 
 fn memory_slots(available: Option<u64>) -> usize {
     available.map_or(DEFAULT_SLOTS, |bytes| {

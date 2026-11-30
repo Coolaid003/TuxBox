@@ -5,17 +5,7 @@ mod fixture {
 }
 
 fn insn(mnemonic: &str, enc: Enc, op: u32, dst: Vec<Opnd>, src: Vec<Opnd>) -> Insn {
-    Insn {
-        offset: 0,
-        dwords: 1,
-        enc,
-        op,
-        raw: vec![0],
-        mnemonic: mnemonic.into(),
-        dst,
-        src,
-        aux: Default::default(),
-    }
+    Insn { offset: 0, dwords: 1, enc, op, raw: vec![0], mnemonic: mnemonic.into(), dst, src, aux: Default::default() }
 }
 
 fn nop() -> Insn {
@@ -35,11 +25,7 @@ fn compare(src: Vec<Opnd>) -> Insn {
 // Mirrors the shape lower() accepts but is only control-flow shaped
 // enough for check_control_flow.
 fn masked_reduction(width: u32, result: u8) -> Vec<Insn> {
-    let save_mnemonic = if width == 32 {
-        "s_or_saveexec_b32"
-    } else {
-        "s_or_saveexec_b64"
-    };
+    let save_mnemonic = if width == 32 { "s_or_saveexec_b32" } else { "s_or_saveexec_b64" };
     let and_mnemonic = if width == 32 { "s_and_b32" } else { "s_and_b64" };
     let mut ops = vec![
         insn(save_mnemonic, Enc::Sop1, 0, vec![Opnd::Sgpr(8)], vec![Opnd::ConstInt(-1)]),
@@ -49,22 +35,43 @@ fn masked_reduction(width: u32, result: u8) -> Vec<Insn> {
         insn("v_or_b32", Enc::Vop2, DPP_REDUCE, vec![Opnd::Vgpr(1)], vec![Opnd::Vgpr(1)]),
         insn("v_or_b32", Enc::Vop2, DPP_REDUCE, vec![Opnd::Vgpr(1)], vec![Opnd::Vgpr(1)]),
         insn("v_or_b32", Enc::Vop2, DPP_REDUCE, vec![Opnd::Vgpr(1)], vec![Opnd::Vgpr(1)]),
-        insn("v_permlanex16_b32", Enc::Vop1, 0, vec![Opnd::Vgpr(2)], vec![Opnd::Vgpr(1), Opnd::ConstInt(0), Opnd::ConstInt(0)]),
+        insn(
+            "v_permlanex16_b32",
+            Enc::Vop1,
+            0,
+            vec![Opnd::Vgpr(2)],
+            vec![Opnd::Vgpr(1), Opnd::ConstInt(0), Opnd::ConstInt(0)],
+        ),
         insn("v_or_b32", Enc::Vop2, 0, vec![Opnd::Vgpr(1)], vec![Opnd::Vgpr(2), Opnd::Vgpr(1)]),
     ];
     for (index, step) in [(4, 1), (5, 2), (6, 3)] {
         ops[index].aux.imm = step;
     }
     if width == 32 {
-        ops.push(insn("v_readlane_b32", Enc::Vop3, READ_LANE,
-                      vec![Opnd::Sgpr(result)], vec![Opnd::Vgpr(1), Opnd::ConstInt(0)]));
+        ops.push(insn(
+            "v_readlane_b32",
+            Enc::Vop3,
+            READ_LANE,
+            vec![Opnd::Sgpr(result)],
+            vec![Opnd::Vgpr(1), Opnd::ConstInt(0)],
+        ));
         ops.push(insn("s_mov_b32", Enc::Sop1, 0, vec![Opnd::ExecLo], vec![Opnd::Sgpr(8)]));
     } else {
-        ops.push(insn("v_readlane_b32", Enc::Vop3, READ_LANE,
-                      vec![Opnd::Sgpr(result)], vec![Opnd::Vgpr(1), Opnd::ConstInt(32)]));
+        ops.push(insn(
+            "v_readlane_b32",
+            Enc::Vop3,
+            READ_LANE,
+            vec![Opnd::Sgpr(result)],
+            vec![Opnd::Vgpr(1), Opnd::ConstInt(32)],
+        ));
         ops.push(insn("v_or_b32", Enc::Vop2, 0, vec![Opnd::Vgpr(1)], vec![Opnd::Sgpr(result), Opnd::Vgpr(1)]));
-        ops.push(insn("v_readlane_b32", Enc::Vop3, READ_LANE,
-                      vec![Opnd::Sgpr(result)], vec![Opnd::Vgpr(1), Opnd::ConstInt(0)]));
+        ops.push(insn(
+            "v_readlane_b32",
+            Enc::Vop3,
+            READ_LANE,
+            vec![Opnd::Sgpr(result)],
+            vec![Opnd::Vgpr(1), Opnd::ConstInt(0)],
+        ));
         ops.push(insn("s_mov_b64", Enc::Sop1, 0, vec![Opnd::ExecLo], vec![Opnd::Sgpr(8)]));
     }
     ops
@@ -74,15 +81,12 @@ fn masked_reduction(width: u32, result: u8) -> Vec<Insn> {
 // sequence has been recognized by lower(). Include both wave widths.
 fn reduction(width: u32, result: u8) -> Vec<Insn> {
     let mut ops = vec![nop(); if width == 32 { 10 } else { 12 }];
-    ops[0] = insn("s_or_saveexec_b64", Enc::Sop1, 0,
-                 vec![Opnd::Sgpr(0)], vec![Opnd::ConstInt(-1)]);
-    ops[2] = insn("v_add_nc_u32", Enc::Vop2, DPP_REDUCE,
-                 vec![Opnd::Vgpr(1)], vec![Opnd::Vgpr(1)]);
+    ops[0] = insn("s_or_saveexec_b64", Enc::Sop1, 0, vec![Opnd::Sgpr(0)], vec![Opnd::ConstInt(-1)]);
+    ops[2] = insn("v_add_nc_u32", Enc::Vop2, DPP_REDUCE, vec![Opnd::Vgpr(1)], vec![Opnd::Vgpr(1)]);
     let read = ops.len() - 2;
-    ops[read] = insn("v_readlane_b32", Enc::Vop3, READ_LANE,
-                     vec![Opnd::Sgpr(result)], vec![Opnd::Vgpr(1), Opnd::ConstInt(0)]);
-    ops[read + 1] = insn("s_mov_b64", Enc::Sop1, 0,
-                         vec![Opnd::ExecLo], vec![Opnd::Sgpr(0)]);
+    ops[read] =
+        insn("v_readlane_b32", Enc::Vop3, READ_LANE, vec![Opnd::Sgpr(result)], vec![Opnd::Vgpr(1), Opnd::ConstInt(0)]);
+    ops[read + 1] = insn("s_mov_b64", Enc::Sop1, 0, vec![Opnd::ExecLo], vec![Opnd::Sgpr(0)]);
     ops
 }
 
@@ -109,27 +113,26 @@ fn straight_dpp8_exchange_is_not_a_lane_local_copy() {
     assert!(translated.hlsl.contains("tb_reduction_read(gtid.x, v0, 0x0u)"));
     assert_eq!(translated.required_wave_size, None);
     let ops = crate::rdna2::disassemble(&ex.isa);
-    for group in [[16,1,1],[64,1,1],[32,2,1]] {
+    for group in [[16, 1, 1], [64, 1, 1], [32, 2, 1]] {
         assert!(!straight_exchange(&mut ops.clone(), group));
     }
     let mut branch = ops.clone();
     branch.insert(0, self::branch(2));
-    assert!(!straight_exchange(&mut branch,[32,1,1]));
+    assert!(!straight_exchange(&mut branch, [32, 1, 1]));
     let mut mask = ops.clone();
-    mask.insert(0, insn("s_mov_b32", Enc::Sop1, 3,
-        vec![Opnd::ExecLo],vec![Opnd::ConstInt(0)]));
-    assert!(!straight_exchange(&mut mask,[32,1,1]));
+    mask.insert(0, insn("s_mov_b32", Enc::Sop1, 3, vec![Opnd::ExecLo], vec![Opnd::ConstInt(0)]));
+    assert!(!straight_exchange(&mut mask, [32, 1, 1]));
     let mut dynamic = ops.clone();
     dynamic[1].src[1] = Opnd::Sgpr(8);
-    assert!(!straight_exchange(&mut dynamic,[32,1,1]));
+    assert!(!straight_exchange(&mut dynamic, [32, 1, 1]));
     let mut after_store = ops.clone();
-    after_store.insert(1, insn("buffer_store_dword", Enc::Mubuf, 0,
-        vec![Opnd::Vgpr(4)],vec![Opnd::Vgpr(5),Opnd::Sgpr(16)]));
-    assert!(!straight_exchange(&mut after_store,[32,1,1]));
+    after_store
+        .insert(1, insn("buffer_store_dword", Enc::Mubuf, 0, vec![Opnd::Vgpr(4)], vec![Opnd::Vgpr(5), Opnd::Sgpr(16)]));
+    assert!(!straight_exchange(&mut after_store, [32, 1, 1]));
     let mut exchange = ops;
     exchange.remove(1);
-    assert!(straight_exchange(&mut exchange,[64,1,1]));
-    assert_eq!(exchange[0].op,DPP8_EXCHANGE);
+    assert!(straight_exchange(&mut exchange, [64, 1, 1]));
+    assert_eq!(exchange[0].op, DPP8_EXCHANGE);
 }
 
 #[test]
@@ -138,7 +141,9 @@ fn row_mirror_reduction_accepts_either_bound_ctrl_with_full_masks() {
         let (mut shader, mut words, _) = fixture::shader(width);
         let reference = super::super::translate(&shader).unwrap();
         for word in &mut words {
-            if *word == 0xff09_4002 { *word = 0xff01_4002; }
+            if *word == 0xff09_4002 {
+                *word = 0xff01_4002;
+            }
         }
         shader.isa = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         shader.isa_data = shader.isa.clone();
@@ -246,7 +251,13 @@ fn native_scc_guard_translates_with_any_source() {
         ex.isa = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         ex.isa_data = ex.isa.clone();
         let translated = super::super::translate(&ex).unwrap();
-        assert!(translated.hlsl.contains("s7 = 1u;") || translated.hlsl.contains("s7 = 0x1u;") || translated.hlsl.contains("s7 = 0x00000001u;"), "{}", translated.hlsl);
+        assert!(
+            translated.hlsl.contains("s7 = 1u;")
+                || translated.hlsl.contains("s7 = 0x1u;")
+                || translated.hlsl.contains("s7 = 0x00000001u;"),
+            "{}",
+            translated.hlsl
+        );
         // s_mov_b32 s7, s8 (unknown input) is still accepted: the SCC branch
         // is uniform regardless of the comparison source.
         words[cmp] = 0xbe87_0308;
@@ -264,7 +275,9 @@ fn half_float_sum_rounds_each_butterfly_step_to_half_precision() {
         // VOP2 v_add_f16 (opcode 0x32) in place of v_add_nc_u32; the zero
         // selected for inactive lanes is +0.0 in half precision too.
         for word in &mut words {
-            if *word >> 24 == 0x4a { *word = 0x6400_0000 | (*word & 0xff_ffff); }
+            if *word >> 24 == 0x4a {
+                *word = 0x6400_0000 | (*word & 0xff_ffff);
+            }
         }
         words.push(0xbf81_0000);
         shader.isa = words.iter().flat_map(|word| word.to_le_bytes()).collect();
@@ -272,30 +285,34 @@ fn half_float_sum_rounds_each_butterfly_step_to_half_precision() {
         shader.isa_preamble = [0, 128, 1, 1];
         let translated = super::super::translate(&shader).unwrap();
         assert_eq!(translated.required_wave_size, Some(width));
-        assert!(translated.hlsl.lines().any(|line| line.contains("tb_f16_rne(f16tof32(WaveReadLaneAt(v2, ")
-            && line.contains(") & 0xffffu) + f16tof32(v2 & 0xffffu))")), "{}", translated.hlsl);
+        assert!(
+            translated.hlsl.lines().any(|line| line.contains("tb_f16_rne(f16tof32(WaveReadLaneAt(v2, ")
+                && line.contains(") & 0xffffu) + f16tof32(v2 & 0xffffu))")),
+            "{}",
+            translated.hlsl
+        );
     }
 }
 
 #[test]
 fn bitwise_and_float_sum_reductions_use_shared_memory_only_for_a_single_wave64() {
-    for (opcode, neutral, combine) in [
-        (0x36, 0xc1, ") & v2;"), (0x38, 0x80, ") | v2;"),
-        (0x3a, 0x80, ") ^ v2;"), (0x06, 0x80, ")) + asfloat(v2))"),
-    ] {
+    for (opcode, neutral, combine) in
+        [(0x36, 0xc1, ") & v2;"), (0x38, 0x80, ") | v2;"), (0x3a, 0x80, ") ^ v2;"), (0x06, 0x80, ")) + asfloat(v2))")]
+    {
         let (mut shader, mut words, end) = fixture::shader(64);
         words.truncate(end);
         words[2] = (words[2] & !0xff) | neutral;
         for word in &mut words {
-            if *word >> 24 == 0x4a { *word = (opcode << 24) | (*word & 0xffffff); }
+            if *word >> 24 == 0x4a {
+                *word = (opcode << 24) | (*word & 0xffffff);
+            }
         }
         words.push(0xbf81_0000);
         shader.isa = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         shader.isa_data = shader.isa.clone();
         let single = super::super::translate(&shader).unwrap();
         assert_eq!(single.required_wave_size, None);
-        assert!(single.hlsl.lines().any(|line| line.contains("tb_reduction_read(gtid.x")
-            && line.contains(combine)));
+        assert!(single.hlsl.lines().any(|line| line.contains("tb_reduction_read(gtid.x") && line.contains(combine)));
 
         shader.isa_preamble = [0, 128, 1, 1];
         let multi = super::super::translate(&shader).unwrap();
@@ -311,7 +328,7 @@ fn portable_wave_can_scale_its_result_from_an_embedded_table() {
         0xbe9a1f00, 0xbf0d8005, 0x851c8084, // GETPC; bit-test group ID; choose offset 4 or 0
         0xf400074d, 0x38000028, 0xbf8cc07f, // load exponent into s29 and wait
         0x7e0c0207, 0xd7620006, 0x00003b06, // move reduction result s7; LDEXP v6,v6,s29
-        0x8f1e8805, 0xbf810000,             // scale group ID for output addressing; endpgm
+        0x8f1e8805, 0xbf810000, // scale group ID for output addressing; endpgm
     ]);
     shader.isa = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     shader.isa_data = shader.isa.clone();
@@ -344,12 +361,11 @@ fn portable_extrema_requires_direct_exec_and_no_mask_escape() {
         assert!(!portable_single_wave(&altered));
         if matches!(operation, "smin" | "smax" | "fmin" | "fmax") {
             let mut altered = ops.clone();
-            altered[select-1].src[0] = Opnd::Literal(0);
+            altered[select - 1].src[0] = Opnd::Literal(0);
             assert!(!portable_single_wave(&altered));
         }
         let mut altered = ops.clone();
-        altered.insert(altered.len()-1, insn("s_mov_b32", Enc::Sop1, 0,
-            vec![Opnd::Sgpr(8)], vec![Opnd::Sgpr(0)]));
+        altered.insert(altered.len() - 1, insn("s_mov_b32", Enc::Sop1, 0, vec![Opnd::Sgpr(8)], vec![Opnd::Sgpr(0)]));
         assert!(!portable_single_wave(&altered));
         let native = fixture::extrema(32, operation);
         assert_eq!(super::super::translate(&native).unwrap().required_wave_size, Some(32));
@@ -360,8 +376,8 @@ fn portable_extrema_requires_direct_exec_and_no_mask_escape() {
 fn extrema_accept_the_same_identity_as_a_direct_literal() {
     for op in ["smin", "smax", "fmin", "fmax"] {
         let mut shader = fixture::extrema(64, op);
-        let mut words: Vec<u32> = shader.isa.chunks_exact(4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+        let mut words: Vec<u32> =
+            shader.isa.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
         // Replace the literal move and register CNDMASK with a literal CNDMASK.
         let select = [words[3], (words[4] & !0x1ff) | 0xff, words[2]];
         words.splice(1..5, select);
@@ -381,8 +397,8 @@ fn extrema_accept_the_same_identity_as_a_direct_literal() {
 fn signed_extrema_with_an_unproven_shuffle_cannot_become_lane_local() {
     for operation in ["smin", "smax"] {
         let mut shader = fixture::extrema(64, operation);
-        let mut words: Vec<u32> = shader.isa.chunks_exact(4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+        let mut words: Vec<u32> =
+            shader.isa.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
         let shuffle = words.iter_mut().find(|w| **w == 0xde54_c102).unwrap();
         *shuffle ^= 1 << 8; // Lane zero now reads itself instead of its partner.
         shader.isa = words.iter().flat_map(|w| w.to_le_bytes()).collect();
@@ -449,9 +465,12 @@ fn scc_guard_accepts_unproven_source_without_bypass() {
     // comparison source (the SCC is a scalar register). A branch that bypasses
     // the region by landing inside it is still rejected.
     for width in [32, 64] {
-        let mut ops = vec![nop(), insn("s_mov_b32", Enc::Sop1, 0,
-            vec![Opnd::Sgpr(9)], vec![Opnd::ConstInt(1)]),
-            compare(vec![Opnd::Sgpr(9), Opnd::ConstInt(0)]), branch(4)];
+        let mut ops = vec![
+            nop(),
+            insn("s_mov_b32", Enc::Sop1, 0, vec![Opnd::Sgpr(9)], vec![Opnd::ConstInt(1)]),
+            compare(vec![Opnd::Sgpr(9), Opnd::ConstInt(0)]),
+            branch(4),
+        ];
         ops.extend(reduction(width, 7));
         let after = ops.len();
         ops.push(nop());
@@ -468,11 +487,14 @@ fn scc_guard_accepts_scalar_chain_source() {
     // An SCC branch skipping the region is uniform even when the comparison
     // source is computed by a scalar chain; no uniformity proof is required.
     for width in [32, 64] {
-        let mut ops = vec![nop(),
+        let mut ops = vec![
+            nop(),
             insn("s_mov_b32", Enc::Sop1, 0, vec![Opnd::Sgpr(9)], vec![Opnd::ConstInt(2)]),
             insn("s_add_u32", Enc::Sop2, 0, vec![Opnd::Sgpr(10)], vec![Opnd::Sgpr(9), Opnd::ConstInt(1)]),
             insn("s_mov_b32", Enc::Sop1, 0, vec![Opnd::Sgpr(11)], vec![Opnd::Sgpr(10)]),
-            compare(vec![Opnd::Sgpr(11), Opnd::Sgpr(9)]), branch(4)];
+            compare(vec![Opnd::Sgpr(11), Opnd::Sgpr(9)]),
+            branch(4),
+        ];
         ops.extend(reduction(width, 7));
         let after = ops.len();
         ops.push(nop());
@@ -895,23 +917,30 @@ fn straight_dpp8_portability_spans_multiple_waves_without_cross_wave_reads() {
 fn row_scan_shader(words_before_scan: &[u32]) -> ShaderExtract {
     let (mut ex, _, _) = fixture::shader(32);
     let mut words = vec![
-        0xbe82_3dc1,              // s_or_saveexec_b32 s2, -1
-        0xd501_0001, 0x000a_1a80, // v_cndmask_b32 v1, 0, v13, s2
-        0x7e04_0301,              // v_mov_b32 v2, v1
+        0xbe82_3dc1, // s_or_saveexec_b32 s2, -1
+        0xd501_0001,
+        0x000a_1a80, // v_cndmask_b32 v1, 0, v13, s2
+        0x7e04_0301, // v_mov_b32 v2, v1
     ];
     words.extend_from_slice(words_before_scan);
     words.extend([
-        0x4a04_04fa, 0xff09_1102, // v_add_nc_u32 v2, row_shr:1 bound_ctrl
-        0x4a04_04fa, 0xff01_1202, // row_shr:2
-        0x4a04_04fa, 0xff01_1402, // row_shr:4
-        0x4a04_04fa, 0xff01_1802, // row_shr:8
-        0xbefe_03ff, 0xffff_0000, // s_mov_b32 exec_lo, 0xffff0000
-        0xd778_4803, 0x0305_8302, // v_permlanex16_b32 v3, v2, -1, -1 fi
-        0x4a04_0503,              // v_add_nc_u32 v2, v3, v2
-        0xbefe_03c1,              // s_mov_b32 exec_lo, -1
-        0x4c04_0302,              // v_sub_nc_u32 v2, v2, v1
-        0xbefe_0302,              // s_mov_b32 exec_lo, s2
-        0xbf81_0000,              // s_endpgm
+        0x4a04_04fa,
+        0xff09_1102, // v_add_nc_u32 v2, row_shr:1 bound_ctrl
+        0x4a04_04fa,
+        0xff01_1202, // row_shr:2
+        0x4a04_04fa,
+        0xff01_1402, // row_shr:4
+        0x4a04_04fa,
+        0xff01_1802, // row_shr:8
+        0xbefe_03ff,
+        0xffff_0000, // s_mov_b32 exec_lo, 0xffff0000
+        0xd778_4803,
+        0x0305_8302, // v_permlanex16_b32 v3, v2, -1, -1 fi
+        0x4a04_0503, // v_add_nc_u32 v2, v3, v2
+        0xbefe_03c1, // s_mov_b32 exec_lo, -1
+        0x4c04_0302, // v_sub_nc_u32 v2, v2, v1
+        0xbefe_0302, // s_mov_b32 exec_lo, s2
+        0xbf81_0000, // s_endpgm
     ]);
     ex.isa = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     ex.isa_data = ex.isa.clone();
@@ -952,8 +981,13 @@ fn row_scan_needs_every_lane_and_the_exact_shifts() {
 #[test]
 fn select_copy_merge_keeps_both_registers() {
     let select = |dst: u8, mask: u8| {
-        let mut i = insn("v_cndmask_b32", Enc::Vop3, 1, vec![Opnd::Vgpr(dst)],
-            vec![Opnd::ConstInt(0), Opnd::Vgpr(13), Opnd::Sgpr(mask)]);
+        let mut i = insn(
+            "v_cndmask_b32",
+            Enc::Vop3,
+            1,
+            vec![Opnd::Vgpr(dst)],
+            vec![Opnd::ConstInt(0), Opnd::Vgpr(13), Opnd::Sgpr(mask)],
+        );
         i.raw = vec![0xd501_0000 | u32::from(dst), 0x000a_1a80];
         i
     };
@@ -999,16 +1033,20 @@ fn wave32_prefix() -> Vec<Insn> {
     let mut ops = vec![
         insn("v_mov_b32", Enc::Vop2, 0, vec![Opnd::Vgpr(0)], vec![Opnd::ConstInt(1)]),
         insn("s_or_saveexec_b32", Enc::Sop1, 0, vec![Opnd::Sgpr(0)], vec![Opnd::ConstInt(-1)]),
-        insn("v_cndmask_b32", Enc::Vop2, 0, vec![Opnd::Vgpr(1)],
-             vec![Opnd::ConstInt(0), Opnd::Vgpr(0), Opnd::Sgpr(0)]),
+        insn("v_cndmask_b32", Enc::Vop2, 0, vec![Opnd::Vgpr(1)], vec![Opnd::ConstInt(0), Opnd::Vgpr(0), Opnd::Sgpr(0)]),
         insn("v_mov_b32", Enc::Vop2, 0, vec![Opnd::Vgpr(2)], vec![Opnd::Vgpr(1)]),
         dpp_ins(2, 250, 0xff0911),
         dpp_ins(2, 250, 0xff0112),
         dpp_ins(2, 250, 0xff0114),
         dpp_ins(2, 250, 0xff0118),
         insn("s_mov_b32", Enc::Sop1, 0, vec![Opnd::ExecLo], vec![Opnd::Literal(0xffff0000)]),
-        insn("v_permlanex16_b32", Enc::Vop1, 0, vec![Opnd::Vgpr(3)],
-             vec![Opnd::Vgpr(2), Opnd::ConstInt(-1), Opnd::ConstInt(-1)]),
+        insn(
+            "v_permlanex16_b32",
+            Enc::Vop1,
+            0,
+            vec![Opnd::Vgpr(3)],
+            vec![Opnd::Vgpr(2), Opnd::ConstInt(-1), Opnd::ConstInt(-1)],
+        ),
         insn("v_add_nc_u32", Enc::Vop2, 0, vec![Opnd::Vgpr(2)], vec![Opnd::Vgpr(3), Opnd::Vgpr(2)]),
         insn("s_mov_b32", Enc::Sop1, 0, vec![Opnd::ExecLo], vec![Opnd::ConstInt(-1)]),
         insn("v_sub_nc_u32", Enc::Vop2, 0, vec![Opnd::Vgpr(2)], vec![Opnd::Vgpr(2), Opnd::Vgpr(1)]),
@@ -1029,10 +1067,11 @@ fn wave32_prefix_after_an_early_exit_is_not_a_scan_region() {
     offsets(&mut ops);
     let width = super::super::wave_alloc::prepare(&mut ops, Stage::Compute).unwrap();
     assert_eq!(width, Some(32));
-    assert!(ops.iter().any(|i| i.mnemonic == "tb_wave_exclusive_prefix_u32"),
-            "the prefix must be lowered");
-    assert!(super::super::wave_sum::check_control_flow(&ops, 32).is_ok(),
-            "the rewritten prefix must not be validated as a reduction region");
+    assert!(ops.iter().any(|i| i.mnemonic == "tb_wave_exclusive_prefix_u32"), "the prefix must be lowered");
+    assert!(
+        super::super::wave_sum::check_control_flow(&ops, 32).is_ok(),
+        "the rewritten prefix must not be validated as a reduction region"
+    );
 }
 
 #[test]
@@ -1041,8 +1080,7 @@ fn wave32_prefix_is_rejected_when_the_scratch_temp_is_read_later() {
     let mut clean = wave32_prefix();
     let width = super::super::wave_alloc::prepare(&mut clean, Stage::Compute).unwrap();
     assert_eq!(width, Some(32));
-    assert!(clean.iter().any(|i| i.mnemonic == "tb_wave_exclusive_prefix_u32"),
-            "the clean prefix must be lowered");
+    assert!(clean.iter().any(|i| i.mnemonic == "tb_wave_exclusive_prefix_u32"), "the clean prefix must be lowered");
 
     // A later read of the nopped permlanex temporary (v3) would receive stale
     // data, so the liveness proof must reject the lowering.
@@ -1058,16 +1096,24 @@ fn wave32_prefix_is_rejected_when_the_scratch_temp_is_read_later() {
 fn wave64_total() -> Vec<Insn> {
     let raw = [
         0xbe80_25c1u32,
-        0xd501_0002, 0x0002_0080,
-        0x4a04_04e9, 0xde54_c102,
-        0x4a04_04e9, 0x9360_1202,
-        0x4a04_04e9, 0x0009_2402,
-        0x4a04_04fa, 0xff09_4002,
-        0xd778_0003, 0x0201_0102,
+        0xd501_0002,
+        0x0002_0080,
+        0x4a04_04e9,
+        0xde54_c102,
+        0x4a04_04e9,
+        0x9360_1202,
+        0x4a04_04e9,
+        0x0009_2402,
+        0x4a04_04fa,
+        0xff09_4002,
+        0xd778_0003,
+        0x0201_0102,
         0x4a04_0503,
-        0xd760_0006, 0x0001_4102,
+        0xd760_0006,
+        0x0001_4102,
         0x4a04_0406,
-        0xd760_0007, 0x0001_0102,
+        0xd760_0007,
+        0x0001_0102,
         0xbefe_0400,
     ];
     let block: Vec<u8> = raw.iter().flat_map(|w| w.to_le_bytes()).collect();

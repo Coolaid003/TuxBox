@@ -1,6 +1,6 @@
 //! Screen probe gathering traces twice. The first interval culls back faces;
 //! the second uses the distance selected by the guest's surface-cache pass.
-use super::{packed_root::matches_program, Emitter, Enc, Insn, Opnd, ShaderExtract};
+use super::{Emitter, Enc, Insn, Opnd, ShaderExtract, packed_root::matches_program};
 
 pub(super) fn matches(ex: &ShaderExtract) -> bool {
     ex.entry.as_deref() == Some("LumenScreenProbeGatherHardwareRayTracingCS")
@@ -75,10 +75,7 @@ pub(super) fn matches_far(ex: &ShaderExtract) -> bool {
 pub(super) fn prepare_far(ops: &mut Vec<Insn>) {
     // The previous probe result selects near T and the world origin at 0xb64..0xb8c.
     ops.retain(|i| !matches!(i.offset, 0xb5c | 0xb6c..=0xb7c | 0xb94..=0x18b8));
-    let query = ops
-        .iter_mut()
-        .find(|i| i.offset == 0xb90)
-        .expect("matched far-field ISA");
+    let query = ops.iter_mut().find(|i| i.offset == 0xb90).expect("matched far-field ISA");
     query.mnemonic = "tb_radiance_query".into();
     query.enc = Enc::Vop1;
     query.src = [39, 40, 41, 35, 33, 34, 36].map(Opnd::Vgpr).to_vec();
@@ -91,14 +88,8 @@ pub(super) fn prepare(ops: &mut Vec<Insn>) {
     ops.retain(|op| !matches!(op.offset, 0x09a4..=0x16e8 | 0x2b2c..=0x2b3c | 0x2b48..=0x2b5c | 0x2b68..=0x2b9c | 0x2ba4..=0x3898));
     for op in ops {
         let (inputs, outputs): (&[u8], &[u8]) = match op.offset {
-            0x09a0 => (
-                &[35, 36, 37, 38, 39, 40, 41],
-                &[45, 46, 47, 48, 52, 53, 54, 55],
-            ),
-            0x2ba0 => (
-                &[35, 36, 37, 38, 39, 40, 42, 46],
-                &[49, 50, 51, 53, 56, 57, 59, 60, 64, 65],
-            ),
+            0x09a0 => (&[35, 36, 37, 38, 39, 40, 41], &[45, 46, 47, 48, 52, 53, 54, 55]),
+            0x2ba0 => (&[35, 36, 37, 38, 39, 40, 42, 46], &[49, 50, 51, 53, 56, 57, 59, 60, 64, 65]),
             _ => continue,
         };
         op.mnemonic = "tb_radiance_query".into();

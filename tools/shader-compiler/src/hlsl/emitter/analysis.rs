@@ -16,16 +16,17 @@ impl<'a> Emitter<'a> {
             .filter(|i| i.enc == Enc::Sopp && Self::branch_cond(i.op).is_some())
             .map(|i| i.pc() + 4 + 4 * i.aux.imm)
             .collect();
-        let has_back_edge = self
-            .insns
-            .iter()
-            .any(|i| i.enc == Enc::Sopp && Self::branch_cond(i.op).is_some() && i.aux.imm < 0);
+        let has_back_edge =
+            self.insns.iter().any(|i| i.enc == Enc::Sopp && Self::branch_cond(i.op).is_some() && i.aux.imm < 0);
         let mut original = [!(has_back_edge && self.insns.iter().any(writes_weight)); 2];
         let mut original_weights = !(has_back_edge && self.insns.iter().any(writes_weight));
         let mut i = 0;
         while i < self.insns.len() {
             let ins = &self.insns[i];
-            if ins.enc == Enc::Vop3 && matches!(ins.mnemonic.as_str(), "v_interp_p1ll_f16" | "v_interp_p1lv_f16" | "v_interp_p2_f16") && ins.raw.len() > 1 {
+            if ins.enc == Enc::Vop3
+                && matches!(ins.mnemonic.as_str(), "v_interp_p1ll_f16" | "v_interp_p1lv_f16" | "v_interp_p2_f16")
+                && ins.raw.len() > 1
+            {
                 // The rasterizer's own weights give its interpolant; others need the vertex values.
                 let own = if ins.mnemonic == "v_interp_p2_f16" { 1 } else { 0 };
                 if ins.src.get(1) != Some(&Opnd::Vgpr(own)) || !original[usize::from(own)] {
@@ -83,18 +84,44 @@ impl<'a> Emitter<'a> {
             let m = mn.strip_suffix("_e64").unwrap_or(mn);
             if let Some(rest) = m.strip_prefix("v_cvt_") {
                 let last = rest.rsplit('_').next().unwrap_or("");
-                return Some(if last.starts_with('f') { 0 } else if last.starts_with('i') { 2 } else { 1 });
+                return Some(if last.starts_with('f') {
+                    0
+                } else if last.starts_with('i') {
+                    2
+                } else {
+                    1
+                });
             }
             if m.starts_with("v_cmp") {
                 // The operand type is the last component (`v_cmp_f_i32` is an integer compare
                 // whose condition is "false").
                 let ty = m.rsplit('_').next().unwrap_or("");
-                return if ty.starts_with('f') { Some(0) } else if ty.starts_with('i') { Some(2) } else if ty.starts_with('u') { Some(1) } else { None };
+                return if ty.starts_with('f') {
+                    Some(0)
+                } else if ty.starts_with('i') {
+                    Some(2)
+                } else if ty.starts_with('u') {
+                    Some(1)
+                } else {
+                    None
+                };
             }
             const SINT: [&str; 7] = ["v_ashr", "v_max_i", "v_min_i", "v_bfe_i", "v_mul_i32", "v_mad_i32", "v_mul_hi_i"];
             const UINT: [&str; 14] = [
-                "v_lshl", "v_lshr", "v_bfe_u", "v_mul_lo", "v_mul_hi_u", "v_mul_u32", "v_mad_u32", "v_add_nc", "v_sub_nc", "v_subrev_nc", "v_add_co", "v_sub_co",
-                "v_max_u", "v_min_u",
+                "v_lshl",
+                "v_lshr",
+                "v_bfe_u",
+                "v_mul_lo",
+                "v_mul_hi_u",
+                "v_mul_u32",
+                "v_mad_u32",
+                "v_add_nc",
+                "v_sub_nc",
+                "v_subrev_nc",
+                "v_add_co",
+                "v_sub_co",
+                "v_max_u",
+                "v_min_u",
             ];
             if SINT.iter().any(|p| m.starts_with(p)) {
                 return Some(2);
@@ -115,11 +142,24 @@ impl<'a> Emitter<'a> {
                 && u.src.iter().any(|o| match o {
                     Opnd::ConstInt(c) => *c > 0 && *c <= 64,
                     Opnd::Literal(l) => *l > 0 && *l <= 0xffff,
-                    Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => false,
+                    Opnd::Sgpr(_)
+                    | Opnd::Vgpr(_)
+                    | Opnd::VccLo
+                    | Opnd::VccHi
+                    | Opnd::ExecLo
+                    | Opnd::ExecHi
+                    | Opnd::M0
+                    | Opnd::Scc
+                    | Opnd::Null
+                    | Opnd::ConstF32(_)
+                    | Opnd::Raw(_)
+                    | Opnd::Temp(_) => false,
                 })
         }
         fn follows(mn: &str) -> bool {
-            ["v_mov_b32", "v_and_b32", "v_or_b32", "v_xor_b32", "v_cndmask_b32", "v_not_b32"].iter().any(|p| mn.starts_with(p))
+            ["v_mov_b32", "v_and_b32", "v_or_b32", "v_xor_b32", "v_cndmask_b32", "v_not_b32"]
+                .iter()
+                .any(|p| mn.starts_with(p))
         }
         // Keys are (is image, is_uav, slot): typed buffers and textures are told apart.
         let mut votes: BTreeMap<(bool, bool, u32), [u32; 3]> = BTreeMap::new();
@@ -146,19 +186,54 @@ impl<'a> Emitter<'a> {
                     };
                     let registers = if ins.mnemonic.contains("_d16_") { comps.div_ceil(2) } else { comps };
                     let regs = (0..registers).map(|k| vd.wrapping_add(k)).collect();
-                    Some(((false, is_uav, slot), regs, ins.mnemonic.starts_with("buffer_load"), ins.mnemonic.starts_with("buffer_store")))
+                    Some((
+                        (false, is_uav, slot),
+                        regs,
+                        ins.mnemonic.starts_with("buffer_load"),
+                        ins.mnemonic.starts_with("buffer_store"),
+                    ))
                 }
                 r @ (Res::Tex(..) | Res::Uav(..)) => {
                     let (slot, is_uav) = match r {
                         Res::Tex(s, _) => (s, false),
                         Res::Uav(s, _) => (s, true),
-                        Res::HeapLoad(_) | Res::HeapBuffer(_) | Res::HeapRaw(_) | Res::HeapTexture(..) | Res::Cb(_) | Res::Samp(_) | Res::HeapSampler(_) | Res::HeapSamplerLoad(_) | Res::HeapSamplerDyn(_) | Res::Buf(..) | Res::Raw(..) | Res::TBuf(..) | Res::CbDyn(_) | Res::CodeTbl => unreachable!(),
+                        Res::HeapLoad(_)
+                        | Res::HeapBuffer(_)
+                        | Res::HeapRaw(_)
+                        | Res::HeapTexture(..)
+                        | Res::Cb(_)
+                        | Res::Samp(_)
+                        | Res::HeapSampler(_)
+                        | Res::HeapSamplerLoad(_)
+                        | Res::HeapSamplerDyn(_)
+                        | Res::Buf(..)
+                        | Res::Raw(..)
+                        | Res::TBuf(..)
+                        | Res::CbDyn(_)
+                        | Res::CodeTbl => unreachable!(),
                     };
                     let regs = (0..image_data_registers(ins)).map(|k| vd.wrapping_add(k)).collect();
                     let load = matches!(ins.mnemonic.as_str(), "image_load" | "image_load_mip");
-                    Some(((true, is_uav, slot), regs, load, matches!(ins.mnemonic.as_str(), "image_store" | "image_store_mip")))
+                    Some((
+                        (true, is_uav, slot),
+                        regs,
+                        load,
+                        matches!(ins.mnemonic.as_str(), "image_store" | "image_store_mip"),
+                    ))
                 }
-                Res::HeapLoad(_) | Res::HeapBuffer(_) | Res::HeapRaw(_) | Res::HeapTexture(..) | Res::Cb(_) | Res::Samp(_) | Res::HeapSampler(_) | Res::HeapSamplerLoad(_) | Res::HeapSamplerDyn(_) | Res::Buf(..) | Res::Raw(..) | Res::CbDyn(_) | Res::CodeTbl => None,
+                Res::HeapLoad(_)
+                | Res::HeapBuffer(_)
+                | Res::HeapRaw(_)
+                | Res::HeapTexture(..)
+                | Res::Cb(_)
+                | Res::Samp(_)
+                | Res::HeapSampler(_)
+                | Res::HeapSamplerLoad(_)
+                | Res::HeapSamplerDyn(_)
+                | Res::Buf(..)
+                | Res::Raw(..)
+                | Res::CbDyn(_)
+                | Res::CodeTbl => None,
             }
         };
         for i in 0..n {
@@ -188,8 +263,12 @@ impl<'a> Emitter<'a> {
                         break;
                     }
                     let uses = u.src.iter().any(|o| matches!(o, Opnd::Vgpr(r) if live.contains(r)));
-                    let mem_index = matches!(u.enc, Enc::Mubuf | Enc::Mimg | Enc::Ds) && matches!(u.src.first(), Some(Opnd::Vgpr(r)) if live.contains(r));
-                    if mem_index && u.enc == Enc::Mimg && (u.mnemonic.starts_with("image_sample") || u.mnemonic.starts_with("image_gather")) {
+                    let mem_index = matches!(u.enc, Enc::Mubuf | Enc::Mimg | Enc::Ds)
+                        && matches!(u.src.first(), Some(Opnd::Vgpr(r)) if live.contains(r));
+                    if mem_index
+                        && u.enc == Enc::Mimg
+                        && (u.mnemonic.starts_with("image_sample") || u.mnemonic.starts_with("image_gather"))
+                    {
                         // Sampling coordinates are floats; only texel fetches index by integer.
                         v[0] += 1;
                     } else if mem_index && !(u.mnemonic.contains("store") && matches!(u.enc, Enc::Mubuf)) {
@@ -207,7 +286,10 @@ impl<'a> Emitter<'a> {
                         if let Opnd::Vgpr(r) = d {
                             if carry {
                                 live.insert(*r);
-                            } else if !matches!(u.enc, Enc::Mubuf | Enc::Ds | Enc::Exp) || u.mnemonic.contains("load") || u.mnemonic.contains("read") {
+                            } else if !matches!(u.enc, Enc::Mubuf | Enc::Ds | Enc::Exp)
+                                || u.mnemonic.contains("load")
+                                || u.mnemonic.contains("read")
+                            {
                                 live.remove(r);
                             }
                         }
@@ -225,7 +307,13 @@ impl<'a> Emitter<'a> {
                             }
                             // A conversion's result type is its first type token.
                             let c = match d.mnemonic.strip_prefix("v_cvt_") {
-                                Some(rest) => Some(if rest.starts_with('f') || rest.starts_with("pkrtz_f16") { 0 } else if rest.contains("i32") || rest.contains("i16") { 2 } else { 1 }),
+                                Some(rest) => Some(if rest.starts_with('f') || rest.starts_with("pkrtz_f16") {
+                                    0
+                                } else if rest.contains("i32") || rest.contains("i16") {
+                                    2
+                                } else {
+                                    1
+                                }),
                                 None => class(&d.mnemonic),
                             };
                             if let Some(c) = c {
@@ -252,17 +340,24 @@ impl<'a> Emitter<'a> {
         }
         for (to, from) in links {
             if votes.get(&to).map(|v| v.iter().all(|&x| x == 0)).unwrap_or(true)
-                && let Some(&t) = ty.get(&from) {
-                    ty.insert(to, t);
-                }
+                && let Some(&t) = ty.get(&from)
+            {
+                ty.insert(to, t);
+            }
         }
         // Typed loads through the heap, per instruction: a vertex program fetches its index
         // buffer this way. Every path must agree.
         self.heap_load_ty = (0..n)
-            .filter(|&i| (self.ex.stage == Stage::Vertex || matches!(self.ex.stage, Stage::Pixel | Stage::Compute) && self.insns[i].enc == Enc::Mimg) && match self.res.get(&i).and_then(|v| v.first()) {
-                Some(Res::HeapRaw(_)) => self.insns[i].mnemonic.starts_with("buffer_load_format_"),
-                Some(Res::HeapTexture(..)) => matches!(self.insns[i].mnemonic.as_str(), "image_load" | "image_load_mip"),
-                _ => false,
+            .filter(|&i| {
+                (self.ex.stage == Stage::Vertex
+                    || matches!(self.ex.stage, Stage::Pixel | Stage::Compute) && self.insns[i].enc == Enc::Mimg)
+                    && match self.res.get(&i).and_then(|v| v.first()) {
+                        Some(Res::HeapRaw(_)) => self.insns[i].mnemonic.starts_with("buffer_load_format_"),
+                        Some(Res::HeapTexture(..)) => {
+                            matches!(self.insns[i].mnemonic.as_str(), "image_load" | "image_load_mip")
+                        }
+                        _ => false,
+                    }
             })
             .filter_map(|i| {
                 let Some(&Opnd::Vgpr(vd)) = self.insns[i].dst.first() else { return None };
@@ -270,7 +365,25 @@ impl<'a> Emitter<'a> {
                 let at: HashMap<i64, usize> = self.insns.iter().enumerate().map(|(k, x)| (x.pc(), k)).collect();
                 let channels = match self.insns[i].enc {
                     Enc::Mimg => image_data_registers(&self.insns[i]),
-                    Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Flat | Enc::Exp | Enc::Unknown => self.insns[i].mnemonic.rsplit('_').next().and_then(|s| u8::try_from(s.len()).ok()).unwrap_or(4),
+                    Enc::Sop2
+                    | Enc::Sopk
+                    | Enc::Sop1
+                    | Enc::Sopc
+                    | Enc::Sopp
+                    | Enc::Smem
+                    | Enc::Vop2
+                    | Enc::Vop1
+                    | Enc::Vopc
+                    | Enc::Vop3
+                    | Enc::Vinterp
+                    | Enc::Ds
+                    | Enc::Mubuf
+                    | Enc::Mtbuf
+                    | Enc::Flat
+                    | Enc::Exp
+                    | Enc::Unknown => {
+                        self.insns[i].mnemonic.rsplit('_').next().and_then(|s| u8::try_from(s.len()).ok()).unwrap_or(4)
+                    }
                 };
                 let mut work: Vec<(usize, u8)> = (0..channels).map(|k| (i + 1, vd.wrapping_add(k))).collect();
                 let mut visited: BTreeSet<(usize, u8)> = work.iter().copied().collect();
@@ -297,8 +410,12 @@ impl<'a> Emitter<'a> {
                     let mut next = vec![];
                     if u.enc == Enc::Sopp {
                         let target = at.get(&(u.pc() + 4 + u.aux.imm * 4)).copied();
-                        if Self::branch_cond(u.op).is_some() || u.op == 2 { next.extend(target); }
-                        if u.op != 1 && u.op != 2 { next.push(j + 1); }
+                        if Self::branch_cond(u.op).is_some() || u.op == 2 {
+                            next.extend(target);
+                        }
+                        if u.op != 1 && u.op != 2 {
+                            next.push(j + 1);
+                        }
                     } else {
                         next.push(j + 1);
                     }
@@ -307,23 +424,61 @@ impl<'a> Emitter<'a> {
                         Enc::Mimg => image_data_registers(u),
                         Enc::Mtbuf => (u.op & 3) as u8 + 1,
                         Enc::Mubuf => match u.mnemonic.rsplit('_').next() {
-                            Some(x @ ("x" | "xy" | "xyz" | "xyzw")) => u8::try_from(x.len()).expect("at most 4 channels"),
+                            Some(x @ ("x" | "xy" | "xyz" | "xyzw")) => {
+                                u8::try_from(x.len()).expect("at most 4 channels")
+                            }
                             Some("dwordx2") => 2,
                             Some("dwordx3") => 3,
                             Some("dwordx4") => 4,
                             _ => 1,
                         },
-                        Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Flat | Enc::Exp | Enc::Unknown => 1,
+                        Enc::Sop2
+                        | Enc::Sopk
+                        | Enc::Sop1
+                        | Enc::Sopc
+                        | Enc::Sopp
+                        | Enc::Smem
+                        | Enc::Vop2
+                        | Enc::Vop1
+                        | Enc::Vopc
+                        | Enc::Vop3
+                        | Enc::Vinterp
+                        | Enc::Ds
+                        | Enc::Flat
+                        | Enc::Exp
+                        | Enc::Unknown => 1,
                     };
-                    let writes = u.mnemonic != "v_nop" && !u.mnemonic.contains("store")
-                        && u.dst.iter().any(|o| matches!(o, Opnd::Vgpr(d) if (*d..d.saturating_add(width)).contains(&reg)));
-                    if !writes { regs.push(reg); }
+                    let writes = u.mnemonic != "v_nop"
+                        && !u.mnemonic.contains("store")
+                        && u.dst
+                            .iter()
+                            .any(|o| matches!(o, Opnd::Vgpr(d) if (*d..d.saturating_add(width)).contains(&reg)));
+                    if !writes {
+                        regs.push(reg);
+                    }
                     if uses && follows(&u.mnemonic) {
-                        regs.extend(u.dst.iter().filter_map(|o| match o { Opnd::Vgpr(r) => Some(*r), Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None }));
+                        regs.extend(u.dst.iter().filter_map(|o| match o {
+                            Opnd::Vgpr(r) => Some(*r),
+                            Opnd::Sgpr(_)
+                            | Opnd::VccLo
+                            | Opnd::VccHi
+                            | Opnd::ExecLo
+                            | Opnd::ExecHi
+                            | Opnd::M0
+                            | Opnd::Scc
+                            | Opnd::Null
+                            | Opnd::ConstInt(_)
+                            | Opnd::ConstF32(_)
+                            | Opnd::Literal(_)
+                            | Opnd::Raw(_)
+                            | Opnd::Temp(_) => None,
+                        }));
                     }
                     for k in next {
                         for &r in &regs {
-                            if visited.insert((k, r)) { work.push((k, r)); }
+                            if visited.insert((k, r)) {
+                                work.push((k, r));
+                            }
                         }
                     }
                 }
@@ -344,7 +499,13 @@ impl<'a> Emitter<'a> {
                         let producer = &self.insns[j];
                         if producer.dst.iter().any(|o| matches!(o, Opnd::Vgpr(x) if *x == reg)) {
                             let kind = match producer.mnemonic.strip_prefix("v_cvt_") {
-                                Some(rest) => Some(if rest.starts_with('f') || rest.starts_with("pkrtz_f16") { 0 } else if rest.contains("i32") || rest.contains("i16") { 2 } else { 1 }),
+                                Some(rest) => Some(if rest.starts_with('f') || rest.starts_with("pkrtz_f16") {
+                                    0
+                                } else if rest.contains("i32") || rest.contains("i16") {
+                                    2
+                                } else {
+                                    1
+                                }),
                                 None => class(&producer.mnemonic),
                             };
                             if let Some(kind) = kind {
@@ -411,9 +572,10 @@ impl<'a> Emitter<'a> {
             if ins.enc == Enc::Sopp && Self::branch_cond(ins.op).is_some() {
                 let t = ins.pc() + 4 + ins.aux.imm * 4;
                 if let Ok(t) = usize::try_from(t)
-                    && let Some(&ti) = off2idx.get(&t) {
-                        targets.insert(ti);
-                    }
+                    && let Some(&ti) = off2idx.get(&t)
+                {
+                    targets.insert(ti);
+                }
             }
         }
         let mut next_id = 0usize;
@@ -482,8 +644,9 @@ impl<'a> Emitter<'a> {
                     }
                 }
                 for resource in resources {
-                    if let Res::Uav(slot, _) | Res::Raw(slot, true) | Res::Buf(slot, true)
-                        | Res::TBuf(slot, true) = resource {
+                    if let Res::Uav(slot, _) | Res::Raw(slot, true) | Res::Buf(slot, true) | Res::TBuf(slot, true) =
+                        resource
+                    {
                         other.insert(*slot);
                     }
                 }
@@ -501,14 +664,21 @@ impl<'a> Emitter<'a> {
                 continue;
             };
             if wide_atomic_coordinates(op).is_ok()
-                && self.ex.resources.iter().filter(|r| {
-                    matches!(r.res_type, 6..=9)
-                        && r.space == self.binding_spaces.get(&(1, *slot)).copied().unwrap_or(0)
-                        && r.lower <= *slot && *slot <= r.upper
-                }).count() == 1
+                && self
+                    .ex
+                    .resources
+                    .iter()
+                    .filter(|r| {
+                        matches!(r.res_type, 6..=9)
+                            && r.space == self.binding_spaces.get(&(1, *slot)).copied().unwrap_or(0)
+                            && r.lower <= *slot
+                            && *slot <= r.upper
+                    })
+                    .count()
+                    == 1
                 && self.ex.resources.iter().any(|r| {
-                    (r.res_type, r.space, r.lower, r.upper) ==
-                        (6, self.binding_spaces.get(&(1, *slot)).copied().unwrap_or(0), *slot, *slot)
+                    (r.res_type, r.space, r.lower, r.upper)
+                        == (6, self.binding_spaces.get(&(1, *slot)).copied().unwrap_or(0), *slot, *slot)
                 })
             {
                 wide.insert(*slot);
@@ -551,7 +721,8 @@ impl<'a> Emitter<'a> {
                 || ((half_round_or_conversion(&ins.mnemonic) || ins.mnemonic == "v_cvt_f16_f32") && keep_other_bits)
                 || int16::new_half(ins)
                 || half_exact::keeps_high_half(&ins.mnemonic))
-                .then(|| ins.dst.first()).flatten();
+            .then(|| ins.dst.first())
+            .flatten();
             let sources = ins.src.iter().enumerate().filter(|&(at, _)| !(skip_unread && unread_source(ins, at)));
             for o in sources.map(|(_, o)| o).chain(old_dst) {
                 if let Opnd::Sgpr(n) | Opnd::Vgpr(n) = o {
@@ -587,21 +758,52 @@ impl<'a> Emitter<'a> {
                 Enc::Smem => (1u32 << (ins.op & 7)) - 1,
                 Enc::Mimg => u32::from(image_data_registers(ins)).saturating_sub(1),
                 Enc::Mtbuf if ins.op < 4 => ins.op,
-                Enc::Mubuf if ins.mnemonic.starts_with("buffer_load_dword") =>
-                    Self::mubuf_dwords(&ins.mnemonic).unwrap_or(1) - 1,
+                Enc::Mubuf if ins.mnemonic.starts_with("buffer_load_dword") => {
+                    Self::mubuf_dwords(&ins.mnemonic).unwrap_or(1) - 1
+                }
                 _ if wide_bit_result(&ins.mnemonic) => 1,
                 _ if float64::pair_result(&ins.mnemonic) => 1,
                 _ if quad_sad::handles(&ins.mnemonic) => quad_sad::result_extra(&ins.mnemonic),
-                Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Flat | Enc::Exp | Enc::Unknown => 0,
+                Enc::Sop2
+                | Enc::Sopk
+                | Enc::Sop1
+                | Enc::Sopc
+                | Enc::Sopp
+                | Enc::Vop2
+                | Enc::Vop1
+                | Enc::Vopc
+                | Enc::Vop3
+                | Enc::Vinterp
+                | Enc::Ds
+                | Enc::Mubuf
+                | Enc::Mtbuf
+                | Enc::Flat
+                | Enc::Exp
+                | Enc::Unknown => 0,
             };
             for o in &ins.dst {
                 if let Ok(nm) = name(o) {
                     written.insert(nm);
                 }
                 match o {
-                    Opnd::Sgpr(n) => (1..=extra).for_each(|k| { written.insert(format!("s{}", u32::from(*n) + k)); }),
-                    Opnd::Vgpr(n) => (1..=extra).for_each(|k| { written.insert(format!("v{}", u32::from(*n) + k)); }),
-                    Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => {}
+                    Opnd::Sgpr(n) => (1..=extra).for_each(|k| {
+                        written.insert(format!("s{}", u32::from(*n) + k));
+                    }),
+                    Opnd::Vgpr(n) => (1..=extra).for_each(|k| {
+                        written.insert(format!("v{}", u32::from(*n) + k));
+                    }),
+                    Opnd::VccLo
+                    | Opnd::VccHi
+                    | Opnd::ExecLo
+                    | Opnd::ExecHi
+                    | Opnd::M0
+                    | Opnd::Scc
+                    | Opnd::Null
+                    | Opnd::ConstInt(_)
+                    | Opnd::ConstF32(_)
+                    | Opnd::Literal(_)
+                    | Opnd::Raw(_)
+                    | Opnd::Temp(_) => {}
                 }
             }
         }
@@ -627,6 +829,21 @@ fn unread_source(ins: &Insn, at: usize) -> bool {
                 _ => false,
             }
         }
-        Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => false,
+        Enc::Sop2
+        | Enc::Sopk
+        | Enc::Sop1
+        | Enc::Sopc
+        | Enc::Sopp
+        | Enc::Smem
+        | Enc::Vop2
+        | Enc::Vop1
+        | Enc::Vopc
+        | Enc::Vop3
+        | Enc::Vinterp
+        | Enc::Ds
+        | Enc::Mimg
+        | Enc::Flat
+        | Enc::Exp
+        | Enc::Unknown => false,
     }
 }

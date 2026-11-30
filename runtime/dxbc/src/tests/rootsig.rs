@@ -6,31 +6,17 @@ fn serialize(words: &[u32]) -> Vec<u8> {
 
 #[test]
 fn texture_spans_resolve_append_and_keep_bindless_conservative() {
-    let range = |range_type, num, offset_in_table| RootRange {
-        range_type,
-        num,
-        offset_in_table,
-        base_register: 0,
-        space: 0,
-    };
-    let table = |ranges| RootParam {
-        visibility: 0,
-        kind: RootParamKind::Table(ranges),
-    };
+    let range =
+        |range_type, num, offset_in_table| RootRange { range_type, num, offset_in_table, base_register: 0, space: 0 };
+    let table = |ranges| RootParam { visibility: 0, kind: RootParamKind::Table(ranges) };
     let mut root = RootSig {
         version: 2,
         flags: 0,
-        params: vec![
-            table(vec![range(3, 1, 0)]),
-            table(vec![range(2, 2, 4), range(0, 3, u32::MAX), range(1, 1, 16)]),
-        ],
+        params: vec![table(vec![range(3, 1, 0)]), table(vec![range(2, 2, 4), range(0, 3, u32::MAX), range(1, 1, 16)])],
         num_static_samplers: 0,
         static_samplers: vec![],
     };
-    assert_eq!(
-        root.placed_texture_tables(),
-        Some(vec![(1, 6..9), (1, 16..17)])
-    );
+    assert_eq!(root.placed_texture_tables(), Some(vec![(1, 6..9), (1, 16..17)]));
     root.flags = 0x400;
     assert_eq!(root.placed_texture_tables(), None);
     root.flags = 0;
@@ -66,50 +52,20 @@ fn resolves_offsets_and_preserves_register_spaces_and_sampler_bits() {
         data.push(31);
 
         let root = parse_rts0(&serialize(&data)).unwrap();
-        assert_eq!(
-            (root.version, root.flags, root.num_static_samplers),
-            (version, 0x41, 1)
-        );
+        assert_eq!((root.version, root.flags, root.num_static_samplers), (version, 0x41, 1));
         assert_eq!(root.static_samplers, [sampler]);
-        let [table, desc, constants] = root.params.as_slice() else {
-            panic!("parameter count")
-        };
+        let [table, desc, constants] = root.params.as_slice() else { panic!("parameter count") };
         assert_eq!(table.visibility, 5);
-        let RootParamKind::Table(ranges) = &table.kind else {
-            panic!("descriptor table")
-        };
+        let RootParamKind::Table(ranges) = &table.kind else { panic!("descriptor table") };
         assert_eq!(ranges.len(), 2);
-        assert_eq!(
-            (ranges[0].num, ranges[0].offset_in_table),
-            (u32::MAX, u32::MAX)
-        );
+        assert_eq!((ranges[0].num, ranges[0].offset_in_table), (u32::MAX, u32::MAX));
         let range = &ranges[1];
         assert_eq!(
-            (
-                range.range_type,
-                range.num,
-                range.base_register,
-                range.space,
-                range.offset_in_table
-            ),
+            (range.range_type, range.num, range.base_register, range.space, range.offset_in_table),
             (2, 7, 19, 23, 31)
         );
-        assert!(matches!(
-            desc.kind,
-            RootParamKind::Descriptor {
-                kind: 4,
-                register: 7,
-                space: 11
-            }
-        ));
-        assert!(matches!(
-            constants.kind,
-            RootParamKind::Constants {
-                register: 9,
-                space: 8,
-                num32: 6
-            }
-        ));
+        assert!(matches!(desc.kind, RootParamKind::Descriptor { kind: 4, register: 7, space: 11 }));
+        assert!(matches!(constants.kind, RootParamKind::Constants { register: 9, space: 8, num32: 6 }));
     }
 }
 
@@ -120,8 +76,8 @@ fn counts_each_owned_copy_of_shared_ranges_toward_the_limit() {
     words.extend([1, 56, 0, 4, 7, 0, 0]); // one range at offset 56
     words.extend([0; 13]);
     let body = serialize(&words);
-    let bytes = 2 * (std::mem::size_of::<RootParam>() + std::mem::size_of::<RootRange>())
-        + std::mem::size_of::<[u32; 13]>();
+    let bytes =
+        2 * (std::mem::size_of::<RootParam>() + std::mem::size_of::<RootRange>()) + std::mem::size_of::<[u32; 13]>();
     let root = parse_rts0_with_limit(&body, bytes).unwrap();
     assert_eq!(root.params.len(), 2);
     for param in root.params {
@@ -142,31 +98,17 @@ fn rejects_invalid_offsets_counts_and_short_versioned_records() {
     for n in 0..bytes.len() {
         assert!(parse_rts0(&bytes[..n]).is_err(), "accepted prefix {n}");
     }
-    for (index, bad) in [
-        (0, 3),
-        (1, u32::MAX),
-        (2, 4),
-        (2, u32::MAX),
-        (3, u32::MAX),
-        (4, u32::MAX),
-        (6, 9),
-        (8, 16),
-        (8, 44),
-    ] {
+    for (index, bad) in
+        [(0, 3), (1, u32::MAX), (2, 4), (2, u32::MAX), (3, u32::MAX), (4, u32::MAX), (6, 9), (8, 16), (8, 44)]
+    {
         let mut corrupt = valid;
         corrupt[index] = bad;
         assert!(parse_rts0(&serialize(&corrupt)).is_err(), "field {index}");
     }
     let incomplete_range = [2, 1, 24, 0, 0, 0, 0, 0, 36, 1, 44, 0, 1, 2, 3, 4];
     assert!(parse_rts0(&serialize(&incomplete_range)).is_err());
-    assert!(
-        parse_rts0(&serialize(&[1, 0, 0, 0, 0, 0]))
-            .unwrap()
-            .params
-            .is_empty()
-    );
+    assert!(parse_rts0(&serialize(&[1, 0, 0, 0, 0, 0])).unwrap().params.is_empty());
 }
-
 
 /// A shader container whose v1.1 root has one table parameter and one static
 /// sampler, and the tag offset of the chunk after RTS0.
@@ -243,11 +185,15 @@ fn stride_table_variant_appends_volatile_srv_and_shifts_container() {
             assert_eq!(*register, 1);
             assert_eq!(*space, 32766);
         }
-        other @ (RootParamKind::Table(_) | RootParamKind::Constants { .. }) => panic!("last param is a descriptor, got {other:?}"),
+        other @ (RootParamKind::Table(_) | RootParamKind::Constants { .. }) => {
+            panic!("last param is a descriptor, got {other:?}")
+        }
     }
     match &root.params[0].kind {
         RootParamKind::Table(ranges) => assert_eq!(ranges.len(), 1),
-        other @ (RootParamKind::Constants { .. } | RootParamKind::Descriptor { .. }) => panic!("first param is a table, got {other:?}"),
+        other @ (RootParamKind::Constants { .. } | RootParamKind::Descriptor { .. }) => {
+            panic!("first param is a table, got {other:?}")
+        }
     }
     let second = container.chunks.iter().find(|c| c.fourcc == *b"ACCC").unwrap();
     assert_eq!(second.offset, second_tag + 24 + 8); // tag+8, not tag
@@ -266,7 +212,9 @@ fn heap_writes_variant_appends_the_bitmap_uav() {
         RootParamKind::Descriptor { kind, register, space } => {
             assert_eq!((*kind, *register, *space), (4, crate::heap_writes::REGISTER, crate::heap_writes::SPACE));
         }
-        other @ (RootParamKind::Table(_) | RootParamKind::Constants { .. }) => panic!("last param is a descriptor, got {other:?}"),
+        other @ (RootParamKind::Table(_) | RootParamKind::Constants { .. }) => {
+            panic!("last param is a descriptor, got {other:?}")
+        }
     }
     // The stride variant still appends its SRV at t1.
     let strided = stride_table_variant(&shader).expect("stride variant builds");

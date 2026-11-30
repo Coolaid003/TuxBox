@@ -4,8 +4,8 @@
 use core::{mem::size_of, ptr};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_OBJECT_NOT_FOUND, HANDLE,
-    OBJ_CASE_INSENSITIVE, OBJ_INHERIT, RtlNtStatusToDosError, UNICODE_STRING,
+    ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_OBJECT_NOT_FOUND, HANDLE, OBJ_CASE_INSENSITIVE, OBJ_INHERIT,
+    RtlNtStatusToDosError, UNICODE_STRING,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
@@ -88,25 +88,17 @@ unsafe extern "system" fn partition_info(kind: u32, handle: *mut HANDLE, id: *mu
     };
     if !handle.is_null() {
         // Resolve at runtime because stock Proton does not export NtOpenPartition.
-        type OpenPartition =
-            unsafe extern "system" fn(*mut HANDLE, u32, *const OBJECT_ATTRIBUTES) -> i32;
+        type OpenPartition = unsafe extern "system" fn(*mut HANDLE, u32, *const OBJECT_ATTRIBUTES) -> i32;
         // SAFETY: a NUL-terminated literal; ntdll is always loaded, and the handle only goes to
         // `GetProcAddress`.
         let ntdll = unsafe { GetModuleHandleW(windows_sys::w!("ntdll.dll")) };
         // SAFETY: `ntdll` is loaded and the name a NUL-terminated literal.
-        let Some(open) = (unsafe { GetProcAddress(ntdll, c"NtOpenPartition".as_ptr().cast()) })
-        else {
+        let Some(open) = (unsafe { GetProcAddress(ntdll, c"NtOpenPartition".as_ptr().cast()) }) else {
             return u8::from(failure(ERROR_OBJECT_NOT_FOUND) != 0);
         };
-        let mut name: Vec<u16> = format!("\\KernelObjects\\MemoryPartition{partition_id}")
-            .encode_utf16()
-            .collect();
+        let mut name: Vec<u16> = format!("\\KernelObjects\\MemoryPartition{partition_id}").encode_utf16().collect();
         let len = u16::try_from(name.len() * 2).expect("a short object path");
-        let path = UNICODE_STRING {
-            Length: len,
-            MaximumLength: len,
-            Buffer: name.as_mut_ptr(),
-        };
+        let path = UNICODE_STRING { Length: len, MaximumLength: len, Buffer: name.as_mut_ptr() };
         let attributes = OBJECT_ATTRIBUTES {
             Length: u32::try_from(size_of::<OBJECT_ATTRIBUTES>()).expect("a small record"),
             ObjectName: &path,

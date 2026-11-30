@@ -24,9 +24,7 @@ fn sequence(code: &[Insn], expected: u64) -> bool {
         .iter()
         .flat_map(|op| &op.raw)
         .flat_map(|w| w.to_le_bytes())
-        .fold(0xcbf29ce484222325u64, |hash, b| {
-            (hash ^ u64::from(b)).wrapping_mul(0x100000001b3)
-        });
+        .fold(0xcbf29ce484222325u64, |hash, b| (hash ^ u64::from(b)).wrapping_mul(0x100000001b3));
     fingerprint == expected
 }
 
@@ -66,24 +64,17 @@ fn table_reaches_tail(prefix: &[Insn], start: usize, end: usize) -> bool {
     // An early exit goes to ENDPGM. No other incoming branch may bypass
     // either table-address definition or enter the middle of the append.
     prefix.iter().all(|op| {
-        if matches!(
-            op.mnemonic.as_str(),
-            "s_setpc_b64" | "s_swappc_b64" | "s_call_b64"
-        ) {
+        if matches!(op.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64") {
             return false;
         }
-        if op.enc != Enc::Sopp
-            || !(op.mnemonic == "s_branch" || op.mnemonic.starts_with("s_cbranch_"))
-        {
+        if op.enc != Enc::Sopp || !(op.mnemonic == "s_branch" || op.mnemonic.starts_with("s_cbranch_")) {
             return true;
         }
         let target = op.pc() + 4 + op.aux.imm * 4;
         target == crate::rdna2::pc(end)
             || (target >= 0
                 && target <= crate::rdna2::pc(start)
-                && [copy, zero]
-                    .iter()
-                    .all(|&at| op.offset >= at || target <= crate::rdna2::pc(at)))
+                && [copy, zero].iter().all(|&at| op.offset >= at || target <= crate::rdna2::pc(at)))
     })
 }
 
@@ -113,13 +104,7 @@ pub(super) fn recognize(code: &[Insn]) -> Option<Tail> {
     {
         return None;
     }
-    Some(Tail {
-        start,
-        node: Vgpr(0),
-        limit,
-        address,
-        flags,
-    })
+    Some(Tail { start, node: Vgpr(0), limit, address, flags })
 }
 
 #[cfg(test)]

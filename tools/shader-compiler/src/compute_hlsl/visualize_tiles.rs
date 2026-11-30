@@ -3,13 +3,18 @@ use crate::ShaderExtract;
 
 pub(super) fn translate(shader: &ShaderExtract) -> Option<String> {
     if shader.entry.as_deref() != Some("FLumenVisualizeCreateTilesCS")
-        || shader.psv_threads != Some([8, 8, 1]) || shader.isa.len() != 384
-        || shader.isa.iter().fold(0xcbf29ce484222325u64, |h, &v| {
-            (h ^ u64::from(v)).wrapping_mul(0x100000001b3)
-        }) != 0x7657314caa49f280
-        || !shader.resources.iter().map(|r| (r.res_type, r.space, r.lower, r.upper))
-            .eq([(2, 0, 0, 0), (6, 0, 0, 0), (8, 0, 1, 1)])
-    { return None; }
+        || shader.psv_threads != Some([8, 8, 1])
+        || shader.isa.len() != 384
+        || shader.isa.iter().fold(0xcbf29ce484222325u64, |h, &v| (h ^ u64::from(v)).wrapping_mul(0x100000001b3))
+            != 0x7657314caa49f280
+        || !shader.resources.iter().map(|r| (r.res_type, r.space, r.lower, r.upper)).eq([
+            (2, 0, 0, 0),
+            (6, 0, 0, 0),
+            (8, 0, 1, 1),
+        ])
+    {
+        return None;
+    }
     Some(SOURCE.to_string())
 }
 

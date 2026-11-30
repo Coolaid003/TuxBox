@@ -19,7 +19,9 @@ fn coalesces_only_same_timeline_and_keeps_first_order() {
 fn caller_filters_blocked_dependencies_before_coalescing() {
     let mut waits = Vec::new();
     for (fence, tick, blocked) in [(1, 3, false), (1, 5, true), (2, 7, false)] {
-        if !blocked { include(&mut waits, &fence, tick); }
+        if !blocked {
+            include(&mut waits, &fence, tick);
+        }
     }
     assert_eq!(waits, [(1, 3), (2, 7)]);
 }

@@ -21,8 +21,7 @@ pub(super) enum Sensors {
 impl Sensors {
     /// Sensors for the adapter with these PCI identifiers.
     pub(super) fn open(vendor: u32, device: u32) -> Option<Self> {
-        let found = Nvml::open(vendor, device).map(Self::Nvml)
-            .or_else(|| sysfs(vendor, device).map(Self::Sysfs));
+        let found = Nvml::open(vendor, device).map(Self::Nvml).or_else(|| sysfs(vendor, device).map(Self::Sysfs));
         crate::diagnostics::log(&format!(
             "graphics card sensors for {vendor:04x}:{device:04x}: {}",
             match &found {
@@ -39,8 +38,10 @@ impl Sensors {
             Self::Nvml(nvml) => nvml.read(),
             Self::Sysfs(card) => {
                 let value = |path: &Path, unit| std::fs::read_to_string(path).ok().and_then(|text| scaled(&text, unit));
-                let monitor = std::fs::read_dir(card.join("hwmon")).ok()
-                    .and_then(|entries| entries.flatten().next()).map(|entry| entry.path());
+                let monitor = std::fs::read_dir(card.join("hwmon"))
+                    .ok()
+                    .and_then(|entries| entries.flatten().next())
+                    .map(|entry| entry.path());
                 let sensor = |name: &str, unit| monitor.as_ref().and_then(|m| value(&m.join(name), unit));
                 Gpu {
                     load: value(&card.join("gpu_busy_percent"), 1.0),
@@ -58,7 +59,8 @@ fn sysfs(vendor: u32, device: u32) -> Option<PathBuf> {
     (0..16).map(|card| PathBuf::from(format!(r"Z:\sys\class\drm\card{card}\device"))).find(|card| {
         let id = |name| std::fs::read_to_string(card.join(name)).ok().and_then(|text| pci_id(&text));
         // NVIDIA's driver lists its cards here without any of these sensors.
-        id("vendor") == Some(vendor) && id("device") == Some(device)
+        id("vendor") == Some(vendor)
+            && id("device") == Some(device)
             && (card.join("gpu_busy_percent").exists() || card.join("hwmon").exists())
     })
 }
@@ -109,9 +111,7 @@ impl Nvml {
         unsafe {
             // Proton's wine-nvml may have no file in the prefix's system
             // directory, only an entry on Wine's DLL path.
-            let library = LoadLibraryExW(w!("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
-                .ok()
-                .or_else(wine_nvml)?;
+            let library = LoadLibraryExW(w!("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok().or_else(wine_nvml)?;
             let find = |name: PCSTR| GetProcAddress(library, name);
             macro_rules! function {
                 ($name:literal) => {

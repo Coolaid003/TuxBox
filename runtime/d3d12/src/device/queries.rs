@@ -48,24 +48,13 @@ pub(super) unsafe extern "system" fn create_heap(
     }
     // SAFETY: `HEAP` is the table for query heap proxies with a description state, and `out` was checked
     // above (the proxy contract).
-    unsafe {
-        wrap_pageable(
-            heap.ok_or_else(|| E_POINTER.into()),
-            &HEAP,
-            device,
-            *desc,
-            out,
-        )
-    }
+    unsafe { wrap_pageable(heap.ok_or_else(|| E_POINTER.into()), &HEAP, device, *desc, out) }
 }
 
 /// # Safety
 ///
 /// `object` must be null or a live guest COM object, and `owner` the live guest device.
-pub(super) unsafe fn native<'a>(
-    object: *mut c_void,
-    device: *mut c_void,
-) -> Option<&'a ID3D12QueryHeap> {
+pub(super) unsafe fn native<'a>(object: *mut c_void, device: *mut c_void) -> Option<&'a ID3D12QueryHeap> {
     // SAFETY: `object` is null or a live guest COM object and `device` the guest device (`# Safety`), as
     // `unwrap` requires.
     let heap: &Heap = unsafe { unwrap(object, device, &HEAP) }?;
@@ -92,10 +81,7 @@ pub(crate) unsafe fn range<'a>(
     }
     let stride = match (heap.state.Type, kind) {
         (D3D12_QUERY_HEAP_TYPE_TIMESTAMP, D3D12_QUERY_TYPE_TIMESTAMP)
-        | (
-            D3D12_QUERY_HEAP_TYPE_OCCLUSION,
-            D3D12_QUERY_TYPE_OCCLUSION | D3D12_QUERY_TYPE_BINARY_OCCLUSION,
-        ) => 8,
+        | (D3D12_QUERY_HEAP_TYPE_OCCLUSION, D3D12_QUERY_TYPE_OCCLUSION | D3D12_QUERY_TYPE_BINARY_OCCLUSION) => 8,
         (D3D12_QUERY_HEAP_TYPE_PIPELINE_STATISTICS, D3D12_QUERY_TYPE_PIPELINE_STATISTICS) => {
             size_of::<D3D12_QUERY_DATA_PIPELINE_STATISTICS>() as u64
         }

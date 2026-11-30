@@ -5,12 +5,16 @@ pub(super) fn translate(shader: &ShaderExtract) -> Option<String> {
     if shader.entry.as_deref() != Some("FLumenHWRTCompactRaysCS")
         || shader.psv_threads != Some([64, 1, 1])
         || !matches!(shader.isa.len(), 528 | 556)
-        || !shader.resources.iter().map(|r| (r.res_type, r.space, r.lower, r.upper))
-            .eq([(3, 0, 0, 0), (5, 0, 1, 1), (6, 0, 0, 0), (8, 0, 1, 1)])
-    { return None; }
-    let hash = shader.isa.iter().fold(0xcbf29ce484222325u64, |h, &v| {
-        (h ^ u64::from(v)).wrapping_mul(0x100000001b3)
-    });
+        || !shader.resources.iter().map(|r| (r.res_type, r.space, r.lower, r.upper)).eq([
+            (3, 0, 0, 0),
+            (5, 0, 1, 1),
+            (6, 0, 0, 0),
+            (8, 0, 1, 1),
+        ])
+    {
+        return None;
+    }
+    let hash = shader.isa.iter().fold(0xcbf29ce484222325u64, |h, &v| (h ^ u64::from(v)).wrapping_mul(0x100000001b3));
     let (mask, wanted) = match hash {
         0x4319b5c62e715557 if shader.isa.len() == 528 => (0, 0),
         0x9b31f6d00401f923 if shader.isa.len() == 556 => (1, 1),

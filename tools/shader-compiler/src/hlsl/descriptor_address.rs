@@ -95,7 +95,22 @@ impl Part {
 fn part(value: Option<&Sym>) -> Option<Part> {
     match value? {
         Sym::Address(p) | Sym::MaybeAddress(p) => Some(*p),
-        Sym::DirectRaw(_) | Sym::MeshRawAddress { .. } | Sym::SamplerOffset(_) | Sym::HeapSampler(_) | Sym::HeapOffset | Sym::HeapDescriptor(..) | Sym::HeapWord(..) | Sym::HeapSamplerIndex(_) | Sym::HeapSamplerOffset | Sym::NoLaneRead | Sym::InlineWord(_) | Sym::Table(_) | Sym::Desc { .. } | Sym::Multi { .. } | Sym::Code | Sym::Size(_) => None,
+        Sym::DirectRaw(_)
+        | Sym::MeshRawAddress { .. }
+        | Sym::SamplerOffset(_)
+        | Sym::HeapSampler(_)
+        | Sym::HeapOffset
+        | Sym::HeapDescriptor(..)
+        | Sym::HeapWord(..)
+        | Sym::HeapSamplerIndex(_)
+        | Sym::HeapSamplerOffset
+        | Sym::NoLaneRead
+        | Sym::InlineWord(_)
+        | Sym::Table(_)
+        | Sym::Desc { .. }
+        | Sym::Multi { .. }
+        | Sym::Code
+        | Sym::Size(_) => None,
     }
 }
 
@@ -112,7 +127,24 @@ fn half(value: Option<&Sym>) -> Option<(u32, bool)> {
         Sym::Desc { table, off, k: k @ (0 | 1) } => Some((u32::from(*table) << 24 | *off, *k == 1)),
         Sym::Address(Part::Word1(desc) | Part::High(desc)) => Some((*desc, true)),
         Sym::Address(Part::Low(desc)) => Some((*desc, false)),
-        Sym::DirectRaw(_) | Sym::MeshRawAddress { .. } | Sym::SamplerOffset(_) | Sym::HeapSampler(_) | Sym::HeapOffset | Sym::HeapDescriptor(..) | Sym::HeapWord(..) | Sym::HeapSamplerIndex(_) | Sym::HeapSamplerOffset | Sym::NoLaneRead | Sym::InlineWord(_) | Sym::Table(_) | Sym::Desc { .. } | Sym::Multi { .. } | Sym::Code | Sym::Size(_) | Sym::Address(_) | Sym::MaybeAddress(_) => None,
+        Sym::DirectRaw(_)
+        | Sym::MeshRawAddress { .. }
+        | Sym::SamplerOffset(_)
+        | Sym::HeapSampler(_)
+        | Sym::HeapOffset
+        | Sym::HeapDescriptor(..)
+        | Sym::HeapWord(..)
+        | Sym::HeapSamplerIndex(_)
+        | Sym::HeapSamplerOffset
+        | Sym::NoLaneRead
+        | Sym::InlineWord(_)
+        | Sym::Table(_)
+        | Sym::Desc { .. }
+        | Sym::Multi { .. }
+        | Sym::Code
+        | Sym::Size(_)
+        | Sym::Address(_)
+        | Sym::MaybeAddress(_) => None,
     }
 }
 
@@ -136,7 +168,18 @@ fn key(operand: &Opnd) -> Option<u16> {
     match operand {
         Opnd::Sgpr(n) => Some(u16::from(*n)),
         Opnd::Vgpr(n) => Some(2000 + u16::from(*n)),
-        Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+        Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => None,
     }
 }
 
@@ -163,7 +206,15 @@ fn zero_before(insns: &[Insn], block_start: usize, at: usize, register: u16) -> 
 /// decoder reports as a VGPR number.
 fn destination(ins: &Insn) -> Option<u16> {
     match (ins.mnemonic.as_str(), ins.dst.first()) {
-        ("v_readlane_b32" | "v_readfirstlane_b32" | "tb_indexed_readlane" | "tb_wave32_readlane" | "tb_resolve_readlane" | "tb_group_readlane", Some(Opnd::Vgpr(n))) => Some(u16::from(*n)),
+        (
+            "v_readlane_b32"
+            | "v_readfirstlane_b32"
+            | "tb_indexed_readlane"
+            | "tb_wave32_readlane"
+            | "tb_resolve_readlane"
+            | "tb_group_readlane",
+            Some(Opnd::Vgpr(n)),
+        ) => Some(u16::from(*n)),
         (_, Some(d)) => key(d),
         _ => None,
     }
@@ -201,7 +252,11 @@ fn page_high(sym: &HashMap<u16, Sym>, high: u16, desc: u32) -> bool {
 fn result(insns: &[Insn], block_start: usize, idx: usize, sym: &HashMap<u16, Sym>) -> Option<Part> {
     let ins = &insns[idx];
     let source = |i: usize| ins.src.get(i).and_then(key).and_then(|k| half(sym.get(&k)));
-    let plain = |i: usize| ins.src.get(i).is_some_and(|o| constant(Some(o)).is_some() || key(o).is_some_and(|k| half(sym.get(&k)).is_none()));
+    let plain = |i: usize| {
+        ins.src
+            .get(i)
+            .is_some_and(|o| constant(Some(o)).is_some() || key(o).is_some_and(|k| half(sym.get(&k)).is_none()))
+    };
     let either = |want_high: bool| -> Option<u32> {
         [(0, 1), (1, 0)].into_iter().find_map(|(a, b)| {
             let (desc, high) = source(a)?;
@@ -210,7 +265,14 @@ fn result(insns: &[Insn], block_start: usize, idx: usize, sym: &HashMap<u16, Sym
     };
     let low_or_high = |desc: u32, high: bool| if high { Part::High(desc) } else { Part::Low(desc) };
     match ins.mnemonic.as_str() {
-        "s_mov_b32" | "v_mov_b32" | "v_readfirstlane_b32" | "v_readlane_b32" | "tb_indexed_readlane" | "tb_wave32_readlane" | "tb_resolve_readlane" | "tb_group_readlane" => match part(ins.src.first().and_then(key).and_then(|k| sym.get(&k))) {
+        "s_mov_b32"
+        | "v_mov_b32"
+        | "v_readfirstlane_b32"
+        | "v_readlane_b32"
+        | "tb_indexed_readlane"
+        | "tb_wave32_readlane"
+        | "tb_resolve_readlane"
+        | "tb_group_readlane" => match part(ins.src.first().and_then(key).and_then(|k| sym.get(&k))) {
             Some(p) => Some(p),
             None => source(0).map(|(desc, high)| low_or_high(desc, high)),
         },
@@ -234,8 +296,7 @@ fn result(insns: &[Insn], block_start: usize, idx: usize, sym: &HashMap<u16, Sym
         }
         "v_add_co_u32" | "v_add_co_ci_u32" | "v_addc_co_u32" | "v_add_nc_u32" | "s_add_u32" | "s_addc_u32"
             if [(0, 1), (1, 0)].into_iter().any(|(a, b)| {
-                matches!(part(ins.src.get(a).and_then(key).and_then(|k| sym.get(&k))), Some(Part::Node(_)))
-                    && plain(b)
+                matches!(part(ins.src.get(a).and_then(key).and_then(|k| sym.get(&k))), Some(Part::Node(_))) && plain(b)
             }) =>
         {
             [0, 1].into_iter().find_map(|a| match part(ins.src.get(a).and_then(key).and_then(|k| sym.get(&k))) {
@@ -260,9 +321,10 @@ fn result(insns: &[Insn], block_start: usize, idx: usize, sym: &HashMap<u16, Sym
         "v_lshlrev_b64" if constant(ins.src.first()) == Some(8) => {
             let base = ins.src.get(1).and_then(key)?;
             let Some(Part::Page(desc) | Part::Loaded(desc)) = part(sym.get(&base)) else { return None };
-            (sym.get(&(ZERO + base + 1)) == Some(&Sym::InlineWord(0)) || zero_before(insns, block_start, idx, base + 1)
+            (sym.get(&(ZERO + base + 1)) == Some(&Sym::InlineWord(0))
+                || zero_before(insns, block_start, idx, base + 1)
                 || page_high(sym, base + 1, desc))
-                .then_some(Part::Low(desc))
+            .then_some(Part::Low(desc))
         }
         "s_lshl_b64" if constant(ins.src.get(1)) == Some(8) => {
             let base = ins.src.first().and_then(key)?;
@@ -271,7 +333,7 @@ fn result(insns: &[Insn], block_start: usize, idx: usize, sym: &HashMap<u16, Sym
                 || page_high(sym, base + 1, desc)
                 || sym.get(&(ZERO + base + 1)) == Some(&Sym::InlineWord(0))
                 || zero_before(insns, block_start, idx, base + 1))
-                .then_some(Part::Low(desc))
+            .then_some(Part::Low(desc))
         }
         // The same descriptor's address on both sides of a select.
         "v_cndmask_b32" | "s_cselect_b32" => {
@@ -300,13 +362,23 @@ pub(super) enum Step {
 /// if/else on EXEC: `s_and_saveexec_b32 sX` before it and `s_andn2_b32 exec,
 /// sX, exec` after it, with no branch or other EXEC write between.
 fn first_arm(insns: &[Insn], idx: usize) -> bool {
-    let exec_write = |op: &Insn| op.dst.iter().any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi)) || op.mnemonic.contains("exec");
+    let exec_write =
+        |op: &Insn| op.dst.iter().any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi)) || op.mnemonic.contains("exec");
     let branch = |op: &Insn| op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some();
-    let Some(open) = (idx.saturating_sub(64)..idx).rev().find(|&i| exec_write(&insns[i]) || branch(&insns[i])) else { return false };
-    let Some(&Opnd::Sgpr(saved)) = insns[open].dst.first().filter(|_| insns[open].mnemonic == "s_and_saveexec_b32") else { return false };
-    let Some(close) = (idx + 1..insns.len().min(idx + 64)).find(|&i| exec_write(&insns[i]) || branch(&insns[i])) else { return false };
+    let Some(open) = (idx.saturating_sub(64)..idx).rev().find(|&i| exec_write(&insns[i]) || branch(&insns[i])) else {
+        return false;
+    };
+    let Some(&Opnd::Sgpr(saved)) = insns[open].dst.first().filter(|_| insns[open].mnemonic == "s_and_saveexec_b32")
+    else {
+        return false;
+    };
+    let Some(close) = (idx + 1..insns.len().min(idx + 64)).find(|&i| exec_write(&insns[i]) || branch(&insns[i])) else {
+        return false;
+    };
     let op = &insns[close];
-    op.mnemonic == "s_andn2_b32" && op.dst.first() == Some(&Opnd::ExecLo) && op.src.as_slice() == [Opnd::Sgpr(saved), Opnd::ExecLo]
+    op.mnemonic == "s_andn2_b32"
+        && op.dst.first() == Some(&Opnd::ExecLo)
+        && op.src.as_slice() == [Opnd::Sgpr(saved), Opnd::ExecLo]
 }
 
 /// Follow one instruction.
@@ -322,14 +394,20 @@ pub(super) fn step(
     // Combined with another address it is the zero: the walk builds a 64-bit
     // offset whose high half it cleared. On its own it is the address.
     let null_or: Vec<(u16, Sym)> = {
-        let is_null_or = |k: u16| matches!(sym.get(&k), Some(Sym::MaybeAddress(_))) && sym.get(&(ZERO + k)) == Some(&Sym::InlineWord(0));
+        let is_null_or = |k: u16| {
+            matches!(sym.get(&k), Some(Sym::MaybeAddress(_))) && sym.get(&(ZERO + k)) == Some(&Sym::InlineWord(0))
+        };
         let wide = ins.mnemonic.ends_with("_b64") || ins.mnemonic.ends_with("_u64") || ins.mnemonic.ends_with("_i64");
         let lows: Vec<u16> = ins.src.iter().filter_map(key).collect();
         let keys: Vec<u16> = lows.iter().flat_map(|&k| if wide { vec![k, k + 1] } else { vec![k] }).collect();
         let other_address = |k: u16| keys.iter().any(|&o| o != k && !is_null_or(o) && part(sym.get(&o)).is_some());
         // The high half of a 64-bit operand whose low half is plain data.
         let high_of_data = |k: u16| wide && k > 0 && lows.contains(&(k - 1)) && part(sym.get(&(k - 1))).is_none();
-        keys.iter().copied().filter(|&k| is_null_or(k) && (other_address(k) || high_of_data(k))).map(|k| (k, sym[&k])).collect()
+        keys.iter()
+            .copied()
+            .filter(|&k| is_null_or(k) && (other_address(k) || high_of_data(k)))
+            .map(|k| (k, sym[&k]))
+            .collect()
     };
     if let Some(d) = destination(ins) {
         sym.remove(&(ZERO + d));
@@ -370,10 +448,11 @@ pub(super) fn step(
     if ((ins.mnemonic == "v_mov_b32" && constant(ins.src.first()) == Some(0))
         || (computed.is_none() && first_arm(insns, idx)))
         && let (Some(Opnd::Vgpr(_)), Some(d)) = (ins.dst.first(), destination(ins))
-            && let Some(Sym::Address(p) | Sym::MaybeAddress(p)) = sym.get(&d).copied() {
-                sym.insert(d, Sym::MaybeAddress(p));
-                return Step::Address;
-            }
+        && let Some(Sym::Address(p) | Sym::MaybeAddress(p)) = sym.get(&d).copied()
+    {
+        sym.insert(d, Sym::MaybeAddress(p));
+        return Step::Address;
+    }
     for d in destinations(ins) {
         if !reads.contains(&d) && matches!(sym.get(&d), Some(Sym::Address(_) | Sym::MaybeAddress(_))) {
             sym.remove(&d);
@@ -383,14 +462,19 @@ pub(super) fn step(
         // A copy of a descriptor word into a VGPR that a waterfall broadcasts is
         // left to `descriptor_broadcast`.
         let raw_word = matches!(ins.src.first().and_then(key).and_then(|k| sym.get(&k)), Some(Sym::Desc { .. }));
-        if !(raw_word && matches!(ins.mnemonic.as_str(), "s_mov_b32" | "v_mov_b32" | "v_readfirstlane_b32" | "v_readlane_b32")) {
+        if !(raw_word
+            && matches!(ins.mnemonic.as_str(), "s_mov_b32" | "v_mov_b32" | "v_readfirstlane_b32" | "v_readlane_b32"))
+        {
             // A result built from a possible address is possible only.
             let possible = ins.src.iter().filter_map(key).any(|k| matches!(sym.get(&k), Some(Sym::MaybeAddress(_))));
             sym.insert(d, if possible { Sym::MaybeAddress(part) } else { Sym::Address(part) });
             written.insert(d);
             if ins.mnemonic.ends_with("_b64") {
                 match part {
-                    Part::Low(desc) | Part::Page(desc) => sym.insert(d + 1, if possible { Sym::MaybeAddress(Part::High(desc)) } else { Sym::Address(Part::High(desc)) }),
+                    Part::Low(desc) | Part::Page(desc) => sym.insert(
+                        d + 1,
+                        if possible { Sym::MaybeAddress(Part::High(desc)) } else { Sym::Address(Part::High(desc)) },
+                    ),
                     Part::Word1(_) | Part::High(_) | Part::Loaded(_) | Part::Node(_) => sym.remove(&(d + 1)),
                 };
                 written.insert(d + 1);
@@ -398,19 +482,30 @@ pub(super) fn step(
             return Step::Address;
         }
     }
-    let address = |o: &Opnd| key(o).and_then(|k| match sym.get(&k) {
-        Some(Sym::Address(Part::Word1(desc) | Part::Page(desc) | Part::Low(desc) | Part::High(desc))) => Some(*desc),
-        _ => None,
-    });
+    let address = |o: &Opnd| {
+        key(o).and_then(|k| match sym.get(&k) {
+            Some(Sym::Address(Part::Word1(desc) | Part::Page(desc) | Part::Low(desc) | Part::High(desc))) => {
+                Some(*desc)
+            }
+            _ => None,
+        })
+    };
     // The address operands of the loads below are not data. A VOP3 encoding of
     // a VOP1, VOP2 or VOPC opcode has no third source; the decoder shows its
     // unused field as s0.
     let vop3_op = (ins.raw.first().copied().unwrap_or(0) >> 16) & 0x3ff;
-    let three = |m: &str| ["fma", "mad", "cndmask", "bfe", "bfi", "align", "min3", "max3", "med3", "lshl_or", "and_or", "or3",
-        "add3", "lshl_add", "add_lshl", "xad", "xor3", "div_", "perm", "sad", "co_ci", "dot", "cube", "mac", "fmac", "mix"]
-        .iter().any(|p| m.contains(p));
+    let three = |m: &str| {
+        [
+            "fma", "mad", "cndmask", "bfe", "bfi", "align", "min3", "max3", "med3", "lshl_or", "and_or", "or3", "add3",
+            "lshl_add", "add_lshl", "xad", "xor3", "div_", "perm", "sad", "co_ci", "dot", "cube", "mac", "fmac", "mix",
+        ]
+        .iter()
+        .any(|p| m.contains(p))
+    };
     let promoted = ins.enc == Enc::Vop3
-        && (vop3_op < 0x140 || (0x180..0x200).contains(&vop3_op) || (!three(&ins.mnemonic) && ins.src.last() == Some(&Opnd::Sgpr(0))));
+        && (vop3_op < 0x140
+            || (0x180..0x200).contains(&vop3_op)
+            || (!three(&ins.mnemonic) && ins.src.last() == Some(&Opnd::Sgpr(0))));
     let operands: &[Opnd] = match ins.enc {
         Enc::Flat if ins.mnemonic.contains("_load_") => &[],
         Enc::Flat => ins.src.get(1..2).unwrap_or(&[]),
@@ -418,7 +513,21 @@ pub(super) fn step(
         Enc::Mimg => &[],
         _ if matches!(ins.mnemonic.as_str(), "v_nop" | "s_nop") => &[],
         _ if promoted => ins.src.get(..2.min(ins.src.len())).unwrap_or(&[]),
-        Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Exp | Enc::Unknown => &ins.src,
+        Enc::Sop2
+        | Enc::Sopk
+        | Enc::Sop1
+        | Enc::Sopc
+        | Enc::Sopp
+        | Enc::Vop2
+        | Enc::Vop1
+        | Enc::Vopc
+        | Enc::Vop3
+        | Enc::Vinterp
+        | Enc::Ds
+        | Enc::Mubuf
+        | Enc::Mtbuf
+        | Enc::Exp
+        | Enc::Unknown => &ins.src,
     };
     // A test for null. The runtime never places a node at offset 0 of its
     // buffer (`bvh_node`), so an address is zero exactly when the console's is.
@@ -457,7 +566,9 @@ pub(super) fn pointer(sym: &HashMap<u16, Sym>, low: u16) -> Option<u32> {
     match (part(sym.get(&low)), part(sym.get(&(low + 1)))) {
         // A half joined from several scenes (`ANY`) pairs with either one.
         (Some(Part::Low(desc)), Some(Part::High(other) | Part::Word1(other)))
-        | (Some(Part::Node(desc)), Some(Part::Node(other))) if desc == other || other == ANY || desc == ANY => {
+        | (Some(Part::Node(desc)), Some(Part::Node(other)))
+            if desc == other || other == ANY || desc == ANY =>
+        {
             Some(if desc == ANY { other } else { desc })
         }
         _ => None,

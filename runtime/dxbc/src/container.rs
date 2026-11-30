@@ -26,9 +26,7 @@ pub struct Dxbc {
 }
 
 pub(super) fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], &'static str> {
-    let (field, rest) = bytes
-        .split_first_chunk::<N>()
-        .ok_or("truncated DXBC field")?;
+    let (field, rest) = bytes.split_first_chunk::<N>().ok_or("truncated DXBC field")?;
     *bytes = rest;
     Ok(*field)
 }
@@ -55,35 +53,23 @@ impl Dxbc {
         let count = word(&mut header)? as usize;
 
         const HEADER_SIZE: usize = 32;
-        let container = bytes
-            .get(..total_size as usize)
-            .ok_or("truncated DXBC container")?;
-        let directory_end = count
-            .checked_mul(4)
-            .and_then(|n| HEADER_SIZE.checked_add(n))
-            .ok_or("DXBC directory size overflow")?;
-        let mut directory = container
-            .get(HEADER_SIZE..directory_end)
-            .ok_or("truncated DXBC directory")?;
+        let container = bytes.get(..total_size as usize).ok_or("truncated DXBC container")?;
+        let directory_end =
+            count.checked_mul(4).and_then(|n| HEADER_SIZE.checked_add(n)).ok_or("DXBC directory size overflow")?;
+        let mut directory = container.get(HEADER_SIZE..directory_end).ok_or("truncated DXBC directory")?;
         let mut chunks = Vec::with_capacity(count);
         while !directory.is_empty() {
             let start = word(&mut directory)? as usize;
             if start < directory_end {
                 return Err("DXBC part starts inside the header or directory".into());
             }
-            let mut part = container
-                .get(start..)
-                .ok_or("DXBC part offset out of range")?;
+            let mut part = container.get(start..).ok_or("DXBC part offset out of range")?;
             let fourcc = take(&mut part)?;
             let size = word(&mut part)? as usize;
             if size > part.len() {
                 return Err("truncated DXBC part payload".into());
             }
-            chunks.push(Chunk {
-                fourcc,
-                offset: start + 8,
-                size,
-            });
+            chunks.push(Chunk { fourcc, offset: start + 8, size });
         }
 
         // Directory entries can refer to parts in a different physical order.
@@ -94,11 +80,7 @@ impl Dxbc {
                 return Err("overlapping DXBC parts".into());
             }
         }
-        Ok(Self {
-            digest,
-            total_size,
-            chunks,
-        })
+        Ok(Self { digest, total_size, chunks })
     }
 
     /// The first part tagged `tag`.

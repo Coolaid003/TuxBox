@@ -6,20 +6,20 @@
 
 mod queues;
 mod resources;
-use queues::supported_queue_kind;
-use queues::create_queue;
 use queues::ComputeQueueDesc;
-use queues::create_queue_x;
 use queues::ListDesc;
 use queues::create_list_x;
-use resources::map_resource;
-use resources::unmap_resource;
-use resources::resource_desc;
-use resources::heap_properties;
-use resources::gpu_address;
+use queues::create_queue;
+use queues::create_queue_x;
+use queues::supported_queue_kind;
 use resources::create_heap;
-pub(crate) use resources::host_state;
 use resources::create_resource;
+use resources::gpu_address;
+use resources::heap_properties;
+pub(crate) use resources::host_state;
+use resources::map_resource;
+use resources::resource_desc;
+use resources::unmap_resource;
 
 use core::ffi::c_void;
 use core::ptr::NonNull;
@@ -31,37 +31,37 @@ use crate::commands::{wrap_command_list, wrap_command_queue};
 use crate::proxy::{Proxy, Slot, Slots, allocate, check_output, child_slots, object_slots, unwrap};
 
 pub(crate) mod allocation;
-pub(crate) mod fallback;
 pub(crate) mod blas;
 pub(crate) mod charges;
 pub(crate) mod compute;
-pub(crate) mod late_pipeline;
-mod deferred;
 mod compute_scene;
 mod compute_split;
 mod compute_table;
-mod pso_record;
-mod mesh_table;
+mod deferred;
 pub(crate) mod depth;
 mod descriptor_copy;
 pub(crate) mod descriptor_paging;
 mod dxgi;
-pub(crate) mod host_profile;
+pub(crate) mod fallback;
 mod features;
-pub(crate) mod format;
-mod reserved;
-pub(crate) mod frame_events;
 mod fence;
+pub(crate) mod format;
+pub(crate) mod frame_events;
 mod graphics;
 mod heap;
+pub(crate) mod host_profile;
 pub(crate) mod indirect;
+pub(crate) mod late_pipeline;
 pub(crate) mod media;
+mod mesh_table;
 pub(crate) mod placement;
+mod pso_record;
 pub(crate) mod queries;
 pub(crate) mod ray_build;
 mod ray_compile;
 mod ray_pipeline;
 pub(crate) mod rectangle;
+mod reserved;
 mod shader_cache;
 mod state_object;
 pub(crate) mod stencil;
@@ -78,7 +78,10 @@ pub(crate) use heap::{has_shadow_imports, sync_shadow_imports};
 pub(crate) fn read_title_bytes(address: u64, out: &mut [u8]) -> bool {
     heap::backing::read_guest_bytes(address, out)
 }
-pub(crate) use views::{clear_buffer_alias, command_buffer_address, command_buffer_address_flags, is_constant_buffer, linear_resource, snapshot_cbv_mirrors, LinearResource};
+pub(crate) use views::{
+    LinearResource, clear_buffer_alias, command_buffer_address, command_buffer_address_flags, is_constant_buffer,
+    linear_resource, snapshot_cbv_mirrors,
+};
 
 type Device = Proxy<ID3D12Device, dxgi::DxgiDevice>;
 pub(crate) enum Backing {
@@ -116,8 +119,16 @@ impl ResourceState {
     pub(crate) fn translated(&self) -> Option<&D3D12_RESOURCE_DESC> {
         match &self.backing {
             Backing::Translated(guest) | Backing::Addressed(_, guest)
-                if !depth::paired(guest) && format::substitute(guest).is_some() => Some(guest),
-            Backing::Native | Backing::ConsoleLayout(..) | Backing::Addressed(..) | Backing::Placed(_) | Backing::Depth(_) | Backing::Translated(_) => None,
+                if !depth::paired(guest) && format::substitute(guest).is_some() =>
+            {
+                Some(guest)
+            }
+            Backing::Native
+            | Backing::ConsoleLayout(..)
+            | Backing::Addressed(..)
+            | Backing::Placed(_)
+            | Backing::Depth(_)
+            | Backing::Translated(_) => None,
         }
     }
     /// A Scarlett depth image whose unordered access has no host backing yet:
@@ -143,12 +154,7 @@ impl ResourceState {
 }
 impl From<Backing> for ResourceState {
     fn from(backing: Backing) -> Self {
-        Self {
-            backing,
-            texture_address: Default::default(),
-            blas_buffer: None,
-            stencil: Default::default(),
-        }
+        Self { backing, texture_address: Default::default(), blas_buffer: None, stencil: Default::default() }
     }
 }
 impl core::ops::Deref for ResourceState {
@@ -164,10 +170,7 @@ type Out = *mut *mut c_void;
 /// # Safety
 ///
 /// `guest` must be null or a live guest COM object, and `owner` the guest device that would own it.
-pub(crate) unsafe fn ray_state<'a>(
-    guest: *mut c_void,
-    owner: *mut c_void,
-) -> Option<&'a ID3D12StateObject> {
+pub(crate) unsafe fn ray_state<'a>(guest: *mut c_void, owner: *mut c_void) -> Option<&'a ID3D12StateObject> {
     // SAFETY: `guest` is null or a live guest COM object and `owner` its device (`# Safety`), as
     // `state_object::native` requires.
     unsafe { state_object::native(guest, owner) }
@@ -278,7 +281,10 @@ unsafe extern "system" fn gpu_handle(this: &DescriptorHeap) -> u64 {
         return 0;
     }
     // SAFETY: `this.native` is a live descriptor heap; the call only reads its start handle.
-    this.state.arena.as_ref().map_or_else(|| unsafe { this.native.GetGPUDescriptorHandleForHeapStart().ptr }, |arena| arena.base() as u64)
+    this.state
+        .arena
+        .as_ref()
+        .map_or_else(|| unsafe { this.native.GetGPUDescriptorHandleForHeapStart().ptr }, |arena| arena.base() as u64)
 }
 
 // FD3D12SubAllocatedOnlineHeap::AllocateBlock passes writable storage in RDX.
@@ -305,10 +311,7 @@ static HEAP: Slots<16> = {
 /// # Safety
 ///
 /// `object` must be null or a live COM object, and `device` the live guest device that would own it.
-pub(crate) unsafe fn descriptor_heap<'a>(
-    object: *mut c_void,
-    device: *mut c_void,
-) -> Option<&'a DescriptorHeap> {
+pub(crate) unsafe fn descriptor_heap<'a>(object: *mut c_void, device: *mut c_void) -> Option<&'a DescriptorHeap> {
     // SAFETY: `object` is null or a live COM object and `device` its guest device (`# Safety`), as `unwrap`
     // requires; the table matches the proxy type.
     unsafe { unwrap(object, device, &HEAP) }
@@ -319,10 +322,7 @@ pub(crate) unsafe fn descriptor_heap<'a>(
 /// # Safety
 /// Non-null objects must have a readable COM vtable pointer and stay alive for
 /// the returned borrow. `device` is the expected guest device identity.
-pub(crate) unsafe fn resource<'a>(
-    object: *mut c_void,
-    device: *mut c_void,
-) -> Option<&'a ID3D12Resource> {
+pub(crate) unsafe fn resource<'a>(object: *mut c_void, device: *mut c_void) -> Option<&'a ID3D12Resource> {
     // SAFETY: `object` is null or a live COM object and `device` its guest device (`# Safety`), as
     // `resource_proxy` requires.
     unsafe { resource_proxy(object, device) }.map(|proxy| &proxy.native)
@@ -331,10 +331,7 @@ pub(crate) unsafe fn resource<'a>(
 /// # Safety
 ///
 /// `object` must be null or a live COM object, and `device` the live guest device that would own it.
-pub(crate) unsafe fn resource_proxy<'a>(
-    object: *mut c_void,
-    device: *mut c_void,
-) -> Option<&'a Resource> {
+pub(crate) unsafe fn resource_proxy<'a>(object: *mut c_void, device: *mut c_void) -> Option<&'a Resource> {
     // SAFETY: `object` is null or a live COM object and `device` its guest device (`# Safety`), as `unwrap`
     // requires; the table matches the proxy type.
     unsafe { unwrap(object, device, &RESOURCE) }
@@ -343,10 +340,7 @@ pub(crate) unsafe fn resource_proxy<'a>(
 /// # Safety
 ///
 /// `object` must be null or a live COM object, and `device` the live guest device that would own it.
-pub(crate) unsafe fn memory_heap<'a>(
-    object: *mut c_void,
-    device: *mut c_void,
-) -> Option<&'a ID3D12Heap> {
+pub(crate) unsafe fn memory_heap<'a>(object: *mut c_void, device: *mut c_void) -> Option<&'a ID3D12Heap> {
     // SAFETY: `object` is null or a live COM object and `device` its guest device (`# Safety`), as
     // `heap::memory_heap` requires.
     unsafe { heap::memory_heap(object, device) }
@@ -357,10 +351,7 @@ pub(crate) unsafe fn memory_heap<'a>(
 /// # Safety
 ///
 /// `object` must be null or a live COM object, and `device` the live guest device that would own it.
-pub(crate) unsafe fn fence<'a>(
-    object: *mut c_void,
-    device: *mut c_void,
-) -> Option<&'a ID3D12Fence> {
+pub(crate) unsafe fn fence<'a>(object: *mut c_void, device: *mut c_void) -> Option<&'a ID3D12Fence> {
     // SAFETY: `object` is null or a live COM object and `device` its guest device (`# Safety`), as
     // `fence::native` requires.
     unsafe { fence::native(object, device) }
@@ -371,10 +362,7 @@ pub(crate) unsafe fn fence<'a>(
 /// # Safety
 ///
 /// `object` must be null or a live COM object, and `device` the live guest device that would own it.
-pub(crate) unsafe fn allocator<'a>(
-    object: *mut c_void,
-    device: *mut c_void,
-) -> Option<&'a Allocator> {
+pub(crate) unsafe fn allocator<'a>(object: *mut c_void, device: *mut c_void) -> Option<&'a Allocator> {
     // SAFETY: `object` is null or a live COM object and `device` its guest device (`# Safety`), as `unwrap`
     // requires; the table matches the proxy type.
     unsafe { unwrap(object, device, &ALLOCATOR) }
@@ -401,8 +389,7 @@ unsafe extern "system" fn create_allocator(
     // state, as `wrap_pageable` requires.
     unsafe {
         wrap_pageable(
-            this.native
-                .CreateCommandAllocator::<ID3D12CommandAllocator>(kind),
+            this.native.CreateCommandAllocator::<ID3D12CommandAllocator>(kind),
             &ALLOCATOR,
             this,
             MediaResources::default(),
@@ -485,7 +472,9 @@ pub(crate) type DisposeCallback = unsafe extern "system" fn(*mut c_void, *mut c_
 /// `device` must be null or a live COM object; `callback` and `context` must stay valid until replaced or the
 /// device is released.
 pub(crate) unsafe fn set_dispose_callback(
-    device: *mut c_void, callback: Option<DisposeCallback>, context: *mut c_void,
+    device: *mut c_void,
+    callback: Option<DisposeCallback>,
+    context: *mut c_void,
 ) -> HRESULT {
     // SAFETY: `device` is non-null and a live COM object (`# Safety`), so its first word, the vtable pointer,
     // is readable.
@@ -508,15 +497,17 @@ extern "system" fn set_driver_hint(_: &Device, _: u32, _: u32) {}
 /// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn release_device(this: *mut Device) -> u32 {
     // SAFETY: `this` is the live device proxy the title releases (`# Safety`), as `release_with` requires.
-    unsafe { crate::proxy::release_with(this, || {
-        let hook = (*this).state.disposal.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some((callback, context)) = hook {
-            callback(this.cast(), core::ptr::with_exposed_provenance_mut(context));
-        }
-        if let Some(host) = (*this).state.pipeline_device.as_ref() {
-            stream::purge_device(host.as_raw() as usize);
-        }
-    }) }
+    unsafe {
+        crate::proxy::release_with(this, || {
+            let hook = (*this).state.disposal.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some((callback, context)) = hook {
+                callback(this.cast(), core::ptr::with_exposed_provenance_mut(context));
+            }
+            if let Some(host) = (*this).state.pipeline_device.as_ref() {
+                stream::purge_device(host.as_raw() as usize);
+            }
+        })
+    }
 }
 
 /// Add this thread's pipeline to the per-run failure record if it failed or got
@@ -625,11 +616,7 @@ pub(crate) unsafe fn create(adapter: *mut c_void, requested: GUID, out: Out) -> 
     // SAFETY: The public factory validated its arguments. A null adapter
     // selects D3D12's default, otherwise it remains borrowed for this call.
     if let Err(error) = unsafe {
-        D3D12CreateDevice::<_, ID3D12Device>(
-            IUnknown::from_raw_borrowed(&adapter),
-            D3D_FEATURE_LEVEL_12_0,
-            &mut native,
-        )
+        D3D12CreateDevice::<_, ID3D12Device>(IUnknown::from_raw_borrowed(&adapter), D3D_FEATURE_LEVEL_12_0, &mut native)
     } {
         return error.code();
     }
@@ -696,9 +683,14 @@ mod traced {
     ///
     /// The proxy contract (`proxy` module docs).
     pub(super) unsafe extern "system" fn committed<const EXTENDED: bool>(
-        device: &Device, properties: *const D3D12_HEAP_PROPERTIES, flags: D3D12_HEAP_FLAGS,
-        desc: *const D3D12_RESOURCE_DESC, initial: D3D12_RESOURCE_STATES,
-        clear: *const D3D12_CLEAR_VALUE, iid: *const GUID, out: Out,
+        device: &Device,
+        properties: *const D3D12_HEAP_PROPERTIES,
+        flags: D3D12_HEAP_FLAGS,
+        desc: *const D3D12_RESOURCE_DESC,
+        initial: D3D12_RESOURCE_STATES,
+        clear: *const D3D12_CLEAR_VALUE,
+        iid: *const GUID,
+        out: Out,
     ) -> HRESULT {
         // SAFETY: the slot's arguments come under the proxy contract (`# Safety`), as `create_resource`
         // requires.
@@ -711,8 +703,14 @@ mod traced {
     ///
     /// The proxy contract (`proxy` module docs).
     pub(super) unsafe extern "system" fn place(
-        device: &Device, heap: *mut c_void, offset: u64, desc: *const D3D12_RESOURCE_DESC,
-        initial: D3D12_RESOURCE_STATES, clear: *const D3D12_CLEAR_VALUE, iid: *const GUID, out: Out,
+        device: &Device,
+        heap: *mut c_void,
+        offset: u64,
+        desc: *const D3D12_RESOURCE_DESC,
+        initial: D3D12_RESOURCE_STATES,
+        clear: *const D3D12_CLEAR_VALUE,
+        iid: *const GUID,
+        out: Out,
     ) -> HRESULT {
         // SAFETY: the slot's arguments come under the proxy contract (`# Safety`), as the creation call and
         // `report` require.
@@ -723,8 +721,12 @@ mod traced {
     ///
     /// The proxy contract (`proxy` module docs).
     pub(super) unsafe extern "system" fn reserved(
-        device: &Device, desc: *const D3D12_RESOURCE_DESC, initial: D3D12_RESOURCE_STATES,
-        clear: *const D3D12_CLEAR_VALUE, iid: *const GUID, out: Out,
+        device: &Device,
+        desc: *const D3D12_RESOURCE_DESC,
+        initial: D3D12_RESOURCE_STATES,
+        clear: *const D3D12_CLEAR_VALUE,
+        iid: *const GUID,
+        out: Out,
     ) -> HRESULT {
         // SAFETY: the slot's arguments come under the proxy contract (`# Safety`), as the creation call and
         // `report` require.
@@ -735,8 +737,13 @@ mod traced {
     ///
     /// The proxy contract (`proxy` module docs).
     pub(super) unsafe extern "system" fn place_virtual(
-        device: &Device, address: u64, desc: *const D3D12_RESOURCE_DESC,
-        initial: D3D12_RESOURCE_STATES, clear: *const D3D12_CLEAR_VALUE, iid: *const GUID, out: Out,
+        device: &Device,
+        address: u64,
+        desc: *const D3D12_RESOURCE_DESC,
+        initial: D3D12_RESOURCE_STATES,
+        clear: *const D3D12_CLEAR_VALUE,
+        iid: *const GUID,
+        out: Out,
     ) -> HRESULT {
         // SAFETY: the slot's arguments come under the proxy contract (`# Safety`), as the creation call and
         // `report` require.
@@ -747,9 +754,17 @@ mod traced {
     ///
     /// The proxy contract (`proxy` module docs).
     pub(super) unsafe extern "system" fn committed_layout(
-        device: &Device, properties: *const D3D12_HEAP_PROPERTIES, flags: D3D12_HEAP_FLAGS,
-        desc: *const D3D12_RESOURCE_DESC, initial: D3D12_BARRIER_LAYOUT, clear: *const D3D12_CLEAR_VALUE,
-        protected: *mut c_void, count: u32, formats: *const DXGI_FORMAT, iid: *const GUID, out: Out,
+        device: &Device,
+        properties: *const D3D12_HEAP_PROPERTIES,
+        flags: D3D12_HEAP_FLAGS,
+        desc: *const D3D12_RESOURCE_DESC,
+        initial: D3D12_BARRIER_LAYOUT,
+        clear: *const D3D12_CLEAR_VALUE,
+        protected: *mut c_void,
+        count: u32,
+        formats: *const DXGI_FORMAT,
+        iid: *const GUID,
+        out: Out,
     ) -> HRESULT {
         // SAFETY: the slot's arguments come under the proxy contract (`# Safety`), as
         // `heap::committed_layout` requires.
@@ -764,11 +779,18 @@ mod traced {
     ///
     /// The proxy contract (`proxy` module docs).
     pub(super) unsafe extern "system" fn place_virtual_layout(
-        device: &Device, address: u64, desc: *const D3D12_RESOURCE_DESC, layout: D3D12_BARRIER_LAYOUT,
-        clear: *const D3D12_CLEAR_VALUE, iid: *const GUID, out: Out,
+        device: &Device,
+        address: u64,
+        desc: *const D3D12_RESOURCE_DESC,
+        layout: D3D12_BARRIER_LAYOUT,
+        clear: *const D3D12_CLEAR_VALUE,
+        iid: *const GUID,
+        out: Out,
     ) -> HRESULT {
         // SAFETY: the slot's arguments come under the proxy contract (`# Safety`), as the creation call and
         // `report` require.
-        unsafe { report(133, heap::place_virtual_layout(device, address, desc, layout, clear, iid, out), layout.0, desc) }
+        unsafe {
+            report(133, heap::place_virtual_layout(device, address, desc, layout, clear, iid, out), layout.0, desc)
+        }
     }
 }

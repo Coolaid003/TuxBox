@@ -5,8 +5,7 @@ use super::gpu::Sensors;
 use super::stats::{Host, share};
 use windows::Win32::Foundation::{FILETIME, LUID};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
-    IDXGIAdapter3, IDXGIFactory4,
+    CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIFactory4,
 };
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -36,7 +35,8 @@ impl Sampler {
                 .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(luid))
                 .ok()
         };
-        let sensors = adapter.as_ref()
+        let sensors = adapter
+            .as_ref()
             .and_then(|adapter| crate::device::host_profile::pci_ids(adapter))
             .and_then(|(vendor, device)| Sensors::open(vendor, device));
         Self { adapter, sensors, times: None, reported: false }
@@ -61,7 +61,10 @@ impl Sampler {
             // Wine leaves the extended structure's private usage at zero.
             host.game_committed = Some(memory.PagefileUsage as u64);
         }
-        let mut system = MEMORYSTATUSEX { dwLength: u32::try_from(size_of::<MEMORYSTATUSEX>()).expect("a small record"), ..Default::default() };
+        let mut system = MEMORYSTATUSEX {
+            dwLength: u32::try_from(size_of::<MEMORYSTATUSEX>()).expect("a small record"),
+            ..Default::default()
+        };
         // SAFETY: the structure is local and carries its own length.
         if unsafe { GlobalMemoryStatusEx(&mut system) }.is_ok() {
             host.ram = Some((system.ullTotalPhys.saturating_sub(system.ullAvailPhys), system.ullTotalPhys));
@@ -96,9 +99,5 @@ fn times() -> Option<Times> {
         GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).ok()?;
         GetProcessTimes(GetCurrentProcess(), &mut created, &mut ended, &mut own_kernel, &mut own_user).ok()?;
     }
-    Some(Times {
-        idle: whole(idle),
-        system: whole(kernel) + whole(user),
-        game: whole(own_kernel) + whole(own_user),
-    })
+    Some(Times { idle: whole(idle), system: whole(kernel) + whole(user), game: whole(own_kernel) + whole(own_user) })
 }

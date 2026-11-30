@@ -25,15 +25,26 @@ pub(in crate::ray) const CODE_BASE: u32 = 0x0100_0000;
 fn pair(op: &Opnd) -> Result<[String; 2], String> {
     match op {
         Opnd::Sgpr(i) if *i < 127 => Ok([operand(op)?, operand(&Opnd::Sgpr(i + 1))?]),
-        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => Err("unsupported scalar register pair in ray shader".into()),
+        Opnd::Sgpr(_)
+        | Opnd::Vgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => Err("unsupported scalar register pair in ray shader".into()),
     }
 }
 
 fn scalar(ins: &Insn) -> Result<String, String> {
     let get = |ops: &[Opnd], i| {
-        ops.get(i)
-            .ok_or_else(|| format!("missing ray operand at {:#x}", ins.offset))
-            .and_then(operand)
+        ops.get(i).ok_or_else(|| format!("missing ray operand at {:#x}", ins.offset)).and_then(operand)
     };
     let dst = || get(&ins.dst, 0);
     let a = || get(&ins.src, 0);
@@ -46,13 +57,7 @@ fn scalar(ins: &Insn) -> Result<String, String> {
             format!("{} = firstbitlow(tb_ray_ballot(exec != 0u));", dst()?)
         }
         "s_brev_b32" => format!("{} = reversebits({});", dst()?, a()?),
-        "s_ashr_i32" => format!(
-            "{} = asuint(asint({}) >> ({} & 31u)); scc = ({} != 0u);",
-            dst()?,
-            a()?,
-            b()?,
-            dst()?
-        ),
+        "s_ashr_i32" => format!("{} = asuint(asint({}) >> ({} & 31u)); scc = ({} != 0u);", dst()?, a()?, b()?, dst()?),
         // MODE[3:2] selects FP16/FP64 rounding. Zero selects the native
         // HLSL round-to-nearest-even behavior. Other mode writes need emulation.
         "s_setreg_imm32_b32" if ins.aux.imm == 0x881 && ins.raw.get(1) == Some(&0) => String::new(),
@@ -62,42 +67,20 @@ fn scalar(ins: &Insn) -> Result<String, String> {
         }
         "s_cmp_ge_u32" => format!("scc = ({} >= {});", a()?, b()?),
         "s_mul_i32" => format!("{} = {} * {};", dst()?, a()?, b()?),
-        "s_mul_hi_u32" => format!(
-            "{} = uint((uint64_t({}) * uint64_t({})) >> 32u);",
-            dst()?,
-            a()?,
-            b()?
-        ),
+        "s_mul_hi_u32" => format!("{} = uint((uint64_t({}) * uint64_t({})) >> 32u);", dst()?, a()?, b()?),
         "s_add_i32" | "s_sub_i32" => {
-            let (op, overflow) = if op == "s_add_i32" {
-                ("+", "(x ^ z) & (y ^ z)")
-            } else {
-                ("-", "(x ^ y) & (x ^ z)")
-            };
-            format!(
-                "{{ uint x={}, y={}, z=x {op} y; scc = (({overflow}) >> 31u); {}=z; }}",
-                a()?,
-                b()?,
-                dst()?
-            )
+            let (op, overflow) =
+                if op == "s_add_i32" { ("+", "(x ^ z) & (y ^ z)") } else { ("-", "(x ^ y) & (x ^ z)") };
+            format!("{{ uint x={}, y={}, z=x {op} y; scc = (({overflow}) >> 31u); {}=z; }}", a()?, b()?, dst()?)
         }
         "s_lshl_b32" | "s_lshr_b32" => {
             let op = if op == "s_lshl_b32" { "<<" } else { ">>" };
-            format!(
-                "{} = {} {op} ({} & 31u); scc = ({} != 0u);",
-                dst()?,
-                a()?,
-                b()?,
-                dst()?
-            )
+            format!("{} = {} {op} ({} & 31u); scc = ({} != 0u);", dst()?, a()?, b()?, dst()?)
         }
         "s_cselect_b32" => format!("{} = scc ? {} : {};", dst()?, a()?, b()?),
         "s_getpc_b64" => {
             let [lo, hi] = pair(&ins.dst[0])?;
-            format!(
-                "{lo} = {}u; {hi} = 0u;",
-                CODE_BASE as usize + ins.offset + ins.dwords * 4
-            )
+            format!("{lo} = {}u; {hi} = 0u;", CODE_BASE as usize + ins.offset + ins.dwords * 4)
         }
         "s_add_u32" | "s_addc_u32" => {
             let carry = if op == "s_addc_u32" { "scc" } else { "0u" };
@@ -109,11 +92,7 @@ fn scalar(ins: &Insn) -> Result<String, String> {
             )
         }
         "s_lshr_b64" | "s_lshl_b64" => {
-            let shift = if op == "s_lshl_b64" {
-                "tb_ray_shift_left"
-            } else {
-                "tb_ray_shift_right"
-            };
+            let shift = if op == "s_lshl_b64" { "tb_ray_shift_left" } else { "tb_ray_shift_right" };
             let [lo, hi] = pair(&ins.src[0])?;
             let [dlo, dhi] = pair(&ins.dst[0])?;
             format!(
@@ -121,19 +100,12 @@ fn scalar(ins: &Insn) -> Result<String, String> {
                 b()?
             )
         }
-        "s_bfe_u32" => format!(
-            "{} = tb_ray_bfe({}, {}, (({} >> 16) & 127u)); scc = ({} != 0u);",
-            dst()?,
-            a()?,
-            b()?,
-            b()?,
-            dst()?
-        ),
-        "s_and_saveexec_b32" => format!(
-            "{{ uint saved = exec; exec &= {}; {} = saved; scc = (exec != 0u); }}",
-            a()?,
-            dst()?
-        ),
+        "s_bfe_u32" => {
+            format!("{} = tb_ray_bfe({}, {}, (({} >> 16) & 127u)); scc = ({} != 0u);", dst()?, a()?, b()?, b()?, dst()?)
+        }
+        "s_and_saveexec_b32" => {
+            format!("{{ uint saved = exec; exec &= {}; {} = saved; scc = (exec != 0u); }}", a()?, dst()?)
+        }
         "s_and_b32" | "s_andn2_b32" | "s_or_b32" | "s_xor_b32" => {
             let operator = match op {
                 "s_and_b32" => "&",
@@ -141,19 +113,10 @@ fn scalar(ins: &Insn) -> Result<String, String> {
                 "s_andn2_b32" => "& ~",
                 _ => "|",
             };
-            format!(
-                "{} = {} {operator} {}; scc = ({} != 0u);",
-                dst()?,
-                a()?,
-                b()?,
-                dst()?
-            )
+            format!("{} = {} {operator} {}; scc = ({} != 0u);", dst()?, a()?, b()?, dst()?)
         }
         _ => {
-            return Err(format!(
-                "unsupported scalar ray instruction {op} at {:#x}",
-                ins.offset
-            ));
+            return Err(format!("unsupported scalar ray instruction {op} at {:#x}", ins.offset));
         }
     })
 }
@@ -166,10 +129,7 @@ fn count_mask(block: &[Insn], index: usize) -> Result<String, String> {
             let p = &block[prior];
             p.dst == ins.src
                 && matches!(p.mnemonic.as_str(), "s_and_b32" | "s_xor_b32")
-                && matches!(
-                    p.src.as_slice(),
-                    [Opnd::VccLo, Opnd::ExecLo] | [Opnd::ExecLo, Opnd::VccLo]
-                )
+                && matches!(p.src.as_slice(), [Opnd::VccLo, Opnd::ExecLo] | [Opnd::ExecLo, Opnd::VccLo])
         }),
         _ => false,
     };
@@ -186,33 +146,25 @@ fn count_mask(block: &[Insn], index: usize) -> Result<String, String> {
         return Err(format!("unsupported ray wave count at {:#x}", ins.offset));
     }
     let source = operand(&ins.src[0])?;
-    Ok(format!(
-        "{{ uint4 votes = WaveActiveBallot({source} != 0u); scc = (votes[WaveGetLaneIndex() >> 5u] != 0u); }}"
-    ))
+    Ok(format!("{{ uint4 votes = WaveActiveBallot({source} != 0u); scc = (votes[WaveGetLaneIndex() >> 5u] != 0u); }}"))
 }
 
 pub(super) fn scratch(ins: &Insn) -> bool {
     ins.enc == Enc::Mubuf
         && matches!(
             (ins.aux.mask, ins.src.as_slice()),
-            (1, [Opnd::Vgpr(_), Opnd::Sgpr(0), Opnd::Sgpr(4)])
-                | (0, [Opnd::Vgpr(0), Opnd::Sgpr(0), Opnd::Sgpr(5)])
+            (1, [Opnd::Vgpr(_), Opnd::Sgpr(0), Opnd::Sgpr(4)]) | (0, [Opnd::Vgpr(0), Opnd::Sgpr(0), Opnd::Sgpr(5)])
         )
 }
 
 fn stack(ins: &Insn, payload: Option<&leaf::Stack>) -> Result<String, String> {
     let byte = format!("({} + {}u)", operand(&ins.src[0])?, ins.aux.imm);
     let addr = if ins.aux.mask == 0 {
-        if !matches!(
-            ins.mnemonic.as_str(),
-            "buffer_store_dword" | "buffer_load_dword"
-        ) || !(0..4096).contains(&ins.aux.imm)
+        if !matches!(ins.mnemonic.as_str(), "buffer_store_dword" | "buffer_load_dword")
+            || !(0..4096).contains(&ins.aux.imm)
             || ins.aux.imm % 4 != 0
         {
-            return Err(format!(
-                "unsupported private ray scratch offset at {:#x}",
-                ins.offset
-            ));
+            return Err(format!("unsupported private ray scratch offset at {:#x}", ins.offset));
         }
         format!("privateWord{}", ins.aux.imm / 4)
     } else if let Some(payload) = payload {
@@ -234,17 +186,14 @@ fn stack(ins: &Insn, payload: Option<&leaf::Stack>) -> Result<String, String> {
              spill[i] = (spill[i] & ~(0xffffu << shift)) | (halfword << shift); \
              if (shift == 24u) spill[i + 1u] = (spill[i + 1u] & ~255u) | (halfword >> 8u); }}"
         )),
-        _ => Err(format!(
-            "unsupported ray scratch operation {}",
-            ins.mnemonic
-        )),
+        _ => Err(format!("unsupported ray scratch operation {}", ins.mnemonic)),
     }
 }
 
 pub(in crate::ray) fn target(ins: &Insn) -> Option<usize> {
     match ins.mnemonic.as_str() {
-        "s_branch" | "s_cbranch_execz" | "s_cbranch_execnz" | "s_cbranch_scc0"
-        | "s_cbranch_scc1" | "s_cbranch_vccz" | "s_cbranch_vccnz" => {
+        "s_branch" | "s_cbranch_execz" | "s_cbranch_execnz" | "s_cbranch_scc0" | "s_cbranch_scc1"
+        | "s_cbranch_vccz" | "s_cbranch_vccnz" => {
             (ins.offset + 4).checked_add_signed(isize::try_from(ins.aux.imm * 4).expect("64-bit isize"))
         }
         _ => None,
@@ -259,11 +208,7 @@ fn outlined_edges(code: &[Insn]) -> BTreeMap<usize, (usize, &[Insn])> {
     let Some(ret) = code.iter().rposition(|i| i.mnemonic == "s_setpc_b64") else {
         return islands;
     };
-    for entry in code[..ret]
-        .iter()
-        .filter_map(target)
-        .filter(|&pc| pc > code[ret].offset)
-    {
+    for entry in code[..ret].iter().filter_map(target).filter(|&pc| pc > code[ret].offset) {
         if islands.contains_key(&entry) {
             continue;
         }
@@ -274,8 +219,7 @@ fn outlined_edges(code: &[Insn]) -> BTreeMap<usize, (usize, &[Insn])> {
         let len = tail
             .iter()
             .take_while(|i| {
-                i.mnemonic == "s_nop"
-                    || (i.mnemonic == "buffer_store_dword" && scratch(i) && i.aux.mask == 0)
+                i.mnemonic == "s_nop" || (i.mnemonic == "buffer_store_dword" && scratch(i) && i.aux.mask == 0)
             })
             .count();
         let Some(branch) = tail.get(len).filter(|i| i.mnemonic == "s_branch") else {
@@ -288,10 +232,7 @@ fn outlined_edges(code: &[Insn]) -> BTreeMap<usize, (usize, &[Insn])> {
     islands
 }
 
-pub(super) fn candidate_body(
-    state: &State<'_>,
-    span: &std::ops::Range<usize>,
-) -> Result<(String, String), String> {
+pub(super) fn candidate_body(state: &State<'_>, span: &std::ops::Range<usize>) -> Result<(String, String), String> {
     let bindings = resources::Bindings::candidate(state, span)?;
     let mut body = String::new();
     // The validated candidate body lies between the native register saves
@@ -309,12 +250,8 @@ pub(super) fn candidate_body(
                 .program
                 .get(dest..leaf.end)
                 .and_then(|tail| {
-                    instructions(tail).find(|op| {
-                        !matches!(
-                            op.mnemonic.as_str(),
-                            "s_nop" | "s_waitcnt" | "s_waitcnt_vscnt"
-                        )
-                    })
+                    instructions(tail)
+                        .find(|op| !matches!(op.mnemonic.as_str(), "s_nop" | "s_waitcnt" | "s_waitcnt_vscnt"))
                 })
                 .filter(|op| op.mnemonic == "s_branch")
                 .and_then(|mut op| {
@@ -330,15 +267,7 @@ pub(super) fn candidate_body(
     ret.offset = span.end;
     code.push(ret);
     waterfall::specialize(&mut code);
-    continuation_code(
-        code,
-        span.start,
-        span.end + 4,
-        &mut body,
-        &bindings,
-        None,
-        false,
-    )?;
+    continuation_code(code, span.start, span.end + 4, &mut body, &bindings, None, false)?;
     Ok((bindings.declarations, body))
 }
 
@@ -349,9 +278,7 @@ fn decode_range(isa: &[u8], start: usize, end: usize) -> Result<Vec<Insn>, Strin
     instructions(isa.get(start..end).ok_or("invalid continuation range")?)
         .map(|mut ins| {
             ins.offset += start;
-            ins.is_complete()
-                .then_some(ins)
-                .ok_or_else(|| "truncated ray instruction".to_owned())
+            ins.is_complete().then_some(ins).ok_or_else(|| "truncated ray instruction".to_owned())
         })
         .collect()
 }
@@ -434,9 +361,7 @@ fn continuation_code(
     // loops. A preheader may branch into the body for its first iteration.
     // Preserve that exact entry PC. Overlapping, non-nested intervals still
     // need the general block dispatcher.
-    let dispatch = loops
-        .iter()
-        .any(|&(a, b)| loops.iter().any(|&(c, d)| a < c && c <= b && b < d));
+    let dispatch = loops.iter().any(|&(a, b)| loops.iter().any(|&(c, d)| a < c && c <= b && b < d));
     let _ = writeln!(out, "{{ uint nextBlock = {start}u;");
     lanes::declarations(&code, out)?;
     let saved_masks = wave::saved_exec_counts(&code, out)?;
@@ -450,10 +375,7 @@ fn continuation_code(
         branched |= target(ins).is_some();
         if scratch(ins) && ins.aux.mask == 0 {
             if !private_base {
-                return Err(format!(
-                    "unknown private ray scratch base at {:#x}",
-                    ins.offset
-                ));
+                return Err(format!("unknown private ray scratch base at {:#x}", ins.offset));
             }
             private_words.insert(ins.aux.imm / 4);
         }
@@ -463,20 +385,13 @@ fn continuation_code(
     }
     let mut graph = BTreeMap::new();
     if dispatch && !fold_blocks {
-        let _ = writeln!(
-            out,
-            "[loop] while (nextBlock != {end}u) {{ switch (nextBlock) {{"
-        );
+        let _ = writeln!(out, "[loop] while (nextBlock != {end}u) {{ switch (nextBlock) {{");
     }
     for block in reachable {
         let pc = pcs[block];
         let following = pcs[block + 1];
         let mut block_source = String::new();
-        let out = if fold_blocks {
-            &mut block_source
-        } else {
-            &mut *out
-        };
+        let out = if fold_blocks { &mut block_source } else { &mut *out };
         let mut edge = flow::Edge::Jump(following);
         if !fold_blocks && dispatch {
             let _ = writeln!(out, "case {pc}u: {{ nextBlock = {following}u;");
@@ -497,14 +412,7 @@ fn continuation_code(
             }
             let (statement, active) = if op == "s_setpc_b64" {
                 edge = flow::Edge::Jump(end);
-                (
-                    if fold_blocks {
-                        String::new()
-                    } else {
-                        format!("nextBlock = {end}u;")
-                    },
-                    false,
-                )
+                (if fold_blocks { String::new() } else { format!("nextBlock = {end}u;") }, false)
             } else if let Some(dest) = target(ins) {
                 let cond = match op {
                     "s_cbranch_execz" => Some("exec == 0u"),
@@ -524,11 +432,7 @@ fn continuation_code(
                     }
                 }
                 edge = match cond {
-                    Some(condition) => flow::Edge::Branch {
-                        condition,
-                        taken: to,
-                        fall: following,
-                    },
+                    Some(condition) => flow::Edge::Branch { condition, taken: to, fall: following },
                     None => flow::Edge::Jump(to),
                 };
                 let cond = cond.map_or_else(String::new, |c| format!("if ({c}) "));
@@ -542,10 +446,7 @@ fn continuation_code(
                 } else if stores.is_empty() {
                     (format!("{cond}nextBlock = {to}u;"), false)
                 } else {
-                    (
-                        format!("{cond}{{ if (exec != 0u) {{ {stores} }} nextBlock = {to}u; }}"),
-                        false,
-                    )
+                    (format!("{cond}{{ if (exec != 0u) {{ {stores} }} nextBlock = {to}u; }}"), false)
                 }
             } else if let Some(statement) = saved_masks.get(&ins.offset) {
                 (statement.clone(), false)
@@ -560,11 +461,19 @@ fn continuation_code(
                     Enc::Mubuf if scratch(ins) => (stack(ins, payload)?, true),
                     Enc::Mubuf => (bindings.memory(ins)?, true),
                     Enc::Vop1 | Enc::Vop2 | Enc::Vop3 | Enc::Vopc => {
-                        let writes_mask = op.starts_with("v_cmp")
-                            || matches!(op, "v_add_co_u32" | "v_add_co_ci_u32");
+                        let writes_mask = op.starts_with("v_cmp") || matches!(op, "v_add_co_u32" | "v_add_co_ci_u32");
                         (alu::vector(ins)?, !writes_mask)
                     }
-                    Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vinterp | Enc::Ds | Enc::Mtbuf | Enc::Exp | Enc::Unknown => (scalar(ins)?, false),
+                    Enc::Sop2
+                    | Enc::Sopk
+                    | Enc::Sop1
+                    | Enc::Sopc
+                    | Enc::Sopp
+                    | Enc::Vinterp
+                    | Enc::Ds
+                    | Enc::Mtbuf
+                    | Enc::Exp
+                    | Enc::Unknown => (scalar(ins)?, false),
                 }
             };
             // Consecutive per-lane operations see the same EXEC mask. One
@@ -583,13 +492,7 @@ fn continuation_code(
             out.push_str("}\n");
         }
         if fold_blocks {
-            graph.insert(
-                pc,
-                flow::Block {
-                    body: block_source,
-                    exit: edge,
-                },
-            );
+            graph.insert(pc, flow::Block { body: block_source, exit: edge });
             continue;
         }
         if dispatch {
@@ -599,11 +502,7 @@ fn continuation_code(
         if !dispatch {
             for &(lo, hi) in loops.iter().rev() {
                 if hi == block {
-                    let _ = writeln!(
-                        out,
-                        "}} while (nextBlock >= {}u && nextBlock <= {pc}u); }}",
-                        pcs[lo]
-                    );
+                    let _ = writeln!(out, "}} while (nextBlock >= {}u && nextBlock <= {pc}u); }}", pcs[lo]);
                 }
             }
         }
@@ -659,10 +558,7 @@ pub(super) fn ray_generation(state: &State<'_>, payload: Payload) -> Result<Stri
     );
     let _ = writeln!(out, "uint spill[{0}] = (uint[{0}])0;", layout.frame + 1);
     let vgprs = super::vgpr_count(state);
-    let _ = write!(
-        out,
-        "\nuint v[{vgprs}] = (uint[{vgprs}])0, s[128] = (uint[128])0;"
-    );
+    let _ = write!(out, "\nuint v[{vgprs}] = (uint[{vgprs}])0, s[128] = (uint[128])0;");
     out.push_str(
         r#"
 uint exec = ~0u, scc = 0u, vcc = 0u, m0 = 0u;
@@ -673,12 +569,7 @@ s[13] = (bitsX << 24) | ((32u - bitsX) << 16);
 "#,
     );
     let token = |pc: usize| (CODE_BASE as usize + pc) >> 8;
-    let _ = writeln!(
-        out,
-        "v[7] = {}u; v[8] = {}u;",
-        layout.frame,
-        token(layout.entries[0].start)
-    );
+    let _ = writeln!(out, "v[7] = {}u; v[8] = {}u;", layout.frame, token(layout.entries[0].start));
     if !layout.forward {
         out.push_str("[loop] while (v[8] != 0u) { switch (v[8]) {\n");
     }
@@ -691,15 +582,7 @@ s[13] = (bitsX << 24) | ((32u - bitsX) << 16);
         // The scheduler reselects the lanes with this PC and restores the scratch
         // descriptor and lane-local base on every call, including direct resumes.
         out.push_str("exec = ~0u; scc = 1u; v[26] = 0u;\n");
-        continuation(
-            state.program,
-            span.start,
-            span.end,
-            &mut out,
-            &bindings,
-            None,
-            true,
-        )?;
+        continuation(state.program, span.start, span.end, &mut out, &bindings, None, true)?;
         if layout.forward && layout.frame != 0 {
             out.push_str(TRACE);
         }

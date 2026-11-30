@@ -57,12 +57,7 @@ pub(super) fn at_reads(
                 || (i.mnemonic.starts_with("s_cbranch_") && Emitter::branch_cond(i.op).is_none())
                 || matches!(
                     i.mnemonic.as_str(),
-                    "s_setpc_b64"
-                        | "s_swappc_b64"
-                        | "s_rfe_b64"
-                        | "s_call_b64"
-                        | "s_movrelsd_2_b32"
-                        | "s_trap"
+                    "s_setpc_b64" | "s_swappc_b64" | "s_rfe_b64" | "s_call_b64" | "s_movrelsd_2_b32" | "s_trap"
                 )
         })
     {
@@ -87,18 +82,25 @@ pub(super) fn at_reads(
             Opnd::Sgpr(r @ 0..=105) => incoming.get(r).copied(),
             Opnd::ConstInt(v) => Some(Value::Exact(crate::rdna2::low_word(*v))),
             Opnd::Literal(v) => Some(Value::Exact(*v)),
-            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+            Opnd::Sgpr(_)
+            | Opnd::Vgpr(_)
+            | Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecLo
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::Null
+            | Opnd::ConstF32(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => None,
         };
         let value = |op: &Opnd| fact(op).and_then(Value::exact);
         if let [Opnd::Sgpr(dst @ 0..=105)] = ins.dst.as_slice() {
             let known = match (ins.mnemonic.as_str(), ins.src.as_slice()) {
                 ("s_mov_b32", [a]) => value(a),
-                ("s_add_u32" | "s_add_i32", [a, b]) => {
-                    value(a).zip(value(b)).map(|(a, b)| a.wrapping_add(b))
-                }
-                ("s_sub_u32" | "s_sub_i32", [a, b]) => {
-                    value(a).zip(value(b)).map(|(a, b)| a.wrapping_sub(b))
-                }
+                ("s_add_u32" | "s_add_i32", [a, b]) => value(a).zip(value(b)).map(|(a, b)| a.wrapping_add(b)),
+                ("s_sub_u32" | "s_sub_i32", [a, b]) => value(a).zip(value(b)).map(|(a, b)| a.wrapping_sub(b)),
                 ("s_and_b32", [a, b]) => value(a).zip(value(b)).map(|(a, b)| a & b),
                 ("s_or_b32", [a, b]) => value(a).zip(value(b)).map(|(a, b)| a | b),
                 ("s_xor_b32", [a, b]) => value(a).zip(value(b)).map(|(a, b)| a ^ b),
@@ -115,12 +117,9 @@ pub(super) fn at_reads(
                     ("s_cmov_b32", [a]) => incoming.get(dst)?.join(fact(a)?, proof),
                     ("s_cselect_b32", [a, b]) => fact(a)?.join(fact(b)?, proof),
                     // AND can only clear bits, even if one input is unknown.
-                    ("s_and_b32", [a, b]) => [fact(a), fact(b)]
-                        .into_iter()
-                        .flatten()
-                        .map(Value::upper)
-                        .min()
-                        .map(Value::AtMost),
+                    ("s_and_b32", [a, b]) => {
+                        [fact(a), fact(b)].into_iter().flatten().map(Value::upper).min().map(Value::AtMost)
+                    }
                     _ => None,
                 }
             });
@@ -138,12 +137,22 @@ pub(super) fn at_reads(
                     // Both words read the incoming state even when a source aliases the destination.
                     for offset in 0..2 {
                         let word = |op: &Opnd| match op {
-                            Opnd::Sgpr(r @ 0..=104) if r % 2 == 0 => {
-                                incoming.get(&(r + offset)).copied()
-                            }
+                            Opnd::Sgpr(r @ 0..=104) if r % 2 == 0 => incoming.get(&(r + offset)).copied(),
                             Opnd::ConstInt(_) if offset == 0 => fact(op),
                             Opnd::ConstInt(_) => fact(&super::hi(op)),
-                            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+                            Opnd::Sgpr(_)
+                            | Opnd::Vgpr(_)
+                            | Opnd::VccLo
+                            | Opnd::VccHi
+                            | Opnd::ExecLo
+                            | Opnd::ExecHi
+                            | Opnd::M0
+                            | Opnd::Scc
+                            | Opnd::Null
+                            | Opnd::ConstF32(_)
+                            | Opnd::Literal(_)
+                            | Opnd::Raw(_)
+                            | Opnd::Temp(_) => None,
                         };
                         let value = word(source).and_then(|a| match alternate {
                             Some(b) => a.join(word(b)?, proof),
@@ -191,9 +200,10 @@ pub(super) fn at_reads(
     let mut result = BTreeMap::new();
     for (ins, state) in insns.iter().zip(input) {
         if let Some(reg) = register_at(ins)
-            && let Some(v) = state.and_then(|s| s.get(&reg).copied()) {
-                result.insert((ins.offset, reg), v.upper());
-            }
+            && let Some(v) = state.and_then(|s| s.get(&reg).copied())
+        {
+            result.insert((ins.offset, reg), v.upper());
+        }
     }
     result
 }

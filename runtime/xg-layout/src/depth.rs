@@ -63,15 +63,9 @@ impl DepthStencil {
     }
 
     fn tile_shape(self, bytes: u32) -> (u32, u32) {
-        let (width, height) = (
-            if bytes == 4 { 128 } else { 256 },
-            if bytes == 1 { 256 } else { 128 },
-        );
+        let (width, height) = (if bytes == 4 { 128 } else { 256 }, if bytes == 1 { 256 } else { 128 });
         let log_samples = self.samples.trailing_zeros();
-        (
-            width >> log_samples.div_ceil(2),
-            height >> (log_samples / 2),
-        )
+        (width >> log_samples.div_ceil(2), height >> (log_samples / 2))
     }
 
     fn geometry(self, stencil: bool) -> (u32, u32, u32, u64) {
@@ -79,21 +73,14 @@ impl DepthStencil {
         let (tile_width, tile_height) = self.tile_shape(bytes);
         let pitch = self.width.next_multiple_of(tile_width);
         let rows = self.height.next_multiple_of(tile_height);
-        (
-            pitch,
-            rows,
-            bytes,
-            u64::from(pitch) * u64::from(rows) * u64::from(bytes * self.samples),
-        )
+        (pitch, rows, bytes, u64::from(pitch) * u64::from(rows) * u64::from(bytes * self.samples))
     }
 
     /// Bytes of HTILE metadata; 0 without it.
     #[must_use]
     pub fn htile_bytes(self) -> u64 {
         if self.htile {
-            u64::from(self.width.div_ceil(1024) * self.height.div_ceil(1024))
-                * TILE_BYTES
-                * u64::from(self.slices)
+            u64::from(self.width.div_ceil(1024) * self.height.div_ceil(1024)) * TILE_BYTES * u64::from(self.slices)
         } else {
             0
         }
@@ -150,11 +137,7 @@ impl DepthStencil {
     pub fn size(self) -> u64 {
         self.htile_bytes()
             + self.geometry(false).3 * u64::from(self.slices)
-            + if self.stencil {
-                self.geometry(true).3 * u64::from(self.slices)
-            } else {
-                0
-            }
+            + if self.stencil { self.geometry(true).3 * u64::from(self.slices) } else { 0 }
     }
 
     /// The depth plane, or the stencil plane when `stencil`.
@@ -165,9 +148,7 @@ impl DepthStencil {
             color_plane: if stencil { 8 } else { 7 },
             size: size * u64::from(self.slices),
             slice_bytes: size,
-            offset: self
-                .base(self.depth_index() + u32::from(stencil))
-                .unwrap_or(0),
+            offset: self.base(self.depth_index() + u32::from(stencil)).unwrap_or(0),
             alignment: TILE_BYTES,
             element_bytes: bytes,
             unpacked_mips: 1,
@@ -200,12 +181,8 @@ impl DepthStencil {
     pub fn write_planes(self, layout: &mut Layout) {
         let depth = usize::from(self.htile);
         if self.htile {
-            let mut htile = Plane {
-                color_plane: 4,
-                size: self.htile_bytes(),
-                alignment: TILE_BYTES,
-                ..Plane::default()
-            };
+            let mut htile =
+                Plane { color_plane: 4, size: self.htile_bytes(), alignment: TILE_BYTES, ..Plane::default() };
             htile.mips[0].size = htile.size;
             htile.mips[0].alignment = TILE_ALIGNMENT;
             layout.planes[0] = htile;
@@ -281,10 +258,9 @@ fn depth_equation(bytes: u32, samples: u32) -> Option<(&'static [u32], &'static 
             &[8, 0x20, 0x80, 0x2000, 0x200, 0x800, 0x9400, 0x100],
             &[0x10, 0x40, 0x8000, 0x4000, 0x300, 0x400, 0x1800, 0x8100],
         ),
-        (1, 2) => (
-            &[2, 8, 0x20, 0x80, 0x200, 0x800, 0x5400, 0x8100],
-            &[4, 0x10, 0x40, 0x2000, 0x300, 0x400, 0x1800, 0x8100],
-        ),
+        (1, 2) => {
+            (&[2, 8, 0x20, 0x80, 0x200, 0x800, 0x5400, 0x8100], &[4, 0x10, 0x40, 0x2000, 0x300, 0x400, 0x1800, 0x8100])
+        }
         (4, 4) | (2, 8) => (
             &[0x10, 0x40, 0x8000, 0x2000, 0x200, 0x800, 0x9400, 0x100],
             &[0x20, 0x80, 0x1000, 0x4000, 0x300, 0x400, 0x9800, 0x100],
@@ -293,10 +269,9 @@ fn depth_equation(bytes: u32, samples: u32) -> Option<(&'static [u32], &'static 
             &[0x20, 0x80, 0x1000, 0x2000, 0x200, 0x800, 0x9400, 0x100],
             &[0x40, 0x8000, 0x800, 0x4000, 0x300, 0x400, 0x9800, 0x100],
         ),
-        (2, 1) => (
-            &[2, 8, 0x20, 0x80, 0x200, 0x800, 0x1400, 0x8100],
-            &[4, 0x10, 0x40, 0x2000, 0x300, 0x400, 0x5800, 0x8100],
-        ),
+        (2, 1) => {
+            (&[2, 8, 0x20, 0x80, 0x200, 0x800, 0x1400, 0x8100], &[4, 0x10, 0x40, 0x2000, 0x300, 0x400, 0x5800, 0x8100])
+        }
         (2, 2) => (
             &[4, 0x10, 0x40, 0x2000, 0x200, 0x800, 0x9400, 0x100],
             &[8, 0x20, 0x80, 0x4000, 0x300, 0x400, 0x1800, 0x8100],

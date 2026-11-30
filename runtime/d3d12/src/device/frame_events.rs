@@ -60,8 +60,7 @@ pub(super) unsafe extern "system" fn interval(
     // SAFETY: `output` is null or the title's live DXGI output (the proxy contract), borrowed for this call.
     if let Some(output) = unsafe { IDXGIOutput::from_raw_borrowed(&output) } {
         // SAFETY: `output` is live, and both calls return owned results.
-        let adapter = match unsafe { output.GetParent::<IDXGIAdapter>().and_then(|a| a.GetDesc()) }
-        {
+        let adapter = match unsafe { output.GetParent::<IDXGIAdapter>().and_then(|a| a.GetDesc()) } {
             Ok(adapter) => adapter,
             Err(error) => return error.code(),
         };
@@ -122,18 +121,8 @@ unsafe fn duplicate_signals(list: *const SignalList) -> Result<Vec<OwnedHandle>,
         let mut copy = HANDLE::default();
         // SAFETY: the pseudo-handles name this process, `handle` is the title's (a stale one makes the call
         // fail), and `copy` is a local the call fills.
-        unsafe {
-            DuplicateHandle(
-                process,
-                handle,
-                process,
-                &mut copy,
-                0,
-                false,
-                DUPLICATE_SAME_ACCESS,
-            )
-        }
-        .map_err(|e| e.code())?;
+        unsafe { DuplicateHandle(process, handle, process, &mut copy, 0, false, DUPLICATE_SAME_ACCESS) }
+            .map_err(|e| e.code())?;
         // DuplicateHandle transferred a new, independently owned kernel handle.
         // SAFETY: `copy` is the new handle `DuplicateHandle` made, owned by nothing else.
         owned.push(unsafe { OwnedHandle::from_raw_handle(copy.0) });
@@ -216,8 +205,7 @@ pub(super) unsafe extern "system" fn wait(
     if continued {
         input = state.pending.unwrap_or_default();
     }
-    let timeout =
-        (timeout_ms != u32::MAX).then(|| Instant::now() + Duration::from_millis(timeout_ms.into()));
+    let timeout = (timeout_ms != u32::MAX).then(|| Instant::now() + Duration::from_millis(timeout_ms.into()));
     loop {
         if kind == 2 {
             if input == 0 || flags != 0 || !state.flip_scheduled {
@@ -238,8 +226,8 @@ pub(super) unsafe extern "system" fn wait(
         let Some(origin) = state.next_origin else {
             return E_INVALIDARG;
         };
-        if !continued && ((input != 0 && (flags != 0 || state.pending != Some(input)))
-            || (input == 0 && state.pending.is_some()))
+        if !continued
+            && ((input != 0 && (flags != 0 || state.pending != Some(input))) || (input == 0 && state.pending.is_some()))
         {
             return E_INVALIDARG;
         }
@@ -403,12 +391,7 @@ pub(super) unsafe extern "system" fn statistics(
     if !matches!(kind, 0x10000 | 0x10100) {
         return E_NOTIMPL;
     }
-    let state = device
-        .state
-        .frames
-        .state
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let state = device.state.frames.state.lock().unwrap_or_else(|e| e.into_inner());
     let Some(&(_, time)) = state.displayed.iter().find(|(id, _)| *id == token) else {
         return S_FALSE;
     };

@@ -10,8 +10,12 @@ impl<'a> Emitter<'a> {
 
     pub(in crate::hlsl) fn select_source(ins: &Insn, mut bits: String, source: u8) -> String {
         if ins.enc == Enc::Vop3 {
-            if ins.aux.mask & (1 << source) != 0 { bits = format!("({bits} & 0x7fffffffu)"); }
-            if ins.aux.mask & (8 << source) != 0 { bits = format!("({bits} ^ 0x80000000u)"); }
+            if ins.aux.mask & (1 << source) != 0 {
+                bits = format!("({bits} & 0x7fffffffu)");
+            }
+            if ins.aux.mask & (8 << source) != 0 {
+                bits = format!("({bits} ^ 0x80000000u)");
+            }
         }
         bits
     }
@@ -52,7 +56,15 @@ impl<'a> Emitter<'a> {
         let high = match operand {
             Opnd::Vgpr(n) => Opnd::Vgpr(n.checked_add(1).ok_or("VGPR pair overflows")?),
             Opnd::Sgpr(0..=104) | Opnd::ExecLo | Opnd::VccLo | Opnd::ConstInt(_) | Opnd::Null => hi(operand),
-            Opnd::Sgpr(_) | Opnd::VccHi | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => return Err("unsupported 64-bit operand pair".into()),
+            Opnd::Sgpr(_)
+            | Opnd::VccHi
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::ConstF32(_)
+            | Opnd::Literal(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => return Err("unsupported 64-bit operand pair".into()),
         };
         self.touch(&high);
         self.numeric_input(&high)
@@ -76,11 +88,7 @@ impl<'a> Emitter<'a> {
                         return Err("inline float constant in a 16-bit integer compare".into());
                     }
                     let bits = self.numeric_input(o)?;
-                    Ok(if ty == "i16" {
-                        format!("(asint({bits} << 16) >> 16)")
-                    } else {
-                        format!("({bits} & 0xffffu)")
-                    })
+                    Ok(if ty == "i16" { format!("(asint({bits} << 16) >> 16)") } else { format!("({bits} & 0xffffu)") })
                 };
                 (half(a)?, half(b)?)
             }

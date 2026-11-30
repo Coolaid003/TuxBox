@@ -3,8 +3,8 @@
 use super::*;
 use windows::Win32::Graphics::Direct3D12::ID3D12Device;
 use windows::Win32::System::Memory::{
-    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READWRITE,
-    VirtualAlloc, VirtualFree, VirtualProtect,
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READWRITE, VirtualAlloc,
+    VirtualFree, VirtualProtect,
 };
 use windows::core::Interface;
 
@@ -17,15 +17,13 @@ fn create(record: *const u32) -> HRESULT {
     let mut out = ptr::null_mut();
     // SAFETY: the caller keeps `record` live and readable for the version it
     // starts with. A null adapter selects the default adapter.
-    let status =
-        unsafe { create_device(ptr::null_mut(), record.cast(), &ID3D12Device::IID, &mut out) };
+    let status = unsafe { create_device(ptr::null_mut(), record.cast(), &ID3D12Device::IID, &mut out) };
     if !out.is_null() {
         // SAFETY: a successful call returns one owned COM reference, released
         // through its vtable's `Release` slot.
         unsafe {
             let vtable = *(out as *const *const *const c_void);
-            let release: unsafe extern "system" fn(*mut c_void) -> u32 =
-                core::mem::transmute_copy(&*vtable.add(2));
+            let release: unsafe extern "system" fn(*mut c_void) -> u32 = core::mem::transmute_copy(&*vtable.add(2));
             release(out);
         }
     }
@@ -33,9 +31,7 @@ fn create(record: *const u32) -> HRESULT {
 }
 
 fn prefix(record: &[u32; RECORD_20004_DWORDS]) -> [u32; RECORD_20004_COMPARED] {
-    record[..RECORD_20004_COMPARED]
-        .try_into()
-        .expect("the SDK 2.0 prefix")
+    record[..RECORD_20004_COMPARED].try_into().expect("the SDK 2.0 prefix")
 }
 
 #[test]
@@ -48,11 +44,7 @@ fn the_full_sdk_2_4_record_is_accepted() {
     assert!(accepts_20004(&prefix(&PROFILE_20004_DEFAULT)));
     // The factory itself, not only the record comparison, takes all 80 bytes
     // that the 1.0.2.1 title passes.
-    assert_ne!(
-        create(PROFILE_20004_DEFAULT.as_ptr()),
-        E_NOTIMPL,
-        "the 80-byte SDK 2.4 default record was rejected"
-    );
+    assert_ne!(create(PROFILE_20004_DEFAULT.as_ptr()), E_NOTIMPL, "the 80-byte SDK 2.4 default record was rejected");
 }
 
 #[test]
@@ -64,11 +56,7 @@ fn the_amplification_shader_sizes_do_not_change_acceptance() {
         let mut record = PROFILE_20004_DEFAULT;
         record[18] = size;
         record[19] = size;
-        assert_ne!(
-            create(record.as_ptr()),
-            E_NOTIMPL,
-            "the args and payload sizes at {size:#x} were rejected"
-        );
+        assert_ne!(create(record.as_ptr()), E_NOTIMPL, "the args and payload sizes at {size:#x} were rejected");
     }
 }
 
@@ -88,11 +76,7 @@ fn a_72_byte_record_is_not_read_past() {
     let record = unsafe { base.add(PAGE - SDK_2_0_BYTES).cast::<[u32; RECORD_20004_COMPARED]>() };
     // SAFETY: the record sits inside the committed, writable page.
     unsafe { record.write_unaligned(prefix(&PROFILE_20004_DEFAULT)) };
-    assert_ne!(
-        create(record.cast::<u32>()),
-        E_NOTIMPL,
-        "the 72-byte SDK 2.0 record was rejected"
-    );
+    assert_ne!(create(record.cast::<u32>()), E_NOTIMPL, "the 72-byte SDK 2.0 record was rejected");
     // SAFETY: the allocation belongs to this test.
     unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE).unwrap() };
 }

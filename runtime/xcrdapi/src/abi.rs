@@ -10,20 +10,9 @@ use windows_core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, interface};
 /// only when non-null.
 #[interface("fb3b54ac-bf82-463a-b777-73195837864d")]
 pub unsafe trait IFactory: IUnknown {
-    fn CreateQueue(
-        &self,
-        desc: *const QueueDesc,
-        iid: *const GUID,
-        out: *mut *mut c_void,
-    ) -> HRESULT;
+    fn CreateQueue(&self, desc: *const QueueDesc, iid: *const GUID, out: *mut *mut c_void) -> HRESULT;
     fn OpenFile(&self, path: *const u16, iid: *const GUID, out: *mut *mut c_void) -> HRESULT;
-    fn CreateStatusArray(
-        &self,
-        capacity: u32,
-        name: *const i8,
-        iid: *const GUID,
-        out: *mut *mut c_void,
-    ) -> HRESULT;
+    fn CreateStatusArray(&self, capacity: u32, name: *const i8, iid: *const GUID, out: *mut *mut c_void) -> HRESULT;
     fn SetCpuAffinity(&self, mask: u64) -> HRESULT;
     fn SetDebugFlags(&self, flags: u32);
     fn SetStagingBufferSize(&self, size: u32) -> HRESULT;
@@ -162,12 +151,7 @@ pub unsafe trait IFactory1: IFactory {
 /// only when non-null.
 #[interface("62959d11-d45f-4884-a0a3-f7862ea243ae")]
 pub unsafe trait IFactory2: IFactory1 {
-    fn CreateQueue1(
-        &self,
-        desc: *const QueueDesc1,
-        iid: *const GUID,
-        out: *mut *mut c_void,
-    ) -> HRESULT;
+    fn CreateQueue1(&self, desc: *const QueueDesc1, iid: *const GUID, out: *mut *mut c_void) -> HRESULT;
 }
 
 // The queue identity is split the same way: the first extension adds

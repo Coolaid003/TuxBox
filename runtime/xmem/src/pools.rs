@@ -25,10 +25,7 @@ struct Pool {
 
 impl Pool {
     fn empty_blocks(&self) -> usize {
-        self.blocks
-            .iter()
-            .filter(|b| b.as_ref().is_some_and(Block::is_empty))
-            .count()
+        self.blocks.iter().filter(|b| b.as_ref().is_some_and(Block::is_empty)).count()
     }
 
     fn commit(&mut self) -> Option<usize> {
@@ -38,11 +35,7 @@ impl Pool {
             crate::set_last_error(ERROR_NOT_SUPPORTED);
             return None;
         }
-        let index = self
-            .blocks
-            .iter()
-            .position(Option::is_none)
-            .unwrap_or(self.blocks.len());
+        let index = self.blocks.iter().position(Option::is_none).unwrap_or(self.blocks.len());
         if index == ARENA / BLOCK {
             crate::set_last_error(ERROR_NOT_ENOUGH_MEMORY);
             return None;
@@ -57,8 +50,7 @@ impl Pool {
         }
         let address = self.base + index * BLOCK;
         // SAFETY: block `index < ARENA / BLOCK` (checked above) lies inside this pool's own reservation.
-        if unsafe { VirtualAlloc(address as *const _, BLOCK, MEM_COMMIT, PAGE_READWRITE) }.is_null()
-        {
+        if unsafe { VirtualAlloc(address as *const _, BLOCK, MEM_COMMIT, PAGE_READWRITE) }.is_null() {
             return None;
         }
         if index == self.blocks.len() {
@@ -95,11 +87,7 @@ impl Pool {
 static POOLS: LazyLock<[Mutex<Pool>; 32]> = LazyLock::new(|| {
     std::array::from_fn(|index| {
         Mutex::new(Pool {
-            target: if matches!(index & 15, 1..=6 | 10..=12) {
-                16
-            } else {
-                2
-            },
+            target: if matches!(index & 15, 1..=6 | 10..=12) { 16 } else { 2 },
             base: 0,
             blocks: Vec::new(),
             commits: 0,
@@ -212,9 +200,8 @@ unsafe extern "system" fn statistics(kind: u32, large: i32, out: *mut Statistics
 }
 
 pub(super) fn is_arena(base: usize) -> bool {
-    LazyLock::get(&POOLS).is_some_and(|pools| {
-        pools.iter().any(|pool| pool.lock().unwrap_or_else(|e| e.into_inner()).base == base)
-    })
+    LazyLock::get(&POOLS)
+        .is_some_and(|pools| pools.iter().any(|pool| pool.lock().unwrap_or_else(|e| e.into_inner()).base == base))
 }
 
 pub(super) fn cpu_attributes(attr: u64) -> bool {
@@ -231,9 +218,7 @@ pub(super) fn allocate(bytes: usize, attr: u64) -> *mut c_void {
     let base = pool.base;
     for (index, block) in pool.blocks.iter_mut().enumerate() {
         let Some(block) = block else { continue };
-        let mut offset = block.last_key_value().map_or(0, |(&start, &size)| {
-            (start + size).next_multiple_of(alignment)
-        });
+        let mut offset = block.last_key_value().map_or(0, |(&start, &size)| (start + size).next_multiple_of(alignment));
         if offset + length > BLOCK {
             offset = 0;
             for (&start, &size) in block.iter() {

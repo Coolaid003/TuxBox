@@ -1,29 +1,38 @@
 //! Reaching vector byte-offset proofs for directly indexed descriptor heaps.
 //! Offsets are alignment facts, not proof of an in-bounds descriptor index.
-use super::{Enc, Insn, Opnd, Sym, Emitter};
+use super::{Emitter, Enc, Insn, Opnd, Sym};
 use std::collections::HashMap;
 
 fn offset(sym: &HashMap<u16, Sym>, o: &Opnd) -> Option<Sym> {
     let Opnd::Vgpr(v) = o else { return None };
-    sym.get(&(2000 + u16::from(*v))).copied()
-        .filter(|s| matches!(s, Sym::HeapOffset | Sym::HeapSamplerOffset))
+    sym.get(&(2000 + u16::from(*v))).copied().filter(|s| matches!(s, Sym::HeapOffset | Sym::HeapSamplerOffset))
 }
 
 pub(super) fn result_words(i: &Insn) -> u16 {
     let m = i.mnemonic.as_str();
     match i.enc {
         Enc::Mimg => {
-            if m.starts_with("image_store") && i.raw.first().is_some_and(|w| w & (3 << 16) == 0) { return 0; }
+            if m.starts_with("image_store") && i.raw.first().is_some_and(|w| w & (3 << 16) == 0) {
+                return 0;
+            }
             // Gathers return four components regardless of DMASK. Use an
             // upper bound for D16, atomics and other special image results.
-            let count = if m.starts_with("image_gather") { 4 }
-                else if m.contains("atomic") { 2 }
-                else { u16::try_from(i.aux.mask.count_ones().max(1)).expect("an 8-bit mask") };
+            let count = if m.starts_with("image_gather") {
+                4
+            } else if m.contains("atomic") {
+                2
+            } else {
+                u16::try_from(i.aux.mask.count_ones().max(1)).expect("an 8-bit mask")
+            };
             count + u16::from(i.raw.first().is_some_and(|w| w & (3 << 16) != 0))
         }
         Enc::Mubuf | Enc::Mtbuf => {
-            if m.starts_with("buffer_store") || m.starts_with("tbuffer_store") { return 0; }
-            if matches!(m, "buffer_gl0_inv" | "buffer_gl1_inv") { return 0; }
+            if m.starts_with("buffer_store") || m.starts_with("tbuffer_store") {
+                return 0;
+            }
+            if matches!(m, "buffer_gl0_inv" | "buffer_gl1_inv") {
+                return 0;
+            }
             Emitter::mubuf_dwords(m).map_or(4, |n| u16::try_from(n).expect("1 to 4 dwords"))
                 + u16::from(i.raw.get(1).is_some_and(|w| w & (1 << 23) != 0))
         }
@@ -32,19 +41,39 @@ pub(super) fn result_words(i: &Insn) -> u16 {
         Enc::Flat if m.contains("_store") => 0,
         Enc::Ds | Enc::Flat => 4,
         Enc::Vop1 | Enc::Vop2 | Enc::Vop3
-            if (super::float64::pair_result(m) || m.ends_with("_f64")
-                || m.ends_with("_b64") || m.ends_with("_u64") || m.ends_with("_i64")
-                || matches!(m,"v_mad_u64_u32" | "v_mad_i64_i32" | "v_div_scale_f64"))
-            => { 2 }
-        Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Exp | Enc::Unknown => 1,
+            if (super::float64::pair_result(m)
+                || m.ends_with("_f64")
+                || m.ends_with("_b64")
+                || m.ends_with("_u64")
+                || m.ends_with("_i64")
+                || matches!(m, "v_mad_u64_u32" | "v_mad_i64_i32" | "v_div_scale_f64")) =>
+        {
+            2
+        }
+        Enc::Sop2
+        | Enc::Sopk
+        | Enc::Sop1
+        | Enc::Sopc
+        | Enc::Sopp
+        | Enc::Smem
+        | Enc::Vop2
+        | Enc::Vop1
+        | Enc::Vopc
+        | Enc::Vop3
+        | Enc::Vinterp
+        | Enc::Exp
+        | Enc::Unknown => 1,
     }
 }
 
 pub(super) fn transfer(i: &Insn, sym: &mut HashMap<u16, Sym>, resource: bool, pixel: bool) -> Option<Sym> {
-    if !(resource || pixel) || i.mnemonic == "v_nop" { return None; }
+    if !(resource || pixel) || i.mnemonic == "v_nop" {
+        return None;
+    }
     // Only a full ordinary vector write can establish a new alignment fact.
     // DPP/SDWA, truncated instructions and partial writes are not copies.
-    let value = if i.is_complete() && i.aux.sdwa.is_none()
+    let value = if i.is_complete()
+        && i.aux.sdwa.is_none()
         && i.src.iter().all(|o| !matches!(o, Opnd::Raw(_)))
         && matches!(i.dst.first(), Some(Opnd::Vgpr(_)))
         && matches!(i.enc, Enc::Vop1 | Enc::Vop2 | Enc::Vop3)
@@ -61,7 +90,9 @@ pub(super) fn transfer(i: &Insn, sym: &mut HashMap<u16, Sym>, resource: bool, pi
             }
             _ => None,
         }
-    } else { None };
+    } else {
+        None
+    };
     // A decoded READLANE destination is scalar, not a vector write.
     if i.mnemonic != "v_readlane_b32" {
         let words = result_words(i);

@@ -7,7 +7,19 @@ impl<'a> Emitter<'a> {
         // 64-bit vector shifts: value and result are register pairs (lo, hi).
         let pair_hi = |o: &Opnd| match o {
             Opnd::Vgpr(n) => Opnd::Vgpr(n + 1),
-            other @ (Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_)) => hi(other),
+            other @ (Opnd::Sgpr(_)
+            | Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecLo
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::Null
+            | Opnd::ConstInt(_)
+            | Opnd::ConstF32(_)
+            | Opnd::Literal(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_)) => hi(other),
         };
         let n = format!("({} & 63u)", r(&s[0])?);
         self.touch(&pair_hi(&s[1]));
@@ -17,14 +29,20 @@ impl<'a> Emitter<'a> {
         let (rl, rh) = match m {
             "v_lshlrev_b64" => (
                 format!("(({n} >= 32u) ? 0u : ({lo} << ({n} & 31u)))"),
-                format!("(({n} == 0u) ? {hi_e} : (({n} >= 32u) ? ({lo} << ({n} - 32u)) : (({hi_e} << ({n} & 31u)) | ({lo} >> (32u - ({n} & 31u))))))"),
+                format!(
+                    "(({n} == 0u) ? {hi_e} : (({n} >= 32u) ? ({lo} << ({n} - 32u)) : (({hi_e} << ({n} & 31u)) | ({lo} >> (32u - ({n} & 31u))))))"
+                ),
             ),
             "v_lshrrev_b64" => (
-                format!("(({n} == 0u) ? {lo} : (({n} >= 32u) ? ({hi_e} >> ({n} - 32u)) : (({lo} >> ({n} & 31u)) | ({hi_e} << (32u - ({n} & 31u))))))"),
+                format!(
+                    "(({n} == 0u) ? {lo} : (({n} >= 32u) ? ({hi_e} >> ({n} - 32u)) : (({lo} >> ({n} & 31u)) | ({hi_e} << (32u - ({n} & 31u))))))"
+                ),
                 format!("(({n} >= 32u) ? 0u : ({hi_e} >> ({n} & 31u)))"),
             ),
             _ => (
-                format!("(({n} == 0u) ? {lo} : (({n} >= 32u) ? asuint(asint({hi_e}) >> ({n} - 32u)) : (({lo} >> ({n} & 31u)) | ({hi_e} << (32u - ({n} & 31u))))))"),
+                format!(
+                    "(({n} == 0u) ? {lo} : (({n} >= 32u) ? asuint(asint({hi_e}) >> ({n} - 32u)) : (({lo} >> ({n} & 31u)) | ({hi_e} << (32u - ({n} & 31u))))))"
+                ),
                 format!("(({n} >= 32u) ? asuint(asint({hi_e}) >> 31) : asuint(asint({hi_e}) >> ({n} & 31u)))"),
             ),
         };
@@ -61,7 +79,9 @@ impl<'a> Emitter<'a> {
             return self.ws(&hi(&d), &format!("t{t}ballot.y"));
         }
         self.ws(&d, &format!("(((exec_lo & 1u) != 0u) && {c}) ? 1u : 0u"))?;
-        if self.one_word_vector_mask() { return Ok(()); } // The next SGPR can hold an independent mask.
+        if self.one_word_vector_mask() {
+            return Ok(());
+        } // The next SGPR can hold an independent mask.
         let dh = hi(&d);
         if !matches!(dh, Opnd::Null | Opnd::ConstInt(_)) {
             self.touch(&dh);
@@ -71,7 +91,17 @@ impl<'a> Emitter<'a> {
     }
 
     /// Operations on bytes and halves of registers.
-    pub(in crate::hlsl) fn emit_sdwa(&mut self, m: &str, d: Opnd, ins: &Insn, sd: u32, half_binary: bool, unary_op: Option<u8>, half_int_src: bool, half_int_result: bool) -> Result<(), String> {
+    pub(in crate::hlsl) fn emit_sdwa(
+        &mut self,
+        m: &str,
+        d: Opnd,
+        ins: &Insn,
+        sd: u32,
+        half_binary: bool,
+        unary_op: Option<u8>,
+        half_int_src: bool,
+        half_int_result: bool,
+    ) -> Result<(), String> {
         // SDWA: operate on a selected byte/word of each source. Materialise the selected
         // values into temporaries, then translate the instruction as usual.
         let is_cmp = ins.enc == Enc::Vopc;
@@ -88,16 +118,37 @@ impl<'a> Emitter<'a> {
             c.aux.imm = 1; // Saturate the full result before packing the destination.
         }
         // Reuse VOP3 floating modifiers after source selection and before destination packing.
-        let half_alu = half_binary || half_int_result || unary_op.is_some()
+        let half_alu = half_binary
+            || half_int_result
+            || unary_op.is_some()
             || matches!(m, "v_rcp_f16" | "v_sqrt_f16" | "v_rsq_f16" | "v_exp_f16" | "v_log_f16" | "v_cvt_f32_f16");
-        let float_alu = half_alu || matches!(m,
-            "v_add_f32" | "v_sub_f32" | "v_subrev_f32" | "v_mul_f32" | "v_mul_legacy_f32"
-            | "v_min_f32" | "v_max_f32" | "v_fract_f32" | "v_trunc_f32" | "v_ceil_f32"
-            | "v_rndne_f32" | "v_floor_f32");
+        let float_alu = half_alu
+            || matches!(
+                m,
+                "v_add_f32"
+                    | "v_sub_f32"
+                    | "v_subrev_f32"
+                    | "v_mul_f32"
+                    | "v_mul_legacy_f32"
+                    | "v_min_f32"
+                    | "v_max_f32"
+                    | "v_fract_f32"
+                    | "v_trunc_f32"
+                    | "v_ceil_f32"
+                    | "v_rndne_f32"
+                    | "v_floor_f32"
+            );
         // Integer conversions accept floating output modifiers but keep integer source rules.
-        let int_to_float = matches!(m,
-            "v_cvt_f32_i32" | "v_cvt_f32_u32" | "v_cvt_off_f32_i4" | "v_cvt_f32_ubyte0"
-            | "v_cvt_f32_ubyte1" | "v_cvt_f32_ubyte2" | "v_cvt_f32_ubyte3");
+        let int_to_float = matches!(
+            m,
+            "v_cvt_f32_i32"
+                | "v_cvt_f32_u32"
+                | "v_cvt_off_f32_i4"
+                | "v_cvt_f32_ubyte0"
+                | "v_cvt_f32_ubyte1"
+                | "v_cvt_f32_ubyte2"
+                | "v_cvt_f32_ubyte3"
+        );
         let float_source_modifiers = float_alu || m == "v_cvt_f16_f32";
         let applies_output = float_source_modifiers || int_to_float || half_int_src;
         if !is_cmp && sd & 0xe000 != 0 && !applies_output && !clamped_product24(ins) {
@@ -131,10 +182,9 @@ impl<'a> Emitter<'a> {
                 continue;
             }
             let mut x = r(&c.src[i])?;
-            let half_constant = half_int_src || ((is_cmp || half_alu) && m.ends_with("_f16")
-                && (i == 0 || !m.contains("_class_")));
-            if half_constant && matches!(c.src[i], Opnd::ConstF32(_))
-            {
+            let half_constant =
+                half_int_src || ((is_cmp || half_alu) && m.ends_with("_f16") && (i == 0 || !m.contains("_class_")));
+            if half_constant && matches!(c.src[i], Opnd::ConstF32(_)) {
                 // The inline constant ROM supplies binary16 before byte/word selection.
                 x = format!("tb_f16_rne(asfloat({x}))");
             }
@@ -186,7 +236,9 @@ impl<'a> Emitter<'a> {
     /// Multiply two words and add a 64-bit value.
     pub(in crate::hlsl) fn emit_mad64(&mut self, m: &str, s: &[Opnd], d: Opnd, ins: &Insn) -> Result<(), String> {
         let signed = m == "v_mad_i64_i32";
-        let Opnd::Vgpr(low) = d else { return Err("expected VGPR pair".into()); };
+        let Opnd::Vgpr(low) = d else {
+            return Err("expected VGPR pair".into());
+        };
         let high = Opnd::Vgpr(low.checked_add(1).ok_or("VGPR pair overflows")?);
         // LLVM writes the carry to the null register when it is unused.
         let cout = match (ins.raw[0] >> 8) & 127 {
@@ -209,7 +261,9 @@ impl<'a> Emitter<'a> {
             self.line(&format!("uint t{t}co = (((t{t}phi ^ t{t}hi) & ({ch} ^ t{t}hi)) >> 31);"));
         } else {
             self.line(&format!("uint t{t}lo = {a} * {b} + {c}; uint t{t}sum = tb_mulhi_u32({a}, {b}) + {ch};"));
-            self.line(&format!("uint t{t}hi = t{t}sum + uint(t{t}lo < {c}); uint t{t}co = uint(t{t}sum < {ch} || t{t}hi < t{t}sum);"));
+            self.line(&format!(
+                "uint t{t}hi = t{t}sum + uint(t{t}lo < {c}); uint t{t}co = uint(t{t}sum < {ch} || t{t}hi < t{t}sum);"
+            ));
         }
         self.wv(&d, &format!("t{t}lo"))?;
         self.touch(&high);
@@ -221,7 +275,9 @@ impl<'a> Emitter<'a> {
             return self.ws(&cout, &format!("WaveActiveBallot((exec_lo & tb_lane_bit) != 0u && t{t}co != 0u).x"));
         }
         self.ws(&cout, &format!("(exec_lo & 1u) * t{t}co"))?;
-        if self.one_word_vector_mask() { return Ok(()); }
+        if self.one_word_vector_mask() {
+            return Ok(());
+        }
         self.ws(&hi(&cout), "0u")
     }
 
@@ -243,7 +299,8 @@ impl<'a> Emitter<'a> {
         let neg_hi = if compact { 0 } else { (w0 >> 8) & 7 };
         if m == "v_dot2_f32_f16" {
             let half = |expr: &str, hi: u32, neg: u32| -> String {
-                let h = if hi != 0 { format!("f16tof32(({expr}) >> 16)") } else { format!("f16tof32(({expr}) & 0xffffu)") };
+                let h =
+                    if hi != 0 { format!("f16tof32(({expr}) >> 16)") } else { format!("f16tof32(({expr}) & 0xffffu)") };
                 if neg != 0 { format!("(-{h})") } else { h }
             };
             let (a, b, c) = (r(&s[0])?, r(&s[1])?, r(&s[2])?);

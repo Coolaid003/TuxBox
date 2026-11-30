@@ -9,6 +9,6 @@ fn main() {
     assert!(matches!(width, 32 | 64));
     let shader = fixture::extrema(width, &args[2]);
     let out = hlsl::translate(&shader).expect("translate native extrema");
-    assert_eq!(out.required_wave_size, (width==32).then_some(32));
-    print!("{}",out.hlsl);
+    assert_eq!(out.required_wave_size, (width == 32).then_some(32));
+    print!("{}", out.hlsl);
 }

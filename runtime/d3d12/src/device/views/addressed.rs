@@ -7,19 +7,31 @@ pub(in super::super) struct AddressSrv {
     pub(super) address: u64,
 }
 
-pub(super) fn buffer_at(device: &Device, address: u64, bytes: u64, stride: u32, required: bool, flags: D3D12_RESOURCE_FLAGS)
-    -> windows::core::Result<Option<std::sync::Arc<TextureAddress>>> {
+pub(super) fn buffer_at(
+    device: &Device,
+    address: u64,
+    bytes: u64,
+    stride: u32,
+    required: bool,
+    flags: D3D12_RESOURCE_FLAGS,
+) -> windows::core::Result<Option<std::sync::Arc<TextureAddress>>> {
     use windows::Win32::Foundation::E_INVALIDARG;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
-    use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, MEM_COMMIT, VirtualQuery};
-    crate::commands::page_mapping::GPU_APERTURE.wait(address,bytes)?;
-    if let Some(entry) = device.state.texture_addresses.preceding(usize::try_from(address).expect("64-bit usize")).filter(|entry| !entry.is_stale()) {
+    use windows::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, VirtualQuery};
+    crate::commands::page_mapping::GPU_APERTURE.wait(address, bytes)?;
+    if let Some(entry) = device
+        .state
+        .texture_addresses
+        .preceding(usize::try_from(address).expect("64-bit usize"))
+        .filter(|entry| !entry.is_stale())
+    {
         // SAFETY: the resource is live; the call only reads its description.
         let host = unsafe { entry.native.GetDesc() };
         if host.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER
             && host.Flags.0 & flags.0 == flags.0
             && entry.offset(address).is_multiple_of(u64::from(stride))
-            && entry.offset(address).checked_add(bytes).is_some_and(|end| end <= host.Width) {
+            && entry.offset(address).checked_add(bytes).is_some_and(|end| end <= host.Width)
+        {
             return Ok(Some(entry));
         }
     }
@@ -31,13 +43,19 @@ pub(super) fn buffer_at(device: &Device, address: u64, bytes: u64, stride: u32, 
     let mut region = MEMORY_BASIC_INFORMATION::default();
     // SAFETY: the query writes at most the size passed into the local `MEMORY_BASIC_INFORMATION`, for any
     // address.
-    if unsafe { VirtualQuery(Some(address as _), &mut region, size_of_val(&region)) } == 0 || region.State != MEM_COMMIT {
+    if unsafe { VirtualQuery(Some(address as _), &mut region, size_of_val(&region)) } == 0 || region.State != MEM_COMMIT
+    {
         return if required { Err(E_INVALIDARG.into()) } else { Ok(None) };
     }
     let host = D3D12_RESOURCE_DESC {
-        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER, Width: bytes, Height: 1, DepthOrArraySize: 1,
-        MipLevels: 1, Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, ..Default::default()
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: bytes,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        ..Default::default()
     };
     let origin = region.AllocationBase.addr() as u64;
     let import = |page: u64, tight: bool| -> windows::core::Result<std::sync::Arc<TextureAddress>> {
@@ -45,9 +63,22 @@ pub(super) fn buffer_at(device: &Device, address: u64, bytes: u64, stride: u32, 
         // D3D12_RESOURCE_FLAG_USE_TIGHT_ALIGNMENT (Agility SDK 617).
         host.Flags = D3D12_RESOURCE_FLAGS(flags.0 | if tight { 0x400 } else { 0 });
         host.Width = bytes.checked_add(address - page).ok_or(E_INVALIDARG)?;
-        if !tight { host.Width = host.Width.checked_next_multiple_of(65536).ok_or(E_INVALIDARG)?; }
-        let (native, heap) = super::super::heap::import_buffer_with_heap(device, page, &host, D3D12_RESOURCE_STATE_COMMON, "view")?;
-        Ok(TextureAddress::with_heap(device, &native, usize::try_from(page).expect("64-bit usize"), false, None, None, None, 0, Some(heap)))
+        if !tight {
+            host.Width = host.Width.checked_next_multiple_of(65536).ok_or(E_INVALIDARG)?;
+        }
+        let (native, heap) =
+            super::super::heap::import_buffer_with_heap(device, page, &host, D3D12_RESOURCE_STATE_COMMON, "view")?;
+        Ok(TextureAddress::with_heap(
+            device,
+            &native,
+            usize::try_from(page).expect("64-bit usize"),
+            false,
+            None,
+            None,
+            None,
+            0,
+            Some(heap),
+        ))
     };
     if !tight {
         return import(nearest, false).map(Some);
@@ -56,7 +87,9 @@ pub(super) fn buffer_at(device: &Device, address: u64, bytes: u64, stride: u32, 
     probe.Flags = D3D12_RESOURCE_FLAGS(flags.0 | 0x400) | D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
     // SAFETY: the description is a local; the call only computes a size.
     let info = unsafe { device.native.GetResourceAllocationInfo(0, std::slice::from_ref(&probe)) };
-    let close = if info.Alignment == 0 || info.SizeInBytes == u64::MAX { None } else {
+    let close = if info.Alignment == 0 || info.SizeInBytes == u64::MAX {
+        None
+    } else {
         // Search no further than a single period of the alignment congruence.
         (0..info.Alignment.min((address - origin) / u64::from(stride) + 1))
             .map(|n| address - n * u64::from(stride))
@@ -78,8 +111,14 @@ pub(super) fn buffer_at(device: &Device, address: u64, bytes: u64, stride: u32, 
     if NOTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
         crate::diagnostics::log(&format!(
             "buffer import at {address:#x} bytes={bytes:#x} stride={stride}: tight start {close:?} alignment={:#x} failed {:?}; allocation={origin:#x} region={:#x}; earlier page {earlier:?} {}",
-            info.Alignment, error.code(), region.RegionSize,
-            match &second { Some(Ok(_)) => "worked", Some(Err(_)) => "failed", None => "unavailable" }
+            info.Alignment,
+            error.code(),
+            region.RegionSize,
+            match &second {
+                Some(Ok(_)) => "worked",
+                Some(Err(_)) => "failed",
+                None => "unavailable",
+            }
         ));
     }
     match second {
@@ -102,7 +141,11 @@ pub(super) fn earlier_page(address: u64, stride: u32, origin: u64) -> Option<u64
 /// # Safety
 ///
 /// `device` must point to a live guest `Device`.
-pub(crate) unsafe fn command_buffer_address(device: *mut c_void, address: u64, bytes: u64) -> windows::core::Result<(Option<ID3D12Resource>, u64)> {
+pub(crate) unsafe fn command_buffer_address(
+    device: *mut c_void,
+    address: u64,
+    bytes: u64,
+) -> windows::core::Result<(Option<ID3D12Resource>, u64)> {
     // SAFETY: forwarded from the caller (`# Safety`).
     unsafe { command_buffer_address_flags(device, address, bytes, D3D12_RESOURCE_FLAG_NONE) }
 }
@@ -112,8 +155,12 @@ pub(crate) unsafe fn command_buffer_address(device: *mut c_void, address: u64, b
 /// # Safety
 ///
 /// `device` must point to a live guest `Device`.
-pub(crate) unsafe fn command_buffer_address_flags(device: *mut c_void, address: u64, bytes: u64, flags: D3D12_RESOURCE_FLAGS)
-    -> windows::core::Result<(Option<ID3D12Resource>, u64)> {
+pub(crate) unsafe fn command_buffer_address_flags(
+    device: *mut c_void,
+    address: u64,
+    bytes: u64,
+    flags: D3D12_RESOURCE_FLAGS,
+) -> windows::core::Result<(Option<ID3D12Resource>, u64)> {
     // SAFETY: the caller passes a live guest `Device` (`# Safety`).
     let device = unsafe { &*device.cast::<Device>() };
     let Some(buffer) = buffer_at(device, address, bytes, 1, false, flags)? else { return Ok((None, address)) };
@@ -126,11 +173,7 @@ pub(crate) unsafe fn command_buffer_address_flags(device: *mut c_void, address: 
 /// so a placed image is not imported as a buffer over its guest pages.
 pub(crate) enum LinearResource {
     Buffer { resource: ID3D12Resource, offset: u64 },
-    Texture {
-        resource: ID3D12Resource,
-        placed: Option<std::sync::Arc<super::super::placement::Texture>>,
-        offset: u64,
-    },
+    Texture { resource: ID3D12Resource, placed: Option<std::sync::Arc<super::super::placement::Texture>>, offset: u64 },
 }
 
 pub(super) fn texture_address_covering(device: &Device, address: u64, bytes: u64) -> Option<LinearResource> {
@@ -143,22 +186,19 @@ pub(super) fn texture_address_covering(device: &Device, address: u64, bytes: u64
     let offset = address - entry.base as u64;
     let end = offset.checked_add(bytes)?;
     let info = super::super::allocation::allocation_info_for(&device.native, 0, &desc);
-    let covers = if info.SizeInBytes != 0 && info.SizeInBytes != u64::MAX {
-        end <= info.SizeInBytes
-    } else {
-        offset == 0
-    };
-    covers.then(|| LinearResource::Texture {
-        resource: entry.native.clone(),
-        placed: None,
-        offset,
-    })
+    let covers =
+        if info.SizeInBytes != 0 && info.SizeInBytes != u64::MAX { end <= info.SizeInBytes } else { offset == 0 };
+    covers.then(|| LinearResource::Texture { resource: entry.native.clone(), placed: None, offset })
 }
 
 /// # Safety
 ///
 /// `device_ptr` must point to a live guest `Device`.
-pub(crate) unsafe fn linear_resource(device_ptr: *mut c_void, address: u64, bytes: u64) -> windows::core::Result<LinearResource> {
+pub(crate) unsafe fn linear_resource(
+    device_ptr: *mut c_void,
+    address: u64,
+    bytes: u64,
+) -> windows::core::Result<LinearResource> {
     use windows::Win32::Foundation::E_INVALIDARG;
     if address == 0 || bytes == 0 {
         return Err(E_INVALIDARG.into());
@@ -203,17 +243,25 @@ pub(super) fn element_stride(format: i32, structure_stride: u32) -> Option<u32> 
         return (structure_stride <= 2048).then_some(structure_stride);
     }
     Some(match format {
-        1..=4 => 16, 5..=8 => 12, 9..=22 => 8, 23..=47 | 67 | 87..=93 => 4,
-        48..=59 | 85 | 86 | 115 => 2, 60..=65 => 1, _ => return None,
+        1..=4 => 16,
+        5..=8 => 12,
+        9..=22 => 8,
+        23..=47 | 67 | 87..=93 => 4,
+        48..=59 | 85 | 86 | 115 => 2,
+        60..=65 => 1,
+        _ => return None,
     })
 }
 
 pub(super) fn rebase_view(window: (u64, u64), format: i32, structure_stride: u32, first: u64, elements: u32) -> u64 {
     let (prefix, width) = window;
-    let stride = element_stride(format, structure_stride).map(u64::from)
+    let stride = element_stride(format, structure_stride)
+        .map(u64::from)
         .unwrap_or_else(|| fail_call(format_args!("unsupported placed buffer view stride for format {format}")));
     if !prefix.is_multiple_of(stride) || first.checked_add(u64::from(elements)).is_none_or(|end| end > width / stride) {
-        fail_call(format_args!("placed buffer view outside element range: prefix={prefix}, width={width}, stride={stride}, first={first}, count={elements}"));
+        fail_call(format_args!(
+            "placed buffer view outside element range: prefix={prefix}, width={width}, stride={stride}, first={first}, count={elements}"
+        ));
     }
     first + prefix / stride
 }
@@ -224,8 +272,15 @@ pub(super) enum PlacedView<'a> {
 }
 
 pub(super) fn placed_view<'a>(
-    device: &'a Device, address: &TextureAddress, width: u64, format: i32, stride: u32,
-    first: u64, count: u32, view_flags: i32, flags: D3D12_RESOURCE_FLAGS,
+    device: &'a Device,
+    address: &TextureAddress,
+    width: u64,
+    format: i32,
+    stride: u32,
+    first: u64,
+    count: u32,
+    view_flags: i32,
+    flags: D3D12_RESOURCE_FLAGS,
 ) -> PlacedView<'a> {
     // Check the guest view against its own allocation before importing an alias.
     let first = rebase_view((0, width), format, stride, first, count);
@@ -242,8 +297,10 @@ pub(super) fn placed_view<'a>(
     let base = address.base as u64;
     let heap = address.buffer_heap.as_ref().expect("placed buffer retains its imported heap");
     let heap_base = (base - address.buffer_offset) & !65535;
-    let (alias, extra) = heap.buffer_alias(&device.native, base - heap_base, width, element, flags)
-        .unwrap_or_else(|e| fail_call(format_args!("buffer view alias at {base:#x} width={width} stride={element}: {:?}", e.code())));
+    let (alias, extra) =
+        heap.buffer_alias(&device.native, base - heap_base, width, element, flags).unwrap_or_else(|e| {
+            fail_call(format_args!("buffer view alias at {base:#x} width={width} stride={element}: {:?}", e.code()))
+        });
     PlacedView::Elements(first + extra, Some(alias))
 }
 
@@ -260,22 +317,35 @@ pub(in super::super) unsafe extern "system" fn address_srv(
     let stride = (desc.view.ViewDimension == D3D12_SRV_DIMENSION_BUFFER).then(|| buffer_stride(&desc.view)).flatten();
     super::creation::record_stride(device, &_write, handle, stride);
     check_destination(handle);
-    crate::commands::page_mapping::GPU_APERTURE.wait(desc.address,1)
+    crate::commands::page_mapping::GPU_APERTURE
+        .wait(desc.address, 1)
         .unwrap_or_else(|e| fail_call(format_args!("address SRV pending GPU mapping: {:?}", e.code())));
     let mut view = desc.view;
     let mut byte_view = None;
-    let buffer_view = resource_desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER
-        && view.ViewDimension == D3D12_SRV_DIMENSION_BUFFER;
+    let buffer_view =
+        resource_desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && view.ViewDimension == D3D12_SRV_DIMENSION_BUFFER;
     let imported = if desc.address != 0 && buffer_view {
-        let stride = buffer_stride(&view).unwrap_or_else(|| fail_call(format_args!("unsupported address SRV format {}", view.Format.0)));
+        let stride = buffer_stride(&view)
+            .unwrap_or_else(|| fail_call(format_args!("unsupported address SRV format {}", view.Format.0)));
         // SAFETY: every arm of this union is plain data (integers or an optional interface pointer the title
         // supplied), so reading the arm its type names is defined.
         let buffer = unsafe { view.Anonymous.Buffer };
-        rebase_view((0, resource_desc.Width), view.Format.0, buffer.StructureByteStride, buffer.FirstElement, buffer.NumElements);
+        rebase_view(
+            (0, resource_desc.Width),
+            view.Format.0,
+            buffer.StructureByteStride,
+            buffer.FirstElement,
+            buffer.NumElements,
+        );
         // Byte-offset descriptors can share the original pages even when no
         // host placement boundary is a whole number of records from the VA.
         let mode = AddressViews::get(device);
-        let placement_stride = if mode.supports(view.Format.0, buffer.Flags.0, buffer.StructureByteStride, buffer.NumElements) { 1 } else { stride };
+        let placement_stride =
+            if mode.supports(view.Format.0, buffer.Flags.0, buffer.StructureByteStride, buffer.NumElements) {
+                1
+            } else {
+                stride
+            };
         let region = || {
             use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
             let mut r = MEMORY_BASIC_INFORMATION::default();
@@ -284,7 +354,14 @@ pub(in super::super) unsafe extern "system" fn address_srv(
             unsafe { VirtualQuery(Some(desc.address as _), &mut r, size_of_val(&r)) };
             (r.AllocationBase.addr(), r.BaseAddress.addr(), r.RegionSize, r.State.0, r.Protect.0)
         };
-        let entry = match buffer_at(device, desc.address, resource_desc.Width, placement_stride, true, D3D12_RESOURCE_FLAG_NONE) {
+        let entry = match buffer_at(
+            device,
+            desc.address,
+            resource_desc.Width,
+            placement_stride,
+            true,
+            D3D12_RESOURCE_FLAG_NONE,
+        ) {
             Ok(Some(entry)) => entry,
             Ok(None) => fail_call(format_args!(
                 "import SRV at {:#x} produced no buffer ({} bytes)",
@@ -294,8 +371,16 @@ pub(in super::super) unsafe extern "system" fn address_srv(
                 Ok(created) => created,
                 Err(mirror_error) => fail_call(format_args!(
                     "import SRV at {:#x}, {} bytes stride={stride} fmt={} first={} count={} failed {:?} (mirror {:?}; {}; region {:#x?}, placement stride {})",
-                    desc.address, resource_desc.Width, view.Format.0, buffer.FirstElement, buffer.NumElements,
-                    error.code(), mirror_error.code(), mode.name(), region(), placement_stride
+                    desc.address,
+                    resource_desc.Width,
+                    view.Format.0,
+                    buffer.FirstElement,
+                    buffer.NumElements,
+                    error.code(),
+                    mirror_error.code(),
+                    mode.name(),
+                    region(),
+                    placement_stride
                 )),
             },
         };
@@ -306,8 +391,12 @@ pub(in super::super) unsafe extern "system" fn address_srv(
             byte_view = Some((mode, offset, stride));
         }
         Some(entry)
-    } else { None };
-    let existing = if buffer_view { None } else {
+    } else {
+        None
+    };
+    let existing = if buffer_view {
+        None
+    } else {
         device.state.texture_addresses.preceding(usize::try_from(desc.address).expect("64-bit usize")).filter(|entry| {
             // SAFETY: the resource is live; the call only reads its description.
             unsafe { entry.native.GetDesc() }.Dimension == resource_desc.Dimension && entry.offset(desc.address) == 0
@@ -320,17 +409,32 @@ pub(in super::super) unsafe extern "system" fn address_srv(
     } else {
         None
     };
-    let owner = placed.clone().map(|texture| DescriptorBacking::Placed { _texture: texture })
-        .or_else(|| imported.as_ref().or(existing.as_ref()).cloned()
-            .map(|address| DescriptorBacking::Registered { _address: address, _counter: None }));
+    let owner = placed.clone().map(|texture| DescriptorBacking::Placed { _texture: texture }).or_else(|| {
+        imported
+            .as_ref()
+            .or(existing.as_ref())
+            .cloned()
+            .map(|address| DescriptorBacking::Registered { _address: address, _counter: None })
+    });
     device.state.imported_views.store(handle.ptr, owner);
     device.state.blas.views.store(handle.ptr, None);
     device.state.placements.views.set(handle.ptr, placed.as_ref(), false);
-    let native = existing.as_ref().map(|e| &e.native).or_else(|| placed.as_ref().map(|p| &p.native)).or_else(|| imported.as_ref().map(|e| &e.native));
+    let native = existing
+        .as_ref()
+        .map(|e| &e.native)
+        .or_else(|| placed.as_ref().map(|p| &p.native))
+        .or_else(|| imported.as_ref().map(|e| &e.native));
     crate::diagnostics::display::texture_view(handle.ptr, native, Some(view.Format.0));
     if let Some((mode, offset, stride)) = byte_view {
-        mode.create_srv(device, native.expect("buffer import retained"), view, offset, stride, handle)
-            .unwrap_or_else(|e| fail_call(format_args!("byte-offset SRV at {:#x} offset={offset} stride={stride}: {:?}", desc.address, e.code())));
+        mode.create_srv(device, native.expect("buffer import retained"), view, offset, stride, handle).unwrap_or_else(
+            |e| {
+                fail_call(format_args!(
+                    "byte-offset SRV at {:#x} offset={offset} stride={stride}: {:?}",
+                    desc.address,
+                    e.code()
+                ))
+            },
+        );
     } else {
         // SAFETY: `view` is a local description, `native` null or a live resource, and `handle` the title's
         // CPU descriptor handle (the proxy contract).
@@ -382,7 +486,8 @@ pub(in super::super) unsafe extern "system" fn address_uav(
             desc.address, desc.counter_address, resource_desc.Dimension.0, desc.view.ViewDimension.0
         ));
     }
-    crate::commands::page_mapping::GPU_APERTURE.wait(desc.address, 1)
+    crate::commands::page_mapping::GPU_APERTURE
+        .wait(desc.address, 1)
         .unwrap_or_else(|e| fail_call(format_args!("address UAV pending GPU mapping: {:?}", e.code())));
     let mut view = desc.view;
     // SAFETY: every arm of this union is plain data (integers or an optional interface pointer the title
@@ -390,21 +495,50 @@ pub(in super::super) unsafe extern "system" fn address_uav(
     let buffer = unsafe { view.Anonymous.Buffer };
     let stride = element_stride(view.Format.0, buffer.StructureByteStride)
         .unwrap_or_else(|| fail_call(format_args!("unsupported address UAV format {}", view.Format.0)));
-    rebase_view((0, resource_desc.Width), view.Format.0, buffer.StructureByteStride, buffer.FirstElement, buffer.NumElements);
+    rebase_view(
+        (0, resource_desc.Width),
+        view.Format.0,
+        buffer.StructureByteStride,
+        buffer.FirstElement,
+        buffer.NumElements,
+    );
     let mode = AddressViews::get(device);
-    let placement_stride = if mode.supports(view.Format.0, buffer.Flags.0, buffer.StructureByteStride, buffer.NumElements) { 1 } else { stride };
-    let entry = match buffer_at(device, desc.address, resource_desc.Width, placement_stride, true, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) {
+    let placement_stride =
+        if mode.supports(view.Format.0, buffer.Flags.0, buffer.StructureByteStride, buffer.NumElements) {
+            1
+        } else {
+            stride
+        };
+    let entry = match buffer_at(
+        device,
+        desc.address,
+        resource_desc.Width,
+        placement_stride,
+        true,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    ) {
         Ok(Some(entry)) => entry,
-        Ok(None) => fail_call(format_args!("import UAV at {:#x} produced no buffer ({} bytes)", desc.address, resource_desc.Width)),
+        Ok(None) => fail_call(format_args!(
+            "import UAV at {:#x} produced no buffer ({} bytes)",
+            desc.address, resource_desc.Width
+        )),
         Err(error) => fail_call(format_args!(
             "import UAV at {:#x}, {} bytes stride={stride} fmt={} first={} count={} failed {:?}",
-            desc.address, resource_desc.Width, view.Format.0, buffer.FirstElement, buffer.NumElements, error.code()
+            desc.address,
+            resource_desc.Width,
+            view.Format.0,
+            buffer.FirstElement,
+            buffer.NumElements,
+            error.code()
         )),
     };
     let offset = entry.offset(desc.address);
     let byte_view = !offset.is_multiple_of(u64::from(stride));
     if byte_view && placement_stride != 1 {
-        fail_call(format_args!("address UAV at {:#x} starts {offset} bytes into its buffer, not a whole {stride}-byte element", desc.address));
+        fail_call(format_args!(
+            "address UAV at {:#x} starts {offset} bytes into its buffer, not a whole {stride}-byte element",
+            desc.address
+        ));
     }
     if !byte_view {
         view.Anonymous.Buffer.FirstElement = buffer.FirstElement + offset / u64::from(stride);
@@ -415,12 +549,20 @@ pub(in super::super) unsafe extern "system" fn address_uav(
         view.Format = raw;
     }
     crate::diagnostics::display::texture_view(handle.ptr, None, None);
-    device.state.imported_views.store(handle.ptr, Some(DescriptorBacking::Registered { _address: entry.clone(), _counter: None }));
+    device
+        .state
+        .imported_views
+        .store(handle.ptr, Some(DescriptorBacking::Registered { _address: entry.clone(), _counter: None }));
     device.state.blas.views.store(handle.ptr, None);
     device.state.placements.views.set(handle.ptr, None, true);
     if byte_view {
-        mode.create_uav(device, &entry.native, None, view, offset, stride, handle)
-            .unwrap_or_else(|e| fail_call(format_args!("byte-offset UAV at {:#x} offset={offset} stride={stride}: {:?}", desc.address, e.code())));
+        mode.create_uav(device, &entry.native, None, view, offset, stride, handle).unwrap_or_else(|e| {
+            fail_call(format_args!(
+                "byte-offset UAV at {:#x} offset={offset} stride={stride}: {:?}",
+                desc.address,
+                e.code()
+            ))
+        });
     } else {
         // SAFETY: `view` is a local description, `entry.native` a live resource, and `handle` the title's CPU
         // descriptor handle (the proxy contract).

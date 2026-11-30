@@ -42,18 +42,7 @@ fn extracts_compute_threads_from_psv0_and_shex() {
     assert_eq!(shader_compute_threads(&psv_dxbc), Some([8, 4, 2]));
 
     // SM 5.0 compute shader with preceding customdata + dcl_thread_group(7, 3, 2).
-    let shex = dwords(&[
-        0x0005_0050,
-        10,
-        11,
-        4,
-        0xdead_beef,
-        0xcafe_babe,
-        (4 << 24) | 155,
-        7,
-        3,
-        2,
-    ]);
+    let shex = dwords(&[0x0005_0050, 10, 11, 4, 0xdead_beef, 0xcafe_babe, (4 << 24) | 155, 7, 3, 2]);
     let shex_dxbc = container_with(&[(b"SHEX", &shex)]);
     assert_eq!(shader_compute_threads(&shex_dxbc), Some([7, 3, 2]));
 
@@ -94,7 +83,16 @@ fn falls_back_to_xdat_fssm_preamble_when_psv0_lacks_threads() {
     section.extend_from_slice(&compressed);
 
     let mut xdat = Vec::from(*b"XDAT");
-    xdat.extend_from_slice(&dwords(&[2, 36, 13, 60, section.len() as u32, 7, 60 + section.len().next_multiple_of(4) as u32, 4]));
+    xdat.extend_from_slice(&dwords(&[
+        2,
+        36,
+        13,
+        60,
+        section.len() as u32,
+        7,
+        60 + section.len().next_multiple_of(4) as u32,
+        4,
+    ]));
     xdat.extend_from_slice(&section);
     xdat.resize(xdat.len().next_multiple_of(4), 0);
     xdat.extend_from_slice(b"NOBC");

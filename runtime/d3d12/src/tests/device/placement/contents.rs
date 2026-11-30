@@ -107,7 +107,11 @@ fn a_guarded_digest_of_guest_memory_equals_the_digest_of_a_copy() {
                 assert!(hasher.update_guest(base.add(start), split));
                 assert!(hasher.update_guest(base.add(start + split), length - split));
             }
-            assert_eq!(hasher.finish(), Digest::of(&memory[start..start + length]), "{start}+{length} split at {split}");
+            assert_eq!(
+                hasher.finish(),
+                Digest::of(&memory[start..start + length]),
+                "{start}+{length} split at {split}"
+            );
         }
     }
     // A page the title protects after any check fails the digest; the thread goes on.
@@ -152,7 +156,9 @@ fn placement_step_cost() {
     use std::sync::Arc;
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::Graphics::Dxgi::Common::*;
-    use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+    use windows::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+    };
     let Some(device) = hardware_device() else {
         println!("no hardware adapter");
         return;
@@ -206,10 +212,24 @@ fn placement_step_cost() {
             guest.iter_mut().enumerate().for_each(|(i, b)| *b = (i as u8).wrapping_mul(31).wrapping_add(round));
             transfer.back(&device, &images, std::slice::from_ref(&texture)).unwrap();
             let mut tally = Tally::on();
-            transfer.refresh(&device, std::slice::from_ref(&texture), crate::device::placement::tracking::arrival(), &mut tally).unwrap();
+            transfer
+                .refresh(
+                    &device,
+                    std::slice::from_ref(&texture),
+                    crate::device::placement::tracking::arrival(),
+                    &mut tally,
+                )
+                .unwrap();
             report("changed", &tally, &[Step::Read, Step::Digest, Step::Upload, Step::Detile]);
             let mut tally = Tally::on();
-            transfer.refresh(&device, std::slice::from_ref(&texture), crate::device::placement::tracking::arrival(), &mut tally).unwrap();
+            transfer
+                .refresh(
+                    &device,
+                    std::slice::from_ref(&texture),
+                    crate::device::placement::tracking::arrival(),
+                    &mut tally,
+                )
+                .unwrap();
             report("unchanged", &tally, &[Step::Read, Step::Digest, Step::Upload]);
         }
         drop(texture);

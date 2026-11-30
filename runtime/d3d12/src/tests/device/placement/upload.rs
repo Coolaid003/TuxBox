@@ -35,7 +35,8 @@ struct Placed {
 impl Placed {
     fn new(device: &ID3D12Device, images: &Arc<Images>, desc: &D3D12_RESOURCE_DESC) -> Self {
         let plane = super::super::color_plane(desc).expect("a supported layout");
-        let memory = unsafe { VirtualAlloc(None, plane.size as usize + (1 << 16), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
+        let memory =
+            unsafe { VirtualAlloc(None, plane.size as usize + (1 << 16), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
         assert!(!memory.is_null());
         let address = (memory as u64).next_multiple_of(plane.alignment);
         let texture = Texture::new(device, images, address, desc, None).expect("placed texture");
@@ -99,19 +100,27 @@ fn placed_mips_detile_from_every_element_address() {
             let mut uploaded = vec![0u8; mip.bytes as usize];
             change.detile(&mut uploaded).unwrap();
             let mut runs = vec![0u8; mip.bytes as usize];
-            texture.layout_runs(level, |tiled, linear| {
-                runs[linear].copy_from_slice(&change.bytes[tiled]);
-                Ok(())
-            }).unwrap();
+            texture
+                .layout_runs(level, |tiled, linear| {
+                    runs[linear].copy_from_slice(&change.bytes[tiled]);
+                    Ok(())
+                })
+                .unwrap();
             let element = mip.element_bytes as usize;
             let pitch = mip.footprint.Footprint.RowPitch as usize;
             for y in 0..mip.rows {
                 for x in 0..mip.elements {
-                    let at = (plane.element_offset_in_slice(mip.slice, mip.level, x.into(), y).unwrap() - mip.source.start) as usize;
+                    let at = (plane.element_offset_in_slice(mip.slice, mip.level, x.into(), y).unwrap()
+                        - mip.source.start) as usize;
                     let to = y as usize * pitch + x as usize * element;
                     let expected = &change.bytes[at..at + element];
-                    assert_eq!(&uploaded[to..to + element], expected,
-                        "format {} layout {:#x} subresource {level} ({x}, {y})", desc.Format.0, desc.Layout.0);
+                    assert_eq!(
+                        &uploaded[to..to + element],
+                        expected,
+                        "format {} layout {:#x} subresource {level} ({x}, {y})",
+                        desc.Format.0,
+                        desc.Layout.0
+                    );
                     assert_eq!(&runs[to..to + element], expected, "writeback runs, subresource {level} ({x}, {y})");
                 }
             }
@@ -134,13 +143,27 @@ fn completed_uploads_lend_their_buffer_to_the_next_change() {
     for round in 0..4u8 {
         placed.guest.iter_mut().enumerate().for_each(|(i, b)| *b = (i as u8).wrapping_mul(7).wrapping_add(round));
         transfer.back(&device, &images, std::slice::from_ref(&placed.texture)).unwrap();
-        transfer.refresh(&device, std::slice::from_ref(&placed.texture), crate::device::placement::tracking::arrival(), &mut Tally::default()).unwrap();
+        transfer
+            .refresh(
+                &device,
+                std::slice::from_ref(&placed.texture),
+                crate::device::placement::tracking::arrival(),
+                &mut Tally::default(),
+            )
+            .unwrap();
         let tick = transfer.pending.back().expect("a changed texture is uploaded").0;
         unsafe { transfer.fence.SetEventOnCompletion(tick, HANDLE::default()).unwrap() };
         assert_eq!(transfer.buffers_created, 1, "round {round}");
     }
     // Unchanged contents upload nothing and return the last buffer to the pool.
-    transfer.refresh(&device, std::slice::from_ref(&placed.texture), crate::device::placement::tracking::arrival(), &mut Tally::default()).unwrap();
+    transfer
+        .refresh(
+            &device,
+            std::slice::from_ref(&placed.texture),
+            crate::device::placement::tracking::arrival(),
+            &mut Tally::default(),
+        )
+        .unwrap();
     assert!(transfer.pending.is_empty());
     assert_eq!(transfer.idle.len(), 1);
 }
@@ -204,7 +227,14 @@ fn changed_upload_cost() {
         let refresh = |transfer: &mut Transfer| {
             transfer.back(&device, &images, std::slice::from_ref(&placed.texture)).unwrap();
             let start = std::time::Instant::now();
-            transfer.refresh(&device, std::slice::from_ref(&placed.texture), crate::device::placement::tracking::arrival(), &mut Tally::default()).unwrap();
+            transfer
+                .refresh(
+                    &device,
+                    std::slice::from_ref(&placed.texture),
+                    crate::device::placement::tracking::arrival(),
+                    &mut Tally::default(),
+                )
+                .unwrap();
             let elapsed = start.elapsed().as_secs_f64() * 1e3;
             if let Some(&(tick, _)) = transfer.pending.back() {
                 unsafe { transfer.fence.SetEventOnCompletion(tick, HANDLE::default()).unwrap() };
@@ -224,7 +254,12 @@ fn changed_upload_cost() {
             v[v.len() / 2]
         };
         let (first, steady, check) = (changed[0], median(&changed[1..]), median(&unchanged));
-        println!("{name} {mib:.1} MiB: changed first {:.3} ms/MiB, steady {:.3} ms/MiB; unchanged {:.3} ms/MiB; upload beyond the check {:.3} ms/MiB",
-            first / mib, steady / mib, check / mib, (steady - check) / mib);
+        println!(
+            "{name} {mib:.1} MiB: changed first {:.3} ms/MiB, steady {:.3} ms/MiB; unchanged {:.3} ms/MiB; upload beyond the check {:.3} ms/MiB",
+            first / mib,
+            steady / mib,
+            check / mib,
+            (steady - check) / mib
+        );
     }
 }

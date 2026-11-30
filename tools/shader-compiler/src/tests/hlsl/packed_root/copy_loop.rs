@@ -24,12 +24,7 @@ fn copy_loop_rejects_unbound_descriptors_and_external_entries() {
         0xbf85fff2,
         0xbefe0304,
     ];
-    let insns = disassemble(
-        &words
-            .into_iter()
-            .flat_map(u32::to_le_bytes)
-            .collect::<Vec<_>>(),
-    );
+    let insns = disassemble(&words.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>());
     let mut state = [Word::Data; 107];
     for (base, uav) in [(0, true), (12, false)] {
         let b = Binding { slot: 0, uav };
@@ -40,8 +35,7 @@ fn copy_loop_rejects_unbound_descriptors_and_external_entries() {
             Word::Immediate(0x11014fac),
         ]);
     }
-    let run =
-        |mut state, joins| PackedRoot::default().copy_loop(3, &insns, &[], &mut state, &joins);
+    let run = |mut state, joins| PackedRoot::default().copy_loop(3, &insns, &[], &mut state, &joins);
     assert!(run(state, BTreeMap::new()).unwrap().is_some());
     assert!(run(state, BTreeMap::from([(insns[8].offset, state)])).is_err());
     state[13] = Word::Data;

@@ -3,13 +3,19 @@ use crate::ShaderExtract;
 
 pub(super) fn translate(shader: &ShaderExtract) -> Option<String> {
     if shader.entry.as_deref() != Some("FLumenVisualizeCompactRaysCS")
-        || shader.psv_threads != Some([64, 1, 1]) || shader.isa.len() != 468
-        || !shader.resources.iter().map(|r| (r.res_type, r.space, r.lower, r.upper))
-            .eq([(5, 0, 0, 0), (5, 0, 1, 1), (6, 0, 0, 0), (8, 0, 1, 1), (8, 0, 2, 2)])
-    { return None; }
-    let hash = shader.isa.iter().fold(0xcbf29ce484222325u64, |h, &v| {
-        (h ^ u64::from(v)).wrapping_mul(0x100000001b3)
-    });
+        || shader.psv_threads != Some([64, 1, 1])
+        || shader.isa.len() != 468
+        || !shader.resources.iter().map(|r| (r.res_type, r.space, r.lower, r.upper)).eq([
+            (5, 0, 0, 0),
+            (5, 0, 1, 1),
+            (6, 0, 0, 0),
+            (8, 0, 1, 1),
+            (8, 0, 2, 2),
+        ])
+    {
+        return None;
+    }
+    let hash = shader.isa.iter().fold(0xcbf29ce484222325u64, |h, &v| (h ^ u64::from(v)).wrapping_mul(0x100000001b3));
     let (mask, wanted) = match hash {
         0xabc5ddb90ba4131e => (1, 1),
         0xe555a49a9baf97f9 => (1, 0),

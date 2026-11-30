@@ -49,10 +49,7 @@ fn mubuf_word(op: u32, offen: bool) -> [u32; 2] {
 }
 
 fn mtbuf_word(op: u32, dfmt: u32) -> [u32; 2] {
-    [
-        0xe800_0000 | ((op & 7) << 16) | (1 << 12) | ((dfmt & 0x7f) << 19),
-        0x8002_0402 | ((op >> 3) << 21),
-    ]
+    [0xe800_0000 | ((op & 7) << 16) | (1 << 12) | ((dfmt & 0x7f) << 19), 0x8002_0402 | ((op >> 3) << 21)]
 }
 
 fn flat_word(op: u32) -> [u32; 2] {
@@ -88,12 +85,7 @@ fn image_atomic_gap_ops_emit_interlocked_or_cas() {
 #[test]
 fn mubuf_and_mtbuf_gap_ops_emit_cleanly() {
     // buffer_atomic_csub (52), fcmpswap (62), fmin (63), fmax (64)
-    for (op, needle) in [
-        (52u32, "< v4 ? 0u"),
-        (62, "asfloat("),
-        (63, "tb_min("),
-        (64, "tb_max("),
-    ] {
+    for (op, needle) in [(52u32, "< v4 ? 0u"), (62, "asfloat("), (63, "tb_min("), (64, "tb_max(")] {
         let ex = compute_extract(&mubuf_word(op, true));
         let insns = disassemble(&ex.isa);
         let mut em = Emitter::new(&ex, insns.clone());
@@ -104,11 +96,9 @@ fn mubuf_and_mtbuf_gap_ops_emit_cleanly() {
     }
 
     // 64-bit buffer_atomic_add_x2 (82) and buffer_atomic_cmpswap_x2 (81) set uses_int64_atomics.
-    for (op, needle) in [
-        (82u32, "raw_ubuf0.InterlockedAdd64("),
-        (81, "raw_ubuf0.InterlockedCompareExchange64("),
-        (94, "tb_f64_eq("),
-    ] {
+    for (op, needle) in
+        [(82u32, "raw_ubuf0.InterlockedAdd64("), (81, "raw_ubuf0.InterlockedCompareExchange64("), (94, "tb_f64_eq(")]
+    {
         let ex = compute_extract(&mubuf_word(op, true));
         let insns = disassemble(&ex.isa);
         let mut em = Emitter::new(&ex, insns.clone());

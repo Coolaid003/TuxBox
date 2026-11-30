@@ -45,8 +45,15 @@ fn submit_stages_add_up_until_the_frame_is_taken() {
 
 #[test]
 fn columns_match_their_names() {
-    let mut row = frame(&[(Part::Submit, 12 * MS), (Part::Submits, 4), (Part::Pipeline, 2500 * MS), (Part::Pipelines, 3),
-        (Part::MemoryWait, 5000 * MS), (Part::MemoryWaits, 2), (Part::Released, 1)]);
+    let mut row = frame(&[
+        (Part::Submit, 12 * MS),
+        (Part::Submits, 4),
+        (Part::Pipeline, 2500 * MS),
+        (Part::Pipelines, 3),
+        (Part::MemoryWait, 5000 * MS),
+        (Part::MemoryWaits, 2),
+        (Part::Released, 1),
+    ]);
     row.pipeline.ns = 2400 * MS;
     row.wait.ns = 5000 * MS;
     let values = row.columns();
@@ -62,15 +69,26 @@ fn columns_match_their_names() {
 
 #[test]
 fn a_slow_frame_names_its_largest_parts_and_what_took_longest() {
-    let mut row = frame(&[(Part::Submit, 40 * MS), (Part::Submits, 6), (Part::Placement, 30 * MS),
-        (Part::Pipeline, 9000 * MS), (Part::Pipelines, 2), (Part::PresentWait, 300 * MS),
-        (Part::MemoryWait, 5000 * MS), (Part::MemoryWaits, 1), (Part::Released, 1)]);
+    let mut row = frame(&[
+        (Part::Submit, 40 * MS),
+        (Part::Submits, 6),
+        (Part::Placement, 30 * MS),
+        (Part::Pipeline, 9000 * MS),
+        (Part::Pipelines, 2),
+        (Part::PresentWait, 300 * MS),
+        (Part::MemoryWait, 5000 * MS),
+        (Part::MemoryWaits, 1),
+        (Part::Released, 1),
+    ]);
     row.pipeline = Longest { ns: 8800 * MS, what: "slot62 CS 1a2b3c4d".into() };
     row.wait = Longest { ns: 5000 * MS, what: "queue type 0 waiting for 0x10 >= 0x2".into() };
     let line = row.summary(61_500, 9_950.0);
     assert!(line.starts_with("slow frame at 61.5s: 9950 ms; presenting thread: pipelines 0 ms, submits 0 ms, present wait 300 ms; all title threads in TuxBox: pipelines 9000 ms (2), present wait 300 ms, submits 40 ms (6) [lock 0, placement 30, host 0]"), "{line}");
     assert!(line.contains("; longest pipeline 8800 ms: slot62 CS 1a2b3c4d"), "{line}");
-    assert!(line.contains("; GPU memory waits 1 ending, 5000 ms held, 1 released; longest 5000 ms: queue type 0"), "{line}");
+    assert!(
+        line.contains("; GPU memory waits 1 ending, 5000 ms held, 1 released; longest 5000 ms: queue type 0"),
+        "{line}"
+    );
     // Fence calls took no time and are left out.
     assert!(!line.contains("fence"), "{line}");
 }
@@ -78,7 +96,10 @@ fn a_slow_frame_names_its_largest_parts_and_what_took_longest() {
 #[test]
 fn a_slow_frame_with_nothing_in_tuxbox_says_so() {
     let line = frame(&[]).summary(1_000, 400.0);
-    assert_eq!(line, "slow frame at 1.0s: 400 ms; presenting thread: pipelines 0 ms, submits 0 ms, present wait 0 ms; all title threads in TuxBox: under 1 ms");
+    assert_eq!(
+        line,
+        "slow frame at 1.0s: 400 ms; presenting thread: pipelines 0 ms, submits 0 ms, present wait 0 ms; all title threads in TuxBox: under 1 ms"
+    );
 }
 
 #[test]

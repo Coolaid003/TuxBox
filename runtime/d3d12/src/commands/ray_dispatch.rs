@@ -56,18 +56,10 @@ pub(super) unsafe extern "system" fn dispatch(list: &List, desc: *const D3D12_DI
     let table_alignment = u64::from(D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT);
     let record_alignment = u64::from(D3D12_RAYTRACING_SHADER_RECORD_BYTE_ALIGNMENT);
     let raygen = desc.RayGenerationShaderRecord;
-    let threads = u64::from(desc.Width)
-        .saturating_mul(desc.Height.into())
-        .saturating_mul(desc.Depth.into());
+    let threads = u64::from(desc.Width).saturating_mul(desc.Height.into()).saturating_mul(desc.Depth.into());
     if threads > D3D12_RAYTRACING_MAX_RAY_GENERATION_SHADER_THREADS.into()
         || !raygen.StartAddress.is_multiple_of(table_alignment)
-        || [
-            desc.MissShaderTable,
-            desc.HitGroupTable,
-            desc.CallableShaderTable,
-        ]
-        .iter()
-        .any(|t| {
+        || [desc.MissShaderTable, desc.HitGroupTable, desc.CallableShaderTable].iter().any(|t| {
             t.SizeInBytes != 0
                 && (!t.StartAddress.is_multiple_of(table_alignment)
                     || !t.StrideInBytes.is_multiple_of(record_alignment)
@@ -85,10 +77,7 @@ pub(super) unsafe extern "system" fn dispatch(list: &List, desc: *const D3D12_DI
     let label = crate::diagnostics::gpu_trace::enabled().then(|| {
         std::sync::Arc::<str>::from(format!(
             "{}x{}x{} raygen={:#x}",
-            desc.Width,
-            desc.Height,
-            desc.Depth,
-            desc.RayGenerationShaderRecord.StartAddress
+            desc.Width, desc.Height, desc.Depth, desc.RayGenerationShaderRecord.StartAddress
         ))
     });
     crate::diagnostics::gpu_trace::around(

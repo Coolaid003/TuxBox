@@ -11,12 +11,14 @@ pub(in crate::hlsl) fn clamped_product24(ins: &Insn) -> bool {
 pub(in crate::hlsl) fn wide_atomic_coordinates(ins: &Insn) -> Result<[u8; 2], String> {
     let nsa = match ins.raw.as_slice() {
         [0xf05c1308, flags] if flags & 0xc000_0000 == 0 => false,
-        [0xf05c130a, flags, coordinates]
-            if flags & 0xc000_0000 == 0 && coordinates & 0xffff_ff00 == 0 => true,
+        [0xf05c130a, flags, coordinates] if flags & 0xc000_0000 == 0 && coordinates & 0xffff_ff00 == 0 => true,
         _ => return Err("unsupported 64-bit image access flags".into()),
     };
-    if ins.enc != Enc::Mimg || ins.mnemonic != "image_atomic_umax"
-        || ins.aux.imm != 1 || ins.aux.mask != 3 || ins.aux.imm2 != i64::from(nsa)
+    if ins.enc != Enc::Mimg
+        || ins.mnemonic != "image_atomic_umax"
+        || ins.aux.imm != 1
+        || ins.aux.mask != 3
+        || ins.aux.imm2 != i64::from(nsa)
     {
         return Err("unsupported 64-bit image access flags".into());
     }
@@ -44,11 +46,7 @@ pub(in crate::hlsl) fn image_data_registers(ins: &Insn) -> u8 {
     } else {
         u8::try_from((ins.aux.mask & 0xf).count_ones()).expect("a 4-bit mask")
     };
-    if ins.raw.get(1).is_some_and(|word| word >> 31 != 0) {
-        components.div_ceil(2)
-    } else {
-        components
-    }
+    if ins.raw.get(1).is_some_and(|word| word >> 31 != 0) { components.div_ceil(2) } else { components }
 }
 
 pub(in crate::hlsl) fn name(o: &Opnd) -> Result<String, String> {
@@ -63,7 +61,9 @@ pub(in crate::hlsl) fn name(o: &Opnd) -> Result<String, String> {
         Opnd::Scc => "scc".into(),
         Opnd::Null => "nul".into(),
         Opnd::Temp(n) => format!("tb_s{n}"),
-        other @ (Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_)) => return Err(format!("operand {other:?} is not assignable")),
+        other @ (Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_)) => {
+            return Err(format!("operand {other:?} is not assignable"));
+        }
     })
 }
 
@@ -87,7 +87,16 @@ pub(in crate::hlsl) fn r(o: &Opnd) -> Result<String, String> {
         Opnd::ConstF32(f) => format!("{:#x}u", f.to_bits()),
         Opnd::Literal(v) => format!("{v:#x}u"),
         Opnd::Raw(c) => return Err(format!("unmodelled operand code {c}")),
-        other @ (Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::Temp(_)) => name(other)?,
+        other @ (Opnd::Sgpr(_)
+        | Opnd::Vgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::Temp(_)) => name(other)?,
     })
 }
 
@@ -127,7 +136,19 @@ pub(in crate::hlsl) fn inline_half_value(value: f32) -> f32 {
 pub(in crate::hlsl) fn half_operand_bits(o: &Opnd) -> Result<String, String> {
     match o {
         Opnd::ConstF32(_) => Ok(format!("tb_f16_rne({})", f(o)?)),
-        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => r(o),
+        Opnd::Sgpr(_)
+        | Opnd::Vgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => r(o),
     }
 }
 
@@ -167,7 +188,17 @@ pub(in crate::hlsl) fn sreg_num(o: &Opnd) -> Option<u8> {
         Opnd::Sgpr(n) => Some(*n),
         Opnd::VccLo => Some(106),
         Opnd::VccHi => Some(107),
-        Opnd::Vgpr(_) | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+        Opnd::Vgpr(_)
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => None,
     }
 }
 
@@ -187,7 +218,15 @@ pub(in crate::hlsl) fn hi(o: &Opnd) -> Opnd {
         Opnd::ExecLo => Opnd::ExecHi,
         Opnd::ConstInt(v) => Opnd::ConstInt(if *v < 0 { -1 } else { 0 }),
         Opnd::Null => Opnd::Null,
-        Opnd::Vgpr(_) | Opnd::VccHi | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => Opnd::ConstInt(0),
+        Opnd::Vgpr(_)
+        | Opnd::VccHi
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => Opnd::ConstInt(0),
     }
 }
 
@@ -249,9 +288,7 @@ pub(in crate::hlsl) fn tbuf_16_16_16_16_uint_channel(channel: u32, packed: &str,
 /// HLSL expression for `s_ff1_i32_b64`: first set bit of a 64-bit value read
 /// through its two 32-bit words.
 pub(in crate::hlsl) fn ff1_b64_expr(lo: &str, hi: &str) -> String {
-    format!(
-        "({lo} != 0u ? uint(firstbitlow({lo})) : {hi} != 0u ? 32u + uint(firstbitlow({hi})) : 0xffffffffu)"
-    )
+    format!("({lo} != 0u ? uint(firstbitlow({lo})) : {hi} != 0u ? 32u + uint(firstbitlow({hi})) : 0xffffffffu)")
 }
 
 /// HLSL expression for `s_flbit_i32_b64`: first set bit from MSB to LSB over a 64-bit value.

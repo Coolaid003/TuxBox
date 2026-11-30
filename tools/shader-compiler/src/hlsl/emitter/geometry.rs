@@ -99,7 +99,10 @@ impl<'a> Emitter<'a> {
                 let (_, _, out_dw, _, _) = self.gs_dims()?;
                 let maxv = self.gs_max_vertices();
                 if op & 2 != 0 {
-                    let mut body = format!("if (exec_lo & 1u) {{ SOut o = (SOut)0; uint tb_b = min(tb_emit, {}u) * {out_dw}u;", maxv - 1);
+                    let mut body = format!(
+                        "if (exec_lo & 1u) {{ SOut o = (SOut)0; uint tb_b = min(tb_emit, {}u) * {out_dw}u;",
+                        maxv - 1
+                    );
                     for (ei, e) in self.ex.output_sig.iter().enumerate() {
                         let (ty, _) = sig_type(e);
                         let comps: Vec<String> = (0..4)
@@ -109,7 +112,11 @@ impl<'a> Emitter<'a> {
                                 if e.comp_type == 3 { format!("asfloat({w})") } else { w }
                             })
                             .collect();
-                        let _ = write!(body, " o.o{ei} = ({ty}){};", if comps.len() == 1 { comps[0].clone() } else { format!("{ty}({})", comps.join(", ")) });
+                        let _ = write!(
+                            body,
+                            " o.o{ei} = ({ty}){};",
+                            if comps.len() == 1 { comps[0].clone() } else { format!("{ty}({})", comps.join(", ")) }
+                        );
                     }
                     body.push_str(" stream.Append(o); tb_emit++; }");
                     self.line(&body);

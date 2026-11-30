@@ -39,12 +39,8 @@ pub(super) struct Info {
 }
 
 impl Info {
-    const ZERO: Self = Self {
-        os_version: Version::ZERO,
-        hosting_version: Version::ZERO,
-        family: [0; 64],
-        form: [0; 64],
-    };
+    const ZERO: Self =
+        Self { os_version: Version::ZERO, hosting_version: Version::ZERO, family: [0; 64], form: [0; 64] };
 }
 
 // XSystem.h's XSystemAnalyticsInfo, which xgameruntime.lib copies whole.
@@ -74,11 +70,7 @@ pub(super) unsafe extern "system" fn info(_: &Object, out: *mut Info) -> *mut In
 /// # Safety
 ///
 /// The slot contract (`services` module docs).
-pub(super) unsafe extern "system" fn query(
-    this: &Object,
-    iid: *const GUID,
-    out: *mut *mut c_void,
-) -> i32 {
+pub(super) unsafe extern "system" fn query(this: &Object, iid: *const GUID, out: *mut *mut c_void) -> i32 {
     if out.is_null() {
         return POINTER;
     }
@@ -110,8 +102,8 @@ fn record() -> Info {
 /// The real Windows version; `GetVersionExW` would report 6.2 without a
 /// manifest. `OSVERSIONINFOW` has no revision, so that stays zero.
 fn os_version() -> Version {
-    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
     use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
     let mut os = OSVERSIONINFOW {
         dwOSVersionInfoSize: u32::try_from(size_of::<OSVERSIONINFOW>()).expect("a 276-byte record"),
         ..Default::default()

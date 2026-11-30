@@ -83,14 +83,38 @@ pub(super) struct Prepared {
 fn vg(o: &Opnd) -> Option<u8> {
     match *o {
         Opnd::Vgpr(v) => Some(v),
-        Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+        Opnd::Sgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => None,
     }
 }
 
 fn sg(o: &Opnd) -> Option<u8> {
     match *o {
         Opnd::Sgpr(s) => Some(s),
-        Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+        Opnd::Vgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => None,
     }
 }
 
@@ -106,9 +130,19 @@ fn branch_target(ins: &Insn) -> Option<usize> {
 /// Memory other than the walk's own node fetches and stack: a loop that has
 /// it runs candidate code and is not a pure query.
 fn is_external_mem(ins: &Insn) -> bool {
-    ["image_sample", "image_load", "image_store", "image_atomic", "buffer_load", "buffer_store", "buffer_atomic", "s_load_", "s_buffer_load"]
-        .iter()
-        .any(|p| ins.mnemonic.starts_with(p))
+    [
+        "image_sample",
+        "image_load",
+        "image_store",
+        "image_atomic",
+        "buffer_load",
+        "buffer_store",
+        "buffer_atomic",
+        "s_load_",
+        "s_buffer_load",
+    ]
+    .iter()
+    .any(|p| ins.mnemonic.starts_with(p))
         || ins.mnemonic == "s_barrier"
 }
 
@@ -127,16 +161,20 @@ pub(super) fn extract_instance_mask(body: &[Insn], bvh_rel: usize) -> Option<Opn
         .find(|&i| body[i].mnemonic == "v_cmpx_eq_u32" && body[i].src.first() == Some(&Opnd::ConstInt(6)))?;
     let mut shifted_mask_sgpr: Option<(u8, u8)> = None;
     for ins in &body[inst_branch + 1..body.len().min(inst_branch + 16)] {
-        if ins.mnemonic == "s_lshl_b32" && matches!(ins.src.as_slice(), [Opnd::Sgpr(_), Opnd::ConstInt(24)])
-            && let (Some(dst), Some(src)) = (ins.dst.first().and_then(sg), ins.src.first().and_then(sg)) {
-                shifted_mask_sgpr = Some((dst, src));
-            }
+        if ins.mnemonic == "s_lshl_b32"
+            && matches!(ins.src.as_slice(), [Opnd::Sgpr(_), Opnd::ConstInt(24)])
+            && let (Some(dst), Some(src)) = (ins.dst.first().and_then(sg), ins.src.first().and_then(sg))
+        {
+            shifted_mask_sgpr = Some((dst, src));
+        }
         // One mask bit: `v_lshrrev_b32 dst, bit, hdr0`.
         if ins.mnemonic == "v_lshrrev_b32"
             && let [Opnd::ConstInt(bit), Opnd::Vgpr(v)] = ins.src.as_slice()
-                && *v == hdr0 && (24..=31).contains(bit) {
-                    return Some(Opnd::Literal(1u32 << (bit - 24)));
-                }
+            && *v == hdr0
+            && (24..=31).contains(bit)
+        {
+            return Some(Opnd::Literal(1u32 << (bit - 24)));
+        }
         // The top two bits or any bit: `v_cmp_lt_u32 _, 0x3fffffff | 0x00ffffff, hdr0`.
         if ins.mnemonic == "v_cmp_lt_u32" {
             match ins.src.as_slice() {
@@ -148,7 +186,9 @@ pub(super) fn extract_instance_mask(body: &[Insn], bvh_rel: usize) -> Option<Opn
         if ins.mnemonic == "v_and_b32" {
             match ins.src.as_slice() {
                 // A literal mask in bits 31:24.
-                [Opnd::Literal(lit), Opnd::Vgpr(v)] if *v == hdr0 && *lit & 0xff00_0000 != 0 && *lit & 0x00ff_ffff == 0 => {
+                [Opnd::Literal(lit), Opnd::Vgpr(v)]
+                    if *v == hdr0 && *lit & 0xff00_0000 != 0 && *lit & 0x00ff_ffff == 0 =>
+                {
                     return Some(Opnd::Literal((lit >> 24) & 0xff));
                 }
                 // A dynamic mask shifted into place by `s_lshl_b32 tmp, m, 24`.
@@ -218,7 +258,9 @@ pub(super) fn extract_hit_info(body: &[Insn], bvh_rel: usize, bvh_dst: u8, tmax:
             && ins.src.get(1) == Some(&Opnd::Vgpr(tmax))
         {
             saw_tmax_cmp = true;
-        } else if ins.mnemonic == "v_cndmask_b32" && matches!(ins.src.as_slice(), [Opnd::ConstInt(0), Opnd::ConstInt(3), ..]) {
+        } else if ins.mnemonic == "v_cndmask_b32"
+            && matches!(ins.src.as_slice(), [Opnd::ConstInt(0), Opnd::ConstInt(3), ..])
+        {
             first_hit_pos = Some(rel);
             break;
         } else if matches!(ins.mnemonic.as_str(), "s_and_saveexec_b32" | "s_and_saveexec_b64") {
@@ -249,7 +291,11 @@ pub(super) fn extract_hit_info(body: &[Insn], bvh_rel: usize, bvh_dst: u8, tmax:
         if !updated_tmax {
             return None;
         }
-        return Some(HitInfo { tmin, kind: QueryKind::FirstHit { committed_nodes: vec![committed_node?] }, cull_non_opaque: false });
+        return Some(HitInfo {
+            tmin,
+            kind: QueryKind::FirstHit { committed_nodes: vec![committed_node?] },
+            cull_non_opaque: false,
+        });
     }
 
     // The closest-hit commit block runs from `s_and_saveexec` to the EXEC restore.
@@ -283,30 +329,37 @@ pub(super) fn extract_hit_info(body: &[Insn], bvh_rel: usize, bvh_dst: u8, tmax:
                 front_face = Some(dst);
             }
         } else if ins.mnemonic == "v_mov_b32"
-            && let (Some(dst), Some(src)) = (ins.dst.first().and_then(vg), ins.src.first().and_then(vg)) {
-                if dst == tmax && src == t_reg {
-                    updated_tmax = true;
-                } else if dst != tmax
+            && let (Some(dst), Some(src)) = (ins.dst.first().and_then(vg), ins.src.first().and_then(vg))
+        {
+            if dst == tmax && src == t_reg {
+                updated_tmax = true;
+            } else if dst != tmax
                     && (cull_non_opaque || nodes.len() < 2)
                     // With an opacity test, only moves after it commit.
                     && (!cull_non_opaque || updated_tmax || bary_x.is_some() || front_face.is_some())
                     && !nodes.contains(&dst)
-                {
-                    nodes.push(dst);
-                }
+            {
+                nodes.push(dst);
             }
+        }
     }
     if !updated_tmax || nodes.is_empty() {
         return None;
     }
-    Some(HitInfo { tmin, kind: QueryKind::ClosestHit { bary_x, bary_y, front_face, committed_nodes: nodes }, cull_non_opaque })
+    Some(HitInfo {
+        tmin,
+        kind: QueryKind::ClosestHit { bary_x, bary_y, front_face, committed_nodes: nodes },
+        cull_non_opaque,
+    })
 }
 
 /// The register the walk sets to all ones when it gives up.
 fn extract_incomplete_reg(body: &[Insn], bvh_rel: usize) -> Option<u8> {
     body[..bvh_rel]
         .iter()
-        .find(|ins| ins.mnemonic == "v_cndmask_b32" && matches!(ins.src.as_slice(), [Opnd::ConstInt(0), Opnd::ConstInt(-1), ..]))
+        .find(|ins| {
+            ins.mnemonic == "v_cndmask_b32" && matches!(ins.src.as_slice(), [Opnd::ConstInt(0), Opnd::ConstInt(-1), ..])
+        })
         .and_then(|ins| vg(ins.dst.first()?))
 }
 
@@ -322,9 +375,9 @@ pub(super) struct PreLoopSetup {
 /// the `ds_write_b32` that seeds the stack.
 pub(super) fn find_preloop_setup(ops: &[Insn], setup_end_idx: usize) -> Option<PreLoopSetup> {
     let start = setup_end_idx.saturating_sub(140);
-    let or_idx = (start..setup_end_idx)
-        .rev()
-        .find(|&i| ops[i].mnemonic == "s_or_b32" && matches!(ops[i].src.as_slice(), [Opnd::Sgpr(_), Opnd::ConstInt(48)]))?;
+    let or_idx = (start..setup_end_idx).rev().find(|&i| {
+        ops[i].mnemonic == "s_or_b32" && matches!(ops[i].src.as_slice(), [Opnd::Sgpr(_), Opnd::ConstInt(48)])
+    })?;
     let s_lo = sg(ops[or_idx].src.first()?)?;
     let s_hdr = sg(ops[or_idx].dst.first()?)?;
     // The mask may be hoisted well above the header address.
@@ -360,7 +413,12 @@ pub(super) enum PostFlatEdit {
 /// - `CommittedInstanceIndex()`: `| 112`, load
 ///
 /// Only the loads are replaced, so interleaved code and offsets stay.
-pub(super) fn find_postloop_attrs(ops: &[Insn], after_loop: usize, max_limit: usize, query_offset: usize) -> Vec<PostFlatEdit> {
+pub(super) fn find_postloop_attrs(
+    ops: &[Insn],
+    after_loop: usize,
+    max_limit: usize,
+    query_offset: usize,
+) -> Vec<PostFlatEdit> {
     let limit = ops.len().min(after_loop + 260).min(max_limit);
     let mut out = Vec::new();
     let mut consumed: BTreeSet<usize> = BTreeSet::new();
@@ -381,9 +439,12 @@ pub(super) fn find_postloop_attrs(ops: &[Insn], after_loop: usize, max_limit: us
             let has_48 = mid.iter().any(|o| has_or_imm(o, 48));
             let has_52_prim = prev.iter().chain(mid).any(|o| {
                 o.mnemonic == "v_lshl_add_u32" && matches!(o.src.as_slice(), [_, Opnd::ConstInt(2), Opnd::ConstInt(52)])
-            }) || mid.iter().any(|o| o.mnemonic == "v_cndmask_b32" && o.src.first() == Some(&Opnd::ConstInt(52)));
+            }) || mid
+                .iter()
+                .any(|o| o.mnemonic == "v_cndmask_b32" && o.src.first() == Some(&Opnd::ConstInt(52)));
             let has_shr8 = (k2 + 1..limit.min(k2 + 5)).any(|j| {
-                ops[j].mnemonic == "v_lshrrev_b32" && matches!(ops[j].src.as_slice(), [Opnd::ConstInt(8), Opnd::Vgpr(v)] if *v == dst2)
+                ops[j].mnemonic == "v_lshrrev_b32"
+                    && matches!(ops[j].src.as_slice(), [Opnd::ConstInt(8), Opnd::Vgpr(v)] if *v == dst2)
             });
             let kind = if has_48 && has_shr8 {
                 AttrKind::GeometryIndexShl8
@@ -395,9 +456,10 @@ pub(super) fn find_postloop_attrs(ops: &[Insn], after_loop: usize, max_limit: us
             out.push(PostFlatEdit::Nop(k));
             out.push(PostFlatEdit::Attr(k2, attr(kind, dst2)));
             consumed.extend([k, k2]);
-        } else if let Some(kind) = [(52, AttrKind::InstanceContribution), (48, AttrKind::InstanceID), (112, AttrKind::InstanceIndex)]
-            .into_iter()
-            .find_map(|(imm, kind)| prev.iter().any(|o| has_or_imm(o, imm)).then_some(kind))
+        } else if let Some(kind) =
+            [(52, AttrKind::InstanceContribution), (48, AttrKind::InstanceID), (112, AttrKind::InstanceIndex)]
+                .into_iter()
+                .find_map(|(imm, kind)| prev.iter().any(|o| has_or_imm(o, imm)).then_some(kind))
         {
             out.push(PostFlatEdit::Attr(k, attr(kind, dst)));
             consumed.insert(k);
@@ -425,7 +487,9 @@ fn plan_bvh64(ops: &[Insn], back_edges: &[(usize, usize)], bvh_idx: usize, plann
         return None;
     }
     let body = &ops[head_idx..=back_idx];
-    if body.iter().filter(|o| o.mnemonic == "image_bvh64_intersect_ray").count() != 1 || body.iter().any(is_external_mem) {
+    if body.iter().filter(|o| o.mnemonic == "image_bvh64_intersect_ray").count() != 1
+        || body.iter().any(is_external_mem)
+    {
         return None;
     }
     let bvh_dst = bvh.dst.first().and_then(vg)?;
@@ -505,9 +569,7 @@ pub(super) fn prepare(ex: &ShaderExtract, ops: &mut Vec<Insn>) -> Prepared {
     let mut prepared = Prepared::default();
     if ex.stage != Stage::Compute
         || !ex.resources.iter().any(|r| r.res_type == 4)
-        || !ops
-            .iter()
-            .any(|op| matches!(op.mnemonic.as_str(), "image_bvh64_intersect_ray" | "image_bvh_intersect_ray"))
+        || !ops.iter().any(|op| matches!(op.mnemonic.as_str(), "image_bvh64_intersect_ray" | "image_bvh_intersect_ray"))
     {
         return prepared;
     }
@@ -562,7 +624,11 @@ pub(super) fn prepare(ex: &ShaderExtract, ops: &mut Vec<Insn>) -> Prepared {
                 !all_dead.contains(&ops[i].offset) && claimed.insert(i)
             })
             .collect();
-        p.query.attrs = p.post_attrs.iter().filter_map(|e| if let PostFlatEdit::Attr(_, a) = e { Some(a.kind) } else { None }).collect();
+        p.query.attrs = p
+            .post_attrs
+            .iter()
+            .filter_map(|e| if let PostFlatEdit::Attr(_, a) = e { Some(a.kind) } else { None })
+            .collect();
     }
 
     // Accessor edits keep indices; splice the walks back to front.
@@ -598,7 +664,11 @@ pub(super) fn prepare(ex: &ShaderExtract, ops: &mut Vec<Insn>) -> Prepared {
         match &q.kind {
             QueryKind::FirstHit { committed_nodes } => dst.extend(committed_nodes.iter().map(|&n| Opnd::Vgpr(n))),
             QueryKind::ClosestHit { bary_x, bary_y, front_face, committed_nodes } => dst.extend(
-                [*bary_x, *bary_y, *front_face].into_iter().flatten().chain(committed_nodes.iter().copied()).map(Opnd::Vgpr),
+                [*bary_x, *bary_y, *front_face]
+                    .into_iter()
+                    .flatten()
+                    .chain(committed_nodes.iter().copied())
+                    .map(Opnd::Vgpr),
             ),
         }
         dst.extend(q.incomplete.map(Opnd::Vgpr));
@@ -660,7 +730,16 @@ fn operand_expr(em: &mut Emitter<'_>, o: Opnd) -> Result<String, String> {
             em.touch(&o);
             Ok(format!("asfloat(s{s})"))
         }
-        other @ (Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::Raw(_) | Opnd::Temp(_)) => Err(format!("unsupported ray query TMin operand {other:?}")),
+        other @ (Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_)) => Err(format!("unsupported ray query TMin operand {other:?}")),
     }
 }
 
@@ -671,7 +750,18 @@ fn mask_expr(em: &mut Emitter<'_>, mask: Opnd) -> Result<String, String> {
             em.touch(&mask);
             Ok(format!("(s{s} & 0xffu)"))
         }
-        other @ (Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_)) => Err(format!("unsupported ray query instance mask operand {other:?}")),
+        other @ (Opnd::Vgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_)) => Err(format!("unsupported ray query instance mask operand {other:?}")),
     }
 }
 
@@ -687,7 +777,10 @@ fn attr_var(query_offset: usize, kind: AttrKind) -> String {
 }
 
 pub(super) fn emit_attr(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
-    let attr = *em.ray_query_attrs.get(&ins.offset).ok_or_else(|| format!("missing ray query attribute at {:#x}", ins.offset))?;
+    let attr = *em
+        .ray_query_attrs
+        .get(&ins.offset)
+        .ok_or_else(|| format!("missing ray query attribute at {:#x}", ins.offset))?;
     em.touch(&Opnd::Vgpr(attr.dst));
     let var = attr_var(attr.query_offset, attr.kind);
     em.regs.insert(var.clone());
@@ -697,8 +790,12 @@ pub(super) fn emit_attr(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> 
 }
 
 pub(super) fn emit(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
-    let q = em.ray_queries.get(&ins.offset).cloned().ok_or_else(|| format!("missing ray query at {:#x}", ins.offset))?;
-    let scene = *em.ray_query_scenes.get(&ins.offset).ok_or_else(|| format!("ray query at {:#x}: unresolved scene", ins.offset))?;
+    let q =
+        em.ray_queries.get(&ins.offset).cloned().ok_or_else(|| format!("missing ray query at {:#x}", ins.offset))?;
+    let scene = *em
+        .ray_query_scenes
+        .get(&ins.offset)
+        .ok_or_else(|| format!("ray query at {:#x}: unresolved scene", ins.offset))?;
     let id = em.tmp;
     em.tmp += 1;
     for &op in ins.src.iter().chain(&ins.dst) {
@@ -709,7 +806,10 @@ pub(super) fn emit(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
     }
     let tmin = operand_expr(em, q.tmin)?;
     let mask = mask_expr(em, q.instance_mask)?;
-    let mut flags = vec!["RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES", if q.cull_non_opaque { "RAY_FLAG_CULL_NON_OPAQUE" } else { "RAY_FLAG_FORCE_OPAQUE" }];
+    let mut flags = vec![
+        "RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES",
+        if q.cull_non_opaque { "RAY_FLAG_CULL_NON_OPAQUE" } else { "RAY_FLAG_FORCE_OPAQUE" },
+    ];
     if matches!(q.kind, QueryKind::FirstHit { .. }) {
         flags.push("RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH");
     }

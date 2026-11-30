@@ -12,10 +12,11 @@ const STORE: [u32; 5] = [0x8f04_8504, 0xf40c_0205, 0x0800_0000, 0xf020_1108, 0x0
 fn lower(words: &[u32], bitmap: bool) -> String {
     let mut ex = heap_extract(&words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
     if bitmap {
-        ex.root_sig.as_mut().unwrap().params.push(RootParam {
-            visibility: 0,
-            kind: RootParamKind::Descriptor { kind: 4, register: 0, space: 32766 },
-        });
+        ex.root_sig
+            .as_mut()
+            .unwrap()
+            .params
+            .push(RootParam { visibility: 0, kind: RootParamKind::Descriptor { kind: 4, register: 0, space: 32766 } });
     }
     let insns = disassemble(&ex.isa);
     let mut em = Emitter::new(&ex, insns.clone());

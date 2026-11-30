@@ -11,10 +11,7 @@ pub(super) unsafe fn copy_location<'a>(
 ) -> Option<(CopyLocation, Option<&'a Arc<Texture>>)> {
     // SAFETY: `location` is null or a copy location for this call (`# Safety`).
     let location = unsafe { location.as_ref() }?;
-    if !matches!(
-        location.kind,
-        D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX | D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT
-    ) {
+    if !matches!(location.kind, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX | D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT) {
         return None;
     }
     // SAFETY: the location's resource is null or a live guest resource (the proxy contract), and `device` the
@@ -22,14 +19,24 @@ pub(super) unsafe fn copy_location<'a>(
     let resource = unsafe { device::resource_proxy(location.resource, device) }?;
     let mut host = CopyLocation { resource: resource.native.as_raw(), ..*location };
     if let Some((base, length)) = resource.state.buffer_window() {
-        if host.kind != D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT { return None; }
+        if host.kind != D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT {
+            return None;
+        }
         // SAFETY: `host.kind` is a placed footprint (checked above), so the union holds that variant.
         let placed = unsafe { &mut host.data.PlacedFootprint };
         let f = &placed.Footprint;
         let desc = D3D12_RESOURCE_DESC {
-            Dimension: if f.Depth > 1 { D3D12_RESOURCE_DIMENSION_TEXTURE3D } else { D3D12_RESOURCE_DIMENSION_TEXTURE2D },
-            Width: f.Width.into(), Height: f.Height, DepthOrArraySize: f.Depth.try_into().ok()?,
-            MipLevels: 1, Format: f.Format, SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Dimension: if f.Depth > 1 {
+                D3D12_RESOURCE_DIMENSION_TEXTURE3D
+            } else {
+                D3D12_RESOURCE_DIMENSION_TEXTURE2D
+            },
+            Width: f.Width.into(),
+            Height: f.Height,
+            DepthOrArraySize: f.Depth.try_into().ok()?,
+            MipLevels: 1,
+            Format: f.Format,
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             ..Default::default()
         };
         let mut owner: Option<ID3D12Device> = None;
@@ -43,7 +50,9 @@ pub(super) unsafe fn copy_location<'a>(
         let pitch = u64::from(f.RowPitch);
         let lines = u64::from(rows).checked_mul(u64::from(f.Depth))?;
         let bytes = lines.checked_sub(1)?.checked_mul(pitch)?.checked_add(row_bytes)?;
-        if row_bytes > pitch || placed.Offset.checked_add(bytes)? > length { return None; }
+        if row_bytes > pitch || placed.Offset.checked_add(bytes)? > length {
+            return None;
+        }
         placed.Offset = placed.Offset.checked_add(base)?;
     }
     Some((host, resource.state.placed()))
@@ -111,29 +120,22 @@ pub(super) unsafe extern "system" fn copy_texture(
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-pub(super) unsafe extern "system" fn copy_resource(
-    list: &List,
-    dst: *mut c_void,
-    src: *mut c_void,
-    options: u32,
-) {
+pub(super) unsafe extern "system" fn copy_resource(list: &List, dst: *mut c_void, src: *mut c_void, options: u32) {
     let mut state = recording(list);
     if !state.can_record() {
         return;
     }
     if options != 0 {
-        crate::diagnostics::recording_error(format_args!(
-            "slot 84 CopyResource options {options:#x}"
-        ));
+        crate::diagnostics::recording_error(format_args!("slot 84 CopyResource options {options:#x}"));
         state.error = E_NOTIMPL;
         return;
     }
     let owner = parent(&list.parent);
     // SAFETY: each guest argument is a live COM object or null. Only resource
     // proxies owned by the list's device yield borrowed native interfaces.
-    let (Some(dst), Some(src)) = (unsafe { device::resource_proxy(dst, owner) }, unsafe {
-        device::resource_proxy(src, owner)
-    }) else {
+    let (Some(dst), Some(src)) =
+        (unsafe { device::resource_proxy(dst, owner) }, unsafe { device::resource_proxy(src, owner) })
+    else {
         state.error = E_INVALIDARG;
         return;
     };
@@ -143,8 +145,11 @@ pub(super) unsafe extern "system" fn copy_resource(
     if dst.state.buffer_window().is_some() || src.state.buffer_window().is_some() {
         let (to, size) = dst.state.buffer_window().unwrap_or((0, d.Width));
         let (from, other) = src.state.buffer_window().unwrap_or((0, s.Width));
-        if d.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || s.Dimension != d.Dimension || size != other
-            || (dst.native == src.native && to < from + size && from < to + size) {
+        if d.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER
+            || s.Dimension != d.Dimension
+            || size != other
+            || (dst.native == src.native && to < from + size && from < to + size)
+        {
             state.error = E_INVALIDARG;
             return;
         }

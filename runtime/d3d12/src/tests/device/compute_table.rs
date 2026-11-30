@@ -7,11 +7,8 @@ const ROOT_SRV: u32 = 3;
 
 #[test]
 fn an_original_root_keeps_sparse_consumer_records_without_declared_holes() {
-    let binding = |slot| tuxbox_dxbc::compute_table::Binding {
-        table: 1, kind: 0, register: slot, space: 2, slot,
-    };
-    let table = OriginalTable::new(vec![0, 9], vec![(1, 2..3), (1, 8..9)],
-                                   &[binding(2), binding(8)]).unwrap();
+    let binding = |slot| tuxbox_dxbc::compute_table::Binding { table: 1, kind: 0, register: slot, space: 2, slot };
+    let table = OriginalTable::new(vec![0, 9], vec![(1, 2..3), (1, 8..9)], &[binding(2), binding(8)]).unwrap();
     assert_eq!(table.lengths, [0, 9]);
     assert!(table.active[0].is_empty());
     assert_eq!(table.active[1], [2..3, 8..9]);
@@ -21,9 +18,7 @@ fn an_original_root_keeps_sparse_consumer_records_without_declared_holes() {
 #[test]
 #[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn original_footprints_refuse_overflow_or_inconsistent_parameters_and_lengths() {
-    let binding = |table, slot| tuxbox_dxbc::compute_table::Binding {
-        table, kind: 1, register: 3, space: 2, slot,
-    };
+    let binding = |table, slot| tuxbox_dxbc::compute_table::Binding { table, kind: 1, register: 3, space: 2, slot };
     for bindings in [[binding(1, u32::MAX)], [binding(2, 0)], [binding(1, 9)]] {
         assert!(OriginalTable::new(vec![0, 9], Vec::new(), &bindings).is_err());
     }

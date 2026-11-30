@@ -1,15 +1,11 @@
 //! Cull the previous pass's compacted (instance, view) list. Surviving
 //! records use three words and follow the first pass's reserved queue.
 use super::{
-    compute_group, fssm_bindings, packed_root::matches_program, Emitter, Enc, Insn, Opnd, Res,
-    ShaderExtract, Stage,
+    Emitter, Enc, Insn, Opnd, Res, ShaderExtract, Stage, compute_group, fssm_bindings, packed_root::matches_program,
 };
 
 pub(super) fn prepare(ex: &ShaderExtract, ops: &mut Vec<Insn>) -> bool {
-    if ex.stage != Stage::Compute
-        || ex.entry.as_deref() != Some("InstanceCull")
-        || compute_group(ex) != [64, 1, 1]
-    {
+    if ex.stage != Stage::Compute || ex.entry.as_deref() != Some("InstanceCull") || compute_group(ex) != [64, 1, 1] {
         return false;
     }
     let (tail, limit, address, view) = if matches_program(&ex.isa, 5728, 0x6c1533bb20b0fbdf) {
@@ -49,10 +45,7 @@ pub(super) fn resources(em: &mut Emitter<'_>) -> Result<(), String> {
     ];
     if em.ex.resources.len() != required.len()
         || !required.iter().all(|&(kind, slot)| {
-            em.ex
-                .resources
-                .iter()
-                .any(|r| (r.res_type, r.space, r.lower, r.upper) == (kind, 0, slot, slot))
+            em.ex.resources.iter().any(|r| (r.res_type, r.space, r.lower, r.upper) == (kind, 0, slot, slot))
         })
     {
         return Err("unsupported post-pass instance culling bindings".into());
@@ -69,12 +62,7 @@ pub(super) fn resources(em: &mut Emitter<'_>) -> Result<(), String> {
         em.reflected_strides.insert((uav, slot));
     }
     em.tbuf_ty.insert((false, 7), 1);
-    for (i, op) in em
-        .insns
-        .iter()
-        .enumerate()
-        .filter(|(_, op)| op.mnemonic == "image_atomic_umax")
-    {
+    for (i, op) in em.insns.iter().enumerate().filter(|(_, op)| op.mnemonic == "image_atomic_umax") {
         if em.res.get(&i).map(Vec::as_slice) != Some(&[Res::Uav(0, 1)]) {
             return Err("unexpected post-pass visibility buffer".into());
         }

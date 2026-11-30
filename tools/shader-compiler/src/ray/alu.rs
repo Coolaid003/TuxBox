@@ -3,7 +3,9 @@
 use super::operand;
 use crate::rdna2::{Enc, Insn, Opnd};
 
-pub(super) const HLSL: &str = concat!(include_str!("../float_to_integer.hlsl"), r#"
+pub(super) const HLSL: &str = concat!(
+    include_str!("../float_to_integer.hlsl"),
+    r#"
 uint tb_ray_ballot(bool active) { return WaveActiveBallot(active)[WaveGetLaneIndex() >> 5]; }
 uint tb_ray_first_lane() { return (WaveGetLaneIndex() & ~31u) + firstbitlow(tb_ray_ballot(true)); }
 float tb_ray_legacy_mul(float a, float b) {
@@ -102,13 +104,28 @@ uint2 tb_ray_shift_right(uint2 pair, uint bits) {
     if (bits >= 32u) return uint2(pair.y >> (bits - 32u), 0u);
     return uint2((pair.x >> bits) | (pair.y << (32u - bits)), pair.y >> bits);
 }
-"#, include_str!("../fract_f32.hlsl"));
+"#,
+    include_str!("../fract_f32.hlsl")
+);
 
 fn high_word(base: Opnd) -> Result<String, String> {
     match base {
         Opnd::Vgpr(n) if n < 127 => operand(&Opnd::Vgpr(n + 1)),
         Opnd::Sgpr(n) if n < 105 => operand(&Opnd::Sgpr(n + 1)),
-        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => Err("unsupported ray ALU register pair".into()),
+        Opnd::Sgpr(_)
+        | Opnd::Vgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => Err("unsupported ray ALU register pair".into()),
     }
 }
 
@@ -139,11 +156,7 @@ fn sdwa_word(word: &str, field: u32) -> Result<String, String> {
     }
     let mask = (1u32 << width) - 1;
     if field & 8 != 0 {
-        Ok(format!(
-            "asuint(asint(({word}) << {}u) >> {}u)",
-            32 - offset - width,
-            32 - width
-        ))
+        Ok(format!("asuint(asint(({word}) << {}u) >> {}u)", 32 - offset - width, 32 - width))
     } else {
         Ok(format!("((({word}) >> {offset}u) & {mask}u)"))
     }
@@ -177,11 +190,7 @@ fn sdwa_destination(dst: &str, value: &str, control: u32) -> Result<String, Stri
     let mask = (1u32 << width) - 1;
     let placed = format!("(({value} & {mask}u) << {shift}u)");
     Ok(match unused {
-        1 => format!(
-            "asuint(asint({value} << {}u) >> {}u)",
-            32 - width,
-            32 - width - shift
-        ),
+        1 => format!("asuint(asint({value} << {}u) >> {}u)", 32 - width, 32 - width - shift),
         2 => format!("({dst} & {:#010x}u) | {placed}", !(mask << shift)),
         _ => placed,
     })
@@ -210,14 +219,27 @@ impl Mul24 {
                 let clamp = ins.aux.imm != 0;
                 // Only the low product accepts VOP3 CLAMP. Neither form uses
                 // OP_SEL, floating source modifiers or output scaling.
-                if ins.raw[0] & 0x7800 != 0 || ins.aux.mask != 0 || ins.aux.imm2 != 0
-                    || (high && clamp)
-                {
+                if ins.raw[0] & 0x7800 != 0 || ins.aux.mask != 0 || ins.aux.imm2 != 0 || (high && clamp) {
                     return None;
                 }
                 clamp
             }
-            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop1 | Enc::Vopc | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => return None,
+            Enc::Sop2
+            | Enc::Sopk
+            | Enc::Sop1
+            | Enc::Sopc
+            | Enc::Sopp
+            | Enc::Smem
+            | Enc::Vop1
+            | Enc::Vopc
+            | Enc::Vinterp
+            | Enc::Ds
+            | Enc::Mubuf
+            | Enc::Mtbuf
+            | Enc::Mimg
+            | Enc::Flat
+            | Enc::Exp
+            | Enc::Unknown => return None,
         };
         Some(Self { signed, high, clamp })
     }
@@ -227,11 +249,8 @@ impl Mul24 {
     }
 
     pub(super) fn fold(&self, a: u32, b: u32) -> u32 {
-        let extend = |x: u32| if self.signed {
-            i64::from((x << 8).cast_signed() >> 8)
-        } else {
-            i64::from(x & 0xffffff)
-        };
+        let extend =
+            |x: u32| if self.signed { i64::from((x << 8).cast_signed() >> 8) } else { i64::from(x & 0xffffff) };
         let product = extend(a) * extend(b);
         if self.high {
             ((product.cast_unsigned() >> 32) & 0xffff_ffff) as u32
@@ -252,24 +271,15 @@ pub(super) fn vector(ins: &Insn) -> Result<String, String> {
     }
     let dest = *ins.dst.first().ok_or("missing ray ALU destination")?;
     let dst = operand(&dest)?;
-    let source = |i: usize| {
-        ins.src
-            .get(i)
-            .ok_or_else(|| format!("{name} missing source {i}"))
-    };
+    let source = |i: usize| ins.src.get(i).ok_or_else(|| format!("{name} missing source {i}"));
     let raw = |i| operand(source(i)?);
     if let Some(sdwa) = ins.aux.sdwa {
         let control = (sdwa >> 8) & 0xff;
-        if ins.enc == Enc::Vopc
-            && matches!(name, "v_cmp_eq_u32" | "v_cmp_ne_u32")
-            && sdwa & 0x7070_0000 == 0
-        {
+        if ins.enc == Enc::Vopc && matches!(name, "v_cmp_eq_u32" | "v_cmp_ne_u32") && sdwa & 0x7070_0000 == 0 {
             let left = sdwa_word(&raw(0)?, sdwa >> 16)?;
             let right = sdwa_word(&raw(1)?, sdwa >> 24)?;
             let cmp = if name == "v_cmp_eq_u32" { "==" } else { "!=" };
-            return Ok(format!(
-                "{dst} = (exec != 0u && {left} {cmp} {right}) ? ~0u : 0u;"
-            ));
+            return Ok(format!("{dst} = (exec != 0u && {left} {cmp} {right}) ? ~0u : 0u;"));
         }
         if name == "v_cvt_f32_f16" {
             let src = source(0)?;
@@ -392,7 +402,22 @@ pub(super) fn vector(ins: &Insn) -> Result<String, String> {
                 106 => "vcc".into(),
                 reg => return Err(format!("unsupported ray carry register {reg}")),
             },
-            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop1 | Enc::Vopc | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => return Err("invalid ray add-with-carry encoding".into()),
+            Enc::Sop2
+            | Enc::Sopk
+            | Enc::Sop1
+            | Enc::Sopc
+            | Enc::Sopp
+            | Enc::Smem
+            | Enc::Vop1
+            | Enc::Vopc
+            | Enc::Vinterp
+            | Enc::Ds
+            | Enc::Mubuf
+            | Enc::Mtbuf
+            | Enc::Mimg
+            | Enc::Flat
+            | Enc::Exp
+            | Enc::Unknown => return Err("invalid ray add-with-carry encoding".into()),
         };
         let carry_in = if name == "v_add_co_u32" {
             "0u".into()
@@ -428,15 +453,9 @@ pub(super) fn vector(ins: &Insn) -> Result<String, String> {
             values.push(value);
         }
         let expr = format!("mad({}, {}, {})", values[0], values[1], values[2]);
-        let expr = if ins.aux.imm == 0 {
-            expr
-        } else {
-            format!("saturate({expr})")
-        };
+        let expr = if ins.aux.imm == 0 { expr } else { format!("saturate({expr})") };
         return if name == "v_fma_mixlo_f16" {
-            Ok(format!(
-                "{dst} = ({dst} & 0xffff0000u) | tb_ray_half({expr});"
-            ))
+            Ok(format!("{dst} = ({dst} & 0xffff0000u) | tb_ray_half({expr});"))
         } else {
             Ok(format!("{dst} = asuint({expr});"))
         };
@@ -484,16 +503,10 @@ pub(super) fn vector(ins: &Insn) -> Result<String, String> {
             }
             _ => return Err(format!("unsupported ray comparison {name}")),
         };
-        return Ok(format!(
-            "{dst} = (exec != 0u && ({cmp})) ? 0xffffffffu : 0u;"
-        ));
+        return Ok(format!("{dst} = (exec != 0u && ({cmp})) ? 0xffffffffu : 0u;"));
     }
     if matches!(name, "v_lshlrev_b64" | "v_lshrrev_b64") {
-        let direction = if name == "v_lshlrev_b64" {
-            "left"
-        } else {
-            "right"
-        };
+        let direction = if name == "v_lshlrev_b64" { "left" } else { "right" };
         let hi = high_word(*source(1)?)?;
         let dst_hi = high_word(dest)?;
         return Ok(format!(
@@ -510,12 +523,9 @@ pub(super) fn vector(ins: &Insn) -> Result<String, String> {
         "v_mul_legacy_f32" => Some(format!("tb_ray_legacy_mul({}, {})", f(0)?, f(1)?)),
         "v_fmac_f32" => Some(format!("mad({}, {}, asfloat({dst}))", f(0)?, f(1)?)),
         "v_mac_f32" => Some(format!("tb_ray_mac({}, {}, asfloat({dst}))", f(0)?, f(1)?)),
-        "v_madak_f32" if ins.raw.len() == 2 => Some(format!(
-            "tb_ray_mac({}, {}, asfloat(0x{:08x}u))",
-            f(0)?,
-            f(1)?,
-            ins.raw[1]
-        )),
+        "v_madak_f32" if ins.raw.len() == 2 => {
+            Some(format!("tb_ray_mac({}, {}, asfloat(0x{:08x}u))", f(0)?, f(1)?, ins.raw[1]))
+        }
         "v_cubesc_f32" | "v_cubetc_f32" | "v_cubema_f32" | "v_cubeid_f32" => {
             let component = match name {
                 "v_cubesc_f32" => 'x',
@@ -523,22 +533,14 @@ pub(super) fn vector(ins: &Insn) -> Result<String, String> {
                 "v_cubema_f32" => 'z',
                 _ => 'w',
             };
-            Some(format!(
-                "tb_ray_cube({}, {}, {}).{component}",
-                f(0)?,
-                f(1)?,
-                f(2)?
-            ))
+            Some(format!("tb_ray_cube({}, {}, {}).{component}", f(0)?, f(1)?, f(2)?))
         }
         "v_mad_f32" => Some(format!("tb_ray_mac({}, {}, {})", f(0)?, f(1)?, f(2)?)),
         "v_mad_legacy_f32" => Some(format!("tb_ray_legacy_mad({}, {}, {})", f(0)?, f(1)?, f(2)?)),
         "v_fma_f32" => Some(format!("mad({}, {}, {})", f(0)?, f(1)?, f(2)?)),
-        "v_fmaak_f32" if ins.raw.len() == 2 => Some(format!(
-            "mad({}, {}, asfloat(0x{:08x}u))",
-            f(0)?,
-            f(1)?,
-            ins.raw[1]
-        )),
+        "v_fmaak_f32" if ins.raw.len() == 2 => {
+            Some(format!("mad({}, {}, asfloat(0x{:08x}u))", f(0)?, f(1)?, ins.raw[1]))
+        }
         "v_med3_f32" => Some(format!("tb_ray_median({}, {}, {})", f(0)?, f(1)?, f(2)?)),
         "v_min_f32" => Some(format!("min({}, {})", f(0)?, f(1)?)),
         "v_max_f32" => Some(format!("max({}, {})", f(0)?, f(1)?)),
@@ -561,12 +563,7 @@ pub(super) fn vector(ins: &Insn) -> Result<String, String> {
         "v_cvt_f32_i32" => Some(format!("float(asint({}))", raw(0)?)),
         "v_cvt_f32_f16" => {
             let high = ins.enc == Enc::Vop3 && ins.raw[0] & (1 << 11) != 0;
-            Some(widen_half(
-                source(0)?,
-                if high { 5 } else { 6 },
-                ins.aux.mask & 1 != 0,
-                ins.aux.mask & 8 != 0,
-            )?)
+            Some(widen_half(source(0)?, if high { 5 } else { 6 }, ins.aux.mask & 1 != 0, ins.aux.mask & 8 != 0)?)
         }
         "v_cvt_f32_ubyte0" | "v_cvt_f32_ubyte1" | "v_cvt_f32_ubyte2" | "v_cvt_f32_ubyte3" => {
             let shift = (name.as_bytes()[name.len() - 1] - b'0') * 8;
@@ -598,16 +595,21 @@ pub(super) fn vector(ins: &Insn) -> Result<String, String> {
                 Opnd::ExecLo => "tb_ray_ballot(exec != 0u)".to_owned(),
                 Opnd::VccLo => "tb_ray_ballot(vcc != 0u)".to_owned(),
                 Opnd::ConstInt(_) | Opnd::Literal(_) => raw(0)?,
-                Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccHi | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => return Err("unsupported packed mask for ray mbcnt".into()),
+                Opnd::Sgpr(_)
+                | Opnd::Vgpr(_)
+                | Opnd::VccHi
+                | Opnd::ExecHi
+                | Opnd::M0
+                | Opnd::Scc
+                | Opnd::Null
+                | Opnd::ConstF32(_)
+                | Opnd::Raw(_)
+                | Opnd::Temp(_) => return Err("unsupported packed mask for ray mbcnt".into()),
             };
             format!("{} + countbits(({mask}) & ((1u << (WaveGetLaneIndex() & 31u)) - 1u))", raw(1)?)
         }
         "v_cndmask_b32" => {
-            let condition = if ins.enc == Enc::Vop3 {
-                raw(2)?
-            } else {
-                operand(&Opnd::VccLo)?
-            };
+            let condition = if ins.enc == Enc::Vop3 { raw(2)? } else { operand(&Opnd::VccLo)? };
             format!("({condition} != 0u) ? {} : {}", bits(1)?, bits(0)?)
         }
         "v_cvt_u32_f32" => format!("tb_cvt_u32_f32({})", f(0)?),
@@ -622,22 +624,13 @@ pub(super) fn vector(ins: &Insn) -> Result<String, String> {
         "v_add_nc_u32" => format!("{} + {}", raw(0)?, raw(1)?),
         "v_sub_nc_u32" => format!("{} - {}", raw(0)?, raw(1)?),
         "v_subrev_nc_u32" => format!("{} - {}", raw(1)?, raw(0)?),
-        "v_mul_hi_u32" => format!(
-            "uint((uint64_t({}) * uint64_t({})) >> 32u)",
-            raw(0)?,
-            raw(1)?
-        ),
+        "v_mul_hi_u32" => format!("uint((uint64_t({}) * uint64_t({})) >> 32u)", raw(0)?, raw(1)?),
         "v_min_i32" => format!("asuint(min(asint({}), asint({})))", raw(0)?, raw(1)?),
         "v_max_i32" => format!("asuint(max(asint({}), asint({})))", raw(0)?, raw(1)?),
         "v_min_u32" => format!("min({}, {})", raw(0)?, raw(1)?),
         "v_max_u32" => format!("max({}, {})", raw(0)?, raw(1)?),
         "v_ffbl_b32" => format!("firstbitlow({})", raw(0)?),
-        "v_mad_u32_u24" => format!(
-            "({} & 0xffffffu) * ({} & 0xffffffu) + {}",
-            raw(0)?,
-            raw(1)?,
-            raw(2)?
-        ),
+        "v_mad_u32_u24" => format!("({} & 0xffffffu) * ({} & 0xffffffu) + {}", raw(0)?, raw(1)?, raw(2)?),
         "v_add_lshl_u32" => format!("({} + {}) << ({} & 31u)", raw(0)?, raw(1)?, raw(2)?),
         "v_add3_u32" => format!("{} + {} + {}", raw(0)?, raw(1)?, raw(2)?),
         "v_lshl_or_b32" => format!("({} << ({} & 31u)) | {}", raw(0)?, raw(1)?, raw(2)?),
@@ -650,10 +643,7 @@ pub(super) fn vector(ins: &Insn) -> Result<String, String> {
         "v_bfrev_b32" => format!("reversebits({})", raw(0)?),
         "v_bfe_u32" => format!("tb_ray_bfe({}, {}, ({} & 31u))", raw(0)?, raw(1)?, raw(2)?),
         _ => {
-            return Err(format!(
-                "unsupported ray ALU operation {name} at {:#x}",
-                ins.offset
-            ));
+            return Err(format!("unsupported ray ALU operation {name} at {:#x}", ins.offset));
         }
     };
     Ok(format!("{dst} = {value};"))

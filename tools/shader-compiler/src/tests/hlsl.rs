@@ -25,12 +25,17 @@ fn high_half_pixel_attribute_does_not_read_the_spill_vgpr() {
     }];
     let words = [
         0xbe85_0387u32, // s_mov_b32 s5, 7
-        0xd761_0080, 0x0001_0005, // v_writelane_b32 v128, s5, 0
-        0xd742_0010, 0x0002_0180, // v_interp_p1ll_f16 v16, v0, attr0.z high
-        0xd75a_0029, 0x0442_0380, // v_interp_p2_f16 v41, v1, attr0.z, v16 high
-        0xd760_0006, 0x0001_0180, // v_readlane_b32 s6, v128, 0
+        0xd761_0080,
+        0x0001_0005, // v_writelane_b32 v128, s5, 0
+        0xd742_0010,
+        0x0002_0180, // v_interp_p1ll_f16 v16, v0, attr0.z high
+        0xd75a_0029,
+        0x0442_0380, // v_interp_p2_f16 v41, v1, attr0.z, v16 high
+        0xd760_0006,
+        0x0001_0180, // v_readlane_b32 s6, v128, 0
         0x4a00_5206, // v_add_nc_u32 v0, s6, v41
-        0xf800_0801, 0, // exp mrt0 v0, off, off, off done
+        0xf800_0801,
+        0,           // exp mrt0 v0, off, off, off done
         0xbf81_0000, // s_endpgm
     ];
     ex.isa = words.into_iter().flat_map(u32::to_le_bytes).collect();
@@ -56,7 +61,13 @@ fn high_half_pixel_attribute_does_not_read_the_spill_vgpr() {
 fn interpolated_half_after_clip_uses_declared_signature_component() {
     let mut ex = pixel_wave_test_extract();
     let sig = |name: &str, sysval, comp_type, register, mask, rw_mask| crate::meta::SigElement {
-        name: name.into(), index: 0, sysval, comp_type, register, mask, rw_mask,
+        name: name.into(),
+        index: 0,
+        sysval,
+        comp_type,
+        register,
+        mask,
+        rw_mask,
     };
     ex.input_sig = vec![
         sig("SV_ClipDistance", 2, 3, 0, 15, 0),
@@ -81,11 +92,8 @@ fn interpolated_half_after_clip_uses_declared_signature_component() {
 
     // Keeping an unread half before COLOR makes attr1.y high select Y;
     // dropping it selects W. Both are declared, so the count cannot decide.
-    ex.input_sig = vec![
-        sig("SV_ClipDistance", 2, 3, 0, 15, 0),
-        sig("TEXCOORD", 0, 6, 1, 1, 0),
-        sig("COLOR", 0, 6, 2, 15, 10),
-    ];
+    ex.input_sig =
+        vec![sig("SV_ClipDistance", 2, 3, 0, 15, 0), sig("TEXCOORD", 0, 6, 1, 1, 0), sig("COLOR", 0, 6, 2, 15, 10)];
     ex.fssm[0x238] = 2;
     assert_eq!(selected(&ex), None, "two valid layouts select different components");
 }
@@ -94,12 +102,15 @@ fn interpolated_half_after_clip_uses_declared_signature_component() {
 fn full_interpolant_after_an_unused_input_keeps_its_exported_slot() {
     let mut ex = pixel_wave_test_extract();
     let sig = |name: &str, sysval, register, read| crate::meta::SigElement {
-        name: name.into(), index: 0, sysval, comp_type: 3, register, mask: 15, rw_mask: read,
+        name: name.into(),
+        index: 0,
+        sysval,
+        comp_type: 3,
+        register,
+        mask: 15,
+        rw_mask: read,
     };
-    ex.input_sig = vec![
-        sig("TEXCOORD", 0, 0, 0), sig("COLOR", 0, 1, 4),
-        sig("SV_ClipDistance", 2, 2, 0),
-    ];
+    ex.input_sig = vec![sig("TEXCOORD", 0, 0, 0), sig("COLOR", 0, 1, 4), sig("SV_ClipDistance", 2, 2, 0)];
     ex.fssm.resize(0x23c, 0);
     ex.fssm[0x238] = 3;
     // gfx1030 v_interp_p1_f32 v2, v0, attr1.z.
@@ -119,12 +130,21 @@ fn hardware_parameter_table_places_split_half_elements() {
     // keeps an unread float4 and the clip distance. No layout of whole registers explains it.
     let mut ex = pixel_wave_test_extract();
     let sig = |name: &str, sysval, comp_type, register, mask, rw_mask| crate::meta::SigElement {
-        name: name.into(), index: 0, sysval, comp_type, register, mask, rw_mask,
+        name: name.into(),
+        index: 0,
+        sysval,
+        comp_type,
+        register,
+        mask,
+        rw_mask,
     };
     ex.input_sig = vec![
-        sig("TEXCOORD0", 0, 6, 0, 0x3, 0x3), sig("TEXCOORD8", 0, 6, 0, 0xc, 0),
-        sig("TEXCOORD1", 0, 6, 1, 0xf, 0x8), sig("TEXCOORD2", 0, 3, 2, 0xf, 0),
-        sig("TEXCOORD3", 0, 6, 3, 0x7, 0x7), sig("SV_ClipDistance", 2, 3, 4, 0xf, 0),
+        sig("TEXCOORD0", 0, 6, 0, 0x3, 0x3),
+        sig("TEXCOORD8", 0, 6, 0, 0xc, 0),
+        sig("TEXCOORD1", 0, 6, 1, 0xf, 0x8),
+        sig("TEXCOORD2", 0, 3, 2, 0xf, 0),
+        sig("TEXCOORD3", 0, 6, 3, 0x7, 0x7),
+        sig("SV_ClipDistance", 2, 3, 4, 0xf, 0),
     ];
     ex.output_sig = vec![sig("SV_Target", 64, 1, 0, 1, 1)];
     ex.half_inputs = vec![(0, 0x3), (1, 0xf), (3, 0x7), (0, 0xc)];
@@ -132,15 +152,20 @@ fn hardware_parameter_table_places_split_half_elements() {
     ex.fssm[..8].copy_from_slice(b"FSSM\x01\x01\0\0");
     ex.fssm[0x238] = 4;
     // Kind, first register, parameter, last byte 0x1a for half floats.
-    for (n, record) in [[6, 0, 3, 0, 0, 0, 0, 0x1a], [6, 2, 15, 1, 0, 0, 1, 2], [6, 3, 3, 2, 0, 3, 2, 0x1a], [7, 4, 15, 3, 0, 0, 3, 2]]
-        .into_iter().enumerate()
+    for (n, record) in
+        [[6, 0, 3, 0, 0, 0, 0, 0x1a], [6, 2, 15, 1, 0, 0, 1, 2], [6, 3, 3, 2, 0, 3, 2, 0x1a], [7, 4, 15, 3, 0, 0, 3, 2]]
+            .into_iter()
+            .enumerate()
     {
         ex.fssm[0x138 + n * 8..0x140 + n * 8].copy_from_slice(&record);
     }
     let words = [
-        0xd742_0010u32, 0x0002_0180, // v_interp_p1ll_f16 v16, v0, attr0.z high
-        0xd742_0011, 0x0002_0002, // v_interp_p1ll_f16 v17, v0, attr2.x
-        0xf800_0801, 0, // exp mrt0 v0, off, off, off done
+        0xd742_0010u32,
+        0x0002_0180, // v_interp_p1ll_f16 v16, v0, attr0.z high
+        0xd742_0011,
+        0x0002_0002, // v_interp_p1ll_f16 v17, v0, attr2.x
+        0xf800_0801,
+        0,           // exp mrt0 v0, off, off, off done
         0xbf81_0000, // s_endpgm
     ];
     ex.isa = words.into_iter().flat_map(u32::to_le_bytes).collect();
@@ -154,10 +179,8 @@ fn hardware_parameter_table_places_split_half_elements() {
     assert_eq!(layout[2].component(0, false), Some((3, 0)));
     assert_eq!(layout[3], params::Param::Full(4));
     let hlsl = super::translate(&ex).map(|out| out.hlsl).unwrap();
-    for read in [
-        "v16 = select(tb_p, (uint)(asuint(i.i2.w)), v16);",
-        "v17 = select(tb_p, (uint)(asuint(i.i4.x)), v17);",
-    ] {
+    for read in ["v16 = select(tb_p, (uint)(asuint(i.i2.w)), v16);", "v17 = select(tb_p, (uint)(asuint(i.i4.x)), v17);"]
+    {
         assert!(hlsl.contains(read), "{read}: {hlsl}");
     }
 }
@@ -168,16 +191,22 @@ fn vector_add_sub_can_discard_the_carry_destination() {
 
     // gfx1030 VOP3B add, sub and subrev with SDST=null; the _ci_ forms read VCC.
     for (opcode, sources) in [
-        (0xd70f_7d04, 0x0002_0501), (0xd710_7d04, 0x0002_0501),
-        (0xd719_7d04, 0x0002_0501), (0xd528_7d04, 0x01aa_0501),
-        (0xd529_7d04, 0x01aa_0501), (0xd52a_7d04, 0x01aa_0501),
+        (0xd70f_7d04, 0x0002_0501),
+        (0xd710_7d04, 0x0002_0501),
+        (0xd719_7d04, 0x0002_0501),
+        (0xd528_7d04, 0x01aa_0501),
+        (0xd529_7d04, 0x01aa_0501),
+        (0xd52a_7d04, 0x01aa_0501),
     ] {
         let hlsl = translate(Stage::Compute, &[opcode, sources]).unwrap();
         assert!(hlsl.contains("v4 = t") || hlsl.contains("v4 = select(tb_p, (uint)(t"), "{hlsl}");
-        assert!(!hlsl.lines().any(|line| {
-            let stmt = line.trim_start();
-            stmt.starts_with("vcc_lo =") || stmt.starts_with("vcc_hi =") || stmt.starts_with("nul =")
-        }), "{hlsl}");
+        assert!(
+            !hlsl.lines().any(|line| {
+                let stmt = line.trim_start();
+                stmt.starts_with("vcc_lo =") || stmt.starts_with("vcc_hi =") || stmt.starts_with("nul =")
+            }),
+            "{hlsl}"
+        );
         assert!(translate(Stage::Compute, &[opcode, sources | (1 << 29)]).is_err());
     }
 }
@@ -220,9 +249,9 @@ fn unsigned_no_carry_clamp_is_specific_to_the_long_encoding() {
 fn mul24_clamps_the_full_product_plus_accumulator_before_packing() {
     for (words, args) in [
         ([0xd50b_8004, 0x0002_0501], "v1, v2, 0u, false"), // unsigned MUL
-        ([0xd542_8004, 0x040e_0501], "v1, v2, v3, true"), // signed MAD
+        ([0xd542_8004, 0x040e_0501], "v1, v2, v3, true"),  // signed MAD
         ([0xd543_8004, 0x040e_0501], "v1, v2, v3, false"), // unsigned MAD
-        ([0x1208_04f9, 0x0606_3201], "v1, v2, 0u, true"), // signed MUL, BYTE_2
+        ([0x1208_04f9, 0x0606_3201], "v1, v2, 0u, true"),  // signed MUL, BYTE_2
     ] {
         let shader = translate_valu_probe(&words, 5).unwrap();
         assert!(shader.contains(&format!("= tb_mad24_sat({args});")));
@@ -233,11 +262,7 @@ fn mul24_clamps_the_full_product_plus_accumulator_before_packing() {
     let ordinary = translate_valu_probe(&[0xd50b_0004, 0x0002_0501], 5).unwrap();
     assert!(!ordinary.contains("tb_mad24_sat"));
     // Integer products have no floating output scale; SDWA DST_UNUSED=3 is reserved.
-    for words in [
-        [0xd50b_8004, 0x0802_0501],
-        [0x1208_04f9, 0x0606_7201],
-        [0x1208_04f9, 0x0606_3a01],
-    ] {
+    for words in [[0xd50b_8004, 0x0802_0501], [0x1208_04f9, 0x0606_7201], [0x1208_04f9, 0x0606_3a01]] {
         assert!(translate_valu_probe(&words, 5).is_err());
     }
 }
@@ -245,9 +270,7 @@ fn mul24_clamps_the_full_product_plus_accumulator_before_packing() {
 #[test]
 fn half_rounding_reads_the_entry_destination_and_obeys_fp_mode() {
     // s_denorm_mode 4; v_floor_f16_e64 v6,-|v1| mul:2
-    let hlsl = float64::tests::translate(
-        Stage::Compute, &[0xbfa5_0004, 0xd5db_0106, 0x2800_0101],
-    ).unwrap();
+    let hlsl = float64::tests::translate(Stage::Compute, &[0xbfa5_0004, 0xd5db_0106, 0x2800_0101]).unwrap();
     assert!(hlsl.lines().next().unwrap().split_whitespace().any(|word| word == "v6"));
     let write = hlsl.lines().find(|line| line.contains("v6 & 0xffff0000u")).unwrap();
     assert!(write.contains("tb_unary_f16(") && write.contains("tb_fp_mode, 0u)"));
@@ -269,9 +292,7 @@ fn half_conversion_only_reads_destination_for_partial_writes() {
 #[test]
 fn fract_f16_applies_the_mode_and_modifiers_to_the_low_half() {
     // s_denorm_mode 4; v_fract_f16_e64 v4,-|v1| mul:2 (gfx1030).
-    let hlsl = float64::tests::translate(
-        Stage::Compute, &[0xbfa5_0004, 0xd5df_0104, 0x2800_0101],
-    ).unwrap();
+    let hlsl = float64::tests::translate(Stage::Compute, &[0xbfa5_0004, 0xd5df_0104, 0x2800_0101]).unwrap();
     assert!(hlsl.contains("v4 & 0xffff0000u"));
     assert!(hlsl.contains("tb_fp_mode, 4u), tb_fp_mode, 2.0, false)"));
     // An unwritten v6 supplies the high half through the entry ABI.
@@ -294,9 +315,7 @@ fn fract_f32_uses_the_guest_denormal_mode() {
 fn conversion_overflow_bit_can_be_set_cleared_and_read() {
     // MODE[23] is FP16_OVFL. Reads including reserved bits remain unsupported.
     let get = 0xb91a_05c1;
-    let hlsl = float64::tests::translate(Stage::Compute, &[
-        0xba80_05c1, 1, get, 0xba80_05c1, 0, get,
-    ]).unwrap();
+    let hlsl = float64::tests::translate(Stage::Compute, &[0xba80_05c1, 1, get, 0xba80_05c1, 0, get]).unwrap();
     assert!(hlsl.contains("((tb_fp_mode >> 23) & 0x1u)"));
     assert!(hlsl.contains("((0x1u & 0x1u) << 23)") && hlsl.contains("((0x0u & 0x1u) << 23)"));
     assert!(float64::tests::translate(Stage::Compute, &[get | (1 << 11)]).is_err());
@@ -337,15 +356,13 @@ fn reads_all_mode_fields_through_ieee() {
 #[test]
 fn wide_mode_writes_update_readable_bits() {
     // Write MODE[9:0] from s5, overwrite MODE[10:6] with 9, read bit 8.
-    let hlsl = float64::tests::translate(Stage::Compute,
-        &[0xb985_4801, 0xba80_2181, 9, 0xb91a_0201]).unwrap();
+    let hlsl = float64::tests::translate(Stage::Compute, &[0xb985_4801, 0xba80_2181, 9, 0xb91a_0201]).unwrap();
     assert!(hlsl.lines().next().unwrap().split_whitespace().any(|reg| reg == "s5"));
     assert!(hlsl.contains("((s5 & 0x3ffu) << 0)"));
     assert!(hlsl.contains("((0x9u & 0xfu) << 6)"));
     // The immediate form's encoding has a zero in the SGPR field, but
     // leaves the entry value of s0 available to the following v_mov.
-    let hlsl = float64::tests::translate(Stage::Compute,
-        &[0xba80_2181, 9, 0x7e08_0200]).unwrap();
+    let hlsl = float64::tests::translate(Stage::Compute, &[0xba80_2181, 9, 0x7e08_0200]).unwrap();
     assert!(hlsl.lines().next().unwrap().split_whitespace().any(|reg| reg == "s0"));
 }
 
@@ -367,8 +384,7 @@ fn omod_scales_the_rounded_result_by_its_exponent() {
     let hlsl = translate(Stage::Compute, &[0xd507_0004, 0x1802_0501]).unwrap();
     let rhs = "asuint(tb_omod(tb_mull(asfloat(v1), asfloat(v2)), -1))";
     assert!(
-        hlsl.contains(&format!("v4 = {rhs};"))
-            || hlsl.contains(&format!("v4 = select(tb_p, (uint)({rhs}), v4);")),
+        hlsl.contains(&format!("v4 = {rhs};")) || hlsl.contains(&format!("v4 = select(tb_p, (uint)({rhs}), v4);")),
         "{hlsl}"
     );
     assert!(hlsl.contains("float tb_omod(float x, int k) {"), "{hlsl}");
@@ -396,8 +412,11 @@ fn sdwa_f32_rounding_applies_input_and_output_modifiers() {
     use super::float64::tests::translate;
     // gfx1030: v_<op>_f32_sdwa v4, -|v1| mul:2, both selectors DWORD.
     for (opcode, intrinsic) in [
-        (0x7e08_40f9, "tb_fract_f32"), (0x7e08_42f9, "trunc"), (0x7e08_44f9, "ceil"),
-        (0x7e08_46f9, "round"), (0x7e08_48f9, "floor"),
+        (0x7e08_40f9, "tb_fract_f32"),
+        (0x7e08_42f9, "trunc"),
+        (0x7e08_44f9, "ceil"),
+        (0x7e08_46f9, "round"),
+        (0x7e08_48f9, "floor"),
     ] {
         let hlsl = translate(Stage::Compute, &[opcode, 0x0036_5601]).unwrap();
         let mode = if intrinsic == "tb_fract_f32" { ", 0u" } else { "" };
@@ -412,14 +431,15 @@ fn sdwa_integer_to_float_has_float_output_and_integer_input_modifiers() {
     // gfx1030: signed/unsigned dword, signed nibble offset, then unsigned bytes 0..3.
     // Each writes v4 from v1 with clamp mul:4 and both selectors DWORD.
     let sdwa = 0x0006_b601;
-    for opcode in [0x7e08_0af9, 0x7e08_0cf9, 0x7e08_1cf9, 0x7e08_22f9,
-                   0x7e08_24f9, 0x7e08_26f9, 0x7e08_28f9] {
+    for opcode in [0x7e08_0af9, 0x7e08_0cf9, 0x7e08_1cf9, 0x7e08_22f9, 0x7e08_24f9, 0x7e08_26f9, 0x7e08_28f9] {
         let hlsl = translate(Stage::Compute, &[opcode, sdwa]).unwrap();
-        assert!(hlsl.lines().any(|line| {
-            (line.contains("v4 = asuint(saturate(") && line.ends_with(", 2)));"))
-                || (line.contains("v4 = select(tb_p, (uint)(asuint(saturate(")
-                    && line.ends_with(", 2)))), v4);"))
-        }), "{hlsl}");
+        assert!(
+            hlsl.lines().any(|line| {
+                (line.contains("v4 = asuint(saturate(") && line.ends_with(", 2)));"))
+                    || (line.contains("v4 = select(tb_p, (uint)(asuint(saturate(") && line.ends_with(", 2)))), v4);"))
+            }),
+            "{hlsl}"
+        );
         // SRC0_NEG is invalid for an integer input.
         let error = translate(Stage::Compute, &[opcode, sdwa | (1 << 20)]).unwrap_err();
         assert!(error.contains("unsupported SDWA neg/abs"), "{error}");
@@ -546,7 +566,13 @@ fn pixel_heap_base_accepts_rooted_resource_heap_without_heap_map() {
         root_sig: None,
     };
     assert_eq!(pixel_heap_base(&ex, 5), Some(10));
-    ex.root_sig = Some(crate::meta::RootSig { version: 2, flags: 0x401, params: vec![], num_static_samplers: 0, static_samplers: vec![] });
+    ex.root_sig = Some(crate::meta::RootSig {
+        version: 2,
+        flags: 0x401,
+        params: vec![],
+        num_static_samplers: 0,
+        static_samplers: vec![],
+    });
     assert_eq!(pixel_heap_base(&ex, 5), Some(10));
     assert_eq!(pixel_heap_base(&ex, 6), None);
     ex.root_sig.as_mut().unwrap().flags = 0x1;
@@ -767,21 +793,20 @@ fn lane_insn(mnemonic: &str, op: u32, dst: Vec<Opnd>, src: Vec<Opnd>) -> Insn {
 }
 
 fn sgpr_lane_readlane(v: u8, lane: u8, dst: u8) -> Insn {
-    lane_insn("v_readlane_b32", 0x360,
-              vec![Opnd::Vgpr(dst)],
-              vec![Opnd::Vgpr(v), Opnd::Sgpr(lane), Opnd::Sgpr(0)])
+    lane_insn("v_readlane_b32", 0x360, vec![Opnd::Vgpr(dst)], vec![Opnd::Vgpr(v), Opnd::Sgpr(lane), Opnd::Sgpr(0)])
 }
 
 fn const_lane_readlane(v: u8, lane: i64, dst: u8) -> Insn {
-    lane_insn("v_readlane_b32", 0x360,
-              vec![Opnd::Vgpr(dst)],
-              vec![Opnd::Vgpr(v), Opnd::ConstInt(lane), Opnd::Sgpr(0)])
+    lane_insn("v_readlane_b32", 0x360, vec![Opnd::Vgpr(dst)], vec![Opnd::Vgpr(v), Opnd::ConstInt(lane), Opnd::Sgpr(0)])
 }
 
 fn spill_writelane(v: u8, lane: i64, value: u8) -> Insn {
-    lane_insn("v_writelane_b32", 0x361,
-              vec![Opnd::Vgpr(v)],
-              vec![Opnd::Sgpr(value), Opnd::ConstInt(lane), Opnd::Sgpr(0)])
+    lane_insn(
+        "v_writelane_b32",
+        0x361,
+        vec![Opnd::Vgpr(v)],
+        vec![Opnd::Sgpr(value), Opnd::ConstInt(lane), Opnd::Sgpr(0)],
+    )
 }
 
 #[test]
@@ -812,20 +837,39 @@ fn sgpr_lane_readlane_refused_on_spill_area() {
 #[test]
 fn lower_first_lane_reads_ignores_unused_vop3_s0_padding() {
     let ff1 = Insn {
-        offset: 0, enc: Enc::Sop1, op: 0x14, mnemonic: "s_ff1_i32_b64".into(),
-        dst: vec![Opnd::Sgpr(0)], src: vec![Opnd::Sgpr(0)], aux: Default::default(), dwords: 1, raw: vec![0],
+        offset: 0,
+        enc: Enc::Sop1,
+        op: 0x14,
+        mnemonic: "s_ff1_i32_b64".into(),
+        dst: vec![Opnd::Sgpr(0)],
+        src: vec![Opnd::Sgpr(0)],
+        aux: Default::default(),
+        dwords: 1,
+        raw: vec![0],
     };
     // VOP3-encoded VOP1 (op 0x1ab = v_rcp_iflag_f32) pads unused src[1]/src[2] with Sgpr(0).
     let rcp = Insn {
-        offset: 4, enc: Enc::Vop3, op: 0x1ab, mnemonic: "v_rcp_iflag_f32".into(),
-        dst: vec![Opnd::Vgpr(40)], src: vec![Opnd::Vgpr(40), Opnd::Sgpr(0), Opnd::Sgpr(0)],
-        aux: Default::default(), dwords: 2, raw: vec![0, 0],
+        offset: 4,
+        enc: Enc::Vop3,
+        op: 0x1ab,
+        mnemonic: "v_rcp_iflag_f32".into(),
+        dst: vec![Opnd::Vgpr(40)],
+        src: vec![Opnd::Vgpr(40), Opnd::Sgpr(0), Opnd::Sgpr(0)],
+        aux: Default::default(),
+        dwords: 2,
+        raw: vec![0, 0],
     };
     let read = sgpr_lane_readlane(39, 0, 4);
     let clobber = Insn {
-        offset: 16, enc: Enc::Sop2, op: 0x0e, mnemonic: "s_and_b64".into(),
-        dst: vec![Opnd::Sgpr(0)], src: vec![Opnd::Sgpr(72), Opnd::ExecLo],
-        aux: Default::default(), dwords: 1, raw: vec![0],
+        offset: 16,
+        enc: Enc::Sop2,
+        op: 0x0e,
+        mnemonic: "s_and_b64".into(),
+        dst: vec![Opnd::Sgpr(0)],
+        src: vec![Opnd::Sgpr(72), Opnd::ExecLo],
+        aux: Default::default(),
+        dwords: 1,
+        raw: vec![0],
     };
     let mut insns = vec![ff1, rcp, read, clobber];
     lower_first_lane_reads(&mut insns);
@@ -836,22 +880,43 @@ fn lower_first_lane_reads_ignores_unused_vop3_s0_padding() {
 
 fn first_lane_election(offset: usize) -> Insn {
     Insn {
-        offset, enc: Enc::Sop1, op: 0x14, mnemonic: "s_ff1_i32_b64".into(),
-        dst: vec![Opnd::Sgpr(0)], src: vec![Opnd::Sgpr(0)], aux: Default::default(), dwords: 1, raw: vec![0],
+        offset,
+        enc: Enc::Sop1,
+        op: 0x14,
+        mnemonic: "s_ff1_i32_b64".into(),
+        dst: vec![Opnd::Sgpr(0)],
+        src: vec![Opnd::Sgpr(0)],
+        aux: Default::default(),
+        dwords: 1,
+        raw: vec![0],
     }
 }
 
 fn sop2_at(offset: usize, mnemonic: &str, dst: Vec<Opnd>, src: Vec<Opnd>) -> Insn {
     Insn {
-        offset, enc: Enc::Sop2, op: 0, mnemonic: mnemonic.into(), dst, src,
-        aux: Default::default(), dwords: 1, raw: vec![0],
+        offset,
+        enc: Enc::Sop2,
+        op: 0,
+        mnemonic: mnemonic.into(),
+        dst,
+        src,
+        aux: Default::default(),
+        dwords: 1,
+        raw: vec![0],
     }
 }
 
 fn branch_at(offset: usize, mnemonic: &str) -> Insn {
     Insn {
-        offset, enc: Enc::Sopp, op: 2, mnemonic: mnemonic.into(), dst: vec![], src: vec![],
-        aux: Default::default(), dwords: 1, raw: vec![0],
+        offset,
+        enc: Enc::Sopp,
+        op: 2,
+        mnemonic: mnemonic.into(),
+        dst: vec![],
+        src: vec![],
+        aux: Default::default(),
+        dwords: 1,
+        raw: vec![0],
     }
 }
 
@@ -891,8 +956,15 @@ fn lower_first_lane_reads_keeps_a_live_lane_index_across_a_branch() {
 fn lower_first_lane_reads_finds_an_election_past_sixty_four_instructions() {
     let mut insns = vec![first_lane_election(0)];
     insns.extend((1..=70).map(|i| Insn {
-        offset: 4 * i, enc: Enc::Sopp, op: 0, mnemonic: "s_nop".into(),
-        dst: vec![], src: vec![], aux: Default::default(), dwords: 1, raw: vec![0],
+        offset: 4 * i,
+        enc: Enc::Sopp,
+        op: 0,
+        mnemonic: "s_nop".into(),
+        dst: vec![],
+        src: vec![],
+        aux: Default::default(),
+        dwords: 1,
+        raw: vec![0],
     }));
     let mut read = sgpr_lane_readlane(57, 0, 18);
     read.offset = 4 * 71;
@@ -907,9 +979,15 @@ fn lower_first_lane_reads_stops_at_an_exec_write() {
     let mut read = sgpr_lane_readlane(57, 0, 18);
     read.offset = 0x10;
     let cmp = Insn {
-        offset: 8, enc: Enc::Vopc, op: 0, mnemonic: "v_cmpx_eq_u32".into(),
-        dst: vec![], src: vec![Opnd::Sgpr(7), Opnd::Vgpr(8)],
-        aux: Default::default(), dwords: 1, raw: vec![0],
+        offset: 8,
+        enc: Enc::Vopc,
+        op: 0,
+        mnemonic: "v_cmpx_eq_u32".into(),
+        dst: vec![],
+        src: vec![Opnd::Sgpr(7), Opnd::Vgpr(8)],
+        aux: Default::default(),
+        dwords: 1,
+        raw: vec![0],
     };
     let mut insns = vec![first_lane_election(0), cmp, read, branch_at(0x14, "s_endpgm")];
     lower_first_lane_reads(&mut insns);
@@ -936,12 +1014,15 @@ fn mixed_lane_compute(group: [u32; 3], words: &[u32]) -> Result<Translated, Stri
 #[test]
 fn mixed_lane_wave32_preserves_width_and_encoding_guards() {
     let words = [
-        0xd4c2_000b, 0x0201_0100, // v_cmp_eq_u32 s11, v0, 0
-        0xbe84_3c0b,             // s_and_saveexec_b32 s4, s11
-        0xd761_0001, 0x0201_1608, // v_writelane_b32 v1, s8, 11
-        0x7e0a_0504,             // v_readfirstlane_b32 s5, v4
-        0xd760_0007, 0x0200_0b01, // v_readlane_b32 s7, v1, s5
-        0xbf81_0000,             // s_endpgm
+        0xd4c2_000b,
+        0x0201_0100, // v_cmp_eq_u32 s11, v0, 0
+        0xbe84_3c0b, // s_and_saveexec_b32 s4, s11
+        0xd761_0001,
+        0x0201_1608, // v_writelane_b32 v1, s8, 11
+        0x7e0a_0504, // v_readfirstlane_b32 s5, v4
+        0xd760_0007,
+        0x0200_0b01, // v_readlane_b32 s7, v1, s5
+        0xbf81_0000, // s_endpgm
     ];
     assert_eq!(mixed_lane_compute([32, 1, 1], &words).unwrap().required_wave_size, Some(32));
     assert!(mixed_lane_compute([16, 1, 1], &words).is_err());
@@ -961,13 +1042,16 @@ fn mixed_lane_wave32_preserves_width_and_encoding_guards() {
 #[test]
 fn mixed_lane_wave32_refuses_unverified_control_flow() {
     let words = [
-        0xd4c2_000b, 0x0201_0100, // v_cmp_eq_u32 s11, v0, 0
-        0xbe84_3c0b,             // s_and_saveexec_b32 s4, s11
-        0xbf82_0001,             // s_branch into the second word of WRITELANE
-        0xd761_0001, 0x0201_1608, // v_writelane_b32 v1, s8, 11
-        0x7e0a_0504,             // v_readfirstlane_b32 s5, v4
-        0xd760_0007, 0x0200_0b01, // v_readlane_b32 s7, v1, s5
-        0xbf81_0000,             // s_endpgm
+        0xd4c2_000b,
+        0x0201_0100, // v_cmp_eq_u32 s11, v0, 0
+        0xbe84_3c0b, // s_and_saveexec_b32 s4, s11
+        0xbf82_0001, // s_branch into the second word of WRITELANE
+        0xd761_0001,
+        0x0201_1608, // v_writelane_b32 v1, s8, 11
+        0x7e0a_0504, // v_readfirstlane_b32 s5, v4
+        0xd760_0007,
+        0x0200_0b01, // v_readlane_b32 s7, v1, s5
+        0xbf81_0000, // s_endpgm
     ];
     let error = mixed_lane_compute([32, 1, 1], &words).err().unwrap();
     assert!(error.contains("whole-wave scalar dispatch"), "{error}");

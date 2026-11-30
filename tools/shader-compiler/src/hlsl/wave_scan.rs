@@ -11,21 +11,33 @@ pub(super) struct Scan {
 // are wave-uniform: every lane compares the same counter against local X / 64.
 // Keep the original loop and all of its register writes in the common emitter.
 fn subtotal_loop(insns: &[Insn]) -> Option<std::ops::Range<usize>> {
-    let back = insns
-        .iter()
-        .position(|i| i.mnemonic == "s_cbranch_scc1" && i.aux.imm < 0)?;
-    let start = insns[..back]
-        .iter()
-        .rposition(|i| i.mnemonic == "v_cmpx_ne_u32")?
-        .checked_sub(1)?;
+    let back = insns.iter().position(|i| i.mnemonic == "s_cbranch_scc1" && i.aux.imm < 0)?;
+    let start = insns[..back].iter().rposition(|i| i.mnemonic == "v_cmpx_ne_u32")?.checked_sub(1)?;
     let end = back.checked_add(2)?;
-    let block: Vec<_> = insns
-        .get(start..end)?
-        .iter()
-        .filter(|i| i.mnemonic != "s_nop")
-        .collect();
-    let [save, test, skip, copy, live, init, zero, jump, mask, read, offset, inc, address, load, wait, add, snapshot, done, remaining, repeat, restore] =
-        block[..]
+    let block: Vec<_> = insns.get(start..end)?.iter().filter(|i| i.mnemonic != "s_nop").collect();
+    let [
+        save,
+        test,
+        skip,
+        copy,
+        live,
+        init,
+        zero,
+        jump,
+        mask,
+        read,
+        offset,
+        inc,
+        address,
+        load,
+        wait,
+        add,
+        snapshot,
+        done,
+        remaining,
+        repeat,
+        restore,
+    ] = block[..]
     else {
         return None;
     };
@@ -43,20 +55,14 @@ fn subtotal_loop(insns: &[Insn]) -> Option<std::ops::Range<usize>> {
     let zero_i = Opnd::ConstInt(0);
     let exec = Opnd::ExecLo;
     let is = |i: &Insn, m: &str, d: Opnd, src: &[Opnd]| i.mnemonic == m && i.dst == [d] && i.src == src;
-    let jumps =
-        |i: &Insn, m: &str, dest: &Insn| i.mnemonic == m && i.pc() + 4 + 4 * i.aux.imm == dest.pc();
+    let jumps = |i: &Insn, m: &str, dest: &Insn| i.mnemonic == m && i.pc() + 4 + 4 * i.aux.imm == dest.pc();
     let definition = insns[..start].iter().rposition(|i| i.dst.contains(&wave))?;
     // A lane-local shift of the unmodified local X must reach every invocation.
     // The intervening vector ALU instructions write a single explicit destination.
     if !matches!(wave, Opnd::Vgpr(_))
         || !matches!(acc, Opnd::Vgpr(_))
         || wave == acc
-        || !is(
-            &insns[definition],
-            "v_lshrrev_b32",
-            wave,
-            &[Opnd::ConstInt(6), Opnd::Vgpr(0)],
-        )
+        || !is(&insns[definition], "v_lshrrev_b32", wave, &[Opnd::ConstInt(6), Opnd::Vgpr(0)])
         || insns[..definition].iter().any(|i| {
             (i.dst.contains(&Opnd::Vgpr(0)) && i.mnemonic != "v_nop")
                 || i.dst.contains(&Opnd::ExecLo)
@@ -133,10 +139,7 @@ fn subtotal_loop(insns: &[Insn]) -> Option<std::ops::Range<usize>> {
     // An external edge into this region would bypass the initialization above.
     for i in insns[..start].iter().chain(&insns[end..]) {
         let target = i.pc() + 4 + 4 * i.aux.imm;
-        if i.enc == Enc::Sopp
-            && Emitter::branch_cond(i.op).is_some()
-            && (save.pc()..=restore.pc()).contains(&target)
-        {
+        if i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some() && (save.pc()..=restore.pc()).contains(&target) {
             return None;
         }
     }
@@ -159,7 +162,7 @@ pub(super) fn prepare(ex: &ShaderExtract, insns: &mut [Insn]) -> Result<Option<S
     let Some([x, 1, 1]) = ex.psv_threads else {
         return Ok(None);
     };
-    if ex.stage != Stage::Compute || !ex.root_sig.as_ref().is_some_and(|r| r.flags == 0x0300_0000) {
+    if ex.stage != Stage::Compute || ex.root_sig.as_ref().is_none_or(|r| r.flags != 0x0300_0000) {
         return Ok(None);
     }
     let steps = [0x1e, 0x3c, 0x78, 0xf0, 0x1e0];
@@ -174,25 +177,18 @@ pub(super) fn prepare(ex: &ShaderExtract, insns: &mut [Insn]) -> Result<Option<S
         return Ok(None);
     }
 
-    let reads_half = insns
-        .iter()
-        .any(|i| i.mnemonic == "v_readlane_b32" && i.src.get(1) == Some(&Opnd::ConstInt(31)));
+    let reads_half = insns.iter().any(|i| i.mnemonic == "v_readlane_b32" && i.src.get(1) == Some(&Opnd::ConstInt(31)));
     let width = if reads_half { 64 } else { 32 };
     let final_lane = insns
         .iter()
         .any(|i| i.mnemonic == "v_cmp_eq_u32" && i.src == [Opnd::ConstInt(i64::from(width - 1)), Opnd::Vgpr(0)]);
-    let upper_count = insns
-        .iter()
-        .any(|i| i.mnemonic == "v_mbcnt_hi_u32_b32" && i.src.first() == Some(&Opnd::ConstInt(-1)));
+    let upper_count =
+        insns.iter().any(|i| i.mnemonic == "v_mbcnt_hi_u32_b32" && i.src.first() == Some(&Opnd::ConstInt(-1)));
     if x == 0 || x % width != 0 || !(final_lane && x == width || width == 64 && upper_count) {
         return Ok(None);
     }
 
-    let subtotal = if width == 64 {
-        subtotal_loop(insns).unwrap_or(0..0)
-    } else {
-        0..0
-    };
+    let subtotal = if width == 64 { subtotal_loop(insns).unwrap_or(0..0) } else { 0..0 };
     let Some(last) = insns.iter().rposition(collective) else { return Ok(None) };
     let mut saved = None;
     for idx in 0..insns.len() {
@@ -228,9 +224,10 @@ pub(super) fn prepare(ex: &ShaderExtract, insns: &mut [Insn]) -> Result<Option<S
             continue;
         }
         if let Some(Opnd::Sgpr(n)) = saved
-            && i.dst.iter().any(|o| *o == Opnd::Sgpr(n) || *o == Opnd::Sgpr(n + 1)) {
-                return Err("wave scan clobbers saved EXEC".into());
-            }
+            && i.dst.iter().any(|o| *o == Opnd::Sgpr(n) || *o == Opnd::Sgpr(n + 1))
+        {
+            return Err("wave scan clobbers saved EXEC".into());
+        }
         if i.mnemonic == "s_mov_b64" && i.dst == [Opnd::ExecLo] && saved.is_some() && i.src.first() == saved.as_ref() {
             saved = None;
         } else if i.mnemonic == "s_and_saveexec_b64" || (i.mnemonic == "s_mov_b64" && i.src == [Opnd::ExecLo]) {
@@ -254,7 +251,19 @@ pub(super) fn prepare(ex: &ShaderExtract, insns: &mut [Insn]) -> Result<Option<S
             let selector = match lane {
                 Opnd::ConstInt(l) if (0..i64::from(width)).contains(l) => 128 + u32::try_from(*l).expect("in 0..width"),
                 Opnd::Sgpr(n) => u32::from(*n),
-                Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => return Err("unsupported scan lane selector".into()),
+                Opnd::Vgpr(_)
+                | Opnd::VccLo
+                | Opnd::VccHi
+                | Opnd::ExecLo
+                | Opnd::ExecHi
+                | Opnd::M0
+                | Opnd::Scc
+                | Opnd::Null
+                | Opnd::ConstInt(_)
+                | Opnd::ConstF32(_)
+                | Opnd::Literal(_)
+                | Opnd::Raw(_)
+                | Opnd::Temp(_) => return Err("unsupported scan lane selector".into()),
             };
             if i.raw != [0xd7600000 | u32::from(*d), selector << 9 | 256 | u32::from(*v)] {
                 return Err("invalid scan lane read encoding".into());

@@ -1,8 +1,7 @@
 //! Multi-view Nanite instance culling appends (instance flags, view ID)
 //! after every packed view. A 64-thread group can span two host subgroups.
 use super::{
-    compute_group, fssm_bindings, packed_root::matches_program, Emitter, Enc, Insn, Opnd, Res,
-    ShaderExtract, Stage,
+    Emitter, Enc, Insn, Opnd, Res, ShaderExtract, Stage, compute_group, fssm_bindings, packed_root::matches_program,
 };
 
 #[derive(Clone, Copy)]
@@ -49,10 +48,7 @@ fn capture(op: &mut Insn, mnemonic: &str, sources: Vec<Opnd>) {
 }
 
 pub(super) fn prepare(ex: &ShaderExtract, insns: &mut Vec<Insn>) -> Option<ViewProgram> {
-    if ex.stage != Stage::Compute
-        || ex.entry.as_deref() != Some("InstanceCull")
-        || compute_group(ex) != [64, 1, 1]
-    {
+    if ex.stage != Stage::Compute || ex.entry.as_deref() != Some("InstanceCull") || compute_group(ex) != [64, 1, 1] {
         return None;
     }
     let program = if matches_program(&ex.isa, 5084, 0xc892c2898fc4dfd6) {
@@ -60,14 +56,7 @@ pub(super) fn prepare(ex: &ShaderExtract, insns: &mut Vec<Insn>) -> Option<ViewP
     } else if matches_program(&ex.isa, 6804, 0x974e2b1648c67f62) {
         SHADOW_HZB
     } else if matches_program(&ex.isa, 5164, 0xdacaa03f58169cce) {
-        ViewProgram {
-            join: 0x1418,
-            back: 0x1424,
-            capture: 0x10f0,
-            node: 37,
-            checks: [0x4d4, 0x5ac, 0x109c],
-            ..SHADOW
-        }
+        ViewProgram { join: 0x1418, back: 0x1424, capture: 0x10f0, node: 37, checks: [0x4d4, 0x5ac, 0x109c], ..SHADOW }
     } else if matches_program(&ex.isa, 6860, 0x8465f9ec4130847e) {
         ViewProgram {
             join: 0x1ab8,
@@ -85,19 +74,14 @@ pub(super) fn prepare(ex: &ShaderExtract, insns: &mut Vec<Insn>) -> Option<ViewP
     // ordered writes at the one workgroup rendezvous before the next view.
     insns.retain(|op| {
         (op.offset <= program.capture || op.offset >= program.join)
-            && (!program.hzb
-                || !(program.hidden_start + 1..program.hidden_start + 0x1c8).contains(&op.offset))
+            && (!program.hzb || !(program.hidden_start + 1..program.hidden_start + 0x1c8).contains(&op.offset))
     });
     for op in insns {
         if op.offset == program.capture {
             capture(
                 op,
                 "tb_view_candidate",
-                vec![
-                    Opnd::Vgpr(program.node),
-                    Opnd::Sgpr(program.capacity),
-                    Opnd::Sgpr(program.address),
-                ],
+                vec![Opnd::Vgpr(program.node), Opnd::Sgpr(program.capacity), Opnd::Sgpr(program.address)],
             );
         } else if program.hzb && op.offset == program.hidden_start {
             capture(op, "tb_view_occluded", vec![Opnd::Vgpr(0)]);
@@ -126,53 +110,27 @@ impl ViewProgram {
                 (8, 5),
             ]
         } else {
-            &[
-                (2, 0),
-                (5, 0),
-                (5, 1),
-                (5, 2),
-                (5, 3),
-                (4, 4),
-                (6, 0),
-                (7, 1),
-                (8, 2),
-                (8, 3),
-            ]
+            &[(2, 0), (5, 0), (5, 1), (5, 2), (5, 3), (4, 4), (6, 0), (7, 1), (8, 2), (8, 3)]
         };
         if em.ex.resources.len() != bindings.len()
             || !bindings.iter().all(|&(kind, slot)| {
-                em.ex
-                    .resources
-                    .iter()
-                    .any(|r| (r.res_type, r.space, r.lower, r.upper) == (kind, 0, slot, slot))
+                em.ex.resources.iter().any(|r| (r.res_type, r.space, r.lower, r.upper) == (kind, 0, slot, slot))
             })
         {
-            return Err(format!(
-                "unsupported multi-view culling bindings {:?}",
-                em.ex.resources
-            ));
+            return Err(format!("unsupported multi-view culling bindings {:?}", em.ex.resources));
         }
         for (&(uav, slot), words) in &mut em.sbuf {
             *words = fssm_bindings::structured_words(em.ex, slot, uav)?;
         }
         let view = if self.hzb { 4 } else { 3 };
-        for (offset, expected) in
-            self.checks
-                .into_iter()
-                .zip([Res::Cb(0), Res::Buf(view, false), Res::Uav(0, 1)])
-        {
+        for (offset, expected) in self.checks.into_iter().zip([Res::Cb(0), Res::Buf(view, false), Res::Uav(0, 1)]) {
             let index = em.insns.iter().position(|op| op.offset == offset);
             if index.and_then(|i| em.res.get(&i)).map(Vec::as_slice) != Some(&[expected][..]) {
-                return Err(format!(
-                    "unexpected multi-view culling descriptor at {offset:#x}"
-                ));
+                return Err(format!("unexpected multi-view culling descriptor at {offset:#x}"));
             }
         }
-        let atomic = em
-            .insns
-            .iter()
-            .find(|op| op.offset == self.checks[2])
-            .ok_or("missing instance visibility atomic")?;
+        let atomic =
+            em.insns.iter().find(|op| op.offset == self.checks[2]).ok_or("missing instance visibility atomic")?;
         match atomic.raw.as_slice() {
             [0xf05c1108, _] => {}
             [0xf05c1308, _] => {

@@ -38,16 +38,16 @@ pub(crate) fn run_logged<R, F: FnOnce() -> R>(label: &str, job: F) -> R {
     let mut slot = Some(job);
     let pointer = AssertSend(&mut slot as *mut Option<F>);
     let result = std::thread::scope(|scope| {
-        let spawned = std::thread::Builder::new()
-            .name("tuxbox-pipeline".into())
-            .stack_size(STACK_BYTES)
-            .spawn_scoped(scope, move || {
+        let spawned = std::thread::Builder::new().name("tuxbox-pipeline".into()).stack_size(STACK_BYTES).spawn_scoped(
+            scope,
+            move || {
                 let pointer = pointer;
                 // SAFETY: the spawning thread waits for this scope to end
                 // before reading `slot` again.
                 let job = unsafe { (*pointer.0).take() }.expect("pipeline job already taken");
                 AssertSend(job())
-            });
+            },
+        );
         match spawned {
             Ok(handle) => Some(handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)).0),
             Err(_) => None,
@@ -77,9 +77,7 @@ where
     let deadline = pipeline_deadline();
     static ANNOUNCED: std::sync::Once = std::sync::Once::new();
     if deadline.is_zero() {
-        crate::diagnostics::log_once(&ANNOUNCED, || {
-            "compute pipelines wait for the driver compile".to_string()
-        });
+        crate::diagnostics::log_once(&ANNOUNCED, || "compute pipelines wait for the driver compile".to_string());
     } else {
         crate::diagnostics::log_once(&ANNOUNCED, || {
             format!(
@@ -114,7 +112,12 @@ fn max_live() -> usize {
     // One per CPU, capped, so a title that keeps submitting cannot pile up
     // hundreds of detached compiles.
     let chosen = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(8).clamp(2, 16);
-    match MAX_LIVE.compare_exchange(0, chosen, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire) {
+    match MAX_LIVE.compare_exchange(
+        0,
+        chosen,
+        std::sync::atomic::Ordering::AcqRel,
+        std::sync::atomic::Ordering::Acquire,
+    ) {
         Ok(_) => chosen,
         Err(existing) => existing,
     }
@@ -209,10 +212,7 @@ fn spawn_pipeline<F>(job: F) -> std::io::Result<std::thread::JoinHandle<()>>
 where
     F: FnOnce() + Send + 'static,
 {
-    std::thread::Builder::new()
-        .name("tuxbox-pipeline".into())
-        .stack_size(STACK_BYTES)
-        .spawn(job)
+    std::thread::Builder::new().name("tuxbox-pipeline".into()).stack_size(STACK_BYTES).spawn(job)
 }
 
 fn take_job<T>(slot: &std::sync::Mutex<Option<T>>) -> T {
@@ -364,10 +364,7 @@ impl Drop for PipelineWatch {
         let elapsed = self.started.elapsed().as_secs();
         flights().retain(|flight| flight.id != id);
         if elapsed >= 5 || request_trace(&self.label) {
-            crate::diagnostics::log(&format!(
-                "CreatePipelineState #{id} {} finished in {elapsed}s",
-                self.label
-            ));
+            crate::diagnostics::log(&format!("CreatePipelineState #{id} {} finished in {elapsed}s", self.label));
         }
     }
 }
@@ -376,7 +373,8 @@ impl Drop for PipelineWatch {
 // continue to report only slow calls, now with exact request attribution.
 fn request_trace(label: &str) -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    label.starts_with("CS ") && label.contains(" request=")
+    label.starts_with("CS ")
+        && label.contains(" request=")
         && *ENABLED.get_or_init(|| std::env::var("TUXBOX_TRACE_PIPELINE_REQUESTS").as_deref() == Ok("1"))
 }
 
@@ -396,10 +394,10 @@ fn watch() {
                 if elapsed < flight.next_due {
                     continue;
                 }
-                notes.push((flight.id, format!(
-                    "CreatePipelineState #{} {} still running {elapsed}s",
-                    flight.id, flight.label
-                )));
+                notes.push((
+                    flight.id,
+                    format!("CreatePipelineState #{} {} still running {elapsed}s", flight.id, flight.label),
+                ));
                 flight.next_due = elapsed.saturating_add(15);
             }
         }

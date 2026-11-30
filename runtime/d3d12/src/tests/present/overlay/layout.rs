@@ -32,7 +32,10 @@ fn panel_sits_in_the_requested_corner() {
 fn panel_that_does_not_fit_is_skipped() {
     assert_eq!(origin(Corner::TopRight, panel_size((BASE_WIDTH, BASE_HEIGHT), 1), (400, 1080), 1), None);
     assert_eq!(origin(Corner::TopRight, panel_size((BASE_WIDTH, BASE_HEIGHT), 1), (1920, 100), 1), None);
-    assert!(origin(Corner::TopRight, panel_size((BASE_WIDTH, BASE_HEIGHT), 1), (BASE_WIDTH + 32, BASE_HEIGHT + 32), 1).is_some());
+    assert!(
+        origin(Corner::TopRight, panel_size((BASE_WIDTH, BASE_HEIGHT), 1), (BASE_WIDTH + 32, BASE_HEIGHT + 32), 1)
+            .is_some()
+    );
 }
 
 #[test]

@@ -48,10 +48,7 @@ impl<V> DescriptorMap<V> {
         if count == 0 || stride == 0 {
             return Vec::new();
         }
-        let Some(end) = (count as usize)
-            .checked_mul(stride)
-            .and_then(|span| dst.checked_add(span))
-        else {
+        let Some(end) = (count as usize).checked_mul(stride).and_then(|span| dst.checked_add(span)) else {
             return Vec::new();
         };
         let removed: Vec<V> = {
@@ -59,16 +56,9 @@ impl<V> DescriptorMap<V> {
             if views.is_empty() {
                 return Vec::new();
             }
-            views
-                .extract_if(dst..end, |_, _| true)
-                .map(|(_, v)| v)
-                .collect()
+            views.extract_if(dst..end, |_, _| true).map(|(_, v)| v).collect()
         };
-        if removed.is_empty() {
-            Vec::new()
-        } else {
-            self.retire_deferred(removed)
-        }
+        if removed.is_empty() { Vec::new() } else { self.retire_deferred(removed) }
     }
 }
 
@@ -96,9 +86,7 @@ impl<V: Clone> DescriptorRange<V> {
 
 impl<V> Drop for DescriptorRange<V> {
     fn drop(&mut self) {
-        lock(&self.views.0)
-            .extract_if(self.range.clone(), |_, _| true)
-            .for_each(drop);
+        lock(&self.views.0).extract_if(self.range.clone(), |_, _| true).for_each(drop);
     }
 }
 
@@ -121,7 +109,6 @@ impl<T> Views<T> {
             entries.remove(&handle);
         }
     }
-
 }
 
 pub(crate) struct PlacedView<T = super::Texture> {
@@ -190,8 +177,12 @@ impl<T> DescriptorMap<PlacedView<T>> {
     pub(crate) fn writable(&self, ranges: &[Range<usize>], out: &mut Vec<(usize, Arc<T>)>) {
         let views = lock(&self.0);
         for heap in &coalesce(ranges) {
-            out.extend(views.range(heap.clone()).filter(|(_, view)| view.writable)
-                .filter_map(|(&handle, view)| Some((handle, view.texture.upgrade()?))));
+            out.extend(
+                views
+                    .range(heap.clone())
+                    .filter(|(_, view)| view.writable)
+                    .filter_map(|(&handle, view)| Some((handle, view.texture.upgrade()?))),
+            );
         }
     }
 
@@ -208,7 +199,9 @@ impl<T> DescriptorMap<PlacedView<T>> {
         reads: &mut Vec<Arc<T>>,
         writes: &mut Vec<Arc<T>>,
     ) {
-        if sampled.is_empty() && read.is_empty() { return; }
+        if sampled.is_empty() && read.is_empty() {
+            return;
+        }
         let sampled = coalesce(sampled);
         // A view in a sampled range already joins the batch, as a read or a write.
         let read = outside(&coalesce(read), &sampled);
@@ -237,13 +230,11 @@ impl<V: Clone> DescriptorMap<V> {
     pub(crate) fn store(&self, handle: usize, value: Option<V>) {
         let old = {
             let mut views = lock(&self.0);
-            if let Some(value) = value {
-                views.insert(handle, value)
-            } else {
-                views.remove(&handle)
-            }
+            if let Some(value) = value { views.insert(handle, value) } else { views.remove(&handle) }
         };
-        if old.is_some() { self.retire(old); }
+        if old.is_some() {
+            self.retire(old);
+        }
     }
 
     pub(crate) fn heap(
@@ -260,10 +251,7 @@ impl<V: Clone> DescriptorMap<V> {
         let start = unsafe { native.GetCPUDescriptorHandleForHeapStart() }.ptr;
         // SAFETY: the device is live; the call only reads a constant.
         let stride = unsafe { device.GetDescriptorHandleIncrementSize(desc.Type) } as usize;
-        Some(DescriptorRange {
-            views: self.clone(),
-            range: start..start + stride * desc.NumDescriptors as usize,
-        })
+        Some(DescriptorRange { views: self.clone(), range: start..start + stride * desc.NumDescriptors as usize })
     }
 
     pub(crate) fn copy(
@@ -296,30 +284,14 @@ impl<V: Clone> DescriptorMap<V> {
         while let (Some((to, left)), Some((from, available))) = (d, s) {
             let count = left.min(available);
             let span = count as usize * stride;
-            copied.extend(
-                views
-                    .range(from..from + span)
-                    .map(|(&key, value)| (to + (key - from), value.clone())),
-            );
+            copied.extend(views.range(from..from + span).map(|(&key, value)| (to + (key - from), value.clone())));
             replaced.extend(views.extract_if(to..to + span, |_, _| true).map(|(_, v)| v));
             views.extend(copied.drain(..));
-            d = if count == left {
-                dst.next()
-            } else {
-                Some((to + span, left - count))
-            };
-            s = if count == available {
-                src.next()
-            } else {
-                Some((from + span, available - count))
-            };
+            d = if count == left { dst.next() } else { Some((to + span, left - count)) };
+            s = if count == available { src.next() } else { Some((from + span, available - count)) };
         }
         drop(views);
-        if replaced.is_empty() {
-            Vec::new()
-        } else {
-            self.retire_deferred(replaced)
-        }
+        if replaced.is_empty() { Vec::new() } else { self.retire_deferred(replaced) }
     }
 }
 

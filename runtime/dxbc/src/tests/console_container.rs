@@ -142,8 +142,7 @@ fn reads_the_program_count_stage_and_code_a_container_declares() {
         let code = reported(&decoded);
         assert_eq!(code.len() % CODE_BLOCK_BYTES, 0, "a reported block is whole");
         assert_eq!(&code[..decoded.isa.len()], decoded.isa.as_slice(), "the span starts the block");
-        assert_eq!(&code[..decoded.isa_data.len()], decoded.isa_data.as_slice(),
-                   "the region starts the block");
+        assert_eq!(&code[..decoded.isa_data.len()], decoded.isa_data.as_slice(), "the region starts the block");
         for word in padding_words(&code, decoded.isa_data.len()) {
             assert_eq!(word, CODE_PADDING, "the block is padded with one dword");
         }
@@ -155,16 +154,14 @@ fn follows_two_containers_with_different_counts_stages_and_names() {
     static ONE: [u32; 1] = [s_mov(0, 1)];
     static TWO: [u32; 2] = [s_mov(4, 5), S_NOP];
     static THREE: [u32; 3] = [s_mov(6, 7), s_mov(8, 9), S_NOP];
-    let compute = [Shader { words: &ONE, entry: Some("main") },
-                   Shader { words: &THREE, entry: None }];
+    let compute = [Shader { words: &ONE, entry: Some("main") }, Shader { words: &THREE, entry: None }];
     let pixel = [Shader { words: &TWO, entry: None }];
     for (kind, shaders) in [(5u16, &compute[..]), (0u16, &pixel[..])] {
         let (read_kind, programs) = programs(&container(kind, shaders));
         assert_eq!(read_kind, kind, "stage number for a {} shader container", shaders.len());
         assert_eq!(programs.len(), shaders.len(), "the directory's program count");
         for (index, shader) in shaders.iter().enumerate() {
-            let decoded = fssm::decode(&programs[index])
-                .unwrap_or_else(|reason| panic!("program {index}: {reason}"));
+            let decoded = fssm::decode(&programs[index]).unwrap_or_else(|reason| panic!("program {index}: {reason}"));
             let mut expected: Vec<u8> = shader.words.iter().flat_map(|word| word.to_le_bytes()).collect();
             expected.extend(S_ENDPGM.to_le_bytes());
             assert_eq!(decoded.isa, expected, "program {index}: its own instruction span");

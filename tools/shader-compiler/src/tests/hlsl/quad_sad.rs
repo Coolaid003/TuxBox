@@ -1,5 +1,5 @@
-use crate::hlsl::float64::tests::translate;
 use crate::Stage;
+use crate::hlsl::float64::tests::translate;
 
 // LLVM gfx1030 encodings.
 const QSAD: [u32; 2] = [0xd572_0000, 0x041a_0902]; // v_qsad_pk_u16_u8 v[0:1], v[2:3], v4, v[6:7]
@@ -40,12 +40,12 @@ fn quad_sad_windows_are_taken_before_s0_is_overwritten() {
 #[test]
 fn quad_sads_refuse_modifiers_scalars_overflow_and_other_stages() {
     for body in [
-        [QSAD[0] | 0x8000, QSAD[1]],         // clamp
-        [QSAD[0] | 0x0800, QSAD[1]],         // op_sel
-        [QSAD[0], QSAD[1] | 1 << 29],        // neg
-        [0xd575_0000, 0x0422_0802],          // v_mqsad_u32_u8 v[0:3], s[2:3], v4, v[8:11]
-        [0xd572_00ff, 0x041a_0902],          // destination pair from v255
-        [0xd575_0000, 0x07f6_0902],          // accumulator from v253
+        [QSAD[0] | 0x8000, QSAD[1]],  // clamp
+        [QSAD[0] | 0x0800, QSAD[1]],  // op_sel
+        [QSAD[0], QSAD[1] | 1 << 29], // neg
+        [0xd575_0000, 0x0422_0802],   // v_mqsad_u32_u8 v[0:3], s[2:3], v4, v[8:11]
+        [0xd572_00ff, 0x041a_0902],   // destination pair from v255
+        [0xd575_0000, 0x07f6_0902],   // accumulator from v253
     ] {
         assert!(translate(Stage::Compute, &body).is_err(), "{body:x?}");
     }

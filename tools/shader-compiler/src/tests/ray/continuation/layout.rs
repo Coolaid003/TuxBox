@@ -28,12 +28,7 @@ fn symbols(names: &[(&str, u32)]) -> Vec<u8> {
 #[test]
 fn exported_substates_follow_symbol_order_and_require_the_known_scheduler() {
     let program = vec![0; 0x300 + 872];
-    let names = [
-        ("Shadow.ss_0", 0x200),
-        ("Shadow.ss_1", 0x100),
-        ("XDXR_TraceRay.ss_0", 0),
-        ("main", 0x300),
-    ];
+    let names = [("Shadow.ss_0", 0x200), ("Shadow.ss_1", 0x100), ("XDXR_TraceRay.ss_0", 0), ("main", 0x300)];
     let good = symbols(&names);
     let mut state = State {
         traversal: [&[]; 3],
@@ -60,12 +55,8 @@ fn exported_substates_follow_symbol_order_and_require_the_known_scheduler() {
     // A second entry in a hit group must implement its declared any-hit
     // export. A similarly positioned continuation of the closest hit cannot
     // stand in for a candidate callback.
-    let pair = symbols(&[
-        ("Candidate.ss_0", 0x200),
-        ("Material.ss_0", 0x100),
-        ("XDXR_TraceRay.ss_0", 0),
-        ("main", 0x300),
-    ]);
+    let pair =
+        symbols(&[("Candidate.ss_0", 0x200), ("Material.ss_0", 0x100), ("XDXR_TraceRay.ss_0", 0), ("main", 0x300)]);
     state.name = "Material".into();
     state.kind = 2;
     state.hit_group = Some("Group".into());
@@ -90,15 +81,7 @@ fn stack_frame_and_getpc_relocations_determine_the_resume_graph() {
     const POP: u32 = 0x4a0e_0eb3; // v7 += 51
 
     // s_getpc s[54:55], then add the signed displacement to the PC pair.
-    let to = |delta: i32| {
-        [
-            0xbeb6_1f00,
-            0x8036_ff36,
-            delta as u32,
-            0x8237_ff37,
-            u32::MAX,
-        ]
-    };
+    let to = |delta: i32| [0xbeb6_1f00, 0x8036_ff36, delta as u32, 0x8237_ff37, u32::MAX];
     put(&mut program, 0x200, &[PUSH]);
     put(&mut program, 0x204, &to(0x100 - 0x208));
     put(&mut program, 0x218, &[RETURN]);
@@ -130,11 +113,7 @@ fn stack_temporary_must_dominate_adjustment_and_cold_tail_must_rejoin_code() {
     put(&mut program, 0x200, &[COPY, PUSH, RETURN]);
     // The first conditional reaches the tail at 0x10c. It rejoins the
     // shared return via a backward branch.
-    put(
-        &mut program,
-        0x100,
-        &[0xbf84_0002, POP, RETURN, 0xbf82_fffd],
-    );
+    put(&mut program, 0x100, &[0xbf84_0002, POP, RETURN, 0xbf82_fffd]);
     let starts = &[0x200, 0x100];
     let layout = Layout::substates(&program, starts, 0x300).unwrap();
     assert_eq!(layout.frame, 38);

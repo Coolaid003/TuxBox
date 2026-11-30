@@ -53,14 +53,17 @@ fn symmetric_equality_still_requires_full_lane_count() {
 fn scalar_load_beside_the_elected_lane_is_not_a_use() {
     // No offset register: SOFFSET names the null register.
     let load = |name: &str, dst: u8, base: u8, offset: u32| Insn {
-        raw: vec![0, offset << 25], ..op(name, Enc::Smem, vec![Opnd::Sgpr(dst)], vec![Opnd::Sgpr(base)], 8)
+        raw: vec![0, offset << 25],
+        ..op(name, Enc::Smem, vec![Opnd::Sgpr(dst)], vec![Opnd::Sgpr(base)], 8)
     };
-    let program = |load: Insn| vec![
-        op("v_mbcnt_lo_u32_b32", Enc::Vop3, vec![Opnd::Vgpr(2)], vec![Opnd::ConstInt(-1), Opnd::ConstInt(0)], 0),
-        op("s_ff1_i32_b32", Enc::Sop1, vec![Opnd::Sgpr(7)], vec![Opnd::ExecLo], 4),
-        load,
-        op("v_cmpx_eq_i32", Enc::Vopc, vec![Opnd::VccLo], vec![Opnd::Sgpr(7), Opnd::Vgpr(2)], 12),
-    ];
+    let program = |load: Insn| {
+        vec![
+            op("v_mbcnt_lo_u32_b32", Enc::Vop3, vec![Opnd::Vgpr(2)], vec![Opnd::ConstInt(-1), Opnd::ConstInt(0)], 0),
+            op("s_ff1_i32_b32", Enc::Sop1, vec![Opnd::Sgpr(7)], vec![Opnd::ExecLo], 4),
+            load,
+            op("v_cmpx_eq_i32", Enc::Vopc, vec![Opnd::VccLo], vec![Opnd::Sgpr(7), Opnd::Vgpr(2)], 12),
+        ]
+    };
     // The descriptor s[8:11] and the result s75 leave the elected lane in s7 alone.
     assert!(verify_lane_election(&mut program(load("s_buffer_load_dword", 75, 8, 0x7d)), 1, false).is_ok());
     assert!(verify_lane_election(&mut program(load("s_load_dwordx4", 8, 5, 0x7d)), 1, false).is_ok());
@@ -76,12 +79,14 @@ fn scalar_load_beside_the_elected_lane_is_not_a_use() {
 #[test]
 fn lane_spill_padding_is_not_a_use_of_the_elected_lane() {
     // `v_writelane_b32 v86, s2, 0` decodes its unused third source field as s0.
-    let program = |value: Opnd, lane: Opnd| vec![
-        op("v_mbcnt_lo_u32_b32", Enc::Vop3, vec![Opnd::Vgpr(7)], vec![Opnd::ConstInt(-1), Opnd::ConstInt(0)], 0),
-        op("s_ff1_i32_b32", Enc::Sop1, vec![Opnd::Sgpr(0)], vec![Opnd::ExecLo], 4),
-        op("v_writelane_b32", Enc::Vop3, vec![Opnd::Vgpr(86)], vec![value, lane, Opnd::Sgpr(0)], 8),
-        op("v_cmpx_eq_i32", Enc::Vopc, vec![Opnd::VccLo], vec![Opnd::Sgpr(0), Opnd::Vgpr(7)], 16),
-    ];
+    let program = |value: Opnd, lane: Opnd| {
+        vec![
+            op("v_mbcnt_lo_u32_b32", Enc::Vop3, vec![Opnd::Vgpr(7)], vec![Opnd::ConstInt(-1), Opnd::ConstInt(0)], 0),
+            op("s_ff1_i32_b32", Enc::Sop1, vec![Opnd::Sgpr(0)], vec![Opnd::ExecLo], 4),
+            op("v_writelane_b32", Enc::Vop3, vec![Opnd::Vgpr(86)], vec![value, lane, Opnd::Sgpr(0)], 8),
+            op("v_cmpx_eq_i32", Enc::Vopc, vec![Opnd::VccLo], vec![Opnd::Sgpr(0), Opnd::Vgpr(7)], 16),
+        ]
+    };
     assert!(verify_lane_election(&mut program(Opnd::Sgpr(2), Opnd::ConstInt(0)), 1, false).is_ok());
     // Spilling the elected lane, or writing the lane it names, does use it.
     assert!(verify_lane_election(&mut program(Opnd::Sgpr(0), Opnd::ConstInt(0)), 1, false).is_err());
@@ -94,15 +99,20 @@ fn decoded(words: &[u32]) -> Vec<Insn> {
 
 #[test]
 fn one_word_neighbours_of_the_elected_lane_are_not_uses() {
-    let program = |neighbour: u32| decoded(&[
-        0xd765_0001, 0x0001_00c1, // v_mbcnt_lo_u32_b32 v1, -1, 0
-        0xd766_0001, 0x0002_02c1, // v_mbcnt_hi_u32_b32 v1, -1, v1
-        0xbe84_147e,              // s_ff1_i32_b64 s4, exec
-        neighbour,
-        0xd766_0002, 0x0002_0403, // v_mbcnt_hi_u32_b32 v2, s3, v2
-        0x7d24_0204,              // v_cmpx_eq_i32 s4, v1
-        0xbf81_0000,              // s_endpgm
-    ]);
+    let program = |neighbour: u32| {
+        decoded(&[
+            0xd765_0001,
+            0x0001_00c1, // v_mbcnt_lo_u32_b32 v1, -1, 0
+            0xd766_0001,
+            0x0002_02c1, // v_mbcnt_hi_u32_b32 v1, -1, v1
+            0xbe84_147e, // s_ff1_i32_b64 s4, exec
+            neighbour,
+            0xd766_0002,
+            0x0002_0403, // v_mbcnt_hi_u32_b32 v2, s3, v2
+            0x7d24_0204, // v_cmpx_eq_i32 s4, v1
+            0xbf81_0000, // s_endpgm
+        ])
+    };
     // `s_cselect_b32 s3` and the 32-bit mask s3 leave the elected lane in s4 alone.
     let mut ops = program(0x8503_8081);
     assert_eq!(ops[3].mnemonic, "s_cselect_b32");
@@ -114,18 +124,30 @@ fn one_word_neighbours_of_the_elected_lane_are_not_uses() {
     // Carry-out s2 is the pair s[2:3]. The elected lane in s4 is not in it.
     // llvm-mc: v_add_co_u32 v5, s2, v1, v2 -> 0xd70f0205, 0x02020501.
     let mut ops = decoded(&[
-        0xd765_0001, 0x0001_00c1, 0xd766_0001, 0x0002_02c1, 0xbe84_147e,
-        0xd70f_0205, 0x0202_0501,
-        0x7d24_0204, 0xbf81_0000,
+        0xd765_0001,
+        0x0001_00c1,
+        0xd766_0001,
+        0x0002_02c1,
+        0xbe84_147e,
+        0xd70f_0205,
+        0x0202_0501,
+        0x7d24_0204,
+        0xbf81_0000,
     ]);
     assert_eq!(ops[3].mnemonic, "v_add_co_u32");
     assert!(verify_lane_election(&mut ops, 2, false).is_ok());
     // Carry-out s3 is the pair s[3:4], which includes the elected lane.
     // The SDST field is bits 14:8; LLVM rejects an odd `s[3:4]` operand.
     let mut ops = decoded(&[
-        0xd765_0001, 0x0001_00c1, 0xd766_0001, 0x0002_02c1, 0xbe84_147e,
-        0xd70f_0305, 0x0202_0501,
-        0x7d24_0204, 0xbf81_0000,
+        0xd765_0001,
+        0x0001_00c1,
+        0xd766_0001,
+        0x0002_02c1,
+        0xbe84_147e,
+        0xd70f_0305,
+        0x0202_0501,
+        0x7d24_0204,
+        0xbf81_0000,
     ]);
     assert_eq!(ops[3].mnemonic, "v_add_co_u32");
     assert!(verify_lane_election(&mut ops, 2, false).is_err());
@@ -134,22 +156,31 @@ fn one_word_neighbours_of_the_elected_lane_are_not_uses() {
 #[test]
 fn counted_compare_mask_is_found_past_the_election_cmpx() {
     let mut ops = decoded(&[
-        0xd765_0001, 0x0001_00c1, // v_mbcnt_lo_u32_b32 v1, -1, 0
-        0xd766_0001, 0x0002_02c1, // v_mbcnt_hi_u32_b32 v1, -1, v1
-        0x7d8a_0680,              // v_cmp_ne_u32 vcc, 0, v3
-        0xbe80_147e,              // s_ff1_i32_b64 s0, exec
-        0x7d24_0200,              // v_cmpx_eq_i32 s0, v1 (writes EXEC only)
-        0xbe84_106a,              // s_bcnt1_i32_b64 s4, vcc
-        0x7e00_0204,              // v_mov_b32 v0, s4
-        0xbf81_0000,              // s_endpgm
+        0xd765_0001,
+        0x0001_00c1, // v_mbcnt_lo_u32_b32 v1, -1, 0
+        0xd766_0001,
+        0x0002_02c1, // v_mbcnt_hi_u32_b32 v1, -1, v1
+        0x7d8a_0680, // v_cmp_ne_u32 vcc, 0, v3
+        0xbe80_147e, // s_ff1_i32_b64 s0, exec
+        0x7d24_0200, // v_cmpx_eq_i32 s0, v1 (writes EXEC only)
+        0xbe84_106a, // s_bcnt1_i32_b64 s4, vcc
+        0x7e00_0204, // v_mov_b32 v0, s4
+        0xbf81_0000, // s_endpgm
     ]);
     assert_eq!(ops[4].mnemonic, "v_cmpx_eq_i32");
     assert!(verify_lane_election(&mut ops, 3, false).is_ok());
     assert_eq!(ops[5].mnemonic, COUNT_LANES);
     // Without a compare before the election, VCC holds no counted predicate.
     let mut ops = decoded(&[
-        0xd765_0001, 0x0001_00c1, 0xd766_0001, 0x0002_02c1,
-        0xbe80_147e, 0x7d24_0200, 0xbe84_106a, 0x7e00_0204, 0xbf81_0000,
+        0xd765_0001,
+        0x0001_00c1,
+        0xd766_0001,
+        0x0002_02c1,
+        0xbe80_147e,
+        0x7d24_0200,
+        0xbe84_106a,
+        0x7e00_0204,
+        0xbf81_0000,
     ]);
     assert!(verify_lane_election(&mut ops, 2, false).is_err());
 }

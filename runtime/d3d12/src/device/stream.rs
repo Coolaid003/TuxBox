@@ -7,12 +7,12 @@ use windows::Win32::Foundation::{E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINT
 use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
 use windows::core::{GUID, HRESULT, Interface};
 
-mod pso_cache;
 mod heavy_stages;
+mod pso_cache;
 use heavy_stages::largest_heavy_stage_lock;
 mod root_trace;
-use root_trace::{multi_table_trace, raster_root_diagnostic, unresolved_reason};
 pub(super) use pso_cache::purge_device;
+use root_trace::{multi_table_trace, raster_root_diagnostic, unresolved_reason};
 
 // In the packaged mesh builder at RVA 0x57577d0, Xbox AS and MS are one
 // lower than the corresponding desktop subobject tags.
@@ -22,10 +22,7 @@ const STENCIL_X: i32 = 26;
 
 fn subobject<T>() -> (usize, usize) {
     let payload = size_of::<u32>().next_multiple_of(align_of::<T>());
-    (
-        payload,
-        (payload + size_of::<T>()).next_multiple_of(align_of::<usize>()),
-    )
+    (payload, (payload + size_of::<T>()).next_multiple_of(align_of::<usize>()))
 }
 
 /// Whether a subobject holds shader bytecode.
@@ -64,14 +61,7 @@ pub(super) fn layout(tag: i32) -> Option<(usize, usize)> {
 unsafe fn equivalent_stencil(payload: *const u8, depth: &D3D12_DEPTH_STENCIL_DESC1) -> bool {
     let enabled = u8::from(depth.StencilEnable.as_bool());
     let mut expected = [0; 18];
-    expected[12..18].copy_from_slice(&[
-        depth.StencilReadMask,
-        depth.StencilWriteMask,
-        0,
-        0,
-        enabled,
-        enabled,
-    ]);
+    expected[12..18].copy_from_slice(&[depth.StencilReadMask, depth.StencilWriteMask, 0, 0, enabled, enabled]);
     // SAFETY: the caller guarantees 18 readable bytes at `payload` (`# Safety`); the read is unaligned.
     unsafe { payload.cast::<[u8; 18]>().read_unaligned() == expected }
 }
@@ -109,11 +99,7 @@ pub(super) unsafe fn create(
         return Err(E_POINTER.into());
     }
     // Even a stream containing every supported subobject once fits in 4 KiB.
-    if size == 0
-        || size > 4096
-        || !size.is_multiple_of(size_of::<usize>())
-        || !input.cast::<usize>().is_aligned()
-    {
+    if size == 0 || size > 4096 || !size.is_multiple_of(size_of::<usize>()) || !input.cast::<usize>().is_aligned() {
         return Err(E_INVALIDARG.into());
     }
     // Guest structures can have uninitialized alignment padding. Copy their
@@ -195,16 +181,12 @@ pub(super) unsafe fn create(
                     geometry_record = shader;
                 }
                 if shader.BytecodeLength != 0 {
-                    if shader.pShaderBytecode.is_null()
-                        || shader.BytecodeLength > isize::MAX as usize
-                    {
+                    if shader.pShaderBytecode.is_null() || shader.BytecodeLength > isize::MAX as usize {
                         return Err(E_INVALIDARG.into());
                     }
                     // SAFETY: the length was checked above and the pointer non-null; the title's bytecode is
                     // readable for that length (`# Safety`).
-                    let code = unsafe {
-                        slice::from_raw_parts(shader.pShaderBytecode.cast(), shader.BytecodeLength)
-                    };
+                    let code = unsafe { slice::from_raw_parts(shader.pShaderBytecode.cast(), shader.BytecodeLength) };
                     const NAMES: [&str; 8] = ["VS", "PS", "DS", "HS", "GS", "CS", "AS", "MS"];
                     crate::failures::stage(NAMES[index], code.as_ptr(), code.len());
                     fields[index] = Some(ptr::from_mut(shader));
@@ -237,11 +219,7 @@ pub(super) unsafe fn create(
             14 if unsafe { payload.cast::<i32>().read() } == rectangle::PIPELINE_TYPE => {
                 rectangles = true;
                 // SAFETY: `payload` is the record's aligned 4-byte field inside the writable `storage`.
-                unsafe {
-                    payload
-                        .cast::<i32>()
-                        .write(D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE.0)
-                };
+                unsafe { payload.cast::<i32>().write(D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE.0) };
             }
             15 => {
                 formats = payload.cast();
@@ -259,11 +237,7 @@ pub(super) unsafe fn create(
             // Cached native Xbox PSOs are hints, specific to the console driver.
             // SAFETY: `payload` is the record's aligned D3D12_CACHED_PIPELINE_STATE inside the writable
             // `storage`.
-            19 => unsafe {
-                payload
-                    .cast::<D3D12_CACHED_PIPELINE_STATE>()
-                    .write(Default::default())
-            },
+            19 => unsafe { payload.cast::<D3D12_CACHED_PIPELINE_STATE>().write(Default::default()) },
             21 => depth = payload.cast(),
             STENCIL_X => {
                 // SAFETY: `depth` is null or the DEPTH_STENCIL1 record inside `storage`, only read here.
@@ -298,7 +272,12 @@ pub(super) unsafe fn create(
         && original[2..7].iter().all(Option::is_none)
         && original[0].is_none()
         && let Some(table) = super::mesh_table::reflected(
-            &device.native, root, mesh, original[1].map(|(pixel, _)| pixel), node_mask, &[],
+            &device.native,
+            root,
+            mesh,
+            original[1].map(|(pixel, _)| pixel),
+            node_mask,
+            &[],
         )?
     {
         // SAFETY: `field` is this stream's root field inside the writable `storage`.
@@ -308,7 +287,9 @@ pub(super) unsafe fn create(
     for (index, stage) in [(6, shader_cache::Stage::Amplification), (7, shader_cache::Stage::Mesh)] {
         let Some((code, _)) = original[index] else { continue };
         let compiled = shader_cache::mesh_stage(code, stage, guest_root.map(|root| root.payload()));
-        if compiled.is_err() && let Some(root) = guest_root {
+        if compiled.is_err()
+            && let Some(root) = guest_root
+        {
             super::compute_table::capture_stage_root(code, root);
         }
         if let Some(compiled) = compiled? {
@@ -322,13 +303,18 @@ pub(super) unsafe fn create(
     }
 
     let guest_pixel = original[1].map(|(pixel, _)| pixel);
-    pipeline.draw_trace = crate::diagnostics::RasterDraw::trace(original[0].map(|(vertex, _)| vertex), guest_pixel, shader_cache::source_digest);
+    pipeline.draw_trace = crate::diagnostics::RasterDraw::trace(
+        original[0].map(|(vertex, _)| vertex),
+        guest_pixel,
+        shader_cache::source_digest,
+    );
     if let Some(pixel) = guest_pixel
         && let Some(vertex) = original[0].map(|(code, _)| code)
         && let Some(root) = guest_root
         && let Some(filter) = std::env::var_os("TUXBOX_CAPTURE_RASTER_PAIR")
         && let Some(filter) = filter.to_str()
-        && shader_cache::source_digest(pixel).is_some_and(|digest| filter.split(',').any(|prefix| !prefix.is_empty() && digest.starts_with(prefix)))
+        && shader_cache::source_digest(pixel)
+            .is_some_and(|digest| filter.split(',').any(|prefix| !prefix.is_empty() && digest.starts_with(prefix)))
     {
         super::compute_table::capture_stage_root(vertex, root);
         super::compute_table::capture_stage_root(pixel, root);
@@ -369,7 +355,8 @@ pub(super) unsafe fn create(
         }
         && let Ok(Some(extended)) =
             super::mesh_table::reflected(&device.native, root, mesh, Some(pixel), node_mask, &samplers)
-        && let Some(variant) = extended.pixel_root.as_ref().and_then(|r| shader_cache::raster_with_root(pixel, r.payload()))
+        && let Some(variant) =
+            extended.pixel_root.as_ref().and_then(|r| shader_cache::raster_with_root(pixel, r.payload()))
         && shader_cache::prepared(&variant).is_some()
     {
         // SAFETY: `field` is this stream's root field inside the writable `storage`.
@@ -386,7 +373,9 @@ pub(super) unsafe fn create(
     {
         table.heap_writes = None;
     }
-    if let Some(root) = guest_root && original[0].is_some() && original[1].is_some()
+    if let Some(root) = guest_root
+        && original[0].is_some()
+        && original[1].is_some()
         && (root_record.is_none() || original[2..].iter().any(Option::is_some))
     {
         raster_root_diagnostic(root.payload(), if root_record.is_none() { "no root record" } else { "extra stages" });
@@ -403,15 +392,14 @@ pub(super) unsafe fn create(
         let multi_table = tuxbox_dxbc::rootsig::parse_rts0(root.payload())
             .is_ok_and(|sig| tuxbox_dxbc::compute_table::leading_tables(&sig) > 1);
         let mut not_built = false;
-        let layout = match super::compute_table::reflected(
-            &device.native, root, Program::Raster { vertex, pixel }, node_mask,
-        ) {
-            Err(_) if multi_table => {
-                not_built = true;
-                TableLayout::Unsupported
-            }
-            layout => layout?,
-        };
+        let layout =
+            match super::compute_table::reflected(&device.native, root, Program::Raster { vertex, pixel }, node_mask) {
+                Err(_) if multi_table => {
+                    not_built = true;
+                    TableLayout::Unsupported
+                }
+                layout => layout?,
+            };
         let layout = match layout {
             // Stencil export is redirected after this, and draws refuse it with a
             // reflected table, so those pixel shaders keep the guest root.
@@ -439,7 +427,9 @@ pub(super) unsafe fn create(
                 if untranslated.is_none() { layout } else { TableLayout::Unsupported }
             }
             TableLayout::Unsupported if multi_table => {
-                multi_table_trace(if not_built { "root not built, kept guest root" } else {
+                multi_table_trace(if not_built {
+                    "root not built, kept guest root"
+                } else {
                     unresolved_reason(root.payload(), vertex, pixel)
                 });
                 TableLayout::Unsupported
@@ -473,12 +463,15 @@ pub(super) unsafe fn create(
                         .is_none_or(|variant| shader_cache::prepared(&variant).is_none())
                 });
                 let strides_retry = if untranslated
-                    && [vertex, pixel].into_iter().any(|source| {
-                        shader_cache::refused_for_heap_strides(source, &payload)
-                    })
+                    && [vertex, pixel]
+                        .into_iter()
+                        .any(|source| shader_cache::refused_for_heap_strides(source, &payload))
                 {
                     let retry = super::compute_table::reflected_with_strides(
-                        &device.native, root, Program::Raster { vertex, pixel }, node_mask,
+                        &device.native,
+                        root,
+                        Program::Raster { vertex, pixel },
+                        node_mask,
                     )
                     .ok()
                     .and_then(|layout| match layout {
@@ -516,20 +509,15 @@ pub(super) unsafe fn create(
             // A "Failed to remap" from dxil-spirv means the code in use names a
             // resource the root does not carry, so say which code that was.
             if crate::diagnostics::logging() {
-                let digests = [(vertex, rooted[0].as_deref()), (pixel, rooted[1].as_deref())]
-                    .map(|(own, grafted)| {
-                        let code = grafted.unwrap_or(own);
-                        let digest = shader_cache::source_digest(code).unwrap_or_default();
-                        let tag = if grafted.is_some() { "(rooted)" } else { "(own)" };
-                        format!("{}{tag}", &digest[..12.min(digest.len())])
-                    });
+                let digests = [(vertex, rooted[0].as_deref()), (pixel, rooted[1].as_deref())].map(|(own, grafted)| {
+                    let code = grafted.unwrap_or(own);
+                    let digest = shader_cache::source_digest(code).unwrap_or_default();
+                    let tag = if grafted.is_some() { "(rooted)" } else { "(own)" };
+                    format!("{}{tag}", &digest[..12.min(digest.len())])
+                });
                 let root_digest = shader_cache::source_digest(root.payload()).unwrap_or_default();
-                let key = format!(
-                    "VS {} PS {} root={}",
-                    digests[0],
-                    digests[1],
-                    &root_digest[..12.min(root_digest.len())]
-                );
+                let key =
+                    format!("VS {} PS {} root={}", digests[0], digests[1], &root_digest[..12.min(root_digest.len())]);
                 static REPORTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
                 let mut seen = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
                 if seen.len() < 32 && !seen.contains(&key) {
@@ -541,10 +529,14 @@ pub(super) unsafe fn create(
         }
     }
     for (i, variant) in rooted.iter().enumerate() {
-        let Some((code, _)) = original[i] else { continue; };
+        let Some((code, _)) = original[i] else {
+            continue;
+        };
         let source = variant.as_deref().unwrap_or(code);
         let Some(compiled) = shader_cache::prepared(source) else {
-            if variant.is_some() { return Err(E_NOTIMPL.into()); }
+            if variant.is_some() {
+                return Err(E_NOTIMPL.into());
+            }
             continue;
         };
         let target = fields[i].ok_or(E_INVALIDARG)?;
@@ -596,7 +588,10 @@ pub(super) unsafe fn create(
     if let (Some((code, Some(_))), Some(root), Some(field)) = (original[5], guest_root, root_record)
         && original.iter().enumerate().all(|(stage, code)| stage == 5 || code.is_none())
         && let Ok(super::compute_table::TableLayout::Original(table)) = super::compute_table::reflected(
-            &device.native, root, super::compute_table::Program::Compute(code), node_mask,
+            &device.native,
+            root,
+            super::compute_table::Program::Compute(code),
+            node_mask,
         )
     {
         // Matching compute roots need their footprint too. Keep the actual
@@ -608,20 +603,19 @@ pub(super) unsafe fn create(
         let native = unsafe { ID3D12RootSignature::from_raw_borrowed(&raw) }.ok_or(E_POINTER)?.clone();
         let table = table.with_root(native, root);
         static FIRST: std::sync::Once = std::sync::Once::new();
-        crate::diagnostics::log_once(&FIRST, || format!(
-            "created compute pipeline with {} reflected FSSM descriptor slots", table.lengths.iter().map(|&v| u64::from(v)).sum::<u64>()
-        ));
+        crate::diagnostics::log_once(&FIRST, || {
+            format!(
+                "created compute pipeline with {} reflected FSSM descriptor slots",
+                table.lengths.iter().map(|&v| u64::from(v)).sum::<u64>()
+            )
+        });
         pipeline.reflected = Some(table);
     }
     if let Some((code, Some(index))) = original[5]
         && let Some(root) =
             super::compute_scene::private_root(&device.native, code, &stages[index], guest_root, None, node_mask)?
     {
-        if fields
-            .iter()
-            .enumerate()
-            .any(|(i, field)| i != 5 && field.is_some())
-        {
+        if fields.iter().enumerate().any(|(i, field)| i != 5 && field.is_some()) {
             return Err(E_INVALIDARG.into());
         }
         let field = *root_record.get_or_insert_with(|| {
@@ -711,18 +705,13 @@ pub(super) unsafe fn create(
         // one appended above.
         unsafe { geometry_record.write(rectangle::bytecode(&rectangle_geometry)) };
     }
-    let native_desc = D3D12_PIPELINE_STATE_STREAM_DESC {
-        SizeInBytes: size,
-        pPipelineStateSubobjectStream: output.cast(),
-    };
+    let native_desc =
+        D3D12_PIPELINE_STATE_STREAM_DESC { SizeInBytes: size, pPipelineStateSubobjectStream: output.cast() };
     let label = stream_label(&original);
     pipeline.trace_name = crate::diagnostics::gpu_trace::name(&label);
     if fields[5].is_none() && super::fallback::skipping() {
-        let sources: Vec<String> = original
-            .iter()
-            .flatten()
-            .filter_map(|(code, _)| shader_cache::source_digest(code))
-            .collect();
+        let sources: Vec<String> =
+            original.iter().flatten().filter_map(|(code, _)| shader_cache::source_digest(code)).collect();
         if let Some(source) = super::fallback::skipped_stage(&sources) {
             pipeline.skip_draws = true;
             crate::diagnostics::log(&format!(
@@ -770,8 +759,7 @@ pub(super) unsafe fn create(
     };
     if let Some(key) = &dedup_key {
         let cached = pso_cache::lookup_stream_pso(key);
-        pso_cache::STREAM_PSO_LOOKUPS[usize::from(cached.is_none())]
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        pso_cache::STREAM_PSO_LOOKUPS[usize::from(cached.is_none())].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(cached) = cached {
             return Ok(cached);
         }
@@ -781,9 +769,7 @@ pub(super) unsafe fn create(
             (Some(root), _) => Some(root.native.clone()),
             // SAFETY: the record holds the native root written above, which the
             // guest keeps alive until this call returns. Cloning takes a reference.
-            (None, Some(field)) => unsafe {
-                ID3D12RootSignature::from_raw_borrowed(&*field).cloned()
-            },
+            (None, Some(field)) => unsafe { ID3D12RootSignature::from_raw_borrowed(&*field).cloned() },
             (None, None) => None,
         };
         match compute::large_deferred(
@@ -829,13 +815,17 @@ pub(super) unsafe fn create(
             // not the title's, so a record keeps those bytes as they are.
             let guest = [guest[0], guest[1], guest[2], guest[3], guest[4], guest[5], None, None];
             let rooted = [rooted[0].is_some(), rooted[1].is_some()];
-            super::pso_record::capture(&native_desc, &fields, super::pso_record::Graphics {
-                root: graphics_root,
-                layout: graphics_layout,
-                stream_output: graphics_output,
-                guest,
-                rooted,
-            });
+            super::pso_record::capture(
+                &native_desc,
+                &fields,
+                super::pso_record::Graphics {
+                    root: graphics_root,
+                    layout: graphics_layout,
+                    stream_output: graphics_output,
+                    guest,
+                    rooted,
+                },
+            );
             // SAFETY: `native_desc` describes `storage`, whose pointers (title data and translated stages)
             // stay valid through this synchronous call.
             let result = crate::big_stack::run_logged(&label, || unsafe { host.CreatePipelineState(&native_desc) });
@@ -864,9 +854,12 @@ pub(super) unsafe fn create(
         }
         if let Some(table) = &pipeline.raster_table {
             static FIRST: std::sync::Once = std::sync::Once::new();
-            crate::diagnostics::log_once(&FIRST, || format!(
-                "created raster pipeline with {} reflected FSSM descriptor slots", table.lengths.iter().map(|&v| u64::from(v)).sum::<u64>()
-            ));
+            crate::diagnostics::log_once(&FIRST, || {
+                format!(
+                    "created raster pipeline with {} reflected FSSM descriptor slots",
+                    table.lengths.iter().map(|&v| u64::from(v)).sum::<u64>()
+                )
+            });
         }
         if fields[7].is_some() {
             static FIRST_MESH: std::sync::Once = std::sync::Once::new();
@@ -887,18 +880,14 @@ pub(super) unsafe fn create(
     // Do not hash normal successful submissions twice. The consumer layout
     // only matters when the desktop driver rejects the ordinary stage pair.
     let hashes = original.map(|stage| {
-        stage.and_then(|(code, prepared)| {
-            shader_cache::source_digest(code).map(|hash| (hash, prepared.is_some()))
-        })
+        stage.and_then(|(code, prepared)| shader_cache::source_digest(code).map(|hash| (hash, prepared.is_some())))
     });
     // Pixel inputs come from the last active raster stage. Geometry outputs
     // take precedence over vertex outputs, even in a stream that has both.
     let producer = if fields[4].is_some() { 4 } else { 0 };
-    let direct = fields[5..].iter().all(Option::is_none)
-        && (producer == 4 || fields[2..4].iter().all(Option::is_none));
+    let direct = fields[5..].iter().all(Option::is_none) && (producer == 4 || fields[2..4].iter().all(Option::is_none));
     if direct
-        && let (Some(field), Some((source, _)), Some((pixel, _))) =
-            (fields[producer], &hashes[producer], &hashes[1])
+        && let (Some(field), Some((source, _)), Some((pixel, _))) = (fields[producer], &hashes[producer], &hashes[1])
         && let Some(linked) = (if producer == 4 {
             shader_cache::linked_geometry(source, pixel)
         } else {
@@ -913,8 +902,7 @@ pub(super) unsafe fn create(
             };
             let (pixel_code, _) = original[1]?;
             let bound = pixel_bytecode();
-            if bound.pShaderBytecode.is_null() || bound.BytecodeLength == 0
-                || bound.BytecodeLength > 64 * 1024 * 1024 {
+            if bound.pShaderBytecode.is_null() || bound.BytecodeLength == 0 || bound.BytecodeLength > 64 * 1024 * 1024 {
                 return None;
             }
             // All original and prepared stages (including a redirected stencil
@@ -923,12 +911,7 @@ pub(super) unsafe fn create(
             // SAFETY: the length was checked above, and the bound stage stays readable for this synchronous
             // call.
             let consumer = unsafe { slice::from_raw_parts(bound.pShaderBytecode.cast::<u8>(), bound.BytecodeLength) };
-            shader_cache::link_on_demand(
-                (source, producer_code),
-                (pixel, pixel_code),
-                &stages[i],
-                consumer,
-            )
+            shader_cache::link_on_demand((source, producer_code), (pixel, pixel_code), &stages[i], consumer)
         })
     {
         // Use this producer only for this exact consumer. It retains the
@@ -936,10 +919,7 @@ pub(super) unsafe fn create(
         // SAFETY: `field` is the pixel field inside the writable `storage`; `linked` outlives the retry
         // below.
         unsafe {
-            field.write(D3D12_SHADER_BYTECODE {
-                pShaderBytecode: linked.as_ptr().cast(),
-                BytecodeLength: linked.len(),
-            })
+            field.write(D3D12_SHADER_BYTECODE { pShaderBytecode: linked.as_ptr().cast(), BytecodeLength: linked.len() })
         };
         let linked_rectangle;
         if rectangles {
@@ -957,14 +937,8 @@ pub(super) unsafe fn create(
             Ok(_) => {
                 static VERTEX: std::sync::Once = std::sync::Once::new();
                 static GEOMETRY: std::sync::Once = std::sync::Once::new();
-                let (name, site) = if producer == 4 {
-                    ("GS", &GEOMETRY)
-                } else {
-                    ("VS", &VERTEX)
-                };
-                crate::diagnostics::log_once(site, || {
-                    format!("linked slot 86 {name}={source} PS={pixel}")
-                });
+                let (name, site) = if producer == 4 { ("GS", &GEOMETRY) } else { ("VS", &VERTEX) };
+                crate::diagnostics::log_once(site, || format!("linked slot 86 {name}={source} PS={pixel}"));
             }
             Err(error) => crate::diagnostics::pipeline_stages(&hashes, error.code().0, true),
         }
@@ -977,7 +951,10 @@ pub(super) unsafe fn create(
         capture_failed_stages(&original, guest_root);
         // SAFETY: `native_desc` and `fields` describe the live `storage`, and `geometry_record` is null or
         // inside it, as `null_pipeline` requires.
-        return unsafe { null_pipeline(host, &native_desc, &fields, stream_output, geometry_record, pipeline, &hashes) }.unwrap_or(retry);
+        return unsafe {
+            null_pipeline(host, &native_desc, &fields, stream_output, geometry_record, pipeline, &hashes)
+        }
+        .unwrap_or(retry);
     }
     // Mesh pipelines: retranslate the mesh program against this exact pixel
     // consumer's input layout, as the VS/GS path above does.
@@ -988,9 +965,7 @@ pub(super) unsafe fn create(
         && !stream_output
     {
         let bound = pixel_bytecode();
-        if !bound.pShaderBytecode.is_null() && bound.BytecodeLength != 0
-            && bound.BytecodeLength <= 64 * 1024 * 1024
-        {
+        if !bound.pShaderBytecode.is_null() && bound.BytecodeLength != 0 && bound.BytecodeLength <= 64 * 1024 * 1024 {
             // SAFETY: the length was checked above, and the bound stage stays readable for this synchronous
             // call.
             let consumer = unsafe { slice::from_raw_parts(bound.pShaderBytecode.cast::<u8>(), bound.BytecodeLength) };
@@ -1006,7 +981,9 @@ pub(super) unsafe fn create(
                 };
                 // SAFETY: `native_desc` describes `storage`, whose pointers stay valid through this
                 // synchronous call.
-                let retry = crate::big_stack::run_logged(&format!("linked {label}"), || unsafe { host.CreatePipelineState(&native_desc) });
+                let retry = crate::big_stack::run_logged(&format!("linked {label}"), || unsafe {
+                    host.CreatePipelineState(&native_desc)
+                });
                 match &retry {
                     Ok(_) => {
                         static MESH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1032,13 +1009,17 @@ pub(super) unsafe fn create(
     crate::diagnostics::pipeline_stages(&hashes, status.0, false);
     // SAFETY: `native_desc` and `fields` describe the live `storage`, and `geometry_record` is null or inside
     // it, as `null_pipeline` requires.
-    unsafe { null_pipeline(host, &native_desc, &fields, stream_output, geometry_record, pipeline, &hashes) }.unwrap_or(initial)
+    unsafe { null_pipeline(host, &native_desc, &fields, stream_output, geometry_record, pipeline, &hashes) }
+        .unwrap_or(initial)
 }
 
 /// With `TUXBOX_CAPTURE_RASTER_ROOTS` or `TUXBOX_CAPTURE_SHADER_INPUTS`, keep
 /// the guest root and every guest stage of a stream the host rejected, so the
 /// register layout behind a "Failed to remap" can be compared offline.
-fn capture_failed_stages(original: &[Option<(&[u8], Option<usize>)>; 8], root: Option<&super::compute_scene::RootSource>) {
+fn capture_failed_stages(
+    original: &[Option<(&[u8], Option<usize>)>; 8],
+    root: Option<&super::compute_scene::RootSource>,
+) {
     let Some(root) = root else { return };
     for (code, _) in original.iter().flatten() {
         super::compute_table::capture_stage_root(code, root);
@@ -1094,12 +1075,18 @@ unsafe fn null_pipeline(
         // A stand-in is not the program whose accesses were corroborated.
         state.reflected = None;
         if crate::diagnostics::display::enabled() {
-            let stages = ["VS", "PS", "DS", "HS", "GS", "CS", "AS", "MS"].iter().enumerate()
+            let stages = ["VS", "PS", "DS", "HS", "GS", "CS", "AS", "MS"]
+                .iter()
+                .enumerate()
                 .filter(|(i, _)| fields[*i].is_some())
-                .map(|(i, name)| format!("{name}={}", hashes[i].as_ref().map(|(digest, _)| digest.as_str()).unwrap_or("unknown")))
-                .collect::<Vec<_>>().join(" ");
+                .map(|(i, name)| {
+                    format!("{name}={}", hashes[i].as_ref().map(|(digest, _)| digest.as_str()).unwrap_or("unknown"))
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
             state.null_usage = Some(std::sync::Arc::new(crate::diagnostics::null_usage::Tag {
-                kind: if compute { "compute" } else { "raster" }, stages,
+                kind: if compute { "compute" } else { "raster" },
+                stages,
             }));
         }
         substituted(if compute { "compute stream" } else { "raster stream" });
@@ -1150,10 +1137,7 @@ unsafe fn create_pipeline_inner(
     // SAFETY: `desc` is the title's stream description, whose stream and inputs stay readable for this call
     // (`# Safety`), as `create` requires.
     let native = unsafe { create(device, desc, &mut state) };
-    crate::diagnostics::pipeline_stream(
-        desc.SizeInBytes,
-        native.as_ref().err().map(|e| e.code().0),
-    );
+    crate::diagnostics::pipeline_stream(desc.SizeInBytes, native.as_ref().err().map(|e| e.code().0));
     let (native, state) = match native {
         Ok(native) => {
             // SAFETY: the title keeps the stream and its inputs until this call returns, as `release`

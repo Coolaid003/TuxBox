@@ -21,10 +21,7 @@ pub(super) struct SubresourceTiling {
 
 pub(super) extern "system" fn is_sparse(this: &Computer) -> u8 {
     let (_, _, swizzle) = this.plane.image_extent();
-    u8::from(
-        matches!(swizzle, 16..=19)
-            || (swizzle == 10 && matches!(this.image, super::descriptor::Image::Packed(_))),
-    )
+    u8::from(matches!(swizzle, 16..=19) || (swizzle == 10 && matches!(this.image, super::descriptor::Image::Packed(_))))
 }
 
 /// # Safety
@@ -42,9 +39,7 @@ pub(super) unsafe extern "system" fn resource_tiling(
 ) -> i32 {
     let plane = &this.plane;
     let (_, _, swizzle) = plane.image_extent();
-    if !matches!(swizzle, 10 | 17 | 18 | 24 | 27)
-        || this.depth_stencil.is_some_and(|d| d.depth_index() != 0)
-    {
+    if !matches!(swizzle, 10 | 17 | 18 | 24 | 27) || this.depth_stencil.is_some_and(|d| d.depth_index() != 0) {
         return E_FAIL;
     }
     let (width, height) = match plane.element_bytes() {
@@ -74,20 +69,17 @@ pub(super) unsafe extern "system" fn resource_tiling(
                     continue;
                 }
                 let slice = index / mips;
-                if let (Some((columns, rows)), Some(range)) = (
-                    plane.standard_tile_grid(level, width, height),
-                    plane.mip_range_in_slice(slice, level),
-                ) {
+                if let (Some((columns, rows)), Some(range)) =
+                    (plane.standard_tile_grid(level, width, height), plane.mip_range_in_slice(slice, level))
+                {
                     // SAFETY: `index - first` is below the capacity `count` gave, which `tilings` holds.
                     unsafe {
-                        tilings
-                            .add((index - first) as usize)
-                            .write(SubresourceTiling {
-                                width: columns,
-                                height: u16::try_from(rows).expect("a mip of at most 16384 rows has fewer tile rows"),
-                                depth: 1,
-                                start: u32::try_from(range.start >> 16).expect("a plane is under 256 TiB"),
-                            });
+                        tilings.add((index - first) as usize).write(SubresourceTiling {
+                            width: columns,
+                            height: u16::try_from(rows).expect("a mip of at most 16384 rows has fewer tile rows"),
+                            depth: 1,
+                            start: u32::try_from(range.start >> 16).expect("a plane is under 256 TiB"),
+                        });
                     }
                     written += 1;
                 }
@@ -115,11 +107,7 @@ pub(super) unsafe extern "system" fn resource_tiling(
         }
         if !shape.is_null() {
             let block = plane.texels_per_element_axis();
-            shape.write(TileShape {
-                width: width * block,
-                height: height * block,
-                depth: 1,
-            });
+            shape.write(TileShape { width: width * block, height: height * block, depth: 1 });
         }
         if !total.is_null() {
             total.write(u32::try_from(plane.size >> 16).expect("a plane is under 256 TiB"));

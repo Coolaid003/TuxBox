@@ -24,7 +24,7 @@
 //! An instruction the replay does not model clears the registers it writes, and
 //! a prefix that changes the execution mask ends the argument, so a calculation
 //! that is not equivalent is still refused.
-use super::{mesh_lds, Emitter};
+use super::{Emitter, mesh_lds};
 use crate::rdna2::{Enc, Insn, Opnd};
 
 /// The lanes of one console wave. The launch state names the wave inside the
@@ -35,7 +35,9 @@ const WAVE: u32 = 64;
 
 /// Whether the launch calculation is one the translator can reproduce.
 pub(super) fn validate(body: &[Insn], group_shift: i64, lane_index: Opnd) -> Result<(), String> {
-    if canonical(body, group_shift, lane_index).is_ok() || equivalent(body, u32::try_from(group_shift).unwrap_or(0), lane_index) {
+    if canonical(body, group_shift, lane_index).is_ok()
+        || equivalent(body, u32::try_from(group_shift).unwrap_or(0), lane_index)
+    {
         return Ok(());
     }
     Err("unrecognized mesh launch group or wave/lane register calculation".into())
@@ -60,7 +62,8 @@ fn canonical(body: &[Insn], group_shift: i64, lane_index: Opnd) -> Result<(), St
         match (op.mnemonic.as_str(), op.src.as_slice()) {
             ("s_lshr_b32", [packed @ S(_), I(shift)]) if *shift == group_shift => {
                 if let Some((j, read)) = def(body, i, *packed) {
-                    group_x |= read.mnemonic == "v_readfirstlane_b32" && read.src == [V(5)] && def(body, j, V(5)).is_none();
+                    group_x |=
+                        read.mnemonic == "v_readfirstlane_b32" && read.src == [V(5)] && def(body, j, V(5)).is_none();
                 }
             }
             ("v_lshl_add_u32", [wave @ S(_), I(6), lane @ V(_)]) if op.dst == [lane_index] => {
@@ -118,7 +121,22 @@ fn span(ins: &Insn) -> u16 {
         Enc::Smem => 1u16 << (ins.op & 7),
         Enc::Mubuf => Emitter::mubuf_dwords(&ins.mnemonic).map_or(1, |n| u16::try_from(n).expect("1 to 4 dwords")),
         _ if ins.mnemonic.ends_with("_b64") => 2,
-        Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => 1,
+        Enc::Sop2
+        | Enc::Sopk
+        | Enc::Sop1
+        | Enc::Sopc
+        | Enc::Sopp
+        | Enc::Vop2
+        | Enc::Vop1
+        | Enc::Vopc
+        | Enc::Vop3
+        | Enc::Vinterp
+        | Enc::Ds
+        | Enc::Mtbuf
+        | Enc::Mimg
+        | Enc::Flat
+        | Enc::Exp
+        | Enc::Unknown => 1,
     }
 }
 
@@ -139,7 +157,18 @@ fn reg(op: Opnd) -> Option<Reg> {
     match op {
         Opnd::Vgpr(n) => Some(Reg::V(n)),
         Opnd::Sgpr(n) => Some(Reg::S(n)),
-        Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+        Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => None,
     }
 }
 
@@ -158,7 +187,13 @@ fn lift2(a: &Option<Val>, b: &Option<Val>, lanes: usize, f: impl Fn(u32, u32) ->
     })
 }
 
-fn lift3(a: &Option<Val>, b: &Option<Val>, c: &Option<Val>, lanes: usize, f: impl Fn(u32, u32, u32) -> u32) -> Option<Val> {
+fn lift3(
+    a: &Option<Val>,
+    b: &Option<Val>,
+    c: &Option<Val>,
+    lanes: usize,
+    f: impl Fn(u32, u32, u32) -> u32,
+) -> Option<Val> {
     let (a, b, c) = (a.as_ref()?, b.as_ref()?, c.as_ref()?);
     Some(match (a, b, c) {
         (Val::Uniform(x), Val::Uniform(y), Val::Uniform(z)) => Val::Uniform(f(*x, *y, *z)),
@@ -168,11 +203,7 @@ fn lift3(a: &Option<Val>, b: &Option<Val>, c: &Option<Val>, lanes: usize, f: imp
 
 /// The low `width` bits, as the emitter's `s_bfe` and `v_bfe` forms mask them.
 fn field_mask(width: u32) -> u32 {
-    if width >= 32 {
-        u32::MAX
-    } else {
-        (1u32 << width) - 1
-    }
+    if width >= 32 { u32::MAX } else { (1u32 << width) - 1 }
 }
 
 /// The launch state one group identifier and one set of lanes produces, with
@@ -234,7 +265,15 @@ impl Replay {
             Opnd::ConstInt(c) => Some(Val::Uniform(crate::rdna2::low_word(c))),
             Opnd::Literal(l) => Some(Val::Uniform(l)),
             Opnd::Null => Some(Val::Uniform(0)),
-            Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+            Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecLo
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::ConstF32(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => None,
         }
     }
 
@@ -311,11 +350,7 @@ impl Replay {
                     .iter()
                     .map(|lane| {
                         let k = lane % WAVE;
-                        if low {
-                            k.min(32)
-                        } else {
-                            k.max(32) - 32
-                        }
+                        if low { k.min(32) } else { k.max(32) - 32 }
                     })
                     .collect();
                 lift2(&s1, &Some(Val::Varying(counts)), lanes, |base, count| base.wrapping_add(count))
@@ -328,7 +363,9 @@ impl Replay {
             "v_or3_b32" => lift3(&s0, &s1, &s2, lanes, |a, b, c| a | b | c),
             "v_bfe_u32" => lift3(&s0, &s1, &s2, lanes, |a, b, c| (a >> (b & 31)) & field_mask(c & 31)),
             "v_bfi_b32" => lift3(&s0, &s1, &s2, lanes, |a, b, c| (a & b) | (!a & c)),
-            "v_mad_u32_u24" => lift3(&s0, &s1, &s2, lanes, |a, b, c| (a & 0xff_ffff).wrapping_mul(b & 0xff_ffff).wrapping_add(c)),
+            "v_mad_u32_u24" => {
+                lift3(&s0, &s1, &s2, lanes, |a, b, c| (a & 0xff_ffff).wrapping_mul(b & 0xff_ffff).wrapping_add(c))
+            }
             "v_lshlrev_b32" => lift2(&s0, &s1, lanes, |shift, a| a << (shift & 31)),
             "v_lshrrev_b32" => lift2(&s0, &s1, lanes, |shift, a| a >> (shift & 31)),
             "v_ashrrev_i32" => lift2(&s0, &s1, lanes, |shift, a| (a.cast_signed() >> (shift & 31)).cast_unsigned()),
@@ -370,7 +407,18 @@ impl Replay {
                 Opnd::Vgpr(n) if scalar_dst => Reg::S(n),
                 Opnd::Vgpr(n) => Reg::V(n),
                 Opnd::Sgpr(n) => Reg::S(n),
-                Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => continue,
+                Opnd::VccLo
+                | Opnd::VccHi
+                | Opnd::ExecLo
+                | Opnd::ExecHi
+                | Opnd::M0
+                | Opnd::Scc
+                | Opnd::Null
+                | Opnd::ConstInt(_)
+                | Opnd::ConstF32(_)
+                | Opnd::Literal(_)
+                | Opnd::Raw(_)
+                | Opnd::Temp(_) => continue,
             };
             for k in 0..width {
                 let n = u8::try_from(k).unwrap_or(u8::MAX);
@@ -385,11 +433,12 @@ impl Replay {
         }
         // An image or global write fills a range the decoder does not size.
         if matches!(ins.enc, Enc::Mimg | Enc::Flat)
-            && let Some(Opnd::Vgpr(base)) = ins.dst.first() {
-                for n in *base..=base.saturating_add(3) {
-                    self.store(Reg::V(n), None);
-                }
+            && let Some(Opnd::Vgpr(base)) = ins.dst.first()
+        {
+            for n in *base..=base.saturating_add(3) {
+                self.store(Reg::V(n), None);
             }
+        }
     }
 }
 
@@ -412,13 +461,18 @@ fn is_branch(op: &Insn) -> bool {
     let m = op.mnemonic.as_str();
     m.starts_with("s_branch")
         || m.starts_with("s_cbranch")
-        || matches!(m, "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_call_i32" | "s_endpgm" | "s_trap" | "s_rfe_b64")
+        || matches!(
+            m,
+            "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_call_i32" | "s_endpgm" | "s_trap" | "s_rfe_b64"
+        )
 }
 
 /// Whether `op` leaves a host thread unable to stand for one logical lane: the
 /// replay counts lanes the way the emitter does, with the whole wave present.
 fn ends_the_wave(op: &Insn) -> bool {
-    op.mnemonic.contains("exec") || op.mnemonic.starts_with("v_cmpx") || op.dst.iter().any(|dst| matches!(dst, Opnd::ExecLo | Opnd::ExecHi))
+    op.mnemonic.contains("exec")
+        || op.mnemonic.starts_with("v_cmpx")
+        || op.dst.iter().any(|dst| matches!(dst, Opnd::ExecLo | Opnd::ExecHi))
 }
 
 /// Group identifiers that set every bit of the 16-bit group dimension on its
@@ -470,7 +524,8 @@ pub(super) fn equivalent(body: &[Insn], group_shift: u32, lane_index: Opnd) -> b
     for group in samples() {
         let mut replay = Replay::new(group_shift, group, &edges);
         replay.run(region);
-        let produced: Vec<bool> = replay.produced.iter().map(|p| p.as_ref().is_some_and(|(_, v)| holds(v, group))).collect();
+        let produced: Vec<bool> =
+            replay.produced.iter().map(|p| p.as_ref().is_some_and(|(_, v)| holds(v, group))).collect();
         candidates = Some(match candidates {
             None => produced,
             Some(previous) => previous.iter().zip(&produced).map(|(a, b)| *a && *b).collect(),

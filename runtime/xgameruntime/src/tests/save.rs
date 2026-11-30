@@ -5,14 +5,8 @@ fn place_uses_gamesave_buffer_too_small_hresult_and_writes_blobs() {
     let blobs = vec![("slot1".to_owned(), vec![1u8, 2, 3, 4])];
     let req = needed(&blobs);
     let mut backing = vec![0u64; req.div_ceil(size_of::<u64>())];
-    assert_eq!(
-        unsafe { place(&blobs, req - 1, backing.as_mut_ptr().cast()) },
-        PROVIDED_BUFFER_TOO_SMALL
-    );
-    assert_eq!(
-        unsafe { place(&blobs, req, backing.as_mut_ptr().cast()) },
-        OK
-    );
+    assert_eq!(unsafe { place(&blobs, req - 1, backing.as_mut_ptr().cast()) }, PROVIDED_BUFFER_TOO_SMALL);
+    assert_eq!(unsafe { place(&blobs, req, backing.as_mut_ptr().cast()) }, OK);
     let record = unsafe { &*backing.as_ptr().cast::<Blob>() };
     assert_eq!(record.info.size, 4);
     assert_eq!(unsafe { CStr::from_ptr(record.info.name).to_str().unwrap() }, "slot1");
@@ -65,11 +59,16 @@ fn files_folder_quota_and_provider_choice() {
 
     // Choosing the container API after the folder API is the documented mismatch.
     let mut provider: *const u8 = core::ptr::null();
-    assert_eq!(unsafe { super::super::services::save_initialize(system, user, core::ptr::null(), false, &mut provider) },
-               PROVIDER_MISMATCH);
+    assert_eq!(
+        unsafe { super::super::services::save_initialize(system, user, core::ptr::null(), false, &mut provider) },
+        PROVIDER_MISMATCH
+    );
     assert!(provider.is_null());
     reset_save_system();
-    assert_eq!(unsafe { super::super::services::save_initialize(system, user, core::ptr::null(), false, &mut provider) }, OK);
+    assert_eq!(
+        unsafe { super::super::services::save_initialize(system, user, core::ptr::null(), false, &mut provider) },
+        OK
+    );
     assert_eq!(
         unsafe { files_folder_async(system, user, scid.as_ptr().cast(), block.as_mut_ptr().cast()) },
         PROVIDER_MISMATCH

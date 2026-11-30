@@ -22,19 +22,21 @@ use super::{translate, translate_paired_wave64};
 ///         s_endpgm
 /// ```
 pub(super) const WATERFALL: [u32; 32] = [
-    0x7e300502, 0x8f188518, 0xf40c0305, 0x30000000,
-    0x7e72020c, 0x7e74020d, 0x7e76020e, 0x7e78020f, 0x7e7a0210, 0x7e7c0211, 0x7e7e0212, 0x7e800213,
-    0xbe82047e,
-    0x7e400539, 0x7e42053a, 0x7e44053b, 0x7e46053c, 0x7e48053d, 0x7e4a053e, 0x7e4c053f, 0x7e4e0540,
-    0x7dc47220, 0xd4e20000, 0x00027622, 0x8780006a, 0xbe802400,
-    0xf0000108, 0x00080a04, 0x89fe007e, 0xbf89ffef, 0xbefe0402, 0xbf810000,
+    0x7e300502, 0x8f188518, 0xf40c0305, 0x30000000, 0x7e72020c, 0x7e74020d, 0x7e76020e, 0x7e78020f, 0x7e7a0210,
+    0x7e7c0211, 0x7e7e0212, 0x7e800213, 0xbe82047e, 0x7e400539, 0x7e42053a, 0x7e44053b, 0x7e46053c, 0x7e48053d,
+    0x7e4a053e, 0x7e4c053f, 0x7e4e0540, 0x7dc47220, 0xd4e20000, 0x00027622, 0x8780006a, 0xbe802400, 0xf0000108,
+    0x00080a04, 0x89fe007e, 0xbf89ffef, 0xbefe0402, 0xbf810000,
 ];
 
-fn bytes(words: &[u32]) -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() }
+fn bytes(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
 
 #[test]
 fn the_descriptor_read_back_indexes_the_heap() {
-    for hlsl in [translate(&heap_extract(&bytes(&WATERFALL))), translate_paired_wave64(&heap_extract(&bytes(&WATERFALL)))] {
+    for hlsl in
+        [translate(&heap_extract(&bytes(&WATERFALL))), translate_paired_wave64(&heap_extract(&bytes(&WATERFALL)))]
+    {
         let hlsl = hlsl.unwrap().hlsl;
         assert!(hlsl.contains("= ResourceDescriptorHeap[s32];"), "{hlsl}");
     }
@@ -76,8 +78,8 @@ fn a_register_written_after_the_copy_is_not_a_descriptor() {
 ///   image_sample v10, v[4:5], s[32:39], s[40:43] dmask:0x1 dim:SQ_RSRC_IMG_2D
 /// ```
 pub(super) const SAMPLE: [u32; 12] = [
-    0x7e300502, 0x8f188518, 0xf40c0805, 0x30000000, 0x8f198418, 0xf4080a07, 0x32000000,
-    0x7e080d00, 0x7e0a0d01, 0xf0800108, 0x01480a04, 0xbf810000,
+    0x7e300502, 0x8f188518, 0xf40c0805, 0x30000000, 0x8f198418, 0xf4080a07, 0x32000000, 0x7e080d00, 0x7e0a0d01,
+    0xf0800108, 0x01480a04, 0xbf810000,
 ];
 
 fn sampling(group: [u32; 3]) -> crate::ShaderExtract {
@@ -96,8 +98,13 @@ fn derivative_quads_follow_the_group_shape_in_the_two_lane_form() {
     // Rows: lanes 4k to 4k+3 are the two-by-two block k.
     let rows = translate_paired_wave64(&sampling([8, 8, 1])).unwrap().hlsl;
     assert!(rows.contains("[numthreads(32, 1, 1)]"), "{rows}");
-    assert!(rows.contains("v0__[0] = 2u * (((tb_first + tb_pair + 0u) / 4u) % 4u) + ((tb_first + tb_pair + 0u) & 1u); \
-v1__[0] = 2u * (((tb_first + tb_pair + 0u) / 4u) / 4u) + (((tb_first + tb_pair + 0u) >> 1u) & 1u); v2__[0] = 0u;"), "{rows}");
+    assert!(
+        rows.contains(
+            "v0__[0] = 2u * (((tb_first + tb_pair + 0u) / 4u) % 4u) + ((tb_first + tb_pair + 0u) & 1u); \
+v1__[0] = 2u * (((tb_first + tb_pair + 0u) / 4u) / 4u) + (((tb_first + tb_pair + 0u) >> 1u) & 1u); v2__[0] = 0u;"
+        ),
+        "{rows}"
+    );
     assert!(translate_paired_wave64(&sampling([16, 8, 1])).unwrap().hlsl.contains(") / 4u) % 8u) + "));
     // The sample is written once and differenced within each lane's own copy.
     assert_eq!(rows.matches(".Sample(").count(), 1, "{rows}");

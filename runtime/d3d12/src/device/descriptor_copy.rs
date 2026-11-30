@@ -13,16 +13,9 @@ impl<'a> Ranges<'a> {
     ///
     /// `starts` must be null or hold `count` handles, and `sizes` null or
     /// `count` sizes, for the duration of the synchronous device call.
-    unsafe fn read(
-        count: u32,
-        starts: *const D3D12_CPU_DESCRIPTOR_HANDLE,
-        sizes: *const u32,
-    ) -> Option<Self> {
+    unsafe fn read(count: u32, starts: *const D3D12_CPU_DESCRIPTOR_HANDLE, sizes: *const u32) -> Option<Self> {
         if count == 0 {
-            return Some(Self {
-                starts: &[],
-                sizes: None,
-            });
+            return Some(Self { starts: &[], sizes: None });
         }
         if starts.is_null() {
             return None;
@@ -37,29 +30,22 @@ impl<'a> Ranges<'a> {
     }
 
     fn spans(&self) -> impl Iterator<Item = (usize, u32)> + '_ {
-        self.starts
-            .iter()
-            .enumerate()
-            .map(|(i, handle)| (handle.ptr, self.sizes.map_or(1, |sizes| sizes[i])))
+        self.starts.iter().enumerate().map(|(i, handle)| (handle.ptr, self.sizes.map_or(1, |sizes| sizes[i])))
     }
 
     fn count(&self, stride: usize) -> Option<u64> {
-        self.spans()
-            .filter(|(_, size)| *size > 0)
-            .try_fold(0u64, |total, (start, size)| {
-                if start == 0 {
-                    return None;
-                }
-                start.checked_add(size as usize * stride)?;
-                Some(total + u64::from(size))
-            })
+        self.spans().filter(|(_, size)| *size > 0).try_fold(0u64, |total, (start, size)| {
+            if start == 0 {
+                return None;
+            }
+            start.checked_add(size as usize * stride)?;
+            Some(total + u64::from(size))
+        })
     }
 
     fn handles(&self, stride: usize) -> impl Iterator<Item = D3D12_CPU_DESCRIPTOR_HANDLE> + '_ {
         self.spans().flat_map(move |(start, size)| {
-            (0..size).map(move |i| D3D12_CPU_DESCRIPTOR_HANDLE {
-                ptr: start + i as usize * stride,
-            })
+            (0..size).map(move |i| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: start + i as usize * stride })
         })
     }
 }
@@ -92,10 +78,7 @@ pub(super) unsafe extern "system" fn ranges(
             && Some(count) == from.count(stride)
         {
             if kind == D3D12_DESCRIPTOR_HEAP_TYPE_DSV {
-                device
-                    .state
-                    .depth_views
-                    .copy(stride, to.spans(), from.spans());
+                device.state.depth_views.copy(stride, to.spans(), from.spans());
             }
             for (destination, source) in to.handles(stride).zip(from.handles(stride)) {
                 // SAFETY: `destination` and `source` are descriptors inside the title's ranges (the proxy
@@ -107,17 +90,7 @@ pub(super) unsafe extern "system" fn ranges(
     }
     // Keep the native device's validation for malformed ranges.
     // SAFETY: the arguments are the title's own (the proxy contract), passed through unchanged.
-    unsafe {
-        device.native.CopyDescriptors(
-            dst_count,
-            dst,
-            Some(dst_sizes),
-            src_count,
-            src,
-            Some(src_sizes),
-            kind,
-        )
-    };
+    unsafe { device.native.CopyDescriptors(dst_count, dst, Some(dst_sizes), src_count, src, Some(src_sizes), kind) };
 }
 
 /// # Safety
@@ -133,31 +106,45 @@ pub(super) unsafe extern "system" fn simple(
     if kind == D3D12_DESCRIPTOR_HEAP_TYPE_DSV {
         // SAFETY: the device is live; the call only reads a constant.
         let stride = unsafe { device.native.GetDescriptorHandleIncrementSize(kind) } as usize;
-        device.state.depth_views.copy(
-            stride,
-            std::iter::once((dst.ptr, count)),
-            std::iter::once((src.ptr, count)),
-        );
+        device.state.depth_views.copy(stride, std::iter::once((dst.ptr, count)), std::iter::once((src.ptr, count)));
     }
     // SAFETY: `dst` and `src` each name `count` descriptors in live heaps (the proxy contract), as
     // `copy_host_range` requires.
-    unsafe { copy_host_range(device, count, dst, src, kind); }
+    unsafe {
+        copy_host_range(device, count, dst, src, kind);
+    }
 }
 
 /// # Safety
 ///
 /// `dst` and `src` must each name `count` descriptors of type `kind` in live descriptor heaps.
-unsafe fn copy_host_range(device: &Device, count: u32, dst: D3D12_CPU_DESCRIPTOR_HANDLE, src: D3D12_CPU_DESCRIPTOR_HANDLE, kind: D3D12_DESCRIPTOR_HEAP_TYPE) {
+unsafe fn copy_host_range(
+    device: &Device,
+    count: u32,
+    dst: D3D12_CPU_DESCRIPTOR_HANDLE,
+    src: D3D12_CPU_DESCRIPTOR_HANDLE,
+    kind: D3D12_DESCRIPTOR_HEAP_TYPE,
+) {
     let registry = &device.state.descriptor_arenas;
     let arena = registry.find(dst.ptr);
     let translated = arena.as_ref().map_or(dst, |a| a.cpu(dst.ptr));
-    if count > 1 && kind == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV && (arena.is_some() || registry.find(src.ptr).is_some()) {
+    if count > 1
+        && kind == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
+        && (arena.is_some() || registry.find(src.ptr).is_some())
+    {
         let stride = super::guest_increment_size(device, kind) as usize;
         for i in 0..count as usize {
             let offset = i * stride;
             // SAFETY: each offset stays inside the `count` descriptors `dst` and `src` name (`# Safety`).
-            unsafe { copy_host_range(device, 1, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: dst.ptr + offset },
-                D3D12_CPU_DESCRIPTOR_HANDLE { ptr: src.ptr + offset }, kind) };
+            unsafe {
+                copy_host_range(
+                    device,
+                    1,
+                    D3D12_CPU_DESCRIPTOR_HANDLE { ptr: dst.ptr + offset },
+                    D3D12_CPU_DESCRIPTOR_HANDLE { ptr: src.ptr + offset },
+                    kind,
+                )
+            };
         }
         return;
     }
@@ -169,7 +156,11 @@ unsafe fn copy_host_range(device: &Device, count: u32, dst: D3D12_CPU_DESCRIPTOR
     if kind == D3D12_DESCRIPTOR_HEAP_TYPE_RTV {
         // SAFETY: the device is live; the call only reads a constant.
         let stride = unsafe { device.native.GetDescriptorHandleIncrementSize(kind) } as usize;
-        device.state.placements.targets.copy(stride, std::iter::once((dst.ptr, count)), std::iter::once((src.ptr, count)));
+        device.state.placements.targets.copy(
+            stride,
+            std::iter::once((dst.ptr, count)),
+            std::iter::once((src.ptr, count)),
+        );
     }
     if kind == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV {
         // SAFETY: the device is live; the call only reads a constant.

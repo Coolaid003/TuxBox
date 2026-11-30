@@ -3,14 +3,21 @@ use crate::ShaderExtract;
 
 pub(super) fn translate(shader: &ShaderExtract) -> Option<String> {
     if shader.entry.as_deref() != Some("ComputeCulledMeshSDFObjectsStartOffsetCS")
-        || shader.psv_threads != Some([64, 1, 1]) || shader.isa.len() != 528
-        || shader.isa.iter().fold(0xcbf29ce484222325u64, |h, &v| {
-            (h ^ u64::from(v)).wrapping_mul(0x100000001b3)
-        }) != 0xc2c8e68508393e5d
-        || !shader.resources.iter().map(|r| (r.res_type, r.space, r.lower, r.upper))
-            .eq([(2, 0, 0, 0), (3, 0, 0, 0), (3, 0, 1, 1),
-                 (6, 0, 0, 0), (6, 0, 1, 1), (6, 0, 2, 2)])
-    { return None; }
+        || shader.psv_threads != Some([64, 1, 1])
+        || shader.isa.len() != 528
+        || shader.isa.iter().fold(0xcbf29ce484222325u64, |h, &v| (h ^ u64::from(v)).wrapping_mul(0x100000001b3))
+            != 0xc2c8e68508393e5d
+        || !shader.resources.iter().map(|r| (r.res_type, r.space, r.lower, r.upper)).eq([
+            (2, 0, 0, 0),
+            (3, 0, 0, 0),
+            (3, 0, 1, 1),
+            (6, 0, 0, 0),
+            (6, 0, 1, 1),
+            (6, 0, 2, 2),
+        ])
+    {
+        return None;
+    }
     Some(SOURCE.to_string())
 }
 

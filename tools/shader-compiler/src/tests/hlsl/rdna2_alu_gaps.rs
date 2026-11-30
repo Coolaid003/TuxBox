@@ -93,15 +93,7 @@ fn relative_vgpr_and_sgpr_moves_emit_register_arrays() {
 
     // s_movrels_b32 s3, s1; s_movrels_b64 s[4:5], s[2:3]; s_movreld_b32 s3, s1;
     // s_movreld_b64 s[4:5], s[2:3]; s_movrelsd_2_b32 s3, s1
-    let hlsl = translate(&compute(&[
-        0xbe83_2e01,
-        0xbe84_2f02,
-        0xbe83_3001,
-        0xbe84_3102,
-        0xbe83_4901,
-    ]))
-    .unwrap()
-    .hlsl;
+    let hlsl = translate(&compute(&[0xbe83_2e01, 0xbe84_2f02, 0xbe83_3001, 0xbe84_3102, 0xbe83_4901])).unwrap().hlsl;
     assert!(hlsl.contains("uint tb_s[128] = (uint[128])0;"), "{hlsl}");
     assert!(hlsl.contains("#define s0 tb_s[0]"), "{hlsl}");
     assert!(hlsl.contains("tb_s[(1u + m0) & 127u]"), "{hlsl}");
@@ -132,23 +124,16 @@ fn tier1_noop_cache_hint_call_and_subvector_loop_translate() {
     assert!(hlsl.contains("AllMemoryBarrier();"), "{hlsl}");
 
     // s_call_b64 s[4:5], 1 (skips s_nop at +4 and transfers to +8)
-    let hlsl = translate(&compute(&[0xbb04_0001, 0xbf80_0000, 0xbf80_0000]))
-        .unwrap()
-        .hlsl;
+    let hlsl = translate(&compute(&[0xbb04_0001, 0xbf80_0000, 0xbf80_0000])).unwrap().hlsl;
     assert!(hlsl.contains("s4 ="), "{hlsl}");
     assert!(hlsl.contains("s5 ="), "{hlsl}");
 
     // Out-of-bounds s_call_b64 fails explicitly
-    let err = translate(&compute(&[0xbb04_0010]))
-        .err()
-        .expect("out-of-bounds s_call_b64 should fail")
-        ;
+    let err = translate(&compute(&[0xbb04_0010])).err().expect("out-of-bounds s_call_b64 should fail");
     assert!(err.contains("s_call_b64"), "{err}");
 
     // s_subvector_loop_begin s4, 0; s_nop 0; s_subvector_loop_end s4, 0
-    let hlsl = translate(&compute(&[0xbd84_0000, 0xbf80_0000, 0xbe04_0000]))
-        .unwrap()
-        .hlsl;
+    let hlsl = translate(&compute(&[0xbd84_0000, 0xbf80_0000, 0xbe04_0000])).unwrap().hlsl;
     assert!(hlsl.contains("s4 = exec_hi;"), "{hlsl}");
     assert!(hlsl.contains("exec_hi = 0u;"), "{hlsl}");
     assert!(hlsl.contains("if (exec_hi != 0u) exec_lo = s4;"), "{hlsl}");

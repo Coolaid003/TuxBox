@@ -75,17 +75,10 @@ impl Stream {
     ///
     /// `input` must point to a command packet of the size its command code
     /// specifies: at least 24 bytes, 28 for kind 1 and 64 for kind 3.
-    pub(super) unsafe fn submit(
-        &mut self,
-        input: *const u8,
-        arena: &Arena,
-    ) -> Result<Completion, i32> {
+    pub(super) unsafe fn submit(&mut self, input: *const u8, arena: &Arena) -> Result<Completion, i32> {
         // SAFETY: every packet starts with its 24-byte header (see `# Safety`).
         let kind = unsafe { input.cast::<u32>().read_unaligned() };
-        let mut completion = Completion {
-            bytes: [0; 80],
-            result: 0,
-        };
+        let mut completion = Completion { bytes: [0; 80], result: 0 };
         // SAFETY: as above; `completion.bytes` is a local 80-byte array.
         unsafe { ptr::copy_nonoverlapping(input, completion.bytes.as_mut_ptr(), 24) };
         match kind {
@@ -100,11 +93,7 @@ impl Stream {
             }
             2 if self.decoder.is_some() => {}
             5 if self.decoder.is_some() => {
-                self.decoder
-                    .as_mut()
-                    .expect("guarded by the match arm")
-                    .reset()
-                    .map_err(|_| INVALID)?;
+                self.decoder.as_mut().expect("guarded by the match arm").reset().map_err(|_| INVALID)?;
             }
             2 | 5 => return Err(BAD_STREAM),
             3 => {
@@ -113,8 +102,7 @@ impl Stream {
                 let record = unsafe { input.cast::<[u8; 64]>().read_unaligned() };
                 let field =
                     |offset| u32::from_le_bytes(record[offset..][..4].try_into().expect("a 4-byte range")) as usize;
-                let address =
-                    |offset| usize::from_le_bytes(record[offset..][..8].try_into().expect("a 8-byte range"));
+                let address = |offset| usize::from_le_bytes(record[offset..][..8].try_into().expect("a 8-byte range"));
                 let packet = address(44);
                 let packet_bytes = field(40);
                 let output = address(56);
@@ -124,8 +112,7 @@ impl Stream {
                 }
                 // SAFETY: the arena check above puts `packet..packet + packet_bytes` inside
                 // the title's audio arena, which stays mapped while the stream runs.
-                let compressed =
-                    unsafe { std::slice::from_raw_parts(packet as *const u8, packet_bytes) };
+                let compressed = unsafe { std::slice::from_raw_parts(packet as *const u8, packet_bytes) };
                 let decoded = (|| {
                     let frames = opus::packet_samples(compressed).map_err(|_| BAD_PACKET)?;
                     let skipped = field(32).min(frames);
@@ -134,9 +121,7 @@ impl Stream {
                         return Err(TOO_SMALL);
                     }
                     self.pcm.resize(samples, 0.0);
-                    let frames = decoder
-                        .decode_interleaved(compressed, &mut self.pcm)
-                        .map_err(|_| BAD_PACKET)?;
+                    let frames = decoder.decode_interleaved(compressed, &mut self.pcm).map_err(|_| BAD_PACKET)?;
                     let output_frames = frames - skipped;
                     Ok((
                         skipped * self.channels,

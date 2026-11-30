@@ -3,11 +3,7 @@
 use super::super::{continuation, fingerprint, identifier};
 use tuxbox_dxbc::ray::State;
 
-pub(super) fn export(
-    state: &State<'_>,
-    declarations: &mut String,
-    words: usize,
-) -> Result<String, String> {
+pub(super) fn export(state: &State<'_>, declarations: &mut String, words: usize) -> Result<String, String> {
     let Some(name) = state.any_hit.as_deref() else {
         return Ok(String::new());
     };
@@ -16,9 +12,7 @@ pub(super) fn export(
     }
     let span = continuation::any_hit_range(state).ok_or("unsupported material candidate layout")?;
     let code = &state.program[span.clone()];
-    if let Some(body) =
-        super::candidate::opacity_body(code, words, continuation::leaf_constants(state).is_some())
-    {
+    if let Some(body) = super::candidate::opacity_body(code, words, continuation::leaf_constants(state).is_some()) {
         let span = span.start + body.start..span.start + body.end;
         let (resources, body) = continuation::candidate_body(state, &span)?;
         for line in resources.lines() {

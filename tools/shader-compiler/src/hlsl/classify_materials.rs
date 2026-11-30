@@ -1,8 +1,9 @@
 //! The material classifier sets one LDS bit per visible material in a tile.
-use super::{compute_group, fssm_bindings, packed_root::matches_program, Emitter, Insn, Res, ShaderExtract, Stage};
+use super::{Emitter, Insn, Res, ShaderExtract, Stage, compute_group, fssm_bindings, packed_root::matches_program};
 
 pub(super) fn prepare(ex: &ShaderExtract, insns: &mut Vec<Insn>) -> bool {
-    if ex.stage != Stage::Compute || ex.entry.as_deref() != Some("ClassifyMaterials")
+    if ex.stage != Stage::Compute
+        || ex.entry.as_deref() != Some("ClassifyMaterials")
         || compute_group(ex) != [16, 16, 1]
         || !matches_program(&ex.isa, 1608, 0x24035fbd859390eb)
     {

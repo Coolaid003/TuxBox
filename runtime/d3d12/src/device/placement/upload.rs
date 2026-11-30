@@ -68,11 +68,7 @@ const IDLE_BYTES: u64 = 256 << 20;
 
 /// Buffer sizes are rounded up so that later batches of similar size fit.
 fn upload_capacity(size: u64) -> Option<u64> {
-    if size <= 32 << 20 {
-        Some(size.next_power_of_two().max(1 << 20))
-    } else {
-        size.checked_next_multiple_of(16 << 20)
-    }
+    if size <= 32 << 20 { Some(size.next_power_of_two().max(1 << 20)) } else { size.checked_next_multiple_of(16 << 20) }
 }
 
 /// The most bytes, and buffers, kept from uploaded changes for later ones.
@@ -146,10 +142,7 @@ pub(super) struct Transfer {
 
 impl Transfer {
     pub(super) fn new(device: &ID3D12Device) -> Result<Self> {
-        let desc = D3D12_COMMAND_QUEUE_DESC {
-            Type: D3D12_COMMAND_LIST_TYPE_COPY,
-            ..Default::default()
-        };
+        let desc = D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_COPY, ..Default::default() };
         Ok(Self {
             // SAFETY: `device` is live, and the description is a local.
             queue: unsafe { device.CreateCommandQueue(&desc)? },
@@ -218,13 +211,8 @@ impl Transfer {
         let parallel = false;
         if parallel {
             for chunk in check_queue.chunks(1024) {
-                let chunk_changes = super::check_pool::check_chunk(
-                    chunk,
-                    gpu,
-                    tally,
-                    &mut self.scratch,
-                    &mut self.spares,
-                )?;
+                let chunk_changes =
+                    super::check_pool::check_chunk(chunk, gpu, tally, &mut self.scratch, &mut self.spares)?;
                 bytes += chunk_changes.iter().map(|c| c.bytes.len()).sum::<usize>();
                 changes.extend(chunk_changes);
                 // All of a texture's mips stay in one upload.
@@ -255,11 +243,7 @@ impl Transfer {
     fn upload(&mut self, device: &ID3D12Device, changes: &mut Vec<Change>, tally: &mut Tally) -> Result<()> {
         // SAFETY: this transfer's fence is live; the call only reads its value.
         let completed = unsafe { self.fence.GetCompletedValue() };
-        while self
-            .pending
-            .front()
-            .is_some_and(|(tick, _)| *tick <= completed)
-        {
+        while self.pending.front().is_some_and(|(tick, _)| *tick <= completed) {
             if let Some((_, Pending::Upload(upload))) = self.pending.pop_front() {
                 self.recycle(upload);
             }
@@ -283,8 +267,12 @@ impl Transfer {
                     use windows::core::Interface;
                     crate::diagnostics::recording_error(format_args!(
                         "uploading changed narrow texture {:p}, guest {:#x}, {}x{} format {} subresource {}",
-                        change.texture.native.as_raw(), change.texture.address, desc.Width,
-                        desc.Height, desc.Format.0, change.level,
+                        change.texture.native.as_raw(),
+                        change.texture.address,
+                        desc.Width,
+                        desc.Height,
+                        desc.Format.0,
+                        change.level,
                     ));
                 }
             }
@@ -298,9 +286,7 @@ impl Transfer {
             let order = lock(&mips[0].texture.order);
             for (fence, value) in &order.readers {
                 // SAFETY: the fence is live; the call only reads its value.
-                if unsafe { fence.GetCompletedValue() } < *value
-                    && !super::held::blocked(fence, *value)
-                {
+                if unsafe { fence.GetCompletedValue() } < *value && !super::held::blocked(fence, *value) {
                     super::waits::include(&mut reader_waits, fence, *value);
                 }
             }
@@ -353,9 +339,8 @@ impl Transfer {
     /// An open command list and a buffer of at least `size` bytes, reused
     /// from a completed upload when one is large enough.
     fn begin(&mut self, device: &ID3D12Device, size: u64) -> Result<Upload> {
-        while let Some(index) = (0..self.idle.len())
-            .filter(|&i| self.idle[i].capacity >= size)
-            .min_by_key(|&i| self.idle[i].capacity)
+        while let Some(index) =
+            (0..self.idle.len()).filter(|&i| self.idle[i].capacity >= size).min_by_key(|&i| self.idle[i].capacity)
         {
             let upload = self.idle.swap_remove(index);
             // SAFETY: the fence showed this upload's copy as complete.
@@ -371,10 +356,7 @@ impl Transfer {
             Height: 1,
             DepthOrArraySize: 1,
             MipLevels: 1,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
             ..Default::default()
         };
@@ -395,15 +377,7 @@ impl Transfer {
         let list: ID3D12GraphicsCommandList =
             // SAFETY: `device` and `allocator` are live.
             unsafe { device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, &allocator, None)? };
-        Ok(Upload {
-            buffer,
-            capacity,
-            allocator,
-            executable: list.cast()?,
-            list,
-            textures: Vec::new(),
-            staging: 0,
-        })
+        Ok(Upload { buffer, capacity, allocator, executable: list.cast()?, list, textures: Vec::new(), staging: 0 })
     }
 }
 
@@ -414,9 +388,7 @@ impl Drop for Transfer {
             // SAFETY: the queue and fence are this transfer's own and live; the calls read a value and take
             // one.
             unsafe {
-                if self.fence.GetCompletedValue() < *tick
-                    && self.queue.Signal(&self.fence, *tick).is_ok()
-                {
+                if self.fence.GetCompletedValue() < *tick && self.queue.Signal(&self.fence, *tick).is_ok() {
                     let _ = self.fence.SetEventOnCompletion(*tick, HANDLE::default());
                 }
             }
@@ -432,18 +404,11 @@ impl Transfer {
         offsets.clear();
         offsets.try_reserve(changes.len()).map_err(|_| E_OUTOFMEMORY)?;
         for change in changes {
-            let offset = total
-                .checked_next_multiple_of(alignment)
-                .ok_or(E_OUTOFMEMORY)?;
+            let offset = total.checked_next_multiple_of(alignment).ok_or(E_OUTOFMEMORY)?;
             offsets.push(offset);
-            total = offset
-                .checked_add(change.texture.mips[change.level].bytes)
-                .ok_or(E_OUTOFMEMORY)?;
+            total = offset.checked_add(change.texture.mips[change.level].bytes).ok_or(E_OUTOFMEMORY)?;
         }
-        let size = usize::try_from(total)
-            .ok()
-            .filter(|n| *n <= isize::MAX as usize)
-            .ok_or(E_OUTOFMEMORY)?;
+        let size = usize::try_from(total).ok().filter(|n| *n <= isize::MAX as usize).ok_or(E_OUTOFMEMORY)?;
         let mut upload = self.begin(device, total)?;
         let Upload { buffer, list, textures: destinations, .. } = &mut upload;
         let mut mapped = core::ptr::null_mut();
@@ -456,45 +421,40 @@ impl Transfer {
         // copy from it is pending and the pointer is scoped to the mapping.
         let output = unsafe { core::slice::from_raw_parts_mut(mapped.cast::<u8>(), size) };
         let mut last = core::ptr::null();
-        let result: Result<()> = changes
-            .iter()
-            .zip(self.offsets.iter().copied())
-            .try_for_each(|(change, offset)| {
-                let begin = tally.begin();
-                change.detile(&mut output[usize::try_from(offset).expect("64-bit usize")..])?;
-                tally.add(begin, Step::Detile, 1, change.bytes.len() as u64);
-                let texture = &change.texture;
-                let mut footprint = texture.mips[change.level].footprint;
-                footprint.Offset = offset;
-                let mut src = D3D12_TEXTURE_COPY_LOCATION {
-                    pResource: ManuallyDrop::new(Some(buffer.clone())),
-                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                        PlacedFootprint: footprint,
-                    },
-                };
-                let mut dst = D3D12_TEXTURE_COPY_LOCATION {
-                    pResource: ManuallyDrop::new(Some(texture.native.clone())),
-                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                        SubresourceIndex: u32::try_from(change.level).expect("a mip level"),
-                    },
-                };
-                // SAFETY: both active union fields match their location tags. The
-                // batch retains source and destinations until its fence completes.
-                unsafe {
-                    list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
-                    ManuallyDrop::drop(&mut src.pResource);
-                    ManuallyDrop::drop(&mut dst.pResource);
-                }
-                // A texture's changed mips are adjacent.
-                if !core::ptr::eq(last, Arc::as_ptr(texture)) {
-                    destinations.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
-                    destinations.push(texture.hold());
-                    last = Arc::as_ptr(texture);
-                }
-                Ok(())
-            });
+        let result: Result<()> = changes.iter().zip(self.offsets.iter().copied()).try_for_each(|(change, offset)| {
+            let begin = tally.begin();
+            change.detile(&mut output[usize::try_from(offset).expect("64-bit usize")..])?;
+            tally.add(begin, Step::Detile, 1, change.bytes.len() as u64);
+            let texture = &change.texture;
+            let mut footprint = texture.mips[change.level].footprint;
+            footprint.Offset = offset;
+            let mut src = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: ManuallyDrop::new(Some(buffer.clone())),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+            };
+            let mut dst = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: ManuallyDrop::new(Some(texture.native.clone())),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    SubresourceIndex: u32::try_from(change.level).expect("a mip level"),
+                },
+            };
+            // SAFETY: both active union fields match their location tags. The
+            // batch retains source and destinations until its fence completes.
+            unsafe {
+                list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+                ManuallyDrop::drop(&mut src.pResource);
+                ManuallyDrop::drop(&mut dst.pResource);
+            }
+            // A texture's changed mips are adjacent.
+            if !core::ptr::eq(last, Arc::as_ptr(texture)) {
+                destinations.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
+                destinations.push(texture.hold());
+                last = Arc::as_ptr(texture);
+            }
+            Ok(())
+        });
         // SAFETY: `buffer` was mapped above, and nothing reads the mapping after.
         unsafe {
             buffer.Unmap(0, None);
@@ -523,10 +483,7 @@ impl Change {
             };
         }
         texture.layout_runs(self.level, |tiled, linear| {
-            output
-                .get_mut(linear)
-                .ok_or(E_INVALIDARG)?
-                .copy_from_slice(self.bytes.get(tiled).ok_or(E_INVALIDARG)?);
+            output.get_mut(linear).ok_or(E_INVALIDARG)?.copy_from_slice(self.bytes.get(tiled).ok_or(E_INVALIDARG)?);
             Ok(())
         })
     }
@@ -544,7 +501,8 @@ impl Texture {
         let element = mip.element_bytes as usize;
         let pitch = mip.footprint.Footprint.RowPitch as usize;
         let Some(plane) = &self.plane else {
-            let source_pitch = usize::try_from((mip.source.end - mip.source.start) / u64::from(mip.rows)).expect("64-bit usize");
+            let source_pitch =
+                usize::try_from((mip.source.end - mip.source.start) / u64::from(mip.rows)).expect("64-bit usize");
             let row = mip.elements as usize * element;
             for y in 0..mip.rows as usize {
                 visit(y * source_pitch..y * source_pitch + row, y * pitch..y * pitch + row)?;
@@ -555,7 +513,10 @@ impl Texture {
             for z in 0..mip.footprint.Footprint.Depth {
                 for y in 0..mip.rows {
                     for x in 0..mip.elements {
-                        let tiled = usize::try_from(plane.element_offset_in_volume(z, mip.level, u64::from(x), y).ok_or(E_INVALIDARG)?).expect("64-bit usize");
+                        let tiled = usize::try_from(
+                            plane.element_offset_in_volume(z, mip.level, u64::from(x), y).ok_or(E_INVALIDARG)?,
+                        )
+                        .expect("64-bit usize");
                         let linear = (z as usize * mip.rows as usize + y as usize) * pitch + x as usize * element;
                         visit(tiled..tiled + element, linear..linear + element)?;
                     }
@@ -565,7 +526,8 @@ impl Texture {
         }
         if let Some(table) = self.addresses(level) {
             return table.try_for_each_run(|offset, y, x, count| {
-                let tiled = usize::try_from(offset.checked_sub(mip.source.start).ok_or(E_INVALIDARG)?).expect("64-bit usize");
+                let tiled =
+                    usize::try_from(offset.checked_sub(mip.source.start).ok_or(E_INVALIDARG)?).expect("64-bit usize");
                 let linear = y as usize * pitch + x as usize * element;
                 visit(tiled..tiled + count, linear..linear + count)
             });

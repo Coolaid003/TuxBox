@@ -29,9 +29,7 @@ struct Client {
 }
 static CLIENTS: LazyLock<Mutex<BTreeMap<usize, Box<Client>>>> = LazyLock::new(Default::default);
 fn clients() -> MutexGuard<'static, BTreeMap<usize, Box<Client>>> {
-    CLIENTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    CLIENTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// # Safety
@@ -64,13 +62,7 @@ pub unsafe extern "system" fn XDspConnectWithMaximumStreamLimit(
         return INVALID;
     }
     let mut clients = clients();
-    if clients
-        .values()
-        .map(|client| client.ir_seconds)
-        .sum::<u32>()
-        + ir_seconds
-        > 128
-    {
+    if clients.values().map(|client| client.ir_seconds).sum::<u32>() + ir_seconds > 128 {
         return IR_BUDGET;
     }
     if clients.len() >= 8 {
@@ -88,11 +80,7 @@ pub unsafe extern "system" fn XDspConnectWithMaximumStreamLimit(
     // SAFETY: as above; the message is a NUL-terminated literal.
     unsafe {
         out.write_unaligned(handle);
-        OutputDebugStringA(
-            c"TuxBox chad: registered convolution working memory\n"
-                .as_ptr()
-                .cast(),
-        );
+        OutputDebugStringA(c"TuxBox chad: registered convolution working memory\n".as_ptr().cast());
     }
     0
 }
@@ -101,22 +89,13 @@ pub unsafe extern "system" fn XDspConnectWithMaximumStreamLimit(
 ///
 /// As for [`XDspConnectWithMaximumStreamLimit`].
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn XDspConnect(
-    base: *mut c_void,
-    bytes: u32,
-    ir_seconds: u32,
-    out: *mut usize,
-) -> i32 {
+pub unsafe extern "system" fn XDspConnect(base: *mut c_void, bytes: u32, ir_seconds: u32, out: *mut usize) -> i32 {
     // SAFETY: the same contract, passed through.
     unsafe { XDspConnectWithMaximumStreamLimit(base, bytes, ir_seconds, 256, 2, out) }
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn XDspDisconnect(client: usize) -> i32 {
-    if clients().remove(&client).is_some() {
-        0
-    } else {
-        INVALID
-    }
+    if clients().remove(&client).is_some() { 0 } else { INVALID }
 }
 
 // The title polls completed and result directly. Publish the written PCM before
@@ -203,27 +182,14 @@ impl Stream {
         } else {
             false
         };
-        Ok(Self {
-            status: Status::default(),
-            kind,
-            flags,
-            block: n as usize,
-            channels: channels as usize,
-            zero_filter,
-        })
+        Ok(Self { status: Status::default(), kind, flags, block: n as usize, channels: channels as usize, zero_filter })
     }
 
     /// # Safety
     ///
     /// `seq` must be null or writable for one `u32`, and the registered
     /// `workspace` must still be mapped.
-    unsafe fn process(
-        &self,
-        workspace: &Range<usize>,
-        command: &Command,
-        envelope: usize,
-        seq: *mut u32,
-    ) -> i32 {
+    unsafe fn process(&self, workspace: &Range<usize>, command: &Command, envelope: usize, seq: *mut u32) -> i32 {
         // The observed mono submit uses two finite unit gains, base-buffer I/O
         // and no envelope. Frequency coefficient packing for non-silent FFTs
         // and nonzero convolution responses still needs a console control.
@@ -238,31 +204,28 @@ impl Stream {
         if ![command.input, command.output].into_iter().all(|p| {
             p.is_multiple_of(4)
                 && p >= workspace.start
-                && p.checked_add(self.block * 4)
-                    .is_some_and(|end| end <= workspace.end)
+                && p.checked_add(self.block * 4).is_some_and(|end| end <= workspace.end)
         }) {
             return INVALID;
         }
         // SAFETY: the check above puts `input..input + 4 * block` inside the registered
         // workspace, 4-byte aligned.
         let input = unsafe { std::slice::from_raw_parts(command.input as *const f32, self.block) };
-        if !input
-            .iter()
-            .all(|&v| v.is_finite() && (v == 0.0 || self.zero_filter))
-        {
+        if !input.iter().all(|&v| v.is_finite() && (v == 0.0 || self.zero_filter)) {
             static FIRST: Once = Once::new();
             FIRST.call_once(|| {
-                let msg = format!("TuxBox chad: non-silent CFPU2 transform type {} block {} requires coefficient layout\n\0",self.kind,self.block);
+                let msg = format!(
+                    "TuxBox chad: non-silent CFPU2 transform type {} block {} requires coefficient layout\n\0",
+                    self.kind, self.block
+                );
                 // SAFETY: `msg` ends with the NUL it was formatted with.
-                unsafe { OutputDebugStringA(msg.as_ptr()); }
+                unsafe {
+                    OutputDebugStringA(msg.as_ptr());
+                }
             });
             return NOT_IMPLEMENTED;
         }
-        let sequence = self
-            .status
-            .submitted
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_add(1);
+        let sequence = self.status.submitted.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         // SAFETY: `output` was checked like `input`: aligned, and its block inside the workspace.
         unsafe {
             (command.output as *mut f32).write_bytes(0, self.block);
@@ -335,24 +298,13 @@ pub unsafe extern "system" fn XDspActivate(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn XDspDeactivate(stream: usize) -> i32 {
-    if clients()
-        .values_mut()
-        .any(|c| c.streams.remove(&stream).is_some())
-    {
-        0
-    } else {
-        INVALID
-    }
+    if clients().values_mut().any(|c| c.streams.remove(&stream).is_some()) { 0 } else { INVALID }
 }
 /// # Safety
 ///
 /// As for [`XDspSubmitCommandWithEnvelope`].
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn XDspSubmitCommand(
-    stream: usize,
-    command: *const Command,
-    sequence: *mut u32,
-) -> i32 {
+pub unsafe extern "system" fn XDspSubmitCommand(stream: usize, command: *const Command, sequence: *mut u32) -> i32 {
     // SAFETY: the same contract, passed through.
     unsafe { XDspSubmitCommandWithEnvelope(stream, command, 0, sequence) }
 }
@@ -371,21 +323,11 @@ pub unsafe extern "system" fn XDspSubmitCommandWithEnvelope(
         return INVALID;
     }
     let registry = clients();
-    let Some((client, voice)) = registry
-        .values()
-        .find_map(|c| c.streams.get(&stream).map(|v| (c, v)))
-    else {
+    let Some((client, voice)) = registry.values().find_map(|c| c.streams.get(&stream).map(|v| (c, v))) else {
         return INVALID;
     };
     // SAFETY: `command` is non-null and readable per the contract; `sequence` is passed on
     // under the same contract `process` asks for, and the client's workspace stays
     // registered while the lock is held.
-    unsafe {
-        voice.process(
-            &client.workspace,
-            &command.read_unaligned(),
-            envelope,
-            sequence,
-        )
-    }
+    unsafe { voice.process(&client.workspace, &command.read_unaligned(), envelope, sequence) }
 }

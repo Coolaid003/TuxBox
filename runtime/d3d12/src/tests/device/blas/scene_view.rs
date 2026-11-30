@@ -3,9 +3,14 @@ use std::{collections::BTreeMap, sync::Mutex};
 
 fn pool(registry: &Buffers, address: u64) -> Arc<Buffer> {
     let pool = Arc::new(Buffer {
-        native: None, start: address, bytes: 0x1000, kind: Kind::Structure,
-        targets: Mutex::new(BTreeMap::new()), sizes: Mutex::new(BTreeMap::new()),
-        extents: Mutex::new(BTreeMap::new()), mappings: registry.mappings.clone(),
+        native: None,
+        start: address,
+        bytes: 0x1000,
+        kind: Kind::Structure,
+        targets: Mutex::new(BTreeMap::new()),
+        sizes: Mutex::new(BTreeMap::new()),
+        extents: Mutex::new(BTreeMap::new()),
+        mappings: registry.mappings.clone(),
     });
     lock(&registry.index).entry((Kind::Structure, address)).or_default().push(pool.clone());
     pool

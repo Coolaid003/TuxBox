@@ -189,13 +189,24 @@ fn kernel_writes_into_a_range_mark_it() {
     let data = vec![0x5au8; 8192];
     let mut moved = 0u32;
     unsafe {
-        let file = CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE, 0, ptr::null(), CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, ptr::null_mut());
+        let file = CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            ptr::null(),
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_TEMPORARY,
+            ptr::null_mut(),
+        );
         assert_ne!(file, INVALID_HANDLE_VALUE);
         assert_ne!(WriteFile(file, data.as_ptr(), data.len() as u32, &mut moved, ptr::null_mut()), 0);
         CloseHandle(file);
         let file = CreateFileW(name.as_ptr(), GENERIC_READ, 0, ptr::null(), OPEN_EXISTING, 0, ptr::null_mut());
         assert_ne!(file, INVALID_HANDLE_VALUE);
-        assert_ne!(ReadFile(file, pages.cpu.add(PAGE + 4096).cast(), data.len() as u32, &mut moved, ptr::null_mut()), 0);
+        assert_ne!(
+            ReadFile(file, pages.cpu.add(PAGE + 4096).cast(), data.len() as u32, &mut moved, ptr::null_mut()),
+            0
+        );
         CloseHandle(file);
         DeleteFileW(name.as_ptr());
     }
@@ -206,7 +217,9 @@ fn kernel_writes_into_a_range_mark_it() {
     // WriteProcessMemory, as the provider publishes GPU writes to title memory.
     let mut written = 0usize;
     assert_ne!(
-        unsafe { WriteProcessMemory(GetCurrentProcess(), pages.cpu.add(77).cast(), data.as_ptr().cast(), 100, &mut written) },
+        unsafe {
+            WriteProcessMemory(GetCurrentProcess(), pages.cpu.add(77).cast(), data.as_ptr().cast(), 100, &mut written)
+        },
         0
     );
     assert!(watch.check(), "WriteProcessMemory into the range");
@@ -413,8 +426,18 @@ fn arena_slab_shares_allocation_and_tracks_holds_per_page() {
     let gpu_a = aperture(2);
     let gpu_b = aperture(2);
     let range = PageRange { mode: 0, source: 0, count: 2 };
-    assert_eq!(unsafe { copy_page_mappings(1, &Batch { destination: gpu_a as usize, count: 1, ranges: &range }, a.cpu as usize, 2) }, 0);
-    assert_eq!(unsafe { copy_page_mappings(1, &Batch { destination: gpu_b as usize, count: 1, ranges: &range }, b.cpu as usize, 2) }, 0);
+    assert_eq!(
+        unsafe {
+            copy_page_mappings(1, &Batch { destination: gpu_a as usize, count: 1, ranges: &range }, a.cpu as usize, 2)
+        },
+        0
+    );
+    assert_eq!(
+        unsafe {
+            copy_page_mappings(1, &Batch { destination: gpu_b as usize, count: 1, ranges: &range }, b.cpu as usize, 2)
+        },
+        0
+    );
     a.unmap();
     b.unmap();
     let (hold_a, arena_a) = acquire_at(false, gpu_a as u64, 2 * PAGE as u64);
@@ -431,8 +454,18 @@ fn arena_slab_shares_allocation_and_tracks_holds_per_page() {
     release_physical_backing(hold_a);
     drop((watch_a, watch_b));
     let unmap = PageRange { mode: 2, source: 0, count: 2 };
-    assert_eq!(unsafe { copy_page_mappings(1, &Batch { destination: gpu_a as usize, count: 1, ranges: &unmap }, a.cpu as usize, 2) }, 0);
-    assert_eq!(unsafe { copy_page_mappings(1, &Batch { destination: gpu_b as usize, count: 1, ranges: &unmap }, b.cpu as usize, 2) }, 0);
+    assert_eq!(
+        unsafe {
+            copy_page_mappings(1, &Batch { destination: gpu_a as usize, count: 1, ranges: &unmap }, a.cpu as usize, 2)
+        },
+        0
+    );
+    assert_eq!(
+        unsafe {
+            copy_page_mappings(1, &Batch { destination: gpu_b as usize, count: 1, ranges: &unmap }, b.cpu as usize, 2)
+        },
+        0
+    );
     assert_ne!(unsafe { VirtualFree(gpu_a.cast(), 0, MEM_RELEASE) }, 0);
     assert_ne!(unsafe { VirtualFree(gpu_b.cast(), 0, MEM_RELEASE) }, 0);
     a.free(false);
@@ -487,13 +520,22 @@ fn section_backed_and_foreign_pages_are_untracked_and_unmapped_ones_wait() {
     // A read of the range resolves the mapped half and names the hole.
     let mut runs = [BackingRun { address: 0, bytes: 0 }; 4];
     let (mut count, mut hold) = (4u32, 0u64);
-    assert_eq!(unsafe { acquire_physical_access(fresh.address(), 2 * PAGE as u64, runs.as_mut_ptr(), &mut count, &mut hold) }, 1);
+    assert_eq!(
+        unsafe { acquire_physical_access(fresh.address(), 2 * PAGE as u64, runs.as_mut_ptr(), &mut count, &mut hold) },
+        1
+    );
     assert_eq!(count, 2);
     assert_eq!(runs[0], BackingRun { address: fresh.address(), bytes: PAGE as u64 });
     assert_eq!(runs[1], BackingRun { address: 0, bytes: PAGE as u64 });
     release_physical_backing(hold);
     count = 4;
-    assert_eq!(unsafe { acquire_physical_backing_runs(fresh.address(), 2 * PAGE as u64, runs.as_mut_ptr(), &mut count, &mut hold) }, 0, "an import needs every page");
+    assert_eq!(
+        unsafe {
+            acquire_physical_backing_runs(fresh.address(), 2 * PAGE as u64, runs.as_mut_ptr(), &mut count, &mut hold)
+        },
+        0,
+        "an import needs every page"
+    );
     assert_eq!(mapped.cell(), 0);
     // Another page mapped into the hole marks the range, and is tracked.
     let other = Pages::unmapped(1);
@@ -633,7 +675,12 @@ fn watched_pages_of_one_allocation_are_scanned_as_one_run_across_small_gaps() {
         scan_physical_writes();
         let pool = POOL.lock().unwrap();
         let inside = |run: &&Run| run.start >= pages.cpu as usize && run.start < pages.cpu as usize + 40 * PAGE;
-        pool.tracking.runs.iter().filter(inside).map(|run| ((run.start - pages.cpu as usize) / PAGE, run.bytes / PAGE)).collect::<Vec<_>>()
+        pool.tracking
+            .runs
+            .iter()
+            .filter(inside)
+            .map(|run| ((run.start - pages.cpu as usize) / PAGE, run.bytes / PAGE))
+            .collect::<Vec<_>>()
     };
     assert_eq!(own_runs(), [(0, 8), (30, 1)], "one call for the near pages, one for the far one");
     assert!(watches.iter().all(|watch| watch.cell() == 0));
@@ -813,7 +860,10 @@ fn scan_cost() {
     }
     let start = Instant::now();
     assert!(watches.iter().all(|watch| watch.rearm() == 0));
-    println!("  rearm of an unchanged range: {:.2} us each", start.elapsed().as_secs_f64() * 1e6 / watches.len() as f64);
+    println!(
+        "  rearm of an unchanged range: {:.2} us each",
+        start.elapsed().as_secs_f64() * 1e6 / watches.len() as f64
+    );
     drop(watches);
     for pages in mappings {
         pages.free(true);

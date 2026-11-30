@@ -34,10 +34,7 @@ fn comparison_sampler_state_is_recovered_at_the_image_site() {
     };
     let sample = classify(&words).unwrap();
     assert_eq!(sample.descriptors.len(), 1);
-    assert_eq!(
-        sample.descriptors[0],
-        [0x95, 4, 4, 3, 0, 1, 4, 2, 0, 12.0_f32.to_bits(), 0, 32765, 5]
-    );
+    assert_eq!(sample.descriptors[0], [0x95, 4, 4, 3, 0, 1, 4, 2, 0, 12.0_f32.to_bits(), 0, 32765, 5]);
     assert_eq!(sample.sites.get(&28), Some(&0));
     words[7] = 0xf080_0f08; // ordinary image_sample must not receive a comparison sampler
     assert!(classify(&words).is_none());
@@ -102,12 +99,15 @@ fn all_six_logged_literal_states_match_the_same_static_sampler_decoder() {
 fn pair_moves_recover_both_words_without_guessing() {
     let mut words = [
         0xb00c_0092u32, // s_movk_i32 s12, 0x92
-        0xbe8d_03ff, 0x00c0_0000, // s_mov_b32 s13, max LOD
-        0xbe8e_03ff, 0x1450_0000, // s_mov_b32 s14, linear
+        0xbe8d_03ff,
+        0x00c0_0000, // s_mov_b32 s13, max LOD
+        0xbe8e_03ff,
+        0x1450_0000, // s_mov_b32 s14, linear
         0xbe8f_0380, // s_mov_b32 s15, zero
         0xbe88_040c, // s_mov_b64 s[8:9], s[12:13]
         0xbe8a_040e, // s_mov_b64 s[10:11], s[14:15]
-        0xf080_0f08, 0x0040_0a0a,
+        0xf080_0f08,
+        0x0040_0a0a,
         0xbf81_0000,
     ];
     let classify = |code: &[u32]| {
@@ -124,10 +124,13 @@ fn pair_moves_recover_both_words_without_guessing() {
 #[test]
 fn a_loop_backedge_cannot_initialize_a_sampler_at_entry() {
     let words = [
-        0xf080_0f08u32, 0x0040_0a0a, // sample before any initialization
+        0xf080_0f08u32,
+        0x0040_0a0a, // sample before any initialization
         0xb008_0092,
-        0xbe89_03ff, 0x00c0_0000,
-        0xbe8a_03ff, 0x1450_0000,
+        0xbe89_03ff,
+        0x00c0_0000,
+        0xbe8a_03ff,
+        0x1450_0000,
         0xbe8b_0380,
         0xbf82_fff7, // branch back to entry
     ];
@@ -173,13 +176,18 @@ fn a_static_sampler_the_root_leaves_out_takes_its_declared_register() {
     // linear clamped state the root does carry.
     let words = [
         0xb008_30b6u32, // s_movk_i32 s8
-        0xbe89_03ff, 0x00c0_0000,
-        0xbe8a_03ff, 0x1850_0000,
-        0xbe8b_03ff, 0x8000_0000,
-        0xf0a0_0f08, 0x0040_0a0a, // image_sample_c
+        0xbe89_03ff,
+        0x00c0_0000,
+        0xbe8a_03ff,
+        0x1850_0000,
+        0xbe8b_03ff,
+        0x8000_0000,
+        0xf0a0_0f08,
+        0x0040_0a0a, // image_sample_c
         0xb008_0092, // s_movk_i32 s8, clamp
         0xbe8b_0380, // s_mov_b32 s11, 0
-        0xf080_0f08, 0x0040_0a0a, // image_sample
+        0xf080_0f08,
+        0x0040_0a0a, // image_sample
         0xbf81_0000,
     ];
     let isa: Vec<_> = words.iter().flat_map(|x| x.to_le_bytes()).collect();
@@ -217,13 +225,18 @@ fn a_literal_state_no_static_sampler_has_takes_a_private_register() {
     // The program above: a comparison state, then a linear clamped one.
     let words = [
         0xb008_30b6u32, // s_movk_i32 s8
-        0xbe89_03ff, 0x00c0_0000,
-        0xbe8a_03ff, 0x1850_0000,
-        0xbe8b_03ff, 0x8000_0000,
-        0xf0a0_0f08, 0x0040_0a0a, // image_sample_c
+        0xbe89_03ff,
+        0x00c0_0000,
+        0xbe8a_03ff,
+        0x1850_0000,
+        0xbe8b_03ff,
+        0x8000_0000,
+        0xf0a0_0f08,
+        0x0040_0a0a, // image_sample_c
         0xb008_0092, // s_movk_i32 s8, clamp
         0xbe8b_0380, // s_mov_b32 s11, 0
-        0xf080_0f08, 0x0040_0a0a, // image_sample
+        0xf080_0f08,
+        0x0040_0a0a, // image_sample
         0xbf81_0000,
     ];
     let isa: Vec<_> = words.iter().flat_map(|x| x.to_le_bytes()).collect();
@@ -259,7 +272,13 @@ fn private_sampler_registers_follow_every_sampler_register_of_the_root() {
         kind: RootParamKind::Table(vec![RootRange { range_type, num, base_register, space: 2, offset_in_table: 0 }]),
     };
     let mut statics = super::descriptor([0x92, 0xc00000, 0x18500000, 0], 6, 1, 0, false).unwrap();
-    let mut root = RootSig { version: 2, flags: 0, params: vec![table(3, 0, 4)], num_static_samplers: 1, static_samplers: vec![statics] };
+    let mut root = RootSig {
+        version: 2,
+        flags: 0,
+        params: vec![table(3, 0, 4)],
+        num_static_samplers: 1,
+        static_samplers: vec![statics],
+    };
     assert_eq!(super::private_base(&root), Some(7));
     // Sampler tables count in any space; views do not.
     root.params = vec![table(3, 9, 3), table(0, 40, 1)];
@@ -296,7 +315,17 @@ fn extended_lod_filter_reduction_and_xbox_address_modes_decode_cleanly() {
     assert!(super::matches_static(cmp_aniso, &xbox_static, true));
 
     // Mesh shader visibility (7) works with sites().
-    let mesh_words = [0xb008_0092u32, 0xbe89_03ff, 0x00c0_0000, 0xbe8a_03ff, 0x1450_0000, 0xbe8b_0380, 0xf080_0f08, 0x0040_0a0a, 0xbf81_0000];
+    let mesh_words = [
+        0xb008_0092u32,
+        0xbe89_03ff,
+        0x00c0_0000,
+        0xbe8a_03ff,
+        0x1450_0000,
+        0xbe8b_0380,
+        0xf080_0f08,
+        0x0040_0a0a,
+        0xbf81_0000,
+    ];
     let mesh_isa: Vec<u8> = mesh_words.iter().flat_map(|w| w.to_le_bytes()).collect();
     let mesh_sites = super::sites(&mesh_isa, 7).unwrap();
     assert_eq!(mesh_sites.descriptors[0][12], 7);
@@ -390,21 +419,21 @@ fn local_far_jump_keeps_literal_sampler_across_branches() {
         0xbf89_0005u32, // 0x00: s_cbranch_execnz +5 -> 0x18
         0xbe80_1f00,    // 0x04: s_getpc_b64 s[0:1] (next = 0x08)
         0x8000_ff00,
-        0x0000_003c,    // 0x08: s_add_u32 s0, s0, 0x3c -> 0x44 (s_endpgm)
-        0x8201_8001,    // 0x10: s_addc_u32 s1, s1, 0
-        0xbe80_2000,    // 0x14: s_setpc_b64 s[0:1]
+        0x0000_003c, // 0x08: s_add_u32 s0, s0, 0x3c -> 0x44 (s_endpgm)
+        0x8201_8001, // 0x10: s_addc_u32 s1, s1, 0
+        0xbe80_2000, // 0x14: s_setpc_b64 s[0:1]
         0xbe89_03ff,
-        0x00c0_0000,    // 0x18: s_mov_b32 s9, 0x00c00000
+        0x00c0_0000, // 0x18: s_mov_b32 s9, 0x00c00000
         0xbe8a_03ff,
-        0x1850_0000,    // 0x20: s_mov_b32 s10, 0x18500000
-        0xbe8b_0380,    // 0x28: s_mov_b32 s11, 0
-        0xbf82_0001,    // 0x2c: s_branch +1 -> 0x34 (skips dead nop)
-        0xbf80_0000,    // 0x30: s_nop
-        0xb008_0092,    // 0x34: s_movk_i32 s8, 0x92 (after s_branch!)
+        0x1850_0000, // 0x20: s_mov_b32 s10, 0x18500000
+        0xbe8b_0380, // 0x28: s_mov_b32 s11, 0
+        0xbf82_0001, // 0x2c: s_branch +1 -> 0x34 (skips dead nop)
+        0xbf80_0000, // 0x30: s_nop
+        0xb008_0092, // 0x34: s_movk_i32 s8, 0x92 (after s_branch!)
         0xf080_0f08,
-        0x0040_0a0a,    // 0x38: image_sample ... s[8:11]
-        0xbf80_0000,    // 0x40: s_nop
-        0xbf81_0000,    // 0x44: s_endpgm
+        0x0040_0a0a, // 0x38: image_sample ... s[8:11]
+        0xbf80_0000, // 0x40: s_nop
+        0xbf81_0000, // 0x44: s_endpgm
     ];
     let classify = |code: &[u32]| {
         let isa: Vec<_> = code.iter().flat_map(|x| x.to_le_bytes()).collect();
@@ -428,11 +457,14 @@ fn literal_words_written_inside_an_exec_guard_are_recovered() {
         0xbe94_2428,    // 0x04 s_and_saveexec_b64 s20, s40
         0xbf88_0006,    // 0x08 s_cbranch_execz -> 0x24
         0xb000_0092,    // 0x0c s_movk_i32 s0, 0x92
-        0xbe81_03ff, 0x00c0_0000, // 0x10 s_mov_b32 s1, max LOD
-        0xbe82_03ff, 0x1450_0000, // 0x18 s_mov_b32 s2, linear
-        0xbe83_0380,    // 0x20 s_mov_b32 s3, 0
-        0xbefe_0414,    // 0x24 s_mov_b64 exec, s20
-        0xf080_0f08, 0x0001_0a0a, // 0x28 image_sample ... s4, s0
+        0xbe81_03ff,
+        0x00c0_0000, // 0x10 s_mov_b32 s1, max LOD
+        0xbe82_03ff,
+        0x1450_0000, // 0x18 s_mov_b32 s2, linear
+        0xbe83_0380, // 0x20 s_mov_b32 s3, 0
+        0xbefe_0414, // 0x24 s_mov_b64 exec, s20
+        0xf080_0f08,
+        0x0001_0a0a, // 0x28 image_sample ... s4, s0
         0xbf81_0000,
     ];
     let bytes = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
@@ -457,11 +489,14 @@ fn literal_words_written_inside_an_exec_guard_are_recovered() {
         0xbe94_3c28,    // s_and_saveexec_b32 s20, s40
         0xbf88_0006,
         0xb000_0092,
-        0xbe81_03ff, 0x00c0_0000,
-        0xbe82_03ff, 0x1450_0000,
+        0xbe81_03ff,
+        0x00c0_0000,
+        0xbe82_03ff,
+        0x1450_0000,
         0xbe83_0380,
-        0xbefe_0314,    // s_mov_b32 exec_lo, s20
-        0xf080_0f08, 0x0001_0a0a,
+        0xbefe_0314, // s_mov_b32 exec_lo, s20
+        0xf080_0f08,
+        0x0001_0a0a,
         0xbf81_0000,
     ];
     let found = super::sites(&bytes(&wave32), 0).expect("guarded literal words in wave32");
@@ -493,9 +528,19 @@ fn console_only_encodings_match_the_desktop_states_they_sample_as() {
     assert!(!super::matches_static(unbounded, &root, false));
     // unmatched_states and omitted_states see the same equivalences and append nothing.
     let program: Vec<u8> = [
-        0xb008_0092u32, 0xbe89_03ff, 0x00ff_f000, 0xbe8a_03ff, 0x1450_0000, 0xbe8b_0380,
-        0xf080_0f08, 0x0040_0a0a, 0xbf81_0000,
-    ].iter().flat_map(|w| w.to_le_bytes()).collect();
+        0xb008_0092u32,
+        0xbe89_03ff,
+        0x00ff_f000,
+        0xbe8a_03ff,
+        0x1450_0000,
+        0xbe8b_0380,
+        0xf080_0f08,
+        0x0040_0a0a,
+        0xbf81_0000,
+    ]
+    .iter()
+    .flat_map(|w| w.to_le_bytes())
+    .collect();
     let mut root = super::descriptor([0x92, 0x00ff_f000, 0x14500000, 0], 1, 1, 5, false).unwrap();
     root[9] = 16.0_f32.to_bits();
     assert!(super::unmatched_states(&program, 5, &[root], 2).is_none());

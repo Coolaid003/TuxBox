@@ -19,22 +19,13 @@ impl Arena {
             .ranges
             .get(&(first, length))
             .map(|entry| entry.slot)
-            .or_else(|| {
-                (!self.inline)
-                    .then(|| tables.direct.contiguous(first, length))
-                    .flatten()
-            })?;
+            .or_else(|| (!self.inline).then(|| tables.direct.contiguous(first, length)).flatten())?;
         Some(self.gpu_handle(slot))
     }
 
     pub(super) fn gpu_handle(&self, slot: u32) -> D3D12_GPU_DESCRIPTOR_HANDLE {
-        let base = self
-            .native
-            .as_ref()
-            .map_or(0x2000_0000, |n| n.visible_gpu_start);
-        D3D12_GPU_DESCRIPTOR_HANDLE {
-            ptr: base + u64::from(slot) * self.stride as u64,
-        }
+        let base = self.native.as_ref().map_or(0x2000_0000, |n| n.visible_gpu_start);
+        D3D12_GPU_DESCRIPTOR_HANDLE { ptr: base + u64::from(slot) * self.stride as u64 }
     }
 
     pub(crate) fn gpu_table(
@@ -44,9 +35,7 @@ impl Arena {
         active: &[std::ops::Range<u32>],
         leases: &mut DescriptorLeases,
     ) -> Result<D3D12_GPU_DESCRIPTOR_HANDLE> {
-        let offset = usize::try_from(address).expect("64-bit usize")
-            .checked_sub(self.base())
-            .ok_or(E_INVALIDARG)?;
+        let offset = usize::try_from(address).expect("64-bit usize").checked_sub(self.base()).ok_or(E_INVALIDARG)?;
         if length == 0 || !offset.is_multiple_of(self.guest_stride()) {
             return Err(E_INVALIDARG.into());
         }
@@ -65,7 +54,9 @@ impl Arena {
                 let found = (Some(entry.id), entry.slot, false);
                 tables.touch(key, tick);
                 found
-            } else if !self.inline && let Some(index) = tables.direct.contiguous(first, length) {
+            } else if !self.inline
+                && let Some(index) = tables.direct.contiguous(first, length)
+            {
                 (None, index, false)
             } else {
                 let slot = tables.allocate_contiguous(self, length, &mut retired)?;
@@ -76,13 +67,7 @@ impl Arena {
                 tables.insert_entry(
                     self,
                     key,
-                    TableEntry {
-                        id,
-                        slot,
-                        pins: Arc::default(),
-                        direct_pinned: false,
-                        last_used: tick,
-                    },
+                    TableEntry { id, slot, pins: Arc::default(), direct_pinned: false, last_used: tick },
                 );
                 (Some(id), slot, true)
             };
@@ -93,10 +78,7 @@ impl Arena {
                     };
                     let start = native.visible_cpu_start;
                     let mut materialized = 0;
-                    for index in active
-                        .iter()
-                        .flat_map(|range| range.clone().take_while(|&i| i < length))
-                    {
+                    for index in active.iter().flat_map(|range| range.clone().take_while(|&i| i < length)) {
                         let index = index as usize;
                         let cell = usize::try_from(address).expect("64-bit usize") + index * INLINE_BYTES;
                         let record = self.inline_record(cell);
@@ -104,22 +86,19 @@ impl Arena {
                         if tables.resident_records.get(&slot) == Some(&record) {
                             continue;
                         }
-                        let destination = D3D12_CPU_DESCRIPTOR_HANDLE {
-                            ptr: start + slot * self.stride,
-                        };
-                        if self.copy_record(record, |source| {
-                            self.copy_native_view(destination, source, &mut retired)
-                        }) {
-                            materialized +=
-                                usize::from(record.source != cell || INLINE_BYTES != self.stride);
+                        let destination = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: start + slot * self.stride };
+                        if self.copy_record(record, |source| self.copy_native_view(destination, source, &mut retired)) {
+                            materialized += usize::from(record.source != cell || INLINE_BYTES != self.stride);
                         } else if record == InlineDescriptor::default() {
                             self.null_view(destination, &mut retired);
                         } else {
                             if crate::diagnostics::display::trace_views() {
-                                crate::diagnostics::log_once(&std::sync::Once::new(), || format!(
-                                    "unresolved inline descriptor at {cell:#x}, source {:#x}, version {} (table entry {index}/{length})",
-                                    record.source, record.version,
-                                ));
+                                crate::diagnostics::log_once(&std::sync::Once::new(), || {
+                                    format!(
+                                        "unresolved inline descriptor at {cell:#x}, source {:#x}, version {} (table entry {index}/{length})",
+                                        record.source, record.version,
+                                    )
+                                });
                             }
                             return Err(E_INVALIDARG.into());
                         }
@@ -127,35 +106,30 @@ impl Arena {
                     }
                     if materialized != 0 {
                         static FIRST: std::sync::Once = std::sync::Once::new();
-                        crate::diagnostics::log_once(&FIRST, || format!(
-                            "materialized {materialized} CPU-authored descriptor records (table length {length}, native stride {})",
-                            self.stride
-                        ));
+                        crate::diagnostics::log_once(&FIRST, || {
+                            format!(
+                                "materialized {materialized} CPU-authored descriptor records (table length {length}, native stride {})",
+                                self.stride
+                            )
+                        });
                     }
                     Ok(())
                 })();
                 if let Err(error) = inline_result {
-                    if fresh
-                        && let Some(entry) = tables.remove_entry(self, key) {
-                            let slot_start = entry.slot as usize;
-                            let slot_end = slot_start + length as usize;
-                            tables
-                                .resident_records
-                                .extract_if(slot_start..slot_end, |_, _| true)
-                                .for_each(drop);
-                            self.clear_host_tracking(entry.slot, length, &mut retired);
-                            tables.free.free(entry.slot, length, &mut tables.used);
-                        }
+                    if fresh && let Some(entry) = tables.remove_entry(self, key) {
+                        let slot_start = entry.slot as usize;
+                        let slot_end = slot_start + length as usize;
+                        tables.resident_records.extract_if(slot_start..slot_end, |_, _| true).for_each(drop);
+                        self.clear_host_tracking(entry.slot, length, &mut retired);
+                        tables.free.free(entry.slot, length, &mut tables.used);
+                    }
                     return Err(error);
                 }
             }
             if let Some(id) = entry_id
                 && !leases.contains(self, id)
             {
-                let entry = tables
-                    .ranges
-                    .get(&key)
-                    .expect("resident table entry present for pinning");
+                let entry = tables.ranges.get(&key).expect("resident table entry present for pinning");
                 entry.pins.fetch_add(1, Ordering::AcqRel);
                 leases.insert_reserved(self, id);
             }

@@ -26,22 +26,52 @@ const COMPARE: u32 = 0xbf068500; // s_cmp_eq_u32 s0, 5
 fn program(words: &[&[u32]]) -> ShaderExtract {
     let isa: Vec<u8> = [&words.concat()[..], &[END]].concat().iter().flat_map(|w| w.to_le_bytes()).collect();
     let range = RootRange { range_type: 0, num: 4, base_register: 0, space: 0, offset_in_table: 0 };
-    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
-        stage: Stage::Compute, shader_model: (6, 0), required_features: None,
-        bitcode_stripped: true, fspx_config: None, ps09_pixel_inputs: None,
-        fssm: Vec::new(), entry: Some("main".into()), isa_data: isa.clone(),
-        isa, isa_offset_in_fssm: 0, psv_threads: None, isa_preamble: [0, 32, 1, 1],
-        has_input_sig: false, has_output_sig: false, has_psv0: false, has_root_sig: true,
-        input_sig: Vec::new(), output_sig: Vec::new(),
+    ShaderExtract {
+        flat_inputs: Vec::new(),
+        flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
+        stage: Stage::Compute,
+        shader_model: (6, 0),
+        required_features: None,
+        bitcode_stripped: true,
+        fspx_config: None,
+        ps09_pixel_inputs: None,
+        fssm: Vec::new(),
+        entry: Some("main".into()),
+        isa_data: isa.clone(),
+        isa,
+        isa_offset_in_fssm: 0,
+        psv_threads: None,
+        isa_preamble: [0, 32, 1, 1],
+        has_input_sig: false,
+        has_output_sig: false,
+        has_psv0: false,
+        has_root_sig: true,
+        input_sig: Vec::new(),
+        output_sig: Vec::new(),
         resources: vec![PsvResource { res_type: 4, space: 0, lower: 3, upper: 3 }],
-        gs_info: None, mesh_info: None, primitive_sig: Vec::new(),
-        root_sig: Some(RootSig { version: 1, flags: 0, num_static_samplers: 0, static_samplers: Vec::new(),
-            params: vec![RootParam { visibility: 0, kind: RootParamKind::Table(vec![range]) }] }),
+        gs_info: None,
+        mesh_info: None,
+        primitive_sig: Vec::new(),
+        root_sig: Some(RootSig {
+            version: 1,
+            flags: 0,
+            num_static_samplers: 0,
+            static_samplers: Vec::new(),
+            params: vec![RootParam { visibility: 0, kind: RootParamKind::Table(vec![range]) }],
+        }),
     }
 }
 
 fn scalar_read(extra: &[u32]) -> ShaderExtract {
-    program(&[&DESCRIPTOR, &MASK_WORD1, &[PAGE, COPY_PAGE, ZERO_HIGH, BASE, FIELD], extra, &SCALAR_LOAD, &[WAIT, KEEP_SCALAR]])
+    program(&[
+        &DESCRIPTOR,
+        &MASK_WORD1,
+        &[PAGE, COPY_PAGE, ZERO_HIGH, BASE, FIELD],
+        extra,
+        &SCALAR_LOAD,
+        &[WAIT, KEEP_SCALAR],
+    ])
 }
 
 #[test]
@@ -49,7 +79,13 @@ fn a_scalar_load_through_a_scene_base_reads_the_console_copy() {
     let hlsl = translate(&scalar_read(&[])).unwrap().hlsl;
     // A raw SRV is a title acceleration structure: its base is the scene's
     // offset in the runtime's console-format buffer, which the load reads.
-    for line in ["s8 = tb_scene_base[0].x;", "s9 = 0u;", "tb_bvh_heap.Load(t", "register(t0, space901)", "register(b0, space901)"] {
+    for line in [
+        "s8 = tb_scene_base[0].x;",
+        "s9 = 0u;",
+        "tb_bvh_heap.Load(t",
+        "register(t0, space901)",
+        "register(b0, space901)",
+    ] {
         assert!(hlsl.contains(line), "{line}: {hlsl}");
     }
     assert!(!hlsl.contains("raw_sbuf3"), "{hlsl}");

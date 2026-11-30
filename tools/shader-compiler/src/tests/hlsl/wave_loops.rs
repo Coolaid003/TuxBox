@@ -1,4 +1,4 @@
-use super::super::{translate, ShaderExtract, Stage};
+use super::super::{ShaderExtract, Stage, translate};
 use crate::meta::{RootParam, RootParamKind, RootRange, RootSig};
 
 mod fixture {
@@ -43,8 +43,7 @@ fn shader(width: u32, shape: Shape) -> ShaderExtract {
     }
     let smov = |dst: u32, src: u32| 0xbe80_0300 | (dst << 16) | src;
     let vmove = |dst: u32, src: u32| 0x7e00_0200 | (dst << 17) | src;
-    let sop2 =
-        |op: u32, dst: u32, a: u32, b: u32| 0x8000_0000 | (op << 23) | (dst << 16) | (b << 8) | a;
+    let sop2 = |op: u32, dst: u32, a: u32, b: u32| 0x8000_0000 | (op << 23) | (dst << 16) | (b << 8) | a;
 
     let mut code = vec![smov(7, 145), 0]; // EXECZ skips the complete outer loop.
     let resolve = shape != Shape::PerInvocation;
@@ -79,7 +78,22 @@ fn shader(width: u32, shape: Shape) -> ShaderExtract {
     match shape {
         Shape::AliasedTable => code.extend([smov(32, 4), 0xf408_0510, 0xfa00_0000]),
         Shape::HeapBuffer => code.extend([smov(32, 128), 0xf408_0505, 0x4000_0000]),
-        Shape::Uniform | Shape::ReadOnlyBuffer | Shape::UnwrittenUav | Shape::WritableBuffer | Shape::BypassDescriptor | Shape::ClobberDescriptor | Shape::BypassCounterInit | Shape::EmptyExec | Shape::ClobberSavedExec | Shape::NoBitmapUpdate | Shape::TruncatedBitmapUpdate | Shape::TrailingLoop | Shape::ResolveSpill | Shape::UnresolvedOffset | Shape::PerInvocation | Shape::Swizzle => code.extend([0xf408_0502, 0xfa00_0000]),
+        Shape::Uniform
+        | Shape::ReadOnlyBuffer
+        | Shape::UnwrittenUav
+        | Shape::WritableBuffer
+        | Shape::BypassDescriptor
+        | Shape::ClobberDescriptor
+        | Shape::BypassCounterInit
+        | Shape::EmptyExec
+        | Shape::ClobberSavedExec
+        | Shape::NoBitmapUpdate
+        | Shape::TruncatedBitmapUpdate
+        | Shape::TrailingLoop
+        | Shape::ResolveSpill
+        | Shape::UnresolvedOffset
+        | Shape::PerInvocation
+        | Shape::Swizzle => code.extend([0xf408_0502, 0xfa00_0000]),
     }
     code.push(smov(11, 128));
     if shape == Shape::ClobberDescriptor {
@@ -112,11 +126,7 @@ fn shader(width: u32, shape: Shape) -> ShaderExtract {
         sop2(30, 15, 129, 16), // shift one by s16
     ]);
     code.push(sop2(30, 18, 16, 132));
-    let offset = if shape == Shape::UnresolvedOffset {
-        126 << 25
-    } else {
-        18 << 25
-    };
+    let offset = if shape == Shape::UnresolvedOffset { 126 << 25 } else { 18 << 25 };
     code.extend([
         0xf428_060a,
         offset, // s_buffer_load_dwordx4 s[24:27], s[20:23], s18
@@ -131,14 +141,7 @@ fn shader(width: u32, shape: Shape) -> ShaderExtract {
         // v_mov_b32_sdwa v5, s17 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_0
         code.extend([0x7e0a_02f9, 0x0084_0611]);
     } else {
-        code.push(vmove(
-            5,
-            if shape == Shape::NoBitmapUpdate {
-                14
-            } else {
-                17
-            },
-        ));
+        code.push(vmove(5, if shape == Shape::NoBitmapUpdate { 14 } else { 17 }));
     }
     code.push(sop2(2, 12, 12, 129));
     code.push(0xbf06_0e0f); // s_cmp_eq_u32 s15, s14
@@ -159,20 +162,12 @@ fn shader(width: u32, shape: Shape) -> ShaderExtract {
         shader.entry = Some("CS_RaytracingResolve_Synthetic".into());
         // The two table pointers, constants, and heap pointers reserve the
         // first twelve SGPRs. Group IDs follow in s[12:14].
-        let rows = [
-            [3, 0, 1, 0, 4u32],
-            [3, 0, 1, 0, 0x105],
-            [0, 0, 4, 1, 0x206],
-            [5, 0, 1, 0, 10],
-            [6, 0, 1, 0, 11],
-        ];
+        let rows = [[3, 0, 1, 0, 4u32], [3, 0, 1, 0, 0x105], [0, 0, 4, 1, 0x206], [5, 0, 1, 0, 10], [6, 0, 1, 0, 11]];
         shader.fssm = vec![0; 0x100];
         shader.fssm[..8].copy_from_slice(b"FSSM\x01\x01\0\0");
         shader.fssm[0xe8..0xec].copy_from_slice(&0xf0u32.to_le_bytes());
         shader.fssm[0xf8..0xfc].copy_from_slice(&(rows.len() as u32).to_le_bytes());
-        shader
-            .fssm
-            .extend(rows.into_iter().flatten().flat_map(u32::to_le_bytes));
+        shader.fssm.extend(rows.into_iter().flatten().flat_map(u32::to_le_bytes));
         let payload = shader.fssm.len() as u32 - 16;
         shader.fssm[8..12].copy_from_slice(&payload.to_le_bytes());
     }
@@ -191,7 +186,21 @@ fn shader(width: u32, shape: Shape) -> ShaderExtract {
                 range_type: match shape {
                     Shape::WritableBuffer | Shape::UnwrittenUav => 1,
                     Shape::ReadOnlyBuffer => 0,
-                    Shape::Uniform | Shape::BypassDescriptor | Shape::ClobberDescriptor | Shape::BypassCounterInit | Shape::EmptyExec | Shape::ClobberSavedExec | Shape::NoBitmapUpdate | Shape::TruncatedBitmapUpdate | Shape::TrailingLoop | Shape::ResolveSpill | Shape::AliasedTable | Shape::HeapBuffer | Shape::UnresolvedOffset | Shape::PerInvocation | Shape::Swizzle => 2,
+                    Shape::Uniform
+                    | Shape::BypassDescriptor
+                    | Shape::ClobberDescriptor
+                    | Shape::BypassCounterInit
+                    | Shape::EmptyExec
+                    | Shape::ClobberSavedExec
+                    | Shape::NoBitmapUpdate
+                    | Shape::TruncatedBitmapUpdate
+                    | Shape::TrailingLoop
+                    | Shape::ResolveSpill
+                    | Shape::AliasedTable
+                    | Shape::HeapBuffer
+                    | Shape::UnresolvedOffset
+                    | Shape::PerInvocation
+                    | Shape::Swizzle => 2,
                 },
                 num: 1,
                 base_register: 0,
@@ -233,9 +242,7 @@ fn refuses_unproved_ctrl_flow_and_buffer_accesses() {
         Shape::BypassCounterInit,
         Shape::UnresolvedOffset,
     ] {
-        let native = translate(&shader(32, shape))
-            .ok()
-            .and_then(|t| t.required_wave_size);
+        let native = translate(&shader(32, shape)).ok().and_then(|t| t.required_wave_size);
         assert_eq!(native, None, "{shape:?}");
     }
 }
@@ -244,17 +251,11 @@ fn refuses_unproved_ctrl_flow_and_buffer_accesses() {
 fn unbounded_loops_with_uniform_scalars_keep_the_watchdog() {
     // No termination proof, but every scalar stays wave-uniform: the lanes
     // branch together and leave each loop together, watchdog included.
-    for shape in [
-        Shape::EmptyExec,
-        Shape::ClobberSavedExec,
-        Shape::NoBitmapUpdate,
-        Shape::TruncatedBitmapUpdate,
-    ] {
+    for shape in [Shape::EmptyExec, Shape::ClobberSavedExec, Shape::NoBitmapUpdate, Shape::TruncatedBitmapUpdate] {
         let translated = translate(&shader(32, shape)).unwrap_or_else(|e| panic!("{shape:?}: {e}"));
         assert_eq!(translated.required_wave_size, Some(32), "{shape:?}");
         assert!(
-            translated.hlsl.contains("++tb_guard < 65536u")
-                || translated.hlsl.contains("== 65536u) break; tb_g"),
+            translated.hlsl.contains("++tb_guard < 65536u") || translated.hlsl.contains("== 65536u) break; tb_g"),
             "{shape:?}: {}",
             translated.hlsl
         );
@@ -274,8 +275,7 @@ fn a_swizzle_reads_lanes_that_stay_together() {
     );
     assert!(!translated.hlsl.contains("if ((exec_lo & tb_lane_bit)"), "{}", translated.hlsl);
     assert!(
-        translated.hlsl.contains("++tb_guard < 65536u")
-            || translated.hlsl.contains("== 65536u) break; tb_g"),
+        translated.hlsl.contains("++tb_guard < 65536u") || translated.hlsl.contains("== 65536u) break; tb_g"),
         "{}",
         translated.hlsl
     );

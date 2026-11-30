@@ -15,18 +15,13 @@ pub(super) fn halfword(insns: &[Insn], load: usize, code: usize, end: usize) -> 
     }
     let mut incoming = vec![Vec::new(); insns.len()];
     for (i, op) in insns.iter().enumerate() {
-        if matches!(
-            op.mnemonic.as_str(),
-            "s_setpc_b64" | "s_swappc_b64" | "s_call_b64"
-        ) {
+        if matches!(op.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64") {
             return None;
         }
         let branch = op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some();
         if branch {
             let target = op.pc() + 4 + op.aux.imm.checked_mul(4)?;
-            let target = insns
-                .binary_search_by_key(&usize::try_from(target).ok()?, |i| i.offset)
-                .ok()?;
+            let target = insns.binary_search_by_key(&usize::try_from(target).ok()?, |i| i.offset).ok()?;
             incoming[target].push(i);
         }
         if i + 1 < insns.len() && !(op.enc == Enc::Sopp && matches!(op.op, 1 | 2)) {
@@ -37,11 +32,9 @@ pub(super) fn halfword(insns: &[Insn], load: usize, code: usize, end: usize) -> 
     // Vector address halves are adjacent moves. Scalar arithmetic between
     // their materialization and the load cannot change either VGPR.
     let mut move_hi = load.checked_sub(1)?;
-    while matches!(
-        insns[move_hi].enc,
-        Enc::Sop1 | Enc::Sop2 | Enc::Sopk | Enc::Sopc
-    ) || (insns[move_hi].mnemonic == "v_cvt_f32_i32"
-        && matches!(insns[move_hi].dst.as_slice(), [Opnd::Vgpr(r)] if *r != v && Some(*r) != v.checked_add(1)))
+    while matches!(insns[move_hi].enc, Enc::Sop1 | Enc::Sop2 | Enc::Sopk | Enc::Sopc)
+        || (insns[move_hi].mnemonic == "v_cvt_f32_i32"
+            && matches!(insns[move_hi].dst.as_slice(), [Opnd::Vgpr(r)] if *r != v && Some(*r) != v.checked_add(1)))
     {
         move_hi = move_hi.checked_sub(1)?;
     }
@@ -54,9 +47,7 @@ pub(super) fn halfword(insns: &[Insn], load: usize, code: usize, end: usize) -> 
         }
     };
     let lo = mov(move_lo, v)?;
-    if mov(move_hi, v.checked_add(1)?)? != lo.checked_add(1)?
-        || (move_lo + 1..=load).any(|i| incoming[i] != [i - 1])
-    {
+    if mov(move_hi, v.checked_add(1)?)? != lo.checked_add(1)? || (move_lo + 1..=load).any(|i| incoming[i] != [i - 1]) {
         return None;
     }
 
@@ -92,11 +83,7 @@ pub(super) fn halfword(insns: &[Insn], load: usize, code: usize, end: usize) -> 
         || h.mnemonic != "s_addc_u32"
         || carry != add + 1
         || incoming[carry] != [add]
-        || h.src
-            != [
-                Opnd::Sgpr(index.checked_add(1)?),
-                Opnd::Sgpr(base.checked_add(1)?),
-            ]
+        || h.src != [Opnd::Sgpr(index.checked_add(1)?), Opnd::Sgpr(base.checked_add(1)?)]
     {
         return None;
     }
@@ -132,7 +119,18 @@ pub(super) fn halfword(insns: &[Insn], load: usize, code: usize, end: usize) -> 
     let disp = match bias.src.get(1)? {
         Opnd::Literal(bits) => i64::from((*bits).cast_signed()),
         Opnd::ConstInt(i) => *i,
-        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => return None,
+        Opnd::Sgpr(_)
+        | Opnd::Vgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstF32(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => return None,
     };
     let start = (pc.pc() + 4).checked_add(disp)?;
     let start = usize::try_from(start).ok()?;

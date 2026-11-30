@@ -1,4 +1,7 @@
-use super::{isa_table_image_writes, isa_writes_no_image, may_write_images, stage_table_image_writes, stage_writes_no_image, table_image_writes};
+use super::{
+    isa_table_image_writes, isa_writes_no_image, may_write_images, stage_table_image_writes, stage_writes_no_image,
+    table_image_writes,
+};
 use crate::rdna2;
 
 fn isa(words: &[u32]) -> Vec<u8> {
@@ -130,7 +133,8 @@ fn paths_that_load_different_slots_name_each() {
     let code = program(&[&TABLE_ADDRESS, &fetch(0x60), &STORE, &fetch(0x20), &STORE, &[ENDPGM]]);
     assert_eq!(isa_table_image_writes(&code, &TABLES), Some(vec![(1, 1), (1, 3)]));
     // Three paths, through two merges.
-    let code = program(&[&TABLE_ADDRESS, &fetch(0x60), &skip(2), &fetch(0x80), &skip(2), &fetch(0xa0), &STORE, &[ENDPGM]]);
+    let code =
+        program(&[&TABLE_ADDRESS, &fetch(0x60), &skip(2), &fetch(0x80), &skip(2), &fetch(0xa0), &STORE, &[ENDPGM]]);
     assert_eq!(isa_table_image_writes(&code, &TABLES), Some(vec![(1, 3), (1, 4), (1, 5)]));
     // A loop: the store, then a fetch, then back to the store (s_cbranch_scc0 -6).
     let code = program(&[&TABLE_ADDRESS, &fetch(0x60), &STORE, &fetch(0x80), &[0xbf84_fffb], &[ENDPGM]]);
@@ -149,7 +153,8 @@ fn a_merged_descriptor_is_one_only_as_a_whole() {
     let code = program(&[&TABLE_ADDRESS, &skip(2), &fetch(0x80), &STORE, &[ENDPGM]]);
     assert_eq!(isa_table_image_writes(&code, &TABLES), None);
     // Dword 1 goes away and comes back: it may be another pass's.
-    let code = program(&[&TABLE_ADDRESS, &fetch(0x60), &skip(2), &fetch(0x80), &mov(40, 9), &mov(9, 40), &STORE, &[ENDPGM]]);
+    let code =
+        program(&[&TABLE_ADDRESS, &fetch(0x60), &skip(2), &fetch(0x80), &mov(40, 9), &mov(9, 40), &STORE, &[ENDPGM]]);
     assert_eq!(isa_table_image_writes(&code, &TABLES), None);
     // A descriptor of one load may be copied as before.
     let code = program(&[&TABLE_ADDRESS, &fetch(0x60), &mov(40, 9), &mov(9, 40), &STORE, &[ENDPGM]]);
@@ -175,14 +180,33 @@ fn a_32_lane_comparison_writes_one_register() {
     assert_eq!(writes(&[&HIGH_ADDRESS, &compare(91), &high_fetch(0x60), &STORE, &[ENDPGM]]), Some(vec![(1, 3)]));
     // It proves the program's other comparisons too: s92 is written, s93 is not.
     assert_eq!(writes(&[&HIGH_ADDRESS, &compare(93), &high_fetch(0x60), &STORE, &[ENDPGM]]), None, "s93 itself");
-    assert_eq!(writes(&[&HIGH_ADDRESS, &compare(92), &compare(51), &high_fetch(0x60), &STORE, &[ENDPGM]]), None, "s92 itself");
     assert_eq!(
-        writes(&[&[0xbedd_0305, 0xbede_0380], &compare(92), &compare(51), &[0xbedc_035d, 0xbedd_0380], &high_fetch(0x60), &STORE, &[ENDPGM]]),
+        writes(&[&HIGH_ADDRESS, &compare(92), &compare(51), &high_fetch(0x60), &STORE, &[ENDPGM]]),
+        None,
+        "s92 itself"
+    );
+    assert_eq!(
+        writes(&[
+            &[0xbedd_0305, 0xbede_0380],
+            &compare(92),
+            &compare(51),
+            &[0xbedc_035d, 0xbedd_0380],
+            &high_fetch(0x60),
+            &STORE,
+            &[ENDPGM]
+        ]),
         Some(vec![(1, 3)]),
         "a pair at s92 would have taken s93"
     );
     assert_eq!(
-        writes(&[&[0xbedd_0305, 0xbede_0380], &compare(92), &[0xbedc_035d, 0xbedd_0380], &high_fetch(0x60), &STORE, &[ENDPGM]]),
+        writes(&[
+            &[0xbedd_0305, 0xbede_0380],
+            &compare(92),
+            &[0xbedc_035d, 0xbedd_0380],
+            &high_fetch(0x60),
+            &STORE,
+            &[ENDPGM]
+        ]),
         None,
         "with nothing to prove 32 lanes it may have"
     );
@@ -219,7 +243,16 @@ fn an_address_spilled_to_a_lane_and_back_is_the_address() {
     // `mid` runs between the spill to lane 4 and the reload.
     let writes = |mid: &[u32], lane: u32| {
         isa_table_image_writes(
-            &program(&[&TABLE_ADDRESS, &spill(111, 0, 4), &LOSE, mid, &reload(0, 111, lane), &fetch(0x60), &STORE, &[ENDPGM]]),
+            &program(&[
+                &TABLE_ADDRESS,
+                &spill(111, 0, 4),
+                &LOSE,
+                mid,
+                &reload(0, 111, lane),
+                &fetch(0x60),
+                &STORE,
+                &[ENDPGM],
+            ]),
             &TABLES,
         )
     };
@@ -254,7 +287,16 @@ fn an_address_spilled_to_a_lane_and_back_is_the_address() {
 
 #[test]
 fn a_path_that_did_not_spill_leaves_the_lane_unknown() {
-    let code = program(&[&TABLE_ADDRESS, &skip(2), &spill(111, 0, 4), &LOSE, &reload(0, 111, 4), &fetch(0x60), &STORE, &[ENDPGM]]);
+    let code = program(&[
+        &TABLE_ADDRESS,
+        &skip(2),
+        &spill(111, 0, 4),
+        &LOSE,
+        &reload(0, 111, 4),
+        &fetch(0x60),
+        &STORE,
+        &[ENDPGM],
+    ]);
     assert_eq!(isa_table_image_writes(&code, &TABLES), None);
 }
 

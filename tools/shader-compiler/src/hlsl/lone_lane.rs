@@ -13,7 +13,9 @@ use std::cell::Cell;
 
 thread_local!(static ON: Cell<bool> = const { Cell::new(false) });
 
-pub(super) fn on() -> bool { ON.with(Cell::get) }
+pub(super) fn on() -> bool {
+    ON.with(Cell::get)
+}
 
 pub(super) fn retry<T>(run: impl FnOnce() -> T) -> T {
     ON.with(|c| c.set(true));
@@ -22,11 +24,15 @@ pub(super) fn retry<T>(run: impl FnOnce() -> T) -> T {
     result
 }
 
-fn dpp(ins: &Insn) -> bool { matches!(ins.src.first(), Some(Opnd::Raw(233 | 234 | 250))) }
+fn dpp(ins: &Insn) -> bool {
+    matches!(ins.src.first(), Some(Opnd::Raw(233 | 234 | 250)))
+}
 
 /// Sources without the unused third field of two-source VOP3 forms.
 fn sources(ins: &Insn) -> &[Opnd] {
-    let two = ins.mnemonic.starts_with("v_cmp") || ins.mnemonic.starts_with("v_mbcnt_") || ins.mnemonic.starts_with("v_readlane");
+    let two = ins.mnemonic.starts_with("v_cmp")
+        || ins.mnemonic.starts_with("v_mbcnt_")
+        || ins.mnemonic.starts_with("v_readlane");
     &ins.src[..if two { ins.src.len().min(2) } else { ins.src.len() }]
 }
 
@@ -41,27 +47,43 @@ fn joins_idempotent(insns: &[Insn], at: usize, o: &Opnd) -> bool {
 
 pub(super) fn prepare(insns: &mut [Insn]) -> Result<(), String> {
     // DXC needs minutes for the HLSL of larger programs.
-    if insns.len() > 6000 { return Err("lone lane: program too large".into()); }
+    if insns.len() > 6000 {
+        return Err("lone lane: program too large".into());
+    }
     let mut elections = 0;
     for i in 0..insns.len() {
         let m = insns[i].mnemonic.as_str();
         let at = insns[i].offset;
-        if matches!(m, "ds_swizzle_b32" | "ds_permute_b32" | "ds_bpermute_b32" | "ds_ordered_count") || m.starts_with("ds_append") || m.starts_with("ds_consume") {
+        if matches!(m, "ds_swizzle_b32" | "ds_permute_b32" | "ds_bpermute_b32" | "ds_ordered_count")
+            || m.starts_with("ds_append")
+            || m.starts_with("ds_consume")
+        {
             return Err(format!("lone lane: {m} at {at:#x}"));
         }
         if m.starts_with("s_ff1_i32_b") && insns[i].src.first() == Some(&Opnd::ExecLo) {
-            let Some(&Opnd::Sgpr(lane)) = insns[i].dst.first() else { return Err("lone lane: election register".into()) };
+            let Some(&Opnd::Sgpr(lane)) = insns[i].dst.first() else {
+                return Err("lone lane: election register".into());
+            };
             let cmp = (i + 1..insns.len())
-                .find(|&j| sources(&insns[j]).iter().chain(&insns[j].dst).any(|o| *o == Opnd::Sgpr(lane) || matches!(insns[j].enc, Enc::Smem) && may_touch_sgpr(o, lane)))
+                .find(|&j| {
+                    sources(&insns[j])
+                        .iter()
+                        .chain(&insns[j].dst)
+                        .any(|o| *o == Opnd::Sgpr(lane) || matches!(insns[j].enc, Enc::Smem) && may_touch_sgpr(o, lane))
+                })
                 .ok_or("lone lane: unused election")?;
             let c = &insns[cmp];
             let eq = matches!(c.mnemonic.as_str(), "v_cmp_eq_i32" | "v_cmp_eq_u32" | "v_cmpx_eq_i32" | "v_cmpx_eq_u32");
             if !eq || c.src.first() != Some(&Opnd::Sgpr(lane)) {
                 // The lane of a first-lane read.
-                if c.mnemonic == "v_readlane_b32" && c.src.get(1) == Some(&Opnd::Sgpr(lane)) { continue; }
+                if c.mnemonic == "v_readlane_b32" && c.src.get(1) == Some(&Opnd::Sgpr(lane)) {
+                    continue;
+                }
                 return Err(format!("lone lane: election at {at:#x} used by {}", c.mnemonic));
             }
-            let start = if c.mnemonic.starts_with("v_cmpx") { cmp + 1 } else {
+            let start = if c.mnemonic.starts_with("v_cmpx") {
+                cmp + 1
+            } else {
                 match (cmp + 1..insns.len()).find(|&j| insns[j].mnemonic.starts_with("s_and_saveexec")) {
                     Some(save) => save + 1,
                     None => return Err(format!("lone lane: elected mask at {at:#x}")),
@@ -72,31 +94,50 @@ pub(super) fn prepare(insns: &mut [Insn]) -> Result<(), String> {
             let mut end = insns.len();
             for j in start..insns.len() {
                 let e = &insns[j];
-                if e.mnemonic.starts_with("s_or_saveexec") { nested += 1; }
+                if e.mnemonic.starts_with("s_or_saveexec") {
+                    nested += 1;
+                }
                 if e.mnemonic.starts_with("s_mov_b64") && e.dst.first() == Some(&Opnd::ExecLo) {
-                    if nested == 0 { end = j; break; }
+                    if nested == 0 {
+                        end = j;
+                        break;
+                    }
                     nested -= 1;
                 }
             }
             let mut atomics = 0;
             for e in &insns[start..end] {
                 let n = e.mnemonic.as_str();
-                if n.contains("_atomic_") || n.starts_with("ds_add") || n.starts_with("ds_sub") || n.starts_with("ds_or") || n.starts_with("ds_and")
-                    || n.starts_with("ds_min") || n.starts_with("ds_max") || n.starts_with("ds_inc") || n.starts_with("ds_dec") {
+                if n.contains("_atomic_")
+                    || n.starts_with("ds_add")
+                    || n.starts_with("ds_sub")
+                    || n.starts_with("ds_or")
+                    || n.starts_with("ds_and")
+                    || n.starts_with("ds_min")
+                    || n.starts_with("ds_max")
+                    || n.starts_with("ds_inc")
+                    || n.starts_with("ds_dec")
+                {
                     atomics += 1;
                 } else if n.contains("store") || n.starts_with("ds_write") || n.starts_with("exp") {
                     return Err(format!("lone lane: {n} in an elected branch at {:#x}", e.offset));
                 }
             }
-            if atomics == 0 { return Err(format!("lone lane: no atomic in the elected branch at {at:#x}")); }
+            if atomics == 0 {
+                return Err(format!("lone lane: no atomic in the elected branch at {at:#x}"));
+            }
             elections += 1;
         }
     }
     let shared = insns.iter().any(|ins| ins.enc == Enc::Vop2 && dpp(ins) && idempotent(&ins.mnemonic));
-    if elections == 0 && !shared { return Err("lone lane: no election or reduction".into()); }
+    if elections == 0 && !shared {
+        return Err("lone lane: no election or reduction".into());
+    }
     // A lane index may only meet the elected lane.
     for i in 0..insns.len() {
-        if !insns[i].mnemonic.starts_with("v_mbcnt_lo") || insns[i].src.first() != Some(&Opnd::ConstInt(-1)) { continue; }
+        if !insns[i].mnemonic.starts_with("v_mbcnt_lo") || insns[i].src.first() != Some(&Opnd::ConstInt(-1)) {
+            continue;
+        }
         let Some(&Opnd::Vgpr(v)) = insns[i].dst.first() else { continue };
         let mut tracked = vec![v];
         for j in i + 1..insns.len() {
@@ -105,17 +146,30 @@ pub(super) fn prepare(insns: &mut [Insn]) -> Result<(), String> {
             let m = ins.mnemonic.as_str();
             if reads {
                 if m.starts_with("v_mbcnt_hi") && ins.src.first() == Some(&Opnd::ConstInt(-1)) {
-                    if let Some(&Opnd::Vgpr(n)) = ins.dst.first() { if !tracked.contains(&n) { tracked.push(n); } continue; }
-                } else if !(m.starts_with("v_cmp") && m.contains("_eq_") && matches!(ins.src.first(), Some(Opnd::Sgpr(_)))) {
+                    if let Some(&Opnd::Vgpr(n)) = ins.dst.first() {
+                        if !tracked.contains(&n) {
+                            tracked.push(n);
+                        }
+                        continue;
+                    }
+                } else if !(m.starts_with("v_cmp")
+                    && m.contains("_eq_")
+                    && matches!(ins.src.first(), Some(Opnd::Sgpr(_))))
+                {
                     return Err(format!("lone lane: lane index used by {m} at {:#x}", ins.offset));
                 }
             }
             tracked.retain(|n| !ins.dst.contains(&Opnd::Vgpr(*n)));
-            if tracked.is_empty() { break; }
+            if tracked.is_empty() {
+                break;
+            }
         }
     }
-    let spilled: Vec<u8> = insns.iter().filter(|i| i.mnemonic == "v_writelane_b32")
-        .filter_map(|i| if let Some(&Opnd::Vgpr(v)) = i.dst.first() { Some(v) } else { None }).collect();
+    let spilled: Vec<u8> = insns
+        .iter()
+        .filter(|i| i.mnemonic == "v_writelane_b32")
+        .filter_map(|i| if let Some(&Opnd::Vgpr(v)) = i.dst.first() { Some(v) } else { None })
+        .collect();
     for k in 0..insns.len() {
         let other_half = match insns[k].dst.first() {
             // A lane read's scalar destination decodes as a VGPR.
@@ -129,7 +183,9 @@ pub(super) fn prepare(insns: &mut [Insn]) -> Result<(), String> {
         if ins.enc == Enc::Vop2 && dpp(ins) {
             // Signed extrema can be observed outside the append loop: a lane-local
             // copy loses their cross-lane result if exact lowering has failed.
-            if matches!(m.as_str(), "v_min_i32" | "v_max_i32") || m != "v_add_nc_u32" && !idempotent(&m) { return Err(format!("lone lane: {m} across lanes at {at:#x}")); }
+            if matches!(m.as_str(), "v_min_i32" | "v_max_i32") || m != "v_add_nc_u32" && !idempotent(&m) {
+                return Err(format!("lone lane: {m} across lanes at {at:#x}"));
+            }
             // The other lanes hold zero.
             let own = ins.src.get(1).cloned().ok_or("lone lane: operand")?;
             ins.mnemonic = "v_mov_b32".into();
@@ -145,7 +201,9 @@ pub(super) fn prepare(insns: &mut [Insn]) -> Result<(), String> {
             ins.src = vec![if other_half { ins.src[0] } else { Opnd::ConstInt(0) }];
         } else if m == "v_readlane_b32" {
             let Some(&Opnd::Vgpr(v)) = ins.src.first() else { return Err(format!("lone lane: {m} at {at:#x}")) };
-            if spilled.contains(&v) { continue; }
+            if spilled.contains(&v) {
+                continue;
+            }
             match ins.src.get(1) {
                 // Lane 0 itself, or the last lane of a half of an inclusive scan, which holds
                 // this lane's value too.
@@ -154,14 +212,18 @@ pub(super) fn prepare(insns: &mut [Insn]) -> Result<(), String> {
                     ins.src.truncate(1);
                     ins.enc = Enc::Vop1;
                     ins.op = 2;
-                    if let Some(Opnd::Vgpr(n)) = ins.dst.first().cloned() { ins.dst = vec![Opnd::Sgpr(n)]; }
+                    if let Some(Opnd::Vgpr(n)) = ins.dst.first().cloned() {
+                        ins.dst = vec![Opnd::Sgpr(n)];
+                    }
                 }
                 Some(Opnd::ConstInt(32)) if other_half => {
                     ins.mnemonic = "v_readfirstlane_b32".into();
                     ins.src.truncate(1);
                     ins.enc = Enc::Vop1;
                     ins.op = 2;
-                    if let Some(Opnd::Vgpr(n)) = ins.dst.first().cloned() { ins.dst = vec![Opnd::Sgpr(n)]; }
+                    if let Some(Opnd::Vgpr(n)) = ins.dst.first().cloned() {
+                        ins.dst = vec![Opnd::Sgpr(n)];
+                    }
                 }
                 Some(Opnd::ConstInt(32)) => {
                     let Some(dst) = ins.dst.first().cloned() else { return Err("lone lane: readlane".into()) };

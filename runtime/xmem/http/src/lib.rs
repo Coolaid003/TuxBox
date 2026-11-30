@@ -1,7 +1,17 @@
 //! Seven WinHTTP imports exposed by the Xbox guest redirection table.
 //! The table and callbacks are local to the guest process.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::undocumented_unsafe_blocks,
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::cast_lossless
+    )
+)]
 use core::ffi::{CStr, c_char, c_void};
 use std::sync::RwLock;
 use windows_sys::Win32::Networking::WinHttp;
@@ -10,8 +20,7 @@ type Wide = *const u16;
 
 type Open = unsafe extern "system" fn(Wide, u32, Wide, Wide, u32) -> Handle;
 type Connect = unsafe extern "system" fn(Handle, Wide, u16, u32) -> Handle;
-type Request =
-    unsafe extern "system" fn(Handle, Wide, Wide, Wide, Wide, *const Wide, u32) -> Handle;
+type Request = unsafe extern "system" fn(Handle, Wide, Wide, Wide, Wide, *const Wide, u32) -> Handle;
 type Upgrade = unsafe extern "system" fn(*const c_void, usize) -> Handle;
 type Close = unsafe extern "system" fn(Handle) -> i32;
 type Receive = unsafe extern "system" fn(Handle, Handle) -> i32;
@@ -83,11 +92,7 @@ struct Entry {
 unsafe impl Sync for Entry {}
 impl Entry {
     const fn winhttp(name: &'static CStr, function: *const c_void) -> Self {
-        Self {
-            module: c"WINHTTP.dll".as_ptr(),
-            name: name.as_ptr(),
-            function,
-        }
+        Self { module: c"WINHTTP.dll".as_ptr(), name: name.as_ptr(), function }
     }
 }
 const ENTRY_COUNT: u32 = 7;
@@ -98,10 +103,7 @@ static ENTRIES: [Entry; ENTRY_COUNT as usize] = [
     Entry::winhttp(c"WinHttpCloseHandle", WinHttpCloseHandle as _),
     Entry::winhttp(c"WinHttpReceiveResponse", WinHttpReceiveResponse as _),
     Entry::winhttp(c"WinHttpSetOption", WinHttpSetOption as _),
-    Entry::winhttp(
-        c"WinHttpWebSocketCompleteUpgrade",
-        WinHttpWebSocketCompleteUpgrade as _,
-    ),
+    Entry::winhttp(c"WinHttpWebSocketCompleteUpgrade", WinHttpWebSocketCompleteUpgrade as _),
 ];
 #[repr(C)]
 struct Redirections {
@@ -110,8 +112,4 @@ struct Redirections {
     entries: &'static [Entry; 7],
 }
 #[unsafe(export_name = "__RedirectionInformation__")]
-static REDIRECTIONS: Redirections = Redirections {
-    version: 1,
-    count: ENTRY_COUNT,
-    entries: &ENTRIES,
-};
+static REDIRECTIONS: Redirections = Redirections { version: 1, count: ENTRY_COUNT, entries: &ENTRIES };

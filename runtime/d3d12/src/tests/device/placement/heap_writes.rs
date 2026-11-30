@@ -30,7 +30,11 @@ fn an_unknown_slot_names_every_candidate() {
 #[test]
 fn an_arena_places_guest_slots_at_their_resident_slots() {
     // Guest slots 100 and 101 became resident slots 0 and 1; slot 7 has none.
-    let resident = |_: usize, slot: u32| match slot { 100 => Some(0), 101 => Some(1), _ => None };
+    let resident = |_: usize, slot: u32| match slot {
+        100 => Some(0),
+        101 => Some(1),
+        _ => None,
+    };
     let heap = [(0x1000..0x1000 + 64 * STRIDE, STRIDE)];
     let candidates = [(0x1000, 'a'), (0x1000 + STRIDE, 'b')];
     assert_eq!(named(false, &[100], &heap, resident, &candidates), [&'a']);

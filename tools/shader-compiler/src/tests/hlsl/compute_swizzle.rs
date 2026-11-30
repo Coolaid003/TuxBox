@@ -50,8 +50,7 @@ fn uniform_scc_loop_around_the_exchange_translates() {
     // number of times, so the loop is accepted.
     let ex = fixture::shader_loop(0x041f, 0, 5);
     assert_eq!(disassemble(&ex.isa)[0].mnemonic, "ds_swizzle_b32");
-    let hlsl = translate(&ex).map(|t| t.hlsl)
-        .expect("uniform SCC loop over a compute swizzle translates");
+    let hlsl = translate(&ex).map(|t| t.hlsl).expect("uniform SCC loop over a compute swizzle translates");
     assert!(hlsl.contains("tb_swizzle"), "{hlsl}");
     assert!(hlsl.contains("GroupMemoryBarrierWithGroupSync()"), "{hlsl}");
 }
@@ -59,8 +58,7 @@ fn uniform_scc_loop_around_the_exchange_translates() {
 #[test]
 fn unconditional_loop_around_the_exchange_translates() {
     let ex = fixture::shader_loop(0x041f, 0, 2);
-    let hlsl = translate(&ex).map(|t| t.hlsl)
-        .expect("unconditional loop over a compute swizzle translates");
+    let hlsl = translate(&ex).map(|t| t.hlsl).expect("unconditional loop over a compute swizzle translates");
     assert!(hlsl.contains("tb_swizzle"), "{hlsl}");
 }
 
@@ -68,9 +66,7 @@ fn unconditional_loop_around_the_exchange_translates() {
 fn divergent_vcc_loop_around_the_exchange_is_refused() {
     // A VCC back-edge can run lane-selectively: lanes in the loop body run the
     // exchange a different number of times, which is unsafe.
-    let error = translate(&fixture::shader_loop(0x041f, 0, 7))
-        .map(|t| t.hlsl)
-        .unwrap_err();
+    let error = translate(&fixture::shader_loop(0x041f, 0, 7)).map(|t| t.hlsl).unwrap_err();
     assert!(error.contains("compute swizzle inside a loop"), "{error}");
 }
 
@@ -78,9 +74,7 @@ fn divergent_vcc_loop_around_the_exchange_is_refused() {
 fn per_thread_execz_back_edge_is_refused() {
     // This emitter keeps EXEC as a per-thread bit, so an execz back-edge is
     // per-invocation: threads can leave the loop on different iterations.
-    let error = translate(&fixture::shader_loop(0x041f, 0, 8))
-        .map(|t| t.hlsl)
-        .unwrap_err();
+    let error = translate(&fixture::shader_loop(0x041f, 0, 8)).map(|t| t.hlsl).unwrap_err();
     assert!(error.contains("compute swizzle inside a loop"), "{error}");
 }
 
@@ -88,9 +82,7 @@ fn per_thread_execz_back_edge_is_refused() {
 fn multi_wave_group_is_refused() {
     // A 64-thread group runs two 32-lane waves with independent SCC registers,
     // so a uniform-SCC back-edge is no longer group-uniform.
-    let error = translate(&fixture::shader_loop_64(0x041f, 0))
-        .map(|t| t.hlsl)
-        .unwrap_err();
+    let error = translate(&fixture::shader_loop_64(0x041f, 0)).map(|t| t.hlsl).unwrap_err();
     assert!(error.contains("compute swizzle inside a loop"), "{error}");
 }
 
@@ -99,9 +91,7 @@ fn forward_exit_inside_the_loop_is_refused() {
     // A per-thread forward exit out of the loop body leaves the barrier count
     // mismatched: threads that leave stop reaching the exchange while others
     // keep iterating.
-    let error = translate(&fixture::shader_loop_exit_guard(0x041f))
-        .map(|t| t.hlsl)
-        .unwrap_err();
+    let error = translate(&fixture::shader_loop_exit_guard(0x041f)).map(|t| t.hlsl).unwrap_err();
     assert!(error.contains("compute swizzle inside a loop"), "{error}");
 }
 
@@ -112,8 +102,7 @@ fn countdown_loop_with_early_exit_translates() {
     // masks the publish on the exit flag and keeps the finished lanes' exchange
     // contributions at zero. This is the GPU control driver.
     let ex = fixture::shader_loop_exit_countdown(0x041f);
-    let hlsl = translate(&ex).map(|t| t.hlsl)
-        .expect("countdown loop with per-thread exit translates");
+    let hlsl = translate(&ex).map(|t| t.hlsl).expect("countdown loop with per-thread exit translates");
     assert!(hlsl.contains("tb_swizzle"), "{hlsl}");
     assert!(hlsl.contains("WaveActiveAnyTrue(tb_c"), "{hlsl}");
     assert!(hlsl.contains("(tb_skip < 7u)"), "{hlsl}"); // masked publish
@@ -156,7 +145,11 @@ fn loop_in_whole_console_waves_runs_two_lanes_per_thread() {
         assert!(!hlsl.contains("GroupMemoryBarrierWithGroupSync"), "{hlsl}");
     }
     // Part of a console wave, or no sign of its width, stays refused.
-    for shader in [fixture::shader_loop_wave64(0x801b, 32), fixture::shader_loop_wave64(0x801b, 96), fixture::shader_loop_64(0x801b, 0)] {
+    for shader in [
+        fixture::shader_loop_wave64(0x801b, 32),
+        fixture::shader_loop_wave64(0x801b, 96),
+        fixture::shader_loop_64(0x801b, 0),
+    ] {
         assert_eq!(translate(&shader).map(|t| t.hlsl).unwrap_err(), "compute swizzle inside a loop");
     }
 }

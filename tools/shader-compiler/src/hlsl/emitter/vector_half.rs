@@ -22,9 +22,15 @@ impl<'a> Emitter<'a> {
             let x = r(&s[i])?;
             let mut e = if (opsel_hi >> i) & 1 != 0 {
                 if let Opnd::ConstF32(value) = s[i] {
-                    if (opsel >> i) & 1 != 0 { return Err("high-half selection on inline float".into()); }
+                    if (opsel >> i) & 1 != 0 {
+                        return Err("high-half selection on inline float".into());
+                    }
                     f(&Opnd::ConstF32(inline_half_value(value)))?
-                } else if (opsel >> i) & 1 != 0 { format!("f16tof32(({x}) >> 16)") } else { format!("f16tof32(({x}) & 0xffffu)") }
+                } else if (opsel >> i) & 1 != 0 {
+                    format!("f16tof32(({x}) >> 16)")
+                } else {
+                    format!("f16tof32(({x}) & 0xffffu)")
+                }
             } else {
                 format!("asfloat({x})")
             };
@@ -70,9 +76,25 @@ impl<'a> Emitter<'a> {
             for i in 0..nsrc {
                 let x = match &s[i] {
                     o @ Opnd::ConstF32(_) => format!("tb_f16_rne({})", f(o)?),
-                    o @ (tuxbox_dxbc::rdna2::Opnd::Sgpr(_) | tuxbox_dxbc::rdna2::Opnd::Vgpr(_) | tuxbox_dxbc::rdna2::Opnd::VccLo | tuxbox_dxbc::rdna2::Opnd::VccHi | tuxbox_dxbc::rdna2::Opnd::ExecLo | tuxbox_dxbc::rdna2::Opnd::ExecHi | tuxbox_dxbc::rdna2::Opnd::M0 | tuxbox_dxbc::rdna2::Opnd::Scc | tuxbox_dxbc::rdna2::Opnd::Null | tuxbox_dxbc::rdna2::Opnd::ConstInt(_) | tuxbox_dxbc::rdna2::Opnd::Literal(_) | tuxbox_dxbc::rdna2::Opnd::Raw(_) | tuxbox_dxbc::rdna2::Opnd::Temp(_)) => r(o)?,
+                    o @ (tuxbox_dxbc::rdna2::Opnd::Sgpr(_)
+                    | tuxbox_dxbc::rdna2::Opnd::Vgpr(_)
+                    | tuxbox_dxbc::rdna2::Opnd::VccLo
+                    | tuxbox_dxbc::rdna2::Opnd::VccHi
+                    | tuxbox_dxbc::rdna2::Opnd::ExecLo
+                    | tuxbox_dxbc::rdna2::Opnd::ExecHi
+                    | tuxbox_dxbc::rdna2::Opnd::M0
+                    | tuxbox_dxbc::rdna2::Opnd::Scc
+                    | tuxbox_dxbc::rdna2::Opnd::Null
+                    | tuxbox_dxbc::rdna2::Opnd::ConstInt(_)
+                    | tuxbox_dxbc::rdna2::Opnd::Literal(_)
+                    | tuxbox_dxbc::rdna2::Opnd::Raw(_)
+                    | tuxbox_dxbc::rdna2::Opnd::Temp(_)) => r(o)?,
                 };
-                let mut e = if (sel[h] >> i) & 1 != 0 { format!("f16tof32(({x}) >> 16)") } else { format!("f16tof32(({x}) & 0xffffu)") };
+                let mut e = if (sel[h] >> i) & 1 != 0 {
+                    format!("f16tof32(({x}) >> 16)")
+                } else {
+                    format!("f16tof32(({x}) & 0xffffu)")
+                };
                 if (neg[h] >> i) & 1 != 0 {
                     e = format!("(-{e})");
                 }
@@ -109,9 +131,14 @@ impl<'a> Emitter<'a> {
             // additional export formats have provenance, reject a skipped or
             // indirect pack instead of reinterpreting the bits as FP16.
             let e = self.insns.get(self.cur_idx + 1).ok_or("UNORM16 pack without export")?;
-            if e.enc != Enc::Exp || e.aux.imm != 0 || e.aux.mask != 3 || e.aux.imm2 & 1 == 0
-                || e.src.first() != Some(&d) || self.insns.iter().any(|i| i.enc == Enc::Sopp
-                    && Self::branch_cond(i.op).is_some() && i.pc() + 4 + 4*i.aux.imm == e.pc())
+            if e.enc != Enc::Exp
+                || e.aux.imm != 0
+                || e.aux.mask != 3
+                || e.aux.imm2 & 1 == 0
+                || e.src.first() != Some(&d)
+                || self.insns.iter().any(|i| {
+                    i.enc == Enc::Sopp && Self::branch_cond(i.op).is_some() && i.pc() + 4 + 4 * i.aux.imm == e.pc()
+                })
             {
                 return Err("unresolved packed UNORM16 pixel export".into());
             }
@@ -119,16 +146,29 @@ impl<'a> Emitter<'a> {
         // Round the exact product once: rounding x * 65535 to float first can
         // create a false tie (measured against native RDNA2 execution).
         let bits = |i: usize| -> Result<String, String> {
-            Ok(Self::select_source(ins, format!("asuint({})", f(&ins.src[i])?), u8::try_from(i).expect("a source index")))
+            Ok(Self::select_source(
+                ins,
+                format!("asuint({})", f(&ins.src[i])?),
+                u8::try_from(i).expect("a source index"),
+            ))
         };
         self.wv(&d, &format!("(tb_norm_f32({}, false) | (tb_norm_f32({}, false) << 16))", bits(0)?, bits(1)?))
     }
 
     /// Half precision fused multiply and add.
-    pub(in crate::hlsl) fn emit_fma_f16(&mut self, s: &[Opnd], d: Opnd, ins: &Insn, h16: &dyn Fn(&Opnd) -> Result<String, String>, hres: &dyn Fn(String) -> String) -> Result<(), String> {
+    pub(in crate::hlsl) fn emit_fma_f16(
+        &mut self,
+        s: &[Opnd],
+        d: Opnd,
+        ins: &Insn,
+        h16: &dyn Fn(&Opnd) -> Result<String, String>,
+        hres: &dyn Fn(String) -> String,
+    ) -> Result<(), String> {
         let sel = (ins.raw[0] >> 11) & 15;
         let src = |i: usize| -> Result<String, String> {
-            if sel & (1 << i) == 0 { return h16(&s[i]); }
+            if sel & (1 << i) == 0 {
+                return h16(&s[i]);
+            }
             // Inline FP constants have a binary16 payload and a zero upper half.
             let value = if matches!(s[i], Opnd::ConstF32(_)) {
                 "0.0".to_string()
@@ -140,30 +180,42 @@ impl<'a> Emitter<'a> {
         let result = hres(format!("tb_fma_half({}, {}, {})", src(0)?, src(1)?, src(2)?));
         self.touch(&d);
         let dest = r(&d)?;
-        self.wv(&d, &if sel & 8 == 0 {
-            format!("(({dest} & 0xffff0000u) | {result})")
-        } else {
-            format!("(({dest} & 0xffffu) | ({result} << 16))")
-        })
+        self.wv(
+            &d,
+            &if sel & 8 == 0 {
+                format!("(({dest} & 0xffff0000u) | {result})")
+            } else {
+                format!("(({dest} & 0xffffu) | ({result} << 16))")
+            },
+        )
     }
 
     /// Unary half precision operations and conversions.
-    pub(in crate::hlsl) fn emit_half_unary(&mut self, m: &str, s: &[Opnd], d: Opnd, ins: &Insn, unary_op: Option<u8>, modified_half_bits: &dyn Fn() -> Result<String, String>) -> Result<(), String> {
+    pub(in crate::hlsl) fn emit_half_unary(
+        &mut self,
+        m: &str,
+        s: &[Opnd],
+        d: Opnd,
+        ins: &Insn,
+        unary_op: Option<u8>,
+        modified_half_bits: &dyn Fn() -> Result<String, String>,
+    ) -> Result<(), String> {
         let has_mode = self.regs.contains("tb_fp_mode");
         let mode = if has_mode { "tb_fp_mode" } else { "0xc0u" };
-        let narrow = |value| if has_mode {
-            format!("tb_mode_half({value}, {mode})")
-        } else {
-            format!("tb_f16_rne({value})")
-        };
+        let narrow =
+            |value| if has_mode { format!("tb_mode_half({value}, {mode})") } else { format!("tb_f16_rne({value})") };
         let mut bits = if let Some(op) = unary_op {
             if let Opnd::ConstF32(value) = s[0] {
                 // Inline floats are finite normal halves. Only 1/(2*pi)
                 // has a distinct rounded value in the half-precision ROM.
                 let mut value = inline_half_value(value);
                 if ins.enc == Enc::Vop3 {
-                    if ins.aux.mask & 1 != 0 { value = value.abs(); }
-                    if ins.aux.mask & 8 != 0 { value = -value; }
+                    if ins.aux.mask & 1 != 0 {
+                        value = value.abs();
+                    }
+                    if ins.aux.mask & 8 != 0 {
+                        value = -value;
+                    }
                 }
                 let x = f(&Opnd::ConstF32(value))?;
                 format!("tb_finite_unary_f16({x}, {mode}, {op}u)")

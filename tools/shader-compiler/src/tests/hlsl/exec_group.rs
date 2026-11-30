@@ -3,14 +3,34 @@ use crate::{ShaderExtract, Stage};
 
 fn compute_extract(words: &[u32]) -> ShaderExtract {
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
-        stage: Stage::Compute, shader_model: (6, 0), required_features: None,
-        bitcode_stripped: true, fspx_config: None, ps09_pixel_inputs: None,
-        fssm: Vec::new(), entry: Some("main".into()), isa_data: isa.clone(),
-        isa, isa_offset_in_fssm: 0, psv_threads: None, isa_preamble: [0, 64, 1, 1],
-        has_input_sig: false, has_output_sig: false, has_psv0: false, has_root_sig: false,
-        input_sig: Vec::new(), output_sig: Vec::new(), resources: Vec::new(),
-        gs_info: None, mesh_info: None, primitive_sig: Vec::new(), root_sig: None,
+    ShaderExtract {
+        flat_inputs: Vec::new(),
+        flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
+        stage: Stage::Compute,
+        shader_model: (6, 0),
+        required_features: None,
+        bitcode_stripped: true,
+        fspx_config: None,
+        ps09_pixel_inputs: None,
+        fssm: Vec::new(),
+        entry: Some("main".into()),
+        isa_data: isa.clone(),
+        isa,
+        isa_offset_in_fssm: 0,
+        psv_threads: None,
+        isa_preamble: [0, 64, 1, 1],
+        has_input_sig: false,
+        has_output_sig: false,
+        has_psv0: false,
+        has_root_sig: false,
+        input_sig: Vec::new(),
+        output_sig: Vec::new(),
+        resources: Vec::new(),
+        gs_info: None,
+        mesh_info: None,
+        primitive_sig: Vec::new(),
+        root_sig: None,
     }
 }
 
@@ -85,7 +105,10 @@ fn quad_shifts_take_the_count_from_the_selected_lane() {
             } else {
                 (format!("v4 = {value};"), format!("v4 = select((exec_lo & 1u) != 0u, (uint)({value}), v4);"))
             };
-            assert!(hlsl.contains("WaveReadLaneAt(") && (hlsl.contains(&expected) || hlsl.contains(&predicated)), "{hlsl}");
+            assert!(
+                hlsl.contains("WaveReadLaneAt(") && (hlsl.contains(&expected) || hlsl.contains(&predicated)),
+                "{hlsl}"
+            );
         }
     }
 }
@@ -114,7 +137,8 @@ fn quad_mul24_uses_the_same_product_as_an_ordinary_multiply() {
     for opcode in [0x1208_04fa, 0x1408_04fa, 0x1608_04fa, 0x1808_04fa] {
         let plain = compute_extract(&[(opcode & !0x1ff) | 0x101, 0xbf81_0000]);
         let plain_hlsl = super::super::translate(&plain).unwrap().hlsl;
-        let expression = plain_hlsl.lines()
+        let expression = plain_hlsl
+            .lines()
             .filter_map(|line| line.split_once("v4 = ").map(|(_, rhs)| rhs))
             .find(|rhs| rhs.contains("v1") && rhs.contains("v2"))
             .unwrap_or_else(|| panic!("missing multiply in {plain_hlsl}"))
@@ -128,12 +152,9 @@ fn quad_mul24_uses_the_same_product_as_an_ordinary_multiply() {
 #[test]
 fn quad_integer_operations_permute_only_the_first_operand() {
     // gfx1030 quad_perm:[1,0,3,2], full row and bank masks.
-    for (op, expression) in [
-        (0x4a08_04fa, "q0 + v2"),
-        (0x4c08_04fa, "q0 - v2"),
-        (0x4e08_04fa, "v2 - q0"),
-        (0x3c08_04fa, "~(q0 ^ v2)"),
-    ] {
+    for (op, expression) in
+        [(0x4a08_04fa, "q0 + v2"), (0x4c08_04fa, "q0 - v2"), (0x4e08_04fa, "v2 - q0"), (0x3c08_04fa, "~(q0 ^ v2)")]
+    {
         for control in [0xff00_b101, 0xff04_b101, 0xff08_b101, 0xff0c_b101] {
             let ex = compute_extract(&[op, control, 0xbf81_0000]);
             let hlsl = super::super::translate(&ex).unwrap().hlsl;
@@ -188,13 +209,14 @@ fn quad_fp32_arithmetic_keeps_operand_order_and_inactive_destinations() {
         for control in [0xff00_b101, 0xff04_b101, 0xff08_b101, 0xff0c_b101] {
             let shader = compute_extract(&[op, control, 0xbf81_0000]);
             let hlsl = super::super::translate(&shader).unwrap().hlsl;
-            let value = if control == 0xff00_b101 {
-                format!("q0active ? ({expression}) : v4")
-            } else {
-                expression.to_owned()
-            };
+            let value =
+                if control == 0xff00_b101 { format!("q0active ? ({expression}) : v4") } else { expression.to_owned() };
             let predicated = format!("v4 = select((exec_lo & 1u) != 0u, (uint)({value}), v4);");
-            assert!(hlsl.contains("WaveReadLaneAt(") && (hlsl.contains(&format!("v4 = {value};")) || hlsl.contains(&predicated)), "{hlsl}");
+            assert!(
+                hlsl.contains("WaveReadLaneAt(")
+                    && (hlsl.contains(&format!("v4 = {value};")) || hlsl.contains(&predicated)),
+                "{hlsl}"
+            );
         }
     }
 }
@@ -213,10 +235,24 @@ fn extrema_quad_can_start_a_saved_exec_reduction_or_stand_alone() {
 
     words.truncate(prologue.len() + quad.len());
     // Fold the remaining pairs, octets, rows and the other half-wave.
-    words.extend([0x1e08_08fa, 0xff04_4e04, 0x1e08_08fa, 0xff05_2404,
-        0x1e08_08fa, 0xff05_2804, 0xd778_0005, 0x0201_0104, 0x1e08_0905,
-        0xd760_0016, 0x0001_4104, 0x1e08_0816, 0xd760_0017, 0x0001_0104,
-        0xbefe_0414, 0xbf81_0000]);
+    words.extend([
+        0x1e08_08fa,
+        0xff04_4e04,
+        0x1e08_08fa,
+        0xff05_2404,
+        0x1e08_08fa,
+        0xff05_2804,
+        0xd778_0005,
+        0x0201_0104,
+        0x1e08_0905,
+        0xd760_0016,
+        0x0001_4104,
+        0x1e08_0816,
+        0xd760_0017,
+        0x0001_0104,
+        0xbefe_0414,
+        0xbf81_0000,
+    ]);
     let hlsl = super::super::translate(&compute_extract(&words)).unwrap().hlsl;
     assert!(hlsl.contains("tb_swizzle_read((tb_lane & ~63u) | (0x20u & 63u))"), "{hlsl}");
     assert!(hlsl.contains("tb_swizzle_read((tb_lane & ~63u) | (0x0u & 63u))"), "{hlsl}");
@@ -230,9 +266,10 @@ fn extrema_quad_can_start_a_saved_exec_reduction_or_stand_alone() {
     assert!(hlsl.contains("0xau >> ((tb_lane >> 4u) & 3u)"), "{hlsl}");
     assert!(hlsl.contains("0x5u >> ((tb_lane >> 2u) & 3u)"), "{hlsl}");
     // The same two broadcasts end a tree that starts with DPP8 exchanges.
-    words.splice(prologue.len()..prologue.len() + 8, [
-        0x1e08_08e9, 0xde54_c104, 0x1e08_08e9, 0xb3e2_1a04,
-        0x1e08_08e9, 0x688f_ac04, 0x1e08_08fa, 0xff05_4004]);
+    words.splice(
+        prologue.len()..prologue.len() + 8,
+        [0x1e08_08e9, 0xde54_c104, 0x1e08_08e9, 0xb3e2_1a04, 0x1e08_08e9, 0x688f_ac04, 0x1e08_08fa, 0xff05_4004],
+    );
     let hlsl = super::super::translate(&compute_extract(&words)).unwrap().hlsl;
     assert!(hlsl.contains("tb_swizzle_read((tb_lane & ~63u) | (0x20u & 63u))"), "{hlsl}");
     assert!(!hlsl.contains("WaveActiveMin("), "{hlsl}");
@@ -309,8 +346,17 @@ fn masked_quad_bitwise_writes_only_to_selected_compute_lanes() {
 #[test]
 fn asymmetric_row_masks_require_a_logical_lane_number() {
     // An identity select, a masked row rotation and the EXEC restore.
-    let words = [0xbe94_2980, 0x7e0c_02ff, 0x7f80_0000, 0xd501_0004, 0x0052_0306,
-        0x1e08_08fa, 0x8f05_2404, 0xbefe_0414, 0xbf81_0000];
+    let words = [
+        0xbe94_2980,
+        0x7e0c_02ff,
+        0x7f80_0000,
+        0xd501_0004,
+        0x0052_0306,
+        0x1e08_08fa,
+        0x8f05_2404,
+        0xbefe_0414,
+        0xbf81_0000,
+    ];
     let mut ex = compute_extract(&words);
     ex.isa_preamble = [0, 8, 4, 1];
     let hlsl = super::super::translate(&ex).unwrap().hlsl;
@@ -325,9 +371,19 @@ fn signed_quad_extrema_preserve_both_lane_reads() {
     // A single quad maximum of two negative absolute values precedes reads
     // from lanes 32 and 0. Other quads cannot contribute to either result.
     let shader = compute_extract(&[
-        0xbe94_2980, 0x7e0c_02ff, 0x7f80_0000, 0xd501_0004, 0x0052_0906,
-        0x2008_04fa, 0xfff8_9301, 0xd760_0016, 0x0001_4104, 0xd760_0017,
-        0x0001_0104, 0xbefe_0414, 0xbf81_0000,
+        0xbe94_2980,
+        0x7e0c_02ff,
+        0x7f80_0000,
+        0xd501_0004,
+        0x0052_0906,
+        0x2008_04fa,
+        0xfff8_9301,
+        0xd760_0016,
+        0x0001_4104,
+        0xd760_0017,
+        0x0001_0104,
+        0xbefe_0414,
+        0xbf81_0000,
     ]);
     let hlsl = super::super::translate(&shader).unwrap().hlsl;
     assert!(hlsl.contains("tb_swizzle_read((tb_lane & ~63u) | (0x20u & 63u))"), "{hlsl}");
@@ -410,7 +466,8 @@ fn dpp_row_shifts_apply_bound_control_outside_each_row() {
 #[test]
 fn dpp_masks_select_destinations_after_the_lane_read() {
     // Row mask 5, bank mask 9: read v1 even from a masked bank, then update v4.
-    for control in [0x5909_4001, 0x590c_1b01] { // row_mirror, quad_perm:[3,2,1,0]
+    for control in [0x5909_4001, 0x590c_1b01] {
+        // row_mirror, quad_perm:[3,2,1,0]
         let ex = compute_extract(&[0x7e08_02fa, control, 0xbf81_0000]);
         let hlsl = super::super::translate(&ex).unwrap().hlsl;
         let (_, write) = hlsl.split_once("WaveReadLaneAt(").unwrap();
@@ -463,8 +520,16 @@ fn readfirstlane_finds_its_lane_by_ballot() {
 #[test]
 fn first_active_election_uses_the_guest_wave_boundary() {
     // Full lane index, FF1 of EXEC, independent adjacent move, equality comparison.
-    let mut ex = compute_extract(&[0xd765_0006, 0x0001_00c1, 0xd766_0006, 0x0002_0cc1,
-        0xbe98_147e, 0xbe99_0387, 0x7d84_0c18, 0xbf81_0000]);
+    let mut ex = compute_extract(&[
+        0xd765_0006,
+        0x0001_00c1,
+        0xd766_0006,
+        0x0002_0cc1,
+        0xbe98_147e,
+        0xbe99_0387,
+        0x7d84_0c18,
+        0xbf81_0000,
+    ]);
     let hlsl = super::super::translate(&ex).unwrap().hlsl;
     assert!(hlsl.contains("InterlockedMin(") && hlsl.contains("tb_lane & 63u"), "{hlsl}");
     ex.isa_preamble = [0, 8, 4, 1];
@@ -499,8 +564,17 @@ fn first_active_lane_survives_restoring_the_predicate() {
 fn numeric_inputs_and_lane_predicate_keep_their_distinct_exec_views() {
     // Save EXEC. Add its two words, use the saved pair as a lane predicate,
     // overwrite the upper word and repeat the same addition.
-    let mut ex = compute_extract(&[0xbe9c_047e, 0xd525_0004, 0x0000_381d,
-        0xd501_0005, 0x0072_0880, 0xbe9d_0391, 0xd525_0004, 0x0000_381d, 0xbf81_0000]);
+    let mut ex = compute_extract(&[
+        0xbe9c_047e,
+        0xd525_0004,
+        0x0000_381d,
+        0xd501_0005,
+        0x0072_0880,
+        0xbe9d_0391,
+        0xd525_0004,
+        0x0000_381d,
+        0xbf81_0000,
+    ]);
     ex.isa_preamble = [0, 21, 1, 1];
     let hlsl = super::super::translate(&ex).unwrap().hlsl;
     assert!(hlsl.contains("(saved_exec0.y + saved_exec0.x)"), "{hlsl}");
@@ -513,8 +587,17 @@ fn numeric_inputs_and_lane_predicate_keep_their_distinct_exec_views() {
 fn vector_comparisons_read_the_saved_word_before_overwriting_the_mask() {
     // Save EXEC, compare a signed VGPR against its low word, then write
     // an equality predicate to the same pair that holds the saved mask.
-    let mut ex = compute_extract(&[0xbe9c_047e, 0x7d12_121c, 0xd481_006a, 0x0000_3909,
-        0xd4c2_001c, 0x0002_121c, 0xd501_0005, 0x0072_0880, 0xbf81_0000]);
+    let mut ex = compute_extract(&[
+        0xbe9c_047e,
+        0x7d12_121c,
+        0xd481_006a,
+        0x0000_3909,
+        0xd4c2_001c,
+        0x0002_121c,
+        0xd501_0005,
+        0x0072_0880,
+        0xbf81_0000,
+    ]);
     ex.isa_preamble = [0, 21, 1, 1];
     let hlsl = super::super::translate(&ex).unwrap().hlsl;
     assert!(hlsl.contains("(asint(saved_exec0.x << 16) >> 16)"), "{hlsl}");
@@ -528,8 +611,17 @@ fn vector_comparisons_read_the_saved_word_before_overwriting_the_mask() {
 fn pair_comparisons_resolve_each_half_at_its_last_write() {
     // Overwrite the first saved pair's low word and the second pair's high
     // word. Both comparisons must combine ordinary SGPRs with saved bits.
-    let mut ex = compute_extract(&[0xbe9c_047e, 0xbe9c_0393, 0xd4a1_006a, 0x0002_141c,
-        0xbe9e_047e, 0xbe9f_0391, 0xd4e2_006a, 0x0000_3c1c, 0xbf81_0000]);
+    let mut ex = compute_extract(&[
+        0xbe9c_047e,
+        0xbe9c_0393,
+        0xd4a1_006a,
+        0x0002_141c,
+        0xbe9e_047e,
+        0xbe9f_0391,
+        0xd4e2_006a,
+        0x0000_3c1c,
+        0xbf81_0000,
+    ]);
     ex.isa_preamble = [0, 21, 1, 1];
     let hlsl = super::super::translate(&ex).unwrap().hlsl;
     assert!(hlsl.contains("asint(saved_exec0.y) < asint(v11)"), "{hlsl}");
@@ -542,8 +634,7 @@ fn pair_comparisons_resolve_each_half_at_its_last_write() {
 fn restore_uses_the_bits_of_the_reassembled_exec_pair() {
     // Swap both halves. A small group's lanes now take their bits from
     // the original upper word, which contains no active lanes.
-    let mut ex = compute_extract(&[0xbe9c_047e, 0xbe9e_031d, 0xbe9f_031c, 0xbefe_041e,
-        0x7e08_0281, 0xbf81_0000]);
+    let mut ex = compute_extract(&[0xbe9c_047e, 0xbe9e_031d, 0xbe9f_031c, 0xbefe_041e, 0x7e08_0281, 0xbf81_0000]);
     ex.isa_preamble = [0, 21, 1, 1];
     let hlsl = super::super::translate(&ex).unwrap().hlsl;
     assert!(hlsl.contains("exec_lo = ((saved_exec0.y >> (WaveGetLaneIndex() & 31u)) & 1u)"), "{hlsl}");
@@ -552,8 +643,7 @@ fn restore_uses_the_bits_of_the_reassembled_exec_pair() {
 #[test]
 fn conditional_select_reads_the_predicate_bit_and_the_full_numeric_operand() {
     // Swap the EXEC words and use s30 as both the false value and mask base.
-    let mut ex = compute_extract(&[0xbe9c_047e, 0xbe9e_031d, 0xbe9f_031c,
-        0xd501_0004, 0x007a_121e, 0xbf81_0000]);
+    let mut ex = compute_extract(&[0xbe9c_047e, 0xbe9e_031d, 0xbe9f_031c, 0xd501_0004, 0x007a_121e, 0xbf81_0000]);
     ex.isa_preamble = [0, 21, 1, 1];
     let hlsl = super::super::translate(&ex).unwrap().hlsl;
     assert!(hlsl.contains("uint select_mask3 = ((saved_exec0.y >> (WaveGetLaneIndex() & 31u)) & 1u)"), "{hlsl}");
@@ -563,9 +653,20 @@ fn conditional_select_reads_the_predicate_bit_and_the_full_numeric_operand() {
 #[test]
 fn conditional_select_after_election_requires_a_known_saved_mask_pair() {
     // Restore EXEC after FF1, keep the saved low word, replace the high word.
-    let mut words = vec![0x7d86_0087, 0xbe94_246a, 0xbe98_147e, 0xbefe_0414,
-        0xbe9e_0414, 0xbe94_0480, 0xbe9f_03ff, 0x8000_0001, 0xd501_0009,
-        0x0079_0280, 0x4a08_1218, 0xbf81_0000];
+    let mut words = vec![
+        0x7d86_0087,
+        0xbe94_246a,
+        0xbe98_147e,
+        0xbefe_0414,
+        0xbe9e_0414,
+        0xbe94_0480,
+        0xbe9f_03ff,
+        0x8000_0001,
+        0xd501_0009,
+        0x0079_0280,
+        0x4a08_1218,
+        0xbf81_0000,
+    ];
     let hlsl = super::super::translate(&compute_extract(&words)).unwrap().hlsl;
     assert!(hlsl.contains("((tb_lane & 32u) == 0u ? saved_lane1 : ((s31 >> (tb_lane & 31u)) & 1u))"), "{hlsl}");
     // Copy the elected lane into the high word. FF1 produces an ordinary
@@ -587,9 +688,22 @@ fn conditional_select_after_election_requires_a_known_saved_mask_pair() {
 
 #[test]
 fn aligned_halves_from_different_saves_reuse_each_lanes_predicate() {
-    let ex = compute_extract(&[0xd765_0006, 0x0001_00c1, 0xd766_0006, 0x0002_0cc1,
-        0xbe98_147e, 0x7d84_0c18, 0xbe9c_047e, 0xbe94_246a, 0xbea0_047e, 0xbefe_0414,
-        0xbe9d_0321, 0xbefe_041c, 0x7e08_0281, 0xbf81_0000]);
+    let ex = compute_extract(&[
+        0xd765_0006,
+        0x0001_00c1,
+        0xd766_0006,
+        0x0002_0cc1,
+        0xbe98_147e,
+        0x7d84_0c18,
+        0xbe9c_047e,
+        0xbe94_246a,
+        0xbea0_047e,
+        0xbefe_0414,
+        0xbe9d_0321,
+        0xbefe_041c,
+        0x7e08_0281,
+        0xbf81_0000,
+    ]);
     let hlsl = super::super::translate(&ex).unwrap().hlsl;
     assert!(hlsl.contains("exec_lo = ((tb_lane & 32u) == 0u ? saved_lane4 : saved_lane6)"), "{hlsl}");
     assert!(!hlsl.contains("tb_page_ballot("));
@@ -599,8 +713,18 @@ fn aligned_halves_from_different_saves_reuse_each_lanes_predicate() {
 fn restored_exec_pair_can_be_copied_and_used_as_numeric_data() {
     // Save and restore EXEC around FF1. The copy of the saved pair remains
     // live after its original registers are cleared.
-    let ex = compute_extract(&[0x7d86_0087, 0xbe94_246a, 0xbe98_147e, 0xbefe_0414,
-        0xbe9e_0414, 0xbe94_0480, 0xd525_0009, 0x0000_3e1e, 0x4a08_1218, 0xbf81_0000]);
+    let ex = compute_extract(&[
+        0x7d86_0087,
+        0xbe94_246a,
+        0xbe98_147e,
+        0xbefe_0414,
+        0xbe9e_0414,
+        0xbe94_0480,
+        0xd525_0009,
+        0x0000_3e1e,
+        0x4a08_1218,
+        0xbf81_0000,
+    ]);
     let hlsl = super::super::translate(&ex).unwrap().hlsl;
     assert!(hlsl.contains("(saved_exec1.x + saved_exec1.y)"), "{hlsl}");
 }
@@ -609,9 +733,20 @@ fn restored_exec_pair_can_be_copied_and_used_as_numeric_data() {
 fn scalar_copies_retain_the_original_mask_words_until_overwritten() {
     // Copy and swap the mask words, clear the source, and copy the pair
     // onto itself. Replacing the low word later ends just that alias.
-    let mut ex = compute_extract(&[0xbe9c_047e, 0xbe9e_041c, 0xbe9f_031e, 0xbe9e_031d,
-        0xbe9c_0480, 0xbe9e_041e, 0xd525_0004, 0x0000_3e1e, 0xbe9e_0311,
-        0xd525_0004, 0x0000_3e1e, 0xbf81_0000]);
+    let mut ex = compute_extract(&[
+        0xbe9c_047e,
+        0xbe9e_041c,
+        0xbe9f_031e,
+        0xbe9e_031d,
+        0xbe9c_0480,
+        0xbe9e_041e,
+        0xd525_0004,
+        0x0000_3e1e,
+        0xbe9e_0311,
+        0xd525_0004,
+        0x0000_3e1e,
+        0xbf81_0000,
+    ]);
     ex.isa_preamble = [0, 21, 1, 1];
     let hlsl = super::super::translate(&ex).unwrap().hlsl;
     assert!(hlsl.contains("(saved_exec0.y + saved_exec0.x)"), "{hlsl}");
@@ -672,7 +807,10 @@ fn adjacent_pixel_register_writes_keep_order_and_exec_boundaries() {
 fn mesh_register_writes_select_instead_of_branching() {
     let body = "    if (exec_lo & 1u) v1 = (v2 + v3);\n    // 0x0004 v_mov_b32\n    if (exec_lo & tb_lane_bit) v4 = asuint(asfloat(v1) * 2.0);\n";
     let written = super::select_writes(body);
-    assert_eq!(written, "    v1 = select((exec_lo & 1u) != 0u, (v2 + v3), v1);\n    // 0x0004 v_mov_b32\n    v4 = select((exec_lo & tb_lane_bit) != 0u, asuint(asfloat(v1) * 2.0), v4);\n");
+    assert_eq!(
+        written,
+        "    v1 = select((exec_lo & 1u) != 0u, (v2 + v3), v1);\n    // 0x0004 v_mov_b32\n    v4 = select((exec_lo & tb_lane_bit) != 0u, asuint(asfloat(v1) * 2.0), v4);\n"
+    );
     // Loads, wave reads, stores and blocks keep their branch.
     for kept in [
         "    if (exec_lo & 1u) v1 = buf0.Load(v2);\n",

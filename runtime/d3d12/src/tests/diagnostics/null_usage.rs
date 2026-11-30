@@ -6,11 +6,16 @@ fn tag(kind: &'static str, stages: &str) -> Arc<Tag> {
 fn counts_by_shader_not_allocation_identity_and_prioritizes_display() {
     let mut usage = Usage::new(3);
     let compute = tag("compute", "CS=a");
-    for _ in 0..4 { usage.record(&compute, false); }
+    for _ in 0..4 {
+        usage.record(&compute, false);
+    }
     usage.record(&tag("raster", "VS=b PS=c"), true);
     usage.record(&tag("raster", "VS=b PS=c"), false);
     let result = usage.drain();
-    assert_eq!(result[0], "null usage interval recorded=6 display_bound=1 tracked=2 overflow=0 overflow_display_bound=0 compute=4 raster=2 interval=1");
+    assert_eq!(
+        result[0],
+        "null usage interval recorded=6 display_bound=1 tracked=2 overflow=0 overflow_display_bound=0 compute=4 raster=2 interval=1"
+    );
     assert!(result[1].contains("VS=b PS=c recorded=2 display_bound=1"));
     assert!(result[2].contains("CS=a recorded=4 display_bound=0"));
     assert!(usage.drain()[0].contains("recorded=0"));
@@ -21,8 +26,12 @@ fn recording_checkpoints_are_independent_of_present_samples() {
     let tag = tag("compute", "CS=a");
     let mut checkpoints = Vec::new();
     for n in 1..=150 {
-        if usage.record(&tag, false) { checkpoints.push(n); }
-        if n == 10 || n == 100 { usage.drain(); }
+        if usage.record(&tag, false) {
+            checkpoints.push(n);
+        }
+        if n == 10 || n == 100 {
+            usage.drain();
+        }
     }
     assert_eq!(checkpoints, [1, 64, 128]);
 }

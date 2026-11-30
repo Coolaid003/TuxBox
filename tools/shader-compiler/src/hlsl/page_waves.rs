@@ -1,16 +1,23 @@
 //! Virtual shadow page shaders maintain independent 64-lane masks inside each
 //! 256-thread group. Their elected atomics target several different buffers and
 //! can subtract as well as add. Keep these memory operations in native order.
-use super::{compute_group, packed_root::matches_program, r, Emitter, Insn, Opnd, ShaderExtract, Stage};
+use super::{Emitter, Insn, Opnd, ShaderExtract, Stage, compute_group, packed_root::matches_program, r};
 
 pub(super) fn recognize(ex: &ShaderExtract) -> bool {
-    ex.stage == Stage::Compute && compute_group(ex) == [256, 1, 1]
+    ex.stage == Stage::Compute
+        && compute_group(ex) == [256, 1, 1]
         && [
-            (488, 0x37edf39a5cfc0ea0), (568, 0x7c25b388d8bc92d2),
-            (384, 0xc647b3791d6798f7), (428, 0x03e1a9c249a48aea),
-            (1024, 0x3015c824d44da81d), (308, 0xd2f65235710d5348),
-            (500, 0x2b0fe09ed7b1f4c2), (624, 0x88edbe82eaf6c826),
-        ].into_iter().any(|(n, hash)| matches_program(&ex.isa, n, hash))
+            (488, 0x37edf39a5cfc0ea0),
+            (568, 0x7c25b388d8bc92d2),
+            (384, 0xc647b3791d6798f7),
+            (428, 0x03e1a9c249a48aea),
+            (1024, 0x3015c824d44da81d),
+            (308, 0xd2f65235710d5348),
+            (500, 0x2b0fe09ed7b1f4c2),
+            (624, 0x88edbe82eaf6c826),
+        ]
+        .into_iter()
+        .any(|(n, hash)| matches_program(&ex.isa, n, hash))
 }
 
 // The generic register representation stores each lane's bit of EXEC or an
@@ -23,7 +30,19 @@ fn ballot_input(ins: &Insn) -> Option<Opnd> {
         "v_mbcnt_hi_u32_b32" => match ins.src[0] {
             Opnd::ExecHi => Some(Opnd::ExecLo),
             Opnd::Sgpr(n) if n != 0 => Some(Opnd::Sgpr(n - 1)),
-            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+            Opnd::Sgpr(_)
+            | Opnd::Vgpr(_)
+            | Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecLo
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::Null
+            | Opnd::ConstInt(_)
+            | Opnd::ConstF32(_)
+            | Opnd::Literal(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => None,
         },
         _ => None,
     }
@@ -37,7 +56,11 @@ pub(super) fn rendezvous(idx: usize, ins: &Insn) -> Result<Option<String>, Strin
         return Ok(Some(format!("uint2 page_mask{idx} = tb_page_ballot(tb_wave_tid, ({} & 1u) != 0u);", r(&src)?)));
     }
     if ins.mnemonic == "v_readlane_b32" {
-        return Ok(Some(format!("uint page_value{idx} = tb_page_read(tb_wave_tid, {}, {});", r(&ins.src[0])?, r(&ins.src[1])?)));
+        return Ok(Some(format!(
+            "uint page_value{idx} = tb_page_read(tb_wave_tid, {}, {});",
+            r(&ins.src[0])?,
+            r(&ins.src[1])?
+        )));
     }
     Ok(None)
 }
@@ -57,7 +80,9 @@ pub(super) fn emit(em: &mut Emitter<'_>, i: usize, ins: &Insn, target: Option<us
             em.line(&format!("scc = ({} != 0u);", r(&ins.dst[0])?));
         }
         "v_readlane_b32" => {
-            let Opnd::Vgpr(s) = ins.dst[0] else { return Err("invalid scalar destination in page lane read".into()); };
+            let Opnd::Vgpr(s) = ins.dst[0] else {
+                return Err("invalid scalar destination in page lane read".into());
+            };
             em.ws(&Opnd::Sgpr(s), &format!("page_value{i}"))?;
         }
         "v_mbcnt_lo_u32_b32" | "v_mbcnt_hi_u32_b32" => {
@@ -77,7 +102,8 @@ pub(super) fn emit(em: &mut Emitter<'_>, i: usize, ins: &Insn, target: Option<us
 }
 
 fn ballot_function(clear: &str, vote: &str) -> String {
-    format!(r#"uint2 tb_page_ballot(uint tid, bool vote) {{
+    format!(
+        r#"uint2 tb_page_ballot(uint tid, bool vote) {{
     {clear}
     GroupMemoryBarrierWithGroupSync();
     {vote}
@@ -86,7 +112,8 @@ fn ballot_function(clear: &str, vote: &str) -> String {
     uint2 bits = uint2(page_bits[halfWave], page_bits[halfWave + 1u]);
     GroupMemoryBarrierWithGroupSync();
     return bits;
-}}"#)
+}}"#
+    )
 }
 
 const SET_BIT: &str = "if (vote) InterlockedOr(page_bits[tid >> 5], 1u << (tid & 31u));";
@@ -102,8 +129,7 @@ pub(super) fn declarations(group: [u32; 3], branchless: bool) -> String {
         // Each of the 64 lanes clears a distinct word. Zero votes contribute
         // zero to the OR. Omitting both branches per vote keeps the large
         // field interpreter within the pipeline compiler's 1 MiB guest stack.
-        (64, 256, "page_bits[tid] = 0u;",
-            "InterlockedOr(page_bits[tid >> 5], uint(vote) << (tid & 31u));")
+        (64, 256, "page_bits[tid] = 0u;", "InterlockedOr(page_bits[tid >> 5], uint(vote) << (tid & 31u));")
     } else {
         let vote = SET_BIT;
         if group == [1024, 1, 1] {
@@ -113,7 +139,8 @@ pub(super) fn declarations(group: [u32; 3], branchless: bool) -> String {
         }
     };
     let ballot = ballot_function(clear, vote);
-    format!(r#"
+    format!(
+        r#"
 groupshared uint page_bits[{words}];
 groupshared uint page_lane_values[{lanes}];
 
@@ -126,5 +153,6 @@ uint tb_page_read(uint tid, uint value, uint lane) {{
     GroupMemoryBarrierWithGroupSync();
     return result;
 }}
-"#)
+"#
+    )
 }

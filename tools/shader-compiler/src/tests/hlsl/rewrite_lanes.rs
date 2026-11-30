@@ -1,8 +1,17 @@
 use super::*;
 
 fn insn(mnemonic: &str, enc: Enc, dst: Vec<Opnd>, src: Vec<Opnd>) -> Insn {
-    Insn { offset: 0, dwords: 1, enc, op: 0, raw: vec![0], mnemonic: mnemonic.into(), dst, src,
-        aux: Default::default() }
+    Insn {
+        offset: 0,
+        dwords: 1,
+        enc,
+        op: 0,
+        raw: vec![0],
+        mnemonic: mnemonic.into(),
+        dst,
+        src,
+        aux: Default::default(),
+    }
 }
 
 /// `nop` padding, then GETPC s[0:1]; ADD s0, lo; ADDC s1, hi; SETPC s[0:1] at
@@ -78,10 +87,11 @@ fn local_pc_subtraction_propagates_the_borrow() {
 fn local_pc_subtraction_decodes_a_two_dword_literal() {
     let mut words = vec![0xbf80_0000u32; 8];
     words.extend_from_slice(&[
-        0xbe82_1f00,             // s_getpc_b64 s[2:3] at 0x20, returning 0x24
-        0x8082_ff02, 0x20,       // s_sub_u32 s2, s2, 0x20 (literal)
-        0x8283_8003,             // s_subb_u32 s3, s3, 0
-        0xbe80_2002,             // s_setpc_b64 s[2:3] at 0x30
+        0xbe82_1f00, // s_getpc_b64 s[2:3] at 0x20, returning 0x24
+        0x8082_ff02,
+        0x20,        // s_sub_u32 s2, s2, 0x20 (literal)
+        0x8283_8003, // s_subb_u32 s3, s3, 0
+        0xbe80_2002, // s_setpc_b64 s[2:3] at 0x30
     ]);
     let mut ops = disassemble(&words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
     assert_eq!(ops[9].mnemonic, "s_sub_u32");
@@ -135,14 +145,15 @@ fn local_pc_subtraction_rejects_interior_entries_and_nonlocal_targets() {
 /// reads v5 at the lane its v8 names.
 fn waterfall_words(after: &[u32]) -> Vec<Insn> {
     let mut words = vec![
-        0xbe86_047e,              // s_mov_b64 s[6:7], exec
-        0x7e20_0508,              // loop: v_readfirstlane_b32 s16, v8
-        0x7da4_1010,              // v_cmpx_eq_u32 vcc, s16, v8
-        0xd760_0010, 0x0000_2105, // v_readlane_b32 s16, v5, s16
-        0x7e16_0210,              // v_mov_b32 v11, s16
-        0xbe86_3a06,              // s_andn2_wrexec_b64 s[6:7], s[6:7]
-        0xbf89_fff9,              // s_cbranch_execnz loop
-        0xbefe_0404,              // s_mov_b64 exec, s[4:5]
+        0xbe86_047e, // s_mov_b64 s[6:7], exec
+        0x7e20_0508, // loop: v_readfirstlane_b32 s16, v8
+        0x7da4_1010, // v_cmpx_eq_u32 vcc, s16, v8
+        0xd760_0010,
+        0x0000_2105, // v_readlane_b32 s16, v5, s16
+        0x7e16_0210, // v_mov_b32 v11, s16
+        0xbe86_3a06, // s_andn2_wrexec_b64 s[6:7], s[6:7]
+        0xbf89_fff9, // s_cbranch_execnz loop
+        0xbefe_0404, // s_mov_b64 exec, s[4:5]
     ];
     words.extend_from_slice(after);
     words.push(0xbf81_0000); // s_endpgm
@@ -156,7 +167,11 @@ fn waterfall_lane_reads_become_one_group_gather() {
     assert_eq!(ops[1].mnemonic, GROUP_GATHER);
     assert_eq!(ops[1].src, [Opnd::Vgpr(5), Opnd::Vgpr(8)]);
     assert_eq!(ops[1].dst, [Opnd::Vgpr(11)]);
-    assert!(ops[2..7].iter().all(|op| op.mnemonic == "v_nop"), "{:?}", ops.iter().map(|o| &o.mnemonic).collect::<Vec<_>>());
+    assert!(
+        ops[2..7].iter().all(|op| op.mnemonic == "v_nop"),
+        "{:?}",
+        ops.iter().map(|o| &o.mnemonic).collect::<Vec<_>>()
+    );
     assert_eq!(ops[7].mnemonic, "s_mov_b64");
 }
 
@@ -175,13 +190,14 @@ fn waterfall_scalar_leftovers_must_be_dead() {
 /// branch, with `s_endpgm` last.
 fn first_lane_words(after: &[u32]) -> Vec<Insn> {
     let mut words = vec![
-        0xbe80_047e,              // s_mov_b64 s0, exec
-        0xbe80_1400,              // s_ff1_i32_b64 s0, s0
-        0xd760_0012, 0x0000_012b, // v_readlane_b32 s18, v43, s0
-        0x8012_8112,              // s_add_u32 s18, s18, 1
-        0xbf85_0002,              // s_cbranch_scc1 over two nops
-        0xbf80_0000,              // s_nop
-        0xbf80_0000,              // s_nop
+        0xbe80_047e, // s_mov_b64 s0, exec
+        0xbe80_1400, // s_ff1_i32_b64 s0, s0
+        0xd760_0012,
+        0x0000_012b, // v_readlane_b32 s18, v43, s0
+        0x8012_8112, // s_add_u32 s18, s18, 1
+        0xbf85_0002, // s_cbranch_scc1 over two nops
+        0xbf80_0000, // s_nop
+        0xbf80_0000, // s_nop
     ];
     words.extend_from_slice(after);
     words.push(0xbf81_0000); // s_endpgm
@@ -211,14 +227,14 @@ fn first_lane_read_stays_put_while_the_index_is_still_live() {
 #[test]
 fn first_lane_read_stays_put_when_a_branch_reaches_a_use_of_the_index() {
     // The branch skips `s_mov_b32 s0, 0`; its target adds 1 to the elected index.
-    let words = [0xbe80_047eu32, 0xbe80_1400, 0xd760_0012, 0x0000_012b, 0xbf85_0001,
-        0xbe80_0380, 0x8001_8100, 0xbf81_0000];
+    let words =
+        [0xbe80_047eu32, 0xbe80_1400, 0xd760_0012, 0x0000_012b, 0xbf85_0001, 0xbe80_0380, 0x8001_8100, 0xbf81_0000];
     let mut skipped = disassemble(&words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
     lower_first_lane_reads(&mut skipped);
     assert_eq!(skipped[2].mnemonic, "v_readlane_b32");
     // With the use gone, both paths drop the index and the read is lowered.
-    let words = [0xbe80_047eu32, 0xbe80_1400, 0xd760_0012, 0x0000_012b, 0xbf85_0001,
-        0xbe80_0380, 0xbf80_0000, 0xbf81_0000];
+    let words =
+        [0xbe80_047eu32, 0xbe80_1400, 0xd760_0012, 0x0000_012b, 0xbf85_0001, 0xbe80_0380, 0xbf80_0000, 0xbf81_0000];
     let mut ops = disassemble(&words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
     lower_first_lane_reads(&mut ops);
     assert_eq!(ops[2].mnemonic, "v_readfirstlane_b32");

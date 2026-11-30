@@ -168,7 +168,11 @@ fn zeros(device: &ID3D12Device) -> Result<ID3D12Resource> {
     if let Some((_, zero)) = zeros.iter().find(|(owner, _)| *owner == key) {
         return Ok(zero.clone());
     }
-    let zero = crate::device::placement::charged_buffer(device, crate::device::charges::Category::Staging, &buffer_desc(D3D12_RESOURCE_FLAG_NONE))?;
+    let zero = crate::device::placement::charged_buffer(
+        device,
+        crate::device::charges::Category::Staging,
+        &buffer_desc(D3D12_RESOURCE_FLAG_NONE),
+    )?;
     zeros.push((key, zero.clone()));
     Ok(zero)
 }

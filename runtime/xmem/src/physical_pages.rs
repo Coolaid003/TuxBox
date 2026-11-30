@@ -6,13 +6,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_BUSY, ERROR_INVALID_ADDRESS, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY,
-    ERROR_NOT_SUPPORTED,
+    ERROR_BUSY, ERROR_INVALID_ADDRESS, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, ERROR_NOT_SUPPORTED,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEM_DECOMMIT, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualAlloc,
-    VirtualFree, VirtualQuery,
+    MEM_COMMIT, MEM_DECOMMIT, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+    VirtualQuery,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -116,12 +115,8 @@ pub(super) fn record_aperture_kind(base: usize, bytes: usize, is_cpu: bool) {
         return;
     };
     let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-    let overlapping: Vec<usize> = pool
-        .aperture_kinds
-        .iter()
-        .filter(|&(&lo, &(hi, _))| lo < end && base < hi)
-        .map(|(&lo, _)| lo)
-        .collect();
+    let overlapping: Vec<usize> =
+        pool.aperture_kinds.iter().filter(|&(&lo, &(hi, _))| lo < end && base < hi).map(|(&lo, _)| lo).collect();
     for lo in overlapping {
         pool.aperture_kinds.remove(&lo);
     }
@@ -160,9 +155,7 @@ unsafe extern "system" fn free_page_statistics(output: *mut [u64; 7]) -> i32 {
 
 pub(super) fn relinquish(bytes: u64) -> Result<(), u32> {
     let pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-    let returned = relinquished()
-        .checked_add(bytes)
-        .ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
+    let returned = relinquished().checked_add(bytes).ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
     let available = available_memory()?;
     if returned > available.saturating_sub(pool.pages.len() as u64 * PAGE as u64) {
         return Err(ERROR_NOT_ENOUGH_MEMORY);
@@ -188,9 +181,7 @@ impl Pool {
             .checked_add(count as u64)
             .filter(|&n| n <= u64::MAX / super::partitions::TITLE_PAGE_STRIDE)
             .ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
-        self.pages
-            .try_reserve(count)
-            .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+        self.pages.try_reserve(count).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
         let first = self.next + 1;
         let section = Arc::new(Section::new(count));
         for token in first..=last {
@@ -217,8 +208,7 @@ impl Pool {
 
     fn validate_unmapped(&self, tokens: &[u64]) -> Result<(), u32> {
         let mut seen = HashSet::new();
-        seen.try_reserve(tokens.len())
-            .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+        seen.try_reserve(tokens.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
         for token in tokens {
             let page = self.pages.get(token).ok_or(ERROR_INVALID_PARAMETER)?;
             if page.mapped || page.aliases != 0 {
@@ -256,14 +246,8 @@ impl Pool {
         }
         let existing = self.aperture(at);
         let info = shared_pages::region(at)?;
-        if info.State != MEM_RESERVE
-            || info.AllocationProtect != windows_sys::Win32::System::Memory::PAGE_NOACCESS
-        {
-            return if existing.is_some() {
-                Err(ERROR_INVALID_ADDRESS)
-            } else {
-                Ok(false)
-            };
+        if info.State != MEM_RESERVE || info.AllocationProtect != windows_sys::Win32::System::Memory::PAGE_NOACCESS {
+            return if existing.is_some() { Err(ERROR_INVALID_ADDRESS) } else { Ok(false) };
         }
         let (base, extent) = existing.unwrap_or((
             info.AllocationBase.addr(),
@@ -274,11 +258,7 @@ impl Pool {
             return Err(ERROR_BUSY);
         }
         if let Err(e) = shared_pages::isolate_page(at, &info) {
-            return if existing.is_some() {
-                Err(e)
-            } else {
-                Ok(false)
-            };
+            return if existing.is_some() { Err(e) } else { Ok(false) };
         }
         if let Err(e) = page.section.map(page.offset, at) {
             if existing.is_some() {
@@ -311,26 +291,42 @@ impl Pool {
     }
 
     fn map_contiguous(&mut self, start: usize, tokens: &[u64]) -> Result<bool, u32> {
-        if tokens.len() < 2 { return Ok(false); }
+        if tokens.len() < 2 {
+            return Ok(false);
+        }
         let first = &self.pages[&tokens[0]];
         let section = first.section.clone();
         let offset = first.offset;
         if !tokens.iter().enumerate().all(|(i, t)| {
             let p = &self.pages[t];
-            Arc::ptr_eq(&p.section, &section) && p.offset == offset + (i * PAGE) as u64
-                && !p.mapped && p.saved.is_empty()
-        }) { return Ok(false); }
+            Arc::ptr_eq(&p.section, &section)
+                && p.offset == offset + (i * PAGE) as u64
+                && !p.mapped
+                && p.saved.is_empty()
+        }) {
+            return Ok(false);
+        }
         let bytes = tokens.len() * PAGE;
         let info = shared_pages::region(start)?;
-        if info.State != MEM_RESERVE || info.AllocationProtect != windows_sys::Win32::System::Memory::PAGE_NOACCESS
-            || start + bytes > info.BaseAddress.addr() + info.RegionSize { return Ok(false); }
+        if info.State != MEM_RESERVE
+            || info.AllocationProtect != windows_sys::Win32::System::Memory::PAGE_NOACCESS
+            || start + bytes > info.BaseAddress.addr() + info.RegionSize
+        {
+            return Ok(false);
+        }
         let base = info.AllocationBase.addr();
         let (base, extent) = self.aperture(start).unwrap_or((base, info.BaseAddress.addr() + info.RegionSize - base));
-        if shared_pages::isolate_range(start, bytes, &info).is_err() { return Ok(false); }
+        if shared_pages::isolate_range(start, bytes, &info).is_err() {
+            return Ok(false);
+        }
         if let Err(e) = section.map_range(offset, start, bytes) {
             // A plain PAGE_NOACCESS reserve cannot be replaced by a section.
-            if self.aperture(start).is_none() && start == base && bytes == extent { return Ok(false); }
-            if self.aperture(start).is_none() { shared_pages::coalesce(base, extent)?; }
+            if self.aperture(start).is_none() && start == base && bytes == extent {
+                return Ok(false);
+            }
+            if self.aperture(start).is_none() {
+                shared_pages::coalesce(base, extent)?;
+            }
             return Err(e);
         }
         self.views.insert(start, start + bytes);
@@ -350,9 +346,13 @@ impl Pool {
     // Restore section-backed fragments around an unmapped interval. Guest
     // aliases retain their original bytes and file offsets on both sides.
     fn unmap_view_range(&mut self, at: usize, bytes: usize) -> Result<bool, u32> {
-        let Some((&lo, &hi)) = self.views.range(..=at).next_back() else { return Ok(false); };
+        let Some((&lo, &hi)) = self.views.range(..=at).next_back() else {
+            return Ok(false);
+        };
         let end = at + bytes;
-        if at >= hi || end > hi { return Ok(false); }
+        if at >= hi || end > hi {
+            return Ok(false);
+        }
         let (base, extent) = self.aperture(at).ok_or(ERROR_INVALID_ADDRESS)?;
         if self.has_hold(lo, hi) {
             for va in (at..end).step_by(PAGE) {
@@ -368,7 +368,9 @@ impl Pool {
         let mut restored = Vec::new();
         let resize = (|| {
             for (a, b) in [(lo, at), (end, hi)] {
-                if a == b { continue; }
+                if a == b {
+                    continue;
+                }
                 shared_pages::isolate_range(a, b - a, &shared_pages::region(a)?)?;
                 section.map_range(offset + (a - lo) as u64, a, b - a)?;
                 restored.push((a, b));
@@ -376,7 +378,9 @@ impl Pool {
             Ok(())
         })();
         if let Err(e) = resize {
-            for (a, _) in restored { shared_pages::unmap(a)?; }
+            for (a, _) in restored {
+                shared_pages::unmap(a)?;
+            }
             shared_pages::coalesce(lo, hi - lo)?;
             section.map_range(offset, lo, hi - lo)?;
             return Err(e);
@@ -391,7 +395,9 @@ impl Pool {
     }
 
     fn unmap_shared_page(&mut self, at: usize) -> Result<(), u32> {
-        if self.unmap_view_range(at, PAGE)? { return Ok(()); }
+        if self.unmap_view_range(at, PAGE)? {
+            return Ok(());
+        }
         let (base, extent) = self.aperture(at).ok_or(ERROR_INVALID_ADDRESS)?;
         let token = *self.mappings.get(&at).ok_or(ERROR_INVALID_ADDRESS)?;
         if self.has_hold(at, at + PAGE) {
@@ -420,7 +426,9 @@ impl Pool {
         match self.pages[&token].backing {
             PageBacking::SharedSection => self.map_shared_page(at, token),
             PageBacking::Unbacked if sections_only() => self.map_shared_page(at, token),
-            PageBacking::Unbacked | PageBacking::PrivateView(_) | PageBacking::PrivateArena { .. } => self.map_private_page(at, token, false),
+            PageBacking::Unbacked | PageBacking::PrivateView(_) | PageBacking::PrivateArena { .. } => {
+                self.map_private_page(at, token, false)
+            }
         }
     }
 
@@ -428,15 +436,9 @@ impl Pool {
         if tokens.iter().any(|t| !self.pages.contains_key(t)) {
             return Err(ERROR_INVALID_PARAMETER);
         }
-        self.mappings
-            .try_reserve(tokens.len())
-            .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+        self.mappings.try_reserve(tokens.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
         let sections = sections_only();
-        let invalidated = if !sections {
-            self.eager_promote_dual_cpu_aliases(address, tokens)
-        } else {
-            Vec::new()
-        };
+        let invalidated = if !sections { self.eager_promote_dual_cpu_aliases(address, tokens) } else { Vec::new() };
         if !sections && self.map_private_contiguous(address, tokens, false)? {
             return Ok(invalidated);
         }
@@ -444,8 +446,7 @@ impl Pool {
             PageBacking::SharedSection => true,
             PageBacking::Unbacked => sections,
             PageBacking::PrivateView(_) | PageBacking::PrivateArena { .. } => false,
-        })
-            && self.map_contiguous(address, tokens)?
+        }) && self.map_contiguous(address, tokens)?
         {
             return Ok(invalidated);
         }
@@ -453,11 +454,7 @@ impl Pool {
             let (base, extent) = self.aperture(address).expect("a mapped CPU page lies in an aperture");
             for (i, &token) in tokens.iter().enumerate().skip(1) {
                 let at = address + i * PAGE;
-                let result = if at - base < extent {
-                    self.map_cpu_page(at, token)
-                } else {
-                    Err(ERROR_INVALID_ADDRESS)
-                };
+                let result = if at - base < extent { self.map_cpu_page(at, token) } else { Err(ERROR_INVALID_ADDRESS) };
                 if !matches!(result, Ok(true)) {
                     for prior in (0..i).rev() {
                         let prev = address + prior * PAGE;
@@ -482,13 +479,7 @@ impl Pool {
                 continue;
             }
             // SAFETY: VirtualQuery writes only the specified local structure.
-            if unsafe {
-                VirtualQuery(
-                    cursor as _,
-                    &mut info,
-                    size_of::<MEMORY_BASIC_INFORMATION>(),
-                )
-            } == 0
+            if unsafe { VirtualQuery(cursor as _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0
                 || info.State != MEM_RESERVE
                 || (!reservation.is_null() && info.AllocationBase != reservation)
             {
@@ -518,7 +509,9 @@ impl Pool {
                     if !matches!(self.deferred_unmaps.get(&prev), Some(DeferredKind::LegacyCommit)) {
                         // SAFETY: `prev` is a page this loop committed above in the title's reservation (the
                         // memory contract), not yet mapped, so nothing reads it.
-                        unsafe { VirtualFree(prev as _, PAGE, MEM_DECOMMIT); }
+                        unsafe {
+                            VirtualFree(prev as _, PAGE, MEM_DECOMMIT);
+                        }
                     }
                 }
                 return Err(err);
@@ -535,7 +528,9 @@ impl Pool {
                     if !self.deferred_unmaps.contains_key(&p) {
                         // SAFETY: `p` was committed above in the title's reservation (the memory contract)
                         // and is not yet mapped, so nothing reads it.
-                        unsafe { VirtualFree(p as _, PAGE, MEM_DECOMMIT); }
+                        unsafe {
+                            VirtualFree(p as _, PAGE, MEM_DECOMMIT);
+                        }
                     }
                 }
                 return Err(e);
@@ -544,10 +539,7 @@ impl Pool {
         for (i, token) in tokens.iter().enumerate() {
             let at = address + i * PAGE;
             self.deferred_unmaps.remove(&at);
-            let page = self
-                .pages
-                .get_mut(token)
-                .expect("validated under pool lock");
+            let page = self.pages.get_mut(token).expect("validated under pool lock");
             page.saved = Vec::new();
             page.mapped = true;
             page.backing = PageBacking::PrivateView(at);
@@ -558,16 +550,18 @@ impl Pool {
     }
 
     fn unmap(&mut self, address: usize, bytes: usize) -> Result<(), u32> {
-        if self.unmap_private_view_range(address, bytes, true)? { return Ok(()); }
-        if self.unmap_view_range(address, bytes)? { return Ok(()); }
+        if self.unmap_private_view_range(address, bytes, true)? {
+            return Ok(());
+        }
+        if self.unmap_view_range(address, bytes)? {
+            return Ok(());
+        }
         if let Some((base, extent)) = self.aperture(address) {
             if address + bytes > base + extent {
                 return Err(ERROR_INVALID_ADDRESS);
             }
             let mut entries = Vec::new();
-            entries
-                .try_reserve_exact(bytes / PAGE)
-                .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+            entries.try_reserve_exact(bytes / PAGE).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
             for at in (address..address + bytes).step_by(PAGE) {
                 let was_private = self.private_span(at).is_some();
                 entries.push((at, *self.mappings.get(&at).ok_or(ERROR_INVALID_ADDRESS)?, was_private));
@@ -601,20 +595,12 @@ impl Pool {
                 return Err(ERROR_INVALID_ADDRESS);
             }
             if page.saved.is_empty() {
-                page.saved
-                    .try_reserve_exact(PAGE)
-                    .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+                page.saved.try_reserve_exact(PAGE).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
                 page.saved.resize(PAGE, 0);
             }
             // SAFETY: Windows checks the guest source range. The owned buffer holds PAGE bytes.
             if unsafe {
-                ReadProcessMemory(
-                    GetCurrentProcess(),
-                    at as _,
-                    page.saved.as_mut_ptr().cast(),
-                    PAGE,
-                    ptr::null_mut(),
-                )
+                ReadProcessMemory(GetCurrentProcess(), at as _, page.saved.as_mut_ptr().cast(), PAGE, ptr::null_mut())
             } == 0
             {
                 return Err(crate::last_error());
@@ -628,14 +614,8 @@ impl Pool {
             } else if unsafe { VirtualFree(at as _, PAGE, MEM_DECOMMIT) } == 0 {
                 return Err(crate::last_error());
             }
-            let token = self
-                .mappings
-                .remove(&at)
-                .expect("validated under pool lock");
-            let page = self
-                .pages
-                .get_mut(&token)
-                .expect("mapping owns a live page");
+            let token = self.mappings.remove(&at).expect("validated under pool lock");
+            let page = self.pages.get_mut(&token).expect("mapping owns a live page");
             page.mapped = false;
             if matches!(page.backing, PageBacking::PrivateView(v) if v == at) {
                 page.backing = PageBacking::Unbacked;
@@ -655,7 +635,13 @@ impl Pool {
 /// `tokens` holds enough readable entries to cover `offset + len` bytes, and
 /// `data` holds `len` readable bytes.
 #[unsafe(export_name = "TuxBoxWritePhysicalPages")]
-pub unsafe extern "system" fn write_pages(tokens: *const u64, count: usize, offset: usize, data: *const u8, len: usize) -> i32 {
+pub unsafe extern "system" fn write_pages(
+    tokens: *const u64,
+    count: usize,
+    offset: usize,
+    data: *const u8,
+    len: usize,
+) -> i32 {
     if len == 0 {
         return 1;
     }
@@ -738,11 +724,7 @@ pub unsafe extern "system" fn allocate(flags: u64, count: *mut usize, tokens: *m
     };
     for i in 0..requested {
         // SAFETY: caller provided requested entries.
-        unsafe {
-            tokens
-                .add(i)
-                .write_unaligned((first + i as u64) * super::partitions::TITLE_PAGE_STRIDE)
-        };
+        unsafe { tokens.add(i).write_unaligned((first + i as u64) * super::partitions::TITLE_PAGE_STRIDE) };
     }
     // SAFETY: `count` is non-null (checked above) and writable (`# Safety`); the write is unaligned.
     unsafe { count.write_unaligned(requested) };
@@ -787,12 +769,8 @@ pub unsafe extern "system" fn free(count: usize, tokens: *const u64) -> i32 {
         if mapped.try_reserve_exact(live).is_err() {
             return failure(ERROR_NOT_ENOUGH_MEMORY);
         }
-        mapped.extend(
-            pool.mappings
-                .iter()
-                .filter(|(_, token)| owners.contains(token))
-                .map(|(&at, &token)| (at, token)),
-        );
+        mapped
+            .extend(pool.mappings.iter().filter(|(_, token)| owners.contains(token)).map(|(&at, &token)| (at, token)));
         // Releasing a linear pool should require one OS unmap per view.
         // Adjacent guest addresses may belong to different section views.
         mapped.sort_unstable_by_key(|&(address, _)| address);
@@ -801,8 +779,7 @@ pub unsafe extern "system" fn free(count: usize, tokens: *const u64) -> i32 {
             let start = mapped[first].0;
             let mut last = first + 1;
             let result = if let Some((_, span)) = pool.private_span(start) {
-                while last < mapped.len() && mapped[last].0 < span.end
-                    && mapped[last].0 == mapped[last - 1].0 + PAGE {
+                while last < mapped.len() && mapped[last].0 < span.end && mapped[last].0 == mapped[last - 1].0 + PAGE {
                     last += 1;
                 }
                 pool.unmap_private_view_range(start, (last - first) * PAGE, false)
@@ -810,8 +787,7 @@ pub unsafe extern "system" fn free(count: usize, tokens: *const u64) -> i32 {
             } else if let Some((_, &limit)) = pool.views.range(..=start).next_back()
                 && start < limit
             {
-                while last < mapped.len() && mapped[last].0 < limit
-                    && mapped[last].0 == mapped[last - 1].0 + PAGE {
+                while last < mapped.len() && mapped[last].0 < limit && mapped[last].0 == mapped[last - 1].0 + PAGE {
                     last += 1;
                 }
                 pool.unmap_view_range(start, (last - first) * PAGE)
@@ -848,11 +824,7 @@ pub unsafe extern "system" fn free(count: usize, tokens: *const u64) -> i32 {
 /// call runs, and unmaps before releasing or independently decommitting it.
 /// A supplied token array contains count aligned entries outside that range.
 #[unsafe(export_name = "XMemMapPhysicalPages")]
-pub unsafe extern "system" fn map(
-    address: *mut c_void,
-    count: usize,
-    tokens: *const u64,
-) -> *mut c_void {
+pub unsafe extern "system" fn map(address: *mut c_void, count: usize, tokens: *const u64) -> *mut c_void {
     let at = address as usize;
     if at == 0 {
         failure(ERROR_INVALID_PARAMETER);
@@ -864,10 +836,7 @@ pub unsafe extern "system" fn map(
     super::diagnostics::watch("XMemMapPhysicalPages", at, count.saturating_mul(PAGE), || {
         (if tokens.is_null() { "unmap" } else { "map" }).to_string()
     });
-    let Some(bytes) = count
-        .checked_mul(PAGE)
-        .filter(|&n| at.checked_add(n).is_some())
-    else {
+    let Some(bytes) = count.checked_mul(PAGE).filter(|&n| at.checked_add(n).is_some()) else {
         failure(ERROR_INVALID_PARAMETER);
         return ptr::null_mut();
     };
@@ -887,13 +856,15 @@ pub unsafe extern "system" fn map(
     match result {
         Ok(invalidated) => {
             if !pool.gpu_aliases.is_empty() {
-                for at in (at..at + bytes).step_by(PAGE) { pool.gpu_aliases.remove(&at); }
+                for at in (at..at + bytes).step_by(PAGE) {
+                    pool.gpu_aliases.remove(&at);
+                }
             }
             drop(_mutation);
             drop(pool);
             backing::notify_backing_invalidated(&invalidated);
             address
-        },
+        }
         Err(e) => {
             failure(e);
             ptr::null_mut()
@@ -908,11 +879,7 @@ pub unsafe extern "system" fn map(
 /// if nonnull, `count` aligned page tokens. Arrays must remain readable outside
 /// the mapped ranges. The caller must own and serialize access to each range.
 #[unsafe(export_name = "XMemMapPhysicalPagesScatter")]
-pub unsafe extern "system" fn map_scatter(
-    addresses: *const *mut c_void,
-    count: usize,
-    tokens: *const u64,
-) -> i32 {
+pub unsafe extern "system" fn map_scatter(addresses: *const *mut c_void, count: usize, tokens: *const u64) -> i32 {
     if addresses.is_null() || !addresses.is_aligned() {
         return failure(ERROR_INVALID_PARAMETER);
     }
@@ -953,11 +920,7 @@ pub unsafe extern "system" fn map_scatter(
     }
     for (index, &address) in input.iter().enumerate() {
         let at = address as usize;
-        if at == 0
-            || !at.is_multiple_of(PAGE)
-            || at.checked_add(PAGE).is_none()
-            || !unique.insert(at)
-        {
+        if at == 0 || !at.is_multiple_of(PAGE) || at.checked_add(PAGE).is_none() || !unique.insert(at) {
             return failure(ERROR_INVALID_PARAMETER);
         }
         let old = pool.mappings.get(&at).copied();
@@ -1000,12 +963,7 @@ pub unsafe extern "system" fn map_scatter(
         if old.is_some()
             && let Err(error) = pool.unmap(at, PAGE)
         {
-            return failed_entry(
-                at,
-                old,
-                new,
-                restore(&mut pool, index).err().unwrap_or(error),
-            );
+            return failed_entry(at, old, new, restore(&mut pool, index).err().unwrap_or(error));
         }
     }
     for (index, &(at, old, new)) in changes.iter().enumerate() {
@@ -1020,12 +978,7 @@ pub unsafe extern "system" fn map_scatter(
                             return failure(rollback);
                         }
                     }
-                    return failed_entry(
-                        at,
-                        old,
-                        Some(new),
-                        restore(&mut pool, changes.len()).err().unwrap_or(error),
-                    );
+                    return failed_entry(at, old, Some(new), restore(&mut pool, changes.len()).err().unwrap_or(error));
                 }
             }
         }

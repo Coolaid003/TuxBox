@@ -22,11 +22,7 @@ fn followers_wait_for_the_leader_and_the_flight_is_released() {
     };
     assert!(Arc::ptr_eq(&lead.key, &caller_key));
     let followers: Vec<_> = (0..2)
-        .map(|_| {
-            std::thread::spawn(|| {
-                matches!(join_stream_flight(&key(7)), FlightRole::Follower(None))
-            })
-        })
+        .map(|_| std::thread::spawn(|| matches!(join_stream_flight(&key(7)), FlightRole::Follower(None))))
         .collect();
     // Give both followers time to block on the flight.
     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -47,10 +43,7 @@ fn followers_wait_for_the_leader_and_the_flight_is_released() {
 #[test]
 fn retained_key_bytes_and_limit_parser_match_expected_bounds() {
     let k = key(3);
-    assert_eq!(
-        stream_key_bytes(&k),
-        24 + 8 + std::mem::size_of::<(u8, usize, [u8; 16], u64)>()
-    );
+    assert_eq!(stream_key_bytes(&k), 24 + 8 + std::mem::size_of::<(u8, usize, [u8; 16], u64)>());
     assert_eq!(parse_cache_limit(None), DEFAULT_CACHE_LIMIT);
     assert_eq!(parse_cache_limit(Some("0")), 0);
     assert_eq!(parse_cache_limit(Some("1024")), 1024);
@@ -77,9 +70,7 @@ fn padding_is_zeroed_and_fields_are_kept() {
     zero_stream_padding(&mut a);
     zero_stream_padding(&mut b);
     let fresh = padded_stream(0xab);
-    let zeroed: Vec<usize> = (0..a.len())
-        .filter(|&i| a[i] != fresh[i] && a[i] == 0 && b[i] == 0)
-        .collect();
+    let zeroed: Vec<usize> = (0..a.len()).filter(|&i| a[i] != fresh[i] && a[i] == 0 && b[i] == 0).collect();
     let mut expected: Vec<usize> = Vec::new();
     for record in [0usize, 16, 40] {
         expected.extend(record + 4..record + 8); // tag-to-pointer gap

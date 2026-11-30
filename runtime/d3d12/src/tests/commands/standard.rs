@@ -4,31 +4,24 @@ use windows::core::BOOL;
 #[test]
 fn tile_flags_accept_one_direction_and_reject_unknown_bits() {
     assert!(tile_copy_flags(D3D12_TILE_COPY_FLAG_NONE).is_ok());
-    assert!(tile_copy_flags(
-        D3D12_TILE_COPY_FLAG_NO_HAZARD | D3D12_TILE_COPY_FLAG_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE
-    ).is_ok());
-    assert_eq!(
-        tile_copy_flags(D3D12_TILE_COPY_FLAGS(0x8)).unwrap_err(),
-        E_NOTIMPL
+    assert!(
+        tile_copy_flags(D3D12_TILE_COPY_FLAG_NO_HAZARD | D3D12_TILE_COPY_FLAG_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE)
+            .is_ok()
     );
+    assert_eq!(tile_copy_flags(D3D12_TILE_COPY_FLAGS(0x8)).unwrap_err(), E_NOTIMPL);
     assert_eq!(
         tile_copy_flags(
             D3D12_TILE_COPY_FLAG_LINEAR_BUFFER_TO_SWIZZLED_TILED_RESOURCE
                 | D3D12_TILE_COPY_FLAG_SWIZZLED_TILED_RESOURCE_TO_LINEAR_BUFFER
-        ).unwrap_err(),
+        )
+        .unwrap_err(),
         E_INVALIDARG
     );
 }
 
 #[test]
 fn tile_region_uses_the_box_or_the_tile_count() {
-    let box_region = D3D12_TILE_REGION_SIZE {
-        NumTiles: 0,
-        UseBox: BOOL::from(true),
-        Width: 2,
-        Height: 3,
-        Depth: 4,
-    };
+    let box_region = D3D12_TILE_REGION_SIZE { NumTiles: 0, UseBox: BOOL::from(true), Width: 2, Height: 3, Depth: 4 };
     assert_eq!(tile_count(&box_region).unwrap(), 24);
     let counted = D3D12_TILE_REGION_SIZE { NumTiles: 5, UseBox: BOOL::from(false), ..box_region };
     assert_eq!(tile_count(&counted).unwrap(), 5);

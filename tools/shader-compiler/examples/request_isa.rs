@@ -13,7 +13,10 @@ fn main() {
         let ud: Vec<_> = compute_table::user_data_records(program).map(|r| r.collect()).unwrap_or_default();
         println!("=== variant {n} user data: {ud:?}");
         for op in rdna2::disassemble(&code.isa) {
-            println!("{:5x} {} {:?} <- {:?} imm={} raw={:x?}", op.offset, op.mnemonic, op.dst, op.src, op.aux.imm, op.raw);
+            println!(
+                "{:5x} {} {:?} <- {:?} imm={} raw={:x?}",
+                op.offset, op.mnemonic, op.dst, op.src, op.aux.imm, op.raw
+            );
         }
     }
 }

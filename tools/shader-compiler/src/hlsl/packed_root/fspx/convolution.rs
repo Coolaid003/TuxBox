@@ -16,43 +16,24 @@ pub(in crate::hlsl) fn layout(ex: &ShaderExtract) -> Option<RootAbi> {
         return None;
     }
     let (abi, programs): (_, &[(usize, u64)]) = match (threads, mode, shader, storage) {
-        (32, 0x100001, 0x402c0345, 0x19c) => (
-            RootAbi::RegisterWave32,
-            &[(3852, 0xd0be69c77bcf1c68), (0x42b4, 0x1f4df0702d59619d)],
-        ),
-        (64, 0x100001, 0x402c0347, 0x19c) => (
-            RootAbi::RegisterWave32,
-            &[(8636, 0xf017f2f3910a91d4), (8692, 0x5e6613904ba3e659)],
-        ),
-        (128, 0x100001, 0x402c0347, 0x2019c) => {
-            (RootAbi::RegisterWave32, &[(0x27d0, 0xd20b5cd0ccbda176)])
+        (32, 0x100001, 0x402c0345, 0x19c) => {
+            (RootAbi::RegisterWave32, &[(3852, 0xd0be69c77bcf1c68), (0x42b4, 0x1f4df0702d59619d)])
         }
-        (32, 0x100001, 0x402c0347, 0x39c) => {
-            (RootAbi::RegisterWave32, &[(0x415c, 0x6be7a2ed20a6c196)])
+        (64, 0x100001, 0x402c0347, 0x19c) => {
+            (RootAbi::RegisterWave32, &[(8636, 0xf017f2f3910a91d4), (8692, 0x5e6613904ba3e659)])
         }
-        (32, 0x100001, 0x402c0347, 0x19c) => {
-            (RootAbi::RegisterWave32, &[(0x40c8, 0x9f726559794150b2)])
-        }
-        (128, 0x100001, 0x402c0347, 0x4009c) => {
-            (RootAbi::RegisterWave32, &[(0x5498, 0x432ae0bd65948c8a)])
-        }
-        (64, 0x100001, 0x402c034d, 0x9c) => {
-            (RootAbi::RegisterWave32, &[(0x35c0, 0x23abdeb445ccd988)])
-        }
+        (128, 0x100001, 0x402c0347, 0x2019c) => (RootAbi::RegisterWave32, &[(0x27d0, 0xd20b5cd0ccbda176)]),
+        (32, 0x100001, 0x402c0347, 0x39c) => (RootAbi::RegisterWave32, &[(0x415c, 0x6be7a2ed20a6c196)]),
+        (32, 0x100001, 0x402c0347, 0x19c) => (RootAbi::RegisterWave32, &[(0x40c8, 0x9f726559794150b2)]),
+        (128, 0x100001, 0x402c0347, 0x4009c) => (RootAbi::RegisterWave32, &[(0x5498, 0x432ae0bd65948c8a)]),
+        (64, 0x100001, 0x402c034d, 0x9c) => (RootAbi::RegisterWave32, &[(0x35c0, 0x23abdeb445ccd988)]),
         (64, 1, 0x402c034f, 0x9c) => (
             RootAbi::RegisterWave64,
-            &[
-                (0x63c8, 0x9f5ac4687d6f5ac1),
-                (0x6598, 0xa2b66c345e3c8b84),
-                (0xa178, 0x6bf485c97f5d4e50),
-            ],
+            &[(0x63c8, 0x9f5ac4687d6f5ac1), (0x6598, 0xa2b66c345e3c8b84), (0xa178, 0x6bf485c97f5d4e50)],
         ),
         _ => return None,
     };
-    programs
-        .iter()
-        .any(|&(len, hash)| matches_program(&ex.isa, len, hash))
-        .then_some(abi)
+    programs.iter().any(|&(len, hash)| matches_program(&ex.isa, len, hash)).then_some(abi)
 }
 
 pub(super) fn bindings(
@@ -63,38 +44,25 @@ pub(super) fn bindings(
     abi: RootAbi,
 ) -> Result<PackedRoot, String> {
     let resources = [(2, 0), (4, 18), (7, 11)];
-    let has_dimensions = insns
-        .iter()
-        .any(|ins| ins.mnemonic == "s_buffer_load_dwordx2");
-    let resources = if has_dimensions {
-        &resources[..]
-    } else {
-        &resources[1..]
-    };
+    let has_dimensions = insns.iter().any(|ins| ins.mnemonic == "s_buffer_load_dwordx2");
+    let resources = if has_dimensions { &resources[..] } else { &resources[1..] };
     if uav.base_register != 0
         || uav.num != 13
         || srv.base_register != 0
         || srv.num != 21
         || !matches!(srv.offset_in_table, 0 | u32::MAX)
         || ex.resources.len() != resources.len()
-        || !ex.resources.iter().zip(resources).all(|(r, &(ty, reg))| {
-            r.res_type == ty && r.space == 0 && r.lower == reg && r.upper == reg
-        })
+        || !ex
+            .resources
+            .iter()
+            .zip(resources)
+            .all(|(r, &(ty, reg))| r.res_type == ty && r.space == 0 && r.lower == reg && r.upper == reg)
     {
         return Err("unsupported FSPX convolution resources".into());
     }
-    let mut plan = PackedRoot {
-        abi,
-        ..PackedRoot::default()
-    };
-    let weights = Binding {
-        slot: 18,
-        uav: false,
-    };
-    let features = Binding {
-        slot: 11,
-        uav: true,
-    };
+    let mut plan = PackedRoot { abi, ..PackedRoot::default() };
+    let weights = Binding { slot: 18, uav: false };
+    let features = Binding { slot: 11, uav: true };
     let wait_flags = matches_program(&ex.isa, 0x415c, 0x6be7a2ed20a6c196);
     // The 128-thread LDS pass broadcasts one wave-local row index. The 32-thread
     // poll tests all lanes' flag reads before any lane can start the convolution.
@@ -124,17 +92,12 @@ pub(super) fn bindings(
                 }
                 let word = u32::try_from(offset / 4).map_err(|_| "invalid convolution root offset")?;
                 let count = if ins.mnemonic.ends_with("x2") { 2 } else { 1 };
-                plan.loads
-                    .insert(idx, (0..count).map(|k| Some((0, word + k))).collect());
+                plan.loads.insert(idx, (0..count).map(|k| Some((0, word + k))).collect());
             }
             (Enc::Smem, "s_load_dwordx4", 0x160 | 0x240) => {
                 plan.loads.insert(idx, vec![None; 4]);
             }
-            (
-                Enc::Smem,
-                "s_buffer_load_dwordx4" | "s_buffer_load_dwordx8" | "s_buffer_load_dwordx16",
-                _,
-            ) => {
+            (Enc::Smem, "s_buffer_load_dwordx4" | "s_buffer_load_dwordx8" | "s_buffer_load_dwordx16", _) => {
                 let offset = u32::try_from(ins.aux.imm).map_err(|_| "invalid weight offset")?;
                 let n = 1 << (ins.op & 7);
                 let soffset = (ins.raw[1] >> 25) as u8;
@@ -162,15 +125,11 @@ pub(super) fn bindings(
                 }
                 plan.buffers.insert(idx, (features, 0));
             }
-            (Enc::Mubuf, "buffer_atomic_add", 0)
-                if ins.aux.mask == 0 && ins.src[2] == Opnd::Sgpr(14) =>
-            {
+            (Enc::Mubuf, "buffer_atomic_add", 0) if ins.aux.mask == 0 && ins.src[2] == Opnd::Sgpr(14) => {
                 // Non-returning completion ticket, addressed solely by the byte offset.
                 plan.buffers.insert(idx, (features, 0));
             }
-            (Enc::Smem | Enc::Mubuf | Enc::Mimg, _, _) => {
-                return Err("unexpected FSPX convolution access".into())
-            }
+            (Enc::Smem | Enc::Mubuf | Enc::Mimg, _, _) => return Err("unexpected FSPX convolution access".into()),
             _ => {}
         }
     }

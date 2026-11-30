@@ -2,8 +2,7 @@
 mod regressions;
 
 use super::{
-    copy_footprint_desc, initial_barrier_layout, packed_uav_formats, packed_uav_raw_format,
-    supports_typed_uav,
+    copy_footprint_desc, initial_barrier_layout, packed_uav_formats, packed_uav_raw_format, supports_typed_uav,
 };
 use core::ffi::c_void;
 use core::ptr;
@@ -65,10 +64,7 @@ fn copy_footprint_desc_strips_uav_and_console_flags_for_packed_uav() {
 
 #[test]
 fn initial_barrier_layout_maps_supported_legacy_states_and_rejects_unknown() {
-    assert_eq!(
-        initial_barrier_layout(D3D12_RESOURCE_STATE_COMMON),
-        Some(D3D12_BARRIER_LAYOUT_COMMON)
-    );
+    assert_eq!(initial_barrier_layout(D3D12_RESOURCE_STATE_COMMON), Some(D3D12_BARRIER_LAYOUT_COMMON));
     assert_eq!(
         initial_barrier_layout(D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
         Some(D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS)
@@ -86,23 +82,12 @@ fn initial_barrier_layout_maps_supported_legacy_states_and_rejects_unknown() {
         Some(D3D12_BARRIER_LAYOUT_SHADER_RESOURCE)
     );
     assert_eq!(
-        initial_barrier_layout(
-            D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_COPY_SOURCE
-        ),
+        initial_barrier_layout(D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_COPY_SOURCE),
         Some(D3D12_BARRIER_LAYOUT_GENERIC_READ)
     );
-    assert_eq!(
-        initial_barrier_layout(D3D12_RESOURCE_STATE_COPY_DEST),
-        Some(D3D12_BARRIER_LAYOUT_COPY_DEST)
-    );
-    assert_eq!(
-        initial_barrier_layout(D3D12_RESOURCE_STATE_COPY_SOURCE),
-        Some(D3D12_BARRIER_LAYOUT_COPY_SOURCE)
-    );
-    assert_eq!(
-        initial_barrier_layout(D3D12_RESOURCE_STATE_GENERIC_READ),
-        Some(D3D12_BARRIER_LAYOUT_GENERIC_READ)
-    );
+    assert_eq!(initial_barrier_layout(D3D12_RESOURCE_STATE_COPY_DEST), Some(D3D12_BARRIER_LAYOUT_COPY_DEST));
+    assert_eq!(initial_barrier_layout(D3D12_RESOURCE_STATE_COPY_SOURCE), Some(D3D12_BARRIER_LAYOUT_COPY_SOURCE));
+    assert_eq!(initial_barrier_layout(D3D12_RESOURCE_STATE_GENERIC_READ), Some(D3D12_BARRIER_LAYOUT_GENERIC_READ));
     assert_eq!(
         initial_barrier_layout(crate::device::host_state(D3D12_RESOURCE_STATE_GENERIC_READ, true)),
         Some(D3D12_BARRIER_LAYOUT_GENERIC_READ)
@@ -187,10 +172,7 @@ fn compile_hlsl(source: &str, entry: PCSTR, target: PCSTR) -> Vec<u8> {
         panic!("D3DCompile failed {hr:?}: {msg}");
     }
     let blob = code.expect("compiled shader blob");
-    unsafe {
-        core::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
-            .to_vec()
-    }
+    unsafe { core::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()).to_vec() }
 }
 
 fn assert_no_debug_errors(native_device: &ID3D12Device, stage: &str) {
@@ -213,9 +195,8 @@ fn assert_no_debug_errors(native_device: &ID3D12Device, stage: &str) {
                 || sev == D3D12_MESSAGE_SEVERITY_ERROR
                 || sev == D3D12_MESSAGE_SEVERITY_WARNING
             {
-                let text = unsafe { core::ffi::CStr::from_ptr((*msg).pDescription.cast()) }
-                    .to_string_lossy()
-                    .into_owned();
+                let text =
+                    unsafe { core::ffi::CStr::from_ptr((*msg).pDescription.cast()) }.to_string_lossy().into_owned();
                 failures.push(format!("[sev={} id={}] {text}", sev.0, unsafe { (*msg).ID.0 }));
             }
         }
@@ -309,9 +290,7 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
 
     // 2. Create TuxBox proxy device on the exact same adapter.
     let mut proxy_ptr = ptr::null_mut();
-    let hr = unsafe {
-        crate::device::create(adapter.as_raw(), ID3D12Device::IID, &mut proxy_ptr)
-    };
+    let hr = unsafe { crate::device::create(adapter.as_raw(), ID3D12Device::IID, &mut proxy_ptr) };
     assert!(hr.is_ok(), "proxy device::create failed: {hr:?}");
     let proxy_device = unsafe { IUnknown::from_raw(proxy_ptr) };
     let dev_native = unsafe { &(*proxy_ptr.cast::<super::Device>()).native }.clone();
@@ -383,8 +362,7 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
         *const GUID,
         *mut *mut c_void,
     ) -> HRESULT;
-    type ResDescFn =
-        unsafe extern "system" fn(*mut c_void, *mut D3D12_RESOURCE_DESC) -> *mut D3D12_RESOURCE_DESC;
+    type ResDescFn = unsafe extern "system" fn(*mut c_void, *mut D3D12_RESOURCE_DESC) -> *mut D3D12_RESOURCE_DESC;
     let ext_desc = ExtendedResourceDesc::new(
         D3D12_RESOURCE_DESC {
             Width: 1920,
@@ -422,12 +400,8 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
     assert_eq!(got_desc.Flags, D3D12_RESOURCE_FLAGS(0x00c0_0004));
 
     // Slot 29 (CreatePlacedResource) on default heap.
-    type CreateHeapFn = unsafe extern "system" fn(
-        *mut c_void,
-        *const D3D12_HEAP_DESC,
-        *const GUID,
-        *mut *mut c_void,
-    ) -> HRESULT;
+    type CreateHeapFn =
+        unsafe extern "system" fn(*mut c_void, *const D3D12_HEAP_DESC, *const GUID, *mut *mut c_void) -> HRESULT;
     type PlaceFn = unsafe extern "system" fn(
         *mut c_void,
         *mut c_void,
@@ -477,21 +451,11 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
         *const GUID,
         *mut *mut c_void,
     ) -> HRESULT;
-    let reserved_desc = D3D12_RESOURCE_DESC {
-        Layout: D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE,
-        ..tex_desc
-    };
+    let reserved_desc = D3D12_RESOURCE_DESC { Layout: D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE, ..tex_desc };
     let mut reserved_ptr = ptr::null_mut();
     let hr = unsafe {
         let f: ReservedFn = vtable_slot(proxy_ptr, 30);
-        f(
-            proxy_ptr,
-            &reserved_desc,
-            D3D12_RESOURCE_STATE_COMMON,
-            ptr::null(),
-            &ID3D12Resource::IID,
-            &mut reserved_ptr,
-        )
+        f(proxy_ptr, &reserved_desc, D3D12_RESOURCE_STATE_COMMON, ptr::null(), &ID3D12Resource::IID, &mut reserved_ptr)
     };
     assert!(hr.is_ok(), "slot 30 CreateReservedResource(R9G9B9E5, UAV) failed: {hr:?}");
     let _reserved = unsafe { IUnknown::from_raw(reserved_ptr) };
@@ -563,32 +527,17 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
     let sample_dxbc = compile_hlsl(sample_hlsl, s!("main"), s!("cs_5_0"));
 
     // Root signatures via proxy slot 16.
-    type CreateRootSigFn = unsafe extern "system" fn(
-        *mut c_void,
-        u32,
-        *const u8,
-        usize,
-        *const GUID,
-        *mut *mut c_void,
-    ) -> HRESULT;
+    type CreateRootSigFn =
+        unsafe extern "system" fn(*mut c_void, u32, *const u8, usize, *const GUID, *mut *mut c_void) -> HRESULT;
     let make_root_sig = |desc: &D3D12_ROOT_SIGNATURE_DESC| -> IUnknown {
         let mut blob: Option<ID3DBlob> = None;
-        unsafe {
-            D3D12SerializeRootSignature(desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None)
-        }
-        .expect("serialize root signature");
+        unsafe { D3D12SerializeRootSignature(desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None) }
+            .expect("serialize root signature");
         let blob = blob.unwrap();
         let mut out = ptr::null_mut();
         let hr = unsafe {
             let f: CreateRootSigFn = vtable_slot(proxy_ptr, 16);
-            f(
-                proxy_ptr,
-                0,
-                blob.GetBufferPointer().cast(),
-                blob.GetBufferSize(),
-                &ID3D12RootSignature::IID,
-                &mut out,
-            )
+            f(proxy_ptr, 0, blob.GetBufferPointer().cast(), blob.GetBufferSize(), &ID3D12RootSignature::IID, &mut out)
         };
         assert!(hr.is_ok(), "CreateRootSignature failed: {hr:?}");
         unsafe { IUnknown::from_raw(out) }
@@ -604,18 +553,12 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
     let write_param = D3D12_ROOT_PARAMETER {
         ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
         Anonymous: D3D12_ROOT_PARAMETER_0 {
-            DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
-                NumDescriptorRanges: 1,
-                pDescriptorRanges: &write_range,
-            },
+            DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: 1, pDescriptorRanges: &write_range },
         },
         ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
     };
-    let write_rs = make_root_sig(&D3D12_ROOT_SIGNATURE_DESC {
-        NumParameters: 1,
-        pParameters: &write_param,
-        ..Default::default()
-    });
+    let write_rs =
+        make_root_sig(&D3D12_ROOT_SIGNATURE_DESC { NumParameters: 1, pParameters: &write_param, ..Default::default() });
 
     let sample_ranges = [
         D3D12_DESCRIPTOR_RANGE {
@@ -654,10 +597,7 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
         D3D12_ROOT_PARAMETER {
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
             Anonymous: D3D12_ROOT_PARAMETER_0 {
-                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
-                    NumDescriptorRanges: 1,
-                    pDescriptorRanges: &samp_range,
-                },
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE { NumDescriptorRanges: 1, pDescriptorRanges: &samp_range },
             },
             ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
         },
@@ -679,16 +619,11 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
     ) -> HRESULT;
     let make_pso = |rs: &IUnknown, code: &[u8]| -> IUnknown {
         let mut desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-            CS: D3D12_SHADER_BYTECODE {
-                pShaderBytecode: code.as_ptr().cast(),
-                BytecodeLength: code.len(),
-            },
+            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
             ..Default::default()
         };
         unsafe {
-            ptr::from_mut(&mut desc.pRootSignature)
-                .cast::<*mut c_void>()
-                .write(rs.as_raw());
+            ptr::from_mut(&mut desc.pRootSignature).cast::<*mut c_void>().write(rs.as_raw());
         }
         let mut out = ptr::null_mut();
         let hr = unsafe {
@@ -709,19 +644,10 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
         *const GUID,
         *mut *mut c_void,
     ) -> HRESULT;
-    type CreateAllocFn = unsafe extern "system" fn(
-        *mut c_void,
-        D3D12_COMMAND_LIST_TYPE,
-        *const GUID,
-        *mut *mut c_void,
-    ) -> HRESULT;
-    type CreateFenceFn = unsafe extern "system" fn(
-        *mut c_void,
-        u64,
-        D3D12_FENCE_FLAGS,
-        *const GUID,
-        *mut *mut c_void,
-    ) -> HRESULT;
+    type CreateAllocFn =
+        unsafe extern "system" fn(*mut c_void, D3D12_COMMAND_LIST_TYPE, *const GUID, *mut *mut c_void) -> HRESULT;
+    type CreateFenceFn =
+        unsafe extern "system" fn(*mut c_void, u64, D3D12_FENCE_FLAGS, *const GUID, *mut *mut c_void) -> HRESULT;
     #[repr(C)]
     struct ListDesc {
         kind: D3D12_COMMAND_LIST_TYPE,
@@ -737,32 +663,35 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
         *const GUID,
         *mut *mut c_void,
     ) -> HRESULT;
-    let qdesc = D3D12_COMMAND_QUEUE_DESC {
-        Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
-        ..Default::default()
-    };
+    let qdesc = D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() };
     let mut queue_ptr = ptr::null_mut();
-    assert!(unsafe {
-        let f: CreateQueueFn = vtable_slot(proxy_ptr, 8);
-        f(proxy_ptr, &qdesc, &ID3D12CommandQueue::IID, &mut queue_ptr)
-    }
-    .is_ok());
+    assert!(
+        unsafe {
+            let f: CreateQueueFn = vtable_slot(proxy_ptr, 8);
+            f(proxy_ptr, &qdesc, &ID3D12CommandQueue::IID, &mut queue_ptr)
+        }
+        .is_ok()
+    );
     let _queue = unsafe { IUnknown::from_raw(queue_ptr) };
 
     let mut alloc_ptr = ptr::null_mut();
-    assert!(unsafe {
-        let f: CreateAllocFn = vtable_slot(proxy_ptr, 9);
-        f(proxy_ptr, D3D12_COMMAND_LIST_TYPE_DIRECT, &ID3D12CommandAllocator::IID, &mut alloc_ptr)
-    }
-    .is_ok());
+    assert!(
+        unsafe {
+            let f: CreateAllocFn = vtable_slot(proxy_ptr, 9);
+            f(proxy_ptr, D3D12_COMMAND_LIST_TYPE_DIRECT, &ID3D12CommandAllocator::IID, &mut alloc_ptr)
+        }
+        .is_ok()
+    );
     let _alloc = unsafe { IUnknown::from_raw(alloc_ptr) };
 
     let mut fence_ptr = ptr::null_mut();
-    assert!(unsafe {
-        let f: CreateFenceFn = vtable_slot(proxy_ptr, 36);
-        f(proxy_ptr, 0, D3D12_FENCE_FLAG_NONE, &ID3D12Fence::IID, &mut fence_ptr)
-    }
-    .is_ok());
+    assert!(
+        unsafe {
+            let f: CreateFenceFn = vtable_slot(proxy_ptr, 36);
+            f(proxy_ptr, 0, D3D12_FENCE_FLAG_NONE, &ID3D12Fence::IID, &mut fence_ptr)
+        }
+        .is_ok()
+    );
     let _fence = unsafe { IUnknown::from_raw(fence_ptr) };
 
     // Descriptor heaps: shader-visible CBV/SRV/UAV (8), CPU-only CBV/SRV/UAV (8), sampler (1).
@@ -779,28 +708,18 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
     let make_dheap = |ty, num, flags| -> IUnknown {
         let desc = D3D12_DESCRIPTOR_HEAP_DESC { Type: ty, NumDescriptors: num, Flags: flags, NodeMask: 1 };
         let mut out = ptr::null_mut();
-        assert!(unsafe {
-            let f: CreateDescHeapFn = vtable_slot(proxy_ptr, 14);
-            f(proxy_ptr, &desc, &ID3D12DescriptorHeap::IID, &mut out)
-        }
-        .is_ok());
+        assert!(
+            unsafe {
+                let f: CreateDescHeapFn = vtable_slot(proxy_ptr, 14);
+                f(proxy_ptr, &desc, &ID3D12DescriptorHeap::IID, &mut out)
+            }
+            .is_ok()
+        );
         unsafe { IUnknown::from_raw(out) }
     };
-    let gpu_heap = make_dheap(
-        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-        8,
-        D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
-    );
-    let cpu_heap = make_dheap(
-        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-        8,
-        D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
-    );
-    let samp_heap = make_dheap(
-        D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
-        1,
-        D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
-    );
+    let gpu_heap = make_dheap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE);
+    let cpu_heap = make_dheap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8, D3D12_DESCRIPTOR_HEAP_FLAG_NONE);
+    let samp_heap = make_dheap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE);
     let view_inc = unsafe {
         let f: IncSizeFn = vtable_slot(proxy_ptr, 15);
         f(proxy_ptr, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize
@@ -812,11 +731,8 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
     let samp_gpu_base = unsafe { vtable_slot::<GpuStartFn>(samp_heap.as_raw(), 10)(samp_heap.as_raw()) };
 
     // Point sampler in samp_heap[0].
-    type CreateSamplerFn = unsafe extern "system" fn(
-        *mut c_void,
-        *const D3D12_SAMPLER_DESC,
-        D3D12_CPU_DESCRIPTOR_HANDLE,
-    );
+    type CreateSamplerFn =
+        unsafe extern "system" fn(*mut c_void, *const D3D12_SAMPLER_DESC, D3D12_CPU_DESCRIPTOR_HANDLE);
     let sampler_desc = D3D12_SAMPLER_DESC {
         Filter: D3D12_FILTER_MIN_MAG_MIP_POINT,
         AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -846,20 +762,22 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
         ..Default::default()
     };
     let mut out_buf_ptr = ptr::null_mut();
-    assert!(unsafe {
-        let f: CommittedFn = vtable_slot(proxy_ptr, 27);
-        f(
-            proxy_ptr,
-            &heap_default,
-            D3D12_HEAP_FLAG_NONE,
-            &out_buf_desc,
-            D3D12_RESOURCE_STATE_COMMON,
-            ptr::null(),
-            &ID3D12Resource::IID,
-            &mut out_buf_ptr,
-        )
-    }
-    .is_ok());
+    assert!(
+        unsafe {
+            let f: CommittedFn = vtable_slot(proxy_ptr, 27);
+            f(
+                proxy_ptr,
+                &heap_default,
+                D3D12_HEAP_FLAG_NONE,
+                &out_buf_desc,
+                D3D12_RESOURCE_STATE_COMMON,
+                ptr::null(),
+                &ID3D12Resource::IID,
+                &mut out_buf_ptr,
+            )
+        }
+        .is_ok()
+    );
     let _out_buf = unsafe { IUnknown::from_raw(out_buf_ptr) };
 
     let heap_readback = D3D12_HEAP_PROPERTIES {
@@ -870,20 +788,22 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
     };
     let rb_desc = D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAG_NONE, ..out_buf_desc };
     let mut rb_ptr = ptr::null_mut();
-    assert!(unsafe {
-        let f: CommittedFn = vtable_slot(proxy_ptr, 27);
-        f(
-            proxy_ptr,
-            &heap_readback,
-            D3D12_HEAP_FLAG_NONE,
-            &rb_desc,
-            D3D12_RESOURCE_STATE_COPY_DEST,
-            ptr::null(),
-            &ID3D12Resource::IID,
-            &mut rb_ptr,
-        )
-    }
-    .is_ok());
+    assert!(
+        unsafe {
+            let f: CommittedFn = vtable_slot(proxy_ptr, 27);
+            f(
+                proxy_ptr,
+                &heap_readback,
+                D3D12_HEAP_FLAG_NONE,
+                &rb_desc,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                ptr::null(),
+                &ID3D12Resource::IID,
+                &mut rb_ptr,
+            )
+        }
+        .is_ok()
+    );
     let _rb = unsafe { IUnknown::from_raw(rb_ptr) };
 
     type CreateSrvFn = unsafe extern "system" fn(
@@ -957,12 +877,30 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
             f(proxy_ptr, tex_ptr, ptr::null_mut(), &uav_desc, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu_cpu_base });
             // cpu_heap[1]: R9G9B9E5_SHAREDEXP -> redirected to R32_UINT.
             uav_desc.Format = DXGI_FORMAT_R9G9B9E5_SHAREDEXP;
-            f(proxy_ptr, tex_ptr, ptr::null_mut(), &uav_desc, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu_cpu_base + view_inc });
+            f(
+                proxy_ptr,
+                tex_ptr,
+                ptr::null_mut(),
+                &uav_desc,
+                D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu_cpu_base + view_inc },
+            );
             // cpu_heap[2]: DXGI_FORMAT_UNKNOWN -> redirected to R32_UINT.
             uav_desc.Format = DXGI_FORMAT_UNKNOWN;
-            f(proxy_ptr, tex_ptr, ptr::null_mut(), &uav_desc, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu_cpu_base + 2 * view_inc });
+            f(
+                proxy_ptr,
+                tex_ptr,
+                ptr::null_mut(),
+                &uav_desc,
+                D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu_cpu_base + 2 * view_inc },
+            );
             // cpu_heap[3]: null desc -> synthesized R32_UINT 2D UAV (avoids NVIDIA driver crash!).
-            f(proxy_ptr, tex_ptr, ptr::null_mut(), ptr::null(), D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu_cpu_base + 3 * view_inc });
+            f(
+                proxy_ptr,
+                tex_ptr,
+                ptr::null_mut(),
+                ptr::null(),
+                D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu_cpu_base + 3 * view_inc },
+            );
         }
 
         // SRV at gpu_heap[1] with explicit R9G9B9E5_SHAREDEXP (plus null SRV at cpu_heap[4]).
@@ -984,18 +922,15 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
         // Record command list: optional COMMON->UAV, ClearUAVUint, write CS, UAV->SRV, sample CS, copy to readback.
         type AllocResetFn = unsafe extern "system" fn(*mut c_void) -> HRESULT;
         assert!(unsafe { vtable_slot::<AllocResetFn>(alloc_ptr, 8)(alloc_ptr) }.is_ok());
-        let ldesc = ListDesc {
-            kind: D3D12_COMMAND_LIST_TYPE_DIRECT,
-            flags: 0,
-            node_mask: 1,
-            reserved: 0,
-        };
+        let ldesc = ListDesc { kind: D3D12_COMMAND_LIST_TYPE_DIRECT, flags: 0, node_mask: 1, reserved: 0 };
         let mut list_ptr = ptr::null_mut();
-        assert!(unsafe {
-            let f: CreateListXFn = vtable_slot(proxy_ptr, 73);
-            f(proxy_ptr, &ldesc, alloc_ptr, ptr::null_mut(), &ID3D12GraphicsCommandList::IID, &mut list_ptr)
-        }
-        .is_ok());
+        assert!(
+            unsafe {
+                let f: CreateListXFn = vtable_slot(proxy_ptr, 73);
+                f(proxy_ptr, &ldesc, alloc_ptr, ptr::null_mut(), &ID3D12GraphicsCommandList::IID, &mut list_ptr)
+            }
+            .is_ok()
+        );
         let _list = unsafe { IUnknown::from_raw(list_ptr) };
 
         type CloseFn = unsafe extern "system" fn(*mut c_void) -> HRESULT;
@@ -1031,9 +966,7 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
                     t.StateAfter = after;
                 }
                 vtable_slot::<BarrierFn>(list_ptr, 26)(list_ptr, 1, &b);
-                ptr::from_mut(&mut (*b.Anonymous.Transition).pResource)
-                    .cast::<*mut c_void>()
-                    .write(ptr::null_mut());
+                ptr::from_mut(&mut (*b.Anonymous.Transition).pResource).cast::<*mut c_void>().write(ptr::null_mut());
             }
         };
 
@@ -1065,13 +998,9 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
             ..Default::default()
         };
         unsafe {
-            ptr::from_mut(&mut (*uav_b.Anonymous.UAV).pResource)
-                .cast::<*mut c_void>()
-                .write(tex_ptr);
+            ptr::from_mut(&mut (*uav_b.Anonymous.UAV).pResource).cast::<*mut c_void>().write(tex_ptr);
             vtable_slot::<BarrierFn>(list_ptr, 26)(list_ptr, 1, &uav_b);
-            ptr::from_mut(&mut (*uav_b.Anonymous.UAV).pResource)
-                .cast::<*mut c_void>()
-                .write(ptr::null_mut());
+            ptr::from_mut(&mut (*uav_b.Anonymous.UAV).pResource).cast::<*mut c_void>().write(ptr::null_mut());
         }
 
         // Pass 1: write 4 packed HDR RGB9E5 texels via R32_UINT UAV.
@@ -1094,11 +1023,7 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
                 0,
                 D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu_gpu_base + view_inc as u64 },
             );
-            vtable_slot::<SetTableFn>(list_ptr, 35)(
-                list_ptr,
-                1,
-                D3D12_GPU_DESCRIPTOR_HANDLE { ptr: samp_gpu_base },
-            );
+            vtable_slot::<SetTableFn>(list_ptr, 35)(list_ptr, 1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: samp_gpu_base });
             vtable_slot::<DispatchFn>(list_ptr, 14)(list_ptr, 1, 1, 1);
         }
 
@@ -1142,10 +1067,7 @@ fn r9g9b9e5_uav_gpu_roundtrip_and_negative_control() {
             [0.0, 0.0, 0.0, 1.0],
             [0.5, 1.0, 2.0, 1.0],
         ];
-        assert_eq!(
-            actual, expected,
-            "RGB9E5 UAV->SRV HDR readback mismatch for initial_state={initial_state:?}"
-        );
+        assert_eq!(actual, expected, "RGB9E5 UAV->SRV HDR readback mismatch for initial_state={initial_state:?}");
     }
     drop(proxy_device);
 }

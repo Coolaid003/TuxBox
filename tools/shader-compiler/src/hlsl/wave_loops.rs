@@ -1,5 +1,5 @@
 //! Prove native wave participation through structured, bounded compute loops.
-use super::{ray_resolve, wave_sum, Emitter, Enc, Insn, Opnd};
+use super::{Emitter, Enc, Insn, Opnd, ray_resolve, wave_sum};
 use std::collections::{BTreeSet, VecDeque};
 use std::ops::RangeInclusive;
 
@@ -12,7 +12,20 @@ use scalar::Effect;
 fn scalar(operand: Opnd) -> Option<u8> {
     match operand {
         Opnd::Sgpr(reg @ 0..=105) => Some(reg),
-        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+        Opnd::Sgpr(_)
+        | Opnd::Vgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => None,
     }
 }
 
@@ -20,7 +33,18 @@ fn literal(operand: Opnd) -> Option<u32> {
     match operand {
         Opnd::ConstInt(value) => Some(crate::rdna2::low_word(value)),
         Opnd::Literal(value) => Some(value),
-        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+        Opnd::Sgpr(_)
+        | Opnd::Vgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstF32(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => None,
     }
 }
 
@@ -38,9 +62,7 @@ fn first_lane(op: &Insn) -> Option<(u8, u8)> {
 }
 
 fn writes_exec(op: &Insn) -> bool {
-    op.dst
-        .iter()
-        .any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi))
+    op.dst.iter().any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi))
         || op.mnemonic.contains("saveexec")
         || op.mnemonic.contains("wrexec")
         || op.mnemonic.starts_with("v_cmpx")
@@ -55,15 +77,14 @@ struct Exec {
 impl Exec {
     fn transfer(self, op: &Insn, effect: &Effect) -> Self {
         let m = op.mnemonic.as_str();
-        let mut out = Self {
-            nonempty: self.nonempty,
-            saved: self.saved & !effect.scalar_writes,
-        };
+        let mut out = Self { nonempty: self.nonempty, saved: self.saved & !effect.scalar_writes };
         let save = m.ends_with("_saveexec_b32") || m == "s_mov_b32" && op.src == [Opnd::ExecLo];
-        if self.nonempty && save
-            && let [Opnd::Sgpr(reg @ 0..=105)] = op.dst[..] {
-                out.saved |= 1 << reg;
-            }
+        if self.nonempty
+            && save
+            && let [Opnd::Sgpr(reg @ 0..=105)] = op.dst[..]
+        {
+            out.saved |= 1 << reg;
+        }
         if writes_exec(op) {
             let src = op.src.first().copied();
             let nonzero = src.and_then(literal).is_some_and(|v| v != 0);
@@ -82,10 +103,7 @@ impl Exec {
 
 fn nonempty_exec(code: &[Insn], flow: &Flow, effects: &[Effect], end: usize) -> Vec<Option<Exec>> {
     let mut incoming = vec![None::<Exec>; end + 1];
-    incoming[0] = Some(Exec {
-        nonempty: true,
-        saved: 0,
-    });
+    incoming[0] = Some(Exec { nonempty: true, saved: 0 });
     let mut pending = VecDeque::from([0]);
     while let Some(i) = pending.pop_front() {
         let op = &code[i];
@@ -111,13 +129,7 @@ fn nonempty_exec(code: &[Insn], flow: &Flow, effects: &[Effect], end: usize) -> 
     incoming
 }
 
-fn bounded_counter(
-    code: &[Insn],
-    flow: &Flow,
-    effects: &[Effect],
-    head: usize,
-    latch: usize,
-) -> bool {
+fn bounded_counter(code: &[Insn], flow: &Flow, effects: &[Effect], head: usize, latch: usize) -> bool {
     let Some(bump) = latch.checked_sub(2).filter(|&bump| bump >= head) else {
         return false;
     };
@@ -150,9 +162,7 @@ fn bounded_counter(
 fn writes_bitmap(op: &Insn, bitmap: u8) -> bool {
     // The single-word forms commonly used between iterations have exact
     // destinations. Treat other vector writes as possible overlapping writes.
-    if op.mnemonic.contains("movrel")
-        || op.mnemonic == "v_swap_b32" && op.src.contains(&Opnd::Vgpr(bitmap))
-    {
+    if op.mnemonic.contains("movrel") || op.mnemonic == "v_swap_b32" && op.src.contains(&Opnd::Vgpr(bitmap)) {
         return true;
     }
     if first_lane(op).is_some() {
@@ -176,41 +186,24 @@ fn writes_bitmap(op: &Insn, bitmap: u8) -> bool {
             | "v_cvt_f32_ubyte0"
             | "v_cvt_f32_f16"
     );
-    op.dst
-        .iter()
-        .any(|dst| matches!(*dst, Opnd::Vgpr(reg) if reg == bitmap || !single && reg < bitmap))
+    op.dst.iter().any(|dst| matches!(*dst, Opnd::Vgpr(reg) if reg == bitmap || !single && reg < bitmap))
 }
 
-fn bounded_bitmap(
-    code: &[Insn],
-    flow: &Flow,
-    effects: &[Effect],
-    head: usize,
-    latch: usize,
-) -> Option<()> {
+fn bounded_bitmap(code: &[Insn], flow: &Flow, effects: &[Effect], head: usize, latch: usize) -> Option<()> {
     let (read, bitmap) = first_lane(&code[head])?;
-    if code[head..latch].iter().any(writes_exec)
-        || flow.loops.iter().any(|&(h, l)| head < h && l < latch)
-    {
+    if code[head..latch].iter().any(writes_exec) || flow.loops.iter().any(|&(h, l)| head < h && l < latch) {
         return None;
     }
     let definition = |at, reg| flow.definition(at, head, |i| effects[i].writes(reg));
     let compare = flow.definition(latch, head, |i| effects[i].writes_scc)?;
     let cmp = &code[compare];
-    if !matches!(
-        (cmp.mnemonic.as_str(), code[latch].op),
-        ("s_cmp_eq_u32", 4) | ("s_cmp_lg_u32", 5)
-    ) {
+    if !matches!((cmp.mnemonic.as_str(), code[latch].op), ("s_cmp_eq_u32", 4) | ("s_cmp_lg_u32", 5)) {
         return None;
     }
     let [left, right] = cmp.src[..] else {
         return None;
     };
-    let (value, bit) = if scalar(left) == Some(read) {
-        (left, right)
-    } else {
-        (right, left)
-    };
+    let (value, bit) = if scalar(left) == Some(read) { (left, right) } else { (right, left) };
     if scalar(value) != Some(read) || definition(compare, read)? != head {
         return None;
     }
@@ -330,9 +323,7 @@ pub(super) fn bounded_latches(em: &Emitter<'_>) -> Option<BTreeSet<usize>> {
         return None;
     }
     let flow = Flow::new(code)?;
-    let regions: Vec<_> = wave_sum::reduction_regions(code, 32)
-        .map(|(_, region)| region)
-        .collect();
+    let regions: Vec<_> = wave_sum::reduction_regions(code, 32).map(|(_, region)| region).collect();
     let mut end = *regions.last()?.end();
     if regions.iter().any(|r| !region_is_intact(&flow, r)) {
         return None;
@@ -363,13 +354,10 @@ pub(super) fn bounded_latches(em: &Emitter<'_>) -> Option<BTreeSet<usize>> {
         if !reduction && !bitmap {
             continue;
         }
-        if (head + 1..=latch).any(|i| {
-            flow.incoming[i]
-                .iter()
-                .any(|&from| !(head..=latch).contains(&from))
-        }) || !(bounded_counter(code, &flow, &effects, head, latch)
-            || exec[head].is_some_and(|mask| mask.nonempty)
-                && bounded_bitmap(code, &flow, &effects, head, latch).is_some())
+        if (head + 1..=latch).any(|i| flow.incoming[i].iter().any(|&from| !(head..=latch).contains(&from)))
+            || !(bounded_counter(code, &flow, &effects, head, latch)
+                || exec[head].is_some_and(|mask| mask.nonempty)
+                    && bounded_bitmap(code, &flow, &effects, head, latch).is_some())
         {
             return None;
         }

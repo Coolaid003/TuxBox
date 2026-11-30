@@ -1,7 +1,7 @@
 //! Recognize the NGG allocation and export sequence before lowering it to
 //! SetMeshOutputCounts, triangle indices and vertex/primitive attributes.
 use crate::rdna2::{Enc, Insn, Opnd};
-use Opnd::{ConstInt as I, ExecLo, Literal, Scc, Sgpr as S, VccLo, Vgpr as V, M0};
+use Opnd::{ConstInt as I, ExecLo, Literal, M0, Scc, Sgpr as S, VccLo, Vgpr as V};
 
 pub(super) struct MeshExports {
     pub start: usize,
@@ -35,18 +35,12 @@ impl<'a> Sequence<'a> {
                 self.at += 1;
             }
         }
-        let op = self
-            .code
-            .get(self.at)
-            .ok_or("truncated mesh export sequence")?;
+        let op = self.code.get(self.at).ok_or("truncated mesh export sequence")?;
         if op.mnemonic != name
             || op.aux.sdwa.is_some()
             || (op.enc == Enc::Vop3 && (op.aux.imm != 0 || op.aux.imm2 != 0 || op.aux.mask != 0))
         {
-            return Err(format!(
-                "expected unmodified {name} in mesh exports at {:#x}",
-                op.offset
-            ));
+            return Err(format!("expected unmodified {name} in mesh exports at {:#x}", op.offset));
         }
         self.at += 1;
         Ok(op)
@@ -56,19 +50,12 @@ impl<'a> Sequence<'a> {
         let op = self.next(name)?;
         match op.dst[..] {
             [dst] if op.src == src => Ok(dst),
-            _ => Err(format!(
-                "unsupported operands for mesh {name} at {:#x}",
-                op.offset
-            )),
+            _ => Err(format!("unsupported operands for mesh {name} at {:#x}", op.offset)),
         }
     }
 
     fn write(&mut self, dst: Opnd, name: &str, src: &[Opnd]) -> Result<(), String> {
-        if self.assign(name, src)? == dst {
-            Ok(())
-        } else {
-            Err(format!("unexpected destination for mesh {name}"))
-        }
+        if self.assign(name, src)? == dst { Ok(()) } else { Err(format!("unexpected destination for mesh {name}")) }
     }
 
     fn imm(&mut self, name: &str, imm: i64) -> Result<&'a Insn, String> {
@@ -76,10 +63,7 @@ impl<'a> Sequence<'a> {
         if op.aux.imm == imm {
             Ok(op)
         } else {
-            Err(format!(
-                "unexpected immediate for mesh {name} at {:#x}",
-                op.offset
-            ))
+            Err(format!("unexpected immediate for mesh {name} at {:#x}", op.offset))
         }
     }
 
@@ -144,10 +128,7 @@ fn allocation(seq: &mut Sequence<'_>) -> Result<(Opnd, Opnd, Opnd, [Opnd; 3]), S
     let vert = seq.assign("v_cndmask_b32", &[vertices, I(1), invalid])?;
     let prim = seq.assign("v_cndmask_b32", &[primitives, I(1), invalid])?;
     let temps = [bad, vert, prim];
-    if !matches!(invalid, S(0) | S(12))
-        || vert == prim
-        || !temps.iter().all(|op| matches!(op, V(n) if *n != 1))
-    {
+    if !matches!(invalid, S(0) | S(12)) || vert == prim || !temps.iter().all(|op| matches!(op, V(n) if *n != 1)) {
         return Err("unsupported temporary registers in mesh allocation".into());
     }
     seq.write(S(6), "v_readfirstlane_b32", &[vert])?;
@@ -203,9 +184,7 @@ fn allocation_128(seq: &mut Sequence<'_>) -> Result<(Opnd, Opnd, Opnd, [Opnd; 3]
     seq.write(S(0), "s_mov_b64", &[ExecLo])?;
     let invalid = seq.assign("s_cselect_b64", &[ExecLo, I(0)])?;
     if !matches!(invalid, S(2) | S(14))
-        || [vertices, primitives]
-            .iter()
-            .any(|reg| matches!(invalid, S(14)) && matches!(reg, S(14 | 15)))
+        || [vertices, primitives].iter().any(|reg| matches!(invalid, S(14)) && matches!(reg, S(14 | 15)))
     {
         return Err("unsupported mesh allocation mask register".into());
     }
@@ -314,37 +293,22 @@ fn allocation_shared(seq: &mut Sequence<'_>) -> Result<(Opnd, Opnd, Opnd, [Opnd;
     Ok((count, count, invalid, temps, lane))
 }
 
-pub(super) fn recognize(
-    insns: &[Insn],
-    max_vertices: u16,
-    clip_mask: Option<u8>,
-) -> Result<MeshExports, String> {
+pub(super) fn recognize(insns: &[Insn], max_vertices: u16, clip_mask: Option<u8>) -> Result<MeshExports, String> {
     let compact = max_vertices == 128;
     // Where the allocation begins, counted in instructions back from its request.
     let before_request = |back: usize| {
         let send = insns.iter().position(|op| op.mnemonic == "s_sendmsg")?;
-        insns[..send]
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, op)| !is_wait(op))
-            .nth(back)
-            .map(|(index, _)| index)
+        insns[..send].iter().enumerate().rev().filter(|(_, op)| !is_wait(op)).nth(back).map(|(index, _)| index)
     };
     // With one count the 128-vertex allocation is six instructions shorter.
-    let shared = before_request(21)
-        .filter(|&index| compact && insns[index].mnemonic == "s_cmp_eq_u32")
-        .filter(|&index| {
+    let shared =
+        before_request(21).filter(|&index| compact && insns[index].mnemonic == "s_cmp_eq_u32").filter(|&index| {
             let mut after = insns[index + 1..].iter().filter(|op| !is_wait(op));
             after.nth(1).is_some_and(|op| op.mnemonic == "s_cmpk_gt_u32")
         });
-    let start = shared
-        .or_else(|| before_request(if compact { 28 } else { 27 }))
-        .ok_or("missing mesh allocation request")?;
-    let mut seq = Sequence {
-        code: insns,
-        at: start,
-    };
+    let start =
+        shared.or_else(|| before_request(if compact { 28 } else { 27 })).ok_or("missing mesh allocation request")?;
+    let mut seq = Sequence { code: insns, at: start };
     let (vertices, primitives, invalid, temps, lane_index) = if shared.is_some() {
         allocation_shared(&mut seq)?
     } else if compact {
@@ -380,9 +344,7 @@ pub(super) fn recognize(
         || x == y
         || y == z
         || x == z
-        || !indices
-            .iter()
-            .all(|op| matches!(op, V(_)) && *op != lane_index)
+        || !indices.iter().all(|op| matches!(op, V(_)) && *op != lane_index)
     {
         return Err("mesh triangle index register overwritten".into());
     }
@@ -392,11 +354,7 @@ pub(super) fn recognize(
     seq.write(S(2), "s_or_b64", &[VccLo, S(2)])?;
     seq.write(S(0), "s_or_b64", &[S(0), S(2)])?;
     let guarded = seq.assign("v_cndmask_b32", &[packed, Literal(0x80000000), S(0)])?;
-    if !(if compact {
-        matches!(guarded, V(_)) && guarded != lane_index
-    } else {
-        guarded == V(0)
-    }) {
+    if !(if compact { matches!(guarded, V(_)) && guarded != lane_index } else { guarded == V(0) }) {
         return Err("unsupported guarded triangle register".into());
     }
     if seq.export(20, 1, 2)?.src.first() != Some(&guarded) {
@@ -441,7 +399,18 @@ pub(super) fn recognize(
             let value = match source {
                 V(m) => moved.get(m).copied().unwrap_or(*source),
                 I(_) | Literal(_) | Opnd::ConstF32(_) => *source,
-                Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::Raw(_) | Opnd::Temp(_) => return Err(format!("unsupported operands for mesh {} at {:#x}", op.mnemonic, op.offset)),
+                Opnd::Sgpr(_)
+                | Opnd::VccLo
+                | Opnd::VccHi
+                | Opnd::ExecLo
+                | Opnd::ExecHi
+                | Opnd::M0
+                | Opnd::Scc
+                | Opnd::Null
+                | Opnd::Raw(_)
+                | Opnd::Temp(_) => {
+                    return Err(format!("unsupported operands for mesh {} at {:#x}", op.mnemonic, op.offset));
+                }
             };
             let _ = dst;
             moved.insert(*n, value);
@@ -458,9 +427,10 @@ pub(super) fn recognize(
         let mut export = seq.next("exp")?.clone();
         for source in &mut export.src {
             if let V(n) = source
-                && let Some(value) = moved.get(n) {
-                    *source = *value;
-                }
+                && let Some(value) = moved.get(n)
+            {
+                *source = *value;
+            }
         }
         // A register the sequence itself overwrites holds no output: the value is undefined.
         for source in &mut export.src {
@@ -492,20 +462,14 @@ pub(super) fn recognize(
             || targets & (1 << target) != 0
             || primitive.is_some_and(|export| target == export.aux.imm)
         {
-            return Err(format!(
-                "unsupported mesh vertex export at {:#x}",
-                export.offset
-            ));
+            return Err(format!("unsupported mesh vertex export at {:#x}", export.offset));
         }
         targets |= 1 << target;
         vertex_exports.push(export.clone());
     }
     seq.arrive(end_vertices)?;
     seq.imm("s_endpgm", 0)?;
-    if seq.at != insns.len()
-        || targets & (1 << 12) == 0
-        || clip_mask.is_some() && targets & (1 << 13) == 0
-    {
+    if seq.at != insns.len() || targets & (1 << 12) == 0 || clip_mask.is_some() && targets & (1 << 13) == 0 {
         return Err("missing mesh position export or unexpected trailing code".into());
     }
     let connectivity_without_primitive = if temps[2] == guarded {

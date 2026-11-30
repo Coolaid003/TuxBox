@@ -34,8 +34,12 @@ pub(crate) struct Variant {
 
 impl GroupBase {
     pub(super) fn new(
-        device: &ID3D12Device, shader: &[u8], root: RootSource, node_mask: u32,
-        flags: D3D12_PIPELINE_STATE_FLAGS, waves: Option<(u32, u32)>,
+        device: &ID3D12Device,
+        shader: &[u8],
+        root: RootSource,
+        node_mask: u32,
+        flags: D3D12_PIPELINE_STATE_FLAGS,
+        waves: Option<(u32, u32)>,
     ) -> Self {
         Self { device: device.clone(), shader: shader.into(), root, node_mask, flags, waves, variant: OnceLock::new() }
     }
@@ -51,8 +55,14 @@ impl GroupBase {
         let translation = super::shader_cache::compute_with_root(&self.shader, layout.payload())
             .ok_or("the program has no translation for the root with the group base")?;
         let (code, request) = match self.waves {
-            Some(host) if super::compute::needs_narrow_waves(super::shader_cache::portable_wave_range(&translation.code), host) => {
-                super::shader_cache::narrow_wave_variant(&translation.code).unwrap_or((translation.code, translation.request))
+            Some(host)
+                if super::compute::needs_narrow_waves(
+                    super::shader_cache::portable_wave_range(&translation.code),
+                    host,
+                ) =>
+            {
+                super::shader_cache::narrow_wave_variant(&translation.code)
+                    .unwrap_or((translation.code, translation.request))
             }
             _ => (translation.code, translation.request),
         };
@@ -62,8 +72,10 @@ impl GroupBase {
             return Err(refusal.detail);
         }
         let short = super::shader_cache::source_digest(&self.shader).and_then(|hash| hash.get(..8).map(str::to_owned));
-        let label = format!("CS {} group base request={request} bytes={}", short.as_deref().unwrap_or("unknown"), code.len());
-        let (device, signature, flags, node_mask) = (self.device.clone(), Some(root.clone()), self.flags, self.node_mask);
+        let label =
+            format!("CS {} group base request={request} bytes={}", short.as_deref().unwrap_or("unknown"), code.len());
+        let (device, signature, flags, node_mask) =
+            (self.device.clone(), Some(root.clone()), self.flags, self.node_mask);
         let pipeline = crate::big_stack::run_logged(&label, move || {
             super::compute::owned_compile(&device, signature, &code, node_mask, flags)
         })
@@ -76,7 +88,9 @@ impl GroupBase {
 /// `root` with the group base constants appended as its last parameter,
 /// the native root, that parameter's index and the serialized form.
 fn with_group_base(
-    device: &ID3D12Device, root: &RootSource, node_mask: u32,
+    device: &ID3D12Device,
+    root: &RootSource,
+    node_mask: u32,
 ) -> Result<(ID3D12RootSignature, u32, RootSource)> {
     use tuxbox_dxbc::group_base::{REGISTER, SPACE, WORDS};
     let bytes = root.serialized();
@@ -114,7 +128,11 @@ fn with_group_base(
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
             ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
             Anonymous: D3D12_ROOT_PARAMETER1_0 {
-                Constants: D3D12_ROOT_CONSTANTS { ShaderRegister: REGISTER, RegisterSpace: SPACE, Num32BitValues: WORDS },
+                Constants: D3D12_ROOT_CONSTANTS {
+                    ShaderRegister: REGISTER,
+                    RegisterSpace: SPACE,
+                    Num32BitValues: WORDS,
+                },
             },
         });
         if desc.Version == D3D_ROOT_SIGNATURE_VERSION_1_2 {

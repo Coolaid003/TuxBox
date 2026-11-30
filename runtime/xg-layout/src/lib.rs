@@ -1,15 +1,25 @@
 //! Scarlett Texture2D layout and array addressing for single-sample color textures.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::undocumented_unsafe_blocks,
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::cast_lossless
+    )
+)]
 // TuxBox runs on 64-bit hosts only, so a u64 converts to usize without loss
 // (`usize::try_from(..).expect("64-bit usize")` cannot fail).
 const _: () = assert!(usize::BITS == 64);
 
 mod addresses;
-mod tiled;
-mod volume;
 mod element;
 mod pattern;
+mod tiled;
+mod volume;
 
 mod depth;
 mod msaa_color;
@@ -303,19 +313,14 @@ impl Plane {
         // A linear uncompressed render target with disabled color metadata
         // uses the same pitch, mip offsets and array stride as a shader resource.
         let placement_supported = if linear {
-            let disabled_metadata_target = block == 1
-                && desc.flags & 0x0030_0000 != 0
-                && desc.flags & !0x0030_0005 == 0;
+            let disabled_metadata_target =
+                block == 1 && desc.flags & 0x0030_0000 != 0 && desc.flags & !0x0030_0005 == 0;
             (desc.flags & !0x0030_0004 == 0 || disabled_metadata_target)
                 && matches!(desc.alignment, 0 | 256 | 4096 | 65536)
         } else {
             desc.layout == TILE_4K && desc.flags == 0 && matches!(desc.alignment, 0 | 4096)
         };
-        if desc.dimension != 3
-            || desc.samples != 1
-            || desc.quality != 0
-            || !placement_supported
-        {
+        if desc.dimension != 3 || desc.samples != 1 || desc.quality != 0 || !placement_supported {
             return Err(E_NOTIMPL);
         }
         if !(1..=16384).contains(&desc.width)
@@ -351,19 +356,9 @@ impl Plane {
             } else if in_tail {
                 // Small mips share one 4 KiB tile, down to a 256-byte microtile.
                 let index = level - plane.unpacked_mips;
-                (
-                    (tile_width >> (index + 1)).max(tile_width / 4),
-                    (tile_height >> index).max(tile_height / 4),
-                    256,
-                    1,
-                )
+                ((tile_width >> (index + 1)).max(tile_width / 4), (tile_height >> index).max(tile_height / 4), 256, 1)
             } else {
-                (
-                    w.next_multiple_of(tile_width),
-                    h.next_multiple_of(tile_height),
-                    4096,
-                    5,
-                )
+                (w.next_multiple_of(tile_width), h.next_multiple_of(tile_height), 4096, 5)
             };
             let size = u64::from(pitch * element_bytes) * u64::from(rows);
             let width_texels = (width >> level).max(1);
@@ -386,14 +381,7 @@ impl Plane {
                 swizzle,
                 samples: 1,
                 packed_tail: u32::from(in_tail),
-                padding: [
-                    if in_tail {
-                        tail_offset_4k(tail_index, tile_width, tile_height)
-                    } else {
-                        0
-                    },
-                    0,
-                ],
+                padding: [if in_tail { tail_offset_4k(tail_index, tile_width, tile_height) } else { 0 }, 0],
                 ..Mip::default()
             };
             if !in_tail {
@@ -453,32 +441,20 @@ impl Plane {
     #[must_use]
     pub fn mip_extent(&self, level: u32) -> Option<(u32, u32, u32, bool)> {
         let mip = self.mips.get(level as usize)?;
-        (level < self.mip_count()).then_some((
-            mip.width_elements,
-            mip.height_elements,
-            mip.depth,
-            mip.swizzle == 0,
-        ))
+        (level < self.mip_count()).then_some((mip.width_elements, mip.height_elements, mip.depth, mip.swizzle == 0))
     }
 
     /// Logical texel dimensions and primary hardware image swizzle.
     #[must_use]
     pub fn image_extent(&self) -> (u32, u32, u32) {
         let mip = &self.mips[0];
-        (
-            mip.width_texels,
-            mip.height_texels,
-            abi_swizzle_mode(self.alignment, mip.swizzle),
-        )
+        (mip.width_texels, mip.height_texels, abi_swizzle_mode(self.alignment, mip.swizzle))
     }
 
     /// Byte offset of mip `level` in the plane.
     #[must_use]
     pub fn mip_offset(&self, level: u32) -> Option<u64> {
-        self.mips
-            .get(level as usize)
-            .filter(|_| level < self.mip_count())
-            .map(|m| m.offset)
+        self.mips.get(level as usize).filter(|_| level < self.mip_count()).map(|m| m.offset)
     }
 
     /// Mips laid out on their own, before the packed tail.
@@ -526,17 +502,13 @@ impl Plane {
     /// Metadata tiles across the base mip.
     #[must_use]
     pub fn metadata_tile_stride(&self) -> u32 {
-        self.mips[0]
-            .width_texels
-            .div_ceil(self.metadata_tile_shape().0)
+        self.mips[0].width_texels.div_ceil(self.metadata_tile_shape().0)
     }
 
     /// Metadata tile rows down the base mip.
     #[must_use]
     pub fn metadata_tile_rows(&self) -> u32 {
-        self.mips[0]
-            .height_texels
-            .div_ceil(self.metadata_tile_shape().1)
+        self.mips[0].height_texels.div_ceil(self.metadata_tile_shape().1)
     }
 
     /// Range within the Xbox allocation occupied by this mip, including padding.
@@ -561,7 +533,6 @@ impl Plane {
     pub fn element_offset_in_slice(&self, slice: u32, level: u32, x: u64, y: u32) -> Option<u64> {
         self.element_offset_for_hardware(slice, level, x, y, false)
     }
-
 }
 
 type VolumeTile = (u32, u32, u32, &'static [u8], &'static [u8], &'static [u8]);
@@ -593,8 +564,5 @@ fn microtile_bits(bytes: u32, mode: u32) -> Option<(&'static [u8], &'static [u8]
 }
 
 fn scatter(value: u32, positions: &[u8]) -> u32 {
-    positions
-        .iter()
-        .enumerate()
-        .fold(0, |bits, (i, bit)| bits | (((value >> i) & 1) << bit))
+    positions.iter().enumerate().fold(0, |bits, (i, bit)| bits | (((value >> i) & 1) << bit))
 }

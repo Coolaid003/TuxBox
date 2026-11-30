@@ -15,19 +15,11 @@ impl Description<'_> {
     /// # Safety
     ///
     /// Every pointer reachable through the description must remain valid until return.
-    unsafe fn compile(
-        self,
-        device: &ID3D12Device5,
-        previous: Option<&ID3D12StateObject>,
-    ) -> Result<ID3D12StateObject> {
+    unsafe fn compile(self, device: &ID3D12Device5, previous: Option<&ID3D12StateObject>) -> Result<ID3D12StateObject> {
         if let Some(previous) = previous {
             // SAFETY: every pointer reachable through the description stays valid until return (`# Safety`),
             // and `previous` is live.
-            unsafe {
-                device
-                    .cast::<ID3D12Device7>()?
-                    .AddToStateObject(self.0, previous)
-            }
+            unsafe { device.cast::<ID3D12Device7>()?.AddToStateObject(self.0, previous) }
         } else {
             // SAFETY: every pointer reachable through the description stays valid until return (`# Safety`).
             unsafe { device.CreateStateObject(self.0) }
@@ -55,9 +47,7 @@ pub(super) unsafe fn compile(
             // it (`# Safety`).
             .spawn_scoped(scope, move || unsafe { borrowed.compile(device, previous) })
             .map_err(|error| {
-                error
-                    .raw_os_error()
-                    .map_or(E_OUTOFMEMORY, |code| HRESULT::from_win32(code.cast_unsigned()))
+                error.raw_os_error().map_or(E_OUTOFMEMORY, |code| HRESULT::from_win32(code.cast_unsigned()))
             })?;
         worker.join().map_err(|_| E_FAIL)?
     })

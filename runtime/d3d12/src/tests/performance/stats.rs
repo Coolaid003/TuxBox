@@ -62,20 +62,30 @@ fn lines_show_the_host_and_tuxbox_numbers() {
         video: Some((3 << 29, 15 << 30)),
         gpu: Gpu { load: Some(98.0), celsius: Some(61.4), megahertz: Some(2745.0), watts: None },
     };
-    let work = Work { translating: 3, building: 2, empty_pipelines: 195, compiling: 1, queued: 24, longest: Some((0x158f_5f4c, 45)) };
+    let work = Work {
+        translating: 3,
+        building: 2,
+        empty_pipelines: 195,
+        compiling: 1,
+        queued: 24,
+        longest: Some((0x158f_5f4c, 45)),
+    };
     let lines = lines(&frames(&[20_000; 60]), &host, &work);
-    assert_eq!(lines, [
-        "FPS 50.0   1% low 50.0",
-        "Frame 20.0 ms   longest 20.0 ms",
-        "CPU 45%   game 38%",
-        "GPU 98%  61 C  2745 MHz  - W",
-        "Game 13.0 GB  committed 29.0 GB",
-        "RAM 22.0 / 32.0 GB",
-        "Swap 15.0 / 62.0 GB",
-        "VRAM 1.5 / 15.0 GB",
-        "Shaders 3 | building 2 | empty 195",
-        "Compiling 1 +24 | 158f5f4c 45s",
-    ]);
+    assert_eq!(
+        lines,
+        [
+            "FPS 50.0   1% low 50.0",
+            "Frame 20.0 ms   longest 20.0 ms",
+            "CPU 45%   game 38%",
+            "GPU 98%  61 C  2745 MHz  - W",
+            "Game 13.0 GB  committed 29.0 GB",
+            "RAM 22.0 / 32.0 GB",
+            "Swap 15.0 / 62.0 GB",
+            "VRAM 1.5 / 15.0 GB",
+            "Shaders 3 | building 2 | empty 195",
+            "Compiling 1 +24 | 158f5f4c 45s",
+        ]
+    );
     // Every supported locale must fit inside the performance panel's column budget.
     let busy = Work { compiling: 32, queued: 9_999, longest: Some((u32::MAX, 99_999)), ..work };
     let max_cols = crate::present::overlay::layout::PERF_COLUMNS as usize;
@@ -114,8 +124,10 @@ fn sysfs_values_are_read_in_their_units() {
 
 #[test]
 fn only_the_nvml_entry_of_the_wine_dll_path_is_used() {
-    assert_eq!(wine_nvml_path("/opt/p/files/lib/wine/nvidia-libs/nvml/wine").as_deref(),
-               Some(r"Z:\opt\p\files\lib\wine\nvidia-libs\nvml\wine\x86_64-windows\nvml.dll"));
+    assert_eq!(
+        wine_nvml_path("/opt/p/files/lib/wine/nvidia-libs/nvml/wine").as_deref(),
+        Some(r"Z:\opt\p\files\lib\wine\nvidia-libs\nvml\wine\x86_64-windows\nvml.dll")
+    );
     assert_eq!(wine_nvml_path("/opt/p/files/lib/wine"), None);
     assert_eq!(wine_nvml_path("nvml/wine"), None);
 }

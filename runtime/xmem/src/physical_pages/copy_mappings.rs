@@ -1,6 +1,6 @@
 //! Queue-ordered aliases of a registered, section-backed 64 KiB page pool.
-use super::{PAGE, POOL, PageBacking, Pool, shared_pages};
 use super::backing::DeferredKind;
+use super::{PAGE, POOL, PageBacking, Pool, shared_pages};
 use std::{collections::HashMap, ops::Range, slice};
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_ADDRESS, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, ERROR_NOT_SUPPORTED,
@@ -100,16 +100,11 @@ impl Pool {
                     // slot that held private memory before is none, and an
                     // import of the alias resolves the token's backing anyway,
                     // so it takes a private copy like any other GPU alias.
-                    pool.map_shared_page(at, token)?
-                        || pool.map_private_page(at, token, true)?
+                    pool.map_shared_page(at, token)? || pool.map_private_page(at, token, true)?
                 } else {
                     pool.map_private_page(at, token, true)?
                 };
-                if done {
-                    Ok(())
-                } else {
-                    Err(ERROR_INVALID_ADDRESS)
-                }
+                if done { Ok(()) } else { Err(ERROR_INVALID_ADDRESS) }
             };
             if let Err(error) = map(self, token) {
                 if let Some(previous) = previous {
@@ -122,16 +117,10 @@ impl Pool {
     }
 
     fn update_aliases(&mut self, updates: &[Change]) -> Result<(), u32> {
-        self.gpu_aliases
-            .try_reserve(updates.len())
-            .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
-        self.mappings
-            .try_reserve(updates.len())
-            .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+        self.gpu_aliases.try_reserve(updates.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+        self.mappings.try_reserve(updates.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
         let mut tokens = Vec::new();
-        tokens
-            .try_reserve(updates.len())
-            .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+        tokens.try_reserve(updates.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
         let mut done = 0;
         let apply = (|| {
             while let Some(first) = updates.get(done) {
@@ -182,15 +171,8 @@ impl Pool {
     /// # Safety
     ///
     /// Each batch's `ranges` must be null or hold its `count` ranges, valid through this call.
-    unsafe fn plan_batch(
-        &self,
-        batches: &[Batch],
-        source: usize,
-        pages: u32,
-    ) -> Result<Vec<Change>, u32> {
-        let source_end = source
-            .checked_add(pages as usize * PAGE)
-            .ok_or(ERROR_INVALID_PARAMETER)?;
+    unsafe fn plan_batch(&self, batches: &[Batch], source: usize, pages: u32) -> Result<Vec<Change>, u32> {
+        let source_end = source.checked_add(pages as usize * PAGE).ok_or(ERROR_INVALID_PARAMETER)?;
         let mut targets = HashMap::new();
         for batch in batches {
             let mut at = batch.destination;
@@ -219,17 +201,11 @@ impl Pool {
                         return Err(ERROR_INVALID_PARAMETER);
                     }
                 }
-                targets
-                    .try_reserve(range.count as usize)
-                    .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+                targets.try_reserve(range.count as usize).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
                 for i in 0..range.count {
                     let token = match range.mode {
                         0 | 1 => {
-                            let index = if range.mode == 0 {
-                                range.source + i
-                            } else {
-                                range.source
-                            };
+                            let index = if range.mode == 0 { range.source + i } else { range.source };
                             let entry = source + index as usize * PAGE;
                             let token = *self.mappings.get(&entry).ok_or(ERROR_INVALID_ADDRESS)?;
                             if self.pages[&token].mapped {
@@ -246,15 +222,9 @@ impl Pool {
             }
         }
         let mut updates = Vec::new();
-        updates
-            .try_reserve(targets.len())
-            .map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
+        updates.try_reserve(targets.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
         for (at, new) in targets {
-            updates.push(Change {
-                at,
-                old: self.mappings.get(&at).copied(),
-                new,
-            });
+            updates.push(Change { at, old: self.mappings.get(&at).copied(), new });
         }
         updates.sort_unstable_by_key(|e| e.at);
 
@@ -332,18 +302,11 @@ unsafe extern "system" fn validate_pinned_page_mappings(
     }
     // SAFETY: `batches` holds `count` batches, each with its ranges, valid until this returns (`# Safety`).
     let plan = unsafe {
-        array(batches, count).and_then(|batches| {
-            POOL.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .plan_batch(batches, source, pages)
-        })
+        array(batches, count)
+            .and_then(|batches| POOL.lock().unwrap_or_else(|e| e.into_inner()).plan_batch(batches, source, pages))
     };
     match plan {
-        Ok(updates)
-            if updates
-                .iter()
-                .any(|entry| entry.at < end && start < entry.at + PAGE) =>
-        {
+        Ok(updates) if updates.iter().any(|entry| entry.at < end && start < entry.at + PAGE) => {
             windows_sys::Win32::Foundation::E_NOTIMPL
         }
         Ok(_) => 0,

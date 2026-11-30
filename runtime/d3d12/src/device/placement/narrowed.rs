@@ -34,7 +34,11 @@ pub(super) type Held = Vec<Vec<Option<Digest>>>;
 
 /// The textures of `doubted` to check with this batch, which writes `writes`,
 /// and what their mips hold.
-pub(super) fn choose(doubted: Vec<Arc<Texture>>, writes: &[Arc<Texture>], pending: &[PendingWrite]) -> (Vec<Arc<Texture>>, Held) {
+pub(super) fn choose(
+    doubted: Vec<Arc<Texture>>,
+    writes: &[Arc<Texture>],
+    pending: &[PendingWrite],
+) -> (Vec<Arc<Texture>>, Held) {
     let mut seen: HashSet<*const Texture> = writes.iter().map(Arc::as_ptr).collect();
     let mut chosen = Vec::new();
     for texture in doubted {
@@ -149,7 +153,11 @@ fn window() {
     drop(next);
     crate::diagnostics::log(&format!(
         "narrowed write check: batches copied={} textures chosen={} mips compared={} changed={} skipped={}, in all",
-        BATCHES.load(Ordering::Relaxed), CHOSEN.load(Ordering::Relaxed), MIPS.load(Ordering::Relaxed), CHANGED.load(Ordering::Relaxed), SKIPPED.load(Ordering::Relaxed),
+        BATCHES.load(Ordering::Relaxed),
+        CHOSEN.load(Ordering::Relaxed),
+        MIPS.load(Ordering::Relaxed),
+        CHANGED.load(Ordering::Relaxed),
+        SKIPPED.load(Ordering::Relaxed),
     ));
 }
 

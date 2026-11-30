@@ -36,45 +36,25 @@ use std::sync::LazyLock;
 /// Subsets in each BC7 mode.
 pub const SUBSETS: [u8; 8] = [3, 2, 3, 2, 1, 1, 1, 2];
 /// Endpoint bits of R, G, B, A per mode, without p-bits.
-pub const CHANNEL_BITS: [[u8; 4]; 8] = [
-    [4, 4, 4, 0],
-    [6, 6, 6, 0],
-    [5, 5, 5, 0],
-    [7, 7, 7, 0],
-    [5, 5, 5, 6],
-    [7, 7, 7, 8],
-    [7, 7, 7, 7],
-    [5, 5, 5, 5],
-];
+pub const CHANNEL_BITS: [[u8; 4]; 8] =
+    [[4, 4, 4, 0], [6, 6, 6, 0], [5, 5, 5, 0], [7, 7, 7, 0], [5, 5, 5, 6], [7, 7, 7, 8], [7, 7, 7, 7], [5, 5, 5, 5]];
 /// Index bits of the first and second set per mode.
-pub const INDEX_BITS: [[u8; 2]; 8] = [
-    [3, 0],
-    [3, 0],
-    [2, 0],
-    [2, 0],
-    [3, 2],
-    [2, 2],
-    [4, 0],
-    [2, 0],
-];
+pub const INDEX_BITS: [[u8; 2]; 8] = [[3, 0], [3, 0], [2, 0], [2, 0], [3, 2], [2, 2], [4, 0], [2, 0]];
 /// Partition selector bits in each BC7 mode.
 pub const PARTITION_BITS: [u8; 8] = [4, 6, 6, 6, 0, 0, 0, 6];
 /// Anchor of the second subset in two-subset partitions (BC7 specification).
 pub(crate) const ANCHOR_2: [u8; 64] = [
-    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 2, 8, 2, 2, 8, 8, 15, 2, 8,
-    2, 2, 8, 8, 2, 2, 15, 15, 6, 8, 2, 8, 15, 15, 2, 8, 2, 2, 2, 15, 15, 6, 6, 2, 6, 8, 15, 15, 2,
-    2, 15, 15, 15, 15, 15, 2, 2, 15,
+    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 2, 8, 2, 2, 8, 8, 15, 2, 8, 2, 2, 8, 8, 2, 2,
+    15, 15, 6, 8, 2, 8, 15, 15, 2, 8, 2, 2, 2, 15, 15, 6, 6, 2, 6, 8, 15, 15, 2, 2, 15, 15, 15, 15, 15, 2, 2, 15,
 ];
 /// Anchors of the second and third subsets in three-subset partitions.
 const ANCHOR_3A: [u8; 64] = [
-    3, 3, 15, 15, 8, 3, 15, 15, 8, 8, 6, 6, 6, 5, 3, 3, 3, 3, 8, 15, 3, 3, 6, 10, 5, 8, 8, 6, 8, 5,
-    15, 15, 8, 15, 3, 5, 6, 10, 8, 15, 15, 3, 15, 5, 15, 15, 15, 15, 3, 15, 5, 5, 5, 8, 5, 10, 5,
-    10, 8, 13, 15, 12, 3, 3,
+    3, 3, 15, 15, 8, 3, 15, 15, 8, 8, 6, 6, 6, 5, 3, 3, 3, 3, 8, 15, 3, 3, 6, 10, 5, 8, 8, 6, 8, 5, 15, 15, 8, 15, 3,
+    5, 6, 10, 8, 15, 15, 3, 15, 5, 15, 15, 15, 15, 3, 15, 5, 5, 5, 8, 5, 10, 5, 10, 8, 13, 15, 12, 3, 3,
 ];
 const ANCHOR_3B: [u8; 64] = [
-    15, 8, 8, 3, 15, 15, 3, 8, 15, 15, 15, 15, 15, 15, 15, 8, 15, 8, 15, 3, 15, 8, 15, 8, 3, 15, 6,
-    10, 15, 15, 10, 8, 15, 3, 15, 10, 10, 8, 9, 10, 6, 15, 8, 15, 3, 6, 6, 8, 15, 3, 15, 15, 15,
-    15, 15, 15, 15, 15, 15, 15, 3, 15, 15, 8,
+    15, 8, 8, 3, 15, 15, 3, 8, 15, 15, 15, 15, 15, 15, 15, 8, 15, 8, 15, 3, 15, 8, 15, 8, 3, 15, 6, 10, 15, 15, 10, 8,
+    15, 3, 15, 10, 10, 8, 9, 10, 6, 15, 8, 15, 3, 6, 6, 8, 15, 3, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 3, 15, 15, 8,
 ];
 /// The lanes of the four rows of each index set.
 const INDEX_LANES: [[usize; 4]; 2] = [[11, 12, 13, 14], [6, 7, 8, 10]];
@@ -135,12 +115,7 @@ pub fn control_code(e: u16, o: u16) -> usize {
 pub static CONTROL: LazyLock<[Option<Control>; 512]> = LazyLock::new(|| {
     let mut table = [None; 512];
     for c in &CONTROLS {
-        let control = Control {
-            mode: c[2],
-            partition: c[3],
-            rotation: c[4],
-            selection: c[5],
-        };
+        let control = Control { mode: c[2], partition: c[3], rotation: c[4], selection: c[5] };
         table[control_code(u16::from(c[0]), u16::from(c[1]))] = Some(control);
     }
     table
@@ -159,10 +134,7 @@ pub struct State {
 
 fn dictionary(k: usize) -> State {
     let (subsets, ep, ix) = &DICTIONARY[k];
-    let mut st = State {
-        subsets: *subsets,
-        ..Default::default()
-    };
+    let mut st = State { subsets: *subsets, ..Default::default() };
     for (j, &v) in ep.iter().enumerate() {
         st.ep[j / 8][j % 8] = v;
     }
@@ -195,11 +167,7 @@ pub fn index_pair(symbol: u16, row: usize) -> (u16, u16) {
 /// The index symbol holding residual codes `left` and `right` in row `row`.
 #[must_use]
 pub fn index_symbol(left: u16, right: u16, row: usize) -> u16 {
-    u16::from(if row < 3 {
-        interleave(right, left)
-    } else {
-        interleave(left, right)
-    })
+    u16::from(if row < 3 { interleave(right, left) } else { interleave(left, right) })
 }
 
 struct Bits {
@@ -232,10 +200,7 @@ pub fn pack(c: Control, st: &State, out: &mut [u8]) {
     let prec = c.precision();
     let mut w = Bits { v: 0, at: 0 };
     w.put(1 << mode, mode + 1);
-    w.put(
-        u32::from(c.partition),
-        u32::from(PARTITION_BITS[usize::from(c.mode)]),
-    );
+    w.put(u32::from(c.partition), u32::from(PARTITION_BITS[usize::from(c.mode)]));
     if mode == 4 || mode == 5 {
         w.put(u32::from(c.rotation), 2);
     }
@@ -288,10 +253,7 @@ pub fn pack(c: Control, st: &State, out: &mut [u8]) {
 /// The new state of block `i` from its residuals and the two references.
 fn apply(c: Control, lanes: &Symbols, i: usize, er: &State, xr: &State) -> State {
     let subsets = c.subsets();
-    let mut st = State {
-        subsets: u8::try_from(subsets).expect("at most 3 subsets"),
-        ..Default::default()
-    };
+    let mut st = State { subsets: u8::try_from(subsets).expect("at most 3 subsets"), ..Default::default() };
     let common = subsets.min(usize::from(er.subsets));
     for (ch, &p) in c.precision().iter().enumerate() {
         if p == 0 {
@@ -320,9 +282,7 @@ fn apply(c: Control, lanes: &Symbols, i: usize, er: &State, xr: &State) -> State
                 for (h, code) in [l, r].into_iter().enumerate() {
                     let p = 4 * row + 2 * half + h;
                     let base = xr.ix[set][p] >> (4 - b);
-                    st.ix[set][p] = (base.wrapping_add(residual(code, u32::from(b)))
-                        & (0xf >> (4 - b)))
-                        << (4 - b);
+                    st.ix[set][p] = (base.wrapping_add(residual(code, u32::from(b))) & (0xf >> (4 - b))) << (4 - b);
                 }
             }
         }
@@ -337,10 +297,7 @@ pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Report {
     let mut report = Report::default();
     let (l0, l1, l15) = (lanes.lane(0), lanes.lane(1), lanes.lane(15));
     for (i, block) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
-        let (er, xr) = references(
-            interleave(l0[2 * i], l0[2 * i + 1]),
-            interleave(l1[2 * i], l1[2 * i + 1]),
-        );
+        let (er, xr) = references(interleave(l0[2 * i], l0[2 * i + 1]), interleave(l1[2 * i], l1[2 * i + 1]));
         let Some(c) = controls[control_code(l15[2 * i], l15[2 * i + 1])] else {
             report.unknown_controls += 1;
             block.fill(0);

@@ -1,9 +1,7 @@
 //! The Series barrier groups have the desktop layout with guest COM resource pointers.
 use super::*;
 
-fn guest_pointer(
-    field: &mem::ManuallyDrop<Option<ID3D12Resource>>,
-) -> Result<*mut c_void, HRESULT> {
+fn guest_pointer(field: &mem::ManuallyDrop<Option<ID3D12Resource>>) -> Result<*mut c_void, HRESULT> {
     field.as_ref().map(Interface::as_raw).ok_or(E_INVALIDARG)
 }
 
@@ -11,11 +9,7 @@ fn borrow_resource(field: &mut mem::ManuallyDrop<Option<ID3D12Resource>>, native
     // Desktop D3D12 borrows the COM pointer for the duration of the call.
     // SAFETY: `Option<ID3D12Resource>` is one nullable COM pointer, so the field holds exactly one pointer;
     // being `ManuallyDrop`, the borrowed pointer is never released, and its guest proxy keeps it alive.
-    unsafe {
-        ptr::from_mut(field)
-            .cast::<*mut c_void>()
-            .write(native.as_raw())
-    };
+    unsafe { ptr::from_mut(field).cast::<*mut c_void>().write(native.as_raw()) };
 }
 
 fn texture_group(api: &ID3D12GraphicsCommandList7, items: &[D3D12_TEXTURE_BARRIER]) {
@@ -26,9 +20,7 @@ fn texture_group(api: &ID3D12GraphicsCommandList7, items: &[D3D12_TEXTURE_BARRIE
             api.Barrier(&[D3D12_BARRIER_GROUP {
                 Type: D3D12_BARRIER_TYPE_TEXTURE,
                 NumBarriers: u32::try_from(items.len()).expect("a batch of barriers"),
-                Anonymous: D3D12_BARRIER_GROUP_0 {
-                    pTextureBarriers: items.as_ptr(),
-                },
+                Anonymous: D3D12_BARRIER_GROUP_0 { pTextureBarriers: items.as_ptr() },
             }]);
         }
     }
@@ -55,13 +47,10 @@ unsafe fn record(
             D3D12_BARRIER_TYPE_GLOBAL => unsafe { native.Barrier(slice::from_ref(group)) },
             D3D12_BARRIER_TYPE_BUFFER => {
                 let mut barriers = Vec::new();
-                barriers
-                    .try_reserve_exact(count)
-                    .map_err(|_| E_OUTOFMEMORY)?;
+                barriers.try_reserve_exact(count).map_err(|_| E_OUTOFMEMORY)?;
                 // SAFETY: a buffer group's union holds its non-null array of `count` barriers (checked above,
                 // `# Safety`).
-                for item in unsafe { slice::from_raw_parts(group.Anonymous.pBufferBarriers, count) }
-                {
+                for item in unsafe { slice::from_raw_parts(group.Anonymous.pBufferBarriers, count) } {
                     let resource =
                         // SAFETY: the barrier's resource is a live guest resource (the proxy contract), and
                         // `owner` the list's device (commands module docs).
@@ -71,11 +60,7 @@ unsafe fn record(
                     // pointer below, and `ManuallyDrop` keeps either copy from releasing it.
                     let mut item = unsafe { ptr::read(item) };
                     if let Some((delta, len)) = resource.state.buffer_window() {
-                        let size = if item.Size == u64::MAX && item.Offset == 0 {
-                            len
-                        } else {
-                            item.Size
-                        };
+                        let size = if item.Size == u64::MAX && item.Offset == 0 { len } else { item.Size };
                         if size == 0 || item.Offset.checked_add(size).is_none_or(|end| end > len) {
                             return Err(E_INVALIDARG);
                         }
@@ -107,18 +92,14 @@ unsafe fn record(
                 // `native` is open.
                 unsafe {
                     native.Barrier(&[D3D12_BARRIER_GROUP {
-                        Anonymous: D3D12_BARRIER_GROUP_0 {
-                            pBufferBarriers: barriers.as_ptr(),
-                        },
+                        Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: barriers.as_ptr() },
                         ..*group
                     }]);
                 }
             }
             D3D12_BARRIER_TYPE_TEXTURE => {
                 let mut barriers = Vec::new();
-                barriers
-                    .try_reserve_exact(count)
-                    .map_err(|_| E_OUTOFMEMORY)?;
+                barriers.try_reserve_exact(count).map_err(|_| E_OUTOFMEMORY)?;
                 for item in
                     // SAFETY: a texture group's union holds its non-null array of `count` barriers (checked
                     // above, `# Safety`).
@@ -172,11 +153,7 @@ unsafe fn record(
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-pub(super) unsafe extern "system" fn barrier(
-    list: &List,
-    count: u32,
-    groups: *const D3D12_BARRIER_GROUP,
-) {
+pub(super) unsafe extern "system" fn barrier(list: &List, count: u32, groups: *const D3D12_BARRIER_GROUP) {
     let mut state = recording(list);
     if count == 0 || !state.prepare_state() {
         return;
@@ -195,9 +172,7 @@ pub(super) unsafe extern "system" fn barrier(
     // SAFETY: each group points at `NumBarriers` barriers of its type (the proxy contract), as `record`
     // requires.
     if let Err(error) = unsafe { record(list, &native, groups) } {
-        crate::diagnostics::recording_error(format_args!(
-            "enhanced resource barrier group ({error:?})"
-        ));
+        crate::diagnostics::recording_error(format_args!("enhanced resource barrier group ({error:?})"));
         state.error = error;
     } else {
         // SAFETY: record checked each group's count and pointer.

@@ -105,8 +105,7 @@ impl Lane<'_> {
     }
 
     fn advance(&self) -> u32 {
-        self.model
-            .map_or(self.p1, |m| m.advance(self.p1, self.symbol))
+        self.model.map_or(self.p1, |m| m.advance(self.p1, self.symbol))
     }
 }
 
@@ -118,12 +117,7 @@ impl Lane<'_> {
 /// [`Error::BadAlphabet`] for an unsupported lane width or a symbol count that overflows; [`Error::EndState`]
 /// when a lane finishes in a state no encoder produces; [`Error::Truncated`] or [`Error::Stalled`] when
 /// decoding stops making progress with the input exhausted or not; and the errors of [`crate::rans::decode`].
-pub fn decode(
-    source: &mut impl Source,
-    widths: &[u8],
-    per_lane: usize,
-    models: &Models,
-) -> Result<Symbols, Error> {
+pub fn decode(source: &mut impl Source, widths: &[u8], per_lane: usize, models: &Models) -> Result<Symbols, Error> {
     let count = widths.len();
     if count == 0
         || count > MAX_LANES
@@ -135,9 +129,7 @@ pub fn decode(
     }
     let total = count.checked_mul(per_lane).ok_or(Error::BadAlphabet)?;
     let mut symbols = Vec::new();
-    symbols
-        .try_reserve_exact(total)
-        .map_err(|_| Error::BadAlphabet)?;
+    symbols.try_reserve_exact(total).map_err(|_| Error::BadAlphabet)?;
     symbols.resize(total, 0u16);
     let mut lanes: Vec<Lane> = widths
         .iter()
@@ -187,11 +179,7 @@ pub fn decode(
                 continue;
             }
             if matches!(lane.state, State::Payload | State::Drain) {
-                lane.p0 = if lane.symbol_full {
-                    lane.advance()
-                } else {
-                    lane.p1
-                };
+                lane.p0 = if lane.symbol_full { lane.advance() } else { lane.p1 };
             }
             if let Some(b) = byte {
                 lane.input = b;
@@ -226,28 +214,17 @@ pub fn decode(
         }
         cycle += 1;
         if finished {
-            if lanes
-                .iter()
-                .any(|l| !matches!(l.end_state, LOWER | 0x1_0000 | 0x100))
-            {
+            if lanes.iter().any(|l| !matches!(l.end_state, LOWER | 0x1_0000 | 0x100)) {
                 return Err(Error::EndState);
             }
-            return Ok(Symbols {
-                per_lane,
-                symbols,
-                consumed,
-            });
+            return Ok(Symbols { per_lane, symbols, consumed });
         }
         let now = (consumed, written.iter().sum::<usize>(), states);
         if now != progress {
             progress = now;
             progressed_at = cycle;
         } else if cycle - progressed_at > 64 {
-            return Err(if exhausted {
-                Error::Truncated
-            } else {
-                Error::Stalled
-            });
+            return Err(if exhausted { Error::Truncated } else { Error::Stalled });
         }
     }
 }
@@ -283,11 +260,7 @@ fn phase1<'m>(lane: &mut Lane<'m>, models: &'m Models, per_lane: u32) -> Result<
         State::Header1 => {
             if lane.input_full {
                 lane.input_full = false;
-                lane.model = Some(
-                    models
-                        .get(lane.width, lane.index)
-                        .ok_or(Error::MissingModel)?,
-                );
+                lane.model = Some(models.get(lane.width, lane.index).ok_or(Error::MissingModel)?);
                 if lane.long_header {
                     lane.input_left = u32::from(lane.input);
                     lane.state = State::Header2;
@@ -306,15 +279,8 @@ fn phase1<'m>(lane: &mut Lane<'m>, models: &'m Models, per_lane: u32) -> Result<
         }
         state @ (State::Payload | State::Drain) => {
             let model = lane.model.ok_or(Error::MissingModel)?;
-            let feeds = state == State::Payload
-                && lane.p0 < LOWER
-                && lane.input_left > 0
-                && lane.input_full;
-            let x = if feeds {
-                (lane.p0 & 0xff_ffff) << 8 | u32::from(lane.input)
-            } else {
-                lane.p0
-            };
+            let feeds = state == State::Payload && lane.p0 < LOWER && lane.input_left > 0 && lane.input_full;
+            let x = if feeds { (lane.p0 & 0xff_ffff) << 8 | u32::from(lane.input) } else { lane.p0 };
             let decodes = x > LOWER && lane.output_left > 0;
             if decodes {
                 lane.output_left -= 1;
@@ -325,11 +291,7 @@ fn phase1<'m>(lane: &mut Lane<'m>, models: &'m Models, per_lane: u32) -> Result<
             let end = |lane: &mut Lane| {
                 lane.done = true;
                 lane.state = State::Idle;
-                lane.end_state = if decodes {
-                    model.advance(x, lane.symbol)
-                } else {
-                    x
-                };
+                lane.end_state = if decodes { model.advance(x, lane.symbol) } else { x };
             };
             if state == State::Payload {
                 if feeds {
@@ -371,12 +333,7 @@ fn phase1<'m>(lane: &mut Lane<'m>, models: &'m Models, per_lane: u32) -> Result<
 ///
 /// As [`decode`], and [`Error::TrailingData`] when bytes other than zero padding follow the bytes the lanes
 /// read.
-pub fn decode_slice(
-    data: &[u8],
-    widths: &[u8],
-    per_lane: usize,
-    models: &Models,
-) -> Result<Symbols, Error> {
+pub fn decode_slice(data: &[u8], widths: &[u8], per_lane: usize, models: &Models) -> Result<Symbols, Error> {
     let symbols = decode(&mut data.iter().copied(), widths, per_lane, models)?;
     if data[symbols.consumed..].iter().any(|&b| b != 0) {
         return Err(Error::TrailingData);

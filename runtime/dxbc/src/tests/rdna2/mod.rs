@@ -1,8 +1,8 @@
 use super::*;
 
+mod conformance;
 #[path = "format_stats.rs"]
 mod format_stats;
-mod conformance;
 
 #[test]
 fn decodes_fetch_call_registers_and_gfx1013_multiply_add() {
@@ -30,30 +30,12 @@ fn decodes_fetch_call_registers_and_gfx1013_multiply_add() {
 fn walks_mixed_length_llvm_gfx1030_instructions_in_order() {
     // llvm-mc: s_mov_b32 s2, 0xabcd0123; v_interp_p2_f32 v1, v2, attr3.y;
     // exp mrt0, v1, v2, v3, v4 done; s_endpgm.
-    let words = [
-        0xbe82_03ffu32,
-        0xabcd_0123,
-        0xc805_0d02,
-        0xf800_080f,
-        0x0403_0201,
-        0xbf81_0000,
-    ];
+    let words = [0xbe82_03ffu32, 0xabcd_0123, 0xc805_0d02, 0xf800_080f, 0x0403_0201, 0xbf81_0000];
     let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     let stream = disassemble(&bytes);
     assert!(stream.iter().all(Insn::is_complete));
-    let operations: Vec<_> = stream
-        .iter()
-        .map(|i| (i.offset, i.dwords, i.mnemonic.as_str()))
-        .collect();
-    assert_eq!(
-        operations,
-        [
-            (0, 2, "s_mov_b32"),
-            (8, 1, "v_interp_p2_f32"),
-            (12, 2, "exp"),
-            (20, 1, "s_endpgm")
-        ]
-    );
+    let operations: Vec<_> = stream.iter().map(|i| (i.offset, i.dwords, i.mnemonic.as_str())).collect();
+    assert_eq!(operations, [(0, 2, "s_mov_b32"), (8, 1, "v_interp_p2_f32"), (12, 2, "exp"), (20, 1, "s_endpgm")]);
     assert_eq!(stream[0].dst, [Opnd::Sgpr(2)]);
     assert_eq!(stream[0].src, [Opnd::Literal(0xabcd_0123)]);
     assert_eq!(stream[1].aux.imm, 3);

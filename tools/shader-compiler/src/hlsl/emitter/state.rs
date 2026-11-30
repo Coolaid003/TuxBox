@@ -44,9 +44,10 @@ impl<'a> Emitter<'a> {
                         && bytes[k + 1] == b'=';
                     let plain = bytes.get(k) == Some(&b'=') && bytes.get(k + 1) != Some(&b'=');
                     if (compound || plain)
-                        && let Ok(reg) = stmt[i + 1..j].parse::<u16>() {
-                            self.heap_bound.retain(|&(_, sgpr)| sgpr != reg);
-                        }
+                        && let Ok(reg) = stmt[i + 1..j].parse::<u16>()
+                    {
+                        self.heap_bound.retain(|&(_, sgpr)| sgpr != reg);
+                    }
                     i = j;
                     continue;
                 }
@@ -104,9 +105,10 @@ impl<'a> Emitter<'a> {
 
     pub(in crate::hlsl) fn touch(&mut self, o: &Opnd) {
         if let Opnd::Sgpr(_) | Opnd::Vgpr(_) = o
-            && let Ok(n) = name(o) {
-                self.regs.insert(n);
-            }
+            && let Ok(n) = name(o)
+        {
+            self.regs.insert(n);
+        }
     }
 
     /// Guarded write to a VGPR (inactive lanes keep their value).

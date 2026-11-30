@@ -114,7 +114,8 @@ pub(super) fn pack(format: PixelFormat, [r, g, b]: [u8; 3]) -> u32 {
 pub(super) fn marching_block(track: u32, phase: u32, period: u32) -> (u32, u32) {
     let block = (track / 4).max(1);
     let travel = track + block;
-    let head = u32::try_from(u64::from(phase % period.max(1)) * u64::from(travel) / u64::from(period.max(1))).expect("below travel");
+    let head = u32::try_from(u64::from(phase % period.max(1)) * u64::from(travel) / u64::from(period.max(1)))
+        .expect("below travel");
     let end = head.min(track);
     let start = head.saturating_sub(block).min(track);
     (start, end)

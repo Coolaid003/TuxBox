@@ -40,11 +40,8 @@ fn default_texture_uav_desc_synthesizes_raw_views_for_all_texture_dimensions() {
     assert_eq!(v2d.Format, DXGI_FORMAT_R32_UINT);
     assert_eq!(v2d.ViewDimension, D3D12_UAV_DIMENSION_TEXTURE2D);
 
-    let v2da = default_texture_uav_desc(
-        &D3D12_RESOURCE_DESC { DepthOrArraySize: 6, ..base },
-        DXGI_FORMAT_R32_UINT,
-    )
-    .expect("2D array UAV");
+    let v2da = default_texture_uav_desc(&D3D12_RESOURCE_DESC { DepthOrArraySize: 6, ..base }, DXGI_FORMAT_R32_UINT)
+        .expect("2D array UAV");
     assert_eq!(v2da.ViewDimension, D3D12_UAV_DIMENSION_TEXTURE2DARRAY);
     assert_eq!(unsafe { v2da.Anonymous.Texture2DArray.ArraySize }, 6);
 
@@ -57,12 +54,7 @@ fn default_texture_uav_desc_synthesizes_raw_views_for_all_texture_dimensions() {
     assert_eq!(v1d.ViewDimension, D3D12_UAV_DIMENSION_TEXTURE1D);
 
     let v1da = default_texture_uav_desc(
-        &D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE1D,
-            Height: 1,
-            DepthOrArraySize: 4,
-            ..base
-        },
+        &D3D12_RESOURCE_DESC { Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE1D, Height: 1, DepthOrArraySize: 4, ..base },
         DXGI_FORMAT_R16_UINT,
     )
     .expect("1D array UAV");
@@ -70,35 +62,25 @@ fn default_texture_uav_desc_synthesizes_raw_views_for_all_texture_dimensions() {
     assert_eq!(unsafe { v1da.Anonymous.Texture1DArray.ArraySize }, 4);
 
     let v3d = default_texture_uav_desc(
-        &D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE3D,
-            DepthOrArraySize: 8,
-            ..base
-        },
+        &D3D12_RESOURCE_DESC { Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE3D, DepthOrArraySize: 8, ..base },
         DXGI_FORMAT_R32_UINT,
     )
     .expect("3D UAV");
     assert_eq!(v3d.ViewDimension, D3D12_UAV_DIMENSION_TEXTURE3D);
     assert_eq!(unsafe { v3d.Anonymous.Texture3D.WSize }, 8);
 
-    assert!(default_texture_uav_desc(
-        &D3D12_RESOURCE_DESC { Dimension: D3D12_RESOURCE_DIMENSION_BUFFER, ..base },
-        DXGI_FORMAT_R32_UINT,
-    )
-    .is_none());
+    assert!(
+        default_texture_uav_desc(
+            &D3D12_RESOURCE_DESC { Dimension: D3D12_RESOURCE_DIMENSION_BUFFER, ..base },
+            DXGI_FORMAT_R32_UINT,
+        )
+        .is_none()
+    );
 }
 
 #[test]
 fn view_backing_returns_none_without_resource() {
     assert!(view_backing(None, None, None, None).is_none());
-    let _check_variant = |b: &DescriptorBacking| {
-        matches!(
-            b,
-            DescriptorBacking::Resource {
-                _native: _,
-                _depth: _,
-                _counter: _,
-            }
-        )
-    };
+    let _check_variant =
+        |b: &DescriptorBacking| matches!(b, DescriptorBacking::Resource { _native: _, _depth: _, _counter: _ });
 }

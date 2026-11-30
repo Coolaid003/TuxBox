@@ -13,12 +13,33 @@ const RECORD: &str = include_str!("host_profiles.txt");
 fn program(threads: u32, words: &[u32]) -> ShaderExtract {
     let isa: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     ShaderExtract {
-        flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(), stage: Stage::Compute, shader_model: (6, 0),
-        required_features: None, bitcode_stripped: true, fspx_config: None, ps09_pixel_inputs: None,
-        fssm: Vec::new(), entry: Some("main".into()), isa_data: isa.clone(), isa, isa_offset_in_fssm: 0,
-        psv_threads: None, isa_preamble: [0, threads, 1, 1], has_input_sig: false, has_output_sig: false,
-        has_psv0: false, has_root_sig: false, input_sig: Vec::new(), output_sig: Vec::new(), resources: Vec::new(),
-        gs_info: None, mesh_info: None, primitive_sig: Vec::new(), root_sig: None,
+        flat_inputs: Vec::new(),
+        flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
+        stage: Stage::Compute,
+        shader_model: (6, 0),
+        required_features: None,
+        bitcode_stripped: true,
+        fspx_config: None,
+        ps09_pixel_inputs: None,
+        fssm: Vec::new(),
+        entry: Some("main".into()),
+        isa_data: isa.clone(),
+        isa,
+        isa_offset_in_fssm: 0,
+        psv_threads: None,
+        isa_preamble: [0, threads, 1, 1],
+        has_input_sig: false,
+        has_output_sig: false,
+        has_psv0: false,
+        has_root_sig: false,
+        input_sig: Vec::new(),
+        output_sig: Vec::new(),
+        resources: Vec::new(),
+        gs_info: None,
+        mesh_info: None,
+        primitive_sig: Vec::new(),
+        root_sig: None,
     }
 }
 
@@ -26,9 +47,10 @@ fn program(threads: u32, words: &[u32]) -> ShaderExtract {
 fn summary(translated: &Result<Translated, String>) -> String {
     match translated {
         Ok(t) => {
-            let hash = t.hlsl.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
-                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-            });
+            let hash = t
+                .hlsl
+                .bytes()
+                .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
             let waves = t.required_wave_size.map_or("any".into(), |width| width.to_string());
             format!("{} waves={waves} {hash:016x}", t.profile)
         }
@@ -107,8 +129,10 @@ fn a_group_of_32_threads_runs_as_the_lower_half_of_a_console_wave() {
     }
     // Other incomplete waves have no host wave that holds exactly their lanes.
     for threads in [16, 48, 96] {
-        assert_eq!(translate(&program(threads, words)).map(|t| t.hlsl).unwrap_err(),
-            "wave operation requires complete 64-lane compute waves");
+        assert_eq!(
+            translate(&program(threads, words)).map(|t| t.hlsl).unwrap_err(),
+            "wave operation requires complete 64-lane compute waves"
+        );
     }
     // A whole wave keeps its two-lane form: every lane starts active.
     let whole = translate_paired_wave64(&program(64, words)).unwrap().hlsl;
@@ -120,15 +144,31 @@ fn a_group_of_32_threads_runs_as_the_lower_half_of_a_console_wave() {
 /// s_or_saveexec_b64 s[10:11], -1; s_mov_b32 exec_lo, 0xffff0000; s_mov_b32 exec_hi, 0xffff0000;
 /// the permute; s_mov_b64 exec, s[10:11].
 fn row_permute(op_sel: u32) -> ShaderExtract {
-    program(64, &[0xbe8a25c1, 0xbefe03ff, 0xffff0000, 0xbeff03ff, 0xffff0000, 0xd7780004 | op_sel << 11, 0x03058303,
-        0xbefe040a, 0xbf810000])
+    program(
+        64,
+        &[
+            0xbe8a25c1,
+            0xbefe03ff,
+            0xffff0000,
+            0xbeff03ff,
+            0xffff0000,
+            0xd7780004 | op_sel << 11,
+            0x03058303,
+            0xbefe040a,
+            0xbf810000,
+        ],
+    )
 }
 
 #[test]
 fn a_row_permute_treats_an_inactive_source_as_its_modifiers_say() {
     let hlsl = |op_sel| translate_paired_wave64(&row_permute(op_sel)).map(|t| t.hlsl);
     // Neither modifier: the destination keeps its value.
-    assert!(hlsl(0).unwrap().contains(" && (((tb_from0 < 32u ? exec_lo : exec_hi) >> (tb_from0 & 31u)) & 1u) != 0u) v4__[0] = tbp_0;"));
+    assert!(
+        hlsl(0)
+            .unwrap()
+            .contains(" && (((tb_from0 < 32u ? exec_lo : exec_hi) >> (tb_from0 & 31u)) & 1u) != 0u) v4__[0] = tbp_0;")
+    );
     // Fetch inactive, with and without the bit the console compiler also sets.
     for op_sel in [1, 9] {
         let hlsl = hlsl(op_sel).unwrap();
@@ -145,7 +185,9 @@ fn a_row_permute_treats_an_inactive_source_as_its_modifiers_say() {
 /// s_mov_b32 m0, s20; v_movrels_b32 v10, v20; v_movreld_b32 v24, v0; v_movrelsd_b32 v30, v20.
 #[test]
 fn register_relative_moves_index_one_table_of_lane_pairs() {
-    let hlsl = translate_paired_wave64(&program(64, &[0xbefc0314, 0x7e148714, 0x7e308500, 0x7e3c8914, 0xbf810000])).unwrap().hlsl;
+    let hlsl = translate_paired_wave64(&program(64, &[0xbefc0314, 0x7e148714, 0x7e308500, 0x7e3c8914, 0xbf810000]))
+        .unwrap()
+        .hlsl;
     assert!(hlsl.contains("uint tb_v[256][2] = (uint[256][2])0;") && hlsl.contains("#define v10__ tb_v[10]"), "{hlsl}");
     // Source plus M0, destination plus M0, and both.
     assert!(hlsl.contains("uint tbr_1 = tb_v[(20u + m0) & 255u][1];"), "{hlsl}");

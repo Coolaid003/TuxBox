@@ -163,8 +163,7 @@ pub(super) fn capture(
             continue;
         }
         // SAFETY: the bytecode outlives CreatePipelineState in the caller.
-        let bytes =
-            unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) };
+        let bytes = unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) };
         stages.push((index, offset, bytes));
     }
     if stages.is_empty() {
@@ -174,17 +173,18 @@ pub(super) fn capture(
     // two runs that record the same pipeline then share one record instead of
     // filling the folder with a copy each.
     let mut addresses: Vec<usize> = stages.iter().map(|(_, offset, _)| *offset).collect();
-    for at in [graphics.root.map(|(_, at)| at), graphics.layout.map(|(_, at)| at),
-               graphics.stream_output.map(|(_, at)| at)].into_iter().flatten() {
+    for at in
+        [graphics.root.map(|(_, at)| at), graphics.layout.map(|(_, at)| at), graphics.stream_output.map(|(_, at)| at)]
+            .into_iter()
+            .flatten()
+    {
         addresses.push(at);
     }
     // A record is named after the title's bytecode where it has it, so the name
     // survives a translator rebuild and two runs share one record.
     let identified: Vec<(usize, usize, &[u8])> = stages
         .iter()
-        .map(|(index, offset, bytes)| {
-            (*index, *offset, graphics.guest[*index].unwrap_or(*bytes))
-        })
+        .map(|(index, offset, bytes)| (*index, *offset, graphics.guest[*index].unwrap_or(*bytes)))
         .collect();
     let Some(name) = fingerprint(stream, &identified, &addresses) else { return };
     let folder = directory.join(&name);
@@ -224,11 +224,8 @@ pub(super) fn capture(
                 recipe.push_str(&format!("translated {} {} {}\n", STAGES[*index], compiled, bytes.len()));
             }
         }
-        let rooted: Vec<&str> = ["VS", "PS"]
-            .into_iter()
-            .zip(graphics.rooted)
-            .filter_map(|(name, rooted)| rooted.then_some(name))
-            .collect();
+        let rooted: Vec<&str> =
+            ["VS", "PS"].into_iter().zip(graphics.rooted).filter_map(|(name, rooted)| rooted.then_some(name)).collect();
         if !rooted.is_empty() {
             recipe.push_str(&format!("rooted {}\n", rooted.join(" ")));
         }

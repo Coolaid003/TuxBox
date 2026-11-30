@@ -1,6 +1,16 @@
 //! Scarlett ray compiler factories and desktop DXIL library linking.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::undocumented_unsafe_blocks,
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::cast_lossless
+    )
+)]
 mod bindings;
 mod continuations;
 use bindings::{Bindings, Multiple, Single};
@@ -13,8 +23,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Direct3D::Dxc::{CLSID_DxcAssembler, DxcBuffer, IDxcAssembler};
 use windows::Win32::Graphics::Direct3D::Dxc::{
-    CLSID_DxcLinker, CLSID_DxcUtils, DXC_CP_ACP, DxcCreateInstance2, IDxcLinker,
-    IDxcOperationResult, IDxcUtils,
+    CLSID_DxcLinker, CLSID_DxcUtils, DXC_CP_ACP, DxcCreateInstance2, IDxcLinker, IDxcOperationResult, IDxcUtils,
 };
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_FUNCTION_DESC, D3D12_SHADER_INPUT_BIND_DESC, ID3D12LibraryReflection,
@@ -57,14 +66,7 @@ struct LibraryGroup {
 }
 
 type Output = *mut *mut c_void;
-type Rename = unsafe extern "system" fn(
-    *const Compiler,
-    *const Bytecode,
-    u32,
-    *const Export,
-    u32,
-    Output,
-) -> HRESULT;
+type Rename = unsafe extern "system" fn(*const Compiler, *const Bytecode, u32, *const Export, u32, Output) -> HRESULT;
 
 #[repr(C)]
 struct Methods {
@@ -75,13 +77,7 @@ struct Methods {
     set_b: unsafe extern "system" fn(*const Compiler, u8) -> HRESULT,
     set_debug: unsafe extern "system" fn(*const Compiler, u32) -> HRESULT,
     rename: Rename,
-    patch: unsafe extern "system" fn(
-        *const Compiler,
-        PCWSTR,
-        *const Bytecode,
-        *const Single,
-        Output,
-    ) -> HRESULT,
+    patch: unsafe extern "system" fn(*const Compiler, PCWSTR, *const Bytecode, *const Single, Output) -> HRESULT,
     compile: unsafe extern "system" fn(
         *const Compiler,
         *const Bytecode,
@@ -104,20 +100,9 @@ struct Methods {
         Output,
     ) -> HRESULT,
     set_callback: unsafe extern "system" fn(*const Compiler, *mut c_void),
-    rename_grouped: unsafe extern "system" fn(
-        *const Compiler,
-        *const LibraryGroup,
-        u32,
-        *const Export,
-        u32,
-        Output,
-    ) -> HRESULT,
-    patch_multi: unsafe extern "system" fn(
-        *const Compiler,
-        *const Bytecode,
-        *const Multiple,
-        Output,
-    ) -> HRESULT,
+    rename_grouped:
+        unsafe extern "system" fn(*const Compiler, *const LibraryGroup, u32, *const Export, u32, Output) -> HRESULT,
+    patch_multi: unsafe extern "system" fn(*const Compiler, *const Bytecode, *const Multiple, Output) -> HRESULT,
 }
 
 static METHODS: Methods = Methods {
@@ -296,9 +281,7 @@ unsafe fn rename_libraries(
     let linker: IDxcLinker = unsafe { DxcCreateInstance2(allocator, &CLSID_DxcLinker)? };
     // SAFETY: as above.
     let utils: IDxcUtils = unsafe { DxcCreateInstance2(allocator, &CLSID_DxcUtils)? };
-    let names: Vec<Vec<u16>> = (0..libraries.len())
-        .map(|i| format!("lib{i}\0").encode_utf16().collect())
-        .collect();
+    let names: Vec<Vec<u16>> = (0..libraries.len()).map(|i| format!("lib{i}\0").encode_utf16().collect()).collect();
     let pointers: Vec<_> = names.iter().map(|s| PCWSTR(s.as_ptr())).collect();
     for (library, &name) in libraries.iter().zip(&pointers) {
         if library.data.is_null() {
@@ -374,11 +357,7 @@ unsafe extern "system" fn rename(
 ///
 /// Each group's code and export array must hold what its counts state, as
 /// `rename_libraries` requires.
-unsafe fn link_groups(
-    allocator: &IMalloc,
-    groups: &[LibraryGroup],
-    exports: &[Export],
-) -> Result<IDxcOperationResult> {
+unsafe fn link_groups(allocator: &IMalloc, groups: &[LibraryGroup], exports: &[Export]) -> Result<IDxcOperationResult> {
     let mut intermediate = Vec::new();
     let mut libraries = Vec::with_capacity(groups.len());
     for group in groups {
@@ -403,9 +382,7 @@ unsafe fn link_groups(
             // SAFETY: `blob` is live, and `intermediate` keeps it alive until the final link.
             data: unsafe { blob.GetBufferPointer() },
             // SAFETY: as above.
-            len: unsafe { blob.GetBufferSize() }
-                .try_into()
-                .map_err(|_| E_INVALIDARG)?,
+            len: unsafe { blob.GetBufferSize() }.try_into().map_err(|_| E_INVALIDARG)?,
         });
         intermediate.push(blob);
     }
@@ -460,21 +437,13 @@ unsafe extern "system" fn rename_grouped(
 ///
 /// `code` must hold its stated length, and `bindings` must come from readable
 /// descriptions.
-unsafe fn patch_library(
-    allocator: &IMalloc,
-    code: &Bytecode,
-    bindings: &Bindings,
-) -> Result<IDxcOperationResult> {
+unsafe fn patch_library(allocator: &IMalloc, code: &Bytecode, bindings: &Bindings) -> Result<IDxcOperationResult> {
     if code.data.is_null() {
         return Err(E_POINTER.into());
     }
     // SAFETY: as in `rename_libraries`.
     let utils: IDxcUtils = unsafe { DxcCreateInstance2(allocator, &CLSID_DxcUtils)? };
-    let buffer = DxcBuffer {
-        Ptr: code.data,
-        Size: code.len as usize,
-        Encoding: 0,
-    };
+    let buffer = DxcBuffer { Ptr: code.data, Size: code.len as usize, Encoding: 0 };
     let mut reflection = ptr::null_mut();
     // SAFETY: `buffer` describes the caller's bytecode, checked non-null above, and `reflection` is a local
     // output.
@@ -513,9 +482,7 @@ unsafe fn patch_library(
     let mut part = ptr::null_mut();
     let mut len = 0;
     // SAFETY: `buffer` describes the caller's bytecode, and `part` and `len` are local outputs.
-    unsafe {
-        utils.GetDxilContainerPart(&buffer, u32::from_le_bytes(*b"DXIL"), &mut part, &mut len)?
-    };
+    unsafe { utils.GetDxilContainerPart(&buffer, u32::from_le_bytes(*b"DXIL"), &mut part, &mut len)? };
     if part.is_null() || len < 24 {
         return Err(E_INVALIDARG.into());
     }
@@ -525,9 +492,7 @@ unsafe fn patch_library(
     let bytes = unsafe { core::slice::from_raw_parts(part.cast::<u8>(), len as usize) };
     let offset = 8 + u32::from_le_bytes(bytes[16..20].try_into().expect("a 4-byte range")) as usize;
     let size = u32::from_le_bytes(bytes[20..24].try_into().expect("a 4-byte range"));
-    let bitcode = bytes
-        .get(offset..offset + size as usize)
-        .ok_or(E_INVALIDARG)?;
+    let bitcode = bytes.get(offset..offset + size as usize).ok_or(E_INVALIDARG)?;
     // SAFETY: `bitcode` is a live slice of `size` bytes.
     let blob = unsafe { utils.CreateBlob(bitcode.as_ptr().cast(), size, DXC_CP_ACP)? };
     // SAFETY: `blob` is live.

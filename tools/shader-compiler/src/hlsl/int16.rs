@@ -1,6 +1,6 @@
 //! VOP3 operates on one selected half of a register. VOP3P computes both
 //! halves independently, with separate source selectors for each result.
-use super::{r, Enc, Insn, Opnd};
+use super::{Enc, Insn, Opnd, r};
 
 enum Operation {
     Add,
@@ -24,18 +24,27 @@ enum Operation {
 
 pub(super) fn half(src: &Opnd, select: u32) -> Result<String, String> {
     let value = r(src)?;
-    Ok(if select == 0 {
-        format!("({value} & 0xffffu)")
-    } else {
-        format!("({value} >> 16)")
-    })
+    Ok(if select == 0 { format!("({value} & 0xffffu)") } else { format!("({value} >> 16)") })
 }
 
 pub(super) fn new_half(ins: &Insn) -> bool {
-    ins.enc == Enc::Vop3 && matches!(ins.mnemonic.as_str(),
-        "v_mul_lo_u16" | "v_max_u16" | "v_min_u16" | "v_add_nc_i16" | "v_sub_nc_i16"
-        | "v_mad_u16" | "v_mad_i16" | "v_min3_u16" | "v_max3_u16" | "v_med3_u16"
-        | "v_min3_i16" | "v_max3_i16" | "v_med3_i16")
+    ins.enc == Enc::Vop3
+        && matches!(
+            ins.mnemonic.as_str(),
+            "v_mul_lo_u16"
+                | "v_max_u16"
+                | "v_min_u16"
+                | "v_add_nc_i16"
+                | "v_sub_nc_i16"
+                | "v_mad_u16"
+                | "v_mad_i16"
+                | "v_min3_u16"
+                | "v_max3_u16"
+                | "v_med3_u16"
+                | "v_min3_i16"
+                | "v_max3_i16"
+                | "v_med3_i16"
+        )
 }
 
 /// Whether `expression` translates this mnemonic. It reads the VOP3 operand selects.
@@ -73,10 +82,24 @@ pub(super) fn expression(ins: &Insn) -> Result<Option<String>, String> {
     }
     let Some(op) = operation(&ins.mnemonic) else { return Ok(None) };
     let packed = ins.op >= 0x400;
-    let new_packed = matches!(ins.mnemonic.as_str(),
-        "v_pk_add_i16" | "v_pk_mad_i16" | "v_pk_mad_u16" | "v_pk_max_u16" | "v_pk_min_u16");
-    let arity = if matches!(op, Operation::MultiplyAdd | Operation::UnsignedMin3 | Operation::UnsignedMax3
-        | Operation::UnsignedMed3 | Operation::SignedMin3 | Operation::SignedMax3 | Operation::SignedMed3) { 3 } else { 2 };
+    let new_packed = matches!(
+        ins.mnemonic.as_str(),
+        "v_pk_add_i16" | "v_pk_mad_i16" | "v_pk_mad_u16" | "v_pk_max_u16" | "v_pk_min_u16"
+    );
+    let arity = if matches!(
+        op,
+        Operation::MultiplyAdd
+            | Operation::UnsignedMin3
+            | Operation::UnsignedMax3
+            | Operation::UnsignedMed3
+            | Operation::SignedMin3
+            | Operation::SignedMax3
+            | Operation::SignedMed3
+    ) {
+        3
+    } else {
+        2
+    };
     if !ins.is_complete() || ins.raw.len() < 2 || ins.src.len() < arity {
         return Err("incomplete 16-bit integer instruction".into());
     }
@@ -88,22 +111,24 @@ pub(super) fn expression(ins: &Insn) -> Result<Option<String>, String> {
     let allow_immediates = matches!(ins.mnemonic.as_str(), "v_add_nc_i16" | "v_sub_nc_i16");
     // gfx1030 accepts inline integers for ordinary multiply without op_sel.
     let inline_mul = ins.mnemonic == "v_mul_lo_u16" && w0 & 0x7800 == 0;
-    if new_half(ins) && (packed || !ins.src[..arity].iter().enumerate().all(|(i, src)| {
-        matches!(src, Opnd::Vgpr(_))
-            || (inline_mul && matches!(src, Opnd::ConstInt(_)))
-            || (allow_immediates
-                && matches!(src, Opnd::ConstInt(_) | Opnd::Literal(_))
-                && w0 & (1 << (11 + i)) == 0)
-    })) {
+    if new_half(ins)
+        && (packed
+            || !ins.src[..arity].iter().enumerate().all(|(i, src)| {
+                matches!(src, Opnd::Vgpr(_))
+                    || (inline_mul && matches!(src, Opnd::ConstInt(_)))
+                    || (allow_immediates
+                        && matches!(src, Opnd::ConstInt(_) | Opnd::Literal(_))
+                        && w0 & (1 << (11 + i)) == 0)
+            }))
+    {
         return Err("unsupported ordinary 16-bit integer source or encoding".into());
     }
     // RDNA2 ISA sections 6.5 and 12.10: clamp arithmetic to the
     // representable signed/unsigned 16-bit interval, independently per half.
     let clamped = w0 & 0x8000 != 0;
-    let saturating_arithmetic = packed && matches!(op,
-        Operation::Add | Operation::Subtract | Operation::Multiply | Operation::MultiplyAdd);
-    if clamped && (!saturating_arithmetic
-        || !ins.src[..arity].iter().all(|s| matches!(s, Opnd::Vgpr(_)))) {
+    let saturating_arithmetic =
+        packed && matches!(op, Operation::Add | Operation::Subtract | Operation::Multiply | Operation::MultiplyAdd);
+    if clamped && (!saturating_arithmetic || !ins.src[..arity].iter().all(|s| matches!(s, Opnd::Vgpr(_)))) {
         return Err("unsupported packed integer clamp form or source".into());
     }
     if w0 & 0x0700 != 0
@@ -117,8 +142,7 @@ pub(super) fn expression(ins: &Insn) -> Result<Option<String>, String> {
         let b = half(&ins.src[1], (selectors >> 1) & 1)?;
         let signed = |x: &str| format!("(asint({x} << 16) >> 16)");
         if clamped {
-            let signed_op = matches!(ins.mnemonic.as_str(),
-                "v_pk_add_i16" | "v_pk_sub_i16" | "v_pk_mad_i16");
+            let signed_op = matches!(ins.mnemonic.as_str(), "v_pk_add_i16" | "v_pk_sub_i16" | "v_pk_mad_i16");
             if signed_op {
                 let (a, b) = (signed(&a), signed(&b));
                 let value = match op {
@@ -128,7 +152,20 @@ pub(super) fn expression(ins: &Insn) -> Result<Option<String>, String> {
                         let c = signed(&half(&ins.src[2], (selectors >> 2) & 1)?);
                         format!("({a} * {b} + {c})")
                     }
-                    Operation::Multiply | Operation::UnsignedMax | Operation::UnsignedMin | Operation::ShiftLeft | Operation::ShiftRight | Operation::ArithmeticShiftRight | Operation::SignedMax | Operation::SignedMin | Operation::UnsignedMin3 | Operation::UnsignedMax3 | Operation::UnsignedMed3 | Operation::SignedMin3 | Operation::SignedMax3 | Operation::SignedMed3 => unreachable!("signed clamp arithmetic"),
+                    Operation::Multiply
+                    | Operation::UnsignedMax
+                    | Operation::UnsignedMin
+                    | Operation::ShiftLeft
+                    | Operation::ShiftRight
+                    | Operation::ArithmeticShiftRight
+                    | Operation::SignedMax
+                    | Operation::SignedMin
+                    | Operation::UnsignedMin3
+                    | Operation::UnsignedMax3
+                    | Operation::UnsignedMed3
+                    | Operation::SignedMin3
+                    | Operation::SignedMax3
+                    | Operation::SignedMed3 => unreachable!("signed clamp arithmetic"),
                 };
                 // Keep the saturated representation unsigned before packing. The
                 // sign-biased ordering is exactly the signed ordering, but
@@ -145,7 +182,19 @@ pub(super) fn expression(ins: &Insn) -> Result<Option<String>, String> {
                     let c = half(&ins.src[2], (selectors >> 2) & 1)?;
                     format!("({a} * {b} + {c})")
                 }
-                Operation::UnsignedMax | Operation::UnsignedMin | Operation::ShiftLeft | Operation::ShiftRight | Operation::ArithmeticShiftRight | Operation::SignedMax | Operation::SignedMin | Operation::UnsignedMin3 | Operation::UnsignedMax3 | Operation::UnsignedMed3 | Operation::SignedMin3 | Operation::SignedMax3 | Operation::SignedMed3 => unreachable!("unsigned clamp arithmetic"),
+                Operation::UnsignedMax
+                | Operation::UnsignedMin
+                | Operation::ShiftLeft
+                | Operation::ShiftRight
+                | Operation::ArithmeticShiftRight
+                | Operation::SignedMax
+                | Operation::SignedMin
+                | Operation::UnsignedMin3
+                | Operation::UnsignedMax3
+                | Operation::UnsignedMed3
+                | Operation::SignedMin3
+                | Operation::SignedMax3
+                | Operation::SignedMed3 => unreachable!("unsigned clamp arithmetic"),
             };
             return Ok(format!("min({value}, 65535u)"));
         }
@@ -167,15 +216,31 @@ pub(super) fn expression(ins: &Insn) -> Result<Option<String>, String> {
             Operation::ArithmeticShiftRight => format!("asuint({} >> ({a} & 15u))", signed(&b)),
             Operation::SignedMax => format!("asuint(max({}, {}))", signed(&a), signed(&b)),
             Operation::SignedMin => format!("asuint(min({}, {}))", signed(&a), signed(&b)),
-            Operation::UnsignedMin3 | Operation::UnsignedMax3 | Operation::UnsignedMed3
-            | Operation::SignedMin3 | Operation::SignedMax3 | Operation::SignedMed3 => {
+            Operation::UnsignedMin3
+            | Operation::UnsignedMax3
+            | Operation::UnsignedMed3
+            | Operation::SignedMin3
+            | Operation::SignedMax3
+            | Operation::SignedMed3 => {
                 let c = half(&ins.src[2], (selectors >> 2) & 1)?;
                 let signed_op = matches!(op, Operation::SignedMin3 | Operation::SignedMax3 | Operation::SignedMed3);
                 let (a, b, c) = if signed_op { (signed(&a), signed(&b), signed(&c)) } else { (a, b, c) };
                 let value = match op {
                     Operation::UnsignedMin3 | Operation::SignedMin3 => format!("min(min({a}, {b}), {c})"),
                     Operation::UnsignedMax3 | Operation::SignedMax3 => format!("max(max({a}, {b}), {c})"),
-                    Operation::Add | Operation::Subtract | Operation::Multiply | Operation::MultiplyAdd | Operation::UnsignedMax | Operation::UnsignedMin | Operation::ShiftLeft | Operation::ShiftRight | Operation::ArithmeticShiftRight | Operation::SignedMax | Operation::SignedMin | Operation::UnsignedMed3 | Operation::SignedMed3 => format!("max(min({a}, {b}), min(max({a}, {b}), {c}))"),
+                    Operation::Add
+                    | Operation::Subtract
+                    | Operation::Multiply
+                    | Operation::MultiplyAdd
+                    | Operation::UnsignedMax
+                    | Operation::UnsignedMin
+                    | Operation::ShiftLeft
+                    | Operation::ShiftRight
+                    | Operation::ArithmeticShiftRight
+                    | Operation::SignedMax
+                    | Operation::SignedMin
+                    | Operation::UnsignedMed3
+                    | Operation::SignedMed3 => format!("max(min({a}, {b}), min(max({a}, {b}), {c}))"),
                 };
                 if signed_op { format!("asuint({value})") } else { value }
             }

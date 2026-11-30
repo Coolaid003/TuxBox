@@ -134,7 +134,13 @@ impl<'a> Emitter<'a> {
         let channels = (ins.op & 3) + 1;
         let buffer = match self.res.get(&idx).and_then(|v| v.first()).copied() {
             Some(Res::Raw(slot, true)) if store => format!("raw_ubuf{slot}"),
-            Some(Res::Raw(slot, is_uav)) if !store => if is_uav { format!("raw_ubuf{slot}") } else { format!("raw_sbuf{slot}") },
+            Some(Res::Raw(slot, is_uav)) if !store => {
+                if is_uav {
+                    format!("raw_ubuf{slot}")
+                } else {
+                    format!("raw_sbuf{slot}")
+                }
+            }
             Some(Res::HeapRaw(src)) => self.bind_heap(if store { HeapView::RawRw } else { HeapView::Raw }, src),
             Some(Res::Raw(_, false)) => return Err("tbuffer_store_format to a read-only SRV".into()),
             _ => return Err("typed buffer access has no verified buffer descriptor".into()),
@@ -165,13 +171,20 @@ impl<'a> Emitter<'a> {
             let is_uint_fmt = matches!(dfmt, 20 | 27 | 60 | 69);
             for ch in 0..channels {
                 let expr = match dfmt {
-                    24 if ch < 2 => format!("asuint(max(-1.0f, float(asint({packed} << {}u) >> 16) / 32767.0f))", 16 - ch * 16),
+                    24 if ch < 2 => {
+                        format!("asuint(max(-1.0f, float(asint({packed} << {}u) >> 16) / 32767.0f))", 16 - ch * 16)
+                    }
                     24 => "0u".to_string(),
-                    50 => { let mx = if ch == 3 { 3 } else { 1023 }; format!("asuint(float(({packed} >> {}u) & {mx}u) / {mx}.0f)", ch * 10) }
+                    50 => {
+                        let mx = if ch == 3 { 3 } else { 1023 };
+                        format!("asuint(float(({packed} >> {}u) & {mx}u) / {mx}.0f)", ch * 10)
+                    }
                     56 => format!("asuint(float(({packed} >> {}u) & 255u) / 255.0f)", ch * 8),
                     60 => format!("(({packed} >> {}u) & 255u)", ch * 8),
                     20 | 22 if ch == 0 => packed.clone(),
-                    20 | 22 => (if ch == 3 { if dfmt == 22 { "asuint(1.0f)" } else { "1u" } } else { "0u" }).to_string(),
+                    20 | 22 => {
+                        (if ch == 3 { if dfmt == 22 { "asuint(1.0f)" } else { "1u" } } else { "0u" }).to_string()
+                    }
                     13 if ch == 0 => format!("asuint(f16tof32({packed}))"),
                     13 => (if ch == 3 { "asuint(1.0f)" } else { "0u" }).to_string(),
                     69 => match ch {
@@ -180,7 +193,9 @@ impl<'a> Emitter<'a> {
                         2 => format!("({packed1} & 65535u)"),
                         _ => format!("({packed1} >> 16)"),
                     },
-                    23 | 27 | 29 if ch >= 2 => (if ch == 3 { if dfmt == 27 { "1u" } else { "asuint(1.0f)" } } else { "0u" }).to_string(),
+                    23 | 27 | 29 if ch >= 2 => {
+                        (if ch == 3 { if dfmt == 27 { "1u" } else { "asuint(1.0f)" } } else { "0u" }).to_string()
+                    }
                     23 => format!("asuint(float(({packed} >> {}u) & 65535u) / 65535.0f)", ch * 16),
                     27 => format!("(({packed} >> {}u) & 65535u)", ch * 16),
                     29 => format!("asuint(f16tof32({packed} >> {}u))", ch * 16),
@@ -205,15 +220,24 @@ impl<'a> Emitter<'a> {
         // Store path (`tbuffer_store_format*` and `tbuffer_store_format_d16_*`).
         let src_ch = |k: u32, em: &mut Emitter<'_>| -> Result<String, String> {
             if k >= channels {
-                return Ok(if matches!(dfmt, 20 | 27 | 60 | 69) { "0u".into() } else if k == 3 { "0x3f800000u".into() } else { "0u".into() });
+                return Ok(if matches!(dfmt, 20 | 27 | 60 | 69) {
+                    "0u".into()
+                } else if k == 3 {
+                    "0x3f800000u".into()
+                } else {
+                    "0u".into()
+                });
             }
             if d16 {
-                let reg = Opnd::Vgpr(u8::try_from(k / 2).ok().and_then(|k| base.checked_add(k)).ok_or("MTBUF D16 source overflows")?);
+                let reg = Opnd::Vgpr(
+                    u8::try_from(k / 2).ok().and_then(|k| base.checked_add(k)).ok_or("MTBUF D16 source overflows")?,
+                );
                 em.touch(&reg);
                 let half = format!("(({} >> {}u) & 0xffffu)", r(&reg)?, (k & 1) * 16);
                 Ok(if matches!(dfmt, 20 | 27 | 60 | 69) { half } else { format!("asuint(f16tof32({half}))") })
             } else {
-                let reg = Opnd::Vgpr(u8::try_from(k).ok().and_then(|k| base.checked_add(k)).ok_or("MTBUF source overflows")?);
+                let reg =
+                    Opnd::Vgpr(u8::try_from(k).ok().and_then(|k| base.checked_add(k)).ok_or("MTBUF source overflows")?);
                 em.touch(&reg);
                 r(&reg)
             }

@@ -112,7 +112,10 @@ impl<'a> Emitter<'a> {
 
         let op = m.replace("_rtn", "");
         let d0 = self.read_vgpr_u64(&s[1])?;
-        self.line(&format!("uint64_t t{t} = 0ULL; uint64_t t{t}d0 = {d0}; uint t{t}q = ({addr} + {:#x}u) >> 3;", off & 0xffff));
+        self.line(&format!(
+            "uint64_t t{t} = 0ULL; uint64_t t{t}d0 = {d0}; uint t{t}q = ({addr} + {:#x}u) >> 3;",
+            off & 0xffff
+        ));
 
         if matches!(op.as_str(), "ds_mskor_b64" | "ds_cmpst_b64" | "ds_cmpst_f64") {
             let d1 = self.read_vgpr_u64(&s[2])?;

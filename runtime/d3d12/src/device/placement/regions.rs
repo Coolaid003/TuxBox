@@ -42,7 +42,13 @@ pub(super) fn tally(regions: impl Iterator<Item = (usize, u32, u32, u64)>, keep:
         }
     }
     for &bytes in allocations.values() {
-        let bucket = if bytes < 1 << 20 { 0 } else if bytes < 64 << 20 { 1 } else { 2 };
+        let bucket = if bytes < 1 << 20 {
+            0
+        } else if bytes < 64 << 20 {
+            1
+        } else {
+            2
+        };
         out.by_size[bucket] += bytes;
     }
     let mut largest: Vec<(usize, u64)> = allocations.into_iter().collect();
@@ -58,7 +64,8 @@ fn walk() -> impl Iterator<Item = (usize, u32, u32, u64)> {
     std::iter::from_fn(move || {
         let mut info = MEMORY_BASIC_INFORMATION::default();
         // SAFETY: `info` is a writable record of the size passed.
-        let filled = unsafe { VirtualQuery(Some(address as *const _), &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
+        let filled =
+            unsafe { VirtualQuery(Some(address as *const _), &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
         if filled == 0 || info.RegionSize == 0 {
             return None;
         }
@@ -74,8 +81,13 @@ pub(super) fn text() -> String {
     let largest: Vec<String> = r.largest.iter().map(|&(base, bytes)| format!("{base:#x} {}", mib(bytes))).collect();
     format!(
         "region ledger: private {} MiB (<1M {}, <64M {}, larger {}), mapped {} MiB, image {} MiB; largest private {}",
-        mib(r.private), mib(r.by_size[0]), mib(r.by_size[1]), mib(r.by_size[2]),
-        mib(r.mapped), mib(r.image), largest.join(", ")
+        mib(r.private),
+        mib(r.by_size[0]),
+        mib(r.by_size[1]),
+        mib(r.by_size[2]),
+        mib(r.mapped),
+        mib(r.image),
+        largest.join(", ")
     )
 }
 

@@ -43,12 +43,7 @@ pub(super) struct ScopeGraph {
 }
 
 impl ScopeGraph {
-    fn build(
-        graph: &FlowGraph,
-        forest: &LoopForest,
-        loop_id: Option<usize>,
-        entry_block: usize,
-    ) -> Result<Self, ()> {
+    fn build(graph: &FlowGraph, forest: &LoopForest, loop_id: Option<usize>, entry_block: usize) -> Result<Self, ()> {
         let mut nodes: Vec<ScopeNode> = Vec::new();
         let mut succs: Vec<Vec<usize>> = Vec::new();
         let mut locals: HashMap<ScopeNode, usize> = HashMap::new();
@@ -81,17 +76,14 @@ impl ScopeGraph {
                 return ScopeNode::Exit(graph.exit);
             }
             if let Some(child) = forest.direct_child_loop(target, loop_id)
-                && forest.loops[child].header == target {
-                    return ScopeNode::Loop(child);
-                }
+                && forest.loops[child].header == target
+            {
+                return ScopeNode::Loop(child);
+            }
             ScopeNode::Block(target)
         };
 
-        let start_node = if loop_id.is_some() {
-            ScopeNode::Block(entry_block)
-        } else {
-            representative(entry_block)
-        };
+        let start_node = if loop_id.is_some() { ScopeNode::Block(entry_block) } else { representative(entry_block) };
         let entry = add(start_node, &mut nodes, &mut succs, &mut locals);
 
         let mut cursor = 0;
@@ -123,11 +115,9 @@ impl ScopeGraph {
             .iter()
             .map(|&n| match n {
                 ScopeNode::Block(b) => graph.blocks[b].lines.len().max(1),
-                ScopeNode::Loop(cid) => forest.loops[cid]
-                    .body
-                    .iter()
-                    .map(|&b| graph.blocks[b].lines.len().max(1))
-                    .sum(),
+                ScopeNode::Loop(cid) => {
+                    forest.loops[cid].body.iter().map(|&b| graph.blocks[b].lines.len().max(1)).sum()
+                }
                 ScopeNode::Continue | ScopeNode::Exit(_) | ScopeNode::Sink => 0,
             })
             .collect();
@@ -196,24 +186,11 @@ impl ScopeGraph {
                     }
                 })
                 .collect();
-            main_succs[local] = if filtered.is_empty() {
-                succs[local].clone()
-            } else {
-                filtered
-            };
+            main_succs[local] = if filtered.is_empty() { succs[local].clone() } else { filtered };
         }
         let main_post_dom = DominatorTree::build(&reverse(&main_succs), sink);
 
-        Ok(ScopeGraph {
-            loop_id,
-            nodes,
-            succs,
-            entry,
-            sink,
-            post_dom,
-            main_post_dom,
-            weights,
-        })
+        Ok(ScopeGraph { loop_id, nodes, succs, entry, sink, post_dom, main_post_dom, weights })
     }
 
     fn join(&self, local: usize) -> Option<usize> {
@@ -222,14 +199,11 @@ impl ScopeGraph {
             return Some(pdom);
         }
         if let Some(main) = self.main_post_dom.immediate(local)
-            && self.nodes[main].is_code() {
-                return Some(main);
-            }
-        if pdom == self.sink {
-            None
-        } else {
-            Some(pdom)
+            && self.nodes[main].is_code()
+        {
+            return Some(main);
         }
+        if pdom == self.sink { None } else { Some(pdom) }
     }
 
     fn reaches(&self, from: usize, target: usize) -> bool {
@@ -250,10 +224,7 @@ impl ScopeGraph {
     }
 
     fn total_weight(&self) -> usize {
-        (0..self.nodes.len())
-            .filter(|&i| self.nodes[i].is_code())
-            .map(|i| self.weights[i])
-            .sum()
+        (0..self.nodes.len()).filter(|&i| self.nodes[i].is_code()).map(|i| self.weights[i]).sum()
     }
 
     fn reach_weight(&self, start: usize) -> usize {
@@ -371,28 +342,15 @@ impl<'a> RegionEmitter<'a> {
         Ok(())
     }
 
-    fn emit_scope(
-        &mut self,
-        scope: &ScopeGraph,
-        exit_selector: Option<&str>,
-        depth: usize,
-    ) -> Result<(), usize> {
+    fn emit_scope(&mut self, scope: &ScopeGraph, exit_selector: Option<&str>, depth: usize) -> Result<(), usize> {
         let mark_lines = self.lines.len();
         let mark_emitted = self.emitted;
         let mark_early = self.early_end;
         let limit = (scope.total_weight() * GROWTH_PERCENT / 100) + GROWTH_SLACK;
         let frame_idx = self.frames.len();
-        self.frames.push(ScopeFrame {
-            start_emitted: self.emitted,
-            limit,
-        });
+        self.frames.push(ScopeFrame { start_emitted: self.emitted, limit });
 
-        let flow = Flow {
-            scope,
-            exit_selector,
-            stop: scope.sink,
-            tail: true,
-        };
+        let flow = Flow { scope, exit_selector, stop: scope.sink, tail: true };
         let res = self.emit_from(flow, scope.entry, depth);
         self.frames.pop();
 
@@ -447,13 +405,11 @@ impl<'a> RegionEmitter<'a> {
             return join;
         }
         if let Some(j) = join
-            && scope.reaches(j, flow.stop) {
-                return Some(j);
-            }
-        if scope.succs[local]
-            .iter()
-            .any(|&t| scope.reaches(t, flow.stop))
+            && scope.reaches(j, flow.stop)
         {
+            return Some(j);
+        }
+        if scope.succs[local].iter().any(|&t| scope.reaches(t, flow.stop)) {
             return Some(flow.stop);
         }
         join
@@ -484,10 +440,7 @@ impl<'a> RegionEmitter<'a> {
                 // of compile time on the largest programs, and the DXIL comes
                 // out the same. `continue` still passes the count.
                 self.add(depth, &format!("uint tb_g{id} = 0u;"));
-                self.add(
-                    depth,
-                    &format!("[loop] while (true) {{ if (tb_g{id} == {LOOP_CAP}u) break; tb_g{id} += 1u;"),
-                );
+                self.add(depth, &format!("[loop] while (true) {{ if (tb_g{id} == {LOOP_CAP}u) break; tb_g{id} += 1u;"));
                 let child = self.scopes.remove(&lid).expect("child loop scope");
                 let res = self.emit_scope(&child, selector.as_deref(), depth + 1);
                 self.scopes.insert(lid, child);
@@ -512,11 +465,7 @@ impl<'a> RegionEmitter<'a> {
             ScopeNode::Exit(target) => {
                 if let Some(sel) = flow.exit_selector {
                     let lid = flow.scope.loop_id.expect("an exit selector belongs to a loop scope");
-                    let idx = self.forest.loops[lid]
-                        .exits
-                        .iter()
-                        .position(|&x| x == target)
-                        .unwrap_or(0);
+                    let idx = self.forest.loops[lid].exits.iter().position(|&x| x == target).unwrap_or(0);
                     self.add(depth, &format!("{sel} = {idx}u; break;"));
                 } else {
                     self.add(depth, "break;");
@@ -536,19 +485,14 @@ impl<'a> RegionEmitter<'a> {
                     cond.clone()
                 } else {
                     let c = cond.trim();
-                    if let Some(inner) = c
-                        .strip_prefix('!')
-                        .filter(|s| !s.contains("&&") && !s.contains("||"))
-                    {
+                    if let Some(inner) = c.strip_prefix('!').filter(|s| !s.contains("&&") && !s.contains("||")) {
                         inner.to_string()
-                    } else if let Some(lhs) = c
-                        .strip_suffix(" == 0u")
-                        .filter(|l| !l.contains("&&") && !l.contains("||"))
+                    } else if let Some(lhs) =
+                        c.strip_suffix(" == 0u").filter(|l| !l.contains("&&") && !l.contains("||"))
                     {
                         format!("{lhs} != 0u")
-                    } else if let Some(lhs) = c
-                        .strip_suffix(" != 0u")
-                        .filter(|l| !l.contains("&&") && !l.contains("||"))
+                    } else if let Some(lhs) =
+                        c.strip_suffix(" != 0u").filter(|l| !l.contains("&&") && !l.contains("||"))
                     {
                         format!("{lhs} == 0u")
                     } else {
@@ -558,11 +502,7 @@ impl<'a> RegionEmitter<'a> {
             }
             ScopeNode::Loop(_) => {
                 let sel = loop_sel.unwrap_or("0u");
-                arm_indices
-                    .iter()
-                    .map(|&i| format!("{sel} == {i}u"))
-                    .collect::<Vec<_>>()
-                    .join(" || ")
+                arm_indices.iter().map(|&i| format!("{sel} == {i}u")).collect::<Vec<_>>().join(" || ")
             }
             ScopeNode::Continue | ScopeNode::Exit(_) | ScopeNode::Sink => "true".to_string(),
         }
@@ -595,11 +535,7 @@ impl<'a> RegionEmitter<'a> {
         let arms = Self::group_arms(succs, Some(join));
         let total_arms: usize = arms.iter().map(|(_, ids)| ids.len()).sum();
         let complete = total_arms == succs.len();
-        let inner = Flow {
-            stop: join,
-            tail: false,
-            ..flow
-        };
+        let inner = Flow { stop: join, tail: false, ..flow };
 
         for (ai, (target, indices)) in arms.iter().enumerate() {
             let is_last = ai + 1 == arms.len();
@@ -630,18 +566,10 @@ impl<'a> RegionEmitter<'a> {
     ) -> Result<usize, usize> {
         let mut arms = Self::group_arms(succs, None);
         // Place the heaviest arm last so it continues un-indented after the branch.
-        let heaviest_pos = arms
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, (t, _))| flow.scope.reach_weight(*t))
-            .map(|(i, _)| i)
-            .unwrap_or(0);
+        let heaviest_pos =
+            arms.iter().enumerate().max_by_key(|(_, (t, _))| flow.scope.reach_weight(*t)).map(|(i, _)| i).unwrap_or(0);
         let (fall_target, _) = arms.remove(heaviest_pos);
-        let inner = Flow {
-            stop: flow.scope.sink,
-            tail: false,
-            ..flow
-        };
+        let inner = Flow { stop: flow.scope.sink, tail: false, ..flow };
         for (target, indices) in &arms {
             let cond = self.arm_cond(node, loop_sel, indices);
             self.add(depth, &format!("if ({cond}) {{"));
@@ -653,12 +581,7 @@ impl<'a> RegionEmitter<'a> {
 
     /// Guarded topological fallback for an oversized single scope: keeps nested
     /// loops structured while preventing exponential block duplication.
-    fn emit_guarded(
-        &mut self,
-        scope: &ScopeGraph,
-        exit_selector: Option<&str>,
-        depth: usize,
-    ) -> Result<(), usize> {
+    fn emit_guarded(&mut self, scope: &ScopeGraph, exit_selector: Option<&str>, depth: usize) -> Result<(), usize> {
         let gid = self.guard_seq;
         self.guard_seq += 1;
         let var = format!("tb_fl{gid}");
@@ -706,12 +629,7 @@ impl<'a> RegionEmitter<'a> {
         if node.is_code() {
             self.add(depth, &format!("{var} = {target}u;"));
         } else {
-            let flow = Flow {
-                scope,
-                exit_selector,
-                stop: scope.sink,
-                tail: false,
-            };
+            let flow = Flow { scope, exit_selector, stop: scope.sink, tail: false };
             self.emit_leave(flow, node, depth);
         }
     }

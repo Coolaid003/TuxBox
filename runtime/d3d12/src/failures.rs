@@ -101,12 +101,15 @@ pub(crate) fn stage(name: &'static str, code: *const u8, bytes: usize) {
 /// Every pointer given to `stage` since `begin` must still be readable.
 pub(crate) unsafe fn describe(digest: impl Fn(&[u8]) -> Option<String>) -> String {
     let mut parts: Vec<String> = STAGES.with_borrow(|stages| {
-        stages.iter().map(|&(name, code, bytes)| {
-            // SAFETY: the caller keeps the guest shader readable until here.
-            let code = unsafe { std::slice::from_raw_parts(core::ptr::with_exposed_provenance::<u8>(code), bytes) };
-            let digest = digest(code).unwrap_or_else(|| "unknown".into());
-            format!("{name} {}", digest.get(..8).unwrap_or(&digest))
-        }).collect()
+        stages
+            .iter()
+            .map(|&(name, code, bytes)| {
+                // SAFETY: the caller keeps the guest shader readable until here.
+                let code = unsafe { std::slice::from_raw_parts(core::ptr::with_exposed_provenance::<u8>(code), bytes) };
+                let digest = digest(code).unwrap_or_else(|| "unknown".into());
+                format!("{name} {}", digest.get(..8).unwrap_or(&digest))
+            })
+            .collect()
     });
     if STAND_IN.get() {
         parts.push("stand-in".into());
@@ -147,11 +150,7 @@ fn row(
 ///
 /// # Safety
 /// Every pointer given to `stage` since `begin` must still be readable.
-pub(crate) unsafe fn finish(
-    path: &str,
-    status: i32,
-    digest: impl Fn(&[u8]) -> Option<String>,
-) -> Option<PathBuf> {
+pub(crate) unsafe fn finish(path: &str, status: i32, digest: impl Fn(&[u8]) -> Option<String>) -> Option<PathBuf> {
     let stand_in = STAND_IN.replace(false);
     let lookups = LOOKUPS.take();
     if status >= 0 && !stand_in {
@@ -174,22 +173,18 @@ pub(crate) unsafe fn finish(
     WRITER.call_once(|| {
         let file = file_path();
         started = Some(file.clone());
-        let _ = std::thread::Builder::new()
-            .name("tuxbox-failure-log".into())
-            .spawn(move || {
-                loop {
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                    write_if_changed(&RECORD, &file);
-                }
-            });
+        let _ = std::thread::Builder::new().name("tuxbox-failure-log".into()).spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                write_if_changed(&RECORD, &file);
+            }
+        });
     });
     started
 }
 
 fn file_path() -> PathBuf {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |age| age.as_secs());
+    let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |age| age.as_secs());
     std::env::temp_dir()
         .join("tuxbox_shader_cache")
         .join("pipeline-failures")

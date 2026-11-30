@@ -3,10 +3,7 @@ use super::*;
 use std::collections::HashSet;
 
 fn desc(format: u32, width: u64, height: u32, slices: u16, mips: u16, layout: u32, flags: u32) -> Desc {
-    Desc {
-        dimension: 3, alignment: 0, width, height, slices, mips, format,
-        samples: 1, quality: 0, layout, flags,
-    }
+    Desc { dimension: 3, alignment: 0, width, height, slices, mips, format, samples: 1, quality: 0, layout, flags }
 }
 
 fn full_chain(w: u64, h: u32) -> u16 {
@@ -68,20 +65,27 @@ fn every_run_is_contiguous_at_the_element_addresses() {
     let mut checked = 0u64;
     for (name, plane) in planes() {
         for (slice, level, w, h) in mips(&plane) {
-            let table = plane.mip_addresses(slice, level, w, h).unwrap_or_else(|| panic!("{name} slice {slice} level {level}"));
+            let table =
+                plane.mip_addresses(slice, level, w, h).unwrap_or_else(|| panic!("{name} slice {slice} level {level}"));
             swizzles.insert((plane.mips[level as usize].swizzle, plane.alignment, plane.element_bytes));
             let mut seen = vec![0u32; h as usize];
-            table.try_for_each_run(|offset, y, x, bytes| {
-                assert_eq!(bytes % plane.element_bytes as usize, 0);
-                for k in 0..(bytes / plane.element_bytes as usize) as u64 {
-                    let expected = plane.element_offset_in_slice(slice, level, u64::from(x) + k, y).unwrap();
-                    assert_eq!(offset + k * u64::from(plane.element_bytes), expected,
-                        "{name} slice {slice} level {level} ({}, {y})", u64::from(x) + k);
-                    checked += 1;
-                }
-                seen[y as usize] += (bytes / plane.element_bytes as usize) as u32;
-                Ok::<_, ()>(())
-            }).unwrap();
+            table
+                .try_for_each_run(|offset, y, x, bytes| {
+                    assert_eq!(bytes % plane.element_bytes as usize, 0);
+                    for k in 0..(bytes / plane.element_bytes as usize) as u64 {
+                        let expected = plane.element_offset_in_slice(slice, level, u64::from(x) + k, y).unwrap();
+                        assert_eq!(
+                            offset + k * u64::from(plane.element_bytes),
+                            expected,
+                            "{name} slice {slice} level {level} ({}, {y})",
+                            u64::from(x) + k
+                        );
+                        checked += 1;
+                    }
+                    seen[y as usize] += (bytes / plane.element_bytes as usize) as u32;
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
             assert!(seen.iter().all(|&n| n == w), "{name} level {level}: every element once");
         }
     }
@@ -93,7 +97,16 @@ fn every_run_is_contiguous_at_the_element_addresses() {
 }
 
 /// The copy each row would get from addressing one element at a time.
-fn reference(plane: &Plane, slice: u32, level: u32, w: u32, h: u32, tiled: &[u8], origin: u64, pitch: usize) -> Vec<u8> {
+fn reference(
+    plane: &Plane,
+    slice: u32,
+    level: u32,
+    w: u32,
+    h: u32,
+    tiled: &[u8],
+    origin: u64,
+    pitch: usize,
+) -> Vec<u8> {
     let element = plane.element_bytes as usize;
     let mut out = vec![0xa5u8; pitch * h as usize];
     for y in 0..h {
@@ -112,7 +125,11 @@ fn detiled_rows_match_element_copies_bit_for_bit() {
         for (slice, level, w, h) in mips(&plane) {
             let range = plane.mip_range_in_slice(slice, level).unwrap();
             // A tail mip's elements stay inside the tail, which can start below its own offset.
-            let origin = if plane.mips[level as usize].swizzle == 3 { u64::from(slice) * plane.slice_bytes } else { range.start };
+            let origin = if plane.mips[level as usize].swizzle == 3 {
+                u64::from(slice) * plane.slice_bytes
+            } else {
+                range.start
+            };
             let len = (range.end.max(origin + 65536) - origin) as usize;
             let tiled: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
             let element = plane.element_bytes as usize;
@@ -120,7 +137,10 @@ fn detiled_rows_match_element_copies_bit_for_bit() {
             let table = plane.mip_addresses(slice, level, w, h).unwrap();
             let mut out = vec![0xa5u8; pitch * h as usize];
             assert!(table.detile(&tiled, origin, &mut out, pitch), "{name} level {level}");
-            assert!(out == reference(&plane, slice, level, w, h, &tiled, origin, pitch), "{name} slice {slice} level {level}");
+            assert!(
+                out == reference(&plane, slice, level, w, h, &tiled, origin, pitch),
+                "{name} slice {slice} level {level}"
+            );
             // A buffer one byte short is refused rather than read past.
             if pitch * (h as usize) > 0 {
                 let mut short = vec![0u8; pitch * (h as usize - 1) + w as usize * element - 1];
@@ -145,13 +165,25 @@ fn out_of_range_mips_have_no_table() {
 
 /// How the placed-texture upload used to detile: one address query per
 /// 16-byte run, or per row in the linear layout.
-fn per_run_detile(plane: &Plane, slice: u32, level: u32, w: u32, h: u32, tiled: &[u8], origin: u64, out: &mut [u8], pitch: usize) {
+fn per_run_detile(
+    plane: &Plane,
+    slice: u32,
+    level: u32,
+    w: u32,
+    h: u32,
+    tiled: &[u8],
+    origin: u64,
+    out: &mut [u8],
+    pitch: usize,
+) {
     let element = plane.element_bytes as usize;
     let run = if plane.mips[level as usize].swizzle == 0 { w as usize } else { 16 / element };
     for y in 0..h {
         for x in (0..w).step_by(run) {
             let count = (w - x).min(run as u32) as usize * element;
-            let at = plane.element_offset_in_slice(slice, level, x.into(), y).and_then(|a| a.checked_sub(origin)).unwrap() as usize;
+            let at =
+                plane.element_offset_in_slice(slice, level, x.into(), y).and_then(|a| a.checked_sub(origin)).unwrap()
+                    as usize;
             let to = y as usize * pitch + x as usize * element;
             out.get_mut(to..to + count).unwrap().copy_from_slice(tiled.get(at..at + count).unwrap());
         }
@@ -174,12 +206,14 @@ fn detile_cost() {
     for (name, plane) in cases {
         let plane = plane.unwrap();
         let tiled: Vec<u8> = (0..plane.size as usize).map(|i| (i * 31) as u8).collect();
-        let mips: Vec<_> = mips(&plane).map(|(s, l, w, h)| {
-            let range = plane.mip_range_in_slice(s, l).unwrap();
-            let origin = if plane.mips[l as usize].swizzle == 3 { 0 } else { range.start };
-            let pitch = (w as usize * plane.element_bytes as usize).next_multiple_of(256);
-            (s, l, w, h, origin, pitch, vec![0u8; pitch * h as usize])
-        }).collect();
+        let mips: Vec<_> = mips(&plane)
+            .map(|(s, l, w, h)| {
+                let range = plane.mip_range_in_slice(s, l).unwrap();
+                let origin = if plane.mips[l as usize].swizzle == 3 { 0 } else { range.start };
+                let pitch = (w as usize * plane.element_bytes as usize).next_multiple_of(256);
+                (s, l, w, h, origin, pitch, vec![0u8; pitch * h as usize])
+            })
+            .collect();
         let mib = plane.size as f64 / 1048576.0;
         let mut mips = mips;
         let time = |f: &mut dyn FnMut()| {
@@ -190,15 +224,22 @@ fn detile_cost() {
             }
             start.elapsed().as_secs_f64() * 1e3 / 5.0 / mib
         };
-        let before = time(&mut || for (s, l, w, h, origin, pitch, out) in mips.iter_mut() {
-            per_run_detile(&plane, *s, *l, *w, *h, &tiled[*origin as usize..], *origin, out, *pitch);
+        let before = time(&mut || {
+            for (s, l, w, h, origin, pitch, out) in mips.iter_mut() {
+                per_run_detile(&plane, *s, *l, *w, *h, &tiled[*origin as usize..], *origin, out, *pitch);
+            }
         });
         let mut tables = Vec::new();
-        let build = time(&mut || tables = mips.iter().map(|m| plane.mip_addresses(m.0, m.1, m.2, m.3).unwrap()).collect());
-        let after = time(&mut || for ((_, _, _, _, origin, pitch, out), table) in mips.iter_mut().zip(&tables) {
-            assert!(table.detile(&tiled[*origin as usize..], *origin, out, *pitch));
+        let build =
+            time(&mut || tables = mips.iter().map(|m| plane.mip_addresses(m.0, m.1, m.2, m.3).unwrap()).collect());
+        let after = time(&mut || {
+            for ((_, _, _, _, origin, pitch, out), table) in mips.iter_mut().zip(&tables) {
+                assert!(table.detile(&tiled[*origin as usize..], *origin, out, *pitch));
+            }
         });
-        println!("{name} {mib:.1} MiB: per run {before:.3} ms/MiB, table {after:.3} ms/MiB ({:.1}x), building the tables {build:.3} ms/MiB once",
-            before / after);
+        println!(
+            "{name} {mib:.1} MiB: per run {before:.3} ms/MiB, table {after:.3} ms/MiB ({:.1}x), building the tables {build:.3} ms/MiB once",
+            before / after
+        );
     }
 }

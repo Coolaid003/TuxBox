@@ -82,8 +82,17 @@ pub(super) fn shader(stage: Stage) -> Option<&'static [u8]> {
 
 pub(crate) fn compile(source: &str, profile: windows::core::PCSTR) -> Option<Vec<u8>> {
     type Compile = unsafe extern "system" fn(
-        *const core::ffi::c_void, usize, *const i8, *const core::ffi::c_void, *const core::ffi::c_void,
-        *const u8, *const u8, u32, u32, *mut *mut core::ffi::c_void, *mut *mut core::ffi::c_void,
+        *const core::ffi::c_void,
+        usize,
+        *const i8,
+        *const core::ffi::c_void,
+        *const core::ffi::c_void,
+        *const u8,
+        *const u8,
+        u32,
+        u32,
+        *mut *mut core::ffi::c_void,
+        *mut *mut core::ffi::c_void,
     ) -> windows::core::HRESULT;
     // Serialize: compilation happens at most three times per process.
     static LOCK: Mutex<()> = Mutex::new(());
@@ -95,8 +104,21 @@ pub(crate) fn compile(source: &str, profile: windows::core::PCSTR) -> Option<Vec
         let library = LoadLibraryExW(w!("d3dcompiler_47.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
         let compile: Compile = core::mem::transmute(GetProcAddress(library, s!("D3DCompile"))?);
         let mut raw = core::ptr::null_mut();
-        compile(source.as_ptr().cast(), source.len(), core::ptr::null(), core::ptr::null(), core::ptr::null(),
-            s!("main").as_ptr(), profile.as_ptr(), 0, 0, &mut raw, core::ptr::null_mut()).ok().ok()?;
+        compile(
+            source.as_ptr().cast(),
+            source.len(),
+            core::ptr::null(),
+            core::ptr::null(),
+            core::ptr::null(),
+            s!("main").as_ptr(),
+            profile.as_ptr(),
+            0,
+            0,
+            &mut raw,
+            core::ptr::null_mut(),
+        )
+        .ok()
+        .ok()?;
         let blob = windows::Win32::Graphics::Direct3D::ID3DBlob::from_raw(raw);
         Some(core::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()).to_vec())
     }

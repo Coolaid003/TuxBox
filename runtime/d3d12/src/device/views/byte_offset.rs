@@ -43,30 +43,17 @@ impl AddressViews {
             {
                 return Self::ByteOffsets(host);
             }
-            if device.native.cast::<VulkanInterop>().is_ok() {
-                Self::VulkanDescriptorSets
-            } else {
-                Self::Elements
-            }
+            if device.native.cast::<VulkanInterop>().is_ok() { Self::VulkanDescriptorSets } else { Self::Elements }
         })
     }
 
-    pub(super) fn supports(
-        &self,
-        format: i32,
-        flags: i32,
-        structure_stride: u32,
-        count: u32,
-    ) -> bool {
+    pub(super) fn supports(&self, format: i32, flags: i32, structure_stride: u32, count: u32) -> bool {
         count != 0
             && match self {
                 Self::ByteOffsets(_) => true,
                 Self::Elements => false,
                 Self::VulkanDescriptorSets => {
-                    format == 0
-                        && flags == 0
-                        && structure_stride >= 4
-                        && structure_stride.is_multiple_of(4)
+                    format == 0 && flags == 0 && structure_stride >= 4 && structure_stride.is_multiple_of(4)
                 }
             }
     }
@@ -96,16 +83,8 @@ impl AddressViews {
             // SAFETY: `BufferSrvByteOffset` fits the SRV union, and the device's byte-offset interface takes
             // the live resource, the local view and the title's descriptor handle.
             unsafe {
-                (&raw mut view.Anonymous)
-                    .cast::<BufferSrvByteOffset>()
-                    .write(native);
-                return (host.vtable().try_create_srv)(
-                    host.as_raw(),
-                    resource.as_raw(),
-                    &view,
-                    handle,
-                )
-                .ok();
+                (&raw mut view.Anonymous).cast::<BufferSrvByteOffset>().write(native);
+                return (host.vtable().try_create_srv)(host.as_raw(), resource.as_raw(), &view, handle).ok();
             }
         }
         // SAFETY: callers only pass buffer views (they reach this through a byte view, set for buffers), so
@@ -114,11 +93,7 @@ impl AddressViews {
         (b.FirstElement, b.NumElements, b.StructureByteStride) = bytes.storage_elements(stride)?;
         // SAFETY: the native device and resource are live, the view is a local, and `handle` the title's
         // descriptor.
-        unsafe {
-            device
-                .native
-                .CreateShaderResourceView(resource, Some(&view), handle)
-        };
+        unsafe { device.native.CreateShaderResourceView(resource, Some(&view), handle) };
         Ok(())
     }
 
@@ -166,11 +141,7 @@ impl AddressViews {
         (b.FirstElement, b.NumElements, b.StructureByteStride) = bytes.storage_elements(stride)?;
         // SAFETY: the native device, resource and counter are live, the view is a local, and `handle` the
         // title's descriptor.
-        unsafe {
-            device
-                .native
-                .CreateUnorderedAccessView(resource, counter, Some(&view), handle)
-        };
+        unsafe { device.native.CreateUnorderedAccessView(resource, counter, Some(&view), handle) };
         Ok(())
     }
 
@@ -249,17 +220,10 @@ struct ByteRange {
 impl ByteRange {
     fn new(prefix: u64, stride: u32, first: u64, count: u32, flags: i32) -> Result<Self> {
         let stride = u64::from(stride);
-        let offset = first
-            .checked_mul(stride)
-            .and_then(|first| prefix.checked_add(first))
-            .ok_or(E_INVALIDARG)?;
+        let offset = first.checked_mul(stride).and_then(|first| prefix.checked_add(first)).ok_or(E_INVALIDARG)?;
         let size = u64::from(count) * stride;
         // A zero Size means "to the resource end" in the byte-offset API.
-        let alignment = if flags & 1 != 0 {
-            16
-        } else {
-            (1 << stride.trailing_zeros()).min(16)
-        };
+        let alignment = if flags & 1 != 0 { 16 } else { (1 << stride.trailing_zeros()).min(16) };
         if size == 0 || !offset.is_multiple_of(alignment) {
             return Err(E_INVALIDARG.into());
         }

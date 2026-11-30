@@ -6,12 +6,16 @@ pub(super) fn translate(shader: &ShaderExtract) -> Option<String> {
     if shader.entry.as_deref() != Some("CompactViewsVSM_CS")
         || shader.psv_threads != Some([64, 1, 1])
         || shader.isa.len() != 1868
-        || shader.isa.iter().fold(0xcbf29ce484222325u64, |h, &v| {
-            (h ^ u64::from(v)).wrapping_mul(0x100000001b3)
-        }) != 0x027347a1ed8fb2df
-        || !shader.resources.iter().map(|r| (r.res_type, r.space, r.lower, r.upper))
-            .eq([(2, 0, 0, 0), (5, 0, 0, 0), (5, 0, 1, 1),
-                 (8, 0, 0, 0), (8, 0, 1, 1), (8, 0, 2, 2)])
+        || shader.isa.iter().fold(0xcbf29ce484222325u64, |h, &v| (h ^ u64::from(v)).wrapping_mul(0x100000001b3))
+            != 0x027347a1ed8fb2df
+        || !shader.resources.iter().map(|r| (r.res_type, r.space, r.lower, r.upper)).eq([
+            (2, 0, 0, 0),
+            (5, 0, 0, 0),
+            (5, 0, 1, 1),
+            (8, 0, 0, 0),
+            (8, 0, 1, 1),
+            (8, 0, 2, 2),
+        ])
     {
         return None;
     }

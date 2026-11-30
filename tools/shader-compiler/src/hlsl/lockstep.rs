@@ -17,12 +17,14 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{r, ray_resolve, Emitter, Enc, Insn, Opnd, COUNT_LANES};
+use super::{COUNT_LANES, Emitter, Enc, Insn, Opnd, r, ray_resolve};
 
 thread_local!(static LANE_READS: Cell<bool> = const { Cell::new(false) });
 
 /// Whether this translation keeps the wave together for its lane reads.
-pub(super) fn for_lane_reads() -> bool { LANE_READS.with(Cell::get) }
+pub(super) fn for_lane_reads() -> bool {
+    LANE_READS.with(Cell::get)
+}
 
 pub(super) fn retry<T>(run: impl FnOnce() -> T) -> T {
     LANE_READS.with(|c| c.set(true));
@@ -35,8 +37,10 @@ pub(super) fn retry<T>(run: impl FnOnce() -> T) -> T {
 /// encoding names the destination SGPR in its vector destination field.
 pub(super) fn lower_lane_reads(group: [u32; 3], insns: &mut [Insn]) -> Result<(), String> {
     let threads = group.into_iter().try_fold(1u32, u32::checked_mul).unwrap_or(0);
-    let wide = |i: &Insn| i.mnemonic.ends_with("_b64") && (i.mnemonic.contains("saveexec") || i.mnemonic.contains("wrexec"));
-    let narrow = |i: &Insn| i.mnemonic.ends_with("_b32") && (i.mnemonic.contains("saveexec") || i.mnemonic.contains("wrexec"));
+    let wide =
+        |i: &Insn| i.mnemonic.ends_with("_b64") && (i.mnemonic.contains("saveexec") || i.mnemonic.contains("wrexec"));
+    let narrow =
+        |i: &Insn| i.mnemonic.ends_with("_b32") && (i.mnemonic.contains("saveexec") || i.mnemonic.contains("wrexec"));
     if threads == 0 || threads % 32 != 0 || insns.iter().any(wide) || !insns.iter().any(narrow) {
         return Err("whole-wave lane reads need a program of complete 32-lane waves".into());
     }
@@ -67,7 +71,9 @@ pub(super) const DISPATCHED_VOTE: &str = "wave reduction EXECZ vote in a block-d
 thread_local!(static INSTEAD_OF_GUARDS: Cell<bool> = const { Cell::new(false) });
 
 /// Whether this translation branches with the whole wave where a guard would vote.
-pub(super) fn instead_of_guards() -> bool { INSTEAD_OF_GUARDS.with(Cell::get) }
+pub(super) fn instead_of_guards() -> bool {
+    INSTEAD_OF_GUARDS.with(Cell::get)
+}
 
 /// Translate with every branch a decision of the whole wave, which the block
 /// dispatcher keeps, instead of the votes of single guards, which it cannot.
@@ -143,7 +149,14 @@ fn register(operand: &Opnd) -> Option<u16> {
         Opnd::ExecLo => EXEC,
         Opnd::ExecHi => EXEC + 1,
         Opnd::Temp(n) => TEMPS.checked_add(n)?,
-        Opnd::Vgpr(_) | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) => return None,
+        Opnd::Vgpr(_)
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_) => return None,
     })
 }
 
@@ -175,7 +188,20 @@ impl State {
     fn read(&self, operand: &Opnd, width: u16) -> Class {
         match *operand {
             Opnd::ConstInt(0 | -1) | Opnd::Literal(u32::MAX) => Class::Constant,
-            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => match register(operand) {
+            Opnd::Sgpr(_)
+            | Opnd::Vgpr(_)
+            | Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecLo
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::Null
+            | Opnd::ConstInt(_)
+            | Opnd::ConstF32(_)
+            | Opnd::Literal(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => match register(operand) {
                 Some(first) => (1..width).fold(self.get(first), |class, step| class.join(self.get(first + step))),
                 None => Class::Uniform,
             },
@@ -210,17 +236,50 @@ fn operands(op: &Insn) -> usize {
     if name == "v_nop" {
         return 0;
     }
-    const THREE: [&str; 22] = ["mad", "fma", "bfe", "bfi", "alignbit", "alignbyte", "min3", "max3", "med3", "lerp",
-        "sad", "cube", "div_fixup", "div_fmas", "div_scale", "xor3", "add3", "or3", "and_or", "lshl_or", "lshl_add",
-        "perm"];
-    let three = THREE.iter().any(|key| name.contains(key)) || name.starts_with("v_cndmask") || name.contains("_ci_")
-        || name.starts_with("v_add_lshl") || name.starts_with("v_xad");
+    const THREE: [&str; 22] = [
+        "mad",
+        "fma",
+        "bfe",
+        "bfi",
+        "alignbit",
+        "alignbyte",
+        "min3",
+        "max3",
+        "med3",
+        "lerp",
+        "sad",
+        "cube",
+        "div_fixup",
+        "div_fmas",
+        "div_scale",
+        "xor3",
+        "add3",
+        "or3",
+        "and_or",
+        "lshl_or",
+        "lshl_add",
+        "perm",
+    ];
+    let three = THREE.iter().any(|key| name.contains(key))
+        || name.starts_with("v_cndmask")
+        || name.contains("_ci_")
+        || name.starts_with("v_add_lshl")
+        || name.starts_with("v_xad");
     // The accumulating forms add to their destination.
     let three = three && !name.starts_with("v_mac_") && !name.starts_with("v_fmac_");
-    const ONE: [&str; 15] = ["v_mov_", "v_cvt_", "v_rcp_", "v_rsq_", "v_sqrt_", "v_rndne_", "v_floor_", "v_ceil_",
-        "v_trunc_", "v_fract_", "v_exp_", "v_log_", "v_sin_", "v_cos_", "v_frexp_"];
-    let used = if op.enc != Enc::Vop3 { 3 } else if ONE.iter().any(|prefix| name.starts_with(prefix))
-        || matches!(name, "v_not_b32" | "v_bfrev_b32") { 1 } else if three { 3 } else { 2 };
+    const ONE: [&str; 15] = [
+        "v_mov_", "v_cvt_", "v_rcp_", "v_rsq_", "v_sqrt_", "v_rndne_", "v_floor_", "v_ceil_", "v_trunc_", "v_fract_",
+        "v_exp_", "v_log_", "v_sin_", "v_cos_", "v_frexp_",
+    ];
+    let used = if op.enc != Enc::Vop3 {
+        3
+    } else if ONE.iter().any(|prefix| name.starts_with(prefix)) || matches!(name, "v_not_b32" | "v_bfrev_b32") {
+        1
+    } else if three {
+        3
+    } else {
+        2
+    };
     used.min(op.src.len())
 }
 
@@ -276,7 +335,11 @@ fn step(op: &Insn, state: &mut State, width: u16, ballot: &mut bool) -> Option<O
                 }
                 state.set(destination?, 1, combined);
                 state.set(EXEC, 1, combined);
-                return Some((combined == Class::Mask).then_some(Vote { mask: Opnd::ExecLo, none: false, count: false }));
+                return Some((combined == Class::Mask).then_some(Vote {
+                    mask: Opnd::ExecLo,
+                    none: false,
+                    count: false,
+                }));
             }
             // In a 32-lane wave a count the emitter takes after the instruction. It
             // replaces the destination, so a count into its own mask is left to the
@@ -328,7 +391,11 @@ fn step(op: &Insn, state: &mut State, width: u16, ballot: &mut bool) -> Option<O
                 }
                 state.set(destination?, size, exec);
                 state.set(EXEC, size, combined);
-                return Some((combined == Class::Mask).then_some(Vote { mask: Opnd::ExecLo, none: false, count: false }));
+                return Some((combined == Class::Mask).then_some(Vote {
+                    mask: Opnd::ExecLo,
+                    none: false,
+                    count: false,
+                }));
             }
             // The new EXEC is also what the destination receives.
             if name.contains("wrexec") {
@@ -338,18 +405,28 @@ fn step(op: &Insn, state: &mut State, width: u16, ballot: &mut bool) -> Option<O
                 }
                 state.set(destination?, size, combined);
                 state.set(EXEC, size, combined);
-                return Some((combined == Class::Mask).then_some(Vote { mask: Opnd::ExecLo, none: false, count: false }));
+                return Some((combined == Class::Mask).then_some(Vote {
+                    mask: Opnd::ExecLo,
+                    none: false,
+                    count: false,
+                }));
             }
             if op.enc == Enc::Sopc {
                 if inputs.is_value() {
                     return Some(None);
                 }
                 // A whole mask compared with zero asks whether any lane is set.
-                let none = if name.starts_with("s_cmp_eq_") { true }
-                    else if name.starts_with("s_cmp_lg_") { false }
-                    else { return None };
+                let none = if name.starts_with("s_cmp_eq_") {
+                    true
+                } else if name.starts_with("s_cmp_lg_") {
+                    false
+                } else {
+                    return None;
+                };
                 return match op.src[..] {
-                    [mask, Opnd::ConstInt(0)] | [Opnd::ConstInt(0), mask] => Some(Some(Vote { mask, none, count: false })),
+                    [mask, Opnd::ConstInt(0)] | [Opnd::ConstInt(0), mask] => {
+                        Some(Some(Vote { mask, none, count: false }))
+                    }
                     _ => None,
                 };
             }
@@ -408,8 +485,11 @@ fn step(op: &Insn, state: &mut State, width: u16, ballot: &mut bool) -> Option<O
                 return None;
             }
             let lane_read = matches!(name, "v_readlane_b32" | "v_readfirstlane_b32") || name == ray_resolve::READ_LANE;
-            let carry = name.contains("_co_") || name.contains("_ci_") || name.starts_with("v_div_scale")
-                || name.starts_with("v_mad_u64") || name.starts_with("v_mad_i64");
+            let carry = name.contains("_co_")
+                || name.contains("_ci_")
+                || name.starts_with("v_div_scale")
+                || name.starts_with("v_mad_u64")
+                || name.starts_with("v_mad_i64");
             let selects = name.starts_with("v_cndmask") || name.contains("_ci_") || name.starts_with("v_div_fmas");
             // The 32-bit encodings read and write VCC without naming it.
             if selects && op.src.len() < 3 && !state.get(VCC).is_mask() {
@@ -471,7 +551,12 @@ fn step(op: &Insn, state: &mut State, width: u16, ballot: &mut bool) -> Option<O
             // These run under EXEC as the vector instructions do.
             if !state.get(EXEC).is_mask()
                 || op.dst.iter().any(|destination| register(destination).is_some())
-                || !op.src.iter().enumerate().take(used).filter(|(_, source)| register(source).is_some())
+                || !op
+                    .src
+                    .iter()
+                    .enumerate()
+                    .take(used)
+                    .filter(|(_, source)| register(source).is_some())
                     .all(|(position, source)| state.read(source, words(position)).is_value())
             {
                 return None;
@@ -538,7 +623,19 @@ pub(super) fn word(em: &Emitter<'_>, at: usize, mask: &Opnd, high: bool) -> Opti
     em.lockstep.as_ref().filter(|proof| proof.ballots.contains(&at))?;
     let (mask, high) = match mask {
         Opnd::ExecHi => (&Opnd::ExecLo, true),
-        other @ (Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_)) => (other, high),
+        other @ (Opnd::Sgpr(_)
+        | Opnd::Vgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_)) => (other, high),
     };
     Some(format!("WaveActiveBallot(({} & 1u) != 0u).{}", r(mask).ok()?, if high { "y" } else { "x" }))
 }

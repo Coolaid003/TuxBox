@@ -1,6 +1,16 @@
 //! Read Xbox shader containers and translate their native programs for desktop D3D12.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::undocumented_unsafe_blocks,
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::cast_lossless
+    )
+)]
 
 mod compute_hlsl;
 mod constant_pixel;
@@ -17,8 +27,8 @@ pub mod ray;
 use tuxbox_dxbc::rootsig;
 use tuxbox_dxbc::xdat;
 
-use tuxbox_dxbc::{parse_signature_part, SigElement};
 pub use tuxbox_dxbc::{Chunk, Dxbc};
+use tuxbox_dxbc::{SigElement, parse_signature_part};
 
 /// Emits a pixel shader whose exports and live samples can be determined statically.
 #[must_use]
@@ -30,9 +40,13 @@ pub fn independent_pixel_hlsl(shader: &ShaderExtract) -> Option<String> {
 #[must_use]
 pub fn requires_inline_ray_query(shader: &ShaderExtract) -> bool {
     #[cfg(feature = "legacy-hlsl")]
-    if hlsl::radiance_probe::identify(shader).is_some() { return true; }
+    if hlsl::radiance_probe::identify(shader).is_some() {
+        return true;
+    }
     #[cfg(feature = "legacy-hlsl")]
-    if hlsl::scarlett_rays::identify(shader).is_some() { return true; }
+    if hlsl::scarlett_rays::identify(shader).is_some() {
+        return true;
+    }
     compute_hlsl::card_direct_shadow(shader)
 }
 
@@ -42,7 +56,13 @@ pub fn independent_hlsl(shader: &ShaderExtract) -> Option<String> {
     match shader.stage {
         Stage::Pixel => independent_pixel_hlsl(shader),
         Stage::Compute => compute_hlsl::hlsl(shader),
-        Stage::Vertex | Stage::Geometry | Stage::Hull | Stage::Domain | Stage::Mesh | Stage::Amplification | Stage::Unknown(_) => None,
+        Stage::Vertex
+        | Stage::Geometry
+        | Stage::Hull
+        | Stage::Domain
+        | Stage::Mesh
+        | Stage::Amplification
+        | Stage::Unknown(_) => None,
     }
 }
 
@@ -170,26 +190,39 @@ fn feeds_rasterizer(code: &[u8]) -> bool {
                     && ins.dst == [Opnd::Sgpr(12)]
                     && ins.src == [Opnd::Sgpr(12)] =>
             {
-                return true
+                return true;
             }
-            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => {}
+            Enc::Sop2
+            | Enc::Sopk
+            | Enc::Sop1
+            | Enc::Sopc
+            | Enc::Sopp
+            | Enc::Smem
+            | Enc::Vop2
+            | Enc::Vop1
+            | Enc::Vopc
+            | Enc::Vop3
+            | Enc::Vinterp
+            | Enc::Ds
+            | Enc::Mubuf
+            | Enc::Mtbuf
+            | Enc::Mimg
+            | Enc::Flat
+            | Enc::Exp
+            | Enc::Unknown => {}
         }
     }
     false
 }
 
 fn native_dxil(body: &[u8]) -> Result<NativeProgram, String> {
-    let (header, _) = body
-        .split_at_checked(24)
-        .ok_or("truncated DXIL program header")?;
+    let (header, _) = body.split_at_checked(24).ok_or("truncated DXIL program header")?;
     let fields = header.as_chunks::<4>().0;
     if &fields[2] != b"DXIL" {
         return Err("missing DXIL bitcode header".into());
     }
     let version = u32::from_le_bytes(fields[0]);
-    let size = (u32::from_le_bytes(fields[1]) as usize)
-        .checked_mul(4)
-        .ok_or("invalid DXIL size")?;
+    let size = (u32::from_le_bytes(fields[1]) as usize).checked_mul(4).ok_or("invalid DXIL size")?;
     let program = body.get(..size).ok_or("DXIL program exceeds part")?;
     let bitcode = program
         .get(8..)
@@ -269,23 +302,15 @@ pub fn extract(bytes: &[u8]) -> Result<ShaderExtract, String> {
 /// Never: each `expect` converts a value the function has already bounded.
 pub fn extract_with_root(bytes: &[u8], root: Option<&[u8]>) -> Result<ShaderExtract, String> {
     let container = Dxbc::parse(bytes)?;
-    let part = |tag: &[u8; 4]| {
-        container
-            .chunk(tag)
-            .map(|c| &bytes[c.offset..c.offset + c.size])
-    };
+    let part = |tag: &[u8; 4]| container.chunk(tag).map(|c| &bytes[c.offset..c.offset + c.size]);
     let signature = |tags: &[&[u8; 4]]| -> Result<Option<Vec<SigElement>>, String> {
-        tags.iter()
-            .find_map(|tag| part(tag).map(|payload| parse_signature_part(tag, payload)))
-            .transpose()
+        tags.iter().find_map(|tag| part(tag).map(|payload| parse_signature_part(tag, payload))).transpose()
     };
     let validation = part(b"PSV0");
     let threads = validation.and_then(psv::parse_compute_threads);
     let code = match (part(b"DXIL"), part(b"ACCC")) {
         (Some(payload), _) => native_dxil(payload)?,
-        (_, Some(payload)) => {
-            native_compute::extract(payload, threads.ok_or("missing compute group dimensions")?)?
-        }
+        (_, Some(payload)) => native_compute::extract(payload, threads.ok_or("missing compute group dimensions")?)?,
         _ => return Err("DXBC contains no native Xbox program".into()),
     };
     let ps09_pixel_inputs = match part(b"TBGP") {
@@ -297,11 +322,7 @@ pub fn extract_with_root(bytes: &[u8], root: Option<&[u8]>) -> Result<ShaderExtr
     };
     let inputs = signature(&[b"ISG1", b"ISGN"])?;
     let outputs = signature(&[b"OSG1", b"OSG5", b"OSGN"])?;
-    let primitive_sig = if code.stage == Stage::Mesh {
-        signature(&[b"PSG1"])?.unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let primitive_sig = if code.stage == Stage::Mesh { signature(&[b"PSG1"])?.unwrap_or_default() } else { Vec::new() };
     let embedded = part(b"RTS0");
     let root = match root {
         Some(bytes) => Some(root_payload(bytes)?),
@@ -312,9 +333,7 @@ pub fn extract_with_root(bytes: &[u8], root: Option<&[u8]>) -> Result<ShaderExtr
     Ok(ShaderExtract {
         stage: code.stage,
         shader_model: code.sm,
-        required_features: part(b"SFI0")
-            .and_then(|p| p.try_into().ok())
-            .map(u64::from_le_bytes),
+        required_features: part(b"SFI0").and_then(|p| p.try_into().ok()).map(u64::from_le_bytes),
         entry: code.entry,
         isa: code.isa,
         isa_data: code.isa_data,
@@ -334,10 +353,7 @@ pub fn extract_with_root(bytes: &[u8], root: Option<&[u8]>) -> Result<ShaderExtr
         output_sig: outputs.unwrap_or_default(),
         primitive_sig,
         has_psv0: validation.is_some(),
-        resources: validation
-            .map(psv::parse_psv0)
-            .transpose()?
-            .unwrap_or_default(),
+        resources: validation.map(psv::parse_psv0).transpose()?.unwrap_or_default(),
         gs_info: validation.and_then(psv::parse_psv0_gs),
         mesh_info: validation.and_then(psv::parse_mesh_info),
         has_root_sig: root.is_some(),

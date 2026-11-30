@@ -1,7 +1,7 @@
 use super::*;
 use crate::hlsl::{
     disassemble,
-    group_loops::tests::{mesh, LOOP_67},
+    group_loops::tests::{LOOP_67, mesh},
     translate,
 };
 
@@ -16,7 +16,8 @@ fn body(words: &[u32]) -> Vec<Insn> {
 
 #[test]
 fn the_words_decode_as_named() {
-    let names: Vec<_> = body(&[WRITE[0], WRITE[1], WAIT, BARRIER, READ[0], READ[1]]).into_iter().map(|op| op.mnemonic).collect();
+    let names: Vec<_> =
+        body(&[WRITE[0], WRITE[1], WAIT, BARRIER, READ[0], READ[1]]).into_iter().map(|op| op.mnemonic).collect();
     assert_eq!(names, ["ds_write_b32", "s_waitcnt", "s_barrier", "ds_read_b32"]);
 }
 

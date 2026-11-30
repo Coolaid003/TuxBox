@@ -58,8 +58,21 @@ const MODIFIER_GAPS: &[&str] = &[
 /// arithmetic controls such as `offen`, `clamp` and `mul` are not listed: the
 /// decoder keeps those in `InsnAux`.
 const DROPPED_MODIFIERS: &[&str] = &[
-    "abs", "bank_mask", "bound_ctrl", "dpp8", "dst_sel", "dst_unused", "fi", "neg", "quad_perm",
-    "row_bcast", "row_mask", "row_shr", "sext", "src0_sel", "src1_sel",
+    "abs",
+    "bank_mask",
+    "bound_ctrl",
+    "dpp8",
+    "dst_sel",
+    "dst_unused",
+    "fi",
+    "neg",
+    "quad_perm",
+    "row_bcast",
+    "row_mask",
+    "row_shr",
+    "sext",
+    "src0_sel",
+    "src1_sel",
 ];
 
 /// LLVM's encoding-form suffixes; see the module comment.
@@ -96,10 +109,7 @@ fn recorded() -> Vec<Case> {
             cases.push(Case { id, compare, words: Vec::new(), lines: Vec::new() });
         } else if let Some(rest) = line.strip_prefix("bytes ") {
             let case = cases.last_mut().expect("bytes before a case");
-            case.words = rest
-                .split_whitespace()
-                .map(|word| u32::from_str_radix(word, 16).expect("word"))
-                .collect();
+            case.words = rest.split_whitespace().map(|word| u32::from_str_radix(word, 16).expect("word")).collect();
         } else if let Some(rest) = line.strip_prefix("line ") {
             cases.last_mut().expect("line before a case").lines.push(rest.trim().to_string());
         }
@@ -119,10 +129,7 @@ fn groups(line: &str) -> String {
         if (ch == 's' || ch == 'v') && bytes.get(index + 1) == Some(&b'[') {
             let close = line[index..].find(']').map(|at| index + at);
             if let Some(close) = close {
-                let base: String = line[index + 2..close]
-                    .chars()
-                    .take_while(char::is_ascii_digit)
-                    .collect();
+                let base: String = line[index + 2..close].chars().take_while(char::is_ascii_digit).collect();
                 if !base.is_empty() {
                     out.push(ch);
                     out.push_str(&base);
@@ -132,10 +139,11 @@ fn groups(line: &str) -> String {
             }
         }
         if ch == '['
-            && let Some(close) = line[index..].find(']') {
-                index += close + 1;
-                continue;
-            }
+            && let Some(close) = line[index..].find(']')
+        {
+            index += close + 1;
+            continue;
+        }
         out.push(ch);
         index += 1;
     }
@@ -147,7 +155,8 @@ fn groups(line: &str) -> String {
 fn operand(token: &str) -> bool {
     let token = token.trim_end_matches(',');
     let mut chars = token.chars();
-    matches!(chars.next(), Some('s' | 'v')) && chars.clone().next().is_some_and(|ch| ch.is_ascii_digit())
+    matches!(chars.next(), Some('s' | 'v'))
+        && chars.clone().next().is_some_and(|ch| ch.is_ascii_digit())
         && chars.all(|ch| ch.is_ascii_digit())
         || matches!(token, "vcc" | "vcc_lo" | "vcc_hi" | "exec" | "exec_hi" | "exec_lo" | "m0" | "null")
 }
@@ -190,9 +199,7 @@ fn rendered(insn: &Insn) -> Option<Vec<String>> {
             Opnd::Null => "null".into(),
             // Immediates and raw selectors are compared only through the
             // mnemonic and instruction boundaries.
-            Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => {
-                continue
-            }
+            Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => continue,
         });
     }
     Some(tokens)
@@ -258,15 +265,15 @@ fn decodes_every_recorded_case_as_expected() {
         "{exact} instructions match the expected registers exactly, expected at least {EXACT_OPERANDS} \
          ({extra} name extra registers, {missing} name fewer)"
     );
-    for (name, actual, expected) in [
-        ("modifier", &mut modifiers, MODIFIER_GAPS),
-        ("operand", &mut operand_gaps, OPERAND_GAPS),
-    ] {
+    for (name, actual, expected) in
+        [("modifier", &mut modifiers, MODIFIER_GAPS), ("operand", &mut operand_gaps, OPERAND_GAPS)]
+    {
         actual.sort();
         actual.dedup();
         let expected: Vec<&str> = expected.to_vec();
         assert_eq!(
-            actual.as_slice(), expected.as_slice(),
+            actual.as_slice(),
+            expected.as_slice(),
             "the set of cases with a recorded {name} difference changed"
         );
     }

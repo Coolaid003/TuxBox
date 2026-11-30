@@ -1,6 +1,6 @@
 //! These resolve kernels use one native wave per group. Scalar branches and
 //! lane reads must see the whole EXEC mask while vector writes remain masked.
-use super::{compute_group, Enc, Insn, Opnd, ShaderExtract, Stage};
+use super::{Enc, Insn, Opnd, ShaderExtract, Stage, compute_group};
 
 pub(super) const READ_LANE: &str = "tb_resolve_readlane";
 
@@ -12,9 +12,9 @@ pub(super) fn applies(ex: &ShaderExtract) -> bool {
 
 pub(super) fn wave32(ex: &ShaderExtract, insns: &[Insn]) -> Result<bool, String> {
     if !applies(ex)
-        || !insns.iter().any(|op| {
-            op.mnemonic.starts_with("v_cmp_") && matches!(op.dst[..], [Opnd::Sgpr(n)] if n & 1 != 0)
-        })
+        || !insns
+            .iter()
+            .any(|op| op.mnemonic.starts_with("v_cmp_") && matches!(op.dst[..], [Opnd::Sgpr(n)] if n & 1 != 0))
     {
         return Ok(false);
     }
@@ -36,14 +36,10 @@ pub(super) fn wave32(ex: &ShaderExtract, insns: &[Insn]) -> Result<bool, String>
             || op.src.iter().chain(&op.dst).any(|r| {
                 matches!(r, Opnd::VccHi | Opnd::ExecHi)
                     || (matches!(r, Opnd::VccLo | Opnd::ExecLo)
-                        && (op.mnemonic.ends_with("_b64")
-                            || op.mnemonic.ends_with("_i64") && op.enc == Enc::Sop1))
+                        && (op.mnemonic.ends_with("_b64") || op.mnemonic.ends_with("_i64") && op.enc == Enc::Sop1))
             })
     }) {
-        return Err(format!(
-            "resolve Wave32 cannot lower {} at {:#x}",
-            op.mnemonic, op.offset
-        ));
+        return Err(format!("resolve Wave32 cannot lower {} at {:#x}", op.mnemonic, op.offset));
     }
     Ok(true)
 }

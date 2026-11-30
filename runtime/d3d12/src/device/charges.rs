@@ -201,7 +201,12 @@ pub(crate) fn heap(heap: &ID3D12Heap, category: Category) {
 
 /// Charge a committed resource the provider created on a heap with these
 /// properties.
-pub(crate) fn committed(device: &ID3D12Device, resource: &ID3D12Resource, properties: &D3D12_HEAP_PROPERTIES, category: Category) {
+pub(crate) fn committed(
+    device: &ID3D12Device,
+    resource: &ID3D12Resource,
+    properties: &D3D12_HEAP_PROPERTIES,
+    category: Category,
+) {
     // SAFETY: plain queries of live objects.
     let bytes = unsafe {
         let desc = resource.GetDesc();

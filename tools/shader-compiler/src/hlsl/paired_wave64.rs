@@ -84,7 +84,10 @@ fn paired_once(ex: &ShaderExtract) -> Result<Translated, String> {
         return Err("paired wave64: implicit derivatives".into());
     }
     let mut hlsl = em.finish(false, &[], None)?;
-    { let d = super::bvh_node::declarations(&hlsl); hlsl.insert_str(0, &d); }
+    {
+        let d = super::bvh_node::declarations(&hlsl);
+        hlsl.insert_str(0, &d);
+    }
     hlsl.insert_str(0, &format!("// entry-live registers (read before written): {}\n", live_in.join(" ")));
     Ok(Translated {
         hlsl,
@@ -92,7 +95,8 @@ fn paired_once(ex: &ShaderExtract) -> Result<Translated, String> {
         profile: "cs_6_6",
         needs_barycentrics: false,
         packed_dot_product: false,
-        typed_int64_atomics: !em.wide_visibility_uavs.is_empty() || em.packed.as_ref().is_some_and(|p| !p.wide_images.is_empty()),
+        typed_int64_atomics: !em.wide_visibility_uavs.is_empty()
+            || em.packed.as_ref().is_some_and(|p| !p.wide_images.is_empty()),
         required_wave_size: Some(32),
         portable_compute_group: None,
         ps_input_interp: InputInterp::default(),
@@ -104,10 +108,17 @@ pub(super) const HALF_WAVE: u32 = 32;
 
 /// Whether the program keeps EXEC in two words, as only a 64-lane console wave does.
 fn console_wave64(insns: &[Insn]) -> bool {
-    let exec = |i: &&Insn| i.mnemonic.starts_with("s_") && (i.mnemonic.contains("saveexec") || i.mnemonic.contains("wrexec")
-        || i.dst.iter().chain(&i.src).any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi)));
-    let narrow_compare = |i: &Insn| i.enc == Enc::Vop3 && i.mnemonic.starts_with("v_cmp_")
-        && matches!(i.dst.as_slice(), [Opnd::Sgpr(n)] if n & 1 != 0);
+    let exec = |i: &&Insn| {
+        i.mnemonic.starts_with("s_")
+            && (i.mnemonic.contains("saveexec")
+                || i.mnemonic.contains("wrexec")
+                || i.dst.iter().chain(&i.src).any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi)))
+    };
+    let narrow_compare = |i: &Insn| {
+        i.enc == Enc::Vop3
+            && i.mnemonic.starts_with("v_cmp_")
+            && matches!(i.dst.as_slice(), [Opnd::Sgpr(n)] if n & 1 != 0)
+    };
     insns.iter().filter(exec).any(|i| i.mnemonic.ends_with("_b64"))
         && !insns.iter().filter(exec).any(|i| i.mnemonic.ends_with("_b32"))
         && !insns.iter().any(narrow_compare)
@@ -123,13 +134,19 @@ fn console_wave64(insns: &[Insn]) -> bool {
 /// - A constant lane read in a non-uniform loop needs the same wave-local PC.
 ///   Group barriers must remain unconditional and outside all backward spans.
 pub(super) fn takes_over(ex: &ShaderExtract, reason: &str) -> bool {
-    if ex.stage != Stage::Compute { return false; }
+    if ex.stage != Stage::Compute {
+        return false;
+    }
     let threads = compute_group(ex).into_iter().try_fold(1u32, u32::checked_mul).unwrap_or(0);
     match reason {
         "wave operation requires complete 64-lane compute waves" => threads == HALF_WAVE,
         "compute swizzle inside a loop" => threads != 0 && threads % 64 == 0 && console_wave64(&disassemble(&ex.isa)),
-        _ if reason.starts_with("v_readlane_b32 at ") && reason.contains(": inside non-uniform loop (")
-            && reason.ends_with("; barrier/wave read cannot be proven convergent") => whole_wave_safe(ex, threads, false),
+        _ if reason.starts_with("v_readlane_b32 at ")
+            && reason.contains(": inside non-uniform loop (")
+            && reason.ends_with("; barrier/wave read cannot be proven convergent") =>
+        {
+            whole_wave_safe(ex, threads, false)
+        }
         _ if reason.starts_with("wave reduction at ") && reason.ends_with(": unrecognized DPP reduction shuffle") => {
             row_scan_safe(ex, threads) || half_reduction_safe(ex, threads, reason)
         }
@@ -146,12 +163,19 @@ pub(super) fn takes_over(ex: &ShaderExtract, reason: &str) -> bool {
 /// refusal. Only the reported half-add instruction selects the exact paired
 /// interpreter, with the same wave-width and group-barrier proof as before.
 fn half_reduction_safe(ex: &ShaderExtract, threads: u32, reason: &str) -> bool {
-    let Some(at) = reason.strip_prefix("wave reduction at 0x")
+    let Some(at) = reason
+        .strip_prefix("wave reduction at 0x")
         .and_then(|tail| tail.split_once(':'))
-        .and_then(|(hex, _)| usize::from_str_radix(hex, 16).ok()) else { return false; };
-    disassemble(&ex.isa).iter().any(|ins| ins.offset == at && ins.enc == Enc::Vop2
-        && ins.mnemonic == "v_add_f16" && matches!(ins.src.first(), Some(Opnd::Raw(233 | 234 | 250))))
-        && whole_wave_safe(ex, threads, false)
+        .and_then(|(hex, _)| usize::from_str_radix(hex, 16).ok())
+    else {
+        return false;
+    };
+    disassemble(&ex.isa).iter().any(|ins| {
+        ins.offset == at
+            && ins.enc == Enc::Vop2
+            && ins.mnemonic == "v_add_f16"
+            && matches!(ins.src.first(), Some(Opnd::Raw(233 | 234 | 250)))
+    }) && whole_wave_safe(ex, threads, false)
 }
 
 /// No group rendezvous is needed for a paired wave's scalar lane reads. Do not
@@ -160,56 +184,91 @@ fn half_reduction_safe(ex: &ShaderExtract, threads: u32, reason: &str) -> bool {
 /// no back edge enclosing it. Keep partial waves, mixed widths, indirect PC
 /// transfers and unproved read encodings on their existing refusal paths.
 fn whole_wave_safe(ex: &ShaderExtract, threads: u32, split_exec: bool) -> bool {
-    if threads == 0 || threads > 1024 || !threads.is_multiple_of(64)
-        || ex.fspx_config.is_some_and(|cfg| cfg[4] == 0x100001) {
+    if threads == 0
+        || threads > 1024
+        || !threads.is_multiple_of(64)
+        || ex.fspx_config.is_some_and(|cfg| cfg[4] == 0x100001)
+    {
         return false;
     }
     let insns = disassemble(&ex.isa);
     if !(console_wave64(&insns) || split_exec && split_exec_wave64(&insns))
         || insns.last().is_none_or(|i| i.mnemonic != "s_endpgm")
-        || insns.iter().any(|i| !i.is_complete()) {
+        || insns.iter().any(|i| !i.is_complete())
+    {
         return false;
     }
     let last_barrier = insns.iter().rposition(|i| i.mnemonic == "s_barrier");
     let mut reads = 0;
     for (index, ins) in insns.iter().enumerate() {
-        if matches!(ins.mnemonic.as_str(), "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_rfe_b64"
-            | "s_cbranch_i_fork" | "s_cbranch_g_fork" | "s_join_b64" | "v_writelane_b32")
-            || (ins.mnemonic == "s_endpgm" && last_barrier.is_some_and(|barrier| index < barrier)) {
+        if matches!(
+            ins.mnemonic.as_str(),
+            "s_setpc_b64"
+                | "s_swappc_b64"
+                | "s_call_b64"
+                | "s_rfe_b64"
+                | "s_cbranch_i_fork"
+                | "s_cbranch_g_fork"
+                | "s_join_b64"
+                | "v_writelane_b32"
+        ) || (ins.mnemonic == "s_endpgm" && last_barrier.is_some_and(|barrier| index < barrier))
+        {
             return false;
         }
-        if ins.mnemonic != "v_readlane_b32" { continue; }
+        if ins.mnemonic != "v_readlane_b32" {
+            continue;
+        }
         reads += 1;
-        if ins.enc != Enc::Vop3 || ins.op != 0x360
+        if ins.enc != Enc::Vop3
+            || ins.op != 0x360
             || !matches!(ins.dst.as_slice(), [Opnd::Vgpr(0..=105) | Opnd::Sgpr(0..=105)])
             || !matches!(ins.src.as_slice(), [Opnd::Vgpr(_), Opnd::ConstInt(0..=63), ..])
-            || ins.aux.sdwa.is_some() || ins.aux.imm != 0 || ins.aux.imm2 != 0 || ins.aux.mask != 0 {
+            || ins.aux.sdwa.is_some()
+            || ins.aux.imm != 0
+            || ins.aux.imm2 != 0
+            || ins.aux.mask != 0
+        {
             return false;
         }
     }
-    if reads == 0 { return false; }
+    if reads == 0 {
+        return false;
+    }
     let end = insns.last().map_or(0, |i| i.offset + i.dwords * 4);
     let offsets: BTreeSet<_> = insns.iter().map(|i| i.offset).chain([end]).collect();
     let barriers: Vec<_> = insns.iter().filter(|i| i.mnemonic == "s_barrier").map(|i| i.offset).collect();
     let mut loops = Vec::new();
     for ins in &insns {
-        if ins.enc != Enc::Sopp || Emitter::branch_cond(ins.op).is_none() { continue; }
-        let Ok(to) = usize::try_from(branch_pc(ins)) else { return false; };
-        if !offsets.contains(&to) { return false; }
-        if barriers.iter().any(|&at| if to <= ins.offset {
-            to <= at && at <= ins.offset
-        } else { ins.offset < at && at < to }) {
+        if ins.enc != Enc::Sopp || Emitter::branch_cond(ins.op).is_none() {
+            continue;
+        }
+        let Ok(to) = usize::try_from(branch_pc(ins)) else {
+            return false;
+        };
+        if !offsets.contains(&to) {
             return false;
         }
-        if to <= ins.offset { loops.push((to, ins.offset)); }
+        if barriers
+            .iter()
+            .any(|&at| if to <= ins.offset { to <= at && at <= ins.offset } else { ins.offset < at && at < to })
+        {
+            return false;
+        }
+        if to <= ins.offset {
+            loops.push((to, ins.offset));
+        }
     }
     // Interleaved loops require a block dispatcher. Its group-barrier schedule
     // is not established by the straight-path proof above.
     loops.sort_unstable_by_key(|&(head, tail)| (head, std::cmp::Reverse(tail)));
     let mut stack = Vec::new();
     for (head, tail) in loops {
-        while stack.last().is_some_and(|&end| end < head) { stack.pop(); }
-        if stack.last().is_some_and(|&end| tail > end) { return false; }
+        while stack.last().is_some_and(|&end| end < head) {
+            stack.pop();
+        }
+        if stack.last().is_some_and(|&end| tail > end) {
+            return false;
+        }
         stack.push(tail);
     }
     true
@@ -220,23 +279,37 @@ fn whole_wave_safe(ex: &ShaderExtract, threads: u32, split_exec: bool) -> bool {
 /// enter between them. This is not a wave32 save-EXEC, predicate or partial
 /// mask calculation: all of those still make the width unproved here.
 fn split_exec_wave64(insns: &[Insn]) -> bool {
-    let touches = |i: &Insn| i.mnemonic.starts_with("s_") && (i.mnemonic.contains("saveexec")
-        || i.mnemonic.contains("wrexec") || i.dst.iter().chain(&i.src).any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi)));
+    let touches = |i: &Insn| {
+        i.mnemonic.starts_with("s_")
+            && (i.mnemonic.contains("saveexec")
+                || i.mnemonic.contains("wrexec")
+                || i.dst.iter().chain(&i.src).any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi)))
+    };
     if !insns.iter().any(|i| touches(i) && i.mnemonic.ends_with("_b64"))
-        || insns.iter().any(|i| i.enc == Enc::Vop3 && i.mnemonic.starts_with("v_cmp_")
-            && matches!(i.dst.as_slice(), [Opnd::Sgpr(n)] if n & 1 != 0)) {
+        || insns.iter().any(|i| {
+            i.enc == Enc::Vop3
+                && i.mnemonic.starts_with("v_cmp_")
+                && matches!(i.dst.as_slice(), [Opnd::Sgpr(n)] if n & 1 != 0)
+        })
+    {
         return false;
     }
-    let entries: BTreeSet<_> = insns.iter().filter(|i| i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some())
-        .map(branch_pc).collect();
-    let constant_move = |i: &Insn, destination: Opnd| i.enc == Enc::Sop1 && i.mnemonic == "s_mov_b32"
-        && i.dst == [destination] && matches!(i.src.as_slice(), [Opnd::ConstInt(_) | Opnd::Literal(_)]);
+    let entries: BTreeSet<_> =
+        insns.iter().filter(|i| i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some()).map(branch_pc).collect();
+    let constant_move = |i: &Insn, destination: Opnd| {
+        i.enc == Enc::Sop1
+            && i.mnemonic == "s_mov_b32"
+            && i.dst == [destination]
+            && matches!(i.src.as_slice(), [Opnd::ConstInt(_) | Opnd::Literal(_)])
+    };
     let mut paired = BTreeSet::new();
     for (index, low) in insns.iter().enumerate() {
-        if constant_move(low, Opnd::ExecLo) && insns.get(index+1).is_some_and(|high| {
-            constant_move(high, Opnd::ExecHi) && !entries.contains(&(high.pc()))
-        }) {
-            paired.extend([index, index+1]);
+        if constant_move(low, Opnd::ExecLo)
+            && insns
+                .get(index + 1)
+                .is_some_and(|high| constant_move(high, Opnd::ExecHi) && !entries.contains(&(high.pc())))
+        {
+            paired.extend([index, index + 1]);
         }
     }
     insns.iter().enumerate().all(|(index, i)| !touches(i) || !i.mnemonic.ends_with("_b32") || paired.contains(&index))
@@ -247,10 +320,14 @@ fn split_exec_wave64(insns: &[Insn]) -> bool {
 /// changes and later lane reads exactly in the existing paired interpreter.
 fn row_scan_safe(ex: &ShaderExtract, threads: u32) -> bool {
     let insns = disassemble(&ex.isa);
-    let rows = insns.windows(4).any(|ops| ops.iter().zip([1, 2, 4, 8]).all(|(op, step)| {
-        op.enc == Enc::Vop2 && op.mnemonic == "v_add_nc_u32" && op.src.first() == Some(&Opnd::Raw(250))
-            && op.raw.get(1).is_some_and(|control| (control >> 8) & 0x1ff == 0x110+step)
-    }));
+    let rows = insns.windows(4).any(|ops| {
+        ops.iter().zip([1, 2, 4, 8]).all(|(op, step)| {
+            op.enc == Enc::Vop2
+                && op.mnemonic == "v_add_nc_u32"
+                && op.src.first() == Some(&Opnd::Raw(250))
+                && op.raw.get(1).is_some_and(|control| (control >> 8) & 0x1ff == 0x110 + step)
+        })
+    });
     rows && whole_wave_safe(ex, threads, true)
 }
 
@@ -273,7 +350,10 @@ pub(super) fn prologue(em: &Emitter<'_>, header: &mut String, group_register: us
     let (host, upper) = if threads == HALF_WAVE { (threads, "0u") } else { (threads / 2, "0xffffffffu") };
     let _ = writeln!(header, "[WaveSize(32)]\n[numthreads({host}, 1, 1)]");
     let _ = writeln!(header, "void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
-    let _ = writeln!(header, "    uint exec_lo = 0xffffffffu, exec_hi = {upper}, vcc_lo = 0u, vcc_hi = 0u, scc = 0u, m0 = 0u, nul = 0u;");
+    let _ = writeln!(
+        header,
+        "    uint exec_lo = 0xffffffffu, exec_hi = {upper}, vcc_lo = 0u, vcc_hi = 0u, scc = 0u, m0 = 0u, nul = 0u;"
+    );
     em.heap_sampler_locals(header);
     // A register-relative move picks its register at run time, so such a program
     // keeps every vector register in one table.
@@ -306,10 +386,17 @@ pub(super) fn prologue(em: &Emitter<'_>, header: &mut String, group_register: us
         let flat = format!("(tb_first + tb_pair + {}u)", 32 * lane);
         if blocks {
             let across = x / 2;
-            let _ = writeln!(header, "    v0__[{lane}] = 2u * (({flat} / 4u) % {across}u) + ({flat} & 1u); v1__[{lane}] = 2u * (({flat} / 4u) / {across}u) + (({flat} >> 1u) & 1u); v2__[{lane}] = 0u;");
+            let _ = writeln!(
+                header,
+                "    v0__[{lane}] = 2u * (({flat} / 4u) % {across}u) + ({flat} & 1u); v1__[{lane}] = 2u * (({flat} / 4u) / {across}u) + (({flat} >> 1u) & 1u); v2__[{lane}] = 0u;"
+            );
             continue;
         }
-        let _ = writeln!(header, "    v0__[{lane}] = {flat} % {x}u; v1__[{lane}] = ({flat} / {x}u) % {y}u; v2__[{lane}] = {flat} / {}u;", x * y);
+        let _ = writeln!(
+            header,
+            "    v0__[{lane}] = {flat} % {x}u; v1__[{lane}] = ({flat} / {x}u) % {y}u; v2__[{lane}] = {flat} / {}u;",
+            x * y
+        );
     }
     let g = group_register;
     let _ = writeln!(header, "    s{} = gid.x; s{} = gid.y; s{} = gid.z;", g, g + 1, g + 2);
@@ -344,7 +431,8 @@ fn move_relative(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
     let (Some(Opnd::Vgpr(to)), Some(Opnd::Vgpr(from))) = (ins.dst.first(), ins.src.first()) else {
         return Err("paired wave64: register-relative move with a non-VGPR operand".into());
     };
-    let register = |n: u8, relative: bool| if relative { format!("tb_v[({n}u + m0) & 255u]") } else { format!("v{n}__") };
+    let register =
+        |n: u8, relative: bool| if relative { format!("tb_v[({n}u + m0) & 255u]") } else { format!("v{n}__") };
     let source = register(*from, ins.mnemonic != "v_movreld_b32");
     let destination = register(*to, ins.mnemonic != "v_movrels_b32");
     em.line("{");
@@ -365,8 +453,10 @@ fn is_vector_register(name: &str) -> bool {
 }
 
 fn per_lane(encoding: Enc) -> bool {
-    matches!(encoding, Enc::Vop1 | Enc::Vop2 | Enc::Vop3 | Enc::Vopc | Enc::Mubuf | Enc::Mtbuf
-        | Enc::Mimg | Enc::Flat | Enc::Ds)
+    matches!(
+        encoding,
+        Enc::Vop1 | Enc::Vop2 | Enc::Vop3 | Enc::Vopc | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Ds
+    )
 }
 
 /// Identifiers in a piece of emitted code, ignoring comment lines.
@@ -403,7 +493,17 @@ fn mask_words(operand: &Opnd) -> Option<[String; 2]> {
         Opnd::Sgpr(n) => Some([format!("s{n}"), format!("s{}", n + 1)]),
         Opnd::VccLo => Some(["vcc_lo".into(), "vcc_hi".into()]),
         Opnd::ExecLo => Some(["exec_lo".into(), "exec_hi".into()]),
-        Opnd::Vgpr(_) | Opnd::VccHi | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+        Opnd::Vgpr(_)
+        | Opnd::VccHi
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => None,
     }
 }
 
@@ -414,7 +514,9 @@ fn lane_bit(low: &str, high: &str, lane: u32) -> String {
 }
 
 fn first_lane(destination: &str) -> [String; 1] {
-    [format!("uint tb_leader = exec_lo != 0u ? firstbitlow(exec_lo) : (exec_hi != 0u ? 32u + firstbitlow(exec_hi) : 0u); {destination}")]
+    [format!(
+        "uint tb_leader = exec_lo != 0u ? firstbitlow(exec_lo) : (exec_hi != 0u ? 32u + firstbitlow(exec_hi) : 0u); {destination}"
+    )]
 }
 
 /// Read vector register or scalar `source` of console lane `tb_leader` into `destination`.
@@ -428,20 +530,49 @@ fn read_lane(em: &mut Emitter<'_>, destination: &Opnd, source: &Opnd, leader: &s
         Opnd::Vgpr(126) => Opnd::ExecLo,
         Opnd::Vgpr(127) => Opnd::ExecHi,
         Opnd::Vgpr(n) => return Err(format!("paired wave64: lane read into scalar code {n}")),
-        other @ (Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_)) => other,
+        other @ (Opnd::Sgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_)) => other,
     };
     em.touch(destination);
     em.touch(source);
     let to = name(destination)?;
     let value = match source {
-        Opnd::Vgpr(n) => format!("{to} = tb_leader < 32u ? WaveReadLaneAt(v{n}__[0], tb_leader) : WaveReadLaneAt(v{n}__[1], tb_leader - 32u);"),
-        other @ (Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_)) => format!("{to} = {};", r(other)?),
+        Opnd::Vgpr(n) => format!(
+            "{to} = tb_leader < 32u ? WaveReadLaneAt(v{n}__[0], tb_leader) : WaveReadLaneAt(v{n}__[1], tb_leader - 32u);"
+        ),
+        other @ (Opnd::Sgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_)) => format!("{to} = {};", r(other)?),
     };
     // A heap index read from a wave with no active lane becomes slot 0.
     let value = if leader.is_empty() && em.heap_index_reads.contains(&em.cur_idx) {
         format!("{value} if ((exec_lo | exec_hi) == 0u) {to} = 0u;")
-    } else { value };
-    let first = if leader.is_empty() { first_lane(&value)[0].clone() } else { format!("uint tb_leader = {leader}; {value}") };
+    } else {
+        value
+    };
+    let first =
+        if leader.is_empty() { first_lane(&value)[0].clone() } else { format!("uint tb_leader = {leader}; {value}") };
     em.line(&format!("{{ {first} }}"));
     Ok(())
 }
@@ -454,7 +585,9 @@ const MOVED: u16 = 60000;
 fn from_lane(register: u32, prefix: &str, lane: u32, partner: &str) -> [String; 3] {
     [
         format!("uint tb_from{lane} = {partner};"),
-        format!("uint tb_low{lane} = WaveReadLaneAt(v{register}__[0], tb_from{lane} & 31u), tb_high{lane} = WaveReadLaneAt(v{register}__[1], tb_from{lane} & 31u);"),
+        format!(
+            "uint tb_low{lane} = WaveReadLaneAt(v{register}__[0], tb_from{lane} & 31u), tb_high{lane} = WaveReadLaneAt(v{register}__[1], tb_from{lane} & 31u);"
+        ),
         format!("uint {prefix}{lane} = tb_from{lane} < 32u ? tb_low{lane} : tb_high{lane};"),
     ]
 }
@@ -513,7 +646,8 @@ fn dpp16(em: &mut Emitter<'_>, ins: &Insn) -> Result<Vec<String>, String> {
             _ => return Err(format!("paired wave64: DPP16 control {select:#x}")),
         };
         lines.extend(from_lane(register, "tbd_", lane, &partner));
-        let valid = if fetch_inactive { format!("({inside})") } else { format!("({inside}) && {}", source_active(lane)) };
+        let valid =
+            if fetch_inactive { format!("({inside})") } else { format!("({inside}) && {}", source_active(lane)) };
         lines.push(format!("bool tbo_{lane} = {valid};"));
         lines.push(format!("if (!tbo_{lane}) tbd_{lane} = 0u;"));
         let enabled = format!("((({rows}u >> ({me} >> 4)) & ({banks}u >> ({me} & 3u))) & 1u)");
@@ -643,7 +777,19 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn, is_ps: bool, br
             for lane in 0..2u32 {
                 let add = match &ins.src[1] {
                     Opnd::Vgpr(a) => format!("v{a}__[{lane}]"),
-                    other @ (Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_)) => r(other)?,
+                    other @ (Opnd::Sgpr(_)
+                    | Opnd::VccLo
+                    | Opnd::VccHi
+                    | Opnd::ExecLo
+                    | Opnd::ExecHi
+                    | Opnd::M0
+                    | Opnd::Scc
+                    | Opnd::Null
+                    | Opnd::ConstInt(_)
+                    | Opnd::ConstF32(_)
+                    | Opnd::Literal(_)
+                    | Opnd::Raw(_)
+                    | Opnd::Temp(_)) => r(other)?,
                 };
                 let below = match (m.ends_with("lo_u32_b32"), lane) {
                     (true, 0) => "((1u << tb_pair) - 1u)",
@@ -679,30 +825,47 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn, is_ps: bool, br
         ins.src[0] = Opnd::Temp(MOVED);
     }
     let ins = &ins;
-    if m.contains("permlane") || m.contains("swizzle") || m.starts_with("tb_") || m.starts_with("ds_append")
-        || m.starts_with("ds_consume") || m.starts_with("ds_ordered") {
+    if m.contains("permlane")
+        || m.contains("swizzle")
+        || m.starts_with("tb_")
+        || m.starts_with("ds_append")
+        || m.starts_with("ds_consume")
+        || m.starts_with("ds_ordered")
+    {
         return Err(format!("paired wave64: cross-lane instruction {m}"));
     }
 
     let start = em.body.len();
     em.emit_insn_body(idx, ins, is_ps, br)?;
     // The instruction is named once, above; each lane's copy carries code only.
-    let code: String = em.body.split_off(start).lines()
-        .filter(|line| !line.trim_start().starts_with("//")).flat_map(|line| [line, "\n"]).collect();
+    let code: String = em
+        .body
+        .split_off(start)
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| [line, "\n"])
+        .collect();
     if let Some((word, _)) = identifiers(&code).find(|(word, _)| {
-        word.starts_with("Wave") || word.starts_with("Quad") || word.starts_with("tb_lane") || word.starts_with("tb_swizzle")
+        word.starts_with("Wave")
+            || word.starts_with("Quad")
+            || word.starts_with("tb_lane")
+            || word.starts_with("tb_swizzle")
     }) {
         return Err(format!("paired wave64: {m} needs {word}"));
     }
     // RDNA2's `v_cmpx` writes EXEC only. The decoder still names VCC as the
     // compare's destination, and rebuilding it would clear the VCC bits of
     // every lane the compare left out.
-    let mut written: Vec<[String; 2]> = if m.starts_with("v_cmpx_") { Vec::new() }
-        else { ins.dst.iter().filter_map(mask_words).collect() };
+    let mut written: Vec<[String; 2]> =
+        if m.starts_with("v_cmpx_") { Vec::new() } else { ins.dst.iter().filter_map(mask_words).collect() };
     // `v_cmpx` and the two-operand carry forms name their mask destination only in the opcode.
-    let implied = if m.starts_with("v_cmpx_") { Some(Opnd::ExecLo) }
-        else if ins.enc == Enc::Vop2 && (m.contains("_co_") || m.ends_with("_co_u32")) { Some(Opnd::VccLo) }
-        else { None };
+    let implied = if m.starts_with("v_cmpx_") {
+        Some(Opnd::ExecLo)
+    } else if ins.enc == Enc::Vop2 && (m.contains("_co_") || m.ends_with("_co_u32")) {
+        Some(Opnd::VccLo)
+    } else {
+        None
+    };
     // Three-operand carry and 64-bit multiply-add keep their mask destination in the first word.
     let carries = m.contains("_co_") || m.ends_with("_co_u32") || matches!(m, "v_mad_u64_u32" | "v_mad_i64_i32");
     let scalar = if ins.enc == Enc::Vop3 && carries {
@@ -711,27 +874,39 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn, is_ps: bool, br
             106 => Some(Opnd::VccLo),
             _ => None,
         }
-    } else { None };
+    } else {
+        None
+    };
     if let Some(words) = scalar.as_ref().and_then(mask_words)
-        && !written.contains(&words) {
-            written.push(words);
-        }
+        && !written.contains(&words)
+    {
+        written.push(words);
+    }
     if let Some(words) = implied.as_ref().and_then(mask_words)
-        && !written.contains(&words) {
-            written.push(words);
-        }
+        && !written.contains(&words)
+    {
+        written.push(words);
+    }
     let mut read: Vec<[String; 2]> = vec![["vcc_lo".into(), "vcc_hi".into()], ["exec_lo".into(), "exec_hi".into()]];
     if (m.starts_with("v_cndmask") || m.contains("_co_ci_"))
         && let Some(words) = ins.src.get(2).and_then(mask_words)
-            && !read.contains(&words) {
-                read.push(words);
-            }
+        && !read.contains(&words)
+    {
+        read.push(words);
+    }
     // Every scalar the code assigns must be a mask this instruction is known to write.
     for (word, after) in identifiers(&code) {
-        let scalar = word == "vcc_lo" || word == "vcc_hi" || word == "exec_lo" || word == "exec_hi"
+        let scalar = word == "vcc_lo"
+            || word == "vcc_hi"
+            || word == "exec_lo"
+            || word == "exec_hi"
             || (word.len() > 1 && word.starts_with('s') && word[1..].bytes().all(|b| b.is_ascii_digit()));
         let after = after.trim_start();
-        if scalar && after.starts_with('=') && !after.starts_with("==") && !written.iter().any(|w| w.iter().any(|n| n == word)) {
+        if scalar
+            && after.starts_with('=')
+            && !after.starts_with("==")
+            && !written.iter().any(|w| w.iter().any(|n| n == word))
+        {
             return Err(format!("paired wave64: {m} writes {word} outside a known mask"));
         }
     }
@@ -740,7 +915,8 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn, is_ps: bool, br
         return Ok(());
     }
     // A lane needs its bit of a mask only if the code names the mask.
-    let mut shadowed: Vec<[String; 2]> = read.iter().filter(|w| w.iter().any(|n| used.contains(n.as_str()))).cloned().collect();
+    let mut shadowed: Vec<[String; 2]> =
+        read.iter().filter(|w| w.iter().any(|n| used.contains(n.as_str()))).cloned().collect();
     for words in &written {
         if !shadowed.contains(words) {
             shadowed.push(words.clone());

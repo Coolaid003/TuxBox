@@ -14,17 +14,31 @@ fn program(items: Vec<(Insn, usize)>) -> Vec<Insn> {
     let mut insns: Vec<Insn> = items.iter().map(|(i, _)| i.clone()).collect();
     for (at, (ins, (_, to))) in insns.iter_mut().zip(&items).enumerate() {
         ins.offset = 4 * at;
-        if ins.enc == Enc::Sopp && ins.op != 1 { ins.aux.imm = *to as i64 - at as i64 - 1; }
+        if ins.enc == Enc::Sopp && ins.op != 1 {
+            ins.aux.imm = *to as i64 - at as i64 - 1;
+        }
     }
     insns
 }
 
-fn plain(i: Insn) -> (Insn, usize) { (i, 0) }
-fn copy(v: u8, s: u8) -> (Insn, usize) { plain(op("v_mov_b32", Enc::Vop1, vec![Opnd::Vgpr(v)], vec![Opnd::Sgpr(s)])) }
-fn read(s: u8, v: u8) -> (Insn, usize) { plain(op("v_readfirstlane_b32", Enc::Vop1, vec![Opnd::Sgpr(s)], vec![Opnd::Vgpr(v)])) }
-fn save(s: u8) -> (Insn, usize) { plain(op("s_and_saveexec_b64", Enc::Sop1, vec![Opnd::Sgpr(s)], vec![Opnd::Sgpr(s)])) }
-fn hand_back(s: u8) -> (Insn, usize) { plain(op("s_xor_b64", Enc::Sop2, vec![Opnd::ExecLo], vec![Opnd::ExecLo, Opnd::Sgpr(s)])) }
-fn end() -> (Insn, usize) { plain(Insn { op: 1, ..op("s_endpgm", Enc::Sopp, vec![], vec![]) }) }
+fn plain(i: Insn) -> (Insn, usize) {
+    (i, 0)
+}
+fn copy(v: u8, s: u8) -> (Insn, usize) {
+    plain(op("v_mov_b32", Enc::Vop1, vec![Opnd::Vgpr(v)], vec![Opnd::Sgpr(s)]))
+}
+fn read(s: u8, v: u8) -> (Insn, usize) {
+    plain(op("v_readfirstlane_b32", Enc::Vop1, vec![Opnd::Sgpr(s)], vec![Opnd::Vgpr(v)]))
+}
+fn save(s: u8) -> (Insn, usize) {
+    plain(op("s_and_saveexec_b64", Enc::Sop1, vec![Opnd::Sgpr(s)], vec![Opnd::Sgpr(s)]))
+}
+fn hand_back(s: u8) -> (Insn, usize) {
+    plain(op("s_xor_b64", Enc::Sop2, vec![Opnd::ExecLo], vec![Opnd::ExecLo, Opnd::Sgpr(s)]))
+}
+fn end() -> (Insn, usize) {
+    plain(Insn { op: 1, ..op("s_endpgm", Enc::Sopp, vec![], vec![]) })
+}
 
 /// copy; loop { read; save; <body>; hand back; execnz loop }; end
 fn waterfall(body: (Insn, usize)) -> Vec<Insn> {
@@ -33,7 +47,12 @@ fn waterfall(body: (Insn, usize)) -> Vec<Insn> {
 
 #[test]
 fn a_waterfall_reads_back_the_copied_scalar() {
-    let sample = plain(op("image_sample_l", Enc::Mimg, vec![Opnd::Vgpr(66)], vec![Opnd::Vgpr(54), Opnd::Sgpr(12), Opnd::Sgpr(44)]));
+    let sample = plain(op(
+        "image_sample_l",
+        Enc::Mimg,
+        vec![Opnd::Vgpr(66)],
+        vec![Opnd::Vgpr(54), Opnd::Sgpr(12), Opnd::Sgpr(44)],
+    ));
     let (copies, reads) = find(&waterfall(sample));
     assert_eq!((copies, reads), (BTreeSet::from([0]), BTreeSet::from([1])));
 }
@@ -43,8 +62,10 @@ fn a_write_or_a_wider_exec_between_copy_and_read_is_not_proven() {
     // Another value in the register, for the lanes active at that write.
     let other = plain(op("v_mov_b32", Enc::Vop1, vec![Opnd::Vgpr(57)], vec![Opnd::Vgpr(3)]));
     // The second result word of a two-word load lands in v57.
-    let wide = plain(Insn { aux: InsnAux { mask: 3, ..InsnAux::default() },
-        ..op("image_load", Enc::Mimg, vec![Opnd::Vgpr(56)], vec![Opnd::Vgpr(54), Opnd::Sgpr(12), Opnd::Sgpr(44)]) });
+    let wide = plain(Insn {
+        aux: InsnAux { mask: 3, ..InsnAux::default() },
+        ..op("image_load", Enc::Mimg, vec![Opnd::Vgpr(56)], vec![Opnd::Vgpr(54), Opnd::Sgpr(12), Opnd::Sgpr(44)])
+    });
     // Lanes that were not active at the copy join.
     let restore = plain(op("s_mov_b64", Enc::Sop1, vec![Opnd::ExecLo], vec![Opnd::Sgpr(20)]));
     let widen = plain(op("s_or_saveexec_b64", Enc::Sop1, vec![Opnd::Sgpr(20)], vec![Opnd::ConstInt(-1)]));
@@ -78,7 +99,8 @@ fn a_restored_exec_counts_from_where_it_was_saved() {
     let restore = |s: u8| plain(op("s_mov_b64", Enc::Sop1, vec![Opnd::ExecLo], vec![Opnd::Sgpr(s)]));
     let widen = plain(op("s_or_saveexec_b64", Enc::Sop1, vec![Opnd::Sgpr(20)], vec![Opnd::ConstInt(-1)]));
     // copy; keep; <any EXEC>; restore; read
-    let after = |between: (Insn, usize)| program(vec![copy(57, 8), keep(10), between, restore(10), read(12, 57), end()]);
+    let after =
+        |between: (Insn, usize)| program(vec![copy(57, 8), keep(10), between, restore(10), read(12, 57), end()]);
     assert_eq!(find(&after(widen.clone())), (BTreeSet::from([0]), BTreeSet::from([4])));
     // The kept mask was overwritten, by a mask in s[9:10] or a four-word load into s[8:11].
     let mask = plain(op("v_cmp_eq_u64", Enc::Vop3, vec![Opnd::Sgpr(9)], vec![Opnd::Sgpr(12), Opnd::Vgpr(3)]));
@@ -101,8 +123,10 @@ fn a_restored_exec_counts_from_where_it_was_saved() {
 fn a_32_bit_scalar_result_beside_a_kept_mask_leaves_it_alone() {
     let keep = |s: u8| plain(op("s_mov_b64", Enc::Sop1, vec![Opnd::Sgpr(s)], vec![Opnd::ExecLo]));
     let restore = |s: u8| plain(op("s_mov_b64", Enc::Sop1, vec![Opnd::ExecLo], vec![Opnd::Sgpr(s)]));
-    let scalar = |name: &str, s: u8| plain(op(name, Enc::Sop2, vec![Opnd::Sgpr(s)], vec![Opnd::Sgpr(s), Opnd::ConstInt(0)]));
-    let after = |between: (Insn, usize)| program(vec![copy(57, 8), keep(10), between, restore(10), read(12, 57), end()]);
+    let scalar =
+        |name: &str, s: u8| plain(op(name, Enc::Sop2, vec![Opnd::Sgpr(s)], vec![Opnd::Sgpr(s), Opnd::ConstInt(0)]));
+    let after =
+        |between: (Insn, usize)| program(vec![copy(57, 8), keep(10), between, restore(10), read(12, 57), end()]);
     // The carry half of a 64-bit add writes s9 only, as does a lane read into s9.
     assert_eq!(find(&after(scalar("s_addc_u32", 9))).1, BTreeSet::from([4]));
     let lane = plain(op("v_readfirstlane_b32", Enc::Vop1, vec![Opnd::Sgpr(9)], vec![Opnd::Vgpr(3)]));
@@ -113,12 +137,24 @@ fn a_32_bit_scalar_result_beside_a_kept_mask_leaves_it_alone() {
     }
 }
 
-fn keep(s: u8) -> (Insn, usize) { plain(op("s_mov_b64", Enc::Sop1, vec![Opnd::Sgpr(s)], vec![Opnd::ExecLo])) }
-fn restore(s: u8) -> (Insn, usize) { plain(op("s_mov_b64", Enc::Sop1, vec![Opnd::ExecLo], vec![Opnd::Sgpr(s)])) }
-fn otherwise(s: u8) -> (Insn, usize) { plain(op("s_andn2_b64", Enc::Sop2, vec![Opnd::ExecLo], vec![Opnd::Sgpr(s), Opnd::ExecLo])) }
-fn narrow() -> (Insn, usize) { plain(op("v_cmpx_eq_u32", Enc::Vopc, vec![Opnd::VccLo], vec![Opnd::Sgpr(30), Opnd::Vgpr(3)])) }
-fn clobber(v: u8) -> (Insn, usize) { plain(op("v_mov_b32", Enc::Vop1, vec![Opnd::Vgpr(v)], vec![Opnd::Vgpr(3)])) }
-fn nop() -> (Insn, usize) { plain(op("s_nop", Enc::Sopp, vec![], vec![])) }
+fn keep(s: u8) -> (Insn, usize) {
+    plain(op("s_mov_b64", Enc::Sop1, vec![Opnd::Sgpr(s)], vec![Opnd::ExecLo]))
+}
+fn restore(s: u8) -> (Insn, usize) {
+    plain(op("s_mov_b64", Enc::Sop1, vec![Opnd::ExecLo], vec![Opnd::Sgpr(s)]))
+}
+fn otherwise(s: u8) -> (Insn, usize) {
+    plain(op("s_andn2_b64", Enc::Sop2, vec![Opnd::ExecLo], vec![Opnd::Sgpr(s), Opnd::ExecLo]))
+}
+fn narrow() -> (Insn, usize) {
+    plain(op("v_cmpx_eq_u32", Enc::Vopc, vec![Opnd::VccLo], vec![Opnd::Sgpr(30), Opnd::Vgpr(3)]))
+}
+fn clobber(v: u8) -> (Insn, usize) {
+    plain(op("v_mov_b32", Enc::Vop1, vec![Opnd::Vgpr(v)], vec![Opnd::Vgpr(3)]))
+}
+fn nop() -> (Insn, usize) {
+    plain(op("s_nop", Enc::Sopp, vec![], vec![]))
+}
 
 /// save s20; execz else; <then>; else: s20 & ~exec; execz join; <else>; join: exec = s20;
 /// read v57. Branch targets follow the arms' lengths.
@@ -156,7 +192,13 @@ fn an_if_else_without_a_copy_for_every_lane_is_not_proven() {
         // Something writes v57 after the else arm's copy.
         ("written after", if_else(vec![copy(57, 8)], vec![copy(57, 16), clobber(57)])),
         // The saved mask is overwritten inside the if/else.
-        ("mask clobbered", if_else(vec![copy(57, 8), plain(op("s_mov_b64", Enc::Sop1, vec![Opnd::Sgpr(20)], vec![Opnd::Sgpr(4)]))], vec![copy(57, 16)])),
+        (
+            "mask clobbered",
+            if_else(
+                vec![copy(57, 8), plain(op("s_mov_b64", Enc::Sop1, vec![Opnd::Sgpr(20)], vec![Opnd::Sgpr(4)]))],
+                vec![copy(57, 16)],
+            ),
+        ),
         // The else arm turns on lanes from a mask it didn't keep, after its copy.
         ("widened", if_else(vec![copy(57, 8)], vec![copy(57, 16), restore(30)])),
     ];
@@ -165,7 +207,17 @@ fn an_if_else_without_a_copy_for_every_lane_is_not_proven() {
     }
     // A branch from before the if/else into its else arm.
     let mut entered = vec![branch(5, 6)];
-    entered.extend([save(20), branch(8, 4), copy(57, 8), otherwise(20), branch(8, 7), copy(57, 16), restore(20), read(12, 57), end()]);
+    entered.extend([
+        save(20),
+        branch(8, 4),
+        copy(57, 8),
+        otherwise(20),
+        branch(8, 7),
+        copy(57, 16),
+        restore(20),
+        read(12, 57),
+        end(),
+    ]);
     assert_eq!(find(&program(entered)).1, BTreeSet::new());
 }
 

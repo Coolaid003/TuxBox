@@ -24,10 +24,7 @@ pub(crate) fn describe(options: u64) -> String {
     let bcpack = (options >> 1) & 0xf;
     if bcpack != 0 {
         const NAMES: [&str; 8] = ["none", "BC1", "BC2", "BC3", "BC4", "BC5", "BC6H", "BC7"];
-        parts.push(format!(
-            "bcpack={}",
-            NAMES.get(bcpack as usize).copied().unwrap_or("?")
-        ));
+        parts.push(format!("bcpack={}", NAMES.get(bcpack as usize).copied().unwrap_or("?")));
     }
     let swizzle = (options >> 5) & 0xffff;
     if swizzle != 0 {
@@ -68,12 +65,8 @@ struct Log {
 
 static COUNTING: LazyLock<bool> =
     LazyLock::new(|| std::env::var("TUXBOX_XCRD_LOG").is_ok_and(|v| !v.is_empty() && v != "0"));
-static LOG: LazyLock<Mutex<Log>> = LazyLock::new(|| {
-    Mutex::new(Log {
-        by_options: BTreeMap::new(),
-        last_dump: Instant::now(),
-    })
-});
+static LOG: LazyLock<Mutex<Log>> =
+    LazyLock::new(|| Mutex::new(Log { by_options: BTreeMap::new(), last_dump: Instant::now() }));
 const DUMP_EVERY: Duration = Duration::from_secs(5);
 /// Bounds the always-on refusal lines if a title sends unexpected words.
 const MAX_REFUSED_KINDS: usize = 64;
@@ -123,11 +116,7 @@ pub(crate) fn request(
 /// Records a captured request that failed while it ran (read or decode error).
 pub(crate) fn failed(options: u64) {
     if *COUNTING {
-        crate::lock(&LOG)
-            .by_options
-            .entry(options)
-            .or_default()
-            .failed += 1;
+        crate::lock(&LOG).by_options.entry(options).or_default().failed += 1;
     }
 }
 
@@ -203,26 +192,14 @@ fn log_page_change(
 /// enqueued: the first 16, then every 4096th.
 pub(crate) fn late_pages(array: usize, enqueued: &[u64], now: &[u64]) {
     static LATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    log_page_change(
-        &LATE,
-        array,
-        "was filled after its request was enqueued",
-        enqueued,
-        now,
-    );
+    log_page_change(&LATE, array, "was filled after its request was enqueued", enqueued, now);
 }
 
 /// Logs a page array whose non-zero entries changed after the request was
 /// enqueued: the first 16, then every 4096th.
 pub(crate) fn replaced_pages(array: usize, enqueued: &[u64], now: &[u64]) {
     static REPLACED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    log_page_change(
-        &REPLACED,
-        array,
-        "replaced non-zero tokens after its request was enqueued",
-        enqueued,
-        now,
-    );
+    log_page_change(&REPLACED, array, "replaced non-zero tokens after its request was enqueued", enqueued, now);
 }
 
 /// Logs the totals now, as a queue closes.

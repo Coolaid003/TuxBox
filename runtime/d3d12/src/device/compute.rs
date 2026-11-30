@@ -6,9 +6,9 @@ use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_POINTER};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::{GUID, HRESULT, Interface};
 
-pub(crate) use super::compute_table::ComputeTable;
 pub(crate) use super::compute_scene::{RootSource, SceneRoot, SceneSource};
 pub(crate) use super::compute_split::GroupBase;
+pub(crate) use super::compute_table::ComputeTable;
 
 static ROOT: Slots<8> = child_slots::<ID3D12RootSignature, RootSource, 8>();
 pub(crate) type Root = Proxy<ID3D12RootSignature, RootSource>;
@@ -86,17 +86,12 @@ unsafe extern "system" fn scratch_info(
 /// # Safety
 ///
 /// `guest` must be null or a live guest COM object, and `device` the guest device that would own it.
-pub(crate) unsafe fn root_proxy<'a>(
-    guest: *mut c_void,
-    device: *mut c_void,
-) -> Result<Option<&'a Root>, HRESULT> {
+pub(crate) unsafe fn root_proxy<'a>(guest: *mut c_void, device: *mut c_void) -> Result<Option<&'a Root>, HRESULT> {
     if guest.is_null() {
         return Ok(None);
     }
     // SAFETY: unwrap checks both the guest vtable and device identity.
-    unsafe { unwrap::<ID3D12RootSignature, RootSource>(guest, device, &ROOT) }
-        .map(Some)
-        .ok_or(E_INVALIDARG)
+    unsafe { unwrap::<ID3D12RootSignature, RootSource>(guest, device, &ROOT) }.map(Some).ok_or(E_INVALIDARG)
 }
 
 /// # Safety
@@ -122,9 +117,7 @@ pub(crate) unsafe fn pipeline<'a>(
         return Ok(None);
     }
     // SAFETY: as with root_signature, the caller owns the live guest reference.
-    unsafe { unwrap::<ID3D12PipelineState, PipelineData>(guest, device, &PIPELINE) }
-        .map(Some)
-        .ok_or(E_INVALIDARG)
+    unsafe { unwrap::<ID3D12PipelineState, PipelineData>(guest, device, &PIPELINE) }.map(Some).ok_or(E_INVALIDARG)
 }
 
 fn sanitize_static_sampler_address(mode: D3D12_TEXTURE_ADDRESS_MODE) -> D3D12_TEXTURE_ADDRESS_MODE {
@@ -249,10 +242,7 @@ pub(super) unsafe extern "system" fn create_root_signature(
     let sanitized = sanitize_root_signature(raw_bytes);
     let bytes = sanitized.as_deref().unwrap_or(raw_bytes);
     // SAFETY: `this.native` is the live device, and `bytes` the serialized signature, borrowed for the call.
-    match unsafe {
-        this.native
-            .CreateRootSignature::<ID3D12RootSignature>(node, bytes)
-    } {
+    match unsafe { this.native.CreateRootSignature::<ID3D12RootSignature>(node, bytes) } {
         // SAFETY: the returned guest child owns both its native interface and device.
         Ok(native) => unsafe {
             allocate(
@@ -336,36 +326,34 @@ unsafe fn create_pipeline_x_inner(
     if extension_count != 0 || desc.CachedPSO.CachedBlobSizeInBytes != 0 {
         return E_NOTIMPL;
     }
-    if desc.CS.pShaderBytecode.is_null()
-        || desc.CS.BytecodeLength == 0
-        || desc.CS.BytecodeLength > isize::MAX as usize
+    if desc.CS.pShaderBytecode.is_null() || desc.CS.BytecodeLength == 0 || desc.CS.BytecodeLength > isize::MAX as usize
     {
         return E_INVALIDARG;
     }
-    let guest = desc
-        .pRootSignature
-        .as_ref()
-        .map_or(core::ptr::null_mut(), Interface::as_raw);
+    let guest = desc.pRootSignature.as_ref().map_or(core::ptr::null_mut(), Interface::as_raw);
     // SAFETY: the descriptor borrows its root signature for pipeline creation.
     let root = match unsafe { root_proxy(guest, identity(this).as_raw()) } {
         Ok(root) => root,
         Err(error) => return error,
     };
     // SAFETY: the guest retains its shader bytes until this synchronous call returns.
-    let bytes =
-        unsafe { slice::from_raw_parts(desc.CS.pShaderBytecode.cast(), desc.CS.BytecodeLength) };
+    let bytes = unsafe { slice::from_raw_parts(desc.CS.pShaderBytecode.cast(), desc.CS.BytecodeLength) };
     if let Some(source) = super::shader_cache::source_digest(bytes)
         && super::fallback::skipped(&source)
     {
-        crate::diagnostics::log(&format!("CS {} left out: named in TUXBOX_SKIP_SHADERS", &source[..8.min(source.len())]));
+        crate::diagnostics::log(&format!(
+            "CS {} left out: named in TUXBOX_SKIP_SHADERS",
+            &source[..8.min(source.len())]
+        ));
         let threads = tuxbox_dxbc::shader_compute_threads(bytes);
         // SAFETY: `out` was checked by `check_output` above (the proxy contract), as `null_compute` requires.
         return unsafe { null_compute(this, root.map(|p| &p.native), desc, threads, None, out) }.unwrap_or(E_NOTIMPL);
     }
     use super::compute_table::{Program, TableLayout};
-    let layout = match root.map(|r| super::compute_table::reflected(
-        &this.native, &r.state, Program::Compute(bytes), desc.NodeMask,
-    )).transpose() {
+    let layout = match root
+        .map(|r| super::compute_table::reflected(&this.native, &r.state, Program::Compute(bytes), desc.NodeMask))
+        .transpose()
+    {
         Ok(layout) => layout,
         Err(error) => return error.code(),
     };
@@ -379,21 +367,27 @@ unsafe fn create_pipeline_x_inner(
             let mut table = table;
             // The paged bindless root adds tb_heap_map. A translation that
             // was prepared without that root can use unmapped guest indices.
-            let mut code = super::shader_cache::compute_with_root(bytes, table.layout.payload())
-                .or_else(|| {
-                    if table.index_map.is_some() { None } else { super::shader_cache::prepared_compute(bytes) }
-                });
+            let mut code = super::shader_cache::compute_with_root(bytes, table.layout.payload()).or_else(|| {
+                if table.index_map.is_some() { None } else { super::shader_cache::prepared_compute(bytes) }
+            });
             // A heap-indexed IDXEN access needs each slot's buffer stride: retry
             // on the same root with the arena's stride table appended.
-            if code.is_none() && super::shader_cache::refused_for_heap_strides(bytes, table.layout.payload())
+            if code.is_none()
+                && super::shader_cache::refused_for_heap_strides(bytes, table.layout.payload())
                 && let Some(root) = root
                 && let Ok(TableLayout::Reflected(strided)) = super::compute_table::reflected_with_strides(
-                    &this.native, &root.state, Program::Compute(bytes), desc.NodeMask)
+                    &this.native,
+                    &root.state,
+                    Program::Compute(bytes),
+                    desc.NodeMask,
+                )
             {
                 code = super::shader_cache::compute_with_root(bytes, strided.layout.payload());
                 if code.is_some() {
                     static FIRST: std::sync::Once = std::sync::Once::new();
-                    crate::diagnostics::log_once(&FIRST, || "translated a compute shader with the heap stride table".to_string());
+                    crate::diagnostics::log_once(&FIRST, || {
+                        "translated a compute shader with the heap stride table".to_string()
+                    });
                     table = strided;
                 }
             }
@@ -402,7 +396,8 @@ unsafe fn create_pipeline_x_inner(
                 crate::diagnostics::compute_failure(bytes, E_NOTIMPL.0);
                 // SAFETY: `out` was checked by `check_output` above (the proxy contract), as `null_compute`
                 // requires.
-                return unsafe { null_compute(this, root.map(|p| &p.native), desc, guest_threads, None, out) }.unwrap_or(E_NOTIMPL);
+                return unsafe { null_compute(this, root.map(|p| &p.native), desc, guest_threads, None, out) }
+                    .unwrap_or(E_NOTIMPL);
             };
             (Some(code), Some(table))
         }
@@ -414,7 +409,12 @@ unsafe fn create_pipeline_x_inner(
                 (Some(code), Some(root)) => (Some(code), Some(table.with_root(root.native.clone(), &root.state))),
                 (Some(code), None) => (Some(code), None),
                 (None, Some(root)) if super::shader_cache::refused_for_heap_strides(bytes, root.state.payload()) => {
-                    match super::compute_table::reflected_with_strides(&this.native, &root.state, Program::Compute(bytes), desc.NodeMask) {
+                    match super::compute_table::reflected_with_strides(
+                        &this.native,
+                        &root.state,
+                        Program::Compute(bytes),
+                        desc.NodeMask,
+                    ) {
                         Ok(TableLayout::Reflected(strided)) => {
                             let code = super::shader_cache::compute_with_root(bytes, strided.layout.payload());
                             let table = code.is_some().then_some(strided);
@@ -430,8 +430,9 @@ unsafe fn create_pipeline_x_inner(
             // A root the reflected tables cannot describe may still lack the
             // samplers the program builds from constants. Translate against the
             // root with them, which keeps every parameter of the guest's.
-            let extended = root.and_then(|r| super::compute_table::sampler_root(
-                &this.native, &r.state, bytes, desc.NodeMask).ok().flatten());
+            let extended = root.and_then(|r| {
+                super::compute_table::sampler_root(&this.native, &r.state, bytes, desc.NodeMask).ok().flatten()
+            });
             match extended.and_then(|(native, layout)| {
                 super::shader_cache::compute_with_root(bytes, layout.payload()).map(|code| (code, native, layout))
             }) {
@@ -448,24 +449,29 @@ unsafe fn create_pipeline_x_inner(
                 None => match root {
                     Some(r) if super::shader_cache::rootless_compute(bytes) => {
                         let mut strided_table: Option<std::sync::Arc<ComputeTable>> = None;
-                        let code = super::shader_cache::compute_with_root(bytes, r.state.payload())
-                            .or_else(|| {
-                                // A heap-indexed IDXEN access can only be expressed
-                                // with each slot's buffer stride: retry on the same
-                                // root with the stride table appended.
-                                if !super::shader_cache::refused_for_heap_strides(bytes, r.state.payload()) {
-                                    return None;
-                                }
-                                let Ok(TableLayout::Reflected(strided)) = super::compute_table::reflected_with_strides(
-                                    &this.native, &r.state, Program::Compute(bytes), desc.NodeMask) else {
-                                    return None;
-                                };
-                                let code = super::shader_cache::compute_with_root(bytes, strided.layout.payload())?;
-                                static FIRST: std::sync::Once = std::sync::Once::new();
-                                crate::diagnostics::log_once(&FIRST, || "translated a compute shader with the heap stride table".to_string());
-                                strided_table = Some(strided);
-                                Some(code)
+                        let code = super::shader_cache::compute_with_root(bytes, r.state.payload()).or_else(|| {
+                            // A heap-indexed IDXEN access can only be expressed
+                            // with each slot's buffer stride: retry on the same
+                            // root with the stride table appended.
+                            if !super::shader_cache::refused_for_heap_strides(bytes, r.state.payload()) {
+                                return None;
+                            }
+                            let Ok(TableLayout::Reflected(strided)) = super::compute_table::reflected_with_strides(
+                                &this.native,
+                                &r.state,
+                                Program::Compute(bytes),
+                                desc.NodeMask,
+                            ) else {
+                                return None;
+                            };
+                            let code = super::shader_cache::compute_with_root(bytes, strided.layout.payload())?;
+                            static FIRST: std::sync::Once = std::sync::Once::new();
+                            crate::diagnostics::log_once(&FIRST, || {
+                                "translated a compute shader with the heap stride table".to_string()
                             });
+                            strided_table = Some(strided);
+                            Some(code)
+                        });
                         let Some(code) = code else {
                             super::compute_table::capture_stage_root(bytes, &r.state);
                             crate::diagnostics::compute_failure(bytes, E_NOTIMPL.0);
@@ -476,15 +482,17 @@ unsafe fn create_pipeline_x_inner(
                         };
                         (Some(code), strided_table)
                     }
-                    _ => (super::shader_cache::prepared_compute(bytes).or_else(|| {
-                        super::shader_cache::compute_with_root(bytes, root?.state.payload())
-                    }), None),
+                    _ => (
+                        super::shader_cache::prepared_compute(bytes)
+                            .or_else(|| super::shader_cache::compute_with_root(bytes, root?.state.payload())),
+                        None,
+                    ),
                 },
             }
         }
     };
-    let compute_threads = guest_threads
-        .or_else(|| translation.as_ref().and_then(|t| tuxbox_dxbc::shader_compute_threads(&t.code)));
+    let compute_threads =
+        guest_threads.or_else(|| translation.as_ref().and_then(|t| tuxbox_dxbc::shader_compute_threads(&t.code)));
     // The group size above is the console's. A narrow-wave translation runs the
     // same group on half as many host threads, so it is chosen only now.
     let translation = translation.map(|mut translated| {
@@ -520,11 +528,21 @@ unsafe fn create_pipeline_x_inner(
     // A split dispatch runs the program on its pipeline root with the group
     // base appended. A ray-query program's scene root is not extended.
     let mut group_base = translation.as_ref().filter(|_| scene_root.is_none()).map(|_| {
-        let root = reflected.as_ref().map(|t| t.layout.clone()).or(sampler_layout.clone())
+        let root = reflected
+            .as_ref()
+            .map(|t| t.layout.clone())
+            .or(sampler_layout.clone())
             .or_else(|| root.map(|r| r.state.clone()))
             .unwrap_or_else(|| RootSource::new(bytes));
         let waves = super::host_profile::wave_range(this);
-        std::sync::Arc::new(super::compute_split::GroupBase::new(&this.native, bytes, root, desc.NodeMask, desc.Flags, waves))
+        std::sync::Arc::new(super::compute_split::GroupBase::new(
+            &this.native,
+            bytes,
+            root,
+            desc.NodeMask,
+            desc.Flags,
+            waves,
+        ))
     });
     let source = super::shader_cache::source_digest(bytes);
     let label = compute_compile_label(source.as_deref(), translation.as_ref().map(|t| t.request.as_str()), code.len());
@@ -548,10 +566,7 @@ unsafe fn create_pipeline_x_inner(
                 .or(root.map(|p| &p.native))
                 .cloned(),
         ),
-        CS: D3D12_SHADER_BYTECODE {
-            pShaderBytecode: code.as_ptr().cast(),
-            BytecodeLength: code.len(),
-        },
+        CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
         NodeMask: desc.NodeMask,
         Flags: desc.Flags,
         ..Default::default()
@@ -617,18 +632,14 @@ unsafe fn create_pipeline_x_inner(
     }
     let mut native = if translation.is_some() && !crate::compile_gate::is_large(code.len()) {
         static WAIT: std::sync::Once = std::sync::Once::new();
-        crate::diagnostics::log_once(&WAIT, || {
-            "translated compute pipelines wait for the driver compile".to_string()
-        });
+        crate::diagnostics::log_once(&WAIT, || "translated compute pipelines wait for the driver compile".to_string());
         let device = this.native.clone();
         let signature = signature.clone();
         let shader = code.to_vec();
         let node_mask = desc.NodeMask;
         let flags = desc.Flags;
         let name = label.clone();
-        crate::big_stack::run_logged(&label, move || {
-            named_compile(&name, device, signature, shader, node_mask, flags)
-        })
+        crate::big_stack::run_logged(&label, move || named_compile(&name, device, signature, shader, node_mask, flags))
     } else {
         match compile(code, &label) {
             crate::big_stack::PipelineWait::Ready(result) => result,
@@ -642,7 +653,8 @@ unsafe fn create_pipeline_x_inner(
                 let late = Some(Box::new(super::late_pipeline::Late { slot: slot.clone(), data }));
                 // SAFETY: `out` was checked by `check_output` above (the proxy contract), as `null_compute`
                 // requires.
-                return unsafe { null_compute(this, root.map(|p| &p.native), desc, compute_threads, late, out) }.unwrap_or(E_NOTIMPL);
+                return unsafe { null_compute(this, root.map(|p| &p.native), desc, compute_threads, late, out) }
+                    .unwrap_or(E_NOTIMPL);
             }
         }
     };
@@ -661,14 +673,17 @@ unsafe fn create_pipeline_x_inner(
                 let late = Some(Box::new(super::late_pipeline::Late { slot: slot.clone(), data }));
                 // SAFETY: `out` was checked by `check_output` above (the proxy contract), as `null_compute`
                 // requires.
-                return unsafe { null_compute(this, root.map(|p| &p.native), desc, compute_threads, late, out) }.unwrap_or(E_NOTIMPL);
+                return unsafe { null_compute(this, root.map(|p| &p.native), desc, compute_threads, late, out) }
+                    .unwrap_or(E_NOTIMPL);
             }
         };
     }
     // SAFETY: each path drops `host`'s cloned root signature exactly once; `host` is not used after.
     unsafe { ManuallyDrop::drop(&mut host.pRootSignature) };
     if let Err(error) = &native {
-        if let Some(root) = root { super::compute_table::capture_stage_root(bytes, &root.state); }
+        if let Some(root) = root {
+            super::compute_table::capture_stage_root(bytes, &root.state);
+        }
         crate::diagnostics::compute_failure(bytes, error.code().0);
         crate::failures::refusal("CS", &format!("driver compile failed: {:#010x}", error.code().0));
         // SAFETY: `out` was checked by `check_output` above (the proxy contract), as `null_compute` requires.
@@ -677,21 +692,16 @@ unsafe fn create_pipeline_x_inner(
         }
     } else if let Some(table) = &reflected {
         static FIRST: std::sync::Once = std::sync::Once::new();
-        crate::diagnostics::log_once(&FIRST, || format!(
-            "created compute pipeline with {} reflected FSSM descriptor slots", table.lengths.iter().map(|&v| u64::from(v)).sum::<u64>()
-        ));
+        crate::diagnostics::log_once(&FIRST, || {
+            format!(
+                "created compute pipeline with {} reflected FSSM descriptor slots",
+                table.lengths.iter().map(|&v| u64::from(v)).sum::<u64>()
+            )
+        });
     }
     // SAFETY: `PIPELINE` is the table for pipeline proxies with this state, and `out` was checked above (the
     // proxy contract).
-    unsafe {
-        wrap_pageable(
-            native,
-            &PIPELINE,
-            this,
-            compiled(scene_root, reflected, sampler_root, group_base),
-            out,
-        )
-    }
+    unsafe { wrap_pageable(native, &PIPELINE, this, compiled(scene_root, reflected, sampler_root, group_base), out) }
 }
 
 /// Compile one compute pipeline from copies the helper thread owns.
@@ -749,10 +759,7 @@ pub(super) fn owned_compile(
 ) -> windows::core::Result<ID3D12PipelineState> {
     let mut descriptor = D3D12_COMPUTE_PIPELINE_STATE_DESC {
         pRootSignature: ManuallyDrop::new(root),
-        CS: D3D12_SHADER_BYTECODE {
-            pShaderBytecode: shader.as_ptr().cast(),
-            BytecodeLength: shader.len(),
-        },
+        CS: D3D12_SHADER_BYTECODE { pShaderBytecode: shader.as_ptr().cast(), BytecodeLength: shader.len() },
         NodeMask: node_mask,
         Flags: flags,
         ..Default::default()
@@ -771,11 +778,17 @@ pub(super) fn owned_compile(
 ///
 /// `out` must be writable for the created interface pointer.
 unsafe fn null_compute(
-    this: &Device, root: Option<&ID3D12RootSignature>, desc: &D3D12_COMPUTE_PIPELINE_STATE_DESC,
-    compute_threads: Option<[u32; 3]>, late: Option<Box<super::late_pipeline::Late>>, out: Out,
+    this: &Device,
+    root: Option<&ID3D12RootSignature>,
+    desc: &D3D12_COMPUTE_PIPELINE_STATE_DESC,
+    compute_threads: Option<[u32; 3]>,
+    late: Option<Box<super::late_pipeline::Late>>,
+    out: Out,
 ) -> Option<HRESULT> {
     use super::fallback::{Stage, bytecode, enabled, shader, substituted};
-    if !enabled() { return None; }
+    if !enabled() {
+        return None;
+    }
     let mut host = D3D12_COMPUTE_PIPELINE_STATE_DESC {
         pRootSignature: ManuallyDrop::new(root.cloned()),
         CS: bytecode(shader(Stage::Compute)?),
@@ -784,25 +797,47 @@ unsafe fn null_compute(
         ..Default::default()
     };
     // SAFETY: `host` is a local description whose shader bytes and root signature outlive the call.
-    let native = crate::big_stack::run_logged("null CS", || unsafe { this.native.CreateComputePipelineState::<ID3D12PipelineState>(&host) });
+    let native = crate::big_stack::run_logged("null CS", || unsafe {
+        this.native.CreateComputePipelineState::<ID3D12PipelineState>(&host)
+    });
     // SAFETY: `host`'s cloned root signature is dropped once, after creation.
     unsafe { ManuallyDrop::drop(&mut host.pRootSignature) };
-    if native.is_err() { return None; }
+    if native.is_err() {
+        return None;
+    }
     let null_usage = crate::diagnostics::display::enabled().then(|| {
         let digest = if !desc.CS.pShaderBytecode.is_null() && desc.CS.BytecodeLength <= 64 * 1024 * 1024 {
             // SAFETY: the title's shader bytes are non-null and at most 64 MiB (checked above), and readable
             // for this call (the proxy contract).
-            let code = unsafe { std::slice::from_raw_parts(desc.CS.pShaderBytecode.cast::<u8>(), desc.CS.BytecodeLength) };
+            let code =
+                unsafe { std::slice::from_raw_parts(desc.CS.pShaderBytecode.cast::<u8>(), desc.CS.BytecodeLength) };
             super::shader_cache::source_digest(code)
-        } else { None };
+        } else {
+            None
+        };
         std::sync::Arc::new(crate::diagnostics::null_usage::Tag {
-            kind: "compute", stages: format!("CS={}", digest.as_deref().unwrap_or("unknown")),
+            kind: "compute",
+            stages: format!("CS={}", digest.as_deref().unwrap_or("unknown")),
         })
     });
     substituted("compute");
     // SAFETY: `PIPELINE` is the table for pipeline proxies with this state, and `out` is writable (`#
     // Safety`).
-    Some(unsafe { wrap_pageable(native, &PIPELINE, this, PipelineData { null_usage, compute_threads, late, trace_name: crate::diagnostics::gpu_trace::name("null CS"), ..Default::default() }, out) })
+    Some(unsafe {
+        wrap_pageable(
+            native,
+            &PIPELINE,
+            this,
+            PipelineData {
+                null_usage,
+                compute_threads,
+                late,
+                trace_name: crate::diagnostics::gpu_trace::name("null CS"),
+                ..Default::default()
+            },
+            out,
+        )
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -828,9 +863,7 @@ pub(super) fn check_wave_range(required: (u32, u32), host: (u32, u32)) -> Option
         )
     } else {
         (
-            format!(
-                "host wave range [{host_min}, {host_max}] excludes WaveSize [{req_min}, {req_max}]"
-            ),
+            format!("host wave range [{host_min}, {host_max}] excludes WaveSize [{req_min}, {req_max}]"),
             format!("host-wave-range-{host_min}-{host_max}-excludes-{req_min}-{req_max}"),
         )
     };

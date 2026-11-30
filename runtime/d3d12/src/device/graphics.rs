@@ -62,10 +62,7 @@ unsafe fn create_pipeline_inner(
     if desc.VS.pShaderBytecode.is_null() || desc.VS.BytecodeLength == 0 {
         return E_INVALIDARG;
     }
-    let guest_root = desc
-        .pRootSignature
-        .as_ref()
-        .map_or(core::ptr::null_mut(), Interface::as_raw);
+    let guest_root = desc.pRootSignature.as_ref().map_or(core::ptr::null_mut(), Interface::as_raw);
     // SAFETY: `guest_root` is null or a live guest root signature (the proxy contract), and the identity is
     // this device's.
     let root = match unsafe { compute::root_signature(guest_root, identity(this).as_raw()) } {
@@ -93,8 +90,7 @@ unsafe fn create_pipeline_inner(
         // SAFETY: `native_desc` borrows the title's live shader blobs and layout arrays for this call (the
         // proxy contract), and its root signature is a live clone.
         crate::big_stack::run_logged(&label, || unsafe {
-            this.native
-                .CreateGraphicsPipelineState::<ID3D12PipelineState>(&native_desc)
+            this.native.CreateGraphicsPipelineState::<ID3D12PipelineState>(&native_desc)
         })
     };
     // SAFETY: the cloned native root signature is dropped once, after creation.
@@ -102,10 +98,8 @@ unsafe fn create_pipeline_inner(
     let mut state = compute::PipelineData::default();
     state.trace_name = crate::diagnostics::gpu_trace::name(&label);
     if super::fallback::skipping() {
-        let sources: Vec<String> = [&desc.VS, &desc.PS, &desc.DS, &desc.HS, &desc.GS]
-            .into_iter()
-            .filter_map(shader_digest)
-            .collect();
+        let sources: Vec<String> =
+            [&desc.VS, &desc.PS, &desc.DS, &desc.HS, &desc.GS].into_iter().filter_map(shader_digest).collect();
         if let Some(source) = super::fallback::skipped_stage(&sources) {
             state.skip_draws = true;
             crate::diagnostics::log(&format!(
@@ -116,15 +110,7 @@ unsafe fn create_pipeline_inner(
     }
     // SAFETY: `PIPELINE` is the table for pipeline proxies with this state, and `out` was checked above (the
     // proxy contract).
-    unsafe {
-        wrap_pageable(
-            native,
-            &compute::PIPELINE,
-            this,
-            state,
-            out,
-        )
-    }
+    unsafe { wrap_pageable(native, &compute::PIPELINE, this, state, out) }
 }
 
 fn graphics_label(desc: &D3D12_GRAPHICS_PIPELINE_STATE_DESC) -> String {

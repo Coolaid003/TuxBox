@@ -74,9 +74,7 @@ pub struct RootSig {
 fn words<const N: usize>(mut record: &[u8]) -> Result<[u32; N], String> {
     let mut values = [0; N];
     for value in &mut values {
-        let (word, rest) = record
-            .split_first_chunk::<4>()
-            .ok_or("truncated RTS0 record")?;
+        let (word, rest) = record.split_first_chunk::<4>().ok_or("truncated RTS0 record")?;
         *value = u32::from_le_bytes(*word);
         record = rest;
     }
@@ -88,12 +86,9 @@ fn section(body: &[u8], offset: u32, count: u32, stride: usize) -> Result<&[u8],
         return Err("RTS0 section overlaps its header".into());
     }
     let start = offset as usize;
-    let end = (count as usize)
-        .checked_mul(stride)
-        .and_then(|n| start.checked_add(n))
-        .ok_or("RTS0 section size overflow")?;
-    body.get(start..end)
-        .ok_or_else(|| "RTS0 section out of bounds".into())
+    let end =
+        (count as usize).checked_mul(stride).and_then(|n| start.checked_add(n)).ok_or("RTS0 section size overflow")?;
+    body.get(start..end).ok_or_else(|| "RTS0 section out of bounds".into())
 }
 
 fn charge_records<T>(remaining: &mut usize, count: u32) -> Result<(), String> {
@@ -104,12 +99,7 @@ fn charge_records<T>(remaining: &mut usize, count: u32) -> Result<(), String> {
     Ok(())
 }
 
-fn read_table(
-    body: &[u8],
-    offset: u32,
-    v11: bool,
-    remaining: &mut usize,
-) -> Result<RootParamKind, String> {
+fn read_table(body: &[u8], offset: u32, v11: bool, remaining: &mut usize) -> Result<RootParamKind, String> {
     let [count, ranges_offset] = words(section(body, offset, 1, 8)?)?;
     let stride = if v11 { 24 } else { 20 };
     let records = section(body, ranges_offset, count, stride)?;
@@ -119,13 +109,7 @@ fn read_table(
         let [range_type, num, base_register, space] = words(row)?;
         // Version 1.1 inserts range flags before the table-relative offset.
         let [offset_in_table] = words(&row[stride - 4..])?;
-        ranges.push(RootRange {
-            range_type,
-            num,
-            base_register,
-            space,
-            offset_in_table,
-        });
+        ranges.push(RootRange { range_type, num, base_register, space, offset_in_table });
     }
     Ok(RootParamKind::Table(ranges))
 }
@@ -142,14 +126,7 @@ pub fn parse_rts0(body: &[u8]) -> Result<RootSig, String> {
 }
 
 fn parse_rts0_with_limit(body: &[u8], mut remaining: usize) -> Result<RootSig, String> {
-    let [
-        version,
-        num_params,
-        params_offset,
-        num_static_samplers,
-        sampler_offset,
-        flags,
-    ] = words(body)?;
+    let [version, num_params, params_offset, num_static_samplers, sampler_offset, flags] = words(body)?;
     let v11 = match version {
         1 => false,
         2 => true,
@@ -166,21 +143,13 @@ fn parse_rts0_with_limit(body: &[u8], mut remaining: usize) -> Result<RootSig, S
             0 => read_table(body, offset, v11, &mut remaining)?,
             1 => {
                 let [register, space, num32] = words(section(body, offset, 1, 12)?)?;
-                RootParamKind::Constants {
-                    register,
-                    space,
-                    num32,
-                }
+                RootParamKind::Constants { register, space, num32 }
             }
             2..=4 => {
                 // Version 1.1 appends a flags word after the register space.
                 let stride = if v11 { 12 } else { 8 };
                 let [register, space] = words(section(body, offset, 1, stride)?)?;
-                RootParamKind::Descriptor {
-                    kind: tag,
-                    register,
-                    space,
-                }
+                RootParamKind::Descriptor { kind: tag, register, space }
             }
             _ => return Err(format!("unknown RTS0 parameter type {tag}")),
         };
@@ -190,13 +159,7 @@ fn parse_rts0_with_limit(body: &[u8], mut remaining: usize) -> Result<RootSig, S
     for sampler in samplers.chunks_exact(52) {
         static_samplers.push(words(sampler)?);
     }
-    Ok(RootSig {
-        version,
-        flags,
-        params,
-        num_static_samplers,
-        static_samplers,
-    })
+    Ok(RootSig { version, flags, params, num_static_samplers, static_samplers })
 }
 
 impl RootSig {
@@ -222,14 +185,12 @@ impl RootSig {
                 if range.num == u32::MAX {
                     return None;
                 }
-                let start = if range.offset_in_table == u32::MAX {
-                    next
-                } else {
-                    range.offset_in_table
-                };
+                let start = if range.offset_in_table == u32::MAX { next } else { range.offset_in_table };
                 next = start.checked_add(range.num)?;
                 match range.range_type {
-                    0 | 1 if start < next => tables.push((u32::try_from(index).expect("a root parameter index"), start..next)),
+                    0 | 1 if start < next => {
+                        tables.push((u32::try_from(index).expect("a root parameter index"), start..next))
+                    }
                     0..=3 => {} // SRV, UAV, CBV, sampler.
                     _ => return None,
                 }
@@ -284,17 +245,25 @@ fn appended_descriptor_variant(shader: &[u8], tag: u32, register: u32, space: u3
     let params_offset = u32_at(body, 8)? as usize;
     let num_static_samplers = u32_at(body, 12)? as usize;
     let flags = u32_at(body, 20)?;
-    if !matches!(version, 1 | 2) || params_offset < 24 { return None; }
+    if !matches!(version, 1 | 2) || params_offset < 24 {
+        return None;
+    }
     let headers_end = params_offset.checked_add(num_params.checked_mul(12)?)?;
-    if headers_end > body.len() { return None; }
+    if headers_end > body.len() {
+        return None;
+    }
     // Samplers occupy the end of the body when present. With no samplers,
     // the whole remainder is the body region.
     let sampler_offset = u32_at(body, 16)? as usize;
     let samplers_start = if num_static_samplers == 0 {
         body.len()
     } else {
-        if sampler_offset < headers_end { return None; }
-        if sampler_offset.checked_add(num_static_samplers.checked_mul(52)?)? > body.len() { return None; }
+        if sampler_offset < headers_end {
+            return None;
+        }
+        if sampler_offset.checked_add(num_static_samplers.checked_mul(52)?)? > body.len() {
+            return None;
+        }
         sampler_offset
     };
     let samplers_end = if num_static_samplers == 0 {
@@ -309,19 +278,33 @@ fn appended_descriptor_variant(shader: &[u8], tag: u32, register: u32, space: u3
         let header = body.get(at..at + 12)?;
         let tag = u32_at(header, 0)?;
         let offset = u32_at(header, 8)? as usize;
-        if offset < headers_end || offset > samplers_start { return None; }
+        if offset < headers_end || offset > samplers_start {
+            return None;
+        }
         if tag == 0 {
-            if offset.checked_add(8)? > samplers_start { return None; }
+            if offset.checked_add(8)? > samplers_start {
+                return None;
+            }
             let count = u32_at(body, offset)? as usize;
             let ranges_offset = u32_at(body, offset + 4)? as usize;
             let stride = if version == 2 { 24 } else { 20 };
-            if ranges_offset.checked_add(count.checked_mul(stride)?)? > samplers_end { return None; }
+            if ranges_offset.checked_add(count.checked_mul(stride)?)? > samplers_end {
+                return None;
+            }
             tables.push((offset, ranges_offset));
         } else {
             // Constant or descriptor bodies are small and must end before
             // the static samplers.
-            let stride = if tag == 1 { 12 } else if version == 2 { 12 } else { 8 };
-            if offset.checked_add(stride)? > samplers_start { return None; }
+            let stride = if tag == 1 {
+                12
+            } else if version == 2 {
+                12
+            } else {
+                8
+            };
+            if offset.checked_add(stride)? > samplers_start {
+                return None;
+            }
         }
     }
     // One extra param header shifts the whole body region by 12 bytes; the
@@ -332,8 +315,8 @@ fn appended_descriptor_variant(shader: &[u8], tag: u32, register: u32, space: u3
     let stride_body_len = if version == 2 { 12 } else { 8 };
     let samplers_end_new = stride_offset.checked_add(stride_body_len)?;
     let growth = 12 + stride_body_len; // one appended header + the stride body
-    let mut new_body = Vec::with_capacity(24 + 12 * (num_params + 1) + region_len + 12
-        + (samplers_end - samplers_start));
+    let mut new_body =
+        Vec::with_capacity(24 + 12 * (num_params + 1) + region_len + 12 + (samplers_end - samplers_start));
     new_body.extend_from_slice(&version.to_le_bytes());
     new_body.extend_from_slice(&u32::try_from(num_params + 1).ok()?.to_le_bytes());
     new_body.extend_from_slice(&u32::try_from(params_offset).ok()?.to_le_bytes());
@@ -383,18 +366,22 @@ fn appended_descriptor_variant(shader: &[u8], tag: u32, register: u32, space: u3
     out.extend_from_slice(&shader[body_end..]);
     // Patch the size field (bytes 24..28) and the directory entries of any
     // chunks that physically follow the RTS0 chunk.
-    if out.len() < 28 { return None; }
+    if out.len() < 28 {
+        return None;
+    }
     out[24..28].copy_from_slice(&u32::try_from(new_size).ok()?.to_le_bytes());
     for (index, entry) in dxbc.chunks.iter().enumerate() {
         let directory_at = 32usize.checked_add(index.checked_mul(4)?)?;
-        if directory_at + 4 > out.len() { return None; }
+        if directory_at + 4 > out.len() {
+            return None;
+        }
         let chunk_tag = entry.offset.checked_sub(8)?;
         if chunk_tag > tag_offset {
-            out[directory_at..directory_at + 4].copy_from_slice(
-                &u32::try_from(chunk_tag + growth).ok()?.to_le_bytes(),
-            );
+            out[directory_at..directory_at + 4].copy_from_slice(&u32::try_from(chunk_tag + growth).ok()?.to_le_bytes());
         }
     }
-    if out.len() != new_size { return None; }
+    if out.len() != new_size {
+        return None;
+    }
     Some(out)
 }

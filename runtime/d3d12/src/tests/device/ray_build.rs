@@ -11,10 +11,7 @@ fn normalize_prebuild_geometry_converts_xbox_formats_only() {
                 IndexCount: 300,
                 VertexFormat: DXGI_FORMAT_R32G32_FLOAT,
                 VertexCount: 100_000,
-                VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE {
-                    StartAddress: 0x1000,
-                    StrideInBytes: 0x8008,
-                },
+                VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE { StartAddress: 0x1000, StrideInBytes: 0x8008 },
                 ..Default::default()
             },
         },
@@ -35,10 +32,7 @@ fn normalize_prebuild_geometry_converts_xbox_formats_only() {
                 IndexCount: 300,
                 VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
                 VertexCount: 120,
-                VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE {
-                    StartAddress: 0x2000,
-                    StrideInBytes: 16,
-                },
+                VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE { StartAddress: 0x2000, StrideInBytes: 16 },
                 ..Default::default()
             },
         },

@@ -19,7 +19,8 @@ fn slot80_thread_dimensions_convert_to_rounded_groups_and_fail_closed() {
         FlaggedGroups { groups: [1, 1, 1], used_threads: true, partial: true }
     );
     assert_eq!(
-        resolve_flagged_groups([1, 1, 1], DISPATCH_USE_THREAD_DIMENSIONS | DISPATCH_CS_W32_EN, Some([8, 4, 2]), true).unwrap(),
+        resolve_flagged_groups([1, 1, 1], DISPATCH_USE_THREAD_DIMENSIONS | DISPATCH_CS_W32_EN, Some([8, 4, 2]), true)
+            .unwrap(),
         FlaggedGroups { groups: [1, 1, 1], used_threads: true, partial: true }
     );
     assert_eq!(
@@ -42,10 +43,7 @@ fn slot80_thread_dimensions_convert_to_rounded_groups_and_fail_closed() {
     );
 
     // Unknown or zero [numthreads] fails closed when 0x20 is set.
-    assert_eq!(
-        resolve_flagged_groups([45, 1, 1], DISPATCH_USE_THREAD_DIMENSIONS, None, false),
-        Err(E_INVALIDARG)
-    );
+    assert_eq!(resolve_flagged_groups([45, 1, 1], DISPATCH_USE_THREAD_DIMENSIONS, None, false), Err(E_INVALIDARG));
     assert_eq!(
         resolve_flagged_groups([45, 1, 1], DISPATCH_USE_THREAD_DIMENSIONS | DISPATCH_CS_W32_EN, None, true),
         Err(E_NOTIMPL)

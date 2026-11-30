@@ -45,8 +45,7 @@ fn reserved_desc(desc: &D3D12_RESOURCE_DESC) -> Result<(), HRESULT> {
                 return Err(E_INVALIDARG);
             }
             match desc.Layout {
-                D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE
-                | D3D12_TEXTURE_LAYOUT_64KB_STANDARD_SWIZZLE => Ok(()),
+                D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE | D3D12_TEXTURE_LAYOUT_64KB_STANDARD_SWIZZLE => Ok(()),
                 layout if layout.0 >= 0x100 => Err(E_NOTIMPL),
                 _ => Err(E_INVALIDARG),
             }
@@ -110,27 +109,18 @@ pub(super) unsafe extern "system" fn create(
             return error.code();
         }
         if let Some(res) = native.as_ref()
-            && let Err(hr) =
-                super::allocation::transition_initial_state(device, res, host_initial, host_desc.Flags)
+            && let Err(hr) = super::allocation::transition_initial_state(device, res, host_initial, host_desc.Flags)
         {
             return hr;
         }
     // SAFETY: the descriptions are locals or the title's for the call, and `native` a local `Option` the call
     // fills.
     } else if let Err(error) = unsafe {
-        device.native.CreateReservedResource::<ID3D12Resource>(
-            &host_desc,
-            host_initial,
-            Some(clear_ptr),
-            &mut native,
-        )
+        device.native.CreateReservedResource::<ID3D12Resource>(&host_desc, host_initial, Some(clear_ptr), &mut native)
     } {
         return error.code();
     }
-    let properties = D3D12_HEAP_PROPERTIES {
-        Type: D3D12_HEAP_TYPE_DEFAULT,
-        ..Default::default()
-    };
+    let properties = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
     // The guest description is what views and copies report. The host image
     // is the reserved resource, so it has no heap of its own.
     // SAFETY: `out` was checked above (the proxy contract), as `depth::wrap` requires.
@@ -189,11 +179,7 @@ pub(super) unsafe extern "system" fn make_resident(
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-pub(super) unsafe extern "system" fn evict(
-    device: &Device,
-    count: u32,
-    objects: *const *mut c_void,
-) -> HRESULT {
+pub(super) unsafe extern "system" fn evict(device: &Device, count: u32, objects: *const *mut c_void) -> HRESULT {
     if count == 0 {
         return HRESULT(0);
     }

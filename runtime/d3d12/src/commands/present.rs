@@ -20,15 +20,19 @@ pub(super) unsafe extern "system" fn present(
             // The desktop window was closed. A console title has no such event
             // and would otherwise wait for this frame's flip until its own
             // watchdog fires. Treat the close as a request to quit.
-            crate::diagnostics::log_once(&std::sync::Once::new(), || "presentation window closed; exiting title".into());
+            crate::diagnostics::log_once(&std::sync::Once::new(), || {
+                "presentation window closed; exiting title".into()
+            });
             use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
             // SAFETY: the pseudo-handle names this process; ending it is the intended response to a closed
             // window.
             let _ = unsafe { TerminateProcess(GetCurrentProcess(), 0) };
         }
         // A rejected present still ends this frame for the title's pacing.
-        // SAFETY: `planes` is null or holds `count >= 1` planes (the proxy contract).
-        if count >= 1 && let Some(plane) = unsafe { planes.as_ref() } {
+        if count >= 1
+            // SAFETY: `planes` is null or holds `count >= 1` planes (the proxy contract).
+            && let Some(plane) = unsafe { planes.as_ref() }
+        {
             // SAFETY: `parent(&queue.parent)` is the queue's live guest device (commands module docs).
             unsafe { device::frame_events::display_flip(parent(&queue.parent), plane.token) };
         }
@@ -42,7 +46,10 @@ pub(super) unsafe extern "system" fn present(
 ///
 /// As `present_planes`, with `count >= 2` retail records and non-null `params`.
 unsafe fn present_composed(
-    queue: &Queue, count: u32, planes: *const PresentPlane, params: *const PresentParameters,
+    queue: &Queue,
+    count: u32,
+    planes: *const PresentPlane,
+    params: *const PresentParameters,
 ) -> HRESULT {
     use crate::present::{Layer, MAX_LAYERS};
     if count as usize > MAX_LAYERS || params.is_null() {
@@ -63,7 +70,9 @@ unsafe fn present_composed(
         let prefix = &full.prefix;
         if prefix.resource_count == 0 || prefix.resources.is_null() {
             // A later plane without a texture shows nothing.
-            if index != 0 { continue; }
+            if index != 0 {
+                continue;
+            }
             return E_INVALIDARG;
         }
         if prefix.resource_count != 1 {
@@ -71,8 +80,7 @@ unsafe fn present_composed(
         }
         // SAFETY: the plane's one resource pointer is a live guest resource (`# Safety`), and
         // `parent(&queue.parent)` is the queue's live guest device (commands module docs).
-        let Some(source) = (unsafe { device::resource(*prefix.resources, parent(&queue.parent)) })
-        else {
+        let Some(source) = (unsafe { device::resource(*prefix.resources, parent(&queue.parent)) }) else {
             return E_INVALIDARG;
         };
         // SAFETY: the source rectangle is null or one rectangle (`# Safety`).
@@ -82,10 +90,12 @@ unsafe fn present_composed(
         static SEEN: [std::sync::Once; MAX_LAYERS] = [const { std::sync::Once::new() }; MAX_LAYERS];
         // SAFETY: `source` is a live native resource; `GetDesc` only reads it.
         let desc = unsafe { source.GetDesc() };
-        crate::diagnostics::log_once(&SEEN[index], || format!(
-            "present plane {index} of {count} {}x{} format {} token {} source {from:?} destination {to:?} color {} remaining {:?} parameters {:?}",
-            desc.Width, desc.Height, desc.Format.0, prefix.token, full.color_space, full.remaining, params.options
-        ));
+        crate::diagnostics::log_once(&SEEN[index], || {
+            format!(
+                "present plane {index} of {count} {}x{} format {} token {} source {from:?} destination {to:?} color {} remaining {:?} parameters {:?}",
+                desc.Width, desc.Height, desc.Format.0, prefix.token, full.color_space, full.remaining, params.options
+            )
+        });
         layers.push(Layer { source, from, to });
     }
     let result = queue.state.presentation.present(&queue.native, &layers);
@@ -120,13 +130,12 @@ pub(super) fn frame_heartbeat(token: u64) {
 /// `planes` must be null or hold `count` plane records, retail records when `params` is non-null, each with
 /// `resource_count` live guest resource pointers; `params` must be null or one parameter record.
 pub(super) unsafe fn present_planes(
-    queue: &Queue, count: u32, planes: *const PresentPlane, params: *const PresentParameters,
+    queue: &Queue,
+    count: u32,
+    planes: *const PresentPlane,
+    params: *const PresentParameters,
 ) -> HRESULT {
-    let mut submitted = queue
-        .state
-        .submission
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut submitted = queue.state.submission.lock().unwrap_or_else(|e| e.into_inner());
     *submitted = true;
     let hr = HRESULT(queue.state.placement.error.load(Ordering::Acquire));
     if hr.is_err() {
@@ -155,8 +164,7 @@ pub(super) unsafe fn present_planes(
     }
     // SAFETY: the plane's one resource pointer is a live guest resource (`# Safety`), and
     // `parent(&queue.parent)` is the queue's live guest device (commands module docs).
-    let Some(source) = (unsafe { device::resource(*plane.resources, parent(&queue.parent)) })
-    else {
+    let Some(source) = (unsafe { device::resource(*plane.resources, parent(&queue.parent)) }) else {
         return E_INVALIDARG;
     };
     // SAFETY: `params` is null or one parameter record (`# Safety`).
@@ -173,13 +181,22 @@ pub(super) unsafe fn present_planes(
         // SAFETY: the destination is null or four floats (`# Safety`).
         let destination = unsafe { full.destination.as_ref() };
         static FIRST: std::sync::Once = std::sync::Once::new();
-        crate::diagnostics::log_once(&FIRST, || format!(
-            "present plane {}x{} source {rect:?} destination {destination:?} color {} parameters {:?}",
-            desc.Width, desc.Height, full.color_space, params.options
-        ));
-        if rect.is_some_and(|r| r.left != 0 || r.top != 0 || u64::try_from(r.right).ok() != Some(desc.Width) || r.bottom.cast_unsigned() != desc.Height)
-            || destination.is_some_and(|r| *r != [0.0, 0.0, 1.0, 1.0])
-            || full.color_space != 0 || full.remaining != [0; 7] || params.options != [0; 7] {
+        crate::diagnostics::log_once(&FIRST, || {
+            format!(
+                "present plane {}x{} source {rect:?} destination {destination:?} color {} parameters {:?}",
+                desc.Width, desc.Height, full.color_space, params.options
+            )
+        });
+        if rect.is_some_and(|r| {
+            r.left != 0
+                || r.top != 0
+                || u64::try_from(r.right).ok() != Some(desc.Width)
+                || r.bottom.cast_unsigned() != desc.Height
+        }) || destination.is_some_and(|r| *r != [0.0, 0.0, 1.0, 1.0])
+            || full.color_space != 0
+            || full.remaining != [0; 7]
+            || params.options != [0; 7]
+        {
             return E_NOTIMPL;
         }
     }
@@ -194,12 +211,16 @@ pub(super) unsafe fn present_planes(
     unsafe { device::frame_events::display_flip(parent(&queue.parent), plane.token) };
     if result == S_OK {
         static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        static EARLY: [std::sync::Once;4] = [const { std::sync::Once::new() };4];
+        static EARLY: [std::sync::Once; 4] = [const { std::sync::Once::new() }; 4];
         if COUNT.load(Ordering::Relaxed) < EARLY.len() {
             let index = COUNT.fetch_add(1, Ordering::Relaxed);
             if let Some(site) = EARLY.get(index) {
-                // SAFETY: the plane's resources array is non-null and has one entry (checked above).
-                crate::diagnostics::log_once(site, || format!("completed PresentX #{} token={} source={:p}",index+1,plane.token,unsafe { *plane.resources }));
+                crate::diagnostics::log_once(site, || {
+                    // SAFETY: the plane's resources array is non-null and has one entry (checked above).
+                    format!("completed PresentX #{} token={} source={:p}", index + 1, plane.token, unsafe {
+                        *plane.resources
+                    })
+                });
             }
         }
     }

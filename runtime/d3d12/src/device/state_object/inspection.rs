@@ -6,9 +6,7 @@ use std::sync::OnceLock;
 use tuxbox_dxbc::ray::State;
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_POINTER, S_OK};
 use windows::Win32::Graphics::{Direct3D::ID3DBlob, Direct3D12::*};
-use windows::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
-};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, Result, s, w};
 
 #[repr(C)]
@@ -28,9 +26,7 @@ fn blob(size: usize) -> Result<ID3DBlob> {
         // SAFETY: the library comes from System32 and exports `D3DCreateBlob` with the `Create` signature;
         // the names are NUL-terminated literals.
         .get_or_init(|| unsafe {
-            let module =
-                LoadLibraryExW(w!("d3dcompiler_47.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
-                    .ok()?;
+            let module = LoadLibraryExW(w!("d3dcompiler_47.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
             Some(core::mem::transmute::<unsafe extern "system" fn() -> isize, Create>(GetProcAddress(
                 module,
                 s!("D3DCreateBlob"),
@@ -64,36 +60,26 @@ struct Function {
 fn functions(state: &State) -> Result<Export> {
     let count = u32_at(state.symbols, 0x38).ok_or(E_INVALIDARG)? as usize;
     let table = state.symbols.get(0x40..).ok_or(E_INVALIDARG)?;
-    let records = table
-        .get(..count.checked_mul(24).ok_or(E_INVALIDARG)?)
-        .ok_or(E_INVALIDARG)?;
+    let records = table.get(..count.checked_mul(24).ok_or(E_INVALIDARG)?).ok_or(E_INVALIDARG)?;
     if count == 0 {
         return Err(E_INVALIDARG.into());
     }
     let mut functions = Vec::with_capacity(count);
     for raw in records.as_chunks::<24>().0 {
-        let offset = usize::try_from(u64::from_le_bytes(raw[..8].try_into().expect("a 8-byte range"))).expect("64-bit usize");
-        let tail = table
-            .get(offset..)
-            .filter(|_| offset >= records.len())
-            .ok_or(E_INVALIDARG)?;
+        let offset =
+            usize::try_from(u64::from_le_bytes(raw[..8].try_into().expect("a 8-byte range"))).expect("64-bit usize");
+        let tail = table.get(offset..).filter(|_| offset >= records.len()).ok_or(E_INVALIDARG)?;
         let end = tail.iter().position(|&v| v == 0).ok_or(E_INVALIDARG)?;
         functions.push(Function {
             name: tail[..=end].to_vec(),
             data: raw[8..].try_into().expect("the 16 bytes after the offset"),
         });
     }
-    Ok(Export {
-        name: state.hit_group.as_ref().unwrap_or(&state.name).clone(),
-        functions: functions.into(),
-    })
+    Ok(Export { name: state.hit_group.as_ref().unwrap_or(&state.name).clone(), functions: functions.into() })
 }
 
 fn symbol_blob(exports: &[Export]) -> Result<ID3DBlob> {
-    let records: Vec<_> = exports
-        .iter()
-        .flat_map(|entry| entry.functions.iter())
-        .collect();
+    let records: Vec<_> = exports.iter().flat_map(|entry| entry.functions.iter()).collect();
     let strings = records.iter().map(|f| f.name.len()).sum::<usize>();
     let size = 24 + 24 * records.len() + strings;
     if size > (64 << 20) {
@@ -177,14 +163,7 @@ impl Inspection {
         let props = native.cast()?;
         let exports = export_blob(&props, &entries)?;
         let symbols = symbol_blob(&entries)?;
-        Ok(Self {
-            properties: &PROPERTIES,
-            inspector: &INSPECTOR,
-            native: props,
-            exports,
-            symbols,
-            entries,
-        })
+        Ok(Self { properties: &PROPERTIES, inspector: &INSPECTOR, native: props, exports, symbols, entries })
     }
 
     /// # Safety
@@ -198,10 +177,7 @@ impl Inspection {
         out: &mut Vec<Export>,
     ) -> Result<()> {
         if count == 0 {
-            out.extend(self.entries.iter().map(|e| Export {
-                name: e.name.clone(),
-                functions: e.functions.clone(),
-            }));
+            out.extend(self.entries.iter().map(|e| Export { name: e.name.clone(), functions: e.functions.clone() }));
             return Ok(());
         }
         if selected.is_null() || count > 65_536 {
@@ -213,21 +189,14 @@ impl Inspection {
             if selection.Name.is_null() {
                 return Err(E_INVALIDARG.into());
             }
-            let src = if selection.ExportToRename.is_null() {
-                selection.Name
-            } else {
-                selection.ExportToRename
-            };
+            let src = if selection.ExportToRename.is_null() { selection.Name } else { selection.ExportToRename };
             // SAFETY: `src` is the selection's non-null name or rename, a NUL-terminated wide string (`#
             // Safety`).
             let src = unsafe { src.to_string() }.map_err(|_| E_INVALIDARG)?;
             if let Some(entry) = self.entries.iter().find(|e| e.name == src) {
                 // SAFETY: the selection's name is non-null (checked above) and NUL-terminated (`# Safety`).
                 let name = unsafe { selection.Name.to_string() }.map_err(|_| E_INVALIDARG)?;
-                out.push(Export {
-                    name,
-                    functions: entry.functions.clone(),
-                });
+                out.push(Export { name, functions: entry.functions.clone() });
             }
         }
         Ok(())
@@ -311,8 +280,7 @@ unsafe extern "system" fn info(this: &Inspection, selector: usize, out: *mut c_v
         // SAFETY: `out` is non-null (checked above) and writable for the two-word result (the proxy
         // contract); the caller takes the blob reference `into_raw` hands over.
         unsafe {
-            out.cast::<[usize; 2]>()
-                .write_unaligned([exports.clone().into_raw() as usize, 0]);
+            out.cast::<[usize; 2]>().write_unaligned([exports.clone().into_raw() as usize, 0]);
         }
         return S_OK;
     }
@@ -338,12 +306,7 @@ pub(super) unsafe extern "system" fn get_inspector(this: *mut Object, out: Out) 
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs), with `this` the inspector interface inside the proxy.
-unsafe extern "system" fn shader_info(
-    this: *mut c_void,
-    kind: u32,
-    index: u32,
-    out: Out,
-) -> HRESULT {
+unsafe extern "system" fn shader_info(this: *mut c_void, kind: u32, index: u32, out: Out) -> HRESULT {
     if out.is_null() {
         return E_POINTER;
     }
@@ -356,11 +319,7 @@ unsafe extern "system" fn shader_info(
     }
     // SAFETY: `this` is the inspector interface inside a live proxy's `Inspection` (the proxy contract), so
     // stepping back by its offset gives that `Inspection`.
-    let state = unsafe {
-        &*this
-            .byte_sub(offset_of!(Inspection, inspector))
-            .cast::<Inspection>()
-    };
+    let state = unsafe { &*this.byte_sub(offset_of!(Inspection, inspector)).cast::<Inspection>() };
     // SAFETY: `out` is non-null (checked above) and writable (the proxy contract); the caller takes the blob
     // reference.
     unsafe {
@@ -391,11 +350,7 @@ unsafe fn inspector_owner(this: *mut c_void) -> *mut Object {
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs), with `this` the inspector interface inside the proxy.
-unsafe extern "system" fn inspector_query(
-    this: *mut c_void,
-    iid: *const GUID,
-    out: Out,
-) -> HRESULT {
+unsafe extern "system" fn inspector_query(this: *mut c_void, iid: *const GUID, out: Out) -> HRESULT {
     if out.is_null() {
         return E_POINTER;
     }

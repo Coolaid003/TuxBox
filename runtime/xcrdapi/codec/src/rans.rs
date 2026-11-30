@@ -115,11 +115,7 @@ impl Model {
             return None;
         }
         let start = self.base[s] + self.freq[s] * (u32::from(symbol) - segment_start(s));
-        Some(if start == 0 {
-            (1, self.freq[s] - 1)
-        } else {
-            (start, self.freq[s])
-        })
+        Some(if start == 0 { (1, self.freq[s] - 1) } else { (start, self.freq[s]) })
     }
 
     /// Symbol whose slot holds the low state word `slot`, decoding at most
@@ -138,9 +134,7 @@ impl Model {
     /// computes it (modulo 2^32).
     pub(crate) fn advance(&self, state: u32, symbol: u16) -> u32 {
         let (start, freq) = self.interval(symbol).unwrap_or((0, 0));
-        freq.wrapping_mul(state >> 16)
-            .wrapping_add(state & (TOTAL - 1))
-            .wrapping_sub(start)
+        freq.wrapping_mul(state >> 16).wrapping_add(state & (TOTAL - 1)).wrapping_sub(start)
     }
 }
 
@@ -173,10 +167,7 @@ impl Models {
     }
 
     pub(crate) fn get(&self, bits: u8, index: u8) -> Option<&Model> {
-        self.by_width
-            .get(usize::from(bits))?
-            .get(usize::from(index))?
-            .as_ref()
+        self.by_width.get(usize::from(bits))?.get(usize::from(index))?.as_ref()
     }
 }
 
@@ -207,17 +198,10 @@ pub fn decode(
     while written < out.len() {
         let header = next()?;
         let narrow = header >> 6;
-        let width = bits
-            .checked_sub(narrow)
-            .filter(|&w| w >= 1)
-            .ok_or(Error::BadAlphabet)?;
+        let width = bits.checked_sub(narrow).filter(|&w| w >= 1).ok_or(Error::BadAlphabet)?;
         let model = models.get(width, header & 15).ok_or(Error::MissingModel)?;
         let low = usize::from(next()?);
-        let mut remaining = if header & 0x20 != 0 {
-            (usize::from(next()?) << 8 | low) + 257
-        } else {
-            low + 1
-        };
+        let mut remaining = if header & 0x20 != 0 { (usize::from(next()?) << 8 | low) + 257 } else { low + 1 };
         // Payload: one byte in while the state is low, one symbol out while
         // it is high, as the hardware's processing state does each cycle.
         while remaining > 0 {

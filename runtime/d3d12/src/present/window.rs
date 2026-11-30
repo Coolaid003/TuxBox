@@ -4,8 +4,7 @@ use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
-    MonitorFromWindow,
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
@@ -25,10 +24,7 @@ impl OutputWindow {
     pub(super) fn acquire(width: u32, height: u32) -> Result<Self> {
         let mut shared = OUTPUT.lock().map_err(|_| E_FAIL)?;
         if let Some(window) = shared.upgrade() {
-            return Ok(Self {
-                handle: window.handle,
-                _owner: Some(window),
-            });
+            return Ok(Self { handle: window.handle, _owner: Some(window) });
         }
         // The render thread often has no active HWND. Frosty's main thread
         // already owns a top-level window and receives the game's input there.
@@ -36,24 +32,15 @@ impl OutputWindow {
         let active = unsafe { GetActiveWindow() };
         // SAFETY: `active` is a window handle; window calls on a stale handle fail instead of touching
         // memory.
-        let title = if !active.is_invalid() && unsafe { IsWindowVisible(active) }.as_bool() {
-            active
-        } else {
-            title_window()
-        };
+        let title =
+            if !active.is_invalid() && unsafe { IsWindowVisible(active) }.as_bool() { active } else { title_window() };
         if !title.is_invalid() {
             fit_title_window(title, width, height)?;
-            return Ok(Self {
-                handle: title.0 as usize,
-                _owner: None,
-            });
+            return Ok(Self { handle: title.0 as usize, _owner: None });
         }
         let owned = Arc::new(OwnedWindow::new(width, height)?);
         *shared = Arc::downgrade(&owned);
-        Ok(Self {
-            handle: owned.handle,
-            _owner: Some(owned),
-        })
+        Ok(Self { handle: owned.handle, _owner: Some(owned) })
     }
 
     pub(super) fn hwnd(&self) -> HWND {
@@ -103,10 +90,8 @@ fn title_window() -> HWND {
 }
 
 fn monitor_info(monitor: HMONITOR) -> Result<MONITORINFO> {
-    let mut info = MONITORINFO {
-        cbSize: u32::try_from(size_of::<MONITORINFO>()).expect("a small record"),
-        ..Default::default()
-    };
+    let mut info =
+        MONITORINFO { cbSize: u32::try_from(size_of::<MONITORINFO>()).expect("a small record"), ..Default::default() };
     // SAFETY: info is a sized writable MONITORINFO for this Win32 monitor.
     unsafe { GetMonitorInfoW(monitor, &mut info).ok()? };
     Ok(info)
@@ -139,12 +124,7 @@ fn fitted_window(
     let outer_h = i32::try_from(client_h).expect("at most the work area") + border_h;
     let left = area.left + (area.right - area.left - outer_w) / 2;
     let top = area.top + (area.bottom - area.top - outer_h) / 2;
-    Ok(RECT {
-        left,
-        top,
-        right: left + outer_w,
-        bottom: top + outer_h,
-    })
+    Ok(RECT { left, top, right: left + outer_w, bottom: top + outer_h })
 }
 
 /// The window rectangle that fits `width` x `height` into the work area,
@@ -152,8 +132,11 @@ fn fitted_window(
 fn title_bounds(hwnd: HWND, width: u32, height: u32, work: RECT) -> Result<RECT> {
     // SAFETY: HWND is a live title window; these calls only read its state.
     unsafe {
-        let style = WINDOW_STYLE(u32::try_from(GetWindowLongPtrW(hwnd, GWL_STYLE) & 0xffff_ffff).expect("masked to 32 bits"));
-        let extended = WINDOW_EX_STYLE(u32::try_from(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & 0xffff_ffff).expect("masked to 32 bits"));
+        let style =
+            WINDOW_STYLE(u32::try_from(GetWindowLongPtrW(hwnd, GWL_STYLE) & 0xffff_ffff).expect("masked to 32 bits"));
+        let extended = WINDOW_EX_STYLE(
+            u32::try_from(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & 0xffff_ffff).expect("masked to 32 bits"),
+        );
         fitted_window(width, height, work, style, extended, !GetMenu(hwnd).is_invalid())
     }
 }
@@ -230,10 +213,7 @@ impl OwnedWindow {
                 return Err(error);
             }
         };
-        Ok(Self {
-            handle,
-            thread: Some(thread),
-        })
+        Ok(Self { handle, thread: Some(thread) })
     }
 }
 
@@ -242,9 +222,7 @@ impl Drop for OwnedWindow {
         if let Some(thread) = self.thread.take() {
             if !thread.is_finished() {
                 // SAFETY: Only our window class handles this private shutdown message.
-                let _ = unsafe {
-                    PostMessageW(Some(HWND(self.handle as _)), WM_APP, WPARAM(0), LPARAM(0))
-                };
+                let _ = unsafe { PostMessageW(Some(HWND(self.handle as _)), WM_APP, WPARAM(0), LPARAM(0)) };
             }
             let _ = thread.join();
         }
@@ -278,31 +256,17 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
 
 fn run_window(width: u32, height: u32, ready: &mpsc::SyncSender<Result<usize>>) -> Result<()> {
     let exe = std::env::current_exe().ok();
-    let title = exe
-        .as_deref()
-        .and_then(|p| p.file_stem())
-        .and_then(|s| s.to_str())
-        .unwrap_or("TuxBox");
+    let title = exe.as_deref().and_then(|p| p.file_stem()).and_then(|s| s.to_str()).unwrap_or("TuxBox");
     let title: Vec<_> = title.encode_utf16().chain([0]).collect();
     // SAFETY: The class name and callback remain valid until this thread
     // destroys its window and unregisters its class.
     unsafe {
-        let class: Vec<_> = format!("TuxBox.PresentX.{}", GetCurrentThreadId())
-            .encode_utf16()
-            .chain([0])
-            .collect();
+        let class: Vec<_> = format!("TuxBox.PresentX.{}", GetCurrentThreadId()).encode_utf16().chain([0]).collect();
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         let name = PCWSTR(class.as_ptr());
         let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTONEAREST);
         let area = monitor_info(monitor)?.rcWork;
-        let bounds = fitted_window(
-            width,
-            height,
-            area,
-            WS_OVERLAPPEDWINDOW,
-            WINDOW_EX_STYLE(0),
-            false,
-        )?;
+        let bounds = fitted_window(width, height, area, WS_OVERLAPPEDWINDOW, WINDOW_EX_STYLE(0), false)?;
         let wc = WNDCLASSW {
             lpfnWndProc: Some(window_proc),
             hInstance: instance,

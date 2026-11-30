@@ -118,7 +118,8 @@ fn heap_image_atomics_use_a_scalar_uint_view_per_dimension() {
         let (_, body) = lower_mimg([mimg(0x11, false, 1, dim), ATOMIC_OPERANDS], |em| {
             em.compute_heap = true;
             em.res.insert(0, vec![Res::HeapTexture(8, dim)]);
-        }).unwrap();
+        })
+        .unwrap();
         assert!(body.contains(&format!("{local} = ResourceDescriptorHeap[s8];")), "dim {dim}: {body}");
         assert!(body.contains(&format!("InterlockedAdd({local}[{coords}], v24, t0);")), "dim {dim}: {body}");
         let _ = view;
@@ -126,7 +127,8 @@ fn heap_image_atomics_use_a_scalar_uint_view_per_dimension() {
     let (_, body) = lower_mimg([mimg(0x10, true, 3, 1), ATOMIC_OPERANDS], |em| {
         em.compute_heap = true;
         em.res.insert(0, vec![Res::HeapTexture(8, 1)]);
-    }).unwrap();
+    })
+    .unwrap();
     assert!(body.contains("InterlockedCompareExchange(tb_heap_rwt2su_8[uint2(v20, v21)], v25, v24, t0);"), "{body}");
     // 16-bit data and cube views have no atomic form.
     let d16 = lower_mimg([mimg(0x11, false, 1, 1), ATOMIC_OPERANDS | 0x8000_0000], |em| {
@@ -163,7 +165,8 @@ fn heap_sampling_and_integer_loads_reach_every_dimension() {
         let (mnemonic, body) = lower_mimg([mimg(0x27, false, 1, dim), 0x0002_1207], |em| {
             em.compute_heap = true;
             em.res.insert(0, vec![Res::HeapTexture(8, dim), Res::Samp(0)]);
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(mnemonic, "image_sample_lz");
         assert!(body.contains(&format!("{local}.SampleLevel(")), "dim {dim}: {body}");
     }
@@ -176,7 +179,8 @@ fn heap_sampling_and_integer_loads_reach_every_dimension() {
             em.compute_heap = true;
             em.heap_load_ty.insert(0, seen);
             em.res.insert(0, vec![Res::HeapTexture(8, 2)]);
-        }).unwrap();
+        })
+        .unwrap();
         assert!(body.contains(&format!("{local}.Load(int4((int)v4, (int)v5, (int)v6, 0))")), "{body}");
         assert!(body.contains(cast), "{body}");
     }

@@ -1,6 +1,16 @@
 //! Software implementation of the Series XAPU single-stream Opus command queue.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::undocumented_unsafe_blocks,
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::cast_lossless
+    )
+)]
 mod commands;
 mod dsp;
 mod opus;
@@ -40,21 +50,12 @@ impl Arena {
     fn new(size: usize) -> Option<Self> {
         // The software queue gives each title its own page-aligned audio working memory.
         // SAFETY: a fresh reservation at an address the system chooses; nothing else is touched.
-        let base = unsafe {
-            VirtualAlloc(
-                ptr::null(),
-                size.max(1),
-                MEM_RESERVE | MEM_COMMIT,
-                PAGE_READWRITE,
-            )
-        } as usize;
+        let base = unsafe { VirtualAlloc(ptr::null(), size.max(1), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
         (base != 0).then_some(Self { base, size })
     }
 
     fn contains(&self, address: usize, len: usize) -> bool {
-        address
-            .checked_sub(self.base)
-            .is_some_and(|offset| offset <= self.size && len <= self.size - offset)
+        address.checked_sub(self.base).is_some_and(|offset| offset <= self.size && len <= self.size - offset)
     }
 }
 
@@ -92,29 +93,20 @@ struct Connections {
 
 impl Connections {
     fn stream_count(&self) -> usize {
-        self.live
-            .values()
-            .map(|connection| connection.streams.len())
-            .sum()
+        self.live.values().map(|connection| connection.streams.len()).sum()
     }
 }
 
 static CONNECTIONS: LazyLock<Mutex<Connections>> = LazyLock::new(Mutex::default);
 fn connections() -> MutexGuard<'static, Connections> {
-    CONNECTIONS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    CONNECTIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 // Guest records are packed and inputs can be unaligned. Outputs belong to the caller.
 /// # Safety
 /// A non-null config must hold six readable dwords. The memory and handle outputs must be writable and disjoint.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn XApuConnect(
-    config: *const [u32; 6],
-    memory: *mut [usize; 2],
-    handle: *mut usize,
-) -> i32 {
+pub unsafe extern "system" fn XApuConnect(config: *const [u32; 6], memory: *mut [usize; 2], handle: *mut usize) -> i32 {
     if handle.is_null() {
         return POINTER;
     }
@@ -130,11 +122,7 @@ pub unsafe extern "system" fn XApuConnect(
     }
     // SAFETY: a non-null config holds six readable dwords (the contract).
     let [version, stream_count, depth, bytes, overlap, flags] = unsafe { config.read_unaligned() };
-    if version != 1
-        || !(1..=500).contains(&stream_count)
-        || !(1..=16).contains(&depth)
-        || flags & !0xf != 0
-    {
+    if version != 1 || !(1..=500).contains(&stream_count) || !(1..=16).contains(&depth) || flags & !0xf != 0 {
         return INVALID;
     }
     if bytes > 0x2000_0000 {
@@ -183,11 +171,7 @@ pub unsafe extern "system" fn XApuConnect(
     unsafe {
         memory.write_unaligned([base, event]);
         handle.write_unaligned(id);
-        OutputDebugStringA(
-            c"TuxBox xapu: software Opus connection ready\n"
-                .as_ptr()
-                .cast(),
-        );
+        OutputDebugStringA(c"TuxBox xapu: software Opus connection ready\n".as_ptr().cast());
     }
     0
 }
@@ -195,21 +179,13 @@ pub unsafe extern "system" fn XApuConnect(
 /// Close the connection `handle`; returns a failure HRESULT for an unknown handle.
 #[unsafe(no_mangle)]
 pub extern "system" fn XApuDisconnect(handle: usize) -> i32 {
-    if connections().live.remove(&handle).is_some() {
-        0
-    } else {
-        INVALID
-    }
+    if connections().live.remove(&handle).is_some() { 0 } else { INVALID }
 }
 
 /// # Safety
 /// The command must be readable for its record type. Referenced audio memory must remain exclusively accessible during submission. A non-null sequence must be writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn XApuEnqueueCommand(
-    handle: usize,
-    command: *const u8,
-    sequence: *mut u32,
-) -> i32 {
+pub unsafe extern "system" fn XApuEnqueueCommand(handle: usize, command: *const u8, sequence: *mut u32) -> i32 {
     if command.is_null() {
         return POINTER;
     }
@@ -291,11 +267,7 @@ pub unsafe extern "system" fn XApuDequeueResult(handle: usize, result: *mut u8) 
 ///
 /// Never: each `expect` converts a value the function has already bounded.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn XApuGetUtilization(
-    version: u32,
-    category: u32,
-    counts: *mut [u32; 2],
-) -> i32 {
+pub unsafe extern "system" fn XApuGetUtilization(version: u32, category: u32, counts: *mut [u32; 2]) -> i32 {
     if counts.is_null() {
         return POINTER;
     }

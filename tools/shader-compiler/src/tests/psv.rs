@@ -32,20 +32,12 @@ fn dimensions_and_geometry_limits_belong_to_the_declared_stage() {
     let data = body(&info, &[0]);
     let mesh = parse_mesh_info(&data).unwrap();
     assert_eq!((mesh.vertices, mesh.primitives, mesh.topology), (10, 7, 2));
-    assert_eq!(
-        (mesh.threads, mesh.payload, mesh.shared_bytes),
-        ([8, 4, 1], 32, 512)
-    );
+    assert_eq!((mesh.threads, mesh.payload, mesh.shared_bytes), ([8, 4, 1], 32, 512));
     assert!(parse_compute_threads(&data).is_none());
     info[24] = 5;
     assert_eq!(parse_compute_threads(&body(&info, &[0])), Some([8, 4, 1]));
     assert!(parse_compute_threads(&body(&info[..36], &[8, 4, 1])).is_none());
     info[24] = 2;
     info[26..28].copy_from_slice(&72u16.to_le_bytes());
-    assert_eq!(
-        parse_psv0_gs(&body(&info[..36], &[0]))
-            .unwrap()
-            .max_vertex_count,
-        72
-    );
+    assert_eq!(parse_psv0_gs(&body(&info[..36], &[0])).unwrap().max_vertex_count, 72);
 }

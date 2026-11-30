@@ -25,7 +25,20 @@ fn index(op: &Opnd) -> Option<usize> {
     match op {
         Opnd::Sgpr(n) if *n < 128 => Some(*n as usize),
         Opnd::Vgpr(n) if *n < 128 => Some(128 + *n as usize),
-        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+        Opnd::Sgpr(_)
+        | Opnd::Vgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstInt(_)
+        | Opnd::ConstF32(_)
+        | Opnd::Literal(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => None,
     }
 }
 
@@ -38,27 +51,28 @@ struct Values {
 impl Values {
     fn new() -> Self {
         let mut words = [None; 384];
-        for (i, v) in [
-            (8, 0),
-            (128 + 5, 0),
-            (128 + 2, 8),
-            (128 + 3, 8),
-            (128 + 16, BVH_BASE >> 8),
-            (128 + 17, 0),
-        ] {
+        for (i, v) in [(8, 0), (128 + 5, 0), (128 + 2, 8), (128 + 3, 8), (128 + 16, BVH_BASE >> 8), (128 + 17, 0)] {
             words[i] = Some(v);
         }
-        Self {
-            words,
-            code_address: [false; 384],
-        }
+        Self { words, code_address: [false; 384] }
     }
 
     fn get(&self, op: &Opnd) -> Option<u32> {
         match op {
             Opnd::ConstInt(x) => Some(crate::rdna2::low_word(*x)),
             Opnd::Literal(x) => Some(*x),
-            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => self.words[index(op)?],
+            Opnd::Sgpr(_)
+            | Opnd::Vgpr(_)
+            | Opnd::VccLo
+            | Opnd::VccHi
+            | Opnd::ExecLo
+            | Opnd::ExecHi
+            | Opnd::M0
+            | Opnd::Scc
+            | Opnd::Null
+            | Opnd::ConstF32(_)
+            | Opnd::Raw(_)
+            | Opnd::Temp(_) => self.words[index(op)?],
         }
     }
 
@@ -76,7 +90,17 @@ impl Values {
                 Opnd::Literal(_) => return None, // SDWA has no trailing literal word
                 Opnd::ConstF32(f) => f.to_bits(),
                 Opnd::Null => 0,
-                Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::ConstInt(_) | Opnd::Raw(_) | Opnd::Temp(_) => self.get(op)?,
+                Opnd::Sgpr(_)
+                | Opnd::Vgpr(_)
+                | Opnd::VccLo
+                | Opnd::VccHi
+                | Opnd::ExecLo
+                | Opnd::ExecHi
+                | Opnd::M0
+                | Opnd::Scc
+                | Opnd::ConstInt(_)
+                | Opnd::Raw(_)
+                | Opnd::Temp(_) => self.get(op)?,
             };
             let (width, offset) = sdwa_field(field & 7)?;
             let aligned = word << (32 - width - offset);
@@ -124,9 +148,7 @@ impl Values {
         if let Some(ext) = ins.aux.sdwa {
             let value = self.sdwa_alu(ins, ext);
             // Identity selectors also allow existing whole-word folds, e.g. MOV.
-            if value.is_some() || !whole_sdwa_words(ins)
-                || ins.src.iter().any(|op| matches!(op, Opnd::Literal(_)))
-            {
+            if value.is_some() || !whole_sdwa_words(ins) || ins.src.iter().any(|op| matches!(op, Opnd::Literal(_))) {
                 return [value, None];
             }
         }
@@ -143,25 +165,13 @@ impl Values {
             ];
         }
         let pair = match ins.mnemonic.as_str() {
-            "s_lshr_b64" | "s_lshl_b64" => {
-                ins.src
-                    .first()
-                    .and_then(|op| self.pair(op))
-                    .zip(y)
-                    .map(|(x, s)| {
-                        if ins.mnemonic == "s_lshl_b64" {
-                            x.wrapping_shl(s)
-                        } else {
-                            x.wrapping_shr(s)
-                        }
-                    })
-            }
-            "v_lshlrev_b64" => ins
+            "s_lshr_b64" | "s_lshl_b64" => ins
                 .src
-                .get(1)
+                .first()
                 .and_then(|op| self.pair(op))
-                .zip(x)
-                .map(|(y, s)| y.wrapping_shl(s)),
+                .zip(y)
+                .map(|(x, s)| if ins.mnemonic == "s_lshl_b64" { x.wrapping_shl(s) } else { x.wrapping_shr(s) }),
+            "v_lshlrev_b64" => ins.src.get(1).and_then(|op| self.pair(op)).zip(x).map(|(y, s)| y.wrapping_shl(s)),
             _ => None,
         };
         if let Some(pair) = pair {
@@ -169,9 +179,7 @@ impl Values {
         }
         let value = match ins.mnemonic.as_str() {
             "v_mov_b32" | "s_mov_b32" | "v_readfirstlane_b32" => x,
-            "v_add_nc_u32" | "v_add_co_u32" | "s_add_u32" => {
-                x.zip(y).map(|(x, y)| x.wrapping_add(y))
-            }
+            "v_add_nc_u32" | "v_add_co_u32" | "s_add_u32" => x.zip(y).map(|(x, y)| x.wrapping_add(y)),
             // Local tables use zero-based offsets smaller than 4 GiB. Carry
             // cannot cross the high dword while indexing one of these tables.
             "v_add_co_ci_u32" | "s_addc_u32" => x.zip(y).map(|(x, y)| x.wrapping_add(y)),
@@ -179,10 +187,7 @@ impl Values {
             "v_or_b32" => x.zip(y).map(|(x, y)| x | y),
             "v_and_b32" => x.zip(y).map(|(x, y)| x & y),
             "v_lshrrev_b32" => x.zip(y).map(|(x, y)| y.wrapping_shr(x)),
-            "v_lshl_add_u32" => x
-                .zip(y)
-                .zip(z)
-                .map(|((x, y), z)| x.wrapping_shl(y).wrapping_add(z)),
+            "v_lshl_add_u32" => x.zip(y).zip(z).map(|((x, y), z)| x.wrapping_shl(y).wrapping_add(z)),
             "v_cndmask_b32" if x == y => x,
             _ => None,
         };
@@ -261,11 +266,7 @@ impl Layout {
         if !offset.is_multiple_of(stride) || slot >= if bank == SRV { 64 } else { 16 } {
             return None;
         }
-        if self
-            .views
-            .insert((bank, slot), kind)
-            .is_some_and(|old| old != kind)
-        {
+        if self.views.insert((bank, slot), kind).is_some_and(|old| old != kind) {
             return None;
         }
         Some(format!(
@@ -313,13 +314,7 @@ impl Layout {
         };
         let mut body = format!("{{ uint4 words=asuint({name}[{element}]);");
         for i in 0..count {
-            write!(
-                body,
-                " v[{}]=words[{}];",
-                u32::from(dst) + i,
-                offset / 4 + i
-            )
-            .ok()?;
+            write!(body, " v[{}]=words[{}];", u32::from(dst) + i, offset / 4 + i).ok()?;
         }
         body.push_str(" }");
         Some(body)
@@ -336,11 +331,7 @@ impl Layout {
             }
             "v_movreld_b32" => {
                 // A runtime M0 can select any physical VGPR after wrapping.
-                let range = self
-                    .relative_writes
-                    .get(&ins.offset)
-                    .cloned()
-                    .unwrap_or(0..256);
+                let range = self.relative_writes.get(&ins.offset).cloned().unwrap_or(0..256);
                 regs.words[128 + range.start..128 + range.end].fill(None);
                 regs.code_address[128 + range.start..128 + range.end].fill(false);
                 return Some(());
@@ -352,9 +343,7 @@ impl Layout {
         let is_table_pointer = match ins.mnemonic.as_str() {
             "s_getpc_b64" => !self.constant_addresses.is_empty(),
             "v_add_co_u32" | "v_add_nc_u32" | "s_add_u32" => ins.src.iter().take(2).any(from_code),
-            "v_mov_b32" | "s_mov_b32" | "v_readfirstlane_b32" => {
-                ins.src.first().is_some_and(from_code)
-            }
+            "v_mov_b32" | "s_mov_b32" | "v_readfirstlane_b32" => ins.src.first().is_some_and(from_code),
             _ => false,
         };
 
@@ -362,29 +351,19 @@ impl Layout {
             Some(Opnd::Sgpr(x) | Opnd::Vgpr(x)) => *x,
             _ => 0,
         };
-        if ins
-            .src
-            .iter()
-            .chain(&ins.dst)
-            .any(|op| matches!(op, Opnd::Vgpr(128..=255) | Opnd::Sgpr(128..=255)))
-        {
+        if ins.src.iter().chain(&ins.dst).any(|op| matches!(op, Opnd::Vgpr(128..=255) | Opnd::Sgpr(128..=255))) {
             return None;
         }
-        if super::super::continuation::scratch(ins)
-            && ins.aux.mask == 0
-            && matches!(ins.op, 12 | 28)
-        {
+        if super::super::continuation::scratch(ins) && ins.aux.mask == 0 && matches!(ins.op, 12 | 28) {
             let addr = u32::try_from(ins.aux.imm).ok()?;
             if !addr.is_multiple_of(4) {
                 return None;
             }
             let k = dst?;
             if ins.op == 28 {
-                self.spills
-                    .insert(addr, (regs.words[k], regs.code_address[k]));
+                self.spills.insert(addr, (regs.words[k], regs.code_address[k]));
             } else {
-                (regs.words[k], regs.code_address[k]) =
-                    self.spills.get(&addr).copied().unwrap_or_default();
+                (regs.words[k], regs.code_address[k]) = self.spills.get(&addr).copied().unwrap_or_default();
             }
             return Some(());
         }
@@ -406,15 +385,10 @@ impl Layout {
                 }
                 let offset = u32::try_from(ins.aux.imm).ok()?;
                 let (lo, hi) = if matches!(scalar, Opnd::Null) {
-                    (
-                        regs.get(&ins.src[0]),
-                        regs.words[128 + usize::from(*addr) + 1],
-                    )
+                    (regs.get(&ins.src[0]), regs.words[128 + usize::from(*addr) + 1])
                 } else {
                     (
-                        regs.get(&ins.src[0])
-                            .zip(regs.get(scalar))
-                            .map(|(v, s)| v.wrapping_add(s)),
+                        regs.get(&ins.src[0]).zip(regs.get(scalar)).map(|(v, s)| v.wrapping_add(s)),
                         regs.words[index(scalar)? + 1],
                     )
                 };
@@ -425,12 +399,7 @@ impl Layout {
                 if matches!(scalar, Opnd::Null) && regs.code_address[128 + usize::from(*addr)] {
                     // RDNA reads the whole address before the load updates vdata,
                     // including when the destination overlaps the address pair.
-                    write!(
-                        b,
-                        "uint2 at = uint2(v[{addr}], v[{}]); ",
-                        usize::from(*addr) + 1
-                    )
-                    .ok()?;
+                    write!(b, "uint2 at = uint2(v[{addr}], v[{}]); ", usize::from(*addr) + 1).ok()?;
                     for i in 0..count {
                         write!(
                             b,
@@ -441,15 +410,22 @@ impl Layout {
                         .ok()?;
                     }
                 } else if matches!(hi, Some(1 | 2)) {
-                    let resource = if hi == Some(1) {
-                        "tbIndices"
-                    } else {
-                        "tbVertices"
-                    };
+                    let resource = if hi == Some(1) { "tbIndices" } else { "tbVertices" };
                     match scalar {
                         Opnd::Null => write!(b, "uint at = v[{addr}]; ").ok()?,
                         Opnd::Sgpr(base) => write!(b, "uint at = v[{addr}] + s[{base}]; ").ok()?,
-                        Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => return None,
+                        Opnd::Vgpr(_)
+                        | Opnd::VccLo
+                        | Opnd::VccHi
+                        | Opnd::ExecLo
+                        | Opnd::ExecHi
+                        | Opnd::M0
+                        | Opnd::Scc
+                        | Opnd::ConstInt(_)
+                        | Opnd::ConstF32(_)
+                        | Opnd::Literal(_)
+                        | Opnd::Raw(_)
+                        | Opnd::Temp(_) => return None,
                     }
                     for lane in 0..count {
                         write!(
@@ -531,15 +507,23 @@ impl Layout {
                 },
                 Some(self.buffer(ins, regs, dw)?),
             ),
-            Enc::Mimg => (
-                ins.aux.mask.count_ones() as usize,
-                Some(self.image(ins, regs, dw)?),
-            ),
-            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Exp | Enc::Unknown => {
-                if ins.mnemonic.contains("store")
-                    || ins.mnemonic == "v_writelane_b32"
-                    || ins.mnemonic == "v_nop"
-                {
+            Enc::Mimg => (ins.aux.mask.count_ones() as usize, Some(self.image(ins, regs, dw)?)),
+            Enc::Sop2
+            | Enc::Sopk
+            | Enc::Sop1
+            | Enc::Sopc
+            | Enc::Sopp
+            | Enc::Vop2
+            | Enc::Vop1
+            | Enc::Vopc
+            | Enc::Vop3
+            | Enc::Vinterp
+            | Enc::Ds
+            | Enc::Mubuf
+            | Enc::Mtbuf
+            | Enc::Exp
+            | Enc::Unknown => {
+                if ins.mnemonic.contains("store") || ins.mnemonic == "v_writelane_b32" || ins.mnemonic == "v_nop" {
                     return Some(());
                 }
                 words[..2].copy_from_slice(&regs.alu(ins));
@@ -575,26 +559,38 @@ impl Layout {
         }
         for ((_, slot), view) in self.views {
             match view {
-                View::Constant=>writeln!(declarations,"cbuffer RecordCb{slot} : register(b{slot},space0) {{ uint4 tbCb{slot}[4096]; }};"),
-                View::Sampler=>writeln!(declarations,"SamplerState tbSampler{slot} : register(s{slot},space0);"),
-                kind @ (View::Structured | View::Typed | View::Page | View::Texture | View::Volume | View::Cube | View::Array)=>{
-                    let ty=match kind{View::Structured=>"StructuredBuffer<uint4>",View::Typed=>"Buffer<float4>",View::Page=>"Texture2D<uint4>",View::Texture=>"Texture2D<float4>",View::Volume=>"Texture3D<float4>",View::Cube=>"TextureCube<float4>",View::Array=>"Texture2DArray<float4>",View::Constant | View::Sampler=>unreachable!()};
-                    writeln!(declarations,"{ty} tbSrv{slot} : register(t{slot},space0);")
+                View::Constant => writeln!(
+                    declarations,
+                    "cbuffer RecordCb{slot} : register(b{slot},space0) {{ uint4 tbCb{slot}[4096]; }};"
+                ),
+                View::Sampler => writeln!(declarations, "SamplerState tbSampler{slot} : register(s{slot},space0);"),
+                kind @ (View::Structured
+                | View::Typed
+                | View::Page
+                | View::Texture
+                | View::Volume
+                | View::Cube
+                | View::Array) => {
+                    let ty = match kind {
+                        View::Structured => "StructuredBuffer<uint4>",
+                        View::Typed => "Buffer<float4>",
+                        View::Page => "Texture2D<uint4>",
+                        View::Texture => "Texture2D<float4>",
+                        View::Volume => "Texture3D<float4>",
+                        View::Cube => "TextureCube<float4>",
+                        View::Array => "Texture2DArray<float4>",
+                        View::Constant | View::Sampler => unreachable!(),
+                    };
+                    writeln!(declarations, "{ty} tbSrv{slot} : register(t{slot},space0);")
                 }
-            }.expect("writing a String");
+            }
+            .expect("writing a String");
         }
-        Bindings {
-            declarations,
-            instructions: self.emitted,
-        }
+        Bindings { declarations, instructions: self.emitted }
     }
 }
 
-pub(super) fn analyze(
-    state: &State<'_>,
-    span: &Range<usize>,
-    candidate: bool,
-) -> Result<Bindings, String> {
+pub(super) fn analyze(state: &State<'_>, span: &Range<usize>, candidate: bool) -> Result<Bindings, String> {
     let mut regs = Values::new();
     if candidate {
         for reg in [2, 3, 5] {
@@ -614,10 +610,7 @@ pub(super) fn analyze(
     }
 
     let mut saved_exec = BTreeMap::new();
-    let isa = state
-        .program
-        .get(span.clone())
-        .ok_or("invalid ray material substate range")?;
+    let isa = state.program.get(span.clone()).ok_or("invalid ray material substate range")?;
     let ops: Vec<_> = instructions(isa)
         .map(|mut op| {
             op.offset += span.start;
@@ -630,33 +623,25 @@ pub(super) fn analyze(
     let mut incoming = BTreeMap::new();
     for op in &ops {
         if let Some(dest) = super::super::continuation::target(op) {
-            incoming
-                .entry(dest)
-                .and_modify(|source| *source = None)
-                .or_insert(Some(op.offset));
+            incoming.entry(dest).and_modify(|source| *source = None).or_insert(Some(op.offset));
         }
     }
     let mut arms = BTreeMap::new();
     let mut falls_through = true;
     for op in &ops {
-        if !falls_through
-            && let Some(source) = incoming.get(&op.offset) {
-                if let Some(source) = source.filter(|&source| source < op.offset) {
-                    arms.insert(source, op.offset);
-                }
-                falls_through = true;
+        if !falls_through && let Some(source) = incoming.get(&op.offset) {
+            if let Some(source) = source.filter(|&source| source < op.offset) {
+                arms.insert(source, op.offset);
             }
+            falls_through = true;
+        }
         // Alignment nops between an unconditional transfer and the actual
         // forward target do not introduce a predecessor.
         if op.mnemonic != "s_nop" {
             falls_through = !matches!(op.mnemonic.as_str(), "s_branch" | "s_setpc_b64");
         }
     }
-    for (i, op) in ops
-        .iter()
-        .enumerate()
-        .filter(|(_, op)| op.mnemonic == "v_movreld_b32")
-    {
+    for (i, op) in ops.iter().enumerate().filter(|(_, op)| op.mnemonic == "v_movreld_b32") {
         if let Some(range) = relative::bounded_write(&ops, i) {
             layout.relative_writes.insert(op.offset, range);
         }
@@ -666,10 +651,7 @@ pub(super) fn analyze(
         if ins.mnemonic == "image_load"
             && !image::packed_load(&ins, &state.program[ins.offset + ins.dwords * 4..span.end])
         {
-            return Err(format!(
-                "unresolved material image_load element type at {:#x}",
-                ins.offset
-            ));
+            return Err(format!("unresolved material image_load element type at {:#x}", ins.offset));
         }
         if let Some((r, spills, masks)) = saved_arms.remove(&ins.offset) {
             regs = r;
@@ -677,10 +659,7 @@ pub(super) fn analyze(
             saved_exec = masks;
         }
         if let Some(&dest) = arms.get(&ins.offset) {
-            saved_arms.insert(
-                dest,
-                (regs.clone(), layout.spills.clone(), saved_exec.clone()),
-            );
+            saved_arms.insert(dest, (regs.clone(), layout.spills.clone(), saved_exec.clone()));
         }
         // The ELSE side of an EXEC-masked block sees the original VGPRs
         // in those lanes. The THEN path may have reused them for load data.
@@ -688,18 +667,17 @@ pub(super) fn analyze(
             if let [Opnd::Sgpr(saved)] = ins.dst.as_slice() {
                 saved_exec.insert(*saved, std::rc::Rc::new(regs.clone()));
             }
-        } else if ins.mnemonic == "s_andn2_b32" && ins.dst == [Opnd::ExecLo]
+        } else if ins.mnemonic == "s_andn2_b32"
+            && ins.dst == [Opnd::ExecLo]
             && let [Opnd::Sgpr(saved), Opnd::ExecLo] = ins.src.as_slice()
-                && let Some(entry) = saved_exec.get(saved) {
-                    regs.words[128..].copy_from_slice(&entry.words[128..]);
-                    regs.code_address[128..].copy_from_slice(&entry.code_address[128..]);
-                }
-        layout.instruction(&ins, &mut regs).ok_or_else(|| {
-            format!(
-                "unresolved material resource {} at {:#x}",
-                ins.mnemonic, ins.offset
-            )
-        })?;
+            && let Some(entry) = saved_exec.get(saved)
+        {
+            regs.words[128..].copy_from_slice(&entry.words[128..]);
+            regs.code_address[128..].copy_from_slice(&entry.code_address[128..]);
+        }
+        layout
+            .instruction(&ins, &mut regs)
+            .ok_or_else(|| format!("unresolved material resource {} at {:#x}", ins.mnemonic, ins.offset))?;
     }
     let base = layout.constant_addresses.start;
     let mut bindings = layout.finish(&state.name);
@@ -708,7 +686,13 @@ pub(super) fn analyze(
             .chunks_exact(4)
             .map(|bytes| format!("0x{:08x}u", u32::from_le_bytes(bytes.try_into().expect("a 4-byte range"))))
             .collect::<Vec<_>>();
-        let _ = writeln!(bindings.declarations, "uint tbMaterialCode(uint lo, uint hi) {{ static const uint words[{}] = {{ {} }}; uint offset = lo - {base}u; return hi == 0u && (offset & 3u) == 0u && offset / 4u < {}u ? words[offset / 4u] : 0u; }}", words.len(), words.join(","), words.len());
+        let _ = writeln!(
+            bindings.declarations,
+            "uint tbMaterialCode(uint lo, uint hi) {{ static const uint words[{}] = {{ {} }}; uint offset = lo - {base}u; return hi == 0u && (offset & 3u) == 0u && offset / 4u < {}u ? words[offset / 4u] : 0u; }}",
+            words.len(),
+            words.join(","),
+            words.len()
+        );
     }
     Ok(bindings)
 }

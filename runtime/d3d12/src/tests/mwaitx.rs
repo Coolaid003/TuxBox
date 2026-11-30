@@ -1,9 +1,8 @@
 use super::{Outcome, Wait, decode, handle_unchecked, is_patched};
 use windows::Win32::System::Diagnostics::Debug::CONTEXT;
 use windows::Win32::System::Memory::{
-    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ,
-    PAGE_EXECUTE_READWRITE, PAGE_PROTECTION_FLAGS, PAGE_READONLY, VirtualAlloc, VirtualFree,
-    VirtualProtect, VirtualQuery,
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+    PAGE_PROTECTION_FLAGS, PAGE_READONLY, VirtualAlloc, VirtualFree, VirtualProtect, VirtualQuery,
 };
 
 /// monitorx; mwaitx; ret
@@ -15,8 +14,7 @@ impl Code {
     fn new(bytes: &[u8], protect: PAGE_PROTECTION_FLAGS) -> Self {
         // SAFETY: a fresh private allocation owned by this guard.
         let base: *mut u8 =
-            unsafe { VirtualAlloc(None, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) }
-                .cast();
+            unsafe { VirtualAlloc(None, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) }.cast();
         assert!(!base.is_null());
         // SAFETY: the page is writable and at least `bytes.len()` long.
         unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), base, bytes.len()) };
@@ -82,15 +80,11 @@ fn rewritten_waits_run_as_nops_on_this_cpu() {
 fn patches_read_only_code_in_place_and_restores_its_protection() {
     let code = Code::new(&WAITS, PAGE_EXECUTE_READ);
     let (start, end) = code.range();
-    let mut ctx =
-        CONTEXT { Rip: start as u64, Rax: 0x1234, Rcx: 2, EFlags: 0x246, ..Default::default() };
+    let mut ctx = CONTEXT { Rip: start as u64, Rax: 0x1234, Rcx: 2, EFlags: 0x246, ..Default::default() };
     let before = ctx;
     assert_eq!(handle_unchecked(&mut ctx, start, end), Some(Outcome::Patched(Wait::Monitorx)));
     // Resumes at the same address, now a NOP; registers untouched.
-    assert_eq!(
-        (ctx.Rip, ctx.Rax, ctx.Rcx, ctx.EFlags),
-        (before.Rip, before.Rax, before.Rcx, before.EFlags)
-    );
+    assert_eq!((ctx.Rip, ctx.Rax, ctx.Rcx, ctx.EFlags), (before.Rip, before.Rax, before.Rcx, before.EFlags));
     // A second thread that faulted on the original bytes runs the NOP.
     assert_eq!(handle_unchecked(&mut ctx, start, end), Some(Outcome::AlreadyPatched));
     ctx.Rip += 3;

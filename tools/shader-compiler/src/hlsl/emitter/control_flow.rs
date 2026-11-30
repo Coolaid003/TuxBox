@@ -42,12 +42,12 @@ impl<'a> Emitter<'a> {
                 let t = branch_pc(ins);
                 let at = usize::try_from(t).ok();
                 let ti = if at.is_some_and(|at| at >= prog_end) {
-                        self.insns.len() // at or beyond the end of the program (s_code_end padding): exit
-                    } else {
-                        *off2idx
-                            .get(&at.unwrap_or(usize::MAX))
-                            .ok_or_else(|| format!("branch at {:#x} targets mid-instruction {t:#x}", ins.offset))?
-                    };
+                    self.insns.len() // at or beyond the end of the program (s_code_end padding): exit
+                } else {
+                    *off2idx
+                        .get(&at.unwrap_or(usize::MAX))
+                        .ok_or_else(|| format!("branch at {:#x} targets mid-instruction {t:#x}", ins.offset))?
+                };
                 if ti <= i {
                     back.insert(i, ti);
                 } else {
@@ -96,8 +96,8 @@ impl<'a> Emitter<'a> {
                     if self.insns.iter().any(is_quad_exchange) && !self.pixel_wave && !self.whole_wave_dispatch {
                         return Err("DPP quad exchange with interleaved loops".into());
                     }
-                    let can_structure_exchange = !self.insns.iter().any(is_quad_exchange)
-                        || (self.whole_wave_dispatch && !self.pixel_wave);
+                    let can_structure_exchange =
+                        !self.insns.iter().any(is_quad_exchange) || (self.whole_wave_dispatch && !self.pixel_wave);
                     if can_structure_exchange
                         && self.structured_cfg_eligible(&lds_waits, &restored_waits, true)
                         && crate::hlsl::structured_cfg::try_emit(self, is_ps, 0)?
@@ -128,8 +128,10 @@ impl<'a> Emitter<'a> {
         }
         // Loops that hold a group rendezvous iterate as a group (see `group_loops`).
         let grouped = if self.hoist_wave_exchanges || self.page_waves {
-            group_loops::select(&loops, |i| self.group_exchange(i, &self.insns[i]).is_ok_and(|code| code.is_some())
-                || wave_cull::guarded_vote(self, i, &self.insns[i], &[]).is_some())
+            group_loops::select(&loops, |i| {
+                self.group_exchange(i, &self.insns[i]).is_ok_and(|code| code.is_some())
+                    || wave_cull::guarded_vote(self, i, &self.insns[i], &[]).is_some()
+            })
         } else {
             BTreeSet::new()
         };
@@ -150,8 +152,15 @@ impl<'a> Emitter<'a> {
 
         let insns = self.insns.clone();
         let view_cull = self.view_cull;
-        let probe_trace = insns.iter().any(|op| matches!(op.mnemonic.as_str(),"tb_radiance_query" | "tb_reflection_far_query" | super::super::scarlett_rays::MNEMONIC));
-        if view_cull.is_some() { self.line("uint cull_view = 0u; bool cull_candidate = false; uint3 cull_record = 0;"); }
+        let probe_trace = insns.iter().any(|op| {
+            matches!(
+                op.mnemonic.as_str(),
+                "tb_radiance_query" | "tb_reflection_far_query" | super::super::scarlett_rays::MNEMONIC
+            )
+        });
+        if view_cull.is_some() {
+            self.line("uint cull_view = 0u; bool cull_candidate = false; uint3 cull_record = 0;");
+        }
         if insns.iter().any(|op| op.mnemonic == "tb_view_occluded") {
             self.line("bool hidden = false; uint hidden_id = 0u, hidden_view = 0u;");
         }
@@ -169,7 +178,8 @@ impl<'a> Emitter<'a> {
                     if !back.is_empty() {
                         return Err("single-wave LDS exchange inside a loop".into());
                     }
-                    self.end_guard(&mut open); cur.clear();
+                    self.end_guard(&mut open);
+                    cur.clear();
                     self.line("GroupMemoryBarrierWithGroupSync();");
                 }
             }
@@ -212,8 +222,11 @@ impl<'a> Emitter<'a> {
                 self.line(&code);
                 self.hoisted_votes.insert(i);
             }
-            let mesh_condition = self.hoist_wave_exchanges && self.ex.stage == Stage::Mesh
-                && reads_scc(ins) && !self.in_loop(i) && scc_from_mask(&insns, i);
+            let mesh_condition = self.hoist_wave_exchanges
+                && self.ex.stage == Stage::Mesh
+                && reads_scc(ins)
+                && !self.in_loop(i)
+                && scc_from_mask(&insns, i);
             if mesh_condition {
                 // Mask operations set SCC if any bit in the guest wave is
                 // set. Vote outside the forward branch guards so that every
@@ -226,7 +239,9 @@ impl<'a> Emitter<'a> {
             // threads still belong to the group and must participate in the HLSL
             // barrier. Only lift the barrier if every enclosing skip exits the
             // program and no loop could change how many times a wave reaches it.
-            if self.is_cs && ins.mnemonic == "s_barrier" && loops.is_empty()
+            if self.is_cs
+                && ins.mnemonic == "s_barrier"
+                && loops.is_empty()
                 && active.iter().all(|&t| t == insns.len() || (t + 1 == insns.len() && insns[t].mnemonic == "s_endpgm"))
             {
                 active.clear();
@@ -240,8 +255,10 @@ impl<'a> Emitter<'a> {
             if ins.mnemonic == "tb_first_exec_lane" && !self.exec_snapshots.sites.contains_key(&i) {
                 self.end_guard(&mut open);
                 cur.clear();
-                let mut condition=String::from("(exec_lo & 1u) != 0u");
-                for &t in &active { let _ = write!(condition, " && {}", not_skipping(t)); }
+                let mut condition = String::from("(exec_lo & 1u) != 0u");
+                for &t in &active {
+                    let _ = write!(condition, " && {}", not_skipping(t));
+                }
                 self.line(&format!("uint election{i}base = tb_lane & ~63u;"));
                 self.line(&format!("if ((tb_lane & 63u)==0) tb_swizzle[election{i}base]=0xffffffffu;"));
                 self.line("GroupMemoryBarrierWithGroupSync();");
@@ -317,16 +334,17 @@ impl<'a> Emitter<'a> {
                 // lanes wait on. Only the loops the pipeline proved safe for a shared
                 // exchange get the whole-wave vote: other loops keep their per-thread
                 // condition, exactly as they emitted before this feature existed.
-                let vote = self.accepted_swizzle_loops.contains(&i) && self.insns[head..=i].iter().enumerate().any(|(j, ins2)| {
-                    let idx = head + j;
-                    exchanges(ins2)
-                        || ins2.mnemonic == "s_barrier"
-                        || ins2.mnemonic == "tb_first_exec_lane"
-                        || ins2.mnemonic == "tb_indexed_readlane"
-                        || (self.single_wave32 && ins2.enc == Enc::Ds)
-                        || lds_waits.contains(&idx)
-                        || restored_waits.contains(&idx)
-                });
+                let vote = self.accepted_swizzle_loops.contains(&i)
+                    && self.insns[head..=i].iter().enumerate().any(|(j, ins2)| {
+                        let idx = head + j;
+                        exchanges(ins2)
+                            || ins2.mnemonic == "s_barrier"
+                            || ins2.mnemonic == "tb_first_exec_lane"
+                            || ins2.mnemonic == "tb_indexed_readlane"
+                            || (self.single_wave32 && ins2.enc == Enc::Ds)
+                            || lds_waits.contains(&idx)
+                            || restored_waits.contains(&idx)
+                    });
                 if vote {
                     // Evaluate the back-edge condition unconditionally: the while
                     // condition below votes over it, which must not be guarded.
@@ -359,9 +377,14 @@ impl<'a> Emitter<'a> {
                 // higher watchdog so a translation bug still bounds a runaway.
                 let guard = if self.paired {
                     format!(" && ++tb_guard < {PAIRED_ITERATION_LIMIT}u")
-                } else if (self.wave_cull && self.ex.stage != Stage::Mesh) || self.light_grid || probe_trace
+                } else if (self.wave_cull && self.ex.stage != Stage::Mesh)
+                    || self.light_grid
+                    || probe_trace
                     || self.wave_bounded_latches.contains(&i)
-                    || self.packed.as_ref().is_some_and(|p| p.copy_backedges.contains(&i) || p.bounded_backedges.contains(&i))
+                    || self
+                        .packed
+                        .as_ref()
+                        .is_some_and(|p| p.copy_backedges.contains(&i) || p.bounded_backedges.contains(&i))
                 {
                     String::new()
                 } else {
@@ -419,7 +442,7 @@ impl<'a> Emitter<'a> {
             && self.exec_snapshots.sites.is_empty()
             && lds_waits.is_empty()
             && restored_waits.is_empty()
-            && !self.packed.as_ref().is_some_and(|p| !p.device_sync_before.is_empty())
+            && self.packed.as_ref().is_none_or(|p| p.device_sync_before.is_empty())
             && !self.insns.iter().any(|op| {
                 (!allow_quad_exchange && is_quad_exchange(op))
                     || matches!(
@@ -446,7 +469,8 @@ impl<'a> Emitter<'a> {
             return Ok(None);
         }
         let local = self.own_lane_reads.contains(&i)
-            || (matches!(ins.mnemonic.as_str(), "s_cbranch_execz" | "s_cbranch_vccz" | "s_cbranch_vccnz") && self.in_loop(i));
+            || (matches!(ins.mnemonic.as_str(), "s_cbranch_execz" | "s_cbranch_vccz" | "s_cbranch_vccnz")
+                && self.in_loop(i));
         if local { Ok(None) } else { wave_cull::exchange(i, ins, self.ex.stage == Stage::Mesh) }
     }
 
@@ -470,9 +494,13 @@ impl<'a> Emitter<'a> {
             if reset.is_some_and(|op| op.mnemonic.starts_with("v_cmpx_")) {
                 reset = preceding.next();
             }
-            let full_exec = reset.is_some_and(|op| op.mnemonic == "s_mov_b64"
-                && op.dst == [Opnd::ExecLo] && op.src == [Opnd::ConstInt(-1)]);
-            if !full_exec || self.dispatched || self.insns.iter().any(|op| op.enc == Enc::Sopp && Self::branch_cond(op.op).is_some()) {
+            let full_exec = reset.is_some_and(|op| {
+                op.mnemonic == "s_mov_b64" && op.dst == [Opnd::ExecLo] && op.src == [Opnd::ConstInt(-1)]
+            });
+            if !full_exec
+                || self.dispatched
+                || self.insns.iter().any(|op| op.enc == Enc::Sopp && Self::branch_cond(op.op).is_some())
+            {
                 return Err(format!("pixel DPP16 FI=0 at {:#x} requires a proven source EXEC mask", ins.offset));
             }
             if preserve {
@@ -484,10 +512,14 @@ impl<'a> Emitter<'a> {
         }
         let perm = ins.aux.imm;
         // Quad operations exchange values with helper lanes. Lane bits are x, y.
-        self.line(&format!("uint q{i}lane = WaveGetLaneIndex() & 3u, q{i}src = (({perm}u >> (2u * q{i}lane)) & 3u) ^ q{i}lane;"));
+        self.line(&format!(
+            "uint q{i}lane = WaveGetLaneIndex() & 3u, q{i}src = (({perm}u >> (2u * q{i}lane)) & 3u) ^ q{i}lane;"
+        ));
         self.line(&format!("{ty} q{i}x = QuadReadAcrossX({source}), q{i}y = QuadReadAcrossY({source}), q{i}d = QuadReadAcrossDiagonal({source});"));
         let selected = if preserve { format!("q{i}pair") } else { format!("q{i}") };
-        self.line(&format!("{ty} {selected} = q{i}src == 0u ? {source} : q{i}src == 1u ? q{i}x : q{i}src == 2u ? q{i}y : q{i}d;"));
+        self.line(&format!(
+            "{ty} {selected} = q{i}src == 0u ? {source} : q{i}src == 1u ? q{i}x : q{i}src == 2u ? q{i}y : q{i}d;"
+        ));
         if preserve {
             if ins.op == OP_QUAD_MOVE {
                 let dst = r(&ins.dst[0])?;
@@ -523,7 +555,9 @@ impl<'a> Emitter<'a> {
                     format!("q{i}lane ^ 15u")
                 } else if (0x121..=0x12f).contains(&perm) {
                     format!("(q{i}lane & ~15u) | ((q{i}lane - {}u) & 15u)", perm & 15)
-                } else { format!("(q{i}lane & ~3u) | (({perm}u >> (2u * (q{i}lane & 3u))) & 3u)") };
+                } else {
+                    format!("(q{i}lane & ~3u) | (({perm}u >> (2u * (q{i}lane & 3u))) & 3u)")
+                };
                 if dpp8 || ins.raw[1] & (1 << 18) != 0 {
                     self.line(&format!("uint q{i} = WaveReadLaneAt({source}, {lane});"));
                 } else if ins.raw[1] & (1 << 19) != 0 {
@@ -545,7 +579,9 @@ impl<'a> Emitter<'a> {
                         format!("(q{i}lane & ~7u) | (({selector}u >> (3u * (q{i}lane & 7u))) & 7u)")
                     }
                     OP_ROW_SHARE_MOVE => format!("(WaveGetLaneIndex() & ~15u) | {selector}u"),
-                    OP_ROW_ROR_MOVE => format!("(WaveGetLaneIndex() & ~15u) | ((WaveGetLaneIndex() - {selector}u) & 15u)"),
+                    OP_ROW_ROR_MOVE => {
+                        format!("(WaveGetLaneIndex() & ~15u) | ((WaveGetLaneIndex() - {selector}u) & 15u)")
+                    }
                     OP_ROW_SHIFT_MOVE => {
                         let sign = if selector < 0 { "-" } else { "+" };
                         self.line(&format!("uint q{i}offset = (WaveGetLaneIndex() & 15u) {sign} {}u;", selector.abs()));
@@ -563,7 +599,9 @@ impl<'a> Emitter<'a> {
                 let lane = if is_row_move(ins) || !fetch_inactive {
                     self.line(&format!("uint q{i}src = {lane};"));
                     format!("q{i}src")
-                } else { lane };
+                } else {
+                    lane
+                };
                 if fetch_inactive {
                     self.line(&format!("uint q{i} = WaveReadLaneAt({source}, {lane});"));
                 } else if bound_ctrl {
@@ -608,12 +646,12 @@ impl<'a> Emitter<'a> {
                 let t = branch_pc(ins);
                 let at = usize::try_from(t).ok();
                 let ti = if at.is_some_and(|at| at >= prog_end) {
-                        self.insns.len() // at or beyond the end of the program (s_code_end padding): exit
-                    } else {
-                        *off2idx
-                            .get(&at.unwrap_or(usize::MAX))
-                            .ok_or_else(|| format!("branch at {:#x} targets mid-instruction {t:#x}", ins.offset))?
-                    };
+                    self.insns.len() // at or beyond the end of the program (s_code_end padding): exit
+                } else {
+                    *off2idx
+                        .get(&at.unwrap_or(usize::MAX))
+                        .ok_or_else(|| format!("branch at {:#x} targets mid-instruction {t:#x}", ins.offset))?
+                };
                 tgt.insert(i, ti);
                 leaders.insert(ti);
                 leaders.insert(i + 1);
@@ -624,9 +662,8 @@ impl<'a> Emitter<'a> {
         // A guest wave reaches S_BARRIER as a whole: lanes that left a loop early wait in
         // EXEC for the rest. Here each lane follows its own blocks, so the barrier starts
         // one that a lane enters only when its wave has caught up.
-        let barriers: Vec<usize> = (entry..n)
-            .filter(|&i| self.is_cs && self.insns[i].enc == Enc::Sopp && self.insns[i].op == 0x0a)
-            .collect();
+        let barriers: Vec<usize> =
+            (entry..n).filter(|&i| self.is_cs && self.insns[i].enc == Enc::Sopp && self.insns[i].op == 0x0a).collect();
         leaders.extend(&barriers);
         let starts: Vec<usize> = leaders.into_iter().filter(|&s| s < n).collect();
         self.loop_depth = 0;
@@ -683,8 +720,10 @@ impl<'a> Emitter<'a> {
                     // The wave runs each block together (`whole_wave_dispatch`).
                     self.emit_exchange_read(i, ins)?;
                 }
-                let is_ctl = ins.enc == Enc::Sopp && (Self::branch_cond(ins.op).is_some() || matches!(ins.op, 1 | 0x1e));
-                if !is_ctl || matches!(ins.mnemonic.as_str(), "s_swappc_b64" | "s_call_b64" | "s_subvector_loop_begin") {
+                let is_ctl =
+                    ins.enc == Enc::Sopp && (Self::branch_cond(ins.op).is_some() || matches!(ins.op, 1 | 0x1e));
+                if !is_ctl || matches!(ins.mnemonic.as_str(), "s_swappc_b64" | "s_call_b64" | "s_subvector_loop_begin")
+                {
                     self.emit_insn(i, ins, is_ps, None)
                         .map_err(|e| format!("{e} [{} @ {:#x}]", ins.mnemonic, ins.offset))?;
                 }
@@ -692,11 +731,12 @@ impl<'a> Emitter<'a> {
             let last = &insns[end - 1];
             let next = if last.enc == Enc::Sopp && matches!(last.op, 1 | 0x1e) {
                 format!("{n}u")
-            } else if let (Some(c), Some(&t)) = (
-                if last.enc == Enc::Sopp { Self::branch_cond(last.op) } else { None },
-                tgt.get(&(end - 1)),
-            ) {
-                if self.wave_cull { wave_cull::prepare_insn(self, end - 1, last)?; }
+            } else if let (Some(c), Some(&t)) =
+                (if last.enc == Enc::Sopp { Self::branch_cond(last.op) } else { None }, tgt.get(&(end - 1)))
+            {
+                if self.wave_cull {
+                    wave_cull::prepare_insn(self, end - 1, last)?;
+                }
                 let whole_wave = mask_ballots::branch(self, end - 1, last.op);
                 let c = wave_cull::branch_condition(self, last, whole_wave.as_deref().unwrap_or(c));
                 if last.op == 2 { format!("{t}u") } else { format!("({c}) ? {t}u : {end}u") }
@@ -705,7 +745,9 @@ impl<'a> Emitter<'a> {
             };
             self.line(&format!("tb_pc = {next}; }}"));
             for &span in spans.iter().rev() {
-                if b % span == span - 1 || b + 1 == starts.len() { self.line("}"); }
+                if b % span == span - 1 || b + 1 == starts.len() {
+                    self.line("}");
+                }
             }
         }
         self.line("}");

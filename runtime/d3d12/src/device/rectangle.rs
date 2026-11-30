@@ -7,8 +7,7 @@ use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, FreeLibrary};
 use windows::Win32::Graphics::Direct3D::Dxc::*;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
-    LoadLibraryExW,
+    GetProcAddress, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows::core::{GUID, HRESULT, Interface, Result, s, w};
 
@@ -27,12 +26,7 @@ fn source(vertex: &[u8], primitive_id: bool) -> Result<String> {
     for (i, el) in elements.iter().enumerate() {
         // Only accept identifiers, scalar types and component masks that DXC can
         // reproduce in a single-stream pass-through declaration.
-        if el.name.is_empty()
-            || el.name.len() > 256
-            || !el
-                .name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        if el.name.is_empty() || el.name.len() > 256 || !el.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         {
             return Err(E_INVALIDARG.into());
         }
@@ -53,9 +47,7 @@ fn source(vertex: &[u8], primitive_id: bool) -> Result<String> {
         // Integer varyings are flat, so a float sharing their register is
         // flat as well. Preserve that layout in the pass-through GS.
         let flat = el.sysval == 0
-            && elements.iter().any(|other| {
-                other.sysval == 0 && other.register == el.register && other.comp_type != 3
-            });
+            && elements.iter().any(|other| other.sysval == 0 && other.register == el.register && other.comp_type != 3);
         let interpolation = if flat { "nointerpolation " } else { "" };
         let _ = writeln!(hlsl, "{interpolation}{ty}{width} v{i}: {}{};", el.name, el.index);
     }
@@ -65,9 +57,7 @@ fn source(vertex: &[u8], primitive_id: bool) -> Result<String> {
     if primitive_id {
         hlsl.push_str("#define PIXEL_PRIMITIVE_ID\n");
     }
-    hlsl.push_str(
-        "Vertex missing_corner(Vertex prev, Vertex corner, Vertex next) { Vertex result=corner;\n",
-    );
+    hlsl.push_str("Vertex missing_corner(Vertex prev, Vertex corner, Vertex next) { Vertex result=corner;\n");
     for (i, el) in elements.iter().enumerate() {
         if el.comp_type == 3 {
             let _ = writeln!(hlsl, "result.v{i}=prev.v{i}+next.v{i}-corner.v{i};");
@@ -104,22 +94,12 @@ fn compile(hlsl: &str) -> Result<Arc<[u8]>> {
         let mut raw = ptr::null_mut();
         create(&CLSID_DxcCompiler, &IDxcCompiler3::IID, &mut raw).ok()?;
         let compiler = IDxcCompiler3::from_raw(raw);
-        let source = DxcBuffer {
-            Ptr: hlsl.as_ptr().cast(),
-            Size: hlsl.len(),
-            Encoding: DXC_CP_UTF8.0,
-        };
-        let result: IDxcResult = compiler.Compile(
-            &source,
-            Some(&[w!("-T"), w!("gs_6_0"), w!("-E"), w!("main")]),
-            None,
-        )?;
+        let source = DxcBuffer { Ptr: hlsl.as_ptr().cast(), Size: hlsl.len(), Encoding: DXC_CP_UTF8.0 };
+        let result: IDxcResult =
+            compiler.Compile(&source, Some(&[w!("-T"), w!("gs_6_0"), w!("-E"), w!("main")]), None)?;
         result.GetStatus()?.ok()?;
         let blob = result.GetResult()?;
-        Ok(Arc::from(slice::from_raw_parts(
-            blob.GetBufferPointer().cast::<u8>(),
-            blob.GetBufferSize(),
-        )))
+        Ok(Arc::from(slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())))
     })();
     // SAFETY: `module` was loaded above, and the compiler and blobs are released by now.
     let _ = unsafe { FreeLibrary(module) };
@@ -145,10 +125,7 @@ unsafe fn shader_bytes(code: &D3D12_SHADER_BYTECODE) -> Result<&[u8]> {
 /// # Safety
 ///
 /// Both shaders must be empty or point to readable bytecode.
-pub(super) unsafe fn geometry(
-    vertex: &D3D12_SHADER_BYTECODE,
-    pixel: &D3D12_SHADER_BYTECODE,
-) -> Result<Arc<[u8]>> {
+pub(super) unsafe fn geometry(vertex: &D3D12_SHADER_BYTECODE, pixel: &D3D12_SHADER_BYTECODE) -> Result<Arc<[u8]>> {
     // SAFETY: `pixel` is a shader description whose bytes are readable (`# Safety`), as `shader_bytes`
     // requires.
     let primitive_id = tuxbox_dxbc::pixel_input_order(unsafe { shader_bytes(pixel)? })
@@ -160,9 +137,7 @@ pub(super) unsafe fn geometry(
     // Source depends only on the raster interface. Materials sharing a layout
     // share one compiled geometry program, even with concurrent PSO creation.
     static CACHE: LazyLock<Mutex<HashMap<String, Arc<[u8]>>>> = LazyLock::new(Default::default);
-    let mut cache = CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(code) = cache.get(&hlsl) {
         return Ok(code.clone());
     }
@@ -174,10 +149,7 @@ pub(super) unsafe fn geometry(
 }
 
 pub(super) fn bytecode(bytes: &[u8]) -> D3D12_SHADER_BYTECODE {
-    D3D12_SHADER_BYTECODE {
-        pShaderBytecode: bytes.as_ptr().cast(),
-        BytecodeLength: bytes.len(),
-    }
+    D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() }
 }
 
 // The descriptor API accepts Xbox shaders as well as portable bytecode. Keep the
@@ -189,10 +161,7 @@ pub(super) unsafe fn create_pipeline(
     device: &ID3D12Device,
     desc: &mut D3D12_GRAPHICS_PIPELINE_STATE_DESC,
 ) -> Result<ID3D12PipelineState> {
-    if [&desc.DS, &desc.HS, &desc.GS]
-        .iter()
-        .any(|stage| stage.BytecodeLength != 0)
-        || desc.StreamOutput.NumEntries != 0
+    if [&desc.DS, &desc.HS, &desc.GS].iter().any(|stage| stage.BytecodeLength != 0) || desc.StreamOutput.NumEntries != 0
     {
         return Err(E_NOTIMPL.into());
     }

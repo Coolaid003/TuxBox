@@ -93,20 +93,13 @@ impl Format {
 /// Two 4-bit symbols as one byte, `even` on the even bits.
 #[must_use]
 pub fn interleave(even: u16, odd: u16) -> u8 {
-    (0..4).fold(0, |b, k| {
-        b | ((even >> k & 1) as u8) << (2 * k) | ((odd >> k & 1) as u8) << (2 * k + 1)
-    })
+    (0..4).fold(0, |b, k| b | ((even >> k & 1) as u8) << (2 * k) | ((odd >> k & 1) as u8) << (2 * k + 1))
 }
 
 /// The even-bit and odd-bit nibbles of a byte.
 #[must_use]
 pub fn deinterleave(b: u8) -> (u16, u16) {
-    (0..4).fold((0, 0), |(e, o), k| {
-        (
-            e | u16::from(b >> (2 * k) & 1) << k,
-            o | u16::from(b >> (2 * k + 1) & 1) << k,
-        )
-    })
+    (0..4).fold((0, 0), |(e, o), k| (e | u16::from(b >> (2 * k) & 1) << k, o | u16::from(b >> (2 * k + 1) & 1) << k))
 }
 
 /// 0, 1, 2, 3, 4 to 0, -1, 1, -2, 2.
@@ -125,10 +118,7 @@ pub fn residual(v: u16, bits: u32) -> u8 {
 /// The endpoint and index references from the lane-0 and lane-1 bytes.
 #[must_use]
 pub fn references(d: u8, x: u8) -> (usize, usize) {
-    (
-        ((i32::from(x) + unzigzag(u16::from(d))) & 0xff).cast_unsigned() as usize,
-        usize::from(x),
-    )
+    (((i32::from(x) + unzigzag(u16::from(d))) & 0xff).cast_unsigned() as usize, usize::from(x))
 }
 
 /// Where reference `r` of block `i` points.

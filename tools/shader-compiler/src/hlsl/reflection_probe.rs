@@ -44,17 +44,12 @@ pub(super) fn prepare(ops: &mut Vec<Insn>) {
     // Keep the roughness bit test at 0xe1c and the translated view origin at
     // 0xe24: both are scheduled among the guest's committed-hit unpack.
     ops.retain(|op| !matches!(op.offset,0x062c|0x0650..=0x0e18|0x0e20|0x0e28..=0x12f0));
-    let query = ops
-        .iter_mut()
-        .find(|op| op.offset == 0x0648)
-        .expect("matched reflection walker");
+    let query = ops.iter_mut().find(|op| op.offset == 0x0648).expect("matched reflection walker");
     query.enc = Enc::Vop1;
     query.mnemonic = "tb_radiance_query".into();
     query.src = [19, 20, 21, 30, 31, 32, 36, 41].map(Opnd::Vgpr).to_vec();
     query.src.push(Opnd::Sgpr(36));
-    query.dst = [36, 37, 38, 39, 40, 41, 46, 48, 49, 50]
-        .map(Opnd::Vgpr)
-        .to_vec();
+    query.dst = [36, 37, 38, 39, 40, 41, 46, 48, 49, 50].map(Opnd::Vgpr).to_vec();
     query.dst.push(Opnd::Sgpr(1));
 }
 pub(super) fn emit(em: &mut Emitter<'_>) {

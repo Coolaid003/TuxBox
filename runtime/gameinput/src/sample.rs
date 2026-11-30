@@ -1,9 +1,7 @@
 //! Host devices sampled by the Xbox GameInput v0 provider.
 use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
-};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW};
 use windows_sys::Win32::UI::Input::XboxController::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, SetCursorPos,
@@ -164,14 +162,14 @@ pub struct Rumble {
 }
 
 // The low-frequency motor is XInput's left one. No parameters stop both motors.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "float to integer `as` rounds and saturates, which is the intent")]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "float to integer `as` rounds and saturates, which is the intent"
+)]
 pub fn vibration(params: Option<&Rumble>) -> XINPUT_VIBRATION {
     let motor = |v: f32| {
-        if v.is_finite() {
-            (v.clamp(0.0, 1.0) * 65535.0).round() as u16
-        } else {
-            0
-        }
+        if v.is_finite() { (v.clamp(0.0, 1.0) * 65535.0).round() as u16 } else { 0 }
     };
     params.map_or_else(XINPUT_VIBRATION::default, |p| XINPUT_VIBRATION {
         wLeftMotorSpeed: motor(p.low_frequency),

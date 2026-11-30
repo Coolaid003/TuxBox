@@ -19,8 +19,7 @@ impl DescriptorLeases {
     }
 
     pub(super) fn contains(&self, arena: &Arc<Arena>, id: u64) -> bool {
-        self.find_arena(arena)
-            .is_some_and(|index| self.arenas[index].1.contains(&id))
+        self.find_arena(arena).is_some_and(|index| self.arenas[index].1.contains(&id))
     }
 
     pub(super) fn reserve_slot(&mut self, arena: &Arc<Arena>) -> Result<()> {
@@ -31,17 +30,12 @@ impl DescriptorLeases {
             self.arenas.push((Arc::clone(arena), HashSet::new()));
             self.arenas.len() - 1
         };
-        self.arenas[index]
-            .1
-            .try_reserve(1)
-            .map_err(|_| E_OUTOFMEMORY)?;
+        self.arenas[index].1.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
         Ok(())
     }
 
     pub(super) fn insert_reserved(&mut self, arena: &Arc<Arena>, id: u64) {
-        let index = self
-            .find_arena(arena)
-            .expect("arena slot reserved before insert");
+        let index = self.find_arena(arena).expect("arena slot reserved before insert");
         let inserted = self.arenas[index].1.insert(id);
         debug_assert!(inserted);
     }
@@ -113,10 +107,7 @@ impl Drop for PendingSubmissions {
 
 impl PendingSubmissions {
     pub(crate) fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-            armed: true,
-        }
+        Self { entries: Vec::new(), armed: true }
     }
 
     pub(crate) fn is_empty(&self) -> bool {

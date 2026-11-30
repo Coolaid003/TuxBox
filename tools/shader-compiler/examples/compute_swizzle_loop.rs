@@ -1,5 +1,5 @@
 //! Emit the synthetic loop-around-the-exchange compute DS_SWIZZLE_B32 program.
-use tuxbox_xshader::{hlsl, ShaderExtract, Stage};
+use tuxbox_xshader::{ShaderExtract, Stage, hlsl};
 
 // The fixture is shared by several programs, and each uses only some of its shaders.
 #[allow(dead_code)]
@@ -11,7 +11,7 @@ fn main() {
     let offset = std::env::args().nth(1).expect("swizzle offset");
     let offset = u32::from_str_radix(offset.trim_start_matches("0x"), 16).expect("hexadecimal offset");
     assert!(offset <= 0xffff);
-    let translated = hlsl::translate(&fixture::shader_loop_exit_countdown(offset))
-        .expect("translate synthetic loop swizzle");
+    let translated =
+        hlsl::translate(&fixture::shader_loop_exit_countdown(offset)).expect("translate synthetic loop swizzle");
     print!("{}", translated.hlsl);
 }

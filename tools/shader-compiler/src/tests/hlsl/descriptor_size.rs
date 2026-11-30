@@ -18,15 +18,40 @@ const IMAGE: [u32; 2] = [0xf0000f08, 0x00020004]; // image_load v[0:3], v[4:5], 
 /// A rooted compute program with no parameters yet.
 fn extract(words: &[u32]) -> ShaderExtract {
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),
-        stage: Stage::Compute, shader_model: (6, 0), required_features: None,
-        bitcode_stripped: true, fspx_config: None, ps09_pixel_inputs: None,
-        fssm: Vec::new(), entry: Some("main".into()), isa_data: isa.clone(),
-        isa, isa_offset_in_fssm: 0, psv_threads: None, isa_preamble: [0, 32, 1, 1],
-        has_input_sig: false, has_output_sig: false, has_psv0: false, has_root_sig: true,
-        input_sig: Vec::new(), output_sig: Vec::new(), resources: Vec::new(),
-        gs_info: None, mesh_info: None, primitive_sig: Vec::new(),
-        root_sig: Some(RootSig { version: 1, flags: 0, num_static_samplers: 0, static_samplers: Vec::new(), params: Vec::new() }),
+    ShaderExtract {
+        flat_inputs: Vec::new(),
+        flat_outputs: Vec::new(),
+        half_inputs: Vec::new(),
+        stage: Stage::Compute,
+        shader_model: (6, 0),
+        required_features: None,
+        bitcode_stripped: true,
+        fspx_config: None,
+        ps09_pixel_inputs: None,
+        fssm: Vec::new(),
+        entry: Some("main".into()),
+        isa_data: isa.clone(),
+        isa,
+        isa_offset_in_fssm: 0,
+        psv_threads: None,
+        isa_preamble: [0, 32, 1, 1],
+        has_input_sig: false,
+        has_output_sig: false,
+        has_psv0: false,
+        has_root_sig: true,
+        input_sig: Vec::new(),
+        output_sig: Vec::new(),
+        resources: Vec::new(),
+        gs_info: None,
+        mesh_info: None,
+        primitive_sig: Vec::new(),
+        root_sig: Some(RootSig {
+            version: 1,
+            flags: 0,
+            num_static_samplers: 0,
+            static_samplers: Vec::new(),
+            params: Vec::new(),
+        }),
     }
 }
 
@@ -39,15 +64,29 @@ fn tabled(words: &[&[u32]]) -> ShaderExtract {
 }
 
 fn sequence(after_level: &[u32]) -> ShaderExtract {
-    tabled(&[&LOAD, &[WIDTH_HIGH, WIDTH_LOW, JOIN], &LEVEL, after_level, &MASK, &HEIGHT, &PLUS_ONE, &SCALE, &USE, &IMAGE])
+    tabled(&[
+        &LOAD,
+        &[WIDTH_HIGH, WIDTH_LOW, JOIN],
+        &LEVEL,
+        after_level,
+        &MASK,
+        &HEIGHT,
+        &PLUS_ONE,
+        &SCALE,
+        &USE,
+        &IMAGE,
+    ])
 }
 
 #[test]
 fn the_load_fills_the_size_fields_from_the_texture() {
     let hlsl = translate(&sequence(&[])).unwrap().hlsl;
     let fill = hlsl.find("tex1.GetDimensions(0u, w0, h0, n0);").expect(&hlsl);
-    for line in ["s9 = ((max(w0, 1u) - 1u) & 3u) << 30;",
-                 "s10 = ((max(w0, 1u) - 1u) >> 2) | ((max(h0, 1u) - 1u) << 14);", "s11 = 0u;"] {
+    for line in [
+        "s9 = ((max(w0, 1u) - 1u) & 3u) << 30;",
+        "s10 = ((max(w0, 1u) - 1u) >> 2) | ((max(h0, 1u) - 1u) << 14);",
+        "s11 = 0u;",
+    ] {
         let at = hlsl[fill..].find(line).unwrap_or_else(|| panic!("{line}: {hlsl}"));
         // Before the program's first read of the words.
         assert!(fill + at < hlsl.find("s_lshl_b32").unwrap(), "{hlsl}");
@@ -71,7 +110,15 @@ fn a_size_value_used_outside_the_computation_is_refused() {
     // A width scaled by another texture's level is not this view's size either.
     let other = [0x9382ff13, 0x0004000c]; // s_bfe_u32 s2, s19, 0x4000c
     let second = [0xf40c0402, 0xfa000040]; // s_load_dwordx8 s[16:23], s[4:5], 0x40
-    let mixed = tabled(&[&LOAD, &second, &[WIDTH_HIGH, WIDTH_LOW, JOIN], &other, &MASK, &[PLUS_ONE[0], SCALE[0], USE[0]], &IMAGE]);
+    let mixed = tabled(&[
+        &LOAD,
+        &second,
+        &[WIDTH_HIGH, WIDTH_LOW, JOIN],
+        &other,
+        &MASK,
+        &[PLUS_ONE[0], SCALE[0], USE[0]],
+        &IMAGE,
+    ]);
     assert!(refusal(mixed).contains("used outside its size computation"));
 }
 
@@ -89,10 +136,29 @@ fn a_size_value_lost_at_a_join_is_refused_only_when_read() {
 #[test]
 fn the_mask_may_be_held_in_a_register() {
     // s_mov_b32 s7, 0xffff; s_and_b32 s3, s3, s7
-    let held = tabled(&[&LOAD, &[0xbe8703ff, 0x0000ffff, WIDTH_HIGH, WIDTH_LOW, JOIN], &LEVEL, &[0x87030703], &HEIGHT, &PLUS_ONE, &SCALE, &USE, &IMAGE]);
+    let held = tabled(&[
+        &LOAD,
+        &[0xbe8703ff, 0x0000ffff, WIDTH_HIGH, WIDTH_LOW, JOIN],
+        &LEVEL,
+        &[0x87030703],
+        &HEIGHT,
+        &PLUS_ONE,
+        &SCALE,
+        &USE,
+        &IMAGE,
+    ]);
     assert!(translate(&held).unwrap().hlsl.contains("tex1.GetDimensions(0u, w0, h0, n0);"));
     // Another mask leaves the height in the value.
-    let wide = tabled(&[&LOAD, &[WIDTH_HIGH, WIDTH_LOW, JOIN], &LEVEL, &[0x8703ff03, 0x000fffff], &PLUS_ONE, &SCALE, &USE, &IMAGE]);
+    let wide = tabled(&[
+        &LOAD,
+        &[WIDTH_HIGH, WIDTH_LOW, JOIN],
+        &LEVEL,
+        &[0x8703ff03, 0x000fffff],
+        &PLUS_ONE,
+        &SCALE,
+        &USE,
+        &IMAGE,
+    ]);
     assert!(translate(&wide).is_err());
 }
 
@@ -134,7 +200,10 @@ fn a_buffer_used_only_as_a_buffer_is_not_asked_for_its_count() {
 fn a_buffer_asked_only_for_its_count_is_declared_for_the_query() {
     // Nothing reads through the descriptor; PSV names t1 a raw buffer.
     let hlsl = translate(&buffered(&[&BUFFER, &[LAST]])).unwrap().hlsl;
-    assert!(hlsl.contains("ByteAddressBuffer raw_sbuf1 : register(t1);") && hlsl.contains("raw_sbuf1.GetDimensions(n0);"), "{hlsl}");
+    assert!(
+        hlsl.contains("ByteAddressBuffer raw_sbuf1 : register(t1);") && hlsl.contains("raw_sbuf1.GetDimensions(n0);"),
+        "{hlsl}"
+    );
 }
 
 #[test]
@@ -195,7 +264,8 @@ fn buffer_record_counts_for_the_gpu_check() {
 
 /// v[54:57] = s[8:11]; s[12:15] = the first lane's v[54:57]: a waterfall's copy and read
 /// of the buffer descriptor, which `descriptor_broadcast` proves.
-const ROUND_TRIP: [u32; 8] = [0x7e6c0208, 0x7e6e0209, 0x7e70020a, 0x7e72020b, 0x7e180536, 0x7e1a0537, 0x7e1c0538, 0x7e1e0539];
+const ROUND_TRIP: [u32; 8] =
+    [0x7e6c0208, 0x7e6e0209, 0x7e70020a, 0x7e72020b, 0x7e180536, 0x7e1a0537, 0x7e1c0538, 0x7e1e0539];
 const READ_BACK: [u32; 2] = [0xe0300000, 0x80030000]; // buffer_load_dword v0, off, s[12:15], 0
 const LAST_BACK: u32 = 0x8103c10e; // s_add_i32 s3, s14, -1
 const SAME_BACK: u32 = 0x7dc4700e; // v_cmp_eq_u64 vcc, s[14:15], v[56:57]

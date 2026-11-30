@@ -24,24 +24,32 @@ pub(super) struct ScalarDescriptor {
 
 impl ResourceHeap {
     pub(super) fn scalar_descriptor(
-        &self, index: u32, arena: Option<&device::descriptor_paging::Arena>,
+        &self,
+        index: u32,
+        arena: Option<&device::descriptor_paging::Arena>,
     ) -> Option<ScalarDescriptor> {
         let cpu = if let Some(arena) = arena {
             let offset = (index as usize).checked_mul(arena.guest_stride())?;
             let logical = arena.base().checked_add(offset)?;
-            if !arena.contains(logical as u64) { return None; }
+            if !arena.contains(logical as u64) {
+                return None;
+            }
             arena.cpu(logical).ptr
         } else {
             let offset = (index as usize).checked_mul(self.stride)?;
             let handle = self.cpu.start.checked_add(offset)?;
-            if !self.cpu.contains(&handle) { return None; }
+            if !self.cpu.contains(&handle) {
+                return None;
+            }
             handle
         };
         Some(ScalarDescriptor { index, cpu })
     }
 
     pub(super) fn index_map(
-        &self, list: &List, arena: Option<&device::descriptor_paging::Arena>,
+        &self,
+        list: &List,
+        arena: Option<&device::descriptor_paging::Arena>,
         resources: &device::MediaResources,
     ) -> windows::core::Result<u64> {
         let parent = list.parent.as_ref().ok_or(E_INVALIDARG)?;
@@ -50,7 +58,9 @@ impl ResourceHeap {
         let map = unsafe { device::descriptor_paging::index_map(parent, arena)? };
         // SAFETY: `map` is a live buffer; the call only reads its address.
         let address = unsafe { map.GetGPUVirtualAddress() };
-        if address == 0 { return Err(E_INVALIDARG.into()); }
+        if address == 0 {
+            return Err(E_INVALIDARG.into());
+        }
         let mut held = resources.lock().unwrap_or_else(|e| e.into_inner());
         // SetDescriptorHeaps and command-list Reset can precede GPU execution.
         // The allocator keeps the map, shader-visible heap and its aliases alive.
@@ -66,12 +76,16 @@ impl ResourceHeap {
     /// The GPU address of the arena's buffer stride table, kept alive with
     /// this list's other resources like the index map.
     pub(super) fn stride_table(
-        &self, arena: &device::descriptor_paging::Arena, resources: &device::MediaResources,
+        &self,
+        arena: &device::descriptor_paging::Arena,
+        resources: &device::MediaResources,
     ) -> windows::core::Result<u64> {
         let table = arena.stride_table()?;
         // SAFETY: `table` is a live buffer; the call only reads its address.
         let address = unsafe { table.GetGPUVirtualAddress() };
-        if address == 0 { return Err(E_INVALIDARG.into()); }
+        if address == 0 {
+            return Err(E_INVALIDARG.into());
+        }
         let mut held = resources.lock().unwrap_or_else(|e| e.into_inner());
         for object in [&self.guest, &ID3D12Pageable::from(table)] {
             if !held.contains(object) {
@@ -82,11 +96,15 @@ impl ResourceHeap {
         Ok(address)
     }
 
-    pub(super) fn table_stride(&self) -> usize { self.stride }
+    pub(super) fn table_stride(&self) -> usize {
+        self.stride
+    }
 
     pub(super) fn table(&self, base: u64, slots: &Range<u32>) -> Option<Range<usize>> {
         let offset = usize::try_from(base.checked_sub(self.gpu)?).ok()?;
-        if self.stride == 0 || !offset.is_multiple_of(self.stride) { return None; }
+        if self.stride == 0 || !offset.is_multiple_of(self.stride) {
+            return None;
+        }
         let base = self.cpu.start.checked_add(offset)?;
         let address = |slot: u32| base.checked_add((slot as usize).checked_mul(self.stride)?);
         let range = address(slots.start)?..address(slots.end)?;
@@ -110,11 +128,7 @@ pub(super) fn include_range(sampled: &mut Vec<Range<usize>>, range: Range<usize>
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-pub(super) unsafe extern "system" fn bind_heaps(
-    list: &List,
-    count: u32,
-    heaps: *const *mut c_void,
-) {
+pub(super) unsafe extern "system" fn bind_heaps(list: &List, count: u32, heaps: *const *mut c_void) {
     let mut state = recording(list);
     if !state.prepare_state() {
         return;
@@ -153,7 +167,9 @@ pub(super) unsafe extern "system" fn bind_heaps(
                 // descriptor_heap validated this guest pageable and its device.
                 // SAFETY: `descriptor_heap` found `object` a live guest heap of this device, which the title
                 // keeps alive through the call.
-                guest: unsafe { ID3D12Pageable::from_raw_borrowed(&object) }.expect("validated non-null pageable").clone(),
+                guest: unsafe { ID3D12Pageable::from_raw_borrowed(&object) }
+                    .expect("validated non-null pageable")
+                    .clone(),
                 cpu: views.range.clone(),
                 // SAFETY: the heap's native object is live; the call only reads its start.
                 gpu: unsafe { heap.native.GetGPUDescriptorHandleForHeapStart() }.ptr,
@@ -171,9 +187,7 @@ pub(super) unsafe extern "system" fn bind_heaps(
     let cmd = state.native();
     // SAFETY: `native` holds the `count` native heaps found above, kept alive by `retained`, and the list's
     // native list is open.
-    unsafe {
-        (cmd.vtable().SetDescriptorHeaps)(cmd.as_raw(), count, native.as_ptr())
-    };
+    unsafe { (cmd.vtable().SetDescriptorHeaps)(cmd.as_raw(), count, native.as_ptr()) };
 }
 
 /// # Safety
@@ -192,9 +206,8 @@ pub(super) unsafe extern "system" fn table<const COMPUTE: bool>(
     let logical = base;
     // Binding consumes no records and pins no storage. The selected consumer
     // may need less than the root declares, or be selected after this call.
-    let base = if state.descriptor_arena.as_ref().is_some_and(|arena| arena.contains(base.ptr)) {
-        None
-    } else { Some(base) };
+    let base =
+        if state.descriptor_arena.as_ref().is_some_and(|arena| arena.contains(base.ptr)) { None } else { Some(base) };
     state.bindings.table::<COMPUTE>(index, base, logical);
     if let Some(base) = base {
         if COMPUTE {

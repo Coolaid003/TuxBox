@@ -1,9 +1,7 @@
 //! Hair cluster culling with per-cluster LOD metadata (global entry 503).
 //! Preserve the cull and metadata path while rebuilding the wave64 append
 //! with workgroup collectives that also work on wave32 hosts.
-use super::{
-    compute_group, packed_root::matches_program, Emitter, Enc, Insn, Opnd, ShaderExtract, Stage,
-};
+use super::{Emitter, Enc, Insn, Opnd, ShaderExtract, Stage, compute_group, packed_root::matches_program};
 pub(super) fn prepare(ex: &ShaderExtract, insns: &mut Vec<Insn>) -> bool {
     if ex.stage != Stage::Compute
         || compute_group(ex) != [64, 1, 1]
@@ -12,9 +10,13 @@ pub(super) fn prepare(ex: &ShaderExtract, insns: &mut Vec<Insn>) -> bool {
     {
         return false;
     }
-    if !insns.iter().any(|i| i.offset == 0x610) { return false; }
+    if !insns.iter().any(|i| i.offset == 0x610) {
+        return false;
+    }
     insns.retain(|i| i.offset <= 0x610 || i.offset >= 0x764);
-    let Some(ins) = insns.iter_mut().find(|i| i.offset == 0x610) else { return false; };
+    let Some(ins) = insns.iter_mut().find(|i| i.offset == 0x610) else {
+        return false;
+    };
     ins.enc = Enc::Vop1;
     ins.mnemonic = "tb_hair_export_capture".into();
     ins.src = [23, 19, 6, 5, 3, 7].into_iter().map(Opnd::Vgpr).collect();

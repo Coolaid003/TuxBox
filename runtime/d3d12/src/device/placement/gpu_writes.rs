@@ -166,7 +166,13 @@ pub(in super::super) fn writable(range: Range<u64>, reach: Reach, import: &Arc<I
 pub(crate) fn submitted(ranges: &[Range<u64>], lost: bool, unknown: bool, fence: &ID3D12Fence, value: u64) {
     with(|writes| {
         let writes = writes.get_or_insert_default();
-        writes.in_flight.push(Batch { ranges: ranges.to_vec(), unknown, lost, fence: Some((fence.clone(), value)), done: 0 });
+        writes.in_flight.push(Batch {
+            ranges: ranges.to_vec(),
+            unknown,
+            lost,
+            fence: Some((fence.clone(), value)),
+            done: 0,
+        });
     })
 }
 
@@ -214,7 +220,12 @@ pub(super) fn written_since(range: &Range<u64>, seen: u64) -> bool {
         let Some(writes) = writes.as_ref() else { return false };
         seen < writes.forgotten
             || writes.in_flight.iter().any(|batch| writes.wrote(batch, range))
-            || writes.finished.iter().rev().take_while(|batch| batch.done > seen).any(|batch| writes.wrote(batch, range))
+            || writes
+                .finished
+                .iter()
+                .rev()
+                .take_while(|batch| batch.done > seen)
+                .any(|batch| writes.wrote(batch, range))
     })
 }
 

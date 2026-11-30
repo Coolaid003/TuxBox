@@ -109,12 +109,7 @@ pub(super) unsafe fn note(owner: usize, opcode: u8, data: *const c_void, size: u
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-pub(super) unsafe extern "system" fn insert_gpu_marker(
-    list: *mut c_void,
-    opcode: u8,
-    data: *const c_void,
-    size: u32,
-) {
+pub(super) unsafe extern "system" fn insert_gpu_marker(list: *mut c_void, opcode: u8, data: *const c_void, size: u32) {
     // SAFETY: `data` is null or readable for `size` bytes (the proxy contract).
     unsafe { note_event(list.addr(), opcode, data, size) };
 }
@@ -167,9 +162,7 @@ pub(super) unsafe extern "system" fn queue_end_event(queue: *mut c_void) {
 /// result; a capture request must never abort the title.
 fn capture_unsupported(what: &str) -> HRESULT {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    crate::diagnostics::log_once(&ONCE, || {
-        format!("PIX capture is not available: {what} returns E_NOTIMPL")
-    });
+    crate::diagnostics::log_once(&ONCE, || format!("PIX capture is not available: {what} returns E_NOTIMPL"));
     E_NOTIMPL
 }
 
@@ -187,11 +180,7 @@ pub(super) unsafe extern "system" fn capture_next_frame(
 /// # Safety
 ///
 /// The proxy contract (`proxy` module docs).
-pub(super) unsafe extern "system" fn begin_capture(
-    _queue: *mut c_void,
-    _flags: u32,
-    _path: *const u16,
-) -> HRESULT {
+pub(super) unsafe extern "system" fn begin_capture(_queue: *mut c_void, _flags: u32, _path: *const u16) -> HRESULT {
     capture_unsupported("PIXGpuBeginCapture")
 }
 
@@ -217,12 +206,11 @@ pub(super) unsafe extern "system" fn write_marker(list: &List, address: u64, val
     let result = if flags != 0 || address == 0 || !address.is_multiple_of(4) {
         Err(E_INVALIDARG.into())
     } else {
-        write_dword(list, &mut state, address, value)
-            .map(|()| {
-                state.record_write(address, 4);
-                state.label_written(address, u64::from(value));
-                memory_wait::trace_write("Write32BitValueBottomOfPipeX", address, 4, u64::from(value));
-            })
+        write_dword(list, &mut state, address, value).map(|()| {
+            state.record_write(address, 4);
+            state.label_written(address, u64::from(value));
+            memory_wait::trace_write("Write32BitValueBottomOfPipeX", address, 4, u64::from(value));
+        })
     };
     if let Err(error) = result {
         crate::diagnostics::recording_error(format_args!(
@@ -272,15 +260,18 @@ pub(super) unsafe extern "system" fn write_value64(list: &List, address: u64, va
 pub(super) fn write_dword(list: &List, state: &mut Recording, address: u64, value: u32) -> windows::core::Result<()> {
     // SAFETY: `parent(&list.parent)` is the list's live guest device (commands module docs).
     let (resource, dest) = unsafe { device::command_buffer_address(parent(&list.parent), address, 4)? };
-    if let Some(buffer) = &resource { raytracing::retain(state, &[buffer])?; }
+    if let Some(buffer) = &resource {
+        raytracing::retain(state, &[buffer])?;
+    }
     let write = D3D12_WRITEBUFFERIMMEDIATE_PARAMETER { Dest: dest, Value: value };
     // Marker-out lands after preceding work, matching the bottom-of-pipe write contract.
     // SAFETY: the list's native list is open, and `write` is a local naming the buffer retained above.
     unsafe {
-        state
-            .native()
-            .cast::<ID3D12GraphicsCommandList2>()?
-            .WriteBufferImmediate(1, &write, Some(&D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT));
+        state.native().cast::<ID3D12GraphicsCommandList2>()?.WriteBufferImmediate(
+            1,
+            &write,
+            Some(&D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT),
+        );
     }
     Ok(())
 }

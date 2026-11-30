@@ -27,21 +27,16 @@ pub(super) fn payload_words(state: &State<'_>) -> Option<usize> {
     for op in instructions(&state.program[span]) {
         entry &= continuation::target(&op).is_none();
         if entry && !hit_distance {
-            if continuation::scratch(&op)
-                && op.aux.mask == 1
-                && op.aux.imm == 0
-                && op.mnemonic == "buffer_store_dword"
+            if continuation::scratch(&op) && op.aux.mask == 1 && op.aux.imm == 0 && op.mnemonic == "buffer_store_dword"
             {
-                hit_distance =
-                    matches!(op.dst.as_slice(), [Opnd::Vgpr(r)] if distance_registers.contains(r));
+                hit_distance = matches!(op.dst.as_slice(), [Opnd::Vgpr(r)] if distance_registers.contains(r));
             }
             let copied = op.mnemonic == "v_mov_b32"
                 && matches!(op.src.as_slice(), [Opnd::Vgpr(r)] if distance_registers.contains(r));
             distance_registers.retain(|&r| !continuation::writes(&op, r));
-            if copied
-                && let [Opnd::Vgpr(reg)] = op.dst.as_slice() {
-                    distance_registers.push(*reg);
-                }
+            if copied && let [Opnd::Vgpr(reg)] = op.dst.as_slice() {
+                distance_registers.push(*reg);
+            }
         }
 
         if !continuation::scratch(&op) || op.aux.mask != 1 {
@@ -50,10 +45,7 @@ pub(super) fn payload_words(state: &State<'_>) -> Option<usize> {
         let offset = op.aux.imm;
         if op.mnemonic == "buffer_load_dword" && offset == 36 {
             flags = true;
-        } else if op.mnemonic == "buffer_store_dword"
-            && (0..64).contains(&offset)
-            && offset % 4 == 0
-        {
+        } else if op.mnemonic == "buffer_store_dword" && (0..64).contains(&offset) && offset % 4 == 0 {
             stores |= 1 << (offset / 4);
         }
     }

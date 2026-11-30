@@ -43,20 +43,28 @@ fn a_reply_is_looked_for_once_the_host_removes_the_request() {
 fn a_reply_ends_the_wait() {
     let mut pauses = 0;
     let mut looks = 0;
-    let reply = await_reply(Duration::from_secs(90), |_| pauses += 1, || {
-        looks += 1;
-        (looks == 3).then_some("reply")
-    });
+    let reply = await_reply(
+        Duration::from_secs(90),
+        |_| pauses += 1,
+        || {
+            looks += 1;
+            (looks == 3).then_some("reply")
+        },
+    );
     assert_eq!((reply, looks, pauses), (Some("reply"), 3, 2));
 }
 
 #[test]
 fn waiting_ends_when_the_limit_passes() {
     let mut looks = 0;
-    let reply = await_reply(Duration::ZERO, |_| panic!("paused past the limit"), || {
-        looks += 1;
-        None::<()>
-    });
+    let reply = await_reply(
+        Duration::ZERO,
+        |_| panic!("paused past the limit"),
+        || {
+            looks += 1;
+            None::<()>
+        },
+    );
     assert_eq!((reply, looks), (None, 1));
 }
 

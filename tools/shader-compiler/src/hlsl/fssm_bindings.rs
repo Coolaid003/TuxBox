@@ -1,25 +1,15 @@
 //! Native structured-buffer strides in the FSSM 1.1 resource binding table.
-use crate::{meta::PsvResource, ShaderExtract, Stage};
+use crate::{ShaderExtract, Stage, meta::PsvResource};
 
 pub(super) fn structured_words(ex: &ShaderExtract, slot: u32, uav: bool) -> Result<u32, String> {
     if ex.stage != Stage::Compute {
         return Err("FSSM compute binding table requires a compute stage".into());
     }
-    stride_words(&ex.fssm, &ex.resources, ex.stage, slot, uav).ok_or_else(|| {
-        format!(
-            "invalid FSSM structured-buffer stride for {}{slot}",
-            if uav { 'u' } else { 't' }
-        )
-    })
+    stride_words(&ex.fssm, &ex.resources, ex.stage, slot, uav)
+        .ok_or_else(|| format!("invalid FSSM structured-buffer stride for {}{slot}", if uav { 'u' } else { 't' }))
 }
 
-pub(super) fn stride_words(
-    fssm: &[u8],
-    resources: &[PsvResource],
-    stage: Stage,
-    slot: u32,
-    uav: bool,
-) -> Option<u32> {
+pub(super) fn stride_words(fssm: &[u8], resources: &[PsvResource], stage: Stage, slot: u32, uav: bool) -> Option<u32> {
     let (psv_type, class, descriptor) = match (stage, uav) {
         (Stage::Compute, false) => (5, 0x300, 0x404),
         (Stage::Compute, true) => (8, 0x303, 0x30704),
@@ -30,9 +20,7 @@ pub(super) fn stride_words(
     };
     // Raw buffers and images carry a size here as well. The independent PSV
     // binding determines whether this field describes a structured element.
-    if !resources
-        .iter()
-        .any(|p| (p.res_type, p.space, p.lower, p.upper) == (psv_type, 0, slot, slot))
+    if !resources.iter().any(|p| (p.res_type, p.space, p.lower, p.upper) == (psv_type, 0, slot, slot))
         || fssm.get(..8)? != b"FSSM\x01\x01\0\0"
     {
         return None;

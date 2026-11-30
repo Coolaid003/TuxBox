@@ -7,7 +7,17 @@
 //! methods of every class table under the slot contract in the `services`
 //! module docs.
 // Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
-#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::cast_lossless))]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::undocumented_unsafe_blocks,
+        clippy::unwrap_used,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss,
+        clippy::cast_lossless
+    )
+)]
 mod analytics;
 mod probe;
 mod queue;
@@ -78,11 +88,7 @@ unsafe extern "system" fn XErrorReport(_error: i32, message: *const c_char) {
 /// `class` and `iid` must each be null or point to a GUID, and `out` must be null or writable for one
 /// pointer.
 #[unsafe(no_mangle)]
-unsafe extern "system" fn QueryApiImpl(
-    class: *const GUID,
-    iid: *const GUID,
-    out: *mut *mut c_void,
-) -> i32 {
+unsafe extern "system" fn QueryApiImpl(class: *const GUID, iid: *const GUID, out: *mut *mut c_void) -> i32 {
     if out.is_null() {
         return POINTER;
     }
@@ -103,8 +109,7 @@ unsafe extern "system" fn QueryApiImpl(
         return unsafe { query(&SYSTEM_OBJECT, iid, out) };
     }
     if !same(class, &THREADING) {
-        let by_interface = probe::CLASSES.iter().position(|(c, _)| same(c, iid))
-            .filter(|&i| i == probe::GAMERTAG);
+        let by_interface = probe::CLASSES.iter().position(|(c, _)| same(c, iid)).filter(|&i| i == probe::GAMERTAG);
         if let Some(index) = by_interface.or_else(|| probe::CLASSES.iter().position(|(c, _)| same(c, class)))
             && probe::available(index)
         {
@@ -119,17 +124,9 @@ unsafe extern "system" fn QueryApiImpl(
             return OK;
         }
         if let Some((_, name)) = probe::CLASSES.iter().find(|(c, _)| same(c, class)) {
-            report(format_args!(
-                "unsupported API class {name} ({}) (interface {})",
-                guid_text(class),
-                guid_text(iid)
-            ));
+            report(format_args!("unsupported API class {name} ({}) (interface {})", guid_text(class), guid_text(iid)));
         } else {
-            report(format_args!(
-                "unsupported API class {} (interface {})",
-                guid_text(class),
-                guid_text(iid)
-            ));
+            report(format_args!("unsupported API class {} (interface {})", guid_text(class), guid_text(iid)));
         }
         return NO_INTERFACE;
     }
@@ -234,8 +231,10 @@ macro_rules! unsupported_methods {
 
 fn guid_text(g: &GUID) -> String {
     let d = g.data4;
-    format!("{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        g.data1, g.data2, g.data3, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7])
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        g.data1, g.data2, g.data3, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]
+    )
 }
 
 /// Report each distinct unsupported request once (bounded).
@@ -276,21 +275,13 @@ static THREAD_TABLE: [Slot; 32] = {
     t[29] = slot!(idle_thread);
     t
 };
-static THREAD_OBJECT: Object = Object {
-    vtable: &THREAD_TABLE,
-    references: AtomicU32::new(0),
-};
+static THREAD_OBJECT: Object = Object { vtable: &THREAD_TABLE, references: AtomicU32::new(0) };
 
 // XSystemGetXboxLiveSandboxId on a host without a provisioned Xbox Live sandbox.
 /// # Safety
 ///
 /// The slot contract (`services` module docs).
-unsafe extern "system" fn sandbox_id(
-    _: &Object,
-    size: usize,
-    buffer: *mut u8,
-    used: *mut usize,
-) -> i32 {
+unsafe extern "system" fn sandbox_id(_: &Object, size: usize, buffer: *mut u8, used: *mut usize) -> i32 {
     const CAPACITY: usize = 16;
     const ID: &[u8] = b"RETAIL\0";
     if size < CAPACITY {
@@ -324,8 +315,4 @@ static SYSTEM_TABLE: [Slot; 32] = {
     slots[5] = slot!(services::system_app_device_id);
     slots
 };
-static SYSTEM_OBJECT: Object = Object {
-    vtable: &SYSTEM_TABLE,
-    references: AtomicU32::new(0),
-};
-
+static SYSTEM_OBJECT: Object = Object { vtable: &SYSTEM_TABLE, references: AtomicU32::new(0) };

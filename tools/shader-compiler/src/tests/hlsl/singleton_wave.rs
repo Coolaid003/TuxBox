@@ -9,10 +9,7 @@ fn restore_requires_a_snapshot_on_every_path() {
     let skip = 0xbf850001; // s_cbranch_scc1 +1
     let end = 0xbf810000;
     let admitted = |words: &[u32]| {
-        let bytes = words
-            .iter()
-            .flat_map(|w| w.to_le_bytes())
-            .collect::<Vec<_>>();
+        let bytes = words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
         only_lane_zero(&disassemble(&bytes))
     };
     assert!(admitted(&[save, restore, end]));

@@ -49,9 +49,7 @@ impl Plane {
         // lower half vertically. Depth groups repeat this entire mip chain.
         let tail = (levels.saturating_sub(5)..levels).find(|&level| {
             let scale = 1u32 << level;
-            levels > 1
-                && width.div_ceil(block * scale) <= tw
-                && desc.height.div_ceil(block * scale) <= th / 2
+            levels > 1 && width.div_ceil(block * scale) <= tw && desc.height.div_ceil(block * scale) <= th / 2
         });
         if let Some(first) = tail {
             plane.unpacked_mips = u32::try_from(first).expect("at most 15 mips");
@@ -65,16 +63,8 @@ impl Plane {
             let d = u32::from(desc.slices).div_ceil(scale);
             let in_tail = tail.is_some_and(|first| level >= first);
             let tail_index = level.saturating_sub(tail.unwrap_or(level));
-            let pitch = if in_tail {
-                if tail_index == 0 { tw } else { tw / 2 }
-            } else {
-                w.next_multiple_of(tw)
-            };
-            let rows = if in_tail {
-                if tail_index == 0 { th / 2 } else { th / 4 }
-            } else {
-                h.next_multiple_of(th)
-            };
+            let pitch = if in_tail { if tail_index == 0 { tw } else { tw / 2 } } else { w.next_multiple_of(tw) };
+            let rows = if in_tail { if tail_index == 0 { th / 2 } else { th / 4 } } else { h.next_multiple_of(th) };
             let depth = d.next_multiple_of(if in_tail { td / 2 } else { td });
             let slice_bytes = if in_tail {
                 4096 / u64::from(td)
@@ -141,9 +131,11 @@ impl Plane {
             mip.offset
                 + u64::from(z / td) * self.slice_bytes
                 + u64::from(tile) * 4096
-                + u64::from(scatter(x + (mip.padding[0] & 0x7ff), xb)
-                    | scatter(y + (mip.padding[0] >> 11), yb)
-                    | scatter(z, zb)),
+                + u64::from(
+                    scatter(x + (mip.padding[0] & 0x7ff), xb)
+                        | scatter(y + (mip.padding[0] >> 11), yb)
+                        | scatter(z, zb),
+                ),
         )
     }
 }

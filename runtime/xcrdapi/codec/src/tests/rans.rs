@@ -175,12 +175,7 @@ fn malformed_input_is_refused() {
     let (payload, _) = encode(&model(3, 0), &symbols);
     let good = [header(0, 0, true, payload.len()), payload.clone()].concat();
     let run = |stream: &[u8], bits: u8, count: usize| {
-        decode(
-            &mut stream.iter().copied(),
-            bits,
-            &models(),
-            &mut vec![0; count],
-        )
+        decode(&mut stream.iter().copied(), bits, &models(), &mut vec![0; count])
     };
     assert_eq!(run(&good, 3, 6).map(|_| ()), Ok(()));
     assert_eq!(run(&good[..good.len() - 1], 3, 6), Err(Error::Truncated));

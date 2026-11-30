@@ -1,10 +1,7 @@
 //! Wave64 material classification for the verified 8x8 PS09 compute PSO 439.
 //! Its two DPP OR reductions and first-active-lane election span an entire
 //! workgroup, including on a host that uses 32-lane subgroups.
-use super::{
-    compute_group, packed_root::matches_program, Emitter, Enc, Insn, Opnd, Res, ShaderExtract,
-    Stage,
-};
+use super::{Emitter, Enc, Insn, Opnd, Res, ShaderExtract, Stage, compute_group, packed_root::matches_program};
 
 const COLLECT: u32 = 0x7fd0;
 const BIT_REPLICATE: u32 = 0x7fd1;
@@ -66,8 +63,7 @@ fn nop(ins: &mut Insn) {
     ins.src.clear();
 }
 
-pub(super) const DECLARATIONS: &str =
-    "groupshared uint tb_class_left, tb_class_right, tb_class_first;\n";
+pub(super) const DECLARATIONS: &str = "groupshared uint tb_class_left, tb_class_right, tb_class_first;\n";
 
 pub(super) fn emit(em: &mut Emitter<'_>, ins: &Insn) -> bool {
     match (ins.enc, ins.op) {
@@ -115,17 +111,13 @@ pub(super) fn resources(em: &mut Emitter<'_>) -> Result<(), String> {
             continue;
         }
         if resolved != Some(resource) {
-            return Err(format!(
-                "unexpected material classifier binding at {:#x}",
-                i.offset
-            ));
+            return Err(format!("unexpected material classifier binding at {:#x}", i.offset));
         }
         if matches!(resource, Res::TBuf(24, true)) {
             em.res.insert(idx, vec![Res::Buf(24, true)]);
         }
     }
-    em.sbuf
-        .extend([((false, 71), 84), ((false, 72), 44), ((true, 24), 1)]);
+    em.sbuf.extend([((false, 71), 84), ((false, 72), 44), ((true, 24), 1)]);
     em.tbuf.remove(&(true, 24));
     em.tbuf_uint.remove(&24);
     em.img_ty.insert((false, 237), 1);

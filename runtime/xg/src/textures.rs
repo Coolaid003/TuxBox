@@ -72,10 +72,7 @@ pub(super) unsafe extern "system" fn compute_texture_2d(desc: *const Texture2DDe
 /// Non-null pointers must reference a readable descriptor and a disjoint,
 /// writable output pointer. Release a successful object through slot 1.
 #[unsafe(export_name = "XGCreateTexture2DComputer")]
-pub(super) unsafe extern "system" fn create_texture_2d(
-    desc: *const Texture2DDesc,
-    out: *mut *mut Computer,
-) -> i32 {
+pub(super) unsafe extern "system" fn create_texture_2d(desc: *const Texture2DDesc, out: *mut *mut Computer) -> i32 {
     let _guard = library::Guard::acquire();
     if desc.is_null() || out.is_null() {
         return E_INVALIDARG;
@@ -153,10 +150,7 @@ pub(super) unsafe extern "system" fn compute_texture_1d(desc: *const Texture1DDe
 /// Non-null pointers must reference a readable descriptor and a disjoint,
 /// writable output pointer. Release a successful object through slot 1.
 #[unsafe(export_name = "XGCreateTexture1DComputer")]
-pub(super) unsafe extern "system" fn create_texture_1d(
-    desc: *const Texture1DDesc,
-    out: *mut *mut Computer,
-) -> i32 {
+pub(super) unsafe extern "system" fn create_texture_1d(desc: *const Texture1DDesc, out: *mut *mut Computer) -> i32 {
     let _guard = library::Guard::acquire();
     if desc.is_null() || out.is_null() {
         return E_INVALIDARG;
@@ -211,11 +205,7 @@ pub(super) fn texture_3d_plane(desc: &Texture3DDesc) -> Result<Plane, i32> {
         layout: 256 + desc.swizzle,
         flags: 0,
     };
-    if desc.swizzle == 0 {
-        Plane::compute_linear_volume(&base)
-    } else {
-        Plane::compute_4k_volume(&base)
-    }
+    if desc.swizzle == 0 { Plane::compute_linear_volume(&base) } else { Plane::compute_4k_volume(&base) }
 }
 
 /// # Safety
@@ -243,10 +233,7 @@ pub(super) unsafe extern "system" fn compute_texture_3d(desc: *const Texture3DDe
 /// Non-null pointers must reference a readable descriptor and a disjoint,
 /// writable output pointer. Release a successful object through slot 1.
 #[unsafe(export_name = "XGCreateTexture3DComputer")]
-pub(super) unsafe extern "system" fn create_texture_3d(
-    desc: *const Texture3DDesc,
-    out: *mut *mut Computer,
-) -> i32 {
+pub(super) unsafe extern "system" fn create_texture_3d(desc: *const Texture3DDesc, out: *mut *mut Computer) -> i32 {
     let _guard = library::Guard::acquire();
     if desc.is_null() || out.is_null() {
         return E_INVALIDARG;

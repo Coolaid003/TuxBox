@@ -71,7 +71,18 @@ fn source(op: &Insn) -> Option<(u8, [u32; 32])> {
             let word = |o: &Opnd| match o {
                 Opnd::ConstInt(k) => Some(crate::rdna2::low_word(*k)),
                 Opnd::Literal(k) => Some(*k),
-                Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+                Opnd::Sgpr(_)
+                | Opnd::Vgpr(_)
+                | Opnd::VccLo
+                | Opnd::VccHi
+                | Opnd::ExecLo
+                | Opnd::ExecHi
+                | Opnd::M0
+                | Opnd::Scc
+                | Opnd::Null
+                | Opnd::ConstF32(_)
+                | Opnd::Raw(_)
+                | Opnd::Temp(_) => None,
             };
             let selectors = u64::from(word(low)?) | (u64::from(word(high)?) << 32);
             for (i, lane) in (0u32..).zip(lanes.iter_mut()) {
@@ -98,14 +109,20 @@ fn region(insns: &[Insn], a: usize) -> Option<(usize, u8, u8, u8, u8, u8, Vec<u8
     if save.mnemonic != "s_or_saveexec_b32" || save.src.as_slice() != [Opnd::ConstInt(-1)] {
         return None;
     }
-    let zero = |i: usize| op(i).filter(|x| x.mnemonic == "v_mov_b32" && x.src.as_slice() == [Opnd::ConstInt(0)]).and_then(|x| vgpr(x.dst.first()));
+    let zero = |i: usize| {
+        op(i)
+            .filter(|x| x.mnemonic == "v_mov_b32" && x.src.as_slice() == [Opnd::ConstInt(0)])
+            .and_then(|x| vgpr(x.dst.first()))
+    };
     let (acc_lo, acc_hi) = (zero(a + 1)?, zero(a + 2)?);
     let select = |i: usize, acc: u8| -> Option<u8> {
         let x = op(i)?;
-        (x.mnemonic == "v_cndmask_b32" && vgpr(x.dst.first()) == Some(acc) && vgpr(x.src.first()) == Some(acc)
+        (x.mnemonic == "v_cndmask_b32"
+            && vgpr(x.dst.first()) == Some(acc)
+            && vgpr(x.src.first()) == Some(acc)
             && x.src.get(2) == Some(&Opnd::Sgpr(saved)))
-            .then(|| vgpr(x.src.get(1)))
-            .flatten()
+        .then(|| vgpr(x.src.get(1)))
+        .flatten()
     };
     let (in_lo, in_hi) = (select(a + 3, acc_lo)?, select(a + 4, acc_hi)?);
     // Which lanes each lane has summed.
@@ -121,10 +138,16 @@ fn region(insns: &[Insn], a: usize) -> Option<(usize, u8, u8, u8, u8, u8, Vec<u8
         let (from_lo, lanes) = source(move_lo)?;
         let (from_hi, lanes_hi) = source(move_hi)?;
         let (t, u) = (vgpr(move_lo.dst.first())?, vgpr(move_hi.dst.first())?);
-        if from_lo != acc_lo || from_hi != acc_hi || lanes != lanes_hi || t == u || [t, u].iter().any(|r| [acc_lo, acc_hi, in_lo, in_hi].contains(r))
-            || add_lo.mnemonic != "v_add_co_u32" || vgpr(add_lo.dst.first()) != Some(acc_lo)
+        if from_lo != acc_lo
+            || from_hi != acc_hi
+            || lanes != lanes_hi
+            || t == u
+            || [t, u].iter().any(|r| [acc_lo, acc_hi, in_lo, in_hi].contains(r))
+            || add_lo.mnemonic != "v_add_co_u32"
+            || vgpr(add_lo.dst.first()) != Some(acc_lo)
             || add_lo.src.get(..2) != Some(&[Opnd::Vgpr(t), Opnd::Vgpr(acc_lo)][..])
-            || add_hi.mnemonic != "v_add_co_ci_u32" || vgpr(add_hi.dst.first()) != Some(acc_hi)
+            || add_hi.mnemonic != "v_add_co_ci_u32"
+            || vgpr(add_hi.dst.first()) != Some(acc_hi)
             || add_hi.src.get(..2) != Some(&[Opnd::Vgpr(u), Opnd::Vgpr(acc_hi)][..])
         {
             return None;
@@ -151,7 +174,9 @@ fn region(insns: &[Insn], a: usize) -> Option<(usize, u8, u8, u8, u8, u8, Vec<u8
     };
     let (res_lo, res_hi) = (read(i, acc_lo)?, read(i + 1, acc_hi)?);
     let restore = op(i + 2)?;
-    if res_hi != res_lo.checked_add(1)? || restore.mnemonic != "s_mov_b32" || restore.dst.first() != Some(&Opnd::ExecLo)
+    if res_hi != res_lo.checked_add(1)?
+        || restore.mnemonic != "s_mov_b32"
+        || restore.dst.first() != Some(&Opnd::ExecLo)
         || restore.src.as_slice() != [Opnd::Sgpr(saved)]
     {
         return None;

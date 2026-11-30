@@ -128,8 +128,7 @@ fn sampled_value_must_not_keep_sampler_offset_proof() {
     // The second sampler fetch must not treat sample bits as an aligned offset.
     let mut words = SAMPLE[..6].to_vec();
     words.push(0x340e0a84);
-    words.extend([SAMPLE[6],SAMPLE[7],0x7e020507,SAMPLE[4],SAMPLE[5],
-                  SAMPLE[6],SAMPLE[7],SAMPLE[8]]);
+    words.extend([SAMPLE[6], SAMPLE[7], 0x7e020507, SAMPLE[4], SAMPLE[5], SAMPLE[6], SAMPLE[7], SAMPLE[8]]);
     assert!(refusal(&pixel(&words)).contains("dynamic soffset unsupported"));
 }
 
@@ -138,8 +137,7 @@ fn second_sample_component_must_kill_offset_proof() {
     // A two-component image result starts at v7 and overwrites v8 as well.
     let mut words = SAMPLE[..6].to_vec();
     words.push(0x34100a84); // v8 = v5 << 4
-    words.extend([SAMPLE[6] | 0x200,SAMPLE[7],0x7e020508,SAMPLE[4],SAMPLE[5],
-                  SAMPLE[6],SAMPLE[7],SAMPLE[8]]);
+    words.extend([SAMPLE[6] | 0x200, SAMPLE[7], 0x7e020508, SAMPLE[4], SAMPLE[5], SAMPLE[6], SAMPLE[7], SAMPLE[8]]);
     assert!(refusal(&pixel(&words)).contains("dynamic soffset unsupported"));
 }
 
@@ -147,7 +145,7 @@ fn second_sample_component_must_kill_offset_proof() {
 fn sampler_heap_can_track_a_vector_offset_copy() {
     // v6 = v5 << 4; v7 = v6; s1 = readfirstlane(v7).
     // The aligned sampler offset survives a genuine copy.
-    let mut words = vec![SAMPLE[0],0x340c0a84,0x7e0e0306,0x7e020507];
+    let mut words = vec![SAMPLE[0], 0x340c0a84, 0x7e0e0306, 0x7e020507];
     words.extend(&SAMPLE[2..]);
     assert!(super::super::translate(&pixel(&words)).is_ok());
 }
@@ -156,35 +154,34 @@ fn sampler_heap_can_track_a_vector_offset_copy() {
 fn mixed_texture_words_are_not_an_intact_heap_descriptor() {
     // Two independent indices and loads, then replace word 1 of A with
     // word 1 of B. The old proof only checked the ordinal of each word.
-    let mut words = vec![SAMPLE[0],SAMPLE[1],0x8f02850b,0xf40c0607,0x04000000];
+    let mut words = vec![SAMPLE[0], SAMPLE[1], 0x8f02850b, 0xf40c0607, 0x04000000];
     words.extend(&SAMPLE[2..6]);
-    words.extend([0xbe850319,SAMPLE[6],SAMPLE[7],SAMPLE[8]]);
+    words.extend([0xbe850319, SAMPLE[6], SAMPLE[7], SAMPLE[8]]);
     assert!(refusal(&pixel(&words)).contains("not an image descriptor"));
 }
 
 #[test]
 fn mixed_sampler_words_are_not_an_intact_heap_descriptor() {
-    let mut words = vec![SAMPLE[0],SAMPLE[1],0x8f03840a,0xf4080608,0x06000000];
+    let mut words = vec![SAMPLE[0], SAMPLE[1], 0x8f03840a, 0xf4080608, 0x06000000];
     words.extend(&SAMPLE[2..6]);
-    words.extend([0xbe950319,SAMPLE[6],SAMPLE[7],SAMPLE[8]]);
+    words.extend([0xbe950319, SAMPLE[6], SAMPLE[7], SAMPLE[8]]);
     assert!(refusal(&pixel(&words)).contains("not a sampler descriptor"));
 }
 
 #[test]
 fn complete_texture_descriptor_copy_stays_supported() {
-    let mut words = vec![SAMPLE[0],SAMPLE[1],0x8f02850b,0xf40c0607,0x04000000];
+    let mut words = vec![SAMPLE[0], SAMPLE[1], 0x8f02850b, 0xf40c0607, 0x04000000];
     words.extend(&SAMPLE[2..6]);
-    words.extend([0xbe840418,0xbe86041a,0xbe88041c,0xbe8a041e,
-                  SAMPLE[6],SAMPLE[7],SAMPLE[8]]);
+    words.extend([0xbe840418, 0xbe86041a, 0xbe88041c, 0xbe8a041e, SAMPLE[6], SAMPLE[7], SAMPLE[8]]);
     assert!(super::super::translate(&pixel(&words)).is_ok());
 }
 
 #[test]
 fn branch_must_not_hide_mixed_texture_words() {
-    let mut words = vec![SAMPLE[0],SAMPLE[1],0x8f02850b,0xf40c0607,0x04000000];
+    let mut words = vec![SAMPLE[0], SAMPLE[1], 0x8f02850b, 0xf40c0607, 0x04000000];
     words.extend(&SAMPLE[2..6]);
     // Unconditional branch to the next instruction, then mixed word.
-    words.extend([0xbf820000,0xbe850319,SAMPLE[6],SAMPLE[7],SAMPLE[8]]);
+    words.extend([0xbf820000, 0xbe850319, SAMPLE[6], SAMPLE[7], SAMPLE[8]]);
     assert!(refusal(&pixel(&words)).contains("not an image descriptor"));
 }
 
@@ -192,17 +189,18 @@ fn branch_must_not_hide_mixed_texture_words() {
 fn branch_can_select_complete_texture_descriptors() {
     // SCC from s1 = s11 << 4. If SCC=0 skip A; otherwise use A.
     // Each branch loads all eight words at the same destination.
-    let words = [SAMPLE[0],0x8f02850b,SAMPLE[1],0xbf840003,
-        SAMPLE[2],SAMPLE[3],0xbf820002,0xf40c0107,0x04000000,
-        SAMPLE[4],SAMPLE[5],SAMPLE[6],SAMPLE[7],SAMPLE[8]];
+    let words = [
+        SAMPLE[0], 0x8f02850b, SAMPLE[1], 0xbf840003, SAMPLE[2], SAMPLE[3], 0xbf820002, 0xf40c0107, 0x04000000,
+        SAMPLE[4], SAMPLE[5], SAMPLE[6], SAMPLE[7], SAMPLE[8],
+    ];
     assert!(super::super::translate(&pixel(&words)).is_ok());
 }
 
 #[test]
 fn branch_must_not_mix_only_on_one_path() {
-    let mut words = vec![SAMPLE[0],SAMPLE[1],0x8f02850b,0xf40c0607,0x04000000];
+    let mut words = vec![SAMPLE[0], SAMPLE[1], 0x8f02850b, 0xf40c0607, 0x04000000];
     words.extend(&SAMPLE[2..6]);
-    words.extend([0xbf840001,0xbe850319,SAMPLE[6],SAMPLE[7],SAMPLE[8]]);
+    words.extend([0xbf840001, 0xbe850319, SAMPLE[6], SAMPLE[7], SAMPLE[8]]);
     assert!(refusal(&pixel(&words)).contains("not an image descriptor"));
 }
 
@@ -211,11 +209,12 @@ fn loop_reloads_must_not_keep_previous_generation_words() {
     let mut words = SAMPLE[..6].to_vec();
     // Save old word 1, reload the complete texture descriptor, decrement
     // a counter and loop to the save. At exit graft the previous word.
-    words.extend([0xbe830382,0xbe990305,0x8900a000,SAMPLE[2],SAMPLE[3],
-                  0x80838103,0xbf068003,0xbf84fff9,
-                  0xbe850319,SAMPLE[6],SAMPLE[7],SAMPLE[8]]);
+    words.extend([
+        0xbe830382, 0xbe990305, 0x8900a000, SAMPLE[2], SAMPLE[3], 0x80838103, 0xbf068003, 0xbf84fff9, 0xbe850319,
+        SAMPLE[6], SAMPLE[7], SAMPLE[8],
+    ]);
     assert!(refusal(&pixel(&words)).contains("not an image descriptor"));
-    words.remove(words.len()-4);
+    words.remove(words.len() - 4);
     assert!(super::super::translate(&pixel(&words)).is_ok());
 }
 
@@ -342,8 +341,10 @@ fn vertex_table_parameter_follows_the_shaders_own_records() {
 fn sampled_table_slot(kind: u32) -> ShaderExtract {
     use crate::meta::{RootParam, RootRange};
     let words = [
-        0xf40c0104u32, 0xfa000020, // s[4:11] = table[s8:9] + 0x20
-        0xf09c0308, 0x00a10704, // v[7:8] = image_sample_lz(v4, s[4:11], s[20:23])
+        0xf40c0104u32,
+        0xfa000020, // s[4:11] = table[s8:9] + 0x20
+        0xf09c0308,
+        0x00a10704, // v[7:8] = image_sample_lz(v4, s[4:11], s[20:23])
         0xbf810000,
     ];
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
@@ -352,7 +353,13 @@ fn sampled_table_slot(kind: u32) -> ShaderExtract {
     ex.shader_model = (6, 6);
     ex.required_features = Some(0);
     ex.fssm = fssm(&[], &[]);
-    let range = |range_type, base_register| RootRange { range_type, num: 1, base_register, space: 0, offset_in_table: u32::MAX };
+    let range = |range_type, base_register| RootRange {
+        range_type,
+        num: 1,
+        base_register,
+        space: 0,
+        offset_in_table: u32::MAX,
+    };
     let root = ex.root_sig.as_mut().unwrap();
     root.version = 2;
     root.params = vec![RootParam { visibility: 0, kind: RootParamKind::Table(vec![range(0, 0), range(kind, 7)]) }];
@@ -379,10 +386,14 @@ fn compute_sampler_only() -> ShaderExtract {
     // Texture from table 0; sampler slot 66 from the independent sampler heap.
     // Copy its entry pointer before the texture descriptor overwrites s7.
     let words = [
-        0xbe940307u32, 0xbe950380, // s20 = s7; s21 = 0
-        0xf408050a, 0xfa000420, // s[20:23] = samplers[s20:21] + 66 * 16
-        0xf40c0102, 0xfa000020, // s[4:11] = table[s4:5] + 32
-        0xf09c0108, 0x00a10704, // v7 = image_sample_lz(v4, s[4:11], s[20:23])
+        0xbe940307u32,
+        0xbe950380, // s20 = s7; s21 = 0
+        0xf408050a,
+        0xfa000420, // s[20:23] = samplers[s20:21] + 66 * 16
+        0xf40c0102,
+        0xfa000020, // s[4:11] = table[s4:5] + 32
+        0xf09c0108,
+        0x00a10704, // v7 = image_sample_lz(v4, s[4:11], s[20:23])
         0xbf810000,
     ];
     let mut ex = sampled_table_slot(0);
@@ -415,7 +426,8 @@ fn compute_sampler_heap_does_not_require_a_resource_heap() {
 #[test]
 fn independent_compute_sampler_heap_needs_its_feature_flag_and_unique_user_row() {
     let original = compute_sampler_only();
-    let base = |ex: &ShaderExtract| super::super::Emitter::new(ex, crate::rdna2::disassemble(&ex.isa)).sampler_heap_base;
+    let base =
+        |ex: &ShaderExtract| super::super::Emitter::new(ex, crate::rdna2::disassemble(&ex.isa)).sampler_heap_base;
     assert_eq!(base(&original), Some(7));
     let mut ex = original.clone();
     ex.required_features = Some(0);
@@ -443,7 +455,11 @@ fn a_literal_sampler_takes_the_private_static_the_runtime_appends() {
     // The title's root names another state at s20 (point clamped).
     let point = [0, 3, 3, 3, 0, 1, 1, 0, 0, 12.0_f32.to_bits(), 20, 1, 0];
     let root = |statics: Vec<[u32; 13]>| crate::meta::RootSig {
-        version: 2, flags: 0x400, params: vec![], num_static_samplers: statics.len() as u32, static_samplers: statics,
+        version: 2,
+        flags: 0x400,
+        params: vec![],
+        num_static_samplers: statics.len() as u32,
+        static_samplers: statics,
     };
     ex.root_sig = Some(root(vec![point]));
     assert!(refusal(&ex).contains("not a sampler descriptor"));
@@ -472,7 +488,11 @@ fn a_static_sampler_register_used_in_two_spaces_gets_a_second_name() {
     let mut linear = point;
     (linear[0], linear[10], linear[11], linear[12]) = (0x15, 21, 32765, 5);
     ex.root_sig = Some(crate::meta::RootSig {
-        version: 2, flags: 0x400, params: vec![], num_static_samplers: 2, static_samplers: vec![point, linear],
+        version: 2,
+        flags: 0x400,
+        params: vec![],
+        num_static_samplers: 2,
+        static_samplers: vec![point, linear],
     });
     let out = super::super::translate(&ex).unwrap();
     assert!(out.hlsl.contains("SamplerState samp21 : register(s21, space32765);"), "{}", out.hlsl);
@@ -595,7 +615,9 @@ fn cube_gradient_call(opcode: u32) -> String {
 }
 
 fn along(ds: u32, dt: u32) -> String {
-    format!("(tb_cube_dir(1.5 + asfloat(v{ds}), 1.5 + asfloat(v{dt}), asfloat(v10)) - tb_cube_dir(1.5, 1.5, asfloat(v10)))")
+    format!(
+        "(tb_cube_dir(1.5 + asfloat(v{ds}), 1.5 + asfloat(v{dt}), asfloat(v10)) - tb_cube_dir(1.5, 1.5, asfloat(v10)))"
+    )
 }
 
 #[test]
@@ -619,14 +641,20 @@ fn cube_sample_with_derivatives_and_a_lod_clamp_lowers() {
 fn table_constant_and_heap(private: &[u32]) -> ShaderExtract {
     use crate::meta::{RootParam, RootRange};
     let words = [
-        0xbe800304u32, 0xbe810380, // s[0:1] = table 0
-        0xf4080200, 0xfa000020, // s[8:11] = table[s0:1] + 0x20
+        0xbe800304u32,
+        0xbe810380, // s[0:1] = table 0
+        0xf4080200,
+        0xfa000020, // s[8:11] = table[s0:1] + 0x20
         0x8f028505, // s2 = s5 << 5, the root constant
-        0xf4080303, 0x04000000, // s[12:15] = heap[s6:7][s2]
+        0xf4080303,
+        0x04000000, // s[12:15] = heap[s6:7][s2]
         0x7e000281, // v0 = 1
-        0xe0700000, 0x80020000, // table UAV store
-        0x7e0202ff, 0x7ab1e232, // v1
-        0xe0700000, 0x80030100, // heap UAV store
+        0xe0700000,
+        0x80020000, // table UAV store
+        0x7e0202ff,
+        0x7ab1e232, // v1
+        0xe0700000,
+        0x80030100, // heap UAV store
         0xbf810000,
     ];
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
@@ -645,12 +673,21 @@ fn table_constant_and_heap(private: &[u32]) -> ShaderExtract {
     let root = ex.root_sig.as_mut().unwrap();
     root.version = 2;
     root.params = vec![
-        RootParam { visibility: 0, kind: RootParamKind::Table(vec![
-            RootRange { range_type: 1, num: 2, base_register: 0, space: 1, offset_in_table: u32::MAX }]) },
+        RootParam {
+            visibility: 0,
+            kind: RootParamKind::Table(vec![RootRange {
+                range_type: 1,
+                num: 2,
+                base_register: 0,
+                space: 1,
+                offset_in_table: u32::MAX,
+            }]),
+        },
         RootParam { visibility: 0, kind: RootParamKind::Constants { register: 0, space: 0, num32: 1 } },
     ];
     root.params.extend(private.iter().map(|&register| RootParam {
-        visibility: 0, kind: RootParamKind::Descriptor { kind: 3, register, space: 32766 },
+        visibility: 0,
+        kind: RootParamKind::Descriptor { kind: 3, register, space: 32766 },
     }));
     ex
 }
@@ -674,9 +711,11 @@ fn the_runtimes_private_root_srvs_leave_a_compute_roots_layout_alone() {
         "uint tb_heap_index(uint i) { return i; }",
         "uint tb_heap_index(uint i) { return tb_heap_map.Load(0) == 0u ? i : tb_heap_map.Load(4u+i*4u); }",
     );
-    let declared: String = mapped.lines()
+    let declared: String = mapped
+        .lines()
         .filter(|line| *line != "ByteAddressBuffer tb_heap_map : register(t0, space32766);")
-        .flat_map(|line| [line, "\n"]).collect();
+        .flat_map(|line| [line, "\n"])
+        .collect();
     assert_ne!(declared, mapped, "{mapped}");
     assert_eq!(declared, expected);
     // The stride table alone, or after the map, changes how the heap descriptor
@@ -684,7 +723,11 @@ fn the_runtimes_private_root_srvs_leave_a_compute_roots_layout_alone() {
     // parameter like any other: it does change the root's shape.
     for private in [&[1][..], &[0, 1]] {
         let strided = super::super::translate(&table_constant_and_heap(private)).unwrap().hlsl;
-        for line in ["cbuffer TBIndex0_0 : register(b0, space0) { uint tb_index0_0; };", "s5 = tb_index0_0.x;", "tb_heap_strides.Load"] {
+        for line in [
+            "cbuffer TBIndex0_0 : register(b0, space0) { uint tb_index0_0; };",
+            "s5 = tb_index0_0.x;",
+            "tb_heap_strides.Load",
+        ] {
             assert!(strided.contains(line), "{private:?}: {line}\n{strided}");
         }
     }
@@ -720,23 +763,21 @@ fn heap_offset_computed_into_vcc_hi_is_recognized() {
     // The heap index scales by the same 32-byte descriptor stride as any other
     // offset, and the load indexes it the same way.
     let words = [
-        0x8f6b850c,            // s_lshl_b32 [VccHi] <- [Sgpr(12), ConstInt(5)]
+        0x8f6b850c, // s_lshl_b32 [VccHi] <- [Sgpr(12), ConstInt(5)]
         0xf40c0507, 0xd6000000, // s_load_dwordx8 [Sgpr(20)] <- [Sgpr(14)] imm=0, soff=107
-        0xbf810000,            // s_endpgm
+        0xbf810000, // s_endpgm
     ];
     let out = super::super::translate(&pixel(&words)).unwrap();
     assert!(out.hlsl.contains("s20 = tb_heap_index(vcc_hi >> 5)"), "{}", out.hlsl);
     // vcc_hi is declared by the function header alone: the emitter must not add it
     // again to the register declarations (dxc rejects the duplicate).
-    let declarations = out.hlsl.lines()
-        .filter(|line| line.contains("uint") && line.contains("vcc_hi ="))
-        .count();
+    let declarations = out.hlsl.lines().filter(|line| line.contains("uint") && line.contains("vcc_hi =")).count();
     assert_eq!(declarations, 1, "{declarations} vcc_hi declaration lines: {out:?}", out = out.hlsl);
 }
 
 /// s[4:7] = heap[s14:15][s10 << 5]; s8 = s_buffer_load_dword s[4:7], 0x10.
 const HEAP_BUFFER: [u32; 6] = [
-    0x8f00850a,             // s0 = s10 << 5
+    0x8f00850a, // s0 = s10 << 5
     0xf4080107, 0x00000000, // s[4:7] = heap[s14:15][s0]
     0xf4200202, 0xfa000010, // s8 = buffer s[4:7] at 0x10
     0xbf810000,
@@ -748,7 +789,10 @@ fn with_heap_strides(mut ex: ShaderExtract) -> ShaderExtract {
     ex.root_sig = Some(tuxbox_dxbc::rootsig::RootSig {
         version: 2,
         flags: 0x400,
-        params: vec![RootParam { visibility: 0, kind: RootParamKind::Descriptor { kind: 3, register: 1, space: 32766 } }],
+        params: vec![RootParam {
+            visibility: 0,
+            kind: RootParamKind::Descriptor { kind: 3, register: 1, space: 32766 },
+        }],
         num_static_samplers: 0,
         static_samplers: Vec::new(),
     });
@@ -791,9 +835,12 @@ fn compute_programs_indexing_only_the_sampler_heap_read_it() {
     let words = [
         0xbe940307u32, // s_mov_b32 s20, s7
         0xbe950380,    // s_mov_b32 s21, 0
-        0xf40c0104, 0xfa000020, // s[4:11] = table[s8:9] + 0x20
-        0xf408050a, 0xfa000420, // s[20:23] = samplers[s20:21] + 0x420
-        0xf09c0308, 0x00a10704, // v[7:8] = image_sample_lz(v4, s[4:11], s[20:23])
+        0xf40c0104,
+        0xfa000020, // s[4:11] = table[s8:9] + 0x20
+        0xf408050a,
+        0xfa000420, // s[20:23] = samplers[s20:21] + 0x420
+        0xf09c0308,
+        0x00a10704, // v[7:8] = image_sample_lz(v4, s[4:11], s[20:23])
         0xbf810000,
     ];
     ex.isa = words.iter().flat_map(|w| w.to_le_bytes()).collect();

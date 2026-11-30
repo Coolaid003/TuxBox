@@ -3,12 +3,11 @@
 //! include that header, even though the caller's slice begins at the XDAT magic.
 
 use miniz_oxide::inflate::{
-    core::{
-        decompress,
-        inflate_flags::{TINFL_FLAG_PARSE_ZLIB_HEADER, TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF},
-        DecompressorOxide,
-    },
     TINFLStatus,
+    core::{
+        DecompressorOxide, decompress,
+        inflate_flags::{TINFL_FLAG_PARSE_ZLIB_HEADER, TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF},
+    },
 };
 
 const PROGRAM_HEADER_BYTES: usize = 24;
@@ -26,9 +25,7 @@ fn field<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], String>
 }
 
 fn xdat_offset(encoded: u32) -> Result<usize, String> {
-    (encoded as usize)
-        .checked_sub(PROGRAM_HEADER_BYTES)
-        .ok_or_else(|| "XDAT offset precedes its header".into())
+    (encoded as usize).checked_sub(PROGRAM_HEADER_BYTES).ok_or_else(|| "XDAT offset precedes its header".into())
 }
 
 fn inflate_program(section: &[u8], remaining: usize) -> Result<Vec<u8>, String> {
@@ -46,15 +43,11 @@ fn inflate_program(section: &[u8], remaining: usize) -> Result<Vec<u8>, String> 
     }
     let mut program = vec![0; usize::try_from(expanded).expect("at most `remaining` (checked above)")];
     let flags = TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
-    let (status, consumed, written) = decompress(
-        &mut DecompressorOxide::new(),
-        compressed,
-        &mut program,
-        0,
-        flags,
-    );
+    let (status, consumed, written) = decompress(&mut DecompressorOxide::new(), compressed, &mut program, 0, flags);
     if status != TINFLStatus::Done || consumed != compressed.len() || written != program.len() {
-        return Err(format!("incomplete or invalid XBCH zlib stream ({status:?}, consumed {consumed}/{stored}, wrote {written}/{expanded})"));
+        return Err(format!(
+            "incomplete or invalid XBCH zlib stream ({status:?}, consumed {consumed}/{stored}, wrote {written}/{expanded})"
+        ));
     }
     if !program.starts_with(b"FSSM") {
         return Err("XBCH program is missing the FSSM signature".into());
@@ -77,9 +70,7 @@ pub fn programs(xdat: &[u8]) -> Result<Vec<Vec<u8>>, String> {
         return Err("XDAT section count exceeds the directory limit".into());
     }
     let start = xdat_offset(u32::from_le_bytes(field(xdat, 8)?))?;
-    let end = start
-        .checked_add(count * DIRECTORY_ENTRY_BYTES)
-        .ok_or("XDAT directory size overflow")?;
+    let end = start.checked_add(count * DIRECTORY_ENTRY_BYTES).ok_or("XDAT directory size overflow")?;
     if start < 12 || end > xdat.len() {
         return Err("XDAT directory exceeds its container or overlaps the header".into());
     }
@@ -91,9 +82,7 @@ pub fn programs(xdat: &[u8]) -> Result<Vec<Vec<u8>>, String> {
         let kind = u32::from_le_bytes(field(entry, 0)?);
         let offset = xdat_offset(u32::from_le_bytes(field(entry, 4)?))?;
         let length = u32::from_le_bytes(field(entry, 8)?) as usize;
-        let limit = offset
-            .checked_add(length)
-            .ok_or("XDAT section size overflow")?;
+        let limit = offset.checked_add(length).ok_or("XDAT section size overflow")?;
         if offset < end || limit > xdat.len() {
             return Err("XDAT section exceeds its container or overlaps the directory".into());
         }

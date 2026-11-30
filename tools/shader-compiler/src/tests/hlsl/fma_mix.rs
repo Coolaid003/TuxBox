@@ -1,5 +1,5 @@
-use crate::hlsl::float64::tests::translate;
 use crate::Stage;
+use crate::hlsl::float64::tests::translate;
 
 // v_fma_mix_f32 v3, v1, SRC1, v4 (VOP3P opcode 0x20).
 fn mix(clamp: bool, src1: u32, half_sources: u32) -> String {

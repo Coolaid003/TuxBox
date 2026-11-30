@@ -1,8 +1,8 @@
 //! The performance panel: frame rate, processor and memory use, TuxBox's own
 //! work and a graph of recent frame times.
 
-use super::{ACCENT, Drawing, Locale, MUTED, Placement, Surface, TEXT, TRACK, WARNING, layout, rasterize};
 use super::layout::Corner;
+use super::{ACCENT, Drawing, Locale, MUTED, Placement, Surface, TEXT, TRACK, WARNING, layout, rasterize};
 use crate::performance::{Monitor, panel_wanted, stats};
 use crate::progress;
 use windows::Win32::Graphics::Direct3D12::ID3D12Device;
@@ -37,7 +37,12 @@ impl PerformancePanel {
 
     /// Redraws when the monitor has new host readings, twice a second, so the
     /// numbers stay readable and drawing costs little.
-    pub(in super::super) fn prepare(&mut self, device: &ID3D12Device, index: usize, monitor: &Monitor) -> Option<Placement> {
+    pub(in super::super) fn prepare(
+        &mut self,
+        device: &ID3D12Device,
+        index: usize,
+        monitor: &Monitor,
+    ) -> Option<Placement> {
         if !self.wanted || self.surface.origin.is_none() {
             return None;
         }

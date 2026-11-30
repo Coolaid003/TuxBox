@@ -1,6 +1,6 @@
 //! Scalar operations that preserve wave uniformity in the full-mask emitter.
-use super::super::{ray_resolve, wave_sum, Emitter, Enc, Insn, Opnd, Res, LANE_TEMP_BASE};
-use super::{first_lane, scalar, Flow};
+use super::super::{Emitter, Enc, Insn, LANE_TEMP_BASE, Opnd, Res, ray_resolve, wave_sum};
+use super::{Flow, first_lane, scalar};
 use crate::rdna2::clobbers_scalar;
 use std::collections::BTreeSet;
 
@@ -24,9 +24,7 @@ impl Effect {
             && !matches!(m, "s_setreg_b32" | "s_setreg_imm32_b32")
             && (!op.dst.is_empty() || op.enc == Enc::Vop3)
         {
-            scalar_writes = (0..106)
-                .filter(|&reg| clobbers_scalar(op, reg))
-                .fold(0, |set, reg| set | (1 << reg));
+            scalar_writes = (0..106).filter(|&reg| clobbers_scalar(op, reg)).fold(0, |set, reg| set | (1 << reg));
         }
         let writes_scc = op.dst.contains(&Opnd::Scc)
             || matches!(op.enc, Enc::Sop1 | Enc::Sop2 | Enc::Sopk | Enc::Sopc)
@@ -48,10 +46,7 @@ impl Effect {
                         | "s_waitcnt_expcnt"
                         | "s_waitcnt_lgkmcnt"
                 );
-        Self {
-            scalar_writes,
-            writes_scc,
-        }
+        Self { scalar_writes, writes_scc }
     }
 
     /// The effect in a 32-lane program, where a VOP3B carry-out is one SGPR.
@@ -59,8 +54,12 @@ impl Effect {
     /// register, which only a 64-lane wave writes.
     pub(super) fn new_wave32(op: &Insn) -> Self {
         let mut effect = Self::new(op);
-        let carry = op.enc == Enc::Vop3 && (op.mnemonic.contains("_co_")
-            || matches!(op.mnemonic.as_str(), "v_mad_u64_u32" | "v_mad_i64_i32" | "v_div_scale_f32" | "v_div_scale_f64"));
+        let carry = op.enc == Enc::Vop3
+            && (op.mnemonic.contains("_co_")
+                || matches!(
+                    op.mnemonic.as_str(),
+                    "v_mad_u64_u32" | "v_mad_i64_i32" | "v_div_scale_f32" | "v_div_scale_f64"
+                ));
         let next = ((op.raw[0] >> 8) & 127) + 1;
         if carry && next < 106 && !op.dst.iter().any(|d| matches!(d, Opnd::Sgpr(n) if u32::from(*n) == next)) {
             effect.scalar_writes &= !(1u128 << next);
@@ -88,22 +87,14 @@ fn scalar_value(op: Opnd) -> bool {
     ) || matches!(op, Opnd::Temp(n) if n >= LANE_TEMP_BASE)
 }
 
-fn root_pointer(
-    insns: &[Insn],
-    flow: &Flow,
-    effects: &[Effect],
-    at: usize,
-    base: u8,
-    table: u8,
-) -> bool {
+fn root_pointer(insns: &[Insn], flow: &Flow, effects: &[Effect], at: usize, base: u8, table: u8) -> bool {
     let mut pending = vec![(at, base)];
     let mut seen = BTreeSet::new();
     while let Some((at, reg)) = pending.pop() {
         if !seen.insert((at, reg)) {
             continue;
         }
-        let (defs, fully_defined) =
-            flow.reaching_writes(at, None, None, |i| effects[i].writes(reg));
+        let (defs, fully_defined) = flow.reaching_writes(at, None, None, |i| effects[i].writes(reg));
         if !fully_defined && reg != table {
             return false;
         }
@@ -155,12 +146,9 @@ fn fixed_buffer(em: &Emitter<'_>, flow: &Flow, effects: &[Effect], at: usize, ki
             return false;
         }
         // The full-mask compute ABI reflects table pointers in one user SGPR.
-        let reflected =
-            tuxbox_dxbc::compute_table::user_data_records(&em.ex.fssm).is_some_and(|mut rows| {
-                rows.any(|[class, _, width, _, location]| {
-                    class == 3 && width == 1 && location & 0xff == u32::from(table)
-                })
-            });
+        let reflected = tuxbox_dxbc::compute_table::user_data_records(&em.ex.fssm).is_some_and(|mut rows| {
+            rows.any(|[class, _, width, _, location]| class == 3 && width == 1 && location & 0xff == u32::from(table))
+        });
         if !reflected || !root_pointer(code, flow, effects, i, pointer, table) {
             return false;
         }
@@ -173,15 +161,33 @@ fn fixed_buffer(em: &Emitter<'_>, flow: &Flow, effects: &[Effect], at: usize, ki
 /// memory write names another, known UAV.
 fn unwritten_uav(em: &Emitter<'_>, slot: u32) -> bool {
     em.insns.iter().enumerate().all(|(i, op)| {
-        let write = op.enc != Enc::Ds && !op.mnemonic.starts_with("scratch_")
+        let write = op.enc != Enc::Ds
+            && !op.mnemonic.starts_with("scratch_")
             && (op.mnemonic.contains("store") || op.mnemonic.contains("atomic"));
         if !write {
             return true;
         }
-        em.res.get(&i).is_some_and(|resources| !resources.is_empty() && resources.iter().all(|r| match r {
-            Res::Buf(s, true) | Res::Raw(s, true) | Res::TBuf(s, true) | Res::Uav(s, _) => *s != slot,
-            Res::HeapLoad(_) | Res::HeapBuffer(_) | Res::HeapRaw(_) | Res::HeapTexture(..) | Res::Cb(_) | Res::Tex(..) | Res::Samp(_) | Res::HeapSampler(_) | Res::HeapSamplerLoad(_) | Res::HeapSamplerDyn(_) | Res::Buf(..) | Res::Raw(..) | Res::TBuf(..) | Res::CbDyn(_) | Res::CodeTbl => false,
-        }))
+        em.res.get(&i).is_some_and(|resources| {
+            !resources.is_empty()
+                && resources.iter().all(|r| match r {
+                    Res::Buf(s, true) | Res::Raw(s, true) | Res::TBuf(s, true) | Res::Uav(s, _) => *s != slot,
+                    Res::HeapLoad(_)
+                    | Res::HeapBuffer(_)
+                    | Res::HeapRaw(_)
+                    | Res::HeapTexture(..)
+                    | Res::Cb(_)
+                    | Res::Tex(..)
+                    | Res::Samp(_)
+                    | Res::HeapSampler(_)
+                    | Res::HeapSamplerLoad(_)
+                    | Res::HeapSamplerDyn(_)
+                    | Res::Buf(..)
+                    | Res::Raw(..)
+                    | Res::TBuf(..)
+                    | Res::CbDyn(_)
+                    | Res::CodeTbl => false,
+                })
+        })
     })
 }
 
@@ -214,9 +220,7 @@ pub(super) fn scalar_step(em: &Emitter<'_>, flow: &Flow, effects: &[Effect], i: 
             }
             match em.res.get(&i).map(Vec::as_slice) {
                 Some([Res::Cb(_)]) => fixed_buffer(em, flow, effects, i, 2),
-                Some([Res::Raw(_, false) | Res::Buf(_, false)]) => {
-                    fixed_buffer(em, flow, effects, i, 0)
-                }
+                Some([Res::Raw(_, false) | Res::Buf(_, false)]) => fixed_buffer(em, flow, effects, i, 0),
                 // A UAV the program never writes holds the same words for every
                 // lane during the dispatch.
                 Some([Res::Raw(slot, true) | Res::Buf(slot, true)]) => {
@@ -266,11 +270,16 @@ pub(super) fn scalar_step(em: &Emitter<'_>, flow: &Flow, effects: &[Effect], i: 
                 return true;
             }
             effects[i].scalar_writes == 0
-                && !op
-                    .dst
-                    .iter()
-                    .any(|o| matches!(o, Opnd::VccLo | Opnd::ExecLo | Opnd::M0 | Opnd::Scc))
+                && !op.dst.iter().any(|o| matches!(o, Opnd::VccLo | Opnd::ExecLo | Opnd::M0 | Opnd::Scc))
         }
-        Enc::Sopp | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => effects[i].scalar_writes == 0,
+        Enc::Sopp
+        | Enc::Vinterp
+        | Enc::Ds
+        | Enc::Mubuf
+        | Enc::Mtbuf
+        | Enc::Mimg
+        | Enc::Flat
+        | Enc::Exp
+        | Enc::Unknown => effects[i].scalar_writes == 0,
     }
 }

@@ -132,15 +132,7 @@ pub(crate) fn current_marker(owner: usize) -> Option<Arc<str>> {
         return None;
     }
     let stacks = MARKERS.lock().unwrap_or_else(|poison| poison.into_inner());
-    stacks
-        .iter()
-        .find(|stack| stack.owner == owner)?
-        .names
-        .iter()
-        .rev()
-        .flatten()
-        .next()
-        .cloned()
+    stacks.iter().find(|stack| stack.owner == owner)?.names.iter().rev().flatten().next().cloned()
 }
 
 #[derive(Clone, Default)]
@@ -207,7 +199,12 @@ fn create(device: &ID3D12Device) -> windows::core::Result<Ring> {
     // SAFETY: D3D12 only borrows the descriptions during creation.
     unsafe {
         device.CreateCommittedResource(
-            &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut buffer,
+            &heap,
+            D3D12_HEAP_FLAG_NONE,
+            &desc,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            None,
+            &mut buffer,
         )?;
     }
     let buffer = buffer.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?;
@@ -295,13 +292,8 @@ pub(crate) fn around(
     let Some((ring, markers)) = marked else { return command() };
     let id = ring.next.fetch_add(1, Ordering::Relaxed);
     let slot = id as usize % SLOTS;
-    ring.commands.lock().unwrap_or_else(|e| e.into_inner())[slot] = Command {
-        id,
-        list: owner,
-        kind,
-        pipeline: pipeline.cloned(),
-        marker: current_marker(owner),
-    };
+    ring.commands.lock().unwrap_or_else(|e| e.into_inner())[slot] =
+        Command { id, list: owner, kind, pipeline: pipeline.cloned(), marker: current_marker(owner) };
     let address = ring.address + (slot * 8) as u64;
     write(&markers, address, id, D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_IN);
     command();

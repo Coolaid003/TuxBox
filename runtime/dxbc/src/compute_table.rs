@@ -38,9 +38,7 @@ fn word(bytes: &[u8], at: usize) -> Option<u32> {
 /// the binding class, dword offset, register, resource shape and hardware location.
 #[must_use]
 pub fn records(program: &[u8]) -> Option<impl ExactSizeIterator<Item = [u32; 5]> + '_> {
-    if program.get(..8)? != b"FSSM\x01\x01\0\0"
-        || word(program, 8)? as usize != program.len().checked_sub(16)?
-    {
+    if program.get(..8)? != b"FSSM\x01\x01\0\0" || word(program, 8)? as usize != program.len().checked_sub(16)? {
         return None;
     }
     table_rows(program, 0xf0, 0xfc)
@@ -62,21 +60,17 @@ fn table_rows(
     let rows = if count == 0 {
         &[][..]
     } else {
-        let at = usize::try_from(u64::from_le_bytes(
-            *program.get(offset_field..)?.first_chunk()?,
-        ))
-        .ok()?;
+        let at = usize::try_from(u64::from_le_bytes(*program.get(offset_field..)?.first_chunk()?)).ok()?;
         if at < 0xf0 || at % 4 != 0 {
             return None;
         }
-        program
-            .get(16..)?
-            .get(at..)?
-            .get(..count.checked_mul(20)?)?
+        program.get(16..)?.get(at..)?.get(..count.checked_mul(20)?)?
     };
-    Some(rows.chunks_exact(20).map(|row| {
-        std::array::from_fn(|i| u32::from_le_bytes(row[i * 4..][..4].try_into().expect("a 4-byte range")))
-    }))
+    Some(
+        rows.chunks_exact(20).map(|row| {
+            std::array::from_fn(|i| u32::from_le_bytes(row[i * 4..][..4].try_into().expect("a 4-byte range")))
+        }),
+    )
 }
 
 /// Returns the resource table ABI only when hardware reflection and PSV agree.
@@ -153,10 +147,16 @@ fn read_bindings(
     // base SGPR. Descriptor offsets are relative to each table separately.
     let user_layout = if root.is_some() {
         Some(table_rows(program, 0xe8, 0xf8)?.collect::<std::collections::BTreeSet<_>>())
-    } else { None };
+    } else {
+        None
+    };
     let resolve_register = root
-        .filter(|root| stage == 5 && root.flags & 0xc00 == 0xc00 && root.params.len() == 3
-            && compute_threads(psv) == Some([32, 1, 1]))
+        .filter(|root| {
+            stage == 5
+                && root.flags & 0xc00 == 0xc00
+                && root.params.len() == 3
+                && compute_threads(psv) == Some([32, 1, 1])
+        })
         .and_then(|_| resolve_constants_register(program));
     let mut resolve_constants = None;
     let multi_table = root.filter(|root| stage <= 1 && leading_tables(root) > 1);
@@ -176,20 +176,31 @@ fn read_bindings(
         // compute root can carry one after its tables; the user-data check
         // below confirms the parameter, as for a raster stage.
         let root_srv = (multi_table.is_some() || stage == 5 && root.is_some()) && class == 0x100;
-        let table = if stage == 5 || raster_constants || root_srv { location >> 16 }
-            else { raster_table.map_or(0, |(table, _)| table) };
+        let table = if stage == 5 || raster_constants || root_srv {
+            location >> 16
+        } else {
+            raster_table.map_or(0, |(table, _)| table)
+        };
         // Root-less raster programs (RAGE) can receive their descriptor table in
         // s9 instead of s8. The descriptor encodings are otherwise identical.
         let descriptor_location = if let Some((_, normalized)) = raster_table {
             normalized
-        } else if stage <= 1 && matches!(class, 0x300 | 0x302 | 0x303)
-            && (location >> 8) & 0xff == 9 { 0x800 | (location & 0xff) }
+        } else if stage <= 1 && matches!(class, 0x300 | 0x302 | 0x303) && (location >> 8) & 0xff == 9 {
+            0x800 | (location & 0xff)
+        }
         // A compute root can have more than two tables. A descriptor in a later
         // one is encoded like one in table 1; with a root, the user-data check
         // below confirms its parameter and SGPR from the real location.
-        else if stage == 5 && root.is_some() && matches!(class, 0x300 | 0x302 | 0x303)
-            && location >> 16 >= 2 && matches!(location & 0xff, 4 | 8) { 0x10500 | (location & 0xff) }
-        else { location };
+        else if stage == 5
+            && root.is_some()
+            && matches!(class, 0x300 | 0x302 | 0x303)
+            && location >> 16 >= 2
+            && matches!(location & 0xff, 4 | 8)
+        {
+            0x10500 | (location & 0xff)
+        } else {
+            location
+        };
         let (kind, psv_type) = match (class, descriptor_location) {
             (0x300, 0x408 | 0x10508) if stage == 5 => (0, 3), // typed SRV
             // A four-dword buffer descriptor represents typed, raw or structured
@@ -203,16 +214,23 @@ fn read_bindings(
                 let raw = typed + 1;
                 let structured = typed + 2;
                 let mut types = rows.chunks_exact(stride).filter_map(|row| {
-                    if word(row, 8)? != register || word(row, 12)? != register { return None; }
+                    if word(row, 8)? != register || word(row, 12)? != register {
+                        return None;
+                    }
                     let ty = word(row, 0)?;
                     // An acceleration structure is a raw SRV in PSV, told apart only by
                     // its resource kind (24-byte rows). FSSM gives its descriptor shape 4.
                     let scene = !uav && shape == 4 && word(row, 16) == Some(RT_ACCELERATION_STRUCTURE);
-                    ((ty == raw && (shape == 1 || scene)) || ((ty == typed || ty == structured)
-                        && (4..=2048).contains(&shape) && shape.is_multiple_of(4))).then_some(ty)
+                    ((ty == raw && (shape == 1 || scene))
+                        || ((ty == typed || ty == structured)
+                            && (4..=2048).contains(&shape)
+                            && shape.is_multiple_of(4)))
+                    .then_some(ty)
                 });
                 let ty = types.next()?;
-                if types.next().is_some() { return None; }
+                if types.next().is_some() {
+                    return None;
+                }
                 (u32::from(uav), ty)
             }
             (0x303, 0x408 | 0x10508) if stage == 5 => (1, 6), // typed UAV
@@ -222,8 +240,11 @@ fn read_bindings(
             (0x300, 0x804) if stage <= 1 && shape == 1 => (0, 4), // raw SRV
             // Structured SRV, or a typed buffer when PSV names no structured view here.
             (0x300, 0x804) if stage <= 1 && (4..=2048).contains(&shape) && shape % 4 == 0 => {
-                let named = |ty| rows.chunks_exact(stride)
-                    .any(|r| word(r, 0) == Some(ty) && word(r, 8) == Some(register) && word(r, 12) == Some(register));
+                let named = |ty| {
+                    rows.chunks_exact(stride).any(|r| {
+                        word(r, 0) == Some(ty) && word(r, 8) == Some(register) && word(r, 12) == Some(register)
+                    })
+                };
                 // Only under a reflected root, so root-less translations keep their result.
                 (0, if named(5) || root.is_none() { 5 } else { 3 })
             }
@@ -235,14 +256,12 @@ fn read_bindings(
             // user-data check below confirms parameter, register and size.
             (2, _) if stage == 5 && root.is_some() && location >> 16 >= 2 => (4, 2),
             (0x100, _) if root_srv && location & 0xff == 4 && shape == 1 => (ROOT_SRV, 4),
-            (0x401, _) => (3, 1),                 // inlined static sampler
+            (0x401, _) => (3, 1), // inlined static sampler
             _ => return None,
         };
-        let mut matching = rows.chunks_exact(stride).filter(|r| {
-            word(r, 0) == Some(psv_type)
-                && word(r, 8) == Some(register)
-                && word(r, 12) == Some(register)
-        });
+        let mut matching = rows
+            .chunks_exact(stride)
+            .filter(|r| word(r, 0) == Some(psv_type) && word(r, 8) == Some(register) && word(r, 12) == Some(register));
         let space = word(matching.next()?, 4)?;
         if matching.next().is_some() || seen.contains(&(kind, register, space)) {
             return None;
@@ -253,8 +272,7 @@ fn read_bindings(
             if kind == 4 {
                 let param = root.params.get(table as usize)?;
                 let RootParamKind::Constants { register: reg, space: sp, num32 } = param.kind else { return None };
-                if param.visibility != 0
-                    || !user_layout.contains(&[0, 0, num32, register, location >> 8]) {
+                if param.visibility != 0 || !user_layout.contains(&[0, 0, num32, register, location >> 8]) {
                     return None;
                 }
                 let constants = ResolveConstants { param: table, register, space };
@@ -273,9 +291,11 @@ fn read_bindings(
                 }
             } else if kind == ROOT_SRV {
                 let param = root.params.get(table as usize)?;
-                if param.visibility != 0 || offset != 0
+                if param.visibility != 0
+                    || offset != 0
                     || !matches!(param.kind, RootParamKind::Descriptor { kind: 3, .. })
-                    || !user_layout.contains(&[1, 0, 2, register, location >> 8]) {
+                    || !user_layout.contains(&[1, 0, 2, register, location >> 8])
+                {
                     return None;
                 }
             } else if kind < 3 && !user_layout.contains(&[3, offset, 1, register, location >> 8]) {
@@ -288,13 +308,7 @@ fn read_bindings(
         if offset % 8 != 0 || bindings.iter().any(|b: &Binding| (b.table, b.slot) == (table, offset / 8)) {
             return None;
         }
-        bindings.push(Binding {
-            table,
-            kind,
-            register,
-            space,
-            slot: offset / 8,
-        });
+        bindings.push(Binding { table, kind, register, space, slot: offset / 8 });
     }
     bindings.sort_by_key(|b| (b.table, b.slot));
     Some((bindings, resolve_constants))
@@ -315,8 +329,7 @@ pub fn corroborated_descriptor(
     sgpr: u8,
     byte_offset: u32,
 ) -> Option<(u32, u32, u32)> {
-    let (kind, register, space, table, slot) =
-        slot_binding(program, resources, stage, sgpr, byte_offset)?;
+    let (kind, register, space, table, slot) = slot_binding(program, resources, stage, sgpr, byte_offset)?;
     let conflict = user_data_records(program)?.any(|[class, offset, width, _, location]| {
         if class != 3 || width != 1 || offset % 8 != 0 {
             return false;
@@ -347,8 +360,7 @@ pub fn uncovered_descriptor(
     byte_offset: u32,
     root: &crate::rootsig::RootSig,
 ) -> Option<(u32, u32, u32)> {
-    let (kind, register, space) =
-        corroborated_descriptor(program, resources, stage, sgpr, byte_offset)?;
+    let (kind, register, space) = corroborated_descriptor(program, resources, stage, sgpr, byte_offset)?;
     let table = table_parameter(stage, sgpr)?;
     let slot = byte_offset / 32;
     if !matches!(
@@ -387,8 +399,7 @@ pub fn missing_root_descriptors(bytes: &[u8], root: &crate::rootsig::RootSig) ->
         }
         let Ok(sgpr) = u8::try_from(location & 0xff) else { continue };
         let Some(byte_offset) = offset.checked_mul(4) else { continue };
-        let Some((kind, register, space)) =
-            uncovered_descriptor(&program, &resources, 5, sgpr, byte_offset, root)
+        let Some((kind, register, space)) = uncovered_descriptor(&program, &resources, 5, sgpr, byte_offset, root)
         else {
             continue;
         };
@@ -442,9 +453,7 @@ pub fn merge_raster_bindings(mut vertex: Vec<Binding>, pixel: Vec<Binding>) -> O
 /// How many root parameters, from the first, are descriptor tables.
 #[must_use]
 pub fn leading_tables(root: &crate::rootsig::RootSig) -> usize {
-    root.params.iter()
-        .take_while(|param| matches!(param.kind, crate::rootsig::RootParamKind::Table(_)))
-        .count()
+    root.params.iter().take_while(|param| matches!(param.kind, crate::rootsig::RootParamKind::Table(_))).count()
 }
 
 fn table_parameter(stage: u32, sgpr: u8) -> Option<u32> {
@@ -467,16 +476,14 @@ fn slot_binding(
         return None;
     }
     let dword_offset = byte_offset / 4;
-    let mut users = user_data_records(program)?.filter(|row| {
-        row[0] == 3 && row[1] == dword_offset && row[2] == 1 && (row[4] & 0xff) == u32::from(sgpr)
-    });
+    let mut users = user_data_records(program)?
+        .filter(|row| row[0] == 3 && row[1] == dword_offset && row[2] == 1 && (row[4] & 0xff) == u32::from(sgpr));
     let Some([3, _, 1, register, user_location]) = users.next() else { return None };
     if users.next().is_some() {
         return None;
     }
-    let mut used = records(program)?.filter(|row| {
-        row[1] == dword_offset && row[2] == register && (row[4] >> 8) == user_location
-    });
+    let mut used =
+        records(program)?.filter(|row| row[1] == dword_offset && row[2] == register && (row[4] >> 8) == user_location);
     let [class, _, _, shape, location] = used.next()?;
     if used.next().is_some() {
         return None;
@@ -519,15 +526,21 @@ fn descriptor_class(
     register: u32,
     resources: &[[u32; 4]],
 ) -> Option<(u32, u32)> {
-    let location = if stage <= 1 && matches!(class, 0x300 | 0x302 | 0x303)
-        && (location >> 8) & 0xff == 9 { 0x800 | (location & 0xff) }
-        // As in read_bindings, later compute tables use the same resource
-        // encoding as table one. slot_binding separately checks the actual
-        // parameter and SGPR against the independent user-data record.
-        else if stage == 5 && matches!(class, 0x300 | 0x302 | 0x303)
-            && location >> 16 >= 2 && matches!(location & 0xff, 4 | 8) {
-            0x10500 | (location & 0xff)
-        } else { location };
+    let location = if stage <= 1 && matches!(class, 0x300 | 0x302 | 0x303) && (location >> 8) & 0xff == 9 {
+        0x800 | (location & 0xff)
+    }
+    // As in read_bindings, later compute tables use the same resource
+    // encoding as table one. slot_binding separately checks the actual
+    // parameter and SGPR against the independent user-data record.
+    else if stage == 5
+        && matches!(class, 0x300 | 0x302 | 0x303)
+        && location >> 16 >= 2
+        && matches!(location & 0xff, 4 | 8)
+    {
+        0x10500 | (location & 0xff)
+    } else {
+        location
+    };
     Some(match (class, location) {
         (0x300, 0x408 | 0x10508) if stage == 5 => (0, 3),
         (0x300 | 0x303, 0x404 | 0x10504) if stage == 5 => {
@@ -540,9 +553,7 @@ fn descriptor_class(
                     return None;
                 }
                 ((*ty == raw && shape == 1)
-                    || ((*ty == typed || *ty == structured)
-                        && (4..=2048).contains(&shape)
-                        && shape.is_multiple_of(4)))
+                    || ((*ty == typed || *ty == structured) && (4..=2048).contains(&shape) && shape.is_multiple_of(4)))
                 .then_some(*ty)
             });
             let ty = types.next()?;
@@ -556,27 +567,20 @@ fn descriptor_class(
         (0x300, 0x808) if stage <= 1 => (0, 3),
         (0x303, 0x808) if stage <= 1 => (1, 6),
         (0x300, 0x804) if stage <= 1 && shape == 1 => (0, 4),
-        (0x300, 0x804) if stage <= 1 && (4..=2048).contains(&shape) && shape.is_multiple_of(4) => {
-            (0, 5)
-        }
+        (0x300, 0x804) if stage <= 1 && (4..=2048).contains(&shape) && shape.is_multiple_of(4) => (0, 5),
         (0x302, 0x804) if stage <= 1 => (2, 2),
         _ => return None,
     })
 }
 
 fn table_covers_slot(root: &crate::rootsig::RootSig, table: u32, slot: u32) -> bool {
-    let Some(crate::rootsig::RootParamKind::Table(ranges)) =
-        root.params.get(table as usize).map(|param| &param.kind)
+    let Some(crate::rootsig::RootParamKind::Table(ranges)) = root.params.get(table as usize).map(|param| &param.kind)
     else {
         return false;
     };
     let mut next = 0u64;
     ranges.iter().any(|range| {
-        let start = if range.offset_in_table == u32::MAX {
-            next
-        } else {
-            u64::from(range.offset_in_table)
-        };
+        let start = if range.offset_in_table == u32::MAX { next } else { u64::from(range.offset_in_table) };
         next = start.saturating_add(u64::from(range.num));
         (start..next).contains(&u64::from(slot))
     })
@@ -593,12 +597,9 @@ fn root_declares(root: &crate::rootsig::RootSig, kind: u32, register: u32, space
         RootParamKind::Descriptor { kind: declared, register: reg, space: sp } => {
             // Root parameter types (CBV=2, SRV=3, UAV=4) are not
             // descriptor range types (SRV=0, UAV=1, CBV=2).
-            matches!((*declared, kind), (2, 2) | (3, 0) | (4, 1))
-                && *reg == register && *sp == space
+            matches!((*declared, kind), (2, 2) | (3, 0) | (4, 1)) && *reg == register && *sp == space
         }
-        RootParamKind::Constants { register: reg, space: sp, .. } => {
-            kind == 2 && *reg == register && *sp == space
-        }
+        RootParamKind::Constants { register: reg, space: sp, .. } => kind == 2 && *reg == register && *sp == space,
     })
 }
 
@@ -696,17 +697,13 @@ pub fn pixel_heap_base(program: &[u8], count: u32) -> Option<u32> {
     for [class, offset, width, register, location] in table_rows(program, 0xe8, 0xf8)? {
         match (class, offset, width, location) {
             (0, 0, n, 0x109) if n == count && constants.is_none() => constants = Some(register),
-            (5, 0, 1, base) if register == 0 && base == 9 + count && heap.is_none() => {
-                heap = Some(base)
-            }
+            (5, 0, 1, base) if register == 0 && base == 9 + count && heap.is_none() => heap = Some(base),
             (3 | 4, _, _, _) => (),
             _ => return None,
         }
     }
     let register = constants?;
-    records(program)?
-        .any(|row| row == [2, 0, register, 0, 0x10904])
-        .then_some(heap?)
+    records(program)?.any(|row| row == [2, 0, register, 0, 0x10904]).then_some(heap?)
 }
 
 /// A pixel program with only static samplers and register-backed constants
@@ -791,10 +788,7 @@ pub fn scalar_heap_operand(isa: &[u8], count: u32) -> Option<(u32, u32)> {
             || op.mnemonic.contains('<')
             || op.mnemonic.starts_with("s_movrel")
             || op.mnemonic.starts_with("s_subvector_loop")
-            || matches!(
-                op.mnemonic.as_str(),
-                "s_call_b64" | "s_setpc_b64" | "s_swappc_b64" | "s_rfe_b64" | "s_trap"
-            )
+            || matches!(op.mnemonic.as_str(), "s_call_b64" | "s_setpc_b64" | "s_swappc_b64" | "s_rfe_b64" | "s_trap")
         {
             return None;
         }
@@ -807,8 +801,7 @@ pub fn scalar_heap_operand(isa: &[u8], count: u32) -> Option<(u32, u32)> {
             if op.enc != Enc::Sopp {
                 return None;
             }
-            let target = (op.offset + op.dwords * 4)
-                .checked_add_signed(isize::try_from(op.aux.imm * 4).ok()?)?;
+            let target = (op.offset + op.dwords * 4).checked_add_signed(isize::try_from(op.aux.imm * 4).ok()?)?;
             let target = ops.binary_search_by_key(&target, |ins| ins.offset).ok()?;
             if target <= i {
                 earliest_back_edge = earliest_back_edge.min(target);
@@ -818,26 +811,17 @@ pub fn scalar_heap_operand(isa: &[u8], count: u32) -> Option<(u32, u32)> {
         }
     }
     let mut found = None;
-    for (i, op) in ops
-        .iter()
-        .enumerate()
-        .filter(|(_, op)| op.enc == Enc::Smem && op.op == 2)
-    {
+    for (i, op) in ops.iter().enumerate().filter(|(_, op)| op.enc == Enc::Smem && op.op == 2) {
         if op.aux.imm != 0 {
             return None;
         }
         let soff = u8::try_from(*op.raw.get(1)? >> 25).ok()?;
         let start = *block_entries.range(..=i).next_back()?;
-        let previous = |end, reg| {
-            ops[start..end]
-                .iter()
-                .rposition(|x| rdna2::clobbers_scalar(x, reg))
-                .map(|idx| idx + start)
-        };
+        let previous =
+            |end, reg| ops[start..end].iter().rposition(|x| rdna2::clobbers_scalar(x, reg)).map(|idx| idx + start);
         let at = previous(i, soff)?;
         let shift = &ops[at];
-        let ("s_lshl_b32", [Opnd::Sgpr(input), Opnd::ConstInt(5)]) =
-            (shift.mnemonic.as_str(), shift.src.as_slice())
+        let ("s_lshl_b32", [Opnd::Sgpr(input), Opnd::ConstInt(5)]) = (shift.mnemonic.as_str(), shift.src.as_slice())
         else {
             return None;
         };
@@ -858,10 +842,7 @@ pub fn scalar_heap_operand(isa: &[u8], count: u32) -> Option<(u32, u32)> {
         // Earlier clobbers and loops potentially revisiting the read both
         // invalidate an entry register. Later straight-line writes are harmless.
         let first = *first_write.get(usize::from(word))?;
-        if u32::from(word) >= count
-            || first <= at
-            || (first != usize::MAX && earliest_back_edge <= at)
-        {
+        if u32::from(word) >= count || first <= at || (first != usize::MAX && earliest_back_edge <= at) {
             return None;
         }
         let proof = (u32::from(word), mask);

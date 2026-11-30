@@ -20,7 +20,18 @@ fn immediate(arg: &Opnd) -> Option<i64> {
     match arg {
         Opnd::ConstInt(v) => Some(*v),
         Opnd::Literal(v) => Some(i64::from((*v).cast_signed())),
-        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
+        Opnd::Sgpr(_)
+        | Opnd::Vgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::ConstF32(_)
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => None,
     }
 }
 
@@ -46,20 +57,15 @@ fn frame_adjustment(code: &[Insn], index: usize) -> Option<i64> {
             return None;
         }
         let copy = code[..index].iter().rev().find(|op| {
-            !matches!(
-                op.mnemonic.as_str(),
-                "v_writelane_b32" | "buffer_load_format_x"
-            ) || op.dst.contains(base)
+            !matches!(op.mnemonic.as_str(), "v_writelane_b32" | "buffer_load_format_x")
+                || op.dst.contains(base)
                 || op.dst.contains(&Opnd::Vgpr(7))
         })?;
         if copy.mnemonic != "v_mov_b32"
             || !whole_sdwa_words(copy)
             || copy.dst.as_slice() != [*base]
             || copy.src != [Opnd::Vgpr(7)]
-            || code
-                .iter()
-                .filter_map(target)
-                .any(|pc| (copy.offset + 1..=ins.offset).contains(&pc))
+            || code.iter().filter_map(target).any(|pc| (copy.offset + 1..=ins.offset).contains(&pc))
         {
             return None;
         }
@@ -82,10 +88,7 @@ fn symbol_offsets(state: &State<'_>) -> Option<(Vec<usize>, usize)> {
         if name_offset < records.len() {
             return None;
         }
-        let name = std::ffi::CStr::from_bytes_until_nul(table.get(name_offset..)?)
-            .ok()?
-            .to_str()
-            .ok()?;
+        let name = std::ffi::CStr::from_bytes_until_nul(table.get(name_offset..)?).ok()?.to_str().ok()?;
         let start = word(rec, 8)?;
         if !start.is_multiple_of(256) || start >= state.program.len() {
             return None;
@@ -139,9 +142,7 @@ fn constant_range(main: &[u8], scheduler: usize) -> Option<Range<usize>> {
         || !main.len().is_multiple_of(4)
         || word(main, header)? != 0xbf810000
         || word(main, end)? != 0xbf810000
-        || !padding
-            .chunks_exact(4)
-            .all(|w| w == 0xbf9f0000u32.to_le_bytes())
+        || !padding.chunks_exact(4).all(|w| w == 0xbf9f0000u32.to_le_bytes())
         || word(main, relocation)? != ((scheduler + relocation - 20) << 7) | 1
         || main.get(relocation + 4..)?.iter().any(|&byte| byte != 0)
     {
@@ -160,9 +161,7 @@ fn scheduler_matches(state: &State<'_>, scheduler: usize) -> bool {
     let Some(main) = program.get(scheduler..) else {
         return false;
     };
-    program
-        .get(..256)
-        .is_some_and(|stub| fingerprint(stub, &[]) == 0x347fdf3658d5b2da)
+    program.get(..256).is_some_and(|stub| fingerprint(stub, &[]) == 0x347fdf3658d5b2da)
         && ((main.len() == 872
             && word(main, 0x354) == Some(((scheduler + 0x340) << 7) | 1)
             && match fingerprint(main, &[0x354..0x358]) {
@@ -199,8 +198,7 @@ pub(in crate::ray) fn leaf_span(state: &State<'_>) -> Result<Range<usize>, Strin
     for ins in instructions(&state.program[start..end]) {
         if !ins.is_complete()
             || ins.mnemonic == "s_swappc_b64"
-            || (ins.mnemonic == "s_getpc_b64"
-                && constant_range(&state.program[scheduler..], scheduler).is_none())
+            || (ins.mnemonic == "s_getpc_b64" && constant_range(&state.program[scheduler..], scheduler).is_none())
         {
             return Err("ray leaf has an unsupported call".into());
         }
@@ -250,12 +248,9 @@ fn reads_only_incoming_return(code: &[Insn]) -> bool {
             || ins.dst.contains(&Opnd::Vgpr(26))
             || (ins.enc == Enc::Mubuf && ins.src.get(1..) == Some(&[Opnd::Sgpr(0), Opnd::Sgpr(4)]))
             || target(ins).is_some_and(|pc| pc > code[address].offset))
-    }) && tail[..tail.len() - 1].iter().all(|ins| {
-        matches!(
-            ins.mnemonic.as_str(),
-            "s_waitcnt" | "v_readlane_b32" | "s_nop"
-        )
-    })
+    }) && tail[..tail.len() - 1]
+        .iter()
+        .all(|ins| matches!(ins.mnemonic.as_str(), "s_waitcnt" | "v_readlane_b32" | "s_nop"))
 }
 
 impl Layout {
@@ -284,18 +279,11 @@ impl Layout {
             // and branch back into the main body from its last instruction.
             let valid_end = match code[last].mnemonic.as_str() {
                 "s_setpc_b64" => true,
-                "s_branch" => target(&code[last]).is_some_and(|pc| {
-                    code[..last]
-                        .binary_search_by_key(&pc, |ins| ins.offset)
-                        .is_ok()
-                }),
+                "s_branch" => target(&code[last])
+                    .is_some_and(|pc| code[..last].binary_search_by_key(&pc, |ins| ins.offset).is_ok()),
                 _ => false,
             };
-            let returns = || {
-                code[..=last]
-                    .iter()
-                    .filter(|ins| ins.mnemonic == "s_setpc_b64")
-            };
+            let returns = || code[..=last].iter().filter(|ins| ins.mnemonic == "s_setpc_b64");
             if !valid_end
                 || returns().next().is_none()
                 || returns().any(|ins| ins.src != [Opnd::Sgpr(30)])
@@ -323,10 +311,7 @@ impl Layout {
                 let [Opnd::Sgpr(lo)] = ins.dst.as_slice() else {
                     return Err("invalid ray return PC register".into());
                 };
-                let [add, carry] = code
-                    .get(pos + 1..pos + 3)
-                    .ok_or("truncated ray PC relocation")?
-                else {
+                let [add, carry] = code.get(pos + 1..pos + 3).ok_or("truncated ray PC relocation")? else {
                     unreachable!()
                 };
                 let [base, delta] = add.src.as_slice() else {
@@ -358,18 +343,12 @@ impl Layout {
         }
         let frame = match frame {
             None if frameless && pops.is_empty() => 0,
-            Some(n)
-                if (1..4096).contains(&n) && !pops.is_empty() && pops.iter().all(|p| *p == n) =>
-            {
+            Some(n) if (1..4096).contains(&n) && !pops.is_empty() && pops.iter().all(|p| *p == n) => {
                 usize::try_from(n).expect("1..4096")
             }
             _ => return Err("unsupported ray stack frame".into()),
         };
-        Ok(Self {
-            entries: spans,
-            frame,
-            forward,
-        })
+        Ok(Self { entries: spans, frame, forward })
     }
 }
 

@@ -276,10 +276,7 @@ uint2 tb_f64_mod(uint2 x, bool doClamp, uint omod) {
 "#;
 
 pub(in crate::hlsl) fn handles(m: &str) -> bool {
-    matches!(
-        m,
-        "v_add_f64" | "v_mul_f64" | "v_fma_f64" | "v_rcp_f64" | "v_sqrt_f64" | "v_rsq_f64"
-    )
+    matches!(m, "v_add_f64" | "v_mul_f64" | "v_fma_f64" | "v_rcp_f64" | "v_sqrt_f64" | "v_rsq_f64")
 }
 
 pub(in crate::hlsl) fn pair_sources(m: &str) -> usize {
@@ -298,9 +295,10 @@ pub(in crate::hlsl) fn pair_result(m: &str) -> bool {
 /// Read an `f64` operand (`uint2`) and apply optional VOP3 `abs` and `neg`.
 pub(super) fn read_f64_src(em: &mut Emitter<'_>, op: &Opnd, abs: bool, neg: bool) -> Result<String, String> {
     if let Opnd::Vgpr(v) = *op
-        && v == u8::MAX {
-            return Err("VGPR pair overflows".into());
-        }
+        && v == u8::MAX
+    {
+        return Err("VGPR pair overflows".into());
+    }
     let (lo, hi) = em.compare_pair(op, "f64")?;
     let mut hi_e = hi;
     if abs {

@@ -14,9 +14,7 @@ impl PackedRoot {
         let Some(block) = insns.get(idx..idx + 13) else {
             return Ok(None);
         };
-        let [entry, restore, nop1, nop2, nop3, load, save, wait, store, advance, compare, retire, back] =
-            block
-        else {
+        let [entry, restore, nop1, nop2, nop3, load, save, wait, store, advance, compare, retire, back] = block else {
             return Ok(None);
         };
         if entry.mnemonic != "s_branch" || back.mnemonic != "s_cbranch_scc1" {
@@ -35,9 +33,7 @@ impl PackedRoot {
         let [Opnd::Sgpr(limit), Opnd::Vgpr(compare_addr)] = compare.src[..] else {
             return Ok(None);
         };
-        let Some(gate) = insns[..idx]
-            .iter()
-            .rposition(|i| i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some())
+        let Some(gate) = insns[..idx].iter().rposition(|i| i.enc == Enc::Sopp && Emitter::branch_cond(i.op).is_some())
         else {
             return Ok(None);
         };
@@ -48,19 +44,15 @@ impl PackedRoot {
         let initializes_live = setup.iter().rfind(|i| i.dst.contains(&Opnd::Sgpr(live)));
         if !initializes_live.is_some_and(|i| i.mnemonic == "s_mov_b32" && i.src == [Opnd::ExecLo])
             || setup.iter().any(|i| {
-                !matches!(
-                    i.mnemonic.as_str(),
-                    "s_mov_b32" | "s_lshl_b32" | "s_load_dwordx16" | "s_waitcnt"
-                ) || i.dst.contains(&Opnd::ExecLo)
+                !matches!(i.mnemonic.as_str(), "s_mov_b32" | "s_lshl_b32" | "s_load_dwordx16" | "s_waitcnt")
+                    || i.dst.contains(&Opnd::ExecLo)
             })
             || insns[gate].mnemonic != "s_cbranch_execz"
             || target(&insns[gate]) != after.pc()
             || after.mnemonic != "s_mov_b32"
             || after.dst != [Opnd::ExecLo]
             || !matches!(after.src[..], [Opnd::Sgpr(n)] if n != live && n != saved && !state[n as usize].opaque())
-            || !insns[..gate]
-                .last()
-                .is_some_and(|i| i.mnemonic == "v_cmpx_gt_u32" && i.src == compare.src)
+            || !insns[..gate].last().is_some_and(|i| i.mnemonic == "v_cmpx_gt_u32" && i.src == compare.src)
             || [limit, stride].iter().any(|n| *n == saved || *n == live)
             || advance_addr != address
             || compare_addr != address

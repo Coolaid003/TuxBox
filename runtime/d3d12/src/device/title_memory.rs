@@ -25,19 +25,13 @@ impl GuestMemory {
         // these signatures; the names are NUL-terminated literals.
         unsafe {
             let module = GetModuleHandleW(w!("xmem.dll"))?;
-            let alloc: Alloc =
-                core::mem::transmute(GetProcAddress(module, s!("XMemAlloc")).ok_or(E_NOTIMPL)?);
-            let free: Free =
-                core::mem::transmute(GetProcAddress(module, s!("XMemFree")).ok_or(E_NOTIMPL)?);
+            let alloc: Alloc = core::mem::transmute(GetProcAddress(module, s!("XMemAlloc")).ok_or(E_NOTIMPL)?);
+            let free: Free = core::mem::transmute(GetProcAddress(module, s!("XMemFree")).ok_or(E_NOTIMPL)?);
             let address = alloc(bytes, attributes).addr();
             if address == 0 {
                 return Err(E_OUTOFMEMORY.into());
             }
-            Ok(Self {
-                address,
-                free,
-                attributes,
-            })
+            Ok(Self { address, free, attributes })
         }
     }
 }

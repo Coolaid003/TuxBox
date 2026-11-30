@@ -56,8 +56,7 @@ fn host_has_monitorx() -> bool {
             // 0x8000_0000 says which extended leaves exist.
             unsafe {
                 let max_extended = core::arch::x86_64::__cpuid(0x8000_0000).eax;
-                max_extended >= 0x8000_0001
-                    && (core::arch::x86_64::__cpuid(0x8000_0001).ecx & (1 << 29)) != 0
+                max_extended >= 0x8000_0001 && (core::arch::x86_64::__cpuid(0x8000_0001).ecx & (1 << 29)) != 0
             }
         }
         #[cfg(not(target_arch = "x86_64"))]
@@ -91,8 +90,7 @@ unsafe fn patch_to_nop(rip: usize) -> Result<(), ()> {
     let mut old_protect = PAGE_PROTECTION_FLAGS(0);
     // SAFETY: changes the protection of one byte of the caller's own image,
     // keeping it executable.
-    unsafe { VirtualProtect(opcode as *const c_void, 1, PAGE_EXECUTE_READWRITE, &mut old_protect) }
-        .map_err(|_| ())?;
+    unsafe { VirtualProtect(opcode as *const c_void, 1, PAGE_EXECUTE_READWRITE, &mut old_protect) }.map_err(|_| ())?;
     // SAFETY: `opcode` is now writable; a single-byte store is atomic, so other
     // threads decode either `0F 01 xx` or `0F 1F xx`.
     unsafe {
@@ -144,11 +142,9 @@ pub(crate) fn handle_illegal_instruction(context: &mut CONTEXT, start: usize, en
     };
     let name = |wait| if wait == Wait::Monitorx { "monitorx" } else { "mwaitx" };
     let line = match outcome {
-        Outcome::Patched(wait) => Some(format!(
-            "rewrote unsupported {} at RVA {:#x} to a NOP (host lacks MONITORX)",
-            name(wait),
-            rip - start
-        )),
+        Outcome::Patched(wait) => {
+            Some(format!("rewrote unsupported {} at RVA {:#x} to a NOP (host lacks MONITORX)", name(wait), rip - start))
+        }
         Outcome::Skipped(wait) => {
             static LOGGED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
             let mut logged = LOGGED.lock().unwrap_or_else(|e| e.into_inner());

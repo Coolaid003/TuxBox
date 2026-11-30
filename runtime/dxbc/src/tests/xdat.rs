@@ -43,15 +43,7 @@ fn returns_native_programs_in_directory_order() {
 #[test]
 fn requires_a_bounded_directory_and_disjoint_sections() {
     let good = container(&[(13, xbch(b"FSSM")), (7, vec![0; 28])]);
-    for (field, value) in [
-        (4, u32::MAX),
-        (8, 20),
-        (8, u32::MAX),
-        (16, 36),
-        (20, u32::MAX),
-        (28, 64),
-        (32, 29),
-    ] {
+    for (field, value) in [(4, u32::MAX), (8, 20), (8, u32::MAX), (16, 36), (20, u32::MAX), (28, 64), (32, 29)] {
         let mut data = good.clone();
         data[field..field + 4].copy_from_slice(&value.to_le_bytes());
         assert!(programs(&data).is_err(), "field {field}, value {value}");

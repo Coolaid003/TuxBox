@@ -95,11 +95,7 @@ unsafe fn update(record: *const u8) -> HRESULT {
     unsafe {
         if kind == 1 {
             replace_bits(dst, 7, flags >> 3);
-            replace_bits(
-                dst.add(1),
-                0x0400_6000,
-                ((flags & 1) << 14) | ((flags & 2) << 12) | ((flags & 4) << 24),
-            );
+            replace_bits(dst.add(1), 0x0400_6000, ((flags & 1) << 14) | ((flags & 2) << 12) | ((flags & 4) << 24));
             dst.add(2).write_unaligned(src.read_unaligned());
             dst.add(3).write_unaligned(src.add(1).read_unaligned());
         } else {

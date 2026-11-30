@@ -1,9 +1,10 @@
 //! The 16-bit and full-width particle sort key variants. The final native instructions elect the first active lane,
 //! count VCC across the original wave, and issue one non-returning atomic add.
-use super::{compute_group, packed_root::matches_program, Insn, ShaderExtract, Stage};
+use super::{Insn, ShaderExtract, Stage, compute_group, packed_root::matches_program};
 
 pub(super) fn prepare(ex: &ShaderExtract, insns: &mut Vec<Insn>) -> bool {
-    if ex.stage != Stage::Compute || compute_group(ex) != [64, 1, 1]
+    if ex.stage != Stage::Compute
+        || compute_group(ex) != [64, 1, 1]
         || ex.entry.as_deref() != Some("GenerateParticleSortKeys")
     {
         return false;

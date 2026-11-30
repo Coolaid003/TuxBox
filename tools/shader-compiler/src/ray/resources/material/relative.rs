@@ -5,15 +5,12 @@ use crate::rdna2::{Enc, Insn, Opnd};
 use std::ops::Range;
 
 pub(super) fn bounded_write(code: &[Insn], i: usize) -> Option<Range<usize>> {
-    let [read, equal, group, m0, store, clear, repeat] = code.get(i.checked_sub(4)?..=i + 2)?
-    else {
+    let [read, equal, group, m0, store, clear, repeat] = code.get(i.checked_sub(4)?..=i + 2)? else {
         return None;
     };
-    let ([Opnd::Vgpr(index)], [Opnd::Sgpr(scalar)], [Opnd::Vgpr(base)]) = (
-        read.src.as_slice(),
-        read.dst.as_slice(),
-        store.dst.as_slice(),
-    ) else {
+    let ([Opnd::Vgpr(index)], [Opnd::Sgpr(scalar)], [Opnd::Vgpr(base)]) =
+        (read.src.as_slice(), read.dst.as_slice(), store.dst.as_slice())
+    else {
         return None;
     };
     if read.mnemonic != "v_readfirstlane_b32"
@@ -35,25 +32,21 @@ pub(super) fn bounded_write(code: &[Insn], i: usize) -> Option<Range<usize>> {
     }
 
     let before_loop = &code[..i - 4];
-    let guard = before_loop
-        .iter()
-        .rposition(|ins| ins.mnemonic == "s_and_saveexec_b32")?;
+    let guard = before_loop.iter().rposition(|ins| ins.mnemonic == "s_and_saveexec_b32")?;
     let skip = before_loop.get(guard + 1)?;
     if skip.mnemonic != "s_cbranch_execz"
         || target(skip)? <= repeat.offset
         || before_loop[guard].src != [Opnd::VccLo]
         || before_loop[guard + 2..].iter().any(|ins| {
-            !matches!(ins.mnemonic.as_str(), "s_nop" | "s_waitcnt")
-                && !(ins.mnemonic == "s_mov_b32"
+            !(matches!(ins.mnemonic.as_str(), "s_nop" | "s_waitcnt")
+                || ins.mnemonic == "s_mov_b32"
                     && matches!(ins.dst.as_slice(), [Opnd::Sgpr(_)])
                     && ins.src == [Opnd::ExecLo])
         })
     {
         return None;
     }
-    let predicate = before_loop[..guard]
-        .iter()
-        .rposition(|ins| ins.dst.contains(&Opnd::VccLo))?;
+    let predicate = before_loop[..guard].iter().rposition(|ins| ins.dst.contains(&Opnd::VccLo))?;
     let compare = &code[predicate];
     let [Opnd::ConstInt(limit), Opnd::Vgpr(tested)] = compare.src.as_slice() else {
         return None;

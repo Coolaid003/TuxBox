@@ -73,13 +73,21 @@ impl<'a> Emitter<'a> {
     }
 
     /// Read a lane within this half (`swap_row == false`) or the other half of the wave.
-    pub(in crate::hlsl) fn emit_permlane16(&mut self, s: &[Opnd], d: Opnd, ins: &Insn, swap_row: bool) -> Result<(), String> {
+    pub(in crate::hlsl) fn emit_permlane16(
+        &mut self,
+        s: &[Opnd],
+        d: Opnd,
+        ins: &Insn,
+        swap_row: bool,
+    ) -> Result<(), String> {
         let flags = (ins.raw[0] >> 11) & 0xf;
         if flags != 0 || ins.aux.mask != 0 || ins.aux.imm != 0 || ins.aux.imm2 != 0 {
             return Err("permlane16 modifiers unsupported".into());
         }
         let (value, lo, hi) = (r(&s[0])?, r(&s[1])?, r(&s[2])?);
-        if self.pixel_wave { return self.wv(&d, if self.pixel_sum { "0u" } else { &value }); }
+        if self.pixel_wave {
+            return self.wv(&d, if self.pixel_sum { "0u" } else { &value });
+        }
         if self.portable_wave64 {
             // portable_single_wave permits only the recognized cross-row
             // exchange inside a full-EXEC reduction with selectors zero.
@@ -97,7 +105,9 @@ impl<'a> Emitter<'a> {
         self.tmp += 1;
         let row_xor = if swap_row { " ^ 16u" } else { "" };
         self.line(&format!("uint t{t}lane = WaveGetLaneIndex(); uint t{t}sel = (t{t}lane & 8u) ? {hi} : {lo};"));
-        self.line(&format!("uint t{t}src = ((t{t}lane & ~15u){row_xor}) | ((t{t}sel >> (4u * (t{t}lane & 7u))) & 15u);"));
+        self.line(&format!(
+            "uint t{t}src = ((t{t}lane & ~15u){row_xor}) | ((t{t}sel >> (4u * (t{t}lane & 7u))) & 15u);"
+        ));
         self.line(&format!("uint t{t}value = WaveReadLaneAt({value}, t{t}src);"));
         // FI=0, BOUND_CTRL=0: an inactive source preserves the destination.
         self.line(&format!("uint4 t{t}active = WaveActiveBallot((exec_lo & 1u) != 0u);"));
@@ -175,12 +185,16 @@ impl<'a> Emitter<'a> {
                 let row_bits = group_extrema::row_index_mask(self, rows, banks)?;
                 guards.push(format!("(({rows:#x}u >> ((tb_lane >> 4u) & {row_bits}u)) & 1u) != 0u"));
             }
-            if banks != 15 { guards.push(format!("(({banks:#x}u >> ((tb_lane >> 2u) & 3u)) & 1u) != 0u")); }
+            if banks != 15 {
+                guards.push(format!("(({banks:#x}u >> ((tb_lane >> 2u) & 3u)) & 1u) != 0u"));
+            }
         }
         if !group_extrema::is_dpp8(ins) && ins.raw[1] & (3 << 18) == 0 {
             guards.push(format!("{peer}active"));
         }
-        if guards.is_empty() { return self.wv(&d, &value); }
+        if guards.is_empty() {
+            return self.wv(&d, &value);
+        }
         self.wv(&d, &format!("{} ? ({value}) : {}", guards.join(" && "), r(&d)?))
     }
 
@@ -195,7 +209,11 @@ impl<'a> Emitter<'a> {
             self.pixel_sum = m.starts_with("v_add");
             return self.wv(&d, &acc);
         }
-        let id = if self.portable_wave64 { wave_sum::portable_lane_id(compute_group(self.ex)) } else { "WaveGetLaneIndex()".into() };
+        let id = if self.portable_wave64 {
+            wave_sum::portable_lane_id(compute_group(self.ex))
+        } else {
+            "WaveGetLaneIndex()".into()
+        };
         let control = ins.raw[1] >> 8; // The reduction matcher verified this word.
         let lane = match (ins.aux.imm, control) {
             (0, _) => format!("{id} ^ 1u"),
@@ -209,7 +227,9 @@ impl<'a> Emitter<'a> {
         };
         let partner = if self.portable_wave64 {
             format!("tb_reduction_read({id}, {acc}, {lane})")
-        } else { format!("WaveReadLaneAt({acc}, {lane})") };
+        } else {
+            format!("WaveReadLaneAt({acc}, {lane})")
+        };
         let combined = match m {
             "v_add_nc_u32" => format!("{partner} + {acc}"),
             "v_and_b32" => format!("{partner} & {acc}"),
@@ -233,15 +253,25 @@ impl<'a> Emitter<'a> {
     }
 
     /// DPP8 exchange between neighbouring lanes.
-    pub(in crate::hlsl) fn emit_dpp8_exchange(&mut self, m: &str, s: &[Opnd], d: Opnd, ins: &Insn) -> Result<(), String> {
-        if !self.portable_wave64 { return Err("DPP8 exchange without convergent group".into()); }
+    pub(in crate::hlsl) fn emit_dpp8_exchange(
+        &mut self,
+        m: &str,
+        s: &[Opnd],
+        d: Opnd,
+        ins: &Insn,
+    ) -> Result<(), String> {
+        if !self.portable_wave64 {
+            return Err("DPP8 exchange without convergent group".into());
+        }
         let a = r(&s[0])?;
         let b = r(&s[1])?;
         let selector = crate::rdna2::low_word(ins.aux.imm);
         let t = self.tmp;
         self.tmp += 1;
         let id = wave_sum::portable_lane_id(compute_group(self.ex));
-        self.line(&format!("uint t{t} = tb_reduction_read({id}, {a}, ({id} & ~7u) | (({selector:#x}u >> (3u * ({id} & 7u))) & 7u));"));
+        self.line(&format!(
+            "uint t{t} = tb_reduction_read({id}, {a}, ({id} & ~7u) | (({selector:#x}u >> (3u * ({id} & 7u))) & 7u));"
+        ));
         let value = match m {
             "v_add_nc_u32" => format!("t{t} + {b}"),
             "v_and_b32" => format!("t{t} & {b}"),

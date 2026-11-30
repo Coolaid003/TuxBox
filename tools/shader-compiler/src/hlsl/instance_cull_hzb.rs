@@ -1,11 +1,11 @@
 //! Single-view culling writes occluded IDs for a later dispatch and visible
 //! nodes for this dispatch. Each compacted list keeps guest wave64 lane order.
-use super::{compute_group, fssm_bindings, packed_root::matches_program, Emitter, Enc, Insn, Opnd, Res, ShaderExtract, Stage};
+use super::{
+    Emitter, Enc, Insn, Opnd, Res, ShaderExtract, Stage, compute_group, fssm_bindings, packed_root::matches_program,
+};
 
 pub(super) fn prepare(ex: &ShaderExtract, ops: &mut Vec<Insn>) -> bool {
-    if ex.stage != Stage::Compute || ex.entry.as_deref() != Some("InstanceCull")
-        || compute_group(ex) != [64, 1, 1]
-    {
+    if ex.stage != Stage::Compute || ex.entry.as_deref() != Some("InstanceCull") || compute_group(ex) != [64, 1, 1] {
         return false;
     }
     let nodes = if matches_program(&ex.isa, 8364, 0xb63951b34b94332f) {
@@ -38,7 +38,7 @@ pub(super) fn resources(em: &mut Emitter<'_>) -> Result<(), String> {
     for (&(uav, slot), words) in &mut em.sbuf {
         *words = fssm_bindings::structured_words(em.ex, slot, uav)?;
     }
-    for (i, op) in em.insns.iter().enumerate().filter(|(_,op)| op.mnemonic == "image_atomic_umax") {
+    for (i, op) in em.insns.iter().enumerate().filter(|(_, op)| op.mnemonic == "image_atomic_umax") {
         // This variant uses a 32-bit visibility depth texture at u1 and
         // consumes the old value returned by the atomic max.
         if (matches_program(&em.ex.isa, 6164, 0xc9a78b1d5994aff1)
@@ -65,17 +65,19 @@ pub(super) fn resources(em: &mut Emitter<'_>) -> Result<(), String> {
             || matches_program(&em.ex.isa, 6356, 0xb90c08f32b009452)
             || matches_program(&em.ex.isa, 4900, 0xe850f25c833374b3)
             || matches_program(&em.ex.isa, 4952, 0xd2bde51963785874))
-            && em.res.get(&i).map(Vec::as_slice) == Some(&[Res::Uav(1,1)][..])
+            && em.res.get(&i).map(Vec::as_slice) == Some(&[Res::Uav(1, 1)][..])
             && matches!(op.raw.as_slice(), [0xf05c3108, _])
         {
             continue;
         }
-        if em.res.get(&i).map(Vec::as_slice) != Some(&[Res::Uav(0,1)][..]) {
+        if em.res.get(&i).map(Vec::as_slice) != Some(&[Res::Uav(0, 1)][..]) {
             return Err("unexpected visibility UAV for instance culling".into());
         }
         match op.raw.as_slice() {
-            [0xf05c1108,_] => {}
-            [0xf05c1308,_] => { em.wide_visibility_uavs.insert(0); }
+            [0xf05c1108, _] => {}
+            [0xf05c1308, _] => {
+                em.wide_visibility_uavs.insert(0);
+            }
             _ => return Err("unexpected visibility atomic width".into()),
         }
     }
@@ -85,9 +87,7 @@ pub(super) fn resources(em: &mut Emitter<'_>) -> Result<(), String> {
 /// Translate the remaining one-wave instance kernels with their native scalar
 /// PC and both halves of EXEC. These kernels use no guest shared memory.
 pub(super) fn wave_resources(em: &mut Emitter<'_>) -> Result<(), String> {
-    if em.ex.fssm.get(0x10c..0x110) != Some(&0u32.to_le_bytes())
-        || em.insns.iter().any(|op| op.enc == Enc::Ds)
-    {
+    if em.ex.fssm.get(0x10c..0x110) != Some(&0u32.to_le_bytes()) || em.insns.iter().any(|op| op.enc == Enc::Ds) {
         return Err("unsupported instance-culling LDS layout".into());
     }
     resources(em)?;
@@ -121,4 +121,5 @@ pub(super) const HIDDEN_APPEND: &str = r#"
         GroupMemoryBarrierWithGroupSync();
     }
 "#;
-pub(super) const HIDDEN_DECLARATIONS: &str = "RWStructuredBuffer<uint2> hidden_instances : register(u1);\nRWBuffer<uint> hidden_dispatch : register(u2);\n";
+pub(super) const HIDDEN_DECLARATIONS: &str =
+    "RWStructuredBuffer<uint2> hidden_instances : register(u1);\nRWBuffer<uint> hidden_dispatch : register(u2);\n";

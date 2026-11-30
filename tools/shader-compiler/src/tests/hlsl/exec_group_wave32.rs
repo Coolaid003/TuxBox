@@ -1,17 +1,11 @@
-use super::group;
 use super::super::translate;
+use super::group;
 use crate::{ShaderExtract, Stage};
 
 fn synthetic_resolve_wave32(words: &[u32]) -> ShaderExtract {
     let mut fssm = vec![0u8; 0x100];
     fssm[..8].copy_from_slice(b"FSSM\x01\x01\0\0");
-    let rows = [
-        [3u32, 0, 1, 0, 4],
-        [3, 0, 1, 0, 0x105],
-        [0, 0, 4, 1, 0x206],
-        [5, 0, 1, 0, 10],
-        [6, 0, 1, 0, 11],
-    ];
+    let rows = [[3u32, 0, 1, 0, 4], [3, 0, 1, 0, 0x105], [0, 0, 4, 1, 0x206], [5, 0, 1, 0, 10], [6, 0, 1, 0, 11]];
     fssm[0xe8..0xec].copy_from_slice(&0xf0u32.to_le_bytes());
     fssm[0xf8..0xfc].copy_from_slice(&(rows.len() as u32).to_le_bytes());
     fssm.extend(rows.into_iter().flatten().flat_map(u32::to_le_bytes));
@@ -171,7 +165,11 @@ fn unsafe_intrinsics_wave_ops_barriers_and_memory_never_coalesce() {
             "    if (exec_lo & tb_lane_bit) v1 = v0 + 1u;\n{line}\n    if (exec_lo & tb_lane_bit) v2 = v1 + 2u;\n"
         );
         let out = group(&snippet);
-        assert_eq!(out.matches("if (exec_lo & tb_lane_bit) {").count(), 2, "coalesced past unsafe line `{line}`:\n{out}");
+        assert_eq!(
+            out.matches("if (exec_lo & tb_lane_bit) {").count(),
+            2,
+            "coalesced past unsafe line `{line}`:\n{out}"
+        );
         assert!(out.contains(&format!("{line}\n")), "unsafe line altered `{line}`:\n{out}");
     }
 }
@@ -200,9 +198,7 @@ fn guard_variable_mutations_break_the_group() {
         "    uint t0 = (exec_lo >>= 1u);",
     ];
     for mutator in mutating_lines {
-        let snippet = format!(
-            "    if (exec_lo & 1u) v1 = v0 + 1u;\n{mutator}\n    if (exec_lo & 1u) v2 = v1 + 2u;\n"
-        );
+        let snippet = format!("    if (exec_lo & 1u) v1 = v0 + 1u;\n{mutator}\n    if (exec_lo & 1u) v2 = v1 + 2u;\n");
         let out = group(&snippet);
         assert_eq!(out.matches("if (exec_lo & 1u) {").count(), 2, "failed to break on `{mutator}`:\n{out}");
         assert!(out.contains(&format!("{mutator}\n")), "mutator altered `{mutator}`:\n{out}");
@@ -252,10 +248,7 @@ fn block_comments_do_not_trap_or_corrupt_braces() {
     // /* ignored block opener inside line comment
     if (exec_lo & 1u) v2 = v1 + 2u;
 "#;
-    assert_eq!(
-        group(line_comment_with_slash_star).matches("if (exec_lo & 1u) {").count(),
-        1
-    );
+    assert_eq!(group(line_comment_with_slash_star).matches("if (exec_lo & 1u) {").count(), 1);
 
     // `precise` qualified outer declaration tracks shadowing cleanly.
     let precise_shadow = r#"    precise float t0 = raw_ubuf0.Load(0u);
@@ -434,25 +427,26 @@ fn live_outside_temps_never_trapped_in_guarded_block() {
 #[test]
 fn real_translate_coalesces_wave32_and_wave64_intrinsics_and_temps() {
     let mut wave32_words = vec![
-        0xd4c4_0003, 0x0201_0100, // v_cmp_gt_u32 s3, v0, 0
-        0x7e02_0281,              // v_mov_b32 v1, 1
-        0x7e04_02f2,              // v_mov_b32 v2, 1.0
+        0xd4c4_0003,
+        0x0201_0100, // v_cmp_gt_u32 s3, v0, 0
+        0x7e02_0281, // v_mov_b32 v1, 1
+        0x7e04_02f2, // v_mov_b32 v2, 1.0
     ];
     let body_ops = [
-        vec![0x7e06_6b02],             // v_sin_f32 v3, v2
-        vec![0x7e08_6d03],             // v_cos_f32 v4, v3
-        vec![0x7e0a_4b04],             // v_exp_f32 v5, v4
-        vec![0x7e0c_4f05],             // v_log_f32 v6, v5
-        vec![0x7e0e_5d02],             // v_rsq_f32 v7, v2
-        vec![0x7e10_6702],             // v_sqrt_f32 v8, v2
-        vec![0x7e12_4707],             // v_rndne_f32 v9, v7
-        vec![0x7e14_1908],             // v_cvt_rpi_i32_f32 v10, v8 (temp float tN)
+        vec![0x7e06_6b02],              // v_sin_f32 v3, v2
+        vec![0x7e08_6d03],              // v_cos_f32 v4, v3
+        vec![0x7e0a_4b04],              // v_exp_f32 v5, v4
+        vec![0x7e0c_4f05],              // v_log_f32 v6, v5
+        vec![0x7e0e_5d02],              // v_rsq_f32 v7, v2
+        vec![0x7e10_6702],              // v_sqrt_f32 v8, v2
+        vec![0x7e12_4707],              // v_rndne_f32 v9, v7
+        vec![0x7e14_1908],              // v_cvt_rpi_i32_f32 v10, v8 (temp float tN)
         vec![0xd549_000b, 0x021d_0701], // v_bfe_i32 v11, v1, 3, 7 (temp uint tNo, tNw)
         vec![0xd744_000c, 0x042e_1909], // v_perm_b32 v12, v9, v12, v11 (tb_perm)
         vec![0xd54d_0001, 0x0432_1901], // v_lerp_u8 v1, v1, v12, v12 (temp uint diffN)
         vec![0xd764_000d, 0x0202_0301], // v_bcnt_u32_b32 v13, v1, v1 (countbits)
-        vec![0x7e1c_750d],             // v_ffbl_b32 v14, v13 (firstbitlow)
-        vec![0x7e1e_730d],             // v_ffbh_u32 v15, v13 (firstbithigh)
+        vec![0x7e1c_750d],              // v_ffbl_b32 v14, v13 (firstbitlow)
+        vec![0x7e1e_730d],              // v_ffbh_u32 v15, v13 (firstbithigh)
     ];
     for _ in 0..4 {
         for op in &body_ops {

@@ -7,42 +7,28 @@
 
 mod alu;
 mod continuation;
-mod material;
 mod lighting;
+mod material;
 mod resources;
 
 use std::fmt::Write;
 
-use crate::rdna2::{instructions, Opnd};
-use crate::rootsig::{parse_rts0, RootParamKind, RootSig};
-use tuxbox_dxbc::{ray::State, Dxbc};
+use crate::rdna2::{Opnd, instructions};
+use crate::rootsig::{RootParamKind, RootSig, parse_rts0};
+use tuxbox_dxbc::{Dxbc, ray::State};
 
-const PAYLOAD: &str =
-    "struct Payload { float t; uint primitive; uint instance; float2 bary; uint id; };\n";
-const TRIANGLE_TRAVERSAL: [(usize, u64); 3] = [
-    (3432, 0xd5491d5c38456cc0),
-    (1896, 0xf5a63f484de0a007),
-    (4456, 0x38524260d1f3e550),
-];
+const PAYLOAD: &str = "struct Payload { float t; uint primitive; uint instance; float2 bary; uint id; };\n";
+const TRIANGLE_TRAVERSAL: [(usize, u64); 3] =
+    [(3432, 0xd5491d5c38456cc0), (1896, 0xf5a63f484de0a007), (4456, 0x38524260d1f3e550)];
 
-const ANY_HIT_TRAVERSAL: [(usize, u64); 3] = [
-    (3688, 0xad13a8c4d981eb00),
-    TRIANGLE_TRAVERSAL[1],
-    (4968, 0x5daf1f6dd6b3904e),
-];
+const ANY_HIT_TRAVERSAL: [(usize, u64); 3] =
+    [(3688, 0xad13a8c4d981eb00), TRIANGLE_TRAVERSAL[1], (4968, 0x5daf1f6dd6b3904e)];
 
 fn fingerprint(bytes: &[u8], operands: &[std::ops::Range<usize>]) -> u64 {
-    bytes
-        .iter()
-        .enumerate()
-        .fold(0xcbf29ce484222325, |h, (i, &byte)| {
-            let byte = if operands.iter().any(|r| r.contains(&i)) {
-                0
-            } else {
-                byte
-            };
-            (h ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-        })
+    bytes.iter().enumerate().fold(0xcbf29ce484222325, |h, (i, &byte)| {
+        let byte = if operands.iter().any(|r| r.contains(&i)) { 0 } else { byte };
+        (h ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    })
 }
 
 // A register-relative move wraps the architectural VGPR number to eight bits.
@@ -67,23 +53,32 @@ fn operand(value: &Opnd) -> Result<String, String> {
         Opnd::ConstInt(i) => format!("0x{:08x}u", crate::rdna2::low_word(i)),
         Opnd::ConstF32(f) => format!("0x{:08x}u", f.to_bits()),
         Opnd::Literal(w) => format!("0x{w:08x}u"),
-        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccHi | Opnd::ExecHi | Opnd::Raw(_) | Opnd::Temp(_) => return Err(format!("unsupported ray operand {value:?}")),
+        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccHi | Opnd::ExecHi | Opnd::Raw(_) | Opnd::Temp(_) => {
+            return Err(format!("unsupported ray operand {value:?}"));
+        }
     })
 }
 
 fn immediate(isa: &[u8], pc: usize, dwords: usize) -> Option<u32> {
     let ins = instructions(isa.get(pc..)?).next()?;
-    if !ins.is_complete()
-        || ins.dwords != dwords
-        || !matches!(ins.mnemonic.as_str(), "v_mov_b32_e32" | "v_mov_b32")
-    {
+    if !ins.is_complete() || ins.dwords != dwords || !matches!(ins.mnemonic.as_str(), "v_mov_b32_e32" | "v_mov_b32") {
         return None;
     }
     match ins.src.first()? {
         Opnd::ConstInt(n) => Some(crate::rdna2::low_word(*n)),
         Opnd::ConstF32(f) => Some(f.to_bits()),
         Opnd::Literal(w) => Some(*w),
-        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::Raw(_) | Opnd::Temp(_) => None,
+        Opnd::Sgpr(_)
+        | Opnd::Vgpr(_)
+        | Opnd::VccLo
+        | Opnd::VccHi
+        | Opnd::ExecLo
+        | Opnd::ExecHi
+        | Opnd::M0
+        | Opnd::Scc
+        | Opnd::Null
+        | Opnd::Raw(_)
+        | Opnd::Temp(_) => None,
     }
 }
 
@@ -93,11 +88,7 @@ fn binding(sig: &RootSig, parameter: usize, index: u32, kind: u32) -> Option<Str
     };
     let mut next = 0;
     for range in ranges {
-        let first = if range.offset_in_table == u32::MAX {
-            next
-        } else {
-            range.offset_in_table
-        };
+        let first = if range.offset_in_table == u32::MAX { next } else { range.offset_in_table };
         next = first.checked_add(range.num)?;
         if (first..next).contains(&index) && range.range_type == kind {
             let reg = range.base_register.checked_add(index - first)?;
@@ -172,9 +163,7 @@ void {name}() {{
 
 fn identifier(name: &str) -> bool {
     let mut bytes = name.bytes();
-    bytes
-        .next()
-        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
@@ -199,25 +188,31 @@ fn closest_hit(state: &State<'_>) -> Option<String> {
     let (fields, stores) = match native {
         (1640, 0x8e794ecbeef50098) | (1896, 0x7d4db16d0c45fcf4) => (
             "float t; uint primitive; uint instance; float2 bary; uint id;",
-            "p.t = RayTCurrent(); p.primitive = PrimitiveIndex(); p.instance = InstanceIndex(); p.bary = a.barycentrics; p.id = InstanceID();"
+            "p.t = RayTCurrent(); p.primitive = PrimitiveIndex(); p.instance = InstanceIndex(); p.bary = a.barycentrics; p.id = InstanceID();",
         ),
         (1640, 0xa82fc0e37d6049df) => (
             "float t; uint primitive; uint instance; float2 bary;",
-            "p.t = RayTCurrent(); p.primitive = PrimitiveIndex(); p.instance = InstanceIndex(); p.bary = a.barycentrics;"
+            "p.t = RayTCurrent(); p.primitive = PrimitiveIndex(); p.instance = InstanceIndex(); p.bary = a.barycentrics;",
         ),
-        (1384, 0x0c1a50f836e3f357) => (
-            "float t; uint2 preserved; float2 bary;",
-            "p.t = RayTCurrent(); p.bary = a.barycentrics;"
-        ),
+        (1384, 0x0c1a50f836e3f357) => {
+            ("float t; uint2 preserved; float2 bary;", "p.t = RayTCurrent(); p.bary = a.barycentrics;")
+        }
         (1384, 0x49f4d0e87549927c) => ("float t;", "p.t = RayTCurrent();"),
         _ => return None,
     };
-    let mut hlsl = format!("struct Payload {{ {fields} }};\n[shader(\"closesthit\")]\nvoid {}(inout Payload p, BuiltInTriangleIntersectionAttributes a) {{ {stores} }}\n", state.name);
+    let mut hlsl = format!(
+        "struct Payload {{ {fields} }};\n[shader(\"closesthit\")]\nvoid {}(inout Payload p, BuiltInTriangleIntersectionAttributes a) {{ {stores} }}\n",
+        state.name
+    );
     if native == (1896, 0x7d4db16d0c45fcf4) {
         let export = state.any_hit.as_deref().filter(|name| identifier(name))?;
         // This native any-hit export only reloads its return address from
         // the lane stack. Returning normally accepts the current candidate.
-        writeln!(hlsl, "[shader(\"anyhit\")]\nvoid {export}(inout Payload p, BuiltInTriangleIntersectionAttributes a) {{}}").ok()?;
+        writeln!(
+            hlsl,
+            "[shader(\"anyhit\")]\nvoid {export}(inout Payload p, BuiltInTriangleIntersectionAttributes a) {{}}"
+        )
+        .ok()?;
     }
     Some(hlsl)
 }
@@ -231,11 +226,7 @@ fn closest_hit(state: &State<'_>) -> Option<String> {
 /// name that is not an HLSL identifier, or a continuation that fails to translate.
 pub fn library(bytes: &[u8]) -> Result<(String, String), String> {
     let state = State::parse(bytes).ok_or("invalid or unsupported serialized Xbox ray state")?;
-    let expected = if state.any_hit.is_some() {
-        ANY_HIT_TRAVERSAL
-    } else {
-        TRIANGLE_TRAVERSAL
-    };
+    let expected = if state.any_hit.is_some() { ANY_HIT_TRAVERSAL } else { TRIANGLE_TRAVERSAL };
     if !state
         .traversal
         .iter()
@@ -257,17 +248,30 @@ pub fn library(bytes: &[u8]) -> Result<(String, String), String> {
             // These Lumen passes initialize five hit words. Direct lighting
             // starts at frame word 1, radiosity and volume at 7, and the
             // radiance cache at 7 or 13. The next word is live across the call.
-            Some("LumenTranslucencyVolumeHardwareRayTracingRGS"
+            Some(
+                "LumenTranslucencyVolumeHardwareRayTracingRGS"
                 | "LumenRadianceCacheHardwareRayTracingRGS"
                 | "LumenSceneDirectLightingHardwareRayTracingRGS"
-                | "LumenRadiosityHardwareRayTracingRGS") => Some(continuation::Payload::Fixed(5)),
-            Some("LumenReflectionHardwareRayTracingRGS") if matches!(state.name.as_str(),
-                "LumenReflectionHardwareRayTracingRGS_af06c2ee" |
-                "LumenReflectionHardwareRayTracingRGS_8d5b0e96" |
-                "LumenReflectionHardwareRayTracingRGS_78010894") => Some(continuation::Payload::Fixed(5)),
-            Some("LumenReflectionHardwareRayTracingRGS") if matches!(state.name.as_str(),
-                "LumenReflectionHardwareRayTracingRGS_7f9f89a2" |
-                "LumenReflectionHardwareRayTracingRGS_74627350") => Some(continuation::Payload::Reflection),
+                | "LumenRadiosityHardwareRayTracingRGS",
+            ) => Some(continuation::Payload::Fixed(5)),
+            Some("LumenReflectionHardwareRayTracingRGS")
+                if matches!(
+                    state.name.as_str(),
+                    "LumenReflectionHardwareRayTracingRGS_af06c2ee"
+                        | "LumenReflectionHardwareRayTracingRGS_8d5b0e96"
+                        | "LumenReflectionHardwareRayTracingRGS_78010894"
+                ) =>
+            {
+                Some(continuation::Payload::Fixed(5))
+            }
+            Some("LumenReflectionHardwareRayTracingRGS")
+                if matches!(
+                    state.name.as_str(),
+                    "LumenReflectionHardwareRayTracingRGS_7f9f89a2" | "LumenReflectionHardwareRayTracingRGS_74627350"
+                ) =>
+            {
+                Some(continuation::Payload::Reflection)
+            }
             _ => None,
         };
         if let Some(payload) = payload {

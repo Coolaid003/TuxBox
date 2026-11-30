@@ -44,10 +44,7 @@ impl Leaf {
             return Err(E_NOTIMPL.into());
         }
         let declaration = format!("{payload} = type {{ ");
-        let fields = module
-            .lines()
-            .find_map(|s| s.strip_prefix(&declaration)?.strip_suffix(" }"))
-            .ok_or(E_NOTIMPL)?;
+        let fields = module.lines().find_map(|s| s.strip_prefix(&declaration)?.strip_suffix(" }")).ok_or(E_NOTIMPL)?;
         let words = fields.split(", ").count();
         if words > 5 || !fields.split(", ").all(|ty| matches!(ty, "i32" | "float")) {
             return Err(E_NOTIMPL.into());
@@ -95,7 +92,11 @@ impl Leaf {
 }}"#
         );
         let runtime = "%struct.RuntimeDataStruct* %runtime";
-        let _ = writeln!(ir, "define cc804 void @{}.ss_0({runtime}, [256 x i32]* %stack) noinline \"state_function\"=\"true\" \"xdxr.shaderkind\"=\"miss\" \"xdxr_indirect_callable\" {{", self.name);
+        let _ = writeln!(
+            ir,
+            "define cc804 void @{}.ss_0({runtime}, [256 x i32]* %stack) noinline \"state_function\"=\"true\" \"xdxr.shaderkind\"=\"miss\" \"xdxr_indirect_callable\" {{",
+            self.name
+        );
         let _ = writeln!(
             ir,
             r#"entry:
@@ -150,9 +151,7 @@ unsafe fn driver_module(compiler: &Compiler) -> Result<String> {
     }
     // SAFETY: `source` is non-null and NUL-terminated (above), and the driver object keeps it alive for the
     // call.
-    let runtime = unsafe { CStr::from_ptr(source) }
-        .to_str()
-        .map_err(|_| E_INVALIDARG)?;
+    let runtime = unsafe { CStr::from_ptr(source) }.to_str().map_err(|_| E_INVALIDARG)?;
     let state_id_is_u32 = runtime.lines().any(|line| {
         line.strip_prefix("define void @__xdxr_impl_XDXR_SetStateId(%struct.RuntimeDataStruct* ")
             .and_then(|args| args.split_once(','))
@@ -206,9 +205,7 @@ pub(super) unsafe fn compile(
         let mut found = None;
         for (index, blob) in inputs.iter().enumerate() {
             // SAFETY: `blob` is live, and its pointer and size describe its buffer while `bytes` is used.
-            let bytes = unsafe {
-                core::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize())
-            };
+            let bytes = unsafe { core::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) };
             let listing = core::str::from_utf8(bytes).map_err(|_| E_INVALIDARG)?;
             if let Ok(leaf) = Leaf::read(listing, &name) {
                 if found.is_some() {
@@ -247,8 +244,14 @@ pub(super) unsafe fn compile(
     for (i, leaf) in leaves.iter().enumerate() {
         let id = 6 + 2 * i;
         let name = &leaf.name;
-        let _ = writeln!(ir,r#"!{id} = !{{void (%struct.RuntimeDataStruct*, [256 x i32]*)* @{name}.ss_0, !"{name}.ss_0", null, null, !{}}}
-!{} = !{{i32 8, i32 11, i32 6, i32 {}, i32 5, !5}}"#, id+1, id+1, leaf.words * 4);
+        let _ = writeln!(
+            ir,
+            r#"!{id} = !{{void (%struct.RuntimeDataStruct*, [256 x i32]*)* @{name}.ss_0, !"{name}.ss_0", null, null, !{}}}
+!{} = !{{i32 8, i32 11, i32 6, i32 {}, i32 5, !5}}"#,
+            id + 1,
+            id + 1,
+            leaf.words * 4
+        );
     }
     let size = ir.len().try_into().map_err(|_| E_INVALIDARG)?;
     // SAFETY: `ir` is alive for the call, and `size` is its length.
@@ -262,11 +265,8 @@ pub(super) unsafe fn compile(
     if unsafe { result.GetStatus()? }.is_err() {
         return Ok(result);
     }
-    let mut support: Vec<_> = libraries
-        .iter()
-        .zip(&selected)
-        .filter_map(|(lib, used)| (!used).then_some(*lib))
-        .collect();
+    let mut support: Vec<_> =
+        libraries.iter().zip(&selected).filter_map(|(lib, used)| (!used).then_some(*lib)).collect();
     if !support.is_empty() {
         // The UMD contributes traversal helpers and a scheduling entry as ordinary
         // library inputs. Preserve their actual implementations in the collection.
@@ -276,9 +276,7 @@ pub(super) unsafe fn compile(
             // SAFETY: `collection` is live, and stays alive in this scope through the link below.
             data: unsafe { collection.GetBufferPointer() },
             // SAFETY: as above.
-            len: unsafe { collection.GetBufferSize() }
-                .try_into()
-                .map_err(|_| E_INVALIDARG)?,
+            len: unsafe { collection.GetBufferSize() }.try_into().map_err(|_| E_INVALIDARG)?,
         });
         // SAFETY: `support` points to the caller's bytecode and to `collection`, both alive for the call.
         result = unsafe { super::rename_libraries(&compiler.allocator, &support, &[])? };
@@ -290,10 +288,7 @@ pub(super) unsafe fn compile(
             // SAFETY: a non-null `info` holds one record per requested name (the contract), and `i` is below
             // that count.
             unsafe {
-                info.add(i).write(ShaderInfo {
-                    state: 0,
-                    stack_bytes: 4,
-                });
+                info.add(i).write(ShaderInfo { state: 0, stack_bytes: 4 });
             }
         }
     }

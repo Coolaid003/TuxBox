@@ -8,8 +8,12 @@ use super::*;
 ///
 /// The slot contract (module docs).
 pub(crate) unsafe extern "system" fn user_duplicate(_: &Object, user: *mut c_void, out: *mut *mut c_void) -> i32 {
-    if out.is_null() { return POINTER; }
-    if !is_user(user) { return INVALID; }
+    if out.is_null() {
+        return POINTER;
+    }
+    if !is_user(user) {
+        return INVALID;
+    }
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(user_handle()) };
     OK
@@ -22,7 +26,9 @@ pub(crate) extern "system" fn user_compare(_: &Object, a: *mut c_void, b: *mut c
 ///
 /// The slot contract (module docs).
 pub(crate) unsafe extern "system" fn user_max_users(_: &Object, out: *mut u32) -> i32 {
-    if out.is_null() { return POINTER; }
+    if out.is_null() {
+        return POINTER;
+    }
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(1) };
     OK
@@ -42,7 +48,9 @@ pub(crate) unsafe extern "system" fn user_add_async(_: &Object, options: u32, bl
 ///
 /// The slot contract (module docs).
 pub(crate) unsafe extern "system" fn user_add_result(_: &Object, block: *mut c_void, out: *mut *mut c_void) -> i32 {
-    if out.is_null() { return POINTER; }
+    if out.is_null() {
+        return POINTER;
+    }
     match take(block) {
         Ok(Payload::User) => {
             // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
@@ -57,8 +65,12 @@ pub(crate) unsafe extern "system" fn user_add_result(_: &Object, block: *mut c_v
 ///
 /// The slot contract (module docs).
 pub(crate) unsafe extern "system" fn user_local_id(_: &Object, user: *mut c_void, out: *mut u64) -> i32 {
-    if out.is_null() { return POINTER; }
-    if !is_user(user) { return INVALID; }
+    if out.is_null() {
+        return POINTER;
+    }
+    if !is_user(user) {
+        return INVALID;
+    }
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(LOCAL_ID) };
     OK
@@ -67,8 +79,12 @@ pub(crate) unsafe extern "system" fn user_local_id(_: &Object, user: *mut c_void
 ///
 /// The slot contract (module docs).
 pub(crate) unsafe extern "system" fn user_find_by_local_id(_: &Object, id: u64, out: *mut *mut c_void) -> i32 {
-    if out.is_null() { return POINTER; }
-    if id != LOCAL_ID { return NOT_FOUND; }
+    if out.is_null() {
+        return POINTER;
+    }
+    if id != LOCAL_ID {
+        return NOT_FOUND;
+    }
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(user_handle()) };
     OK
@@ -77,8 +93,12 @@ pub(crate) unsafe extern "system" fn user_find_by_local_id(_: &Object, id: u64, 
 ///
 /// The slot contract (module docs).
 pub(crate) unsafe extern "system" fn user_id(_: &Object, user: *mut c_void, out: *mut u64) -> i32 {
-    if out.is_null() { return POINTER; }
-    if !is_user(user) { return INVALID; }
+    if out.is_null() {
+        return POINTER;
+    }
+    if !is_user(user) {
+        return INVALID;
+    }
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(USER_ID) };
     OK
@@ -87,8 +107,12 @@ pub(crate) unsafe extern "system" fn user_id(_: &Object, user: *mut c_void, out:
 ///
 /// The slot contract (module docs).
 pub(crate) unsafe extern "system" fn user_find_by_id(_: &Object, id: u64, out: *mut *mut c_void) -> i32 {
-    if out.is_null() { return POINTER; }
-    if id != USER_ID { return NOT_FOUND; }
+    if out.is_null() {
+        return POINTER;
+    }
+    if id != USER_ID {
+        return NOT_FOUND;
+    }
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(user_handle()) };
     OK
@@ -97,8 +121,12 @@ pub(crate) unsafe extern "system" fn user_find_by_id(_: &Object, id: u64, out: *
 ///
 /// The slot contract (module docs).
 pub(crate) unsafe extern "system" fn user_is_guest(_: &Object, user: *mut c_void, out: *mut bool) -> i32 {
-    if out.is_null() { return POINTER; }
-    if !is_user(user) { return INVALID; }
+    if out.is_null() {
+        return POINTER;
+    }
+    if !is_user(user) {
+        return INVALID;
+    }
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(false) };
     OK
@@ -109,8 +137,12 @@ pub(crate) unsafe extern "system" fn user_is_guest(_: &Object, user: *mut c_void
 ///
 /// The slot contract (module docs).
 pub(crate) unsafe extern "system" fn user_state(_: &Object, user: *mut c_void, out: *mut u32) -> i32 {
-    if out.is_null() { return POINTER; }
-    if !is_user(user) { return INVALID; }
+    if out.is_null() {
+        return POINTER;
+    }
+    if !is_user(user) {
+        return INVALID;
+    }
     // SAFETY: `out` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { out.write(0) };
     OK
@@ -121,14 +153,25 @@ pub(crate) unsafe extern "system" fn user_state(_: &Object, user: *mut c_void, o
 ///
 /// The slot contract (module docs).
 pub(crate) unsafe extern "system" fn user_check_privilege(
-    _: &Object, user: *mut c_void, _options: u32, _privilege: u32, has: *mut bool, reason: *mut u32,
+    _: &Object,
+    user: *mut c_void,
+    _options: u32,
+    _privilege: u32,
+    has: *mut bool,
+    reason: *mut u32,
 ) -> i32 {
-    if has.is_null() { return POINTER; }
-    if !is_user(user) { return INVALID; }
+    if has.is_null() {
+        return POINTER;
+    }
+    if !is_user(user) {
+        return INVALID;
+    }
     // SAFETY: `has` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { has.write(true) };
-    // SAFETY: `reason` is non-null here and writable (the slot contract).
-    if !reason.is_null() { unsafe { reason.write(0) } };
+    if !reason.is_null() {
+        // SAFETY: `reason` is non-null here and writable (the slot contract).
+        unsafe { reason.write(0) }
+    };
     OK
 }
 /// XUserRegisterForChangeEvent: the single user never changes.
@@ -137,9 +180,15 @@ pub(crate) unsafe extern "system" fn user_check_privilege(
 ///
 /// The slot contract (module docs).
 pub(crate) unsafe extern "system" fn user_register_change(
-    _: &Object, _queue: usize, _context: *mut c_void, _callback: *mut c_void, token: *mut u64,
+    _: &Object,
+    _queue: usize,
+    _context: *mut c_void,
+    _callback: *mut c_void,
+    token: *mut u64,
 ) -> i32 {
-    if token.is_null() { return POINTER; }
+    if token.is_null() {
+        return POINTER;
+    }
     // SAFETY: `token` was checked non-null and is the caller's writable output (the slot contract).
     unsafe { token.write(next_token()) };
     OK

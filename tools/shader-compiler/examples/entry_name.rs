@@ -4,6 +4,13 @@ fn main() {
     for path in std::env::args().skip(1) {
         let Ok(bytes) = std::fs::read(&path) else { continue };
         let Ok(ex) = tuxbox_xshader::extract(&bytes) else { continue };
-        println!("{:?} {:?} {:?} {} {}", ex.entry.as_deref().unwrap_or("-"), ex.stage, ex.psv_threads, ex.isa.len(), path.rsplit('/').next().unwrap_or(""));
+        println!(
+            "{:?} {:?} {:?} {} {}",
+            ex.entry.as_deref().unwrap_or("-"),
+            ex.stage,
+            ex.psv_threads,
+            ex.isa.len(),
+            path.rsplit('/').next().unwrap_or("")
+        );
     }
 }

@@ -94,9 +94,9 @@ impl Deferred {
             if count <= 16 || count.is_power_of_two() {
                 let dest = self.dest;
                 match result {
-                    Ok(()) => log(&format!(
-                        "rehydration at {dest:#x}: geometry {index} decoded at submission (#{count})"
-                    )),
+                    Ok(()) => {
+                        log(&format!("rehydration at {dest:#x}: geometry {index} decoded at submission (#{count})"))
+                    }
                     Err(why) => log(&format!(
                         "rehydration at {dest:#x}: geometry {index} left empty at submission, {why} (#{count})"
                     )),
@@ -276,12 +276,13 @@ pub unsafe extern "system" fn rehydrate(
             continue;
         }
         // SAFETY: `owner` is the list's controlling guest device.
-        let placed = unsafe { blas::replacement_destination(owner, guest, plan.extent, plan.result) }
-            .and_then(|(storage, native, released)| {
+        let placed = unsafe { blas::replacement_destination(owner, guest, plan.extent, plan.result) }.and_then(
+            |(storage, native, released)| {
                 retain(&state, &[&storage])?;
                 super::super::raytracing::release(&mut state, released)?;
                 Ok((storage, native))
-            });
+            },
+        );
         let (storage, native) = match placed {
             Ok(placed) => placed,
             Err(error) => {
@@ -298,8 +299,7 @@ pub unsafe extern "system" fn rehydrate(
         let label = crate::diagnostics::gpu_trace::enabled().then(|| {
             std::sync::Arc::<str>::from(format!(
                 "guest_dst={guest:#x} native_dst={native:#x} scratch={:#x} bytes={}",
-                plan.build.ScratchAccelerationStructureData,
-                plan.result
+                plan.build.ScratchAccelerationStructureData, plan.result
             ))
         });
         crate::diagnostics::gpu_trace::around(
@@ -313,7 +313,9 @@ pub unsafe extern "system" fn rehydrate(
         );
         if late {
             deferred += 1;
-            state.scene_commands.push(SceneCommand::Rehydrate(Deferred { dest: guest, late: core::mem::take(&mut plan.late) }));
+            state
+                .scene_commands
+                .push(SceneCommand::Rehydrate(Deferred { dest: guest, late: core::mem::take(&mut plan.late) }));
         } else {
             built += 1;
         }
@@ -332,7 +334,9 @@ pub unsafe extern "system" fn rehydrate(
             Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
             Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
             Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                UAV: core::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: core::mem::ManuallyDrop::new(None) }),
+                UAV: core::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                    pResource: core::mem::ManuallyDrop::new(None),
+                }),
             },
         };
         // SAFETY: `host` is recording, and the UAV barrier names no resource.

@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Enc, Insn};
-use crate::{meta::SigElement, ShaderExtract};
+use crate::{ShaderExtract, meta::SigElement};
 
 /// Components of one signature register that a half-float parameter carries from `channel`
 /// on, two to a channel.
@@ -38,7 +38,8 @@ impl Param {
     pub fn channel(&self, register: u32, component: usize) -> Option<(usize, Option<bool>)> {
         match self {
             Param::Full(r) => (*r == register).then_some((component, None)),
-            Param::Half(rows) => rows.iter()
+            Param::Half(rows) => rows
+                .iter()
                 .find(|r| r.register == register && (r.component..r.component + r.count).contains(&component))
                 .map(|r| {
                     let at = component - r.component;
@@ -114,7 +115,8 @@ pub(super) fn inputs(ex: &ShaderExtract, insns: &[Insn]) -> Vec<Param> {
     }
     let count = parameter_count(ex);
     let all = assign(sig, &ex.flat_inputs, |e| e.sysval == 0);
-    count.and_then(|count| forced(&all, sig, &ex.flat_inputs, count, &interpolations(insns)))
+    count
+        .and_then(|count| forced(&all, sig, &ex.flat_inputs, count, &interpolations(insns)))
         .filter(|forced| !reads.iter().any(|&r| rejects(forced, sig, r)))
         .unwrap_or(layout)
 }
@@ -134,17 +136,22 @@ fn hardware_inputs(ex: &ShaderExtract) -> Option<Vec<Param>> {
     }
     let count = parameter_count(ex).filter(|&count| count <= 32)?;
     let mut halves = half_parameters(&ex.half_inputs).into_iter();
-    ex.fssm.get(0x138..0x138 + count * 8)?.chunks_exact(8).enumerate().map(|(n, record)| {
-        if !matches!(record[0], 6 | 7) || usize::from(record[3]) != n {
-            return None;
-        }
-        let register = u32::from(record[1]);
-        if record[7] & 0x10 == 0 {
-            return Some(Param::Full(register));
-        }
-        // The hardware drops a half-float parameter nothing reads.
-        halves.find(|rows| rows[0].register == register).map(Param::Half)
-    }).collect()
+    ex.fssm
+        .get(0x138..0x138 + count * 8)?
+        .chunks_exact(8)
+        .enumerate()
+        .map(|(n, record)| {
+            if !matches!(record[0], 6 | 7) || usize::from(record[3]) != n {
+                return None;
+            }
+            let register = u32::from(record[1]);
+            if record[7] & 0x10 == 0 {
+                return Some(Param::Full(register));
+            }
+            // The hardware drops a half-float parameter nothing reads.
+            halves.find(|rows| rows[0].register == register).map(Param::Half)
+        })
+        .collect()
 }
 
 /// Half-float parameters for interpolated half-float input elements `(register, mask)` in
@@ -190,7 +197,8 @@ fn declared_inputs(ex: &ShaderExtract, insns: &[Insn]) -> Vec<Param> {
     // Without PS09 a clip distance can still take an exported parameter, even
     // if the pixel stage never interpolates it. Only use the producer layout
     // when the hardware count and every accessed component confirm it.
-    if ex.ps09_pixel_inputs.is_none() && sig.iter().any(|e| e.sysval == 2)
+    if ex.ps09_pixel_inputs.is_none()
+        && sig.iter().any(|e| e.sysval == 2)
         && reads.iter().any(|&r| rejects(&used, sig, r))
     {
         let exported = assign(sig, &ex.flat_inputs, |e| matches!(e.sysval, 0 | 2));
@@ -198,7 +206,8 @@ fn declared_inputs(ex: &ShaderExtract, insns: &[Insn]) -> Vec<Param> {
             // Dropping unused rows before packing can retain the same parameter
             // count while moving the halves. The observed components must decide.
             let compact = assign(sig, &ex.flat_inputs, |e| e.sysval == 2 || e.sysval == 0 && read(e.register));
-            if compact.len() != exported.len() || !reads.iter().all(|&r| declared(&compact, sig, r))
+            if compact.len() != exported.len()
+                || !reads.iter().all(|&r| declared(&compact, sig, r))
                 || reads.iter().all(|&r| component(&compact, r) == component(&exported, r))
             {
                 return exported;
@@ -222,27 +231,48 @@ fn component(params: &[Param], (attr, channel, half): Read) -> Option<(u32, usiz
 /// an existing full parameter, so that case must keep the existing layout.
 fn rejects(params: &[Param], sig: &[SigElement], r: Read) -> bool {
     let Some((reg, ch)) = component(params, r) else { return true };
-    r.2.is_some() && !sig.iter().any(|e| e.sysval == 0 && e.register == reg && e.mask >> ch & 1 != 0
-        && !matches!(e.comp_type, 1 | 2))
+    r.2.is_some()
+        && !sig
+            .iter()
+            .any(|e| e.sysval == 0 && e.register == reg && e.mask >> ch & 1 != 0 && !matches!(e.comp_type, 1 | 2))
 }
 
 fn declared(params: &[Param], sig: &[SigElement], r: Read) -> bool {
     let Some((reg, ch)) = component(params, r) else { return false };
     let half = r.2.is_some();
-    matches!(params[r.0], Param::Half(_)) == half && sig.iter().any(|e|
-        e.sysval == 0 && e.register == reg && e.mask & e.rw_mask & (1 << ch) != 0)
+    matches!(params[r.0], Param::Half(_)) == half
+        && sig.iter().any(|e| e.sysval == 0 && e.register == reg && e.mask & e.rw_mask & (1 << ch) != 0)
 }
 
 /// Parameter, channel and half (`None` for the whole channel) of each interpolation.
 fn reads(insns: &[Insn]) -> BTreeSet<(usize, usize, Option<bool>)> {
-    insns.iter().filter_map(|ins| match ins.enc {
-        Enc::Vinterp => Some((usize::try_from(ins.aux.imm).ok()?, usize::try_from(ins.aux.imm2).ok()?, None)),
-        Enc::Vop3 if ins.mnemonic.starts_with("v_interp_p") && ins.mnemonic.ends_with("_f16") => {
-            let (attr, channel, high) = super::Emitter::f16_interp_descriptor(*ins.raw.get(1)?);
-            Some((attr, channel, Some(high)))
-        }
-        Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => None,
-    }).collect()
+    insns
+        .iter()
+        .filter_map(|ins| match ins.enc {
+            Enc::Vinterp => Some((usize::try_from(ins.aux.imm).ok()?, usize::try_from(ins.aux.imm2).ok()?, None)),
+            Enc::Vop3 if ins.mnemonic.starts_with("v_interp_p") && ins.mnemonic.ends_with("_f16") => {
+                let (attr, channel, high) = super::Emitter::f16_interp_descriptor(*ins.raw.get(1)?);
+                Some((attr, channel, Some(high)))
+            }
+            Enc::Sop2
+            | Enc::Sopk
+            | Enc::Sop1
+            | Enc::Sopc
+            | Enc::Sopp
+            | Enc::Smem
+            | Enc::Vop2
+            | Enc::Vop1
+            | Enc::Vopc
+            | Enc::Vop3
+            | Enc::Ds
+            | Enc::Mubuf
+            | Enc::Mtbuf
+            | Enc::Mimg
+            | Enc::Flat
+            | Enc::Exp
+            | Enc::Unknown => None,
+        })
+        .collect()
 }
 
 /// One interpolation of a parameter: channel, half, and whether it takes a
@@ -268,7 +298,10 @@ fn interpolations(insns: &[Insn]) -> BTreeMap<usize, BTreeSet<Interpolation>> {
 /// takes a vertex's own value. `None` unless some choice fits and every choice
 /// that fits reads each component from the same register.
 fn forced(
-    all: &[Param], sig: &[SigElement], flat: &[u32], count: usize,
+    all: &[Param],
+    sig: &[SigElement],
+    flat: &[u32],
+    count: usize,
     reads: &BTreeMap<usize, BTreeSet<Interpolation>>,
 ) -> Option<Vec<Param>> {
     if count == 0 || count > all.len() || reads.keys().any(|&parameter| parameter >= count) {
@@ -284,7 +317,9 @@ fn forced(
         reads.get(&parameter).into_iter().flatten().all(|&(channel, half, own)| {
             source(param, channel, half).is_some_and(|(register, component)| {
                 let rows = || sig.iter().filter(|e| e.sysval == 0 && e.register == register);
-                component < 4 && rows().next().is_some() && (own || !flat.contains(&register))
+                component < 4
+                    && rows().next().is_some()
+                    && (own || !flat.contains(&register))
                     && (rows().any(|e| e.mask & e.rw_mask & (1 << component) != 0)
                         // VINTRP supplies a default for a channel the register lacks.
                         || half.is_none() && !rows().any(|e| e.mask & (1 << component) != 0))
@@ -314,11 +349,14 @@ fn forced(
         }
     }
     let mut next = 0;
-    places.iter().map(|choices| {
-        let at = *choices.iter().find(|&&at| at >= next)?;
-        next = at + 1;
-        Some(all[at].clone())
-    }).collect()
+    places
+        .iter()
+        .map(|choices| {
+            let at = *choices.iter().find(|&&at| at >= next)?;
+            next = at + 1;
+            Some(all[at].clone())
+        })
+        .collect()
 }
 
 /// Whether `params` carries a component the program declares it reads there.
