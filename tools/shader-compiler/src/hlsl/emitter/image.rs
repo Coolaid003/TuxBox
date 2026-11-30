@@ -780,6 +780,14 @@ impl<'a> Emitter<'a> {
                 return Err("image_get_lod requires 32-bit X/Y results".into());
             }
             self.require_compute_derivatives()?;
+            // The level comes from how the coordinates within a slice change
+            // between pixels. The slice of an array view has no part in it, and
+            // HLSL's query takes the coordinates without it.
+            let cvec = match dim {
+                4 => coords[0].clone(),
+                5 => format!("float2({}, {})", coords[0], coords[1]),
+                _ => cvec,
+            };
             self.line(&format!("float2 t{t} = float2({tex}.CalculateLevelOfDetail({smp}, {cvec}), {tex}.CalculateLevelOfDetailUnclamped({smp}, {cvec}));"));
             let mut dst = vd;
             for (bit, component) in [(1, "x"), (2, "y")] {
