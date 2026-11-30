@@ -66,14 +66,13 @@ fn fast_lanes_match_the_clock_by_clock_decoder() {
             for mode in 0..3 {
                 let longest = [1, 7, 60, 1500][random.below(4) as usize];
                 let symbols = random_lanes(widths, per_lane, mode, &mut random);
-                let data = stream(widths, &symbols, longest, &mut random);
+                let mut data = stream(widths, &symbols, longest, &mut random);
                 let expected = reference(&data, widths, per_lane);
                 assert!(expected.is_ok());
                 assert_eq!(fast(&data, widths, per_lane), expected, "{format:?}, {per_lane} per lane, mode {mode}");
                 decoded += 1;
-                let mut padded = data.clone();
-                padded.extend([0; 21]);
-                let slice = lanes::decode_slice(&padded, widths, per_lane, &MODELS).unwrap();
+                data.extend([0; 21]);
+                let slice = lanes::decode_slice(&data, widths, per_lane, &MODELS).unwrap();
                 assert_eq!((slice.symbols, slice.consumed), expected.unwrap());
             }
         }

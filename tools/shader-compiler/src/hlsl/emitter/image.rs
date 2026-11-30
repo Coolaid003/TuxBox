@@ -524,7 +524,7 @@ impl<'a> Emitter<'a> {
                     let e = match ety {
                         "float4" => format!("asuint({x})"),
                         "int4" => format!("(uint){x}"),
-                        _ => x.clone(),
+                        _ => x,
                     };
                     self.wv(&Opnd::Vgpr(vd + n), &e)?;
                 }

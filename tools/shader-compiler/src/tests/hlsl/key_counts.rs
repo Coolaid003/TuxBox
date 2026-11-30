@@ -90,7 +90,7 @@ fn another_shape_keeps_the_loop() {
         disassemble(&words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>())
     };
     for wide in [false, true] {
-        let words = fixture::words(wide, Valid::Inside, false, &[]);
+        let mut words = fixture::words(wide, Valid::Inside, false, &[]);
         let insns = program(wide, Valid::Inside, false, &[]);
         let word = |mnemonic: &str| insns[find(&insns, mnemonic)].offset / 4;
         // The old value returned to the adding lane (GLC).
@@ -112,11 +112,10 @@ fn another_shape_keeps_the_loop() {
         let remain = word("v_xor_b32");
         assert!(kept(rebuilt(words.clone(), remain, 0x7e00_0000)));
         // A branch into the loop from outside.
-        let mut entered = words.clone();
         let target = word("v_readfirstlane_b32");
-        entered.insert(2, 0xbf85_0000 | (target as u32 + 1 - 3));
-        let entered = disassemble(&entered.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>());
-        assert!(lower_key_counts(&mut entered.clone()).is_empty());
+        words.insert(2, 0xbf85_0000 | (target as u32 + 1 - 3));
+        let mut entered = disassemble(&words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>());
+        assert!(lower_key_counts(&mut entered).is_empty());
     }
     // In a 64-lane wave a mask takes two registers; the saved EXEC may not share one with the key.
     let words = fixture::words(true, Valid::Inside, false, &[]);

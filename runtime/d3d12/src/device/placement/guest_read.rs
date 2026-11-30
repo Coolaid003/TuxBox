@@ -99,7 +99,7 @@ impl Drop for Check<'_> {
 /// Counts a check that found every mip as it was, or restarts the count.
 fn settle(stable: &std::sync::atomic::AtomicU32, settled: bool) {
     if settled {
-        let _ = stable.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_add(1)));
+        let _ = stable.try_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_add(1)));
     } else {
         stable.store(0, Ordering::Release);
     }
