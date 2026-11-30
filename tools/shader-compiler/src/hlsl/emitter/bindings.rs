@@ -18,7 +18,7 @@ impl<'a> Emitter<'a> {
         if let Some(parameter) = named {
             return match &self.ex.root_sig.as_ref()?.params.get(parameter)?.kind {
                 crate::meta::RootParamKind::Table(r) => Some(r),
-                _ => None,
+                crate::meta::RootParamKind::Constants { .. } | crate::meta::RootParamKind::Descriptor { .. } => None,
             };
         }
         // Root descriptor-table pointers arrive in consecutive user SGPRs: from s4 in compute
@@ -36,7 +36,7 @@ impl<'a> Emitter<'a> {
         if let Some(parameter) = sampler_heap::vertex_table_parameter(self.ex, sgpr) {
             return match &self.ex.root_sig.as_ref()?.params.get(parameter)?.kind {
                 crate::meta::RootParamKind::Table(r) => Some(r),
-                _ => None,
+                crate::meta::RootParamKind::Constants { .. } | crate::meta::RootParamKind::Descriptor { .. } => None,
             };
         }
         // Geometry shaders: SRV table in s22, CBV table in s23 (6a6bdf123db8b5b0).
@@ -46,12 +46,12 @@ impl<'a> Emitter<'a> {
             Stage::Geometry => 22,
             // In the NGG ABI s25/s26 are mesh-visible parameter tables 9/10.
             Stage::Mesh => 16,
-            _ => chained.unwrap_or(8),
+            Stage::Pixel | Stage::Vertex | Stage::Hull | Stage::Domain | Stage::Amplification | Stage::Unknown(_) => chained.unwrap_or(8),
         };
         let idx = (sgpr as usize).checked_sub(base)?;
         match &self.ex.root_sig.as_ref()?.params.get(idx)?.kind {
             crate::meta::RootParamKind::Table(r) => Some(r),
-            _ => None,
+            crate::meta::RootParamKind::Constants { .. } | crate::meta::RootParamKind::Descriptor { .. } => None,
         }
     }
 

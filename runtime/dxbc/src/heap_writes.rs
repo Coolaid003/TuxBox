@@ -12,17 +12,20 @@
 
 /// Register and space of the bitmap.
 pub const REGISTER: u32 = 0;
+/// Register space of the bitmap.
 pub const SPACE: u32 = 32766;
 /// Bits in the bitmap: the unknown bit and one per slot below `SLOTS`. A
 /// store through a higher slot sets the unknown bit, so a root UAV, which has
 /// no bounds, is never written past this size.
 pub const BITS: u32 = 1 << 20;
+/// Descriptor slots the bitmap names one by one.
 pub const SLOTS: u32 = BITS - 1;
 /// Bytes the runtime gives the bitmap.
 pub const BYTES: u64 = BITS as u64 / 8;
 
 /// What a bitmap records: whether a slot was unknown, and the slots stored
 /// through, in ascending order.
+#[must_use]
 pub fn decode(words: &[u32]) -> (bool, Vec<u32>) {
     let unknown = words.first().is_some_and(|word| word & 1 != 0);
     let mut slots = Vec::new();

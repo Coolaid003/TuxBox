@@ -3,22 +3,30 @@
 //! PSV supplies the register space and independently confirms each used resource.
 use crate::{Dxbc, compute_threads, xdat};
 
+/// One resource a program reads through a descriptor table or root descriptor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Binding {
+    /// The root parameter that holds the table.
     pub table: u32,
     /// The descriptor range type (0 SRV, 1 UAV, 2 CBV), or ROOT_SRV, for which
     /// `table` is the root parameter and `slot` is 0.
     pub kind: u32,
+    /// Shader register.
     pub register: u32,
+    /// Register space.
     pub space: u32,
+    /// The descriptor's slot in the table.
     pub slot: u32,
 }
 
+/// Root constants a program resolves descriptor indices with.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ResolveConstants {
     /// The root parameter that holds the constants.
     pub param: u32,
+    /// Constant buffer register.
     pub register: u32,
+    /// Register space.
     pub space: u32,
 }
 
@@ -28,6 +36,7 @@ fn word(bytes: &[u8], at: usize) -> Option<u32> {
 
 /// Validated physical binding records for FSSM 1.1 programs. Each row holds
 /// the binding class, dword offset, register, resource shape and hardware location.
+#[must_use]
 pub fn records(program: &[u8]) -> Option<impl ExactSizeIterator<Item = [u32; 5]> + '_> {
     if program.get(..8)? != b"FSSM\x01\x01\0\0"
         || word(program, 8)? as usize != program.len().checked_sub(16)?
@@ -38,6 +47,7 @@ pub fn records(program: &[u8]) -> Option<impl ExactSizeIterator<Item = [u32; 5]>
 }
 
 /// FSSM 1.1 root argument records, separate from the used-resource table.
+#[must_use]
 pub fn user_data_records(program: &[u8]) -> Option<impl ExactSizeIterator<Item = [u32; 5]> + '_> {
     let _ = records(program)?;
     table_rows(program, 0xe8, 0xf8)
@@ -70,16 +80,20 @@ fn table_rows(
 }
 
 /// Returns the resource table ABI only when hardware reflection and PSV agree.
+#[must_use]
 pub fn bindings(bytes: &[u8], stage: u32) -> Option<Vec<Binding>> {
     read_bindings(bytes, stage, None).map(|(bindings, _)| bindings)
 }
 
 /// Also require every descriptor to appear at the same SGPR and offset in
 /// the independently encoded user-data layout.
+#[must_use]
 pub fn root_bindings(bytes: &[u8], stage: u32, root: &crate::rootsig::RootSig) -> Option<Vec<Binding>> {
     read_bindings(bytes, stage, Some(root)).map(|(bindings, _)| bindings)
 }
 
+/// The bindings of a compute program against `root`, with the root constants it resolves indices through.
+#[must_use]
 pub fn compute_root_bindings(
     bytes: &[u8],
     root: &crate::rootsig::RootSig,
@@ -293,6 +307,7 @@ fn read_bindings(
 ///
 /// An unrelated resource that would make [`read_bindings`] fail does not reject
 /// this slot. Root constants and inline samplers are not descriptor loads.
+#[must_use]
 pub fn corroborated_descriptor(
     program: &[u8],
     resources: &[[u32; 4]],
@@ -323,6 +338,7 @@ pub fn corroborated_descriptor(
 
 /// The same descriptor as [`corroborated_descriptor`], when `root` leaves its
 /// table slot empty.
+#[must_use]
 pub fn uncovered_descriptor(
     program: &[u8],
     resources: &[[u32; 4]],
@@ -356,6 +372,7 @@ const UNCOVERED_SPACE: u32 = 32_700;
 
 /// FSSM descriptor slots missing from an embedded root. Each returned binding
 /// is one range to append: the slot is uncovered and the register is free.
+#[must_use]
 pub fn missing_root_descriptors(bytes: &[u8], root: &crate::rootsig::RootSig) -> Vec<Binding> {
     let Some((program, resources)) = stage_program(bytes, 5) else {
         return Vec::new();
@@ -407,6 +424,7 @@ fn multi_table_descriptor(location: u32, root: &crate::rootsig::RootSig) -> Opti
 
 /// Merge vertex and pixel table bindings under one root. Both stages must agree:
 /// a slot holding two registers, or a register at two slots, returns None.
+#[must_use]
 pub fn merge_raster_bindings(mut vertex: Vec<Binding>, pixel: Vec<Binding>) -> Option<Vec<Binding>> {
     for b in pixel {
         let same_slot = vertex.iter().find(|r| (r.table, r.slot) == (b.table, b.slot));
@@ -422,6 +440,7 @@ pub fn merge_raster_bindings(mut vertex: Vec<Binding>, pixel: Vec<Binding>) -> O
 }
 
 /// How many root parameters, from the first, are descriptor tables.
+#[must_use]
 pub fn leading_tables(root: &crate::rootsig::RootSig) -> usize {
     root.params.iter()
         .take_while(|param| matches!(param.kind, crate::rootsig::RootParamKind::Table(_)))
@@ -624,6 +643,7 @@ fn psv_resources(psv: &[u8]) -> Option<Vec<[u32; 4]>> {
 
 /// Wave32 layout with two table pointers, four root constants and both heaps.
 /// GroupID follows in s12. Return the register encoded for those constants.
+#[must_use]
 pub fn resolve_constants_register(program: &[u8]) -> Option<u32> {
     let mut tables = [false; 2];
     let mut constants = None;
@@ -648,6 +668,7 @@ pub fn resolve_constants_register(program: &[u8]) -> Option<u32> {
 /// Two table pointers can be followed by a reserved resource-heap SGPR even
 /// when the compiler eliminated all direct resource accesses. Group X then
 /// starts in s7. Validate the user-data allocation separately from SFI0 usage.
+#[must_use]
 pub fn two_tables_and_heap(program: &[u8]) -> bool {
     let Some(rows) = table_rows(program, 0xe8, 0xf8) else { return false };
     let mut seen = [false; 3];
@@ -665,6 +686,7 @@ pub fn two_tables_and_heap(program: &[u8]) -> bool {
 
 /// User-data layout for the global descriptor heap. Root constants and the
 /// heap's SGPR are independently represented alongside the physical bindings.
+#[must_use]
 pub fn pixel_heap_base(program: &[u8], count: u32) -> Option<u32> {
     if !(1..=4).contains(&count) {
         return None;
@@ -690,6 +712,7 @@ pub fn pixel_heap_base(program: &[u8], count: u32) -> Option<u32> {
 /// A pixel program with only static samplers and register-backed constants
 /// requests descriptor heap resources through SFI0. DXIL declares this feature
 /// independently of any root signature passed in the pipeline stream.
+#[must_use]
 pub fn pixel_heap_indices(shader: &[u8], root_constant_count: u32) -> bool {
     fn check(shader: &[u8], count: u32) -> Option<()> {
         if !(1..=4).contains(&count) {
@@ -726,6 +749,7 @@ pub fn pixel_heap_indices(shader: &[u8], root_constant_count: u32) -> bool {
 /// Which root-constant word contains the logical descriptor used by scalar
 /// buffer loads, and which bits select that descriptor. Runtime checks the
 /// actual view at this index before executing an HLSL ConstantBuffer load.
+#[must_use]
 pub fn scalar_heap_index(shader: &[u8], count: u32) -> Option<(u32, u32)> {
     if !pixel_heap_indices(shader, count) {
         return None;
@@ -745,6 +769,11 @@ pub fn scalar_heap_index(shader: &[u8], count: u32) -> Option<(u32, u32)> {
 /// each fetch through its defining left shift and optional AND. A branch may
 /// not enter between a definition and the fetch, and the entry SGPR supplying
 /// the index must be preserved throughout the shader.
+///
+/// # Panics
+///
+/// Never: each `expect` converts a value the function has already bounded.
+#[must_use]
 pub fn scalar_heap_operand(isa: &[u8], count: u32) -> Option<(u32, u32)> {
     use crate::rdna2::{self, Enc, Opnd};
     use std::collections::BTreeSet;

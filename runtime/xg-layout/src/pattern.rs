@@ -6,9 +6,13 @@ use super::*;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SwizzlePatternInfo {
+    /// The hardware swizzle equation index.
     pub equation: u32,
+    /// Block width in elements.
     pub block_width: u32,
+    /// Block height in elements.
     pub block_height: u32,
+    /// Block depth in slices.
     pub block_slices: u32,
 }
 
@@ -40,6 +44,7 @@ impl Plane {
     /// `dimension` is the XG resource dimension: 2 for a 1D texture, 3 for 2D
     /// and 4 for a volume. The equation index is the console's table index for
     /// the swizzle mode and element size; linear resources report `0xffffffff`.
+    #[must_use]
     pub fn swizzle_pattern_info(&self, dimension: u32) -> Option<SwizzlePatternInfo> {
         let mip = &self.mips[0];
         let bytes = self.element_bytes;

@@ -52,7 +52,7 @@ impl<'a> Emitter<'a> {
         let high = match operand {
             Opnd::Vgpr(n) => Opnd::Vgpr(n.checked_add(1).ok_or("VGPR pair overflows")?),
             Opnd::Sgpr(0..=104) | Opnd::ExecLo | Opnd::VccLo | Opnd::ConstInt(_) | Opnd::Null => hi(operand),
-            _ => return Err("unsupported 64-bit operand pair".into()),
+            Opnd::Sgpr(_) | Opnd::VccHi | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => return Err("unsupported 64-bit operand pair".into()),
         };
         self.touch(&high);
         self.numeric_input(&high)

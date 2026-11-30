@@ -14,7 +14,7 @@ fn parts(s: Sym) -> Option<(Kind, usize)> {
         Sym::HeapDescriptor(n, Some(o)) => Some((Kind::Resource(n), o)),
         Sym::HeapSamplerIndex(Some(o)) => Some((Kind::Sampler, o)),
         Sym::HeapWord(k, Some(o)) => Some((Kind::Word(k), o)),
-        _ => None,
+        Sym::DirectRaw(_) | Sym::MeshRawAddress { .. } | Sym::SamplerOffset(_) | Sym::HeapSampler(_) | Sym::HeapOffset | Sym::HeapDescriptor(..) | Sym::HeapWord(..) | Sym::HeapSamplerIndex(_) | Sym::HeapSamplerOffset | Sym::NoLaneRead | Sym::InlineWord(_) | Sym::Table(_) | Sym::Desc { .. } | Sym::Multi { .. } | Sym::Code | Sym::Size(_) | Sym::Address(_) | Sym::MaybeAddress(_) => None,
     }
 }
 

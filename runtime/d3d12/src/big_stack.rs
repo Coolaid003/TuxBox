@@ -151,10 +151,7 @@ where
         // The caller may already have dropped the receiver. That is the deadline.
         let _ = tx.send(value);
     });
-    let handle = match spawned {
-        Ok(handle) => handle,
-        Err(_) => return PipelineWait::Ready(run_logged(label, take_job(&shared))),
-    };
+    let Ok(handle) = spawned else { return PipelineWait::Ready(run_logged(label, take_job(&shared))) };
     match rx.recv_timeout(deadline) {
         Ok(value) => {
             join_or_resume(handle);

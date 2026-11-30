@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The answer errs towards true: a desktop shader, a container this reader
 /// does not know, an undecoded instruction and an indirect jump all count as
 /// a possible image write.
+#[must_use]
 pub fn may_write_images(shader: &[u8]) -> bool {
     writes_no_image(shader).is_none()
 }
@@ -45,6 +46,7 @@ fn translated_away(op: &rdna2::Insn, vertex: bool) -> bool {
 
 /// `Some` when the instruction stream is fully decoded, stays inside itself
 /// and has no image store or image atomic.
+#[must_use]
 pub fn isa_writes_no_image(isa: &[u8]) -> Option<()> {
     stage_writes_no_image(isa, false)
 }
@@ -79,6 +81,7 @@ pub type TableSlot = (u32, u32);
 /// it may write through something else: a view picked from the resource heap,
 /// a descriptor this reader cannot trace, or anything `may_write_images`
 /// already counts as unknown. An empty list is a program that writes no image.
+#[must_use]
 pub fn table_image_writes(shader: &[u8]) -> Option<Vec<TableSlot>> {
     let container = Dxbc::parse(shader).ok()?;
     let part = container.chunk(b"DXIL")?;
@@ -235,7 +238,7 @@ fn spill_registers(ops: &[rdna2::Insn]) -> Vec<u8> {
             }
             Enc::Mimg => image_width(op),
             // Stores name what they read here, which is taken as written too.
-            _ => 16,
+            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Flat | Enc::Exp | Enc::Unknown => 16,
         };
         for operand in &op.dst {
             if let Vgpr(first) = *operand {
@@ -314,7 +317,7 @@ fn merge(
 fn copied(origins: &[Origin], value: Value) -> Value {
     match value {
         Value::Descriptor(origin, _) if matches!(origins[usize::from(origin)], Origin::Either(_)) => Value::Unknown,
-        value => value,
+        value @ (Value::Entry(_) | Value::Constant(_) | Value::Descriptor(..) | Value::Unknown) => value,
     }
 }
 
@@ -342,6 +345,7 @@ const NO_REGISTER: u32 = 125;
 /// `None` when a store's descriptor does not come, on every path, from an
 /// eight-dword load at a constant offset of such a pointer. Paths may load
 /// different ones: the store then names each.
+#[must_use]
 pub fn isa_table_image_writes(isa: &[u8], tables: &[(u8, u32)]) -> Option<Vec<TableSlot>> {
     stage_table_image_writes(isa, tables, false)
 }
@@ -408,7 +412,7 @@ fn stage_table_image_writes(isa: &[u8], tables: &[(u8, u32)], vertex: bool) -> O
                     rdna2::Opnd::Sgpr(from) => copied(&origins, read(from)),
                     rdna2::Opnd::ConstInt(value) => u32::try_from(value).map_or(Value::Unknown, Value::Constant),
                     rdna2::Opnd::Literal(value) => Value::Constant(value),
-                    _ => Value::Unknown,
+                    rdna2::Opnd::Vgpr(_) | rdna2::Opnd::VccLo | rdna2::Opnd::VccHi | rdna2::Opnd::ExecLo | rdna2::Opnd::ExecHi | rdna2::Opnd::M0 | rdna2::Opnd::Scc | rdna2::Opnd::Null | rdna2::Opnd::ConstF32(_) | rdna2::Opnd::Raw(_) | rdna2::Opnd::Temp(_) => Value::Unknown,
                 };
             }
             ("v_writelane_b32", Some(&rdna2::Opnd::Vgpr(register)), Some(source)) => {
@@ -417,7 +421,7 @@ fn stage_table_image_writes(isa: &[u8], tables: &[(u8, u32)], vertex: bool) -> O
                         rdna2::Opnd::Sgpr(from) => copied(&origins, read(from)),
                         rdna2::Opnd::ConstInt(value) => u32::try_from(value).map_or(Value::Unknown, Value::Constant),
                         rdna2::Opnd::Literal(value) => Value::Constant(value),
-                        _ => Value::Unknown,
+                        rdna2::Opnd::Vgpr(_) | rdna2::Opnd::VccLo | rdna2::Opnd::VccHi | rdna2::Opnd::ExecLo | rdna2::Opnd::ExecHi | rdna2::Opnd::M0 | rdna2::Opnd::Scc | rdna2::Opnd::Null | rdna2::Opnd::ConstF32(_) | rdna2::Opnd::Raw(_) | rdna2::Opnd::Temp(_) => Value::Unknown,
                     };
                     match spilled(&spills, op.dst.first(), op.src.get(1)) {
                         // A 32-lane wave takes the lane modulo 32. Unless the

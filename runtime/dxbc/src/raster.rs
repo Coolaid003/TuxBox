@@ -13,11 +13,13 @@ fn register_order(code: &[u8], tags: &[&[u8; 4]]) -> Option<Vec<SigElement>> {
 }
 
 /// Returns the producer's output parameters in register and component order.
+#[must_use]
 pub fn raster_outputs(code: &[u8]) -> Option<Vec<SigElement>> {
     register_order(code, OUTPUTS)
 }
 
 /// Returns indexed pixel input names in register and component order.
+#[must_use]
 pub fn pixel_input_order(code: &[u8]) -> Vec<String> {
     register_order(code, INPUTS)
         .unwrap_or_default()
@@ -28,6 +30,7 @@ pub fn pixel_input_order(code: &[u8]) -> Vec<String> {
 
 /// Tests for a scalar unsigned integer in the x lane of SV_StencilRef0.
 /// See the [HLSL stencil reference semantic](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/sv-stencilref).
+#[must_use]
 pub fn exports_stencil_reference(code: &[u8]) -> bool {
     const UINT32: u32 = 1;
     const STENCIL_REF: u32 = 69;
@@ -43,6 +46,7 @@ pub fn exports_stencil_reference(code: &[u8]) -> bool {
 
 /// Tests whether a semantic present at both stages moves registers, needs
 /// components the producer did not allocate, or changes component type.
+#[must_use]
 pub fn has_packing_mismatch(producer: &[u8], pixel: &[u8]) -> bool {
     let Some(outputs) = signature(producer, OUTPUTS) else {
         return false;

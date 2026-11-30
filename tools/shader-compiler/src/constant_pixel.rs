@@ -18,7 +18,7 @@ fn value(op: Opnd, registers: &[Option<Value>; 256]) -> Option<Value> {
         Opnd::ConstF32(f) => Some(Value::Bits(f.to_bits())),
         Opnd::Literal(bits) => Some(Value::Bits(bits)),
         Opnd::Vgpr(r) => registers[r as usize],
-        _ => None,
+        Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::Raw(_) | Opnd::Temp(_) => None,
     }
 }
 
@@ -47,7 +47,7 @@ impl Wave {
             Opnd::ExecLo => Some(self.exec),
             Opnd::Sgpr(r) if r % 2 == 0 => *self.pairs.get(usize::from(r / 2))?,
             Opnd::ConstInt(0) => Some(Mask::Empty),
-            _ => None,
+            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
         }
     }
 
@@ -55,7 +55,7 @@ impl Wave {
         match dst {
             Opnd::ExecLo => self.exec = mask,
             Opnd::Sgpr(r) if r % 2 == 0 => *self.pairs.get_mut(usize::from(r / 2))? = Some(mask),
-            _ => return None,
+            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => return None,
         }
         Some(())
     }

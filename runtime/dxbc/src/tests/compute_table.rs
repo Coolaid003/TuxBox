@@ -167,7 +167,7 @@ fn multi_table_root_srv_carries_the_shader_register() {
         Some(vec![Binding { table: 3, kind: ROOT_SRV, register: 5, space: 7, slot: 0 }]));
     // Without the user-data row, or when parameter 3 is not a root SRV, it fails closed.
     assert_eq!(root_bindings(&raster_shader(1, &[], &used, &[[4, 7, 5, 5]]), 1, &root), None);
-    let mut constants = root.clone();
+    let mut constants = root;
     constants.params[3].kind = RootParamKind::Constants { register: 5, space: 7, num32: 2 };
     assert_eq!(root_bindings(&srv, 1, &constants), None);
     // Root-less callers never see a root SRV binding.
@@ -252,7 +252,7 @@ fn single_table_raster_constants_still_require_their_user_data_record() {
     let mut not_constants = root.clone();
     not_constants.params[1].kind = RootParamKind::Table(Vec::new());
     assert_eq!(root_bindings(&shader(&[[0, 0, 4, 500, 0x109]]), 0, &not_constants), None);
-    let mut not_shared = root.clone();
+    let mut not_shared = root;
     not_shared.params[1].visibility = 5;
     assert_eq!(root_bindings(&shader(&[[0, 0, 4, 500, 0x109]]), 0, &not_shared), None);
 }
@@ -372,7 +372,7 @@ fn compute_root_srv_carries_the_shader_register() {
         Some(vec![Binding { table: 3, kind: ROOT_SRV, register: 5, space: 7, slot: 0 }]));
     // Without the user-data row, or when parameter 3 is not a root SRV, it fails closed.
     assert_eq!(compute_root_bindings(&compute_shader(&[], &used, &[raw]), &root), None);
-    let mut constants = root.clone();
+    let mut constants = root;
     constants.params[3].kind = RootParamKind::Constants { register: 5, space: 7, num32: 2 };
     assert_eq!(compute_root_bindings(&srv, &constants), None);
     // Root-less callers never see a root SRV binding.

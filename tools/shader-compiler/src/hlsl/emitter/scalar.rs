@@ -72,7 +72,7 @@ impl<'a> Emitter<'a> {
                 }
                 Ok(())
             }
-            _ => Err("unsupported encoding".into()),
+            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => Err("unsupported encoding".into()),
         }
     }
 

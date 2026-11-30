@@ -71,7 +71,7 @@ fn source(op: &Insn) -> Option<(u8, [u32; 32])> {
             let word = |o: &Opnd| match o {
                 Opnd::ConstInt(k) => Some(crate::rdna2::low_word(*k)),
                 Opnd::Literal(k) => Some(*k),
-                _ => None,
+                Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
             };
             let selectors = u64::from(word(low)?) | (u64::from(word(high)?) << 32);
             for (i, lane) in (0u32..).zip(lanes.iter_mut()) {

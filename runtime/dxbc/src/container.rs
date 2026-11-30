@@ -3,18 +3,25 @@
 //! The [LLVM container format](https://llvm.org/docs/DirectX/DXContainer.html#basic-structure)
 //! describes the header, part directory, and length-prefixed parts.
 
+/// One part of a DXBC container.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chunk {
+    /// The part's four-character tag.
     pub fourcc: [u8; 4],
     /// Offset of the payload from the container's first byte.
     pub offset: usize,
+    /// Payload size in bytes.
     pub size: usize,
 }
 
+/// A parsed DXBC container.
 #[derive(Debug, Clone)]
 pub struct Dxbc {
+    /// The container's MD5 digest.
     pub digest: [u8; 16],
+    /// Total container size in bytes.
     pub total_size: u32,
+    /// The parts in directory order.
     pub chunks: Vec<Chunk>,
 }
 
@@ -94,6 +101,8 @@ impl Dxbc {
         })
     }
 
+    /// The first part tagged `tag`.
+    #[must_use]
     pub fn chunk(&self, tag: &[u8; 4]) -> Option<&Chunk> {
         self.chunks.iter().find(|part| part.fourcc == *tag)
     }

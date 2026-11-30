@@ -26,7 +26,7 @@ fn a_proven_pair_uses_each_invocations_address_and_keeps_the_resource_operation(
     mismatched[1].src = vec![Opnd::Vgpr(48)];
     specialize(&mut mismatched);
     assert_eq!(mismatched[0].mnemonic, "v_readfirstlane_b32");
-    let mut overwritten = original.clone();
+    let mut overwritten = original;
     overwritten[4].dst = vec![Opnd::Sgpr(60)]; // x4 descriptor would clobber saved s61
     specialize(&mut overwritten);
     assert_eq!(overwritten.last().unwrap().mnemonic, "s_cbranch_execnz");

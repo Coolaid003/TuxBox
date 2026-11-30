@@ -5,11 +5,17 @@
 
 use super::rdna2::{Enc, instructions};
 
+/// A native program read from an FSSM record.
 pub struct Program {
+    /// The program's instructions.
     pub isa: Vec<u8>,
+    /// Where `isa` starts in the record's image.
     pub isa_offset: usize,
+    /// The four dwords before the program.
     pub preamble: [u32; 4],
+    /// The program's code region, constants included.
     pub isa_data: Vec<u8>,
+    /// Entry point name, when the record has one.
     pub entry: Option<String>,
 }
 
@@ -159,6 +165,7 @@ pub fn executable_extent(program: &[u8]) -> Result<usize, String> {
 
 /// Native LDS allocation in bytes for the layout-6 compute stage (directory
 /// slot 11). Other stage descriptors have different layouts.
+#[must_use]
 pub fn compute_lds_bytes(program: &[u8]) -> Option<u32> {
     if program.get(..8)? != b"FSSM\x01\x01\0\0" {
         return None;

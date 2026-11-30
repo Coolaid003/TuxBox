@@ -514,7 +514,7 @@ fn a_missing_literal_sampler_binds_the_private_register() {
     });
     ex.has_root_sig = true;
     let insns = crate::rdna2::disassemble(&ex.isa);
-    let em = super::super::Emitter::new(&ex, insns.clone());
+    let em = super::super::Emitter::new(&ex, insns);
     assert_eq!(em.private_samplers.len(), 1);
     assert!(em.private_samplers.values().all(|&r| r == 6), "{:?}", em.private_samplers);
 

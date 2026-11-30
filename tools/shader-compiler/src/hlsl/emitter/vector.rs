@@ -134,10 +134,10 @@ impl<'a> Emitter<'a> {
             return self.emit_lockstep_dpp_move(d, ins);
         }
         if ins.enc == Enc::Vop2 && ins.op == wave_sum::DPP8_EXCHANGE {
-            return self.emit_dpp8_exchange(m.clone(), s, d, ins);
+            return self.emit_dpp8_exchange(&m, s, d, ins);
         }
         if ins.enc == Enc::Vop2 && ins.op == wave_sum::DPP_REDUCE {
-            return self.emit_dpp_reduce(m.clone(), s, d, ins);
+            return self.emit_dpp_reduce(&m, s, d, ins);
         }
         if ins.enc == Enc::Vop3 && ins.op == wave_sum::READ_LANE {
             if self.pixel_wave {
@@ -211,7 +211,7 @@ impl<'a> Emitter<'a> {
             let mut e = match o {
                 // Inline selector 248 has distinct binary16 and binary32 values.
                 Opnd::ConstF32(value) => f(&Opnd::ConstF32(inline_half_value(*value)))?,
-                _ => format!("f16tof32(({}) & 0xffffu)", r(o)?),
+                Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => format!("f16tof32(({}) & 0xffffu)", r(o)?),
             };
             if ins.enc == Enc::Vop3
                 && let Some(i) = s.iter().position(|x| std::ptr::eq(x, o)) {
@@ -257,7 +257,7 @@ impl<'a> Emitter<'a> {
         };
         let half_int_src = integer_to_half(&m);
         if ins.aux.sdwa.is_none() && (unary_op.is_some() || half_int_src) {
-            return self.emit_half_unary(m.clone(), s, d, ins, unary_op, &modified_half_bits);
+            return self.emit_half_unary(&m, s, d, ins, unary_op, &modified_half_bits);
         }
         if ins.aux.sdwa.is_none() && matches!(m.as_str(), "v_rcp_f16" | "v_sqrt_f16" | "v_rsq_f16" | "v_exp_f16" | "v_log_f16") {
             let a = h16(&s[0])?;
@@ -380,7 +380,7 @@ impl<'a> Emitter<'a> {
             return self.wv(&d, &format!("({} & ~(255u << t{t}shift)) | (t{t}byte << t{t}shift)", r(&s[2])?));
         }
         if matches!(m.as_str(), "v_pk_fma_f16" | "v_pk_add_f16" | "v_pk_mul_f16" | "v_pk_min_f16" | "v_pk_max_f16") {
-            return self.emit_packed_f16(m.clone(), s, d, ins);
+            return self.emit_packed_f16(&m, s, d, ins);
         }
         if matches!(m.as_str(), "v_min3_f16" | "v_max3_f16" | "v_med3_f16") {
             let (a, b, c) = (h16(&s[0])?, h16(&s[1])?, h16(&s[2])?);
@@ -443,10 +443,10 @@ impl<'a> Emitter<'a> {
             return Ok(());
         }
         if matches!(m.as_str(), "v_fma_mix_f32" | "v_fma_mixlo_f16" | "v_fma_mixhi_f16") {
-            return self.emit_fma_mix(m.clone(), s, d, ins);
+            return self.emit_fma_mix(&m, s, d, ins);
         }
         if m == "v_mad_u64_u32" || m == "v_mad_i64_i32" {
-            return self.emit_mad64(m.clone(), s, d, ins);
+            return self.emit_mad64(&m, s, d, ins);
         }
         if matches!(
             m.as_str(),
@@ -517,16 +517,16 @@ impl<'a> Emitter<'a> {
             return Ok(());
         }
         if let Some(sd) = ins.aux.sdwa {
-            return self.emit_sdwa(m.clone(), d, ins, sd, half_binary, unary_op, half_int_src, half_int_result);
+            return self.emit_sdwa(&m, d, ins, sd, half_binary, unary_op, half_int_src, half_int_result);
         }
         // V_CMPX_*: the comparison result replaces EXEC (inactive lanes give 0). On GFX10 the
         // CMPX forms write only EXEC, not VCC/SDST (LLVM's GFX10 encodings have no SDST for
         // them; the ISA reference says "write exec"). Lane model: this lane's EXEC bit.
         if m.starts_with("v_cmp_") || m.starts_with("v_cmpx_") {
-            return self.emit_compare(m.clone(), s, d, ins);
+            return self.emit_compare(&m, s, d, ins);
         }
         if matches!(m.as_str(), "v_lshlrev_b64" | "v_lshrrev_b64" | "v_ashrrev_i64") {
-            return self.emit_shift64(m.clone(), s, d);
+            return self.emit_shift64(&m, s, d);
         }
         if m == "v_swap_b32" {
             let (x, y) = (name(&d)?, name(&s[0])?);

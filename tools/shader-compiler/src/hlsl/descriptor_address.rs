@@ -95,7 +95,7 @@ impl Part {
 fn part(value: Option<&Sym>) -> Option<Part> {
     match value? {
         Sym::Address(p) | Sym::MaybeAddress(p) => Some(*p),
-        _ => None,
+        Sym::DirectRaw(_) | Sym::MeshRawAddress { .. } | Sym::SamplerOffset(_) | Sym::HeapSampler(_) | Sym::HeapOffset | Sym::HeapDescriptor(..) | Sym::HeapWord(..) | Sym::HeapSamplerIndex(_) | Sym::HeapSamplerOffset | Sym::NoLaneRead | Sym::InlineWord(_) | Sym::Table(_) | Sym::Desc { .. } | Sym::Multi { .. } | Sym::Code | Sym::Size(_) => None,
     }
 }
 
@@ -105,14 +105,14 @@ fn half(value: Option<&Sym>) -> Option<(u32, bool)> {
         return match p {
             Part::Word1(desc) | Part::High(desc) => Some((desc, true)),
             Part::Low(desc) => Some((desc, false)),
-            _ => None,
+            Part::Page(_) | Part::Loaded(_) | Part::Node(_) => None,
         };
     }
     match value? {
         Sym::Desc { table, off, k: k @ (0 | 1) } => Some((u32::from(*table) << 24 | *off, *k == 1)),
         Sym::Address(Part::Word1(desc) | Part::High(desc)) => Some((*desc, true)),
         Sym::Address(Part::Low(desc)) => Some((*desc, false)),
-        _ => None,
+        Sym::DirectRaw(_) | Sym::MeshRawAddress { .. } | Sym::SamplerOffset(_) | Sym::HeapSampler(_) | Sym::HeapOffset | Sym::HeapDescriptor(..) | Sym::HeapWord(..) | Sym::HeapSamplerIndex(_) | Sym::HeapSamplerOffset | Sym::NoLaneRead | Sym::InlineWord(_) | Sym::Table(_) | Sym::Desc { .. } | Sym::Multi { .. } | Sym::Code | Sym::Size(_) | Sym::Address(_) | Sym::MaybeAddress(_) => None,
     }
 }
 
@@ -136,7 +136,7 @@ fn key(operand: &Opnd) -> Option<u16> {
     match operand {
         Opnd::Sgpr(n) => Some(u16::from(*n)),
         Opnd::Vgpr(n) => Some(2000 + u16::from(*n)),
-        _ => None,
+        Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
     }
 }
 
@@ -391,7 +391,7 @@ pub(super) fn step(
             if ins.mnemonic.ends_with("_b64") {
                 match part {
                     Part::Low(desc) | Part::Page(desc) => sym.insert(d + 1, if possible { Sym::MaybeAddress(Part::High(desc)) } else { Sym::Address(Part::High(desc)) }),
-                    _ => sym.remove(&(d + 1)),
+                    Part::Word1(_) | Part::High(_) | Part::Loaded(_) | Part::Node(_) => sym.remove(&(d + 1)),
                 };
                 written.insert(d + 1);
             }
@@ -418,7 +418,7 @@ pub(super) fn step(
         Enc::Mimg => &[],
         _ if matches!(ins.mnemonic.as_str(), "v_nop" | "s_nop") => &[],
         _ if promoted => ins.src.get(..2.min(ins.src.len())).unwrap_or(&[]),
-        _ => &ins.src,
+        Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Exp | Enc::Unknown => &ins.src,
     };
     // A test for null. The runtime never places a node at offset 0 of its
     // buffer (`bvh_node`), so an address is zero exactly when the console's is.

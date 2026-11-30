@@ -166,7 +166,7 @@ pub(super) fn bindings(
                 }
                 _ => return Err("unresolved PS09 raster image".into()),
             },
-            _ => {}
+            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mtbuf | Enc::Flat | Enc::Exp | Enc::Unknown => {}
         }
     }
     Ok(Some(plan))

@@ -98,7 +98,7 @@ fn value(state: &State, op: Opnd) -> Word {
         Opnd::ConstInt(i) => Word::Immediate(crate::rdna2::low_word(i)),
         Opnd::Literal(w) => Word::Immediate(w),
         Opnd::Scc => state[SCC],
-        _ => Word::Data,
+        Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => Word::Data,
     }
 }
 
@@ -111,7 +111,7 @@ fn writes_scc(ins: &Insn) -> bool {
             || matches!(m, "s_mul_i32" | "s_mul_hi_u32" | "s_mul_hi_i32")),
         Enc::Sop1 => m.contains("saveexec") || m.contains("wrexec")
             || ["s_not_", "s_wqm_", "s_bcnt0_", "s_bcnt1_", "s_quadmask_", "s_abs_"].iter().any(|p| m.starts_with(p)),
-        _ => false,
+        Enc::Sopk | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => false,
     }
 }
 
@@ -221,7 +221,7 @@ impl PackedRoot {
                 } if (1..=64).contains(&num32) => {
                     args.extend((0..num32).map(|k| Argument::Constant(register, k)));
                 }
-                _ => return Err("unsupported packed compute root parameter".into()),
+                RootParamKind::Table(_) | RootParamKind::Constants { .. } | RootParamKind::Descriptor { .. } => return Err("unsupported packed compute root parameter".into()),
             }
             if args.len() > 64 {
                 return Err("packed root arguments exceed 64 dwords".into());
@@ -537,7 +537,7 @@ impl PackedRoot {
                 return Ok(());
             }
             Enc::Mtbuf | Enc::Flat | Enc::Mimg => return Err("unsupported packed resource access"),
-            _ => {}
+            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Exp | Enc::Unknown => {}
         }
         if let Some(width) = self.scan_width
             && self.scan_operand(idx, ins, width, dst, state)? {
@@ -605,7 +605,7 @@ impl PackedRoot {
             {
                 return Err("unsupported packed control flow")
             }
-            _ => {}
+            Enc::Sop2 | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => {}
         }
         if let Some(d) = dst {
             let source = s.first().map(|o| value(state, *o));
@@ -617,7 +617,7 @@ impl PackedRoot {
                 ("s_and_b32", Some(Word::PointerHi), Some(Word::Immediate(255))) => Some(Word::PointerHi),
                 ("s_bitset1_b32", Some(Word::Immediate(bit @ 16..=29)), _) => match state[d] {
                     Word::AddressHi(b, old) => Some(Word::AddressHi(b, old | (1 << (bit - 16)))),
-                    _ => None,
+                    Word::Data | Word::Immediate(_) | Word::PointerLo | Word::PointerHi | Word::AddressLo(_) | Word::PredicateLo | Word::PredicateHi | Word::SavedExecLo | Word::SavedExecHi | Word::BallotBits | Word::Unavailable => None,
                 },
                 ("s_or_b32", Some(Word::AddressHi(b, old)), Some(Word::Immediate(bits))) if bits & !0x3fff0000 == 0 => {
                     Some(Word::AddressHi(b, old | (bits >> 16)))
@@ -658,7 +658,7 @@ impl PackedRoot {
                         && matches!(m, "v_mbcnt_lo_u32_b32" | "v_mbcnt_hi_u32_b32")
                         && s.first() == Some(o)))
             }
-            w => w.opaque(),
+            w @ (Word::Data | Word::Immediate(_) | Word::PointerLo | Word::PointerHi | Word::AddressLo(_) | Word::AddressHi(..) | Word::PredicateLo | Word::PredicateHi | Word::SavedExecLo | Word::SavedExecHi | Word::Unavailable) => w.opaque(),
         }) {
             return Err("root address or padding used as shader data");
         }

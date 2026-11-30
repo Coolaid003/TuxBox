@@ -254,7 +254,7 @@ pub(super) fn prepare(ex: &ShaderExtract, insns: &mut [Insn]) -> Result<Option<S
             let selector = match lane {
                 Opnd::ConstInt(l) if (0..i64::from(width)).contains(l) => 128 + u32::try_from(*l).expect("in 0..width"),
                 Opnd::Sgpr(n) => u32::from(*n),
-                _ => return Err("unsupported scan lane selector".into()),
+                Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => return Err("unsupported scan lane selector".into()),
             };
             if i.raw != [0xd7600000 | u32::from(*d), selector << 9 | 256 | u32::from(*v)] {
                 return Err("invalid scan lane read encoding".into());

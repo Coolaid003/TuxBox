@@ -115,7 +115,7 @@ impl Emitter<'_> {
         let plain = match ins.enc {
             Enc::Vop1 | Enc::Vop2 => !packs(m) && ins.aux.sdwa.is_none() && ins.raw.len() == 1,
             Enc::Vop3 => ins.raw.len() == 2 && ins.raw[0] & 0xff00 == 0 && ins.raw[1] >> 27 == 0,
-            _ => false,
+            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vopc | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => false,
         };
         let Some(d @ Opnd::Vgpr(_)) = ins.dst.first().copied() else {
             return Err("unsupported exact half operand".into());

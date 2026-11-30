@@ -161,10 +161,7 @@ pub(super) unsafe fn create_inner(desc: *const Desc, out: *mut *mut Computer) ->
                 || desc.flags & !allowed_flags != 0 || desc.samples != 1 || desc.quality != 0 {
                 return E_NOTIMPL;
             }
-            let width = match u32::try_from(desc.width) {
-                Ok(width) => width,
-                Err(_) => return E_NOTIMPL,
-            };
+            let Ok(width) = u32::try_from(desc.width) else { return E_NOTIMPL };
             let swizzle = match desc.layout {
                 256 => 0,
                 261 => 5,

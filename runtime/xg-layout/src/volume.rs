@@ -30,6 +30,10 @@ impl Plane {
     ///
     /// `E_NOTIMPL` for a description outside this layout or an element size without a volume tile, and the
     /// errors of placing the plane.
+    ///
+    /// # Panics
+    ///
+    /// Never: each `expect` converts a value the function has already bounded.
     pub fn compute_4k_volume(desc: &Desc) -> Result<Self, i32> {
         if desc.layout != TILE_4K {
             return Err(E_NOTIMPL);
@@ -121,6 +125,7 @@ impl Plane {
     }
 
     /// Element address in a supported linear or 4 KiB-swizzled 3D plane.
+    #[must_use]
     pub fn element_offset_in_volume(&self, z: u32, level: u32, x: u64, y: u32) -> Option<u64> {
         let mip = self.mips.get(level as usize)?;
         if z >= mip.depth || x >= u64::from(mip.width_elements) || y >= mip.height_elements {

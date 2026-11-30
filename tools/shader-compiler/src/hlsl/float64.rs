@@ -297,7 +297,7 @@ pub(super) fn handles(m: &str) -> bool {
 pub(super) fn pair_source_highs(ins: &Insn) -> Vec<u32> {
     ins.src.iter().take(pair_sources(&ins.mnemonic)).filter_map(|o| match o {
         Opnd::Vgpr(n) => Some(u32::from(*n) + 1),
-        _ => None,
+        Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
     }).collect()
 }
 
@@ -312,7 +312,7 @@ impl Emitter<'_> {
         let plain = match ins.enc {
             Enc::Vop1 => ins.aux.sdwa.is_none() && ins.raw.len() == 1,
             Enc::Vop3 => ins.raw.len() == 2 && ins.raw[0] & 0xff00 == 0 && ins.raw[1] >> 27 == 0,
-            _ => false,
+            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vopc | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => false,
         };
         let arity = if matches!(m, "v_min_f64" | "v_max_f64" | "v_ldexp_f64") { 2 } else { 1 };
         let Some(Opnd::Vgpr(dst)) = ins.dst.first() else {
@@ -320,7 +320,7 @@ impl Emitter<'_> {
         };
         let sources: Vec<u8> = ins.src.iter().take(arity).filter_map(|o| match o {
             Opnd::Vgpr(n) => Some(*n),
-            _ => None,
+            Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
         }).collect();
         if sources.len() != arity {
             return Err("unsupported f64 operand".into());

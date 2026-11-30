@@ -10,17 +10,26 @@ use crate::container::{take, word};
 // Each record owns its name even when several records share a string offset.
 const MAX_DECODED_BYTES: usize = 64 << 20;
 
+/// One element of an input, output or patch-constant signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SigElement {
+    /// Semantic name.
     pub name: String,
+    /// Semantic index.
     pub index: u32,
+    /// System value type.
     pub sysval: u32,
+    /// Component type.
     pub comp_type: u32,
+    /// Register.
     pub register: u32,
+    /// Component mask.
     pub mask: u8,
+    /// Mask of components the shader reads or writes.
     pub rw_mask: u8,
 }
 
+#[derive(Clone, Copy)]
 enum Layout {
     Legacy,
     WithStream,

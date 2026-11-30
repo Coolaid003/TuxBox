@@ -33,7 +33,7 @@ impl<'a> Emitter<'a> {
                 let off = crate::rdna2::low_word(ins.aux.imm);
                 let vg = |o: &Opnd, k: u8| match o {
                     Opnd::Vgpr(n) => Ok(Opnd::Vgpr(n + k)),
-                    _ => Err("LDS output write with a non-VGPR source".to_string()),
+                    Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => Err("LDS output write with a non-VGPR source".to_string()),
                 };
                 // (byte offset, source register) per written dword.
                 let writes: Vec<(u32, Opnd)> = match m {
@@ -135,10 +135,7 @@ impl<'a> Emitter<'a> {
                 let addr = r(&s[0])?;
                 let at = |o: u32| format!("tb_lds_load({addr} + {o:#x}u)");
                 let store = |o: u32, value: String| format!("tb_lds_store({addr} + {o:#x}u, {value});");
-                let vd = match d {
-                    Some(Opnd::Vgpr(v)) => v,
-                    _ => return Err("bad vdst".into()),
-                };
+                let Some(Opnd::Vgpr(vd)) = d else { return Err("bad vdst".into()) };
                 let t = self.tmp;
                 self.tmp += 1;
                 match m {
@@ -318,7 +315,7 @@ impl<'a> Emitter<'a> {
                         "ds_and_b32" => format!("(old32 & {data})"),
                         "ds_or_b32" => format!("(old32 | {data})"),
                         "ds_xor_b32" => format!("(old32 ^ {data})"),
-                        "ds_wrxchg_b32" => data.clone(),
+                        "ds_wrxchg_b32" => data,
                         "ds_cmpst_b32" => format!("(old32 == {data} ? {} : old32)", data1.as_deref().ok_or("ds_cmpst_b32 without its second data operand")?),
                         other => lds32_cas_next(other, "old32", &data, data1.as_deref())?,
                     };
@@ -410,7 +407,7 @@ impl<'a> Emitter<'a> {
                 self.line("#endif");
                 Ok(())
             }
-            _ => Err("unsupported encoding".into()),
+            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => Err("unsupported encoding".into()),
         }
     }
 

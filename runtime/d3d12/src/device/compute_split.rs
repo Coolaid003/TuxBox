@@ -65,7 +65,7 @@ impl GroupBase {
         let label = format!("CS {} group base request={request} bytes={}", short.as_deref().unwrap_or("unknown"), code.len());
         let (device, signature, flags, node_mask) = (self.device.clone(), Some(root.clone()), self.flags, self.node_mask);
         let pipeline = crate::big_stack::run_logged(&label, move || {
-            super::compute::owned_compile(device, signature, code, node_mask, flags)
+            super::compute::owned_compile(&device, signature, &code, node_mask, flags)
         })
         .map_err(|error| format!("the driver refused the variant ({:#010x})", error.code().0))?;
         crate::diagnostics::log(&format!("created the group base variant of {label}"));

@@ -184,7 +184,7 @@ impl UniformState {
                 self.sgpr[r as usize]
                     && (!wide || (r < 105 && self.sgpr[r as usize + 1]))
             }
-            _ => false,
+            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Null | Opnd::Raw(_) | Opnd::Temp(_) => false,
         }
     }
 
@@ -309,7 +309,7 @@ fn scalar_writes_scc(ins: &Insn) -> bool {
                 | "s_bcnt1_i32_b64"
                 | "s_abs_i32"
         ),
-        _ => false,
+        Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => false,
     }
 }
 
@@ -401,7 +401,7 @@ fn analyze_uniformity_pass(
                     }
                 }
                 Enc::Sopp => {}
-                _ => {
+                Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => {
                     for r in 0..106u8 {
                         if clobbers_scalar(ins, r) {
                             out.sgpr[r as usize] = false;

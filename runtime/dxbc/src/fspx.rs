@@ -2,8 +2,11 @@
 //! Version 1 stores a directory immediately after its four-word header. Section
 //! addresses are absolute byte offsets from the first byte of the FSPX record.
 
+/// A native compute section of an FSPX record.
 pub struct Fspx<'a> {
+    /// The launch configuration words, when present.
     pub config: Option<[u32; 7]>,
+    /// The section's code.
     pub code: &'a [u8],
 }
 
@@ -81,6 +84,7 @@ pub fn parse_fspx(body: &[u8]) -> Result<Fspx<'_>, String> {
 }
 
 /// Compute-stage thread group dimensions from the versioned DXBC PSV0 runtime header.
+#[must_use]
 pub fn compute_threads(psv: &[u8]) -> Option<[u32; 3]> {
     let (length, tail) = psv.split_first_chunk::<4>()?;
     let runtime = tail.get(..u32::from_le_bytes(*length) as usize)?;
@@ -95,6 +99,7 @@ pub fn compute_threads(psv: &[u8]) -> Option<[u32; 3]> {
 ///
 /// Returns `None` when `PSV0` lacks `PSVRuntimeInfo0`, leaves the wave range
 /// unconstrained (`(0, 0)` or `(0, u32::MAX)`), or encodes `min > max`.
+#[must_use]
 pub fn wave_lane_range(psv: &[u8]) -> Option<(u32, u32)> {
     let (length, tail) = psv.split_first_chunk::<4>()?;
     let runtime = tail.get(..u32::from_le_bytes(*length) as usize)?;
@@ -104,6 +109,7 @@ pub fn wave_lane_range(psv: &[u8]) -> Option<(u32, u32)> {
 
 /// Extract `[numthreads(x, y, z)]` from a compute DXBC container (`PSV0`, SM4/5 `SHEX`,
 /// or Xbox `XDAT`/`FSSM` preamble when `native-bindings` is enabled).
+#[must_use]
 pub fn shader_compute_threads(shader: &[u8]) -> Option<[u32; 3]> {
     let dxbc = crate::Dxbc::parse(shader).ok()?;
     if let Some(psv) = dxbc.chunk(b"PSV0")

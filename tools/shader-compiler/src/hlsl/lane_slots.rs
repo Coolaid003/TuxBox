@@ -146,7 +146,7 @@ fn transfer(code: &[Insn], shape: &Shape, state: &State, idx: usize) -> Option<L
             let base = slot(state, s.get(b))?;
             (mask & (row - 4) == row - 4 && mask & 3 == 0).then_some(Lane::Slot(match base {
                 Base::Const(r) => Base::Const(r & !3),
-                def => def,
+                def @ Base::Def(_) => def,
             }))
         }),
         // Flags kept above the row: bits that leave the slot's low bits alone.

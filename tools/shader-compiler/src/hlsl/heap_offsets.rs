@@ -36,7 +36,7 @@ pub(super) fn result_words(i: &Insn) -> u16 {
                 || m.ends_with("_b64") || m.ends_with("_u64") || m.ends_with("_i64")
                 || matches!(m,"v_mad_u64_u32" | "v_mad_i64_i32" | "v_div_scale_f64"))
             => { 2 }
-        _ => 1,
+        Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Exp | Enc::Unknown => 1,
     }
 }
 

@@ -1,28 +1,44 @@
 //! Shader stage and binding metadata from the DirectX pipeline validation part.
 //! Layouts follow [Microsoft's versioned PSV definitions](https://github.com/microsoft/DirectXShaderCompiler/blob/main/include/dxc/DxilContainer/DxilPipelineStateValidation.h).
 
+/// Geometry shader launch information from PSV0.
 #[derive(Clone, Copy, Debug)]
 pub struct GsInfo {
+    /// Input primitive kind.
     pub input_primitive: u32,
+    /// Output topology.
     pub output_topology: u32,
+    /// Most vertices one invocation emits.
     pub max_vertex_count: u16,
 }
 
+/// Mesh shader launch information from PSV0.
 #[derive(Clone, Copy, Debug)]
 pub struct MeshInfo {
+    /// Most output vertices.
     pub vertices: u16,
+    /// Most output primitives.
     pub primitives: u16,
+    /// Output topology.
     pub topology: u8,
+    /// Thread group size.
     pub threads: [u32; 3],
+    /// Payload bytes from the amplification stage.
     pub payload: u32,
+    /// Group shared memory bytes.
     pub shared_bytes: u32,
 }
 
+/// One resource binding from PSV0.
 #[derive(Clone, Debug)]
 pub struct PsvResource {
+    /// PSV resource type.
     pub res_type: u32,
+    /// Register space.
     pub space: u32,
+    /// First register.
     pub lower: u32,
+    /// Last register.
     pub upper: u32,
 }
 
@@ -47,6 +63,8 @@ fn thread_group(runtime: &[u8]) -> Option<[u32; 3]> {
 
 pub use tuxbox_dxbc::compute_threads as parse_compute_threads;
 
+/// The geometry shader information in a PSV0 part, if it holds some.
+#[must_use]
 pub fn parse_psv0_gs(body: &[u8]) -> Option<GsInfo> {
     let (runtime, _) = sections(body)?;
     if runtime.get(24) != Some(&2) {
@@ -59,6 +77,8 @@ pub fn parse_psv0_gs(body: &[u8]) -> Option<GsInfo> {
     })
 }
 
+/// The mesh shader information in a PSV0 part, if it holds some.
+#[must_use]
 pub fn parse_mesh_info(body: &[u8]) -> Option<MeshInfo> {
     let (runtime, _) = sections(body)?;
     if runtime.get(24) != Some(&13) {
@@ -115,17 +135,26 @@ pub fn parse_psv0(body: &[u8]) -> Result<Vec<PsvResource>, String> {
 /// Recover interpolation for portable pixel bytecode, not native Xbox ISA.
 /// Layout: Microsoft DXC, DxilPipelineStateValidation.h, PSVSignatureElement0.
 /// Cross-check physical rows against ISG1/ISGN instead of guessing qualifiers.
+#[must_use]
 pub fn portable_pixel_interp(code: &[u8]) -> Option<Vec<(String, String)>> {
     portable_pixel_interface(code).map(|interface| interface.interpolation)
 }
 
+/// A pixel shader's inputs, with each one's interpolation mode.
 pub struct PortablePixelInterface {
+    /// Each input's semantic and its HLSL interpolation modifier.
     pub interpolation: Vec<(String, String)>,
+    /// The input signature elements.
     pub inputs: Vec<tuxbox_dxbc::SigElement>,
 }
 
 /// Return the validated input signature alongside its interpolation. The
 /// linker must use both to preserve the raw 32-bit console exports.
+///
+/// # Panics
+///
+/// Never: each `expect` converts a value the function has already bounded.
+#[must_use]
 pub fn portable_pixel_interface(code: &[u8]) -> Option<PortablePixelInterface> {
     use tuxbox_dxbc::{Dxbc, parse_signature_part};
     let container = Dxbc::parse(code).ok()?;

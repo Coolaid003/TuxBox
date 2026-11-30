@@ -185,7 +185,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// One step of a recognised wave reduction.
-    pub(in crate::hlsl) fn emit_dpp_reduce(&mut self, m: String, s: &[Opnd], d: Opnd, ins: &Insn) -> Result<(), String> {
+    pub(in crate::hlsl) fn emit_dpp_reduce(&mut self, m: &str, s: &[Opnd], d: Opnd, ins: &Insn) -> Result<(), String> {
         // Read the partner before the EXEC-guarded write, including when VDST aliases VSRC.
         let t = self.tmp;
         self.tmp += 1;
@@ -210,7 +210,7 @@ impl<'a> Emitter<'a> {
         let partner = if self.portable_wave64 {
             format!("tb_reduction_read({id}, {acc}, {lane})")
         } else { format!("WaveReadLaneAt({acc}, {lane})") };
-        let combined = match m.as_str() {
+        let combined = match m {
             "v_add_nc_u32" => format!("{partner} + {acc}"),
             "v_and_b32" => format!("{partner} & {acc}"),
             "v_or_b32" => format!("{partner} | {acc}"),
@@ -233,7 +233,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// DPP8 exchange between neighbouring lanes.
-    pub(in crate::hlsl) fn emit_dpp8_exchange(&mut self, m: String, s: &[Opnd], d: Opnd, ins: &Insn) -> Result<(), String> {
+    pub(in crate::hlsl) fn emit_dpp8_exchange(&mut self, m: &str, s: &[Opnd], d: Opnd, ins: &Insn) -> Result<(), String> {
         if !self.portable_wave64 { return Err("DPP8 exchange without convergent group".into()); }
         let a = r(&s[0])?;
         let b = r(&s[1])?;
@@ -242,7 +242,7 @@ impl<'a> Emitter<'a> {
         self.tmp += 1;
         let id = wave_sum::portable_lane_id(compute_group(self.ex));
         self.line(&format!("uint t{t} = tb_reduction_read({id}, {a}, ({id} & ~7u) | (({selector:#x}u >> (3u * ({id} & 7u))) & 7u));"));
-        let value = match m.as_str() {
+        let value = match m {
             "v_add_nc_u32" => format!("t{t} + {b}"),
             "v_and_b32" => format!("t{t} & {b}"),
             "v_or_b32" => format!("t{t} | {b}"),

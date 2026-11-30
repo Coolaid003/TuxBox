@@ -403,7 +403,7 @@ fn mask_words(operand: &Opnd) -> Option<[String; 2]> {
         Opnd::Sgpr(n) => Some([format!("s{n}"), format!("s{}", n + 1)]),
         Opnd::VccLo => Some(["vcc_lo".into(), "vcc_hi".into()]),
         Opnd::ExecLo => Some(["exec_lo".into(), "exec_hi".into()]),
-        _ => None,
+        Opnd::Vgpr(_) | Opnd::VccHi | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
     }
 }
 
@@ -428,14 +428,14 @@ fn read_lane(em: &mut Emitter<'_>, destination: &Opnd, source: &Opnd, leader: &s
         Opnd::Vgpr(126) => Opnd::ExecLo,
         Opnd::Vgpr(127) => Opnd::ExecHi,
         Opnd::Vgpr(n) => return Err(format!("paired wave64: lane read into scalar code {n}")),
-        other => other,
+        other @ (Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_)) => other,
     };
     em.touch(destination);
     em.touch(source);
     let to = name(destination)?;
     let value = match source {
         Opnd::Vgpr(n) => format!("{to} = tb_leader < 32u ? WaveReadLaneAt(v{n}__[0], tb_leader) : WaveReadLaneAt(v{n}__[1], tb_leader - 32u);"),
-        other => format!("{to} = {};", r(other)?),
+        other @ (Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_)) => format!("{to} = {};", r(other)?),
     };
     // A heap index read from a wave with no active lane becomes slot 0.
     let value = if leader.is_empty() && em.heap_index_reads.contains(&em.cur_idx) {
@@ -643,7 +643,7 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn, is_ps: bool, br
             for lane in 0..2u32 {
                 let add = match &ins.src[1] {
                     Opnd::Vgpr(a) => format!("v{a}__[{lane}]"),
-                    other => r(other)?,
+                    other @ (Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_)) => r(other)?,
                 };
                 let below = match (m.ends_with("lo_u32_b32"), lane) {
                     (true, 0) => "((1u << tb_pair) - 1u)",

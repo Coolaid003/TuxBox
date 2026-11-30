@@ -115,7 +115,7 @@ impl Geometry {
             .iter()
             .filter_map(|(&va, e)| match &e.contents {
                 Contents::Bottom(normals) => Some((va, normals)),
-                _ => None,
+                Contents::Top(_) => None,
             });
         let blas_count = entries.clone().count();
         let header_words = blas_count

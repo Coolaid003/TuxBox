@@ -100,7 +100,7 @@ impl ScopeGraph {
             let targets: Vec<usize> = match node {
                 ScopeNode::Block(b) => graph.succs[b].clone(),
                 ScopeNode::Loop(cid) => forest.loops[cid].exits.clone(),
-                _ => Vec::new(),
+                ScopeNode::Continue | ScopeNode::Exit(_) | ScopeNode::Sink => Vec::new(),
             };
             let mut edges = Vec::with_capacity(targets.len());
             for t in targets {
@@ -128,7 +128,7 @@ impl ScopeGraph {
                     .iter()
                     .map(|&b| graph.blocks[b].lines.len().max(1))
                     .sum(),
-                _ => 0,
+                ScopeNode::Continue | ScopeNode::Exit(_) | ScopeNode::Sink => 0,
             })
             .collect();
 
@@ -495,7 +495,7 @@ impl<'a> RegionEmitter<'a> {
                 self.add(depth, "}");
                 Ok(selector)
             }
-            _ => Ok(None),
+            ScopeNode::Continue | ScopeNode::Exit(_) | ScopeNode::Sink => Ok(None),
         }
     }
 
@@ -522,7 +522,7 @@ impl<'a> RegionEmitter<'a> {
                     self.add(depth, "break;");
                 }
             }
-            _ => {}
+            ScopeNode::Block(_) | ScopeNode::Loop(_) | ScopeNode::Sink => {}
         }
     }
 
@@ -564,7 +564,7 @@ impl<'a> RegionEmitter<'a> {
                     .collect::<Vec<_>>()
                     .join(" || ")
             }
-            _ => "true".to_string(),
+            ScopeNode::Continue | ScopeNode::Exit(_) | ScopeNode::Sink => "true".to_string(),
         }
     }
 

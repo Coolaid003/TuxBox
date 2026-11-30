@@ -3,7 +3,7 @@ use super::*;
 
 impl<'a> Emitter<'a> {
     /// Fused multiply and add with mixed precision sources.
-    pub(in crate::hlsl) fn emit_fma_mix(&mut self, m: String, s: &[Opnd], d: Opnd, ins: &Insn) -> Result<(), String> {
+    pub(in crate::hlsl) fn emit_fma_mix(&mut self, m: &str, s: &[Opnd], d: Opnd, ins: &Insn) -> Result<(), String> {
         // VOP3P: D = S0 * S1 + S2 where each source is either a full float or a half
         // float taken from the low/high 16 bits of its register and widened:
         //   OPSEL_HI bit i (dword1[28:27], dword0[14] for i = 2) = 0 -> 32-bit float,
@@ -40,7 +40,7 @@ impl<'a> Emitter<'a> {
         if w0 & 0x8000 != 0 {
             e = format!("saturate({e})");
         }
-        match m.as_str() {
+        match m {
             "v_fma_mix_f32" => self.wv(&d, &format!("asuint({e})")),
             // The f16 result replaces one half of the destination; the other half is kept.
             "v_fma_mixlo_f16" => {
@@ -55,7 +55,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Operations on pairs of half precision values.
-    pub(in crate::hlsl) fn emit_packed_f16(&mut self, m: String, s: &[Opnd], d: Opnd, ins: &Insn) -> Result<(), String> {
+    pub(in crate::hlsl) fn emit_packed_f16(&mut self, m: &str, s: &[Opnd], d: Opnd, ins: &Insn) -> Result<(), String> {
         // Packed half-float ops (VOP3P): two f16 lanes per register. For the low result,
         // OPSEL bit i (dword0[13:11]) picks the low/high half of source i and NEG bit i
         // (dword1[31:29]) negates it; for the high result OPSEL_HI (dword1[28:27],
@@ -70,7 +70,7 @@ impl<'a> Emitter<'a> {
             for i in 0..nsrc {
                 let x = match &s[i] {
                     o @ Opnd::ConstF32(_) => format!("tb_f16_rne({})", f(o)?),
-                    o => r(o)?,
+                    o @ (tuxbox_dxbc::rdna2::Opnd::Sgpr(_) | tuxbox_dxbc::rdna2::Opnd::Vgpr(_) | tuxbox_dxbc::rdna2::Opnd::VccLo | tuxbox_dxbc::rdna2::Opnd::VccHi | tuxbox_dxbc::rdna2::Opnd::ExecLo | tuxbox_dxbc::rdna2::Opnd::ExecHi | tuxbox_dxbc::rdna2::Opnd::M0 | tuxbox_dxbc::rdna2::Opnd::Scc | tuxbox_dxbc::rdna2::Opnd::Null | tuxbox_dxbc::rdna2::Opnd::ConstInt(_) | tuxbox_dxbc::rdna2::Opnd::Literal(_) | tuxbox_dxbc::rdna2::Opnd::Raw(_) | tuxbox_dxbc::rdna2::Opnd::Temp(_)) => r(o)?,
                 };
                 let mut e = if (sel[h] >> i) & 1 != 0 { format!("f16tof32(({x}) >> 16)") } else { format!("f16tof32(({x}) & 0xffffu)") };
                 if (neg[h] >> i) & 1 != 0 {
@@ -78,7 +78,7 @@ impl<'a> Emitter<'a> {
                 }
                 v.push(e);
             }
-            halves.push(match m.as_str() {
+            halves.push(match m {
                 "v_pk_fma_f16" => format!("{} * {} + {}", v[0], v[1], v[2]),
                 "v_pk_add_f16" => format!("{} + {}", v[0], v[1]),
                 "v_pk_mul_f16" => format!("{} * {}", v[0], v[1]),
@@ -91,7 +91,7 @@ impl<'a> Emitter<'a> {
                 *value = format!("saturate({value})");
             }
         }
-        let pack = if self.single_wave32 && matches!(m.as_str(), "v_pk_min_f16" | "v_pk_max_f16") {
+        let pack = if self.single_wave32 && matches!(m, "v_pk_min_f16" | "v_pk_max_f16") {
             "tb_repack_half"
         } else {
             "tb_f16_rne"
@@ -148,7 +148,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Unary half precision operations and conversions.
-    pub(in crate::hlsl) fn emit_half_unary(&mut self, m: String, s: &[Opnd], d: Opnd, ins: &Insn, unary_op: Option<u8>, modified_half_bits: &dyn Fn() -> Result<String, String>) -> Result<(), String> {
+    pub(in crate::hlsl) fn emit_half_unary(&mut self, m: &str, s: &[Opnd], d: Opnd, ins: &Insn, unary_op: Option<u8>, modified_half_bits: &dyn Fn() -> Result<String, String>) -> Result<(), String> {
         let has_mode = self.regs.contains("tb_fp_mode");
         let mode = if has_mode { "tb_fp_mode" } else { "0xc0u" };
         let narrow = |value| if has_mode {

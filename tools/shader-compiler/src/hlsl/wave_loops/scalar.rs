@@ -180,7 +180,7 @@ fn unwritten_uav(em: &Emitter<'_>, slot: u32) -> bool {
         }
         em.res.get(&i).is_some_and(|resources| !resources.is_empty() && resources.iter().all(|r| match r {
             Res::Buf(s, true) | Res::Raw(s, true) | Res::TBuf(s, true) | Res::Uav(s, _) => *s != slot,
-            _ => false,
+            Res::HeapLoad(_) | Res::HeapBuffer(_) | Res::HeapRaw(_) | Res::HeapTexture(..) | Res::Cb(_) | Res::Tex(..) | Res::Samp(_) | Res::HeapSampler(_) | Res::HeapSamplerLoad(_) | Res::HeapSamplerDyn(_) | Res::Buf(..) | Res::Raw(..) | Res::TBuf(..) | Res::CbDyn(_) | Res::CodeTbl => false,
         }))
     })
 }
@@ -271,6 +271,6 @@ pub(super) fn scalar_step(em: &Emitter<'_>, flow: &Flow, effects: &[Effect], i: 
                     .iter()
                     .any(|o| matches!(o, Opnd::VccLo | Opnd::ExecLo | Opnd::M0 | Opnd::Scc))
         }
-        _ => effects[i].scalar_writes == 0,
+        Enc::Sopp | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => effects[i].scalar_writes == 0,
     }
 }

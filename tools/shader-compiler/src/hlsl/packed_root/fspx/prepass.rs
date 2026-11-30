@@ -33,7 +33,7 @@ fn operand(regs: &Registers, o: Opnd) -> Scalar {
         Opnd::Sgpr(n) => regs.get(n as usize).copied().unwrap_or(Scalar::Unknown),
         Opnd::ConstInt(v) => Scalar::Literal(crate::rdna2::low_word(v)),
         Opnd::Literal(v) => Scalar::Literal(v),
-        _ => Scalar::Data,
+        Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => Scalar::Data,
     }
 }
 
@@ -141,7 +141,7 @@ fn smem(
             Buffer(b, 0) if !b.uav && (0..4).all(|k| r[a + k] == Buffer(b, k)) => {
                 plan.raw_scalar.insert(idx, (b, off, u8::try_from(n).expect("at most 16 dwords")));
             }
-            _ => return Err("unresolved scalar buffer view".into()),
+            Unknown | Data | Literal(_) | Table(_) | Cbv(..) | Image(..) | Buffer(..) | Stride(_) | NonzeroStride(_) | ByteCount(_) | NoStride(_) | ClearedOob(_) | RawOob(_) => return Err("unresolved scalar buffer view".into()),
         }
         r[d..d + n].fill(Data);
     } else {
@@ -385,7 +385,7 @@ pub(super) fn bindings(
                         r[d] = Data;
                     }
                 }
-                _ => return Err("unsupported prepass instruction".into()),
+                Enc::Sopp | Enc::Vinterp | Enc::Mtbuf | Enc::Flat | Enc::Exp | Enc::Unknown => return Err("unsupported prepass instruction".into()),
             }
             Ok(())
         })();

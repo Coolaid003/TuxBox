@@ -173,7 +173,7 @@ fn dead_after(
         let written = |o: &Opnd| op.dst.contains(o) || pair && match *o {
             Opnd::VccHi => op.dst.contains(&Opnd::VccLo),
             Opnd::Sgpr(n) => n > 0 && op.dst.contains(&Opnd::Sgpr(n - 1)),
-            _ => false,
+            Opnd::Vgpr(_) | Opnd::VccLo | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => false,
         };
         live.retain(|o| !written(o));
         if live.is_empty() && !scc || m == "s_endpgm" { return true; }

@@ -243,11 +243,11 @@ fn stride_table_variant_appends_volatile_srv_and_shifts_container() {
             assert_eq!(*register, 1);
             assert_eq!(*space, 32766);
         }
-        other => panic!("last param is a descriptor, got {other:?}"),
+        other @ (RootParamKind::Table(_) | RootParamKind::Constants { .. }) => panic!("last param is a descriptor, got {other:?}"),
     }
     match &root.params[0].kind {
         RootParamKind::Table(ranges) => assert_eq!(ranges.len(), 1),
-        other => panic!("first param is a table, got {other:?}"),
+        other @ (RootParamKind::Constants { .. } | RootParamKind::Descriptor { .. }) => panic!("first param is a table, got {other:?}"),
     }
     let second = container.chunks.iter().find(|c| c.fourcc == *b"ACCC").unwrap();
     assert_eq!(second.offset, second_tag + 24 + 8); // tag+8, not tag
@@ -266,7 +266,7 @@ fn heap_writes_variant_appends_the_bitmap_uav() {
         RootParamKind::Descriptor { kind, register, space } => {
             assert_eq!((*kind, *register, *space), (4, crate::heap_writes::REGISTER, crate::heap_writes::SPACE));
         }
-        other => panic!("last param is a descriptor, got {other:?}"),
+        other @ (RootParamKind::Table(_) | RootParamKind::Constants { .. }) => panic!("last param is a descriptor, got {other:?}"),
     }
     // The stride variant still appends its SRV at t1.
     let strided = stride_table_variant(&shader).expect("stride variant builds");

@@ -253,6 +253,10 @@ pub(crate) fn pack_block(
 /// # Errors
 ///
 /// [`Error::BadState`] when a block's mode symbol is not one of BC6H's 14 modes.
+///
+/// # Panics
+///
+/// Never: each `expect` converts a value the function has already bounded.
 pub fn assemble(lanes: &Symbols, out: &mut [u8]) -> Result<Report, Error> {
     type EpState = [[u32; 4]; 3];
     type IxState = [u8; 16];

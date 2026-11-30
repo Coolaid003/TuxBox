@@ -23,7 +23,7 @@ fn ballot_input(ins: &Insn) -> Option<Opnd> {
         "v_mbcnt_hi_u32_b32" => match ins.src[0] {
             Opnd::ExecHi => Some(Opnd::ExecLo),
             Opnd::Sgpr(n) if n != 0 => Some(Opnd::Sgpr(n - 1)),
-            _ => None,
+            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
         },
         _ => None,
     }

@@ -34,10 +34,7 @@ fn memory_width(m: &str) -> Option<u16> {
 }
 
 fn covers(o: &Opnd, r: Reg, width: u16) -> bool {
-    let (k, n) = match (*o, r) {
-        (Opnd::Vgpr(k), Reg::V(n)) | (Opnd::Sgpr(k), Reg::S(n)) => (k, n),
-        _ => return false,
-    };
+    let ((Opnd::Vgpr(k), Reg::V(n)) | (Opnd::Sgpr(k), Reg::S(n))) = (*o, r) else { return false };
     u16::from(k) <= u16::from(n) && u16::from(n) < u16::from(k) + width
 }
 

@@ -24,7 +24,7 @@ fn bits(operand: &Opnd) -> Option<u32> {
     match *operand {
         Opnd::ConstInt(value) => u32::try_from(value).ok(),
         Opnd::Literal(value) => Some(value),
-        _ => None,
+        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
     }
 }
 

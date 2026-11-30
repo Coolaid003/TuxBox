@@ -47,7 +47,7 @@ fn only_the_fingerprinted_programs_are_lowered() {
     // different registers and offsets.
     let ex = extract("CS_IrradianceCache_ShadowTrace_ad5ad774_Wrapped", vec![0; 2832], Vec::new());
     assert_eq!(identify(&ex), None);
-    let mut other_stage = ex.clone();
+    let mut other_stage = ex;
     other_stage.stage = Stage::Pixel;
     assert_eq!(identify(&other_stage), None);
     let shadows = extract("CS_RaytraceShadows_Mixed_22f3acbc_Wrapped", vec![0; 7728], Vec::new());

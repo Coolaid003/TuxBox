@@ -45,10 +45,7 @@ impl<'a> Emitter<'a> {
         let t = self.tmp;
         self.tmp += 1;
         let in_at = |a: String| format!("tb_in[({a} >> 12) % {nv}u][(({a} & 0xfffu) >> 2) % {in_dw}u]");
-        let vd = match ins.dst[0] {
-            Opnd::Vgpr(v) => v,
-            _ => return Err("bad vdst".into()),
-        };
+        let Opnd::Vgpr(vd) = ins.dst[0] else { return Err("bad vdst".into()) };
         match ins.mnemonic.as_str() {
             "ds_read_b32" => {
                 self.line(&format!("uint t{t} = {};", in_at(format!("({addr} + {:#x}u)", off & 0xffff))));

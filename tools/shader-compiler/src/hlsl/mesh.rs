@@ -461,7 +461,7 @@ fn kept_half_unread(insns: &[Insn], reg: u8, exports: &mesh_exports::MeshExports
             // V_READLANE_B32 names its scalar destination as a vector register.
             let dst = match *dst {
                 Opnd::Vgpr(n) if lane_read => Opnd::Sgpr(n),
-                dst => dst,
+                dst @ (Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_)) => dst,
             };
             let width: u16 = match (op.enc, dst) {
                 // The dwords an SMEM load writes, as `live_in` counts them.
@@ -632,7 +632,7 @@ fn validate_lane_ops(body: &[Insn], own: &BTreeSet<usize>, wave_control: bool, s
         let uniform_source = |source: &Opnd| match source {
             Opnd::Vgpr(v) => uniform.contains(v),
             Opnd::Sgpr(_) | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) => true,
-            _ => false,
+            Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::Raw(_) | Opnd::Temp(_) => false,
         };
         if !wave_control
             && m == "v_readfirstlane_b32"
@@ -733,7 +733,7 @@ fn sampler_waterfalls(body: &[Insn], base: u8) -> Vec<([usize; 4], usize)> {
             .find(|op| op.dst.iter().any(|d| matches!(d, S(n) if *n <= s && s < n + match op.enc {
                 Enc::Smem => 1u8 << (op.op & 7),
                 _ if op.mnemonic.ends_with("_b64") => 2,
-                _ => 1,
+                Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => 1,
             })))
             .is_some_and(|op| op.mnemonic == "s_load_dwordx4" && op.src.first() == Some(&S(base)) && op.aux.imm % 16 == 0)
     };
@@ -766,10 +766,7 @@ fn sampler_waterfalls(body: &[Insn], base: u8) -> Vec<([usize; 4], usize)> {
             || save.mnemonic != "s_and_saveexec_b64" || save.src != both.dst {
             return None;
         }
-        let (image, left) = match tail {
-            [image, (_, left)] => (image, left),
-            _ => return None,
-        };
+        let [image, (_, left)] = tail else { return None };
         if !image.1.mnemonic.starts_with("image_sample") || image.1.src.last() != Some(&S(k8))
             || left.mnemonic != "s_xor_b64" || left.dst != [ExecLo] || body[back].mnemonic != "s_cbranch_execnz" {
             return None;
@@ -1044,7 +1041,7 @@ fn assert_class5_mesh_pointer() {
     let row = [5, 0, 1, 0, 0x0e];
     let ex = heap_extract(&[row], 0x400, &[]);
     assert_eq!(super::mesh_heap_base(&ex), Some(22));
-    let mut compute = ex.clone();
+    let mut compute = ex;
     compute.stage = crate::Stage::Compute;
     assert_eq!(super::mesh_heap_base(&compute), None);
     assert_eq!(super::mesh_heap_base(&heap_extract(&[row], 0, &[])), None);

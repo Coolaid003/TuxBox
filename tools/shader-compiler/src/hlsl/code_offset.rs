@@ -7,7 +7,7 @@ fn literal(op: &Opnd) -> Option<u32> {
     match *op {
         Opnd::ConstInt(n) => Some(crate::rdna2::low_word(n)),
         Opnd::Literal(n) => Some(n),
-        _ => None,
+        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
     }
 }
 
@@ -35,7 +35,7 @@ pub(super) fn possible_bits(ops: &[Insn], targets: &std::collections::BTreeSet<i
         if let Some(v) = literal(op) { return Some(v); }
         match *op {
             Opnd::Sgpr(r @ 0..=105) => possible_bits(ops, targets, j, r, depth - 1),
-            _ => None,
+            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
         }
     };
     match (ins.mnemonic.as_str(), ins.src.as_slice()) {

@@ -171,7 +171,7 @@ pub(super) fn view_backing(
             super::Backing::Addressed(address, _) => {
                 let counter = counter_proxy.and_then(|c| match &c.state.backing {
                     super::Backing::Addressed(addr, _) => Some(std::sync::Arc::clone(addr)),
-                    _ => None,
+                    super::Backing::Native | super::Backing::ConsoleLayout(..) | super::Backing::Placed(_) | super::Backing::Depth(_) | super::Backing::Translated(_) => None,
                 });
                 Some(DescriptorBacking::Registered {
                     _address: std::sync::Arc::clone(address),
@@ -183,7 +183,7 @@ pub(super) fn view_backing(
                 _depth: Some(pair.image.clone()),
                 _counter: counter_native.cloned(),
             }),
-            _ => Some(DescriptorBacking::Resource {
+            super::Backing::Native | super::Backing::ConsoleLayout(..) | super::Backing::Translated(_) => Some(DescriptorBacking::Resource {
                 _native: proxy.native.clone(),
                 _depth: None,
                 _counter: counter_native.cloned(),

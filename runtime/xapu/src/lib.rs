@@ -192,6 +192,7 @@ pub unsafe extern "system" fn XApuConnect(
     0
 }
 
+/// Close the connection `handle`; returns a failure HRESULT for an unknown handle.
 #[unsafe(no_mangle)]
 pub extern "system" fn XApuDisconnect(handle: usize) -> i32 {
     if connections().live.remove(&handle).is_some() {
@@ -285,6 +286,10 @@ pub unsafe extern "system" fn XApuDequeueResult(handle: usize, result: *mut u8) 
 
 /// # Safety
 /// A non-null counts pointer must be writable for two DWORDs.
+///
+/// # Panics
+///
+/// Never: each `expect` converts a value the function has already bounded.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn XApuGetUtilization(
     version: u32,

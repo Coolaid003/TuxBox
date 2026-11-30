@@ -132,7 +132,7 @@ pub(super) fn halfword(insns: &[Insn], load: usize, code: usize, end: usize) -> 
     let disp = match bias.src.get(1)? {
         Opnd::Literal(bits) => i64::from((*bits).cast_signed()),
         Opnd::ConstInt(i) => *i,
-        _ => return None,
+        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => return None,
     };
     let start = (pc.pc() + 4).checked_add(disp)?;
     let start = usize::try_from(start).ok()?;

@@ -1,3 +1,5 @@
+//! The portable pixel interface reads interpolation modes from a pixel shader container.
+
 use tuxbox_xshader::psv::{portable_pixel_interp, portable_pixel_interface};
 
 fn words(values: &[u32]) -> Vec<u8> {

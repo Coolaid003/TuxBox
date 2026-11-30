@@ -77,7 +77,7 @@ pub(in crate::hlsl) fn quad_cndmasks_with_lane_vcc(insns: &[Insn]) -> BTreeSet<u
                 Enc::Sop1 => matches!(ins.mnemonic.as_str(), "s_mov_b32" | "s_mov_b64" | "s_wqm_b32" | "s_wqm_b64")
                     && !ins.dst.contains(&Opnd::VccHi),
                 Enc::Sopp => matches!(ins.mnemonic.as_str(), "s_nop" | "s_waitcnt"),
-                _ => false,
+                Enc::Sop2 | Enc::Sopk | Enc::Sopc | Enc::Smem | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => false,
             };
         }
     }

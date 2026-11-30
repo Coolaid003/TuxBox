@@ -106,7 +106,7 @@ pub(in crate::hlsl) fn lower_key_counts(insns: &mut [Insn]) -> Vec<usize> {
         let mask = l.valid;
         let and = &mut insns[l.and];
         and.src = vec![mask, mask];
-        let code = match mask { Opnd::Sgpr(n) => u32::from(n), _ => u32::from(VCC) };
+        let code = match mask { Opnd::Sgpr(n) => u32::from(n), Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => u32::from(VCC) };
         and.raw[0] = (and.raw[0] & !0xffff) | (code << 8) | code;
         let count = &mut insns[l.count];
         count.src = vec![Opnd::ConstInt(1)];
@@ -180,7 +180,7 @@ fn plain(op: &Insn) -> bool {
             Enc::Vop1 | Enc::Vop2 | Enc::Vopc | Enc::Sop1 | Enc::Sop2 => {
                 op.raw.len() == 1 + op.src.iter().filter(|s| matches!(s, Opnd::Literal(_))).count()
             }
-            _ => false,
+            Enc::Sopk | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => false,
         }
 }
 
@@ -446,14 +446,14 @@ fn reads(op: &Insn) -> (u128, Vec<u8>) {
         Enc::Smem | Enc::Mubuf | Enc::Mtbuf => 4,
         // A lane mask is a pair in a 64-lane wave.
         _ if vop || m.contains("64") => 2,
-        _ => 1,
+        Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Flat | Enc::Exp | Enc::Unknown => 1,
     };
     // Further registers an address or a value can occupy: (as a source, as stored data).
     let (address, stored) = match op.enc {
         _ if vop => (u8::from(m.contains("64")), 0),
         Enc::Mubuf | Enc::Mtbuf => (1, 3),
         Enc::Ds => (1, 1),
-        _ => (7, 7),
+        Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => (7, 7),
     };
     let fills = m.contains("load") || m.contains("sample") || m.contains("gather") || m.contains("resinfo") || m.contains("bvh") || m.starts_with("ds_read");
     let data = op.dst.iter().filter(|_| !vop && !scalar && !fills).map(|d| (d, stored));
@@ -467,7 +467,7 @@ fn reads(op: &Insn) -> (u128, Vec<u8>) {
             Opnd::Vgpr(n) => vectors.extend(n..=n.saturating_add(further)),
             // A DPP source names its register in the control word.
             Opnd::Raw(_) => vectors.extend(op.raw.get(1).map(|w| (*w & 0xff) as u8)),
-            _ => {}
+            Opnd::Sgpr(_) | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Temp(_) => {}
         }
     }
     // Read-modify-write and conditional forms read their destination.
@@ -496,7 +496,7 @@ fn sets_scc(op: &Insn) -> bool {
         Enc::Sopk => m.starts_with("s_cmpk_"),
         Enc::Sop2 => ["s_add_", "s_sub_", "s_and_", "s_or_", "s_xor_", "s_lshl_", "s_lshr_", "s_min_", "s_max_"].iter().any(|p| m.starts_with(p)),
         Enc::Sop1 => m.starts_with("s_bcnt") || m.starts_with("s_not_") || m.contains("saveexec"),
-        _ => false,
+        Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => false,
     }
 }
 
@@ -540,7 +540,7 @@ fn dead_after(insns: &[Insn], index: &HashMap<i64, usize>, l: &Loop, accepted: &
             if let Some(other) = accepted.iter().find(|o| o.first == at) {
                 let mask = match other.valid {
                     Opnd::Sgpr(v) => (if other.wide { 0b11u128 } else { 1 }) << v,
-                    _ => 0,
+                    Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => 0,
                 };
                 if state.scalars & (mask | 0b1111 << other.descriptor) != 0 || dirty(&state, other.key) { return false; }
                 state.scalars &= !other.scalars;

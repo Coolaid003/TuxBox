@@ -126,7 +126,7 @@ fn straight_dpp8_exchange_is_not_a_lane_local_copy() {
     after_store.insert(1, insn("buffer_store_dword", Enc::Mubuf, 0,
         vec![Opnd::Vgpr(4)],vec![Opnd::Vgpr(5),Opnd::Sgpr(16)]));
     assert!(!straight_exchange(&mut after_store,[32,1,1]));
-    let mut exchange = ops.clone();
+    let mut exchange = ops;
     exchange.remove(1);
     assert!(straight_exchange(&mut exchange,[64,1,1]));
     assert_eq!(exchange[0].op,DPP8_EXCHANGE);

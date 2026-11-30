@@ -11,6 +11,7 @@ fn word(bytes: &[u8], at: usize) -> Option<u32> {
 }
 
 /// Return a standard D3D12_STATIC_SAMPLER_DESC as thirteen serialized dwords.
+#[must_use]
 pub fn pixel(shader: &[u8]) -> Option<[u32; 13]> {
     let d = Dxbc::parse(shader).ok()?;
     let chunk = |tag| {
@@ -201,6 +202,7 @@ fn descriptor(
 /// Match a literal state to a serialized D3D12 static sampler. The
 /// compiler and root builder share this decoder instead of maintaining
 /// independent (and potentially inconsistent) filter tables.
+#[must_use]
 pub fn matches_static(words: [u32; 4], sampler: &[u32; 13], compare: bool) -> bool {
     let Some(decoded) = descriptor(words, sampler[10], sampler[11], sampler[12], compare) else {
         return false;
@@ -216,6 +218,7 @@ pub fn matches_static(words: [u32; 4], sampler: &[u32; 13], compare: bool) -> bo
 /// variants are mirror-once, unsigned-integer border colors equal their
 /// float counterparts, and an unbounded hardware MaxLOD equals any root
 /// MaxLOD of at least 4095/256.
+#[must_use]
 pub fn same_state(decoded: &[u32; 13], sampler: &[u32; 13]) -> bool {
     let address = |mode: u32| match mode {
         6 => 4,
@@ -340,23 +343,28 @@ fn guarded_inline_words(
 /// Every PC in this map refers to a native MIMG instruction whose sampler is
 /// materialized entirely by scalar constant operations.
 pub struct InlineSamplers {
+    /// The distinct sampler descriptors, each as thirteen D3D12_STATIC_SAMPLER_DESC dwords.
     pub descriptors: Vec<[u32; 13]>,
+    /// Each MIMG instruction's offset, with the index of its descriptor.
     pub sites: std::collections::BTreeMap<usize, u32>,
 }
 
 /// Classify literal states separately from the source registers. The native
 /// compiler may fold several equal samplers to the same state, so a recovered
 /// root uses private slots keyed by the descriptor words and comparison mode.
+#[must_use]
 pub fn sites(isa: &[u8], visibility: u32) -> Option<InlineSamplers> {
     classify(isa, visibility, false)
 }
 
 /// As [`sites`], leaving out samplers that are not literals the classifier knows.
+#[must_use]
 pub fn literal_sites(isa: &[u8], visibility: u32) -> Option<InlineSamplers> {
     classify(isa, visibility, true)
 }
 
 /// The private samplers of a program whose own root signature is unknown.
+#[must_use]
 pub fn rootless(shader: &[u8], stage: u32) -> Option<Vec<[u32; 13]>> {
     let d = Dxbc::parse(shader).ok()?;
     let c = d.chunk(b"DXIL")?;
@@ -598,6 +606,7 @@ fn classify(isa: &[u8], visibility: u32, partial: bool) -> Option<InlineSamplers
 /// Validate original static sampler declarations in both PSV and FSSM before
 /// synthesizing omitted pixel or compute static samplers. Dynamic heap samplers require
 /// the guest's actual sampler heap.
+#[must_use]
 pub fn private(shader: &[u8], stage: u32) -> Option<Vec<[u32; 13]>> {
     validated_private(shader, stage).or_else(|| rootless_private(shader, stage))
 }
@@ -606,6 +615,7 @@ pub fn private(shader: &[u8], stage: u32) -> Option<Vec<[u32; 13]>> {
 /// with more than one PSV sampler: every literal sampling site, exactly as
 /// `literal_sites` assigns them (hlsl.rs `private_samplers`). The host root must carry
 /// the same descriptors, whatever else the shader's samplers come from.
+#[must_use]
 pub fn rootless_private(shader: &[u8], stage: u32) -> Option<Vec<[u32; 13]>> {
     let d = Dxbc::parse(shader).ok()?;
     if d.chunk(b"RTS0").is_some() || !matches!(stage, 0 | 5) {
@@ -703,6 +713,7 @@ fn validated_private(shader: &[u8], stage: u32) -> Option<Vec<[u32; 13]>> {
 ///
 /// Each one takes a sampler register the shader declares and the root does not
 /// cover, so the returned descriptors can be appended to the root's own.
+#[must_use]
 pub fn omitted(shader: &[u8], root: &crate::rootsig::RootSig) -> Option<Vec<[u32; 13]>> {
     let d = Dxbc::parse(shader).ok()?;
     let chunk = |tag| {
@@ -751,6 +762,7 @@ pub fn omitted(shader: &[u8], root: &crate::rootsig::RootSig) -> Option<Vec<[u32
 /// the root's own. The registers follow every sampler register the root uses in
 /// any space: a translation names a sampler by its register. It finds these by
 /// state in the root it reads.
+#[must_use]
 pub fn unmatched(shader: &[u8], stage: u32, root: &crate::rootsig::RootSig) -> Option<Vec<[u32; 13]>> {
     let first = private_base(root)?;
     let d = Dxbc::parse(shader).ok()?;

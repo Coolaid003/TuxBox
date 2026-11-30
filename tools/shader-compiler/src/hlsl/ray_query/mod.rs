@@ -83,14 +83,14 @@ pub(super) struct Prepared {
 fn vg(o: &Opnd) -> Option<u8> {
     match *o {
         Opnd::Vgpr(v) => Some(v),
-        _ => None,
+        Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
     }
 }
 
 fn sg(o: &Opnd) -> Option<u8> {
     match *o {
         Opnd::Sgpr(s) => Some(s),
-        _ => None,
+        Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
     }
 }
 
@@ -660,7 +660,7 @@ fn operand_expr(em: &mut Emitter<'_>, o: Opnd) -> Result<String, String> {
             em.touch(&o);
             Ok(format!("asfloat(s{s})"))
         }
-        other => Err(format!("unsupported ray query TMin operand {other:?}")),
+        other @ (Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::Raw(_) | Opnd::Temp(_)) => Err(format!("unsupported ray query TMin operand {other:?}")),
     }
 }
 
@@ -671,7 +671,7 @@ fn mask_expr(em: &mut Emitter<'_>, mask: Opnd) -> Result<String, String> {
             em.touch(&mask);
             Ok(format!("(s{s} & 0xffu)"))
         }
-        other => Err(format!("unsupported ray query instance mask operand {other:?}")),
+        other @ (Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_)) => Err(format!("unsupported ray query instance mask operand {other:?}")),
     }
 }
 

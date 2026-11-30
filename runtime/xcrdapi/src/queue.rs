@@ -914,7 +914,7 @@ impl IQueue_Impl for Queue_Impl {
         let state = lock(&self.shared.state);
         let queued = state.entries.iter().filter_map(|e| match e {
             Entry::Read(r) => Some((r.tag, &r.cancelled)),
-            _ => None,
+            Entry::Status(..) | Entry::Signal(..) | Entry::Event(_) | Entry::Invalid(..) => None,
         });
         let running = state.in_flight.iter().map(|(tag, flag)| (*tag, flag));
         for (tag, flag) in queued.chain(running) {

@@ -5,6 +5,7 @@ use windows_sys::Win32::Foundation::E_NOTIMPL;
 const TILE_BYTES: u64 = 65536;
 const TILE_ALIGNMENT: u32 = 65536;
 
+/// The layout of a depth-stencil surface.
 #[derive(Clone, Copy)]
 pub struct DepthStencil {
     width: u32,
@@ -17,6 +18,8 @@ pub struct DepthStencil {
 }
 
 impl DepthStencil {
+    /// Whether a description with `flags` is a depth-stencil surface this layout handles.
+    #[must_use]
     pub fn supports_flags(flags: u32) -> bool {
         matches!(flags, 0x0100_0002 | 0x0100_0006 | 0x0100_000a | 0x8130_0002)
     }
@@ -24,6 +27,10 @@ impl DepthStencil {
     /// # Errors
     ///
     /// `E_NOTIMPL` for a description outside the depth-stencil layouts this crate models.
+    ///
+    /// # Panics
+    ///
+    /// Never: each `expect` converts a value the function has already bounded.
     pub fn compute(desc: &Desc) -> Result<Self, i32> {
         if desc.dimension != 3
             || desc.layout != 0
@@ -80,6 +87,8 @@ impl DepthStencil {
         )
     }
 
+    /// Bytes of HTILE metadata; 0 without it.
+    #[must_use]
     pub fn htile_bytes(self) -> u64 {
         if self.htile {
             u64::from(self.width.div_ceil(1024) * self.height.div_ceil(1024))
@@ -90,6 +99,8 @@ impl DepthStencil {
         }
     }
 
+    /// Sample count.
+    #[must_use]
     pub fn samples(self) -> u32 {
         self.samples
     }
@@ -98,6 +109,7 @@ impl DepthStencil {
     /// when the data planes are MSAA, so its sample stride is zero. The packaged
     /// query accepts every sample below the resource's count on all planes and
     /// rejects only the count itself.
+    #[must_use]
     pub fn query_sample(self, plane: u32, sample: u32) -> Option<u64> {
         if sample >= self.samples {
             return None;
@@ -112,10 +124,14 @@ impl DepthStencil {
         Some(u64::from(bytes * sample))
     }
 
+    /// Index of the depth plane: 1 after an HTILE plane, else 0.
+    #[must_use]
     pub fn depth_index(self) -> u32 {
         u32::from(self.htile)
     }
 
+    /// Byte offset of plane `index`, if the surface has it.
+    #[must_use]
     pub fn base(self, index: u32) -> Option<u64> {
         let depth = self.depth_index();
         if index == 0 {
@@ -129,6 +145,8 @@ impl DepthStencil {
         }
     }
 
+    /// Total size in bytes.
+    #[must_use]
     pub fn size(self) -> u64 {
         self.htile_bytes()
             + self.geometry(false).3 * u64::from(self.slices)
@@ -139,6 +157,8 @@ impl DepthStencil {
             }
     }
 
+    /// The depth plane, or the stencil plane when `stencil`.
+    #[must_use]
     pub fn data_plane(self, stencil: bool) -> Plane {
         let (pitch, rows, bytes, size) = self.geometry(stencil);
         let mut result = Plane {
@@ -176,6 +196,7 @@ impl DepthStencil {
         result
     }
 
+    /// Write this surface's planes into `layout`.
     pub fn write_planes(self, layout: &mut Layout) {
         let depth = usize::from(self.htile);
         if self.htile {
@@ -199,6 +220,7 @@ impl DepthStencil {
 
     /// XG returns a byte offset relative to the selected plane. The tiled
     /// data planes XOR their coordinate bits within a 64 KiB macrotile.
+    #[must_use]
     pub fn offset(self, index: u32, x: u64, y: u32, slice: u32) -> Option<u64> {
         if x >= u64::from(self.width) || y >= self.height || slice >= self.slices {
             return None;

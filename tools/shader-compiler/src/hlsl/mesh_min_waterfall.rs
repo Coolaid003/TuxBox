@@ -130,7 +130,7 @@ pub(super) fn lower(body: &mut [Insn]) -> BTreeSet<usize> {
             op.enc = Enc::Vop1;
             op.op = 2;
             op.mnemonic = "v_readfirstlane_b32".into();
-            op.dst = vec![match s { V(n) => S(n), other => other }];
+            op.dst = vec![match s { V(n) => S(n), other @ (Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_)) => other }];
             op.src = vec![t];
             op.aux = Default::default();
             found.insert(read);

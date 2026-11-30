@@ -36,6 +36,7 @@ use windows_sys::Win32::Foundation::{
     E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, S_OK,
 };
 
+/// The layout computer object XG gives a title.
 #[repr(C)]
 pub struct Computer {
     methods: &'static Methods,
@@ -61,6 +62,7 @@ pub struct BufferDesc {
     structure_byte_stride: u32,
 }
 
+/// Tile dimensions of a tiled resource.
 #[repr(C)]
 pub struct TileShape {
     width: u32,

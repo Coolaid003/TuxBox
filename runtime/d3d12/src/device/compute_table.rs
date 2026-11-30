@@ -69,6 +69,7 @@ pub(crate) struct IndexMapBinding {
     pub(crate) scalar_mask: u32,
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Program<'a> {
     Compute(&'a [u8]),
     Raster { vertex: &'a [u8], pixel: &'a [u8] },
@@ -687,7 +688,7 @@ fn bindless_compute_root(signature: &tuxbox_dxbc::rootsig::RootSig) -> bool {
     let cost = signature.params.iter().try_fold(0u32, |cost, p| match p.kind {
         RootParamKind::Constants { num32, .. } => Some(cost.saturating_add(num32)),
         RootParamKind::Descriptor { .. } => Some(cost.saturating_add(2)),
-        _ => None,
+        RootParamKind::Table(_) => None,
     });
     signature.flags & 0x400 != 0 && cost.is_some_and(|cost| cost <= 62)
 }

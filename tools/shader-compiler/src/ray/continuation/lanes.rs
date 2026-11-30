@@ -51,7 +51,7 @@ fn touches(ins: &Insn, register: u8) -> bool {
         Opnd::Vgpr(base) => register
             .checked_sub(base)
             .is_some_and(|offset| offset < width),
-        _ => false,
+        Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => false,
     };
     let (data, addr) = match ins.enc {
         Enc::Mimg if matches!(ins.op, 0 | 8) && ins.aux.imm == 1 && ins.aux.imm2 == 0 => {
@@ -70,7 +70,7 @@ fn touches(ins: &Insn, register: u8) -> bool {
         ),
         Enc::Mubuf => (width, 1),
         Enc::Flat => (width, width.max(2)),
-        _ => (width, width),
+        Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mtbuf | Enc::Exp | Enc::Unknown => (width, width),
     };
     // NSA encodes each address VGPR separately, including noncontiguous
     // coordinates and LOD. Only a packed address names a contiguous tuple.

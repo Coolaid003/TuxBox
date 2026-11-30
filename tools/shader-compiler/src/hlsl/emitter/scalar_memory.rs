@@ -341,10 +341,7 @@ impl<'a> Emitter<'a> {
                     "flat_load_dwordx3" => 3,
                     _ => 4,
                 };
-                let vd = match d {
-                    Some(Opnd::Vgpr(v)) => v,
-                    _ => return Err("bad vdst".into()),
-                };
+                let Some(Opnd::Vgpr(vd)) = d else { return Err("bad vdst".into()) };
                 let address = format!("{} + {:#x}u", r(&s[0])?, crate::rdna2::low_word(ins.aux.imm));
                 self.pointer_words(idx, &address, n, |k| Opnd::Vgpr(vd + u8::try_from(k).expect("a register offset under 256")), false)
             }
@@ -367,13 +364,10 @@ impl<'a> Emitter<'a> {
                 };
                 let extra = match &s[2] {
                     Opnd::Null => String::new(),
-                    o => format!(" + {}", r(o)?),
+                    o @ (Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_)) => format!(" + {}", r(o)?),
                 };
                 let ndw = ((self.ex.isa_data.len().saturating_sub(self.ex.isa.len())) / 4).max(1);
-                let vd = match d {
-                    Some(Opnd::Vgpr(v)) => v,
-                    _ => return Err("bad vdst".into()),
-                };
+                let Some(Opnd::Vgpr(vd)) = d else { return Err("bad vdst".into()) };
                 let t = self.tmp;
                 self.tmp += 1;
                 self.line(&format!("uint t{t} = ({} + {:#x}u{extra}) >> 2;", r(&s[0])?, crate::rdna2::low_word(ins.aux.imm)));
@@ -391,7 +385,7 @@ impl<'a> Emitter<'a> {
                 }
                 Err("flat/global memory access has no proven buffer address".into())
             }
-            _ => Err("unsupported encoding".into()),
+            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => Err("unsupported encoding".into()),
         }
     }
 }

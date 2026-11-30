@@ -560,7 +560,7 @@ pub(super) fn hold() -> bool {
             Stage::Released => return false,
             Stage::Shown => lock(&splash.pacing).arrive(Instant::now()),
             // The title presents without a splash up: nothing to hold for.
-            _ => Verdict::Steady,
+            Stage::Waiting | Stage::Fitting | Stage::Claimed => Verdict::Steady,
         };
         if verdict == Verdict::Hold {
             return true;

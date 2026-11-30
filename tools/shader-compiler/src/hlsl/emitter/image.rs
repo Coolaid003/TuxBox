@@ -106,10 +106,7 @@ impl<'a> Emitter<'a> {
         // Address operand `i` (in dwords, or 16-bit halves when `a16`) as an expression:
         // non-NSA addresses are consecutive VGPRs from vaddr, NSA lists each VGPR.
         let nsa = usize::try_from(ins.aux.imm2).expect("a count of NSA words");
-        let vaddr = match ins.src[0] {
-            Opnd::Vgpr(n) => n,
-            _ => return Err("bad vaddr".into()),
-        };
+        let Opnd::Vgpr(vaddr) = ins.src[0] else { return Err("bad vaddr".into()) };
         let addr_reg = |i: usize| -> Opnd { if nsa > 0 { ins.src[i] } else { Opnd::Vgpr(vaddr + u8::try_from(i).expect("at most 16 addresses")) } };
         // Texel-addressed ops (no sampler): image_load / image_store / image_atomic, on SRVs or UAVs.
         let atomic = heap_image_atomic(&ins.mnemonic)
@@ -322,10 +319,7 @@ impl<'a> Emitter<'a> {
             for i in 0..ncoord {
                 c.push(addr(self, i)?);
             }
-            let vd = match ins.dst[0] {
-                Opnd::Vgpr(n) => n,
-                _ => return Err("bad vdata".into()),
-            };
+            let Opnd::Vgpr(vd) = ins.dst[0] else { return Err("bad vdata".into()) };
             let as_uint = is_uav && self.uav_uint.contains(&slot);
             let ity = self.img_ty.get(&(is_uav, slot)).copied();
             // A packed zero stored to a scalar uint UAV survives either widening convention.
@@ -589,10 +583,7 @@ impl<'a> Emitter<'a> {
                 return Err("texel offset on a cube image".into());
             }
             let sx = |v: u32, sh: u32| ((v >> sh) & 0x3f).cast_signed() << 26 >> 26;
-            let reg = match o {
-                Opnd::Vgpr(n) => n,
-                _ => return Err("bad offset operand".into()),
-            };
+            let Opnd::Vgpr(reg) = o else { return Err("bad offset operand".into()) };
             match self.const_vgpr(idx, reg) {
                 Some(v) => {
                     let c: Vec<String> = (0..noff).map(|k| sx(v, 8 * u32::try_from(k).expect("at most 4 offsets")).to_string()).collect();
@@ -719,10 +710,7 @@ impl<'a> Emitter<'a> {
         };
         let t = self.tmp;
         self.tmp += 1;
-        let vd = match ins.dst[0] {
-            Opnd::Vgpr(n) => n,
-            _ => return Err("bad vdata".into()),
-        };
+        let Opnd::Vgpr(vd) = ins.dst[0] else { return Err("bad vdata".into()) };
         if op == 0x60 {
             if ins.aux.mask & !3 != 0 || d16 {
                 return Err("image_get_lod requires 32-bit X/Y results".into());
@@ -807,7 +795,7 @@ impl<'a> Emitter<'a> {
                 let (uv, slice, dims, ext) = if dim == 5 {
                     (format!("({cvec}).xy"), Some(format!("({cvec}).z")), format!("w{t}, h{t}, e{t}, mips{t}"), format!("uint e{t};"))
                 } else {
-                    (cvec.clone(), None, format!("w{t}, h{t}, mips{t}"), String::new())
+                    (cvec, None, format!("w{t}, h{t}, mips{t}"), String::new())
                 };
                 self.line(&format!("uint w{t}, h{t}, mips{t}; {ext} {tex}.GetDimensions(0u, {dims});"));
                 self.line(&format!("uint l{t} = (uint)clamp(round({lod}), 0.0, float(max(1u, mips{t}) - 1u));"));
@@ -875,14 +863,14 @@ impl<'a> Emitter<'a> {
         } else {
             match modi {
                 0 | 1 if in_loop => format!("{tex}.SampleLevel({smp}, {cvec}, 0.0{})", tail(&offset, &None)?),
-                5 | 6 if in_loop => format!("{tex}.SampleLevel({smp}, {cvec}, {}{})", bias.clone().ok_or("missing bias")?, tail(&offset, &None)?),
+                5 | 6 if in_loop => format!("{tex}.SampleLevel({smp}, {cvec}, {}{})", bias.ok_or("missing bias")?, tail(&offset, &None)?),
                 0 | 1 => format!("{tex}.Sample({smp}, {cvec}{})", tail(&offset, &clamp)?),
                 2 | 3 => {
-                    let (dx, dy) = grads.clone().ok_or("missing gradients")?;
+                    let (dx, dy) = grads.ok_or("missing gradients")?;
                     format!("{tex}.SampleGrad({smp}, {cvec}, {dx}, {dy}{})", tail(&offset, &clamp)?)
                 }
-                4 => format!("{tex}.SampleLevel({smp}, {cvec}, {}{})", lod.clone().ok_or("missing lod")?, tail(&offset, &None)?),
-                5 | 6 => format!("{tex}.SampleBias({smp}, {cvec}, {}{})", bias.clone().ok_or("missing bias")?, tail(&offset, &clamp)?),
+                4 => format!("{tex}.SampleLevel({smp}, {cvec}, {}{})", lod.ok_or("missing lod")?, tail(&offset, &None)?),
+                5 | 6 => format!("{tex}.SampleBias({smp}, {cvec}, {}{})", bias.ok_or("missing bias")?, tail(&offset, &clamp)?),
                 _ => format!("{tex}.SampleLevel({smp}, {cvec}, 0.0{})", tail(&offset, &None)?),
             }
         };
@@ -998,7 +986,7 @@ impl<'a> Emitter<'a> {
                 Enc::Mtbuf => (ins.op & 3) as u8 + 1,
                 Enc::Mubuf => Self::mubuf_dwords(&ins.mnemonic).map_or(1, |n| u8::try_from(n).expect("1 to 4 dwords")),
                 _ if float64::pair_result(&ins.mnemonic) => 2,
-                _ => 1,
+                Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Flat | Enc::Exp | Enc::Unknown => 1,
             };
             ins.dst.iter().any(|o| matches!(*o, Opnd::Vgpr(d) if (d..=d.saturating_add(width.saturating_sub(1))).contains(&reg)))
         };
@@ -1013,7 +1001,7 @@ impl<'a> Emitter<'a> {
                 Opnd::ConstInt(c) => Some(crate::rdna2::low_word(c)),
                 Opnd::Literal(v) => Some(v),
                 Opnd::ConstF32(f) => Some(f.to_bits()),
-                _ => None,
+                Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::Raw(_) | Opnd::Temp(_) => None,
             }
         };
         if a16 {

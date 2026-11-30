@@ -53,14 +53,18 @@ pub struct Stage {
     pub offset: usize,
     /// File holding the bytecode, relative to the recipe.
     pub file: String,
+    /// Bytecode length in bytes.
     pub len: usize,
 }
 
+/// A recorded pipeline a replay can create again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Recipe {
+    /// A pipeline state stream.
     Graphics {
         /// `SizeInBytes` of the recorded stream.
         size: u32,
+        /// The stream's shader stages.
         stages: Vec<Stage>,
         /// The root signature a replay creates and points the stream at.
         root: Option<Rebuilt>,
@@ -76,9 +80,13 @@ pub enum Recipe {
         /// Stages the pipeline's root was translated against.
         rooted: Vec<String>,
     },
+    /// A compute pipeline.
     Compute {
+        /// `NodeMask` of the description.
         node_mask: u32,
+        /// `D3D12_PIPELINE_STATE_FLAGS` of the description.
         flags: i32,
+        /// The compute stage.
         shader: Stage,
         /// The title's own bytecode, when the record kept it. Preparation
         /// translates this with the current translator, so a record outlives a
@@ -108,6 +116,10 @@ pub struct Rebuilt {
 ///
 /// Returns a message for an empty recipe, an unknown or malformed field, a missing required field, a digest
 /// that is not SHA-256, or a stream size or stage pointer out of range.
+///
+/// # Panics
+///
+/// Never: each `expect` converts a value the function has already bounded.
 pub fn parse(text: &str) -> Result<Recipe, String> {
     let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
     let Some(first) = lines.next() else {

@@ -13,11 +13,13 @@ use crate::rootsig::{RootParamKind, RootSig};
 
 /// Register and space of the group base constants.
 pub const REGISTER: u32 = 0;
+/// Register space of the group base constants.
 pub const SPACE: u32 = 32766;
 /// X, Y and Z.
 pub const WORDS: u32 = 3;
 
 /// Whether a root parameter is the group base the runtime appends.
+#[must_use]
 pub fn is_group_base(kind: &RootParamKind) -> bool {
     matches!(*kind, RootParamKind::Constants { register: REGISTER, space: SPACE, num32: WORDS })
 }
@@ -38,13 +40,16 @@ pub fn take(root: &mut RootSig) -> bool {
 /// and its group counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Part {
+    /// The first group's index in each dimension.
     pub base: [u32; 3],
+    /// Groups dispatched in each dimension.
     pub groups: [u32; 3],
 }
 
 /// The dispatches that cover `groups`, each at most `limit` groups in every
 /// dimension. Only a dimension over the limit is divided. `None` when more
 /// than `max_parts` dispatches would be needed or `limit` is zero.
+#[must_use]
 pub fn split(groups: [u32; 3], limit: u32, max_parts: usize) -> Option<Vec<Part>> {
     if limit == 0 {
         return None;

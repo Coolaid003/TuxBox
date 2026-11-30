@@ -29,7 +29,7 @@ pub(super) fn register(o: &Opnd) -> Option<u8> {
         Opnd::Sgpr(n) => Some(n),
         Opnd::VccLo => Some(VCC),
         Opnd::VccHi => Some(VCC + 1),
-        _ => None,
+        Opnd::Vgpr(_) | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
     }
 }
 
@@ -52,7 +52,7 @@ fn written(ins: &Insn, wide: bool) -> Vec<(u8, u8)> {
     }
     if matches!(m, "v_readlane_b32" | "v_readfirstlane_b32") {
         // The VOP3 encoding keeps the scalar destination in the vector field.
-        return match *d { Opnd::Vgpr(n) => vec![(n, 1)], _ => one(1) };
+        return match *d { Opnd::Vgpr(n) => vec![(n, 1)], Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => one(1) };
     }
     if m.starts_with("v_cmpx") { return Vec::new(); }
     if m.starts_with("v_cmp") { return one(mask); }
@@ -62,7 +62,7 @@ fn written(ins: &Insn, wide: bool) -> Vec<(u8, u8)> {
             Enc::Vop3 if carry || matches!(m, "v_mad_u64_u32" | "v_mad_i64_i32") || m.starts_with("v_div_scale") =>
                 vec![(((ins.raw[0] >> 8) & 127) as u8, mask)],
             Enc::Vop2 if carry => vec![(VCC, mask)],
-            _ => ins.dst.iter().filter_map(register).map(|n| (n, mask)).collect(),
+            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => ins.dst.iter().filter_map(register).map(|n| (n, mask)).collect(),
         };
     }
     one(if m.starts_with("tb_") && m.ends_with("64") { 2 } else { 1 })
@@ -86,7 +86,7 @@ fn kind(ins: &Insn, wide: bool) -> Kind {
         match o {
             Opnd::ExecLo => exec = true,
             Opnd::ConstInt(0 | -1) => (),
-            _ => match register(o) { Some(n) => from.push(n), None => return Kind::Number },
+            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => match register(o) { Some(n) => from.push(n), None => return Kind::Number },
         }
     }
     match (exec, from.is_empty()) {
@@ -296,7 +296,7 @@ pub(super) fn word(em: &Emitter<'_>, at: usize, o: &Opnd) -> Option<String> {
     match o {
         Opnd::ExecLo => Some("WaveActiveBallot((exec_lo & 1u) != 0u).x".into()),
         Opnd::ExecHi => Some(if ballots.width == 64 { "WaveActiveBallot((exec_lo & 1u) != 0u).y" } else { "0u" }.into()),
-        _ => register(o).map(name),
+        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => register(o).map(name),
     }
 }
 

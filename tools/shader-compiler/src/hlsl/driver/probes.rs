@@ -3,6 +3,7 @@ use super::*;
 
 /// Dwords per thread in the I/O buffer of [`translate_valu_probe`]: `v0..v{n-1}`, `vcc_lo`,
 /// then `exec_lo` (stored only: every thread starts active).
+#[must_use]
 pub fn valu_probe_stride(nvgprs: u32) -> u32 {
     nvgprs + 2
 }
@@ -128,16 +129,21 @@ pub fn translate_valu_probe(words: &[u32], nvgprs: u32) -> Result<String, String
 /// descriptors its root signature declares (at least one each; unused slots may be null).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemProbeTables {
+    /// SRV descriptors.
     pub srv: u32,
+    /// Sampler descriptors.
     pub samplers: u32,
+    /// UAV descriptors.
     pub uav: u32,
 }
 
 /// User SGPRs holding the descriptor-table pointers in a [`translate_mem_probe`] shader.
 pub const MEM_PROBE_SRV_TABLE: u32 = 4;
 
+/// User SGPR holding the sampler table pointer.
 pub const MEM_PROBE_SAMPLER_TABLE: u32 = 5;
 
+/// User SGPR holding the UAV table pointer.
 pub const MEM_PROBE_UAV_TABLE: u32 = 6;
 
 /// Conformance probe for vector-memory code: like [`translate_valu_probe`] (same I/O buffer
@@ -205,7 +211,7 @@ pub fn translate_mem_probe(words: &[u32], nvgprs: u32) -> Result<(String, MemPro
             Enc::Smem => ins.op <= 4 || (8..=12).contains(&ins.op), // descriptor and buffer loads
             Enc::Sop1 => ins.mnemonic == "s_mov_b32" || ins.mnemonic == "s_mov_b64", // table-pointer copies
             Enc::Sopp => ins.mnemonic == "s_waitcnt" || ins.mnemonic == "s_nop",
-            _ => false,
+            Enc::Sop2 | Enc::Sopk | Enc::Sopc | Enc::Vinterp | Enc::Ds | Enc::Mtbuf | Enc::Flat | Enc::Exp | Enc::Unknown => false,
         };
         if !ok {
             return Err(format!("{} ({:?}) is not supported in a memory probe", ins.mnemonic, ins.enc));

@@ -32,6 +32,7 @@ pub const MAX_LANES: usize = 16;
 /// Where lane bytes come from. The stream decoder ignores `lane`; the test
 /// encoder uses it to record the schedule.
 pub trait Source {
+    /// The next byte for `lane`, or `None` at the end of the input.
     fn next(&mut self, lane: usize) -> Option<u8>;
 }
 
@@ -44,13 +45,17 @@ impl<I: Iterator<Item = u8>> Source for I {
 /// Decoded symbols, lane by lane.
 #[derive(Debug, Clone)]
 pub struct Symbols {
+    /// Symbols in each lane.
     pub per_lane: usize,
+    /// Every lane's symbols, lane after lane.
     pub symbols: Vec<u16>,
     /// Bytes the lanes read from the source.
     pub consumed: usize,
 }
 
 impl Symbols {
+    /// The symbols of lane `lane`.
+    #[must_use]
     pub fn lane(&self, lane: usize) -> &[u16] {
         &self.symbols[lane * self.per_lane..(lane + 1) * self.per_lane]
     }
@@ -95,7 +100,7 @@ impl Lane<'_> {
             && match self.state {
                 State::Header0 | State::Header1 | State::Header2 => true,
                 State::Payload => self.input_left > 0,
-                _ => false,
+                State::Idle | State::Drain => false,
             }
     }
 
@@ -299,7 +304,7 @@ fn phase1<'m>(lane: &mut Lane<'m>, models: &'m Models, per_lane: u32) -> Result<
                 lane.state = State::Payload;
             }
         }
-        state => {
+        state @ (State::Payload | State::Drain) => {
             let model = lane.model.ok_or(Error::MissingModel)?;
             let feeds = state == State::Payload
                 && lane.p0 < LOWER

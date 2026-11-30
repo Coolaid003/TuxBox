@@ -76,7 +76,7 @@ fn fold(graph: &mut Graph, start: usize) {
                 }
                 match graph[&arm].exit {
                     Edge::Jump(to) => Some(to),
-                    _ => None,
+                    Edge::Branch { .. } => None,
                 }
             };
             let (yes, no) = (successor(taken), successor(fall));

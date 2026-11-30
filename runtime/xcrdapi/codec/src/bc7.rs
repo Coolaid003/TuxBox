@@ -33,6 +33,7 @@ use crate::record::{Report, Source, deinterleave, interleave, references, residu
 use crate::tables::bc7::{CONTROLS, DICTIONARY};
 use std::sync::LazyLock;
 
+/// Subsets in each BC7 mode.
 pub const SUBSETS: [u8; 8] = [3, 2, 3, 2, 1, 1, 1, 2];
 /// Endpoint bits of R, G, B, A per mode, without p-bits.
 pub const CHANNEL_BITS: [[u8; 4]; 8] = [
@@ -56,6 +57,7 @@ pub const INDEX_BITS: [[u8; 2]; 8] = [
     [4, 0],
     [2, 0],
 ];
+/// Partition selector bits in each BC7 mode.
 pub const PARTITION_BITS: [u8; 8] = [4, 6, 6, 6, 0, 0, 0, 6];
 /// Anchor of the second subset in two-subset partitions (BC7 specification).
 pub(crate) const ANCHOR_2: [u8; 64] = [
@@ -80,13 +82,19 @@ const INDEX_LANES: [[usize; 4]; 2] = [[11, 12, 13, 14], [6, 7, 8, 10]];
 /// What a control code selects.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Control {
+    /// The BC7 mode, 0 to 7.
     pub mode: u8,
+    /// The partition shape.
     pub partition: u8,
+    /// The channel rotation.
     pub rotation: u8,
+    /// The index selection bit.
     pub selection: u8,
 }
 
 impl Control {
+    /// Subsets the control's mode uses.
+    #[must_use]
     pub fn subsets(self) -> usize {
         usize::from(SUBSETS[usize::from(self.mode)])
     }
@@ -96,6 +104,7 @@ impl Control {
     }
 
     /// Bits of the state's R, G, B and A fields.
+    #[must_use]
     pub fn precision(self) -> [u8; 4] {
         let mut p = CHANNEL_BITS[usize::from(self.mode)];
         if self.rotation != 0 {
@@ -117,6 +126,7 @@ impl Control {
 }
 
 /// Lane-15 symbols E and O to the control code.
+#[must_use]
 pub fn control_code(e: u16, o: u16) -> usize {
     usize::from(o & 15) << 5 | usize::from(e & 31)
 }
@@ -139,8 +149,11 @@ pub static CONTROL: LazyLock<[Option<Control>; 512]> = LazyLock::new(|| {
 /// One block's state, or a dictionary entry.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct State {
+    /// Subsets the block uses.
     pub subsets: u8,
+    /// Endpoint bytes of each subset.
     pub ep: [[u8; 8]; 3],
+    /// The colour and alpha index planes.
     pub ix: [[u8; 16]; 2],
 }
 
@@ -173,12 +186,14 @@ fn endpoint_lane(subsets: usize, row: usize, ch: usize) -> Option<usize> {
 }
 
 /// The residual codes (left, right) of an index symbol in row `row`.
+#[must_use]
 pub fn index_pair(symbol: u16, row: usize) -> (u16, u16) {
     let (even, odd) = deinterleave((symbol & 0xff) as u8);
     if row < 3 { (odd, even) } else { (even, odd) }
 }
 
 /// The index symbol holding residual codes `left` and `right` in row `row`.
+#[must_use]
 pub fn index_symbol(left: u16, right: u16, row: usize) -> u16 {
     u16::from(if row < 3 {
         interleave(right, left)

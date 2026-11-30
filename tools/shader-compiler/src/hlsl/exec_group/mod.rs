@@ -1025,7 +1025,7 @@ pub(super) fn group(body: &str) -> String {
                             }
                             k += 1;
                         }
-                        _ => break,
+                        LineKind::Guarded { .. } | LineKind::TempDecl { .. } | LineKind::Other => break,
                     }
                 }
 

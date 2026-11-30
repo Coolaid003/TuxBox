@@ -376,7 +376,7 @@ fn run() -> Result<(), Error> {
             Stage::Geometry => "gs",
             Stage::Compute => "cs",
             Stage::Mesh => "ms",
-            _ => return Err("unsupported DXC stage".into()),
+            Stage::Hull | Stage::Domain | Stage::Amplification | Stage::Unknown(_) => return Err("unsupported DXC stage".into()),
         };
         fs::write(&path, format!("{stage}_{model}"))
             .map_err(|e| format!("{}: {e}", path.display()))?;

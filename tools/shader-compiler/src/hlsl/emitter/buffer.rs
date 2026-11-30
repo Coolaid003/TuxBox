@@ -177,7 +177,7 @@ impl<'a> Emitter<'a> {
 
     pub(in crate::hlsl) fn raw_transfer(&mut self, ins: &Insn, slot: u32, is_uav: bool) -> Result<(), String> {
         let buffer = if is_uav { format!("raw_ubuf{slot}") } else { format!("raw_sbuf{slot}") };
-        self.raw_transfer_on(ins, buffer, is_uav)
+        self.raw_transfer_on(ins, &buffer, is_uav)
     }
 
     /// Raw transfer through a heap index held in `src` (compute heap). Stores use the
@@ -186,7 +186,7 @@ impl<'a> Emitter<'a> {
         let store = ins.mnemonic.starts_with("buffer_store_");
         let view = if store { HeapView::RawRw } else { HeapView::Raw };
         let buf = self.bind_heap(view, src);
-        self.raw_transfer_on(ins, buf, store)
+        self.raw_transfer_on(ins, &buf, store)
     }
 
     /// `buffer_load_format_*` with IDXEN through a heap descriptor: a typed view,
@@ -258,7 +258,7 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    pub(in crate::hlsl) fn raw_transfer_on(&mut self, ins: &Insn, buffer: String, is_uav: bool) -> Result<(), String> {
+    pub(in crate::hlsl) fn raw_transfer_on(&mut self, ins: &Insn, buffer: &str, is_uav: bool) -> Result<(), String> {
         let load = ins.mnemonic.starts_with("buffer_load_");
         if !load && (!is_uav || !ins.mnemonic.starts_with("buffer_store_")) {
             return Err("unsupported write to raw buffer".into());
@@ -269,7 +269,7 @@ impl<'a> Emitter<'a> {
             Some("byte" | "short" | "ubyte" | "sbyte" | "ushort" | "sshort" | "d16" | "hi")
         ) {
             let address = self.raw_address(ins)?;
-            return self.emit_subword_raw(&buffer, is_uav, &ins.mnemonic, &address, ins.dst[0]);
+            return self.emit_subword_raw(buffer, is_uav, &ins.mnemonic, &address, ins.dst[0]);
         }
         let width = match ins.mnemonic.rsplit('_').next() {
             Some("dword" | "x") => 1, Some("dwordx2") => 2, Some("dwordx3") => 3, Some("dwordx4") => 4,
@@ -438,10 +438,7 @@ impl<'a> Emitter<'a> {
                 return Err("constant-buffer MUBUF form unsupported".into());
             }
             let n = Self::mubuf_dwords(&ins.mnemonic).ok_or("unsupported MUBUF op")?;
-            let vd = match ins.dst[0] {
-                Opnd::Vgpr(v) => v,
-                _ => return Err("bad vdata".into()),
-            };
+            let Opnd::Vgpr(vd) = ins.dst[0] else { return Err("bad vdata".into()) };
             let base = if offen {
                 format!("({:#x}u + {})", crate::rdna2::low_word(ins.aux.imm), r(&ins.src[0])?)
             } else if idxen {
@@ -672,10 +669,7 @@ impl<'a> Emitter<'a> {
             };
             // Without IDXEN (and with no offset) the access addresses element 0.
             let index = if idxen { r(&ins.src[0])? } else { "0u".to_string() };
-            let vd = match ins.dst[0] {
-                Opnd::Vgpr(v) => v,
-                _ => return Err("bad vdata".into()),
-            };
+            let Opnd::Vgpr(vd) = ins.dst[0] else { return Err("bad vdata".into()) };
             let nm = if is_uav { format!("utb{slot}") } else { format!("stb{slot}") };
             if ins.mnemonic.starts_with("buffer_store") {
                 if !is_uav {
@@ -773,7 +767,7 @@ impl<'a> Emitter<'a> {
         let a0 = ins.src[0];
         let a1 = match a0 {
             Opnd::Vgpr(v) => Opnd::Vgpr(v + 1),
-            other => other,
+            other @ (Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_)) => other,
         };
         let index = if idxen { r(&a0)? } else { "0u".to_string() };
         let voff = match (idxen, offen) {
@@ -790,10 +784,7 @@ impl<'a> Emitter<'a> {
             (None, s) => s,
         };
         let w0 = crate::rdna2::low_word(ins.aux.imm) / 4;
-        let vd = match ins.dst[0] {
-            Opnd::Vgpr(v) => v,
-            _ => return Err("bad vdata".into()),
-        };
+        let Opnd::Vgpr(vd) = ins.dst[0] else { return Err("bad vdata".into()) };
         let nm = if is_uav { format!("ubuf{slot}") } else { format!("sbuf{slot}") };
         // Element `k` of this access. With a run-time byte offset the buffer is addressed
         // flat over the declared element size (which assumes, like every structured-buffer

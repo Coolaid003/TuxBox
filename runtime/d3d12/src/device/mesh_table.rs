@@ -37,7 +37,7 @@ pub(super) fn reflected(
         .flat_map(|layout| layout.replacements)
         .filter_map(|(index, change)| match change {
             RootParamKind::Table(ranges) if root.params[index].visibility == 0 => Some((index, ranges)),
-            _ => None,
+            RootParamKind::Table(_) | RootParamKind::Constants { .. } | RootParamKind::Descriptor { .. } => None,
         })
         .collect();
     if layout.replacements.is_empty() && pixel_tables.is_empty() {
@@ -263,7 +263,7 @@ pub(super) fn reflected(
         let pixel_root = if pixel_storage.is_empty() && samplers.is_empty() && heap_writes.is_none() {
             None
         } else {
-            let mut for_pixel = originals.clone();
+            let mut for_pixel = originals;
             for (guest, _) in &pixel_storage {
                 if let Some(table) = pixel_table(*guest) {
                     for_pixel[*guest].Anonymous.DescriptorTable = table;
@@ -468,7 +468,7 @@ fn collect_pixel_accesses(
                 {
                     return Err(E_NOTIMPL.into());
                 }
-                _ => {}
+                RootParamKind::Constants { .. } | RootParamKind::Descriptor { .. } => {}
             }
         }
     }

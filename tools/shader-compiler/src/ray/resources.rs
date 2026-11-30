@@ -51,7 +51,7 @@ impl Registers {
         match operand {
             Opnd::Sgpr(index) => Some(*index as usize),
             Opnd::Vgpr(index) => Some(128 + *index as usize),
-            _ => None,
+            Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
         }
     }
 
@@ -183,7 +183,7 @@ impl Usage {
                 1 => Some(Output::Float3),
                 _ => None,
             },
-            _ => Some(Output::Float4),
+            Family::General | Family::CardDirectLighting | Family::Radiosity | Family::RadianceCache { .. } => Some(Output::Float4),
         }
     }
 
@@ -522,7 +522,7 @@ impl Usage {
                 ))
             }
             Enc::Mimg | Enc::Mubuf => self.lumen_memory(ins, regs).map(|body| (body, None)),
-            _ => None,
+            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mtbuf | Enc::Flat | Enc::Exp | Enc::Unknown => None,
         }
     }
 }

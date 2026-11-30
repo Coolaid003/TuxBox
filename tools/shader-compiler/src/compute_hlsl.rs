@@ -154,7 +154,7 @@ fn store_body(isa: &[u8], stride: u32) -> Option<String> {
                 let value = match src {
                     Opnd::Sgpr(reg) => *scalar.get(*reg as usize)?,
                     Opnd::ConstInt(0) => Descriptor::Zero,
-                    _ => return None,
+                    Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => return None,
                 };
                 *scalar.get_mut(*dst as usize)? = value;
             }
@@ -167,7 +167,7 @@ fn store_body(isa: &[u8], stride: u32) -> Option<String> {
                     Opnd::ConstF32(f) => f.to_bits(),
                     Opnd::Literal(bits) => *bits,
                     Opnd::Vgpr(reg) => vector[*reg as usize]?,
-                    _ => return None,
+                    Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::Raw(_) | Opnd::Temp(_) => return None,
                 });
             }
             (Enc::Smem, 2) if ins.raw[0] & !0x1fff == 0xf4080000 && ins.raw[1] == 0xfa000000 => {

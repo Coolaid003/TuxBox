@@ -841,7 +841,7 @@ impl Pool {
                 SlotRole::Upgrade(old_va) if !self.has_hold(old_va, old_va + PAGE) => {
                     demote_old.push(old_va);
                 }
-                _ => {}
+                SlotRole::GpuAlias | SlotRole::Canonical | SlotRole::Upgrade(_) | SlotRole::SecondaryAlias => {}
             }
         }
         let needs_veh = !gpu_alias

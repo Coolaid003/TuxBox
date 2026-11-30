@@ -2,6 +2,8 @@
 use super::*;
 
 impl Plane {
+    /// Metadata block of `kind`: texels across, texels down and bytes.
+    #[must_use]
     pub fn metadata_block(&self, kind: u8) -> (u32, u32, u64) {
         let version_four = self.mips[0].reserved[1] == 0xe000;
         if kind == 1 {

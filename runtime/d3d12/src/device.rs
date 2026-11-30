@@ -94,14 +94,14 @@ impl Backing {
     pub(crate) fn placed(&self) -> Option<&std::sync::Arc<placement::Texture>> {
         match self {
             Self::Placed(texture) => Some(texture),
-            _ => None,
+            Self::Native | Self::ConsoleLayout(..) | Self::Addressed(..) | Self::Depth(_) | Self::Translated(_) => None,
         }
     }
     pub(crate) fn depth(&self) -> Option<&depth::Pair> {
         match self {
             Self::Depth(pair) => Some(pair),
             Self::Addressed(address, _) => address.depth.as_deref(),
-            _ => None,
+            Self::Native | Self::ConsoleLayout(..) | Self::Placed(_) | Self::Translated(_) => None,
         }
     }
 }
@@ -117,7 +117,7 @@ impl ResourceState {
         match &self.backing {
             Backing::Translated(guest) | Backing::Addressed(_, guest)
                 if !depth::paired(guest) && format::substitute(guest).is_some() => Some(guest),
-            _ => None,
+            Backing::Native | Backing::ConsoleLayout(..) | Backing::Addressed(..) | Backing::Placed(_) | Backing::Depth(_) | Backing::Translated(_) => None,
         }
     }
     /// A Scarlett depth image whose unordered access has no host backing yet:

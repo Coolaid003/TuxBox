@@ -143,7 +143,7 @@ fn register(operand: &Opnd) -> Option<u16> {
         Opnd::ExecLo => EXEC,
         Opnd::ExecHi => EXEC + 1,
         Opnd::Temp(n) => TEMPS.checked_add(n)?,
-        _ => return None,
+        Opnd::Vgpr(_) | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) => return None,
     })
 }
 
@@ -175,7 +175,7 @@ impl State {
     fn read(&self, operand: &Opnd, width: u16) -> Class {
         match *operand {
             Opnd::ConstInt(0 | -1) | Opnd::Literal(u32::MAX) => Class::Constant,
-            _ => match register(operand) {
+            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => match register(operand) {
                 Some(first) => (1..width).fold(self.get(first), |class, step| class.join(self.get(first + step))),
                 None => Class::Uniform,
             },
@@ -457,7 +457,7 @@ fn step(op: &Insn, state: &mut State, width: u16, ballot: &mut bool) -> Option<O
             }
             Some(None)
         }
-        _ => {
+        Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => {
             // Memory, interpolation and export instructions take descriptors and
             // offsets from scalar registers, and write none.
             // Only sampling reads the sampler an image instruction names.
@@ -538,7 +538,7 @@ pub(super) fn word(em: &Emitter<'_>, at: usize, mask: &Opnd, high: bool) -> Opti
     em.lockstep.as_ref().filter(|proof| proof.ballots.contains(&at))?;
     let (mask, high) = match mask {
         Opnd::ExecHi => (&Opnd::ExecLo, true),
-        other => (other, high),
+        other @ (Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_)) => (other, high),
     };
     Some(format!("WaveActiveBallot(({} & 1u) != 0u).{}", r(mask).ok()?, if high { "y" } else { "x" }))
 }

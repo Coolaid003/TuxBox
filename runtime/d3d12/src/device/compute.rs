@@ -715,7 +715,7 @@ pub(super) fn large_deferred(
             crate::diagnostics::log(&format!("{name} waits for one of {slots} large compile slots"));
         });
         job.compiling();
-        owned_compile(device, root, shader, node_mask, flags)
+        owned_compile(&device, root, &shader, node_mask, flags)
     })
 }
 
@@ -733,7 +733,7 @@ fn named_compile(
     node_mask: u32,
     flags: D3D12_PIPELINE_STATE_FLAGS,
 ) -> windows::core::Result<ID3D12PipelineState> {
-    let result = owned_compile(device, root, shader, node_mask, flags);
+    let result = owned_compile(&device, root, &shader, node_mask, flags);
     if let Err(error) = &result {
         crate::diagnostics::log(&format!("{label} rejected by the driver: {:#010x}", error.code().0));
     }
@@ -741,9 +741,9 @@ fn named_compile(
 }
 
 pub(super) fn owned_compile(
-    device: ID3D12Device,
+    device: &ID3D12Device,
     root: Option<ID3D12RootSignature>,
-    shader: Vec<u8>,
+    shader: &[u8],
     node_mask: u32,
     flags: D3D12_PIPELINE_STATE_FLAGS,
 ) -> windows::core::Result<ID3D12PipelineState> {

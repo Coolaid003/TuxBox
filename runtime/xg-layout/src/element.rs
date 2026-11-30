@@ -4,6 +4,11 @@ use super::*;
 impl Plane {
     /// Native linear address-to-coordinate queries scan physical mip ranges
     /// first, then decode the slice in increasing level order.
+    ///
+    /// # Panics
+    ///
+    /// Never: each `expect` converts a value the function has already bounded.
+    #[must_use]
     pub fn linear_coordinate(&self, offset: u64) -> Option<(u32, u64, u32, u32)> {
         let levels = &self.mips[..self.mip_count() as usize];
         if self.mips[0].swizzle != 0
@@ -32,6 +37,8 @@ impl Plane {
         None
     }
 
+    /// Tiles of `tile_width` by `tile_height` elements covering mip `level`, if it is not in the packed tail.
+    #[must_use]
     pub fn standard_tile_grid(
         &self,
         level: u32,
@@ -45,6 +52,8 @@ impl Plane {
         ))
     }
 
+    /// Byte offset of element `(x, y)` of mip `level` in `slice`, in the hardware's own arrangement.
+    #[must_use]
     pub fn element_offset_for_hardware(
         &self,
         slice: u32,

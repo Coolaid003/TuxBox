@@ -142,7 +142,7 @@ fn tier1_noop_cache_hint_call_and_subvector_loop_translate() {
     let err = translate(&compute(&[0xbb04_0010]))
         .err()
         .expect("out-of-bounds s_call_b64 should fail")
-        .to_string();
+        ;
     assert!(err.contains("s_call_b64"), "{err}");
 
     // s_subvector_loop_begin s4, 0; s_nop 0; s_subvector_loop_end s4, 0

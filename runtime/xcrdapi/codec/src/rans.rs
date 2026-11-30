@@ -32,6 +32,7 @@ const SEGMENTS: usize = MAX_SYMBOL_BITS as usize + 1;
 pub(crate) const LOWER: u32 = 1 << 24;
 const TOTAL: u32 = 1 << 16;
 
+/// Why a rANS stream could not be decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     /// The model's frequencies are zero where used or do not total 65536.
@@ -70,6 +71,10 @@ impl Model {
     /// [`Error::BadAlphabet`] when `freq` has fewer than 2 or more than `SEGMENTS` segments;
     /// [`Error::BadModel`] when a used frequency is zero (or below 2 for symbol 0) or the frequencies do not
     /// total 65536.
+    ///
+    /// # Panics
+    ///
+    /// Never: each `expect` converts a value the function has already bounded.
     pub fn new(freq: &[u16]) -> Result<Model, Error> {
         if freq.len() < 2 || freq.len() > SEGMENTS {
             return Err(Error::BadAlphabet);
@@ -95,12 +100,15 @@ impl Model {
         Ok(model)
     }
 
+    /// Width of the model's alphabet in bits.
+    #[must_use]
     pub fn bits(&self) -> u8 {
         self.bits
     }
 
     /// Cumulative start and frequency of `symbol`, as the decoder subtracts
     /// them: what an encoder must use.
+    #[must_use]
     pub fn interval(&self, symbol: u16) -> Option<(u32, u32)> {
         let s = segment_of(symbol);
         if s > usize::from(self.bits) {
@@ -155,6 +163,7 @@ pub struct Models {
 }
 
 impl Models {
+    /// Add `model` as model `index` for its alphabet width.
     pub fn insert(&mut self, index: u8, model: Model) {
         let bits = usize::from(model.bits);
         if self.by_width.len() <= bits {

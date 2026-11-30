@@ -53,7 +53,7 @@ fn program(shader: &Shader) -> Vec<u8> {
 
     // Two end-of-program dwords after the code: the decoder must strip them
     // rather than read them as instructions.
-    let mut region = code_bytes.clone();
+    let mut region = code_bytes;
     region.extend(CODE_PADDING);
     region.extend(CODE_PADDING);
 

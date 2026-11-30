@@ -420,7 +420,7 @@ impl Pool {
         match self.pages[&token].backing {
             PageBacking::SharedSection => self.map_shared_page(at, token),
             PageBacking::Unbacked if sections_only() => self.map_shared_page(at, token),
-            _ => self.map_private_page(at, token, false),
+            PageBacking::Unbacked | PageBacking::PrivateView(_) | PageBacking::PrivateArena { .. } => self.map_private_page(at, token, false),
         }
     }
 
@@ -443,7 +443,7 @@ impl Pool {
         if tokens.iter().all(|t| match self.pages[t].backing {
             PageBacking::SharedSection => true,
             PageBacking::Unbacked => sections,
-            _ => false,
+            PageBacking::PrivateView(_) | PageBacking::PrivateArena { .. } => false,
         })
             && self.map_contiguous(address, tokens)?
         {

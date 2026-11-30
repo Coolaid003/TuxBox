@@ -241,7 +241,7 @@ fn reads(insns: &[Insn]) -> BTreeSet<(usize, usize, Option<bool>)> {
             let (attr, channel, high) = super::Emitter::f16_interp_descriptor(*ins.raw.get(1)?);
             Some((attr, channel, Some(high)))
         }
-        _ => None,
+        Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => None,
     }).collect()
 }
 

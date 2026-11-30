@@ -25,7 +25,7 @@ pub(in crate::ray) const CODE_BASE: u32 = 0x0100_0000;
 fn pair(op: &Opnd) -> Result<[String; 2], String> {
     match op {
         Opnd::Sgpr(i) if *i < 127 => Ok([operand(op)?, operand(&Opnd::Sgpr(i + 1))?]),
-        _ => Err("unsupported scalar register pair in ray shader".into()),
+        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => Err("unsupported scalar register pair in ray shader".into()),
     }
 }
 
@@ -564,7 +564,7 @@ fn continuation_code(
                             || matches!(op, "v_add_co_u32" | "v_add_co_ci_u32");
                         (alu::vector(ins)?, !writes_mask)
                     }
-                    _ => (scalar(ins)?, false),
+                    Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vinterp | Enc::Ds | Enc::Mtbuf | Enc::Exp | Enc::Unknown => (scalar(ins)?, false),
                 }
             };
             // Consecutive per-lane operations see the same EXEC mask. One
@@ -635,6 +635,7 @@ if (v[8] == 42u) {
 }
 "#;
 
+#[derive(Clone, Copy)]
 pub(super) enum Payload {
     Fixed(usize),
     Reflection,

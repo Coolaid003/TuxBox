@@ -86,6 +86,7 @@ fn set_last_error(code: u32) {
 
 /// Return this provider's host-backed title heap handle.
 #[unsafe(export_name = "XMemGetTitleHeap")]
+#[must_use]
 pub extern "system" fn get_title_heap() -> *mut c_void {
     // SAFETY: GetProcessHeap takes no arguments and returns this process's heap.
     unsafe { GetProcessHeap() }
@@ -163,6 +164,7 @@ pub unsafe extern "system" fn free(memory: *mut c_void, attributes: u64) {
 
 /// Encode the four-byte tag in the console allocation tag's high word.
 #[unsafe(export_name = "XMemMakeTag")]
+#[must_use]
 pub extern "system" fn make_tag(fourcc: u32) -> u64 {
     if fourcc == 0 {
         return 0;
@@ -198,6 +200,7 @@ fn device_memory(attributes: u64) -> bool {
 
 /// Allocate guest memory with the selected backing. A null return denotes failure.
 #[unsafe(export_name = "XMemAllocDefault")]
+#[must_use]
 pub extern "system" fn alloc_default(bytes: usize, attributes: u64) -> *mut c_void {
     let result = alloc_default_inner(bytes, attributes);
     diagnostics::watch("XMemAllocDefault", result as usize, bytes, || format!("attributes={attributes:#x}"));

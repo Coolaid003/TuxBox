@@ -9,41 +9,72 @@ mod operands;
 /// Encoding family identified by the instruction prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Enc {
+    /// Scalar ALU with two sources (SOP2).
     Sop2,
+    /// Scalar ALU with a 16-bit immediate (SOPK).
     Sopk,
+    /// Scalar ALU with one source (SOP1).
     Sop1,
+    /// Scalar compare writing SCC (SOPC).
     Sopc,
+    /// Scalar program control: branches, waits and messages (SOPP).
     Sopp,
+    /// Scalar memory loads (SMEM).
     Smem,
+    /// Vector ALU with two sources (VOP2).
     Vop2,
+    /// Vector ALU with one source (VOP1).
     Vop1,
+    /// Vector compare writing VCC (VOPC).
     Vopc,
+    /// Vector ALU in the 64-bit encoding with modifiers (VOP3).
     Vop3,
+    /// Vector parameter interpolation (VINTRP).
     Vinterp,
+    /// Local data share access (DS).
     Ds,
+    /// Untyped buffer memory (MUBUF).
     Mubuf,
+    /// Typed buffer memory (MTBUF).
     Mtbuf,
+    /// Image memory and sampling (MIMG).
     Mimg,
+    /// Flat, global and scratch memory (FLAT).
     Flat,
+    /// Export to a render target, position or parameter (EXP).
     Exp,
+    /// A prefix this decoder does not know.
     Unknown,
 }
 
 /// Encoded register or value. A register group is named by its first register.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Opnd {
+    /// Scalar register `s[n]`.
     Sgpr(u8),
+    /// Vector register `v[n]`.
     Vgpr(u8),
+    /// Low half of the vector condition code.
     VccLo,
+    /// High half of the vector condition code.
     VccHi,
+    /// Low half of the execution mask.
     ExecLo,
+    /// High half of the execution mask.
     ExecHi,
+    /// The M0 memory and message register.
     M0,
+    /// The scalar condition code bit.
     Scc,
+    /// The null destination, which discards writes.
     Null,
+    /// An inline integer constant.
     ConstInt(i64),
+    /// An inline floating-point constant.
     ConstF32(f32),
+    /// A 32-bit literal that follows the instruction.
     Literal(u32),
+    /// A source selector this decoder keeps undecoded.
     Raw(u16),
     /// Temporary allocated by the HLSL translator.
     Temp(u16),
@@ -53,33 +84,48 @@ pub enum Opnd {
 /// access mask or a sub-dword addressing control word.
 #[derive(Debug, Clone, Default)]
 pub struct InsnAux {
+    /// The encoding's main immediate: branch offset, memory offset, SIMM16 or export target.
     pub imm: i64,
+    /// A small field mask, such as the image channel mask or the absolute-value and negate bits.
     pub mask: u8,
+    /// A secondary immediate, such as an export or interpolation channel, or an output modifier.
     pub imm2: i64,
+    /// The SDWA or DPP control word, when the instruction carries one.
     pub sdwa: Option<u32>,
 }
 
 /// One instruction and its position in the input byte stream.
 #[derive(Debug, Clone)]
 pub struct Insn {
+    /// Byte offset of the instruction in the program.
     pub offset: usize,
+    /// Length in dwords, including any literal.
     pub dwords: usize,
+    /// The encoding family.
     pub enc: Enc,
+    /// The opcode within its encoding.
     pub op: u32,
+    /// The instruction's dwords as stored.
     pub raw: Vec<u32>,
+    /// The opcode name, as the RDNA 2 ISA guide spells it.
     pub mnemonic: String,
+    /// Destination operands.
     pub dst: Vec<Opnd>,
+    /// Source operands.
     pub src: Vec<Opnd>,
+    /// Encoding-specific controls.
     pub aux: InsnAux,
 }
 
 impl Insn {
     /// The byte offset as a signed program counter, for branch arithmetic.
+    #[must_use]
     pub fn pc(&self) -> i64 {
         pc(self.offset)
     }
 
     /// Whether all dwords required by this instruction's encoding are present.
+    #[must_use]
     pub fn is_complete(&self) -> bool {
         self.raw.first().is_some_and(|&first| {
             self.raw.len() == encoding::instr_len(self.enc, first, self.raw.get(1).copied())
@@ -89,10 +135,14 @@ impl Insn {
 
 // Scalar bit counts and searches read a pair, but only overwrite one SGPR.
 // S_BITREPLICATE_B64_B32 reads one SGPR and writes a pair.
+/// Whether an instruction named `mnemonic` writes a 64-bit scalar result.
+#[must_use]
 pub fn wide_bit_result(mnemonic: &str) -> bool {
     mnemonic.ends_with("_b64") && !mnemonic.ends_with("_i32_b64") || mnemonic == "s_bitreplicate_b64_b32"
 }
 
+/// Whether `op` writes scalar register `register`, counting every register of a multi-dword result.
+#[must_use]
 pub fn writes_scalar(op: &Insn, register: u8) -> bool {
     let m = op.mnemonic.as_str();
     let width = if m.ends_with("dwordx16") {
@@ -116,13 +166,14 @@ pub fn writes_scalar(op: &Insn, register: u8) -> bool {
         let base = match *dst {
             Opnd::Sgpr(n) => n,
             Opnd::Vgpr(n) if m == "v_readlane_b32" => n, // scalar destination in the VOP3 encoding
-            _ => return false,
+            Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => return false,
         };
         (base..base.saturating_add(width)).contains(&register)
     })
 }
 
 /// Includes VOP3B secondary scalar destinations when tracking a reaching definition.
+#[must_use]
 pub fn clobbers_scalar(op: &Insn, reg: u8) -> bool {
     if writes_scalar(op, reg) {
         return true;
@@ -186,12 +237,18 @@ pub fn instructions(isa: &[u8]) -> impl Iterator<Item = Insn> + '_ {
 
 /// A program byte offset as a signed program counter, for branch arithmetic.
 /// Programs are far smaller than 2^63 bytes.
+///
+/// # Panics
+///
+/// If `offset` exceeds `i64::MAX`, which no program reaches.
+#[must_use]
 pub fn pc(offset: usize) -> i64 {
     i64::try_from(offset).expect("a program offset under 2^63")
 }
 
 /// The 32 bits a scalar operand receives from a decoded immediate: an inline
 /// integer constant or a sign-extended SIMM16, both held as `i64`.
+#[must_use]
 pub fn low_word(k: i64) -> u32 {
     (k.cast_unsigned() & 0xffff_ffff) as u32
 }
@@ -204,6 +261,7 @@ pub fn low_word(k: i64) -> u32 {
 /// `s_setpc_b64 s[n:n+1]`. The compiler places out-of-range branch targets in
 /// islands past the program's end and reaches them, and returns from them,
 /// this way.
+#[must_use]
 pub fn pc_relative_jump(seq: &[Insn]) -> Option<i64> {
     let (pc, step, carry, jump) = match seq {
         [pc, step, carry, jump] => (pc, step, Some(carry), jump),
@@ -247,6 +305,7 @@ pub fn pc_relative_jump(seq: &[Insn]) -> Option<i64> {
 }
 
 /// Decode the full stream for consumers that need indexed instruction access.
+#[must_use]
 pub fn disassemble(isa: &[u8]) -> Vec<Insn> {
     instructions(isa).collect()
 }

@@ -424,7 +424,7 @@ pub(super) unsafe fn create(
             TableLayout::Original(_) | TableLayout::Reflected(_) if multi_table => {
                 let payload = match &layout {
                     TableLayout::Reflected(table) => table.layout.payload(),
-                    _ => root.payload(),
+                    TableLayout::Unsupported | TableLayout::Original(_) => root.payload(),
                 };
                 let untranslated = [vertex, pixel].into_iter().position(|source| {
                     shader_cache::raster_with_root(source, payload)
@@ -444,7 +444,7 @@ pub(super) unsafe fn create(
                 });
                 TableLayout::Unsupported
             }
-            layout => layout,
+            layout @ (TableLayout::Unsupported | TableLayout::Original(_) | TableLayout::Reflected(_)) => layout,
         };
         let root = match layout {
             TableLayout::Original(table) => {
@@ -483,7 +483,7 @@ pub(super) unsafe fn create(
                     .ok()
                     .and_then(|layout| match layout {
                         TableLayout::Reflected(strided) => Some(strided),
-                        _ => None,
+                        TableLayout::Unsupported | TableLayout::Original(_) => None,
                     });
                     retry.filter(|strided| {
                         let payload = strided.layout.payload().to_vec();

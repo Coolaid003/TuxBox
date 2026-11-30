@@ -19,7 +19,7 @@ fn register(o: &Opnd) -> Option<u16> {
         Opnd::M0 => 124,
         // Lane spill slots share the resource dataflow's numbering.
         Opnd::Temp(n) => 1000 + n.checked_sub(super::LANE_TEMP_BASE)?,
-        _ => return None,
+        Opnd::Vgpr(_) | Opnd::ExecLo | Opnd::ExecHi | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) => return None,
     })
 }
 
@@ -66,14 +66,14 @@ pub(super) fn step(ins: &Insn, sym: &mut HashMap<u16, Sym>, one_word_masks: bool
             Enc::Smem if ins.op >= 8 => 4, // buffer descriptor
             Enc::Smem => 2,
             _ if ins.mnemonic.contains("64") => 2,
-            _ => 1,
+            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => 1,
         };
         let mut reads: Vec<u16> = ins.src.iter().filter_map(register).flat_map(|r| r..r + width).collect();
         match ins.enc {
             Enc::Smem => reads.extend(ins.raw.get(1).map(|w| (w >> 25) as u16).filter(|r| *r < 108)),
             // S_CMOVK and the read-modify-write forms.
             Enc::Sopk => reads.extend(ins.dst.iter().filter_map(register)),
-            _ => {}
+            Enc::Sop2 | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => {}
         }
         if ["s_cselect", "s_cmov", "s_addc", "s_subb"].iter().any(|m| ins.mnemonic.starts_with(m)) {
             reads.push(SCC);

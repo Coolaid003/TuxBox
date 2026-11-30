@@ -7,42 +7,67 @@
 // Serialized descriptor tables can share ranges. Each decoded table owns a copy.
 const MAX_DECODED_BYTES: usize = 64 << 20;
 
+/// One descriptor range of a table parameter.
 #[derive(Clone, Debug)]
 pub struct RootRange {
+    /// `D3D12_DESCRIPTOR_RANGE_TYPE`: 0 SRV, 1 UAV, 2 CBV, 3 sampler.
     pub range_type: u32,
+    /// Number of descriptors; `u32::MAX` means unbounded.
     pub num: u32,
+    /// First shader register of the range.
     pub base_register: u32,
+    /// Register space.
     pub space: u32,
+    /// Offset into the table in descriptors; `u32::MAX` appends after the previous range.
     pub offset_in_table: u32,
 }
 
+/// What a root parameter binds.
 #[derive(Clone, Debug)]
 pub enum RootParamKind {
+    /// A descriptor table of these ranges.
     Table(Vec<RootRange>),
+    /// Inline 32-bit constants.
     Constants {
+        /// First constant buffer register.
         register: u32,
+        /// Register space.
         space: u32,
+        /// Number of 32-bit values.
         num32: u32,
     },
+    /// A root descriptor bound by GPU address.
     Descriptor {
+        /// `D3D12_ROOT_PARAMETER_TYPE`: 2 CBV, 3 SRV, 4 UAV.
         kind: u32,
+        /// Shader register.
         register: u32,
+        /// Register space.
         space: u32,
     },
 }
 
+/// One root parameter.
 #[derive(Clone, Debug)]
 pub struct RootParam {
+    /// `D3D12_SHADER_VISIBILITY`: 0 for every stage.
     pub visibility: u32,
+    /// What the parameter binds.
     pub kind: RootParamKind,
 }
 
+/// A decoded RTS0 root signature.
 #[derive(Clone, Debug)]
 pub struct RootSig {
+    /// Serialized version: 1 for 1.0, 2 for 1.1.
     pub version: u32,
+    /// `D3D12_ROOT_SIGNATURE_FLAGS`.
     pub flags: u32,
+    /// Root parameters in slot order.
     pub params: Vec<RootParam>,
+    /// Number of static samplers.
     pub num_static_samplers: u32,
+    /// Each static sampler's thirteen serialized dwords.
     pub static_samplers: Vec<[u32; 13]>,
 }
 
@@ -177,6 +202,11 @@ fn parse_rts0_with_limit(body: &[u8], mut remaining: usize) -> Result<RootSig, S
 impl RootSig {
     /// Finite ranges that can address textures from the CBV/SRV/UAV heap.
     /// Unbounded tables and direct resource heap indexing require the full heap.
+    ///
+    /// # Panics
+    ///
+    /// Never: each `expect` converts a value the function has already bounded.
+    #[must_use]
     pub fn placed_texture_tables(&self) -> Option<Vec<(u32, std::ops::Range<u32>)>> {
         const RESOURCE_HEAP_DIRECTLY_INDEXED: u32 = 0x400;
         if self.flags & RESOURCE_HEAP_DIRECTLY_INDEXED != 0 {
@@ -225,6 +255,7 @@ mod tests;
 /// growth.
 ///
 /// Returns `None` for a container without a parseable embedded RTS0 chunk.
+#[must_use]
 pub fn stride_table_variant(shader: &[u8]) -> Option<Vec<u8>> {
     appended_descriptor_variant(shader, 3, 1, 32766)
 }
@@ -232,6 +263,7 @@ pub fn stride_table_variant(shader: &[u8]) -> Option<Vec<u8>> {
 /// Append the heap write bitmap (a volatile root UAV at `u0, space32766`; see
 /// `heap_writes`) to a shader's embedded root signature, as
 /// [`stride_table_variant`] appends the stride table.
+#[must_use]
 pub fn heap_writes_variant(shader: &[u8]) -> Option<Vec<u8>> {
     appended_descriptor_variant(shader, 4, crate::heap_writes::REGISTER, crate::heap_writes::SPACE)
 }

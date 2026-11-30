@@ -25,7 +25,7 @@ fn index(op: &Opnd) -> Option<usize> {
     match op {
         Opnd::Sgpr(n) if *n < 128 => Some(*n as usize),
         Opnd::Vgpr(n) if *n < 128 => Some(128 + *n as usize),
-        _ => None,
+        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
     }
 }
 
@@ -58,7 +58,7 @@ impl Values {
         match op {
             Opnd::ConstInt(x) => Some(crate::rdna2::low_word(*x)),
             Opnd::Literal(x) => Some(*x),
-            _ => self.words[index(op)?],
+            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => self.words[index(op)?],
         }
     }
 
@@ -76,7 +76,7 @@ impl Values {
                 Opnd::Literal(_) => return None, // SDWA has no trailing literal word
                 Opnd::ConstF32(f) => f.to_bits(),
                 Opnd::Null => 0,
-                _ => self.get(op)?,
+                Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::ConstInt(_) | Opnd::Raw(_) | Opnd::Temp(_) => self.get(op)?,
             };
             let (width, offset) = sdwa_field(field & 7)?;
             let aligned = word << (32 - width - offset);
@@ -449,7 +449,7 @@ impl Layout {
                     match scalar {
                         Opnd::Null => write!(b, "uint at = v[{addr}]; ").ok()?,
                         Opnd::Sgpr(base) => write!(b, "uint at = v[{addr}] + s[{base}]; ").ok()?,
-                        _ => return None,
+                        Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => return None,
                     }
                     for lane in 0..count {
                         write!(
@@ -535,7 +535,7 @@ impl Layout {
                 ins.aux.mask.count_ones() as usize,
                 Some(self.image(ins, regs, dw)?),
             ),
-            _ => {
+            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Exp | Enc::Unknown => {
                 if ins.mnemonic.contains("store")
                     || ins.mnemonic == "v_writelane_b32"
                     || ins.mnemonic == "v_nop"
@@ -577,8 +577,8 @@ impl Layout {
             match view {
                 View::Constant=>writeln!(declarations,"cbuffer RecordCb{slot} : register(b{slot},space0) {{ uint4 tbCb{slot}[4096]; }};"),
                 View::Sampler=>writeln!(declarations,"SamplerState tbSampler{slot} : register(s{slot},space0);"),
-                kind=>{
-                    let ty=match kind{View::Structured=>"StructuredBuffer<uint4>",View::Typed=>"Buffer<float4>",View::Page=>"Texture2D<uint4>",View::Texture=>"Texture2D<float4>",View::Volume=>"Texture3D<float4>",View::Cube=>"TextureCube<float4>",View::Array=>"Texture2DArray<float4>",_=>unreachable!()};
+                kind @ (View::Structured | View::Typed | View::Page | View::Texture | View::Volume | View::Cube | View::Array)=>{
+                    let ty=match kind{View::Structured=>"StructuredBuffer<uint4>",View::Typed=>"Buffer<float4>",View::Page=>"Texture2D<uint4>",View::Texture=>"Texture2D<float4>",View::Volume=>"Texture3D<float4>",View::Cube=>"TextureCube<float4>",View::Array=>"Texture2DArray<float4>",View::Constant | View::Sampler=>unreachable!()};
                     writeln!(declarations,"{ty} tbSrv{slot} : register(t{slot},space0);")
                 }
             }.expect("writing a String");

@@ -87,7 +87,7 @@ pub(super) fn at_reads(
             Opnd::Sgpr(r @ 0..=105) => incoming.get(r).copied(),
             Opnd::ConstInt(v) => Some(Value::Exact(crate::rdna2::low_word(*v))),
             Opnd::Literal(v) => Some(Value::Exact(*v)),
-            _ => None,
+            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
         };
         let value = |op: &Opnd| fact(op).and_then(Value::exact);
         if let [Opnd::Sgpr(dst @ 0..=105)] = ins.dst.as_slice() {
@@ -143,7 +143,7 @@ pub(super) fn at_reads(
                             }
                             Opnd::ConstInt(_) if offset == 0 => fact(op),
                             Opnd::ConstInt(_) => fact(&super::hi(op)),
-                            _ => None,
+                            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
                         };
                         let value = word(source).and_then(|a| match alternate {
                             Some(b) => a.join(word(b)?, proof),

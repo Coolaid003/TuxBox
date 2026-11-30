@@ -108,7 +108,7 @@ fn high_word(base: Opnd) -> Result<String, String> {
     match base {
         Opnd::Vgpr(n) if n < 127 => operand(&Opnd::Vgpr(n + 1)),
         Opnd::Sgpr(n) if n < 105 => operand(&Opnd::Sgpr(n + 1)),
-        _ => Err("unsupported ray ALU register pair".into()),
+        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => Err("unsupported ray ALU register pair".into()),
     }
 }
 
@@ -217,7 +217,7 @@ impl Mul24 {
                 }
                 clamp
             }
-            _ => return None,
+            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop1 | Enc::Vopc | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => return None,
         };
         Some(Self { signed, high, clamp })
     }
@@ -392,7 +392,7 @@ pub(super) fn vector(ins: &Insn) -> Result<String, String> {
                 106 => "vcc".into(),
                 reg => return Err(format!("unsupported ray carry register {reg}")),
             },
-            _ => return Err("invalid ray add-with-carry encoding".into()),
+            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop1 | Enc::Vopc | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => return Err("invalid ray add-with-carry encoding".into()),
         };
         let carry_in = if name == "v_add_co_u32" {
             "0u".into()
@@ -598,7 +598,7 @@ pub(super) fn vector(ins: &Insn) -> Result<String, String> {
                 Opnd::ExecLo => "tb_ray_ballot(exec != 0u)".to_owned(),
                 Opnd::VccLo => "tb_ray_ballot(vcc != 0u)".to_owned(),
                 Opnd::ConstInt(_) | Opnd::Literal(_) => raw(0)?,
-                _ => return Err("unsupported packed mask for ray mbcnt".into()),
+                Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccHi | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => return Err("unsupported packed mask for ray mbcnt".into()),
             };
             format!("{} + countbits(({mask}) & ((1u << (WaveGetLaneIndex() & 31u)) - 1u))", raw(1)?)
         }

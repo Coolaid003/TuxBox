@@ -441,7 +441,7 @@ pub(super) fn recognize(
             let value = match source {
                 V(m) => moved.get(m).copied().unwrap_or(*source),
                 I(_) | Literal(_) | Opnd::ConstF32(_) => *source,
-                _ => return Err(format!("unsupported operands for mesh {} at {:#x}", op.mnemonic, op.offset)),
+                Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::Raw(_) | Opnd::Temp(_) => return Err(format!("unsupported operands for mesh {} at {:#x}", op.mnemonic, op.offset)),
             };
             let _ = dst;
             moved.insert(*n, value);

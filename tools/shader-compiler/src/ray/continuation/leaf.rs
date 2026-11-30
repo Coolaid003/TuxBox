@@ -117,7 +117,7 @@ fn reaches_register(
                     }
                     Location::Register(*source)
                 }
-                other => other,
+                other @ (Location::Register(_) | Location::Private(_)) => other,
             };
             work.push((previous, value));
         }

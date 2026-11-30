@@ -33,6 +33,8 @@ impl Plane {
         Ok(plane)
     }
 
+    /// Samples of a multisampled color surface; 1 otherwise.
+    #[must_use]
     pub fn color_samples(&self) -> u32 {
         if self.mips[0].swizzle == 27 {
             self.mips[0].slices
@@ -41,6 +43,8 @@ impl Plane {
         }
     }
 
+    /// Width and height of one multisample tile, if the surface is multisampled.
+    #[must_use]
     pub fn multisample_tile(&self) -> Option<(u32, u32)> {
         // D3D tiled-resource queries report the standard tile orientation.
         // The hardware swizzle uses the transposed shape for 2x and 8x.
@@ -49,6 +53,7 @@ impl Plane {
 
     /// XG accepts coordinates outside the visible rectangle. The tile index
     /// uses the padded pitch, while bank selection depends on higher XY bits.
+    #[must_use]
     pub fn color_sample_offset(&self, layer: u32, x: u64, y: u32, sample: u32) -> Option<u64> {
         let mip = &self.mips[0];
         let count = self.color_samples();

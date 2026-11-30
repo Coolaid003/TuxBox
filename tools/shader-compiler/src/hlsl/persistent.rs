@@ -272,6 +272,6 @@ fn emit_op(em: &mut Emitter<'_>, idx: usize, op: &Insn) -> Result<(), String> {
             em.line("exec_lo = saved_lo; }");
             Ok(())
         }
-        _ => Err("unsupported persistent instruction encoding".into()),
+        Enc::Vinterp | Enc::Ds | Enc::Flat | Enc::Exp | Enc::Unknown => Err("unsupported persistent instruction encoding".into()),
     }
 }

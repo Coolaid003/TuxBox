@@ -271,7 +271,7 @@ fn translate_outputs_once_impl(ex: &ShaderExtract, feeds_ps: Option<&InputInterp
         Stage::Pixel => ("ps_5_0", true),
         Stage::Compute => ("cs_5_0", false),
         Stage::Geometry => ("gs_5_0", false),
-        other => return Err(format!("stage {other:?} not supported yet")),
+        other @ (Stage::Hull | Stage::Domain | Stage::Mesh | Stage::Amplification | Stage::Unknown(_)) => return Err(format!("stage {other:?} not supported yet")),
     };
     let mut insns = disassemble(&ex.isa);
     // A console ray walk is replaced before any lane analysis: its shared

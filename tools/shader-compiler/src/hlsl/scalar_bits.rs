@@ -37,7 +37,7 @@ fn ordinary(known: &[bool; 106], o: &Opnd, width: usize) -> bool {
     match o {
         Opnd::ConstInt(_) => true,
         Opnd::Literal(_) => width == 1,
-        _ => register(o, width).is_some_and(|n| known[n..n+width].iter().all(|v| *v)),
+        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => register(o, width).is_some_and(|n| known[n..n+width].iter().all(|v| *v)),
     }
 }
 

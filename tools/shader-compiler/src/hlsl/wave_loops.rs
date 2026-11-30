@@ -12,7 +12,7 @@ use scalar::Effect;
 fn scalar(operand: Opnd) -> Option<u8> {
     match operand {
         Opnd::Sgpr(reg @ 0..=105) => Some(reg),
-        _ => None,
+        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
     }
 }
 
@@ -20,7 +20,7 @@ fn literal(operand: Opnd) -> Option<u32> {
     match operand {
         Opnd::ConstInt(value) => Some(crate::rdna2::low_word(value)),
         Opnd::Literal(value) => Some(value),
-        _ => None,
+        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
     }
 }
 

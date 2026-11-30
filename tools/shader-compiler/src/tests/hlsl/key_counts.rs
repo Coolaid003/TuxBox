@@ -114,9 +114,9 @@ fn another_shape_keeps_the_loop() {
     let words = fixture::words(true, Valid::Inside, false, &[]);
     let insns = program(true, Valid::Inside, false, &[]);
     let save = insns[find(&insns, "s_and_saveexec_b64")].offset / 4;
-    let clash = rebuilt(words.clone(), save, words[save] + (12 << 16)); // s26:s27 with the key in s27
+    let mut clash = rebuilt(words.clone(), save, words[save] + (12 << 16)); // s26:s27 with the key in s27
     assert_eq!(clash[find(&clash, "s_and_saveexec_b64")].dst, [Opnd::Sgpr(26)]);
-    assert!(lower_key_counts(&mut clash.clone()).is_empty());
+    assert!(lower_key_counts(&mut clash).is_empty());
 }
 
 #[test]

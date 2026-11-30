@@ -344,7 +344,7 @@ impl<'a> Emitter<'a> {
             Stage::Pixel => sgpr.checked_sub(8),
             // A vertex shader's own records name the parameter behind a register.
             Stage::Vertex => u8::try_from(sgpr).ok().and_then(|sgpr| sampler_heap::vertex_table_parameter(self.ex, sgpr)).map(|p| u32::try_from(p).expect("a root parameter index")),
-            _ => None,
+            Stage::Geometry | Stage::Hull | Stage::Domain | Stage::Mesh | Stage::Amplification | Stage::Unknown(_) => None,
         };
         (location & 0xff == 4 && selected == Some(parameter)).then_some(u8::try_from(sgpr).expect("a user-data register"))
     }
@@ -558,7 +558,7 @@ impl<'a> Emitter<'a> {
             match s {
                 Sym::Desc { table, off, k } => Some((vec![(table, off)], k)),
                 Sym::Multi { set, k } => sets.get(set as usize).map(|v| (v.clone(), k)),
-                _ => None,
+                Sym::DirectRaw(_) | Sym::MeshRawAddress { .. } | Sym::SamplerOffset(_) | Sym::HeapSampler(_) | Sym::HeapOffset | Sym::HeapDescriptor(..) | Sym::HeapWord(..) | Sym::HeapSamplerIndex(_) | Sym::HeapSamplerOffset | Sym::NoLaneRead | Sym::InlineWord(_) | Sym::Table(_) | Sym::Code | Sym::Size(_) | Sym::Address(_) | Sym::MaybeAddress(_) => None,
             }
         };
         let (mut ca, ka) = parts(a, &self.multi_sets)?;

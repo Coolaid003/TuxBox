@@ -33,10 +33,15 @@ use text::*;
 /// touches in one element, `stride_bytes` the element size the translation declares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StrideGuess {
+    /// Whether the binding is a UAV.
     pub uav: bool,
+    /// Shader register.
     pub register: u32,
+    /// Register space.
     pub space: u32,
+    /// The largest byte offset accessed within one element.
     pub extent_bytes: u32,
+    /// The element size the translation declares.
     pub stride_bytes: u32,
     /// A hint for this binding that was refused (not a multiple of 4, or smaller than the extent).
     pub rejected_hint: Option<u32>,
@@ -53,6 +58,7 @@ pub fn set_stride_hints(hints: BTreeMap<(bool, u32, u32), u32>) {
 }
 
 /// The structured buffers this thread's translations sized by guess, since the last call.
+#[must_use]
 pub fn take_stride_report() -> Vec<StrideGuess> {
     STRIDE_REPORT.with(|r| std::mem::take(&mut *r.borrow_mut()).into_values().collect())
 }
@@ -207,8 +213,11 @@ mod wave_scan;
 mod coverage;
 use packed_root::{PackedRoot, RootAbi};
 
+/// A translated program and what compiling it needs.
 pub struct Translated {
+    /// The generated HLSL.
     pub hlsl: String,
+    /// The entry point name.
     pub entry: &'static str,
     /// Target profile for the generated HLSL.
     pub profile: &'static str,
@@ -216,6 +225,7 @@ pub struct Translated {
     pub needs_barycentrics: bool,
     /// A two-word typed image atomic requires shader model 6.6.
     pub typed_int64_atomics: bool,
+    /// Packed 8-bit dot products require shader model 6.4.
     pub packed_dot_product: bool,
     /// Required wave size for compute shaders with width-specific lane reads.
     pub required_wave_size: Option<u32>,

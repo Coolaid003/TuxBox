@@ -7,23 +7,36 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A descriptor-table binding a mesh program reads through a user-data SGPR.
 #[derive(Clone, Copy)]
 pub struct MeshTableBinding {
+    /// The root parameter that holds the table.
     pub parameter: usize,
+    /// Binding class: 0 SRV, 1 UAV, 2 CBV.
     pub kind: u32,
+    /// Shader register.
     pub register: u32,
+    /// Register space.
     pub space: u32,
+    /// Structured stride in dwords, for a structured buffer.
     pub stride_words: Option<u32>,
 }
 
+/// The physical bindings of a mesh program, matched to its root signature.
 pub struct MeshLayout {
+    /// Table bindings by `(SGPR, byte offset in the table)`.
     pub tables: BTreeMap<(u8, u32), MeshTableBinding>,
+    /// Root raw buffers by SGPR: `(register, space)`.
     pub raw: BTreeMap<u8, (u32, u32)>,
+    /// Root constants by SGPR: `(register, space, count)`.
     pub constants: BTreeMap<u8, (u32, u32, u32)>,
+    /// Root parameters the program binds at a different register or space, with what it binds there.
     pub replacements: BTreeMap<usize, RootParamKind>,
 }
 
 impl MeshLayout {
+    /// The layout of the mesh program in a DXBC container, against `root`.
+    #[must_use]
     pub fn from_shader(bytes: &[u8], root: &RootSig) -> Option<Self> {
         let container = Dxbc::parse(bytes).ok()?;
         let chunk = |tag| {
@@ -42,6 +55,7 @@ impl MeshLayout {
     /// The same physical layout for the pixel program of a mesh pipeline. It
     /// receives its tables in the same scalar registers as the mesh program,
     /// and can also hold unordered-access textures.
+    #[must_use]
     pub fn from_pixel_shader(bytes: &[u8], root: &RootSig) -> Option<Self> {
         let container = Dxbc::parse(bytes).ok()?;
         let chunk = |tag| {
@@ -57,6 +71,8 @@ impl MeshLayout {
         Self::read_stage(&program, &resources, root, true)
     }
 
+    /// The layout of a raw mesh program with its PSV resources, against `root`.
+    #[must_use]
     pub fn read(program: &[u8], resources: &[[u32; 4]], root: &RootSig) -> Option<Self> {
         Self::read_stage(program, resources, root, false)
     }
@@ -230,7 +246,7 @@ impl MeshLayout {
                         );
                     }
                 }
-                _ => return None,
+                RootParamKind::Table(_) | RootParamKind::Constants { .. } | RootParamKind::Descriptor { .. } => return None,
             }
         }
         for (index, mut used) in ranges {
@@ -256,6 +272,8 @@ impl MeshLayout {
         Some(result)
     }
 
+    /// Whether a table binding reads through SGPR `sgpr`.
+    #[must_use]
     pub fn takes_sgpr(&self, sgpr: u8) -> bool {
         self.tables
             .range((sgpr, 0)..=(sgpr, u32::MAX))
@@ -299,6 +317,7 @@ fn word(bytes: &[u8], at: usize) -> Option<u32> {
 }
 
 /// PSV resource type, register space, and inclusive bounds for each resource.
+#[must_use]
 pub fn shader_resources(bytes: &[u8]) -> Option<Vec<[u32; 4]>> {
     let container = Dxbc::parse(bytes).ok()?;
     let psv = container.chunk(b"PSV0")?;

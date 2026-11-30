@@ -90,7 +90,7 @@ fn a_restored_exec_counts_from_where_it_was_saved() {
     let beside = plain(op("v_cmp_eq_u64", Enc::Vop3, vec![Opnd::Sgpr(8)], vec![Opnd::Sgpr(12), Opnd::Vgpr(3)]));
     assert_eq!(find(&after(beside)).1, BTreeSet::from([4]));
     // EXEC kept before the copy may hold lanes the copy never wrote.
-    let early = program(vec![keep(10), widen.clone(), copy(57, 8), restore(10), read(12, 57), end()]);
+    let early = program(vec![keep(10), widen, copy(57, 8), restore(10), read(12, 57), end()]);
     assert_eq!(find(&early).1, BTreeSet::new());
     // A path that restores without having kept EXEC.
     let unkept = program(vec![copy(57, 8), branch(5, 3), keep(10), restore(10), read(12, 57), end()]);

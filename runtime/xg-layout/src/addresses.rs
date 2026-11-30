@@ -24,6 +24,7 @@ pub struct MipAddresses {
 impl Plane {
     /// The table for the first `width` x `rows` elements of a 2D mip, or
     /// `None` when the mip is multisampled or out of range.
+    #[must_use]
     pub fn mip_addresses(&self, slice: u32, level: u32, width: u32, rows: u32) -> Option<MipAddresses> {
         if slice >= self.array_size() || level >= self.mip_count() || self.color_samples() > 1 || width == 0 || rows == 0 {
             return None;
@@ -82,6 +83,7 @@ impl Plane {
 
 impl MipAddresses {
     /// Elements per contiguous run in both layouts.
+    #[must_use]
     pub fn run(&self) -> u32 {
         self.run
     }
@@ -97,6 +99,10 @@ impl MipAddresses {
     /// # Errors
     ///
     /// Stops at the first error `visit` returns and passes it on.
+    ///
+    /// # Panics
+    ///
+    /// Never: each `expect` converts a value the function has already bounded.
     pub fn try_for_each_run<E>(&self, mut visit: impl FnMut(u64, u32, u32, usize) -> Result<(), E>) -> Result<(), E> {
         let element = self.element as usize;
         for (y, &row) in self.rows.iter().enumerate() {

@@ -63,7 +63,7 @@ pub(in crate::hlsl) fn name(o: &Opnd) -> Result<String, String> {
         Opnd::Scc => "scc".into(),
         Opnd::Null => "nul".into(),
         Opnd::Temp(n) => format!("tb_s{n}"),
-        other => return Err(format!("operand {other:?} is not assignable")),
+        other @ (Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_)) => return Err(format!("operand {other:?} is not assignable")),
     })
 }
 
@@ -87,7 +87,7 @@ pub(in crate::hlsl) fn r(o: &Opnd) -> Result<String, String> {
         Opnd::ConstF32(f) => format!("{:#x}u", f.to_bits()),
         Opnd::Literal(v) => format!("{v:#x}u"),
         Opnd::Raw(c) => return Err(format!("unmodelled operand code {c}")),
-        other => name(other)?,
+        other @ (Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::Temp(_)) => name(other)?,
     })
 }
 
@@ -127,7 +127,7 @@ pub(in crate::hlsl) fn inline_half_value(value: f32) -> f32 {
 pub(in crate::hlsl) fn half_operand_bits(o: &Opnd) -> Result<String, String> {
     match o {
         Opnd::ConstF32(_) => Ok(format!("tb_f16_rne({})", f(o)?)),
-        _ => r(o),
+        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => r(o),
     }
 }
 
@@ -167,7 +167,7 @@ pub(in crate::hlsl) fn sreg_num(o: &Opnd) -> Option<u8> {
         Opnd::Sgpr(n) => Some(*n),
         Opnd::VccLo => Some(106),
         Opnd::VccHi => Some(107),
-        _ => None,
+        Opnd::Vgpr(_) | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
     }
 }
 
@@ -187,7 +187,7 @@ pub(in crate::hlsl) fn hi(o: &Opnd) -> Opnd {
         Opnd::ExecLo => Opnd::ExecHi,
         Opnd::ConstInt(v) => Opnd::ConstInt(if *v < 0 { -1 } else { 0 }),
         Opnd::Null => Opnd::Null,
-        _ => Opnd::ConstInt(0),
+        Opnd::Vgpr(_) | Opnd::VccHi | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => Opnd::ConstInt(0),
     }
 }
 

@@ -99,7 +99,7 @@ impl<'a> Emitter<'a> {
                 let value = r(&s[0])?;
                 let lane = match s[1] {
                     Opnd::ConstInt(k @ 0..=31) => format!("{k}u"),
-                    _ => format!("({} & 31u)", r(&s[1])?),
+                    Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => format!("({} & 31u)", r(&s[1])?),
                 };
                 self.ws(&d.ok_or("missing lane-read destination")?, &format!("WaveReadLaneAt({value}, {lane})"))?;
                 return Ok(());
@@ -263,7 +263,7 @@ impl<'a> Emitter<'a> {
             Enc::Ds => self.emit_ds(idx, ins, is_ps),
             Enc::Vinterp => self.emit_vinterp(ins, is_ps),
             Enc::Exp => self.emit_exp(ins, is_ps),
-            _ => Err("unsupported encoding".into()),
+            Enc::Unknown => Err("unsupported encoding".into()),
         }
     }
 }

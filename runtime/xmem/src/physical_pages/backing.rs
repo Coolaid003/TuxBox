@@ -857,10 +857,7 @@ unsafe fn acquire_runs(
         Err(error) => return failure(error),
     };
     record.import = import;
-    let needed = match u32::try_from(resolved.len()) {
-        Ok(n) => n,
-        Err(_) => return failure(ERROR_INVALID_PARAMETER),
-    };
+    let Ok(needed) = u32::try_from(resolved.len()) else { return failure(ERROR_INVALID_PARAMETER) };
     // SAFETY: `count` is non-null (checked above) and readable and writable (`# Safety`); the read is
     // unaligned.
     let capacity = unsafe { count.read_unaligned() } as usize;

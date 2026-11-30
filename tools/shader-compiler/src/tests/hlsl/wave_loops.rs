@@ -79,7 +79,7 @@ fn shader(width: u32, shape: Shape) -> ShaderExtract {
     match shape {
         Shape::AliasedTable => code.extend([smov(32, 4), 0xf408_0510, 0xfa00_0000]),
         Shape::HeapBuffer => code.extend([smov(32, 128), 0xf408_0505, 0x4000_0000]),
-        _ => code.extend([0xf408_0502, 0xfa00_0000]),
+        Shape::Uniform | Shape::ReadOnlyBuffer | Shape::UnwrittenUav | Shape::WritableBuffer | Shape::BypassDescriptor | Shape::ClobberDescriptor | Shape::BypassCounterInit | Shape::EmptyExec | Shape::ClobberSavedExec | Shape::NoBitmapUpdate | Shape::TruncatedBitmapUpdate | Shape::TrailingLoop | Shape::ResolveSpill | Shape::UnresolvedOffset | Shape::PerInvocation | Shape::Swizzle => code.extend([0xf408_0502, 0xfa00_0000]),
     }
     code.push(smov(11, 128));
     if shape == Shape::ClobberDescriptor {
@@ -191,7 +191,7 @@ fn shader(width: u32, shape: Shape) -> ShaderExtract {
                 range_type: match shape {
                     Shape::WritableBuffer | Shape::UnwrittenUav => 1,
                     Shape::ReadOnlyBuffer => 0,
-                    _ => 2,
+                    Shape::Uniform | Shape::BypassDescriptor | Shape::ClobberDescriptor | Shape::BypassCounterInit | Shape::EmptyExec | Shape::ClobberSavedExec | Shape::NoBitmapUpdate | Shape::TruncatedBitmapUpdate | Shape::TrailingLoop | Shape::ResolveSpill | Shape::AliasedTable | Shape::HeapBuffer | Shape::UnresolvedOffset | Shape::PerInvocation | Shape::Swizzle => 2,
                 },
                 num: 1,
                 base_register: 0,

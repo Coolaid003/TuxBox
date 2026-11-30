@@ -55,7 +55,7 @@ fn raw_buffer_transfers_are_emitted_one_dword_at_a_time() {
         let insns = disassemble(&ex.isa);
         assert_eq!(insns[0].mnemonic, mnemonic);
         let mut em = Emitter::new(&ex, insns.clone());
-        em.raw_transfer_on(&insns[0], "raw_ubuf0".into(), true).unwrap();
+        em.raw_transfer_on(&insns[0], "raw_ubuf0", true).unwrap();
         assert_eq!(em.body.matches(&format!("raw_ubuf0.{op}(")).count(), 4, "{mnemonic}:\n{}", em.body);
         for wide in ["2(", "3(", "4("] {
             assert!(!em.body.contains(&format!("{op}{wide}")), "{mnemonic} merged:\n{}", em.body);
@@ -83,7 +83,7 @@ fn raw_loads_read_only_for_lanes_in_exec() {
         assert_eq!(insns[0].mnemonic, "buffer_load_dwordx4");
         let mut em = Emitter::new(&ex, insns.clone());
         em.raw_byte_index.insert(insns[0].offset);
-        em.raw_transfer_on(&insns[0], "raw_sbuf0".into(), false).unwrap();
+        em.raw_transfer_on(&insns[0], "raw_sbuf0", false).unwrap();
         assert_eq!(em.body.matches("raw_sbuf0.Load(").count(), 4, "{first:#x}:\n{}", em.body);
         assert_eq!(loads_outside_exec(&em.body, "raw_sbuf0"), Vec::<String>::new(), "{first:#x}:\n{}", em.body);
     }
@@ -232,7 +232,7 @@ fn indexed_descriptor_proof_does_not_cross_a_basic_block() {
     words.insert(6, 0xbf82_0000);
     ex.isa = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     let ops = disassemble(&ex.isa);
-    let mut em = Emitter::new(&ex, ops.clone());
+    let mut em = Emitter::new(&ex, ops);
     em.resolve_resources().unwrap();
     assert!(em.raw_byte_index.is_empty());
 }
@@ -313,7 +313,7 @@ fn bounded_runtime_code_offset_uses_real_table_index_without_modulo() {
     let mut bad = ops.clone();
     bad[3].op = 1; // two dwords: the last possible load crosses the table end
     assert_eq!(super::code_offset::prove(&bad,3,24,40),None);
-    let mut bad = ops.clone();
+    let mut bad = ops;
     // A branch entering directly at the load invalidates both proofs.
     let branch = disassemble(&0xbf82_fffcu32.to_le_bytes()).remove(0);
     let mut branch = branch;

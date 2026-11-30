@@ -309,10 +309,7 @@ pub(super) fn lower(insns: &mut [Insn], first: usize) -> Result<(u32, usize), &'
         };
         (&insns[prologue], reg, Opnd::Sgpr(0)) // mask patched after saved is bound
     } else {
-        let int = match masked_identity(operation) {
-            Some(NeutralIdentity::Immediate(v)) => v,
-            _ => return Err("unexpected identity encoding"),
-        };
+        let Some(NeutralIdentity::Immediate(int)) = masked_identity(operation) else { return Err("unexpected identity encoding") };
         (&tail[0], Opnd::ConstInt(int), Opnd::Sgpr(0)) // mask patched after saved is bound
     };
     let width = match save.mnemonic.as_str() {
@@ -472,7 +469,7 @@ fn uniform_scalar_chain(insns: &[Insn], end: usize, operand: Opnd, previous_read
                 match source {
                     Opnd::Sgpr(r @ 0..=105) => { needed.insert(*r); }
                     Opnd::ConstInt(_) | Opnd::Literal(_) => (),
-                    _ => return None,
+                    Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => return None,
                 }
             }
         }
@@ -540,7 +537,7 @@ fn uniform_forward_guard(
                 let Some(first) = uniform_scalar_chain(insns, compare_index, *src, previous_read) else { return false };
                 proof_start = proof_start.min(insns[first].pc());
             }
-            _ => return false,
+            Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => return false,
         }
     }
 

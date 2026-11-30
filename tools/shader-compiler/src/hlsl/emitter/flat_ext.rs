@@ -128,7 +128,7 @@ impl<'a> Emitter<'a> {
                     self.line(&format!("uint t{t}fw = ({base_addr}) >> 2;"));
                     (String::new(), format!("ubuf{slot}[t{t}fw / {nwords}u].w[t{t}fw % {nwords}u]"))
                 }
-                _ => return Err("flat/global atomic requires a proven UAV buffer".into()),
+                Res::HeapLoad(_) | Res::HeapBuffer(_) | Res::HeapRaw(_) | Res::HeapTexture(..) | Res::Cb(_) | Res::Tex(..) | Res::Samp(_) | Res::HeapSampler(_) | Res::HeapSamplerLoad(_) | Res::HeapSamplerDyn(_) | Res::Uav(..) | Res::Buf(..) | Res::Raw(..) | Res::TBuf(..) | Res::CbDyn(_) | Res::CodeTbl => return Err("flat/global atomic requires a proven UAV buffer".into()),
             };
             return self.emit_atomic32_target(op, &receiver, &target, s[1], d, glc);
         }
@@ -192,7 +192,7 @@ impl<'a> Emitter<'a> {
                     }
                     return Ok(());
                 }
-                _ => return Err("flat/global store requires a proven UAV buffer".into()),
+                Res::HeapLoad(_) | Res::HeapBuffer(_) | Res::HeapRaw(_) | Res::HeapTexture(..) | Res::Cb(_) | Res::Tex(..) | Res::Samp(_) | Res::HeapSampler(_) | Res::HeapSamplerLoad(_) | Res::HeapSamplerDyn(_) | Res::Uav(..) | Res::Buf(..) | Res::Raw(..) | Res::TBuf(..) | Res::CbDyn(_) | Res::CodeTbl => return Err("flat/global store requires a proven UAV buffer".into()),
             }
         }
 
@@ -239,7 +239,7 @@ impl<'a> Emitter<'a> {
                 }
                 self.wv(&dst, &field)
             }
-            _ => Err("flat/global load requires a proven buffer descriptor".into()),
+            Res::HeapLoad(_) | Res::HeapBuffer(_) | Res::HeapRaw(_) | Res::HeapTexture(..) | Res::Cb(_) | Res::Tex(..) | Res::Samp(_) | Res::HeapSampler(_) | Res::HeapSamplerLoad(_) | Res::HeapSamplerDyn(_) | Res::Uav(..) | Res::TBuf(..) | Res::CbDyn(_) | Res::CodeTbl => Err("flat/global load requires a proven buffer descriptor".into()),
         }
     }
 }

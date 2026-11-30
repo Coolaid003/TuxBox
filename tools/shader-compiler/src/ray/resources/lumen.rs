@@ -22,7 +22,7 @@ float3 tb_cube_direction(float s, float t, uint face) {
 fn vgpr(op: &Opnd) -> Option<usize> {
     match op {
         Opnd::Vgpr(n) if *n < 128 => Some(usize::from(*n)),
-        _ => None,
+        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
     }
 }
 

@@ -142,7 +142,7 @@ pub(super) fn prepare(em: &mut Emitter<'_>) -> Result<(), String> {
                     indexed = true;
                     Emitter::mubuf_dwords(&load.mnemonic)
                 }
-                _ => None,
+                Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => None,
             }
             .ok_or_else(|| format!("unsupported PersistentClusterCull t{slot} addressing"))?;
             if !(0..i64::from(expected) * 4).contains(&load.aux.imm) || load.aux.imm % 4 != 0 {

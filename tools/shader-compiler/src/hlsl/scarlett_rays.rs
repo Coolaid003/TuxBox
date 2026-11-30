@@ -251,7 +251,7 @@ pub(super) fn scene_index(ex: &ShaderExtract, space: u32, register: u32) -> Opti
 pub(super) fn emit(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
     let v = |n: usize| match ins.src[n] {
         Opnd::Vgpr(r) => Ok(format!("v{r}")),
-        _ => Err(format!("{MNEMONIC} at {:#x}: bad ray operand", ins.offset)),
+        Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => Err(format!("{MNEMONIC} at {:#x}: bad ray operand", ins.offset)),
     };
     let (Some(Opnd::Vgpr(hit)), Opnd::Sgpr(table), Opnd::Literal(offset)) = (ins.dst.first(), &ins.src[8], &ins.src[9])
     else {
@@ -263,7 +263,7 @@ pub(super) fn emit(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
     })?;
     let min = match ins.src[7] {
         Opnd::Vgpr(r) => format!("asfloat(v{r})"),
-        _ => "0.0".into(),
+        Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => "0.0".into(),
     };
     if let Some(Opnd::Vgpr(distance)) = ins.dst.get(1) {
         // The walk keeps the nearest triangle with minimum <= t < maximum;

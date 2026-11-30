@@ -128,7 +128,7 @@ pub(super) fn expression(ins: &Insn) -> Result<Option<String>, String> {
                         let c = signed(&half(&ins.src[2], (selectors >> 2) & 1)?);
                         format!("({a} * {b} + {c})")
                     }
-                    _ => unreachable!("signed clamp arithmetic"),
+                    Operation::Multiply | Operation::UnsignedMax | Operation::UnsignedMin | Operation::ShiftLeft | Operation::ShiftRight | Operation::ArithmeticShiftRight | Operation::SignedMax | Operation::SignedMin | Operation::UnsignedMin3 | Operation::UnsignedMax3 | Operation::UnsignedMed3 | Operation::SignedMin3 | Operation::SignedMax3 | Operation::SignedMed3 => unreachable!("signed clamp arithmetic"),
                 };
                 // Keep the saturated representation unsigned before packing. The
                 // sign-biased ordering is exactly the signed ordering, but
@@ -145,7 +145,7 @@ pub(super) fn expression(ins: &Insn) -> Result<Option<String>, String> {
                     let c = half(&ins.src[2], (selectors >> 2) & 1)?;
                     format!("({a} * {b} + {c})")
                 }
-                _ => unreachable!("unsigned clamp arithmetic"),
+                Operation::UnsignedMax | Operation::UnsignedMin | Operation::ShiftLeft | Operation::ShiftRight | Operation::ArithmeticShiftRight | Operation::SignedMax | Operation::SignedMin | Operation::UnsignedMin3 | Operation::UnsignedMax3 | Operation::UnsignedMed3 | Operation::SignedMin3 | Operation::SignedMax3 | Operation::SignedMed3 => unreachable!("unsigned clamp arithmetic"),
             };
             return Ok(format!("min({value}, 65535u)"));
         }
@@ -175,7 +175,7 @@ pub(super) fn expression(ins: &Insn) -> Result<Option<String>, String> {
                 let value = match op {
                     Operation::UnsignedMin3 | Operation::SignedMin3 => format!("min(min({a}, {b}), {c})"),
                     Operation::UnsignedMax3 | Operation::SignedMax3 => format!("max(max({a}, {b}), {c})"),
-                    _ => format!("max(min({a}, {b}), min(max({a}, {b}), {c}))"),
+                    Operation::Add | Operation::Subtract | Operation::Multiply | Operation::MultiplyAdd | Operation::UnsignedMax | Operation::UnsignedMin | Operation::ShiftLeft | Operation::ShiftRight | Operation::ArithmeticShiftRight | Operation::SignedMax | Operation::SignedMin | Operation::UnsignedMed3 | Operation::SignedMed3 => format!("max(min({a}, {b}), min(max({a}, {b}), {c}))"),
                 };
                 if signed_op { format!("asuint({value})") } else { value }
             }

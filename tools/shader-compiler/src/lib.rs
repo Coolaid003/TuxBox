@@ -21,11 +21,13 @@ use tuxbox_dxbc::{parse_signature_part, SigElement};
 pub use tuxbox_dxbc::{Chunk, Dxbc};
 
 /// Emits a pixel shader whose exports and live samples can be determined statically.
+#[must_use]
 pub fn independent_pixel_hlsl(shader: &ShaderExtract) -> Option<String> {
     constant_pixel::hlsl(shader)
 }
 
 /// Whether the lowering needs the runtime's native TLAS root descriptor.
+#[must_use]
 pub fn requires_inline_ray_query(shader: &ShaderExtract) -> bool {
     #[cfg(feature = "legacy-hlsl")]
     if hlsl::radiance_probe::identify(shader).is_some() { return true; }
@@ -35,24 +37,35 @@ pub fn requires_inline_ray_query(shader: &ShaderExtract) -> bool {
 }
 
 /// Translate a standalone shader when its complete behavior is supported by TuxBox.
+#[must_use]
 pub fn independent_hlsl(shader: &ShaderExtract) -> Option<String> {
     match shader.stage {
         Stage::Pixel => independent_pixel_hlsl(shader),
         Stage::Compute => compute_hlsl::hlsl(shader),
-        _ => None,
+        Stage::Vertex | Stage::Geometry | Stage::Hull | Stage::Domain | Stage::Mesh | Stage::Amplification | Stage::Unknown(_) => None,
     }
 }
 
+/// The shader stage a program runs as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
+    /// Pixel shader.
     Pixel,
+    /// Vertex shader.
     Vertex,
+    /// Geometry shader.
     Geometry,
+    /// Hull shader.
     Hull,
+    /// Domain shader.
     Domain,
+    /// Compute shader.
     Compute,
+    /// Mesh shader.
     Mesh,
+    /// Amplification shader.
     Amplification,
+    /// A program kind this translator does not name, by its DXIL value.
     Unknown(u16),
 }
 
@@ -75,36 +88,59 @@ impl From<u16> for Stage {
 /// Native code, launch configuration and Direct3D interface for one stage.
 #[derive(Clone, Debug)]
 pub struct ShaderExtract {
+    /// The stage the program runs as.
     pub stage: Stage,
+    /// Shader model `(major, minor)`.
     pub shader_model: (u32, u32),
     /// Feature requirements declared in the container's SFI0 part.
     pub required_features: Option<u64>,
+    /// Entry point name, when the container records one.
     pub entry: Option<String>,
+    /// The program's native RDNA 2 instructions.
     pub isa: Vec<u8>,
     /// Includes any constants addressed relative to the program counter.
     pub isa_data: Vec<u8>,
+    /// Where `isa` starts inside `fssm`.
     pub isa_offset_in_fssm: usize,
+    /// The four dwords before the program in `fssm`.
     pub isa_preamble: [u32; 4],
+    /// The FSSM part that holds the native program.
     pub fssm: Vec<u8>,
+    /// Whether the DXIL bitcode was stripped from the container.
     pub bitcode_stripped: bool,
+    /// The FSPX launch configuration, when present.
     pub fspx_config: Option<[u32; 7]>,
+    /// The pixel inputs a PS09 raster configuration declares.
     pub ps09_pixel_inputs: Option<u32>,
     /// Signature registers declared constant over a primitive.
     pub flat_inputs: Vec<u32>,
+    /// Output registers declared without interpolation.
     pub flat_outputs: Vec<u32>,
     /// Interpolated half-float input elements, `(register, component mask)` in declaration order.
     pub half_inputs: Vec<(u32, u8)>,
+    /// Thread group size from the PSV0 part.
     pub psv_threads: Option<[u32; 3]>,
+    /// Input signature elements.
     pub input_sig: Vec<SigElement>,
+    /// Output signature elements.
     pub output_sig: Vec<SigElement>,
+    /// Per-primitive signature elements.
     pub primitive_sig: Vec<SigElement>,
+    /// Whether the container has an input signature part.
     pub has_input_sig: bool,
+    /// Whether the container has an output signature part.
     pub has_output_sig: bool,
+    /// Whether the container has a root signature part.
     pub has_root_sig: bool,
+    /// Whether the container has a PSV0 part.
     pub has_psv0: bool,
+    /// Resource bindings from PSV0.
     pub resources: Vec<psv::PsvResource>,
+    /// Geometry shader launch information from PSV0.
     pub gs_info: Option<psv::GsInfo>,
+    /// Mesh shader launch information from PSV0.
     pub mesh_info: Option<psv::MeshInfo>,
+    /// The root signature, when present.
     pub root_sig: Option<rootsig::RootSig>,
 }
 
@@ -136,7 +172,7 @@ fn feeds_rasterizer(code: &[u8]) -> bool {
             {
                 return true
             }
-            _ => {}
+            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => {}
         }
     }
     false
@@ -227,6 +263,10 @@ pub fn extract(bytes: &[u8]) -> Result<ShaderExtract, String> {
 ///
 /// A message when the container is not valid DXBC, holds no native Xbox program, lacks compute group
 /// dimensions, has an invalid pixel configuration, or has a signature or root that cannot be read.
+///
+/// # Panics
+///
+/// Never: each `expect` converts a value the function has already bounded.
 pub fn extract_with_root(bytes: &[u8], root: Option<&[u8]>) -> Result<ShaderExtract, String> {
     let container = Dxbc::parse(bytes)?;
     let part = |tag: &[u8; 4]| {

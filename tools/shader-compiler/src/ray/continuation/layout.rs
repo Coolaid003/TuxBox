@@ -20,7 +20,7 @@ fn immediate(arg: &Opnd) -> Option<i64> {
     match arg {
         Opnd::ConstInt(v) => Some(*v),
         Opnd::Literal(v) => Some(i64::from((*v).cast_signed())),
-        _ => None,
+        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
     }
 }
 

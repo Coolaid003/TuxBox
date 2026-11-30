@@ -31,13 +31,19 @@ const SHAPE_XMA_APU_ARRAY_OFFSET: usize = 0x58;
 const SHAPE_XMA_CONTEXT_SIZE: usize = 64;
 const HAL_VTABLE_SLOTS: usize = 32;
 
+/// The state `ApuHeapGetState` reports for one heap.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ApuHeapState {
+    /// Bytes not allocated.
     pub bytes_free: u32,
+    /// Bytes allocated.
     pub bytes_allocated: u32,
+    /// Bytes lost to fragmentation; always 0 here.
     pub bytes_lost: u32,
+    /// The largest block that can still be allocated.
     pub maximum_block_size_available: u32,
+    /// Number of live allocations.
     pub allocation_count: u32,
 }
 
@@ -320,7 +326,10 @@ fn apu_offset(block: *const c_void, size: usize) -> Option<u32> {
     None
 }
 
+/// Whether `block` lies in an APU heap and, for an alignment above 1, whether its APU address is a
+/// multiple of `physical_alignment`.
 #[unsafe(export_name = "ApuIsVirtualAddressValid")]
+#[must_use]
 pub extern "system" fn apu_is_virtual_address_valid(
     block: *const c_void,
     physical_alignment: u32,
@@ -334,11 +343,14 @@ pub extern "system" fn apu_is_virtual_address_valid(
     physical_alignment.is_power_of_two() && (apu_addr & (physical_alignment - 1)) == 0
 }
 
+/// The APU address of `block`, or 0 when it is not in an APU heap.
 #[unsafe(export_name = "ApuMapVirtualAddress")]
+#[must_use]
 pub extern "system" fn apu_map_virtual_address(block: *const c_void) -> u32 {
     apu_offset(block, 1).unwrap_or(0)
 }
 
+/// The CPU address of APU address `address`, or null when no heap holds it.
 #[unsafe(export_name = "ApuMapApuAddress")]
 pub extern "system" fn apu_map_apu_address(address: u32) -> *mut c_void {
     let heaps = APU_HEAPS

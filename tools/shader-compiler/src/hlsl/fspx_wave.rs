@@ -17,7 +17,7 @@ pub(super) fn width(ex: &ShaderExtract, insns: &[Insn]) -> Option<u32> {
     match convolution_layout(ex)? {
         RootAbi::RegisterWave64 => Some(64),
         RootAbi::RegisterWave32 => Some(32),
-        _ => None,
+        RootAbi::ArgumentBlock | RootAbi::Ps09Raster => None,
     }
 }
 
@@ -84,7 +84,7 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, i: &Insn, width: u32) -> Re
                     format!("({value} >> (tb_wave_tid & 31u)) & 1u")
                 }
                 Opnd::Sgpr(_) | Opnd::VccLo => format!("{value} & 1u"),
-                _ => return Err("unexpected source of FidelityFX EXEC mask".into()),
+                Opnd::Vgpr(_) | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => return Err("unexpected source of FidelityFX EXEC mask".into()),
             };
             em.ws(&Opnd::ExecLo, &value)?;
         }

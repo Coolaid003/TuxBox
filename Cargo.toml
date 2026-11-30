@@ -35,9 +35,23 @@ needless_range_loop = "allow"
 if_same_then_else = "allow"
 # To do: `chunks_exact(N)` to `as_chunks::<N>()` needs each of its 35 sites changed by hand.
 chunks_exact_to_as_chunks = "allow"
-# Beyond the default groups (rust-skills `err-doc-errors`): a public function
-# returning `Result` says when it fails.
+# Beyond the default groups, the rust-skills rules clippy can check:
+# a public function returning `Result` says when it fails (`err-doc-errors`)
+# and one that can panic says when (`doc-panics-section`); a match on one of
+# our enums names its variants (`pat-exhaustive-enum`); a pure function's
+# result must be used (`api-must-use`); `let ... else` over a match that
+# only unwraps (`pat-let-else`); no clone of a value used once (`own-borrow-over-clone`).
 missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+wildcard_enum_match_arm = "warn"
+match_wildcard_for_single_variants = "warn"
+must_use_candidate = "warn"
+manual_let_else = "warn"
+redundant_clone = "warn"
+
+[workspace.lints.rust]
+# Every public item has a doc comment (rust-skills `doc-all-public`).
+missing_docs = "warn"
 
 [workspace.dependencies]
 windows = "0.61.3"

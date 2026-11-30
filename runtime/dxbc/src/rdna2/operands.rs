@@ -71,7 +71,7 @@ fn compact_valu(enc: Enc, first: u32, extension: u32, aux: &mut InsnAux) -> (Vec
             };
             (vec![dest], vec![src0])
         }
-        _ => (vec![Opnd::Vgpr(dest as u8)], vec![src0, src1]),
+        Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => (vec![Opnd::Vgpr(dest as u8)], vec![src0, src1]),
     }
 }
 

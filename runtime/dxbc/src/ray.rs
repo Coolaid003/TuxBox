@@ -2,14 +2,23 @@
 
 use crate::Dxbc;
 
+/// The parts of a serialized ray state object TuxBox translates.
 pub struct State<'a> {
+    /// The three traversal programs.
     pub traversal: [&'a [u8]; 3],
+    /// The ray generation program.
     pub program: &'a [u8],
+    /// The serialized root signature.
     pub root: &'a [u8],
+    /// The symbol table naming the exports.
     pub symbols: &'a [u8],
+    /// The export's name.
     pub name: String,
+    /// The export's kind.
     pub kind: u32,
+    /// The hit group the export belongs to, if any.
     pub hit_group: Option<String>,
+    /// The any-hit export, if any.
     pub any_hit: Option<String>,
 }
 
@@ -115,6 +124,7 @@ fn exports(metadata: &[u8]) -> Option<Exports> {
 
 impl<'a> State<'a> {
     /// Parses a raw state object, after the UE archive wrapper has been removed.
+    #[must_use]
     pub fn parse(mut bytes: &'a [u8]) -> Option<Self> {
         if word(&mut bytes)? != 2 {
             return None;

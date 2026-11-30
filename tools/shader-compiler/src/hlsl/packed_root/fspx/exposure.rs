@@ -91,7 +91,7 @@ pub(super) fn bindings(
             Enc::Mubuf => {
                 plan.buffers.insert(idx, (binding(2, true), 0));
             }
-            _ => {}
+            Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mtbuf | Enc::Flat | Enc::Exp | Enc::Unknown => {}
         }
     }
     Ok(plan)

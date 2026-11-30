@@ -61,7 +61,7 @@ impl<'a> Emitter<'a> {
                 Opnd::VccLo => Some(106),
                 Opnd::VccHi => Some(107),
                 Opnd::Temp(n) if *n >= LANE_TEMP_BASE => Some(1000 + (*n - LANE_TEMP_BASE)),
-                _ => None,
+                Opnd::Vgpr(_) | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
             };
             self.step_texture_size(insns, idx, sym)?;
             self.note_buffer_count(insns, idx, sym);
@@ -173,11 +173,11 @@ impl<'a> Emitter<'a> {
                         let literal = |o: &Opnd| match o {
                             Opnd::ConstInt(v) => Some(crate::rdna2::low_word(*v)),
                             Opnd::Literal(v) => Some(*v),
-                            _ => None,
+                            Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
                         };
                         let result = [(0, 1), (1, 0)].into_iter().find_map(|(a,b)| {
                             let kind = known(&ins.src[a])?;
-                            let mask = match kind { Sym::HeapOffset => 31, Sym::HeapSamplerOffset => 15, _ => return None };
+                            let mask = match kind { Sym::HeapOffset => 31, Sym::HeapSamplerOffset => 15, Sym::DirectRaw(_) | Sym::MeshRawAddress { .. } | Sym::SamplerOffset(_) | Sym::HeapSampler(_) | Sym::HeapDescriptor(..) | Sym::HeapWord(..) | Sym::HeapSamplerIndex(_) | Sym::NoLaneRead | Sym::InlineWord(_) | Sym::Table(_) | Sym::Desc { .. } | Sym::Multi { .. } | Sym::Code | Sym::Size(_) | Sym::Address(_) | Sym::MaybeAddress(_) => return None };
                             let value = literal(&ins.src[b])?;
                             (ins.mnemonic == "s_and_b32" || value & mask == 0).then_some(kind)
                         });
@@ -195,7 +195,7 @@ impl<'a> Emitter<'a> {
                 }
                 Enc::Sop1 if inline_samplers && ins.mnemonic == "s_brev_b32" && matches!(ins.src.first(), Some(Opnd::ConstInt(_) | Opnd::Literal(_))) => {
                     if let Some(d) = ins.dst.first().and_then(sg) {
-                        let word = match ins.src[0] { Opnd::ConstInt(v) => crate::rdna2::low_word(v), Opnd::Literal(v) => v, _ => unreachable!() };
+                        let word = match ins.src[0] { Opnd::ConstInt(v) => crate::rdna2::low_word(v), Opnd::Literal(v) => v, Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => unreachable!() };
                         sym.insert(d, Sym::InlineWord(word.reverse_bits()));
                         written.insert(d);
                     }
@@ -512,24 +512,23 @@ impl<'a> Emitter<'a> {
                         // Preserve heap-specific lowering above. Only fold an ordinary
                         // descriptor-table offset when every reaching path proves its value.
                     }
-                    let off = if let Some(off) = self.static_smem_offset(ins) {
-                        off
-                    } else if let Some((reg, imm, candidates)) = self.bounded_cbv_offsets(idx, table, b, d) {
-                        let set = match self.multi_sets.iter().position(|v| *v == candidates) {
-                            Some(set) => set,
-                            None => {
-                                self.multi_sets.push(candidates);
-                                self.multi_sets.len() - 1
+                    let Some(off) = self.static_smem_offset(ins) else {
+                        if let Some((reg, imm, candidates)) = self.bounded_cbv_offsets(idx, table, b, d) {
+                            let set = match self.multi_sets.iter().position(|v| *v == candidates) {
+                                Some(set) => set,
+                                None => {
+                                    self.multi_sets.push(candidates);
+                                    self.multi_sets.len() - 1
+                                }
+                            };
+                            let set = u16::try_from(set).map_err(|_| "too many descriptor sets")?;
+                            for (k, r) in words(d, n) {
+                                sym.insert(r, Sym::Multi { set, k });
+                                written.insert(r);
                             }
-                        };
-                        let set = u16::try_from(set).map_err(|_| "too many descriptor sets")?;
-                        for (k, r) in words(d, n) {
-                            sym.insert(r, Sym::Multi { set, k });
-                            written.insert(r);
+                            self.dsel_runtime.insert(idx, (d, table, reg, imm));
+                            continue;
                         }
-                        self.dsel_runtime.insert(idx, (d, table, reg, imm));
-                        continue;
-                    } else {
                         return Err(format!("s_load at {:#x}: dynamic soffset unsupported", ins.offset));
                     };
                     if self.mesh_bindings.as_ref().is_some_and(|mesh| {
@@ -699,7 +698,7 @@ impl<'a> Emitter<'a> {
                     // came from (`bvh_node`).
                     let rsrc = ins.src.last().and_then(sg).ok_or("bvh: bad resource")?;
                     let node = (ins.op == 231).then(|| ins.src.first()).flatten().and_then(|o| match o {
-                        Opnd::Vgpr(v) => Some(2000 + u16::from(*v)), _ => None });
+                        Opnd::Vgpr(v) => Some(2000 + u16::from(*v)), Opnd::Sgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None });
                     let desc = descriptor_address::view(sym, rsrc, node).ok_or_else(|| format!(
                         "raw BVH node intersection at {:#x}: resource base s{rsrc} is not a scene address ({:?})",
                         ins.offset, sym.get(&rsrc)))?;
@@ -840,7 +839,7 @@ impl<'a> Emitter<'a> {
                 }
                 Enc::Vop1 if ins.mnemonic == "v_nop" => {}
 
-                _ => {
+                Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Flat | Enc::Exp | Enc::Unknown => {
                     for d in &ins.dst {
                         if let Opnd::Vgpr(v) = d {
                             sym.remove(&(2000 + u16::from(*v)));

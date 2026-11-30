@@ -39,7 +39,9 @@ pub const COLOUR_CODE: [u8; 4] = [0, 2, 3, 1];
 /// then colour).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct State {
+    /// Endpoint bytes.
     pub ep: [u8; 8],
+    /// Index bytes.
     pub ix: [u8; 32],
 }
 
@@ -64,7 +66,7 @@ fn layout(format: Format) -> Layout {
             colour: 0,
             pairs: &bc4::PAIRS,
         },
-        _ => Layout {
+        Format::Bc1 | Format::Bc5 | Format::Bc6h | Format::Bc7 => Layout {
             ep_bits: &[8, 8, 8, 8],
             alpha: 32,
             colour: 0,
@@ -78,7 +80,7 @@ fn dictionary(format: Format, k: usize) -> State {
     let (ep, ix): (&[u8], &[u8]) = match format {
         Format::Bc3 => (&bc3::DICTIONARY[k].0, &bc3::DICTIONARY[k].1),
         Format::Bc4 => (&bc4::DICTIONARY[k].0, &bc4::DICTIONARY[k].1),
-        _ => (&bc5::DICTIONARY[k].0, &bc5::DICTIONARY[k].1),
+        Format::Bc1 | Format::Bc5 | Format::Bc6h | Format::Bc7 => (&bc5::DICTIONARY[k].0, &bc5::DICTIONARY[k].1),
     };
     st.ep[..ep.len()].copy_from_slice(ep);
     st.ix[..ix.len()].copy_from_slice(ix);
@@ -170,7 +172,7 @@ pub fn pack(format: Format, st: &State, out: &mut [u8]) {
             pack_alpha(st.ep[0], st.ep[1], &st.ix[..16], &mut out[..8]);
             pack_alpha(st.ep[2], st.ep[3], &st.ix[16..], &mut out[8..16]);
         }
-        _ => {
+        Format::Bc1 | Format::Bc3 | Format::Bc6h | Format::Bc7 => {
             pack_alpha(st.ep[0], st.ep[1], &st.ix[..16], &mut out[..8]);
             pack_colour(&st.ep[2..8], &st.ix[16..], &mut out[8..16]);
         }

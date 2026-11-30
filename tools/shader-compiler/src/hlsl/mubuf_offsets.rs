@@ -15,7 +15,7 @@ fn offset_register(ins: &Insn) -> Option<u8> {
             let reg = ins.raw.get(1)? >> 25;
             (reg <= 105).then_some(reg as u8)
         }
-        _ => None,
+        Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Smem | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => None,
     }
 }
 

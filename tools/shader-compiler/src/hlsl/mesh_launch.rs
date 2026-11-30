@@ -118,7 +118,7 @@ fn span(ins: &Insn) -> u16 {
         Enc::Smem => 1u16 << (ins.op & 7),
         Enc::Mubuf => Emitter::mubuf_dwords(&ins.mnemonic).map_or(1, |n| u16::try_from(n).expect("1 to 4 dwords")),
         _ if ins.mnemonic.ends_with("_b64") => 2,
-        _ => 1,
+        Enc::Sop2 | Enc::Sopk | Enc::Sop1 | Enc::Sopc | Enc::Sopp | Enc::Vop2 | Enc::Vop1 | Enc::Vopc | Enc::Vop3 | Enc::Vinterp | Enc::Ds | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => 1,
     }
 }
 
@@ -139,7 +139,7 @@ fn reg(op: Opnd) -> Option<Reg> {
     match op {
         Opnd::Vgpr(n) => Some(Reg::V(n)),
         Opnd::Sgpr(n) => Some(Reg::S(n)),
-        _ => None,
+        Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
     }
 }
 
@@ -234,7 +234,7 @@ impl Replay {
             Opnd::ConstInt(c) => Some(Val::Uniform(crate::rdna2::low_word(c))),
             Opnd::Literal(l) => Some(Val::Uniform(l)),
             Opnd::Null => Some(Val::Uniform(0)),
-            _ => None,
+            Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::ConstF32(_) | Opnd::Raw(_) | Opnd::Temp(_) => None,
         }
     }
 
@@ -370,7 +370,7 @@ impl Replay {
                 Opnd::Vgpr(n) if scalar_dst => Reg::S(n),
                 Opnd::Vgpr(n) => Reg::V(n),
                 Opnd::Sgpr(n) => Reg::S(n),
-                _ => continue,
+                Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::ConstInt(_) | Opnd::ConstF32(_) | Opnd::Literal(_) | Opnd::Raw(_) | Opnd::Temp(_) => continue,
             };
             for k in 0..width {
                 let n = u8::try_from(k).unwrap_or(u8::MAX);

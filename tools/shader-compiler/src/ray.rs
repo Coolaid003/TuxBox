@@ -67,7 +67,7 @@ fn operand(value: &Opnd) -> Result<String, String> {
         Opnd::ConstInt(i) => format!("0x{:08x}u", crate::rdna2::low_word(i)),
         Opnd::ConstF32(f) => format!("0x{:08x}u", f.to_bits()),
         Opnd::Literal(w) => format!("0x{w:08x}u"),
-        _ => return Err(format!("unsupported ray operand {value:?}")),
+        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccHi | Opnd::ExecHi | Opnd::Raw(_) | Opnd::Temp(_) => return Err(format!("unsupported ray operand {value:?}")),
     })
 }
 
@@ -83,7 +83,7 @@ fn immediate(isa: &[u8], pc: usize, dwords: usize) -> Option<u32> {
         Opnd::ConstInt(n) => Some(crate::rdna2::low_word(*n)),
         Opnd::ConstF32(f) => Some(f.to_bits()),
         Opnd::Literal(w) => Some(*w),
-        _ => None,
+        Opnd::Sgpr(_) | Opnd::Vgpr(_) | Opnd::VccLo | Opnd::VccHi | Opnd::ExecLo | Opnd::ExecHi | Opnd::M0 | Opnd::Scc | Opnd::Null | Opnd::Raw(_) | Opnd::Temp(_) => None,
     }
 }
 

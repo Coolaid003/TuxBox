@@ -107,7 +107,7 @@ fn one_word(ins: &Insn, slot: Option<usize>) -> bool {
             Some(i) => i < 2,
             None => matches!(m, "v_readlane_b32" | "v_readfirstlane_b32"),
         },
-        _ => false,
+        Enc::Sopp | Enc::Smem | Enc::Vinterp | Enc::Ds | Enc::Mubuf | Enc::Mtbuf | Enc::Mimg | Enc::Flat | Enc::Exp | Enc::Unknown => false,
     }
 }
 
