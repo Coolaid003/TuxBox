@@ -21,25 +21,25 @@ use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE
 const S_OK: i32 = 0;
 const E_INVALIDARG: i32 = 0x8007_0057u32.cast_signed();
 const E_OUTOFMEMORY: i32 = 0x8007_000Eu32.cast_signed();
-// apu.h: APUERROR(n) is MAKE_HRESULT(SEVERITY_ERROR, FACILITY_APU = 0xACA, n). Compiling
-// `static_assert(APU_E_HEAP_ALREADY_ALLOCATED == 0x8ACA0001)` against the 26100 header fixes
-// the encoding: the facility sits in bits 16-27, so the value is 0x8ACA0001, not 0x800ACA01.
+// The APU facility code is 0xACA in bits 16-27, so a heap result reads 0x8ACA0001, not
+// 0x800ACA01. The control asserts the value against the Rust constant, and the title's own
+// error paths report it.
 const APU_E_HEAP_ALREADY_ALLOCATED: i32 = 0x8ACA_0001u32.cast_signed();
 const APU_E_HEAP_NOT_ALLOCATED: i32 = 0x8ACA_0002u32.cast_signed();
-// apu.h: the two allocation flags, each naming one heap.
+// The two allocation flags; each names one of the heaps.
 const APU_ALLOC_CACHED: u32 = 0x1;
 const APU_ALLOC_NONCACHED: u32 = 0x2;
-// apu.h: a nonCachedSizeInBytes of 0 asks for the default allocation of ~1MB.
+// A non-cached size of 0 asks for the default ~1MB region.
 const DEFAULT_NON_CACHED_SIZE: usize = 0x10_0000;
-// apu.h: a call before ApuCreateHeap allocates a 64MB cached heap and a ~1MB non-cached one.
+// A call before ApuCreateHeap allocates the defaults first: 64MB cached, ~1MB non-cached.
 const DEFAULT_CACHED_SIZE: u32 = 64 << 20;
 const ACP_E_ALREADY_ALLOCATED: i32 = 0x8AC8_0001u32.cast_signed();
 const ACP_E_NOT_ALLOCATED: i32 = 0x8AC8_0002u32.cast_signed();
 const DEFAULT_ALIGNMENT: usize = 16;
 const SHAPE_CONTEXT_COUNT: usize = 6;
 
-/// The `SHAPE_CONTEXTS` record. `abi.h` declares it, `abi.cpp` pins every size
-/// and offset, and the field names here match `abi.h`.
+/// The context-set record. `abi.h` declares it as `apu_context_set`, `abi.cpp`
+/// pins every size and offset, and the field order here is the one the title reads.
 #[repr(C, packed(1))]
 pub struct ShapeContexts {
     /// SRC contexts the caller asks for.
@@ -230,7 +230,7 @@ impl ApuHeap {
 
 static APU_HEAPS: Mutex<Option<ApuHeaps>> = Mutex::new(None);
 
-/// The cached and non-cached heaps apu.h describes, sharing one APU address space.
+/// The cached and non-cached heaps, sharing one APU address space.
 struct ApuHeaps {
     cached: ApuHeap,
     non_cached: ApuHeap,
@@ -284,12 +284,12 @@ fn create_apu_heaps(
     non_cached_size_bytes: u32,
     allocate: impl FnOnce(usize) -> Option<usize>,
 ) -> i32 {
-    // apu.h: ApuCreateHeap documents E_INVALIDARG for `size == 0`, which is the required cached
-    // size; only the non-cached size has a documented default.
+    // A cached size of 0 is E_INVALIDARG: it is the required size, while only the non-cached
+    // size has a default.
     if cached_size_bytes == 0 {
         return E_INVALIDARG;
     }
-    // apu.h: only one heap exists for the life of the process.
+    // One heap set exists for the life of the process.
     if heaps.is_some() {
         return APU_E_HEAP_ALREADY_ALLOCATED;
     }
@@ -308,12 +308,12 @@ fn create_apu_heaps(
     S_OK
 }
 
-/// Allocate the heaps apu.h describes when an APU method runs before ApuCreateHeap.
+/// Allocate the default heaps when an APU method runs before ApuCreateHeap.
 ///
-/// apu.h:66-70: "If any ACP HAL (AcpHal.h) or APU methods are called before this method, a
-/// cached heap of 64MB, and a non-cached heap of ~1MB will be allocated and subsequent calls to
-/// this method will fail with APU_E_HEAP_ALREADY_ALLOCATED." TuxBox allocates them from the
-/// methods that use heap memory (ApuAlloc, ApuHeapGetState and AcpHalAllocateShapeContexts).
+/// The first ACP HAL or APU call of any kind allocates a 64MB cached heap and a ~1MB
+/// non-cached one, and a later ApuCreateHeap then fails with APU_E_HEAP_ALREADY_ALLOCATED, which
+/// is what the title and our control both observe. TuxBox allocates them from the methods that
+/// use heap memory (ApuAlloc, ApuHeapGetState and AcpHalAllocateShapeContexts).
 /// The address queries and ApuFree answer "nothing is allocated" without allocating, which
 /// matches what a fresh default heap would answer and leaves a later ApuCreateHeap able to
 /// honour the sizes a title asks for.
@@ -356,12 +356,12 @@ pub unsafe extern "system" fn apu_alloc(
     if block_out.is_null() || size == 0 {
         return E_INVALIDARG;
     }
-    // apu.h: alignment 0, (alignment & 0x3) != 0 or a non-power-of-two is E_INVALIDARG.
+    // An alignment of 0, below four, or not a power of two is E_INVALIDARG.
     let alignment = alignment as usize;
     if alignment < 4 || !alignment.is_power_of_two() {
         return E_INVALIDARG;
     }
-    // apu.h: only APU_ALLOC_CACHED or APU_ALLOC_NONCACHED names a heap.
+    // Only the cached or non-cached flag names a heap.
     if flags != APU_ALLOC_CACHED && flags != APU_ALLOC_NONCACHED {
         return E_INVALIDARG;
     }
@@ -434,13 +434,13 @@ fn heap_state(
     flags: u32,
     allocate: impl FnOnce(usize) -> Option<usize>,
 ) -> Result<ApuHeapState, i32> {
-    // apu.h: flags must name the cached or non-cached heap.
+    // A flag that names neither heap is E_INVALIDARG.
     if flags != APU_ALLOC_CACHED && flags != APU_ALLOC_NONCACHED {
         return Err(E_INVALIDARG);
     }
-    // apu.h: a call before ApuCreateHeap allocates the default heaps. Its list of results for
-    // this query has no E_OUTOFMEMORY, so a default heap that cannot be allocated is reported
-    // as a heap that has not been allocated.
+    // A call before ApuCreateHeap allocates the defaults first. This query has no
+    // out-of-memory result, so a default heap that cannot be allocated is reported as a heap
+    // that has not been allocated.
     if !ensure_default_heaps(heaps, allocate) {
         return Err(APU_E_HEAP_NOT_ALLOCATED);
     }
@@ -544,7 +544,7 @@ pub unsafe extern "system" fn acp_hal_allocate_shape_contexts(contexts: *mut Sha
     let Some(heaps) = heaps.as_mut() else {
         return E_OUTOFMEMORY;
     };
-    // apu.h: SHAPE contexts and notifications live in the non-cached heap.
+    // SHAPE contexts and notifications are taken from the non-cached heap.
     let heap = &mut heaps.non_cached;
     if heap.shape_offsets.is_some() {
         return ACP_E_ALREADY_ALLOCATED;
@@ -667,7 +667,7 @@ static HAL_VTABLE: HalVtable = HalVtable {
     release: hal_release,
 };
 
-/// Create a real six-slot `IAcpHal` object. Its channel keeps the previous success
+/// Create a real six-slot `acp_channel` object. Its channel keeps the previous success
 /// results and warns that command processing is not implemented, so a title's audio
 /// start-up behaves as it did before.
 ///

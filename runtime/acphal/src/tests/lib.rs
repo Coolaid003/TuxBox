@@ -28,12 +28,12 @@ fn shape_record(counts: [u32; SHAPE_CONTEXT_COUNT]) -> [u8; 0x60] {
 }
 
 fn shape_pointer(record: &[u8], index: usize) -> usize {
-    // SAFETY: `record` is a full SHAPE_CONTEXTS byte image.
+    // SAFETY: `record` is a full apu_context_set byte image.
     unsafe { ptr::read_unaligned(record.as_ptr().add(SHAPE_ARRAY_OFFSETS[index]).cast::<usize>()) }
 }
 
 fn shape_apu_address(record: &[u8], index: usize) -> u32 {
-    // SAFETY: `record` is a full SHAPE_CONTEXTS byte image.
+    // SAFETY: `record` is a full apu_context_set byte image.
     unsafe { ptr::read_unaligned(record.as_ptr().add(SHAPE_APU_OFFSETS[index]).cast::<u32>()) }
 }
 
@@ -44,7 +44,7 @@ fn assert_zeroed(pointer: usize, bytes: usize) {
 }
 
 fn allocate_shape(record: &mut [u8; 0x60]) -> i32 {
-    // SAFETY: `record` is a full writable SHAPE_CONTEXTS byte image.
+    // SAFETY: `record` is a full writable apu_context_set byte image.
     unsafe { acp_hal_allocate_shape_contexts(record.as_mut_ptr().cast::<ShapeContexts>()) }
 }
 
@@ -69,13 +69,13 @@ fn apu_heap_frees_and_coalesces_adjacent_blocks() {
     let _ = (p1, p2);
 }
 
-/// apu.h: one heap persists for the process, so a second ApuCreateHeap reports the first.
+/// One heap set persists for the process, so a second ApuCreateHeap reports the first.
 #[test]
 fn apu_create_heap_second_call_reports_already_allocated() {
     let mut heaps = None;
     assert_eq!(
         create_apu_heaps(&mut heaps, 4096, 0, |size| {
-            // apu.h: a zero non-cached size asks for the default ~1MB region.
+            // A zero non-cached size asks for the default ~1MB region.
             assert_eq!(size, 4096 + DEFAULT_NON_CACHED_SIZE);
             Some(0x1000_0000)
         }),
@@ -92,7 +92,7 @@ fn apu_create_heap_second_call_reports_already_allocated() {
     assert_eq!(create_apu_heaps(&mut empty, 4096, 0, |_| Some(0x2000_0000)), S_OK);
 }
 
-/// apu.h: ApuCreateHeap documents E_INVALIDARG for `size == 0`, the required cached size.
+/// A cached size of 0 is E_INVALIDARG: it is the required size, not a defaulted one.
 #[test]
 fn apu_create_heap_rejects_a_zero_cached_size() {
     let mut heaps = None;
@@ -108,7 +108,7 @@ fn apu_create_heap_rejects_a_zero_cached_size() {
     assert!(heaps.is_none());
 }
 
-/// apu.h:66-70: a call before ApuCreateHeap allocates a 64MB cached and a ~1MB non-cached heap.
+/// A call before ApuCreateHeap allocates 64MB cached and ~1MB non-cached first.
 #[test]
 fn apu_heap_get_state_allocates_the_default_heaps() {
     let mut heaps = None;
@@ -138,17 +138,17 @@ fn apu_heap_get_state_allocates_the_default_heaps() {
     );
 }
 
-/// apu.h: ApuHeapGetState documents APU_E_HEAP_NOT_ALLOCATED, not a zeroed state.
+/// A heap that could not be allocated reports APU_E_HEAP_NOT_ALLOCATED, not a zeroed state.
 #[test]
 fn apu_heap_get_state_reports_a_heap_that_could_not_be_allocated() {
     let mut heaps = None;
     assert_eq!(heap_state(&mut heaps, APU_ALLOC_CACHED, |_| None), Err(APU_E_HEAP_NOT_ALLOCATED));
     assert!(heaps.is_none());
-    // The documented error value, checked against the 26100 header with clang-cl.
+    // The value the title's error paths report, pinned by the control's static assert.
     assert_eq!(APU_E_HEAP_NOT_ALLOCATED, 0x8ACA_0002u32 as i32);
 }
 
-/// apu.h: APU_ALLOC_CACHED and APU_ALLOC_NONCACHED name separate heaps.
+/// The cached and non-cached flags name separate heaps.
 #[test]
 fn apu_alloc_uses_the_heap_named_by_the_flags() {
     const CACHED: usize = 4096;
@@ -204,7 +204,7 @@ fn apu_alloc_uses_the_heap_named_by_the_flags() {
     *APU_HEAPS.lock().unwrap() = None;
 }
 
-/// apu.h: alignment 0, `(alignment & 0x3) != 0` and non-powers of two are E_INVALIDARG.
+/// An alignment of 0, below four, or not a power of two is E_INVALIDARG.
 #[test]
 fn apu_alloc_rejects_unsupported_arguments() {
     let _guard = lock_heaps();
@@ -224,7 +224,7 @@ fn apu_alloc_rejects_unsupported_arguments() {
             "alignment {alignment}"
         );
     }
-    // apu.h: only the two allocation flags name a heap.
+    // Only the two allocation flags name a heap.
     for flags in [0, 3, APU_ALLOC_CACHED | APU_ALLOC_NONCACHED] {
         assert_eq!(unsafe { apu_alloc(&mut block, &mut address, 64, 4, flags) }, E_INVALIDARG, "flags {flags}");
     }
@@ -302,7 +302,7 @@ fn apu_abi_state_alignment_and_shape_contexts() {
             allocation_count: 0,
         }
     );
-    // apu.h: flags must name the cached or non-cached heap.
+    // A flag that names neither heap is E_INVALIDARG.
     assert_eq!(unsafe { apu_heap_get_state(&mut state, 0) }, E_INVALIDARG);
     assert_eq!(unsafe { apu_heap_get_state(ptr::null_mut(), 0) }, E_INVALIDARG);
 
@@ -312,7 +312,7 @@ fn apu_abi_state_alignment_and_shape_contexts() {
     let xma_apu = shape_apu_address(&shape, 4);
     assert_ne!(xma_ptr, 0);
     assert_eq!(xma_ptr - base, xma_apu as usize);
-    // apu.h: SHAPE contexts come from the non-cached heap.
+    // SHAPE contexts come from the non-cached heap.
     assert!(xma_apu as usize >= 32768);
     assert_eq!(unsafe { apu_heap_get_state(&mut state, APU_ALLOC_NONCACHED) }, S_OK);
     assert_eq!((state.bytes_allocated, state.allocation_count), (128, 1));
@@ -329,9 +329,9 @@ fn apu_abi_state_alignment_and_shape_contexts() {
     #[cfg(windows)]
     {
         *APU_HEAPS.lock().unwrap() = None;
-        // apu.h: a cached size of 0 is E_INVALIDARG, so a non-cached-only heap is rejected.
+        // A cached size of 0 is E_INVALIDARG, so a non-cached-only heap is rejected.
         assert_eq!(apu_create_heap(0, 65536), E_INVALIDARG);
-        // apu.h: the first APU call before ApuCreateHeap allocates the default heaps.
+        // The first APU call before ApuCreateHeap allocates the default heaps.
         assert_eq!(unsafe { apu_alloc(&mut ptr1, &mut addr1, 16, 16, APU_ALLOC_CACHED) }, S_OK);
         assert_eq!(apu_free(ptr1), S_OK);
         // The real host region follows the same rules as the fake ones above.
@@ -342,7 +342,7 @@ fn apu_abi_state_alignment_and_shape_contexts() {
     *APU_HEAPS.lock().unwrap() = None;
 }
 
-/// apu.h: ApuHeapGetState never reports a zeroed heap as a success.
+/// ApuHeapGetState never reports a zeroed heap as a success.
 #[test]
 #[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn apu_heap_get_state_without_a_heap() {
@@ -358,7 +358,7 @@ fn apu_heap_get_state_without_a_heap() {
 
     #[cfg(windows)]
     {
-        // apu.h:66-70: 64MB cached and ~1MB non-cached, so a later ApuCreateHeap is rejected.
+        // The defaults are 64MB cached and ~1MB non-cached, so a later ApuCreateHeap is rejected.
         assert_eq!(unsafe { apu_heap_get_state(&mut state, APU_ALLOC_CACHED) }, S_OK);
         assert_eq!(
             state,
@@ -375,7 +375,7 @@ fn apu_heap_get_state_without_a_heap() {
     #[cfg(not(windows))]
     {
         // The Linux test build has no Win32 allocator, so the default heaps cannot be created
-        // and the query reports the documented error instead of a zeroed state.
+        // and the query reports its not-allocated error instead of a zeroed state.
         assert_eq!(unsafe { apu_heap_get_state(&mut state, APU_ALLOC_CACHED) }, APU_E_HEAP_NOT_ALLOCATED);
         assert!(APU_HEAPS.lock().unwrap().is_none());
         assert_eq!(state.bytes_free, u32::MAX);
