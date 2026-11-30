@@ -1,4 +1,4 @@
-//! On-disk layout for game saves: GameSave\<container>\b_<blob>, names escaped.
+//! On-disk layout for game saves: `GameSave\<container>\b_<blob>`, names escaped.
 //! Free of platform calls so it can be tested on any host.
 use std::path::{Path, PathBuf};
 use std::{fs, io};

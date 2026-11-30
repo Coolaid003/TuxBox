@@ -24,11 +24,12 @@ const INPUT_IID: GUID = GUID::from_u128(0x11be2a7e_4254_445a_9c09_ffc40f006918);
 const DEVICE_IID: GUID = GUID::from_u128(0x31dd86fb_4c1b_408a_868f_439b3cd47125);
 const READING_IID: GUID = GUID::from_u128(0x2156947a_e1fa_4de0_a30b_d812931dbd8d);
 
-// These immutable objects are the vtables defined by the matching C SDK.
+// SAFETY: abi.cpp defines these as immutable vtables that live for the whole process, so reading
+// them is sound; only their addresses are used.
 unsafe extern "C" {
-    static gi_input_table: u8;
-    static gi_device_table: u8;
-    static gi_reading_table: u8;
+    safe static gi_input_table: u8;
+    safe static gi_device_table: u8;
+    safe static gi_reading_table: u8;
 }
 
 #[repr(C)]
@@ -120,9 +121,7 @@ impl Pool {
         Self {
             devices: std::array::from_fn(|slot| {
                 Arc::new(Object {
-                    // SAFETY: only the address of the device vtable, an immutable static abi.cpp defines;
-                    // nothing is read here.
-                    table: unsafe { &gi_device_table },
+                    table: &gi_device_table,
                     value: Value::Device {
                         slot,
                         status: AtomicU32::new(0),
@@ -215,8 +214,7 @@ impl Pool {
             }
             self.number += 1;
             let reading = Arc::new(Object {
-                // SAFETY: only the address of the reading vtable, an immutable static abi.cpp defines.
-                table: unsafe { &gi_reading_table },
+                table: &gi_reading_table,
                 value: Value::Reading(Reading {
                     device: self.devices[slot].clone(),
                     kind,
@@ -307,8 +305,7 @@ unsafe extern "system" fn gi_query(
 
 static MANAGER: LazyLock<Arc<Object>> = LazyLock::new(|| {
     Arc::new(Object {
-        // SAFETY: only the address of the input vtable, an immutable static abi.cpp defines.
-        table: unsafe { &gi_input_table },
+        table: &gi_input_table,
         value: Value::Input(Mutex::new(Box::new(Pool::new()))),
     })
 });

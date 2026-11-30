@@ -1,5 +1,5 @@
 //! Recover ray-program resource bindings from RDNA2 root-table loads. Each
-//! continuation starts with the global root block in s[6:7]. Only bindings
+//! continuation starts with the global root block in `s[6:7]`. Only bindings
 //! agreed upon by all predecessors can be lowered to a static DXR use.
 mod lumen;
 pub(super) use lumen::{coords, save_components};

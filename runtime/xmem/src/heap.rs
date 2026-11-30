@@ -138,7 +138,7 @@ unsafe extern "system" fn segment_counters(item: *const u8, out: *mut NativeStat
 
 #[link(name = "ntdll")]
 unsafe extern "system" {
-    fn RtlQueryHeapInformation(
+    unsafe fn RtlQueryHeapInformation(
         heap: HANDLE,
         class: u32,
         buffer: *mut ExtendedQuery,

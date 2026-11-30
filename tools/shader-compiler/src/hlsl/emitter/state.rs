@@ -70,7 +70,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Assign `ResourceDescriptorHeap[sN]` into one local of this view.
-    /// The same SGPR keeps that local until [`note_sgpr_stores`] or [`drop_heap_handles`].
+    /// The same SGPR keeps that local until `note_sgpr_stores` or `drop_heap_handles`.
     pub(in crate::hlsl) fn bind_heap(&mut self, view: HeapView, sgpr: u16) -> String {
         let local = view.local(sgpr);
         self.heap_locals.insert((view, sgpr));
@@ -82,7 +82,7 @@ impl<'a> Emitter<'a> {
         local
     }
 
-    /// Function-scoped declarations for [`bind_heap`]. Each local is assigned
+    /// Function-scoped declarations for `bind_heap`. Each local is assigned
     /// before any method call. DXC accepts the declaration without an initializer.
     pub(in crate::hlsl) fn heap_handle_decls(&self) -> String {
         let mut out = String::new();

@@ -127,6 +127,7 @@ def code_steps(python, target):
         # Clippy's default groups, less the allowances in Cargo.toml's [workspace.lints].
         ("Clippy", ["cargo", "clippy", "--locked", "--target", "x86_64-pc-windows-msvc", "--workspace",
                     "--all-targets", "--", "-D", "warnings"]),
+        ("Formatting", ["cargo", "fmt", "--all", "--check"]),
     ]
 
 

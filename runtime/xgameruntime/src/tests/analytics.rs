@@ -15,6 +15,7 @@ unsafe fn slot(object: *mut c_void, index: usize) -> *const () {
 /// copies 144 bytes from what slot 3 returns and then releases it. A title
 /// that gets E_NOINTERFACE keeps the zeroed record.
 #[test]
+#[cfg_attr(miri, ignore = "calls GetModuleHandleW, which Miri cannot emulate")]
 fn analytics_class_serves_the_144_byte_record() {
     assert_eq!(core::mem::size_of::<Info>(), 144);
     assert_eq!(core::mem::offset_of!(Info, os_version), 0);

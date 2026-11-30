@@ -4,6 +4,7 @@ use std::sync::Arc;
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, VirtualFree};
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateFileMappingW, which Miri cannot emulate")]
 fn section_commits_before_publishing_handle_and_maps_committed() {
     let section = Arc::new(Section::new(2));
     let results: Vec<(usize, bool)> = std::thread::scope(|scope| {

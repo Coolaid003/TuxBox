@@ -20,6 +20,7 @@ fn query(addr: usize) -> MEMORY_BASIC_INFORMATION {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn cpu_view_is_private_and_acquired_directly_while_foreign_is_not_found() {
     let _guard = crate::physical_pages::backing_mode(false);
     let plain = unsafe { VirtualAlloc(ptr::null(), PAGE, M_RESERVE | M_COMMIT, PAGE_READWRITE) };
@@ -62,6 +63,7 @@ fn cpu_view_is_private_and_acquired_directly_while_foreign_is_not_found() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn gpu_alias_resolves_to_held_cpu_view_even_after_cpu_unmap_and_free() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 2];
@@ -103,6 +105,7 @@ fn gpu_alias_resolves_to_held_cpu_view_even_after_cpu_unmap_and_free() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn gpu_alias_only_and_conflicting_runs_allocate_private_arena_and_split_runs() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 3];
@@ -197,6 +200,7 @@ fn gpu_alias_only_and_conflicting_runs_allocate_private_arena_and_split_runs() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn mapping_second_cpu_view_promotes_token_from_private_to_shared_section() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;
@@ -228,6 +232,7 @@ fn mapping_second_cpu_view_promotes_token_from_private_to_shared_section() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn partial_unmap_of_contiguous_private_span_preserves_live_siblings_and_holds() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -299,6 +304,7 @@ fn partial_unmap_of_contiguous_private_span_preserves_live_siblings_and_holds() 
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn copy_page_mappings_can_unmap_and_remap_inside_contiguous_private_span() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 3];
@@ -350,6 +356,7 @@ fn copy_page_mappings_can_unmap_and_remap_inside_contiguous_private_span() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn gpu_pool_then_plain_cpu_view_upgrades_backing_and_keeps_mem_private() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 4];
@@ -407,6 +414,7 @@ fn gpu_pool_then_plain_cpu_view_upgrades_backing_and_keeps_mem_private() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn remapping_held_deferred_slot_as_secondary_alias_keeps_page_readwrite() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 2];
@@ -445,6 +453,7 @@ fn remapping_held_deferred_slot_as_secondary_alias_keeps_page_readwrite() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn deferred_unmapped_held_page_returns_invalid_address_not_not_found() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;
@@ -490,6 +499,7 @@ fn deferred_unmapped_held_page_returns_invalid_address_not_not_found() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn resolve_backings_does_not_coalesce_across_private_view_and_shared_section() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut tokens = [0u64; 2];
@@ -538,6 +548,7 @@ fn resolve_backings_does_not_coalesce_across_private_view_and_shared_section() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn unheld_private_arena_adopts_new_cpu_view_without_section_promotion() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;
@@ -592,6 +603,7 @@ fn unheld_private_arena_adopts_new_cpu_view_without_section_promotion() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn held_private_arena_promotion_notifies_invalidation_and_keeps_hold_live() {
     use std::sync::Mutex as StdMutex;
     static EVENTS: StdMutex<Vec<(u64, u64)>> = StdMutex::new(Vec::new());
@@ -664,6 +676,7 @@ fn held_private_arena_promotion_notifies_invalidation_and_keeps_hold_live() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn is_physical_backed_does_not_allocate_private_arena_for_unbacked_gpu_alias() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;
@@ -713,6 +726,7 @@ fn is_physical_backed_does_not_allocate_private_arena_for_unbacked_gpu_alias() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn classify_counts_pages_by_backing_and_hold_without_changing_them() {
     let _guard = crate::physical_pages::backing_mode(false);
     let classify = |at: *mut c_void, pages: usize| {
@@ -766,6 +780,7 @@ fn classify_counts_pages_by_backing_and_hold_without_changing_them() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn second_mapping_of_a_held_page_is_the_same_memory_with_section_backing() {
     let _guard = crate::physical_pages::backing_mode(true);
     let mut token = 0u64;
@@ -799,6 +814,7 @@ fn second_mapping_of_a_held_page_is_the_same_memory_with_section_backing() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn mapping_state_seqlock_tracks_active_and_completed_mutations() {
     let _guard = crate::physical_pages::backing_mode(true);
     let state = unsafe { &*super::physical_mapping_state() };
@@ -847,6 +863,7 @@ fn mapping_state_seqlock_tracks_active_and_completed_mutations() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn second_cpu_aperture_mapping_eagerly_promotes_unheld_page_to_section() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;
@@ -890,6 +907,7 @@ fn second_cpu_aperture_mapping_eagerly_promotes_unheld_page_to_section() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn transient_access_hold_does_not_block_secondary_alias_promotion() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;
@@ -947,6 +965,7 @@ fn transient_access_hold_does_not_block_secondary_alias_promotion() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn adjacent_private_views_in_separate_spans_are_not_merged() {
     const SPAN_CHUNK: usize = 64 * PAGE;
     let _guard = crate::physical_pages::backing_mode(false);
@@ -998,6 +1017,7 @@ fn adjacent_private_views_in_separate_spans_are_not_merged() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
 fn secondary_alias_read_succeeds_via_readonly_mirror_while_canonical_span_is_import_held() {
     let _guard = crate::physical_pages::backing_mode(false);
     let mut token = 0u64;

@@ -142,14 +142,14 @@ unsafe fn capture(queue_type: u64, req: *const Request) -> Result<Read, HRESULT>
 }
 
 unsafe extern "system" {
-    fn ReadFile(
+    unsafe fn ReadFile(
         file: *mut c_void,
         output: *mut u8,
         size: u32,
         got: *mut u32,
         overlapped: *mut Overlapped,
     ) -> i32;
-    fn GetOverlappedResult(
+    unsafe fn GetOverlappedResult(
         file: *mut c_void,
         overlapped: *const Overlapped,
         transferred: *mut u32,

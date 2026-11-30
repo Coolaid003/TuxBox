@@ -221,7 +221,7 @@ pub unsafe extern "system" fn tuxbox_create_device(
 // `DllMain` stub when linking this staticlib with MSVC `link.exe`.
 #[cfg(not(test))]
 unsafe extern "C" {
-    fn atexit(func: extern "C" fn()) -> i32;
+    unsafe fn atexit(func: extern "C" fn()) -> i32;
 }
 
 #[cfg(not(test))]

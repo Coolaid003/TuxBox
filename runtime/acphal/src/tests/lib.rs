@@ -281,6 +281,7 @@ fn apu_alloc_rejects_unsupported_arguments() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn apu_abi_state_alignment_and_shape_contexts() {
     let _guard = lock_heaps();
     #[repr(align(4096))]
@@ -435,6 +436,7 @@ fn apu_abi_state_alignment_and_shape_contexts() {
 
 /// apu.h: ApuHeapGetState never reports a zeroed heap as a success.
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn apu_heap_get_state_without_a_heap() {
     let _guard = lock_heaps();
     *APU_HEAPS.lock().unwrap() = None;

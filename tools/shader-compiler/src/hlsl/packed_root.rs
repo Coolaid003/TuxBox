@@ -1,5 +1,5 @@
 //! Some Scarlett compute shaders load root descriptors and inline constants from one
-//! argument block pointed to by s[0:1]. Track the origin of the descriptor words so
+//! argument block pointed to by `s[0:1]`. Track the origin of the descriptor words so
 //! MUBUF operations can use desktop root SRVs/UAVs without exposing a GPU address.
 mod copy_loop;
 mod fspx;

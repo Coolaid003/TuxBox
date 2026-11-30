@@ -305,7 +305,7 @@ fn read_bindings(
 /// immediate table offset. The hardware SGPR is the low byte of the user-data
 /// location. Returns `(kind, register, space)`: 0 SRV, 1 UAV, 2 CBV.
 ///
-/// An unrelated resource that would make [`read_bindings`] fail does not reject
+/// An unrelated resource that would make `read_bindings` fail does not reject
 /// this slot. Root constants and inline samplers are not descriptor loads.
 #[must_use]
 pub fn corroborated_descriptor(

@@ -39,6 +39,7 @@ fn merge_handles_mixed_multi_page_array() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn a_destination_that_is_only_partly_committed_is_not_writable() {
     use super::unwritable;
     use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READONLY, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect};
@@ -82,6 +83,7 @@ fn stored_zeros(bytes: usize) -> Vec<u8> {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
 fn a_read_into_a_partly_committed_destination_fails_instead_of_faulting() {
     use super::{Read, Source};
     use std::sync::Arc;
@@ -115,6 +117,7 @@ fn a_read_into_a_partly_committed_destination_fails_instead_of_faulting() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "windows-core 0.61 #[implement] breaks Miri aliasing rules in its QueryInterface")]
 fn request_abi_and_interface_chains_are_consistent() {
     assert_eq!(size_of::<Request>(), 72);
     assert_eq!(core::mem::offset_of!(Request, name), 64);
@@ -166,6 +169,7 @@ fn request_abi_and_interface_chains_are_consistent() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "windows-core 0.61 #[implement] breaks Miri aliasing rules in its QueryInterface")]
 fn overlapped_file_reads_and_zlib_continuation_complete_in_pool() {
     let mut raw: *mut c_void = core::ptr::null_mut();
     assert!(unsafe { DStorageGetFactory(&IFactory::IID, &mut raw) }.is_ok());

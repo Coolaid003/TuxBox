@@ -8,6 +8,7 @@ fn root(tag: &str) -> PathBuf {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateFileW, which Miri cannot emulate")]
 fn names_cannot_leave_the_root() {
     for n in ["..", "../x", "a\\b", "C:\\x", "a.tmp", "héllo", "", "con*?"] {
         let e = encode(n);
@@ -20,6 +21,7 @@ fn names_cannot_leave_the_root() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateFileW, which Miri cannot emulate")]
 fn round_trip_replace_delete() {
     let r = root("rt");
     assert!(container(&r, "Player").is_none());

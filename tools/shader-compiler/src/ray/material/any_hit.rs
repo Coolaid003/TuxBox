@@ -1,5 +1,5 @@
 //! These native candidate leaves pop the scheduler return token using v33 as
-//! the stack base. A result of 1 in v28[15:8] rejects the current triangle.
+//! the stack base. A result of 1 in `v28[15:8]` rejects the current triangle.
 use super::super::{continuation, fingerprint, identifier};
 use tuxbox_dxbc::ray::State;
 

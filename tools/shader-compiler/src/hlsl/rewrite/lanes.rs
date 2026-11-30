@@ -40,7 +40,7 @@ pub(in crate::hlsl) fn exchanges(i: &Insn) -> bool {
 ///         s_mov_b64 exec, sR                 ; restore EXEC
 /// ```
 ///
-/// Every lane active on entry ends with vX = vS[vI]. Each read becomes one
+/// Every lane active on entry ends with `vX = vS[vI]`. Each read becomes one
 /// group gather at the loop head, and the rest of the loop becomes no-ops, so
 /// the exchange runs once. The loop's scalar leftovers (sL, sD, VCC, sM) must be
 /// dead afterwards; nothing else may enter or leave the loop.

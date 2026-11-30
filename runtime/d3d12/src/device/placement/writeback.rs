@@ -16,7 +16,7 @@ use windows::core::{Interface, Result};
 
 #[link(name = "ntdll")]
 unsafe extern "system" {
-    fn NtWriteVirtualMemory(
+    unsafe fn NtWriteVirtualMemory(
         process: HANDLE,
         address: *mut core::ffi::c_void,
         buffer: *const core::ffi::c_void,

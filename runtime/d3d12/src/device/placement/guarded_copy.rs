@@ -33,10 +33,12 @@ core::arch::global_asm!(
     "ret",
 );
 
+// SAFETY: the `global_asm!` above defines these: the copy routine, and two labels inside it whose
+// addresses alone are used, so declaring the labels safe to read is sound (they are code bytes).
 unsafe extern "system" {
-    fn tuxbox_guarded_copy(destination: *mut u8, source: *const u8, bytes: usize) -> u32;
-    static tuxbox_guarded_copy_store: u8;
-    static tuxbox_guarded_copy_fault: u8;
+    unsafe fn tuxbox_guarded_copy(destination: *mut u8, source: *const u8, bytes: usize) -> u32;
+    safe static tuxbox_guarded_copy_store: u8;
+    safe static tuxbox_guarded_copy_fault: u8;
 }
 
 /// Whether a fault in the copy is caught. Without the handler a stale check

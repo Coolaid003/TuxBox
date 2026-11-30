@@ -19,7 +19,7 @@
 //! The endpoint reference is `d = (x + unzigzag(lane 0)) mod 256`. A block's
 //! endpoint fields are those of the block `d` back plus the residuals, each
 //! modulo its width; a reference before the first block reads slot
-//! `(i - d) mod 256` of the format's window ([`crate::tables::bc1`]). The
+//! `(i - d) mod 256` of the format's window (`crate::tables::bc1`). The
 //! index codes are the codebook's residuals added, as positions along the
 //! endpoint line (codes 0, 2, 3, 1), to block `i - x`; an index reference
 //! before the first block has no known table and reads zero.

@@ -61,11 +61,13 @@ core::arch::global_asm!(
     second = sym super::digest::SECOND_WORD,
 );
 
+// SAFETY: the `global_asm!` above defines these: the digest routine, and labels inside it whose
+// addresses alone are used, so declaring the labels safe to read is sound (they are code bytes).
 unsafe extern "system" {
-    fn tuxbox_guarded_digest(lanes: *mut [u64; 4], source: *const u8, blocks: usize) -> u32;
-    static tuxbox_guarded_digest_loads: u8;
-    static tuxbox_guarded_digest_loads_end: u8;
-    static tuxbox_guarded_digest_fault: u8;
+    unsafe fn tuxbox_guarded_digest(lanes: *mut [u64; 4], source: *const u8, blocks: usize) -> u32;
+    safe static tuxbox_guarded_digest_loads: u8;
+    safe static tuxbox_guarded_digest_loads_end: u8;
+    safe static tuxbox_guarded_digest_fault: u8;
 }
 
 /// Mixes `blocks` 32-byte blocks at `source` into `lanes`. Returns false,

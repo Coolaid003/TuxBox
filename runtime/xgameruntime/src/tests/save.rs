@@ -22,6 +22,7 @@ fn place_uses_gamesave_buffer_too_small_hresult_and_writes_blobs() {
 /// The folder API hands out a directory under the save root, counts what it holds
 /// against the shared quota, and cannot be mixed with the container API.
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateFileW, which Miri cannot emulate")]
 fn files_folder_quota_and_provider_choice() {
     let _environment = super::super::services::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let base = std::env::temp_dir().join(format!("tuxbox-files-{}", std::process::id()));
@@ -77,6 +78,7 @@ fn files_folder_quota_and_provider_choice() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateFileW, which Miri cannot emulate")]
 fn files_folder_rejects_a_configuration_id_that_would_leave_the_root() {
     let _environment = super::super::services::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let base = std::env::temp_dir().join(format!("tuxbox-files-escape-{}", std::process::id()));
@@ -95,6 +97,7 @@ fn files_folder_rejects_a_configuration_id_that_would_leave_the_root() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls CreateFileW, which Miri cannot emulate")]
 fn files_quota_walks_regular_files_and_stops_at_a_fixed_depth() {
     let _environment = super::super::services::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let base = std::env::temp_dir().join(format!("tuxbox-files-walk-{}", std::process::id()));

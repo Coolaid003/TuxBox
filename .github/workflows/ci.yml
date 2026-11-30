@@ -48,7 +48,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
           targets: x86_64-unknown-linux-gnu,x86_64-pc-windows-msvc
-          components: clippy
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -74,6 +74,40 @@ jobs:
       # Clippy's default groups, less the allowances in Cargo.toml's [workspace.lints].
       - name: Clippy
         run: cargo clippy --locked --target x86_64-pc-windows-msvc --workspace --all-targets -- -D warnings
+      - name: Formatting
+        run: cargo fmt --all --check
+      # Every doc comment's links resolve, private items included.
+      - name: Documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo doc --locked --no-deps --target x86_64-pc-windows-msvc --workspace --document-private-items
+          cargo doc --locked --no-deps --target x86_64-unknown-linux-gnu --manifest-path tools/shader-compiler/Cargo.toml --document-private-items
+
+  miri:
+    # Miri checks the providers' unsafe code for undefined behaviour by running
+    # their Windows unit tests, interpreted, on Linux. A test that calls a Win32
+    # function Miri cannot emulate is marked `cfg_attr(miri, ignore = "...")`.
+    # Guest addresses are integers, so provenance is permissive; tests read the
+    # clock and environment, so isolation is off.
+    name: Miri
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-11-03
+          components: miri, rust-src
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Miri
+        env:
+          MIRIFLAGS: -Zmiri-permissive-provenance -Zmiri-disable-isolation
+        run: >-
+          cargo miri test --locked --target x86_64-pc-windows-msvc --lib
+          -p tuxbox-acphal -p tuxbox-xapu -p tuxbox-gameinput -p tuxbox-xg -p tuxbox-xcrdapi
+          -p tuxbox-xgameruntime -p tuxbox-xmem -p tuxbox-d3d12
 
   translator:
     # The Python tests that run translated shaders, and Lanes' console programs

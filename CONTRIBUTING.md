@@ -119,7 +119,13 @@ cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-xcrdapi-codec
 cargo test --locked --target x86_64-unknown-linux-gnu -p tuxbox-acphal
 cargo check --locked --target x86_64-pc-windows-msvc --workspace --tests
 cargo clippy --locked --target x86_64-pc-windows-msvc --workspace --all-targets -- -D warnings
+cargo fmt --all --check
+MIRIFLAGS="-Zmiri-permissive-provenance -Zmiri-disable-isolation" cargo +nightly miri test --locked \
+    --target x86_64-pc-windows-msvc --lib -p tuxbox-acphal -p tuxbox-xapu -p tuxbox-gameinput -p tuxbox-xg \
+    -p tuxbox-xcrdapi -p tuxbox-xgameruntime -p tuxbox-xmem -p tuxbox-d3d12
 ```
+
+Run `cargo fmt --all` before committing; `rustfmt.toml` holds the project's style. Miri runs the providers' Windows unit tests, interpreted on Linux, and fails on undefined behaviour in their unsafe code; it needs a nightly toolchain with the `miri` and `rust-src` components (`rustup +nightly component add miri rust-src`). A test that calls a Win32 function Miri cannot emulate carries `#[cfg_attr(miri, ignore = "calls X, which Miri cannot emulate")]`.
 
 The `cargo check` command typechecks every crate and its tests for Windows, where most providers are built. Clippy runs its default lint groups and fails on any warning; the few lints the project allows are listed, each with its reason, under `[workspace.lints.clippy]` in `Cargo.toml`. Allow a lint at a single site, with a comment saying why, only when the code is right as written. The Python tests check that `docs/progress.svg` and `docs/RESULTS.md` match the recorded evidence, and that [`docs/INSTRUCTIONS.md`](docs/SHADER_HARNESS.md#the-instruction-inventory) matches the translator's record of each instruction.
 
