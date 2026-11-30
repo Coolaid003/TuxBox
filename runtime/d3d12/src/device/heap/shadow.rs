@@ -52,6 +52,7 @@ pub(super) struct ShadowPages {
 // strictly on disjoint `(target_idx, block_start..block_end)` stripes extracted
 // while `live` keeps every `Arc<ShadowPages>` alive, preventing `Drop` races.
 unsafe impl Send for ShadowPages {}
+// SAFETY: as for `Send` above: the state is only changed under `SYNC_WORK`, on stripes no two workers share.
 unsafe impl Sync for ShadowPages {}
 
 #[derive(Clone, Copy)]
@@ -67,6 +68,7 @@ struct ShadowTarget {
 // `live: Vec<Arc<ShadowPages>>` across the parallel dispatch inside `SYNC_WORK`,
 // and workers only mutate disjoint `[block_start..block_end)` elements.
 unsafe impl Send for ShadowTarget {}
+// SAFETY: as for `Send` above: workers only change disjoint elements of buffers `live` keeps alive.
 unsafe impl Sync for ShadowTarget {}
 
 #[derive(Clone, Copy)]
@@ -80,6 +82,7 @@ struct AllocGuard(usize);
 impl Drop for AllocGuard {
     fn drop(&mut self) {
         if self.0 != 0 {
+            // SAFETY: `self.0` is the allocation `VirtualAlloc` made for this guard, released once here.
             let _ = unsafe { VirtualFree(self.0 as _, 0, MEM_RELEASE) };
         }
     }
@@ -122,6 +125,7 @@ impl ShadowPages {
         // readable, and `shadow_ptr` holds `size` writable bytes.
         let guest = unsafe { core::slice::from_raw_parts(guest_base as *const u8, size) };
         baseline.extend_from_slice(guest);
+        // SAFETY: `shadow_ptr` holds `size` writable bytes, and `baseline` was just filled with `size` bytes.
         unsafe { core::ptr::copy_nonoverlapping(baseline.as_ptr(), shadow_ptr.cast(), size) };
         block_digests.extend(baseline.chunks(BLOCK_BYTES).map(Digest::of));
         let shadow_base = guard.0;
@@ -188,6 +192,7 @@ impl ShadowTarget {
         let copy_and_update = |guest: &[u8], block_digest: &mut Digest| {
             // SAFETY: `[start..end)` is within `0..self.size` and exclusive to block `b`.
             let baseline = unsafe { core::slice::from_raw_parts_mut(self.baseline_ptr.add(start), len) };
+            // SAFETY: `start..start + len` lies in the shadow's `size` bytes and belongs to block `b` alone.
             let shadow = unsafe {
                 core::slice::from_raw_parts_mut((self.shadow_base + start) as *mut u8, len)
             };
@@ -388,6 +393,8 @@ impl ShadowSyncPool {
             let targets = unsafe {
                 core::slice::from_raw_parts(targets_ptr as *const ShadowTarget, targets_len)
             };
+            // SAFETY: `dispatch` keeps `stripes` alive until `remaining == 0`, and it holds `stripes_len`
+            // entries.
             let stripes = unsafe {
                 core::slice::from_raw_parts(stripes_ptr as *const Stripe, stripes_len)
             };
@@ -583,6 +590,8 @@ pub(super) fn open_shadow_sized(
 ) -> Result<Arc<ImportedHeap>> {
     let len = usize::try_from(size).map_err(|_| E_INVALIDARG)?;
     let shadow = ShadowPages::new(backing.address, len, pin.live_flag())?;
+    // SAFETY: the shadow is this object's own committed allocation of `shadow.size` bytes, alive while the
+    // heap is.
     let native = unsafe { device.OpenExistingHeapFromAddress1(shadow.ptr(), shadow.size) }.inspect_err(|e| {
         trace_import_failure(source, "sized-shadow", size, e.code());
     })?;
@@ -600,6 +609,8 @@ pub(super) fn open_shadow_legacy(
 ) -> Result<Arc<ImportedHeap>> {
     let len = usize::try_from(size).map_err(|_| E_INVALIDARG)?;
     let shadow = ShadowPages::new(backing.address, len, pin.live_flag())?;
+    // SAFETY: the shadow is this object's own committed allocation of `shadow.size` bytes, alive while the
+    // heap is.
     let native = unsafe { host.OpenExistingHeapFromAddress(shadow.ptr()) }.inspect_err(|e| {
         trace_import_failure(source, "legacy-shadow", size, e.code());
     })?;
@@ -618,6 +629,8 @@ pub(super) fn open_shadow_piece(
 ) -> Result<windows::Win32::Graphics::Direct3D12::ID3D12Heap> {
     let len = usize::try_from(size).map_err(|_| E_INVALIDARG)?;
     let shadow = ShadowPages::new(address, len, pin_live)?;
+    // SAFETY: the shadow is this object's own committed allocation of `shadow.size` bytes, alive while the
+    // heap is.
     let native = unsafe { device.OpenExistingHeapFromAddress1(shadow.ptr(), shadow.size) }.inspect_err(|e| {
         trace_import_failure(source, "scattered-shadow", size, e.code());
     })?;

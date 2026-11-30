@@ -55,6 +55,7 @@ impl Worker {
         // until the driver retires the already-issued work.
         if let Err(error) = self.sender.send(job) {
             let job = error.0;
+            // SAFETY: the job's fence is live; the call only reads its value.
             if unsafe { job.ready.GetCompletedValue() } < tick {
                 std::mem::forget(job);
             }
@@ -76,6 +77,7 @@ impl QueueAccess {
         if let Some(fence) = self.reader.get() {
             return Ok(fence);
         }
+        // SAFETY: `device` is live, and the call takes values only.
         let created = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
         Ok(self.reader.get_or_init(|| created))
     }
@@ -84,6 +86,7 @@ impl QueueAccess {
         if let Some(worker) = self.worker.get() {
             return Ok(worker);
         }
+        // SAFETY: `device` is live, and the call takes values only.
         let published: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? };
         let gate = published.clone();
         let error = self.error.clone();
@@ -118,9 +121,11 @@ impl QueueAccess {
                     let _ = ready.wait("texture_readback", &job.ready, job.tick);
                     // Event registration can fail or wake spuriously. Never complete
                     // readback or release the pool buffer while the GPU still owns it.
+                    // SAFETY: the job's fence is live; the call only reads its value.
                     while unsafe { job.ready.GetCompletedValue() } < job.tick {
                         std::thread::sleep(std::time::Duration::from_millis(2));
                     }
+                    // SAFETY: the job's fence is live; the call only reads its value.
                     if unsafe { job.ready.GetCompletedValue() } == u64::MAX {
                         crate::diagnostics::gpu_trace::flush_on_device_lost(
                             "fence signaled UINT64_MAX (device lost)",
@@ -154,6 +159,7 @@ impl QueueAccess {
                     }
                     // Release this queue's GPU gate even after failed mapping or
                     // publication, so guest fence waiters can observe its error.
+                    // SAFETY: the gate is this worker's live fence, and the call takes a value.
                     remember(unsafe { gate.Signal(job.tick) });
                 }
             })

@@ -227,6 +227,7 @@ fn acquire_runs_list(
     let slice = if unsafe { (acquire_runs)(base, size, inline.as_mut_ptr(), &mut count, &mut cookie) } != 0 {
         &inline[..]
     } else {
+        // SAFETY: it only reads the calling thread's error code.
         let error = unsafe { GetLastError() };
         if error == ERROR_NOT_FOUND {
             return Ok(None);
@@ -241,6 +242,7 @@ fn acquire_runs_list(
         overflow.resize(count as usize, BackingRun { address: 0, bytes: 0 });
         // SAFETY: `overflow` has `count` writable `BackingRun` slots.
         if unsafe { (acquire_runs)(base, size, overflow.as_mut_ptr(), &mut count, &mut cookie) } == 0 {
+            // SAFETY: it only reads the calling thread's error code.
             let retry_error = unsafe { GetLastError() };
             return if retry_error == ERROR_NOT_FOUND {
                 Ok(None)
@@ -300,6 +302,7 @@ pub(super) fn acquire_backing(base: u64, size: u64) -> Result<AcquiredBacking> {
         log_redirect(base, address);
         return Ok(AcquiredBacking::Contiguous(Backing { address, hold: Some(hold) }));
     }
+    // SAFETY: it only reads the calling thread's error code.
     let error = unsafe { GetLastError() };
     if error == ERROR_NOT_FOUND {
         return Ok(identity());
@@ -336,6 +339,7 @@ pub(in super::super) fn mapping_state() -> Option<&'static AtomicU64> {
     let get = exports()?.mapping_state?;
     // SAFETY: XMem exports a static atomic whose lifetime covers D3D12.
     let ptr = unsafe { get() };
+    // SAFETY: the pointer is non-null here and is XMem's static atomic, alive as long as D3D12 is.
     (!ptr.is_null()).then(|| unsafe { &*ptr })
 }
 
@@ -499,6 +503,8 @@ pub(in super::super) fn is_backed_range(start: u64, end: u64) -> bool {
         return false;
     };
     if let Some(is_backed) = exports.is_backed {
+        // SAFETY: xmem exports `TuxBoxIsPhysicalBacked` with this signature, and it takes only an address
+        // range.
         return unsafe { is_backed(page_start, page_end - page_start) != 0 };
     }
     matches!(acquired_runs(page_start, page_end - page_start), Ok(Some(_)))
@@ -516,6 +522,8 @@ pub(in super::super) enum Unread {
 
 fn read_host(host: u64, dst: &mut [u8]) -> core::result::Result<(), Unread> {
     let mut got = 0usize;
+    // SAFETY: ReadProcessMemory fails instead of faulting on an inaccessible address, and writes at most
+    // `dst.len()` bytes into `dst`, with `got` a local.
     let read = unsafe {
         ReadProcessMemory(GetCurrentProcess(), host as *const _, dst.as_mut_ptr().cast(), dst.len(), Some(&mut got))
     };
@@ -579,6 +587,8 @@ pub(in super::super) fn write_host_slice(host_addr: u64, slice: &[u8]) -> Result
     #[cfg(test)]
     NATIVE_WRITES.set(NATIVE_WRITES.get() + 1);
     let mut written = 0usize;
+    // SAFETY: WriteProcessMemory fails instead of faulting, and `host_addr` is title memory backing a guest
+    // page, where no Rust value lives; `slice` is readable and `written` a local.
     unsafe {
         WriteProcessMemory(
             GetCurrentProcess(),

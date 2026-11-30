@@ -1,10 +1,14 @@
 //! Pages registered by the title and the pools that back them.
 use super::*;
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(in super::super) unsafe extern "system" fn register_pages(
     device: &Device, address: u64, count: u32, out: *mut usize,
 ) -> HRESULT {
     if out.is_null() { return E_POINTER; }
+    // SAFETY: `out` is non-null (checked above) and writable (the proxy contract).
     unsafe { out.write(0) };
     if address == 0 || !address.is_multiple_of(65536) || count == 0 { return E_INVALIDARG; }
     let bytes = u64::from(count) * 65536;
@@ -13,6 +17,7 @@ pub(in super::super) unsafe extern "system" fn register_pages(
     static FIRST: std::sync::Once = std::sync::Once::new();
     crate::diagnostics::log_once(&FIRST, || format!("registered Xbox GPU page pool: {count} pages at {address:#x}"));
     let token = device.state.page_pools.register(address, end);
+    // SAFETY: `out` is non-null (checked above) and writable (the proxy contract).
     unsafe { out.write(token) };
     windows::Win32::Foundation::S_OK
 }
@@ -71,6 +76,8 @@ impl PagePools {
             return Ok(Arc::new(PieceHeap { native }));
         }
         let open = || -> windows::core::Result<Arc<PieceHeap>> {
+            // SAFETY: the range is title memory xmem holds for this import, and stays held while the heap
+            // lives; the heap only references it.
             let native = unsafe { device.OpenExistingHeapFromAddress1(address as _, bytes as usize) }
                 .inspect_err(|error| {
                     trace_import_failure(source, "scattered-sized", bytes, error.code());
@@ -115,6 +122,8 @@ impl PagePools {
             if mirror {
                 return super::shadow::open_shadow_sized(device, backing, size, pin, source);
             }
+            // SAFETY: the range is title memory xmem holds for this import, and stays held while the heap
+            // lives; the heap only references it.
             let native = unsafe { device.OpenExistingHeapFromAddress1(memory as _, size as usize) }.inspect_err(|error| {
                 trace_import_failure(source, "sized", size, error.code());
             })?;

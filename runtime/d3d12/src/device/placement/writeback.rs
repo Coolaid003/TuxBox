@@ -122,6 +122,7 @@ pub(super) fn recording(
 ) -> Result<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)> {
     // SAFETY: the new allocator and command list belong to this device.
     let allocator = unsafe { device.CreateCommandAllocator(kind)? };
+    // SAFETY: `device` and `allocator` are live.
     let list = unsafe { device.CreateCommandList(0, kind, &allocator, None)? };
     Ok((allocator, list))
 }
@@ -130,7 +131,10 @@ pub(super) fn recording(
 pub(super) fn reopen(
     (allocator, list): (ID3D12CommandAllocator, ID3D12GraphicsCommandList),
 ) -> Option<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)> {
+    // SAFETY: the spare's last copy has completed on the GPU (this function's contract), so the allocator is
+    // idle.
     unsafe { allocator.Reset() }.ok()?;
+    // SAFETY: the allocator was just reset, and the list's last recording has completed.
     unsafe { list.Reset(&allocator, None) }.ok()?;
     Some((allocator, list))
 }
@@ -229,6 +233,7 @@ impl Readback {
         }
         // The buffer and the source textures are retained until the worker
         // has seen this list complete.
+        // SAFETY: the list was recorded above and is closed once.
         unsafe { list.Close()? };
         Ok(Self {
             list: list.cast()?,
@@ -268,6 +273,7 @@ impl Readback {
     ) -> Result<()> {
         let mut mapped = core::ptr::null_mut();
         let range = D3D12_RANGE { Begin: 0, End: self.size };
+        // SAFETY: the readback buffer is live, and `range` and `mapped` are locals.
         unsafe { self.parts.buffer.Map(0, Some(&range), Some(&mut mapped))? };
         // SAFETY: as in `complete`.
         let data = unsafe { core::slice::from_raw_parts(mapped.cast::<u8>(), self.size) };
@@ -314,6 +320,7 @@ impl Readback {
             Begin: 0,
             End: self.size,
         };
+        // SAFETY: the readback buffer is live, and `range` and `mapped` are locals.
         unsafe { self.parts.buffer.Map(0, Some(&range), Some(&mut mapped))? };
         // SAFETY: this is a completed GPU readback. The mapping covers this
         // allocation, remains live for the loop and is only accessed for reads.

@@ -256,7 +256,9 @@ impl<V: Clone> DescriptorMap<V> {
         if desc.Type != kind {
             return None;
         }
+        // SAFETY: the heap is live; the call only reads its start.
         let start = unsafe { native.GetCPUDescriptorHandleForHeapStart() }.ptr;
+        // SAFETY: the device is live; the call only reads a constant.
         let stride = unsafe { device.GetDescriptorHandleIncrementSize(desc.Type) } as usize;
         Some(DescriptorRange {
             views: self.clone(),

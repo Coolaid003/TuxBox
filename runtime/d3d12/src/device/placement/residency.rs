@@ -468,6 +468,7 @@ impl super::upload::Transfer {
         let tick = self.tick()?;
         // The title can release an image before the queue has mapped it.
         self.keep(tick, super::upload::Pending::Mapping(mapped.iter().map(|texture| texture.hold()).collect()))?;
+        // SAFETY: the queue and fence are this object's own and live, and the call takes a value.
         if let Err(error) = unsafe { self.queue.Signal(&self.fence, tick) } {
             self.failed = Some(error.code());
             return Err(error);

@@ -21,7 +21,11 @@ pub(crate) struct Plane {
     pub(crate) height: u32,
 }
 
+/// # Safety
+///
+/// `owner` must be the live guest device.
 pub(crate) unsafe fn observe(owner: *mut c_void, source: ID3D12Resource) -> Result<Arc<Plane>> {
+    // SAFETY: `source` is a live native resource; `GetDesc` only reads it.
     let desc = unsafe { source.GetDesc() };
     if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
         || desc.Format != DXGI_FORMAT_NV12
@@ -39,6 +43,7 @@ pub(crate) unsafe fn observe(owner: *mut c_void, source: ID3D12Resource) -> Resu
         .ok_or(E_INVALIDARG)?;
     let address = pitch
         .checked_mul(u64::from(desc.Height))
+        // SAFETY: `source` is a live native resource; the call only reads its address.
         .and_then(|n| n.checked_add(unsafe { source.GetGPUVirtualAddress() }))
         .ok_or(E_INVALIDARG)?;
     let plane = Arc::new(Plane {
@@ -47,6 +52,7 @@ pub(crate) unsafe fn observe(owner: *mut c_void, source: ID3D12Resource) -> Resu
         pitch,
         height: desc.Height,
     });
+    // SAFETY: `owner` is the live guest device (`# Safety`), a `Device` proxy.
     let device = unsafe { &*owner.cast::<Device>() };
     let mut entries = device
         .state
@@ -65,13 +71,20 @@ struct Alias {
     address: u64,
 }
 type AliasObject = Proxy<ID3D12Resource, Alias>;
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs), with the struct return pointer `out`.
 unsafe extern "system" fn alias_desc(
     alias: &AliasObject,
     out: *mut D3D12_RESOURCE_DESC,
 ) -> *mut D3D12_RESOURCE_DESC {
+    // SAFETY: `out` is the struct return pointer, writable for one description (the proxy contract).
     unsafe { out.write(alias.state.desc) };
     out
 }
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn alias_address(alias: &AliasObject) -> u64 {
     alias.state.address
 }
@@ -83,6 +96,9 @@ static ALIAS: Slots<32> = {
     slots
 };
 
+/// # Safety
+///
+/// `out` must be writable for the created interface pointer.
 pub(super) unsafe fn place(
     device: &Device,
     address: u64,
@@ -113,6 +129,7 @@ pub(super) unsafe fn place(
     // The compact list disambiguates simultaneous decoder images at the same
     // console address using the preceding luma command in its own recording.
     let native = plane.source.clone();
+    // SAFETY: `ALIAS` is the table for alias proxies with this state, and `out` is writable (`# Safety`).
     Some(unsafe {
         wrap_pageable(
             Ok(native),
@@ -127,23 +144,38 @@ pub(super) unsafe fn place(
     })
 }
 
+/// # Safety
+///
+/// `object` must be null or a live guest COM object, and `owner` the guest device that would own it.
 pub(crate) unsafe fn alias(
     object: *mut c_void,
     owner: *mut c_void,
 ) -> Option<(u64, D3D12_RESOURCE_DESC)> {
+    // SAFETY: `object` is null or a live guest COM object and `owner` the guest device (`# Safety`), as
+    // `unwrap` requires.
     let alias: &AliasObject = unsafe { unwrap(object, owner, &ALIAS) }?;
     Some((alias.state.address, alias.state.desc))
 }
 
+/// # Safety
+///
+/// `object` must be null or a live guest COM object, and `owner` the live guest device.
 pub(crate) unsafe fn native(object: *mut c_void, owner: *mut c_void) -> Result<ID3D12Resource> {
+    // SAFETY: `object` is null or a live guest COM object and `owner` the guest device (`# Safety`), as
+    // `resource` requires.
     if let Some(resource) = unsafe { resource(object, owner) } {
         return Ok(resource.clone());
     }
+    // SAFETY: `object` is null or a live COM object and `owner` the live guest device (`# Safety`), as
+    // `native_child` requires.
     unsafe { native_child(object, owner) }
 }
 
 // Media samples can carry host resources and synchronization fences. A guest
 // proxy from a different device returns a guest parent and fails this check.
+/// # Safety
+///
+/// `object` must be null or a live COM object, and `owner` the live guest device.
 pub(crate) unsafe fn native_child<I: Interface>(
     object: *mut c_void,
     owner: *mut c_void,
@@ -151,11 +183,14 @@ pub(crate) unsafe fn native_child<I: Interface>(
 where
     for<'a> &'a I: Into<&'a ID3D12DeviceChild>,
 {
+    // SAFETY: `object` is null or a live COM object (`# Safety`), borrowed for this call.
     let borrowed = unsafe { IUnknown::from_raw_borrowed(&object) }.ok_or(E_INVALIDARG)?;
     let native: I = borrowed.cast().map_err(|_| E_INVALIDARG)?;
     let child: &ID3D12DeviceChild = (&native).into();
     let mut actual: Option<IUnknown> = None;
+    // SAFETY: `child` is a live device child, and `actual` a local `Option` the call fills.
     unsafe { child.GetDevice(&mut actual) }.map_err(|_| E_INVALIDARG)?;
+    // SAFETY: `owner` is the live guest device (`# Safety`), a `Device` proxy.
     let device = unsafe { &*owner.cast::<Device>() };
     if actual.as_ref() != Some(&device.native.cast()?) {
         return Err(E_INVALIDARG.into());

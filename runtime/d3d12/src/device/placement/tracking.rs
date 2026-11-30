@@ -207,6 +207,7 @@ pub(super) struct Watch {
 
 // SAFETY: the cell is an atomic that XMem keeps alive until `unwatch`.
 unsafe impl Send for Watch {}
+// SAFETY: as for `Send` above: the cell is an atomic XMem keeps alive until `unwatch`.
 unsafe impl Sync for Watch {}
 
 /// What a watch's cell says, as of the last scan.

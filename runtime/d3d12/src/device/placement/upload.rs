@@ -151,7 +151,9 @@ impl Transfer {
             ..Default::default()
         };
         Ok(Self {
+            // SAFETY: `device` is live, and the description is a local.
             queue: unsafe { device.CreateCommandQueue(&desc)? },
+            // SAFETY: `device` is live, and the call takes values only.
             fence: unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE)? },
             next: 0,
             failed: None,
@@ -251,6 +253,7 @@ impl Transfer {
     }
 
     fn upload(&mut self, device: &ID3D12Device, changes: &mut Vec<Change>, tally: &mut Tally) -> Result<()> {
+        // SAFETY: this transfer's fence is live; the call only reads its value.
         let completed = unsafe { self.fence.GetCompletedValue() };
         while self
             .pending
@@ -294,6 +297,7 @@ impl Transfer {
             // replacement writes after every outstanding reader of this texture.
             let order = lock(&mips[0].texture.order);
             for (fence, value) in &order.readers {
+                // SAFETY: the fence is live; the call only reads its value.
                 if unsafe { fence.GetCompletedValue() } < *value
                     && !super::held::blocked(fence, *value)
                 {
@@ -302,16 +306,19 @@ impl Transfer {
             }
         }
         for (fence, value) in reader_waits.drain(..) {
+            // SAFETY: this transfer's queue and the reader's fence are live, and the wait takes a value.
             unsafe { self.queue.Wait(&fence, value)? };
             crate::commands::queue_trace::waited(&self.queue, "upload waits for texture reads", &fence, value);
         }
         self.reader_waits = reader_waits;
         let tick = self.tick()?;
         self.pending.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
+        // SAFETY: the queue is live, and the upload list was recorded and closed for a copy queue.
         unsafe {
             self.queue.ExecuteCommandLists(&[Some(upload.executable.clone())]);
         }
         self.pending.push_back((tick, Pending::Upload(upload)));
+        // SAFETY: the queue and fence are this transfer's own and live, and the call takes a value.
         if let Err(error) = unsafe { self.queue.Signal(&self.fence, tick) } {
             self.failed = Some(error.code());
             return Err(error);
@@ -383,8 +390,10 @@ impl Transfer {
         {
             self.buffers_created += 1;
         }
+        // SAFETY: `device` is live, and the call takes values only.
         let allocator: ID3D12CommandAllocator = unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY)? };
         let list: ID3D12GraphicsCommandList =
+            // SAFETY: `device` and `allocator` are live.
             unsafe { device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, &allocator, None)? };
         Ok(Upload {
             buffer,
@@ -402,6 +411,8 @@ impl Drop for Transfer {
     fn drop(&mut self) {
         if let Some((tick, _)) = self.pending.back() {
             // Resignal in case the original signal failed after ExecuteCommandLists.
+            // SAFETY: the queue and fence are this transfer's own and live; the calls read a value and take
+            // one.
             unsafe {
                 if self.fence.GetCompletedValue() < *tick
                     && self.queue.Signal(&self.fence, *tick).is_ok()
@@ -437,6 +448,7 @@ impl Transfer {
         let Upload { buffer, list, textures: destinations, .. } = &mut upload;
         let mut mapped = core::ptr::null_mut();
         let empty = D3D12_RANGE::default();
+        // SAFETY: `buffer` is a live upload buffer, and `empty` and `mapped` are locals.
         unsafe {
             buffer.Map(0, Some(&empty), Some(&mut mapped))?;
         }
@@ -483,10 +495,12 @@ impl Transfer {
                 }
                 Ok(())
             });
+        // SAFETY: `buffer` was mapped above, and nothing reads the mapping after.
         unsafe {
             buffer.Unmap(0, None);
         }
         result?;
+        // SAFETY: the list was recorded above and is closed once.
         unsafe {
             list.Close()?;
         }

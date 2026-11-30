@@ -94,6 +94,8 @@ fn committed(
             .ok_or_else(|| windows::core::Error::from(E_NOTIMPL))?;
         let desc1 = super::allocation::resource_desc1(desc);
         let formats = super::allocation::packed_uav_formats(desc.Format, desc.Flags);
+        // SAFETY: `api` and the heap properties, description and formats are live for the call, and `native`
+        // is a local `Option` the call fills.
         unsafe {
             api.CreateCommittedResource3::<_, ID3D12Resource>(
                 &heap,
@@ -107,6 +109,8 @@ fn committed(
             )?;
         }
     } else {
+        // SAFETY: `device` and the heap properties and description are live for the call, and `native` is a
+        // local `Option` the call fills.
         unsafe {
             device.CreateCommittedResource(
                 &heap,
@@ -383,6 +387,7 @@ impl Texture {
             let footprint_desc = footprint_host.as_ref().unwrap_or(&host);
             let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
             let (mut rows, mut row_bytes, mut bytes) = (0, 0, 0);
+            // SAFETY: the description and the four outputs are locals that outlive the call.
             unsafe {
                 device.GetCopyableFootprints(
                     footprint_desc,
@@ -541,24 +546,35 @@ pub(super) struct Placements {
     memory: Arc<PlacementMemory>,
 }
 
+/// # Safety
+///
+/// `device` must be the live guest device.
 pub(crate) unsafe fn render_target(device: *mut c_void, handle: usize) -> Option<Arc<Texture>> {
+    // SAFETY: `device` is the live guest device (`# Safety`), a `Device` proxy.
     let device = unsafe { &*device.cast::<Device>() };
     device.state.placements.targets.get(handle)
 }
 
+/// # Safety
+///
+/// `device` must be the live guest device, and `handles` hold `count` handles, one when `contiguous`.
 pub(crate) unsafe fn render_targets(
     device: *mut c_void, count: u32, handles: *const D3D12_CPU_DESCRIPTOR_HANDLE, contiguous: bool,
     output: &mut Vec<Arc<Texture>>,
 ) -> Result<()> {
+    // SAFETY: `device` is the live guest device (`# Safety`), a `Device` proxy.
     let device = unsafe { &*device.cast::<Device>() };
     output.clear();
     let stride = if contiguous && count > 1 {
+        // SAFETY: the native device is live; the call only reads a constant.
         (unsafe { device.native.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) }) as usize
     } else { 0 };
     for i in 0..count as usize {
         let handle = if contiguous {
+            // SAFETY: with contiguous handles, `handles` holds one (`# Safety`).
             unsafe { (*handles).ptr }.checked_add(i * stride).ok_or(E_INVALIDARG)?
         } else {
+            // SAFETY: `handles` holds `count` handles (`# Safety`), and `i < count`.
             unsafe { (*handles.add(i)).ptr }
         };
         if let Some(texture) = device.state.placements.targets.get(handle) {
@@ -586,6 +602,7 @@ static FLUSH_DEVICES: Mutex<Vec<Weak<PlacementMemory>>> = Mutex::new(Vec::new())
 
 pub(crate) fn flush_cpu_writes() {
     crate::submit_profile::flush_call();
+    // SAFETY: it only flushes the processors' write buffers.
     unsafe { windows::Win32::System::Threading::FlushProcessWriteBuffers() };
     let live: Vec<_> = {
         let mut registry = lock(&FLUSH_DEVICES);
@@ -640,6 +657,7 @@ impl PlacementMemory {
         };
         // The CPU shadow of any pending GPU write is stale until publication.
         // This includes other layouts that alias the same guest pages.
+        // SAFETY: the fence is live; the call only reads its value.
         submissions.writes.retain(|write| unsafe { write.published.GetCompletedValue() } < write.tick);
         if !submissions.writes.is_empty() {
             let unpublished = pending::Overlaps::new(submissions.writes.iter().map(|write| &write.range));
@@ -853,6 +871,7 @@ fn note_readers(textures: &[Arc<Texture>], reader: &ID3D12Fence, tick: u64) {
             let completed = match reached.iter().find(|(known, _)| known.same(fence)) {
                 Some((_, completed)) => *completed,
                 None => {
+                    // SAFETY: the fence is live; the call only reads its value.
                     let completed = unsafe { fence.GetCompletedValue() };
                     reached.push((fence.clone(), completed));
                     completed
@@ -871,6 +890,7 @@ fn other_readers(writes: &[Arc<Texture>], reader: &ID3D12Fence) -> Vec<(ID3D12Fe
     for texture in writes {
         for (fence, value) in &lock(&texture.order).readers {
             if !fence.same(reader)
+                // SAFETY: the fence is live; the call only reads its value.
                 && unsafe { fence.GetCompletedValue() } < *value
                 && !held::blocked(fence, *value)
             {
@@ -889,6 +909,9 @@ fn unique(textures: &mut Vec<Arc<Texture>>) {
 // Descriptor contents may change after command-list Close. Resolve SRVs in the
 // shader-visible heaps that actually participated in a draw or dispatch.
 // The batch cannot write through `read_heaps`, so a writable view there is a read.
+/// # Safety
+///
+/// `device` must be the live guest device that owns `queue`.
 pub(crate) unsafe fn submit(
     device: *mut c_void,
     queue: &ID3D12CommandQueue,
@@ -902,6 +925,7 @@ pub(crate) unsafe fn submit(
     tally: &mut Tally,
     execute: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
+    // SAFETY: `device` is the live guest device (`# Safety`), a `Device` proxy.
     let device = unsafe { &*device.cast::<Device>() };
     let placements = &device.state.placements;
     placements.memory.ledger.report(&device.native, &placements.memory.images);
@@ -969,6 +993,7 @@ pub(crate) unsafe fn submit(
     let begin = tally.begin();
     submission
         .writes
+        // SAFETY: the fence is live; the call only reads its value.
         .retain(|w| unsafe { w.published.GetCompletedValue() } < w.tick);
     let mut refresh = Vec::new();
     refresh
@@ -1009,6 +1034,7 @@ pub(crate) unsafe fn submit(
     let begin = tally.begin();
     for (fence, value) in publication_waits {
         waits_issued += 1;
+        // SAFETY: `queue` and the fence are live, and the wait takes a value.
         unsafe { queue.Wait(&fence, value)? };
         crate::commands::queue_trace::waited(queue, "wait for an earlier texture publication", &fence, value);
     }
@@ -1022,13 +1048,16 @@ pub(crate) unsafe fn submit(
     transfer.refresh(&device.native, &refresh, arrival, tally)?;
     let begin = tally.begin();
     let required = latest_upload(textures);
+    // SAFETY: the fence is live; the call only reads its value.
     if unsafe { transfer.fence.GetCompletedValue() } < required {
         waits_issued += 1;
+        // SAFETY: `queue` and the fence are live, and the wait takes a value.
         unsafe { queue.Wait(&transfer.fence, required)? };
         crate::commands::queue_trace::waited(queue, "wait for texture uploads", &transfer.fence, required);
     }
     for (fence, value) in other_readers(&may_write, reader) {
         waits_issued += 1;
+        // SAFETY: `queue` and the fence are live, and the wait takes a value.
         unsafe { queue.Wait(&fence, value)? };
         crate::commands::queue_trace::waited(queue, "wait for another queue's texture reads", &fence, value);
     }
@@ -1043,6 +1072,7 @@ pub(crate) unsafe fn submit(
             .map_err(|_| E_OUTOFMEMORY)?;
         let begin = tally.begin();
         let worker = access.worker(&device.native, &placements.memory.failed)?;
+        // SAFETY: `queue` is live; `GetDesc` only reads it.
         let kind = unsafe { queue.GetDesc() }.Type;
         let readback = if writes.is_empty() {
             None
@@ -1066,6 +1096,7 @@ pub(crate) unsafe fn submit(
             None
         } else {
             let worker = access.worker(&device.native, &placements.memory.failed)?;
+            // SAFETY: `queue` is live; `GetDesc` only reads it.
             let kind = unsafe { queue.GetDesc() }.Type;
             Some((writeback::Readback::record_alone(&device.native, kind, &chosen, &worker.spares)?, held, worker))
         }
@@ -1077,18 +1108,22 @@ pub(crate) unsafe fn submit(
     }
     execute()?;
     if let Some((readback, ..)) = &check {
+        // SAFETY: `queue` is live, and the readback list was recorded and closed for it.
         unsafe { queue.ExecuteCommandLists(&[Some(readback.list.clone())]) };
     }
     if let Some((_, readback, deferred)) = &publication {
         // Separate ExecuteCommandLists calls allow simultaneous-access textures
         // to decay to COMMON between the guest batch and this copy.
         if let Some(readback) = readback {
+            // SAFETY: `queue` is live, and the readback list was recorded and closed for it.
             unsafe { queue.ExecuteCommandLists(&[Some(readback.list.clone())]) };
         }
         if let Some(deferred) = deferred {
+            // SAFETY: `queue` is live, and the deferred list was recorded and closed for it.
             unsafe { queue.ExecuteCommandLists(&[Some(deferred.list.clone())]) };
         }
     }
+    // SAFETY: `queue` and `reader` are live, and the call takes a value.
     if let Err(error) = unsafe { queue.Signal(reader, tick) } {
         transfer.failed = Some(error.code());
         // A failed signal supplies no proof that the GPU released the recording.
@@ -1098,8 +1133,10 @@ pub(crate) unsafe fn submit(
             std::mem::forget(readback);
         }
         if let Some((worker, readback, deferred)) = publication {
+            // SAFETY: `queue` and `reader` are live, and the call takes a value.
             if unsafe { queue.Signal(reader, tick) }.is_ok() {
                 worker.enqueue(readback, deferred, reader, tick)?;
+            // SAFETY: the native device is live; the call only reads its state.
             } else if unsafe { device.native.GetDeviceRemovedReason() }.is_ok() {
                 std::mem::forget((readback, deferred));
             }
@@ -1115,6 +1152,7 @@ pub(crate) unsafe fn submit(
         // publication. The submitting CPU thread remains free to signal fences.
         // The next readback of this queue may copy into the same buffer, which
         // this wait keeps until the worker has published from it.
+        // SAFETY: `queue` and the worker's fence are live, and the wait takes a value.
         if let Err(error) = unsafe { queue.Wait(&worker.published, tick) } {
             transfer.failed = Some(error.code());
             return Err(error);
