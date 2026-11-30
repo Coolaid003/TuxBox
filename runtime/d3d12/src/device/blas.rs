@@ -22,7 +22,7 @@ mod native_normals;
 mod scene_view;
 pub(crate) use inline_geometry::{NativeBuild, copy_geometry, inline_geometry, set_inline_instances};
 pub(crate) use scene_view::SceneView;
-pub(crate) use scene_view::{inline_scene, inline_scene_address};
+pub(crate) use scene_view::{inline_scene, inline_scene_address, scene_view_address};
 mod rebuild;
 pub(super) use rebuild::upload_buffer;
 
@@ -169,6 +169,8 @@ impl Drop for Registration {
 #[derive(Default)]
 pub(super) struct Buffers {
     pub(super) views: Arc<super::placement::DescriptorMap<SceneView>>,
+    /// Console-format structures for the title's ray walks.
+    console: super::console_heap::ConsoleHeap,
     index: Arc<Index>,
     geometry: Arc<Mutex<inline_geometry::Geometry>>,
     builder: Mutex<Option<rebuild::Builder>>,
@@ -289,6 +291,16 @@ unsafe fn guest(owner: &IUnknown) -> &Device {
     // SAFETY: the caller passes a live guest device's controlling unknown (`# Safety`), and a `Device` begins
     // with that interface, so the cast names the device.
     unsafe { &*owner.as_raw().cast::<Device>() }
+}
+
+/// The console-format structures of `owner`'s device, and its native device.
+///
+/// # Safety
+/// The owner must identify the controlling guest device.
+pub(crate) unsafe fn console(owner: &IUnknown) -> (&super::console_heap::ConsoleHeap, &ID3D12Device) {
+    // SAFETY: `owner` is the controlling guest device (`# Safety`), as `guest` requires.
+    let device = unsafe { guest(owner) };
+    (&device.state.blas.console, &device.native)
 }
 
 /// # Safety

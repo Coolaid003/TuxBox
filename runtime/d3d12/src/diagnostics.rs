@@ -266,6 +266,10 @@ pub(super) fn submitted(kind: D3D12_COMMAND_LIST_TYPE, count: u32) {
 }
 
 pub(super) fn presented(width: u64, height: u32) {
+    // The clock the console structures' places rest by; nothing reads it otherwise.
+    if crate::device::console_heap::enabled() {
+        crate::device::console_heap::presented();
+    }
     static FIRST_PRESENT: Once = Once::new();
     log_once(&FIRST_PRESENT, || format!("PresentX presented first frame ({width}x{height})"));
 }

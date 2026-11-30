@@ -618,8 +618,12 @@ impl Recording {
         }
         let result = self.inline_scenes(list).map(|(vas, geometry)| {
             let Some(root) = self.bindings.scene_root() else { return };
+            let console = root
+                .bvh
+                .as_ref()
+                .and_then(|_| self.bindings.console_scenes(list, root, self.descriptor_arena.as_ref()));
             // SAFETY: the active list is open, as `dispatch_scene` requires.
-            unsafe { self.bindings.dispatch_scene(&self.active.native, root, &vas, geometry, dispatch) };
+            unsafe { self.bindings.dispatch_scene(&self.active.native, root, &vas, geometry, console, dispatch) };
             crate::diagnostics::log_once(&root.program.first_dispatch, || {
                 format!(
                     "recorded inline compute shader {} dispatch with scene GPU VA {:#x}",

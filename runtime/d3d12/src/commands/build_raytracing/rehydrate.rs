@@ -204,6 +204,11 @@ pub unsafe extern "system" fn rehydrate(
     if builds.is_null() {
         return E_INVALIDARG;
     }
+    if let Some(owner) = &list.parent {
+        // SAFETY: the title's arrays hold `count` entries for the call, and
+        // the list's parent is its controlling guest device.
+        unsafe { super::console::rehydrated(owner, core::slice::from_raw_parts(builds, count as usize), addresses) };
+    }
     let mut state = recording(list);
     if !state.prepare_state() {
         return state.error;

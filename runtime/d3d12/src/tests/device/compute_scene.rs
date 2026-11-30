@@ -82,3 +82,70 @@ fn console_walks_bind_their_nodes_and_scene_offsets_in_their_own_space() {
     assert_eq!(bvh_bindings(&guest, &[scene(BVH_SPACE, 0), cbuffer(BVH_SPACE, 0)]), None);
     assert_eq!(bvh_bindings(&[texture(BVH_SPACE, 0)], &walk), None);
 }
+
+/// A version 1.0 root signature of these parameters.
+fn root(parameters: &[tuxbox_dxbc::rootsig::RootParamKind]) -> Vec<u8> {
+    use tuxbox_dxbc::rootsig::RootParamKind;
+    let mut headers = Vec::new();
+    let mut bodies = Vec::new();
+    let bodies_at = 24 + 12 * parameters.len();
+    for parameter in parameters {
+        let at = (bodies_at + bodies.len()) as u32;
+        let (tag, body): (u32, Vec<u32>) = match parameter {
+            RootParamKind::Table(ranges) => {
+                let mut body = vec![ranges.len() as u32, at + 8];
+                for range in ranges {
+                    body.extend([range.range_type, range.num, range.base_register, range.space, range.offset_in_table]);
+                }
+                (0, body)
+            }
+            RootParamKind::Constants { register, space, num32 } => (1, vec![*register, *space, *num32]),
+            RootParamKind::Descriptor { kind, register, space } => (*kind, vec![*register, *space]),
+        };
+        headers.extend([tag, 0, at]);
+        bodies.extend(body.iter().flat_map(|word| word.to_le_bytes()));
+    }
+    let mut bytes: Vec<u8> = [1u32, parameters.len() as u32, 24, 0, 0, 0]
+        .iter()
+        .chain(&headers)
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    bytes.extend(bodies);
+    bytes
+}
+
+#[test]
+fn the_title_root_says_where_each_scene_of_a_console_walk_is_bound() {
+    use tuxbox_dxbc::rootsig::{RootParamKind, RootRange};
+    let range = |range_type, base_register, num, space, offset_in_table| RootRange {
+        range_type,
+        num,
+        base_register,
+        space,
+        offset_in_table,
+    };
+    let title = root(&[
+        RootParamKind::Constants { register: 0, space: 0, num32: 4 },
+        // Two constant buffers, then views t350 to t359 of space 1 appended after them.
+        RootParamKind::Table(vec![range(2, 0, 2, 0, 0), range(0, 350, 10, 1, u32::MAX)]),
+        RootParamKind::Descriptor { kind: 3, register: 7, space: 2 },
+        // A buffer written through the same register is not a view to read.
+        RootParamKind::Descriptor { kind: 4, register: 9, space: 2 },
+    ]);
+    // A walk numbers the title's raw single-register views by (space,
+    // register), whatever else the program reads.
+    let guest = [scene(2, 7), texture(0, 3), scene(1, 353), scene(1, 400), raw(2, 9), cbuffer(0, 0)];
+    // A program with no record of its own bindings is looked up in the root.
+    let sources = console_sources(&[], &title, &guest);
+    assert_eq!(sources.len(), 4);
+    assert!(matches!(sources[0], Some(SceneSource::Table { slot: 1, offset: 5 })), "{sources:?}");
+    // Not in the root at all.
+    assert!(sources[1].is_none(), "{sources:?}");
+    assert!(matches!(sources[2], Some(SceneSource::RootSrv(2))), "{sources:?}");
+    assert!(sources[3].is_none(), "{sources:?}");
+
+    // At most as many as a walk has offsets for, and none from a root that cannot be read.
+    let many: Vec<Binding> = (0..12).map(|register| scene(1, 350 + register)).collect();
+    assert_eq!(console_sources(&[], &title, &many).len(), 8);
+    assert!(console_sources(&[], &[1, 2, 3], &guest).iter().all(Option::is_none));
+}

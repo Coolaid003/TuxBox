@@ -529,7 +529,15 @@ impl Bindings {
                         list.SetComputeRootShaderResourceView(slot, va);
                     }
                     if let Some(bvh) = &root.bvh {
-                        bvh.bind(list, root.bvh_slot());
+                        match self.console_scenes(guest, root, arena) {
+                            Some((nodes, offsets)) => {
+                                list.SetComputeRootShaderResourceView(root.bvh_slot(), nodes);
+                                if let Some(offsets) = offsets {
+                                    list.SetComputeRootConstantBufferView(root.bvh_slot() + 1, offsets);
+                                }
+                            }
+                            None => bvh.bind(list, root.bvh_slot()),
+                        }
                     }
                 }
                 if let Some((slot, address)) = bitmap {
@@ -604,6 +612,115 @@ impl Bindings {
             }
         }
         Ok(())
+    }
+
+    /// The address of the structure the title has bound where `source` says.
+    fn scene_address(
+        &self,
+        owner: &IUnknown,
+        source: SceneSource,
+        arena: Option<&Arc<crate::device::descriptor_paging::Arena>>,
+    ) -> Option<u64> {
+        match source {
+            SceneSource::RootSrv(slot) => match self.compute_args.get(&slot) {
+                Some(Argument::Buffer(BufferView::Srv(address))) => Some(*address),
+                _ => None,
+            },
+            SceneSource::Table { slot, offset } => {
+                let Some(Argument::Table(table)) = self.compute_args.get(&slot) else { return None };
+                let view = match arena.filter(|arena| arena.contains(table.logical.ptr)) {
+                    Some(arena) => arena.view(
+                        usize::try_from(table.logical.ptr).ok()?.checked_add(offset as usize * arena.guest_stride())?,
+                    )?,
+                    // Not a paged table: nothing is leased to read its entry.
+                    None => self
+                        .table_entry(
+                            slot,
+                            offset,
+                            None,
+                            &mut crate::device::descriptor_paging::DescriptorLeases::default(),
+                        )
+                        .ok()?,
+                };
+                // SAFETY: `owner` is the list's controlling guest device.
+                unsafe { crate::device::blas::scene_view_address(owner, view) }
+            }
+        }
+    }
+
+    /// What to bind for the console walk of `root` when console-format
+    /// structures are placed (`device::console_heap`): the buffer, and for a
+    /// walk that declares them the block of offsets of the scenes the title
+    /// has bound. A scene the title has not bound, or that is not placed, is
+    /// the scene of no instance.
+    pub(super) fn console_scenes(
+        &self,
+        guest: &super::List,
+        root: &SceneRoot,
+        arena: Option<&Arc<crate::device::descriptor_paging::Arena>>,
+    ) -> Option<(u64, Option<u64>)> {
+        use crate::device::console_heap::{self, EMPTY_SCENE, SCENES};
+        let declares_offsets = root.bvh.as_ref()?.offsets();
+        if !console_heap::enabled() {
+            return None;
+        }
+        if !console_heap::walks(&root.program.source_hash) {
+            crate::diagnostics::log_once(&root.program.first_console, || {
+                format!(
+                    "console walk {}: not listed in TUXBOX_CONSOLE_WALKS, it keeps its empty buffer",
+                    root.program.source_hash
+                )
+            });
+            return None;
+        }
+        let owner = guest.parent.as_ref()?;
+        // SAFETY: `owner` is the list's controlling guest device.
+        let (heap, device) = unsafe { crate::device::blas::console(owner) };
+        if !declares_offsets {
+            // The walk reaches its nodes from what another pass left it: an
+            // address in the buffer the scenes are in.
+            let nodes = heap.buffer();
+            crate::diagnostics::log_once(&root.program.first_console, || {
+                format!(
+                    "console walk {}: it declares no scene offsets and is given {}",
+                    root.program.source_hash,
+                    if nodes.is_some() { "the buffer alone" } else { "nothing yet: it keeps its empty buffer" }
+                )
+            });
+            return nodes.map(|nodes| (nodes, None));
+        }
+        let mut offsets = [EMPTY_SCENE; SCENES];
+        let mut found = Vec::with_capacity(root.console.len());
+        for (index, source) in root.console.iter().enumerate().take(SCENES) {
+            let address = source.and_then(|source| self.scene_address(owner, source, arena));
+            // A place in the buffer is an offset of 32 bits.
+            let at = address.and_then(|address| heap.scene_at(address)).and_then(|at| u32::try_from(at).ok());
+            if let Some(at) = at {
+                offsets[index] = at;
+            }
+            found.push((*source, address, at));
+        }
+        let bound = heap.bind(device, offsets);
+        crate::diagnostics::log_once(&root.program.first_console, || {
+            let mut text = format!("console walk {}: {} scenes", root.program.source_hash, found.len());
+            for (index, (source, address, at)) in found.iter().enumerate() {
+                text += &match (source, address, at) {
+                    (None, ..) => format!("; scene {index} is not in the title's root"),
+                    (Some(source), None, _) => format!("; scene {index} at {source:?} names no structure"),
+                    (Some(_), Some(address), None) => {
+                        format!("; scene {index} is the title's {address:#x}, which is not placed")
+                    }
+                    (Some(_), Some(address), Some(at)) => {
+                        format!("; scene {index} is the title's {address:#x}, at offset {at:#x}")
+                    }
+                };
+            }
+            if bound.is_none() {
+                text += "; nothing is placed yet, the walk keeps its empty buffer";
+            }
+            text
+        });
+        bound.map(|(_, nodes, offsets)| (nodes, Some(offsets)))
     }
 
     pub(super) fn scene_root(&self) -> Option<&SceneRoot> {
@@ -866,6 +983,7 @@ impl Bindings {
         root: &SceneRoot,
         scenes: &[u64],
         geometry: Option<[u64; 2]>,
+        console: Option<(u64, Option<u64>)>,
         dispatch: impl FnOnce(),
     ) {
         // SAFETY: `host` is open (`# Safety`) and the root signature live; the other calls take values only.
@@ -879,6 +997,12 @@ impl Bindings {
             }
             if let Some(bvh) = &root.bvh {
                 bvh.bind(host, root.bvh_slot());
+            }
+            if let Some((nodes, offsets)) = console {
+                host.SetComputeRootShaderResourceView(root.bvh_slot(), nodes);
+                if let Some(offsets) = offsets {
+                    host.SetComputeRootConstantBufferView(root.bvh_slot() + 1, offsets);
+                }
             }
             dispatch();
             host.SetComputeRootSignature(self.compute.as_ref());
