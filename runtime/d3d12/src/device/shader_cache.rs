@@ -165,6 +165,12 @@ fn shader_code(data: &[u8]) -> Option<(Stage, ShaderCode)> {
     }
 }
 
+/// Whether `data` is console code, which the host can compile only once it is
+/// translated.
+pub(super) fn console_code(data: &[u8]) -> bool {
+    matches!(shader_code(data), Some((_, ShaderCode::Xbox)))
+}
+
 pub(super) fn portable_pixel(data: &[u8]) -> bool {
     matches!(shader_code(data), Some((Stage::Pixel, ShaderCode::Portable)))
 }

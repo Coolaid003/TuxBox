@@ -182,3 +182,38 @@ fn the_root_signature_cache_is_not_a_record() {
     assert!(roots.join("one.bin").is_file(), "the root cache was trimmed away");
     let _ = std::fs::remove_dir_all(&temp);
 }
+
+/// A one-stage container whose DXIL part holds `bitcode` behind `tag`, laid out
+/// as the runtime's stage check reads it.
+fn container(stage: u32, tag: &[u8; 4], bitcode: &[u8; 4]) -> Vec<u8> {
+    let mut program = Vec::new();
+    for word in [stage << 16 | 0x60, 8] {
+        program.extend_from_slice(&word.to_le_bytes());
+    }
+    program.extend_from_slice(b"DXIL");
+    for word in [0u32, 20, 4] {
+        program.extend_from_slice(&word.to_le_bytes());
+    }
+    program.extend_from_slice(tag);
+    program.extend_from_slice(bitcode);
+    let mut data = b"DXBC".to_vec();
+    data.extend_from_slice(&[0; 20]);
+    let total = u32::try_from(36 + 8 + program.len()).expect("small container");
+    for word in [total, 1, 36] {
+        data.extend_from_slice(&word.to_le_bytes());
+    }
+    data.extend_from_slice(b"DXIL");
+    data.extend_from_slice(&u32::try_from(program.len()).expect("small part").to_le_bytes());
+    data.extend_from_slice(&program);
+    data
+}
+
+#[test]
+fn a_stage_left_as_console_code_is_not_recorded() {
+    let console = container(1, b"XDAT", b"NOBC");
+    let portable = container(0, b"\0\0\0\0", b"BC\xc0\xde");
+    // A failed translation sends the title's console code to the driver as it
+    // is; replaying such a record crashed vkd3d-proton.
+    assert!(holds_console_code(&[(0, 24, console.as_slice()), (1, 48, portable.as_slice())]));
+    assert!(!holds_console_code(&[(0, 24, portable.as_slice()), (1, 48, portable.as_slice())]));
+}

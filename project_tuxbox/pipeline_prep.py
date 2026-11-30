@@ -377,6 +377,25 @@ def _recorded_translation(record, target):
     return True
 
 
+def _recorded_console_code(record):
+    """Whether a graphics record was written by a launch whose translation failed.
+
+    That launch passed the title's console code to the driver, and the record
+    kept it as its translation. Such a record fills no cache entry a launch looks
+    up, and replaying it, even with its stages translated again, crashed
+    vkd3d-proton and took every record after it down with the replay.
+    """
+    from .runtime_shaders import container_stage, portable_stage
+
+    for declaration in _recipe_fields(record).get("translated", []):
+        source = record / declaration.split()[1]
+        if source.is_file():
+            code = source.read_bytes()
+            if container_stage(code, portable=False) is not None and portable_stage(code) is None:
+                return True
+    return False
+
+
 def _rebuild_graphics(record, target, work, index, xshader, dxc, dxv):
     """Translate each stage of a graphics record again, with this translator.
 
@@ -473,7 +492,8 @@ def _current_translations(directory, work, cache=None, jobs=1):
             # A graphics record keeps the title's bytecode per stage once the
             # provider wrote one; older records hold only what the translator
             # emitted, which nothing can rebuild.
-            if _recipe_fields(record).get("title") != ["1"]:
+            if _recipe_fields(record).get("title") != ["1"] or _recorded_console_code(record):
+                shutil.rmtree(target, ignore_errors=True)
                 return "dropped"
             if _rebuild_graphics(record, target, work, index, *tools()):
                 return "rebuilt"

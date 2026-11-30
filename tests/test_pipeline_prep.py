@@ -2,6 +2,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import json
+import shutil
+import struct
 import sys
 import unittest
 from unittest.mock import patch
@@ -290,6 +292,34 @@ class RecordedTranslations(unittest.TestCase):
                 staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
             self.assertEqual((rebuilt, kept, dropped), (0, 0, 1))
             self.assertFalse((staged / "gfx").exists())
+
+    def test_a_graphics_record_holding_untranslated_console_code_is_dropped(self):
+        # A launch whose translation failed passed the title's console bytecode
+        # through, and the record kept it as "translated". Replaying console code
+        # made vkd3d-proton crash the replay before any record after it ran.
+        def console(stage):
+            program = struct.pack("<II4sIII", stage << 16 | 0x60, 8, b"DXIL", 0, 20, 4) + b"XDAT" + b"NOBC"
+            chunk = b"DXIL" + struct.pack("<I", len(program)) + program
+            return b"DXBC" + bytes(20) + struct.pack("<II", 36 + len(chunk), 1) + struct.pack("<I", 36) + chunk
+
+        with TemporaryDirectory() as temp:
+            directory, work = Path(temp) / "records", Path(temp) / "work"
+            directory.mkdir()
+            folder = self.graphics(directory)
+            (folder / "vs.translated").write_bytes(console(1))
+            (folder / "ps.translated").write_bytes(console(0))
+
+            # Its stages translate again from the title's bytecode, but the stream
+            # around them came from that failed launch, and the rebuilt record
+            # crashed the replay just the same. So it is dropped either way.
+            for rebuilds in (False, True):
+                with self.subTest(rebuilds=rebuilds), \
+                     patch.object(prep, "_rebuild_graphics", return_value=rebuilds), \
+                     patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")):
+                    shutil.rmtree(work, ignore_errors=True)
+                    staged, rebuilt, reused, kept, dropped = prep._current_translations(directory, work, None)
+                    self.assertEqual((rebuilt, kept, dropped), (0, 0, 1))
+                    self.assertFalse((staged / "gfx").exists())
 
     def test_an_older_graphics_record_is_dropped(self):
         with TemporaryDirectory() as temp:
