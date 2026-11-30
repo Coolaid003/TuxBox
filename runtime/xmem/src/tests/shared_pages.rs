@@ -32,9 +32,9 @@ fn section_commits_before_publishing_handle_and_maps_committed() {
     assert_eq!(info.State, MEM_COMMIT);
 
     let payload = [0x5Au8; 64];
-    section.write_at(128, payload.as_ptr(), payload.len()).expect("write_at");
+    unsafe { section.write_at(128, payload.as_ptr(), payload.len()) }.expect("write_at");
     let mut readback = vec![0u8; PAGE];
-    section.read_into(0, readback.as_mut_ptr()).expect("read_into");
+    unsafe { section.read_into(0, readback.as_mut_ptr()) }.expect("read_into");
     assert_eq!(&readback[128..128 + payload.len()], &payload);
 
     unmap(base.addr()).expect("unmap");

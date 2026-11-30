@@ -24,9 +24,13 @@ pub(super) fn auto_watch_available() -> bool {
         return false;
     }
     let mut module = core::ptr::null_mut();
+    // SAFETY: the name is a NUL-terminated literal and `module` a local; flag 0 takes a reference, released
+    // below.
     if unsafe { GetModuleHandleExA(0, c"xbthunk.dll".as_ptr().cast(), &raw mut module) } == 0 {
         return false;
     }
+    // SAFETY: `module` is loaded (above) and the name a literal; `XbGetPartitionHandleAndId` has this
+    // signature, and is only asked whether partition 2 exists, with no outputs.
     let available = unsafe {
         GetProcAddress(module, c"XbGetPartitionHandleAndId".as_ptr().cast()).is_some_and(|f| {
             let query: unsafe extern "system" fn(u32, *mut *mut c_void, *mut u32) -> u8 =
@@ -34,6 +38,7 @@ pub(super) fn auto_watch_available() -> bool {
             query(2, core::ptr::null_mut(), core::ptr::null_mut()) != 0
         })
     };
+    // SAFETY: releases the reference `GetModuleHandleExA` took above; nothing from the module is used after.
     unsafe {
         FreeLibrary(module);
     }
@@ -46,20 +51,27 @@ static PAGE_POLICY: AtomicU8 = AtomicU8::new(0);
 fn report(error: i32, message: &CStr) {
     // The game runtime may be absent for a standalone guest. Preserve its
     // diagnostics in OutputDebugString when no runtime reporter is loaded.
+    // SAFETY: a NUL-terminated literal; the reference this takes is released below.
     let runtime = unsafe { LoadLibraryA(c"xgameruntime.dll".as_ptr().cast()) };
     if !runtime.is_null() {
+        // SAFETY: `runtime` is loaded (above) and the name a NUL-terminated literal.
         if let Some(f) = unsafe { GetProcAddress(runtime, c"XErrorReport".as_ptr().cast()) } {
+            // SAFETY: `XErrorReport` has this signature, XGameRuntime's error reporter.
             let f: unsafe extern "system" fn(i32, *const i8) = unsafe { std::mem::transmute(f) };
+            // SAFETY: `message` is NUL-terminated and outlives the call; the module is released after its
+            // last use.
             unsafe {
                 f(error, message.as_ptr());
                 FreeLibrary(runtime);
             };
             return;
         }
+        // SAFETY: releases the reference `LoadLibraryA` took above; nothing from the module is used after.
         unsafe {
             FreeLibrary(runtime);
         }
     }
+    // SAFETY: `message` is NUL-terminated (a `CStr`) and outlives the call.
     unsafe { OutputDebugStringA(message.as_ptr().cast()) };
 }
 
@@ -67,20 +79,27 @@ pub(super) fn realloc_notifications(value: u32) {
     // Win32 has no process-wide heap callback switch. If the process provides
     // the Xbox heap service, route this option to its registered notification path.
     let mut module = core::ptr::null_mut();
+    // SAFETY: the name is a NUL-terminated literal and `module` a local; flag 0 takes a reference, released
+    // below.
     if unsafe { GetModuleHandleExA(0, c"xbthunk.dll".as_ptr().cast(), &raw mut module) } != 0 {
+        // SAFETY: `module` is loaded (above) and the name a NUL-terminated literal.
         if let Some(f) = unsafe {
             GetProcAddress(
                 module,
                 c"XbSetCallHeapFreeCallbackForRealloc".as_ptr().cast(),
             )
         } {
+            // SAFETY: `XbSetCallHeapFreeCallbackForRealloc` has this signature.
             let f: unsafe extern "system" fn(u32) = unsafe { std::mem::transmute(f) };
+            // SAFETY: calls the export with its one flag, then releases the module after its last use.
             unsafe {
                 f(value);
                 FreeLibrary(module);
             };
             return;
         }
+        // SAFETY: releases the reference `GetModuleHandleExA` took above; nothing from the module is used
+        // after.
         unsafe {
             FreeLibrary(module);
         }
@@ -143,6 +162,7 @@ pub(super) fn validate(p: *mut c_void, size: usize, attr: u64) {
     while covered < size {
         let mut info = MaybeUninit::<super::virtual_memory::VirtualInfo>::uninit();
         let address = p.addr().saturating_add(covered);
+        // SAFETY: `info` is a local `VirtualInfo`, aligned and writable, as `virtual_query` requires.
         if unsafe {
             super::virtual_memory::virtual_query(
                 GetCurrentProcess(),
@@ -154,6 +174,7 @@ pub(super) fn validate(p: *mut c_void, size: usize, attr: u64) {
             report(E_FAIL, c"XMem: unable to query allocation backing.");
             break;
         }
+        // SAFETY: `virtual_query` succeeded (checked above), which writes the whole record.
         let info = unsafe { info.assume_init() }.memory;
         let pages = info.State & 0x2040_0000;
         if info.State & !0x2060_0000 != MEM_COMMIT {

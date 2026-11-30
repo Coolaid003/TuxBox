@@ -178,6 +178,8 @@ pub(super) fn notify_backing_invalidated(vas: &[usize]) {
     // SAFETY: `raw` was stored from a valid `BackingInvalidationCallback` pointer.
     let cb: BackingInvalidationCallback = unsafe { core::mem::transmute(raw) };
     for &va in vas {
+        // SAFETY: `set_backing_invalidation_callback`'s caller promised the callback may be called with a
+        // guest range from any thread (its `# Safety`).
         unsafe { cb(va as u64, PAGE as u64) };
     }
 }
@@ -296,7 +298,10 @@ impl Pool {
                     // SAFETY: `dst` points into a committed `PAGE`-byte arena slot.
                     unsafe { ptr::copy_nonoverlapping(page.saved.as_ptr(), dst, PAGE) };
                 } else if page.has_section_data {
-                    page.section.read_into(page.offset, dst)?;
+                    // SAFETY: `dst` is a committed `PAGE`-byte arena slot (above), and the page has section
+                    // data, which `read_into` needs committed (see its `# Safety` for the reserved-section
+                    // exception).
+                    unsafe { page.section.read_into(page.offset, dst) }?;
                 } else {
                     // Recycled slab slots may hold stale bytes from a freed page.
                     // SAFETY: `dst` points into a committed `PAGE`-byte arena slot.
@@ -593,6 +598,8 @@ impl Pool {
             }
             match kind {
                 DeferredKind::LegacyCommit => {
+                    // SAFETY: `va` is a deferred page of a title's legacy reservation (the memory contract)
+                    // whose hold is gone (checked above); its bytes were saved when it was unmapped.
                     if unsafe { VirtualFree(va as _, PAGE, MEM_DECOMMIT) } != 0 {
                         self.deferred_unmaps.remove(&va);
                     }
@@ -722,6 +729,7 @@ pub unsafe extern "system" fn acquire_physical_backing(
         Ok(cookie) => cookie,
         Err(error) => return failure(error),
     };
+    // SAFETY: `backing` and `hold` are non-null (checked above), aligned and writable (`# Safety`).
     unsafe {
         backing.write_unaligned(runs[0].address);
         hold.write_unaligned(cookie);
@@ -743,6 +751,7 @@ pub unsafe extern "system" fn acquire_physical_backing_runs(
     count: *mut u32,
     hold: *mut u64,
 ) -> i32 {
+    // SAFETY: this export's `# Safety` is `acquire_runs`'s.
     unsafe { acquire_runs(address, bytes, runs, count, hold, true) }
 }
 
@@ -768,6 +777,7 @@ pub unsafe extern "system" fn acquire_physical_access(
     count: *mut u32,
     hold: *mut u64,
 ) -> i32 {
+    // SAFETY: this export's `# Safety` is `acquire_runs`'s.
     unsafe { acquire_runs(address, bytes, runs, count, hold, false) }
 }
 
@@ -822,6 +832,10 @@ impl Pool {
     }
 }
 
+/// # Safety
+///
+/// As `TuxBoxAcquirePhysicalBackingRuns`: `count` and `hold` must be null or writable, and `runs`, when
+/// non-null, writable for `*count` entries.
 unsafe fn acquire_runs(
     address: u64,
     bytes: u64,
@@ -847,7 +861,10 @@ unsafe fn acquire_runs(
         Ok(n) => n,
         Err(_) => return failure(ERROR_INVALID_PARAMETER),
     };
+    // SAFETY: `count` is non-null (checked above) and readable and writable (`# Safety`); the read is
+    // unaligned.
     let capacity = unsafe { count.read_unaligned() } as usize;
+    // SAFETY: `count` is non-null (checked above) and writable (`# Safety`); the write is unaligned.
     unsafe { count.write_unaligned(needed) };
     if capacity < resolved.len() || runs.is_null() {
         return failure(ERROR_MORE_DATA);
@@ -857,8 +874,11 @@ unsafe fn acquire_runs(
         Err(error) => return failure(error),
     };
     for (i, run) in resolved.iter().enumerate() {
+        // SAFETY: `runs` is non-null and holds `capacity` entries (`# Safety`), and `i < resolved.len() <=
+        // capacity` (checked above).
         unsafe { runs.add(i).write_unaligned(*run) };
     }
+    // SAFETY: `hold` is non-null (checked above) and writable (`# Safety`); the write is unaligned.
     unsafe { hold.write_unaligned(cookie) };
     1
 }
@@ -880,7 +900,7 @@ pub extern "system" fn release_physical_backing(hold: u64) {
 /// Read-only check returning `1` when every 64 KiB page in `address..address+bytes`
 /// is currently mapped in `Pool` without allocating or pinning any backing.
 #[unsafe(export_name = "TuxBoxIsPhysicalBacked")]
-pub unsafe extern "system" fn is_physical_backed(address: u64, bytes: u64) -> i32 {
+pub extern "system" fn is_physical_backed(address: u64, bytes: u64) -> i32 {
     let (Ok(addr), Ok(len)) = (usize::try_from(address), usize::try_from(bytes)) else {
         return 0;
     };
@@ -939,14 +959,20 @@ pub unsafe extern "system" fn classify_physical_range(address: u64, bytes: u64, 
     if kinds[4] == (end - start) as u64 {
         return failure(ERROR_NOT_FOUND);
     }
+    // SAFETY: `output` is non-null (checked above) and writable for `CLASSIFY_KINDS` `u64`s (`# Safety`).
     unsafe { output.write_unaligned(kinds) };
     1
 }
 
 /// Register or clear the callback notified when lazy section promotion retires
 /// a held `PrivateArena` backing at one or more guest virtual addresses.
+///
+/// # Safety
+///
+/// `callback` must be safe to call with a guest address and length, from any
+/// thread, until it is replaced.
 #[unsafe(export_name = "TuxBoxSetBackingInvalidationCallback")]
-pub extern "system" fn set_backing_invalidation_callback(
+pub unsafe extern "system" fn set_backing_invalidation_callback(
     callback: Option<BackingInvalidationCallback>,
 ) {
     BACKING_INVALIDATION_CB.store(callback.map_or(0, |f| f as usize), Ordering::Release);

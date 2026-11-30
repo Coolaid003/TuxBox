@@ -1,4 +1,19 @@
 //! CPU-backed Xbox default allocations. Callers retain ownership until the matching free.
+//!
+//! # Memory contract
+//!
+//! Every range xmem maps, commits, protects, decommits or releases is title
+//! memory: a reservation xmem made (the 64 KiB aperture, placements, direct and
+//! device pages) or a block it handed the title, which the title passes back.
+//! No Rust value lives there: Rust code reaches title memory only through raw
+//! pointers, while a call the title made runs. Changing those ranges therefore
+//! cannot invalidate a Rust reference, and the OS refuses a call on a range in
+//! the wrong state, which xmem returns as an error. As on the console, a title
+//! must not free memory that it, or GPU work it submitted, still uses. The
+//! helpers that take a bare address rely on their callers in this crate to pass
+//! only title memory. SAFETY comments call all this "the memory contract".
+// Every unsafe block outside tests says why it is sound (rust-skills `unsafe-safety-comment`).
+#![cfg_attr(not(test), deny(clippy::undocumented_unsafe_blocks))]
 mod diagnostics;
 mod heap;
 mod history;
@@ -36,13 +51,17 @@ struct AllocationHooks {
 // callback, so a callback can replace hooks without deadlocking.
 static ALLOCATION_HOOKS: LazyLock<RwLock<Option<AllocationHooks>>> = LazyLock::new(|| {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    // SAFETY: a null name asks for the process image, which stays loaded.
     let module = unsafe { GetModuleHandleW(ptr::null()) };
+    // SAFETY: `module` is the process image and the name a NUL-terminated literal.
     let exported = unsafe { GetProcAddress(module, c"__XMemAllocationHooks__".as_ptr().cast()) };
     // The optional PE data export is a pair of function pointers, valid for
     // the process lifetime. A title can replace or clear it with SetAllocationHooks.
     let hooks = exported.and_then(|symbol| {
         #[repr(C)]
         struct TitleHooks { allocate: Option<AllocateHook>, release: Option<FreeHook> }
+        // SAFETY: the export, when a title has one, is a pair of function pointers that live as long as the
+        // process (above); the read is unaligned.
         let pair = unsafe { (symbol as *const TitleHooks).read_unaligned() };
         Some(AllocationHooks { allocate: pair.allocate?, release: Some(pair.release?) })
     });
@@ -128,8 +147,12 @@ pub extern "system" fn alloc(bytes: usize, attributes: u64) -> *mut c_void {
 pub unsafe extern "system" fn free(memory: *mut c_void, attributes: u64) {
     let hooks = *ALLOCATION_HOOKS.read().unwrap_or_else(|e| e.into_inner());
     match hooks {
+        // SAFETY: the caller's pointer and attributes meet the installed free hook (`# Safety`), which
+        // `set_allocation_hooks`' caller keeps valid.
         Some(AllocationHooks { release: Some(release), .. }) => unsafe { release(memory, attributes) },
         Some(_) => crate::set_last_error(ERROR_INVALID_PARAMETER),
+        // SAFETY: with no hooks installed, `free_default` is the installed free, whose contract the caller
+        // meets (`# Safety`).
         None => unsafe { free_default(memory, attributes) },
     }
 }
@@ -183,7 +206,8 @@ fn alloc_default_inner(bytes: usize, attributes: u64) -> *mut c_void {
     }
     match attributes {
         // SAFETY: The process heap is valid for this process; HeapAlloc checks the requested size.
-        attr if process_heap_attributes(attr) => heap::allocate(unsafe { GetProcessHeap() }, bytes),
+        // SAFETY: the process heap lives as long as the process, as `heap::allocate` requires.
+        attr if process_heap_attributes(attr) => unsafe { heap::allocate(GetProcessHeap(), bytes) },
         PLACEMENT | AUDIO_PLACEMENT => virtual_memory::allocate_placement(bytes, 0x10000),
         DISPLAY_PLACEMENT => virtual_memory::allocate_placement(bytes, 0x200000),
         attr if pools::cpu_attributes(attr) && bytes <= 0x20000 => pools::allocate(bytes, attr),
@@ -208,6 +232,7 @@ fn alloc_default_inner(bytes: usize, attributes: u64) -> *mut c_void {
                 let line = format!(
                     "TuxBox xmem: device allocation attributes={attr:#x} bytes={bytes} address={result:p}\0"
                 );
+                // SAFETY: `line` ends in a NUL (formatted above) and outlives the call.
                 unsafe { windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA(line.as_ptr()) };
             }
             result
@@ -216,6 +241,7 @@ fn alloc_default_inner(bytes: usize, attributes: u64) -> *mut c_void {
             static NOTED: std::sync::Once = std::sync::Once::new();
             NOTED.call_once(|| {
                 let line = format!("TuxBox xmem: unsupported XMemAllocDefault attributes={attributes:#x} bytes={bytes}\0");
+                // SAFETY: `line` ends in a NUL (formatted above) and outlives the call.
                 unsafe { windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA(line.as_ptr()) };
             });
             crate::set_last_error(ERROR_NOT_SUPPORTED);
@@ -246,7 +272,6 @@ pub unsafe extern "system" fn free_default(memory: *mut c_void, attributes: u64)
         }
         attr if pools::cpu_attributes(attr) && (virtual_memory::release_direct(memory) || pools::release(memory.addr())) => {}
         attr if device_memory(attr) && virtual_memory::release_direct(memory) => {}
-        // SAFETY: Recording an unsupported attribute does not access the caller's allocation.
         _ => crate::set_last_error(ERROR_NOT_SUPPORTED),
     }
 }
@@ -263,12 +288,10 @@ pub unsafe extern "system" fn free_default(memory: *mut c_void, attributes: u64)
 #[unsafe(export_name = "XMemGetWorkingSetStatistics")]
 pub unsafe extern "system" fn working_set_statistics(selector: u32, out: *mut [u64; 15]) -> i32 {
     if selector & 0xF000_0000 != 0x2000_0000 {
-        // SAFETY: This updates only the calling thread's error.
         crate::set_last_error(ERROR_NOT_SUPPORTED);
         return 0;
     }
     if out.is_null() {
-        // SAFETY: This updates only the calling thread's error.
         crate::set_last_error(ERROR_INVALID_PARAMETER);
         return 0;
     }
@@ -291,7 +314,8 @@ pub unsafe extern "system" fn working_set_statistics(selector: u32, out: *mut [u
     // SAFETY: The caller provides the complete 120-byte result.
     unsafe { out.write_unaligned(result) };
     if selector & 0x1 != 0 {
-        publish_graphics_budget(out);
+        // SAFETY: `out` holds the 120-byte record (checked non-null above, `# Safety`).
+        unsafe { publish_graphics_budget(out) };
     }
     1
 }
@@ -326,7 +350,10 @@ pub unsafe extern "system" fn register_graphics_memory(config: *const u8) {
     slot.registered = true;
 }
 
-fn publish_graphics_budget(out: *mut [u64; 15]) {
+/// # Safety
+///
+/// `out` must be writable for the 120-byte record.
+unsafe fn publish_graphics_budget(out: *mut [u64; 15]) {
     let slot = GRAPHICS_BUDGET.lock().unwrap_or_else(|error| error.into_inner());
     if !slot.registered {
         return;
@@ -336,6 +363,8 @@ fn publish_graphics_budget(out: *mut [u64; 15]) {
     let page_table = if page_table == 0 { 0x140_0000 } else { page_table };
     // The title record keeps the frame-preserve size at byte 84 and the GPU
     // page-table size at byte 96. Both sit inside the 120-byte result.
+    // SAFETY: `out` is writable for the 120-byte record (`# Safety`), and bytes 84..88 and 96..100 lie inside
+    // it; the writes are unaligned.
     unsafe {
         let base = out.cast::<u8>();
         base.add(84).cast::<u32>().write_unaligned(frame);

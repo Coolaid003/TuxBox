@@ -109,8 +109,8 @@ unsafe extern "system" fn tuxbox_bvh_prebuild(
     let query: unsafe extern "system" fn(Object, *const Inputs, *mut Sizes) =
         // SAFETY: slot 102 of the Series device table is the prebuild-info query, with this signature.
         unsafe { core::mem::transmute(slot(device, 102)) };
-    // SAFETY: `device` is the builder's live device, `inputs` is the title's own and `out` was checked non-
-    // null.
+    // SAFETY: `device` is the builder's live device, `inputs` is the title's own and `out` was checked
+    // non-null.
     unsafe { query(device, inputs, out) };
 }
 

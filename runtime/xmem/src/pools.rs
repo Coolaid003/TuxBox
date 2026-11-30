@@ -49,12 +49,14 @@ impl Pool {
         }
         if self.base == 0 {
             self.base =
+                // SAFETY: a new reservation at an address the OS picks.
                 unsafe { VirtualAlloc(ptr::null(), ARENA, MEM_RESERVE, PAGE_READWRITE) }.addr();
             if self.base == 0 {
                 return None;
             }
         }
         let address = self.base + index * BLOCK;
+        // SAFETY: block `index < ARENA / BLOCK` (checked above) lies inside this pool's own reservation.
         if unsafe { VirtualAlloc(address as *const _, BLOCK, MEM_COMMIT, PAGE_READWRITE) }.is_null()
         {
             return None;
@@ -77,6 +79,8 @@ impl Pool {
             }
             if block.as_ref().is_some_and(Block::is_empty) {
                 let address = (self.base + index * BLOCK) as *mut c_void;
+                // SAFETY: `address` is an empty block of this pool's reservation (checked above), so no
+                // allocation lives in it.
                 if unsafe { VirtualFree(address, BLOCK, MEM_DECOMMIT) } != 0 {
                     *block = None;
                     self.decommits = self.decommits.wrapping_add(1);
@@ -111,6 +115,8 @@ pub(super) fn unload() {
         for pool in pools {
             let mut pool = pool.lock().unwrap_or_else(|e| e.into_inner());
             if pool.base != 0 {
+                // SAFETY: the DLL is unloading (`DllMain`), so nothing uses the pool's reservation again;
+                // clearing `base` releases it once.
                 unsafe { VirtualFree(pool.base as *mut c_void, 0, MEM_RELEASE) };
                 pool.base = 0;
             }
@@ -177,8 +183,14 @@ struct Statistics {
     decommits: u32,
 }
 
+/// # Safety
+///
+/// `out` must be null or point to a record whose 4-byte size field is readable, and all 32 bytes of it
+/// writable when that size is 32.
 #[unsafe(export_name = "XMemGetAllocationStatistics")]
 unsafe extern "system" fn statistics(kind: u32, large: i32, out: *mut Statistics) -> i32 {
+    // SAFETY: `out` is non-null (checked first) and starts with its 4-byte size field (`# Safety`); the read
+    // is unaligned.
     if out.is_null() || unsafe { out.cast::<u32>().read_unaligned() } != 32 {
         crate::set_last_error(ERROR_BAD_LENGTH);
         return 0;
@@ -187,6 +199,8 @@ unsafe extern "system" fn statistics(kind: u32, large: i32, out: *mut Statistics
         return 0;
     };
     // The DWORD following Size is caller-owned padding.
+    // SAFETY: `out` is non-null and its size field says 32 (checked above), so all 32 bytes are writable (`#
+    // Safety`); the writes are unaligned.
     unsafe {
         (&raw mut (*out).extent).write_unaligned((pool.blocks.len() * BLOCK) as u64);
         (&raw mut (*out).cached).write_unaligned((pool.empty_blocks() * BLOCK) as u64);

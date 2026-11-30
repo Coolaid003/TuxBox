@@ -45,6 +45,22 @@ pub(super) struct PrivateSpan {
     pub(super) watched: bool,
 }
 
+/// Physical page tokens and where they are mapped. Only changed under the
+/// `POOL` lock.
+///
+/// # Invariants
+///
+/// SAFETY comments call these "the pool invariants":
+/// - Every address in `mappings` is page-aligned title memory showing its
+///   token's bytes. Inside a `private_views` span it is a committed private
+///   page, read-write unless it is a secondary alias, which stays
+///   `PAGE_NOACCESS` (`PAGE_READONLY` in `readonly_secondary_aliases`) until a
+///   fault promotes it. Outside one it is a committed read-write section view.
+/// - A GPU alias is never a secondary alias, and neither is any page's backing.
+/// - `PageBacking::PrivateView(at)` names a mapped, committed read-write page,
+///   and `PrivateArena { arena, offset }` a committed read-write slot that
+///   lives as long as the `Arc` to its arena.
+/// - `Page::saved` is empty or holds exactly `PAGE` bytes.
 #[derive(Default)]
 struct Pool {
     next: u64,
@@ -84,6 +100,7 @@ fn available_memory() -> Result<u64, u32> {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
+    // SAFETY: `info` is a local `MEMORYSTATUSEX` with its length field set, as the call requires.
     if unsafe { GlobalMemoryStatusEx(&mut info) } == 0 {
         return Err(crate::last_error());
     }
@@ -119,6 +136,10 @@ extern "system" fn physical_page_bytes() -> u64 {
 }
 
 /// 64 KiB guest page tokens draw on sixteen ordinary host pages each.
+///
+/// # Safety
+///
+/// `output` must be null or writable for seven `u64`s.
 #[unsafe(export_name = "XMemGetFreePageStatistics")]
 unsafe extern "system" fn free_page_statistics(output: *mut [u64; 7]) -> i32 {
     if output.is_null() {
@@ -131,6 +152,8 @@ unsafe extern "system" fn free_page_statistics(output: *mut [u64; 7]) -> i32 {
     // One title memory node, regular pages only. The console repeats the node
     // counters in the second set on a single-pool system. TuxBox owns no
     // standby page list or physically contiguous large-page pool.
+    // SAFETY: `output` is non-null (checked above) and writable for seven `u64`s (`# Safety`); the write is
+    // unaligned.
     unsafe { output.write_unaligned([0, available, 0, 0, available, 0, 0]) };
     1
 }
@@ -149,7 +172,6 @@ pub(super) fn relinquish(bytes: u64) -> Result<(), u32> {
 }
 
 fn failure(code: u32) -> i32 {
-    // SAFETY: this sets the calling thread's last-error code.
     crate::set_last_error(code);
     0
 }
@@ -271,6 +293,8 @@ impl Pool {
             return Err(e);
         }
         if !page.saved.is_empty() {
+            // SAFETY: `at` is the section view mapped just above, committed read-write, and `saved` holds
+            // `PAGE` bytes (the pool invariants).
             unsafe {
                 ptr::copy_nonoverlapping(page.saved.as_ptr(), at as *mut u8, PAGE);
             }
@@ -492,6 +516,8 @@ impl Pool {
                 for prior in 0..i {
                     let prev = address + prior * PAGE;
                     if !matches!(self.deferred_unmaps.get(&prev), Some(DeferredKind::LegacyCommit)) {
+                        // SAFETY: `prev` is a page this loop committed above in the title's reservation (the
+                        // memory contract), not yet mapped, so nothing reads it.
                         unsafe { VirtualFree(prev as _, PAGE, MEM_DECOMMIT); }
                     }
                 }
@@ -501,10 +527,14 @@ impl Pool {
         for (i, &token) in tokens.iter().enumerate() {
             let at = address + i * PAGE;
             let zero = self.deferred_unmaps.contains_key(&at);
-            if let Err(e) = self.populate_page_bytes(token, at as *mut u8, zero) {
+            // SAFETY: `at` is committed read-write (above, or still as a held legacy commit) and unmapped
+            // (checked above), so no page's backing overlaps it (the pool invariants).
+            if let Err(e) = unsafe { self.populate_page_bytes(token, at as *mut u8, zero) } {
                 for j in 0..tokens.len() {
                     let p = address + j * PAGE;
                     if !self.deferred_unmaps.contains_key(&p) {
+                        // SAFETY: `p` was committed above in the title's reservation (the memory contract)
+                        // and is not yet mapped, so nothing reads it.
                         unsafe { VirtualFree(p as _, PAGE, MEM_DECOMMIT); }
                     }
                 }
@@ -593,6 +623,8 @@ impl Pool {
         for at in (address..address + bytes).step_by(PAGE) {
             if self.has_hold(at, at + PAGE) {
                 self.deferred_unmaps.insert(at, DeferredKind::LegacyCommit);
+            // SAFETY: `at` is a page of the title's legacy reservation (the memory contract) whose bytes were
+            // saved above; a held page waits in `deferred_unmaps` instead.
             } else if unsafe { VirtualFree(at as _, PAGE, MEM_DECOMMIT) } == 0 {
                 return Err(crate::last_error());
             }
@@ -654,9 +686,13 @@ pub unsafe extern "system" fn write_pages(tokens: *const u64, count: usize, offs
             // SAFETY: the live private page/arena is committed read-write.
             unsafe { ptr::copy_nonoverlapping(src, (at + within) as *mut u8, chunk) };
         } else if !page.saved.is_empty() {
+            // SAFETY: `saved` holds `PAGE` bytes (the pool invariants) and `within + chunk <= PAGE`; `src`
+            // holds `chunk` readable bytes (above).
             unsafe { ptr::copy_nonoverlapping(src, page.saved.as_mut_ptr().add(within), chunk) };
         } else {
-            if let Err(e) = page.section.write_at(page.offset + within as u64, src, chunk) {
+            // SAFETY: `src` holds `chunk` readable bytes: `data` holds `len` (`# Safety`) and `done + chunk
+            // <= len`.
+            if let Err(e) = unsafe { page.section.write_at(page.offset + within as u64, src, chunk) } {
                 return failure(e);
             }
             page.has_section_data = true;
@@ -680,11 +716,13 @@ pub unsafe extern "system" fn allocate(flags: u64, count: *mut usize, tokens: *m
     }
     // SAFETY: the caller owns the count for the duration of the call.
     let requested = unsafe { count.read_unaligned() };
+    // SAFETY: `count` is non-null (checked above) and writable (`# Safety`); the write is unaligned.
     unsafe { count.write_unaligned(0) };
     // Scarlett callers using these pool selectors supply one token for each
     // 64 KiB chunk. The selected pools share the host pagefile backing.
     if !matches!(flags, FLAGS | 0x180 | 0x280 | 0x380) {
         let message = format!("TuxBox: unsupported XMemAllocatePhysicalPages flags={flags:#x} pages={requested}\0");
+        // SAFETY: `message` ends in a NUL (formatted above) and outlives the call.
         unsafe { windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA(message.as_ptr()) };
         return failure(ERROR_NOT_SUPPORTED);
     }
@@ -706,6 +744,7 @@ pub unsafe extern "system" fn allocate(flags: u64, count: *mut usize, tokens: *m
                 .write_unaligned((first + i as u64) * super::partitions::TITLE_PAGE_STRIDE)
         };
     }
+    // SAFETY: `count` is non-null (checked above) and writable (`# Safety`); the write is unaligned.
     unsafe { count.write_unaligned(requested) };
     1
 }
@@ -894,6 +933,7 @@ pub unsafe extern "system" fn map_scatter(
         static FIRST: std::sync::Once = std::sync::Once::new();
         FIRST.call_once(|| {
             let line = format!("TuxBox xmem: scatter mapping failed at {at:#x}, old PFN {old:?}, new PFN {new:?}, {count} entries, error {error}\n\0");
+            // SAFETY: `line` ends in a NUL (formatted above) and outlives the call.
             unsafe { windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringA(line.as_ptr()) };
         });
         failure(error)
@@ -901,6 +941,8 @@ pub unsafe extern "system" fn map_scatter(
     let tokens = if tokens.is_null() {
         None
     } else {
+        // SAFETY: `tokens` is non-null here, aligned (checked above) and holds `count` tokens (`# Safety`),
+        // and `count` tokens fit in `isize::MAX` bytes (checked above).
         Some(unsafe { slice::from_raw_parts(tokens, count) })
     };
     let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());

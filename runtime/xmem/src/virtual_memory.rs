@@ -34,6 +34,8 @@ pub(super) fn allocate_placement(bytes: usize, alignment: usize) -> *mut c_void 
         Anonymous1: MEM_EXTENDED_PARAMETER_0 { _bitfield: MemExtendedParameterAddressRequirements as u64 },
         Anonymous2: MEM_EXTENDED_PARAMETER_1 { Pointer: (&raw mut requirements).cast() },
     };
+    // SAFETY: a new allocation at an address the OS picks; `param` points to `requirements`, locals that
+    // outlive the call.
     let base = unsafe { VirtualAlloc2(windows_sys::Win32::System::Threading::GetCurrentProcess(),
         ptr::null(), extent, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE, &raw mut param, 1) };
     if !base.is_null() {
@@ -44,9 +46,14 @@ pub(super) fn allocate_placement(bytes: usize, alignment: usize) -> *mut c_void 
     base
 }
 
+/// # Safety
+///
+/// `base` must be a placement from `allocate_placement` that the title no longer uses.
 pub(super) unsafe fn free_placement(base: *mut c_void) {
     use windows_sys::Win32::System::Memory::{VirtualFree, MEM_RELEASE};
     let mut bases = PLACEMENTS.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: `base` is a placement `allocate_placement` made (`# Safety`), title memory the title is done
+    // with (the memory contract).
     if unsafe { VirtualFree(base, 0, MEM_RELEASE) } != 0
         && let Some(extent) = bases.remove(&base.addr())
     {
@@ -99,6 +106,7 @@ fn allocate_direct_class(bytes: usize, optimal: bool) -> *mut c_void {
         crate::set_last_error(windows_sys::Win32::Foundation::ERROR_NOT_ENOUGH_MEMORY);
         return ptr::null_mut();
     }
+    // SAFETY: a new allocation at an address the OS picks.
     let base = unsafe { VirtualAlloc(ptr::null(), extent, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
     remember_direct(&mut allocations, base, extent, optimal);
     base
@@ -156,6 +164,8 @@ pub(super) fn allocate_device_pages(bytes: usize, attributes: u64) -> *mut c_voi
         Anonymous1: MEM_EXTENDED_PARAMETER_0 { _bitfield: MemExtendedParameterAddressRequirements as u64 },
         Anonymous2: MEM_EXTENDED_PARAMETER_1 { Pointer: (&raw mut requirements).cast() },
     };
+    // SAFETY: a new allocation at an address the OS picks; `param` points to `requirements`, locals that
+    // outlive the call.
     let base = unsafe {
         VirtualAlloc2(
             windows_sys::Win32::System::Threading::GetCurrentProcess(),
@@ -175,6 +185,8 @@ pub(super) fn release_direct(base: *mut c_void) -> bool {
     use windows_sys::Win32::System::Memory::{VirtualFree, MEM_RELEASE};
     let mut allocations = DIRECT.lock().unwrap_or_else(|e| e.into_inner());
     let Some(allocation) = allocations.get(&base.addr()).copied() else { return false; };
+    // SAFETY: `base` is a live direct allocation (found in `DIRECT` above), title memory the title is done
+    // with (the memory contract).
     if unsafe { VirtualFree(base, 0, MEM_RELEASE) } != 0 {
         allocations.remove(&base.addr());
         super::title_memory::release(allocation.extent);
@@ -214,7 +226,8 @@ static WATCH_STATE: Mutex<WatchState> = Mutex::new(WatchState {
 /// Set the process-wide allocation policy selected by the low DWORD payload.
 ///
 /// # Safety
-/// A recognized option must point to 12 readable bytes.
+/// `option` must be null or point to at least its 4-byte id, and a recognized
+/// option to 12 readable bytes.
 #[unsafe(export_name = "XMemSetOption")]
 pub unsafe extern "system" fn set_option(option: *const XmemOption) {
     use std::sync::atomic::Ordering::Release;
@@ -222,8 +235,10 @@ pub unsafe extern "system" fn set_option(option: *const XmemOption) {
         crate::set_last_error(ERROR_INVALID_PARAMETER);
         return;
     }
+    // SAFETY: `option` is non-null (checked above), and every option starts with its 4-byte id (`# Safety`).
     let id = unsafe { option.cast::<u32>().read_unaligned() };
     if !matches!(id, 1..=4 | 0x10000 | 0x10001) { return; }
+    // SAFETY: a recognized option (checked above) has 12 readable bytes (`# Safety`).
     let value = unsafe { option.cast::<u8>().add(8).cast::<u32>().read_unaligned() };
     match id {
         1 => super::options::VERIFY.store(value != 0, Release),
@@ -274,6 +289,8 @@ pub unsafe extern "system" fn get_write_watch(
         return windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
     }
     // The console forwards all six arguments to the host when not suspended.
+    // SAFETY: the arguments meet GetWriteWatch's contract (`# Safety`), and a watch XMem keeps for itself was
+    // refused above.
     unsafe { GetWriteWatch(flags, base, bytes, addresses, count, granularity) }
 }
 
@@ -291,6 +308,8 @@ pub unsafe extern "system" fn reset_write_watch(base: *const c_void, bytes: usiz
     if super::physical_pages::tracking::provider_watched(base.addr()) {
         return windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
     }
+    // SAFETY: `base` and `bytes` describe the title's own write-watch allocation (`# Safety`); XMem's own
+    // watches were refused above.
     unsafe { windows_sys::Win32::System::Memory::ResetWriteWatch(base, bytes) }
 }
 
@@ -298,7 +317,8 @@ pub unsafe extern "system" fn reset_write_watch(base: *const c_void, bytes: usiz
 /// from a translated graphics reservation.
 ///
 /// # Safety
-/// `information` must be null or point to 64 writable bytes.
+/// `information` must be null or point to 64 writable bytes, aligned for
+/// `VirtualInfo` as a C caller's record is.
 #[unsafe(export_name = "XMemVirtualQuery")]
 pub unsafe extern "system" fn virtual_query(
     process: HANDLE,
@@ -311,6 +331,8 @@ pub unsafe extern "system" fn virtual_query(
         return 0;
     }
     let mut area = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: VirtualQueryEx only reads the process's address space map; `area` is a local of the size
+    // passed.
     if unsafe { VirtualQueryEx(process, address, &mut area, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
         return 0;
     }
@@ -318,6 +340,7 @@ pub unsafe extern "system" fn virtual_query(
     // private allocations on this host. Their Xbox flags cannot be inferred
     // from the CPU protection of the individual queried page.
     use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetProcessId};
+    // SAFETY: both only read process identity; an invalid handle makes `GetProcessId` return 0.
     let current = unsafe { GetProcessId(process) == GetCurrentProcessId() };
     let ordinary_protect = matches!(area.AllocationProtect & !PAGE_GUARD,
         PAGE_READONLY | PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE);
@@ -342,6 +365,8 @@ pub unsafe extern "system" fn virtual_query(
         let mut count = 1;
         let mut granularity = 0;
         let previous = crate::last_error();
+        // SAFETY: the outputs are locals with room for the one address `count` allows; a region without a
+        // watch makes the call fail, which is the answer sought.
         if unsafe { GetWriteWatch(0, area.BaseAddress, 4096, &mut address, &mut count, &mut granularity) } == 0 {
             state |= 1 << 21;
         }
@@ -349,6 +374,8 @@ pub unsafe extern "system" fn virtual_query(
     }
     // The guest ABI clears the partition-id slot and all padding. Build the
     // record in place so a Rust struct copy cannot leave padding unspecified.
+    // SAFETY: `information` is non-null (checked above), aligned and writable for the whole record (`#
+    // Safety`).
     unsafe {
         information.cast::<u8>().write_bytes(0, size_of::<VirtualInfo>());
         let out = &mut (*information).memory;
@@ -380,6 +407,7 @@ pub unsafe extern "system" fn virtual_alloc(
     protect: u32,
 ) -> *mut c_void {
     let mut provider_watch = false;
+    // SAFETY: this export's `# Safety` is `virtual_alloc_inner`'s.
     let result = unsafe { virtual_alloc_inner(address, bytes, allocation_type, profile, protect, &mut provider_watch) };
     // A commit inside an existing reservation leaves the records alone.
     if !result.is_null() && allocation_type & MEM_RESERVE != 0 {
@@ -390,6 +418,10 @@ pub unsafe extern "system" fn virtual_alloc(
     result
 }
 
+/// # Safety
+///
+/// As `XMemVirtualAlloc`: a non-null `address` must be a range the title may reserve or commit in this
+/// process.
 unsafe fn virtual_alloc_inner(
     address: *mut c_void,
     bytes: usize,
@@ -410,9 +442,13 @@ unsafe fn virtual_alloc_inner(
         // The D3D12 provider reads textures the title places here. A write
         // watch of XMem's own lets it skip the ones the title has not written.
         let watch = super::physical_pages::tracking::plain_watch_flag();
+        // SAFETY: reserving fails on any range already in use, so this cannot touch existing memory; a
+        // non-null `address` is the title's to reserve (`# Safety`).
         let mut base = unsafe { VirtualAlloc(address, bytes, MEM_RESERVE | MEM_COMMIT | watch, PAGE_READWRITE) };
         if base.is_null() && watch != 0 {
             let error = crate::last_error();
+            // SAFETY: reserving fails on any range already in use, so this cannot touch existing memory; a
+            // non-null `address` is the title's to reserve (`# Safety`).
             base = unsafe { VirtualAlloc(address, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
             if base.is_null() {
                 crate::set_last_error(error);
@@ -425,6 +461,8 @@ unsafe fn virtual_alloc_inner(
         return base;
     }
     if (profile, allocation_type, protect) == (0x283, 0x2040_1000, 0x42404) {
+        // SAFETY: a commit inside the title's reservation (`# Safety`) only makes its pages usable (the
+        // memory contract).
         return unsafe { VirtualAlloc(address, bytes, MEM_COMMIT, PAGE_READWRITE) };
     }
     // Frosty's BinnedAllocFromOS passes protection in its fifth argument.
@@ -461,6 +499,8 @@ unsafe fn virtual_alloc_inner(
         };
         if let Some((kind, protection)) = host {
             let watch = kind & MEM_RESERVE != 0 && super::options::auto_watch_available();
+            // SAFETY: a non-null `address` is the title's to reserve or commit (`# Safety`): a reservation
+            // fails on memory in use, and a commit stays in the title's reservation (the memory contract).
             return unsafe { VirtualAlloc(address, bytes, if watch { kind | MEM_WRITE_WATCH } else { kind }, protection) };
         }
     }
@@ -492,8 +532,8 @@ unsafe fn virtual_alloc_inner(
         let description = format!(
             "TuxBox: unsupported XMemVirtualAlloc address={address:p} bytes={bytes} type={allocation_type:#x} profile={profile:#x} protect={protect:#x}\0"
         );
+        // SAFETY: `description` ends in a NUL (formatted above) and outlives the call.
         unsafe { OutputDebugStringA(description.as_ptr()) };
-        // SAFETY: The error code is written to the current thread.
         crate::set_last_error(ERROR_NOT_SUPPORTED);
         return ptr::null_mut();
     }

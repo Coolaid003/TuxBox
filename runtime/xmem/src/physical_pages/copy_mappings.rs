@@ -23,6 +23,9 @@ pub(super) struct PageRange {
 
 const _: () = assert!(size_of::<Batch>() == 24 && size_of::<PageRange>() == 12);
 
+/// # Safety
+///
+/// `pointer` must be null or point to `count` initialized values that stay valid and unchanged for `'a`.
 unsafe fn array<'a, T>(pointer: *const T, count: u32) -> Result<&'a [T], u32> {
     if count == 0 {
         return Ok(&[]);
@@ -30,7 +33,8 @@ unsafe fn array<'a, T>(pointer: *const T, count: u32) -> Result<&'a [T], u32> {
     if pointer.is_null() || !pointer.is_aligned() {
         return Err(ERROR_INVALID_PARAMETER);
     }
-    // The queue owns the validated native arrays through this synchronous call.
+    // SAFETY: `pointer` is non-null and aligned (checked above) and holds `count` values that outlive
+    // `'a` (`# Safety`): the queue owns the validated native arrays through this synchronous call.
     Ok(unsafe { slice::from_raw_parts(pointer, count as usize) })
 }
 
@@ -55,7 +59,9 @@ impl Pool {
             && !self.has_hold(at, at + PAGE)
             && !matches!(self.pages[&new_token].backing, PageBacking::SharedSection)
         {
-            self.populate_page_bytes(new_token, at as *mut u8, true)?;
+            // SAFETY: `at` is mapped and its token changes, so `plan_batch` found it a GPU alias: a committed
+            // read-write private page that is never a page's backing (the pool invariants).
+            unsafe { self.populate_page_bytes(new_token, at as *mut u8, true) }?;
             if let Some(prev_token) = previous {
                 self.pages.get_mut(&prev_token).expect("previous mapping valid").aliases -= 1;
             }
@@ -173,6 +179,9 @@ impl Pool {
         Ok(())
     }
 
+    /// # Safety
+    ///
+    /// Each batch's `ranges` must be null or hold its `count` ranges, valid through this call.
     unsafe fn plan_batch(
         &self,
         batches: &[Batch],
@@ -185,6 +194,7 @@ impl Pool {
         let mut targets = HashMap::new();
         for batch in batches {
             let mut at = batch.destination;
+            // SAFETY: `batch.ranges` holds `batch.count` ranges, valid through this call (`# Safety`).
             for range in unsafe { array(batch.ranges, batch.count)? } {
                 if range.mode == 3 {
                     continue;
@@ -273,6 +283,10 @@ impl Pool {
 
 // Private provider ABI. The queue passes its validated page-pool VA, synchronizes
 // outstanding GPU uses, and retains the mapping inputs until this returns.
+/// # Safety
+///
+/// `batches` must be null or hold `count` batches, and each batch's `ranges` its `count` ranges, all valid
+/// until this returns.
 #[unsafe(export_name = "TuxBoxCopyPageMappings")]
 pub(super) unsafe extern "system" fn copy_page_mappings(
     count: u32,
@@ -280,6 +294,7 @@ pub(super) unsafe extern "system" fn copy_page_mappings(
     source: usize,
     pages: u32,
 ) -> i32 {
+    // SAFETY: `batches` holds `count` batches, each with its ranges, valid until this returns (`# Safety`).
     let result = unsafe {
         array(batches, count).and_then(|batches| {
             let mut pool = super::POOL.lock().unwrap_or_else(|e| e.into_inner());
@@ -299,6 +314,10 @@ pub(super) unsafe extern "system" fn copy_page_mappings(
 
 // A desktop heap imported from a CPU mapping pins the old section pages.
 // Reapplying its existing token is safe; a real replacement needs a new heap.
+/// # Safety
+///
+/// `batches` must be null or hold `count` batches, and each batch's `ranges` its `count` ranges, all valid
+/// until this returns.
 #[unsafe(export_name = "TuxBoxValidatePinnedPageMappings")]
 unsafe extern "system" fn validate_pinned_page_mappings(
     count: u32,
@@ -311,6 +330,7 @@ unsafe extern "system" fn validate_pinned_page_mappings(
     if start >= end {
         return windows_sys::Win32::Foundation::E_INVALIDARG;
     }
+    // SAFETY: `batches` holds `count` batches, each with its ranges, valid until this returns (`# Safety`).
     let plan = unsafe {
         array(batches, count).and_then(|batches| {
             POOL.lock()

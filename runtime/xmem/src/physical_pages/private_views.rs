@@ -32,18 +32,25 @@ static VEH_INIT: Once = Once::new();
 
 fn ensure_secondary_alias_veh() {
     VEH_INIT.call_once(|| {
+        // SAFETY: `secondary_alias_veh` has the handler signature and lives as long as the process: the title
+        // imports xmem, so it is never unloaded.
         unsafe { AddVectoredExceptionHandler(1, Some(secondary_alias_veh)) };
     });
 }
 
+/// # Safety
+///
+/// Only the OS calls this, as a vectored exception handler, with the pointers it documents for one.
 unsafe extern "system" fn secondary_alias_veh(info: *mut EXCEPTION_POINTERS) -> i32 {
     if info.is_null() {
         return 0;
     }
+    // SAFETY: `info` is non-null, and the OS passes a vectored handler a valid `EXCEPTION_POINTERS`.
     let record = unsafe { (*info).ExceptionRecord };
     if record.is_null() {
         return 0;
     }
+    // SAFETY: `record` is non-null and is the OS's record of this fault, alive while the handler runs.
     let rec = unsafe { &*record };
     if rec.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || rec.NumberParameters < 2 {
         return 0;
@@ -172,7 +179,14 @@ impl Pool {
         Ok(watched)
     }
 
-    pub(super) fn populate_page_bytes(
+    /// Copy the token's current bytes into `dst`, from its backing, its saved
+    /// copy or its section; a page with none of those is zeroed if asked.
+    ///
+    /// # Safety
+    ///
+    /// `dst` must be writable for `PAGE` bytes and must not overlap the
+    /// page's backing or saved copy.
+    pub(super) unsafe fn populate_page_bytes(
         &self,
         token: u64,
         dst: *mut u8,
@@ -186,18 +200,28 @@ impl Pool {
                 Ok(())
             }
             PageBacking::PrivateArena { arena, offset } => {
+                // SAFETY: the arena slot is committed read-write while the backing holds its `Arc` (the pool
+                // invariants); `dst` is writable for `PAGE` bytes and does not overlap it (`# Safety`).
                 unsafe { ptr::copy_nonoverlapping((arena.base() + *offset) as *const u8, dst, PAGE) };
                 Ok(())
             }
-            PageBacking::SharedSection => page.section.read_into(page.offset, dst),
+            // SAFETY: `dst` is writable for `PAGE` bytes (`# Safety`), and a section-backed page was mapped
+            // through `map_range`, which commits it whole in the section.
+            PageBacking::SharedSection => unsafe { page.section.read_into(page.offset, dst) },
             PageBacking::Unbacked => {
                 if !page.saved.is_empty() {
+                    // SAFETY: `saved` holds `PAGE` bytes (the pool invariants); `dst` is writable for `PAGE`
+                    // bytes and does not overlap it (`# Safety`).
                     unsafe { ptr::copy_nonoverlapping(page.saved.as_ptr(), dst, PAGE) };
                     Ok(())
                 } else if page.has_section_data {
-                    page.section.read_into(page.offset, dst)
+                    // SAFETY: `dst` is writable for `PAGE` bytes (`# Safety`), and the page has section data,
+                    // which `read_into` needs committed (see its `# Safety` for the reserved-section
+                    // exception).
+                    unsafe { page.section.read_into(page.offset, dst) }
                 } else {
                     if zero_if_empty {
+                        // SAFETY: `dst` is writable for `PAGE` bytes (`# Safety`).
                         unsafe { ptr::write_bytes(dst, 0, PAGE) };
                     }
                     Ok(())
@@ -301,6 +325,9 @@ impl Pool {
                     self.readonly_secondary_aliases.remove(&va);
                     masked.push(va);
                 } else {
+                    // SAFETY: `va` is a live page of this span and not a secondary alias, so committed
+                    // read-write (the pool invariants); `buf` holds `sub_len` bytes, and page `i` lies inside
+                    // them.
                     unsafe {
                         ptr::copy_nonoverlapping(
                             va as *const u8,
@@ -319,6 +346,7 @@ impl Pool {
             let sub_len = sub_hi - sub_lo;
             shared_pages::isolate_range(sub_lo, sub_len, &shared_pages::region(sub_lo)?)?;
             let watched = shared_pages::map_private_range_protect(sub_lo, sub_len, PAGE_READWRITE, super::tracking::enabled())?;
+            // SAFETY: `sub_lo..sub_hi` was mapped read-write just above, and `buf` holds its `sub_len` bytes.
             unsafe { ptr::copy_nonoverlapping(buf.as_ptr(), sub_lo as *mut u8, sub_len) };
             // The pages are in a new allocation, whose write watch starts over.
             for va in (sub_lo..sub_hi).step_by(PAGE) {
@@ -438,7 +466,9 @@ impl Pool {
             return Ok(());
         }
         shared_pages::protect_private_range(fault_page, PAGE, PAGE_READWRITE)?;
-        if let Err(err) = self.populate_page_bytes(token, fault_page as *mut u8, true) {
+        // SAFETY: `fault_page` is a committed secondary alias slot, made read-write just above, and a
+        // secondary alias is never a backing (the pool invariants), so the copy cannot overlap its source.
+        if let Err(err) = unsafe { self.populate_page_bytes(token, fault_page as *mut u8, true) } {
             let _ = shared_pages::protect_private_range(fault_page, PAGE, PAGE_NOACCESS);
             return Err(err);
         }
@@ -511,10 +541,12 @@ impl Pool {
             }
         }
         let mut saved = vec![0u8; PAGE];
-        self.populate_page_bytes(token, saved.as_mut_ptr(), true)?;
+        // SAFETY: `saved` is a new `PAGE`-byte buffer, which no backing overlaps.
+        unsafe { self.populate_page_bytes(token, saved.as_mut_ptr(), true) }?;
         {
             let page = &self.pages[&token];
-            page.section.write_at(page.offset, saved.as_ptr(), PAGE)?;
+            // SAFETY: `saved` holds `PAGE` bytes.
+            unsafe { page.section.write_at(page.offset, saved.as_ptr(), PAGE) }?;
         }
         for &va in &all_vas {
             if self.private_span(va).is_some() {
@@ -571,7 +603,9 @@ impl Pool {
             }
             PageBacking::Unbacked => {
                 shared_pages::protect_private_range(fault_page, PAGE, PAGE_READWRITE)?;
-                self.populate_page_bytes(token, fault_page as *mut u8, true)?;
+                // SAFETY: `fault_page` is a committed slot made read-write just above, and an unbacked page's
+                // bytes come from its saved copy or section, never from a slot.
+                unsafe { self.populate_page_bytes(token, fault_page as *mut u8, true) }?;
                 self.secondary_aliases.remove(&fault_page);
                 self.readonly_secondary_aliases.remove(&fault_page);
                 let is_cpu = self.is_cpu_aperture(fault_page);
@@ -651,14 +685,20 @@ impl Pool {
             if matches!(self.deferred_unmaps.get(&at), Some(DeferredKind::PrivatePlaceholder)) {
                 shared_pages::protect_private_range(at, PAGE, protect)?;
                 if !matches!(role, SlotRole::SecondaryAlias) {
-                    self.populate_page_bytes(token, at as *mut u8, true)?;
+                    // SAFETY: `at` is a still-committed deferred slot given `protect` just above, read-write
+                    // for any role but a secondary alias; it is unmapped (checked above), so no backing
+                    // overlaps it (the pool invariants).
+                    unsafe { self.populate_page_bytes(token, at as *mut u8, true) }?;
                 }
                 self.deferred_unmaps.remove(&at);
                 span.deferred -= 1;
             } else {
                 shared_pages::commit_private_range_protect(at, PAGE, protect)?;
                 if !matches!(role, SlotRole::SecondaryAlias)
-                    && let Err(e) = self.populate_page_bytes(token, at as *mut u8, false)
+                    // SAFETY: `at` was committed above with `protect`, read-write for any role but a
+                    // secondary alias; it is unmapped (checked above), so no backing overlaps it (the pool
+                    // invariants).
+                    && let Err(e) = unsafe { self.populate_page_bytes(token, at as *mut u8, false) }
                 {
                     let _ = shared_pages::decommit_private_range(at, PAGE);
                     return Err(e);
@@ -717,7 +757,9 @@ impl Pool {
             }
         };
         if !matches!(role, SlotRole::SecondaryAlias)
-            && let Err(e) = self.populate_page_bytes(token, at as *mut u8, false)
+            // SAFETY: `at` was committed with `protect`, read-write for any role but a secondary alias, in
+            // the span just allocated, so no backing overlaps it.
+            && let Err(e) = unsafe { self.populate_page_bytes(token, at as *mut u8, false) }
         {
             let _ = shared_pages::unmap_private_range(chunk_lo, chunk_bytes);
             if existing.is_none() {
@@ -844,7 +886,10 @@ impl Pool {
                     }
                     let va = start + i * PAGE;
                     let zero = self.deferred_unmaps.contains_key(&va);
-                    if let Err(e) = self.populate_page_bytes(token, va as *mut u8, zero) {
+                    // SAFETY: not every slot is a secondary alias, so `start..end` was committed or
+                    // reprotected read-write above; none of it was mapped (checked above), so no backing
+                    // overlaps `va` (the pool invariants).
+                    if let Err(e) = unsafe { self.populate_page_bytes(token, va as *mut u8, zero) } {
                         for &(r_lo, r_len) in &committed_runs {
                             let _ = shared_pages::decommit_private_range(r_lo, r_len);
                         }
@@ -920,7 +965,9 @@ impl Pool {
                 if matches!(roles[i], SlotRole::SecondaryAlias) {
                     continue;
                 }
-                if let Err(e) = self.populate_page_bytes(token, (start + i * PAGE) as *mut u8, false) {
+                // SAFETY: not every slot is a secondary alias, so the run was committed read-write in the
+                // span just allocated, and no backing overlaps it.
+                if let Err(e) = unsafe { self.populate_page_bytes(token, (start + i * PAGE) as *mut u8, false) } {
                     let _ = shared_pages::unmap_private_range(chunk_lo, chunk_bytes);
                     if existing.is_none() {
                         let _ = shared_pages::coalesce(base, extent);

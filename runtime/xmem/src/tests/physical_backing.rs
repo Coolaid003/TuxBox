@@ -601,7 +601,7 @@ fn held_private_arena_promotion_notifies_invalidation_and_keeps_hold_live() {
 
     let _guard = crate::physical_pages::backing_mode(false);
     EVENTS.lock().unwrap().clear();
-    set_backing_invalidation_callback(Some(record));
+    unsafe { set_backing_invalidation_callback(Some(record)) };
 
     let mut token = 0u64;
     let mut count = 1usize;
@@ -652,7 +652,7 @@ fn held_private_arena_promotion_notifies_invalidation_and_keeps_hold_live() {
     unsafe { (next as *mut u32).write(0x55aa_55aa) };
     assert_eq!(unsafe { cpu.cast::<u32>().read() }, 0x55aa_55aa);
 
-    set_backing_invalidation_callback(None);
+    unsafe { set_backing_invalidation_callback(None) };
     release_physical_backing(next_hold);
     release_physical_backing(hold);
     assert_eq!(unsafe { map(gpu, 1, ptr::null()) }, gpu);
@@ -685,8 +685,8 @@ fn is_physical_backed_does_not_allocate_private_arena_for_unbacked_gpu_alias() {
 
     // Unmapping `initial` leaves `token` Unbacked while `gpu` remains mapped.
     assert_eq!(unsafe { map(initial, 1, ptr::null()) }, initial);
-    assert_eq!(unsafe { is_physical_backed(gpu.addr() as u64, PAGE as u64) }, 1);
-    assert_eq!(unsafe { is_physical_backed(initial.addr() as u64, PAGE as u64) }, 0);
+    assert_eq!(is_physical_backed(gpu.addr() as u64, PAGE as u64), 1);
+    assert_eq!(is_physical_backed(initial.addr() as u64, PAGE as u64), 0);
 
     // Because `is_physical_backed` is read-only and did not allocate a PrivateArena,
     // mapping `cpu` adopts the token directly as MEM_PRIVATE zero-copy.
