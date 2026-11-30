@@ -17,6 +17,8 @@ extern "C" {
 #include <vector>
 #include "course_shader.h"
 #include "gpu_indirect_shader.h"
+#include "branch_chain.h"
+#include "branch_chain_shader.h"
 #include "xbox_shader.h"
 #include "raster_shader.h"
 #include "lane_spill_shader.h"
@@ -2084,6 +2086,50 @@ void gpu_indirect_dispatch(ID3D12Device* device) {
         }
         std::fprintf(stderr, "gpu-indirect-dispatch groups=%u changed=%u untouched=%u\n", groups, changed, words - changed);
     }
+}
+
+// A compute program that is one long run of `if` blocks (branch_chain_fixture.py).
+// Mesa's SPIR-V front end walks it recursively, so its driver compile needs
+// more stack than Proton's default 1 MiB for Unix calls, where the driver runs;
+// ProjectScarlett's CS e5fbc632 ended the process there. The launcher raises
+// that stack (WINE_KERNEL_STACK_SIZE). Each lane's stored total checks every branch.
+void branch_chain(ID3D12Device* device) {
+    constexpr UINT mask = 0x9e3779b9, seed = 0x1234567, bytes = branch_chain_lanes * sizeof(UINT);
+    std::array<UINT, branch_chain_lanes> expected;
+    for (UINT lane = 0; lane < branch_chain_lanes; ++lane) {
+        const UINT key = lane * mask;
+        expected[lane] = seed;
+        for (UINT i = 0; i < branch_chain_branches; ++i)
+            if (key * (2 * i + 1) >= 0x80000000u) expected[lane] = expected[lane] * 33 + i;
+    }
+    ComPtr<ID3D12RootSignature> root;
+    auto pipeline = compute_pipeline(device, root, {branch_chain_dxil, sizeof(branch_chain_dxil)});
+    auto output = buffer(device, D3D12_HEAP_TYPE_DEFAULT, bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, bytes, D3D12_RESOURCE_STATE_COPY_DEST);
+    Queue compute(device, D3D12_COMMAND_LIST_TYPE_COMPUTE);
+    auto* list = compute.list.Get();
+    method<SetRoot>(list, slot_compute_root)(list, root.Get());
+    list->SetPipelineState(pipeline.Get());
+    const UINT constants[]{mask, seed};
+    method<SetConstants>(list, slot_root_constants)(list, 0, 2, constants, 0);
+    method<SetUav>(list, slot_root_uav)(list, 1, output->GetGPUVirtualAddress());
+    list->Dispatch(1, 1, 1);
+    compute_fixture::transition(list, output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->CopyBufferRegion(readback.Get(), 0, output.Get(), 0, bytes);
+    compute.submit();
+    compute.finish("branch-chain dispatch");
+    decltype(expected) actual{};
+    D3D12_RANGE range{0, bytes}, empty{};
+    void* mapped{};
+    check(readback->Map(0, &range, &mapped), "map branch-chain output");
+    std::memcpy(actual.data(), mapped, bytes);
+    readback->Unmap(0, &empty);
+    for (UINT lane = 0; lane < branch_chain_lanes; ++lane)
+        if (actual[lane] != expected[lane])
+            throw std::runtime_error("branch-chain lane " + std::to_string(lane) + " total " +
+                                     std::to_string(actual[lane]) + ", expected " + std::to_string(expected[lane]));
+    std::fprintf(stderr, "branch-chain branches=%u lanes=%u\n", branch_chain_branches, branch_chain_lanes);
 }
 
 // A compute program writes dispatch arguments, and in half the cases a command
@@ -5645,6 +5691,7 @@ constexpr Scenario scenarios[] = {
     {L"indirect-dispatch", indirect_dispatch},
     {L"gpu-indirect-dispatch", gpu_indirect_dispatch},
     {L"gpu-indirect-order", gpu_indirect_order},
+    {L"branch-chain", branch_chain},
     {L"mesh-signature", mesh_signature},
     {L"mesh-signature-none", mesh_signature_none},
     {L"dispatch-wait", dispatch_wait},
@@ -5749,7 +5796,7 @@ std::string narrow(const wchar_t* text) {
 const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue",      L"cross-queue-late", L"compute-frame",
                                              L"skipped-command",   L"copy-memory",      L"direct-copy-wait", L"shared-texture", L"shared-view",
                                              L"indirect-dispatch", L"gpu-indirect-dispatch", L"gpu-indirect-order",
-                                             L"mesh-signature", L"mesh-signature-none",
+                                             L"branch-chain", L"mesh-signature", L"mesh-signature-none",
                                              L"dispatch-wait", L"texture-readback", L"texture-publication", L"xg-texture",
                                              L"ray-tracing-builder", L"ray-tracing-guest-memory", L"ray-tracing-packed-update", L"ray-tracing-index-range",
                                              L"ray-tracing-rehydrate", L"ray-tracing-refused-structure", L"ray-tracing-reserved-scratch",
@@ -5781,7 +5828,8 @@ std::string run_selftest(const wchar_t* requested, const wchar_t* adapter) {
         // mixed-lane, raster-heap-stride, large-dispatch, compute-heap-stride, late-pipeline and raster-sampler-waterfall
         // also need the live compiler.
         // mesh-signature-none needs a host profile without mesh shaders.
-        if (all && (!std::wcscmp(scenario.name, L"mesh-signature-none") || !std::wcscmp(scenario.name, L"wave64-shader") || !std::wcscmp(scenario.name, L"mixed-lane") || !std::wcscmp(scenario.name, L"raster-heap-stride") || !std::wcscmp(scenario.name, L"large-dispatch") || !std::wcscmp(scenario.name, L"compute-heap-stride") || !std::wcscmp(scenario.name, L"late-pipeline") || !std::wcscmp(scenario.name, L"raster-sampler-waterfall") || !std::wcsncmp(scenario.name, L"mesh-sampler", 12) || !std::wcsncmp(scenario.name, L"bindless-", 9)))
+        // branch-chain's compile can outlast the default pipeline deadline.
+        if (all && (!std::wcscmp(scenario.name, L"mesh-signature-none") || !std::wcscmp(scenario.name, L"branch-chain") || !std::wcscmp(scenario.name, L"wave64-shader") || !std::wcscmp(scenario.name, L"mixed-lane") || !std::wcscmp(scenario.name, L"raster-heap-stride") || !std::wcscmp(scenario.name, L"large-dispatch") || !std::wcscmp(scenario.name, L"compute-heap-stride") || !std::wcscmp(scenario.name, L"late-pipeline") || !std::wcscmp(scenario.name, L"raster-sampler-waterfall") || !std::wcsncmp(scenario.name, L"mesh-sampler", 12) || !std::wcsncmp(scenario.name, L"bindless-", 9)))
             continue;
         if (all && (!std::wcscmp(scenario.name, L"raster-table-constants") || !std::wcsncmp(scenario.name, L"descriptor-tail", 15) || !std::wcsncmp(scenario.name, L"mesh-descriptor-", 16))) continue;
         const auto name = narrow(scenario.name);

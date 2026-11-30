@@ -1456,6 +1456,20 @@ def verify(host, output, adapter, selected=None, samples=1):
                 host.env.pop("TUXBOX_HOST_PROFILE", None)
             else:
                 host.env["TUXBOX_HOST_PROFILE"] = saved_profile
+            # vkd3d-proton's conversion of this program alone takes about 30 s, past
+            # the 20 s deadline, and the stand-in pipeline would drop the dispatch.
+            saved_deadline = host.env.get("TUXBOX_PIPELINE_DEADLINE")
+            host.env["TUXBOX_PIPELINE_DEADLINE"] = "600"
+            check("lanes-selftest-branch-chain", "lanes/lanes.exe",
+                  ["--selftest", "branch-chain", *gpu_args, "--report"],
+                  rf"lanes-selftest PASS pci={pci} scenario=branch-chain passed=1",
+                  providers={"lanes/xmem.dll": memory_symbols, "lanes/GameInput.dll": ("#1",),
+                             "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
+                  config="lanes/MicrosoftGame.config", device_factory="xbox", timeout=240)
+            if saved_deadline is None:
+                host.env.pop("TUXBOX_PIPELINE_DEADLINE", None)
+            else:
+                host.env["TUXBOX_PIPELINE_DEADLINE"] = saved_deadline
             if saved_limit is None:
                 host.env.pop("TUXBOX_DESCRIPTOR_HEAP_LIMIT", None)
             else:

@@ -30,6 +30,7 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | --- | --- | --- |
 | `VKD3D_SHADER_CACHE_PATH` | `<prefix>/shadercache` | vkd3d-proton's pipeline cache; `0` disables it. The launcher merges the last launch's `.write` archive into it, which GE-Proton11-14 otherwise discards |
 | `MALLOC_ARENA_MAX`, `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_` | `8`, `1048576`, `8388608` | glibc limits for Proton and Wine launches, so freed compile memory is shared and returned instead of piling up in per-thread arenas |
+| `WINE_KERNEL_STACK_SIZE` | `16384` (KiB), Proton only | Per-thread stack of Wine's Unix calls, where the Vulkan driver compiles pipelines. Proton's 1 MiB default overflowed in Mesa's SPIR-V front end on a compute program with 15,521 `if` blocks in a row ("Syscall stack overrun"). Upstream Wine has no such setting |
 | `__GL_SHADER_DISK_CACHE` | `1` | NVIDIA driver cache; `0` leaves it off |
 | `__GL_SHADER_DISK_CACHE_PATH` | `<prefix>/shadercache` | Gives each prefix its own NVIDIA cache |
 | `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP` | `1` | Asks the NVIDIA driver not to trim the cache |
