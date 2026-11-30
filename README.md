@@ -62,7 +62,7 @@ Press Left or Right to change lanes, or Space to take a turn in your current lan
 - [Where to improve](docs/FOCUS.md): open areas for contributors
 - [Roadmap](docs/ROADMAP.md): the plan for shader translation and the project audit, as tasks to take
 - [Source layout](docs/SOURCE_LAYOUT.md)
-- [Credits and references](docs/REFERENCES.md)
+- [Credits](docs/REFERENCES.md)
 
 ## `05 / contributing`
 

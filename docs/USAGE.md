@@ -80,4 +80,8 @@ On Linux, add `--offline` before the game path to launch without network access.
 python tuxbox.py run --offline /path/to/game
 ```
 
-Run `python tuxbox.py inspect /path/to/game` to see the executable TuxBox will launch and what it found in the package’s `.bin` files. For Frosty, its shipping symbols can also turn addresses from the log into function names. [Symbol lookup example](MATRIX_AWAKENS.md#what-carries-over-to-projectscarlett)
+Run `python tuxbox.py inspect /path/to/game` to see the executable TuxBox will launch and what it found in the package’s `.bin` files. For Frosty, its shipping symbols can also turn addresses from the log into function names: subtract the module's load address from a logged address and pass the result to `--rva`, once per address. Gaps and overlapping ranges are reported explicitly.
+
+```sh
+python tuxbox.py inspect "$MOUNT/Symbols/Frosty-XSX-Shipping-Symbols.bin" --rva 0x5759ce0
+```

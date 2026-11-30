@@ -84,7 +84,7 @@ When the driver rejects a vertex or geometry shader whose outputs occupy differe
 
 ### Test a Proton fork
 
-Give each Proton build its own working directory so its prefix and media libraries stay paired. Prepare the fork with `--proton /path/to/proton-build/dist --no-select` alongside the usual preparation arguments. Then launch it with `./tools/run_frosty.sh --desktop --work /path/to/fork-work`. The launcher uses the Proton installation recorded in that directory. [Fork patches and build instructions](../tools/proton/README.md)
+Give each Proton build its own working directory so its prefix and media libraries stay paired. Prepare the fork with `--proton /path/to/proton-build/dist --no-select` alongside the usual preparation arguments. Then launch it with `./tools/run_frosty.sh --desktop --work /path/to/fork-work`. The launcher uses the Proton installation recorded in that directory.
 
 The Linux fork starts from the Valve Experimental release used for the chase. Its vkd3d-proton change handles 16-byte offsets in descriptor-table constant buffers. A build advertising `cbv_16_byte_alignment` in its `tuxbox-features` file uses that option automatically. Stock builds use the existing Vulkan layer. In the offset test the RTX 4070 Ti SUPER read all 3,072 words correctly with the fork option enabled, up from 768. Radeon read all 3,072 in both modes. The full fork reached Frosty’s menu on the RTX 4070 Ti SUPER with MangoHud enabled. [Desktop capture](../evidence/matrix-awakens/proton-menu.jpg) · [Valve source revision](https://github.com/ValveSoftware/Proton/tree/871b0bf1402dd9632a16495a2def7036161e771c) · [GPU readbacks](../evidence/matrix-awakens/proton-cbv.json)
 
@@ -118,8 +118,4 @@ On Radeon the game presented a 3840 × 2160 frame, created its instance- and clu
 
 ## What carries over to ProjectScarlett
 
-What this work gives ProjectScarlett is recorded in its own pages. [Current title progress](PROGRESS.md) · [Original package inspection](MATRIX_HISTORY.md#what-carries-over-to-projectscarlett)
-
-## Earlier experiments
-
-Earlier tests, including reduced-settings runs and comparisons with external reference runtimes, are documented in [Matrix Awakens experiment history](MATRIX_HISTORY.md). Those reference runtimes are not required by the current launcher.
+What this work gives ProjectScarlett is recorded in its own pages. [Current title progress](PROGRESS.md)
