@@ -276,7 +276,12 @@ def warm_recorded_pipelines(host, directory, progress=None, executable=None):
             # records, and one hour cut it off part way; a record that hangs the
             # driver is what this guards against, so the limit is generous.
             limit = int(env.get("TUXBOX_REPLAY_TIMEOUT", "") or 4 * 3600)
-            result = own.run(guest, ["--report", str(report)], timeout=limit, output=said)
+            # The guest writes how many records it has replayed, so the window
+            # shows the replay moving through its records instead of standing still.
+            counts = Path(scratch) / "replay-progress.txt"
+            env["TUXBOX_REPLAY_PROGRESS"] = str(counts)
+            result = _run_reporting(lambda: own.run(guest, ["--report", str(report)], timeout=limit, output=said),
+                                    counts, progress)
         except (OSError, subprocess.SubprocessError) as exc:
             report_progress(progress, f"Pipeline warming failed: {exc}", 1, 1)
             return None
@@ -297,6 +302,42 @@ def warm_recorded_pipelines(host, directory, progress=None, executable=None):
         except OSError:
             said = ""
     return said
+
+
+PROGRESS_SECONDS = 1
+
+
+def _run_reporting(run, counts, progress):
+    """Call `run` while showing the replay's progress, and return its result."""
+    import threading
+
+    outcome = {}
+
+    def target():
+        try:
+            outcome["result"] = run()
+        except BaseException as exc:  # handed to the caller below
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=target, name="pipeline-replay", daemon=True)
+    worker.start()
+    shown = None
+    while True:
+        finished = not worker.is_alive()
+        try:
+            done, total, failed = (int(word) for word in counts.read_text().split()[:3])
+        except (OSError, ValueError):
+            done = None
+        if done is not None and (done, total) != shown:
+            shown = (done, total)
+            report_progress(progress, f"Building recorded pipelines: {done:,} of {total:,} ({failed:,} could not "
+                            "be built)", done, total)
+        if finished:
+            break
+        worker.join(PROGRESS_SECONDS)
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["result"]
 
 
 def _recipe_fields(record):

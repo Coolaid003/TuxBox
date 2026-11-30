@@ -97,6 +97,7 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_READBACK_SHARE` | `0` gives each texture readback in flight on a queue its own buffer instead of sharing one |
 | `TUXBOX_XMEM_PRIVATE_VIEWS` | `1` backs XMem physical pages with private memory again. A second mapping of a page is then promoted on its first access, which fails while a host import holds the page (#456); in exchange the pages keep XMem's write watch |
 | `TUXBOX_REPLAY_THREADS` | Threads that replay recorded pipelines during preparation. Default half the cores, 2 to 8 |
+| `TUXBOX_REPLAY_TRACE` | `1` makes the replay guest print each record it starts and finishes. With several replay threads the lines interleave, so set `TUXBOX_REPLAY_THREADS=1` to find a record that takes the device down |
 | `TUXBOX_REPLAY_TIMEOUT` | Seconds preparation lets the pipeline replay run before stopping it. Default `14400` |
 | `TUXBOX_REQUIRE_BUFFER_IMPORT` | `1` fails instead of falling back when memory can't be imported |
 | `TUXBOX_RUNTIME_SERVICES` | `0`, or a list such as `XUser,XGame`, limits the Xbox runtime services |
@@ -134,7 +135,7 @@ All are off by default. Capture variables write the game's data to disk, so don'
 
 ## Build and test tools
 
-`TUXBOX_XSHADER` selects the shader compiler for launcher preparation and `DXC` selects the DirectX Shader Compiler. A launch never builds the translator: it uses this binary when set, otherwise the one the build produced, and refuses with a message when there is none. `python build.py all` compiles it from the sources. `TUXBOX_XSHADER_COVERAGE` names a file to which the compiler appends the instructions of every program it emits; the [shader harness](SHADER_HARNESS.md) sets it for its GPU checks. `TUXBOX_BLESS_PROFILES`, `TUXBOX_ORACLE_*`, `TUXBOX_TEST_*` and the probe and replay variables in `tools/` belong to individual checks. `TUXBOX_PROVIDER`, `TUXBOX_SHADER_SESSION` and `TUXBOX_WINE_*` are internal; don't set them.
+`TUXBOX_XSHADER` selects the shader compiler for launcher preparation and `DXC` selects the DirectX Shader Compiler. A launch never builds the translator: it uses this binary when set, otherwise the one the build produced, and refuses with a message when there is none. `python build.py all` compiles it from the sources. `TUXBOX_XSHADER_COVERAGE` names a file to which the compiler appends the instructions of every program it emits; the [shader harness](SHADER_HARNESS.md) sets it for its GPU checks. `TUXBOX_BLESS_PROFILES`, `TUXBOX_ORACLE_*`, `TUXBOX_TEST_*` and the probe and replay variables in `tools/` belong to individual checks. `TUXBOX_PROVIDER`, `TUXBOX_SHADER_SESSION`, `TUXBOX_REPLAY_PROGRESS` and `TUXBOX_WINE_*` are internal; don't set them.
 
 No variable selects the GameInput declaration. The provider and its guests compile against [`runtime/gameinput/console_abi.h`](../runtime/gameinput/console_abi.h), which this repository publishes.
 

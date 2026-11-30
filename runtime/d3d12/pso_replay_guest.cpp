@@ -346,6 +346,41 @@ void replay_one(ID3D12Device2* device, const fs::path& directory, Totals& totals
 /// Replay threads: `TUXBOX_REPLAY_THREADS` if set, otherwise half the cores
 /// (two to eight), and never more than there are records. Each compile of a
 /// large program can hold a gigabyte, which is what keeps the default modest.
+/// With `TUXBOX_REPLAY_PROGRESS` naming a file, keep "<done> <total> <failed>"
+/// in it, at most twice a second. A replay can run for twenty minutes, and the
+/// launcher shows this file; the guest's own output doesn't reach it.
+class Progress {
+public:
+    void open(std::size_t total) {
+        wchar_t value[4096];
+        const DWORD length = GetEnvironmentVariableW(L"TUXBOX_REPLAY_PROGRESS", value, static_cast<DWORD>(std::size(value)));
+        if (length == 0 || length >= std::size(value)) return;
+        path_ = fs::path(value);
+        total_ = total;
+        write(0, 0);
+    }
+
+    void update(std::size_t done, std::size_t failed) {
+        if (path_.empty()) return;
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto now = std::chrono::steady_clock::now();
+        if (done != total_ && now - last_ < std::chrono::milliseconds(500)) return;
+        last_ = now;
+        write(done, failed);
+    }
+
+private:
+    void write(std::size_t done, std::size_t failed) {
+        std::ofstream file(path_, std::ios::binary | std::ios::trunc);
+        file << done << ' ' << total_ << ' ' << failed << '\n';
+    }
+
+    fs::path path_;
+    std::size_t total_ = 0;
+    std::mutex mutex_;
+    std::chrono::steady_clock::time_point last_{};
+};
+
 unsigned replay_threads(std::size_t records) {
     unsigned threads = 0;
     wchar_t value[16];
@@ -400,9 +435,13 @@ std::string run(const wchar_t* adapter, bool) {
         std::mutex mutex;
         Totals totals;
         std::exception_ptr error;
+        std::atomic<std::size_t> done{0};
+        std::atomic<std::size_t> failed{0};
+        Progress progress;
     } work;
     work.device = device.Get();
     work.records = &records;
+    work.progress.open(records.size());
     const unsigned threads = replay_threads(records.size());
     std::vector<HANDLE> handles;
     for (unsigned i = 0; i < threads; ++i) {
@@ -418,7 +457,10 @@ std::string run(const wchar_t* adapter, bool) {
                     }
                     const std::size_t index = work->next.fetch_add(1);
                     if (index >= work->records->size()) break;
+                    const unsigned failed_before = own.failed;
                     replay_one(work->device, (*work->records)[index], own);
+                    const std::size_t failed = work->failed += own.failed - failed_before;
+                    work->progress.update(++work->done, failed);
                 }
             } catch (...) {
                 std::lock_guard<std::mutex> lock(work->mutex);

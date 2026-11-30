@@ -5,6 +5,7 @@ import json
 import shutil
 import struct
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -456,6 +457,7 @@ class WarmingTheTitlesCache(unittest.TestCase):
                 receipt = prep.warm_recorded_pipelines(Host(), records)
             self.assertTrue(receipt.startswith("d3d12-pso-replay PASS"), receipt)
 
+
     def test_the_replay_compiles_into_the_driver_cache_the_launch_reads(self):
         # Without the prefix's NVIDIA cache, the replay's compiles went to the
         # driver's default folder, which the launch never reads.
@@ -480,6 +482,35 @@ class WarmingTheTitlesCache(unittest.TestCase):
                 prep.warm_recorded_pipelines(Host(), records)
             self.assertEqual(seen.get("__GL_SHADER_DISK_CACHE_PATH"), str(root / "prefix" / "shadercache"))
             self.assertEqual(seen.get("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"), "1")
+
+    def test_the_replay_reports_its_progress_while_it_runs(self):
+        # The replay can run for twenty minutes with nothing else on screen, so
+        # the guest writes how far it is and preparation shows it.
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            records = root / "records"
+            records.mkdir()
+            replay = root / "build/d3d12-smoke/d3d12-pso-replay.exe"
+            replay.parent.mkdir(parents=True)
+            replay.write_bytes(b"helper")
+
+            class Host:
+                env = {"WINEPREFIX": str(root / "prefix")}
+
+                def run(self, executable, arguments, **options):
+                    where = Path(self.env["TUXBOX_REPLAY_PROGRESS"])
+                    for done in (0, 40, 100):
+                        where.write_text(f"{done} 100 {done // 4}\n")
+                        time.sleep(0.3)
+                    return SimpleNamespace(returncode=0, stdout=b"d3d12-pso-replay PASS records=100\n")
+
+            seen = []
+            with patch.object(prep, "ROOT", root), patch.object(prep, "PROGRESS_SECONDS", 0.05), \
+                 patch("project_tuxbox.host.configure_pipeline_cache"), \
+                 patch.object(prep, "_current_translations", return_value=(records, 0, 0, 0, 0)):
+                prep.warm_recorded_pipelines(Host(), records, lambda message, done, total: seen.append((done, total)))
+            self.assertIn((40, 100), seen)
+            self.assertIn((100, 100), seen)
 
 
 class PipelineHelper(unittest.TestCase):
