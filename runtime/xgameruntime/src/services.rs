@@ -116,12 +116,17 @@ unsafe extern "system" fn deliver(block: *mut c_void, _canceled: bool) {
 ///
 /// # Safety
 ///
-/// `block` must be null or the title's XAsyncBlock, alive until its completion
-/// callback has run.
+/// `block` must be null or the title's XAsyncBlock, alive until this operation
+/// completes and, when it has a callback, until that callback has run.
 pub(super) unsafe fn complete(block: *mut c_void, status: i32, size: usize, payload: Payload) -> i32 {
     if block.is_null() {
         return INVALID;
     }
+    // Read the block before publishing the result: once the result is visible, a title that set no
+    // callback may free the block.
+    // SAFETY: a nonnull XAsyncBlock begins with its queue handle, and its callback field is the
+    // third pointer; the block is alive until this operation completes (`# Safety`).
+    let (queue, callback) = unsafe { (block.cast::<usize>().read(), block.cast::<usize>().add(2).read()) };
     let key = block as usize;
     let run_only = {
         let mut ops = OPERATIONS.lock().unwrap_or_else(|e| e.into_inner());
@@ -132,18 +137,25 @@ pub(super) unsafe fn complete(block: *mut c_void, status: i32, size: usize, payl
     if run_only {
         record_completed_run(key);
     }
-    // SAFETY: a nonnull XAsyncBlock begins with its queue handle.
-    let queue = unsafe { block.cast::<usize>().read() };
-    // SAFETY: `queue` is the block's queue handle or zero, and `block` stays alive until `deliver` runs, as
-    // `submit_completion` requires.
-    if unsafe { queue::submit_completion(queue, block, deliver) } != OK {
+    // Without a callback nothing may touch the block again, but the queue still gets its item.
+    let route: queue::Callback = if callback == 0 { ignore } else { deliver };
+    // SAFETY: `queue` is the block's queue handle or zero; with a callback the block stays alive until
+    // `deliver` runs, and `ignore` never reads it, as `submit_completion` requires.
+    if unsafe { queue::submit_completion(queue, block, route) } != OK {
         // No usable queue: deliver synchronously, as the console does when the
         // completion port is immediate.
-        // SAFETY: `block` is the title's live XAsyncBlock (above).
-        unsafe { deliver(block, false) };
+        // SAFETY: as above.
+        unsafe { route(block, false) };
     }
     OK
 }
+
+/// The completion of a block with no callback, which must not touch the block.
+///
+/// # Safety
+///
+/// None: neither argument is used.
+unsafe extern "system" fn ignore(_block: *mut c_void, _canceled: bool) {}
 
 /// XAsyncRun(async, work) (threading slot 6): run `work(async)` on the block's
 /// work port, then complete with its result.
@@ -953,8 +965,8 @@ pub(super) unsafe extern "system" fn store_create_context(
 /// XStoreCloseContextHandle(context): the context lives in this DLL.
 pub(super) extern "system" fn store_close_context(_: &Object, _context: *mut c_void) {}
 
-/// `XStoreGameLicense` (XStore.h): skuStoreId[18], four bool, the trial
-/// counter, trialUniqueId[64], then time_t. 104 bytes, as the 26100 header.
+/// `XStoreGameLicense` (XStore.h): `skuStoreId[18]`, four bool, the trial
+/// counter, `trialUniqueId[64]`, then time_t. 104 bytes, as the 26100 header.
 #[repr(C)]
 struct StoreGameLicense {
     sku_store_id: [u8; 18],

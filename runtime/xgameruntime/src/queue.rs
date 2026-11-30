@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-type Callback = unsafe extern "system" fn(*mut c_void, bool);
+pub(super) type Callback = unsafe extern "system" fn(*mut c_void, bool);
 type Terminated = unsafe extern "system" fn(*mut c_void);
 type Handle = usize;
 const MANUAL: u32 = 0;
