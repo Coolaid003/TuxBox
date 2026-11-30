@@ -9,6 +9,8 @@ use windows::core::{HRESULT, Interface};
 fn host_query<T>(device: &Device, feature: D3D12_FEATURE, mut record: T) -> Result<T, HRESULT> {
     let host = &device.native;
     // Each caller uses the desktop record for this feature, including its exact size.
+    // SAFETY: `record` is a local `T` of the size passed, and each caller passes the desktop record for
+    // `feature`, which holds no pointers.
     let hr = unsafe {
         (host.vtable().CheckFeatureSupport)(
             host.as_raw(),
@@ -54,6 +56,9 @@ fn shared_format(format: DXGI_FORMAT) -> bool {
     (1..=DXGI_FORMAT_B4G4R4A4_UNORM.0).contains(&format.0)
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn query(
     device: &Device,
     feature: D3D12_FEATURE,
@@ -75,20 +80,29 @@ pub(super) unsafe extern "system" fn query(
     }
     // The guest owns at least the known prefix. Read only the inputs and
     // commit only successful outputs, leaving padding and extensions intact.
+    // SAFETY: `data` is non-null and the title's record holds at least `minimum` bytes for this feature
+    // (checked above, the proxy contract), as `translate` requires.
     unsafe { translate(device, feature, data.cast()) }.map_or_else(|error| error, |()| S_OK)
 }
 
+/// # Safety
+///
+/// `words` must be readable and writable for the feature's known record size, which `query` checks.
 unsafe fn translate(
     device: &Device,
     feature: D3D12_FEATURE,
     words: *mut u32,
 ) -> Result<(), HRESULT> {
     match feature {
+        // SAFETY: a D3D12_OPTIONS record holds at least 64 bytes (`# Safety`, checked by `query`); the access
+        // is unaligned.
         D3D12_FEATURE_D3D12_OPTIONS => unsafe {
             words.cast::<[u32; 16]>().write_unaligned(options(device)?)
         },
         D3D12_FEATURE_D3D12_OPTIONS5 => {
             // No shader-resource-only tiled tier, render pass, or DXR tier is advertised.
+            // SAFETY: a D3D12_OPTIONS5 record holds at least 12 bytes (`# Safety`, checked by `query`); the
+            // access is unaligned.
             unsafe { words.cast::<[u32; 3]>().write_unaligned([0; 3]) };
         }
         D3D12_FEATURE_D3D12_OPTIONS7 => {
@@ -100,6 +114,8 @@ unsafe fn translate(
             } else {
                 D3D12_MESH_SHADER_TIER_NOT_SUPPORTED
             };
+            // SAFETY: a D3D12_OPTIONS7 record holds at least 8 bytes (`# Safety`, checked by `query`); the
+            // access is unaligned.
             unsafe { words.cast::<[u32; 2]>().write_unaligned([mesh.0 as u32, 0]) };
         }
         D3D12_FEATURE_ROOT_SIGNATURE => {
@@ -108,6 +124,8 @@ unsafe fn translate(
                 HighestVersion: D3D_ROOT_SIGNATURE_VERSION_1_0,
             };
             let result = host_query(device, feature, record)?;
+            // SAFETY: a ROOT_SIGNATURE record holds at least 4 bytes (`# Safety`, checked by `query`); the
+            // access is unaligned.
             unsafe { words.write_unaligned(result.HighestVersion.0 as u32) };
         }
         D3D12_FEATURE_GPU_VIRTUAL_ADDRESS_SUPPORT => {
@@ -120,9 +138,13 @@ unsafe fn translate(
                 result.MaxGPUVirtualAddressBitsPerResource.min(40),
                 result.MaxGPUVirtualAddressBitsPerProcess.min(40),
             ];
+            // SAFETY: a GPU_VIRTUAL_ADDRESS_SUPPORT record holds at least 8 bytes (`# Safety`, checked by
+            // `query`); the access is unaligned.
             unsafe { words.cast::<[u32; 2]>().write_unaligned(bits) };
         }
         D3D12_FEATURE_FORMAT_SUPPORT => {
+            // SAFETY: a FORMAT_SUPPORT record holds at least 12 bytes (`# Safety`, checked by `query`); the
+            // access is unaligned.
             let format = unsafe { words.cast::<DXGI_FORMAT>().read_unaligned() };
             // Console-only format numbers have no native mapping here. Zero
             // support lets a title keep enumerating the remaining formats.
@@ -143,9 +165,13 @@ unsafe fn translate(
             } else {
                 return Err(E_INVALIDARG);
             };
+            // SAFETY: bytes 4..12 of a FORMAT_SUPPORT record, which holds at least 12 (`# Safety`); the write
+            // is unaligned.
             unsafe { words.add(1).cast::<[u32; 2]>().write_unaligned(flags) };
         }
         D3D12_FEATURE_FORMAT_INFO => {
+            // SAFETY: a FORMAT_INFO record holds at least 8 bytes (`# Safety`, checked by `query`); the
+            // access is unaligned.
             let format = unsafe { words.cast::<DXGI_FORMAT>().read_unaligned() };
             if !shared_format(format) {
                 return Err(E_INVALIDARG);
@@ -155,9 +181,12 @@ unsafe fn translate(
                 ..Default::default()
             };
             let result = host_query(device, feature, record)?;
+            // SAFETY: byte 4 of a FORMAT_INFO record, which holds at least 8 (`# Safety`).
             unsafe { words.add(1).cast::<u8>().write(result.PlaneCount) };
         }
         D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS => {
+            // SAFETY: a MULTISAMPLE_QUALITY_LEVELS record holds at least 16 bytes (`# Safety`, checked by
+            // `query`); the access is unaligned.
             let [format, count, flags] = unsafe { words.cast::<[u32; 3]>().read_unaligned() };
             let format = DXGI_FORMAT(format as i32);
             if !shared_format(format) {
@@ -178,6 +207,8 @@ unsafe fn translate(
                     && (flags == 0 || flags == tiled)
                     && result.NumQualityLevels != 0,
             );
+            // SAFETY: bytes 12..16 of a MULTISAMPLE_QUALITY_LEVELS record, which holds at least 16 (`#
+            // Safety`); the write is unaligned.
             unsafe { words.add(3).write_unaligned(levels) };
         }
         _ => return Err(E_NOTIMPL),

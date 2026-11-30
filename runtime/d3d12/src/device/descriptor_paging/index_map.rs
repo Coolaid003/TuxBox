@@ -24,10 +24,12 @@ impl Upload {
     fn new(device: &ID3D12Device, count: u32) -> Result<Self> {
         let native = upload_buffer(device, (1 + u64::from(count)) * 4)?;
         let mut data = std::ptr::null_mut();
+        // SAFETY: `native` is a live upload buffer, and `data` a local the call fills.
         unsafe { native.Map(0, Some(&D3D12_RANGE::default()), Some(&mut data))? };
         if data.is_null() {
             return Err(E_POINTER.into());
         }
+        // SAFETY: `data` is the mapped upload buffer, at least 4 bytes; the CPU only writes it.
         unsafe { data.cast::<u32>().write_volatile(u32::from(count != 0)) };
         Ok(Self::Native {
             native,
@@ -40,6 +42,8 @@ impl Upload {
             Self::Native { address, .. } => {
                 // CPU writes are serialized by the arena lock. The resource stays
                 // mapped for its lifetime; no CPU read from write-combined memory.
+                // SAFETY: the buffer holds `1 + count` words and `logical < count` (`assign` indexes `slots`,
+                // `count` long, first); it stays mapped while this lives.
                 unsafe {
                     (*address as *mut u32)
                         .add(1 + logical)
@@ -63,6 +67,7 @@ impl Upload {
 impl Drop for Upload {
     fn drop(&mut self) {
         match self {
+            // SAFETY: `new` mapped the buffer, and this releases that mapping once.
             Self::Native { native, .. } => unsafe { native.Unmap(0, None) },
             #[cfg(test)]
             Self::Mock(_) => {}
@@ -328,6 +333,7 @@ impl Direct {
 /// # Safety
 /// The owner must be the controlling unknown of the live guest device.
 pub(crate) unsafe fn index_map(owner: &IUnknown, arena: Option<&Arena>) -> Result<ID3D12Resource> {
+    // SAFETY: `owner` is the controlling unknown of the live guest device (`# Safety`), a `Device` proxy.
     let device = unsafe { &*owner.as_raw().cast::<Device>() };
     let Some(arena) = arena else {
         let mut identity = device

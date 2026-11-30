@@ -75,6 +75,9 @@ impl BackingGuard {
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs), for an internal unit proxy's `QueryInterface`.
 unsafe extern "system" fn unknown_query<N, S>(
     this: *mut Proxy<N, S>,
     iid: *const GUID,
@@ -83,13 +86,16 @@ unsafe extern "system" fn unknown_query<N, S>(
     if out.is_null() {
         return E_POINTER;
     }
+    // SAFETY: `out` is non-null (checked above) and writable (the proxy contract).
     unsafe { out.write(core::ptr::null_mut()) };
     if iid.is_null() {
         return E_POINTER;
     }
+    // SAFETY: `iid` is non-null (checked above) and points to a GUID (the proxy contract).
     if unsafe { iid.read_unaligned() } != windows::core::IUnknown::IID {
         return windows::Win32::Foundation::E_NOINTERFACE;
     }
+    // SAFETY: `this` is a live proxy, and `out` non-null and writable (the proxy contract).
     unsafe {
         crate::proxy::add_ref(this);
         out.write(this.cast());
@@ -107,6 +113,8 @@ fn attach_heap_guard(
         crate::slot!(crate::proxy::release::<(), Arc<BackingGuard>>),
     ];
     let mut out = core::ptr::null_mut();
+    // SAFETY: `GUARD_SLOTS` is the table for these unit proxies with a guard state, and `out` is a local; the
+    // new proxy's one reference passes to `marker`, and the heap takes its own.
     unsafe {
         crate::proxy::allocate(&GUARD_SLOTS, &[], (), None, guard.clone(), &mut out).ok()?;
         let marker = windows::core::IUnknown::from_raw(out);
@@ -117,6 +125,8 @@ fn attach_heap_guard(
 fn attach_import(resource: &ID3D12Resource, heap: &Arc<ImportedHeap>) -> windows::core::Result<()> {
     static MARKER: Slots<8> = child_slots::<ID3D12Heap, Arc<ImportedHeap>, 8>();
     let mut out = core::ptr::null_mut();
+    // SAFETY: `MARKER` is the table for heap proxies with an import state, and `out` is a local; the new
+    // proxy's one reference passes to `marker`, and the resource takes its own.
     unsafe {
         crate::proxy::allocate(&MARKER, &[], heap.native.clone(), None, heap.clone(), &mut out).ok()?;
         let marker = windows::core::IUnknown::from_raw(out);
@@ -125,7 +135,11 @@ fn attach_import(resource: &ID3D12Resource, heap: &Arc<ImportedHeap>) -> windows
 }
 
 type Heap = Proxy<ID3D12Heap, D3D12_HEAP_DESC>;
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 unsafe extern "system" fn get_desc(heap: &Heap, out: *mut D3D12_HEAP_DESC) -> *mut D3D12_HEAP_DESC {
+    // SAFETY: `out` is the struct return pointer, writable for one description (the proxy contract).
     unsafe { out.write(heap.state) };
     out
 }
@@ -137,6 +151,9 @@ static HEAP: Slots<11> = {
     table
 };
 
+/// # Safety
+///
+/// `object` must be null or a live guest COM object, and `owner` the guest device that would own it.
 pub(super) unsafe fn memory_heap<'a>(
     object: *mut c_void,
     owner: *mut c_void,
@@ -145,6 +162,9 @@ pub(super) unsafe fn memory_heap<'a>(
     unsafe { unwrap::<ID3D12Heap, D3D12_HEAP_DESC>(object, owner, &HEAP).map(|heap| &heap.native) }
 }
 
+/// # Safety
+///
+/// `object` must be null or a live guest COM object, and `owner` the guest device that would own it.
 pub(super) unsafe fn pageable(object: *mut c_void, owner: *mut c_void) -> Option<ID3D12Pageable> {
     // SAFETY: each unwrap checks the vtable and the owning device. These four
     // objects are pageable, and the cast keeps a reference for the caller.
@@ -163,16 +183,21 @@ pub(super) unsafe fn pageable(object: *mut c_void, owner: *mut c_void) -> Option
     }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn create(
     device: &Device,
     desc: *const D3D12_HEAP_DESC,
     iid: *const GUID,
     out: Out,
 ) -> HRESULT {
+    // SAFETY: `iid` and `out` are null or valid (the proxy contract), as `check_output` requires.
     let status = unsafe { check_output::<ID3D12Heap>(iid, out) };
     if status.is_err() {
         return status;
     }
+    // SAFETY: `desc` is null or the title's heap description (the proxy contract).
     let Some(desc) = (unsafe { desc.as_ref() }) else {
         return E_INVALIDARG;
     };
@@ -186,6 +211,8 @@ pub(super) unsafe extern "system" fn create(
         return E_NOTIMPL;
     }
     let mut native = None;
+    // SAFETY: the native device is live, the description is the title's own for this call, and `native` a
+    // local `Option` the call fills.
     if let Err(error) = unsafe { device.native.CreateHeap::<ID3D12Heap>(desc, &mut native) } {
         return error.code();
     }
@@ -194,12 +221,18 @@ pub(super) unsafe extern "system" fn create(
     };
     super::charges::heap(&native, super::charges::Category::TitleHeap);
     // GetDesc reflects the size and alignment the driver actually granted.
+    // SAFETY: `native` is the live heap created above; `GetDesc` only reads it.
     let actual = unsafe { native.GetDesc() };
+    // SAFETY: `HEAP` is the table for heap proxies with a description state, and `out` was checked above (the
+    // proxy contract).
     unsafe { wrap_pageable(Ok(native), &HEAP, device, actual, out) }
 }
 
 // At RVA 0x57a4b6a Frosty calls Device5 slot 85 with a pageable and
 // D3D12_RESIDENCY_PRIORITY_HIGH after allocating an acceleration-structure buffer.
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn residency_priority(
     device: &Device,
     count: u32,
@@ -226,6 +259,8 @@ pub(super) unsafe extern "system" fn residency_priority(
         // SAFETY: the guest supplies count borrowed COM pointers. Each unwrap
         // verifies our vtable and owning device before accessing a native pointer.
         let object = unsafe { objects.add(i).read() };
+        // SAFETY: `unwrap` and the lookups check the vtable and owning device before touching any native
+        // pointer, so each object is a live COM object of this device or refused.
         let pageable = unsafe {
             if let Some(resource) = super::resource(object, owner) {
                 committed(resource).then(|| resource.as_raw())
@@ -267,14 +302,19 @@ pub(super) fn mark_committed(resource: &ID3D12Resource, flags: D3D12_HEAP_FLAGS)
     }
     let mark = 1u8;
     // A resource left unmarked only loses its priority hint.
+    // SAFETY: `resource` is live, and the mark is a local byte the call copies.
     let _ = unsafe { resource.SetPrivateData(&COMMITTED, 1, Some(core::ptr::from_ref(&mark).cast())) };
 }
 
 fn committed(resource: &ID3D12Resource) -> bool {
     let (mut size, mut mark) = (1u32, 0u8);
+    // SAFETY: `resource` is live, and `size` and `mark` are locals the call fills, `size` saying one byte.
     unsafe { resource.GetPrivateData(&COMMITTED, &mut size, Some(core::ptr::from_mut(&mut mark).cast())) }.is_ok()
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn place(
     device: &Device,
     heap: *mut c_void,
@@ -285,14 +325,18 @@ pub(super) unsafe extern "system" fn place(
     iid: *const GUID,
     out: Out,
 ) -> HRESULT {
+    // SAFETY: `iid` and `out` are null or valid (the proxy contract), as `check_output` requires.
     let status = unsafe { check_output::<ID3D12Resource>(iid, out) };
     if status.is_err() {
         return status;
     }
+    // SAFETY: `heap` is null or a live guest COM object (the proxy contract), `HEAP` the heap proxies' table
+    // and the identity this device's, as `unwrap` requires.
     let Some(heap): Option<&Heap> = (unsafe { unwrap(heap, identity(device).as_raw(), &HEAP) })
     else {
         return E_INVALIDARG;
     };
+    // SAFETY: `desc` is null or the title's resource description (the proxy contract).
     let Some(desc) = (unsafe { desc.as_ref() }) else {
         return E_INVALIDARG;
     };
@@ -363,6 +407,7 @@ pub(super) unsafe extern "system" fn place(
                 host.Flags.0,
                 host.Alignment,
                 initial.0,
+                // SAFETY: `clear` is null or the title's clear value (the proxy contract).
                 unsafe { clear.as_ref() }.map(|c| c.Format.0),
             )
         });
@@ -384,6 +429,8 @@ pub(super) unsafe extern "system" fn place(
             return report("host", E_INVALIDARG);
         }
         let host1 = super::allocation::resource_desc1(&host);
+        // SAFETY: the heap and the descriptions are live for this call, and `native` is a local `Option` the
+        // call fills.
         if let Err(error) = unsafe {
             api.CreatePlacedResource2::<_, ID3D12Resource>(
                 &heap.native,
@@ -403,6 +450,8 @@ pub(super) unsafe extern "system" fn place(
         {
             return report("host", hr);
         }
+    // SAFETY: the heap and the descriptions are live for this call, and `native` is a local `Option` the call
+    // fills.
     } else if let Err(error) = unsafe {
         device.native.CreatePlacedResource::<_, ID3D12Resource>(
             &heap.native,
@@ -415,6 +464,7 @@ pub(super) unsafe extern "system" fn place(
     } {
         return report("host", error.code());
     }
+    // SAFETY: `out` was checked above (the proxy contract), as `depth::wrap` requires.
     unsafe {
         super::depth::wrap::<false>(
             device,
@@ -434,6 +484,8 @@ fn commit_guest_pages(start: u64, bytes: u64) -> bool {
         return false;
     }
     // Commit only this view. The surrounding reservation stays a reservation.
+    // SAFETY: `start..start + bytes` is title memory the title placed this heap at, where no Rust value
+    // lives; a commit only makes reserved pages usable, and fails outside a reservation.
     !unsafe { VirtualAlloc(Some(start as _), bytes as usize, MEM_COMMIT, PAGE_READWRITE) }.is_null()
 }
 
@@ -470,6 +522,7 @@ impl RenderHeaps {
     fn mixed(&self, device: &ID3D12Device) -> bool {
         *self.1.get_or_init(|| {
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
+            // SAFETY: `options` is a local of the size passed.
             unsafe { device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, (&raw mut options).cast(),
                 size_of_val(&options) as u32) }.is_ok()
                 && options.ResourceHeapTier.0 >= D3D12_RESOURCE_HEAP_TIER_2.0
@@ -513,6 +566,7 @@ impl RenderHeaps {
             Flags: if mixed { D3D12_HEAP_FLAG_ALLOW_ALL_BUFFERS_AND_TEXTURES } else { D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES },
         };
         let mut native = None;
+        // SAFETY: `device` is live, the description is a local, and `native` a local `Option` the call fills.
         unsafe { device.CreateHeap(&desc, &mut native)? };
         let native: ID3D12Heap = native.ok_or(E_POINTER)?;
         super::charges::heap(&native, super::charges::Category::RenderHeap);
@@ -543,6 +597,10 @@ fn any_committed(start: u64, end: u64) -> bool {
     false
 }
 
+/// # Safety
+///
+/// `clear` must be null or one clear value, `out` writable for the created interface pointer, and `address`
+/// title memory the title placed the resource at.
 unsafe fn place_gpu_target(
     device: &Device, address: u64, desc: &D3D12_RESOURCE_DESC,
     initial: D3D12_BARRIER_LAYOUT, clear: *const D3D12_CLEAR_VALUE, out: Out,
@@ -577,6 +635,7 @@ unsafe fn place_gpu_target(
             (!formats.is_empty())
                 .then(|| super::allocation::packed_requirements(&device.native, 0, desc))
                 .flatten()
+                // SAFETY: `desc` is a local description, and no per-resource output is asked for.
                 .unwrap_or_else(|| unsafe { api.GetResourceAllocationInfo2(0, 1, desc, None) })
         };
         let mut allocation = requirements(&host);
@@ -629,9 +688,12 @@ unsafe fn place_gpu_target(
         render_heap = Some(entry);
         step = "host placement";
         let mut resource = None;
+        // SAFETY: `heap` is live, and the description, clear value and formats are locals or the title's for
+        // this call; `resource` is a local `Option` the call fills.
         unsafe { api.CreatePlacedResource2(&heap, offset, &host, initial, clear.as_ref().map(core::ptr::from_ref),
             (!formats.is_empty()).then_some(formats), &mut resource)? };
         let resource: ID3D12Resource = resource.ok_or(E_POINTER)?;
+        // SAFETY: `resource` and `heap` are live; the resource takes its own reference to the heap.
         unsafe { resource.SetPrivateDataInterface(&IMPORTED_HEAP, &heap)? };
         if crate::diagnostics::display::enabled() && renderable && desc.Width >= 1920 {
             crate::diagnostics::log_once(&std::sync::Once::new(), || format!(
@@ -663,17 +725,25 @@ unsafe fn place_gpu_target(
         }
     } else { None };
     let backing = super::views::TextureAddress::with_heap(device, &native, address as usize, false, None, render_heap, depth, 0, None);
+    // SAFETY: `RESOURCE` is the table for resource proxies with this state, and `out` was checked above (the
+    // proxy contract).
     unsafe { wrap_pageable(Ok(native), &RESOURCE, device, super::ResourceState::from(super::Backing::Addressed(backing, *desc)), out) }
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn committed_layout(
     device: &Device, heap: *const D3D12_HEAP_PROPERTIES, flags: D3D12_HEAP_FLAGS,
     guest: *const D3D12_RESOURCE_DESC, initial: D3D12_BARRIER_LAYOUT,
     clear: *const D3D12_CLEAR_VALUE, protected: *mut c_void, count: u32,
     formats: *const windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT, iid: *const GUID, out: Out,
 ) -> HRESULT {
+    // SAFETY: `iid` and `out` are null or valid (the proxy contract), as `check_output` requires.
     let status = unsafe { check_output::<ID3D12Resource>(iid, out) };
     if status.is_err() { return status; }
+    // SAFETY: `heap` and `guest` are null or the title's heap properties and description (the proxy
+    // contract).
     let (Some(heap), Some(desc)) = (unsafe { (heap.as_ref(), guest.as_ref()) }) else { return E_INVALIDARG };
     if !protected.is_null() { return E_NOTIMPL; }
     if count > 0 && formats.is_null() { return E_INVALIDARG; }
@@ -683,6 +753,8 @@ pub(super) unsafe extern "system" fn committed_layout(
     let castable = if count == 0 {
         needs_cast.then_some(packed)
     } else {
+        // SAFETY: `formats` is non-null with a non-zero `count` (checked above) and holds `count` formats
+        // (the proxy contract).
         let caller = unsafe { std::slice::from_raw_parts(formats, count as usize) };
         if needs_cast && packed.iter().any(|fmt| !caller.contains(fmt)) {
             merged_castable.extend_from_slice(caller);
@@ -717,6 +789,8 @@ pub(super) unsafe extern "system" fn committed_layout(
     }
     let api: ID3D12Device10 = match device.native.cast() { Ok(device) => device, Err(e) => return e.code() };
     let mut native = None;
+    // SAFETY: the native device is live, the descriptions are locals or the title's for this call, and
+    // `native` is a local `Option` the call fills.
     if let Err(error) = unsafe { api.CreateCommittedResource3::<_, ID3D12Resource>(heap, flags, &host, initial, clear.as_ref().map(core::ptr::from_ref), None, castable, &mut native) } {
         crate::diagnostics::recording_error(format_args!("committed resource dim={} size={}x{} fmt={} layout={:#x} flags={:#x} initial={} heap={:#x} failed {:?}", desc.Dimension.0, desc.Width, desc.Height, desc.Format.0, desc.Layout.0, desc.Flags.0, initial.0, flags.0, error.code()));
         return error.code();
@@ -749,6 +823,8 @@ pub(super) unsafe extern "system" fn committed_layout(
     } else {
         super::Backing::ConsoleLayout(desc.Layout, desc.Flags)
     };
+    // SAFETY: `RESOURCE` is the table for resource proxies with this state, and `out` was checked above (the
+    // proxy contract).
     unsafe { wrap_pageable(Ok(native), &RESOURCE, device, super::ResourceState::from(backing), out) }
 }
 
@@ -757,6 +833,7 @@ fn validate_shared_range(start: u64, end: u64) -> windows::core::Result<()> {
     let mut cursor = start;
     while cursor < end {
         let mut region = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: VirtualQuery only reads the address space map; `region` is a local of the size passed.
         if unsafe { VirtualQuery(Some(cursor as _), &mut region, size_of_val(&region)) } == 0
             || region.State != MEM_COMMIT || region.Protect != PAGE_READWRITE {
             return Err(E_INVALIDARG.into());

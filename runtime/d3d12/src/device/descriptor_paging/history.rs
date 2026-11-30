@@ -45,8 +45,11 @@ impl History {
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
             NodeMask: 0,
         };
+        // SAFETY: `device` is live, and the description is a local.
         let heap: ID3D12DescriptorHeap = unsafe { device.CreateDescriptorHeap(&desc)? };
+        // SAFETY: the heap is live; the call only reads its start.
         let start = unsafe { heap.GetCPUDescriptorHandleForHeapStart() }.ptr;
+        // SAFETY: the device is live; the call only reads a constant.
         let stride = unsafe { device.GetDescriptorHandleIncrementSize(desc.Type) } as usize;
         // The kept views carry the same tracking as a heap slot's.
         let state = &owner.state;

@@ -27,6 +27,7 @@ impl Upload {
     fn new(device: &ID3D12Device, values: &[u32], count: usize) -> Result<Self> {
         let native = upload_buffer(device, count.max(1) as u64 * 4)?;
         let mut data = std::ptr::null_mut();
+        // SAFETY: `native` is a live upload buffer, and `data` a local the call fills.
         unsafe { native.Map(0, Some(&D3D12_RANGE::default()), Some(&mut data))? };
         if data.is_null() {
             return Err(E_POINTER.into());
@@ -41,12 +42,15 @@ impl Upload {
     fn set(&self, slot: usize, value: u32) {
         // Writes are serialized by the arena's stride lock. The buffer stays
         // mapped for its lifetime; the CPU never reads it back.
+        // SAFETY: the buffer holds one word per arena slot and callers pass slots below the arena's count; it
+        // stays mapped while this lives, and the CPU never reads it back.
         unsafe { (self.address as *mut u32).add(slot).write_volatile(value) };
     }
 }
 
 impl Drop for Upload {
     fn drop(&mut self) {
+        // SAFETY: `new` mapped the buffer, and this releases that mapping once.
         unsafe { self.native.Unmap(0, None) };
     }
 }

@@ -34,6 +34,9 @@ struct State {
     flip_scheduled: bool,
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn interval(
     device: &Device,
     output: *mut c_void,
@@ -54,12 +57,15 @@ pub(super) unsafe extern "system" fn interval(
         8333..=8342 | 25000..=25025 => return E_NOTIMPL,
         _ => return E_INVALIDARG,
     }
+    // SAFETY: `output` is null or the title's live DXGI output (the proxy contract), borrowed for this call.
     if let Some(output) = unsafe { IDXGIOutput::from_raw_borrowed(&output) } {
+        // SAFETY: `output` is live, and both calls return owned results.
         let adapter = match unsafe { output.GetParent::<IDXGIAdapter>().and_then(|a| a.GetDesc()) }
         {
             Ok(adapter) => adapter,
             Err(error) => return error.code(),
         };
+        // SAFETY: the native device is live; the call only reads its LUID.
         let luid = unsafe { device.native.GetAdapterLuid() };
         if adapter.AdapterLuid != luid {
             return E_INVALIDARG;
@@ -89,23 +95,33 @@ pub(super) struct SignalList {
     handles: *const HANDLE,
 }
 
+/// # Safety
+///
+/// `list` must be null or point to a signal list whose `handles` holds `count` handles.
 unsafe fn duplicate_signals(list: *const SignalList) -> Result<Vec<OwnedHandle>, HRESULT> {
+    // SAFETY: `list` is null or a signal list (`# Safety`).
     let Some(list) = (unsafe { list.as_ref() }) else {
         return Ok(Vec::new());
     };
     if list.count > 7 || (list.count == 0) != list.handles.is_null() {
         return Err(E_INVALIDARG);
     }
+    // SAFETY: GetCurrentProcess returns a pseudo-handle and has no preconditions.
     let process = unsafe { GetCurrentProcess() };
     let mut owned = Vec::with_capacity(list.count as usize);
     for index in 0..list.count as usize {
+        // SAFETY: the list holds `count` handles, non-null when `count` is non-zero (checked above, `#
+        // Safety`), and `index < count`.
         let handle = unsafe { list.handles.add(index).read_unaligned() };
         if handle.is_invalid()
+            // SAFETY: `i < index < count`, inside the list's handles (`# Safety`).
             || (0..index).any(|i| unsafe { list.handles.add(i).read_unaligned() } == handle)
         {
             return Err(E_INVALIDARG);
         }
         let mut copy = HANDLE::default();
+        // SAFETY: the pseudo-handles name this process, `handle` is the title's (a stale one makes the call
+        // fail), and `copy` is a local the call fills.
         unsafe {
             DuplicateHandle(
                 process,
@@ -119,11 +135,15 @@ unsafe fn duplicate_signals(list: *const SignalList) -> Result<Vec<OwnedHandle>,
         }
         .map_err(|e| e.code())?;
         // DuplicateHandle transferred a new, independently owned kernel handle.
+        // SAFETY: `copy` is the new handle `DuplicateHandle` made, owned by nothing else.
         owned.push(unsafe { OwnedHandle::from_raw_handle(copy.0) });
     }
     Ok(owned)
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn schedule(
     device: &Device,
     kind: u32,
@@ -154,6 +174,8 @@ pub(super) unsafe extern "system" fn schedule(
             if flags == 1 && !signals.is_null() {
                 return E_INVALIDARG;
             }
+            // SAFETY: `signals` is null or the title's signal list (the proxy contract), as
+            // `duplicate_signals` requires.
             state.flip = match unsafe { duplicate_signals(signals) } {
                 Ok(handles) => handles,
                 Err(error) => return error,
@@ -166,6 +188,9 @@ pub(super) unsafe extern "system" fn schedule(
     S_OK
 }
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn wait(
     device: &Device,
     kind: u32,
@@ -180,6 +205,8 @@ pub(super) unsafe extern "system" fn wait(
     if !matches!(kind, 0 | 2) || !objects.is_null() || !matches!(flags, 0 | 2) {
         return E_NOTIMPL;
     }
+    // SAFETY: `token` is non-null (checked above) and readable and writable (the proxy contract); the access
+    // is unaligned.
     let mut input = unsafe { token.read_unaligned() };
     let frames = &device.state.frames;
     let mut state = frames.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -236,6 +263,8 @@ pub(super) unsafe extern "system" fn wait(
                 } else {
                     state.pending = Some(id);
                 }
+                // SAFETY: `token` is non-null (checked above) and writable (the proxy contract); the write is
+                // unaligned.
                 unsafe { token.write_unaligned(id) };
             }
             return if ready { S_OK } else { S_FALSE };
@@ -277,7 +306,12 @@ fn next_tick(origin: Instant, interval: Duration, now: Instant) -> Instant {
 
 // The queue holds a strong reference to its controlling guest device. Called
 // only after a successful host presentation, with the token in the guest plane.
+/// # Safety
+///
+/// `identity` must be the live guest device of the queue presenting the frame.
 pub(crate) unsafe fn display_flip(identity: *mut c_void, token: u64) {
+    // SAFETY: the caller passes its queue's controlling guest device, which the queue keeps alive (`#
+    // Safety`).
     let device = unsafe { &*identity.cast::<Device>() };
     let frames = &device.state.frames;
     let mut state = frames.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -288,6 +322,7 @@ pub(crate) unsafe fn display_flip(identity: *mut c_void, token: u64) {
         // title waiting on one of them (ProjectScarlett RVA 0x2482405, with an
         // infinite timeout) must not block forever.
         let mut qpc = 0;
+        // SAFETY: the counter writes the local `qpc`.
         let _ = unsafe { QueryPerformanceCounter(&mut qpc) };
         let superseded: Vec<u64> = state.issued.iter().copied().take_while(|&v| v != token).collect();
         for id in superseded.into_iter().chain([token]) {
@@ -308,6 +343,7 @@ pub(crate) unsafe fn display_flip(identity: *mut c_void, token: u64) {
         state.issued.drain(..=index);
     }
     for handle in &state.flip {
+        // SAFETY: each handle is a duplicate this device owns.
         let _ = unsafe { SetEvent(HANDLE(handle.as_raw_handle())) };
     }
     frames.changed.notify_all();
@@ -330,6 +366,9 @@ pub(super) struct DisplayStatistics {
 
 const _: () = assert!(size_of::<DisplayStatistics>() == 0x38);
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(super) unsafe extern "system" fn statistics(
     device: &Device,
     token: u64,
@@ -340,13 +379,17 @@ pub(super) unsafe extern "system" fn statistics(
     if count.is_null() {
         return E_INVALIDARG;
     }
+    // SAFETY: `count` is non-null (checked above) and readable (the proxy contract); the read is unaligned.
     let capacity = unsafe { count.read_unaligned() };
+    // SAFETY: `count` is non-null (checked above) and writable (the proxy contract); the write is unaligned.
     unsafe { count.write_unaligned(0) };
     if (capacity != 0 && record.is_null()) || token == 0 || kind & 0xffee_eefc != 0 {
         return E_INVALIDARG;
     }
     if capacity != 0 {
         // The guest supplies this many writable 56-byte statistic records.
+        // SAFETY: the title supplies `capacity` writable records at `record`, non-null here (the proxy
+        // contract).
         unsafe { record.write_bytes(0, capacity as usize) };
     }
     if kind == 0 {
@@ -372,6 +415,8 @@ pub(super) unsafe extern "system" fn statistics(
     // The driver counts available records even when the caller supplies no
     // array. Its output stride is 0x38 on both the counting and writing paths.
     if capacity != 0 {
+        // SAFETY: `record` holds at least one writable record (`capacity != 0`) (the proxy contract); the
+        // write is unaligned.
         unsafe {
             record.write_unaligned(DisplayStatistics {
                 kind: 0x10000,
@@ -385,6 +430,7 @@ pub(super) unsafe extern "system" fn statistics(
             })
         };
     }
+    // SAFETY: `count` is non-null (checked above) and writable (the proxy contract); the write is unaligned.
     unsafe { count.write_unaligned(1) };
     S_OK
 }

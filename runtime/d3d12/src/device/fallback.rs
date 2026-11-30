@@ -88,6 +88,9 @@ pub(crate) fn compile(source: &str, profile: windows::core::PCSTR) -> Option<Vec
     // Serialize: compilation happens at most three times per process.
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: the library comes from System32 and `D3DCompile` has the `Compile` signature; the source is
+    // passed with its length, the names are NUL-terminated literals, and the blob the call returns is owned
+    // here and read within its size.
     unsafe {
         let library = LoadLibraryExW(w!("d3dcompiler_47.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
         let compile: Compile = core::mem::transmute(GetProcAddress(library, s!("D3DCompile"))?);

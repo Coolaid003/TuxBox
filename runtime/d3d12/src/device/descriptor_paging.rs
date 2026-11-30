@@ -84,6 +84,7 @@ pub(crate) enum RetireFence {
 impl RetireFence {
     fn completed_value(&self) -> u64 {
         match self {
+            // SAFETY: the fence is live; the call only reads its value.
             Self::Native(fence) => unsafe { fence.GetCompletedValue() },
             #[cfg(test)]
             Self::Mock(value) => value.load(Ordering::Acquire),
@@ -453,6 +454,7 @@ impl Arena {
                 return Err(E_OUTOFMEMORY.into());
             }
             let chunk = D3D12_DESCRIPTOR_HEAP_DESC { NumDescriptors: count, ..cpu };
+            // SAFETY: `device` is live, and the description is a local.
             unsafe { device.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&chunk) }
         })?;
         if staging.len() > 1 {
@@ -463,10 +465,12 @@ impl Arena {
             ));
         }
         let visible = if shader_visible {
+            // SAFETY: `device` is live, and the description is a local.
             unsafe { device.CreateDescriptorHeap(&gpu)? }
         } else {
             staging[0].clone()
         };
+        // SAFETY: the device is live; the call only reads a constant.
         let stride = unsafe { device.GetDescriptorHandleIncrementSize(desc.Type) } as usize;
         let inline = owner.state.device11_queue
             && stride >= INLINE_BYTES
@@ -486,14 +490,17 @@ impl Arena {
         // such a slot would be refused whole.
         // SAFETY: the allocation above is `bytes` long and owned by this arena.
         unsafe { core::ptr::write_bytes(base_address as *mut u8, 0, bytes) };
+        // SAFETY: the heap is live; the call only reads its start.
         let visible_cpu_start = unsafe { visible.GetCPUDescriptorHandleForHeapStart() }.ptr;
         let visible_gpu_start = if desc.Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE {
+            // SAFETY: the heap is live; the call only reads its start.
             unsafe { visible.GetGPUDescriptorHandleForHeapStart() }.ptr
         } else {
             0
         };
         let starts = staging
             .iter()
+            // SAFETY: the heap is live; the call only reads its start.
             .map(|heap| unsafe { heap.GetCPUDescriptorHandleForHeapStart() }.ptr)
             .collect();
         let mut views = staging
@@ -570,6 +577,9 @@ impl Arena {
     fn inline_record(&self, address: usize) -> InlineDescriptor {
         // The arena owns this committed memory. Bounds are checked by callers
         // for the whole record, and the title synchronizes descriptor writes.
+        // SAFETY: callers pass a slot of this arena (`find`, stride-aligned), and each slot holds a whole
+        // record (`inline` needs `stride >= INLINE_BYTES`) in the arena's committed memory; the read is
+        // unaligned.
         unsafe { (address as *const InlineDescriptor).read_unaligned() }
     }
 
@@ -593,6 +603,8 @@ impl Arena {
                 reserved: [0; 2],
             };
             // The caller validated the destination span through the heap API.
+            // SAFETY: the checks above put each slot inside this arena's committed memory, and each slot
+            // holds a whole record; the write is unaligned.
             unsafe { (source as *mut InlineDescriptor).write_unaligned(record) };
         }
     }
@@ -648,6 +660,8 @@ impl Arena {
             .scenes
             .extend(native.scenes.copy_to_deferred(stride, to.ptr, from.ptr, 1));
         crate::diagnostics::display::copy_texture_views(to.ptr, from.ptr, 1, stride);
+        // SAFETY: `to` is a slot of this arena's live visible heap, and `from` a live descriptor its caller
+        // found.
         unsafe {
             native
                 .device
@@ -672,6 +686,7 @@ impl Arena {
         retired.placed.extend(native.placed.clear_deferred(self.stride, to.ptr, 1));
         retired.scenes.extend(native.scenes.clear_deferred(self.stride, to.ptr, 1));
         crate::diagnostics::display::texture_view(to.ptr, None, None);
+        // SAFETY: `to` is a slot of this arena's live visible heap, and `null` a local view description.
         unsafe { native.device.CreateShaderResourceView(None, Some(&null), to) };
     }
 
@@ -702,6 +717,8 @@ impl Arena {
             .scenes
             .extend(native.scenes.copy_to_deferred(self.stride, to.ptr, from.ptr, count));
         crate::diagnostics::display::copy_texture_views(to.ptr, from.ptr, count, self.stride);
+        // SAFETY: `from` is a run of this arena's staging heaps and `to` the same run of its visible heap
+        // (`staging.runs` keeps a run in one piece), both live while the arena is.
         unsafe {
             native.device.CopyDescriptorsSimple(
                 count,
@@ -888,6 +905,7 @@ mod tests;
 /// # Safety
 /// `device` is a live provider device.
 pub(crate) unsafe fn host_handle(device: *mut core::ffi::c_void, handle: D3D12_CPU_DESCRIPTOR_HANDLE) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+    // SAFETY: `device` is a live provider device (`# Safety`).
     let device = unsafe { &*device.cast::<super::Device>() };
     device.state.descriptor_arenas.copy_source(handle)
 }
