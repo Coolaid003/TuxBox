@@ -690,14 +690,17 @@ unsafe fn create_pipeline_x_inner(
         if let Some(status) = unsafe { null_compute(this, root.map(|p| &p.native), desc, compute_threads, None, out) } {
             return status;
         }
-    } else if let Some(table) = &reflected {
-        static FIRST: std::sync::Once = std::sync::Once::new();
-        crate::diagnostics::log_once(&FIRST, || {
-            format!(
-                "created compute pipeline with {} reflected FSSM descriptor slots",
-                table.lengths.iter().map(|&v| u64::from(v)).sum::<u64>()
-            )
-        });
+    } else {
+        crate::progress::compute_created();
+        if let Some(table) = &reflected {
+            static FIRST: std::sync::Once = std::sync::Once::new();
+            crate::diagnostics::log_once(&FIRST, || {
+                format!(
+                    "created compute pipeline with {} reflected FSSM descriptor slots",
+                    table.lengths.iter().map(|&v| u64::from(v)).sum::<u64>()
+                )
+            });
+        }
     }
     // SAFETY: `PIPELINE` is the table for pipeline proxies with this state, and `out` was checked above (the
     // proxy contract).
@@ -821,6 +824,7 @@ unsafe fn null_compute(
         })
     });
     substituted("compute");
+    crate::progress::compute_stand_in();
     // SAFETY: `PIPELINE` is the table for pipeline proxies with this state, and `out` is writable (`#
     // Safety`).
     Some(unsafe {

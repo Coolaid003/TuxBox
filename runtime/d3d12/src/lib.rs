@@ -200,12 +200,21 @@ extern "C" fn uninstall_on_detach() {
     survey::uninstall_handler();
 }
 
+/// Report what the compute pipeline policy cost this run, on the same detach
+/// path that removes the survey handler. `TUXBOX_LOG` decides whether it lands.
+#[cfg(not(test))]
+extern "C" fn report_pipelines_on_detach() {
+    progress::report_compute_pipelines();
+}
+
 #[cfg(not(test))]
 extern "C" fn install_on_attach() {
     if survey::install_handler() {
         // SAFETY: `atexit` registers a per-DLL detach callback in the MSVC CRT.
         unsafe { atexit(uninstall_on_detach) };
     }
+    // SAFETY: `atexit` registers a per-DLL detach callback in the MSVC CRT.
+    unsafe { atexit(report_pipelines_on_detach) };
     // The title can create its window as soon as its entry point runs.
     present::install_splash();
 }

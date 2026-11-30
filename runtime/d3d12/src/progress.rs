@@ -213,6 +213,63 @@ pub(crate) fn stand_in() {
     touch();
 }
 
+/// Direct compute pipelines (slot 62) created by a call that returned them,
+/// empty pipelines handed out in their place, and stand-ins a finished compile
+/// replaced. Slot 86 delivers compute through a stream, which the progress panel
+/// and the failure records already report separately.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ComputePipelineCounts {
+    pub created: u32,
+    pub stand_ins: u32,
+    pub replaced: u32,
+}
+
+impl ComputePipelineCounts {
+    pub(crate) fn summary(&self) -> String {
+        format!(
+            "slot 62 compute pipelines: {} created, {} stand-ins, {} replaced",
+            self.created, self.stand_ins, self.replaced
+        )
+    }
+}
+
+static COMPUTE_CREATED: AtomicU32 = AtomicU32::new(0);
+static COMPUTE_STAND_INS: AtomicU32 = AtomicU32::new(0);
+static COMPUTE_REPLACED: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn compute_created() {
+    COMPUTE_CREATED.fetch_add(1, Relaxed);
+}
+
+/// An empty compute pipeline handed out in place of the program, whatever the
+/// reason (see `device::compute::null_compute`). The failure records name each
+/// one's cause; this is the rate a threshold change is judged by.
+pub(crate) fn compute_stand_in() {
+    COMPUTE_STAND_INS.fetch_add(1, Relaxed);
+}
+
+/// A stand-in whose deferred compile finished and was bound: `late` is set only
+/// for slot 62, so a slot 86 stand-in is never counted here.
+pub(crate) fn compute_replaced() -> u32 {
+    COMPUTE_REPLACED.fetch_add(1, Relaxed) + 1
+}
+
+pub(crate) fn compute_pipeline_counts() -> ComputePipelineCounts {
+    ComputePipelineCounts {
+        created: COMPUTE_CREATED.load(Relaxed),
+        stand_ins: COMPUTE_STAND_INS.load(Relaxed),
+        replaced: COMPUTE_REPLACED.load(Relaxed),
+    }
+}
+
+/// One line at exit naming what the direct compute pipeline policy cost this
+/// run. Skips the allocation entirely when no log target is configured.
+pub(crate) fn report_compute_pipelines() {
+    if crate::diagnostics::logging() {
+        crate::diagnostics::log(&compute_pipeline_counts().summary());
+    }
+}
+
 /// One compute pipeline compile, from the request until the driver is done.
 struct Job {
     id: u64,

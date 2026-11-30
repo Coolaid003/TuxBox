@@ -8,7 +8,7 @@
 //!
 //! Dispatches recorded before then are still skipped.
 use super::compute::{Pipeline, PipelineData};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use windows::Win32::Graphics::Direct3D12::ID3D12PipelineState;
 
@@ -62,8 +62,7 @@ pub(crate) fn current(pipeline: &Pipeline) -> Resolved<'_> {
     let Some(late) = &pipeline.state.late else { return (&pipeline.native, &pipeline.state) };
     let (native, data, first) = late.slot.pick((&pipeline.native, &pipeline.state), &late.data);
     if first {
-        static REPLACED: AtomicUsize = AtomicUsize::new(0);
-        let count = REPLACED.fetch_add(1, Ordering::Relaxed) + 1;
+        let count = crate::progress::compute_replaced();
         if count.is_power_of_two() {
             crate::diagnostics::log(&format!(
                 "a finished compile replaced its stand-in compute pipeline ({count} so far)"

@@ -190,3 +190,19 @@ fn a_label_gives_its_program_hash() {
     assert_eq!(program_hash("CS 158f5f4c request=0123"), Some(0x158f_5f4c));
     assert_eq!(program_hash("CS null"), None);
 }
+
+#[test]
+fn the_compute_summary_names_each_outcome_once() {
+    let counts = ComputePipelineCounts { created: 609, stand_ins: 727, replaced: 8 };
+    assert_eq!(counts.summary(), "slot 62 compute pipelines: 609 created, 727 stand-ins, 8 replaced");
+    let before = compute_pipeline_counts();
+    compute_created();
+    compute_stand_in();
+    assert_eq!(compute_replaced(), compute_pipeline_counts().replaced);
+    let after = compute_pipeline_counts();
+    assert_eq!(after.created, before.created + 1);
+    assert_eq!(after.stand_ins, before.stand_ins + 1);
+    assert_eq!(after.replaced, before.replaced + 1);
+    // Must not panic when no log target is configured.
+    report_compute_pipelines();
+}
