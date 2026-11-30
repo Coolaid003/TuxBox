@@ -2,10 +2,11 @@
 //!
 //! The OS keeps `MEM_WRITE_WATCH` only for private memory, so a page backed
 //! by its shared section (#464) has no watch, and the D3D12 provider digests
-//! every texture over one before every batch (#472). Where such a page has a
-//! single view, XMem can watch it itself: the view is made `PAGE_READONLY`
-//! while it is listed, and the first store faults into [`fault`], which marks
-//! the page written and makes the view read-write again. A scan reports the
+//! every texture over one before every batch (#472). Where every view of such
+//! a page is a CPU view XMem mapped, XMem can watch it itself: all its views
+//! are made `PAGE_READONLY` while it is listed, and the first store through
+//! any of them faults into [`fault`], which marks the page written and makes
+//! every view read-write again. A scan reports the
 //! marked pages and protects them again.
 //!
 //! The same three rules as the OS watch hold (see `tracking`):
@@ -33,16 +34,24 @@ use windows_sys::Win32::Foundation::EXCEPTION_ACCESS_VIOLATION;
 use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS};
 use windows_sys::Win32::System::Memory::{PAGE_PROTECTION_FLAGS, PAGE_READONLY, PAGE_READWRITE, VirtualProtect};
 
-#[derive(Clone, Copy)]
 struct Armed {
-    /// The view is `PAGE_READONLY` now.
+    /// Every view of the page. A store through any of them changes it.
+    views: Vec<usize>,
+    /// The views are `PAGE_READONLY` now.
     protected: bool,
     /// A store reached the page since it was last armed or taken.
     written: bool,
 }
 
-/// Armed host pages. Never held while touching an armed page.
-static ARMED: Mutex<Option<HashMap<usize, Armed>>> = Mutex::new(None);
+#[derive(Default)]
+struct Registry {
+    /// Armed pages by the token whose bytes they show.
+    pages: HashMap<u64, Armed>,
+    /// Each armed view to its token.
+    views: HashMap<usize, u64>,
+}
+
+static ARMED: Mutex<Option<Registry>> = Mutex::new(None);
 
 const UNKNOWN: u8 = 0;
 const ON: u8 = 1;
@@ -97,64 +106,84 @@ fn install_handler() {
     });
 }
 
-/// Protects `host` and clears its mark. False if the OS refused, in which
-/// case the page is not armed and must be checked every time.
-pub(super) fn arm(host: usize) -> bool {
+fn protect_all(views: &[usize], protection: PAGE_PROTECTION_FLAGS) -> bool {
+    views.iter().fold(true, |ok, &view| protect(view, protection) && ok)
+}
+
+/// Protects every view of `token` and clears its mark. False if the OS
+/// refused, in which case the page is not armed and must be checked every
+/// time.
+pub(super) fn arm(token: u64, views: &[usize]) -> bool {
     install_handler();
     let mut armed = ARMED.lock().unwrap_or_else(|e| e.into_inner());
-    let map = armed.get_or_insert_with(HashMap::new);
-    if map.try_reserve(1).is_err() {
+    let registry = armed.get_or_insert_with(Registry::default);
+    if registry.pages.try_reserve(1).is_err() || registry.views.try_reserve(views.len()).is_err() {
         return false;
     }
-    map.insert(host, Armed { protected: true, written: false });
-    if protect(host, PAGE_READONLY) {
-        true
-    } else {
-        map.remove(&host);
-        false
+    for &view in views {
+        registry.views.insert(view, token);
     }
+    registry.pages.insert(token, Armed { views: views.to_vec(), protected: true, written: false });
+    if protect_all(views, PAGE_READONLY) {
+        return true;
+    }
+    if let Some(entry) = registry.pages.remove(&token) {
+        protect_all(&entry.views, PAGE_READWRITE);
+        for view in entry.views {
+            registry.views.remove(&view);
+        }
+    }
+    false
 }
 
-/// Leaves `host` read-write and unwatched.
-pub(super) fn disarm(host: usize) {
+/// Leaves every view of `token` read-write and unwatched.
+pub(super) fn disarm(token: u64) {
     let mut armed = ARMED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(entry) = armed.as_mut().and_then(|map| map.remove(&host))
-        && entry.protected
-    {
-        protect(host, PAGE_READWRITE);
+    let Some(registry) = armed.as_mut() else { return };
+    if let Some(entry) = registry.pages.remove(&token) {
+        if entry.protected {
+            protect_all(&entry.views, PAGE_READWRITE);
+        }
+        for view in entry.views {
+            registry.views.remove(&view);
+        }
     }
 }
 
-/// Whether `host` was written since it was armed or last taken, and arms it
+/// Whether `token` was written since it was armed or last taken, and arms it
 /// again. A page the OS will not protect again reports written every time.
-pub(super) fn take(host: usize) -> bool {
+pub(super) fn take(token: u64) -> bool {
     let mut armed = ARMED.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(entry) = armed.as_mut().and_then(|map| map.get_mut(&host)) else { return true };
+    let Some(entry) = armed.as_mut().and_then(|registry| registry.pages.get_mut(&token)) else { return true };
     if !entry.written {
         return false;
     }
     entry.written = false;
-    entry.protected = protect(host, PAGE_READONLY);
+    entry.protected = protect_all(&entry.views, PAGE_READONLY);
     if !entry.protected {
+        protect_all(&entry.views, PAGE_READWRITE);
         entry.written = true;
     }
     true
 }
 
-/// Marks every armed page over `[start, end)` written and leaves it
-/// read-write until the next scan, so a kernel write can land there.
+/// Marks every armed page with a view in `[start, end)` written and leaves
+/// all its views read-write until the next scan, so a kernel write can land.
 pub(crate) fn release(start: usize, end: usize) {
     if MODE.load(Ordering::Relaxed) != ON {
         return;
     }
     let mut armed = ARMED.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(map) = armed.as_mut() else { return };
+    let Some(registry) = armed.as_mut() else { return };
     let mut host = start & !(PAGE - 1);
     while host < end {
-        if let Some(entry) = map.get_mut(&host) {
+        if let Some(token) = registry.views.get(&host)
+            && let Some(entry) = registry.pages.get_mut(token)
+        {
             entry.written = true;
             if entry.protected {
-                entry.protected = !protect(host, PAGE_READWRITE);
+                protect_all(&entry.views, PAGE_READWRITE);
+                entry.protected = false;
             }
         }
         host += PAGE;
@@ -187,7 +216,11 @@ unsafe extern "system" fn fault(info: *mut EXCEPTION_POINTERS) -> i32 {
     }
     let host = record.ExceptionInformation[1] & !(PAGE - 1);
     let mut armed = ARMED.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(entry) = armed.as_mut().and_then(|map| map.get_mut(&host)) else {
+    let entry = armed.as_mut().and_then(|registry| {
+        let token = *registry.views.get(&host)?;
+        registry.pages.get_mut(&token)
+    });
+    let Some(entry) = entry else {
         drop(armed);
         // Disarmed between the fault and now: the view is read-write again,
         // and the store succeeds when it runs again.
@@ -196,7 +229,9 @@ unsafe extern "system" fn fault(info: *mut EXCEPTION_POINTERS) -> i32 {
     // Mark before unprotecting: a store that gets through is already reported.
     entry.written = true;
     if entry.protected {
-        if !protect(host, PAGE_READWRITE) {
+        // Open every view: the page is written, so no later store matters
+        // until the next scan protects them again.
+        if !protect_all(&entry.views, PAGE_READWRITE) {
             return CONTINUE_SEARCH;
         }
         entry.protected = false;
@@ -209,5 +244,8 @@ unsafe extern "system" fn fault(info: *mut EXCEPTION_POINTERS) -> i32 {
 #[cfg(test)]
 pub(crate) fn is_protected(host: usize) -> bool {
     let armed = ARMED.lock().unwrap_or_else(|e| e.into_inner());
-    armed.as_ref().and_then(|map| map.get(&host)).is_some_and(|entry| entry.protected)
+    armed
+        .as_ref()
+        .and_then(|registry| registry.pages.get(registry.views.get(&host)?))
+        .is_some_and(|entry| entry.protected)
 }

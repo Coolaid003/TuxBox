@@ -66,7 +66,7 @@ impl Pool {
                 self.pages.get_mut(&prev_token).expect("previous mapping valid").aliases -= 1;
             }
             self.pages.get_mut(&new_token).expect("new token valid").aliases += 1;
-            self.mappings.insert(at, new_token);
+            self.set_mapping(at, new_token);
             // A watch over `at` now names the new token's bytes.
             if let Some(prev_token) = previous {
                 self.touch(prev_token);

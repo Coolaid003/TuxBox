@@ -233,7 +233,7 @@ impl Pool {
     pub(super) fn clear_page_mapping(&mut self, at: usize, save_bytes: bool) {
         self.secondary_aliases.remove(&at);
         self.readonly_secondary_aliases.remove(&at);
-        let Some(token) = self.mappings.remove(&at) else {
+        let Some(token) = self.clear_mapping(at) else {
             return;
         };
         let was_gpu = self.gpu_aliases.remove(&at);
@@ -668,7 +668,7 @@ impl Pool {
     }
 
     fn apply_slot_role(&mut self, at: usize, token: u64, role: SlotRole) {
-        self.mappings.insert(at, token);
+        self.set_mapping(at, token);
         self.mapped_at(at, token);
         match role {
             SlotRole::GpuAlias => {

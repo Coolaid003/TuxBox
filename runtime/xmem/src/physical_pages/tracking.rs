@@ -236,7 +236,7 @@ impl Tracking {
             if self.targets.get(&host) == Some(&token) {
                 self.targets.remove(&host);
                 if self.sections.remove(&host) {
-                    super::section_watch::disarm(host);
+                    super::section_watch::disarm(token);
                 }
             }
             self.stale = true;
@@ -392,22 +392,31 @@ impl Pool {
                     Ok((arena.base() + *offset, held))
                 }
             }
-            // One view, no GPU alias and no import: only CPU stores through
-            // `at` can change it, and `section_watch` sees those.
-            PageBacking::SharedSection
-                if super::section_watch::enabled()
-                    && page.aliases == 1
-                    && page.cpu_views == 1
-                    && self.mappings.get(&at) == Some(&token)
-                    && !self.gpu_aliases.contains(&at)
-                    && !self.view_holds.contains_key(&at)
-                    && self.private_span(at).is_none() =>
-            {
+            // Only CPU views, none a GPU alias or under an import: only CPU
+            // stores can change it, and `section_watch` sees those.
+            PageBacking::SharedSection if super::section_watch::enabled() && self.section_watchable(token, at) => {
                 Ok((at, false))
             }
             PageBacking::SharedSection => Err(REASON_SECTION),
             PageBacking::Unbacked => Err(REASON_UNBACKED),
         }
+    }
+
+    /// Whether a section page can be watched by protecting its views: every
+    /// view is a CPU view XMem mapped outside a private span, `at` among
+    /// them, with no GPU alias and no import hold on any of them.
+    fn section_watchable(&self, token: u64, at: usize) -> bool {
+        let Some(page) = self.pages.get(&token) else { return false };
+        let views = self.views_of(token);
+        !views.is_empty()
+            && views.len() == page.aliases
+            && page.aliases == page.cpu_views
+            && views.contains(&at)
+            && views.iter().all(|view| {
+                !self.gpu_aliases.contains(view)
+                    && !self.view_holds.contains_key(view)
+                    && self.private_span(*view).is_none()
+            })
     }
 
     fn watch(&mut self, start: usize, pages: usize) -> Option<(u64, *const AtomicU32)> {
@@ -545,7 +554,7 @@ impl Pool {
                         // mark. One the OS will not protect reports written
                         // at every scan.
                         tracking.sections.insert(host);
-                        super::section_watch::arm(host);
+                        super::section_watch::arm(token, self.views_of.get(&token).map_or(&[], Vec::as_slice));
                         continue;
                     }
                     // Rule 1: drop what was written before now, which the
@@ -693,8 +702,8 @@ impl Pool {
         }
         let mut dirty_pages = 0u64;
         for &host in &tracking.sections {
-            if super::section_watch::take(host)
-                && let Some(&token) = tracking.targets.get(&host)
+            if let Some(&token) = tracking.targets.get(&host)
+                && super::section_watch::take(token)
             {
                 tracking.mark(token, WRITTEN);
                 dirty_pages += 1;
@@ -782,7 +791,7 @@ impl Tracking {
                 watched.target = None;
             }
             if self.sections.remove(&host) {
-                super::section_watch::disarm(host);
+                super::section_watch::disarm(other);
             }
         }
     }

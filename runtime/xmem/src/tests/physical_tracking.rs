@@ -987,13 +987,13 @@ impl Drop for SectionWatchOn {
 
 #[test]
 #[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx and VirtualProtect, which Miri cannot emulate")]
-fn a_single_section_view_is_watched_by_protection() {
+fn section_views_are_watched_by_protection() {
     use crate::physical_pages::section_watch::is_protected;
     let _serial = crate::physical_pages::backing_mode(true);
     let _on = SectionWatchOn::new();
     let pages = Pages::new(2);
     let watch = Watch::new(pages.address(), 2 * PAGE as u64);
-    assert_eq!(watch.rearm(), 0, "a section page with one view is tracked");
+    assert_eq!(watch.rearm(), 0, "a section page with CPU views only is tracked");
     assert_eq!(watch.cell(), 0);
     assert!(is_protected(pages.cpu as usize) && is_protected(pages.cpu as usize + PAGE));
     for _ in 0..5 {
@@ -1028,15 +1028,26 @@ fn a_single_section_view_is_watched_by_protection() {
     assert_eq!(unsafe { pages.cpu.add(9).read_volatile() }, 7);
     assert!(watch.check(), "a prepared kernel write");
     assert!(!watch.check());
-    // A second view makes the page untracked and leaves both views writable.
+    // A second view is protected with the first, and a store through either
+    // view marks the page and opens both.
     let second = aperture(1);
     assert_eq!(unsafe { map(second.cast(), 1, &pages.tokens[1]) }, second.cast());
-    assert!(!is_protected(pages.cpu as usize + PAGE));
-    assert_eq!(watch.rearm(), REASON_SECTION);
+    assert!(watch.check(), "a new view moves the page");
+    assert!(is_protected(pages.cpu as usize + PAGE) && is_protected(second as usize));
+    assert!(!watch.check());
     unsafe { second.add(3).write_volatile(1) };
+    assert!(!is_protected(pages.cpu as usize + PAGE) && !is_protected(second as usize));
     pages.write(PAGE + 3);
+    assert!(watch.check(), "a store through the second view");
+    assert!(is_protected(pages.cpu as usize + PAGE) && is_protected(second as usize));
+    // A store through the first view of a page with two.
+    pages.write(PAGE + 4);
+    assert!(watch.check());
+    // Unmapping the second view leaves it read-write and the first watched again.
     assert_eq!(unsafe { map(second.cast(), 1, ptr::null()) }, second.cast());
     assert_ne!(unsafe { VirtualFree(second.cast(), 0, MEM_RELEASE) }, 0);
+    assert!(watch.check());
+    assert!(!watch.check());
     // Unwatching leaves the views read-write for the title.
     assert_eq!(watch.rearm(), 0);
     assert!(is_protected(pages.cpu as usize));
