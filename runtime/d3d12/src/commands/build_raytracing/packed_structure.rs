@@ -422,10 +422,40 @@ fn leaves(
     Ok(())
 }
 
+/// Where a level ends its 128-byte nodes and where it ends its 64-byte
+/// nodes, counted from the first box node: one pair of the level table.
+fn ends(pair: &[u8; 8]) -> (usize, usize) {
+    let end = |at: usize| u32::from_le_bytes([pair[at], pair[at + 1], pair[at + 2], pair[at + 3]]) as usize;
+    (end(0), end(4))
+}
+
+/// The levels of box nodes a pointer may name: their pairs of the level
+/// table, which `boxes` has checked to follow one another.
+struct Levels<'a> {
+    boxes_at: usize,
+    pairs: &'a [[u8; 8]],
+}
+
+impl Levels<'_> {
+    /// Whether a box node of `kind` begins at `at` in one of these levels. A
+    /// pointer of the other kind, or one into the middle of a 128-byte node,
+    /// would have another record read as that node.
+    fn begins(&self, at: usize, kind: u32) -> bool {
+        let Some(offset) = at.checked_sub(self.boxes_at) else { return false };
+        // The first level to end past the offset is the one that holds it.
+        let level = self.pairs.partition_point(|pair| ends(pair).1 <= offset);
+        let Some(pair) = self.pairs.get(level) else { return false };
+        let from = level.checked_sub(1).map_or(0, |before| ends(&self.pairs[before]).1);
+        let (wide_end, narrow_end) = ends(pair);
+        let (nodes, size) = if kind == BOX32 { (from..wide_end, WIDE) } else { (wide_end..narrow_end, UNIT) };
+        nodes.contains(&offset) && (offset - nodes.start).is_multiple_of(size)
+    }
+}
+
 /// The box a parent holds for the child at `child`: the corners a leaf's
-/// node reads, or everything a box node's own slots hold. Box nodes at or
-/// past `below` are not expanded yet.
-fn seen(header: &Header, out: &[u8], child: u32, below: usize) -> Result<Bounds, &'static str> {
+/// node reads, or everything a box node's own slots hold. Only the box nodes
+/// of `lower` are expanded yet.
+fn seen(header: &Header, out: &[u8], child: u32, lower: &Levels<'_>) -> Result<Bounds, &'static str> {
     let at = target(child);
     let read = |at| word(out, at).ok_or("a child outside the structure");
     let mut bounds = Bounds::NONE;
@@ -442,8 +472,7 @@ fn seen(header: &Header, out: &[u8], child: u32, below: usize) -> Result<Bounds,
             }
         }
         kind @ (BOX16 | BOX32) => {
-            let size = if kind == BOX32 { WIDE } else { UNIT };
-            if at < header.boxes_at || at + size > below {
+            if !lower.begins(at, kind) {
                 return Err("a child that is not a box node of a lower level");
             }
             for slot in 0..4 {
@@ -471,7 +500,7 @@ fn level(
     header: &Header,
     packed: &[u8],
     out: &mut [u8],
-    below: usize,
+    lower: &Levels<'_>,
     start: usize,
     count: usize,
     wide: bool,
@@ -498,7 +527,7 @@ fn level(
             for slot in 0..4 {
                 let (child, bounds) = if slot < kids {
                     let child = word(packed, children + 4 * slot).ok_or(NODES)?;
-                    (child, seen(header, out, child, below)?)
+                    (child, seen(header, out, child, lower)?)
                 } else {
                     // An empty slot: no ray is inside it.
                     (NO_NODE, Bounds { min: [f32::MAX; 3], max: [f32::MIN; 3] })
@@ -552,26 +581,31 @@ fn boxes(header: &Header, packed: &[u8], out: &mut [u8]) -> Result<(), &'static 
     if !matches!(header.root & 7, BOX16 | BOX32) {
         return Err("a root of a kind no archive holds");
     }
+    // A pointer counts from the header in steps of 64 bytes.
+    if !header.boxes_at.is_multiple_of(UNIT) {
+        return Err("box nodes that no pointer can name");
+    }
     let levels = word(packed, header.bytes - 4).ok_or(TABLE)? as usize;
     let table = levels
         .checked_mul(8)
         .and_then(|pairs| header.bytes.checked_sub(4 + pairs))
         .filter(|&table| table >= header.boxes_at)
         .ok_or(TABLE)?;
+    let (pairs, _) = packed.get(table..header.bytes - 4).ok_or(TABLE)?.as_chunks::<8>();
     let mut from = 0;
-    for index in 0..levels {
-        let end = |part: usize| word(packed, table + 8 * index + 4 * part).map(|end| end as usize).ok_or(TABLE);
-        let (wide_end, narrow_end) = (end(0)?, end(1)?);
+    for (index, pair) in pairs.iter().enumerate() {
+        let (wide_end, narrow_end) = ends(pair);
         let ordered = from <= wide_end && wide_end <= narrow_end && header.boxes_at + narrow_end <= table;
         if !ordered || !(wide_end - from).is_multiple_of(WIDE) || !(narrow_end - wide_end).is_multiple_of(UNIT) {
             return Err(TABLE);
         }
-        let below = header.boxes_at + from;
-        level(header, packed, out, below, below, (wide_end - from) / WIDE, true)?;
-        level(header, packed, out, below, header.boxes_at + wide_end, (narrow_end - wide_end) / UNIT, false)?;
+        // A node points to the levels before its own.
+        let lower = Levels { boxes_at: header.boxes_at, pairs: &pairs[..index] };
+        level(header, packed, out, &lower, header.boxes_at + from, (wide_end - from) / WIDE, true)?;
+        level(header, packed, out, &lower, header.boxes_at + wide_end, (narrow_end - wide_end) / UNIT, false)?;
         from = narrow_end;
     }
-    if root < header.boxes_at || root >= header.boxes_at + from {
+    if !(Levels { boxes_at: header.boxes_at, pairs }).begins(root, header.root & 7) {
         return Err("a root that is not one of the box nodes");
     }
     Ok(())

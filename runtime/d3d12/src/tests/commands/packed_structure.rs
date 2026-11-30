@@ -444,6 +444,53 @@ fn a_level_reads_the_one_below_and_names_itself_its_parent() {
 }
 
 #[test]
+fn a_pointer_names_a_box_node_of_its_own_size_where_it_begins() {
+    // The lower level holds a 128-byte node and then two 64-byte nodes.
+    let shape = arrange(4, &[(1, 2), (1, 0)]);
+    assert_eq!(shape.levels, [[0x180, 0x200, 0x280], [0x280, 0x300, 0x300]]);
+    let low = (vec![node(&[shape.leaf(0)])], vec![node(&[shape.leaf(1), shape.leaf(2)]), node(&[shape.leaf(3)])]);
+    let top = vec![node(&[shape.wide(0, 0), shape.narrow(0, 0), shape.narrow(0, 1)])];
+    let good =
+        pack(&shape, &[lone(0), lone(1), lone(2), lone(3)], &[low, (top, vec![])], shape.wide(1, 0), 0, [0.0; 6]);
+    let out = expand(&good, &strip).unwrap();
+    // Each child is read in its own size: floats in the first, halves in the others.
+    assert_eq!(floats(&out, 0x280, 0), [0.0, 0.0, 0.0, 1.0, 1.0, 0.5]);
+    assert_eq!(floats(&out, 0x280, 1), [1.0, 0.0, 0.0, 3.0, 1.0, 0.5]);
+    assert_eq!(floats(&out, 0x280, 2), [3.0, 0.0, 0.0, 4.0, 1.0, 0.5]);
+
+    let changed = |at: usize, value: u32| {
+        let mut bytes = good.clone();
+        set(&mut bytes, at, value);
+        expand(&bytes, &strip).map(|_| ())
+    };
+    // The root's first child. Packed, a run holds a word for each node, then the children.
+    let child = 0x284;
+    let not_lower = Err("a child that is not a box node of a lower level");
+    // A 128-byte pointer to the two 64-byte nodes: their halves would be read as floats.
+    assert_eq!(changed(child, pointer(0x200, BOX32)), not_lower);
+    // A 64-byte pointer to the 128-byte node, then to its second half.
+    assert_eq!(changed(child, pointer(0x180, BOX16)), not_lower);
+    assert_eq!(changed(child, pointer(0x1c0, BOX16)), not_lower);
+    // A 128-byte pointer from the middle of the 128-byte node.
+    assert_eq!(changed(child, pointer(0x1c0, BOX32)), not_lower);
+    // The last 64-byte node is still one, and the node after it is the root's own level.
+    assert_eq!(changed(child, pointer(0x240, BOX16)), Ok(()));
+    assert_eq!(changed(child, pointer(0x280, BOX32)), not_lower);
+
+    // The root is held to the same.
+    let not_a_node = Err("a root that is not one of the box nodes");
+    assert_eq!(changed(48, pointer(0x280, BOX16)), not_a_node);
+    assert_eq!(changed(48, pointer(0x2c0, BOX16)), not_a_node);
+    assert_eq!(changed(48, pointer(0x200, BOX32)), not_a_node);
+    assert_eq!(changed(48, pointer(0x1c0, BOX32)), not_a_node);
+    assert_eq!(changed(48, pointer(0x300, BOX32)), not_a_node);
+    assert_eq!(changed(48, pointer(0x140, BOX16)), not_a_node);
+
+    // Box nodes placed where a pointer's 64-byte steps do not fall.
+    assert_eq!(changed(40, 0x188), Err("box nodes that no pointer can name"));
+}
+
+#[test]
 fn a_box_node_bounds_every_slot_of_a_box_node_below() {
     let shape = arrange(5, &[(0, 2), (1, 0)]);
     let root = shape.wide(1, 0);
