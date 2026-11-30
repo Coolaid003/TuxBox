@@ -431,6 +431,17 @@ fn activate_with_resident(
 }
 
 #[cfg(test)]
+impl Tables {
+    /// The map's word for a guest index, which is what a shader reads.
+    pub(super) fn map_word(&self, logical: u32) -> u32 {
+        match &self.direct.resident.as_ref().expect("active map").upload {
+            Upload::Mock(words) => words[1 + logical as usize],
+            Upload::Native { .. } => unreachable!("tests have no host device"),
+        }
+    }
+}
+
+#[cfg(test)]
 pub(super) fn activate_for_test(arena: &Arena, tables: &mut Tables, retired: &mut RetiredViews) -> Result<()> {
     let resident = Resident::new(Upload::Mock(vec![0; 1 + arena.count as usize]), arena.count)?;
     activate_with_resident(arena, tables, resident, retired)
