@@ -565,7 +565,8 @@ def multiply_add(a, b, c):
 def separate(a, b, c, legacy=False):
     """A product rounded, then a sum rounded, as the RDNA 1 multiply-adds do. A
     host may fuse the two, so the fused result passes as well."""
-    if legacy and (not a & 0x7fffffff or not b & 0x7fffffff):
+    # The legacy forms flush every denormal source, whatever MODE says.
+    if legacy and (a & 0x7fffffff < 0x00800000 or b & 0x7fffffff < 0x00800000):
         return Float(to_bits(0.0 + to_float(c)), any_zero=True)
     product = to_float(to_bits(to_float(a) * to_float(b)))
     return Float(to_bits(product + to_float(c)), also=(fused(a, b, c),))
@@ -635,6 +636,11 @@ FLOATS.update(LEGACY)
 FLOAT_EDGE = [0x00000000, 0x80000000, 0x3f800000, 0xbf800000, 0x3f000000, 0xbf000000, 0x3fc00000,
               0xc0200000, 0x4b000000, 0x4effffff, 0x4f000000, 0xcf000000, 0x4f800000, 0x7f7fffff,
               0xff7fffff, 0x7f800000, 0xff800000, 0x7fc00000, 0x00800000, 0x3effffff]
+# The DX9 multiply-adds get a shader of their own, and these triples after the edges.
+# Infinity times a denormal, which they read as zero: the card gives the addend, a
+# plain product NaN. The other float models do not flush denormal sources.
+DX9 = {"v_mad_legacy_f32", "v_mac_legacy_f32"}
+DX9_TRIPLES = [(0x7f800000, 0x00400000, 0x3f800001)]
 
 RELATIONS = {"eq": operator.eq, "ne": operator.ne, "lt": operator.lt, "gt": operator.gt,
              "le": operator.le, "ge": operator.ge, "lg": operator.ne}
@@ -1108,9 +1114,10 @@ def program(chunk):
 
 
 def kind(name):
-    """Float and integer instructions need different inputs, and RDNA 1 ones
-    another assembler target, so a shader holds one kind."""
-    return is_float(name), name in LEGACY, is_half(name)
+    """Float and integer instructions need different inputs, RDNA 1 ones
+    another assembler target, and the DX9 multiply-adds their own triples, so a
+    shader holds one kind."""
+    return is_float(name), name in LEGACY, name in DX9, is_half(name)
 
 
 def target(names):
@@ -1201,6 +1208,8 @@ def main():
                     # Edge values first, rotated so each source sees each of them.
                     if index < len(edges):
                         values = [edges[(index + 7 * j) % len(edges)] for j in range(3)]
+                    elif chunk[0] in DX9 and index - len(edges) < len(DX9_TRIPLES):
+                        values = list(DX9_TRIPLES[index - len(edges)])
                     elif is_half(chunk[0]):
                         # Edge halves in both halves of the word, or any bits.
                         values = [rng.choice(EDGE_F16) * 0x10001 if rng.random() < 0.3 else rng.getrandbits(32)
