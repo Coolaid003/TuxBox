@@ -129,6 +129,7 @@ All are off by default. Capture variables write the game's data to disk, so don'
 | `TUXBOX_TRACE_ALLOCATION_BYTES` | Allocations of the listed sizes |
 | `TUXBOX_WATCH_ADDRESS` | Allocations and resources near `<hex>[,<hex radius>]` |
 | `TUXBOX_SUBMIT_PROFILE` | CPU time spent submitting work, per queue type and step (`1`; with `TUXBOX_LOG`, a summary about every five seconds). For finding where a slow frame waits |
+| `TUXBOX_TRACE_XMEM` | The title memory budget, on stderr the first time a title asks for the working-set statistics (`1`): limit, used, peak and live 64 KiB pages |
 | `TUXBOX_TRACE_XMEM_BACKING` | Physical pages, holds and private arenas behind guest memory, at most every five seconds (`1`) |
 | `TUXBOX_XG_TRACE` | XG address calculations |
 | `TUXBOX_XCRD_LOG` | DirectStorage requests counted by option word (zlib, BCPack mode, swizzle, page and memory flags) with their sizes, every five seconds and when a queue closes. Requests with options the provider can't handle are logged once per option word without it |
