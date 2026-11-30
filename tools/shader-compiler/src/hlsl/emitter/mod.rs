@@ -16,6 +16,7 @@ mod buffer;
 mod buffer_ext;
 mod geometry;
 mod image;
+mod image_operands;
 mod export;
 mod output;
 mod scalar;
