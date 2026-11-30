@@ -153,6 +153,7 @@ mod persistent_lanes;
 mod persistent_resources;
 mod pixel_quad;
 mod ps09_classify;
+mod quad_forms;
 mod quad_sad;
 #[cfg(test)]
 #[path = "tests/hlsl/raw_idxen.rs"]
@@ -167,6 +168,7 @@ mod scalar_bits;
 mod scalar_values;
 pub mod structured_cfg;
 mod subsurface_setup;
+mod uniform_control_flow;
 mod uniform_texel;
 mod wave_alloc;
 #[cfg(test)]
@@ -547,6 +549,12 @@ struct Emitter<'a> {
     pixel_wave: bool,
     /// Entry WQM proven to dominate converged nonheap pixel axis swaps.
     straight_pixel_quad: Option<usize>,
+    /// A pixel program lowered per quad whose guards test a count over the
+    /// quad: EXEC starts as the pixel's coverage, and whole-quad mode turns the
+    /// helper pixels on, so the program's own count of them is the console's.
+    /// Every first-lane read of such a program was proved to read a value all
+    /// lanes share, so each pixel reads its own.
+    quad_coverage: bool,
     dispatched: bool,
     /// Mixed-lane Wave32 with whole-wave dispatch proven (`wave_loops::uniform_dispatch`):
     /// the host wave is the guest's and every branch is a decision of the whole wave,

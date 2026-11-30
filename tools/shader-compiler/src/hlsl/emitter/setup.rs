@@ -223,6 +223,7 @@ impl<'a> Emitter<'a> {
             pulled_attrs: BTreeSet::new(),
             pixel_wave: false,
             straight_pixel_quad: None,
+            quad_coverage: false,
             dispatched: false,
             whole_wave_dispatch: false,
             pixel_sum: false,

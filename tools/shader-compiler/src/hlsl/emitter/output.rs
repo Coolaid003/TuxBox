@@ -749,8 +749,13 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{"
             }
             let _ = writeln!(h, "SOut main(SIn i) {{\n    SOut o = (SOut)0;");
         }
-        let _ =
-            writeln!(h, "    uint exec_lo = 1u, exec_hi = 0u, vcc_lo = 0u, vcc_hi = 0u, scc = 0u, m0 = 0u, nul = 0u;");
+        // The console starts a pixel wave with its covered pixels active and
+        // the helper pixels of each quad off until whole-quad mode.
+        let active = if self.quad_coverage { "(IsHelperLane() ? 0u : 1u)" } else { "1u" };
+        let _ = writeln!(
+            h,
+            "    uint exec_lo = {active}, exec_hi = 0u, vcc_lo = 0u, vcc_hi = 0u, scc = 0u, m0 = 0u, nul = 0u;"
+        );
         self.heap_sampler_locals(&mut h);
         // Vertex attributes arrive after the fetch call in consecutive groups of four VGPRs
         // from v4, one group per input register the shader reads. A register none of whose
