@@ -497,6 +497,9 @@ impl Arena {
         unsafe { core::ptr::write_bytes(base_address as *mut u8, 0, bytes) };
         // SAFETY: the heap is live; the call only reads its start.
         let visible_cpu_start = unsafe { visible.GetCPUDescriptorHandleForHeapStart() }.ptr;
+        if shader_visible {
+            super::stale_images::visible(visible_cpu_start, stride, limit);
+        }
         let visible_gpu_start = if desc.Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE {
             // SAFETY: the heap is live; the call only reads its start.
             unsafe { visible.GetGPUDescriptorHandleForHeapStart() }.ptr
@@ -656,6 +659,7 @@ impl Arena {
         retired.placed.extend(native.placed.copy_to_deferred(stride, to.ptr, from.ptr, 1));
         retired.scenes.extend(native.scenes.copy_to_deferred(stride, to.ptr, from.ptr, 1));
         crate::diagnostics::display::copy_texture_views(to.ptr, from.ptr, 1, stride);
+        crate::device::stale_images::copied(to.ptr, from.ptr, stride, 1, crate::device::stale_images::How::Resident);
         // SAFETY: `to` is a slot of this arena's live visible heap, and `from` a live descriptor its caller
         // found.
         unsafe { native.device.CopyDescriptorsSimple(1, to, from, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
@@ -678,6 +682,7 @@ impl Arena {
         retired.placed.extend(native.placed.clear_deferred(self.stride, to.ptr, 1));
         retired.scenes.extend(native.scenes.clear_deferred(self.stride, to.ptr, 1));
         crate::diagnostics::display::texture_view(to.ptr, None, None);
+        crate::device::stale_images::cleared(to.ptr..to.ptr + self.stride);
         // SAFETY: `to` is a slot of this arena's live visible heap, and `null` a local view description.
         unsafe { native.device.CreateShaderResourceView(None, Some(&null), to) };
     }
@@ -699,6 +704,13 @@ impl Arena {
         retired.placed.extend(native.placed.copy_to_deferred(self.stride, to.ptr, from.ptr, count));
         retired.scenes.extend(native.scenes.copy_to_deferred(self.stride, to.ptr, from.ptr, count));
         crate::diagnostics::display::copy_texture_views(to.ptr, from.ptr, count, self.stride);
+        crate::device::stale_images::copied(
+            to.ptr,
+            from.ptr,
+            self.stride,
+            count,
+            crate::device::stale_images::How::Resident,
+        );
         // SAFETY: `from` is a run of this arena's staging heaps and `to` the same run of its visible heap
         // (`staging.runs` keeps a run in one piece), both live while the arena is.
         unsafe { native.device.CopyDescriptorsSimple(count, to, from, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
@@ -709,6 +721,7 @@ impl Arena {
             return;
         };
         let dst = native.visible_cpu_start + slot as usize * self.stride;
+        crate::device::stale_images::evicted(dst..dst + self.stride * count as usize);
         retired.imported.extend(native.imported.clear_deferred(self.stride, dst, count));
         retired.placed.extend(native.placed.clear_deferred(self.stride, dst, count));
         retired.scenes.extend(native.scenes.clear_deferred(self.stride, dst, count));

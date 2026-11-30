@@ -434,6 +434,7 @@ impl Texture {
                 residency::Residency::Committed,
             ),
         };
+        crate::device::stale_images::placed(&native, address);
         Ok(Arc::new(Self::filled(
             native,
             residency,

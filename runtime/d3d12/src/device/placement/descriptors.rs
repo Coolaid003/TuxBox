@@ -86,6 +86,7 @@ impl<V: Clone> DescriptorRange<V> {
 
 impl<V> Drop for DescriptorRange<V> {
     fn drop(&mut self) {
+        crate::device::stale_images::cleared(self.range.clone());
         lock(&self.views.0).extract_if(self.range.clone(), |_, _| true).for_each(drop);
     }
 }

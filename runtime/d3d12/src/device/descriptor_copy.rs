@@ -180,6 +180,11 @@ unsafe fn copy_host_range(
             arena.set_strides(dst.ptr, &strides);
         }
     }
+    if kind == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV {
+        // SAFETY: the device is live; the call takes no pointers.
+        let stride = unsafe { device.native.GetDescriptorHandleIncrementSize(kind) } as usize;
+        super::stale_images::copied(translated.ptr, from.ptr, stride, count, super::stale_images::How::Copied);
+    }
     // SAFETY: `translated` and `from` name `count` descriptors in live heaps: the title's, or the arena's
     // translation of them (`# Safety`).
     unsafe { device.native.CopyDescriptorsSimple(count, translated, from, kind) };

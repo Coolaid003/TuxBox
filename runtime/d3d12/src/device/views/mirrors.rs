@@ -13,6 +13,7 @@ pub(in super::super) unsafe extern "system" fn cbv(
     super::creation::record_stride(device, &_write, handle, None);
     crate::diagnostics::display::texture_view(handle.ptr, None, None);
     check_destination(handle);
+    crate::device::stale_images::wrote(handle.ptr, None);
     device.state.placements.views.set(handle.ptr, None, false);
     device.state.blas.views.store(handle.ptr, None);
     // Xbox uses the actual constant data length. A desktop CBV's size is in

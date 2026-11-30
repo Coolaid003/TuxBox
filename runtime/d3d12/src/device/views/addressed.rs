@@ -570,6 +570,7 @@ pub(in super::super) unsafe extern "system" fn address_srv(
         .or_else(|| placed.as_ref().map(|p| &p.native))
         .or_else(|| imported.as_ref().map(|e| &e.native));
     crate::diagnostics::display::texture_view(handle.ptr, native, Some(view.Format.0));
+    crate::device::stale_images::wrote(handle.ptr, native);
     if let Some((mode, offset, stride)) = byte_view {
         mode.create_srv(device, native.expect("buffer import retained"), view, offset, stride, handle).unwrap_or_else(
             |e| {
@@ -700,6 +701,7 @@ pub(in super::super) unsafe extern "system" fn address_uav(
         .store(handle.ptr, Some(DescriptorBacking::Registered { _address: entry.clone(), _counter: None }));
     device.state.blas.views.store(handle.ptr, None);
     device.state.placements.views.set(handle.ptr, None, true);
+    crate::device::stale_images::wrote(handle.ptr, None);
     if byte_view {
         mode.create_uav(device, &entry.native, None, view, offset, stride, handle).unwrap_or_else(|e| {
             fail_call(format_args!(

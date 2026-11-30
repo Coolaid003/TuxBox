@@ -90,6 +90,7 @@ pub(in super::super) unsafe extern "system" fn srv(
     };
     // SAFETY: `desc` is null or the title's view description (`# Safety`).
     crate::diagnostics::display::texture_view(handle.ptr, resource, unsafe { desc.as_ref() }.map(|view| view.Format.0));
+    crate::device::stale_images::wrote(handle.ptr, alias.as_ref().map(|(native, _)| native).or(resource));
     let texture = proxy.and_then(|resource| resource.state.placed());
     // SAFETY: `desc` is null or the title's view description (`# Safety`).
     let scene = device.state.blas.scene_view(proxy, unsafe { desc.as_ref() });
@@ -203,6 +204,7 @@ pub(in super::super) unsafe extern "system" fn uav(
     // Safety`), as `view_resource` requires.
     let buffer = unsafe { view_resource(device, object, desc, handle) };
     let buffer = uav_alias.as_ref().map(|(alias, _)| alias).or(buffer);
+    crate::device::stale_images::wrote(handle.ptr, buffer);
     // SAFETY: `counter` is null or a live COM object (`# Safety`), and the owner is this device, as
     // `resource_proxy` requires.
     let counter_proxy = unsafe { super::super::resource_proxy(counter, owner) };
@@ -256,6 +258,7 @@ pub(in super::super) unsafe extern "system" fn uav(
             )
         });
         device.state.imported_views.store(handle.ptr, None);
+        crate::device::stale_images::wrote(handle.ptr, None);
         // SAFETY: the view description is null or readable (the title's or a local copy) and `handle` is a
         // CPU descriptor handle of this device (`# Safety`).
         unsafe { device.native.CreateUnorderedAccessView(None, None, Some(view), handle) };
@@ -311,6 +314,7 @@ pub(in super::super) unsafe extern "system" fn uav(
                 }
             };
             device.state.imported_views.store(handle.ptr, None);
+            crate::device::stale_images::wrote(handle.ptr, None);
             // SAFETY: the view description is null or readable (the title's or a local copy) and `handle` is
             // a CPU descriptor handle of this device (`# Safety`).
             unsafe { device.native.CreateUnorderedAccessView(None, None, Some(&null), handle) };
@@ -340,6 +344,7 @@ pub(in super::super) unsafe extern "system" fn uav(
                 pair.guest.Format.0
             ));
         };
+        crate::device::stale_images::wrote(handle.ptr, Some(&pair.image));
         // SAFETY: `pair.image` is live, the view is a local description and `handle` is a CPU descriptor
         // handle of this device (`# Safety`).
         unsafe { device.native.CreateUnorderedAccessView(&pair.image, None, Some(&host), handle) };

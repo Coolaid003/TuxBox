@@ -148,6 +148,14 @@ impl Arena {
                 })
                 .collect();
             let start = self.native.as_ref().map(|native| native.visible_cpu_start);
+            crate::device::stale_images::unmapped(start, || {
+                let unmapped = (0..self.count as usize).filter(|&i| resident.slots[i] == u32::MAX);
+                let empty = unmapped
+                    .clone()
+                    .filter(|i| self.inline_record(base + i * INLINE_BYTES) == InlineDescriptor::default());
+                let empty = empty.count();
+                (unmapped.count() - empty, empty)
+            });
             for (i, record) in changed {
                 let to = start.map(|start| D3D12_CPU_DESCRIPTOR_HANDLE {
                     ptr: start + resident.slots[i as usize] as usize * self.stride,
