@@ -18,7 +18,9 @@ fn main() {
     let (x, y): (u32, u32) = (x.parse().expect("integer"), y.parse().expect("integer"));
     let threads = x * y;
     let words: Vec<u32> = args.map(|s| u32::from_str_radix(&s, 16).expect("hex native word")).collect();
-    assert!((threads % 64 == 0 || (32..64).contains(&threads)) && !words.is_empty() && words.last() == Some(&0xbf810000));
+    assert!(
+        (threads % 64 == 0 || (32..64).contains(&threads)) && !words.is_empty() && words.last() == Some(&0xbf810000)
+    );
     let (mut shader, _, _): (ShaderExtract, _, _) = fixture::shader(64);
     shader.isa = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     shader.isa_data = shader.isa.clone();
