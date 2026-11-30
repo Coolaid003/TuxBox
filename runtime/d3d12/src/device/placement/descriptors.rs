@@ -105,12 +105,7 @@ impl<T> Views<T> {
 
     /// Up to `limit` live entries at or below `address`, nearest first.
     pub(crate) fn preceding_entries(&self, address: usize, limit: usize) -> Vec<Arc<T>> {
-        lock(&self.0)
-            .range(..=address)
-            .rev()
-            .filter_map(|(_, entry)| entry.upgrade())
-            .take(limit)
-            .collect()
+        lock(&self.0).range(..=address).rev().filter_map(|(_, entry)| entry.upgrade()).take(limit).collect()
     }
 
     pub(crate) fn remove_if(&self, handle: usize, value: *const T) {

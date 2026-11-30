@@ -37,11 +37,16 @@ fn a_root_view_maps_up_to_its_reach_of_committed_memory() {
     // Memory between that boundary and the address that is not committed
     // moves the start to the address's own page.
     assert_eq!(root_view_window(address, base, base + 64 * MIB, |_| None), Some((base + 0x123_0000, 8 * MIB)));
-    assert_eq!(root_view_window(address, base, base + 64 * MIB, |_| Some(base + 0x110_0000)), Some((base + 0x123_0000, 8 * MIB)));
+    assert_eq!(
+        root_view_window(address, base, base + 64 * MIB, |_| Some(base + 0x110_0000)),
+        Some((base + 0x123_0000, 8 * MIB))
+    );
     // An allocation that begins above the boundary: the import starts with it.
     let allocation = base + 3 * MIB;
-    assert_eq!(root_view_window(allocation + 0x2_0010, allocation, allocation + 16 * MIB, |_| Some(allocation + 16 * MIB)),
-        Some((allocation, 8 * MIB)));
+    assert_eq!(
+        root_view_window(allocation + 0x2_0010, allocation, allocation + 16 * MIB, |_| Some(allocation + 16 * MIB)),
+        Some((allocation, 8 * MIB))
+    );
     // The import ends at the last whole page of the run, and an address in a
     // partial page after it has no window.
     assert_eq!(root_view_window(base + 0x4480, base, base + 0x1_8000, |_| unreachable!()), Some((base, 0x1_0000)));
@@ -100,7 +105,8 @@ fn preceding_entries_look_past_released_ones() {
     drop(released);
     // The nearest entry alone is the released one.
     assert!(views.preceding(0x3900).is_none());
-    let found = |address, limit| views.preceding_entries(address, limit).iter().map(|entry| **entry).collect::<Vec<_>>();
+    let found =
+        |address, limit| views.preceding_entries(address, limit).iter().map(|entry| **entry).collect::<Vec<_>>();
     assert_eq!(found(0x3900, 8), [2, 1, 0]);
     assert_eq!(found(0x4000, 2), [3, 2]);
     assert!(found(0xfff, 8).is_empty());

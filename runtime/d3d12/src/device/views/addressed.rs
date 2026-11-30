@@ -165,19 +165,20 @@ const ROOT_VIEW_REACH: u64 = 4 << 20;
 /// committed run at an address, `None` if it is not committed), and otherwise
 /// at the address's own page. It spans twice the reach, clipped to the run.
 /// `None` when no whole committed page holds `address`.
-pub(super) fn root_view_window(address: u64, allocation: u64, end: u64, committed_end: impl FnOnce(u64) -> Option<u64>)
-    -> Option<(u64, u64)> {
+pub(super) fn root_view_window(
+    address: u64,
+    allocation: u64,
+    end: u64,
+    committed_end: impl FnOnce(u64) -> Option<u64>,
+) -> Option<(u64, u64)> {
     let page = address & !0xffff;
     let lowest = allocation.checked_next_multiple_of(0x10000)?;
     let mut start = (address & !(ROOT_VIEW_REACH - 1)).max(lowest).min(page);
     if start < page && committed_end(start).is_none_or(|run_end| run_end <= address) {
         start = page;
     }
-    let span = start
-        .checked_add(2 * ROOT_VIEW_REACH)
-        .map_or(end, |limit| limit.min(end))
-        .saturating_sub(start)
-        & !0xffff;
+    let span =
+        start.checked_add(2 * ROOT_VIEW_REACH).map_or(end, |limit| limit.min(end)).saturating_sub(start) & !0xffff;
     (start <= address && address < start + span).then_some((start, span))
 }
 
@@ -185,12 +186,17 @@ pub(super) fn root_view_window(address: u64, allocation: u64, end: u64, committe
 /// host GPU address, not title memory: widening it to the root-view window
 /// imports whatever committed range the number falls in, and NVIDIA rejects
 /// the command list (`0x80070057`) when that import is not a buffer.
-fn recorded_buffer(device: &Device, address: u64, flags: D3D12_RESOURCE_FLAGS)
-    -> Option<std::sync::Arc<TextureAddress>> {
-    device.state.texture_addresses.preceding_entries(address as usize, 8).into_iter().find(|entry| {
+fn recorded_buffer(
+    device: &Device,
+    address: u64,
+    flags: D3D12_RESOURCE_FLAGS,
+) -> Option<std::sync::Arc<TextureAddress>> {
+    let at = usize::try_from(address).expect("64-bit usize");
+    device.state.texture_addresses.preceding_entries(at, 8).into_iter().find(|entry| {
         if entry.is_stale() || entry.buffer_heap.is_some() {
             return false;
         }
+        // SAFETY: the resource is live; the call only reads its description.
         let host = unsafe { entry.native.GetDesc() };
         host.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER
             && host.Flags.0 & flags.0 == flags.0
@@ -204,10 +210,18 @@ fn recorded_buffer(device: &Device, address: u64, flags: D3D12_RESOURCE_FLAGS)
 /// before. A non-null address waits for a pending page mapping over that
 /// window before the query, so the span and any reused import are the mapping
 /// that has landed. An address already reported for a buffer binds that buffer.
-pub(crate) unsafe fn root_view_address(device_ptr: *mut c_void, address: u64, flags: D3D12_RESOURCE_FLAGS)
-    -> windows::core::Result<(Option<ID3D12Resource>, u64)> {
+///
+/// # Safety
+///
+/// `device_ptr` must point to a live guest `Device`.
+pub(crate) unsafe fn root_view_address(
+    device_ptr: *mut c_void,
+    address: u64,
+    flags: D3D12_RESOURCE_FLAGS,
+) -> windows::core::Result<(Option<ID3D12Resource>, u64)> {
     use windows::Win32::Foundation::E_INVALIDARG;
-    use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, MEM_COMMIT, VirtualQuery};
+    use windows::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, VirtualQuery};
+    // SAFETY: the caller passes a live guest `Device` (`# Safety`).
     let device = unsafe { &*device_ptr.cast::<Device>() };
     // The window is up to 8 MiB from the 4 MiB boundary at or below `address`.
     // Sampling first binds one page, or reuses an import the pending remap retires.
@@ -216,23 +230,28 @@ pub(crate) unsafe fn root_view_address(device_ptr: *mut c_void, address: u64, fl
         crate::commands::page_mapping::GPU_APERTURE.wait(start, 2 * ROOT_VIEW_REACH)?;
     }
     if let Some(entry) = recorded_buffer(device, address, flags) {
+        // SAFETY: the resource is live; the call only reads its GPU address.
         let host = unsafe { entry.native.GetGPUVirtualAddress() } + entry.offset(address);
         device.state.command_imports.lock().unwrap_or_else(|e| e.into_inner()).keep(&entry);
         return Ok((Some(entry.native.clone()), host));
     }
     let committed = |at: u64| {
         let mut region = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: the query writes at most the size passed into the local `MEMORY_BASIC_INFORMATION`, for any
+        // address.
         (unsafe { VirtualQuery(Some(at as _), &mut region, size_of_val(&region)) } != 0 && region.State == MEM_COMMIT)
             .then_some(region)
     };
     // `BaseAddress` is the queried page; the committed run continues for `RegionSize`.
-    let run_end = |region: &MEMORY_BASIC_INFORMATION| (region.BaseAddress.addr() as u64).checked_add(region.RegionSize as u64);
+    let run_end =
+        |region: &MEMORY_BASIC_INFORMATION| (region.BaseAddress.addr() as u64).checked_add(region.RegionSize as u64);
     let window = (address != 0).then(|| committed(address)).flatten().and_then(|region| {
         root_view_window(address, region.AllocationBase.addr() as u64, run_end(&region)?, |start| {
             committed(start).as_ref().and_then(run_end)
         })
     });
     let Some((start, span)) = window else {
+        // SAFETY: forwarded from the caller (`# Safety`).
         return unsafe { command_buffer_address_flags(device_ptr, address, 1, flags) };
     };
     let reach = ROOT_VIEW_REACH.min(start + span - address);
@@ -240,6 +259,7 @@ pub(crate) unsafe fn root_view_address(device_ptr: *mut c_void, address: u64, fl
         Some(entry) => entry,
         None => buffer_at(device, start, span, 1, false, flags)?.ok_or(E_INVALIDARG)?,
     };
+    // SAFETY: the resource is live; the call only reads its GPU address.
     let host = unsafe { entry.native.GetGPUVirtualAddress() } + entry.offset(address);
     device.state.command_imports.lock().unwrap_or_else(|e| e.into_inner()).keep(&entry);
     Ok((Some(entry.native.clone()), host))

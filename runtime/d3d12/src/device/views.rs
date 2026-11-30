@@ -9,13 +9,13 @@ use addressed::PlacedView;
 pub(super) use addressed::address_srv;
 pub(super) use addressed::address_uav;
 use addressed::buffer_at;
-#[cfg(test)]
-use addressed::{earlier_page, root_view_window};
 pub(crate) use addressed::linear_resource;
 use addressed::placed_view;
 use addressed::rebase_view;
 use addressed::{buffer_stride, element_stride};
 pub(crate) use addressed::{command_buffer_address, command_buffer_address_flags, root_view_address};
+#[cfg(test)]
+use addressed::{earlier_page, root_view_window};
 #[cfg(test)]
 use creation::default_texture_uav_desc;
 pub(super) use creation::dsv;

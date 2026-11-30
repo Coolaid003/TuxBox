@@ -4,8 +4,8 @@ use crate::device;
 use core::ffi::c_void;
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL};
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION, D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_FLAGS,
-    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
+    D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION, D3D12_RESOURCE_DIMENSION_BUFFER,
+    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_FLAGS,
 };
 use windows::core::HRESULT;
 
@@ -150,11 +150,22 @@ fn root_buffer<const COMPUTE: bool>(list: &List, index: u32, guest: u64, view: f
                 // A root SRV or UAV has no size either: map title memory well
                 // past it (see `root_view_address`).
                 let flags = root_view_flags(&view(0));
-                let resolved = unsafe { device::root_view_address(parent(&list.parent), guest, flags) }.and_then(|(buffer, va)| {
-                    if let Some(buffer) = buffer { super::raytracing::retain(&state, &[&buffer])?; }
-                    Ok(va)
-                });
-                match resolved { Ok(va) => va, Err(e) => { state.error = e.code(); return; } }
+                // SAFETY: the list's parent is its live guest device.
+                let resolved = unsafe { device::root_view_address(parent(&list.parent), guest, flags) }.and_then(
+                    |(buffer, va)| {
+                        if let Some(buffer) = buffer {
+                            super::raytracing::retain(&state, &[&buffer])?;
+                        }
+                        Ok(va)
+                    },
+                );
+                match resolved {
+                    Ok(va) => va,
+                    Err(e) => {
+                        state.error = e.code();
+                        return;
+                    }
+                }
             }
             None => {
                 let Some(va) = address(list, &mut state, guest, 1) else { return };
