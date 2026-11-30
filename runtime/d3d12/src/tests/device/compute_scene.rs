@@ -64,15 +64,20 @@ fn cbuffer(space: u32, register: u32) -> Binding {
 fn console_walks_bind_their_nodes_and_scene_offsets_in_their_own_space() {
     let guest = [texture(0, 3), scene(1, 4)];
     // A program without the console BVH declares nothing in its space.
-    assert_eq!(bvh_bindings(&guest, &[texture(0, 3)]), Some(false));
+    assert_eq!(bvh_bindings(&guest, &[texture(0, 3)]), Some(BvhPlan::None));
     // A walk declares raw t0 for the nodes and b0 for the scene offsets.
     let walk = [texture(0, 3), raw(BVH_SPACE, 0), cbuffer(BVH_SPACE, 0)];
-    assert_eq!(bvh_bindings(&guest, &walk), Some(true));
-    // It needs no host scene, so the scene layout is empty and the root
-    // still gets the two bindings.
+    assert_eq!(bvh_bindings(&guest, &walk), Some(BvhPlan::NodesAndOffsets));
+    // DXC drops b0 when the walk reaches its nodes without reading the
+    // offsets, leaving only the nodes bound.
+    let nodes = [texture(0, 3), raw(BVH_SPACE, 0)];
+    assert_eq!(bvh_bindings(&guest, &nodes), Some(BvhPlan::Nodes));
+    // Neither needs a host scene, so the scene layout is empty either way.
     assert_eq!(inline_layout(&guest, &walk), None);
-    // Anything else in that space, or a title using it, is not this ABI.
-    assert_eq!(bvh_bindings(&guest, &[raw(BVH_SPACE, 0)]), None);
+    assert_eq!(inline_layout(&guest, &nodes), None);
+    // Anything else in that space, including offsets without the nodes, or a
+    // title using it, is not this ABI.
+    assert_eq!(bvh_bindings(&guest, &[cbuffer(BVH_SPACE, 0)]), None);
     assert_eq!(bvh_bindings(&guest, &[raw(BVH_SPACE, 0), cbuffer(BVH_SPACE, 0), raw(BVH_SPACE, 1)]), None);
     assert_eq!(bvh_bindings(&guest, &[scene(BVH_SPACE, 0), cbuffer(BVH_SPACE, 0)]), None);
     assert_eq!(bvh_bindings(&[texture(BVH_SPACE, 0)], &walk), None);

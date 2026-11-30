@@ -15,10 +15,11 @@ use windows::core::{Interface, Result};
 // Match the DXIL actually supplied to the driver.
 pub(crate) const SCENE_SPACE: u32 = 900;
 const MAX_SCENES: usize = 8;
-// A translated console BVH walk reads console-format nodes from raw t0 and the
-// offset of each scene among them from b0 in BVH_SPACE (xshader `bvh_node`).
-// Until the runtime writes console-format structures, every scene is an empty
-// one: zeroed nodes, so a walk finds no root node and reports no hit.
+// A translated console BVH walk reads console-format nodes from raw t0 in
+// BVH_SPACE (xshader `bvh_node`), and the offset of each scene among them from
+// b0 when it tells scenes apart. Until the runtime writes console-format
+// structures, every scene is an empty one: zeroed nodes, so a walk finds no
+// root node and reports no hit.
 pub(crate) const BVH_SPACE: u32 = 901;
 const BVH_BYTES: u64 = 64 * 1024;
 // No scene may start at offset 0, which walks test as null.
@@ -268,61 +269,106 @@ pub(crate) enum SceneSource {
     RootSrv(u32),
 }
 
-/// Whether a translation declares the console BVH bindings: exactly raw t0
-/// and the scene offsets at b0 in BVH_SPACE, a space the title leaves alone.
-/// `None` when it uses that space any other way.
-pub(crate) fn bvh_bindings(guest: &[Binding], host: &[Binding]) -> Option<bool> {
+/// The console BVH bindings a translated program declares in BVH_SPACE, a
+/// space the title leaves alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BvhPlan {
+    /// The program walks no console BVH.
+    None,
+    /// Raw t0 only: the console-format nodes.
+    Nodes,
+    /// Raw t0 and b0: the nodes and each scene's offset among them.
+    NodesAndOffsets,
+}
+
+impl BvhPlan {
+    /// Root SRVs and CBVs this plan appends.
+    fn appended(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Nodes => 1,
+            Self::NodesAndOffsets => 2,
+        }
+    }
+
+    /// Whether the program declares the offsets at b0.
+    fn offsets(self) -> bool {
+        self == Self::NodesAndOffsets
+    }
+}
+
+/// Which console BVH bindings a translation declares, or `None` when it uses
+/// BVH_SPACE any other way.
+pub(crate) fn bvh_bindings(guest: &[Binding], host: &[Binding]) -> Option<BvhPlan> {
     let mut private: Vec<(u32, u32, u32)> =
         host.iter().filter(|r| r.space == BVH_SPACE).map(|r| (r.class, r.lower, r.upper)).collect();
     if private.is_empty() {
-        return Some(false);
+        return Some(BvhPlan::None);
     }
     private.sort_unstable();
     let raw = host.iter().filter(|r| r.space == BVH_SPACE && r.class == RAW_SRV).all(|r| r.kind == KIND_RAW);
-    (raw && guest.iter().all(|r| r.space != BVH_SPACE) && private == [(CBV, 0, 0), (RAW_SRV, 0, 0)]).then_some(true)
+    if !raw || guest.iter().any(|r| r.space == BVH_SPACE) {
+        return None;
+    }
+    // DXC drops a declaration the program never reads, so a walk that reaches
+    // its nodes without the scene offsets declares only the nodes.
+    match private.as_slice() {
+        [(RAW_SRV, 0, 0)] => Some(BvhPlan::Nodes),
+        [(CBV, 0, 0), (RAW_SRV, 0, 0)] => Some(BvhPlan::NodesAndOffsets),
+        _ => None,
+    }
 }
 
-/// The console-format node buffer and scene offsets of an empty scene.
+/// The console-format node buffer of empty scenes, and their offsets when the
+/// program declares them.
 #[derive(Clone)]
 pub(crate) struct BvhHeap {
     nodes: ID3D12Resource,
-    bases: ID3D12Resource,
+    /// Scene offsets, which only a program declaring b0 receives.
+    bases: Option<ID3D12Resource>,
 }
 
 impl BvhHeap {
-    fn new(device: &ID3D12Device) -> Result<Self> {
+    fn new(device: &ID3D12Device, offsets: bool) -> Result<Self> {
         let nodes = super::blas::upload_buffer(device, BVH_BYTES)?;
-        let bases = super::blas::upload_buffer(device, 256)?;
-        let mut words = [0u32; 64];
-        words[..MAX_SCENES].fill(EMPTY_SCENE);
-        // SAFETY: both upload buffers are mapped whole and written within their sizes.
+        let bases = offsets.then(|| super::blas::upload_buffer(device, 256)).transpose()?;
+        // SAFETY: every upload buffer is mapped whole and written within its size.
         unsafe {
             let mut at = core::ptr::null_mut();
             nodes.Map(0, None, Some(&mut at))?;
             core::ptr::write_bytes(at.cast::<u8>(), 0, usize::try_from(BVH_BYTES).expect("64-bit usize"));
             nodes.Unmap(0, None);
-            bases.Map(0, None, Some(&mut at))?;
-            core::ptr::copy_nonoverlapping(words.as_ptr(), at.cast::<u32>(), words.len());
-            bases.Unmap(0, None);
+            if let Some(bases) = &bases {
+                let mut words = [0u32; 64];
+                words[..MAX_SCENES].fill(EMPTY_SCENE);
+                bases.Map(0, None, Some(&mut at))?;
+                core::ptr::copy_nonoverlapping(words.as_ptr(), at.cast::<u32>(), words.len());
+                bases.Unmap(0, None);
+            }
         }
         Ok(Self { nodes, bases })
     }
 
-    /// Bind the nodes and offsets at the two root slots from `slot`.
+    /// Bind the nodes, and the offsets when the program declares them, at the
+    /// root slots from `slot`.
     ///
     /// # Safety
     ///
     /// `list` must be open for recording.
     pub(crate) unsafe fn bind(&self, list: &ID3D12GraphicsCommandList, slot: u32) {
-        // SAFETY: `list` is open (`# Safety`) and both buffers are live; the calls take addresses.
+        // SAFETY: `list` is open (`# Safety`) and each buffer is live; the calls take addresses.
         unsafe {
             list.SetComputeRootShaderResourceView(slot, self.nodes.GetGPUVirtualAddress());
-            list.SetComputeRootConstantBufferView(slot + 1, self.bases.GetGPUVirtualAddress());
+            if let Some(bases) = &self.bases {
+                list.SetComputeRootConstantBufferView(slot + 1, bases.GetGPUVirtualAddress());
+            }
         }
     }
 
-    pub(crate) fn resources(&self) -> [&ID3D12Resource; 2] {
-        [&self.nodes, &self.bases]
+    pub(crate) fn resources(&self) -> Vec<&ID3D12Resource> {
+        let mut resources = vec![&self.nodes];
+        resources.extend(self.bases.iter());
+        resources
     }
 }
 
@@ -396,7 +442,7 @@ unsafe fn describe(params: &[D3D12_ROOT_PARAMETER1]) -> String {
 /// # Safety
 ///
 /// Each parameter's table ranges must be valid, as in a description whose deserializer is still alive.
-unsafe fn scene_sources(params: &[D3D12_ROOT_PARAMETER1], layout: &Layout, bvh: bool) -> Result<Vec<SceneSource>> {
+unsafe fn scene_sources(params: &[D3D12_ROOT_PARAMETER1], layout: &Layout, bvh: BvhPlan) -> Result<Vec<SceneSource>> {
     let private = layout.private_registers();
     let mut sources: Vec<Option<SceneSource>> = vec![None; layout.scenes.len()];
     let index_of = |space: u32, register: u32| layout.scenes.iter().position(|&(_, title)| title == (space, register));
@@ -407,7 +453,7 @@ unsafe fn scene_sources(params: &[D3D12_ROOT_PARAMETER1], layout: &Layout, bvh: 
         Ok(())
     };
     // Two DWORDs per root SRV or CBV.
-    let mut cost = 2 * private.len() as u64 + if bvh { 4 } else { 0 };
+    let mut cost = 2 * private.len() as u64 + 2 * u64::from(bvh.appended());
     for (slot, p) in (0u32..).zip(params) {
         let visible = p.ShaderVisibility == D3D12_SHADER_VISIBILITY_ALL;
         // SAFETY: each parameter's union is read by its `ParameterType`, and its range pointers belong to the
@@ -458,7 +504,7 @@ unsafe fn scene_sources(params: &[D3D12_ROOT_PARAMETER1], layout: &Layout, bvh: 
                     }
                     let d = p.Anonymous.Descriptor;
                     if (d.RegisterSpace == layout.space && private.contains(&d.ShaderRegister))
-                        || (bvh && d.RegisterSpace == BVH_SPACE)
+                        || (bvh != BvhPlan::None && d.RegisterSpace == BVH_SPACE)
                     {
                         return Err(E_INVALIDARG.into());
                     }
@@ -495,7 +541,7 @@ pub(super) fn private_root(
     let layout = match inline_layout(&guest, &host) {
         Some(layout) => layout,
         // A walk over console nodes alone binds no host scene.
-        None if bvh => Layout { space: SCENE_SPACE, scenes: Vec::new(), triangle_geometry: false },
+        None if bvh != BvhPlan::None => Layout { space: SCENE_SPACE, scenes: Vec::new(), triangle_geometry: false },
         None => return Ok(None),
     };
     let program = Arc::new(InlineProgram {
@@ -565,20 +611,25 @@ pub(super) fn private_root(
                 },
             });
         }
-        if bvh {
-            for parameter in [D3D12_ROOT_PARAMETER_TYPE_SRV, D3D12_ROOT_PARAMETER_TYPE_CBV] {
-                params.push(D3D12_ROOT_PARAMETER1 {
-                    ParameterType: parameter,
-                    ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
-                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
-                        Descriptor: D3D12_ROOT_DESCRIPTOR1 {
-                            ShaderRegister: 0,
-                            RegisterSpace: BVH_SPACE,
-                            Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
-                        },
+        // Append exactly the console BVH bindings the program declares: the
+        // nodes at t0 and, when it reads them, the offsets at b0.
+        let bvh_parameters: &[D3D12_ROOT_PARAMETER_TYPE] = match bvh {
+            BvhPlan::None => &[],
+            BvhPlan::Nodes => &[D3D12_ROOT_PARAMETER_TYPE_SRV],
+            BvhPlan::NodesAndOffsets => &[D3D12_ROOT_PARAMETER_TYPE_SRV, D3D12_ROOT_PARAMETER_TYPE_CBV],
+        };
+        for &parameter in bvh_parameters {
+            params.push(D3D12_ROOT_PARAMETER1 {
+                ParameterType: parameter,
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+                Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                    Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                        ShaderRegister: 0,
+                        RegisterSpace: BVH_SPACE,
+                        Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
                     },
-                });
-            }
+                },
+            });
         }
         let total = u32::try_from(params.len()).map_err(|_| E_INVALIDARG)?;
         if desc.Version == D3D_ROOT_SIGNATURE_VERSION_1_2 {
@@ -599,7 +650,7 @@ pub(super) fn private_root(
             original,
             sources: binding.into(),
             appended: count,
-            bvh: if bvh { Some(BvhHeap::new(device)?) } else { None },
+            bvh: (bvh != BvhPlan::None).then(|| BvhHeap::new(device, bvh.offsets())).transpose()?,
         }))
     }
 }
