@@ -7,11 +7,12 @@
 //! with that lane's registers and mask bits, and a mask it produces is rebuilt from
 //! all 64 results. No part of this needs a barrier.
 //!
-//! A group of exactly 32 threads is half a console wave: lanes 0..32 run the threads
-//! and lanes 32..64 never start. Each host thread still holds two lanes. The upper one
-//! begins outside EXEC, so it takes part only where the program widens EXEC itself, as
-//! a reduction over all 64 lanes does. Its thread ID, which the console leaves
-//! unspecified, continues the lower half's numbering.
+//! A group of 32 to 63 threads is part of one console wave: lanes 0..32 run the first
+//! threads, the upper lanes run the rest and the lanes past the group never start. Each
+//! host thread still holds two lanes. An upper lane past the group begins outside EXEC,
+//! so it takes part only where the program widens EXEC itself, as a reduction over all
+//! 64 lanes does. Its thread ID, which the console leaves unspecified, continues the
+//! group's numbering.
 
 use std::collections::BTreeSet;
 
@@ -67,8 +68,8 @@ fn translate_paired(ex: &ShaderExtract, spills: bool) -> Result<Translated, Stri
 
 fn paired_once(ex: &ShaderExtract, spills: bool) -> Result<Translated, String> {
     let threads = compute_group(ex).into_iter().try_fold(1u32, u32::checked_mul).unwrap_or(0);
-    if threads == 0 || !(threads % 64 == 0 || threads == HALF_WAVE) || threads > 2048 {
-        return Err("paired wave64 needs whole console waves, or half of one, and at most 2048 threads".into());
+    if threads == 0 || !(threads % 64 == 0 || part_wave(threads)) || threads > 2048 {
+        return Err("paired wave64 needs whole console waves, or at least half of one, and at most 2048 threads".into());
     }
     let mut insns = disassemble(&ex.isa);
     lower_local_pc_transfers(&mut insns)?;
@@ -131,6 +132,13 @@ fn paired_once(ex: &ShaderExtract, spills: bool) -> Result<Translated, String> {
 /// The group size that fills the lower half of one console wave and one host wave.
 pub(super) const HALF_WAVE: u32 = 32;
 
+/// Whether a group is one console wave that fills at least its lower half but not the
+/// whole wave. One host wave then holds every lane, those that start and those that
+/// never do. A smaller group would leave lanes of the lower half with no host thread.
+pub(super) fn part_wave(threads: u32) -> bool {
+    (HALF_WAVE..64).contains(&threads)
+}
+
 /// Whether the program keeps EXEC in two words, as only a 64-lane console wave does.
 fn console_wave64(insns: &[Insn]) -> bool {
     let exec = |i: &&Insn| {
@@ -152,7 +160,7 @@ fn console_wave64(insns: &[Insn]) -> bool {
 /// Whether the two-lane form can stand in for a one-lane-per-thread translation
 /// refused for `reason`, on any host.
 ///
-/// - A group of 32 threads is the lower half of one 64-lane console wave. A
+/// - A group of 32 to 63 threads is part of one 64-lane console wave. A
 ///   reduction over the whole wave reads the lanes that never start.
 /// - A lane exchange inside a loop needs every thread to take the loop in step.
 ///   Here a 64-lane console wave already branches as one.
@@ -165,7 +173,7 @@ pub(super) fn takes_over(ex: &ShaderExtract, reason: &str) -> bool {
     }
     let threads = compute_group(ex).into_iter().try_fold(1u32, u32::checked_mul).unwrap_or(0);
     match reason {
-        "wave operation requires complete 64-lane compute waves" => threads == HALF_WAVE,
+        "wave operation requires complete 64-lane compute waves" => part_wave(threads),
         "compute swizzle inside a loop" => threads != 0 && threads % 64 == 0 && console_wave64(&disassemble(&ex.isa)),
         _ if reason.starts_with("v_readlane_b32 at ")
             && reason.contains(": inside non-uniform loop (")
@@ -277,7 +285,11 @@ fn whole_wave_safe(ex: &ShaderExtract, threads: u32, split_exec: bool) -> bool {
         }
     }
     // Interleaved loops require a block dispatcher. Its group-barrier schedule
-    // is not established by the straight-path proof above.
+    // is not established by the straight-path proof above. Without a barrier
+    // there is no schedule: each console wave runs alone in its host wave.
+    if barriers.is_empty() {
+        return true;
+    }
     loops.sort_unstable_by_key(|&(head, tail)| (head, std::cmp::Reverse(tail)));
     let mut stack = Vec::new();
     for (head, tail) in loops {
@@ -364,8 +376,16 @@ pub(super) fn branch_condition(op: u32) -> Option<&'static str> {
 pub(super) fn prologue(em: &Emitter<'_>, header: &mut String, group_register: usize) {
     let [x, y, z] = compute_group(em.ex);
     let threads = x * y * z;
-    // Half a console wave is one whole host wave, whose upper lanes start inactive.
-    let (host, upper) = if threads == HALF_WAVE { (threads, "0u") } else { (threads / 2, "0xffffffffu") };
+    // Part of a console wave is one whole host wave. Its upper lanes past the group start
+    // inactive.
+    let (host, upper) = if part_wave(threads) {
+        match (1u32 << (threads - HALF_WAVE)) - 1 {
+            0 => (HALF_WAVE, "0u".to_owned()),
+            mask => (HALF_WAVE, format!("{mask:#x}u")),
+        }
+    } else {
+        (threads / 2, "0xffffffffu".to_owned())
+    };
     let _ = writeln!(header, "[WaveSize(32)]\n[numthreads({host}, 1, 1)]");
     let _ = writeln!(header, "void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{");
     let _ = writeln!(

@@ -67,3 +67,26 @@ fn split_exec_scan_does_not_make_partial_or_ambiguous_waves_eligible() {
     narrow.fspx_config = Some([0, 0, 0, 0, 0x100001, 0, 0]);
     assert!(!takes_over(&narrow, reason));
 }
+
+// Two scalar loops whose bodies overlap without nesting, encoded by llvm-mc:
+// s_mov_b32 s30, 0; s_mov_b32 s31, 0; a: s_add_u32 s30, s30, 1; b: s_add_u32 s31, s31, 1;
+// s_cmp_lt_u32 s30, 3; s_cbranch_scc1 a; s_cmp_lt_u32 s31, 5; s_cbranch_scc1 b.
+const INTERLEAVED: &[u32] =
+    &[0xbe9e0380, 0xbe9f0380, 0x801e811e, 0x801f811f, 0xbf0a831e, 0xbf85fffc, 0xbf0a851f, 0xbf85fffb];
+
+/// The block dispatcher runs loops that overlap without nesting. Only a group
+/// barrier needs the schedule the straight-path proof gives, so a program with
+/// none is taken over and one with a barrier stays refused.
+#[test]
+fn interleaved_loops_without_a_group_barrier_select_paired_execution() {
+    let reason = "wave reduction at 0x40: unrecognized DPP reduction shuffle";
+    let words = [INTERLEAVED, SCAN].concat();
+    for threads in [64, 128] {
+        let shader = shader(threads, &words);
+        assert!(takes_over(&shader, reason));
+        let actual = translate(&shader).expect("run interleaved loops in the paired dispatcher");
+        assert_eq!(actual.hlsl, translate_paired_wave64(&shader).unwrap().hlsl);
+    }
+    let barrier = [&[0xbf8a0000], INTERLEAVED, SCAN].concat(); // s_barrier on the straight path.
+    assert!(!takes_over(&shader(128, &barrier), reason));
+}

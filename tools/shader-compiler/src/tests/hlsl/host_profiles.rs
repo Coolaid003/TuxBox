@@ -115,6 +115,7 @@ fn group_shared_accesses_are_checked_against_the_declared_size() {
 
 /// A group of 32 threads fills lanes 0..32 of one console wave. A sum over the
 /// whole wave reads the lanes that never start, so each host thread keeps one.
+/// A group of up to 63 threads also runs in one host wave.
 #[test]
 fn a_group_of_32_threads_runs_as_the_lower_half_of_a_console_wave() {
     let &(_, _, words) = programs::PROGRAMS.iter().find(|program| program.0 == "lane-sum-half-wave").unwrap();
@@ -127,8 +128,16 @@ fn a_group_of_32_threads_runs_as_the_lower_half_of_a_console_wave() {
         assert!(hlsl.contains("exec_lo = 0xffffffffu, exec_hi = 0u,"), "{hlsl}");
         assert!(hlsl.contains("WaveReadLaneAt(v2__[1], tb_leader - 32u)"), "{hlsl}");
     }
+    // A larger part of one console wave starts the upper lanes of its threads too.
+    for (threads, upper) in [(36, "0xfu"), (48, "0xffffu"), (63, "0x7fffffffu")] {
+        let translated = translate(&program(threads, words)).unwrap();
+        assert_eq!(translated.required_wave_size, Some(32));
+        let hlsl = &translated.hlsl;
+        assert!(hlsl.contains("[WaveSize(32)]\n[numthreads(32, 1, 1)]"), "{hlsl}");
+        assert!(hlsl.contains(&format!("exec_lo = 0xffffffffu, exec_hi = {upper},")), "{hlsl}");
+    }
     // Other incomplete waves have no host wave that holds exactly their lanes.
-    for threads in [16, 48, 96] {
+    for threads in [16, 31, 96] {
         assert_eq!(
             translate(&program(threads, words)).map(|t| t.hlsl).unwrap_err(),
             "wave operation requires complete 64-lane compute waves"

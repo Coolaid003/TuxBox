@@ -5,8 +5,9 @@ Each synthetic wave64 program uses lane masks, lane reads, row exchanges, shared
 memory or interleaved loops. It is translated for 32-lane waves and run, and
 every lane's registers are compared with a model of the console: one program
 counter and one set of scalar registers per wave, vector writes under EXEC.
-The programs also run in groups of 32 threads, which fill half a console wave:
-its other 32 lanes never start, and count only where a program widens EXEC.
+The programs also run in groups of 32, 36 and 48 threads, which fill part of a
+console wave: its other lanes never start, and count only where a program widens
+EXEC.
 Only the translator's input and output are instrumented. No game data is needed.
 """
 import argparse
@@ -149,6 +150,14 @@ def row_scan64_program():
             'v_add_nc_u32_e32 v10, s20, v10', 's_mov_b32 exec_lo, -1', 's_mov_b32 exec_hi, -1',
             'v_sub_nc_u32_e32 v10, v10, v12', 'v_readlane_b32 s21, v10, 63',
             's_mov_b64 exec, s[10:11]', 'v_mov_b32_e32 v11, v12']
+
+
+def interleaved_loops():
+    """Two scalar loops whose bodies overlap without nesting, and no group barrier."""
+    return ['s_mov_b32 s30, 0', 's_mov_b32 s31, 0', ('label', 'outer'), 's_add_u32 s30, s30, 1',
+            ('label', 'inner'), 's_add_u32 s31, s31, 1', 'v_add_nc_u32_e32 v20, 1, v20',
+            's_cmp_lt_u32 s30, 3', ('branch', 's_cbranch_scc1', 'outer'),
+            's_cmp_lt_u32 s31, 5', ('branch', 's_cbranch_scc1', 'inner')]
 
 
 def half_reduce_program():
@@ -689,11 +698,12 @@ def inputs(rng):
 
 
 def selected():
-    """Each program in one console wave per group, some in four, and most in half of one."""
+    """Each program in one console wave per group, some in four, and most in part of one."""
     single = [(name, body, 64) for name, body in PROGRAMS.items()]
     four = [(f"{name}_x4", PROGRAMS[name], 256) for name in ("saveexec", "waterfall", "permlane", "dispatch")]
     # Shared memory nothing wrote is undefined, and half the lanes never write.
-    half = [(f"{name}_half", body, 32) for name, body in PROGRAMS.items() if name != "shared"]
+    half = [(f"{name}_half" if threads == 32 else f"{name}_part{threads}", body, threads)
+            for threads in (32, 36, 48) for name, body in PROGRAMS.items() if name != "shared"]
     quads = [(name, QUADS, x * y) for name, (x, y) in QUAD_GROUPS.items()]
     automatic = [(f"auto_readlane_{kind}{'_shared' if shared else ''}_x{threads//64}",
                   readlane_loop_program(vcc=kind == 'vcc', shared=shared), threads)
@@ -707,6 +717,8 @@ def selected():
               for threads in (64, 128, 256)]
     scans = [(f'auto_row_scan{"_console" if console else ""}_x{threads//64}', row_scan64_program(), threads)
              for console in (False, True) for threads in (64, 128, 256)]
+    scans += [(f'auto_row_scan_loops_x{threads//64}', interleaved_loops() + row_scan64_program(), threads)
+              for threads in (64, 128)]
     halves = [(f'auto_half_reduce_x{threads//64}', half_reduce_program(), threads) for threads in (64, 128, 256)]
     spills = [(f'auto_readlane_{name}_x{threads//64}', body, threads) for threads in (64, 128, 256)
               for name, body in (('spill', spill_loop_program()), ('spill_vector', spill_loop_program(vector=True)),
