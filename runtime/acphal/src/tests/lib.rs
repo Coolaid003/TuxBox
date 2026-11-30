@@ -8,6 +8,46 @@ fn lock_heaps() -> MutexGuard<'static, ()> {
     HEAP_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+#[repr(align(4096))]
+struct AlignedRegion([u8; 65536]);
+
+fn install_heap(size: usize) -> Box<AlignedRegion> {
+    assert!(size <= 65536);
+    let mut backing = Box::new(AlignedRegion([0xAA; 65536]));
+    let base = backing.0.as_mut_ptr() as usize;
+    *APU_HEAPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ApuHeaps::with_base(base, 0, size));
+    backing
+}
+
+fn shape_record(counts: [u32; SHAPE_CONTEXT_COUNT]) -> [u8; 0x60] {
+    let mut record = [0xAA; 0x60];
+    for (count, offset) in counts.iter().zip(SHAPE_COUNT_OFFSETS) {
+        record[offset..offset + 4].copy_from_slice(&count.to_le_bytes());
+    }
+    record
+}
+
+fn shape_pointer(record: &[u8], index: usize) -> usize {
+    // SAFETY: `record` is a full SHAPE_CONTEXTS byte image.
+    unsafe { ptr::read_unaligned(record.as_ptr().add(SHAPE_ARRAY_OFFSETS[index]).cast::<usize>()) }
+}
+
+fn shape_apu_address(record: &[u8], index: usize) -> u32 {
+    // SAFETY: `record` is a full SHAPE_CONTEXTS byte image.
+    unsafe { ptr::read_unaligned(record.as_ptr().add(SHAPE_APU_OFFSETS[index]).cast::<u32>()) }
+}
+
+fn assert_zeroed(pointer: usize, bytes: usize) {
+    // SAFETY: The shape allocator returned this live allocation of `bytes` bytes.
+    let data = unsafe { std::slice::from_raw_parts(pointer as *const u8, bytes) };
+    assert!(data.iter().all(|&byte| byte == 0));
+}
+
+fn allocate_shape(record: &mut [u8; 0x60]) -> i32 {
+    // SAFETY: `record` is a full writable SHAPE_CONTEXTS byte image.
+    unsafe { acp_hal_allocate_shape_contexts(record.as_mut_ptr().cast::<ShapeContexts>()) }
+}
+
 #[test]
 fn apu_heap_frees_and_coalesces_adjacent_blocks() {
     let mut heap = ApuHeap::with_range(0x1000_0000, 4096);
@@ -266,31 +306,24 @@ fn apu_abi_state_alignment_and_shape_contexts() {
     assert_eq!(unsafe { apu_heap_get_state(&mut state, 0) }, E_INVALIDARG);
     assert_eq!(unsafe { apu_heap_get_state(ptr::null_mut(), 0) }, E_INVALIDARG);
 
-    let mut shape = [0xAAu8; 0x60];
-    shape[..0x18].fill(0);
-    shape[SHAPE_XMA_COUNT_OFFSET..SHAPE_XMA_COUNT_OFFSET + 4].copy_from_slice(&2u32.to_le_bytes());
-    assert_eq!(unsafe { acp_hal_allocate_shape_contexts(shape.as_mut_ptr()) }, S_OK);
-    let xma_ptr = unsafe { ptr::read_unaligned(shape.as_ptr().add(SHAPE_XMA_ARRAY_OFFSET).cast::<usize>()) };
-    let xma_apu = unsafe { ptr::read_unaligned(shape.as_ptr().add(SHAPE_XMA_APU_ARRAY_OFFSET).cast::<u32>()) };
+    let mut shape = shape_record([0, 0, 0, 0, 2, 0]);
+    assert_eq!(allocate_shape(&mut shape), S_OK);
+    let xma_ptr = shape_pointer(&shape, 4);
+    let xma_apu = shape_apu_address(&shape, 4);
     assert_ne!(xma_ptr, 0);
     assert_eq!(xma_ptr - base, xma_apu as usize);
     // apu.h: SHAPE contexts come from the non-cached heap.
     assert!(xma_apu as usize >= 32768);
     assert_eq!(unsafe { apu_heap_get_state(&mut state, APU_ALLOC_NONCACHED) }, S_OK);
     assert_eq!((state.bytes_allocated, state.allocation_count), (128, 1));
+    assert_zeroed(xma_ptr, 2 * SHAPE_CONTEXT_SIZES[4]);
 
-    shape[SHAPE_XMA_COUNT_OFFSET..SHAPE_XMA_COUNT_OFFSET + 4].fill(0);
-    assert_eq!(unsafe { acp_hal_allocate_shape_contexts(shape.as_mut_ptr()) }, S_OK);
-    let zero_ptr = unsafe { ptr::read_unaligned(shape.as_ptr().add(SHAPE_XMA_ARRAY_OFFSET).cast::<usize>()) };
-    let zero_apu = unsafe { ptr::read_unaligned(shape.as_ptr().add(SHAPE_XMA_APU_ARRAY_OFFSET).cast::<u32>()) };
-    assert_eq!((zero_ptr, zero_apu), (0, 0));
-    assert_eq!(unsafe { apu_heap_get_state(&mut state, APU_ALLOC_NONCACHED) }, S_OK);
-    // A zero count clears the record but keeps the previous array until it is released.
-    assert_eq!((state.bytes_allocated, state.allocation_count), (128, 1));
-
+    // Only one allocation is allowed until the arrays are released.
+    assert_eq!(allocate_shape(&mut shape), ACP_E_ALREADY_ALLOCATED);
     assert_eq!(acp_hal_release_shape_contexts(), S_OK);
     assert_eq!(unsafe { apu_heap_get_state(&mut state, APU_ALLOC_NONCACHED) }, S_OK);
     assert_eq!((state.bytes_allocated, state.allocation_count), (0, 0));
+    assert_eq!(acp_hal_release_shape_contexts(), ACP_E_NOT_ALLOCATED);
     assert_eq!(apu_free(ptr1), S_OK);
 
     #[cfg(windows)]
@@ -358,7 +391,128 @@ fn a_title_s_non_cached_size_is_for_its_own_blocks() {
         let mut heaps = None;
         assert_eq!(create_apu_heaps(&mut heaps, 0x1c70_0000, size, |_| Some(0x4000_0000)), S_OK);
         let heap = &mut heaps.as_mut().unwrap().non_cached;
-        assert!(heap.alloc(350 * SHAPE_XMA_CONTEXT_SIZE, DEFAULT_ALIGNMENT).is_some());
+        // 350 XMA contexts, each `SHAPE_CONTEXT_SIZES[4]` (64) bytes.
+        assert!(heap.alloc(350 * SHAPE_CONTEXT_SIZES[4], DEFAULT_ALIGNMENT).is_some());
         assert!(heap.alloc(block, 0x800).is_some());
     }
+}
+
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
+#[test]
+fn shape_contexts_allocate_all_six_arrays_and_report_failures() {
+    let _guard = lock_heaps();
+    let backing = install_heap(65536);
+    let base = backing.0.as_ptr() as usize;
+
+    // An XMA-only request still passes, and its array is zeroed.
+    let mut xma_only = shape_record([0, 0, 0, 0, 2, 0]);
+    assert_eq!(allocate_shape(&mut xma_only), S_OK);
+    let pointer = shape_pointer(&xma_only, 4);
+    assert_eq!(pointer - base, shape_apu_address(&xma_only, 4) as usize);
+    assert_zeroed(pointer, 2 * SHAPE_CONTEXT_SIZES[4]);
+    assert_eq!(acp_hal_release_shape_contexts(), S_OK);
+
+    // A zero-count record allocates nothing and clears every output field.
+    let mut empty = [0xAA; 0x60];
+    {
+        for offset in SHAPE_COUNT_OFFSETS {
+            empty[offset..offset + 4].fill(0);
+        }
+    }
+    assert_eq!(allocate_shape(&mut empty), S_OK);
+    for index in 0..SHAPE_CONTEXT_COUNT {
+        assert_eq!(shape_pointer(&empty, index), 0);
+        assert_eq!(shape_apu_address(&empty, index), 0);
+    }
+    assert_eq!(acp_hal_release_shape_contexts(), S_OK);
+
+    // Counts beyond the declared maxima, and an inconsistent SRC total, are invalid.
+    assert_eq!(allocate_shape(&mut shape_record([0, 0, 0, 0, 513, 0])), E_INVALIDARG);
+    assert_eq!(allocate_shape(&mut shape_record([0, 0, 0, 0, 0, 3585])), E_INVALIDARG);
+    assert_eq!(allocate_shape(&mut shape_record([2, 0, 0, 0, 0, 1])), E_INVALIDARG);
+
+    // Every requested kind gets its own zeroed array and matching APU address.
+    let mut full = shape_record([3, 2, 2, 2, 1, 2]);
+    assert_eq!(allocate_shape(&mut full), S_OK);
+    for index in 0..SHAPE_CONTEXT_COUNT {
+        let pointer = shape_pointer(&full, index);
+        assert_ne!(pointer, 0);
+        assert_eq!(pointer - base, shape_apu_address(&full, index) as usize);
+        let count = [3, 2, 2, 2, 1, 2][index];
+        assert_zeroed(pointer, count * SHAPE_CONTEXT_SIZES[index]);
+    }
+    assert_eq!(acp_hal_release_shape_contexts(), S_OK);
+
+    // The largest supported XMA request still passes.
+    let mut largest_xma = shape_record([0, 0, 0, 0, 512, 0]);
+    assert_eq!(allocate_shape(&mut largest_xma), S_OK);
+    assert_eq!(shape_pointer(&largest_xma, 4) - base, shape_apu_address(&largest_xma, 4) as usize);
+    assert_zeroed(shape_pointer(&largest_xma, 4), 512 * SHAPE_CONTEXT_SIZES[4]);
+    assert_eq!(acp_hal_release_shape_contexts(), S_OK);
+    assert_eq!(acp_hal_release_shape_contexts(), ACP_E_NOT_ALLOCATED);
+
+    *APU_HEAPS.lock().unwrap() = None;
+}
+
+#[test]
+fn shape_contexts_roll_back_a_partial_allocation() {
+    let _guard = lock_heaps();
+    let mut backing = install_heap(400);
+    // The allocator hands back integer guest addresses; expose the backing so the
+    // writes through them are allowed. This must happen after install_heap moves
+    // the Box, because the move retags it.
+    let _ = backing.0.as_mut_ptr().expose_provenance();
+
+    // The SRC array fits; the EQ/Comp array after it does not.
+    assert_eq!(allocate_shape(&mut shape_record([3, 2, 2, 2, 1, 2])), E_OUTOFMEMORY);
+    let mut state = ApuHeapState::default();
+    assert_eq!(unsafe { apu_heap_get_state(&mut state, APU_ALLOC_NONCACHED) }, S_OK);
+    assert_eq!(state.bytes_allocated, 0);
+    assert_eq!(state.allocation_count, 0);
+    assert_eq!(state.bytes_free, 400);
+
+    // The heap is intact, so a smaller request still succeeds.
+    let mut smaller = shape_record([1, 0, 0, 0, 1, 0]);
+    assert_eq!(allocate_shape(&mut smaller), S_OK);
+    assert_eq!(acp_hal_release_shape_contexts(), S_OK);
+    assert_eq!(unsafe { apu_heap_get_state(&mut state, APU_ALLOC_NONCACHED) }, S_OK);
+    assert_eq!(state.bytes_allocated, 0);
+
+    *APU_HEAPS.lock().unwrap() = None;
+}
+
+type ConnectFn = unsafe extern "system" fn(*mut c_void, u32, u32) -> i32;
+type DisconnectFn = unsafe extern "system" fn(*mut c_void) -> i32;
+type SubmitCommandFn = unsafe extern "system" fn(*mut c_void, u32, u64, u32, *const c_void, u32) -> i32;
+type PopMessageFn = unsafe extern "system" fn(*mut c_void, *mut c_void) -> bool;
+type GetNumMessagesFn = unsafe extern "system" fn(*mut c_void) -> u32;
+type ReleaseFn = unsafe extern "system" fn(*mut c_void);
+
+#[repr(C)]
+struct TestVtable {
+    connect: ConnectFn,
+    disconnect: DisconnectFn,
+    submit_command: SubmitCommandFn,
+    pop_message: PopMessageFn,
+    get_num_messages: GetNumMessagesFn,
+    release: ReleaseFn,
+}
+
+#[test]
+fn acp_hal_vtable_keeps_the_previous_channel_results_and_reports_the_missing_queue() {
+    let mut object = ptr::null_mut();
+    assert_eq!(unsafe { acp_hal_create(&mut object) }, S_OK);
+    assert!(!object.is_null());
+    // SAFETY: `object` is a live `HalObject` whose first field is the vtable pointer.
+    let vtable = unsafe { *(object as *const *const TestVtable) };
+
+    // Earlier builds answered S_OK to Connect, SubmitCommand and Disconnect, and the
+    // title's audio path needs those results; the missing queue is logged instead.
+    assert_eq!(unsafe { ((*vtable).connect)(object, 0, 0) }, S_OK);
+    assert_eq!(unsafe { ((*vtable).connect)(object, 4, 4) }, S_OK);
+    assert_eq!(unsafe { ((*vtable).submit_command)(object, 2, 0, 0, ptr::null(), 0) }, S_OK);
+    assert!(!unsafe { ((*vtable).pop_message)(object, ptr::null_mut()) });
+    assert_eq!(unsafe { ((*vtable).get_num_messages)(object) }, 0);
+    assert_eq!(unsafe { ((*vtable).disconnect)(object) }, S_OK);
+    unsafe { ((*vtable).release)(object) };
 }

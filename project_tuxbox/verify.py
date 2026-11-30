@@ -28,7 +28,8 @@ BASE_SUITES = ("cpu", "xmem", "xapu", "xgameruntime", "xcrdapi", "graphics", "gr
                "cpu-benchmark", "d3d12-exports", "d3d12-features", "d3d12-indirect", "d3d12-queries", "d3d12-queues", "d3d12-tables",
                "d3d12-heaps", "d3d12-placement", "d3d12-copy-resource", "d3d12-draw", "d3d12-stream", "d3d12-frame-events",
                "d3d12-guids", "d3d12-signatures", "xg-provider", "lanes-descriptor-tail")
-OPTIONAL_PROVIDERS = {"dxc-utils": "dxc-utils/dxcompiler.dll", "xg": "xg/xg_xs.dll"}
+OPTIONAL_PROVIDERS = {"dxc-utils": "dxc-utils/dxcompiler.dll", "xg": "xg/xg_xs.dll",
+                      "acphal": "acphal/acphal-control.exe"}
 SUITES = (*BASE_SUITES, "d3d12-mesh", *OPTIONAL_PROVIDERS)
 # Suites that stage binaries `build.py` produces: the target that rebuilds them,
 # the files it writes and the sources it compiles. An incremental check builds
@@ -1242,6 +1243,12 @@ def verify(host, output, adapter, selected=None, samples=1):
             check("xapu", "xapu/xapu-control.exe", [],
                   r"xapu PASS Opus=960 pre-skip=312 output=648 queue=ordered",
                   providers={"xapu/xapu.dll": ("XApuConnect", "XApuEnqueueCommand", "XApuDequeueResult")})
+        if "acphal" in selected:
+            check("acphal", "acphal/acphal-control.exe", [],
+                  r"acphal PASS shapes=xma,all-six,invalid,max-xma channel=honest",
+                  providers={"acphal/AcpHal.dll": ("AcpHalCreate", "AcpHalAllocateShapeContexts",
+                                                   "AcpHalReleaseShapeContexts", "ApuCreateHeap",
+                                                   "ApuHeapGetState", "ApuMapVirtualAddress")})
         if "xcrdapi" in selected:
             check("xcrdapi", "xcrdapi/xcrdapi-read.exe", [],
                   r"xcrd=21 raw=16 zlib=16 guards=2 errors=2 cancellation=2 bc1=4 bc7=2 pages=3 autosubmit=64 PASS",
@@ -1549,6 +1556,7 @@ def verify(host, output, adapter, selected=None, samples=1):
 
 GATE_LABELS = {
     "xapu": "Opus PCM, decoder pre-skip and command completion",
+    "acphal": "SHAPE context allocation and honest ACP channel",
     "xgameruntime": "Game Runtime initialization, task delivery and cancellation",
     "xcrdapi": "Xbox storage file reads, zlib and queue completion",
     "guest-factories": "Xbox 0x20004 and default factories, compute queues and process debug flags",
