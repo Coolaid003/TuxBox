@@ -81,3 +81,16 @@ fn soft_fp64_arith_and_div_helpers_translate() {
     assert!(hlsl.contains("tb_trig_preop_f64("), "{hlsl}");
     assert!(hlsl.contains("vcc_lo ="), "{hlsl}");
 }
+
+/// DXC's late inlining leaves a vector that is assigned on several paths as a
+/// vector merge, which its validator refuses. The unpack helper is inlined
+/// into every soft FP64 operation, so it joins two scalars instead.
+#[test]
+fn unpack_assigns_its_significand_once_from_scalars() {
+    let hlsl = translate_compute(&vop3(356, 16, 258, 260, 0)); // v_add_f64
+    let start = hlsl.find("void tb_f64_unpack(").expect("the helper is emitted");
+    let body = &hlsl[start..start + hlsl[start..].find("\n}\n").expect("the helper ends")];
+    assert_eq!(body.matches("sig = ").count(), 1, "{body}");
+    assert!(body.contains("sig = uint2(low, high);"), "{body}");
+    assert!(!body.contains("return;"), "an early return makes the out vector a merge again: {body}");
+}
