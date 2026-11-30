@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from tools import check_d3d12_regressions as controls
-from tools.check_d3d12_regressions import validate,DIGEST,DEFAULT,LAUNCHER_CBV,launcher_cbv
+from tools.check_d3d12_regressions import validate,DIGEST,DEFAULT,LAUNCHER_CBV,MEASURED,launcher_cbv
 
 class D3D12RegressionTests(unittest.TestCase):
     def test_adapter_and_exit_are_checked(self):
@@ -107,6 +107,36 @@ class D3D12RegressionTests(unittest.TestCase):
         self.assertNotIn("root-cbv-offsets",DEFAULT)
         self.assertIn("root-cbv-offsets",LAUNCHER_CBV)
 
+    def test_cbv_views_requires_exact_raw_views_and_states_the_rest(self):
+        line=("d3d12-cbv-views PASS pci=10de:2704 window=48 step=16 copied=16 root-cbv=5/17 table-cbv=5/17 root-srv=17/17 "
+              "table-srv=17/17 root-cbv-past=next table-cbv-past=next root-srv-past=next table-srv-past=zero")
+        self.assertTrue(validate("cbv-views","10de:2704",0,line)[0])
+        # The constant buffers are what is measured, so neither answer is a failure.
+        self.assertTrue(validate("cbv-views","10de:2704",0,line.replace("=5/17","=17/17"))[0])
+        # The raw views must be exact, and the one with a length must stop at its end.
+        for old,new in (("root-srv=17/17","root-srv=16/17"),("table-srv=17/17","table-srv=5/17"),
+                        ("table-srv-past=zero","table-srv-past=next"),
+                        (" root-srv-past=next",""),("root-srv-past=next","root-srv-past=none"),
+                        (" root-cbv=5/17",""),("root-cbv=5/17","root-cbv=18/17"),("table-cbv-past=next","table-cbv-past=?"),
+                        ("window=48","window=256"),("step=16","step=256"),("copied=16","copied=0")):
+            with self.subTest(old=old,new=new):
+                self.assertIn(old,line)
+                self.assertFalse(validate("cbv-views","10de:2704",0,line.replace(old,new))[0])
+        self.assertFalse(validate("cbv-views","10de:2704",1,line)[0])
+
+    def test_raster_root_cbv_cases_require_every_16_byte_step(self):
+        for case in ("root-cbv-graphics","root-cbv-mesh"):
+            line=f"d3d12-{case} PASS pci=10de:2704 offsets=17/17 step=16 words=816/816"
+            self.assertTrue(validate(case,"10de:2704",0,line)[0])
+            self.assertFalse(validate(case,"10de:2704",0,line.replace("17/17","5/17"))[0])
+            self.assertFalse(validate(case,"10de:2704",0,line.replace("816/816","408/408"))[0])
+            self.assertFalse(validate(case,"10de:2704",1,line)[0])
+        self.assertFalse(validate("root-cbv-mesh","10de:2704",0,"d3d12-root-cbv-graphics PASS pci=10de:2704 offsets=17/17 step=16 words=816/816")[0])
+
+    def test_measured_cases_run_only_when_named(self):
+        self.assertTrue(MEASURED)
+        self.assertFalse(set(MEASURED)&set(DEFAULT))
+
     def test_launcher_cbv_returns_what_the_launcher_sets(self):
         layer="/tuxbox/build/frosty-cbv-layer"
         with TemporaryDirectory() as temp, patch("project_tuxbox.console_cbv.console_cbv_layer",return_value=layer) as build:
@@ -126,9 +156,9 @@ class D3D12RegressionTests(unittest.TestCase):
                                        "VKD3D_DISABLE_EXTENSIONS":"VK_EXT_descriptor_buffer,VK_EXT_descriptor_heap"})
             build.assert_called_once()
 
-    def run_controls(self,root,cases,settings):
+    def run_controls(self,root,cases,settings,*extra,output=None):
         """Run the controls with every host tool replaced, returning the guest commands and the receipt."""
-        for name in ("build/d3d12_xs.dll","build/d3d12-root-cbv-window.exe","dxc/dxcompiler.dll","dxc/dxil.dll",
+        for name in ("build/d3d12_xs.dll","build/d3d12-root-cbv-window.exe","build/d3d12-cbv-reads.exe","dxc/dxcompiler.dll","dxc/dxil.dll",
                      "proton/files/bin/wine","proton/files/bin/wineserver","proton/version","prefix/user.reg",
                      "proton/files/lib/wine/vkd3d-proton/x86_64-windows/d3d12.dll",
                      "proton/files/lib/wine/vkd3d-proton/x86_64-windows/d3d12core.dll",
@@ -138,13 +168,16 @@ class D3D12RegressionTests(unittest.TestCase):
         commands=[]
         def guest(command,stdout,**_):
             commands.append(command)
+            if output is not None:
+                stdout.write(output)
+                return subprocess.CompletedProcess(command,0)
             window="--offsets" not in command
             stdout.write(b"d3d12-root-cbv-window PASS pci=10de:2704 words=120/120 window=65536 offsets=0,256,65280,65536,65792\n"
                          if window else b"d3d12-root-cbv-offsets PASS pci=10de:2704 offsets=17/17 step=16 words=408/408\n")
             for i,n in enumerate((65536,131072,131072,65536,131072) if window else (),1):
                 stdout.write(f"TuxBox d3d12_xs: buffer backing path=imported count={i} source=view bytes={n}\n".encode())
             return subprocess.CompletedProcess(command,0)
-        arguments=["--adapter","10de:2704","--work",str(root/"work"),"--output",str(root/"out.json")]
+        arguments=[*extra,"--adapter","10de:2704","--work",str(root/"work"),"--output",str(root/"out.json")]
         for name,value in (("build-dir","build"),("proton","proton"),("prefix","prefix"),("compiler-dir","dxc")):
             arguments+=["--"+name,str(root/value)]
         for case in cases:
@@ -191,6 +224,31 @@ class D3D12RegressionTests(unittest.TestCase):
             self.assertEqual((report["cases"][0]["passed"],report["cases"][0]["exit"]),(False,1))
             self.assertIn("root-cbv-offsets FAIL constant-buffer setup failed",printed)
             self.assertIn("constant-buffer setup failed",(root/"work/root-cbv-offsets.log").read_text())
+
+    def test_measured_cases_record_the_settings_and_the_descriptor_model(self):
+        line=b"d3d12-root-cbv-graphics PASS pci=10de:2704 offsets=17/17 step=16 words=816/816\n"
+        heap=b"info:vkd3d-proton: VK_EXT_descriptor_heap enabled (64 / 32 size, raw uav counter on).\n"
+        settings={"VKD3D_CONFIG":"force_raw_va_cbv"}
+        with TemporaryDirectory() as temp:
+            code,commands,report,_,_=self.run_controls(Path(temp),("root-cbv-graphics",),[settings],output=line)
+            self.assertEqual(code,0)
+            self.assertIn("--graphics",commands[0])
+            at=commands[0].index("VKD3D_DEBUG")
+            self.assertEqual(commands[0][at+1],"info")
+            row=report["cases"][0]
+            self.assertEqual((row["launcher_cbv"]["VKD3D_CONFIG"],row["descriptor_heap"]),("force_raw_va_cbv",False))
+            self.assertNotIn("inherited_cbv",row)
+        # Without the settings the case sees vkd3d-proton as the caller left it.
+        with TemporaryDirectory() as temp, patch.dict(os.environ,{"VKD3D_CONFIG":"no_descriptor_heap"}):
+            for name in ("VK_INSTANCE_LAYERS","VKD3D_DISABLE_EXTENSIONS"):
+                os.environ.pop(name,None)
+            code,commands,report,launcher,_=self.run_controls(Path(temp),("root-cbv-graphics",),[],"--stock-cbv",output=line+heap)
+            self.assertEqual(code,0)
+            launcher.assert_not_called()
+            row=report["cases"][0]
+            self.assertEqual(row["inherited_cbv"],{"VKD3D_CONFIG":"no_descriptor_heap","VK_INSTANCE_LAYERS":"","VKD3D_DISABLE_EXTENSIONS":""})
+            self.assertTrue(row["descriptor_heap"])
+            self.assertNotIn("launcher_cbv",row)
 
     def test_root_cbv_window_requires_full_imports(self):
         line="d3d12-root-cbv-window PASS pci=10de:2704 words=120/120 window=65536 offsets=0,256,65280,65536,65792"

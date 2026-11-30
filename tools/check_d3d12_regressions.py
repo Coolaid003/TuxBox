@@ -28,6 +28,9 @@ LAYER_BUILD = Lock()
 CASES = {
     "root-cbv-window": ("d3d12-root-cbv-window", (), "d3d12-root-cbv-window", ("words=120/120","window=65536","offsets=0,256,65280,65536,65792")),
     "root-cbv-offsets": ("d3d12-root-cbv-window", ("--offsets",), "d3d12-root-cbv-offsets", ("offsets=17/17","step=16","words=408/408")),
+    "cbv-views": ("d3d12-cbv-reads", (), "d3d12-cbv-views", ("window=48","step=16","copied=16","root-srv=17/17","table-srv=17/17","table-srv-past=zero")),
+    "root-cbv-graphics": ("d3d12-cbv-reads", ("--graphics",), "d3d12-root-cbv-graphics", ("offsets=17/17","step=16","words=816/816")),
+    "root-cbv-mesh": ("d3d12-cbv-reads", ("--mesh",), "d3d12-root-cbv-mesh", ("offsets=17/17","step=16","words=816/816")),
     "tables": ("d3d12-tables", (), "d3d12-tables", ("words=16/16", "placed-srv=16/16")),
     "heaps": ("d3d12-heaps", (), "d3d12-heaps", ("words=256/256", "volume=45/45")),
     "alias-deferred": ("d3d12-copy-resource", ("--alias-deferred",), "d3d12-alias-deferred", ("overlaps=2", "old=verified", "refreshed=verified", "no_cpu_wait=1")),
@@ -49,10 +52,13 @@ CASES = {
     "null-disabled": ("d3d12-null-usage", ("--reject",), "d3d12-null-disabled", ("rejected=1", "valid=1")),
     "address-uav": ("d3d12-address-uav", (), "d3d12-address-uav", ("words=10/10", "start=432", "stride=20")),
 }
-DEFAULT = tuple(name for name in CASES if name not in ("root-cbv-window", "root-cbv-offsets", "alias-deferred", "copy-resource", "indirect-scarlett", "mesh", "buffer-import", "buffer-import-reject", "buffer-layout", "buffer-remap", "buffer-unmap-alive", "buffer-unmap-released"))
+# These measure what a host's drivers do with views at 16-byte offsets. They
+# run only when named: `tuxbox.py check` leaves them out.
+MEASURED = ("cbv-views", "root-cbv-graphics", "root-cbv-mesh")
+DEFAULT = tuple(name for name in CASES if name not in MEASURED and name not in ("root-cbv-window", "root-cbv-offsets", "alias-deferred", "copy-resource", "indirect-scarlett", "mesh", "buffer-import", "buffer-import-reject", "buffer-layout", "buffer-remap", "buffer-unmap-alive", "buffer-unmap-released"))
 # These run with the constant-buffer settings `tuxbox.py run` gives a game. The
 # other cases keep vkd3d-proton's defaults.
-LAUNCHER_CBV = ("root-cbv-offsets",)
+LAUNCHER_CBV = ("root-cbv-offsets", "root-cbv-graphics", "root-cbv-mesh")
 DIGEST = hashlib.sha256(bytes.fromhex("78563412efcdab90")).hexdigest()
 
 
@@ -134,6 +140,15 @@ def validate(case, adapter, status, output):
             return False, passes[0]
         if "bound with a short range" in output or "substituted null " in output:
             return False, passes[0]
+    if case == "cbv-views":
+        # The constant buffers are measured, so any answer passes if it is stated.
+        stated = dict(field.split("=", 1) for field in fields if "=" in field)
+        for view in ("root-cbv", "table-cbv"):
+            right = re.fullmatch(r"([0-9]+)/17", stated.get(view, ""))
+            if not right or int(right[1]) > 17 or stated.get(view + "-past") not in ("next", "zero", "mixed", "none"):
+                return False, passes[0]
+        if stated.get("root-srv-past") not in ("next", "zero", "mixed"):
+            return False, passes[0]
     if case == "alias-deferred":
         times = re.findall(r"(?m)^alias deferred observed ms=([0-9]+)$", output)
         if len(times)!=1 or int(times[0])>1000:
@@ -180,6 +195,8 @@ def main(argv=None):
     ap.add_argument("--xmem",type=Path)
     ap.add_argument("--adapter",required=True)
     ap.add_argument("--case",choices=tuple(CASES),action="append")
+    ap.add_argument("--stock-cbv",action="store_true",
+                    help="run the constant-buffer cases without the launcher's settings")
     a=ap.parse_args(argv)
     if not re.fullmatch(r"[a-fA-F0-9]{4}:[a-fA-F0-9]{4}",a.adapter):
         ap.error("adapter must be a PCI vendor:device ID")
@@ -233,7 +250,10 @@ def main(argv=None):
                  "TUXBOX_REQUIRE_BUFFER_IMPORT":"1" if case.startswith("buffer-") else "0",
                  "TUXBOX_TRACE_BUFFER_BACKING":"1" if case.startswith("buffer-") or case=="root-cbv-window" else "0"}
             settings,failure={},None
-            if case in LAUNCHER_CBV:
+            if case in MEASURED:
+                # vkd3d-proton names its descriptor model at this level.
+                env["VKD3D_DEBUG"]="info"
+            if case in LAUNCHER_CBV and not a.stock_cbv:
                 try:
                     with LAYER_BUILD:
                         settings=launcher_cbv(a.proton.resolve(),trial/(name+".exe"))
@@ -264,9 +284,14 @@ def main(argv=None):
             ok,receipt=validate(case,a.adapter,status,log.read_text(errors="replace"))
             row=dict(case=case,passed=ok,exit=status,seconds=round(monotonic()-start,3),receipt=receipt,
                      null_fallback_enabled=case=="null-usage")
-            if case in LAUNCHER_CBV:
-                # The names say which route ran. Paths stay out of the receipt.
-                row["launcher_cbv"]={k:settings.get(k,"") for k in ("VKD3D_CONFIG","VK_INSTANCE_LAYERS","VKD3D_DISABLE_EXTENSIONS")}
+            # The names say which route ran. Paths stay out of the receipt.
+            variables=("VKD3D_CONFIG","VK_INSTANCE_LAYERS","VKD3D_DISABLE_EXTENSIONS")
+            if case in LAUNCHER_CBV and not a.stock_cbv:
+                row["launcher_cbv"]={k:settings.get(k,"") for k in variables}
+            elif case in MEASURED or case in LAUNCHER_CBV:
+                row["inherited_cbv"]={k:os.environ.get(k,"") for k in variables}
+            if case in MEASURED:
+                row["descriptor_heap"]="VK_EXT_descriptor_heap enabled" in log.read_text(errors="replace")
             return row,failure
     rows=[]
     # Each case runs in its own sandbox with a copied prefix and its own X server.

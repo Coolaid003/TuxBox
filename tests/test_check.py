@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from project_tuxbox import check
-from tools.check_d3d12_regressions import CASES
+from tools.check_d3d12_regressions import CASES, MEASURED
 from project_tuxbox.verify import BASE_SUITES, LANES_SCENARIOS
 
 
@@ -59,7 +59,8 @@ class CheckCommandTests(unittest.TestCase):
         self.assertEqual(code, 0)
         controls = next(c for c in commands if "tools/check_d3d12_regressions.py" in c)
         for case in CASES:
-            self.assertIn(case, controls)
+            # A case that measures the host is not a check of the change.
+            self.assertEqual(case in controls, case not in MEASURED, case)
         self.assertEqual(controls[controls.index("--adapter") + 1], "10de:2705")
         self.assertIn("passed   D3D12 regression controls", report)
         translator = commands[-1]
