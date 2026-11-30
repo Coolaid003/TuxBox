@@ -697,6 +697,17 @@ fn an_index_whose_table_was_evicted_does_not_read_the_table_that_took_its_slot()
     }
 }
 
+#[test]
+fn a_paged_heaps_stride_is_the_hosts_though_it_has_a_descriptor_more_than_its_range() {
+    // Eight tracked slots of 32 bytes, and the null view after them.
+    let arena = test_arena(32, 8);
+    assert_eq!(view_stride(8 * 32, 9, Some(&arena)), 32);
+    // A heap of the host's largest size: its range covers the null view too.
+    assert_eq!(view_stride(8 * 32, 8, Some(&arena)), 32);
+    // Without paging the range covers the heap.
+    assert_eq!(view_stride(64 * 32, 64, None), 32);
+}
+
 fn inline_arena(backing: &mut [u8], registry: &Arc<Registry>) -> Arc<Arena> {
     let base = backing.as_mut_ptr() as usize;
     let count = (backing.len() / INLINE_BYTES) as u32;

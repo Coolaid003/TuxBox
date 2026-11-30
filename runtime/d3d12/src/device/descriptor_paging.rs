@@ -124,6 +124,12 @@ struct InFlightBatch {
     pins: Vec<Arc<AtomicU32>>,
 }
 
+/// The bytes between two views of a visible heap of `descriptors`, whose
+/// tracked range is `bytes` long.
+pub(crate) fn view_stride(bytes: usize, descriptors: u32, _arena: Option<&Arena>) -> usize {
+    bytes / descriptors.max(1) as usize
+}
+
 /// Displaced host view metadata collected under `tables` and dropped after releasing the lock.
 #[derive(Default)]
 struct RetiredViews {
