@@ -105,12 +105,12 @@ impl<'a> Emitter<'a> {
         }
         // Address operand `i` (in dwords, or 16-bit halves when `a16`) as an expression:
         // non-NSA addresses are consecutive VGPRs from vaddr, NSA lists each VGPR.
-        let nsa = ins.aux.imm2 as usize;
+        let nsa = usize::try_from(ins.aux.imm2).expect("a count of NSA words");
         let vaddr = match ins.src[0] {
             Opnd::Vgpr(n) => n,
             _ => return Err("bad vaddr".into()),
         };
-        let addr_reg = |i: usize| -> Opnd { if nsa > 0 { ins.src[i] } else { Opnd::Vgpr(vaddr + i as u8) } };
+        let addr_reg = |i: usize| -> Opnd { if nsa > 0 { ins.src[i] } else { Opnd::Vgpr(vaddr + u8::try_from(i).expect("at most 16 addresses")) } };
         // Texel-addressed ops (no sampler): image_load / image_store / image_atomic, on SRVs or UAVs.
         let atomic = heap_image_atomic(&ins.mnemonic)
             || matches!(ins.mnemonic.as_str(), "image_atomic_fcmpswap" | "image_atomic_fmin" | "image_atomic_fmax");
@@ -482,13 +482,13 @@ impl<'a> Emitter<'a> {
                     }
                     return self.write_d16(vd, &chans);
                 }
-                for (n, x) in chans.iter().enumerate() {
+                for (n, x) in (0u8..).zip(chans) {
                     let e = match ety {
                         "float4" => format!("asuint({x})"),
                         "int4" => format!("(uint){x}"),
                         _ => x.clone(),
                     };
-                    self.wv(&Opnd::Vgpr(vd + n as u8), &e)?;
+                    self.wv(&Opnd::Vgpr(vd + n), &e)?;
                 }
             }
             return Ok(());
@@ -595,7 +595,7 @@ impl<'a> Emitter<'a> {
             };
             match self.const_vgpr(idx, reg) {
                 Some(v) => {
-                    let c: Vec<String> = (0..noff).map(|k| sx(v, 8 * k as u32).to_string()).collect();
+                    let c: Vec<String> = (0..noff).map(|k| sx(v, 8 * u32::try_from(k).expect("at most 4 offsets")).to_string()).collect();
                     Some(if noff == 1 { c[0].clone() } else { format!("int{noff}({})", c.join(", ")) })
                 }
                 None if gather => {
@@ -786,8 +786,8 @@ impl<'a> Emitter<'a> {
                 let taps = ["0,1", "1,1", "1,0", "0,0"].map(|xy|
                     format!("{tex}.SampleLevel({smp}, (base{t} + float2({xy}))/sz{t}, l{t}).r"));
                 self.line(&format!("float4 t{t} = float4({});", taps.join(", ")));
-                for (k, channel) in XYZW.iter().enumerate() {
-                    self.wv(&Opnd::Vgpr(vd + k as u8), &format!("asuint(t{t}.{channel})"))?;
+                for (k, channel) in (0u8..).zip(XYZW) {
+                    self.wv(&Opnd::Vgpr(vd + k), &format!("asuint(t{t}.{channel})"))?;
                 }
                 return Ok(());
             }
@@ -825,8 +825,8 @@ impl<'a> Emitter<'a> {
                     let chans: Vec<String> = XYZW.iter().map(|c| format!("t{t}.{c}")).collect();
                     return self.write_d16(vd, &chans);
                 }
-                for (k, channel) in XYZW.iter().enumerate() {
-                    self.wv(&Opnd::Vgpr(vd + k as u8), &format!("asuint(t{t}.{channel})"))?;
+                for (k, channel) in (0u8..).zip(XYZW) {
+                    self.wv(&Opnd::Vgpr(vd + k), &format!("asuint(t{t}.{channel})"))?;
                 }
                 return Ok(());
             }
@@ -931,7 +931,7 @@ impl<'a> Emitter<'a> {
             format!("min({value}, 65535u)")
         };
         for (index, pair) in vals.chunks(2).enumerate() {
-            let dst = Opnd::Vgpr(vd.checked_add(index as u8).ok_or("D16 register range overflow")?);
+            let dst = Opnd::Vgpr(u8::try_from(index).ok().and_then(|index| vd.checked_add(index)).ok_or("D16 register range overflow")?);
             let lo = narrow(&pair[0]);
             let value = match pair.get(1) {
                 Some(hi) => format!("({lo} | ({} << 16))", narrow(hi)),
@@ -949,13 +949,13 @@ impl<'a> Emitter<'a> {
     /// even) and packed two per VGPR from `vd`, low half first (ISA Table 41, D16 / DMASK).
     /// With an odd count the high half of the last VGPR is written as 0.
     pub(in crate::hlsl) fn write_d16(&mut self, vd: u8, vals: &[String]) -> Result<(), String> {
-        for (k, pair) in vals.chunks(2).enumerate() {
+        for (k, pair) in (0u8..).zip(vals.chunks(2)) {
             let lo = format!("tb_f16_rne({})", pair[0]);
             let e = match pair.get(1) {
                 Some(hi) => format!("({lo} | (tb_f16_rne({hi}) << 16))"),
                 None => lo,
             };
-            self.wv(&Opnd::Vgpr(vd + k as u8), &e)?;
+            self.wv(&Opnd::Vgpr(vd + k), &e)?;
         }
         Ok(())
     }
@@ -995,8 +995,8 @@ impl<'a> Emitter<'a> {
             }
             let width = match ins.enc {
                 Enc::Mimg => image_data_registers(ins),
-                Enc::Mtbuf => (ins.op as u8 & 3) + 1,
-                Enc::Mubuf => Self::mubuf_dwords(&ins.mnemonic).unwrap_or(1) as u8,
+                Enc::Mtbuf => (ins.op & 3) as u8 + 1,
+                Enc::Mubuf => Self::mubuf_dwords(&ins.mnemonic).map_or(1, |n| u8::try_from(n).expect("1 to 4 dwords")),
                 _ if float64::pair_result(&ins.mnemonic) => 2,
                 _ => 1,
             };
@@ -1010,7 +1010,7 @@ impl<'a> Emitter<'a> {
         };
         let imm_const = |o: &Opnd| -> Option<u32> {
             match *o {
-                Opnd::ConstInt(c) => Some(c as i32 as u32),
+                Opnd::ConstInt(c) => Some(crate::rdna2::low_word(c)),
                 Opnd::Literal(v) => Some(v),
                 Opnd::ConstF32(f) => Some(f.to_bits()),
                 _ => None,
@@ -1138,7 +1138,7 @@ impl<'a> Emitter<'a> {
                     return None;
                 }
                 return match ins.src.first() {
-                    Some(Opnd::ConstInt(v)) => Some(*v as i32 as u32),
+                    Some(Opnd::ConstInt(v)) => Some(crate::rdna2::low_word(*v)),
                     Some(Opnd::Literal(v)) => Some(*v),
                     Some(Opnd::ConstF32(f)) => Some(f.to_bits()),
                     _ => None,

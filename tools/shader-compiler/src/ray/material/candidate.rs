@@ -219,7 +219,7 @@ pub(super) fn opacity_body(code: &[u8], words: usize, constants: bool) -> Option
                 stack_address(ins, *address_reg, 9)
             }) && op.aux.imm >= 0
                 && op.aux.imm % 4 == 0
-                && (op.aux.imm as usize / 4) < words)
+                && usize::try_from(op.aux.imm).is_ok_and(|imm| imm / 4 < words))
             {
                 return None;
             }

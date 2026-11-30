@@ -96,7 +96,7 @@ fn sg(o: &Opnd) -> Option<u8> {
 
 fn branch_target(ins: &Insn) -> Option<usize> {
     if ins.mnemonic.starts_with("s_cbranch_") || ins.mnemonic == "s_branch" {
-        let target = (ins.offset as isize) + 4 + (ins.aux.imm as isize) * 4;
+        let target = (ins.offset as isize) + 4 + isize::try_from(ins.aux.imm).expect("64-bit isize") * 4;
         usize::try_from(target).ok()
     } else {
         None
@@ -114,7 +114,7 @@ fn is_external_mem(ins: &Insn) -> bool {
 
 fn has_or_imm(ins: &Insn, val: i64) -> bool {
     matches!(ins.mnemonic.as_str(), "v_or_b32" | "s_or_b32")
-        && ins.src.iter().any(|o| *o == Opnd::ConstInt(val) || *o == Opnd::Literal(val as u32))
+        && ins.src.iter().any(|o| *o == Opnd::ConstInt(val) || *o == Opnd::Literal(crate::rdna2::low_word(val)))
 }
 
 /// The instance inclusion mask, tested against word 0 of the instance node's

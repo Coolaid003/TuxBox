@@ -341,7 +341,7 @@ impl Emitter<'_> {
         };
         let arity = pair_sources(m);
         let (abs_mask, neg_mask, clamp, omod) = if ins.enc == Enc::Vop3 {
-            (ins.aux.mask & 7, (ins.aux.mask >> 3) & 7, ins.aux.imm != 0, ins.aux.imm2 as u32)
+            (ins.aux.mask & 7, (ins.aux.mask >> 3) & 7, ins.aux.imm != 0, crate::rdna2::low_word(ins.aux.imm2))
         } else {
             (0, 0, false, 0)
         };

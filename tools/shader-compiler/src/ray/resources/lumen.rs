@@ -30,10 +30,10 @@ fn vgpr(op: &Opnd) -> Option<usize> {
 // the remaining coordinates are individual bytes in its extension words.
 pub(in crate::ray) fn coords(ins: &Insn, count: usize) -> Option<Vec<usize>> {
     let first = vgpr(ins.src.first()?)?;
-    match ins.aux.imm2 {
+    match usize::try_from(ins.aux.imm2).ok()? {
         0 if first + count <= 128 => Some((first..first + count).collect()),
         words @ 1..=3
-            if count <= 1 + 4 * words as usize && ins.src.len() == 3 + 4 * words as usize =>
+            if count <= 1 + 4 * words && ins.src.len() == 3 + 4 * words =>
         {
             ins.src[..count].iter().map(vgpr).collect()
         }

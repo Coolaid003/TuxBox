@@ -18,7 +18,7 @@ fn scalar(operand: Opnd) -> Option<u8> {
 
 fn literal(operand: Opnd) -> Option<u32> {
     match operand {
-        Opnd::ConstInt(value) => Some(value as u32),
+        Opnd::ConstInt(value) => Some(crate::rdna2::low_word(value)),
         Opnd::Literal(value) => Some(value),
         _ => None,
     }

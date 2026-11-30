@@ -95,7 +95,7 @@ const SCC: usize = 106;
 fn value(state: &State, op: Opnd) -> Word {
     match op {
         Opnd::Sgpr(n) => state.get(n as usize).copied().unwrap_or(Word::Unavailable),
-        Opnd::ConstInt(i) => Word::Immediate(i as u32),
+        Opnd::ConstInt(i) => Word::Immediate(crate::rdna2::low_word(i)),
         Opnd::Literal(w) => Word::Immediate(w),
         Opnd::Scc => state[SCC],
         _ => Word::Data,
@@ -294,7 +294,7 @@ impl PackedRoot {
                     return Err("backward branch in packed compute shader".into());
                 }
                 joins
-                    .entry(target as usize)
+                    .entry(usize::try_from(target).expect("past the branch, so not negative"))
                     .and_modify(|prior| merge(prior, &state))
                     .or_insert(state);
                 falls = ins.op != 2;
@@ -373,7 +373,7 @@ impl PackedRoot {
             self.lane_masks.insert(idx);
         }
         if m == "s_movk_i32" {
-            state[dst.ok_or("invalid immediate destination")?] = Word::Immediate(ins.aux.imm as i16 as i32 as u32);
+            state[dst.ok_or("invalid immediate destination")?] = Word::Immediate(crate::rdna2::low_word(ins.aux.imm));
             return Ok(true);
         }
         if width == 64 && m == "s_bcnt1_i32_b64" {
@@ -475,7 +475,7 @@ impl PackedRoot {
                     && let Some([Word::AddressLo(lo), Word::AddressHi(hi, _), Word::Immediate(u32::MAX), Word::Immediate(0x1101_4fac)]) =
                         state.get(*base as usize..*base as usize + 4)
                         && lo == hi && !lo.uav {
-                            self.raw_scalar.insert(idx, (*lo, ins.aux.imm as u32, 1));
+                            self.raw_scalar.insert(idx, (*lo, crate::rdna2::low_word(ins.aux.imm), 1));
                             state[dst.ok_or("bad scalar load destination")?] = Word::Data;
                             return Ok(());
                         }
@@ -487,7 +487,7 @@ impl PackedRoot {
                 {
                     return Err("unsupported root argument load");
                 }
-                let first = ins.aux.imm as usize / 4;
+                let first = usize::try_from(ins.aux.imm).map_err(|_| "negative root argument offset")? / 4;
                 if first >= args.len() {
                     return Err("root argument offset outside signature");
                 }
@@ -734,12 +734,12 @@ impl Emitter<'_> {
             .ok_or("unresolved packed argument load")?
             .clone();
         let d = sreg_num(&ins.dst[0]).ok_or("bad packed load destination")?;
-        for (k, w) in words.into_iter().enumerate() {
+        for (k, w) in (0u8..).zip(words) {
             let v = w.map_or_else(
                 || "0u".to_string(),
                 |(reg, off)| format!("cb{reg}[{}].{}", off / 4, XYZW[off as usize % 4]),
             );
-            self.ws(&sreg_opnd(d + k as u8), &v)?;
+            self.ws(&sreg_opnd(d + k), &v)?;
         }
         Ok(())
     }
@@ -751,7 +751,7 @@ impl Emitter<'_> {
             .and_then(|p| p.buffers.get(&idx))
             .ok_or("unresolved packed buffer")?;
         let atomic_add = ins.mnemonic == "buffer_atomic_add";
-        let n = if atomic_add { 1 } else { Self::mubuf_dwords(&ins.mnemonic).ok_or("bad root buffer width")? as u8 };
+        let n = if atomic_add { 1 } else { u8::try_from(Self::mubuf_dwords(&ins.mnemonic).ok_or("bad root buffer width")?).expect("1 to 4 dwords") };
         let Opnd::Vgpr(vd) = ins.dst[0] else {
             return Err("bad root buffer data register".into());
         };

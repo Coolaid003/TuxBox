@@ -236,11 +236,11 @@ impl Mul24 {
         if self.high {
             (product >> 32) as u32
         } else if self.clamp && self.signed {
-            product.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as u32
+            i32::try_from(product.clamp(i64::from(i32::MIN), i64::from(i32::MAX))).expect("clamped").cast_unsigned()
         } else if self.clamp {
-            product.min(i64::from(u32::MAX)) as u32
+            u32::try_from(product.min(i64::from(u32::MAX))).expect("two unsigned 24-bit factors")
         } else {
-            product as u32
+            (product.cast_unsigned() & 0xffff_ffff) as u32
         }
     }
 }
@@ -388,7 +388,7 @@ pub(super) fn vector(ins: &Insn) -> Result<String, String> {
         let carry_out = match ins.enc {
             Enc::Vop2 => "vcc".into(),
             Enc::Vop3 => match (ins.raw[0] >> 8) & 127 {
-                reg @ 0..=105 => operand(&Opnd::Sgpr(reg as u8))?,
+                reg @ 0..=105 => operand(&Opnd::Sgpr(u8::try_from(reg).expect("0..=105")))?,
                 106 => "vcc".into(),
                 reg => return Err(format!("unsupported ray carry register {reg}")),
             },
@@ -576,7 +576,7 @@ pub(super) fn vector(ins: &Insn) -> Result<String, String> {
     };
     if let Some(mut expr) = float {
         if ins.enc == Enc::Vop3 {
-            let factor = ["", "2.0f", "4.0f", "0.5f"][ins.aux.imm2 as usize];
+            let factor = ["", "2.0f", "4.0f", "0.5f"][usize::try_from(ins.aux.imm2).expect("a 2-bit OMOD field")];
             if !factor.is_empty() {
                 expr = format!("({expr}) * {factor}");
             }

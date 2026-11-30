@@ -31,7 +31,7 @@ impl<'a> Emitter<'a> {
         let emits = self
             .insns
             .iter()
-            .filter(|i| i.enc == Enc::Sopp && i.op == 0x10 && (i.aux.imm as u32 & 0xf) == 2 && (i.aux.imm as u32 >> 4) & 2 != 0)
+            .filter(|i| i.enc == Enc::Sopp && i.op == 0x10 && (i.aux.imm & 0xf) == 2 && (i.aux.imm >> 4) & 2 != 0)
             .count();
         (self.ex.gs_info.map(|g| g.max_vertex_count as usize).unwrap_or(0)).max(emits).max(1)
     }
@@ -39,7 +39,7 @@ impl<'a> Emitter<'a> {
     pub(in crate::hlsl) fn emit_gs_lds(&mut self, ins: &Insn) -> Result<(), String> {
         let (nv, in_dw, out_dw, _, _) = self.gs_dims()?;
         let gs_dw = out_dw * self.gs_max_vertices();
-        let off = ins.aux.imm as u32;
+        let off = crate::rdna2::low_word(ins.aux.imm);
         let (off0, off1) = (off & 0xff, (off >> 8) & 0xff);
         let addr = r(&ins.src[0])?;
         let t = self.tmp;
@@ -91,7 +91,7 @@ impl<'a> Emitter<'a> {
         if !self.is_gs {
             return Err("s_sendmsg outside a geometry shader".into());
         }
-        let imm = ins.aux.imm as u32 & 0xffff;
+        let imm = crate::rdna2::low_word(ins.aux.imm) & 0xffff;
         let (msg, op, stream) = (imm & 0xf, (imm >> 4) & 3, (imm >> 8) & 3);
         match msg {
             3 => Ok(()),

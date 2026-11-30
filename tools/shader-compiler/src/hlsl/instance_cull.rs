@@ -85,7 +85,7 @@ pub(super) fn resources(em: &mut Emitter<'_>) -> Result<(), String> {
         {
             return Err("unsupported InstanceCull packed-view addressing".into());
         }
-        let end = load.aux.imm as u32 / 4 + (1u32 << (load.op - 8));
+        let end = crate::rdna2::low_word(load.aux.imm) / 4 + (1u32 << (load.op - 8));
         view_words = view_words.max(end);
     }
     if view_words == 0 || view_words > 512 {

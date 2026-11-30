@@ -30,7 +30,7 @@ pub(in crate::ray) fn writes(ins: &Insn, vgpr: u8) -> bool {
         return false;
     }
     let width = if ins.enc == Enc::Mimg {
-        ins.aux.mask.count_ones() as u8
+        u8::try_from(ins.aux.mask.count_ones()).expect("an 8-bit mask")
     } else if ins.mnemonic.contains("dwordx4") {
         4
     } else if ins.mnemonic.contains("dwordx3") {

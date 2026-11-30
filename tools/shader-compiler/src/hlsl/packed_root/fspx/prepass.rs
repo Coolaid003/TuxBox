@@ -31,7 +31,7 @@ type Registers = [Scalar; 106];
 fn operand(regs: &Registers, o: Opnd) -> Scalar {
     match o {
         Opnd::Sgpr(n) => regs.get(n as usize).copied().unwrap_or(Scalar::Unknown),
-        Opnd::ConstInt(v) => Scalar::Literal(v as u32),
+        Opnd::ConstInt(v) => Scalar::Literal(crate::rdna2::low_word(v)),
         Opnd::Literal(v) => Scalar::Literal(v),
         _ => Scalar::Data,
     }
@@ -114,7 +114,7 @@ fn smem(
             return Err("invalid descriptor table address".into());
         }
         for k in 0..n {
-            let index = off / 32 + (k / 8) as u32;
+            let index = off / 32 + u32::try_from(k / 8).expect("at most 16 dwords");
             let slot = table_register(ranges[usize::from(uav)], index)?;
             let b = Binding { slot, uav };
             r[d + k] = if n >= 8 && has(ex, if uav { 6 } else { 3 }, slot) {
@@ -131,15 +131,15 @@ fn smem(
             Cbv(slot, 0)
                 if r[a + 1..a + 4] == [Cbv(slot, 1), Literal(u32::MAX), Literal(0x31016fac)]
                     && has(ex, 2, slot)
-                    && off / 4 + n as u32 <= 16384 =>
+                    && off / 4 + u32::try_from(n).expect("at most 16 dwords") <= 16384 =>
             {
                 plan.loads.insert(
                     idx,
-                    (0..n).map(|k| Some((slot, off / 4 + k as u32))).collect(),
+                    (0..n).map(|k| Some((slot, off / 4 + u32::try_from(k).expect("at most 16 dwords")))).collect(),
                 );
             }
             Buffer(b, 0) if !b.uav && (0..4).all(|k| r[a + k] == Buffer(b, k)) => {
-                plan.raw_scalar.insert(idx, (b, off, n as u8));
+                plan.raw_scalar.insert(idx, (b, off, u8::try_from(n).expect("at most 16 dwords")));
             }
             _ => return Err("unresolved scalar buffer view".into()),
         }
@@ -156,7 +156,7 @@ fn scalar_op(i: &Insn, r: &mut Registers) -> Result<(), String> {
     let d = i.dst.first().and_then(|&o| sg(o).ok());
     let value = match (i.mnemonic.as_str(), args.as_slice()) {
         ("s_mov_b32", [v]) => *v,
-        ("s_movk_i32", []) => Literal(i.aux.imm as i32 as u32),
+        ("s_movk_i32", []) => Literal(crate::rdna2::low_word(i.aux.imm)),
         ("s_bfm_b32", [Literal(n), Literal(shift)]) => {
             Literal(((1u32 << (n & 31)) - 1) << (shift & 31))
         }
@@ -239,7 +239,7 @@ fn image(
         }
         _ => return Err("unsupported prepass image operation".into()),
     };
-    Ok((b, i.aux.imm as u32, samp))
+    Ok((b, crate::rdna2::low_word(i.aux.imm), samp))
 }
 
 pub(super) fn bindings(
@@ -255,7 +255,7 @@ pub(super) fn bindings(
     r[5] = Table(false);
     for slot in 0..cbv_count {
         for k in 0..2 {
-            r[6 + 2 * slot + k] = Cbv(slot as u32, k);
+            r[6 + 2 * slot + k] = Cbv(u32::try_from(slot).map_err(|_| "too many root CBVs")?, k);
         }
     }
     let group = 6 + 2 * cbv_count;
@@ -286,7 +286,7 @@ pub(super) fn bindings(
                         return Err("backward branch".into());
                     }
                     joins
-                        .entry(t as usize)
+                        .entry(usize::try_from(t).expect("past the branch, so not negative"))
                         .and_modify(|v| merge(v, &r))
                         .or_insert(r);
                 }

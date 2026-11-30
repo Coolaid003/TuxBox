@@ -84,8 +84,8 @@ pub(super) fn copy_scalar_words(ins: &Insn, words: &mut BTreeMap<u8, Word>) -> b
         _ => return false,
     };
     let sources = [words.get(src).copied(), words.get(&(src + 1)).copied()];
-    for (offset, source) in sources.into_iter().take(width).enumerate() {
-        let dest = dst + offset as u8;
+    for (offset, source) in (0u8..).zip(sources.into_iter().take(width)) {
+        let dest = dst + offset;
         if let Some(def) = source {
             words.insert(dest, def);
         } else {
@@ -222,7 +222,7 @@ impl Site {
                             format!("saved_exec{def}.{}", if high { "y" } else { "x" })
                         }
                         Word::Uniform => {
-                            let reg = Opnd::Sgpr(lo + j as u8);
+                            let reg = Opnd::Sgpr(lo + u8::try_from(j).expect("one of two words"));
                             em.touch(&reg);
                             super::r(&reg)?
                         }

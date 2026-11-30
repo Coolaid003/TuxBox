@@ -15,7 +15,7 @@ fn slot(ins: &Insn) -> Result<Option<(Slot, u8, bool)>, String> {
     };
     let operands = |vector: u8, scalar: u8, lane: i64| {
         if vector < 128 && scalar < 128 && (0..32).contains(&lane) {
-            Some(((vector, lane as u8), scalar, write))
+            Some(((vector, u8::try_from(lane).ok()?), scalar, write))
         } else {
             None
         }
@@ -58,13 +58,13 @@ fn touches(ins: &Insn, register: u8) -> bool {
             // Non-array 2D image_load/store consumes X and Y. A16 packs both
             // into one register; neither form touches the following VGPR.
             let a16 = ins.raw.get(1).is_some_and(|word| word & (1 << 30) != 0);
-            (ins.aux.mask.count_ones() as u8, if a16 { 1 } else { 2 })
+            (u8::try_from(ins.aux.mask.count_ones()).expect("an 8-bit mask"), if a16 { 1 } else { 2 })
         }
         Enc::Mimg => (
             if ins.mnemonic.starts_with("image_gather4") {
                 4
             } else {
-                ins.aux.mask.count_ones() as u8
+                u8::try_from(ins.aux.mask.count_ones()).expect("an 8-bit mask")
             },
             4,
         ),

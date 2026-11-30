@@ -16,7 +16,7 @@ pub(in crate::hlsl) fn lower_dpp_binary(ins: &mut Insn) {
     let selector = if group_extrema::is_dpp8(ins) { control >> 8 } else { (control >> 8) & 0x1ff };
     ins.op = OP_DPP_BINARY;
     ins.aux.imm = i64::from(selector);
-    ins.src[0] = Opnd::Vgpr(control as u8);
+    ins.src[0] = Opnd::Vgpr((control & 0xff) as u8);
 }
 
 pub(in crate::hlsl) fn dpp_fp32_sources(ins: &Insn, first: String) -> Result<(String, String), String> {

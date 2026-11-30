@@ -91,7 +91,7 @@ impl<'a> Emitter<'a> {
         let Some(res) = res else {
             return Err("flat/global memory access has no proven buffer address".into());
         };
-        let imm = ins.aux.imm as i32 as u32;
+        let imm = crate::rdna2::low_word(ins.aux.imm);
         let base_addr = if matches!(s.get(2), Some(Opnd::Sgpr(_))) {
             self.touch(&s[2]);
             if m.ends_with("_addtid") {
@@ -186,7 +186,7 @@ impl<'a> Emitter<'a> {
                     let Opnd::Vgpr(vd) = vdata else { return Err("bad flat store data".into()) };
                     self.line(&format!("uint t{t}w = t{t}fa >> 2;"));
                     for k in 0..n {
-                        let o = Opnd::Vgpr(vd.checked_add(k as u8).ok_or("flat store VGPR overflow")?);
+                        let o = Opnd::Vgpr(u8::try_from(k).ok().and_then(|k| vd.checked_add(k)).ok_or("flat store VGPR overflow")?);
                         self.touch(&o);
                         self.line(&format!("if (exec_lo & 1u) ubuf{slot}[(t{t}w + {k}u) / {nwords}u].w[(t{t}w + {k}u) % {nwords}u] = {};", r(&o)?));
                     }
@@ -206,7 +206,7 @@ impl<'a> Emitter<'a> {
                 _ => 1,
             };
             let Opnd::Vgpr(vd) = dst else { return Err("bad vdst".into()) };
-            return self.pointer_words(idx, &base_addr, n, |k| Opnd::Vgpr(vd + k as u8), false);
+            return self.pointer_words(idx, &base_addr, n, |k| Opnd::Vgpr(vd + u8::try_from(k).expect("at most 4 words")), false);
         }
         match res {
             Res::Raw(slot, is_uav) => {

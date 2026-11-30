@@ -252,7 +252,7 @@ pub(super) fn prepare(ex: &ShaderExtract, insns: &mut [Insn]) -> Result<Option<S
                 return Err("invalid scan lane read".into());
             };
             let selector = match lane {
-                Opnd::ConstInt(l) if (0..i64::from(width)).contains(l) => 128 + *l as u32,
+                Opnd::ConstInt(l) if (0..i64::from(width)).contains(l) => 128 + u32::try_from(*l).expect("in 0..width"),
                 Opnd::Sgpr(n) => u32::from(*n),
                 _ => return Err("unsupported scan lane selector".into()),
             };

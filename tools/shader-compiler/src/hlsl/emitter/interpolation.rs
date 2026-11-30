@@ -9,8 +9,8 @@ impl<'a> Emitter<'a> {
         if !is_ps {
             return Err("v_interp outside a pixel shader".into());
         }
-        let attr = ins.aux.imm as usize;
-        let chan = ins.aux.imm2 as usize;
+        let attr = usize::try_from(ins.aux.imm).expect("a 6-bit VINTRP attribute");
+        let chan = usize::try_from(ins.aux.imm2).expect("a 2-bit VINTRP channel");
         let Param::Full(reg) = *self.ps_attrs.get(attr).ok_or_else(|| format!("PS attr{attr} has no signature register"))? else {
             return Err(format!("32-bit read of half-float PS attr{attr}"));
         };

@@ -150,7 +150,7 @@ pub(super) fn prepare(em: &mut Emitter<'_>) -> Result<(), String> {
                     "invalid PersistentClusterCull t{slot} field offset"
                 ));
             }
-            words = words.max(load.aux.imm as u32 / 4 + width);
+            words = words.max(crate::rdna2::low_word(load.aux.imm) / 4 + width);
         }
         if words != expected {
             return Err(format!(

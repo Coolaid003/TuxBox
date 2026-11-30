@@ -52,8 +52,9 @@ pub(super) fn constants(ex: &ShaderExtract) -> Option<(u8, DirectSampler)> {
     else {
         return None;
     };
+    let index = u32::try_from(index).ok()?;
     if ex.stage == Stage::Compute
-        && let Some(count) = renamed_constants(ex, index as u32, start, num32, register) {
+        && let Some(count) = renamed_constants(ex, index, start, num32, register) {
             return Some((start, DirectSampler { register, space, count, component: 0 }));
         }
     if !(1..=4).contains(&num32)
@@ -61,7 +62,7 @@ pub(super) fn constants(ex: &ShaderExtract) -> Option<(u8, DirectSampler)> {
             class == 2
                 && offset == 0
                 && reg == register
-                && location == ((index as u32) << 16 | (u32::from(start) << 8) | 4)
+                && location == (index << 16 | (u32::from(start) << 8) | 4)
         })
     {
         return None;
@@ -131,7 +132,7 @@ pub(super) fn rootless_constants(ex: &ShaderExtract) -> Option<(u8, DirectSample
     if bound.next().is_some() || binding.lower != binding.upper {
         return None;
     }
-    let start = location as u8;
+    let start = (location & 0xff) as u8;
     (u32::from(start) + count <= 104).then_some((start, DirectSampler {
         register,
         space: binding.space,
@@ -363,12 +364,12 @@ pub(super) fn missing_private_samplers(ex: &ShaderExtract) -> Option<std::collec
         .filter(|(_, desc)| !root.static_samplers.iter().filter(visible).any(|s| tuxbox_dxbc::inline_sampler::same_state(desc, s)))
         .map(|(i, _)| i)
         .collect();
-    if missing.is_empty() || first.checked_add(missing.len() as u32).is_none() {
+    if missing.is_empty() || u32::try_from(missing.len()).ok().and_then(|n| first.checked_add(n)).is_none() {
         return None;
     }
     let mut register_of = std::collections::HashMap::new();
-    for (n, &i) in missing.iter().enumerate() {
-        register_of.insert(i, first + n as u32);
+    for (n, &i) in (0u32..).zip(&missing) {
+        register_of.insert(i, first + n);
     }
     let mut sites_by_site = std::collections::BTreeMap::new();
     for (site, &desc) in &sites.sites {
@@ -457,17 +458,17 @@ pub(super) fn guarded_words(
     if block.iter().any(|i| i.mnemonic.contains("branch") || pair_clobbered(i, saved)) {
         return None;
     }
-    for (j, out) in words.iter_mut().enumerate() {
-        let reg = base.checked_add(j as u8)?;
+    for (j, out) in (0u8..).zip(words.iter_mut()) {
+        let reg = base.checked_add(j)?;
         let i = block.iter().rev().find(|op| clobbers_scalar(op, reg))?;
         if i.dst != [Opnd::Sgpr(reg)] {
             return None;
         }
         *out = match (i.mnemonic.as_str(), i.src.as_slice()) {
-            ("s_movk_i32", []) => i.aux.imm as i16 as i32 as u32,
-            ("s_mov_b32", [Opnd::ConstInt(v)]) => *v as u32,
+            ("s_movk_i32", []) => crate::rdna2::low_word(i.aux.imm),
+            ("s_mov_b32", [Opnd::ConstInt(v)]) => crate::rdna2::low_word(*v),
             ("s_mov_b32", [Opnd::Literal(v)]) => *v,
-            ("s_brev_b32", [Opnd::ConstInt(v)]) => (*v as u32).reverse_bits(),
+            ("s_brev_b32", [Opnd::ConstInt(v)]) => crate::rdna2::low_word(*v).reverse_bits(),
             ("s_brev_b32", [Opnd::Literal(v)]) => v.reverse_bits(),
             _ => return None,
         };

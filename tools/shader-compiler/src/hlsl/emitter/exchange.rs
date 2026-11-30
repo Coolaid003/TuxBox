@@ -77,7 +77,7 @@ impl<'a> Emitter<'a> {
             self.line("GroupMemoryBarrierWithGroupSync();");
             return Ok(());
         }
-        let mode = ins.aux.imm as u32;
+        let mode = crate::rdna2::low_word(ins.aux.imm);
         // RDNA2 ISA DS_SWIZZLE_B32: offset[15] selects QDMode, which permutes
         // within each quad by offset[7:0]. Other high offset bits and GDS stay refused.
         let quad = mode & 0x8000 != 0;

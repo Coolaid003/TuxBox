@@ -176,12 +176,12 @@ pub fn portable_pixel_interface(code: &[u8]) -> Option<PortablePixelInterface> {
             if row[11] == 0 { return None; }
             continue;
         }
-        let mask = (((1u16 << cols) - 1) << col) as u8;
+        let mask = u8::try_from(((1u16 << cols) - 1) << col).expect("at most 4 columns (checked above)");
         let name = strings.get(word(row, 0)? as usize..)?;
         let name = std::str::from_utf8(name.get(..name.iter().position(|&c| c == 0)?)?).ok()?;
         let index = word(row, 4)? as usize;
         for n in 0..rows {
-            let reg = u32::from(row[9]).checked_add(n as u32)?;
+            let reg = u32::from(row[9]).checked_add(u32::try_from(n).ok()?)?;
             // System-generated names may be omitted from the PSV string table.
             let matches: Vec<_> = input.iter().enumerate().filter(|(_, e)| {
                 e.register == reg && e.mask == mask && if row[11] == 0 {

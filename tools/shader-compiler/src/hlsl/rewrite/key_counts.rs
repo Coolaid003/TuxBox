@@ -466,7 +466,7 @@ fn reads(op: &Insn) -> (u128, Vec<u8>) {
             Opnd::Scc => scalars |= 1 << SCC,
             Opnd::Vgpr(n) => vectors.extend(n..=n.saturating_add(further)),
             // A DPP source names its register in the control word.
-            Opnd::Raw(_) => vectors.extend(op.raw.get(1).map(|w| *w as u8)),
+            Opnd::Raw(_) => vectors.extend(op.raw.get(1).map(|w| (*w & 0xff) as u8)),
             _ => {}
         }
     }

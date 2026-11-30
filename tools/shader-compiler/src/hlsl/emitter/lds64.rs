@@ -91,7 +91,7 @@ impl<'a> Emitter<'a> {
         let s = &ins.src;
         let d = ins.dst.first().copied();
         let rtn = m.contains("_rtn");
-        let off = ins.aux.imm as u32;
+        let off = crate::rdna2::low_word(ins.aux.imm);
         let addr = r(&s[0])?;
         let t = self.tmp;
         self.tmp += 1;

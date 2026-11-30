@@ -56,7 +56,7 @@ impl Values {
 
     fn get(&self, op: &Opnd) -> Option<u32> {
         match op {
-            Opnd::ConstInt(x) => Some(*x as u32),
+            Opnd::ConstInt(x) => Some(crate::rdna2::low_word(*x)),
             Opnd::Literal(x) => Some(*x),
             _ => self.words[index(op)?],
         }
@@ -138,7 +138,7 @@ impl Values {
         }
         if ins.mnemonic == "s_getpc_b64" {
             return [
-                Some(super::super::continuation::CODE_BASE + (ins.offset + ins.dwords * 4) as u32),
+                u32::try_from(ins.offset + ins.dwords * 4).ok().map(|pc| super::super::continuation::CODE_BASE + pc),
                 Some(0),
             ];
         }
@@ -165,7 +165,7 @@ impl Values {
             _ => None,
         };
         if let Some(pair) = pair {
-            return [Some(pair as u32), Some((pair >> 32) as u32)];
+            return [Some((pair & 0xffff_ffff) as u32), Some((pair >> 32) as u32)];
         }
         let value = match ins.mnemonic.as_str() {
             "v_mov_b32" | "s_mov_b32" | "v_readfirstlane_b32" => x,
@@ -436,7 +436,7 @@ impl Layout {
                             b,
                             "v[{}] = tbMaterialCode(at.x + {}u, at.y); ",
                             usize::from(dw) + i,
-                            offset + i as u32 * 4
+                            offset + u32::try_from(i).ok()? * 4
                         )
                         .ok()?;
                     }
@@ -456,7 +456,7 @@ impl Layout {
                             b,
                             "v[{}] = {resource}.Load(at + {}u); ",
                             usize::from(dw) + lane,
-                            offset.checked_add(4 * lane as u32)?
+                            offset.checked_add(4 * u32::try_from(lane).ok()?)?
                         )
                         .ok()?;
                     }
@@ -466,7 +466,7 @@ impl Layout {
                     }
                     let at = lo?.checked_add(offset)?;
                     for (i, out) in words[..count].iter_mut().enumerate() {
-                        let value = match local_word(at.checked_add(4 * i as u32)?)? {
+                        let value = match local_word(at.checked_add(4 * u32::try_from(i).ok()?)?)? {
                             Word::Immediate(x) => {
                                 *out = Some(x);
                                 format!("{x}u")
@@ -500,7 +500,7 @@ impl Layout {
                         body,
                         "s[{}] = tbMaterialCode(at.x + {}u, at.y); ",
                         usize::from(dw) + lane,
-                        offset.checked_add(4 * lane as u32)?
+                        offset.checked_add(4 * u32::try_from(lane).ok()?)?
                     )
                     .ok()?;
                 }
@@ -608,7 +608,9 @@ pub(super) fn analyze(
     let mut layout = Layout::default();
     if let Some(range) = &constants {
         let base = super::super::continuation::CODE_BASE;
-        layout.constant_addresses = base + range.start as u32..base + range.end as u32;
+        let start = u32::try_from(range.start).map_err(|_| "material constants past 4 GiB")?;
+        let end = u32::try_from(range.end).map_err(|_| "material constants past 4 GiB")?;
+        layout.constant_addresses = base + start..base + end;
     }
 
     let mut saved_exec = BTreeMap::new();

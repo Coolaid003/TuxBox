@@ -321,7 +321,7 @@ impl Usage {
                     (0, Origin::Root)
                         if scalar_offset == 125 && [0, 4, 8, 12].contains(&offset) =>
                     {
-                        Some((String::new(), Some(Origin::Table((offset / 4) as u32))))
+                        Some((String::new(), Some(Origin::Table(u32::try_from(offset / 4).ok()?))))
                     }
                     (2 | 3, Origin::Table(table)) if scalar_offset == 125 => {
                         let stride = if table == 2 { 16 } else { 32 };
@@ -330,7 +330,7 @@ impl Usage {
                         }
                         Some((
                             String::new(),
-                            Some(Origin::Descriptor(table, (offset / stride) as u32)),
+                            Some(Origin::Descriptor(table, u32::try_from(offset / stride).ok()?)),
                         ))
                     }
                     (8..=12, Origin::Descriptor(1, cb))
@@ -514,7 +514,7 @@ impl Usage {
                 let &[Opnd::Vgpr(dst)] = ins.dst.as_slice() else {
                     return None;
                 };
-                let index = (offset / 32) as u32;
+                let index = u32::try_from(offset / 32).ok()?;
                 self.srv(index, Srv::Scene)?;
                 Some((
                     format!("v[{dst}] = {}u; v[{}] = 0u;", (index + 1) << 8, dst + 1),
@@ -587,7 +587,7 @@ impl Bindings {
             let next = ins.offset + ins.dwords * 4;
             if is_branch(&ins) {
                 let dest = next
-                    .checked_add_signed(ins.aux.imm as isize * 4)
+                    .checked_add_signed(isize::try_from(ins.aux.imm * 4).expect("64-bit isize"))
                     .ok_or("invalid ray branch")?;
                 if !span.contains(&dest) {
                     return Err(format!(
@@ -648,7 +648,7 @@ impl Bindings {
                 if is_branch(ins) {
                     let next = ins.offset + ins.dwords * 4;
                     let dest = next
-                        .checked_add_signed(ins.aux.imm as isize * 4)
+                        .checked_add_signed(isize::try_from(ins.aux.imm * 4).expect("64-bit isize"))
                         .ok_or("invalid ray branch")?;
                     queue(dest, &regs)?;
                     if ins.mnemonic != "s_branch" {

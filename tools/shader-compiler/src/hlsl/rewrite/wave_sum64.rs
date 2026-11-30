@@ -45,10 +45,10 @@ fn source(op: &Insn) -> Option<(u8, [u32; 32])> {
         ("v_mov_b32", [Opnd::Raw(233 | 234)]) => {
             let ctrl = *op.raw.get(1)?;
             let sel = ctrl >> 8;
-            for (i, lane) in lanes.iter_mut().enumerate() {
-                *lane = (i as u32 & !7) | ((sel >> (3 * (i as u32 & 7))) & 7);
+            for (i, lane) in (0u32..).zip(lanes.iter_mut()) {
+                *lane = (i & !7) | ((sel >> (3 * (i & 7))) & 7);
             }
-            Some((ctrl as u8, lanes))
+            Some(((ctrl & 0xff) as u8, lanes))
         }
         ("v_mov_b32", [Opnd::Raw(250)]) => {
             let ctrl = *op.raw.get(1)?;
@@ -57,8 +57,7 @@ fn source(op: &Insn) -> Option<(u8, [u32; 32])> {
                 return None;
             }
             let field = (ctrl >> 8) & 0x1ff;
-            for (i, lane) in lanes.iter_mut().enumerate() {
-                let i = i as u32;
+            for (i, lane) in (0u32..).zip(lanes.iter_mut()) {
                 *lane = match field {
                     0..=0xff => (i & !3) | ((field >> (2 * (i & 3))) & 3),
                     0x140 => (i & !15) | (15 - (i & 15)),
@@ -66,17 +65,16 @@ fn source(op: &Insn) -> Option<(u8, [u32; 32])> {
                     _ => return None,
                 };
             }
-            Some((ctrl as u8, lanes))
+            Some(((ctrl & 0xff) as u8, lanes))
         }
         ("v_permlanex16_b32", [Opnd::Vgpr(v), low, high]) => {
             let word = |o: &Opnd| match o {
-                Opnd::ConstInt(k) => Some(*k as u32),
+                Opnd::ConstInt(k) => Some(crate::rdna2::low_word(*k)),
                 Opnd::Literal(k) => Some(*k),
                 _ => None,
             };
             let selectors = u64::from(word(low)?) | (u64::from(word(high)?) << 32);
-            for (i, lane) in lanes.iter_mut().enumerate() {
-                let i = i as u32;
+            for (i, lane) in (0u32..).zip(lanes.iter_mut()) {
                 *lane = ((i ^ 16) & !15) | ((selectors >> (4 * (i & 15))) & 15) as u32;
             }
             Some((*v, lanes))

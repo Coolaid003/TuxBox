@@ -117,7 +117,7 @@ fn condition(i: &Insn) -> Option<&'static str> {
 }
 
 fn target(code: &[Insn], branch: &Insn) -> Result<usize, String> {
-    let dest = (branch.offset as i64 + 4 + branch.aux.imm * 4) as usize;
+    let dest = usize::try_from(branch.offset as i64 + 4 + branch.aux.imm * 4).unwrap_or(usize::MAX);
     code.binary_search_by_key(&dest, |op| op.offset)
         .map_err(|_| {
             format!(
@@ -241,7 +241,7 @@ fn emit_op(em: &mut Emitter<'_>, idx: usize, op: &Insn) -> Result<(), String> {
     if m == "s_waitcnt" {
         // Queue entries are published to other persistent workgroups. A
         // draining vector-memory wait orders those writes and subsequent reads.
-        let wait = op.aux.imm as u16;
+        let wait = (op.aux.imm & 0xffff) as u16;
         if (wait & 0xc00f) == 0 {
             em.line("DeviceMemoryBarrierWithGroupSync();");
         }

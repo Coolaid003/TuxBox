@@ -57,7 +57,7 @@ fn reads(ins: &Insn, r: Reg, refined: bool) -> bool {
         // and either one SOFFSET register, whatever it loads.
         let smem = refined && ins.enc == Enc::Smem;
         let address = if refined && ins.enc == Enc::Mubuf {
-            (ins.aux.mask & 3).count_ones() as u16
+            u16::try_from((ins.aux.mask & 3).count_ones()).expect("a 2-bit mask")
         } else if smem {
             if m.starts_with("s_buffer_") { 4 } else { 2 }
         } else {

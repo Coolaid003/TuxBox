@@ -96,7 +96,7 @@ fn scalar_constant(code: &[Insn], shape: &Shape, idx: usize, reg: u8) -> Option<
         let op = &code[i];
         if op.dst.contains(&Opnd::Sgpr(reg)) || (op.mnemonic.ends_with("_b64") && op.dst.contains(&Opnd::Sgpr(reg.wrapping_sub(1)))) {
             return match op.mnemonic.as_str() {
-                "s_movk_i32" => Some(i64::from(op.aux.imm as i16)),
+                "s_movk_i32" => Some(op.aux.imm), // Already a sign-extended SIMM16.
                 "s_mov_b32" => constant(op.src.first()),
                 _ => None,
             };
@@ -129,7 +129,7 @@ fn transfer(code: &[Insn], shape: &Shape, state: &State, idx: usize) -> Option<L
                 o => constant(o),
             };
             match (value, s.get(2)) {
-                (Some(c), _) => Some(Lane::Slot(Base::Const((c & (row - 1)) as u32))),
+                (Some(c), _) => Some(Lane::Slot(Base::Const(u32::try_from(c & (row - 1)).ok()?))),
                 (None, Some(Opnd::Sgpr(_))) if idx < shape.prologue => Some(Lane::Slot(Base::Def(idx))),
                 _ => None,
             }

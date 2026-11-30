@@ -236,7 +236,7 @@ fn declared(params: &[Param], sig: &[SigElement], r: Read) -> bool {
 /// Parameter, channel and half (`None` for the whole channel) of each interpolation.
 fn reads(insns: &[Insn]) -> BTreeSet<(usize, usize, Option<bool>)> {
     insns.iter().filter_map(|ins| match ins.enc {
-        Enc::Vinterp => Some((ins.aux.imm as usize, ins.aux.imm2 as usize, None)),
+        Enc::Vinterp => Some((usize::try_from(ins.aux.imm).ok()?, usize::try_from(ins.aux.imm2).ok()?, None)),
         Enc::Vop3 if ins.mnemonic.starts_with("v_interp_p") && ins.mnemonic.ends_with("_f16") => {
             let (attr, channel, high) = super::Emitter::f16_interp_descriptor(*ins.raw.get(1)?);
             Some((attr, channel, Some(high)))

@@ -201,7 +201,7 @@ impl Emitter<'_> {
 
         if matches!(m, "v_div_scale_f32" | "v_div_scale_f64") {
             let cout = match (ins.raw[0] >> 8) & 127 {
-                n @ 0..=104 => Opnd::Sgpr(n as u8),
+                n @ 0..=104 => Opnd::Sgpr(u8::try_from(n).expect("0..=104")),
                 106 => Opnd::VccLo,
                 125 => Opnd::Null,
                 _ => return Err("unsupported div_scale carry destination".into()),

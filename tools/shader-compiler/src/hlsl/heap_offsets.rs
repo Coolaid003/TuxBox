@@ -18,13 +18,13 @@ pub(super) fn result_words(i: &Insn) -> u16 {
             // upper bound for D16, atomics and other special image results.
             let count = if m.starts_with("image_gather") { 4 }
                 else if m.contains("atomic") { 2 }
-                else { i.aux.mask.count_ones().max(1) as u16 };
+                else { u16::try_from(i.aux.mask.count_ones().max(1)).expect("an 8-bit mask") };
             count + u16::from(i.raw.first().is_some_and(|w| w & (3 << 16) != 0))
         }
         Enc::Mubuf | Enc::Mtbuf => {
             if m.starts_with("buffer_store") || m.starts_with("tbuffer_store") { return 0; }
             if matches!(m, "buffer_gl0_inv" | "buffer_gl1_inv") { return 0; }
-            Emitter::mubuf_dwords(m).map(|n| n as u16).unwrap_or(4)
+            Emitter::mubuf_dwords(m).map_or(4, |n| u16::try_from(n).expect("1 to 4 dwords"))
                 + u16::from(i.raw.get(1).is_some_and(|w| w & (1 << 23) != 0))
         }
         // A conservative bound for the supported LDS/flat data results.

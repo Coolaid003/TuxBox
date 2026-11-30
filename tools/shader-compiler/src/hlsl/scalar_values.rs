@@ -85,7 +85,7 @@ pub(super) fn at_reads(
         out.retain(|&reg, _| !clobbers_scalar(ins, reg));
         let fact = |op: &Opnd| match op {
             Opnd::Sgpr(r @ 0..=105) => incoming.get(r).copied(),
-            Opnd::ConstInt(v) => Some(Value::Exact(*v as u32)),
+            Opnd::ConstInt(v) => Some(Value::Exact(crate::rdna2::low_word(*v))),
             Opnd::Literal(v) => Some(Value::Exact(*v)),
             _ => None,
         };

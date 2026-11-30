@@ -145,7 +145,7 @@ impl<'a> Emitter<'a> {
             next = base + u64::from(range.num);
             if (base..next).contains(&u64::from(index)) {
                 if !offset.is_multiple_of(stride) { return Err("unaligned descriptor table offset".into()); }
-                let register = range.base_register.checked_add((u64::from(index) - base) as u32).ok_or("descriptor register overflow")?;
+                let register = u32::try_from(u64::from(index) - base).ok().and_then(|n| range.base_register.checked_add(n)).ok_or("descriptor register overflow")?;
                 if sgpr == 8 && sampler_heap::index(self.ex, 9).is_some() &&
                     !sampler_heap::matches_table(self.ex, offset, range.range_type, register, range.space) {
                     return Err(format!("root table slot at {offset:#x} conflicts with the pixel stage physical binding"));

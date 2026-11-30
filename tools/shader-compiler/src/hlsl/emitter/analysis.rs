@@ -33,7 +33,7 @@ impl<'a> Emitter<'a> {
                 }
             }
             if ins.enc == Enc::Vinterp {
-                let attr = ins.aux.imm as usize;
+                let attr = usize::try_from(ins.aux.imm).expect("a 6-bit VINTRP attribute");
                 if ins.op == 2 && ins.raw[0] & 255 == 2 {
                     self.flat_attrs.insert(attr);
                 } else {
@@ -60,8 +60,8 @@ impl<'a> Emitter<'a> {
             }
             if writes_weight(ins) {
                 original_weights = false;
-                for (n, kept) in original.iter_mut().enumerate() {
-                    *kept &= !ins.dst.contains(&Opnd::Vgpr(n as u8));
+                for (n, kept) in (0u8..).zip(original.iter_mut()) {
+                    *kept &= !ins.dst.contains(&Opnd::Vgpr(n));
                 }
             }
             i += 1;
@@ -270,7 +270,7 @@ impl<'a> Emitter<'a> {
                 let at: HashMap<i64, usize> = self.insns.iter().enumerate().map(|(k, x)| (x.offset as i64, k)).collect();
                 let channels = match self.insns[i].enc {
                     Enc::Mimg => image_data_registers(&self.insns[i]),
-                    _ => self.insns[i].mnemonic.rsplit('_').next().map_or(4, str::len) as u8,
+                    _ => self.insns[i].mnemonic.rsplit('_').next().and_then(|s| u8::try_from(s.len()).ok()).unwrap_or(4),
                 };
                 let mut work: Vec<(usize, u8)> = (0..channels).map(|k| (i + 1, vd.wrapping_add(k))).collect();
                 let mut visited: BTreeSet<(usize, u8)> = work.iter().copied().collect();
@@ -305,9 +305,9 @@ impl<'a> Emitter<'a> {
                     let mut regs = vec![];
                     let width = match u.enc {
                         Enc::Mimg => image_data_registers(u),
-                        Enc::Mtbuf => (u.op as u8 & 3) + 1,
+                        Enc::Mtbuf => (u.op & 3) as u8 + 1,
                         Enc::Mubuf => match u.mnemonic.rsplit('_').next() {
-                            Some(x @ ("x" | "xy" | "xyz" | "xyzw")) => x.len() as u8,
+                            Some(x @ ("x" | "xy" | "xyz" | "xyzw")) => u8::try_from(x.len()).expect("at most 4 channels"),
                             Some("dwordx2") => 2,
                             Some("dwordx3") => 3,
                             Some("dwordx4") => 4,
@@ -410,8 +410,8 @@ impl<'a> Emitter<'a> {
         for ins in &self.insns {
             if ins.enc == Enc::Sopp && Self::branch_cond(ins.op).is_some() {
                 let t = ins.offset as i64 + 4 + ins.aux.imm * 4;
-                if t >= 0
-                    && let Some(&ti) = off2idx.get(&(t as usize)) {
+                if let Ok(t) = usize::try_from(t)
+                    && let Some(&ti) = off2idx.get(&t) {
                         targets.insert(ti);
                     }
             }

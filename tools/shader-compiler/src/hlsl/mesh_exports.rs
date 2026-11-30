@@ -86,7 +86,7 @@ impl<'a> Sequence<'a> {
     fn branch(&mut self, name: &str) -> Result<usize, String> {
         let op = self.next(name)?;
         (op.offset + 4)
-            .checked_add_signed(op.aux.imm as isize * 4)
+            .checked_add_signed(isize::try_from(op.aux.imm * 4).expect("64-bit isize"))
             .ok_or_else(|| format!("invalid branch in mesh exports at {:#x}", op.offset))
     }
 

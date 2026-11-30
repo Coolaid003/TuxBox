@@ -47,7 +47,7 @@ pub(super) fn straight_exchange(insns: &mut [Insn], group: [u32; 3]) -> bool {
             let (Some(Opnd::Vgpr(src)), Some(Opnd::ConstInt(lane @ 0..=31))) =
                 (i.src.first(), i.src.get(1)) else { return false };
             if lanes != 32 || i.raw.as_slice() !=
-                [0xd7600000 | u32::from(dst), ((128 + *lane as u32) << 9) | 256 | u32::from(*src)]
+                [0xd7600000 | u32::from(dst), ((128 + u32::try_from(*lane).expect("0..=31")) << 9) | 256 | u32::from(*src)]
             { return false; }
         } else if i.enc == Enc::Smem && i.mnemonic == "s_load_dwordx4" {
             // Descriptor loads only; actual resource provenance is checked
@@ -73,7 +73,7 @@ pub(super) fn straight_exchange(insns: &mut [Insn], group: [u32; 3]) -> bool {
         if i.enc == Enc::Vop2 && matches!(i.src.first(), Some(Opnd::Raw(233 | 234))) {
             let control = i.raw[1];
             i.op = DPP8_EXCHANGE;
-            i.src[0] = Opnd::Vgpr(control as u8);
+            i.src[0] = Opnd::Vgpr((control & 0xff) as u8);
             i.aux.imm = i64::from(control >> 8);
         } else if i.mnemonic == "v_readlane_b32" {
             let Opnd::Vgpr(dst) = i.dst[0] else { unreachable!() };
@@ -205,7 +205,7 @@ fn masked_prologue(insns: &[Insn], first: usize, identity: NeutralIdentity) -> O
         (NeutralIdentity::Immediate(v), Opnd::ConstInt(k)) if k == v => {
             (Opnd::ConstInt(v), None, None)
         }
-        (NeutralIdentity::Immediate(v), Opnd::Literal(k)) if k == v as u32 => {
+        (NeutralIdentity::Immediate(v), Opnd::Literal(k)) if k == crate::rdna2::low_word(v) => {
             (Opnd::Literal(k), None, None)
         }
         (NeutralIdentity::LiteralBits(bits), Opnd::Literal(k)) if k == bits => {
@@ -367,7 +367,7 @@ pub(super) fn lower(insns: &mut [Insn], first: usize) -> Result<(u32, usize), &'
                 (partner >> step) == ((lane >> step) ^ 1)
             })
         };
-        if !valid || word as u8 != acc || rhs != Opnd::Vgpr(acc)
+        if !valid || (word & 0xff) as u8 != acc || rhs != Opnd::Vgpr(acc)
             || &ins.mnemonic != operation || ins.dst != [Opnd::Vgpr(acc)]
         {
             return Err("unrecognized DPP reduction shuffle");
@@ -394,7 +394,7 @@ pub(super) fn lower(insns: &mut [Insn], first: usize) -> Result<(u32, usize), &'
                 && ins.raw.as_slice()
                     == [
                         0xd760_0000 | u32::from(d),
-                        ((128 + lane as u32) << 9) | 256 | u32::from(acc),
+                        ((128 + crate::rdna2::low_word(lane)) << 9) | 256 | u32::from(acc),
                     ] =>
         {
             Ok(d)
@@ -890,7 +890,7 @@ pub(super) fn check_region(
             let target = pc + 4 + 4 * branch.aux.imm;
             if ((pc < start && target >= start) || (pc > end && target <= end)
                 || (pc >= start && pc <= end))
-                && !guard_region(insns, branch_index, start as usize, end as usize, first, operation, verified_reads) {
+                && !guard_region(insns, branch_index, usize::try_from(start).map_err(|_| "negative wave region")?, usize::try_from(end).map_err(|_| "negative wave region")?, first, operation, verified_reads) {
                     if std::env::var("TUXBOX_WAVE_DEBUG").is_ok() {
                         let prev = insns.get(branch_index.saturating_sub(1));
                         eprintln!("WAVEDEBUG region=[{start:#x}..{end:#x}] op={} branch_idx={} op={} pc={:#x} target={:#x} prev={:?}",

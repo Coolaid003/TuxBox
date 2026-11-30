@@ -52,7 +52,7 @@ impl Emitter<'_> {
         if !handles(m) {
             return Ok(false);
         }
-        let extra = words(m) as u8;
+        let extra = u8::try_from(words(m)).expect("a few words");
         let (Some(Opnd::Vgpr(dst)), [Opnd::Vgpr(a), Opnd::Vgpr(b), Opnd::Vgpr(c), ..]) = (ins.dst.first(), &ins.src[..]) else {
             return Err("unsupported quad SAD operand".into());
         };
@@ -83,8 +83,8 @@ impl Emitter<'_> {
         }
         let mut results = Vec::new();
         if m == "v_mqsad_u32_u8" {
-            for (k, sum) in sums.iter().enumerate() {
-                results.push(format!("{sum} + {}", r(&reg(c + k as u8))?));
+            for (k, sum) in (0u8..).zip(&sums) {
+                results.push(format!("{sum} + {}", r(&reg(c + k))?));
             }
         } else {
             let (acc_lo, acc_hi) = (r(&reg(c))?, r(&reg(c + 1))?);
@@ -99,8 +99,8 @@ impl Emitter<'_> {
         for (k, value) in results.iter().enumerate() {
             self.line(&format!("uint t{t}r{k} = {value};"));
         }
-        for k in 0..results.len() {
-            self.wv(&reg(dst + k as u8), &format!("t{t}r{k}"))?;
+        for k in 0..u8::try_from(results.len()).expect("at most 4 results") {
+            self.wv(&reg(dst + k), &format!("t{t}r{k}"))?;
         }
         Ok(true)
     }

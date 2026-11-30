@@ -85,7 +85,7 @@ pub(super) fn bindings(
                 let [Opnd::Sgpr(dst)] = i.dst[..] else {
                     return Err("unexpected PS09 scalar destination".into());
                 };
-                let offset = i.aux.imm as u32;
+                let offset = crate::rdna2::low_word(i.aux.imm);
                 if i.mnemonic.starts_with("s_load_dword") {
                     let slot = match (base, offset) {
                         (12, 0x1a0) => 13,

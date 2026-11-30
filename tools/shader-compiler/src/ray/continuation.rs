@@ -219,7 +219,7 @@ fn stack(ins: &Insn, payload: Option<&leaf::Stack>) -> Result<String, String> {
         let word = if ins.offset == payload.return_read {
             payload.words
         } else {
-            ins.aux.imm as usize / 4
+            usize::try_from(ins.aux.imm).map_err(|_| "negative stack offset")? / 4
         };
         format!("spill[{word}]")
     } else {
@@ -245,7 +245,7 @@ pub(in crate::ray) fn target(ins: &Insn) -> Option<usize> {
     match ins.mnemonic.as_str() {
         "s_branch" | "s_cbranch_execz" | "s_cbranch_execnz" | "s_cbranch_scc0"
         | "s_cbranch_scc1" | "s_cbranch_vccz" | "s_cbranch_vccnz" => {
-            (ins.offset + 4).checked_add_signed((ins.aux.imm * 4) as isize)
+            (ins.offset + 4).checked_add_signed(isize::try_from(ins.aux.imm * 4).expect("64-bit isize"))
         }
         _ => None,
     }

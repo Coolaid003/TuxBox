@@ -119,7 +119,7 @@ impl<'a> Emitter<'a> {
         // Round the exact product once: rounding x * 65535 to float first can
         // create a false tie (measured against native RDNA2 execution).
         let bits = |i: usize| -> Result<String, String> {
-            Ok(Self::select_source(ins, format!("asuint({})", f(&ins.src[i])?), i as u8))
+            Ok(Self::select_source(ins, format!("asuint({})", f(&ins.src[i])?), u8::try_from(i).expect("a source index")))
         };
         self.wv(&d, &format!("(tb_norm_f32({}, false) | (tb_norm_f32({}, false) << 16))", bits(0)?, bits(1)?))
     }
@@ -180,7 +180,7 @@ impl<'a> Emitter<'a> {
             narrow(format!("(float){integer}"))
         };
         if ins.enc == Enc::Vop3 && (ins.aux.imm2 != 0 || ins.aux.imm != 0) {
-            let scale = ["1.0", "2.0", "4.0", "0.5"][ins.aux.imm2 as usize];
+            let scale = ["1.0", "2.0", "4.0", "0.5"][usize::try_from(ins.aux.imm2).expect("a 2-bit OMOD field")];
             let clamp = ins.aux.imm != 0;
             bits = format!("tb_half_output({bits}, {mode}, {scale}, {clamp})");
         }

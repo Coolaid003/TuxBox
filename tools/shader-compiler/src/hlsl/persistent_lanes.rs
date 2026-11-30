@@ -40,7 +40,7 @@ fn local_memory(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
         em.touch(op);
     }
     let address = r(addr)?;
-    let offset = ins.aux.imm as u32;
+    let offset = crate::rdna2::low_word(ins.aux.imm);
     let paired = matches!(m, "ds_read2_b32" | "ds_write2_b32");
     // Snapshot the address before any destinations (which can alias it) are written.
     em.line(&format!("{{ uint base = {address};"));
@@ -85,7 +85,7 @@ fn dpp_add(em: &mut Emitter<'_>, ins: &Insn) -> Result<(), String> {
     else {
         return Err("invalid persistent DPP operands".into());
     };
-    let src = Vgpr(*ctrl as u8);
+    let src = Vgpr((*ctrl & 0xff) as u8); // The DPP word's low byte names src0.
     em.touch(&src);
     em.touch(rhs);
     em.touch(&Vgpr(*dst));

@@ -113,10 +113,11 @@ fn build_cfg(insns: &[Insn], first_read_offset: usize) -> Result<CfgInfo, String
     for (i, ins) in insns.iter().enumerate() {
         if ins.enc == Enc::Sopp && Emitter::branch_cond(ins.op).is_some() {
             let t = ins.offset as i64 + 4 + ins.aux.imm * 4;
-            let ti = if t >= 0 && t as usize >= prog_end {
+            let at = usize::try_from(t).ok();
+            let ti = if at.is_some_and(|at| at >= prog_end) {
                 insns.len()
             } else {
-                *off2idx.get(&(t as usize)).ok_or_else(|| {
+                *at.and_then(|at| off2idx.get(&at)).ok_or_else(|| {
                     format!(
                         "v_readlane_b32 at {first_read_offset:#x}: branch at {:#x} targets mid-instruction {t:#x}",
                         ins.offset

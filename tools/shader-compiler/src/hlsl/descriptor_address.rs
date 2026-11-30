@@ -125,7 +125,7 @@ fn held(sym: &HashMap<u16, Sym>, operand: Option<&Opnd>) -> Option<u32> {
 
 fn constant(operand: Option<&Opnd>) -> Option<u32> {
     match operand {
-        Some(Opnd::ConstInt(value)) => Some(*value as u32),
+        Some(Opnd::ConstInt(value)) => Some(crate::rdna2::low_word(*value)),
         Some(Opnd::Literal(value)) => Some(*value),
         _ => None,
     }
@@ -179,7 +179,7 @@ fn destinations(ins: &Insn) -> Vec<u16> {
     } else if let Some(n) = m.split("_dwordx").nth(1).and_then(|n| n.get(..1)).and_then(|n| n.parse::<u16>().ok()) {
         n
     } else if ins.enc == Enc::Mimg {
-        (ins.aux.mask as u16).count_ones().max(1) as u16
+        u16::try_from(ins.aux.mask.count_ones().max(1)).expect("an 8-bit mask")
     } else if m.ends_with("_b64") || m.ends_with("_u64") || m.ends_with("_i64") || m.ends_with("_f64") {
         2
     } else {

@@ -14,7 +14,7 @@ enum Value {
 
 fn value(op: Opnd, registers: &[Option<Value>; 256]) -> Option<Value> {
     match op {
-        Opnd::ConstInt(n) => Some(Value::Bits(n as u32)),
+        Opnd::ConstInt(n) => Some(Value::Bits(crate::rdna2::low_word(n))),
         Opnd::ConstF32(f) => Some(Value::Bits(f.to_bits())),
         Opnd::Literal(bits) => Some(Value::Bits(bits)),
         Opnd::Vgpr(r) => registers[r as usize],
@@ -175,7 +175,7 @@ fn exports(isa: &[u8], widths: &[u8]) -> Option<PixelOutput> {
                 let flags = if last { 0x1c00 } else { 0x0400 };
                 // Compressed EXP packs R/G and B/A into register pairs. DONE
                 // and VM must occur on the last target, after all earlier MRTs.
-                if ins.raw[0] != (0xf800_0000 | flags | (target as u32) << 4 | enabled) {
+                if ins.raw[0] != (0xf800_0000 | flags | u32::try_from(target).ok()? << 4 | enabled) {
                     return None;
                 }
                 let &[rg, ba, _, _] = ins.src.as_slice() else {
@@ -241,8 +241,7 @@ pub(super) fn hlsl(shader: &ShaderExtract) -> Option<String> {
     let mut widths = [0; 8];
     for (i, out) in shader.output_sig.iter().enumerate() {
         if !out.name.eq_ignore_ascii_case("SV_Target")
-            || out.index != i as u32
-            || out.register != i as u32
+            || u32::try_from(i).ok().is_none_or(|i| out.index != i || out.register != i)
             || out.sysval != 64
             || out.comp_type != 3
             || !matches!(out.mask, 1 | 3 | 7 | 15)
@@ -250,7 +249,7 @@ pub(super) fn hlsl(shader: &ShaderExtract) -> Option<String> {
         {
             return None;
         }
-        widths[i] = out.mask.count_ones() as u8;
+        widths[i] = u8::try_from(out.mask.count_ones()).expect("a 4-bit mask");
     }
     let widths = &widths[..shader.output_sig.len()];
     let (kill, colors) = match exports(&shader.isa, widths)? {

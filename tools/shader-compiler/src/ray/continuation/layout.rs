@@ -345,7 +345,7 @@ impl Layout {
                     return Err("unsupported ray PC relocation sequence".into());
                 }
                 let dest = (start + ins.offset + 4)
-                    .checked_add_signed(delta as isize)
+                    .checked_add_signed(isize::try_from(delta).expect("64-bit isize"))
                     .ok_or("ray PC relocation overflow")?;
                 let target = starts
                     .iter()
@@ -361,7 +361,7 @@ impl Layout {
             Some(n)
                 if (1..4096).contains(&n) && !pops.is_empty() && pops.iter().all(|p| *p == n) =>
             {
-                n as usize
+                usize::try_from(n).expect("1..4096")
             }
             _ => return Err("unsupported ray stack frame".into()),
         };

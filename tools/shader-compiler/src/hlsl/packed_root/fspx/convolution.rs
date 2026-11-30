@@ -122,7 +122,7 @@ pub(super) fn bindings(
                 if ins.src != [Opnd::Sgpr(8)] || ins.raw[1] >> 25 != 125 {
                     return Err("unexpected convolution root CBV operand".into());
                 }
-                let word = (offset / 4) as u32;
+                let word = u32::try_from(offset / 4).map_err(|_| "invalid convolution root offset")?;
                 let count = if ins.mnemonic.ends_with("x2") { 2 } else { 1 };
                 plan.loads
                     .insert(idx, (0..count).map(|k| Some((0, word + k))).collect());
@@ -144,7 +144,7 @@ pub(super) fn bindings(
                     }
                     plan.raw_offsets.insert(idx, soffset);
                 }
-                plan.raw_scalar.insert(idx, (weights, offset, n as u8));
+                plan.raw_scalar.insert(idx, (weights, offset, u8::try_from(n).expect("at most 16 dwords")));
             }
             (
                 Enc::Mubuf,

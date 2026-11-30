@@ -193,9 +193,9 @@ impl<'a> Emitter<'a> {
                 }
             }
             if is_uint_fmt {
-                for (k, pair) in uvals.chunks(2).enumerate() {
+                for (k, pair) in (0u8..).zip(uvals.chunks(2)) {
                     let e = pair.get(1).map_or(pair[0].clone(), |hi| format!("({} | ({hi} << 16))", pair[0]));
-                    self.wv(&Opnd::Vgpr(base + k as u8), &e)?;
+                    self.wv(&Opnd::Vgpr(base + k), &e)?;
                 }
                 return Ok(());
             }
@@ -208,12 +208,12 @@ impl<'a> Emitter<'a> {
                 return Ok(if matches!(dfmt, 20 | 27 | 60 | 69) { "0u".into() } else if k == 3 { "0x3f800000u".into() } else { "0u".into() });
             }
             if d16 {
-                let reg = Opnd::Vgpr(base.checked_add((k / 2) as u8).ok_or("MTBUF D16 source overflows")?);
+                let reg = Opnd::Vgpr(u8::try_from(k / 2).ok().and_then(|k| base.checked_add(k)).ok_or("MTBUF D16 source overflows")?);
                 em.touch(&reg);
                 let half = format!("(({} >> {}u) & 0xffffu)", r(&reg)?, (k & 1) * 16);
                 Ok(if matches!(dfmt, 20 | 27 | 60 | 69) { half } else { format!("asuint(f16tof32({half}))") })
             } else {
-                let reg = Opnd::Vgpr(base.checked_add(k as u8).ok_or("MTBUF source overflows")?);
+                let reg = Opnd::Vgpr(u8::try_from(k).ok().and_then(|k| base.checked_add(k)).ok_or("MTBUF source overflows")?);
                 em.touch(&reg);
                 r(&reg)
             }

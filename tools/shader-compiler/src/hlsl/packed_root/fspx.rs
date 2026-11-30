@@ -38,7 +38,7 @@ fn check_alu(body: &[Insn], descriptor: usize, end: usize) -> Result<(), String>
                 return Err("branch enters FSPX descriptor use".into());
             }
             incoming
-                .entry(target as usize)
+                .entry(usize::try_from(target).expect("past the branch, so not negative"))
                 .and_modify(|bits| *bits &= defined)
                 .or_insert(defined);
             continue;
@@ -107,9 +107,9 @@ impl PackedRoot {
         let expected_cbvs = if sharpen { 1 } else { 4 };
         if srvs.iter().any(|s| s.range_type != 0 || s.space != 0)
             || cbvs.len() != expected_cbvs
-            || !cbvs.iter().enumerate().all(|(i, p)| {
+            || !(0u32..).zip(cbvs).all(|(i, p)| {
                 matches!(p.kind,
-                RootParamKind::Descriptor { kind: 2, register, space: 0 } if register == i as u32)
+                RootParamKind::Descriptor { kind: 2, register, space: 0 } if register == i)
             })
             || u.range_type != 1
             || u.space != 0

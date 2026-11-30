@@ -3,7 +3,7 @@ use super::*;
 
 impl<'a> Emitter<'a> {
     pub(in crate::hlsl) fn emit_exp(&mut self, ins: &Insn, is_ps: bool) -> Result<(), String> {
-        let target = ins.aux.imm as u32;
+        let target = crate::rdna2::low_word(ins.aux.imm);
         let en = ins.aux.mask;
         let compr = ins.aux.imm2 & 1 != 0;
         let mut comp = vec![];

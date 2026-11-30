@@ -35,7 +35,7 @@ fn skip_waits(body: &[Insn], mut at: usize) -> usize {
 
 fn target(op: &Insn) -> Option<usize> {
     (op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some())
-        .then(|| (op.offset + 4).checked_add_signed(op.aux.imm as isize * 4))
+        .then(|| (op.offset + 4).checked_add_signed(isize::try_from(op.aux.imm * 4).expect("64-bit isize")))
         .flatten()
 }
 

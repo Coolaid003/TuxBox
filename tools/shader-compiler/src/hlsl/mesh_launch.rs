@@ -116,7 +116,7 @@ pub(super) fn writes(ins: &Insn, reg: Opnd) -> bool {
 fn span(ins: &Insn) -> u16 {
     match ins.enc {
         Enc::Smem => 1u16 << (ins.op & 7),
-        Enc::Mubuf => Emitter::mubuf_dwords(&ins.mnemonic).unwrap_or(1) as u16,
+        Enc::Mubuf => Emitter::mubuf_dwords(&ins.mnemonic).map_or(1, |n| u16::try_from(n).expect("1 to 4 dwords")),
         _ if ins.mnemonic.ends_with("_b64") => 2,
         _ => 1,
     }
@@ -231,7 +231,7 @@ impl Replay {
         match *op {
             Opnd::Vgpr(n) => self.v.get(n as usize).and_then(|v| v.clone()),
             Opnd::Sgpr(n) => self.s.get(n as usize).and_then(|v| v.clone()),
-            Opnd::ConstInt(c) => Some(Val::Uniform(c as u32)),
+            Opnd::ConstInt(c) => Some(Val::Uniform(crate::rdna2::low_word(c))),
             Opnd::Literal(l) => Some(Val::Uniform(l)),
             Opnd::Null => Some(Val::Uniform(0)),
             _ => None,
@@ -290,7 +290,7 @@ impl Replay {
         let val = match ins.mnemonic.as_str() {
             "s_mov_b32" => s0,
             // The immediate is the value, so no group identifier can hide here.
-            "s_movk_i32" => Some(Val::Uniform(ins.aux.imm as i16 as u32)),
+            "s_movk_i32" => Some(Val::Uniform(crate::rdna2::low_word(ins.aux.imm))),
             "s_lshr_b32" => lift2(&s0, &s1, lanes, |a, b| a >> (b & 31)),
             "s_lshl_b32" => lift2(&s0, &s1, lanes, |a, b| a << (b & 31)),
             "s_ashr_i32" => lift2(&s0, &s1, lanes, |a, b| (a as i32 >> (b & 31)) as u32),
@@ -373,7 +373,7 @@ impl Replay {
                 _ => continue,
             };
             for k in 0..width {
-                let n = k as u8;
+                let n = u8::try_from(k).unwrap_or(u8::MAX);
                 self.store(
                     match base {
                         Reg::V(first) => Reg::V(first.saturating_add(n)),

@@ -66,7 +66,7 @@ fn lower_reductions(insns: &mut [Insn]) -> Result<Option<u32>, String> {
     {
         let ctrl = *op.raw.get(1).ok_or("missing DPP8 move controls")?;
         op.op = OP_DPP8_MOVE;
-        op.src[0] = Opnd::Vgpr(ctrl as u8);
+        op.src[0] = Opnd::Vgpr((ctrl & 0xff) as u8);
         op.aux.imm = i64::from(ctrl >> 8);
     }
     let mut width = None;

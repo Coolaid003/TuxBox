@@ -5,7 +5,7 @@ use crate::rdna2::{clobbers_scalar, Enc, Insn, Opnd};
 
 fn literal(op: &Opnd) -> Option<u32> {
     match *op {
-        Opnd::ConstInt(n) => Some(n as u32),
+        Opnd::ConstInt(n) => Some(crate::rdna2::low_word(n)),
         Opnd::Literal(n) => Some(n),
         _ => None,
     }
