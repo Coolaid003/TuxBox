@@ -7,10 +7,10 @@
 //! are. A pipeline is counted once per creation call from the title; that call
 //! includes any translation wait and the driver's own compile.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{LazyLock, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 static SHADERS: LazyLock<Mutex<Shaders>> = LazyLock::new(Default::default);
@@ -421,6 +421,100 @@ pub(crate) fn compiles_for(snapshot: &Snapshot, locale: crate::present::overlay:
         }
     }
     Some(text)
+}
+
+
+/// Recent rate of the same compiled-program counter shown by the progress bar.
+#[derive(Default)]
+pub(crate) struct ShaderEta {
+    sample: Option<(Duration, u32)>,
+    rates: VecDeque<f64>,
+    smoothed_rate: Option<f64>,
+    displayed: Option<(Duration, f64)>,
+    last_count: u32,
+    last_advance: Option<Duration>,
+}
+
+impl ShaderEta {
+    pub(crate) fn seconds(&mut self, snapshot: &Snapshot, now: Duration) -> Option<u64> {
+        let compiled = snapshot.shaders.compiled();
+        let remaining = snapshot.total.saturating_sub(compiled);
+        if remaining == 0 || compiled < self.last_count {
+            *self = Self::default();
+            return None;
+        }
+
+        // Check the gap before accepting new progress: the panel can be hidden
+        // while the title is idle, so there may be no intermediate sample.
+        if self.last_advance.is_some_and(|time| now.saturating_sub(time) >= Duration::from_secs(90)) {
+            *self = Self { sample: Some((now, compiled)), last_count: compiled, ..Self::default() };
+            return None;
+        }
+        if compiled > self.last_count {
+            self.last_advance = Some(now);
+        }
+        self.last_count = compiled;
+        let (time, start) = *self.sample.get_or_insert((now, compiled));
+        let elapsed = now.saturating_sub(time);
+        if elapsed >= Duration::from_secs(30) {
+            const WINDOW: usize = 5;
+            self.sample = Some((now, compiled));
+            if self.rates.len() == WINDOW {
+                self.rates.pop_front();
+            }
+            self.rates.push_back(f64::from(compiled.saturating_sub(start)) / elapsed.as_secs_f64());
+            if self.rates.len() == WINDOW {
+                // A burst of cache hits can straddle two blocks. The median
+                // resists that spike, and averaging eases sustained changes in.
+                let mut rates = [0.0; WINDOW];
+                for (sample, rate) in rates.iter_mut().zip(&self.rates) {
+                    *sample = *rate;
+                }
+                rates.sort_unstable_by(f64::total_cmp);
+                let median = rates[WINDOW / 2];
+                self.smoothed_rate = Some(self.smoothed_rate.map_or(median, |old| 0.75 * old + 0.25 * median));
+            }
+        }
+        let rate = self.smoothed_rate.filter(|rate| *rate > 0.0)?;
+        let forecast = f64::from(remaining) / rate;
+        let seconds = if let Some((previous_time, previous)) = self.displayed {
+            // A different loading phase can invalidate the estimate. Collect
+            // fresh samples instead of showing a long countdown known to be stale.
+            if (forecast - previous).abs() > 300.0
+                && forecast.max(previous) > 2.0 * forecast.min(previous)
+            {
+                *self = Self { sample: Some((now, compiled)), last_count: compiled,
+                    last_advance: Some(now), ..Self::default() };
+                return None;
+            }
+            // Bound changes to the visible number in wall-clock time. Both a
+            // cache burst and a rate update can otherwise jump by many minutes.
+            let step = 2.0 * now.saturating_sub(previous_time).as_secs_f64();
+            forecast.clamp(previous - step, previous + step)
+        } else {
+            forecast
+        };
+        self.displayed = Some((now, seconds));
+        Some(seconds.ceil() as u64)
+    }
+}
+
+pub(crate) fn header_badge(snapshot: &Snapshot, locale: crate::present::overlay::Locale, eta_seconds: Option<u64>) -> String {
+    if snapshot.total == 0 {
+        return String::new();
+    }
+    let compiled = snapshot.shaders.compiled().min(snapshot.total);
+    let percent = u64::from(compiled) * 100 / u64::from(snapshot.total);
+    let Some(seconds) = eta_seconds else {
+        return format!("{percent}%");
+    };
+    let label = locale.labels().shader_eta;
+    let minutes = seconds.div_ceil(60);
+    match seconds {
+        0..=59 => format!("{label} <1m | {percent}%"),
+        60..=3_540 => format!("{label} ~{minutes}m | {percent}%"),
+        _ => format!("{label} ~{}h{:02}m | {percent}%", minutes / 60, minutes % 60),
+    }
 }
 
 #[cfg(test)]

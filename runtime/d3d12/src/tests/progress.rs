@@ -132,7 +132,11 @@ fn lines_fit_the_panel_with_large_counts() {
     };
     let max_cols = crate::present::overlay::layout::PROGRESS_COLUMNS as usize;
     for locale in crate::present::overlay::Locale::ALL {
-        for line in lines_for(&busy, locale) {
+        let mut lines = lines_for(&busy, locale);
+        let badge = header_badge(&busy, locale, Some(999_999));
+        crate::present::overlay::layout::fit_progress_title(&mut lines[0], &badge);
+        assert!(lines[0].chars().count() + 2 + badge.chars().count() <= max_cols);
+        for line in lines {
             assert!(
                 line.chars().count() <= max_cols,
                 "{locale:?} exceeds {max_cols} columns ({} cols): {line}",
@@ -184,4 +188,69 @@ fn the_fifth_line_names_the_longest_compile() {
 fn a_label_gives_its_program_hash() {
     assert_eq!(program_hash("CS 158f5f4c request=0123"), Some(0x158f_5f4c));
     assert_eq!(program_hash("CS null"), None);
+}
+
+#[test]
+fn shader_eta_projects_recent_progress_to_the_displayed_total() {
+    use crate::present::overlay::Locale;
+    let mut eta = ShaderEta::default();
+    let mut snapshot = Snapshot { total: 1_000, ..Snapshot::default() };
+    for block in 0..5 {
+        snapshot.shaders.cached = 30 * block;
+        assert_eq!(eta.seconds(&snapshot, Duration::from_secs(u64::from(30 * block))), None);
+    }
+    snapshot.shaders.cached = 150;
+    let estimate = eta.seconds(&snapshot, Duration::from_secs(150));
+    assert_eq!(estimate, Some(850));
+    assert_eq!(header_badge(&snapshot, Locale::En, estimate), "ETA ~15m | 15%");
+    assert_eq!(header_badge(&snapshot, Locale::Es, Some(5_700)), "Faltan ~1h35m | 15%");
+    assert_eq!(eta.seconds(&snapshot, Duration::from_secs(240)), None);
+    assert_eq!(header_badge(&snapshot, Locale::En, None), "15%");
+
+    snapshot.shaders.cached = 1_000;
+    assert_eq!(eta.seconds(&snapshot, Duration::from_secs(245)), None);
+    assert_eq!(header_badge(&snapshot, Locale::En, None), "100%");
+    snapshot.total = 0;
+    assert_eq!(eta.seconds(&snapshot, Duration::from_secs(250)), None);
+    assert!(header_badge(&snapshot, Locale::En, None).is_empty());
+}
+
+#[test]
+fn shader_eta_resists_cache_bursts_and_adapts_to_a_sustained_change() {
+    let mut eta = ShaderEta::default();
+    let mut snapshot = Snapshot { total: 10_000, ..Snapshot::default() };
+    let mut estimates = Vec::new();
+    for (index, compiled) in [0, 30, 60, 90, 120, 150, 450, 750, 780, 810, 840, 900, 960, 1_020].into_iter().enumerate() {
+        snapshot.shaders.cached = compiled;
+        let now = Duration::from_secs(index as u64 * 30);
+        estimates.push(eta.seconds(&snapshot, now));
+    }
+
+    assert_eq!(estimates[5], Some(9_850));
+    // Two blocks at ten times the usual throughput must not move the
+    // displayed time by more than a minute per 30-second block.
+    for pair in estimates[5..].windows(2) {
+        assert!(pair[0].unwrap().abs_diff(pair[1].unwrap()) <= 60);
+    }
+    assert!(estimates[13].unwrap() < estimates[7].unwrap());
+}
+
+#[test]
+fn shader_eta_relearns_after_a_phase_change_or_a_gap_between_presents() {
+    let mut eta = ShaderEta::default();
+    let mut snapshot = Snapshot { total: 10_000, ..Snapshot::default() };
+    let mut update = |time, count| {
+        snapshot.shaders.cached = count;
+        eta.seconds(&snapshot, Duration::from_secs(time))
+    };
+    for i in 0..5 {
+        assert_eq!(update(30 * i, 30 * i as u32), None);
+    }
+    assert_eq!(update(150, 150), Some(9_850));
+    assert_eq!(update(151, 6_000), None);
+    for i in 1..5 {
+        assert_eq!(update(151 + 30 * i, 6_000 + 60 * i as u32), None);
+    }
+    assert_eq!(update(301, 6_300), Some(1_850));
+    assert_eq!(update(450, 6_310), None);
 }
