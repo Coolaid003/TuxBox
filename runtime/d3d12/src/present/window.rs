@@ -32,7 +32,10 @@ impl OutputWindow {
         }
         // The render thread often has no active HWND. Frosty's main thread
         // already owns a top-level window and receives the game's input there.
+        // SAFETY: it only reads this thread's active window.
         let active = unsafe { GetActiveWindow() };
+        // SAFETY: `active` is a window handle; window calls on a stale handle fail instead of touching
+        // memory.
         let title = if !active.is_invalid() && unsafe { IsWindowVisible(active) }.as_bool() {
             active
         } else {
@@ -58,11 +61,16 @@ impl OutputWindow {
     }
 
     pub(super) fn is_open(&self) -> bool {
+        // SAFETY: the handle is this window's; window calls on a stale handle fail instead of touching
+        // memory.
         unsafe { IsWindow(Some(self.hwnd())).as_bool() }
     }
 }
 
 fn title_window() -> HWND {
+    /// # Safety
+    ///
+    /// Only `EnumWindows` calls this, with `parameter` pointing at the live `best` pair.
     unsafe extern "system" fn visit(hwnd: HWND, parameter: LPARAM) -> BOOL {
         let mut pid = 0;
         let mut bounds = RECT::default();
@@ -86,6 +94,8 @@ fn title_window() -> HWND {
         true.into()
     }
     let mut best = (HWND::default(), 0i64);
+    // SAFETY: `visit` has the callback signature and is only called during `EnumWindows`, while `best` is
+    // alive.
     unsafe {
         let _ = EnumWindows(Some(visit), LPARAM(core::ptr::from_mut(&mut best) as isize));
     }
@@ -113,6 +123,7 @@ fn fitted_window(
     // The monitor work area includes room for the window frame. DXGI scales
     // the original back buffer into the resulting client area.
     let mut frame = RECT::default();
+    // SAFETY: `frame` is a local the call adjusts, and the styles are values.
     unsafe { AdjustWindowRectEx(&mut frame, style, menu, extended)? };
     let border_w = frame.right - frame.left;
     let border_h = frame.bottom - frame.top;
@@ -240,6 +251,10 @@ impl Drop for OwnedWindow {
     }
 }
 
+/// # Safety
+///
+/// Only the system calls this, as the window procedure of TuxBox's own window class, with the arguments it
+/// documents for one.
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: The system dispatches this procedure only on the window's owner thread.
     unsafe {

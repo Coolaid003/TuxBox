@@ -18,6 +18,8 @@ struct VulkanInterop(IUnknown);
 
 // The vkd3d-proton device's DXVK interoperability interface identifies its
 // descriptor implementation. We need only QueryInterface/Release.
+// SAFETY: `VulkanInterop` is a transparent `IUnknown`, the interface's vtable starts with IUnknown's, and
+// this is its IID; only QueryInterface and Release are called through it.
 unsafe impl Interface for VulkanInterop {
     type Vtable = IUnknown_Vtbl;
     const IID: GUID = GUID::from_u128(0x39da4e09_bd1c_4198_9fae_86bbe3be41fd);
@@ -27,6 +29,7 @@ impl AddressViews {
     pub(super) fn get(device: &Device) -> &Self {
         device.state.byte_offset_views.get_or_init(|| {
             let mut options = [0u32; 4]; // D3D12_FEATURE_DATA_D3D12_OPTIONS22
+            // SAFETY: `options` is a local of the size passed, the 16-byte OPTIONS22 record.
             if unsafe {
                 device.native.CheckFeatureSupport(
                     D3D12_FEATURE(65),
@@ -77,6 +80,8 @@ impl AddressViews {
         stride: u32,
         handle: D3D12_CPU_DESCRIPTOR_HANDLE,
     ) -> Result<()> {
+        // SAFETY: callers only pass buffer views (they reach this through a byte view, set for buffers), so
+        // the union holds the buffer variant.
         let b = unsafe { view.Anonymous.Buffer };
         let bytes = ByteRange::new(prefix, stride, b.FirstElement, b.NumElements, b.Flags.0)?;
         if let Self::ByteOffsets(host) = self {
@@ -88,6 +93,8 @@ impl AddressViews {
             };
             view.ViewDimension = D3D12_SRV_DIMENSION(12); // D3D12_SRV_DIMENSION_BUFFER_BYTE_OFFSET
             // BufferByteOffset fits the SDK's existing SRV union.
+            // SAFETY: `BufferSrvByteOffset` fits the SRV union, and the device's byte-offset interface takes
+            // the live resource, the local view and the title's descriptor handle.
             unsafe {
                 (&raw mut view.Anonymous)
                     .cast::<BufferSrvByteOffset>()
@@ -101,8 +108,12 @@ impl AddressViews {
                 .ok();
             }
         }
+        // SAFETY: callers only pass buffer views (they reach this through a byte view, set for buffers), so
+        // the union holds the buffer variant.
         let b = unsafe { &mut view.Anonymous.Buffer };
         (b.FirstElement, b.NumElements, b.StructureByteStride) = bytes.storage_elements(stride)?;
+        // SAFETY: the native device and resource are live, the view is a local, and `handle` the title's
+        // descriptor.
         unsafe {
             device
                 .native
@@ -121,6 +132,8 @@ impl AddressViews {
         stride: u32,
         handle: D3D12_CPU_DESCRIPTOR_HANDLE,
     ) -> Result<()> {
+        // SAFETY: callers only pass buffer views (they reach this through a byte view, set for buffers), so
+        // the union holds the buffer variant.
         let b = unsafe { view.Anonymous.Buffer };
         let bytes = ByteRange::new(prefix, stride, b.FirstElement, b.NumElements, b.Flags.0)?;
         if let Self::ByteOffsets(host) = self {
@@ -134,6 +147,8 @@ impl AddressViews {
                 counter_offset: b.CounterOffsetInBytes,
                 flags: b.Flags,
             };
+            // SAFETY: the device's byte-offset interface takes the live resource and counter, the local view
+            // and the title's descriptor handle.
             return unsafe {
                 (host.vtable().try_create_uav)(
                     host.as_raw(),
@@ -145,8 +160,12 @@ impl AddressViews {
                 .ok()
             };
         }
+        // SAFETY: callers only pass buffer views (they reach this through a byte view, set for buffers), so
+        // the union holds the buffer variant.
         let b = unsafe { &mut view.Anonymous.Buffer };
         (b.FirstElement, b.NumElements, b.StructureByteStride) = bytes.storage_elements(stride)?;
+        // SAFETY: the native device, resource and counter are live, the view is a local, and `handle` the
+        // title's descriptor.
         unsafe {
             device
                 .native

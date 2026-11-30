@@ -34,7 +34,9 @@ struct CachedNativePso {
     last_used: AtomicU64,
 }
 
+// SAFETY: a pipeline state is a free-threaded D3D12 object, and the rest is atomic.
 unsafe impl Send for CachedNativePso {}
+// SAFETY: a pipeline state is a free-threaded D3D12 object, and the rest is atomic.
 unsafe impl Sync for CachedNativePso {}
 
 static STREAM_LRU_CLOCK: AtomicU64 = AtomicU64::new(1);
@@ -362,6 +364,11 @@ pub(super) fn zero_stream_padding(stream: &mut [u8]) {
     }
 }
 
+/// # Safety
+///
+/// `output` must hold `size` readable bytes of a pipeline state stream; every record and field pointer must
+/// point into it at the subobject it names; and the bytecode, input elements and semantic names it points at
+/// must be readable.
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn build_stream_pso_key(
     host: &ID3D12Device2,
@@ -376,9 +383,11 @@ pub(super) unsafe fn build_stream_pso_key(
     if *STREAM_CACHE_LIMIT == 0 {
         return None;
     }
+    // SAFETY: `output` holds `size` readable bytes (`# Safety`).
     let mut stream = unsafe { slice::from_raw_parts(output, size) }.to_vec();
     zero_stream_padding(&mut stream);
     let root_ptr = match root_record {
+        // SAFETY: the root record points at a pointer-sized field inside the stream (`# Safety`).
         Some(field) => unsafe { field.read() as usize },
         None => 0,
     };
@@ -388,10 +397,12 @@ pub(super) unsafe fn build_stream_pso_key(
         + usize::from(!geometry_record.is_null() && fields[4].is_none());
     let mut stage_sigs = Vec::with_capacity(stage_count);
     let mut hash_field = |idx: u8, field_ptr: *mut D3D12_SHADER_BYTECODE| -> Option<()> {
+        // SAFETY: every field pointer points into the same stream as `output` (`# Safety`).
         let off = unsafe { field_ptr.cast::<u8>().offset_from(output) } as usize;
         if off + size_of::<D3D12_SHADER_BYTECODE>() > stream.len() {
             return None;
         }
+        // SAFETY: the field lies inside the stream (checked above) and is a shader description (`# Safety`).
         let bc = unsafe { *field_ptr };
         if bc.BytecodeLength == 0 {
             return Some(());
@@ -400,6 +411,7 @@ pub(super) unsafe fn build_stream_pso_key(
             return None;
         }
         let bytes =
+            // SAFETY: the bytecode is non-null with a sane length (checked above) and readable (`# Safety`).
             unsafe { slice::from_raw_parts(bc.pShaderBytecode.cast::<u8>(), bc.BytecodeLength) };
         let (md5, fnv) =
             if bytes.len() >= 20 && &bytes[..4] == b"DXBC" && bytes[4..20].iter().any(|&b| b != 0) {
@@ -428,6 +440,7 @@ pub(super) unsafe fn build_stream_pso_key(
         if off + size_of::<D3D12_INPUT_LAYOUT_DESC>() > stream.len() {
             return None;
         }
+        // SAFETY: the input layout field lies inside the stream (checked above), aligned in it (`# Safety`).
         let il = unsafe { &*output.add(off).cast::<D3D12_INPUT_LAYOUT_DESC>() };
         stream[off..off + size_of::<*const D3D12_INPUT_ELEMENT_DESC>()].fill(0);
         if il.NumElements > 0 {
@@ -435,11 +448,14 @@ pub(super) unsafe fn build_stream_pso_key(
                 return None;
             }
             let elems =
+                // SAFETY: the element array is non-null (checked above) and holds `NumElements` entries (`#
+                // Safety`).
                 unsafe { slice::from_raw_parts(il.pInputElementDescs, il.NumElements as usize) };
             for elem in elems {
                 if elem.SemanticName.is_null() {
                     return None;
                 }
+                // SAFETY: each semantic name is non-null (checked above) and NUL-terminated (`# Safety`).
                 let name = unsafe { std::ffi::CStr::from_ptr(elem.SemanticName.0.cast()) };
                 input_layout.extend_from_slice(name.to_bytes_with_nul());
                 input_layout.extend_from_slice(&elem.SemanticIndex.to_le_bytes());

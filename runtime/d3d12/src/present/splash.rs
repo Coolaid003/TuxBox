@@ -249,6 +249,8 @@ pub(crate) fn install() {
     // In-context, the callback runs on the thread that creates each window.
     // The hook names this library, which holds the callback.
     let mut module = HMODULE::default();
+    // SAFETY: the address is `on_event`, inside this library, and `module` a local; the title links d3d12_xs,
+    // so it stays loaded and the hook's callback valid for the process.
     let hook = unsafe {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -290,6 +292,9 @@ pub(crate) fn install() {
     }
 }
 
+/// # Safety
+///
+/// Only the system calls this, as a window event hook, with the arguments it documents for one.
 unsafe extern "system" fn on_event(
     _: HWINEVENTHOOK,
     event: u32,
@@ -305,6 +310,8 @@ unsafe extern "system" fn on_event(
     let Some(splash) = SPLASH.get() else { return };
     {
         let mut state = lock(&splash.state);
+        // SAFETY: `hwnd` is the window the event names; window calls on a stale handle fail instead of
+        // touching memory.
         if state.stage != Stage::Waiting || !unsafe { is_title_window(hwnd) } {
             return;
         }
@@ -324,7 +331,12 @@ unsafe extern "system" fn on_event(
 
 /// A top-level window of the title's own: not a child, owned, message-only,
 /// tool or IME window, not one of TuxBox's, and not a small helper.
+///
+/// # Safety
+///
+/// `hwnd` must be a window handle; a stale one only makes the window calls fail.
 unsafe fn is_title_window(hwnd: HWND) -> bool {
+    // SAFETY: `hwnd` is a window handle; window calls on a stale handle fail instead of touching memory.
     unsafe {
         let style = WINDOW_STYLE(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32);
         let extended = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
@@ -348,6 +360,8 @@ unsafe fn is_title_window(hwnd: HWND) -> bool {
 }
 
 fn run(splash: &Splash, image: &Path) {
+    // SAFETY: COM is initialized for this thread and uninitialized once after `decode`, which only uses it
+    // here.
     let art = unsafe {
         let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         let art = decode(image);
@@ -388,10 +402,13 @@ fn run(splash: &Splash, image: &Path) {
                 _ => continue,
             }
         };
+        // SAFETY: `title` is a window handle; window calls on a stale handle fail instead of touching memory.
         if !unsafe { IsWindow(Some(title)) }.as_bool() {
             lock(&splash.state).stage = Stage::Released;
             return;
         }
+        // SAFETY: `title` is a window handle and `art` and `scaled` are borrowed for the call; window calls
+        // on a stale handle fail instead of touching memory.
         let Some(size) = (unsafe { paint(title, &art, &mut scaled) }) else {
             continue;
         };
@@ -415,11 +432,17 @@ fn run(splash: &Splash, image: &Path) {
 /// Paint the image into the window's client area, over black bars where the
 /// proportions differ. Returns the
 /// size painted, or `None` while the window has no visible area.
+///
+/// # Safety
+///
+/// `window` must be a window handle; a stale one only makes the window calls fail.
 unsafe fn paint(
     window: HWND,
     art: &Art,
     scaled: &mut Option<((u32, u32), Vec<u8>)>,
 ) -> Option<(u32, u32)> {
+    // SAFETY: `window` is a window handle (window calls on a stale handle fail instead of touching memory);
+    // the device context is released once, and `pixels` holds the `size` image the bitmap header describes.
     unsafe {
         let mut client = RECT::default();
         if !IsWindowVisible(window).as_bool() || GetClientRect(window, &mut client).is_err() {

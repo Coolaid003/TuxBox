@@ -39,7 +39,11 @@ fn shader() -> Result<Vec<u8>> {
         *mut *mut c_void,
     ) -> HRESULT;
     let library =
+        // SAFETY: a NUL-terminated literal, loaded from System32; the library is freed below, after its last
+        // use.
         unsafe { LoadLibraryExW(w!("d3dcompiler_47.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)? };
+    // SAFETY: the library exports `D3DCompile` with the `Compile` signature; the source is passed with its
+    // length, the names are NUL-terminated literals, and the blob is read within its size while it is alive.
     let result = (|| unsafe {
         let entry = GetProcAddress(library, s!("D3DCompile")).ok_or(E_NOTIMPL)?;
         let compile: Compile = core::mem::transmute(entry);
@@ -65,6 +69,7 @@ fn shader() -> Result<Vec<u8>> {
                 .to_vec(),
         )
     })();
+    // SAFETY: `library` was loaded above, and nothing from it is used after.
     let _ = unsafe { FreeLibrary(library) };
     result
 }
@@ -114,10 +119,12 @@ impl Kernel {
             ..Default::default()
         };
         let mut blob = None;
+        // SAFETY: `rs` is a local description with no parameters, and `blob` a local the call fills.
         unsafe {
             D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None)?;
         }
         let blob = blob.ok_or(E_NOTIMPL)?;
+        // SAFETY: `device` is live, and the call reads the serialized blob, alive here.
         let root: ID3D12RootSignature = unsafe {
             device.CreateRootSignature(
                 0,
@@ -133,7 +140,9 @@ impl Kernel {
             },
             ..Default::default()
         };
+        // SAFETY: `desc` is a local whose shader bytes and root signature outlive the call.
         let pipeline = unsafe { device.CreateComputePipelineState(&desc) };
+        // SAFETY: the descriptor's cloned root signature is dropped once, after creation.
         unsafe {
             ManuallyDrop::drop(&mut desc.pRootSignature);
         }
@@ -152,12 +161,17 @@ pub(crate) struct Instances {
 
 impl Instances {
     /// The owner identifies the guest device that created the input resource.
+    ///
+    /// # Safety
+    ///
+    /// `owner` must be the list's controlling guest device.
     pub(crate) unsafe fn record(
         owner: &IUnknown,
         host: &ID3D12GraphicsCommandList4,
         address: u64,
         count: u32,
     ) -> Result<Self> {
+        // SAFETY: `owner` is the controlling guest device (`# Safety`), as `guest` requires.
         let device = unsafe { guest(owner) };
         let kernel = {
             let mut value = lock(&device.state.blas.fixup);
@@ -173,6 +187,7 @@ impl Instances {
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
         )?;
+        // SAFETY: `device.native` is live, and the description is a local.
         let heap: ID3D12DescriptorHeap = unsafe {
             device
                 .native
@@ -183,6 +198,7 @@ impl Instances {
                     NodeMask: 0,
                 })?
         };
+        // SAFETY: `output` and `heap` are live; the resource takes its own reference to the heap.
         unsafe {
             output.SetPrivateDataInterface(&RECORD_HEAP, &heap)?;
         }
@@ -193,12 +209,15 @@ impl Instances {
         };
         // Initialize the table before setting it, even on drivers which inspect
         // the descriptor as soon as the root table is recorded.
+        // SAFETY: `owner` is the controlling guest device (`# Safety`), as `prepare` requires.
         unsafe {
             instances.prepare(owner)?;
         }
         let groups = count.div_ceil(64);
         let x = groups.min(D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION);
         let bounds = [count, x];
+        // SAFETY: `host` is open, and every object it binds is live and kept by this fixup; the constants are
+        // a local array of two words, and the other calls take values.
         unsafe {
             // A replay starts and ends with the patched array available to both
             // the DXR builder and later shaders that need its instance records.
@@ -235,6 +254,9 @@ impl Instances {
         &self.output
     }
 
+    /// # Safety
+    ///
+    /// `host` must be open for recording.
     unsafe fn barrier(&self, host: &ID3D12GraphicsCommandList4, read: bool) {
         let (write, srv) = (
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -252,6 +274,8 @@ impl Instances {
                 }),
             },
         };
+        // SAFETY: `host` is open, and the barrier's resource is a live clone, dropped once right after the
+        // call.
         unsafe {
             host.ResourceBarrier(slice::from_ref(&barrier));
             ManuallyDrop::drop(&mut (*barrier.Anonymous.Transition).pResource);
@@ -263,8 +287,12 @@ impl Instances {
     // complete before that same list is submitted again; only then may its heap
     // be updated for replay. The output retained by the allocator also retains
     // the heap and table if the command list is reset while execution is pending.
+    /// # Safety
+    ///
+    /// `owner` must be the list's controlling guest device.
     pub(crate) unsafe fn prepare(&self, owner: &IUnknown) -> Result<()> {
         let mut latest = lock(&self.latest);
+        // SAFETY: `owner` is the controlling guest device (`# Safety`), as `guest` requires.
         let device = unsafe { guest(owner) };
         let table = {
             let registry = &device.state.blas;
@@ -278,6 +306,7 @@ impl Instances {
         if latest.as_ref() == Some(&table.resource) {
             return Ok(());
         }
+        // SAFETY: `self.heap` and the table are live; the heap takes its own reference to the table.
         unsafe {
             self.heap
                 .SetPrivateDataInterface(&TABLE_BUFFER, &table.resource)?;
@@ -320,6 +349,8 @@ impl Table {
             .ok_or(E_INVALIDARG)?;
         let table = rebuild::upload_buffer(device, u64::from(size))?;
         let mut data = core::ptr::null_mut();
+        // SAFETY: `table` is a new upload buffer of `size` bytes, two words of header and two per mapping, so
+        // every write stays inside the mapping, which is released after them.
         unsafe {
             table.Map(0, Some(&D3D12_RANGE::default()), Some(&mut data))?;
             let words = data.cast::<u64>();

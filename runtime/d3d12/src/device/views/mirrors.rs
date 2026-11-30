@@ -1,6 +1,9 @@
 //! Host copies of constant and shader resource buffers.
 use super::*;
 
+/// # Safety
+///
+/// The proxy contract (`proxy` module docs).
 pub(in super::super) unsafe extern "system" fn cbv(
     device: &Device,
     desc: *const D3D12_CONSTANT_BUFFER_VIEW_DESC,
@@ -16,6 +19,7 @@ pub(in super::super) unsafe extern "system" fn cbv(
     // 256-byte units. Keep the address at the start chosen by the guest.
     // A failed import used to fail-fast (Scarlett 0xbb305ff70). Mirror that
     // one view into an upload buffer instead of failing the call.
+    // SAFETY: `desc` is null or the title's view description (the proxy contract).
     let mut aligned = unsafe { desc.as_ref() }.copied();
     let mut owner = None;
     if let Some(value) = &mut aligned {
@@ -26,6 +30,7 @@ pub(in super::super) unsafe extern "system" fn cbv(
             match buffer_at(device, address, u64::from(value.SizeInBytes), 1, false, D3D12_RESOURCE_FLAG_NONE) {
                 Ok(found) => {
                     if let Some(buffer) = &found {
+                        // SAFETY: the buffer is live; the call only reads its address.
                         value.BufferLocation = unsafe { buffer.native.GetGPUVirtualAddress() } + buffer.offset(address);
                     }
                     owner = found;
@@ -41,6 +46,7 @@ pub(in super::super) unsafe extern "system" fn cbv(
         }
     }
     device.state.imported_views.store(handle.ptr, Some(DescriptorBacking::ConstantBuffer { _address: owner }));
+    // SAFETY: the native device is live, the view is a local, and `handle` the title's descriptor.
     unsafe {
         device
             .native
@@ -63,6 +69,7 @@ pub(in super::super) struct CbvMirror {
 
 impl CbvMirror {
     pub(super) fn gpu_address(&self) -> u64 {
+        // SAFETY: the mirror's buffer is live; the call only reads its address.
         unsafe { self.buffer.GetGPUVirtualAddress() }
     }
 
@@ -254,6 +261,8 @@ impl SrvMirror {
             return self.capacity;
         }
         let readable = readable_prefix(self.guest, self.capacity);
+        // SAFETY: `readable_prefix` found the first `readable` bytes at `guest` committed and readable, and
+        // the mapping holds `capacity >= readable` bytes.
         unsafe {
             let dst = self.mapped as *mut u8;
             if readable < self.capacity {
@@ -297,6 +306,7 @@ pub(super) fn srv_mirror(device: &Device, address: u64, bytes: u64) -> windows::
         ..Default::default()
     };
     let mut native: Option<ID3D12Resource> = None;
+    // SAFETY: the descriptions are locals, and `native` a local `Option` the call fills.
     unsafe {
         device.native.CreateCommittedResource(
             &heap,
@@ -313,11 +323,13 @@ pub(super) fn srv_mirror(device: &Device, address: u64, bytes: u64) -> windows::
     crate::device::charges::committed(&device.native, &buffer, &heap, crate::device::charges::Category::Mirror);
     let mut mapped = core::ptr::null_mut();
     let unread = D3D12_RANGE { Begin: 0, End: 0 };
+    // SAFETY: `buffer` is a live upload buffer, and `unread` and `mapped` are locals.
     unsafe { buffer.Map(0, Some(&unread), Some(&mut mapped))? };
     if mapped.is_null() {
         return Err(windows::Win32::Foundation::E_FAIL.into());
     }
     let capacity = bytes as usize;
+    // SAFETY: the mapping holds `capacity` writable bytes.
     unsafe { core::ptr::write_bytes(mapped.cast::<u8>(), 0, capacity) };
     let mirror = std::sync::Arc::new(SrvMirror {
         guest: address,

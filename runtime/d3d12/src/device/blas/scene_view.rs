@@ -29,7 +29,12 @@ impl SceneView {
 
     /// Storage chosen while recording; the command allocator retains it.
     /// The controlling TuxBox device must own the view and command list.
+    ///
+    /// # Safety
+    ///
+    /// `owner` must be the controlling guest device that owns the view and command list.
     pub(crate) unsafe fn resolve(&self, owner: &IUnknown) -> Result<(ID3D12Resource, u64)> {
+        // SAFETY: `owner` is the controlling guest device (`# Safety`), as `guest` requires.
         let registry = &unsafe { guest(owner) }.state.blas;
         let pool = self.pool(registry)?;
         resolve_backing(&pool, self.address)
@@ -43,7 +48,12 @@ impl SceneView {
     }
 
     /// The controlling TuxBox device must own this view and command list.
+    ///
+    /// # Safety
+    ///
+    /// `owner` must be the controlling guest device that owns the view and command list.
     pub(crate) unsafe fn submitted_address(&self, owner: &IUnknown) -> Result<u64> {
+        // SAFETY: `owner` is the controlling guest device (`# Safety`), as `guest` requires.
         self.submission_address(&unsafe { guest(owner) }.state.blas)
     }
 }
@@ -97,6 +107,7 @@ pub(crate) unsafe fn inline_scene(
     owner: &IUnknown,
     cpu: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) -> Result<SceneView> {
+    // SAFETY: `owner` is the controlling guest device (`# Safety`), as `guest` requires.
     let registry = &unsafe { guest(owner) }.state.blas;
     let view = registry.views.lookup(cpu.ptr).ok_or(E_INVALIDARG)?;
     view.pool(registry)?;
@@ -118,6 +129,7 @@ pub(crate) unsafe fn inline_scene_address(
     {
         return Err(E_INVALIDARG.into());
     }
+    // SAFETY: `owner` is the controlling guest device (`# Safety`), as `guest` requires.
     let pool = unsafe { guest(owner) }.state.blas.structure_pool(address)?;
     Ok(SceneView { owner: Arc::downgrade(&pool), address })
 }
@@ -131,11 +143,13 @@ fn resolve_backing(pool: &Buffer, address: u64) -> Result<(ID3D12Resource, u64)>
     let Some(native) = &pool.native else {
         // Guest memory holds a scene only once one was built there.
         let backing = targets.get(&address).and_then(Clone::clone).ok_or(E_INVALIDARG)?;
+        // SAFETY: the resource is live; the call only reads its address.
         return Ok((backing.clone(), unsafe { backing.GetGPUVirtualAddress() }));
     };
     // A list may execute again. The native VA captured in a root descriptor
     // must remain stable, including if a later AS copy would need larger storage.
     match targets.entry(address).or_insert(None) {
+        // SAFETY: the resource is live; the call only reads its address.
         Some(backing) => Ok((backing.clone(), unsafe { backing.GetGPUVirtualAddress() })),
         None => Ok((native.clone(), address)),
     }

@@ -172,6 +172,8 @@ impl Geometry {
         words[1] = bytes;
         let buffer = rebuild::upload_buffer(device, u64::from(bytes))?;
         let mut data = core::ptr::null_mut();
+        // SAFETY: `buffer` is a new upload buffer of `bytes`, the words' size in bytes, and `data` a local
+        // the map fills; the copy stays inside the mapping, which is released after it.
         unsafe {
             buffer.Map(0, Some(&D3D12_RANGE::default()), Some(&mut data))?;
             core::ptr::copy_nonoverlapping(words.as_ptr(), data.cast(), words.len());
@@ -187,12 +189,17 @@ pub(super) fn set_decoded(registry: &Buffers, pool: &Arc<Buffer>, native: u64, n
 }
 
 /// The list's controlling guest device owns both addresses.
+///
+/// # Safety
+///
+/// `owner` must be the list's controlling guest device.
 pub(crate) unsafe fn set_inline_instances(
     owner: &IUnknown,
     guest_va: u64,
     native: u64,
     instances: Option<ID3D12Resource>,
 ) {
+    // SAFETY: `owner` is the controlling guest device (`# Safety`), as `guest` requires.
     let registry = &unsafe { guest(owner) }.state.blas;
     if let Ok(pool) = registry.find(guest_va, Kind::Structure) {
         lock(&registry.geometry).set(&pool, native, instances.map(Contents::Top));
@@ -206,6 +213,10 @@ pub(crate) struct NativeBuild {
 }
 
 impl NativeBuild {
+    /// # Safety
+    ///
+    /// `owner` must be the list's controlling guest device, and `inputs` the native build inputs, with live
+    /// geometry descriptors in their declared layout.
     pub(crate) unsafe fn record(
         owner: &IUnknown,
         guest: u64,
@@ -215,13 +226,20 @@ impl NativeBuild {
         let build = Self {
             guest,
             native,
+            // SAFETY: `inputs` are the native build inputs the list is recording, whose geometry is live (`#
+            // Safety`), as `native_normals::inputs` requires.
             inputs: unsafe { super::native_normals::inputs(inputs) }.ok(),
         };
+        // SAFETY: `owner` is the controlling guest device (`# Safety`), as `prepare` requires.
         unsafe { build.prepare(owner) };
         build
     }
 
+    /// # Safety
+    ///
+    /// `owner` must be the list's controlling guest device.
     pub(crate) unsafe fn prepare(&self, owner: &IUnknown) {
+        // SAFETY: `owner` is the controlling guest device (`# Safety`), as `guest` requires.
         let registry = &unsafe { guest(owner) }.state.blas;
         if let Ok(pool) = registry.find(self.guest, Kind::Structure) {
             // The native GPU build remains usable for other rays if these
@@ -236,7 +254,11 @@ impl NativeBuild {
     }
 }
 
+/// # Safety
+///
+/// `owner` must be the list's controlling guest device.
 pub(crate) unsafe fn copy_geometry(owner: &IUnknown, guest_dst: u64, dst: u64, src: u64) {
+    // SAFETY: `owner` is the controlling guest device (`# Safety`), as `guest` requires.
     let registry = &unsafe { guest(owner) }.state.blas;
     if let Ok(pool) = registry.find(guest_dst, Kind::Structure) {
         let mut geo = lock(&registry.geometry);
@@ -245,10 +267,14 @@ pub(crate) unsafe fn copy_geometry(owner: &IUnknown, guest_dst: u64, dst: u64, s
     }
 }
 
+/// # Safety
+///
+/// `owner` must be the list's controlling guest device.
 pub(crate) unsafe fn inline_geometry(
     owner: &IUnknown,
     native: u64,
 ) -> Result<[(ID3D12Resource, u64); 2]> {
+    // SAFETY: `owner` is the controlling guest device (`# Safety`), as `guest` requires.
     let device = unsafe { guest(owner) };
     let mut geo = lock(&device.state.blas.geometry);
     let Some(Contents::Top(instances)) = geo.entries.get(&native).map(|e| &e.contents) else {
@@ -257,6 +283,7 @@ pub(crate) unsafe fn inline_geometry(
     let instances = instances.clone();
     let directory = geo.directory(&device.native)?;
     Ok([instances, directory].map(|r| {
+        // SAFETY: the resource is live; the call only reads its address.
         let va = unsafe { r.GetGPUVirtualAddress() };
         (r, va)
     }))
