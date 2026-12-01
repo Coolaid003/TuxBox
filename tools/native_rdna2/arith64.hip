@@ -1,5 +1,5 @@
 // f64 arithmetic, the division steps, v_trig_preop_f64, the f64 reciprocal
-// and roots, and the f16 dot products, one result per kernel, for
+// and roots, and the f16 dot products with their modifiers, one result per kernel, for
 // tools/native_rdna2/check_translated.py. Same record layout and host
 // interface as kernels.hip. The f64 sources are a, b and s2 = c | f << 32;
 // the f32 and f16 sources are the low words of a, b and s2, and the
@@ -32,6 +32,23 @@ K(v_trig_preop_f64, { asm volatile(SET "v_trig_preop_f64 %0, %1, %2" : "=&v"(r) 
 F32_3(v_div_fixup_f32)
 // The f16 form writes the low half; the destination starts as 0.
 K(v_div_fixup_f16, { asm volatile(SET "v_div_fixup_f16 %0, %1, %2, %3" : "+v"(r32) : "v"(a32), "v"(b32), "v"(c32), [m]"s"(mode)); r = r32; })
+// The VOP3P modifiers: op_sel and op_sel_hi pick the halves, neg_lo and neg_hi negate, clamp.
+#define DOT2M(name, mods) K(v_dot2_f32_f16_##name, { asm volatile(SET "v_dot2_f32_f16 %0, %1, %2, %3 " mods \
+    : "=&v"(r32) : "v"(a32), "v"(b32), "v"(c32), [m]"s"(mode)); r = r32; })
+DOT2M(os100, "op_sel:[1,0,0]")
+DOT2M(os010, "op_sel:[0,1,0]")
+DOT2M(os001, "op_sel:[0,0,1]")
+DOT2M(osh011, "op_sel_hi:[0,1,1]")
+DOT2M(osh101, "op_sel_hi:[1,0,1]")
+DOT2M(osh110, "op_sel_hi:[1,1,0]")
+DOT2M(nl100, "neg_lo:[1,0,0]")
+DOT2M(nl010, "neg_lo:[0,1,0]")
+DOT2M(nl001, "neg_lo:[0,0,1]")
+DOT2M(nh100, "neg_hi:[1,0,0]")
+DOT2M(nh010, "neg_hi:[0,1,0]")
+DOT2M(nh001, "neg_hi:[0,0,1]")
+DOT2M(clamp, "clamp")
+DOT2M(all, "op_sel:[1,1,1] op_sel_hi:[0,0,0] neg_lo:[1,1,1] neg_hi:[1,1,1] clamp")
 // D = S2 + S0.lo * S1.lo + S0.hi * S1.hi, accumulating into the destination.
 // The VOP3P form, which shares the translation's f16 dot helper: D = S2 + the same products.
 F32_3(v_dot2_f32_f16)

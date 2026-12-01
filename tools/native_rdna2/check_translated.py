@@ -38,6 +38,8 @@ MODES = [0x0c0, 0x000, 0x0f0, 0x040, 0x080, 0x0c4, 0x0c8, 0x0cc, 0x0c1, 0x0c2, 0
          0x1c0, 0x2c0, 0x3ff, 0x2f5, 0x004, 0x008, 0x00c, 0x001, 0x002, 0x003]
 # v4:v5 is a, v6:v7 is b, v8:v9 is s2; the f32 and f16 forms read v4, v6 and v8.
 INIT = (0x13572468, 0x24681357, 0x35792468, 0x46813579, 0x57913579, 0x68024680)
+# The VOP3P modifier forms of v_dot2_f32_f16: (kernel suffix, modifiers).
+DOT2_MODIFIERS = [("os100", "op_sel:[1,0,0]"), ("os010", "op_sel:[0,1,0]"), ("os001", "op_sel:[0,0,1]"), ("osh011", "op_sel_hi:[0,1,1]"), ("osh101", "op_sel_hi:[1,0,1]"), ("osh110", "op_sel_hi:[1,1,0]"), ("nl100", "neg_lo:[1,0,0]"), ("nl010", "neg_lo:[0,1,0]"), ("nl001", "neg_lo:[0,0,1]"), ("nh100", "neg_hi:[1,0,0]"), ("nh010", "neg_hi:[0,1,0]"), ("nh001", "neg_hi:[0,0,1]"), ("clamp", "clamp"), ("all", "op_sel:[1,1,1] op_sel_hi:[0,0,0] neg_lo:[1,1,1] neg_hi:[1,1,1] clamp")]
 # (kernel, destination registers in output order)
 RESULTS = [("v_add_f64", (10, 11)), ("v_mul_f64", (12, 13)), ("v_fma_f64", (14, 15)),
            ("v_div_scale_f64_num", (16, 17)), ("v_div_scale_f64_num_vcc", (18,)),
@@ -49,7 +51,8 @@ RESULTS = [("v_add_f64", (10, 11)), ("v_mul_f64", (12, 13)), ("v_fma_f64", (14, 
            ("v_div_scale_f32_den", (38,)), ("v_div_scale_f32_den_vcc", (39,)),
            ("v_div_fmas_f32_vcc0", (40,)), ("v_div_fmas_f32_vcc1", (41,)),
            ("v_div_fixup_f32", (42,)), ("v_div_fixup_f16", (43,)), ("v_dot2c_f32_f16", (44,)),
-           ("v_dot2_f32_f16", (45,))]
+           ("v_dot2_f32_f16", (45,))] + [
+    (f"v_dot2_f32_f16_{name}", (46 + k,)) for k, (name, _) in enumerate(DOT2_MODIFIERS)]
 # The ISA document bounds these only to a precision; a difference is reported, not failed.
 APPROXIMATE = {"v_rcp_f64", "v_rsq_f64", "v_sqrt_f64"}
 OUTPUTS = sum(len(r) for _, r in RESULTS)
@@ -94,6 +97,7 @@ def program(mode):
               "v_dot2c_f32_f16_e32 v44, v4, v6",
               "v_dot2_f32_f16 v45, v4, v6, v8",
               "s_endpgm"]
+    lines[-1:-1] = [f"v_dot2_f32_f16 v{46 + k}, v4, v6, v8 {mods}" for k, (_, mods) in enumerate(DOT2_MODIFIERS)]
     return lines
 
 
