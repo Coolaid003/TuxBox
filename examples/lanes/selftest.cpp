@@ -1578,6 +1578,60 @@ void mesh_heap_read(ID3D12Device* device) {
     }
 }
 
+// A mesh program that reads its vertices from a structured buffer in the
+// resource heap, under the same root and a paged heap. It takes the buffer at
+// heap index 100, whose records are 32 bytes, and reads each vertex's position
+// at its vertex number. The program carries no stride, so the provider has to
+// translate the mesh stage on a root with the index map and the heap's stride
+// table and bind both for the draw. A refused mesh stage, a skipped draw or
+// another stride leaves the target at its clear value.
+void mesh_heap_stride(ID3D12Device* device) {
+    D3D12_VERSIONED_ROOT_SIGNATURE_DESC signature{};
+    signature.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+    // One root constant no program reads, so that the root has a parameter.
+    D3D12_ROOT_PARAMETER1 param{};
+    param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    param.Constants = {500, 0, 1};
+    signature.Desc_1_1 = {1, &param, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED};
+    ComPtr<ID3DBlob> serialized;
+    check(D3D12SerializeVersionedRootSignature(&signature, &serialized, nullptr), "serialize mesh heap stride root");
+    ComPtr<ID3D12RootSignature> root;
+    check(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
+                                      IID_PPV_ARGS(&root)), "create mesh heap stride root");
+
+    auto data = buffer(device, D3D12_HEAP_TYPE_UPLOAD, sizeof(heap_stride_records),
+                       D3D12_RESOURCE_STATE_GENERIC_READ);
+    compute_fixture::upload(data.Get(), heap_stride_records, sizeof(heap_stride_records));
+    D3D12_DESCRIPTOR_HEAP_DESC view_desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 128,
+                                         D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    ComPtr<ID3D12DescriptorHeap> view_heap;
+    check(device->CreateDescriptorHeap(&view_desc, IID_PPV_ARGS(&view_heap)), "create mesh heap stride view heap");
+    const UINT stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    const SIZE_T cpu_base = method<frame_abi::CpuHandle>(view_heap.Get(), 9)(view_heap.Get());
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+    srv.Format = DXGI_FORMAT_UNKNOWN;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Buffer = {0, UINT(sizeof(heap_stride_records)) / heap_stride_bytes, heap_stride_bytes,
+                  D3D12_BUFFER_SRV_FLAG_NONE};
+    device->CreateShaderResourceView(data.Get(), &srv, {cpu_base + SIZE_T(mesh_heap_read_index) * stride});
+
+    const auto texels = draw_console_raster(device, root.Get(), {heap_stride_pixel, sizeof(heap_stride_pixel)},
+                                            DXGI_FORMAT_R32_UINT, view_heap.Get(), {},
+                                            {mesh_heap_stride_mesh, sizeof(mesh_heap_stride_mesh)});
+    for (UINT i = 0; i < texels.size(); ++i) {
+        if (texels[i] == heap_stride_expected) continue;
+        char message[200];
+        if (!texels[i])
+            std::snprintf(message, sizeof(message),
+                          "texel %u,%u is 0: a stand-in pipeline, a skipped draw or a wrong buffer stride", i % 16, i / 16);
+        else
+            std::snprintf(message, sizeof(message), "texel %u,%u: expected %#x, found %#x", i % 16, i / 16,
+                          heap_stride_expected, texels[i]);
+        throw std::runtime_error(message);
+    }
+}
+
 // A console shader whose wave32 masked DPP exclusive prefix the translator must
 // lower to `WavePrefixSum`. The old translator rejects it with "unrecognized
 // masked DPP prologue", so this scenario fails without the wave-alloc lowering.
@@ -6111,6 +6165,7 @@ constexpr Scenario scenarios[] = {
     {L"mesh-sampler-rootless", mesh_sampler_rootless},
     {L"mesh-direct-indexed", mesh_direct_indexed},
     {L"mesh-heap-read", mesh_heap_read},
+    {L"mesh-heap-stride", mesh_heap_stride},
     {L"compute-root-recovery", compute_root_recovery},
     {L"compute-root-srv", compute_root_srv},
     {L"compute-root-constants", compute_root_constants},
@@ -6197,7 +6252,7 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"thread-dimensions", L"descriptor-reclaim", L"unwritten-descriptors",
                                              L"xbox-shader", L"wave64-shader", L"mixed-lane",
                                              L"raster-tables", L"raster-table-constants", L"raster-vertex-constants", L"lane-spill-interp", L"wave-alloc", L"raster-samplers", L"compute-root",
-                                              L"mesh-samplers", L"mesh-sampler-single", L"mesh-sampler-rootless", L"mesh-direct-indexed", L"mesh-heap-read",
+                                              L"mesh-samplers", L"mesh-sampler-single", L"mesh-sampler-rootless", L"mesh-direct-indexed", L"mesh-heap-read", L"mesh-heap-stride",
                                               L"mesh-descriptor-empty", L"mesh-descriptor-sparse",
                                               L"compute-root-recovery", L"compute-root-srv", L"compute-root-constants", L"descriptor-tail", L"descriptor-tail-original", L"descriptor-tail-stream", L"descriptor-tail-raster", L"descriptor-tail-raster-original", L"bindless-compute",
                                              L"bindless-sampler", L"bindless-sampler-only", L"bindless-heap-read", L"bindless-read-residency",
@@ -6225,7 +6280,7 @@ std::string run_selftest(const wchar_t* requested, const wchar_t* adapter) {
         // also need the live compiler.
         // mesh-signature-none needs a host profile without mesh shaders.
         // branch-chain's compile can outlast the default pipeline deadline.
-        if (all && (!std::wcscmp(scenario.name, L"mesh-signature-none") || !std::wcscmp(scenario.name, L"branch-chain") || !std::wcscmp(scenario.name, L"wave64-shader") || !std::wcscmp(scenario.name, L"mixed-lane") || !std::wcscmp(scenario.name, L"raster-heap-stride") || !std::wcscmp(scenario.name, L"large-dispatch") || !std::wcscmp(scenario.name, L"compute-heap-stride") || !std::wcscmp(scenario.name, L"late-pipeline") || !std::wcscmp(scenario.name, L"raster-sampler-waterfall") || !std::wcsncmp(scenario.name, L"mesh-sampler", 12) || !std::wcsncmp(scenario.name, L"mesh-direct-indexed", 20) || !std::wcscmp(scenario.name, L"mesh-heap-read") || !std::wcsncmp(scenario.name, L"bindless-", 9)))
+        if (all && (!std::wcscmp(scenario.name, L"mesh-signature-none") || !std::wcscmp(scenario.name, L"branch-chain") || !std::wcscmp(scenario.name, L"wave64-shader") || !std::wcscmp(scenario.name, L"mixed-lane") || !std::wcscmp(scenario.name, L"raster-heap-stride") || !std::wcscmp(scenario.name, L"large-dispatch") || !std::wcscmp(scenario.name, L"compute-heap-stride") || !std::wcscmp(scenario.name, L"late-pipeline") || !std::wcscmp(scenario.name, L"raster-sampler-waterfall") || !std::wcsncmp(scenario.name, L"mesh-sampler", 12) || !std::wcsncmp(scenario.name, L"mesh-direct-indexed", 20) || !std::wcsncmp(scenario.name, L"mesh-heap-", 10) || !std::wcsncmp(scenario.name, L"bindless-", 9)))
             continue;
         if (all && (!std::wcscmp(scenario.name, L"raster-table-constants") || !std::wcscmp(scenario.name, L"raster-vertex-constants") || !std::wcsncmp(scenario.name, L"descriptor-tail", 15) || !std::wcsncmp(scenario.name, L"mesh-descriptor-", 16))) continue;
         const auto name = narrow(scenario.name);

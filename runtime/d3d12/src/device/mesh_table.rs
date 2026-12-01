@@ -2,7 +2,7 @@
 use super::{
     compute::RootSource,
     compute_table::{ComputeTable, IndexMapBinding},
-    shader_cache,
+    shader_cache::{self, MeshRoot},
 };
 use std::{
     ops::Range,
@@ -26,6 +26,11 @@ use windows::core::{Interface, Result};
 /// the title's heap indices as slots of the smaller visible heap, so without
 /// those translations the pipeline keeps the table it has without the map, or
 /// none, and its draws are left out.
+///
+/// A mesh or amplification stage that reads a heap buffer by element is refused
+/// on the root with the map alone: it needs each slot's buffer stride. The
+/// table then carries the heap's stride table too, where every stage has a
+/// translation on that root.
 pub(super) fn chosen(
     device: &ID3D12Device,
     original: &RootSource,
@@ -34,31 +39,60 @@ pub(super) fn chosen(
     pixel: Option<&[u8]>,
     node: u32,
 ) -> Result<Option<Arc<ComputeTable>>> {
-    let Some(table) = reflected(device, original, mesh, pixel, node, &[], true)? else { return Ok(None) };
+    let Some(table) = reflected(device, original, mesh, pixel, node, &[], MeshRoot::Mapped)? else { return Ok(None) };
     if table.index_map.is_none() {
         return Ok(Some(table));
     }
-    let translates = |code, stage| shader_cache::mesh_stage(code, stage, Some(original.payload()), true).is_ok();
-    let unread = if !translates(mesh, shader_cache::Stage::Mesh) {
-        "mesh"
-    } else if amplification.is_some_and(|code| !translates(code, shader_cache::Stage::Amplification)) {
-        "amplification"
-    } else if pixel.is_some_and(|pixel| !pixel_reads_map(device, original, mesh, pixel, node, &table)) {
-        "pixel"
-    } else {
-        return Ok(Some(table));
+    let root = original.payload();
+    let stages = [
+        (Some(mesh), shader_cache::Stage::Mesh, "mesh"),
+        (amplification, shader_cache::Stage::Amplification, "amplification"),
+    ];
+    // The first stage with no translation that reads what `table` holds.
+    let unread = |table: &ComputeTable| {
+        let gains = root_gains(table);
+        stages
+            .iter()
+            .find(|(code, stage, _)| {
+                code.is_some_and(|code| shader_cache::mesh_stage(code, *stage, Some(root), gains).is_err())
+            })
+            .map(|(_, _, name)| *name)
+            .or_else(|| {
+                pixel
+                    .is_some_and(|pixel| !pixel_reads_map(device, original, mesh, pixel, node, table))
+                    .then_some("pixel")
+            })
     };
+    let Some(mut stage) = unread(&table) else { return Ok(Some(table)) };
+    if stages.iter().any(|(code, _, _)| code.is_some_and(|code| shader_cache::mesh_refused_for_strides(code, root)))
+        && let Some(strided) = reflected(device, original, mesh, pixel, node, &[], MeshRoot::Strided)?
+        && strided.heap_strides.is_some()
+    {
+        match unread(&strided) {
+            None => return Ok(Some(strided)),
+            Some(other) => stage = other,
+        }
+    }
     static REFUSED: AtomicU32 = AtomicU32::new(0);
     let n = REFUSED.fetch_add(1, Ordering::Relaxed) + 1;
     if n <= 64 || n.is_power_of_two() {
         let digest = shader_cache::source_digest(mesh).unwrap_or_default();
         crate::diagnostics::log(&format!(
-            "mesh pipeline MS {}: its {unread} stage has no translation with the resource index map, so its root \
+            "mesh pipeline MS {}: its {stage} stage has no translation with the resource index map, so its root \
              gets none (#{n})",
             digest.get(..16).unwrap_or("unknown")
         ));
     }
-    reflected(device, original, mesh, pixel, node, &[], false)
+    reflected(device, original, mesh, pixel, node, &[], MeshRoot::Title)
+}
+
+/// What `table` holds beyond the title's parameters.
+pub(super) fn root_gains(table: &ComputeTable) -> MeshRoot {
+    match (table.index_map, table.heap_strides) {
+        (Some(_), Some(_)) => MeshRoot::Strided,
+        (Some(_), None) => MeshRoot::Mapped,
+        (None, _) => MeshRoot::Title,
+    }
 }
 
 /// Whether the pixel stage has a translation on a root that holds the map. A
@@ -98,10 +132,10 @@ pub(super) fn with_samplers(
     } else {
         tuxbox_dxbc::inline_sampler::unmatched(pixel, 0, &signature)
     }?;
-    let map = table.index_map.is_some();
-    let extended = reflected(device, original, mesh, Some(pixel), node, &samplers, map).ok()??;
+    let gains = root_gains(table);
+    let extended = reflected(device, original, mesh, Some(pixel), node, &samplers, gains).ok()??;
     let variant = pixel_variant(pixel, &extended)?;
-    (extended.index_map.is_some() == map).then_some((extended, variant))
+    (root_gains(&extended) == gains).then_some((extended, variant))
 }
 
 /// `samplers` are static samplers to append to both the host root and the root
@@ -113,7 +147,7 @@ pub(super) fn reflected(
     pixel: Option<&[u8]>,
     node: u32,
     samplers: &[[u32; 13]],
-    map: bool,
+    gains: MeshRoot,
 ) -> Result<Option<Arc<ComputeTable>>> {
     let Ok(root) = parse_rts0(original.payload()) else {
         return Ok(None);
@@ -123,9 +157,9 @@ pub(super) fn reflected(
     };
     // A direct-indexed root always needs a reflected table: it is what the
     // draw binds the resource heap index map through. A program whose tables
-    // need no rewriting still gets one, carrying only the index map. `map` is
-    // false where a stage could not read the map (`chosen`).
-    let direct = original.direct_resources && map;
+    // need no rewriting still gets one, carrying only the index map. `gains`
+    // is `Title` where a stage could not read the map (`chosen`).
+    let direct = original.direct_resources && gains != MeshRoot::Title;
     // The pixel program carries its own table layout too. Where it differs
     // from what the title's root declares, the declaration is wrong for that
     // program: the console never reads it, the desktop does. Only tables
@@ -385,6 +419,29 @@ pub(super) fn reflected(
         if heap_writes.is_some() {
             params.push(super::compute_table::heap_writes_parameter(D3D12_SHADER_VISIBILITY_PIXEL));
         }
+        // The heap's buffer stride table, for a mesh or amplification stage
+        // that reads a heap buffer by element: a root SRV beside the map, as
+        // the compute and raster tables have it. The pixel program's root does
+        // not hold it. Without room there is none, and `chosen` finds no
+        // translation for the stage.
+        let heap_strides = (gains == MeshRoot::Strided
+            && index_map.is_some()
+            && super::compute_table::native_dword_cost(&params).saturating_add(2) <= 64)
+            .then(|| {
+                let slot = u32::try_from(params.len()).expect("a short list");
+                params.push(D3D12_ROOT_PARAMETER1 {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_SRV,
+                    ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                            ShaderRegister: 1,
+                            RegisterSpace: 32766,
+                            Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                        },
+                    },
+                });
+                slot
+            });
         // The root the pixel program is translated against: the title's, with
         // those tables as the program reads them.
         let pixel_root =
@@ -429,7 +486,7 @@ pub(super) fn reflected(
             accessed_views,
             index_map,
             mirrors,
-            heap_strides: None,
+            heap_strides,
             heap_writes,
             heap_stores: untraced && heap_writes.is_some(),
             pixel_root,

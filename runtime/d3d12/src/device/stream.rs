@@ -291,9 +291,9 @@ pub(super) unsafe fn create(
         unsafe { field.write(table.native.as_raw()) };
         pipeline.raster_table = Some(table);
     }
-    // A table with the resource index map has every stage translated on a root
-    // that holds it (`mesh_table::chosen`).
-    let mapped = pipeline.raster_table.as_ref().is_some_and(|table| table.index_map.is_some());
+    // A table with the resource index map, or the stride table too, has every
+    // stage translated on a root that holds them (`mesh_table::chosen`).
+    let mapped = pipeline.raster_table.as_deref().map_or(shader_cache::MeshRoot::Title, super::mesh_table::root_gains);
     for (index, stage) in [(6, shader_cache::Stage::Amplification), (7, shader_cache::Stage::Mesh)] {
         let Some((code, _)) = original[index] else { continue };
         let compiled = shader_cache::mesh_stage(code, stage, guest_root.map(|root| root.payload()), mapped);
