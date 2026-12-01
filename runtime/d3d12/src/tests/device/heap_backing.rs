@@ -827,3 +827,51 @@ fn write_watch_import_probe() {
         unsafe { VirtualFree(base, 0, MEM_RELEASE).unwrap() };
     }
 }
+
+static PREPARED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+/// Opens the page as XMem's section watch does: every view back to read-write.
+unsafe extern "system" fn opening_prepare(address: u64, bytes: u64) {
+    PREPARED.lock().unwrap().push((address, bytes));
+    let start = address & !(PAGE - 1);
+    let mut old = windows::Win32::System::Memory::PAGE_PROTECTION_FLAGS(0);
+    unsafe {
+        windows::Win32::System::Memory::VirtualProtect(start as *const _, PAGE as usize, PAGE_READWRITE, &mut old)
+    }
+    .unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "maps a section view, which Miri cannot emulate")]
+fn a_write_through_a_watched_section_view_opens_the_page_first() {
+    use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows::Win32::System::Memory::{
+        CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_PROTECTION_FLAGS, PAGE_READONLY, UnmapViewOfFile,
+        VirtualProtect,
+    };
+    // A section view protected read-only, as TUXBOX_XMEM_SECTION_WATCH leaves
+    // one until its first store.
+    let section =
+        unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, PAGE as u32, None) }.unwrap();
+    let view = unsafe { MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, PAGE as usize) };
+    assert!(!view.Value.is_null());
+    let mut old = PAGE_PROTECTION_FLAGS(0);
+    unsafe { VirtualProtect(view.Value, PAGE as usize, PAGE_READONLY, &mut old) }.unwrap();
+
+    let guest = Region::reserved(PAGE as usize);
+    let xmem = FakeXmem::install(&[(guest.address(), view.Value as u64)]);
+    TEST_EXPORTS.set(Some(Exports::new(fake_acquire, fake_release).with_prepare(opening_prepare)));
+    PREPARED.lock().unwrap().clear();
+
+    let payload = [0x5au8; 256];
+    assert!(matches!(try_write_xmem_bytes(guest.address() + 0x100, &payload), Some(Ok(()))));
+    let written = unsafe { core::slice::from_raw_parts(view.Value.cast::<u8>().add(0x100), payload.len()) };
+    assert_eq!(written, payload);
+    assert_eq!(*PREPARED.lock().unwrap(), [(view.Value as u64 + 0x100, payload.len() as u64)]);
+    assert_eq!(RELEASED.load(Ordering::Acquire), ACQUIRED.load(Ordering::Acquire));
+    drop(xmem);
+    unsafe {
+        UnmapViewOfFile(view).unwrap();
+        CloseHandle(section).unwrap();
+    }
+}
