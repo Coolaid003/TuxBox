@@ -83,6 +83,28 @@ class RasterFixtureTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<6I", table), (1, 16, 4, 2, 3, 3))
         self.assertEqual(rows(fssm(parts(raster_fixture.vertex())[b"DXIL"]), 0xf0, 0xfc), [])
 
+    def test_depth_only_vertex_names_the_pixel_programs_descriptor(self):
+        # A vertex stage that reads table 1 slot 2 exactly as the raster-tables
+        # pixel program does: the root names it differently, so only the
+        # reflected root reads it.
+        data = raster_fixture.depth_vertex()
+        self.assertEqual(struct.unpack_from("<I", data, 24)[0], len(data))
+        found = parts(data)
+        self.assertNotIn(b"RTS0", found)
+        self.assertEqual(struct.unpack_from("<I", found[b"DXIL"], 0)[0] >> 16, 1)
+        self.assertEqual(found[b"PSV0"][28], 1)
+        program = fssm(found[b"DXIL"])
+        self.assertEqual(rows(program, 0xe8, 0xf8), [[3, 16, 1, 3, 0x109]])
+        self.assertEqual(rows(program, 0xf0, 0xfc), [[0x300, 16, 3, 1, 0x1_0904]])
+        psv = found[b"PSV0"]
+        table = psv[4 + struct.unpack_from("<I", psv, 0)[0]:]
+        self.assertEqual(struct.unpack_from("<6I", table), (1, 16, 4, 2, 3, 3))
+        text = raster_fixture.header(raster_fixture.vertex(), raster_fixture.pixel())
+        values = re.search(r"depth_vertex\[\] = \{([0-9,]+)\};", text).group(1)
+        self.assertEqual(bytes(int(value) for value in values.split(",")), data)
+        self.assertNotEqual(raster_fixture.DEPTH_EXPECTED, raster_fixture.DEPTH_DECOY)
+        self.assertNotEqual(raster_fixture.DEPTH_EXPECTED, raster_fixture.DEPTH_CLEAR)
+
     def test_header_carries_both_programs_and_the_expected_value(self):
         vertex, pixel = raster_fixture.vertex(), raster_fixture.pixel()
         text = raster_fixture.header(vertex, pixel)
@@ -276,7 +298,7 @@ class RasterGateTests(unittest.TestCase):
                                          "lanes-mesh-sampler-rootless", "lanes-mesh-direct-indexed", "lanes-mesh-heap-read", "lanes-mesh-heap-stride",
                                          "lanes-mesh-descriptor-empty",
                                          "lanes-mesh-descriptor-sparse", "lanes-raster-heap-stride",
-                                         "lanes-raster-sampler-waterfall"])
+                                         "lanes-raster-sampler-waterfall", "lanes-raster-depth-only"])
         self.assertEqual(seen["arguments"][:2], ["--selftest", "raster-tables"])
         self.assertEqual(seen["stale"], [False, False])
         self.assertNotIn("TUXBOX_RASTER_ROOT_FALLBACK", seen["env"])
@@ -341,7 +363,7 @@ class RasterGateTests(unittest.TestCase):
                                          "lanes-mesh-sampler-rootless", "lanes-mesh-direct-indexed", "lanes-mesh-heap-read", "lanes-mesh-heap-stride",
                                          "lanes-mesh-descriptor-empty",
                                          "lanes-mesh-descriptor-sparse", "lanes-raster-heap-stride",
-                                         "lanes-raster-sampler-waterfall"])
+                                         "lanes-raster-sampler-waterfall", "lanes-raster-depth-only"])
         self.assertEqual(seen["left"], ["title.cso"])
         self.assertIn("mesh pipeline", self.run_gate(trace(1), [], "mesh-samplers")[0]["problem"])
         self.assertIn("stand-in", self.run_gate(mesh_trace + "substituted null raster stream pipeline\n", [],
@@ -437,6 +459,7 @@ class RasterGateTests(unittest.TestCase):
         self.assertNotIn("mesh-heap-read", LANES_SCENARIOS)
         self.assertNotIn("mesh-heap-stride", LANES_SCENARIOS)
         self.assertNotIn("raster-sampler-waterfall", LANES_SCENARIOS)
+        self.assertNotIn("raster-depth-only", LANES_SCENARIOS)
         self.assertIn("lanes-raster-tables", BASE_SUITES)
 
 
