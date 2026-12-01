@@ -24,6 +24,20 @@ use super::{
 };
 
 thread_local!(static LANE_READS: Cell<bool> = const { Cell::new(false) });
+thread_local!(static WHOLE_WAVE_STEPS: Cell<bool> = const { Cell::new(false) });
+
+/// Whether a loop around a shared exchange may hold forward steps that every
+/// invocation takes together (see [`translate_outputs`]).
+pub(super) fn whole_wave_steps() -> bool {
+    WHOLE_WAVE_STEPS.with(Cell::get)
+}
+
+fn stepped(run: impl FnOnce() -> Result<Translated, String>) -> Result<Translated, String> {
+    WHOLE_WAVE_STEPS.with(|c| c.set(true));
+    let result = run();
+    WHOLE_WAVE_STEPS.with(|c| c.set(false));
+    result
+}
 
 /// Whether this translation keeps the wave together for its lane reads.
 pub(super) fn for_lane_reads() -> bool {
@@ -105,17 +119,28 @@ pub(super) fn translate_outputs(
     stencil_target: Option<u32>,
 ) -> Result<Translated, String> {
     let first = translate_outputs_before_lockstep(ex, feeds_ps, output_order, stencil_target);
-    if ex.stage == Stage::Compute
-        && stencil_target.is_none()
-        && super::compute_group(ex) == [32, 1, 1]
-        && first.as_ref().is_err_and(|e| e == LANE_READ_IN_LOOP)
-    {
-        return sweep(|| translate_outputs_once(ex, feeds_ps, output_order, stencil_target)).or_else(|e| {
-            if std::env::var_os("TB_DFDEBUG").is_some() {
-                eprintln!("{e}");
-            }
-            first
-        });
+    if ex.stage == Stage::Compute && stencil_target.is_none() && first.as_ref().is_err_and(|e| e == LANE_READ_IN_LOOP) {
+        // Native lane reads first, where the group is one console wave; the
+        // shared exchange with whole-wave steps in its loop only after them,
+        // so a program either route takes keeps the one it had.
+        let swept = if super::compute_group(ex) == [32, 1, 1] {
+            sweep(|| translate_outputs_once(ex, feeds_ps, output_order, stencil_target))
+        } else {
+            Err(LANE_READ_IN_LOOP.to_string())
+        };
+        return swept
+            .or_else(|e| {
+                if std::env::var_os("TB_DFDEBUG").is_some() {
+                    eprintln!("{e}");
+                }
+                stepped(|| translate_outputs_once(ex, feeds_ps, output_order, stencil_target))
+            })
+            .or_else(|e| {
+                if std::env::var_os("TB_DFDEBUG").is_some() {
+                    eprintln!("{e}");
+                }
+                first
+            });
     }
     if ex.stage != Stage::Compute
         || stencil_target.is_some()

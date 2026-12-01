@@ -87,6 +87,38 @@ fn multi_wave_group_is_refused() {
 }
 
 #[test]
+fn a_whole_wave_branch_inside_the_loop_translates() {
+    // The body's VCC branch is lowered as a vote over the wave, so every
+    // invocation takes it together and the loop still runs the exchange the
+    // same number of times in each.
+    let ex = fixture::shader_loop_inner_branch(0x041f, false);
+    let isa = disassemble(&ex.isa);
+    assert_eq!(isa.iter().filter(|i| i.mnemonic == "s_cbranch_vccnz").count(), 1);
+    let hlsl = translate(&ex).map(|t| t.hlsl).expect("a loop with a whole-wave inner branch translates");
+    assert!(hlsl.contains("tb_swizzle"), "{hlsl}");
+    assert!(hlsl.contains("uint(WaveActiveAnyTrue((vcc_lo & 1u) != 0u))"), "{hlsl}");
+    assert!(hlsl.contains("WaveActiveAnyTrue(tb_c"), "{hlsl}");
+}
+
+#[test]
+fn the_gpu_control_steps_over_the_exchange_with_a_wave_vote() {
+    // `tools/check_compute_swizzle_loop_step.py` runs this program and checks
+    // that the exchange ran on two of the four passes.
+    let hlsl = translate(&fixture::shader_loop_step(0x8039)).map(|t| t.hlsl).expect("the stepping loop translates");
+    assert!(hlsl.contains("uint(WaveActiveAnyTrue((vcc_lo & 1u) != 0u))"), "{hlsl}");
+    assert!(hlsl.contains("WaveActiveAnyTrue(tb_c"), "{hlsl}");
+    assert!(hlsl.contains("    // 0x002c s_endpgm"), "{hlsl}");
+}
+
+#[test]
+fn a_per_lane_branch_inside_the_loop_is_refused() {
+    // A VCC compare of each lane's own value branches per invocation: the
+    // skipped step could hold an exchange some invocations never reach.
+    let error = translate(&fixture::shader_loop_inner_branch(0x041f, true)).map(|t| t.hlsl).unwrap_err();
+    assert!(error.contains("compute swizzle inside a loop"), "{error}");
+}
+
+#[test]
 fn forward_exit_inside_the_loop_is_refused() {
     // A per-thread forward exit out of the loop body leaves the barrier count
     // mismatched: threads that leave stop reaching the exchange while others

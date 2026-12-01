@@ -56,6 +56,7 @@ CHECKS = {
     "rdna2-gaps": assembled("check_rdna2_gaps_gpu"),
     "swizzle": Check("check_compute_swizzle", emitter="compute_swizzle"),
     "swizzle-loop": Check("check_compute_swizzle_loop", emitter="compute_swizzle_loop"),
+    "swizzle-loop-step": Check("check_compute_swizzle_loop_step", emitter="compute_swizzle_loop_step"),
     "derivative-lanes": Check("check_derivative_lanes_gpu", emitter="derivative_lanes", dxc=True),
     "readlane": Check("check_readlane_gpu", emitter="readlane_probe", dxc=True),
     **{f"wave-extrema-{width}": Check("check_wave_extrema", emitter="wave_extrema", dxc=True,

@@ -67,6 +67,56 @@ pub fn shader_loop_exit_guard(offset: u32) -> ShaderExtract {
     build(words.to_vec(), [0, 32, 1, 1])
 }
 
+/// The exchange in a uniform SCC loop whose body skips a step with a VCC
+/// branch. VCC is EXEC and a mask a scalar compare selected, as in
+/// ProjectScarlett's `CS_WavePerSplineConstraint_32`: every active lane holds
+/// the same bit. `per_lane` makes VCC a compare of each lane's own value instead.
+pub fn shader_loop_inner_branch(offset: u32, per_lane: bool) -> ShaderExtract {
+    let vcc = if per_lane {
+        [0x7d880080, 0xbf800000, 0xbf800000] // v_cmp_gt_u32 vcc, 0, v0; s_nop; s_nop
+    } else {
+        [
+            0xbf04_8019, // s_cmp_lt_i32 s25, 0
+            0x8519_807e, // s_cselect_b32 s25, exec_lo, 0
+            0x876a_197e, // s_and_b32 vcc_lo, exec_lo, s25
+        ]
+    };
+    let mut words = vec![0xd8d4_0000 | offset, 0x0000_0001];
+    words.extend(vcc);
+    words.extend([
+        0xbf87_0001, // s_cbranch_vccnz -> 0x1c (skips one step, stays in the loop)
+        0x083a_4d21, // v_sub_f32 v29, v33, v38
+        0xbf06_0102, // s_cmp_eq_u32 s2, s1
+        0xbf84_fff7, // s_cbranch_scc0 -> 0x00 (back-edge)
+        0xbf8c_c07f, // s_waitcnt
+        0xbf81_0000, // s_endpgm
+    ]);
+    build(words, [0, 32, 1, 1])
+}
+
+/// A countdown from 4 around an exchange that writes back to its own source,
+/// with a step over the exchange on odd counts. The step's VCC is EXEC and a
+/// mask a scalar test selected, so it is one bit for every active lane, and the
+/// exchange runs on the passes counting 4 and 2. The GPU control for
+/// [`shader_loop_inner_branch`].
+pub fn shader_loop_step(offset: u32) -> ShaderExtract {
+    let words = [
+        0xbe8a_0384,          // s_mov_b32 s10, 4
+        0x8719_810a,          // s_and_b32 s25, s10, 1 (scc = s10 is odd)
+        0x8519_807e,          // s_cselect_b32 s25, exec_lo, 0
+        0x876a_197e,          // s_and_b32 vcc_lo, exec_lo, s25
+        0xbf87_0002,          // s_cbranch_vccnz -> 0x1c (steps over the exchange)
+        0xd8d4_0000 | offset, // ds_swizzle_b32 v1, v1
+        0x0100_0001,
+        0x818a_810a,          // s_sub_i32 s10, s10, 1
+        0xbf07_800a,          // s_cmp_lg_u32 s10, 0
+        0xbf85_fff7,          // s_cbranch_scc1 -> 0x04 (back-edge)
+        0xbf8c_c07f,          // s_waitcnt
+        0xbf81_0000,          // s_endpgm
+    ];
+    build(words.to_vec(), [0, 32, 1, 1])
+}
+
 fn build(words: Vec<u32>, preamble: [u32; 4]) -> ShaderExtract {
     let isa: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     ShaderExtract { flat_inputs: Vec::new(), flat_outputs: Vec::new(), half_inputs: Vec::new(),

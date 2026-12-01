@@ -2,6 +2,7 @@
 use super::*;
 
 mod abi;
+mod exchange_loop;
 mod pipeline;
 mod probes;
 pub(in crate::hlsl) use abi::*;
