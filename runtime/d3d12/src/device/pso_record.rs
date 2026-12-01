@@ -196,7 +196,10 @@ pub(super) fn capture(
         .collect();
     let Some(name) = fingerprint(stream, &identified, &addresses) else { return };
     let folder = directory.join(&name);
-    if folder.join("recipe.txt").is_file() {
+    // A record written before `root_used` keeps the title's root even where a
+    // reflected root replaced it, and cannot be replayed (dxil-spirv "Failed to
+    // remap CBV"). Write it again; anything newer is already right.
+    if std::fs::read_to_string(folder.join("recipe.txt")).is_ok_and(|recipe| recipe.contains("root_used 1\n")) {
         return;
     }
     if std::fs::create_dir_all(&folder).is_err() {
@@ -209,6 +212,8 @@ pub(super) fn capture(
         // did cannot be replayed, because the device would follow whatever the
         // writing process had at those addresses. Only a marked stream is played.
         recipe.push_str("replayable 1\n");
+        // The root below is the one the pipeline was created with.
+        recipe.push_str("root_used 1\n");
         recipe.push_str(&format!("size {size}\n"));
         let title = stages.iter().all(|(index, _, _)| graphics.guest[*index].is_some());
         if title {
