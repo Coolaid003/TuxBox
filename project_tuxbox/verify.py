@@ -909,6 +909,10 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     `mesh-sampler-single`: the one-sampler pixel program in that mesh pipeline. `mesh-sampler-rootless`:
     two pixel programs in mesh pipelines under a root with no static samplers,
     whose literal samplers the provider must add to the mesh root whole.
+    `mesh-direct-indexed`:
+    the same mesh pipeline under a root that indexes the resource heap directly:
+    the provider must append the guest-to-host index map to the mesh root it
+    builds, and bind it for the draw.
     `raster-heap-stride`: the vertex program reads a heap buffer by index under
     a root with no parameters, so the provider must translate it against a root
     with its stride table and bind that table, with a paged resource heap.
@@ -987,7 +991,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     try:
         for scenario, slots in (("raster-tables", 3), ("raster-table-constants", 3), ("lane-spill-interp", None), ("raster-samplers", RASTER_SAMPLER_SLOTS),
                                 ("mesh-samplers", MESH_SAMPLER_SLOTS), ("mesh-sampler-single", MESH_SAMPLER_SLOTS),
-                                ("mesh-sampler-rootless", MESH_SAMPLER_SLOTS), ("mesh-descriptor-empty", 1),
+                                ("mesh-sampler-rootless", MESH_SAMPLER_SLOTS), ("mesh-direct-indexed", MESH_SAMPLER_SLOTS), ("mesh-descriptor-empty", 1),
                                 ("mesh-descriptor-sparse", 4), ("raster-heap-stride", None),
                                 ("raster-sampler-waterfall", None)):
             if scenario in ("raster-heap-stride", "raster-table-constants"):
@@ -1676,6 +1680,7 @@ GATE_LABELS = {
     "lanes-descriptor-tail-raster-original": "The same with a corroborated already-matching raster root",
     "lanes-mesh-descriptor-empty": "A mesh-rewritten table's resource-free final pixel stage does not materialize poisoned mirror records",
     "lanes-mesh-descriptor-sparse": "A mesh-rewritten table's final pixel stage materializes only its actual sparse mirror accesses",
+    "lanes-mesh-direct-indexed": "A mesh pipeline under a heap-indexed root, with the guest-to-host index map appended to the mesh root",
     "lanes-large-dispatch": "A console compute program dispatched with more than 65,535 groups in a dimension, split with its group IDs intact",
     "lanes-late-pipeline": "A console compute program whose driver compile misses the pipeline deadline runs once the finished compile replaces its stand-in",
     "lanes-compute-heap-stride": "A root-less console compute program reads a structured buffer by thread number, through the paged stride table",

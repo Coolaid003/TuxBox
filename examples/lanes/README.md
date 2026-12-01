@@ -102,6 +102,7 @@ Scenarios that run console shaders, such as `wave64-shader`, `mixed-lane` and th
 | `mesh-samplers` | The same literal sampler in a mesh pipeline, whose mesh root the provider builds ([raster tables](#raster-tables)); not part of `all` |
 | `mesh-sampler-single` | The one-sampler pixel program in a mesh pipeline whose root's `s0` is point-filtered ([raster tables](#raster-tables)); not part of `all` |
 | `mesh-sampler-rootless` | The literal sampler programs in mesh pipelines whose root has no static samplers ([raster tables](#raster-tables)); not part of `all` |
+| `mesh-direct-indexed` | The same mesh pipeline under a root that indexes the resource heap directly, with the guest-to-host index map appended to the mesh root ([raster tables](#raster-tables)); not part of `all` |
 
 ```sh
 python tuxbox.py verify --only lanes-selftest --output build/lanes-selftest.json
@@ -179,6 +180,8 @@ python tuxbox.py verify --only lanes-raster-tables --output build/lanes-raster-t
 ```
 
 The suite runs on the Proton backend and removes only these programs' cache entries from the prefix.
+
+The `mesh-direct-indexed` scenario draws the same mesh pipeline as the sampler scenarios under a root that indexes the resource heap directly, the way a title does when it reads descriptors by heap index. The provider must build the mesh root with the guest-to-host index map appended and bind that map for the draw; without it the pipeline carries no table and every draw is left out, leaving the target at its clear value.
 
 The `raster-heap-stride` scenario draws with its own vertex and pixel pair under a root with no parameters and a paged resource heap (resident limit 64). The vertex program takes the descriptor of a structured buffer with 32-byte records from heap slot 100 and reads its position at its vertex number. The program carries no stride, so the provider has to retry the translation against a root with its stride table and bind that table for the draw; every texel must then hold the pixel program's constant. A refused pipeline, a skipped draw or another stride leaves the target at its clear value. `verify` requires the paged stride table bind and a translation made against the pipeline's root.
 

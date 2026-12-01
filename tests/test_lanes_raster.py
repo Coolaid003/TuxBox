@@ -235,7 +235,7 @@ class RasterGateTests(unittest.TestCase):
     def test_reflected_draw_passes_and_cleans_its_entries(self):
         seen, _ = self.run_gate(self.TRACE, ["a" * 64, "b" * 64])
         self.assertEqual(seen["calls"], ["lanes-raster-tables", "lanes-raster-table-constants", "lanes-lane-spill-interp", "lanes-raster-samplers", "lanes-mesh-samplers", "lanes-mesh-sampler-single",
-                                         "lanes-mesh-sampler-rootless", "lanes-mesh-descriptor-empty",
+                                         "lanes-mesh-sampler-rootless", "lanes-mesh-direct-indexed", "lanes-mesh-descriptor-empty",
                                          "lanes-mesh-descriptor-sparse", "lanes-raster-heap-stride",
                                          "lanes-raster-sampler-waterfall"])
         self.assertEqual(seen["arguments"][:2], ["--selftest", "raster-tables"])
@@ -291,7 +291,7 @@ class RasterGateTests(unittest.TestCase):
         self.assertIsNone(seen["problem"])
         self.assertFalse(seen["mesh"])
         self.assertEqual(seen["calls"], ["lanes-raster-tables", "lanes-raster-table-constants", "lanes-lane-spill-interp", "lanes-raster-samplers", "lanes-mesh-samplers", "lanes-mesh-sampler-single",
-                                         "lanes-mesh-sampler-rootless", "lanes-mesh-descriptor-empty",
+                                         "lanes-mesh-sampler-rootless", "lanes-mesh-direct-indexed", "lanes-mesh-descriptor-empty",
                                          "lanes-mesh-descriptor-sparse", "lanes-raster-heap-stride",
                                          "lanes-raster-sampler-waterfall"])
         self.assertEqual(seen["left"], ["title.cso"])
