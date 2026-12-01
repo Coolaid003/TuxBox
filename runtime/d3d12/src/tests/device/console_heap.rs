@@ -30,6 +30,48 @@ fn what_does_not_fit_takes_no_place() {
 }
 
 #[test]
+fn a_buffer_that_grows_keeps_every_place_and_goes_on_after_them() {
+    let mut places = Places::new(1024);
+    assert_eq!(places.take(256, 0), Some(512));
+    assert_eq!(places.take(256, 0), Some(768));
+    places.give(512, 256, 1);
+    assert_eq!(places.take(512, 0), None);
+    places.grow(2048);
+    assert_eq!(places.bytes, 2048);
+    // What was taken and what rests are where they were.
+    assert_eq!(places.next, 1024);
+    assert_eq!(places.resting, VecDeque::from([(1, 512, 256)]));
+    assert_eq!(places.take(512, 0), Some(1024));
+    assert_eq!(places.take(513, 0), None);
+    // The place given up before the buffer grew is free after its rest.
+    assert_eq!(places.take(256, 1 + REST), Some(512));
+    // A buffer never gets smaller, and never reaches past 32 bits.
+    places.grow(1024);
+    assert_eq!(places.bytes, 2048);
+    places.grow(8 << 30);
+    assert_eq!(places.bytes, 4 << 30);
+}
+
+#[test]
+fn the_buffer_doubles_until_what_is_asked_fits_and_stops_at_the_most() {
+    const MIB: u64 = 1 << 20;
+    // One doubling when that is enough, more when it is not.
+    assert_eq!(grown(64 * MIB, 60 * MIB, 10 * MIB, 1024 * MIB), Some(128 * MIB));
+    assert_eq!(grown(64 * MIB, 60 * MIB, 200 * MIB, 1024 * MIB), Some(512 * MIB));
+    assert_eq!(grown(64 * MIB, 64 * MIB, 64 * MIB, 1024 * MIB), Some(128 * MIB));
+    // The most it may be is taken when that still holds what is asked.
+    assert_eq!(grown(64 * MIB, 60 * MIB, 10 * MIB, 100 * MIB), Some(100 * MIB));
+    assert_eq!(grown(64 * MIB, 60 * MIB, 200 * MIB, 256 * MIB), None);
+    assert_eq!(grown(64 * MIB, 60 * MIB, 40 * MIB + 1, 100 * MIB), None);
+    // A buffer at its most does not grow, and no count overflows.
+    assert_eq!(grown(100 * MIB, 90 * MIB, 20 * MIB, 100 * MIB), None);
+    assert_eq!(grown(100 * MIB, 50 * MIB, 20 * MIB, 100 * MIB), None);
+    assert_eq!(grown(64 * MIB, u64::MAX, 1, u64::MAX), None);
+    assert_eq!(grown(1 << 63, 1 << 63, 1, u64::MAX), None);
+    assert_eq!(grown(0, 0, 1, 1024), Some(512));
+}
+
+#[test]
 fn a_walk_addresses_the_buffer_in_32_bits() {
     let mut places = Places::new(8 << 30);
     assert_eq!(places.bytes, 4 << 30);

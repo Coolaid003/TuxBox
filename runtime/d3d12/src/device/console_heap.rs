@@ -22,8 +22,14 @@
 //!   queues have finished what they had been given by then (`Clock`). A list
 //!   that waits longer than `REST` presents between its recording and its
 //!   queue is not covered: only the list itself could hold what it binds.
-//! - When no place is large enough nothing is placed: that structure or scene
-//!   is not seen, under any address, and a line in the log says so.
+//! - The buffer starts at `FIRST_MIB` and is made again at twice the size
+//!   when nothing fits, up to `TUXBOX_CONSOLE_HEAP_MB`. Every place keeps its
+//!   offset, and the larger buffer begins with a copy of the smaller one, so
+//!   a walk reads the same from either. The smaller one is kept, as a place
+//!   given up is, for the lists that bound it.
+//! - When no place is large enough and the buffer cannot grow, nothing is
+//!   placed: that structure or scene is not seen, under any address, and a
+//!   line in the log says so.
 // Not called until the builds and the dispatches are wired to it; the tests
 // reach the part that needs no device.
 #![allow(dead_code)]
@@ -40,11 +46,19 @@ const FIRST: u64 = 512;
 /// The step places are counted in, as a length and as an offset.
 const STEP_BYTES: usize = 256;
 const STEP: u64 = STEP_BYTES as u64;
+/// The most the buffer grows to when `TUXBOX_CONSOLE_HEAP_MB` does not say.
 const DEFAULT_MIB: u64 = 1024;
+/// The buffer's first size.
+const FIRST_MIB: u64 = 64;
 
 /// Presents a place rests after it is given up. A list recorded before then
 /// may be given to its queue a little later.
 const REST: u64 = 4;
+/// Presents the GPU must be past before a buffer a larger one replaced is
+/// given back. A list binds the buffer by address, so one recorded before
+/// the growth and run after it still reads the smaller buffer: it is kept
+/// far longer than a place rests, and costs less than the buffer after it.
+const LEFT_REST: u64 = 64;
 
 /// The clock places rest by: the presents so far, and the last of them the
 /// GPU is past. A place is given up at a present and is free `REST` presents
@@ -133,12 +147,19 @@ struct Places {
 
 impl Places {
     fn new(bytes: u64) -> Self {
-        Self {
-            next: FIRST,
-            bytes: bytes.min(u64::from(u32::MAX) + 1) / STEP * STEP,
-            free: BTreeMap::new(),
-            resting: VecDeque::new(),
-        }
+        Self { next: FIRST, bytes: Self::reach(bytes), free: BTreeMap::new(), resting: VecDeque::new() }
+    }
+
+    /// The part of a buffer of `bytes` bytes that places are taken in: whole
+    /// steps, as far as an offset of 32 bits goes.
+    fn reach(bytes: u64) -> u64 {
+        bytes.min(u64::from(u32::MAX) + 1) / STEP * STEP
+    }
+
+    /// The buffer is now `bytes` long. Every place keeps its offset, and what
+    /// follows the last place ever used can be taken.
+    fn grow(&mut self, bytes: u64) {
+        self.bytes = self.bytes.max(Self::reach(bytes));
     }
 
     /// The place for `bytes` more, if they fit, when the GPU is past present
@@ -211,6 +232,30 @@ impl Places {
     }
 }
 
+/// The size to make a buffer of `bytes` bytes again at, when `size` more
+/// bytes found no place after the first `used`: twice the size until they
+/// fit, and no more than `most`. None when it cannot grow to hold them.
+fn grown(bytes: u64, used: u64, size: u64, most: u64) -> Option<u64> {
+    let needed = used.checked_add(size)?;
+    let mut larger = bytes.max(STEP).checked_mul(2)?;
+    while larger < needed {
+        larger = larger.checked_mul(2)?;
+    }
+    let larger = larger.min(most);
+    (larger > bytes && larger >= needed).then_some(larger)
+}
+
+/// The buffer's first size and the most it may grow to, in bytes.
+fn sizes() -> (u64, u64) {
+    let most = std::env::var("TUXBOX_CONSOLE_HEAP_MB")
+        .ok()
+        .and_then(|mib| mib.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_MIB)
+        .clamp(1, 4096)
+        << 20;
+    ((FIRST_MIB << 20).min(most), most)
+}
+
 /// An offset in the buffer as an index into its mapping.
 fn index(offset: u64) -> usize {
     usize::try_from(offset).expect("64-bit usize")
@@ -228,13 +273,8 @@ struct Space {
 unsafe impl Send for Space {}
 
 impl Space {
-    fn new(device: &ID3D12Device) -> Option<Self> {
-        let mib = std::env::var("TUXBOX_CONSOLE_HEAP_MB")
-            .ok()
-            .and_then(|mib| mib.parse::<u64>().ok())
-            .unwrap_or(DEFAULT_MIB)
-            .clamp(1, 4096);
-        let bytes = mib << 20;
+    fn new(device: &ID3D12Device, bytes: u64) -> Option<Self> {
+        let mib = bytes >> 20;
         let made = super::blas::upload_buffer(device, bytes).and_then(|buffer| {
             let mut mapped = core::ptr::null_mut();
             // SAFETY: an upload buffer may stay mapped for its whole life.
@@ -253,12 +293,21 @@ impl Space {
             Ok(_) => None,
             Err(error) => {
                 crate::diagnostics::log(&format!(
-                    "console structures: no buffer of {mib} MiB ({:#010x}); the walks keep empty scenes",
+                    "console structures: no buffer of {mib} MiB ({:#010x}); what does not fit is not placed",
                     error.code().0
                 ));
                 None
             }
         }
+    }
+
+    /// A buffer of `bytes` bytes that begins as this one does for `used` bytes.
+    fn larger(&self, device: &ID3D12Device, bytes: u64, used: u64) -> Option<Self> {
+        let larger = Self::new(device, bytes)?;
+        let used = used.min(self.bytes).min(larger.bytes);
+        // SAFETY: both mappings span `used` bytes, and they are two buffers.
+        unsafe { core::ptr::copy_nonoverlapping(self.mapped, larger.mapped, index(used)) };
+        Some(larger)
     }
 
     /// Copies `bytes` to `at`, the place `Places` gave for them.
@@ -432,6 +481,10 @@ struct Inner {
     space: Option<Space>,
     /// The buffer could not be made.
     closed: bool,
+    /// The most the buffer may grow to, in bytes.
+    most: u64,
+    /// Buffers left for a larger one, and the present each was left at.
+    left: Vec<(u64, Space)>,
     book: Book,
 }
 
@@ -441,14 +494,23 @@ impl Inner {
             return None;
         }
         if self.space.is_none() {
-            self.space = Space::new(device);
+            let (first, most) = sizes();
+            self.most = most;
+            self.space = Space::new(device, first);
             self.closed = self.space.is_none();
             if let Some(space) = &self.space {
                 self.book.places = Places::new(space.bytes);
             }
         }
+        let finished = finished();
+        // A buffer left for a larger one has rested as a place given up does.
+        self.left.retain(|(since, _)| finished < since.saturating_add(LEFT_REST));
+        let size = bytes.len() as u64;
+        let mut at = self.book.places.take(size, finished);
+        if at.is_none() && self.grow(device, size) {
+            at = self.book.places.take(size, finished);
+        }
         let space = self.space.as_mut()?;
-        let at = self.book.places.take(bytes.len() as u64, finished());
         match at {
             Some(at) => space.put(at, bytes),
             None => {
@@ -464,6 +526,25 @@ impl Inner {
             }
         }
         at
+    }
+
+    /// Makes the buffer again, larger, when `size` more bytes found no place.
+    /// True when it grew. A buffer that cannot be made larger stays as it is
+    /// and is not asked again.
+    fn grow(&mut self, device: &ID3D12Device, size: u64) -> bool {
+        let Some(space) = self.space.as_ref() else { return false };
+        let used = self.book.places.next;
+        let size = size.checked_next_multiple_of(STEP);
+        let Some(bytes) = size.and_then(|size| grown(space.bytes, used, size, self.most)) else { return false };
+        let Some(larger) = space.larger(device, bytes, used) else {
+            self.most = space.bytes;
+            return false;
+        };
+        self.book.places.grow(larger.bytes);
+        if let Some(smaller) = self.space.replace(larger) {
+            self.left.push((presents(), smaller));
+        }
+        true
     }
 }
 
