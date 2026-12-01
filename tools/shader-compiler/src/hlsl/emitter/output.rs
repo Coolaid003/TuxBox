@@ -279,7 +279,11 @@ uint tb_fmac_half(uint a, uint b, uint c) {
             let _ = writeln!(h, "cbuffer TBIndex{slot}_{space} : register(b{slot}, space{space}) {{ {members} }};");
         }
         if self.resource_heap_base.is_some() && (self.heap_map || !self.compute_heap) {
-            h.push_str("ByteAddressBuffer tb_heap_map : register(t0, space32766);\nstruct TBHeapConstants { uint4 data[4096]; };\nuint tb_heap_index(uint i) { return tb_heap_map.Load(0) == 0u ? i : tb_heap_map.Load(4u+i*4u); }\n");
+            // Word 0 of the map is its slot count, 0 for the identity map. An
+            // index past the count reads slot 0, as an index nobody wrote does,
+            // not past the end of a root SRV, which nothing bounds: the stray
+            // word it found there sent the descriptor fetch anywhere.
+            h.push_str("ByteAddressBuffer tb_heap_map : register(t0, space32766);\nstruct TBHeapConstants { uint4 data[4096]; };\nuint tb_heap_index(uint i) { uint n = tb_heap_map.Load(0); return n == 0u ? i : (i < n ? tb_heap_map.Load(4u+i*4u) : 0u); }\n");
         } else if self.compute_heap {
             // Without TuxBox's index map the guest heap index is the host heap index.
             h.push_str("struct TBHeapConstants { uint4 data[4096]; };\nuint tb_heap_index(uint i) { return i; }\n");

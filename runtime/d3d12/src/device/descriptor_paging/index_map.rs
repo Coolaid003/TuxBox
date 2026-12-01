@@ -29,8 +29,10 @@ impl Upload {
         if data.is_null() {
             return Err(E_POINTER.into());
         }
+        // Word 0 is the slot count, 0 for the identity map: a translation
+        // reads slot 0 for an index past it rather than past the buffer.
         // SAFETY: `data` is the mapped upload buffer, at least 4 bytes; the CPU only writes it.
-        unsafe { data.cast::<u32>().write_volatile(u32::from(count != 0)) };
+        unsafe { data.cast::<u32>().write_volatile(count) };
         Ok(Self::Native { native, address: data.addr() })
     }
 

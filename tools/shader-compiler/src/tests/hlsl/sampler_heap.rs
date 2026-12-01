@@ -709,7 +709,7 @@ fn the_runtimes_private_root_srvs_leave_a_compute_roots_layout_alone() {
     let mapped = super::super::translate(&table_constant_and_heap(&[0])).unwrap().hlsl;
     let expected = guest.replace(
         "uint tb_heap_index(uint i) { return i; }",
-        "uint tb_heap_index(uint i) { return tb_heap_map.Load(0) == 0u ? i : tb_heap_map.Load(4u+i*4u); }",
+        "uint tb_heap_index(uint i) { uint n = tb_heap_map.Load(0); return n == 0u ? i : (i < n ? tb_heap_map.Load(4u+i*4u) : 0u); }",
     );
     let declared: String = mapped
         .lines()
