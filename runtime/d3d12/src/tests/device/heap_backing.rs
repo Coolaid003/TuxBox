@@ -289,7 +289,7 @@ fn aliases_import_their_private_backing() {
         let backing = acquire(guest.address(), PAGE).unwrap();
         assert_eq!(backing.address, home.address());
         let pin = GPU_APERTURE.pin(guest.address(), PAGE).unwrap();
-        pools.import(&device, guest.address(), backing, PAGE, pin, "test", false).unwrap()
+        pools.import(&device, guest.address(), backing, PAGE, pin, "test", false, None).unwrap()
     };
     let heap_first = import(&first);
     // The same guest page with the same backing reuses its live import.
@@ -347,7 +347,7 @@ fn a_moved_backing_is_imported_again() {
     let import = || {
         let backing = acquire(guest.address(), PAGE).unwrap();
         let pin = GPU_APERTURE.pin(guest.address(), PAGE).unwrap();
-        pools.import(&device, guest.address(), backing, PAGE, pin, "test", false).unwrap()
+        pools.import(&device, guest.address(), backing, PAGE, pin, "test", false, None).unwrap()
     };
     let before = import();
     *MAP.lock().unwrap() = vec![(guest.address(), new.address())];
@@ -550,7 +550,7 @@ fn placed_resource_keeps_backing_hold_alive_after_imported_heap_drops() {
     let pools = PagePools::default();
     let backing = acquire(guest.address(), PAGE).unwrap();
     let pin = GPU_APERTURE.pin(guest.address(), PAGE).unwrap();
-    let heap_first = pools.import(&device, guest.address(), backing, PAGE, pin, "test", false).unwrap();
+    let heap_first = pools.import(&device, guest.address(), backing, PAGE, pin, "test", false, None).unwrap();
     let via_first = placed(&device, &heap_first.native);
     super::super::attach_import(&via_first, &heap_first).unwrap();
 
@@ -655,7 +655,7 @@ fn retire_range_invalidates_imported_heap_and_prevents_cache_reuse() {
     let pools = PagePools::default();
     let backing_a = acquire(guest.address(), PAGE).unwrap();
     let pin_a = GPU_APERTURE.pin(guest.address(), PAGE).unwrap();
-    let heap_a = pools.import(&device, guest.address(), backing_a, PAGE, pin_a, "test", false).unwrap();
+    let heap_a = pools.import(&device, guest.address(), backing_a, PAGE, pin_a, "test", false, None).unwrap();
     assert!(heap_a.is_live());
 
     unsafe { crate::commands::page_mapping::retire_from_xmem(guest.address(), PAGE) };
@@ -665,7 +665,7 @@ fn retire_range_invalidates_imported_heap_and_prevents_cache_reuse() {
     *MAP.lock().unwrap() = vec![(guest.address(), home_b.address())];
     let backing_b = acquire(guest.address(), PAGE).unwrap();
     let pin_b = GPU_APERTURE.pin(guest.address(), PAGE).unwrap();
-    let heap_b = pools.import(&device, guest.address(), backing_b, PAGE, pin_b, "test", false).unwrap();
+    let heap_b = pools.import(&device, guest.address(), backing_b, PAGE, pin_b, "test", false, None).unwrap();
     assert!(!Arc::ptr_eq(&heap_a, &heap_b));
     assert!(heap_b.is_live());
 
@@ -874,4 +874,36 @@ fn a_write_through_a_watched_section_view_opens_the_page_first() {
         UnmapViewOfFile(view).unwrap();
         CloseHandle(section).unwrap();
     }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls CreateDXGIFactory1, which Miri cannot emulate")]
+fn userptr_pin_attached_to_heap_outlives_wrapper_and_submits_cleanly() {
+    use crate::device::placement::lazy::{is_userptr_pinned, pin_userptr_for_test};
+    let Some(device) = hardware_device() else { return };
+    let mut mem = Region::private(PAGE as usize);
+    mem.words_mut(4).copy_from_slice(&[0x1234_5678, 0x9abc_def0, 0xdead_beef, 0xcafe_babe]);
+    let range = mem.address()..(mem.address() + PAGE);
+
+    let pin = pin_userptr_for_test(range.clone());
+    assert!(is_userptr_pinned(&range));
+    let native: ID3D12Heap = unsafe { device.OpenExistingHeapFromAddress1(mem.address() as _, PAGE as usize) }.unwrap();
+    super::super::attach_userptr_pin(&native, pin).unwrap();
+
+    let via_heap = placed(&device, &native);
+    let readback = committed(&device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    submit(&device, |list| unsafe {
+        list.CopyBufferRegion(&readback, 0, &via_heap, 0, 16);
+    });
+    let mut out = core::ptr::null_mut();
+    unsafe { readback.Map(0, None, Some(&mut out)) }.unwrap();
+    let seen = unsafe { core::slice::from_raw_parts(out.cast::<u32>(), 4) };
+    assert_eq!(seen, &[0x1234_5678, 0x9abc_def0, 0xdead_beef, 0xcafe_babe]);
+
+    // Dropping our ID3D12Heap handle keeps the userptr range pinned while the
+    // placed buffer holds an internal heap reference.
+    drop(native);
+    assert!(is_userptr_pinned(&range));
+    drop((via_heap, readback));
+    assert!(!is_userptr_pinned(&range));
 }

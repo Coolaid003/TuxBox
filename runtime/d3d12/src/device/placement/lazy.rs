@@ -72,10 +72,10 @@ pub(super) fn choose(
     others: impl Iterator<Item = Range<u64>>,
     imported: impl Fn(&Range<u64>) -> bool,
 ) -> Option<Reason> {
-    if imported(range) {
+    let pages = pages_of(range);
+    if imported(&pages) {
         return Some(Reason::Import);
     }
-    let pages = pages_of(range);
     let mut reason = None;
     for other in others {
         if other.start < range.end && range.start < other.end {
@@ -105,7 +105,9 @@ pub(super) fn reason(texture: &Arc<Texture>) -> Option<Reason> {
             .map(|other| other.address..other.address.saturating_add(other.size))
             .collect::<Vec<_>>()
     });
-    choose(&range, others.unwrap_or_default().into_iter(), super::gpu_writes::any_import_overlaps)
+    choose(&range, others.unwrap_or_default().into_iter(), |pages| {
+        super::gpu_writes::any_import_overlaps(pages) || overlaps_userptr(pages)
+    })
 }
 
 struct Tally {
@@ -223,6 +225,49 @@ impl Pages {
     }
 }
 
+/// Live `OpenExistingHeapFromAddress*` userptr extents whose 4 KiB pages
+/// must stay accessible (`PAGE_READWRITE`) while any native `ID3D12Heap`
+/// reference exists: Linux `amdgpu` HMM validation rejects a command stream
+/// with `-EPERM` if any page of a bound userptr BO is `PAGE_NOACCESS`.
+#[derive(Default)]
+struct UserptrRanges {
+    ranges: BTreeMap<(u64, u64), u32>,
+    max_span: u64,
+}
+
+impl UserptrRanges {
+    fn insert(&mut self, range: Range<u64>) {
+        if range.start >= range.end {
+            return;
+        }
+        let span = range.end - range.start;
+        self.max_span = self.max_span.max(span);
+        *self.ranges.entry((range.start, range.end)).or_insert(0) += 1;
+    }
+
+    fn remove(&mut self, range: &Range<u64>) {
+        let key = (range.start, range.end);
+        if let Some(count) = self.ranges.get_mut(&key) {
+            if *count > 1 {
+                *count -= 1;
+            } else {
+                self.ranges.remove(&key);
+                if self.ranges.is_empty() {
+                    self.max_span = 0;
+                }
+            }
+        }
+    }
+
+    fn overlaps(&self, query: &Range<u64>) -> bool {
+        if query.start >= query.end || self.ranges.is_empty() {
+            return false;
+        }
+        let lo = query.start.saturating_sub(self.max_span);
+        self.ranges.range((lo, 0)..(query.end, 0)).any(|(&(start, end), _)| start < query.end && query.start < end)
+    }
+}
+
 /// A deferred texture and what publishing it on demand needs.
 struct Held {
     texture: Weak<Texture>,
@@ -235,9 +280,94 @@ struct Held {
 struct State {
     pages: Pages,
     held: Vec<Held>,
+    userptr: UserptrRanges,
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
+
+/// Keeps an imported userptr page range pinned out of `PAGE_NOACCESS` until
+/// its native `ID3D12Heap` is destroyed.
+pub(in super::super) struct UserptrPin(Option<Range<u64>>);
+
+impl Drop for UserptrPin {
+    fn drop(&mut self) {
+        if let Some(range) = self.0.take() {
+            lock(&STATE).userptr.remove(&range);
+        }
+    }
+}
+
+fn overlaps_userptr(range: &Range<u64>) -> bool {
+    mode() == Mode::On && lock(&STATE).userptr.overlaps(range)
+}
+
+/// Record `range` as an active userptr import and publish/release any deferred
+/// placed textures covering its pages before the host imports it.
+pub(in super::super) fn pin_userptr(range: Range<u64>) -> UserptrPin {
+    if range.start >= range.end || mode() != Mode::On {
+        return UserptrPin(None);
+    }
+    pin_userptr_inner(range, true)
+}
+
+#[cfg(test)]
+pub(in super::super) fn pin_userptr_for_test(range: Range<u64>) -> UserptrPin {
+    pin_userptr_inner(range, true)
+}
+
+#[cfg(test)]
+pub(in super::super) fn is_userptr_pinned(range: &Range<u64>) -> bool {
+    lock(&STATE).userptr.overlaps(&pages_of(range))
+}
+
+fn pin_userptr_inner(range: Range<u64>, release_deferred: bool) -> UserptrPin {
+    let pages = pages_of(&range);
+    let mut targets: Vec<(Arc<Texture>, ID3D12Device, Arc<Spares>)> = Vec::new();
+    {
+        let mut state = lock(&STATE);
+        state.userptr.insert(pages.clone());
+        if release_deferred {
+            let mut index = 0;
+            while index < state.held.len() {
+                let overlaps = {
+                    let held = &state.held[index];
+                    held.pages.start < pages.end && pages.start < held.pages.end
+                };
+                if !overlaps {
+                    index += 1;
+                    continue;
+                }
+                if let Some(texture) = state.held[index].texture.upgrade() {
+                    let held = &state.held[index];
+                    targets.push((texture, held.device.clone(), held.spares.clone()));
+                    index += 1;
+                } else {
+                    let dead = state.held.swap_remove(index);
+                    state.pages.release(dead.pages, |page, old| {
+                        let _ = set_protection(page, old);
+                    });
+                }
+            }
+        }
+    }
+    if !targets.is_empty() {
+        let nested = PUBLISHING.with(|flag| flag.replace(true));
+        for (texture, device, spares) in targets {
+            if !nested
+                && texture.deferred.load(Ordering::Acquire)
+                && let Err(error) = publish_now(&texture, &device, &spares)
+            {
+                static FAILED: Once = Once::new();
+                crate::diagnostics::log_once(&FAILED, || {
+                    format!("lazy publication: publishing a deferred texture before import failed: {error:?}")
+                });
+            }
+            release(&texture);
+        }
+        PUBLISHING.with(|flag| flag.set(nested));
+    }
+    UserptrPin(Some(pages))
+}
 
 fn set_protection(page: u64, protection: u32) -> Option<u32> {
     let mut old = PAGE_PROTECTION_FLAGS(0);
@@ -258,6 +388,9 @@ pub(super) fn defer(texture: &Arc<Texture>, device: &ID3D12Device, spares: &Arc<
         return true;
     }
     let pages = pages_of(&(texture.address..texture.address.saturating_add(texture.size)));
+    if state.userptr.overlaps(&pages) {
+        return false;
+    }
     let protected = state.pages.protect(
         pages.clone(),
         |page| set_protection(page, PAGE_NOACCESS.0),

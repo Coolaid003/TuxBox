@@ -137,10 +137,19 @@ pub(super) fn import_scattered_buffer(
     let pin_live = pin.live_flag();
     for run in &runs {
         let end = run.address.checked_add(run.bytes).ok_or(E_INVALIDARG)?;
+        let userptr_pin = super::super::placement::lazy::pin_userptr(run.address..end);
         validate_shared_range(run.address, end)?;
         let mirror = check_mirror && super::shadow::contains_mapped_pages(run.address, run.bytes);
-        let piece =
-            page_pools.import_piece(&sized, run.address, run.bytes, &guard, Arc::clone(&pin_live), source, mirror)?;
+        let piece = page_pools.import_piece(
+            &sized,
+            run.address,
+            run.bytes,
+            &guard,
+            Arc::clone(&pin_live),
+            source,
+            mirror,
+            Some(userptr_pin),
+        )?;
         let tiles = u32::try_from(run.bytes / granularity).map_err(|_| E_INVALIDARG)?;
         heaps.push((piece.native.clone(), tiles));
         piece_heaps.push(piece);
@@ -267,7 +276,9 @@ fn import_buffer(
         }
     };
     let memory = backing.address;
-    validate_shared_range(memory, memory.checked_add(size).ok_or(E_INVALIDARG)?)?;
+    let end = memory.checked_add(size).ok_or(E_INVALIDARG)?;
+    let mut userptr_pin = Some(super::super::placement::lazy::pin_userptr(memory..end));
+    validate_shared_range(memory, end)?;
     super::super::host_profile::report(device);
     // A host whose GPU cannot read the guest's section views gets a mirrored copy.
     let mirror = super::super::host_profile::needs_mirror(super::super::host_profile::section_import(device))
@@ -275,7 +286,7 @@ fn import_buffer(
     // A guest can place thousands of tiny resources in one multi-GiB XMem
     // reservation. Pin only the pages needed by this resource on the adapter.
     let heap = if let Ok(sized) = device.native.cast::<ID3D12Device13>() {
-        device.state.page_pools.import(&sized, base, backing, size, pin, source, mirror)?
+        device.state.page_pools.import(&sized, base, backing, size, pin, source, mirror, userptr_pin)?
     } else {
         let mut region = MEMORY_BASIC_INFORMATION::default();
         // SAFETY: the query writes at most the size passed into the local `MEMORY_BASIC_INFORMATION`, for any
@@ -295,6 +306,9 @@ fn import_buffer(
             let native = unsafe { host.OpenExistingHeapFromAddress(region.AllocationBase) }.inspect_err(|error| {
                 trace_import_failure(source, "legacy", size, error.code());
             })?;
+            if let Some(pin) = userptr_pin.take() {
+                attach_userptr_pin(&native, pin)?;
+            }
             Arc::new(ImportedHeap::direct(native, pin, backing)?)
         }
     };
