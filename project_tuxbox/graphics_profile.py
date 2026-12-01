@@ -88,9 +88,6 @@ def graphics_profile(executable, host, selected, *, menu=False):
     registry_tool = Path("drive_c/windows/system32/reg.exe")
     if not (prefix / registry_tool).is_file():
         raise ValueError("Series S mode needs an initialized Wine prefix")
-    bwrap = shutil.which("bwrap", path=host.env.get("PATH"))
-    if not bwrap:
-        raise ValueError("Install bubblewrap to run the isolated Series S graphics trial")
     clone = series_s_prefix(prefix)
     if not clone.is_dir():
         clone_prefix(prefix, clone)
@@ -98,10 +95,14 @@ def graphics_profile(executable, host, selected, *, menu=False):
     title_drive = clone / "dosdevices/t:"
     if title_drive.is_symlink() and not title_drive.resolve().is_relative_to(clone.resolve()):
         title_drive.unlink()
-    env, command = host.env, host.command
+    env, command, offline = host.env, host.command, host.offline
     host.env = dict(env, WINEPREFIX=str(clone), UMU_RUNTIME_UPDATE="0")
-    host.command = [bwrap, "--dev-bind", "/", "/", "--unshare-net", "--", *command]
     try:
+        # The trial runs without network access, as --offline does. Bubblewrap
+        # cannot do it everywhere: umu-run's container is Bubblewrap too, and on
+        # some hosts it cannot make a namespace inside another Bubblewrap's.
+        if not offline:
+            host.isolate_network()
         # The title reads ConsoleMode from this key to select the console model.
         result = host.run(clone / registry_tool,
                           ["add", CONSOLE_MODE_KEY, "/v", "ConsoleMode", "/t", "REG_DWORD", "/d", "96", "/f"],
@@ -110,4 +111,4 @@ def graphics_profile(executable, host, selected, *, menu=False):
             raise ValueError("Could not select Series S mode in the isolated prefix")
         yield PROFILES[selected]
     finally:
-        host.env, host.command = env, command
+        host.env, host.command, host.offline = env, command, offline
