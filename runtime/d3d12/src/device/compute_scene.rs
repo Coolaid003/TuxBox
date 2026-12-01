@@ -30,6 +30,8 @@ pub(crate) struct InlineProgram {
     pub(crate) source_hash: String,
     pub(crate) triangle_geometry: bool,
     pub(crate) first_dispatch: Once,
+    /// The first dispatch given console-format scenes.
+    pub(crate) first_console: Once,
 }
 
 // PSVResourceBindInfo1 has six DWORDs: type, space, lower, upper, kind, flags.
@@ -365,6 +367,11 @@ impl BvhHeap {
         }
     }
 
+    /// Whether the program declares the scene offsets, at the slot after the nodes.
+    pub(crate) fn offsets(&self) -> bool {
+        self.bases.is_some()
+    }
+
     pub(crate) fn resources(&self) -> Vec<&ID3D12Resource> {
         let mut resources = vec![&self.nodes];
         resources.extend(self.bases.iter());
@@ -385,6 +392,9 @@ pub(crate) struct SceneRoot {
     pub(crate) appended: u32,
     /// Console BVH bindings, after the private scene SRVs.
     pub(crate) bvh: Option<BvhHeap>,
+    /// Where the title binds each scene a console walk can read, in the
+    /// order of the walk's scene offsets. None for one its root does not hold.
+    pub(crate) console: Arc<[Option<SceneSource>]>,
 }
 
 impl SceneRoot {
@@ -522,6 +532,62 @@ unsafe fn scene_sources(params: &[D3D12_ROOT_PARAMETER1], layout: &Layout, bvh: 
     sources.into_iter().map(|source| source.ok_or_else(|| E_INVALIDARG.into())).collect()
 }
 
+/// Where the title binds each of its scenes, in the order a console walk
+/// numbers them: its raw single-register views by (space, register), as
+/// xshader's `scene_index` counts them.
+///
+/// A program compiled against descriptor tables says itself where each view
+/// lies (`tuxbox_dxbc::compute_table`): the root it runs under gives its
+/// tables one loose range each. A program without that record is looked up
+/// in the root's own ranges.
+pub(crate) fn console_sources(source: &[u8], root: &[u8], guest: &[Binding]) -> Vec<Option<SceneSource>> {
+    use tuxbox_dxbc::compute_table::ROOT_SRV;
+    use tuxbox_dxbc::rootsig::RootParamKind;
+    const SRV_RANGE: u32 = 0;
+    const SRV_PARAMETER: u32 = 3;
+    let mut titles: Vec<(u32, u32)> = guest.iter().filter(|r| r.single()).map(|r| (r.space, r.lower)).collect();
+    titles.sort_unstable();
+    titles.truncate(MAX_SCENES);
+    let physical = tuxbox_dxbc::compute_table::bindings(source, 5);
+    let signature = tuxbox_dxbc::rootsig::parse_rts0(root).ok();
+    titles
+        .iter()
+        .map(|&(space, register)| {
+            if let Some(physical) = &physical {
+                return physical
+                    .iter()
+                    .find(|binding| (binding.space, binding.register) == (space, register))
+                    .and_then(|binding| match binding.kind {
+                        SRV_RANGE => Some(SceneSource::Table { slot: binding.table, offset: binding.slot }),
+                        ROOT_SRV => Some(SceneSource::RootSrv(binding.table)),
+                        _ => None,
+                    });
+            }
+            signature.as_ref()?.params.iter().enumerate().find_map(|(slot, parameter)| {
+                let slot = u32::try_from(slot).ok()?;
+                match &parameter.kind {
+                    RootParamKind::Table(ranges) => {
+                        let mut next = 0u32;
+                        ranges.iter().find_map(|range| {
+                            let start = if range.offset_in_table == u32::MAX { next } else { range.offset_in_table };
+                            next = start.saturating_add(range.num);
+                            let within = register.checked_sub(range.base_register)?;
+                            (range.range_type == SRV_RANGE && range.space == space && within < range.num)
+                                .then(|| Some(SceneSource::Table { slot, offset: start.checked_add(within)? }))
+                                .flatten()
+                        })
+                    }
+                    RootParamKind::Descriptor { kind, register: at, space: of } => {
+                        (*kind == SRV_PARAMETER && *at == register && *of == space)
+                            .then_some(SceneSource::RootSrv(slot))
+                    }
+                    RootParamKind::Constants { .. } => None,
+                }
+            })
+        })
+        .collect()
+}
+
 // Clone the root actually supplied by the caller, appending only the private
 // SRVs in its private space. Use the shader's embedded root when no root was supplied.
 pub(super) fn private_root(
@@ -548,6 +614,7 @@ pub(super) fn private_root(
         source_hash: super::shader_cache::source_digest(source).ok_or(E_INVALIDARG)?,
         triangle_geometry: layout.triangle_geometry,
         first_dispatch: Once::new(),
+        first_console: Once::new(),
     });
     let private = layout.private_registers();
     let original = explicit.cloned().unwrap_or_else(|| RootSource::new(source));
@@ -643,6 +710,9 @@ pub(super) fn private_root(
         D3D12SerializeVersionedRootSignature(&desc, &mut serialized, None)?;
         let blob = serialized.ok_or(E_POINTER)?;
         let bytes = core::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize());
+        // A walk that declares no scene offsets is given none: it needs no source.
+        let console =
+            if bvh.offsets() { console_sources(source, original.payload(), &guest).into() } else { Arc::from([]) };
         Ok(Some(SceneRoot {
             serialized: base.bytes.clone(),
             program,
@@ -651,6 +721,7 @@ pub(super) fn private_root(
             sources: binding.into(),
             appended: count,
             bvh: (bvh != BvhPlan::None).then(|| BvhHeap::new(device, bvh.offsets())).transpose()?,
+            console,
         }))
     }
 }

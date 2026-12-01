@@ -111,6 +111,15 @@ pub(crate) unsafe fn inline_scene(owner: &IUnknown, cpu: D3D12_CPU_DESCRIPTOR_HA
     Ok(view)
 }
 
+/// The address of the title structure the view at `cpu` names.
+///
+/// # Safety
+/// The owner must be the live controlling TuxBox device for this descriptor.
+pub(crate) unsafe fn scene_view_address(owner: &IUnknown, cpu: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<u64> {
+    // SAFETY: `owner` is the controlling guest device (`# Safety`), as `guest` requires.
+    unsafe { guest(owner) }.state.blas.views.lookup(cpu.ptr).map(|view| view.address)
+}
+
 /// Resolve a guest root SRV whose value is the scene address itself.
 ///
 /// # Safety

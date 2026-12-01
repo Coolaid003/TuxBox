@@ -5,7 +5,7 @@
 //! `bvh_node`). An offset is a byte address in the buffer, and so is every
 //! address a walk forms from it: a scene's instance records name their
 //! bottom-level structures by their place in the buffer in 256-byte steps.
-//! This is that buffer for one device.
+//! This is that buffer for one device, `TUXBOX_CONSOLE_STRUCTURES=1`.
 //!
 //! - Bytes 0 to 511 are zero. A walk tests an address against zero for none,
 //!   and offset 256 is the scene of no instance: its root pointer is no node.
@@ -30,13 +30,45 @@
 //! - When no place is large enough and the buffer cannot grow, nothing is
 //!   placed: that structure or scene is not seen, under any address, and a
 //!   line in the log says so.
-// Not called until the builds and the dispatches are wired to it; the tests
-// reach the part that needs no device.
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::{Mutex, MutexGuard, Once};
+use std::sync::{LazyLock, Mutex, MutexGuard, Once};
 use windows::Win32::Graphics::Direct3D12::*;
+
+/// Whether `TUXBOX_CONSOLE_STRUCTURES=1` asks for the title's structures and
+/// scenes to be written for the translated ray walks.
+pub(crate) fn enabled() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(|| {
+        let on = std::env::var("TUXBOX_CONSOLE_STRUCTURES").as_deref() == Ok("1");
+        if on {
+            crate::diagnostics::log(
+                "TUXBOX_CONSOLE_STRUCTURES=1: console-format structures and scenes are written for the translated ray walks",
+            );
+        }
+        on
+    });
+    *ON
+}
+
+/// Whether the walk program with this source digest is given the buffer.
+/// `TUXBOX_CONSOLE_WALKS` lists the beginnings of the digests of those that
+/// are, separated by commas; without it every walk is. A walk left out keeps
+/// its own empty buffer. For finding which walk a fault or a wrong picture
+/// comes from.
+pub(crate) fn walks(digest: &str) -> bool {
+    static LISTED: LazyLock<Option<Vec<String>>> = LazyLock::new(|| {
+        let listed: Vec<String> = std::env::var("TUXBOX_CONSOLE_WALKS")
+            .ok()?
+            .split(',')
+            .map(|digest| digest.trim().to_ascii_lowercase())
+            .filter(|digest| !digest.is_empty())
+            .collect();
+        crate::diagnostics::log(&format!(
+            "TUXBOX_CONSOLE_WALKS: only the walks whose digest begins with one of {listed:?} read the console structures"
+        ));
+        Some(listed)
+    });
+    LISTED.as_ref().is_none_or(|listed| listed.iter().any(|begins| digest.starts_with(begins.as_str())))
+}
 
 /// Scenes a walk can be given: the words of xshader's `tb_scene_base`.
 pub(crate) const SCENES: usize = 8;
@@ -632,6 +664,12 @@ impl ConsoleHeap {
         };
         let space = inner.space.as_ref()?;
         Some((space.buffer.clone(), space.address, space.address + block))
+    }
+
+    /// The buffer's GPU address, for a walk that reads no scene offsets. None
+    /// while nothing was placed, when the buffer the walk already has serves.
+    pub(crate) fn buffer(&self) -> Option<u64> {
+        self.lock().space.as_ref().map(|space| space.address)
     }
 
     /// Structures named, scene addresses named, and bytes in places that are

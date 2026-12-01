@@ -43,9 +43,6 @@
 //! - a leaf at the root gets no entry in the parent table;
 //! - a geometry's own transform is joined to the leaf frame before a
 //!   position goes through, and a row adds its products in pairs.
-// Not called outside the tests until the structures are placed for the walks.
-#![cfg_attr(not(test), allow(dead_code))]
-
 const UNIT: usize = 64;
 const WIDE: usize = 128;
 const LEAVES_IN_RUN: usize = 2048;

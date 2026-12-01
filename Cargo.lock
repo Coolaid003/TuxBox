@@ -74,6 +74,7 @@ version = "0.1.0"
 name = "tuxbox-d3d12"
 version = "0.1.0"
 dependencies = [
+ "tuxbox-bvh-layout",
  "tuxbox-dxbc",
  "tuxbox-xg-layout",
  "windows",

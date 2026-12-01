@@ -580,6 +580,15 @@ impl Arena {
         D3D12_CPU_DESCRIPTOR_HANDLE { ptr }
     }
 
+    /// The native handle of the view the title holds at `address` in this
+    /// arena: where the view was created, wherever the title copied it since.
+    pub(crate) fn view(&self, address: usize) -> Option<D3D12_CPU_DESCRIPTOR_HANDLE> {
+        if !self.contains(address as u64) || !(address - self.base()).is_multiple_of(self.guest_stride()) {
+            return None;
+        }
+        if self.inline { self.resolve_inline(self.inline_record(address)) } else { Some(self.cpu(address)) }
+    }
+
     fn inline_record(&self, address: usize) -> InlineDescriptor {
         // The arena owns this committed memory. Bounds are checked by callers
         // for the whole record, and the title synchronizes descriptor writes.

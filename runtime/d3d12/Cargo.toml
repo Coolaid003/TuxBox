@@ -11,6 +11,7 @@ name = "tuxbox_d3d12"
 crate-type = ["staticlib"]
 
 [dependencies]
+tuxbox-bvh-layout = { path = "../bvh-layout" }
 tuxbox-dxbc = { path = "../dxbc", features = ["native-bindings"] }
 tuxbox-xg-layout = { path = "../xg-layout" }
 windows = { workspace = true, features = [

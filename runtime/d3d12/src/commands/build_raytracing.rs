@@ -10,11 +10,13 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::System::{Diagnostics::Debug::ReadProcessMemory, Threading::GetCurrentProcess};
 use windows::core::{GUID, IUnknown, Result};
 
+mod console;
 pub(super) mod guest_addresses;
 mod meshlet_indices;
 mod packed_positions;
 mod packed_structure;
 pub(super) mod rehydrate;
+mod title_geometry;
 
 pub(crate) const LIST6: GUID = GUID::from_u128(0xc3827890_4024_474c_98cf_645b51dc4874);
 
@@ -515,6 +517,14 @@ unsafe fn record_builds(
     if entries.is_null() {
         state.error = E_INVALIDARG;
         return;
+    }
+    // SAFETY: the title's array holds `count` entries for the call, and the
+    // list's parent is its controlling guest device.
+    unsafe {
+        let entries = core::slice::from_raw_parts(entries, count as usize);
+        // Bottom-level structures first: a scene of the same call names them.
+        console::built(list.parent.as_ref(), entries);
+        console::scenes(list.parent.as_ref(), entries);
     }
     // Build without any size report TuxBox cannot produce.
     let mut outputs: Vec<_> = outputs
