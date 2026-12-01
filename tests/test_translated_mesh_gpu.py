@@ -17,6 +17,13 @@ class TranslatedMeshControlTests(unittest.TestCase):
             self.assertIn("exp pos0 v7,v22,v23,v24 done", src)
             self.assertNotIn("v_cvt_f16_f32", program(count))
 
+    def test_wide_case_exports_every_element(self):
+        src = program(128, wide=True)
+        self.assertIn("s_cbranch_execz 38\nexp pos0 v21,v22,v23,v24 done\nexp param0 v21,v22,v23,off", src)
+        self.assertIn("exp param17 v21,v22,v23,off", src)
+        self.assertNotIn("exp param", program(128))
+        self.assertIn("wide-128", CASES)
+
     def test_every_case_and_adapter_required(self):
         fields = {f"{case}_{clip}{suffix}": "10de:2704" if suffix else "64"
                   for case in CASES for clip in ("full", "clipped") for suffix in ("", "_adapter")}

@@ -22,7 +22,11 @@ from tools.frosty_gpu_guest import run_gpu_guest
 SRC = ROOT / "tools/reference/mesh"
 COUNTS = (3, 67, 128, 0, 129)
 CASES = tuple(f"{name}-{count}" for count in COUNTS for name in ("plain", "swizzle")) + ("bad-index", "half-3", "half-67", "half-128",
-                                                                                         "loop-3", "loop-67", "loop-128", "lds-128", "own-3")
+                                                                                         "loop-3", "loop-67", "loop-128", "lds-128", "own-3", "wide-128")
+
+# A group of 128 vertices with this many three-component elements beside its
+# position: 19 elements and 58 components, under the 32 KiB a mesh may write.
+WIDE = 18
 
 # The two 64-lane waves of a group run a loop over remaining lanes 1 and 9
 # times. Its exit votes over the wave, and on a 32-lane host that vote meets
@@ -46,7 +50,7 @@ v_add_f32 v21, s49, v21
 s_cmp_eq_u32 s20, 0"""
 
 
-def program(count, swizzle=False, bad_index=False, half=False, loop=False, lds=False, own=False):
+def program(count, swizzle=False, bad_index=False, half=False, loop=False, lds=False, own=False, wide=False):
     first = {67: 64, 128: 125}.get(count, 0)
     src = (SRC / "translated_shared_count.s").read_text()
     src = "\n".join(line for line in src.splitlines() if not line.startswith("//"))
@@ -112,6 +116,11 @@ s_mov_b64 exec, s[44:45]
         src = src.replace("v_cmp_eq_u32 vcc, 0, v1", "v_cmp_eq_u32 vcc, 0, v64")
         src = src.replace("v_cmp_eq_u32 vcc, 2, v1", "v_cmp_eq_u32 vcc, 2, v64")
         src = src.replace("v_cmp_eq_u32 vcc, 1, v1", "v_cmp_eq_u32 vcc, 1, v64")
+    if wide:
+        # One parameter for each element after the position, each two dwords.
+        position = "s_cbranch_execz 2\nexp pos0 v21,v22,v23,v24 done"
+        src = src.replace(position, f"s_cbranch_execz {2 + 2 * WIDE}\nexp pos0 v21,v22,v23,v24 done\n"
+                          + "\n".join(f"exp param{n} v21,v22,v23,off" for n in range(WIDE)))
     return src + "\n"
 
 
@@ -132,14 +141,16 @@ def assemble(llvm, src):
     return words
 
 
-def shader(words, shared_bytes=0):
+def shader(words, shared_bytes=0, wide=False):
+    elements = [("SV_Position", 0, 1, 3, 0, 15, 0)]
+    elements += [("TEXCOORD", n, 0, 3, n + 1, 7, 0) for n in range(WIDE if wide else 0)]
     info = bytearray(48)
     struct.pack_into("<I", info, 0, shared_bytes)
     info[24], info[27] = 13, 2
     struct.pack_into("<HH", info, 12, 128, 128)
     struct.pack_into("<3I", info, 36, 128, 1, 1)
     return container(0xd0065, image(7, words), [
-        (b"OSGN", signature([("SV_Position", 0, 1, 3, 0, 15, 0)])),
+        (b"OSGN", signature(elements)),
         (b"PSV0", pack([48]) + info + pack([0])),
         (b"RTS0", pack([1, 0, 24, 0, 24, 0])),
     ])
@@ -170,8 +181,9 @@ def main():
             source = trial / (case + ".dxbc")
             lds = case.startswith("lds")
             source.write_bytes(shader(assemble(a.llvm_mc, program(count, case.startswith("swizzle"), bad, case.startswith("half"),
-                                                                  case.startswith("loop"), lds, case.startswith("own"))),
-                                      512 if lds else 0))
+                                                                  case.startswith("loop"), lds, case.startswith("own"),
+                                                                  case.startswith("wide"))),
+                                      512 if lds else 0, case.startswith("wide")))
             hlsl = trial / (case + ".hlsl")
             profile = trial / (case + ".profile")
             dxil = trial / (case + ".cso")
