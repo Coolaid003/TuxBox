@@ -201,11 +201,11 @@ fn a_two_source_vop3_between_the_election_and_its_compare_is_not_a_use() {
         words.push(0x7d24_0200); // v_cmpx_eq_i32 vcc, s0, v1
         decoded(&words)
     };
-    let mul = program(&[0xd507_8006, 0x0002_14ff, 0x3b80_8081]);
+    let mut mul = program(&[0xd507_8006, 0x0002_14ff, 0x3b80_8081]);
     assert_eq!(mul[3].mnemonic, "v_mul_legacy_f32");
-    assert!(verify_lane_election(&mut mul.clone(), 2, false).is_ok());
+    assert!(verify_lane_election(&mut mul, 2, false).is_ok());
     // v_cndmask_b32 reads its third field: here the elected lane as its mask.
-    let select = program(&[0xd501_0006, 0x0002_0501]);
+    let mut select = program(&[0xd501_0006, 0x0002_0501]);
     assert_eq!(select[3].mnemonic, "v_cndmask_b32");
-    assert!(verify_lane_election(&mut select.clone(), 2, false).is_err());
+    assert!(verify_lane_election(&mut select, 2, false).is_err());
 }
