@@ -3,7 +3,11 @@ use super::*;
 
 impl<'a> Emitter<'a> {
     pub(in crate::hlsl) fn push_helpers(&self, h: &mut String) {
-        h.push_str(CUBE_HELPERS);
+        h.push_str(ALU_HELPERS);
+        // v_cube*_f32 and cube image coordinates call these.
+        if self.body.contains("tb_cube") {
+            h.push_str(CUBE_HELPERS);
+        }
         if self.body.contains("tb_omod(") {
             h.push_str(OMOD);
         }

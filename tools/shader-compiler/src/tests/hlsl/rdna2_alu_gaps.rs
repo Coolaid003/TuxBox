@@ -212,3 +212,15 @@ fn cube_face_ids_need_no_doubles() {
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     assert!(!text.contains("Double-precision floating point"), "{text}");
 }
+
+/// The cube helpers come only with a program that calls them.
+#[test]
+fn cube_helpers_come_only_with_cube_instructions() {
+    // v_mul_f32_e64 v3, v1, v2
+    let hlsl = translate(&compute(&[0xd508_0003, 0x0002_0501])).unwrap().hlsl;
+    assert!(!hlsl.contains("tb_cube"), "{hlsl}");
+    assert!(hlsl.contains("uint tb_perm_byte("), "{hlsl}");
+    // v_cubeid_f32 v3, v1, v2, v4
+    let hlsl = translate(&compute(&[0xd544_0003, 0x0412_0501])).unwrap().hlsl;
+    assert!(hlsl.contains("float tb_cubeid(") && hlsl.contains("float3 tb_cube_dir("), "{hlsl}");
+}
