@@ -37,7 +37,9 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from project_tuxbox.runtime_shaders import MAX_SHADER_BYTES, REQUEST_PATTERNS, XSHADER_UNSUPPORTED_HLSL, ShaderRefused
+from project_tuxbox.runtime_shaders import (
+    HOST_REQUESTS, MAX_SHADER_BYTES, REQUEST_PATTERNS, XSHADER_UNSUPPORTED_HLSL, ShaderRefused,
+)
 from project_tuxbox.shader_pack import program_digest
 from project_tuxbox.scarlett_report import refusal_bucket, failure_bucket
 
@@ -99,8 +101,8 @@ def command(xshader, source, work):
         if not sep:
             raise ValueError(f"stencil request without a render-target suffix: {source.name}")
         flags = ["--stencil-target", target]
-    elif source.suffix == ".wave32":
-        flags = ["--wave32-host"]
+    elif source.suffix in HOST_REQUESTS:
+        flags = HOST_REQUESTS[source.suffix][1]
     return [xshader, cooked, *flags, "--hlsl-out", work / "shader.hlsl", "--profile-out", work / "profile"]
 
 

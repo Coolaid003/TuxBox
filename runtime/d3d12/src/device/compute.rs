@@ -338,6 +338,7 @@ unsafe fn create_pipeline_x_inner(
     };
     // SAFETY: the guest retains its shader bytes until this synchronous call returns.
     let bytes = unsafe { slice::from_raw_parts(desc.CS.pShaderBytecode.cast(), desc.CS.BytecodeLength) };
+    super::shader_cache::note_host_doubles(super::host_profile::doubles(this));
     if let Some(source) = super::shader_cache::source_digest(bytes)
         && super::fallback::skipped(&source)
     {

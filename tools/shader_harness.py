@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from project_tuxbox import instruction_inventory as inventory  # noqa: E402
 from project_tuxbox import shader_survey as survey  # noqa: E402
+from project_tuxbox import stage_baseline as baseline  # noqa: E402
 from tools.compare_scarlett_shaders import compile_one  # noqa: E402
 from tools import execute_recorded_shaders as executed  # noqa: E402
 
@@ -127,8 +128,8 @@ def compile_pair(item, config, tools):
     source = Path(config["requests"]) / name
     result = {"request": name, "host": host}
     with TemporaryDirectory(prefix="tuxbox-harness-input-") as tmp:
-        if host == "wave32" and source.suffix == ".dxbc":
-            asked = Path(tmp) / f"{source.stem}_w32.wave32"
+        if host == "wave32" and source.suffix in (".dxbc", ".f64"):
+            asked = Path(tmp) / baseline.narrow_request(source)
             shutil.copyfile(source, asked)
             source = asked
         for side in (("before", "after") if paired else ("after",)):

@@ -31,9 +31,9 @@ from .runtime_shaders import STAGE_IDS, ShaderRefused, cache_snapshot, compile_l
 from .shader_prep import ToolFailure
 
 TARGET = "cs_6_6"
-# Requests whose output a compile replaces: single programs, 32-lane compute
-# translations and linked vertex-pixel pairs.
-SOURCES = (".dxbc", ".wave32", ".link")
+# Requests whose output a compile replaces: single programs, compute
+# translations for a host profile and linked vertex-pixel pairs.
+SOURCES = (".dxbc", ".wave32", ".f64", ".wave32f64", ".link")
 
 
 def stage_of(target):

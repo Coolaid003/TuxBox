@@ -689,6 +689,40 @@ class RuntimeShaderLinks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "digest"):
             compile_request(changed, source_hash + "_w32", self.tools, self.cache, self.session)
 
+    def test_double_requests_translate_with_native_adds_under_their_own_keys(self):
+        """Only a host with doubles asks for `_f64` keys; the ordinary keys keep the integer adds."""
+        program = b"Xbox compute shader with double adds"
+        source_hash = hashlib.sha256(program).hexdigest()
+
+        def run(args, *, timeout):
+            if args[0] == "xshader":
+                used = [flag for flag in ("--wave32-host", "--f64-host") if flag in args]
+                self.assertEqual(args[1].read_bytes(), program)
+                args[args.index("--hlsl-out") + 1].write_text(" ".join(used) or "ordinary")
+                args[args.index("--profile-out") + 1].write_text("cs_6_6")
+            elif args[0] == "dxc":
+                args[args.index("-Fo") + 1].write_bytes(portable_program(5, args[-1].read_bytes()))
+
+        kinds = ((source_hash, ".dxbc"), (source_hash + "_w32", ".wave32"), (source_hash + "_f64", ".f64"),
+                 (source_hash + "_w32_f64", ".wave32f64"))
+        for key, suffix in kinds:
+            source = self.requests / (key + suffix)
+            source.write_bytes(program)
+            with patch("project_tuxbox.runtime_shaders.run_tool", side_effect=run):
+                self.assertTrue(compile_request(source, key, self.tools, self.cache, self.session))
+        published = {key: (self.cache / (key + ".cso")).read_bytes() for key, _ in kinds}
+        self.assertEqual(published, {
+            source_hash: portable_program(5, b"ordinary"),
+            source_hash + "_w32": portable_program(5, b"--wave32-host"),
+            source_hash + "_f64": portable_program(5, b"--f64-host"),
+            source_hash + "_w32_f64": portable_program(5, b"--wave32-host --f64-host"),
+        })
+        # The suffix belongs to its kind: an `_f64` key is no ordinary request.
+        wrong = self.requests / (source_hash + "_f64.dxbc")
+        wrong.write_bytes(program)
+        with self.assertRaisesRegex(ValueError, "digest"):
+            compile_request(wrong, source_hash + "_f64", self.tools, self.cache, self.session)
+
     def test_cs_6_6_falls_back_to_no_optimisation(self):
         hlsl, output = self.cache / "shader.hlsl", self.cache / "out.cso"
         hlsl.write_bytes(b"compute shader")

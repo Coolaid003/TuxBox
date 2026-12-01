@@ -1,5 +1,5 @@
 //! A second translation for programs that need 64-lane waves on a host without them.
-use super::{compile, portable_wave_range, source_digest};
+use super::{Stage, compile, native_doubles, portable_wave_range, source_digest};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
@@ -25,7 +25,9 @@ pub(super) fn remember(translation: &[u8], shader: &[u8]) {
 pub(crate) fn narrow_wave_variant(translation: &[u8]) -> Option<(Vec<u8>, String)> {
     let shader = sources().get(&source_digest(translation)?)?.clone();
     let source = source_digest(&shader)?;
-    let variant = compile::narrow_wave(&shader, &source)?;
+    // Kept beside the ordinary translation, under a key of its own.
+    let (key, extension) = native_doubles::narrow(&source, native_doubles::wanted(&shader));
+    let variant = compile::keyed(&shader, &key, extension, Stage::Compute)?;
     if portable_wave_range(&variant) == Some((64, 64)) {
         return None;
     }
@@ -33,5 +35,5 @@ pub(crate) fn narrow_wave_variant(translation: &[u8]) -> Option<(Vec<u8>, String
     if LOADED.lock().unwrap_or_else(|error| error.into_inner()).insert(source.clone()) {
         crate::diagnostics::log(&format!("narrow-wave compute shader loaded, source SHA-256 {source}"));
     }
-    Some((variant, format!("{source}_w32")))
+    Some((variant, key))
 }

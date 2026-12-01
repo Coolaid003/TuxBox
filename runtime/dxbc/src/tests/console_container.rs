@@ -11,7 +11,7 @@
 //! the end-of-program words stop and a hardware shader's 256-byte code padding
 //! starts.
 
-use super::{Dxbc, fssm, xdat};
+use super::{Dxbc, float64, fssm, xdat};
 use crate::container::tests::container_with;
 use crate::xdat::tests::{container as xdat_container, xbch};
 
@@ -168,4 +168,23 @@ fn follows_two_containers_with_different_counts_stages_and_names() {
             assert_eq!(decoded.entry.as_deref(), shader.entry, "program {index}: its own entry name");
         }
     }
+}
+
+/// A compute program (stage 5) is asked for under its own key on a host with
+/// doubles only when one of its programs decodes a `v_add_f64`.
+#[test]
+fn finds_a_double_add_in_any_program_of_a_container() {
+    // v_add_f64 v[16:17], v[2:3], v[4:5] and v_mul_f64 v[16:17], v[2:3], v[4:5].
+    static ADD: [u32; 3] = [s_mov(0, 1), 0xd564_0010, 0x0002_0902];
+    static MUL: [u32; 2] = [0xd565_0010, 0x0002_0902];
+    static PLAIN: [u32; 2] = [s_mov(0, 1), S_NOP];
+    let add = Shader { words: &ADD, entry: None };
+    let mul = Shader { words: &MUL, entry: None };
+    let plain = Shader { words: &PLAIN, entry: None };
+    assert!(float64::adds_f64(&container(5, std::slice::from_ref(&add))));
+    assert!(float64::adds_f64(&container(5, &[plain, add])), "the second program adds");
+    let plain = Shader { words: &PLAIN, entry: None };
+    assert!(!float64::adds_f64(&container(5, &[plain, mul])), "a multiply is not an add");
+    assert!(!float64::adds_f64(b"DXBC not a container"));
+    assert!(!float64::adds_f64(&[]));
 }

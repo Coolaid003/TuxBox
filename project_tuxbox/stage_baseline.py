@@ -173,15 +173,24 @@ def stage_totals(runs):
 
 
 def hosts_for(source):
-    if source.suffix == ".wave32":
+    if source.suffix in survey.NARROW:
         return ("wave32",)
-    if source.suffix == ".dxbc" and survey.is_compute(source):
+    if source.suffix in (".dxbc", ".f64") and survey.is_compute(source):
         return ("wave64", "wave32")
     return ("wave64",)
 
 
+def narrow_request(source):
+    """The request a 32-lane host makes for the ordinary request `source`."""
+    if source.suffix == ".f64":
+        return f"{source.stem.removesuffix('_f64')}_w32_f64.wave32f64"
+    return f"{source.stem}_w32.wave32"
+
+
 def output_key(source, host):
-    return f"{source.stem}_w32" if host == "wave32" and source.suffix == ".dxbc" else source.stem
+    if host == "wave32" and source.suffix in (".dxbc", ".f64"):
+        return Path(narrow_request(source)).stem
+    return source.stem
 
 
 def measure(source, host, tools, scratch, keep, python):
@@ -196,8 +205,8 @@ def measure(source, host, tools, scratch, keep, python):
         log = work / "probe.jsonl"
         stubs = tuple(write_stub(work / name, log, name, tool, python) for name, tool in zip(TOOLS, tools))
         asked = source
-        if host == "wave32" and source.suffix == ".dxbc":
-            asked = work / f"{source.stem}_w32.wave32"
+        if host == "wave32" and source.suffix in (".dxbc", ".f64"):
+            asked = work / narrow_request(source)
             shutil.copyfile(source, asked)
         cache = work / "cache"
         cache.mkdir()
