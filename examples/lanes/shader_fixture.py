@@ -178,6 +178,35 @@ def root_srv_shader():
     return stage_container(0x50060, image(7, root_code(0x40), user, used), [(b"PSV0", psv)])
 
 
+# The `compute-root-constants` program: `root_srv_shader` with three root
+# constants after the root SRV, in s9-s11. It XORs them into the word it stores,
+# before the descriptor load replaces s8-s11.
+ROOT_CONSTANTS = (0x11, 0x2200, 0x330000)
+
+
+def root_constants_shader():
+    """A store through table 1 of ROOT_EXPECTED XOR three root constants after a root SRV.
+
+    The root is three tables (s4-s6), a root SRV (s7-s8) and three constants
+    (s9-s11) at b502, parameter 4. Each has its user-data and used-resource
+    record, and PSV names b502, space0 as a constant buffer.
+    """
+    info = bytearray(48)
+    info[24] = 5
+    struct.pack_into("<3I", info, 36, ROOT_THREADS, 1, 1)
+    resources = ([4, 7, 5, 5], [7, 2, 4, 4], [2, 0, 502, 502])
+    psv = pack([len(info)]) + info + pack([3, 16, *(word for row in resources for word in row)])
+    code = list(root_code(0x40))
+    # Move v_mov_b32 v0, ROOT_EXPECTED ahead of the descriptor load, and XOR in the constants.
+    value = code.index(0x7E0002FF)
+    move = code[value:value + 2]
+    del code[value:value + 2]
+    code[2:2] = [*move, 0x3A000009, 0x3A00000A, 0x3A00000B]  # v_xor_b32 v0, s9/s10/s11, v0
+    user = ([1, 0, 2, 5, 0x307], [3, 16, 1, 4, 0x105], [0, 0, 3, 502, 0x409])
+    used = ([0x100, 0, 5, 1, 0x30704], [0x303, 16, 4, 1, 0x10504], [2, 0, 502, 0, 0x40904])
+    return stage_container(0x50060, image(7, code, user, used), [(b"PSV0", psv)])
+
+
 BINDLESS_INDEX = 80
 BINDLESS_EXPECTED = 0x7AB1E002
 
@@ -534,6 +563,8 @@ def header():
             + f"constexpr unsigned lane_shader_expected[] = {{{lane_words}}};\n"
             + declaration("recovered_root_shader", recovered_root_shader())
             + declaration("root_srv_shader", root_srv_shader())
+            + declaration("root_constants_shader", root_constants_shader())
+            + f"constexpr unsigned root_constants[] = {{{', '.join(f'{c:#x}u' for c in ROOT_CONSTANTS)}}};\n"
             + declaration("descriptor_tail_shader", descriptor_tail_shader())
             + declaration("descriptor_tail_wide_shader", descriptor_tail_shader(0x20))
             + declaration("descriptor_tail_original_wide_shader", descriptor_tail_shader(0x20, 4))

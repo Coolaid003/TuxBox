@@ -24,7 +24,7 @@ from .inspect import digest, export_table, image, launch_target
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
-BASE_SUITES = ("cpu", "xmem", "xapu", "xgameruntime", "xcrdapi", "graphics", "graphics-abi", "guest-frame", "present", "lanes", "lanes-selftest", "lanes-shader-cache", "lanes-raster-tables", "lanes-compute-root", "lanes-compute-root-recovery", "lanes-compute-root-srv", "lanes-large-dispatch", "lanes-late-pipeline", "lanes-bindless-compute", "lanes-compute-heap-stride", "lanes-benchmark",
+BASE_SUITES = ("cpu", "xmem", "xapu", "xgameruntime", "xcrdapi", "graphics", "graphics-abi", "guest-frame", "present", "lanes", "lanes-selftest", "lanes-shader-cache", "lanes-raster-tables", "lanes-compute-root", "lanes-compute-root-recovery", "lanes-compute-root-srv", "lanes-compute-root-constants", "lanes-large-dispatch", "lanes-late-pipeline", "lanes-bindless-compute", "lanes-compute-heap-stride", "lanes-benchmark",
                "cpu-benchmark", "d3d12-exports", "d3d12-features", "d3d12-indirect", "d3d12-queries", "d3d12-queues", "d3d12-tables",
                "d3d12-heaps", "d3d12-placement", "d3d12-copy-resource", "d3d12-draw", "d3d12-stream", "d3d12-frame-events",
                "d3d12-guids", "d3d12-signatures", "xg-provider", "lanes-descriptor-tail")
@@ -736,6 +736,13 @@ def lanes_compute_root_srv(host, check, gpu_args, pci, memory_symbols):
     from examples.lanes.shader_fixture import root_srv_shader
     lanes_reflected_compute_root(host, check, gpu_args, pci, memory_symbols, "compute-root-srv",
                                  root_srv_shader(), slots=3)
+
+
+def lanes_compute_root_constants(host, check, gpu_args, pci, memory_symbols):
+    """Run the root SRV program with three root constants after the root SRV, read into its stored word."""
+    from examples.lanes.shader_fixture import root_constants_shader
+    lanes_reflected_compute_root(host, check, gpu_args, pci, memory_symbols, "compute-root-constants",
+                                 root_constants_shader(), slots=3)
 
 
 def lanes_descriptor_tail(host, check, gpu_args, pci, memory_symbols):
@@ -1545,6 +1552,8 @@ def verify(host, output, adapter, selected=None, samples=1):
             lanes_compute_root_recovery(host, check, gpu_args, pci, memory_symbols)
         if "lanes-compute-root-srv" in selected and host.backend == "proton":
             lanes_compute_root_srv(host, check, gpu_args, pci, memory_symbols)
+        if "lanes-compute-root-constants" in selected and host.backend == "proton":
+            lanes_compute_root_constants(host, check, gpu_args, pci, memory_symbols)
         if "lanes-descriptor-tail" in selected and host.backend == "proton":
             lanes_descriptor_tail(host, check, gpu_args, pci, memory_symbols)
         if "lanes-large-dispatch" in selected and host.backend == "proton":
@@ -1701,6 +1710,7 @@ GATE_LABELS = {
     "lanes-mesh-sampler-rootless": "Literal samplers in mesh pipelines whose root has no static samplers",
     "lanes-compute-root-recovery": "Partially reflected compute root with an appended descriptor range and paging",
     "lanes-compute-root-srv": "A console compute program under three tables and a root SRV that stores where the title's root declares an SRV",
+    "lanes-compute-root-constants": "The same program and root with three root constants after the root SRV, read into the stored word",
     "lanes-descriptor-tail": "Exact rewritten compute-table spans, heap tails, pipeline changes and replay; invalid consumers preserve queue labels and later valid work",
     "lanes-descriptor-tail-original": "The same under an unchanged root, including an unconsumed poisoned descriptor and a truly invalid consumer",
     "lanes-descriptor-tail-stream": "The same through compute pipeline streams",

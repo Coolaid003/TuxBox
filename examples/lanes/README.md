@@ -100,6 +100,7 @@ Scenarios that run console shaders, such as `wave64-shader`, `mixed-lane` and th
 | `raster-sampler-waterfall` | A console vertex program sampling with a sampler from the sampler heap, read back through a waterfall loop after an if/else copied it ([raster tables](#raster-tables)); not part of `all` |
 | `compute-root` | Two root-less console compute programs under a root with three descriptor tables that the provider cannot reflect ([compute roots](#compute-roots)) |
 | `compute-root-srv` | A console compute program under three tables and a root SRV stores through a table slot that the title's root declares an SRV ([compute roots](#a-compute-root-with-a-root-srv-after-its-tables)) |
+| `compute-root-constants` | The same program and root with three root constants after the root SRV, XORed into the stored word ([compute roots](#a-compute-root-with-a-root-srv-after-its-tables)) |
 | `descriptor-tail`, `descriptor-tail-original`, `descriptor-tail-stream` | Exact compute descriptor spans at the heap tail, including unchanged roots, pipeline switches without rebinding and native-list replay. An invalid consumer must be skipped without losing subsequent labels or a smaller valid consumer. Run through `verify --only lanes-descriptor-tail`, not `all` |
 | `descriptor-tail-raster`, `descriptor-tail-raster-original` | A raster shader consumes three of four declared slots at the heap tail, under rewritten and already-matching roots; every pixel is compared with its reference. Included in `lanes-descriptor-tail` |
 | `mesh-descriptor-empty`, `mesh-descriptor-sparse` | Final portable pixel-stage footprints for mesh-rewritten table mirrors: no resources, or a sparse slot between deliberately poisoned records. Run through `lanes-raster-tables`, not `all` |
@@ -277,6 +278,15 @@ Stand-ins are disabled.
 
 ```sh
 python tuxbox.py verify --only lanes-compute-root-srv --output build/lanes-compute-root-srv.json
+```
+
+`compute-root-constants` adds three root constants at `b502` after the root
+SRV. The program XORs them into the word it stores, so view 10 holds that
+word only if each constant arrives; with constants that read 0 it holds the
+plain word.
+
+```sh
+python tuxbox.py verify --only lanes-compute-root-constants --output build/lanes-compute-root-constants.json
 ```
 
 ### A root-less compute program through the heap stride table

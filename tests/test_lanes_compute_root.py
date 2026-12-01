@@ -107,6 +107,27 @@ class ComputeRootFixtureTests(unittest.TestCase):
         self.assertIn(",".join(str(byte) for byte in data), shader_fixture.header())
         self.assertIn("lanes-compute-root-srv", BASE_SUITES)
 
+    def test_root_constants_program_records_the_constants_after_the_root_srv(self):
+        data = shader_fixture.root_constants_shader()
+        found = parts(data)
+        self.assertNotIn(b"RTS0", found)
+        program = fssm(found[b"DXIL"])
+        # Three constants at b502 in parameter 4 (s9-s11), after the root SRV in parameter 3.
+        self.assertEqual(rows(program, 0xe8, 0xf8), [[1, 0, 2, 5, 0x307], [3, 16, 1, 4, 0x105], [0, 0, 3, 502, 0x409]])
+        self.assertEqual(rows(program, 0xf0, 0xfc),
+                         [[0x100, 0, 5, 1, 0x3_0704], [0x303, 16, 4, 1, 0x1_0504], [2, 0, 502, 0, 0x4_0904]])
+        psv = found[b"PSV0"]
+        table = psv[4 + struct.unpack_from("<I", psv, 0)[0]:]
+        self.assertEqual(struct.unpack_from("<14I", table), (3, 16, 4, 7, 5, 5, 7, 2, 4, 4, 2, 0, 502, 502))
+        # Each constant is XORed into the stored word before the descriptor load replaces s8-s11.
+        code = struct.unpack_from(f"<{len(shader_fixture.root_code(0x40)) + 3}I", program, len(program) - 4 * (len(shader_fixture.root_code(0x40)) + 3))
+        xors = [code.index(0x3A000000 | register) for register in (9, 10, 11)]
+        self.assertLess(max(xors), code.index(0xF4080200))
+        header = shader_fixture.header()
+        self.assertIn(",".join(str(byte) for byte in data), header)
+        self.assertIn("constexpr unsigned root_constants[] = {0x11u, 0x2200u, 0x330000u};", header)
+        self.assertIn("lanes-compute-root-constants", BASE_SUITES)
+
     def test_header_carries_both_programs_and_the_expected_value(self):
         text = shader_fixture.header()
         for name, offset in (("root_shader", 0x40), ("root_refused_shader", 0xA0)):
