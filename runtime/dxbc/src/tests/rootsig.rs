@@ -488,3 +488,23 @@ fn parts_after_the_parameter_headers_move_with_them() {
     root[12..16].copy_from_slice(&3u32.to_le_bytes());
     assert_eq!(stride_table_variant(&container_of(&root)), None);
 }
+
+#[test]
+fn the_stride_table_follows_an_appended_index_map() {
+    // The provider derives a mesh stage's request this way: the title's root,
+    // then the index map (which leaves the parameter headers last), then the
+    // stride table.
+    let title = serialize(&[2, 1, 24, 0, 0, 0x400, 1, 0, 36, 4, 5, 4]);
+    let mapped = with_index_map(&container_of(&title)).expect("the map is appended");
+    let strided = stride_table_variant(&mapped).expect("the stride table is appended");
+    let (root, _) = root_of(&strided);
+    assert_eq!(root.flags, 0x400);
+    assert_eq!(root.params.len(), 3);
+    assert!(matches!(root.params[0].kind, RootParamKind::Constants { register: 4, space: 5, num32: 4 }));
+    assert!(matches!(root.params[1].kind, RootParamKind::Descriptor { kind: 3, register: 0, space: 32766 }));
+    assert!(matches!(root.params[2].kind, RootParamKind::Descriptor { kind: 3, register: 1, space: 32766 }));
+    // The chunk after the root keeps its bytes.
+    let container = crate::Dxbc::parse(&strided).unwrap();
+    let next = container.chunks.iter().find(|c| c.fourcc == *b"ACCC").unwrap();
+    assert_eq!(&strided[next.offset..next.offset + next.size], &[0xc3u8; 24]);
+}

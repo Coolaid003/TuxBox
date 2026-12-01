@@ -346,11 +346,26 @@ pub(super) fn link_on_demand(
     (!tuxbox_dxbc::has_packing_mismatch(&linked, pixel_dxil)).then_some(linked)
 }
 
+/// What a mesh pipeline's root holds beyond the title's parameters, which the
+/// requests of its mesh and amplification stages then carry too.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum MeshRoot {
+    /// Nothing: the title's root as it is.
+    Title,
+    /// The resource index map (`t0, space32766`).
+    Mapped,
+    /// The map and the heap's buffer stride table (`t1, space32766`).
+    Strided,
+}
+
 /// The Xbox source a mesh stage was translated from: the precompiled original
 /// when one exists, otherwise its pipeline-root variant (see `mesh_stage`).
-/// With `mapped`, the request on the root with the index map (see `mesh_stage`).
-pub(super) fn mesh_link_source(shader: &[u8], root: Option<&[u8]>, mapped: bool) -> Vec<u8> {
-    if mapped && let Some(request) = root.and_then(|root| mapped_request(shader, root)) {
+/// Under a pipeline root that gains more than the title's, the request on that
+/// root (see `mesh_stage`).
+pub(super) fn mesh_link_source(shader: &[u8], root: Option<&[u8]>, gains: MeshRoot) -> Vec<u8> {
+    if gains != MeshRoot::Title
+        && let Some(request) = root.and_then(|root| mapped_request(shader, root, gains))
+    {
         return request;
     }
     if let Some(source) = source_digest(shader)
@@ -364,8 +379,9 @@ pub(super) fn mesh_link_source(shader: &[u8], root: Option<&[u8]>, mapped: bool)
 /// The request for `shader` under a pipeline root that gains the resource
 /// index map (descriptor paging): its request on the declared `root`, with the
 /// map appended to that root. Derived, not rebuilt, so that the requests a
-/// launch recorded can be prepared offline byte for byte.
-fn mapped_request(shader: &[u8], root: &[u8]) -> Option<Vec<u8>> {
+/// launch recorded can be prepared offline byte for byte. With
+/// `MeshRoot::Strided` the heap's buffer stride table follows the map.
+fn mapped_request(shader: &[u8], root: &[u8], gains: MeshRoot) -> Option<Vec<u8>> {
     let declared = match with_root(shader, root) {
         Some(request) => request,
         // `with_root` keeps a program that already carries this root.
@@ -378,7 +394,19 @@ fn mapped_request(shader: &[u8], root: &[u8]) -> Option<Vec<u8>> {
         }
         None => return None,
     };
-    tuxbox_dxbc::rootsig::with_index_map(&declared).ok()
+    let mapped = tuxbox_dxbc::rootsig::with_index_map(&declared).ok()?;
+    if gains == MeshRoot::Strided { tuxbox_dxbc::rootsig::stride_table_variant(&mapped) } else { Some(mapped) }
+}
+
+/// Whether the translator refused this mesh or amplification program on the
+/// root with the index map only for want of each heap slot's buffer stride (a
+/// heap-indexed IDXEN access). The root with the stride table appended can
+/// then express it (see `mesh_table::chosen`).
+pub(super) fn mesh_refused_for_strides(shader: &[u8], root: &[u8]) -> bool {
+    mapped_request(shader, root, MeshRoot::Mapped)
+        .and_then(|request| source_digest(&request))
+        .and_then(|key| compile::refusal_reason(&key))
+        .is_some_and(|reason| reason.contains("needs the console descriptor stride"))
 }
 
 /// Retranslates a mesh program for one pixel consumer, so that its vertex and
@@ -643,13 +671,14 @@ fn portable_wave_range_ignores_xbox_and_unconstrained_shaders() {
 
 /// Console mesh stages always use a DXIL container. Resolve stripped programs
 /// before the host call and require portable replacements to match the stage.
-/// With `mapped`, the pipeline root gains the resource index map under
-/// descriptor paging, and the request is the one on `root` with the map.
+/// Where the pipeline root gains the resource index map under descriptor
+/// paging, or the stride table with it, the request is the one on `root` with
+/// what `gains` names appended.
 pub(super) fn mesh_stage(
     shader: &[u8],
     expected: Stage,
     root: Option<&[u8]>,
-    mapped: bool,
+    gains: MeshRoot,
 ) -> Result<Option<Vec<u8>>, HRESULT> {
     match shader_code(shader) {
         Some((stage, ShaderCode::Portable)) if stage == expected => Ok(None),
@@ -657,9 +686,9 @@ pub(super) fn mesh_stage(
             let Some(root) = root else {
                 return translate(shader, stage).map(Some).ok_or(E_NOTIMPL);
             };
-            if mapped {
+            if gains != MeshRoot::Title {
                 // Precompiled replacements of the original cannot read the map.
-                let request = mapped_request(shader, root).ok_or(E_INVALIDARG)?;
+                let request = mapped_request(shader, root, gains).ok_or(E_INVALIDARG)?;
                 return translate(&request, stage).map(Some).ok_or(E_NOTIMPL);
             }
             let dxbc = tuxbox_dxbc::Dxbc::parse(shader).map_err(|_| E_INVALIDARG)?;

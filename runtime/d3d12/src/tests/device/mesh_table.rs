@@ -168,6 +168,7 @@ fn a_mesh_request_holds_the_map_when_its_table_does() {
     let root: Vec<u8> = [2u32, 1, 24, 0, 0, 0x400, 1, 0, 36, 4, 5, 4].iter().flat_map(|w| w.to_le_bytes()).collect();
     let mesh = console_mesh();
     let params = |mapped| {
+        let mapped = if mapped { MeshRoot::Mapped } else { MeshRoot::Title };
         let request = super::super::shader_cache::mesh_link_source(&mesh, Some(&root), mapped);
         let dxbc = tuxbox_dxbc::Dxbc::parse(&request).unwrap();
         let part = dxbc.chunk(b"RTS0").unwrap();
@@ -177,6 +178,28 @@ fn a_mesh_request_holds_the_map_when_its_table_does() {
     let mapped = params(true);
     assert_eq!(mapped.len(), 2);
     assert!(matches!(mapped[1].kind, RootParamKind::Descriptor { kind: 3, register: 0, space: 32766 }));
+}
+
+/// A stage that reads a heap buffer by element is translated on the root with
+/// the map and the heap's stride table, in that order, as the pipeline's root
+/// has them. The title's parameters stay as they were.
+#[test]
+fn a_mesh_request_holds_the_stride_table_after_the_map() {
+    let root: Vec<u8> = [2u32, 1, 24, 0, 0, 0x400, 1, 0, 36, 4, 5, 4].iter().flat_map(|w| w.to_le_bytes()).collect();
+    let mesh = console_mesh();
+    let params = |gains| {
+        let request = super::super::shader_cache::mesh_link_source(&mesh, Some(&root), gains);
+        let dxbc = tuxbox_dxbc::Dxbc::parse(&request).unwrap();
+        let part = dxbc.chunk(b"RTS0").unwrap();
+        parse_rts0(&request[part.offset..part.offset + part.size]).unwrap().params
+    };
+    let strided = params(MeshRoot::Strided);
+    assert_eq!(strided.len(), 3);
+    assert!(matches!(strided[0].kind, RootParamKind::Constants { register: 4, space: 5, num32: 4 }));
+    assert!(matches!(strided[1].kind, RootParamKind::Descriptor { kind: 3, register: 0, space: 32766 }));
+    assert!(matches!(strided[2].kind, RootParamKind::Descriptor { kind: 3, register: 1, space: 32766 }));
+    // The root with the map alone holds no stride table.
+    assert_eq!(params(MeshRoot::Mapped).len(), 2);
 }
 
 /// A draw with a reflected table is not skipped under descriptor paging, and
@@ -225,12 +248,27 @@ fn a_table_whose_root_indexes_the_heap_directly_has_the_index_map() {
         let root = RootSource::new(unsafe {
             std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize())
         });
-        let table = reflected(&device, &root, &console_mesh(), None, 0, &[], true).unwrap().expect("a reflected table");
+        let table = reflected(&device, &root, &console_mesh(), None, 0, &[], MeshRoot::Mapped)
+            .unwrap()
+            .expect("a reflected table");
         assert_eq!(table.layout.direct_resources, direct);
         assert_eq!(table.index_map.is_some(), direct, "direct indexing {direct}");
         // Without a translation that can read the map the root gets none.
-        let plain =
-            reflected(&device, &root, &console_mesh(), None, 0, &[], false).unwrap().expect("a reflected table");
+        let plain = reflected(&device, &root, &console_mesh(), None, 0, &[], MeshRoot::Title)
+            .unwrap()
+            .expect("a reflected table");
+        assert!(plain.index_map.is_none());
+        // The stride table goes with the map, after it, and only when asked for.
+        assert!(table.heap_strides.is_none() && plain.heap_strides.is_none());
+        let strided = reflected(&device, &root, &console_mesh(), None, 0, &[], MeshRoot::Strided)
+            .unwrap()
+            .expect("a reflected table");
+        assert_eq!(strided.heap_strides.is_some(), direct, "direct indexing {direct}");
+        assert_eq!(root_gains(&strided), if direct { MeshRoot::Strided } else { MeshRoot::Title });
+        assert_eq!(root_gains(&table), if direct { MeshRoot::Mapped } else { MeshRoot::Title });
+        if direct {
+            assert!(strided.heap_strides > strided.index_map.map(|map| map.slot));
+        }
         assert!(plain.index_map.is_none());
     }
 }

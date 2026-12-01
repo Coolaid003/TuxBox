@@ -923,6 +923,8 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     `mesh-heap-read`: a mesh program that reads a heap buffer by index under a
     heap-indexed root and a paged resource heap, so the provider must
     translate it on the root with the index map and bind the map.
+    `mesh-heap-stride`: a mesh program that reads its vertices from a structured
+    heap buffer by vertex number, so its root needs the stride table as well.
     `raster-heap-stride`: the vertex program reads a heap buffer by index under
     a root with no parameters, so the provider must translate it against a root
     with its stride table and bind that table, with a paged resource heap.
@@ -932,7 +934,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     `raster-vertex-constants`: both programs read root constants that follow the
     two tables; the vertex program's decide which texels pass its depth test.
     """
-    from examples.lanes.raster_fixture import (constants_pixel, constants_vertex, descriptor_gap_pixel, heap_stride_pixel, heap_stride_vertex, mesh, mesh_heap_read, mesh_sampler_pixel, pixel,
+    from examples.lanes.raster_fixture import (constants_pixel, constants_vertex, descriptor_gap_pixel, heap_stride_pixel, heap_stride_vertex, mesh, mesh_heap_read, mesh_heap_stride, mesh_sampler_pixel, pixel,
                                                rootless_sampler_pixel, sampler_pixel, sampler_waterfall_vertex,
                                                tables_constants_pixel, vertex)
     from functools import partial
@@ -941,7 +943,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     rootless = {hashlib.sha256(data).hexdigest()
                 for data in (vertex(), pixel(), constants_pixel(), sampler_pixel(), mesh_sampler_pixel(), rootless_sampler_pixel(),
                              spill_pixel(), heap_stride_vertex(), heap_stride_pixel(), sampler_waterfall_vertex(),
-                             mesh(table=True), descriptor_gap_pixel(), mesh_heap_read(), constants_vertex(), tables_constants_pixel())}
+                             mesh(table=True), descriptor_gap_pixel(), mesh_heap_read(), mesh_heap_stride(), constants_vertex(), tables_constants_pixel())}
     mesh_key = hashlib.sha256(mesh()).hexdigest()
 
     def compiled(messages):
@@ -993,8 +995,8 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
             return f"the worker translated a program without its root: {messages}"
         return None
 
-    def expect_index_map(messages, output):
-        problem = expect_translated(messages, output)
+    def expect_index_map(strides, messages, output):
+        problem = expect_strides(messages, output) if strides else expect_translated(messages, output)
         if problem:
             return problem
         if "created Xbox mesh pipeline" not in output:
@@ -1016,10 +1018,10 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     try:
         for scenario, slots in (("raster-tables", 3), ("raster-table-constants", 3), ("raster-vertex-constants", 3), ("lane-spill-interp", None), ("raster-samplers", RASTER_SAMPLER_SLOTS),
                                 ("mesh-samplers", MESH_SAMPLER_SLOTS), ("mesh-sampler-single", MESH_SAMPLER_SLOTS),
-                                ("mesh-sampler-rootless", MESH_SAMPLER_SLOTS), ("mesh-direct-indexed", MESH_SAMPLER_SLOTS), ("mesh-heap-read", None), ("mesh-descriptor-empty", 1),
+                                ("mesh-sampler-rootless", MESH_SAMPLER_SLOTS), ("mesh-direct-indexed", MESH_SAMPLER_SLOTS), ("mesh-heap-read", None), ("mesh-heap-stride", None), ("mesh-descriptor-empty", 1),
                                 ("mesh-descriptor-sparse", 4), ("raster-heap-stride", None),
                                 ("raster-sampler-waterfall", None)):
-            if scenario in ("raster-heap-stride", "raster-table-constants", "mesh-heap-read"):
+            if scenario in ("raster-heap-stride", "raster-table-constants", "mesh-heap-read", "mesh-heap-stride"):
                 # Exercise stride-table and reflected-table binding with a paged heap.
                 host.env["TUXBOX_DESCRIPTOR_HEAP_LIMIT"] = "64"
             elif saved["TUXBOX_DESCRIPTOR_HEAP_LIMIT"] is None:
@@ -1033,7 +1035,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
                              "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
                   config="lanes/MicrosoftGame.config", device_factory="xbox",
                   log_check=partial(expect_strides, messages) if scenario == "raster-heap-stride"
-                  else partial(expect_index_map, messages) if scenario == "mesh-heap-read"
+                  else partial(expect_index_map, scenario == "mesh-heap-stride", messages) if scenario.startswith("mesh-heap-")
                   else partial(expect_translated, messages) if slots is None
                   else expect_reflected(messages, slots, scenario.startswith("mesh-"), scenario != "raster-table-constants"),
                   around=lambda runner, messages=messages: worker_session(
@@ -1709,6 +1711,7 @@ GATE_LABELS = {
     "lanes-mesh-descriptor-empty": "A mesh-rewritten table's resource-free final pixel stage does not materialize poisoned mirror records",
     "lanes-mesh-descriptor-sparse": "A mesh-rewritten table's final pixel stage materializes only its actual sparse mirror accesses",
     "lanes-mesh-direct-indexed": "A mesh pipeline under a heap-indexed root, with the guest-to-host index map appended to the mesh root",
+    "lanes-mesh-heap-stride": "A mesh program reads its vertices from a structured heap buffer, through the paged stride table of its root",
     "lanes-mesh-heap-read": "A mesh program reads a heap buffer by index under a paged heap, through the index map of its root",
     "lanes-large-dispatch": "A console compute program dispatched with more than 65,535 groups in a dimension, split with its group IDs intact",
     "lanes-late-pipeline": "A console compute program whose driver compile misses the pipeline deadline runs once the finished compile replaces its stand-in",
