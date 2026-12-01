@@ -66,7 +66,10 @@ fn deferred_graphics_and_compute_tables_are_independent_and_clear_on_heap_change
 }
 
 /// The sets after a program whose only table spans 40..48 of the heap 0..100:
-/// what the batch counts as written where the views allow it, and what it only reads.
+/// what the batch counts as written where the views allow it, and what it only
+/// reads. A bitmap program's read reach is fed (narrowed to the textures it
+/// read) under read residency, the default, and plain reads without it: both
+/// are only read.
 fn view_sets(
     indexed: bool,
     direct: bool,
@@ -83,6 +86,7 @@ fn view_sets(
         written,
         std::iter::once(table),
     )?;
+    heap_reads.extend(fed);
     Ok((reads, heap_reads))
 }
 
