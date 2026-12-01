@@ -5,8 +5,8 @@ Each synthetic wave32 program branches on a lane mask, then runs a reduction
 behind a mask branch, which the translator can only express by branching with
 the whole wave; one program, which sends values between lanes, has no branch.
 One program also runs as a ray tracing resolve shader, whose
-interleaved loops go through the block dispatcher, and once with only an EXEC
-guard before its reduction, which the dispatcher keeps as a decision of the
+interleaved loops become structured loops that branch with the whole wave, and
+once with only an EXEC guard before its reduction, which stays a decision of the
 wave too. Another exchanges lanes in the resolve mode. Others count the lanes
 of a mask, find its first, retire lanes with a write to EXEC, read the lane
 a mask elects, and read the PC. Two more read a lane inside a loop that lanes leave at different
@@ -77,7 +77,7 @@ BODIES = {
     "loop": ["v_and_b32_e32 v11, 7, v0", "s_mov_b32 s10, exec_lo", label("again"),
              "s_add_u32 s20, s20, 1", "v_cmp_lt_u32_e64 s11, s20, v11", "s_and_b32 exec_lo, exec_lo, s11",
              "v_add_nc_u32_e32 v10, 1, v10", branch("s_cbranch_execnz", "again"), "s_mov_b32 exec_lo, s10"],
-    # Interleaved loops, which take the block dispatcher.
+    # Interleaved loops, structured with branches of the whole wave.
     "dispatch": [COMPARE, label("outer"), "s_add_u32 s20, s20, 1", label("inner"),
                  branch("s_cbranch_vccz", "quiet"), "s_add_u32 s21, s21, 1", label("quiet"),
                  "s_and_saveexec_b32 s10, vcc_lo", branch("s_cbranch_execz", "empty"),
@@ -178,7 +178,7 @@ LANE_READ_BODIES |= {
     "permute_reduction": [*PARTNER, COMPARE, "s_and_saveexec_b32 s10, vcc_lo", branch("s_cbranch_execz", "done"),
                           "ds_bpermute_b32 v10, v15, v0", "s_add_u32 s20, s20, 1", ("words", REDUCTION),
                           label("done"), "s_mov_b32 exec_lo, s10"],
-    # Interleaved loops take the block dispatcher, which keeps the wave together.
+    # Interleaved loops whose structured branches keep the wave together.
     "permute_dispatch": [*BODIES["dispatch"], "v_readlane_b32 s21, v0, 7", *PARTNER,
                          "s_and_saveexec_b32 s10, vcc_lo", branch("s_cbranch_execz", "done"),
                          "ds_bpermute_b32 v12, v15, v0", "v_add_nc_u32_e32 v10, v12, v10", label("done"),

@@ -429,7 +429,7 @@ fn the_lane_a_mask_elects_is_read_from_the_wave() {
 }
 
 #[test]
-fn a_guarded_reduction_behind_interleaved_loops_branches_with_the_wave() {
+fn a_guarded_reduction_behind_interleaved_loops_is_structured_and_branches_with_the_wave() {
     // Two loops that share their bodies, a restore of EXEC and an EXECZ guard before the reduction.
     let loops = [
         0xbe8c037e, 0x7d8200ff, 0x000003e8, 0x80148114, 0xbf860001, 0x80158115, 0xbe8a3c6a, 0xbf880001, 0x4a141481,
@@ -437,9 +437,11 @@ fn a_guarded_reduction_behind_interleaved_loops_branches_with_the_wave() {
     ];
     let words = [&loops[..], &[0xbf880011], &REDUCTION[..], &[0xbf810000]].concat();
     let hlsl = translated(&words).unwrap();
-    assert!(hlsl.contains("tb_pc"), "{hlsl}");
-    assert!(hlsl.contains("(!WaveActiveAnyTrue((exec_lo & 1u) != 0u)) ? "), "{hlsl}");
-    assert!(hlsl.contains("(!WaveActiveAnyTrue((vcc_lo & 1u) != 0u)) ? "), "{hlsl}");
+    // Structured loops, not the block dispatcher, with every mask branch the wave's.
+    assert!(!hlsl.contains("tb_pc"), "{hlsl}");
+    assert!(hlsl.contains("WaveActiveAnyTrue((exec_lo & 1u) != 0u)"), "{hlsl}");
+    assert!(hlsl.contains("WaveActiveAnyTrue((vcc_lo & 1u) != 0u)"), "{hlsl}");
+    assert!(!hlsl.contains("(vcc_lo & 1u) == 0u") && !hlsl.contains("(exec_lo & 1u) == 0u"), "{hlsl}");
     // Without the loops every branch on a mask is still the whole wave's.
     let straight = [
         &[0xbe8c037eu32, 0x7d8200ff, 0x000003e8, 0xbf860001, 0x80158115, 0xbf880011][..],
@@ -499,7 +501,7 @@ fn a_permute_behind_a_branch_keeps_the_wave_together() {
 }
 
 #[test]
-fn a_permute_behind_interleaved_loops_reads_its_lane_from_the_wave() {
+fn a_permute_behind_interleaved_loops_is_structured_and_reads_its_lane_from_the_wave() {
     // Two loops that share their bodies (see above), a lane read by number, and the permute.
     let loops = [
         0xbe8c037e, 0x7d8200ff, 0x000003e8, 0x80148114, 0xbf860001, 0x80158115, 0xbe8a3c6a, 0xbf880001, 0x4a141481,
@@ -507,7 +509,7 @@ fn a_permute_behind_interleaved_loops_reads_its_lane_from_the_wave() {
     ];
     // v_readlane_b32 s21, v0, s22
     let hlsl = translated(&[&loops[..], &[0xd7600015, 0x00002d00], &PERMUTE[..]].concat()).unwrap();
-    assert!(hlsl.contains("tb_pc") && hlsl.contains("s21 = WaveReadLaneAt(v0, (s22 & 31u));"), "{hlsl}");
+    assert!(!hlsl.contains("tb_pc") && hlsl.contains("s21 = WaveReadLaneAt(v0, (s22 & 31u));"), "{hlsl}");
 }
 
 #[test]
