@@ -34,6 +34,10 @@ mod half_reduction_tests;
 #[path = "../tests/hlsl/paired_spills.rs"]
 mod spill_tests;
 
+#[cfg(test)]
+#[path = "../tests/hlsl/paired_mask_source.rs"]
+mod mask_source_tests;
+
 /// Translate a wave64 compute program for hosts with 32-lane waves.
 ///
 /// # Errors
@@ -926,6 +930,10 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn, is_ps: bool, br
         written.push(words);
     }
     let mut read: Vec<[String; 2]> = vec![["vcc_lo".into(), "vcc_hi".into()], ["exec_lo".into(), "exec_hi".into()]];
+    // VCC among a compare's sources is a scalar value, not a mask.
+    if m.starts_with("v_cmp") && ins.src.iter().any(|o| matches!(o, Opnd::VccLo | Opnd::VccHi)) {
+        read.remove(0);
+    }
     if (m.starts_with("v_cndmask") || m.contains("_co_ci_"))
         && let Some(words) = ins.src.get(2).and_then(mask_words)
         && !read.contains(&words)
@@ -960,8 +968,24 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn, is_ps: bool, br
             shadowed.push(words.clone());
         }
     }
+    // A written mask's registers can also be a scalar source, as in `s[0:1] = s0 < v1`.
+    // Each lane's mask then starts from the value the instruction reads, not clear; a lane
+    // that is not active keeps to zero when the mask is rebuilt.
+    let sourced: Vec<&[String; 2]> = written
+        .iter()
+        .filter(|words| !read.contains(words))
+        .filter(|words| {
+            identifiers(&code).any(|(word, after)| {
+                let after = after.trim_start();
+                words.iter().any(|name| name == word) && (!after.starts_with('=') || after.starts_with("=="))
+            })
+        })
+        .collect();
     let exec = ["exec_lo".to_string(), "exec_hi".to_string()];
     em.line("{");
+    for [low, high] in &sourced {
+        em.line(&format!("uint tbs_{low} = {low}, tbs_{high} = {high};"));
+    }
     if let Some(reads) = &moved {
         for line in reads {
             em.line(line);
@@ -984,18 +1008,23 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn, is_ps: bool, br
     // lane's registers. A loop over the lanes costs DXC far more than two copies do.
     let mut lane = String::new();
     for words @ [low, high] in &shadowed {
-        // A mask the instruction only writes starts clear in every lane.
+        // A mask the instruction only writes starts clear in every lane, unless it is also a source.
         let bit = format!("(tbx_{low}[tb_h] >> tb_pair) & 1u");
+        let (clear, clear_high) = if sourced.contains(&words) {
+            (format!("tbs_{low}"), format!("tbs_{high}"))
+        } else {
+            ("0u".into(), "0u".into())
+        };
         let value = if gated && low == "exec_lo" {
             format!("{bit} & (tb_h == 0u ? tbw_0 : tbw_1)")
         } else if read.contains(words) {
             bit
         } else {
-            "0u".into()
+            clear
         };
         // The upper word of a lane's own mask is zero; declare it only for code that names it.
         if written.contains(words) || used.contains(high.as_str()) {
-            let _ = writeln!(lane, "    uint {low} = {value}, {high} = 0u;");
+            let _ = writeln!(lane, "    uint {low} = {value}, {high} = {clear_high};");
         } else {
             let _ = writeln!(lane, "    uint {low} = {value};");
         }
