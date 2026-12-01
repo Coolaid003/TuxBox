@@ -547,6 +547,13 @@ struct Emitter<'a> {
     /// the console reads lane 0 and then touches nothing; here the result still
     /// indexes the heap, so it must not be whatever lane 0 holds.
     heap_index_reads: BTreeSet<usize>,
+    /// First-lane reads of descriptor waterfalls run once (`descriptor_waterfall`):
+    /// each lane keeps its own value.
+    waterfall_lane_reads: BTreeSet<usize>,
+    /// Those waterfalls' descriptor loads, and the registers holding what they loaded:
+    /// a heap index that differs per lane.
+    nonuniform_heap_loads: BTreeSet<usize>,
+    nonuniform_heap_sgprs: BTreeSet<u16>,
     /// Nesting stack of whether each open loop is an accepted swizzle loop.
     in_accepted_swizzle_loop_stack: Vec<bool>,
     fspx_wave: Option<u32>,

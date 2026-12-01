@@ -12,6 +12,13 @@ impl<'a> Emitter<'a> {
                 self.regs.insert(value.clone());
                 let dst = d.ok_or("missing direct descriptor destination")?;
                 self.touch(&dst);
+                if let Opnd::Sgpr(base) = dst {
+                    if self.nonuniform_heap_loads.contains(&idx) {
+                        self.nonuniform_heap_sgprs.insert(u16::from(base));
+                    } else {
+                        self.nonuniform_heap_sgprs.remove(&u16::from(base));
+                    }
+                }
                 let byte_offset = if ins.aux.imm == 0 {
                     value
                 } else {

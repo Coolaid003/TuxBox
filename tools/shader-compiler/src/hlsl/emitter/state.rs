@@ -77,7 +77,11 @@ impl<'a> Emitter<'a> {
         self.heap_locals.insert((view, sgpr));
         self.regs.insert(format!("s{sgpr}"));
         if self.heap_bound.insert((view, sgpr)) {
-            let index = if self.pixel_heap { format!("NonUniformResourceIndex(s{sgpr})") } else { format!("s{sgpr}") };
+            let index = if self.pixel_heap || self.nonuniform_heap_sgprs.contains(&sgpr) {
+                format!("NonUniformResourceIndex(s{sgpr})")
+            } else {
+                format!("s{sgpr}")
+            };
             self.line(&format!("{local} = ResourceDescriptorHeap[{index}];"));
             // With the runtime's bitmap, an image taken from the heap notes the
             // host heap index it was taken at, so the runtime keeps resident the

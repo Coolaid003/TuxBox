@@ -601,6 +601,9 @@ fn translate_outputs_once_impl(
         }
         em.resolve_resources()?;
     }
+    if resolve_wave32 && ex.stage == Stage::Compute {
+        run_descriptor_waterfalls_once(&mut em);
+    }
     counters_are_private(&em, &key_counts)?;
     if allocation_wave64 {
         // Both following stores write list data to the same typed view: the light

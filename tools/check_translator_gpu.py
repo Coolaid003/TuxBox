@@ -76,6 +76,7 @@ CHECKS = {
     "lds-bounds": Check("check_lds_bounds_gpu", emitter="lds_bounds", dxc=True),
     "image-cmpswap": Check("check_image_cmpswap_gpu", emitter="image_cmpswap", llvm=True, dxc=True),
     "paired-wave64": Check("check_paired_wave64", emitter="paired_wave64", llvm=True, dxc=True),
+    "descriptor-waterfall": Check("check_descriptor_waterfall", emitter="descriptor_waterfall", llvm=True, dxc=True),
     "mask-ballots": Check("check_mask_ballots_gpu", emitter="mask_ballots", llvm=True, dxc=True),
     "float-compares": Check("check_float_compares_gpu", emitter="mask_ballots", llvm=True, dxc=True),
     "key-counts": Check("check_key_counts_gpu", emitter="key_counts", dxc=True),

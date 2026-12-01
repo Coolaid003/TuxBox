@@ -20,6 +20,9 @@ impl<'a> Emitter<'a> {
     /// Broadcast the first active lane to a scalar register.
     pub(in crate::hlsl) fn emit_readfirstlane(&mut self, s: &[Opnd], d: Opnd) -> Result<(), String> {
         let value = r(&s[0])?;
+        if self.waterfall_lane_reads.contains(&self.cur_idx) {
+            return self.emit_own_lane_read(&value, d);
+        }
         // A heap index read from a wave with no active lane becomes slot 0.
         let index = self.heap_index_reads.contains(&self.cur_idx);
         if self.resolve_wave32 {
@@ -52,6 +55,16 @@ impl<'a> Emitter<'a> {
         self.ws(&d, &value)?;
         self.line("#endif");
         Ok(())
+    }
+
+    /// A descriptor waterfall's read, run once: each active lane keeps its own heap
+    /// offset. A lane outside EXEC takes the first active lane's, a valid offset it
+    /// never loads through, and with no active lane the offset is 0, as for any read
+    /// of a heap index.
+    fn emit_own_lane_read(&mut self, value: &str, d: Opnd) -> Result<(), String> {
+        let t = self.first_active_lane();
+        let first = format!("select({t} == 0xffffffffu, 0u, WaveReadLaneAt({value}, {t}))");
+        self.ws(&d, &format!("select((exec_lo & 1u) != 0u, {value}, {first})"))
     }
 
     /// A DPP8, quad permute or row-mirror source in a wave that is kept together.
