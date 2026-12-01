@@ -1,5 +1,5 @@
-// A long-lived DXC for the launcher. It runs the compiler's own stages with one
-// optimisation pass left out on optimised compiles, or runs `-simplifycfg` after
+// A long-lived DXC for the launcher. It runs the compiler's own stages with a
+// shorter optimiser on optimised compiles, or runs `-simplifycfg` after
 // unoptimised (-O0) codegen, neither of which the dxc command line has a switch for.
 //
 // A request is four lines: the HLSL path, the output path, the target profile
@@ -7,6 +7,7 @@
 // the DXIL is written, or "no" when this compiler cannot build the program.
 #include <dxc/dxcapi.h>
 
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -19,6 +20,17 @@
 // Correlated value propagation takes about a quarter of DXC's time on
 // translated console programs and changes next to nothing in them.
 static const char *const SKIPPED_PASS = "-correlated-propagation";
+
+// For cs_6_6 with the new inlining behaviour, DXC's general optimiser (the passes
+// after `-dxil-fix-array-init`, through `-alignment-from-assumptions`) is replaced
+// by this one. The HLSL lowering before it and the DXIL finalisation after it are
+// left as DXC arranges them. `-instcombine` runs once, after `-gvn`: before it,
+// it dominated the compile of a program that keeps its registers in a local array.
+static const wchar_t *const COMPUTE_OPTIMISER[] = {
+    L"-targetlibinfo", L"-tbaa", L"-scoped-noalias", L"-basicaa", L"-globalopt",
+    L"-inline,InlineThreshold=225,InsertLifetime=t", L"-sroa", L"-simplifycfg", L"-gvn", L"-loop-rotate",
+    L"-instcombine,NoSink=0", L"-simplifycfg", L"-dce",
+};
 
 static void check(HRESULT status, const char *operation) {
     if (FAILED(status)) throw std::runtime_error(operation);
@@ -92,7 +104,8 @@ struct Dxc {
     }
 
     const std::vector<std::wstring> &passes(const std::string &key, const std::string &source,
-                                            const std::vector<std::wstring> &options, bool is_o0) {
+                                            const std::vector<std::wstring> &options, bool is_o0,
+                                            const std::vector<std::wstring> &lean) {
         const auto found = pipelines.find(key);
         if (found != pipelines.end()) return found->second;
         const auto dump = front_end(source, options, L"-Odump");
@@ -111,6 +124,13 @@ struct Dxc {
         // Another DXC release may name its passes differently. The command line
         // compiles the program then.
         if (list.empty() || (is_o0 ? !has_emit : !skipped)) throw std::runtime_error("unexpected pass list");
+        if (!lean.empty()) {
+            const auto first = std::find(list.begin(), list.end(), L"-dxil-fix-array-init");
+            const auto last = std::find(first, list.end(), L"-alignment-from-assumptions");
+            if (last == list.end()) throw std::runtime_error("unexpected pass list");
+            const auto at = list.erase(first + 1, last + 1);
+            list.insert(at, lean.begin(), lean.end());
+        }
         return pipelines.emplace(key, std::move(list)).first->second;
     }
 
@@ -153,14 +173,18 @@ struct Dxc {
         const std::string source{std::istreambuf_iterator<char>{input}, {}};
         std::vector<std::wstring> options{widen(source_path), L"-T", widen(target)};
         if (target.rfind("lib_", 0) != 0) options.insert(options.end(), {L"-E", L"main"});
-        bool is_o0 = false;
+        bool is_o0 = false, new_inlining = false;
         std::istringstream words(flags);
         for (std::string word; words >> word;) {
             if (word == "-O0") is_o0 = true;
+            if (word == "-fnew-inlining-behavior") new_inlining = true;
             options.push_back(widen(word));
         }
 
-        const auto &list = passes(target + " " + flags, source, options, is_o0);
+        std::vector<std::wstring> lean;
+        if (!is_o0 && new_inlining && target == "cs_6_6")
+            lean.assign(std::begin(COMPUTE_OPTIMISER), std::end(COMPUTE_OPTIMISER));
+        const auto &list = passes(target + " " + flags, source, options, is_o0, lean);
         std::vector<LPCWSTR> pointers;
         for (const auto &pass : list) pointers.push_back(pass.c_str());
         const auto module = front_end(source, options, L"-fcgl");

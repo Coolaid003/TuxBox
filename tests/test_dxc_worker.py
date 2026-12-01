@@ -91,6 +91,82 @@ class DxcWorkerTests(unittest.TestCase):
                                          env=environment, timeout=60).stdout
                 self.assertIn(f"WaveSize={helped.stem.removeprefix('helper')}", listing)
 
+    def test_compute_optimiser_output_validates_with_the_runtime_flags(self):
+        # cs_6_6 with the new inlining behaviour gets the helper's own optimiser.
+        loop_hlsl = """RWByteAddressBuffer output : register(u0);
+uint step(uint v, uint i) { return (v & 1u) != 0u ? v * 3u + i : v >> 1; }
+[WaveSize(32)]
+[numthreads(64, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {
+    uint v = id.x;
+    for (uint i = 0; i < output.Load(0); ++i) {
+        [branch] if (WaveActiveAnyTrue(v == 1u)) { break; }
+        v = step(v, i);
+    }
+    output.Store(4 * id.x, WaveActiveSum(v) + WaveGetLaneCount());
+}
+"""
+        compiler, release = tools()
+        environment = dict(os.environ, LD_LIBRARY_PATH=str(release / "lib"))
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            worker = root / "worker"
+            subprocess.run([compiler, "-std=c++17", "-O1", "-isystem", release / "include", SOURCE,
+                            "-L", release / "lib", "-ldxcompiler", "-o", worker], check=True, timeout=180)
+            source = root / "loop.hlsl"
+            source.write_text(loop_hlsl)
+            flags = ["-O1", "-disable-lifetime-markers", "-fnew-inlining-behavior"]
+            helped, direct = root / "helped.cso", root / "direct.cso"
+            subprocess.run([release / "bin/dxc", "-T", "cs_6_6", "-E", "main", *flags, "-Fo", direct, source],
+                           check=True, env=environment, timeout=60)
+            request = f"{source}\n{helped}\ncs_6_6\n{' '.join(flags)}\n"
+            run = subprocess.run([worker], input=request.encode(), capture_output=True, env=environment, timeout=60)
+            self.assertEqual(run.stdout, b"ok\n", run.stderr)
+            subprocess.run([release / "bin/dxv", helped], check=True, env=environment, timeout=60)
+            self.assertEqual(parts(helped)[b"PSV0"], parts(direct)[b"PSV0"])
+            listing = subprocess.run([release / "bin/dxc", "-dumpbin", helped], capture_output=True, text=True,
+                                     env=environment, timeout=60).stdout
+            self.assertIn("WaveSize=32", listing)
+            self.assertIn("dx.op.waveActiveOp", listing)
+
+    def test_compute_optimiser_drops_the_passes_the_lean_list_leaves_out(self):
+        # DXC's own -O1 list runs -indvars, which rewrites this loop's exit test from
+        # `icmp ult` to `icmp eq`. The helper's cs_6_6 list has no -indvars, so the
+        # test stays `icmp ult`.
+        loop_hlsl = """RWByteAddressBuffer output : register(u0);
+[numthreads(64, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {
+    uint n = output.Load(0);
+    uint s = 0;
+    for (uint i = 0; i < n; ++i) { s += (i + 5u) * 3u + (n ^ 7u); output.Store(4 * i, s); }
+    output.Store(4 * id.x, s);
+}
+"""
+        compiler, release = tools()
+        environment = dict(os.environ, LD_LIBRARY_PATH=str(release / "lib"))
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            worker = root / "worker"
+            subprocess.run([compiler, "-std=c++17", "-O1", "-isystem", release / "include", SOURCE,
+                            "-L", release / "lib", "-ldxcompiler", "-o", worker], check=True, timeout=180)
+            source = root / "loop.hlsl"
+            source.write_text(loop_hlsl)
+            flags = ["-O1", "-disable-lifetime-markers", "-fnew-inlining-behavior"]
+
+            def listing(target, output):
+                request = f"{source}\n{output}\n{target}\n{' '.join(flags)}\n"
+                run = subprocess.run([worker], input=request.encode(), capture_output=True, env=environment,
+                                     timeout=60)
+                self.assertEqual(run.stdout, b"ok\n", run.stderr)
+                return subprocess.run([release / "bin/dxc", "-dumpbin", output], capture_output=True, text=True,
+                                      env=environment, timeout=60).stdout
+
+            direct = root / "direct.cso"
+            subprocess.run([release / "bin/dxc", "-T", "cs_6_6", "-E", "main", *flags, "-Fo", direct, source],
+                           check=True, env=environment, timeout=60)
+            stock = subprocess.run([release / "bin/dxc", "-dumpbin", direct], capture_output=True, text=True,
+                                   env=environment, timeout=60).stdout
+            self.assertNotIn("icmp ult", stock)
+            self.assertIn("icmp ult", listing("cs_6_6", root / "lean.cso"))
+
     def test_o0_runs_simplifycfg_and_keeps_psv_and_wave_size(self):
         # Multiple sequential control-flow diamonds produce join blocks that -O0
         # retains without -simplifycfg.
