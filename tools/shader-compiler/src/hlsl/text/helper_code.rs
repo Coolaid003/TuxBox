@@ -1,11 +1,8 @@
 //! HLSL functions pasted into translations that need them.
 pub(in crate::hlsl) const XYZW: [&str; 4] = ["x", "y", "z", "w"];
 
-/// RDNA2 cube-map helpers. v_cube{ma,sc,tc,id}_f32 follow the ISA definition (major axis ×2,
-/// face-local S/T, face index 0..5 = +X,-X,+Y,-Y,+Z,-Z). Hardware cube sampling takes
-/// (s, t, face) with s,t = sc/|ma| + 1.5 (so each is in [1, 2]); `tb_cube_dir` inverts that
-/// to the direction vector HLSL TextureCube sampling expects.
-pub(in crate::hlsl) const CUBE_HELPERS: &str = r#"uint tb_perm_byte(uint hi, uint lo, uint sel) { if (sel >= 13u) return 0xffu; if (sel == 12u) return 0u; if (sel == 11u) return (hi >> 31) * 0xffu; if (sel == 10u) return ((hi >> 15) & 1u) * 0xffu; if (sel == 9u) return (lo >> 31) * 0xffu; if (sel == 8u) return ((lo >> 15) & 1u) * 0xffu; return sel >= 4u ? ((hi >> ((sel - 4u) * 8u)) & 0xffu) : ((lo >> (sel * 8u)) & 0xffu); }
+/// Small ALU helpers every translation carries.
+pub(in crate::hlsl) const ALU_HELPERS: &str = r#"uint tb_perm_byte(uint hi, uint lo, uint sel) { if (sel >= 13u) return 0xffu; if (sel == 12u) return 0u; if (sel == 11u) return (hi >> 31) * 0xffu; if (sel == 10u) return ((hi >> 15) & 1u) * 0xffu; if (sel == 9u) return (lo >> 31) * 0xffu; if (sel == 8u) return ((lo >> 15) & 1u) * 0xffu; return sel >= 4u ? ((hi >> ((sel - 4u) * 8u)) & 0xffu) : ((lo >> (sel * 8u)) & 0xffu); }
 uint tb_perm(uint hi, uint lo, uint sel) { return tb_perm_byte(hi, lo, sel & 0xffu) | (tb_perm_byte(hi, lo, (sel >> 8) & 0xffu) << 8) | (tb_perm_byte(hi, lo, (sel >> 16) & 0xffu) << 16) | (tb_perm_byte(hi, lo, sel >> 24) << 24); }
 bool tb_cmp_class(uint b, uint mask, uint fractionBits, uint exponentMask) {
     uint fractionUnit = 1u << fractionBits;
@@ -22,11 +19,6 @@ uint tb_dot4_i8(uint a, uint b, uint acc) {
     return acc;
 }
 uint tb_mulhi_i32(uint a, uint b) { uint h = tb_mulhi_u32(a, b); if (asint(a) < 0) h -= b; if (asint(b) < 0) h -= a; return h; }
-float tb_cubema(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); if (az >= ax && az >= ay) return 2.0 * z; if (ay >= ax) return 2.0 * y; return 2.0 * x; }
-float tb_cubesc(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); if (az >= ax && az >= ay) return z < 0.0 ? -x : x; if (ay >= ax) return x; return x < 0.0 ? z : -z; }
-float tb_cubetc(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); return select(and(az >= ax, az >= ay), -y, select(ay >= ax, select(y < 0.0, -z, z), -y)); }
-float tb_cubeid(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); return select(and(az >= ax, az >= ay), select(z < 0.0, 5.0f, 4.0f), select(ay >= ax, select(y < 0.0, 3.0f, 2.0f), select(x < 0.0, 1.0f, 0.0f))); }
-float3 tb_cube_dir(float s, float t, float face) { float u = (s - 1.5) * 2.0, v = (t - 1.5) * 2.0; int f = (int)round(face); float3 r = float3(-u, -v, -1.0); r = select(f == 4, float3(u, -v, 1.0), r); r = select(f == 3, float3(u, -1.0, -v), r); r = select(f == 2, float3(u, 1.0, v), r); r = select(f == 1, float3(-1.0, -v, u), r); return select(f == 0, float3(1.0, -v, -u), r); }
 float tb_mull(float a, float b) { return select(or(a == 0.0, b == 0.0), 0.0, a * b); }
 float tb_mullc(float x, float c) { return select(x == 0.0, 0.0, x * c); }
 // A host's log2 can be exact only to an absolute error, which is far more than
@@ -63,6 +55,17 @@ uint tb_f16_cvt(float x, bool rtz) {
     value ^= (value ^ (s | 0x7e00u | ((a >> 13) & 0x3ffu))) & (0u - uint(a > 0x7f800000u));
     return value;
 }
+"#;
+
+/// RDNA2 cube-map helpers. v_cube{ma,sc,tc,id}_f32 follow the ISA definition (major axis ×2,
+/// face-local S/T, face index 0..5 = +X,-X,+Y,-Y,+Z,-Z). Hardware cube sampling takes
+/// (s, t, face) with s,t = sc/|ma| + 1.5 (so each is in [1, 2]); `tb_cube_dir` inverts that
+/// to the direction vector HLSL TextureCube sampling expects.
+pub(in crate::hlsl) const CUBE_HELPERS: &str = r#"float tb_cubema(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); if (az >= ax && az >= ay) return 2.0 * z; if (ay >= ax) return 2.0 * y; return 2.0 * x; }
+float tb_cubesc(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); if (az >= ax && az >= ay) return z < 0.0 ? -x : x; if (ay >= ax) return x; return x < 0.0 ? z : -z; }
+float tb_cubetc(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); return select(and(az >= ax, az >= ay), -y, select(ay >= ax, select(y < 0.0, -z, z), -y)); }
+float tb_cubeid(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); return select(and(az >= ax, az >= ay), select(z < 0.0, 5.0f, 4.0f), select(ay >= ax, select(y < 0.0, 3.0f, 2.0f), select(x < 0.0, 1.0f, 0.0f))); }
+float3 tb_cube_dir(float s, float t, float face) { float u = (s - 1.5) * 2.0, v = (t - 1.5) * 2.0; int f = (int)round(face); float3 r = float3(-u, -v, -1.0); r = select(f == 4, float3(u, -v, 1.0), r); r = select(f == 3, float3(u, -1.0, -v), r); r = select(f == 2, float3(u, 1.0, v), r); r = select(f == 1, float3(-1.0, -v, u), r); return select(f == 0, float3(1.0, -v, -u), r); }
 "#;
 
 pub(in crate::hlsl) const MAD24_SAT: &str = r#"
