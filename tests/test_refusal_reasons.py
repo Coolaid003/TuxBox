@@ -146,6 +146,73 @@ class StrideTableRetry(unittest.TestCase):
         self.assertEqual((self.cache / (self.key + ".reason")).read_text(),
                          "raw buffer IDXEN needs the console descriptor stride [buffer_load_dword @ 0x1]")
 
+    def _prepare_with_variant(self):
+        """A first preparation whose stride retry works, as the test above runs it."""
+        import subprocess
+        from project_tuxbox.runtime_shaders import compile_request
+
+        result = self._program()
+
+        def retry(cmd, **kwargs):
+            Path(cmd[cmd.index("--hlsl-out") + 1]).write_text("void main() {}")
+            Path(cmd[cmd.index("--profile-out") + 1]).write_text("cs_6_0")
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"stride-digest={self.variant_digest}\n", stderr="")
+
+        def tools(args, *, timeout):
+            if args[0] == "xshader":
+                raise ToolFailure("xshader", 65,
+                                  "raw buffer IDXEN needs the console descriptor stride [buffer_load_dword @ 0x1]")
+            if args[0] == "dxc":
+                args[args.index("-Fo") + 1].write_bytes(result)
+
+        with patch("project_tuxbox.runtime_shaders.run_tool", side_effect=tools):
+            with patch("project_tuxbox.runtime_shaders.subprocess.run", side_effect=retry):
+                return compile_request(self.source, self.key, ("xshader", "dxc", "dxv"), self.cache, None)
+
+    def _prepare_again(self, session=None):
+        """A later preparation over the same cache: no tool may run."""
+        from project_tuxbox.runtime_shaders import compile_request
+
+        unexpected = AssertionError("a cached request ran a tool")
+        with patch("project_tuxbox.runtime_shaders.run_tool", side_effect=unexpected):
+            with patch("project_tuxbox.runtime_shaders.subprocess.run", side_effect=unexpected):
+                return compile_request(self.source, self.key, ("xshader", "dxc", "dxv"), self.cache, session)
+
+    def test_a_stride_retried_request_is_cached_the_next_time(self):
+        # Fresh, the request counts as compiled; cached, it counted as unsupported.
+        self.assertTrue(self._prepare_with_variant())
+        self.assertEqual((self.cache / (self.key + ".stride")).read_text(), self.variant_digest)
+        self.assertFalse(self._prepare_again())
+        # The refusal markers are still there for the runtime's own retry.
+        self.assertEqual((self.cache / (self.key + ".unsupported")).read_text(), self.key)
+
+    def test_a_cache_without_the_variant_keeps_the_refusal(self):
+        self.assertTrue(self._prepare_with_variant())
+        note = self.cache / (self.key + ".stride")
+        # The runtime asks for the request itself, and gets its refusal.
+        session = self.root / "session"
+        session.mkdir()
+        with self.assertRaises(ShaderRefused):
+            self._prepare_again(session)
+        # A note that names no digest, or a variant that is gone or damaged.
+        note.write_text("../" + self.variant_digest)
+        with self.assertRaises(ShaderRefused):
+            self._prepare_again()
+        note.write_text(self.variant_digest)
+        variant = self.cache / (self.variant_digest + ".cso")
+        kept = variant.read_bytes()
+        variant.write_bytes(kept + b"x")
+        with self.assertRaises(ShaderRefused):
+            self._prepare_again()
+        variant.write_bytes(kept)
+        self.assertFalse(self._prepare_again())
+        # A cache from before the note: the refusal, with its reason, as before.
+        note.unlink()
+        with self.assertRaises(ShaderRefused) as refused:
+            self._prepare_again()
+        self.assertTrue(refused.exception.cached and refused.exception.remembered)
+        self.assertIn("raw buffer IDXEN", str(refused.exception))
+
     def test_refusal_without_stride_flag_publishes_refusal(self):
         import subprocess
         from project_tuxbox.runtime_shaders import compile_request

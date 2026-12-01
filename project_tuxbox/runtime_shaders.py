@@ -164,6 +164,22 @@ def compile_lock(cache, key, timeout=90):
             fcntl.flock(stream, fcntl.LOCK_UN)
 
 
+def stride_variant_cached(cache, note, stages):
+    """Whether the stride-table variant that `note` names is in the cache.
+
+    A request refused only for the heap stride is prepared as its variant on
+    the root with the stride table, under the variant's digest; the request's
+    own refusal markers stay for the runtime. The note beside them names that
+    variant, so that a later preparation counts the request as cached, as the
+    first one counted it compiled. A cache without the note keeps the refusal.
+    """
+    digest = remembered_reason(note)
+    if not digest or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return False
+    variant = cache / (digest + ".cso")
+    return cache_snapshot(variant, variant.with_suffix(".sha256"), stages) is not None
+
+
 def cache_snapshot(dest, checksum, stages):
     """Return only bounded, stage-correct bytes with their matching checksum."""
     try:
@@ -511,6 +527,9 @@ def compile_request(source, key, tools, cache, session, *, remember=None, persis
                     os.replace(reply, session / dest.name)
                 return True
             if exact_marker(refusal, key.encode("ascii")):
+                # Before launch the stride-table variant stands for the request.
+                if session is None and stride_variant_cached(cache, dest.with_suffix(".stride"), stages):
+                    return True
                 reason = remembered_reason(dest.with_suffix(".reason"))
                 if reason:
                     raise ShaderRefused(reason, cached=True, remembered=True)
@@ -618,6 +637,11 @@ def compile_request(source, key, tools, cache, session, *, remember=None, persis
                 _write_session_reply(output, reply, data)
             os.replace(output, dest)
             os.replace(stamp, checksum)
+            if variant_digest is not None:
+                # Name the published variant beside the request's refusal markers.
+                note = work / "stride"
+                note.write_text(variant_digest, encoding="ascii")
+                os.replace(note, original_dest.with_suffix(".stride"))
             if session is not None:
                 os.replace(reply, session / dest.name)
     return True
