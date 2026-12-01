@@ -306,3 +306,185 @@ fn heap_writes_variant_appends_the_bitmap_uav() {
     let root = parse_rts0(&strided[chunk.offset..chunk.offset + chunk.size]).unwrap();
     assert!(matches!(root.params[1].kind, RootParamKind::Descriptor { kind: 3, register: 1, space: 32766 }));
 }
+
+/// A v1.1 root in the order the Direct3D serializer writes: header, parameter
+/// bodies, static samplers, then the parameter headers. Two tables of one and
+/// two ranges, four root constants and a root SRV, with `samplers` static
+/// samplers of distinct bytes.
+fn headers_last_root(samplers: u32) -> Vec<u8> {
+    let mut words: Vec<u32> = vec![2, 4, 0, samplers, 0, 0x400];
+    let at = |words: &Vec<u32>| 4 * u32::try_from(words.len()).unwrap();
+    // Table 0: one range. Table 1: two ranges, written before their table body.
+    let table0 = at(&words);
+    words.extend([1, table0 + 8]);
+    words.extend([0, 1, 7, 0, 0, 5]);
+    let ranges1 = at(&words);
+    words.extend([0, 1, 11, 1, 2, 0, 2, 1, 4, 2, 2, 9]);
+    let table1 = at(&words);
+    words.extend([2, ranges1]);
+    let constants = at(&words);
+    words.extend([500, 0, 4]);
+    let descriptor = at(&words);
+    words.extend([2, 3, 0]);
+    let sampler_offset = at(&words);
+    for sampler in 0..samplers {
+        words.extend((0..13).map(|word| 0x5a00_0000 | (sampler << 8) | word));
+    }
+    let params_offset = at(&words);
+    words.extend([0, 0, table0, 0, 0, table1, 1, 0, constants, 3, 0, descriptor]);
+    words[2] = params_offset;
+    words[4] = if samplers == 0 { 0 } else { sampler_offset };
+    serialize(&words)
+}
+
+/// A container holding `root` as its RTS0 chunk, followed by another chunk.
+fn container_of(root: &[u8]) -> Vec<u8> {
+    let rts0_tag = 32 + 8;
+    let mut shader = Vec::new();
+    shader.extend_from_slice(b"DXBC");
+    shader.extend_from_slice(&[0u8; 16]);
+    shader.extend_from_slice(&1u32.to_le_bytes());
+    shader.extend_from_slice(&0u32.to_le_bytes());
+    shader.extend_from_slice(&2u32.to_le_bytes());
+    shader.extend_from_slice(&u32::try_from(rts0_tag).unwrap().to_le_bytes());
+    shader.extend_from_slice(&u32::try_from(rts0_tag + 8 + root.len()).unwrap().to_le_bytes());
+    shader.extend_from_slice(b"RTS0");
+    shader.extend_from_slice(&u32::try_from(root.len()).unwrap().to_le_bytes());
+    shader.extend_from_slice(root);
+    shader.extend_from_slice(b"ACCC");
+    shader.extend_from_slice(&24u32.to_le_bytes());
+    shader.extend_from_slice(&[0xc3u8; 24]);
+    let total = u32::try_from(shader.len()).unwrap();
+    shader[24..28].copy_from_slice(&total.to_le_bytes());
+    shader
+}
+
+fn root_of(shader: &[u8]) -> (RootSig, Vec<u8>) {
+    let container = crate::Dxbc::parse(shader).expect("the container parses");
+    let chunk = container.chunk(b"RTS0").expect("RTS0 is there");
+    let body = shader[chunk.offset..chunk.offset + chunk.size].to_vec();
+    (parse_rts0(&body).expect("the root parses"), body)
+}
+
+#[test]
+fn a_root_with_its_parameter_headers_last_takes_the_stride_table_too() {
+    for samplers in [0, 2] {
+        let shader = container_of(&headers_last_root(samplers));
+        let (before, old_body) = root_of(&shader);
+        assert_eq!(before.params.len(), 4);
+        let variant = stride_table_variant(&shader).expect("the variant builds for this order");
+        assert_eq!(variant.len(), shader.len() + 24);
+        assert_eq!(u32::from_le_bytes(variant[24..28].try_into().unwrap()) as usize, variant.len());
+        let (after, new_body) = root_of(&variant);
+        // Every parameter the root had is as it was, and the stride table follows.
+        assert_eq!(after.params.len(), 5);
+        assert_eq!(format!("{:?}", &after.params[..4]), format!("{:?}", before.params));
+        assert!(matches!(after.params[4].kind, RootParamKind::Descriptor { kind: 3, register: 1, space: 32766 }));
+        assert_eq!(after.params[4].visibility, 0);
+        assert_eq!((after.version, after.flags), (before.version, before.flags));
+        // The static samplers are the same bytes.
+        assert_eq!(after.static_samplers, before.static_samplers);
+        assert_eq!(after.num_static_samplers, samplers);
+        // The appended descriptor is volatile data, as the runtime's is.
+        let params_offset = u32::from_le_bytes(new_body[8..12].try_into().unwrap()) as usize;
+        let last = params_offset + 4 * 12;
+        let descriptor = u32::from_le_bytes(new_body[last + 8..last + 12].try_into().unwrap()) as usize;
+        assert_eq!(u32::from_le_bytes(new_body[descriptor + 8..descriptor + 12].try_into().unwrap()), 2);
+        assert_eq!(new_body.len(), old_body.len() + 24);
+        // The chunk after RTS0 moved by the growth and kept its bytes.
+        let container = crate::Dxbc::parse(&variant).unwrap();
+        let next = container.chunks.iter().find(|c| c.fourcc == *b"ACCC").unwrap();
+        assert_eq!(&variant[next.offset..next.offset + next.size], &[0xc3u8; 24]);
+        // The bitmap variant goes through the same rebuild.
+        let (bitmap, _) = root_of(&heap_writes_variant(&shader).expect("the bitmap variant builds"));
+        assert!(matches!(bitmap.params[4].kind, RootParamKind::Descriptor { kind: 4, .. }));
+        assert_eq!(format!("{:?}", &bitmap.params[..4]), format!("{:?}", before.params));
+    }
+}
+
+#[test]
+fn a_root_as_the_title_serialises_it_keeps_its_bytes() {
+    // The order the builder always handled: its output is what it was.
+    let (shader, _) = one_table_shader();
+    let variant = stride_table_variant(&shader).expect("variant builds");
+    let (_, body) = root_of(&variant);
+    // Header, the old parameter header with its offset moved by one header, the
+    // new header, then the old table body.
+    assert_eq!(u32::from_le_bytes(body[8..12].try_into().unwrap()), 24);
+    assert_eq!(u32::from_le_bytes(body[24 + 8..24 + 12].try_into().unwrap()), 36 + 12);
+    assert_eq!(u32::from_le_bytes(body[36..40].try_into().unwrap()), 3);
+    // The stride descriptor sits between the table's range and the samplers.
+    let descriptor = u32::from_le_bytes(body[36 + 8..36 + 12].try_into().unwrap()) as usize;
+    assert_eq!(descriptor, 48 + 8 + 24);
+    assert_eq!(u32::from_le_bytes(body[16..20].try_into().unwrap()) as usize, descriptor + 12);
+}
+
+#[test]
+fn a_root_whose_parts_run_into_its_parameter_headers_is_refused() {
+    // A parameter body that claims to start inside the header array.
+    let mut root = headers_last_root(1);
+    let params_offset = u32::from_le_bytes(root[8..12].try_into().unwrap()) as usize;
+    let inside = u32::try_from(params_offset + 4).unwrap();
+    root[params_offset + 8..params_offset + 12].copy_from_slice(&inside.to_le_bytes());
+    assert_eq!(stride_table_variant(&container_of(&root)), None);
+    // Ranges that run past the end of the root.
+    let mut root = headers_last_root(1);
+    root[24..28].copy_from_slice(&1000u32.to_le_bytes());
+    assert_eq!(stride_table_variant(&container_of(&root)), None);
+    // Static samplers that run past the end of the root.
+    let mut root = headers_last_root(1);
+    root[12..16].copy_from_slice(&500u32.to_le_bytes());
+    assert_eq!(stride_table_variant(&container_of(&root)), None);
+}
+
+/// A v1.1 root with parts on both sides of its parameter headers: one table's
+/// body before them; its ranges, the constants and two static samplers after.
+fn headers_in_the_middle_root() -> Vec<u8> {
+    let mut words: Vec<u32> = vec![2, 2, 0, 2, 0, 0];
+    let at = |words: &Vec<u32>| 4 * u32::try_from(words.len()).unwrap();
+    let table = at(&words);
+    words.extend([1, 0]);
+    let params_offset = at(&words);
+    words.extend([0, 0, table, 1, 0, 0]);
+    let ranges = at(&words);
+    words.extend([1, 1, 3, 4, 2, 6]);
+    let constants = at(&words);
+    words.extend([501, 2, 3]);
+    let sampler_offset = at(&words);
+    for sampler in 0..2 {
+        words.extend((0..13).map(|word| 0x6b00_0000 | (sampler << 8) | word));
+    }
+    words[2] = params_offset;
+    words[4] = sampler_offset;
+    words[7] = ranges;
+    let second_header = usize::try_from(params_offset).unwrap() / 4 + 3;
+    words[second_header + 2] = constants;
+    serialize(&words)
+}
+
+#[test]
+fn parts_after_the_parameter_headers_move_with_them() {
+    let shader = container_of(&headers_in_the_middle_root());
+    let (before, old_body) = root_of(&shader);
+    let variant = stride_table_variant(&shader).expect("the variant builds for this order");
+    let (after, new_body) = root_of(&variant);
+    assert_eq!(after.params.len(), 3);
+    assert_eq!(format!("{:?}", &after.params[..2]), format!("{:?}", before.params));
+    assert!(matches!(after.params[2].kind, RootParamKind::Descriptor { kind: 3, register: 1, space: 32766 }));
+    assert_eq!(after.static_samplers, before.static_samplers);
+    assert_eq!(after.static_samplers.len(), 2);
+    // What came after the headers moved by the descriptor and the new header;
+    // the table body before them stayed where it was.
+    let word = |body: &[u8], at: usize| u32::from_le_bytes(body[at..at + 4].try_into().unwrap()) as usize;
+    let old_params = word(&old_body, 8);
+    let new_params = word(&new_body, 8);
+    assert_eq!(new_params, old_params + 12);
+    assert_eq!(word(&new_body, new_params + 8), word(&old_body, old_params + 8));
+    assert_eq!(word(&new_body, new_params + 12 + 8), word(&old_body, old_params + 12 + 8) + 24);
+    assert_eq!(word(&new_body, 16), word(&old_body, 16) + 24);
+    assert_eq!(word(&new_body, 24 + 4), word(&old_body, 24 + 4) + 24);
+    // Static samplers that would run past the end of the root are refused.
+    let mut root = headers_in_the_middle_root();
+    root[12..16].copy_from_slice(&3u32.to_le_bytes());
+    assert_eq!(stride_table_variant(&container_of(&root)), None);
+}

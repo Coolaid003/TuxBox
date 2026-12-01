@@ -324,14 +324,57 @@ pub fn heap_writes_variant(shader: &[u8]) -> Option<Vec<u8>> {
 /// The shader with a volatile root descriptor of parameter type `tag` (3 SRV,
 /// 4 UAV) at `register` and `space` appended to its embedded root.
 fn appended_descriptor_variant(shader: &[u8], tag: u32, register: u32, space: u32) -> Option<Vec<u8>> {
-    fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
-        Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
-    }
     let dxbc = crate::Dxbc::parse(shader).ok()?;
     let chunk = dxbc.chunk(b"RTS0")?;
     let body_start = chunk.offset;
     let body_end = body_start.checked_add(chunk.size)?;
     let body = shader.get(body_start..body_end)?;
+    // A root as the title serialises it keeps the bytes it always had. Any
+    // other order of the same parts, such as the one the Direct3D serializer
+    // writes, goes through the general rebuild.
+    let new_body =
+        headers_first_body(body, tag, register, space).or_else(|| any_order_body(body, tag, register, space))?;
+    let growth = new_body.len().checked_sub(body.len())?;
+    let new_body_len = new_body.len();
+    let old_size = shader.len();
+    let new_size = old_size.checked_add(growth)?;
+    let tag_offset = body_start.checked_sub(8)?;
+    let mut out = Vec::with_capacity(new_size);
+    out.extend_from_slice(&shader[..tag_offset]);
+    out.extend_from_slice(b"RTS0");
+    out.extend_from_slice(&u32::try_from(new_body_len).ok()?.to_le_bytes());
+    out.extend_from_slice(&new_body);
+    out.extend_from_slice(&shader[body_end..]);
+    // Patch the size field (bytes 24..28) and the directory entries of any
+    // chunks that physically follow the RTS0 chunk.
+    if out.len() < 28 {
+        return None;
+    }
+    out[24..28].copy_from_slice(&u32::try_from(new_size).ok()?.to_le_bytes());
+    for (index, entry) in dxbc.chunks.iter().enumerate() {
+        let directory_at = 32usize.checked_add(index.checked_mul(4)?)?;
+        if directory_at + 4 > out.len() {
+            return None;
+        }
+        let chunk_tag = entry.offset.checked_sub(8)?;
+        if chunk_tag > tag_offset {
+            out[directory_at..directory_at + 4].copy_from_slice(&u32::try_from(chunk_tag + growth).ok()?.to_le_bytes());
+        }
+    }
+    if out.len() != new_size {
+        return None;
+    }
+    Some(out)
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
+}
+
+/// The root body with the descriptor appended, for a root laid out as header,
+/// parameter headers, parameter bodies, static samplers. `None` for any other
+/// order.
+fn headers_first_body(body: &[u8], tag: u32, register: u32, space: u32) -> Option<Vec<u8>> {
     let version = u32_at(body, 0)?;
     let num_params = u32_at(body, 4)? as usize;
     let params_offset = u32_at(body, 8)? as usize;
@@ -406,7 +449,6 @@ fn appended_descriptor_variant(shader: &[u8], tag: u32, register: u32, space: u3
     let stride_offset = new_headers_end.checked_add(region_len)?;
     let stride_body_len = if version == 2 { 12 } else { 8 };
     let samplers_end_new = stride_offset.checked_add(stride_body_len)?;
-    let growth = 12 + stride_body_len; // one appended header + the stride body
     let mut new_body =
         Vec::with_capacity(24 + 12 * (num_params + 1) + region_len + 12 + (samplers_end - samplers_start));
     new_body.extend_from_slice(&version.to_le_bytes());
@@ -446,34 +488,97 @@ fn appended_descriptor_variant(shader: &[u8], tag: u32, register: u32, space: u3
     }
     // Samplers, unchanged.
     new_body.extend_from_slice(body.get(samplers_start..samplers_end)?);
-    let new_body_len = new_body.len();
-    let old_size = shader.len();
-    let new_size = old_size.checked_add(growth)?;
-    let tag_offset = body_start.checked_sub(8)?;
-    let mut out = Vec::with_capacity(new_size);
-    out.extend_from_slice(&shader[..tag_offset]);
-    out.extend_from_slice(b"RTS0");
-    out.extend_from_slice(&u32::try_from(new_body_len).ok()?.to_le_bytes());
-    out.extend_from_slice(&new_body);
-    out.extend_from_slice(&shader[body_end..]);
-    // Patch the size field (bytes 24..28) and the directory entries of any
-    // chunks that physically follow the RTS0 chunk.
-    if out.len() < 28 {
+    Some(new_body)
+}
+
+/// The root body with the descriptor appended, whatever order its parts are in.
+///
+/// The Direct3D serializer writes the parameter bodies and the static samplers
+/// first and the parameter headers last. The new parameter's body goes directly
+/// before the parameter headers and its header directly after them; every
+/// offset in the root that points at or past either place moves by what was
+/// put in before it. Nothing else changes.
+fn any_order_body(body: &[u8], tag: u32, register: u32, space: u32) -> Option<Vec<u8>> {
+    let version = u32_at(body, 0)?;
+    let num_params = u32_at(body, 4)? as usize;
+    let params_offset = u32_at(body, 8)? as usize;
+    let num_static_samplers = u32_at(body, 12)? as usize;
+    let sampler_offset = u32_at(body, 16)? as usize;
+    if !matches!(version, 1 | 2) || params_offset < 24 {
         return None;
     }
-    out[24..28].copy_from_slice(&u32::try_from(new_size).ok()?.to_le_bytes());
-    for (index, entry) in dxbc.chunks.iter().enumerate() {
-        let directory_at = 32usize.checked_add(index.checked_mul(4)?)?;
-        if directory_at + 4 > out.len() {
+    let headers_end = params_offset.checked_add(num_params.checked_mul(12)?)?;
+    if headers_end > body.len() {
+        return None;
+    }
+    let descriptor_len = if version == 2 { 12 } else { 8 };
+    // Where an old offset lands once the descriptor body sits before the
+    // parameter headers and the new header after them.
+    let moved = |offset: usize| -> Option<u32> {
+        let after_body = if offset >= params_offset { descriptor_len } else { 0 };
+        let after_header = if offset >= headers_end { 12 } else { 0 };
+        u32::try_from(offset.checked_add(after_body)?.checked_add(after_header)?).ok()
+    };
+    // Each part must lie inside the body and outside the parameter headers,
+    // or the two insertions would cut it.
+    let outside_headers = |start: usize, len: usize| {
+        start.checked_add(len).is_some_and(|end| end <= params_offset || start >= headers_end)
+    };
+    let within = |start: usize, len: usize| start.checked_add(len).is_some_and(|end| end <= body.len());
+    if num_static_samplers != 0 {
+        let len = num_static_samplers.checked_mul(52)?;
+        if sampler_offset < 24 || !within(sampler_offset, len) || !outside_headers(sampler_offset, len) {
             return None;
         }
-        let chunk_tag = entry.offset.checked_sub(8)?;
-        if chunk_tag > tag_offset {
-            out[directory_at..directory_at + 4].copy_from_slice(&u32::try_from(chunk_tag + growth).ok()?.to_le_bytes());
-        }
     }
-    if out.len() != new_size {
-        return None;
+    let mut out = Vec::with_capacity(body.len() + 12 + descriptor_len);
+    out.extend_from_slice(body.get(..params_offset)?);
+    // The appended descriptor: register, space and, in v1.1, DATA_VOLATILE.
+    let descriptor_at = out.len();
+    out.extend_from_slice(&register.to_le_bytes());
+    out.extend_from_slice(&space.to_le_bytes());
+    if version == 2 {
+        out.extend_from_slice(&2u32.to_le_bytes());
+    }
+    let mut tables = Vec::new();
+    for index in 0..num_params {
+        let at = params_offset.checked_add(index.checked_mul(12)?)?;
+        let kind = u32_at(body, at)?;
+        let offset = u32_at(body, at + 8)? as usize;
+        let len = match (kind, version) {
+            (0, _) => 8,
+            (1, _) | (_, 2) => 12,
+            _ => 8,
+        };
+        if offset < 24 || !within(offset, len) || !outside_headers(offset, len) {
+            return None;
+        }
+        if kind == 0 {
+            let count = u32_at(body, offset)? as usize;
+            let ranges_offset = u32_at(body, offset + 4)? as usize;
+            let ranges_len = count.checked_mul(if version == 2 { 24 } else { 20 })?;
+            if ranges_offset < 24 || !within(ranges_offset, ranges_len) || !outside_headers(ranges_offset, ranges_len) {
+                return None;
+            }
+            tables.push((offset, ranges_offset));
+        }
+        out.extend_from_slice(body.get(at..at + 8)?);
+        out.extend_from_slice(&moved(offset)?.to_le_bytes());
+    }
+    // The appended parameter's header.
+    out.extend_from_slice(&tag.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(descriptor_at).ok()?.to_le_bytes());
+    out.extend_from_slice(body.get(headers_end..)?);
+    // The root's own header: one more parameter, and the places that moved.
+    out.get_mut(4..8)?.copy_from_slice(&u32::try_from(num_params + 1).ok()?.to_le_bytes());
+    out.get_mut(8..12)?.copy_from_slice(&moved(params_offset)?.to_le_bytes());
+    if num_static_samplers != 0 {
+        out.get_mut(16..20)?.copy_from_slice(&moved(sampler_offset)?.to_le_bytes());
+    }
+    for (offset, ranges_offset) in tables {
+        let at = moved(offset)? as usize + 4;
+        out.get_mut(at..at + 4)?.copy_from_slice(&moved(ranges_offset)?.to_le_bytes());
     }
     Some(out)
 }
