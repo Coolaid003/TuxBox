@@ -2383,6 +2383,107 @@ struct WatchedPair {
 // closed. Whether a published write shows in the title's write watch depends
 // on the host (Proton's kernel-tracked watch records it), so only pages past
 // the texture must stay unrecorded.
+// ProjectScarlett places a cube depth array that shaders also write
+// (R16_TYPELESS, depth and unordered access, six 768x768 slices) through the
+// layout placement, starting in UNORDERED_ACCESS. The provider pairs it with a
+// writable companion; the depth surface must wait in COPY_SOURCE so the first
+// barrier out of unordered access copies the companion's texels into it.
+using PlaceLayout = HRESULT (WINAPI*)(ID3D12Device*, UINT64, const D3D12_RESOURCE_DESC*, D3D12_BARRIER_LAYOUT,
+                                      const D3D12_CLEAR_VALUE*, REFIID, void**);
+using ClearUint = void (WINAPI*)(ID3D12GraphicsCommandList*, D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE,
+                                 ID3D12Resource*, const UINT*, UINT, const D3D12_RECT*);
+using Barrier = void (WINAPI*)(ID3D12GraphicsCommandList*, UINT32, const D3D12_BARRIER_GROUP*);
+constexpr size_t device_place_layout = 133, slot_clear_uint = 53, slot_barrier = 146;
+
+void placed_depth_uav(ID3D12Device* device) {
+    constexpr UINT size = 768, slices = 6, pitch = size * 2;
+    constexpr UINT value = 0x5a3c;
+    constexpr size_t slice_bytes = size_t(pitch) * size;
+    Memory memory(16u << 20);
+
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = size;
+    desc.Height = size;
+    desc.DepthOrArraySize = slices;
+    desc.MipLevels = 1;
+    desc.Format = DXGI_FORMAT_R16_TYPELESS;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    ComPtr<ID3D12Resource> depth;
+    check(method<PlaceLayout>(device, device_place_layout)(device, memory.address(), &desc,
+                                                           D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS, nullptr,
+                                                           IID_PPV_ARGS(&depth)),
+          "place a paired depth cube in UNORDERED_ACCESS");
+
+    D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
+    view.Format = DXGI_FORMAT_R16_UNORM;
+    view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+    view.Texture2DArray.ArraySize = slices;
+    D3D12_DESCRIPTOR_HEAP_DESC visible_desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1,
+                                            D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC cpu_desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    ComPtr<ID3D12DescriptorHeap> visible, cpu_only;
+    check(device->CreateDescriptorHeap(&visible_desc, IID_PPV_ARGS(&visible)), "create the depth UAV heap");
+    check(device->CreateDescriptorHeap(&cpu_desc, IID_PPV_ARGS(&cpu_only)), "create the depth UAV CPU heap");
+    const D3D12_CPU_DESCRIPTOR_HANDLE visible_cpu{method<frame_abi::CpuHandle>(visible.Get(), 9)(visible.Get())};
+    const D3D12_GPU_DESCRIPTOR_HANDLE gpu{method<GpuHandle>(visible.Get(), 10)(visible.Get())};
+    const D3D12_CPU_DESCRIPTOR_HANDLE cpu{method<frame_abi::CpuHandle>(cpu_only.Get(), 9)(cpu_only.Get())};
+    device->CreateUnorderedAccessView(depth.Get(), nullptr, &view, visible_cpu);
+    device->CreateUnorderedAccessView(depth.Get(), nullptr, &view, cpu);
+
+    auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, slice_bytes * slices, D3D12_RESOURCE_STATE_COPY_DEST);
+    Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    ID3D12GraphicsCommandList* list = direct.list.Get();
+    ID3D12DescriptorHeap* heaps[]{visible.Get()};
+    method<BindHeaps>(list, slot_bind_heaps)(list, 1, heaps);
+    const UINT values[4]{value, value, value, value};
+    method<ClearUint>(list, slot_clear_uint)(list, gpu, cpu, depth.Get(), values, 0, nullptr);
+    D3D12_TEXTURE_BARRIER leave{};
+    leave.SyncBefore = D3D12_BARRIER_SYNC_CLEAR_UNORDERED_ACCESS_VIEW;
+    leave.SyncAfter = D3D12_BARRIER_SYNC_COPY;
+    leave.AccessBefore = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS;
+    leave.AccessAfter = D3D12_BARRIER_ACCESS_COPY_SOURCE;
+    leave.LayoutBefore = D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS;
+    leave.LayoutAfter = D3D12_BARRIER_LAYOUT_COPY_SOURCE;
+    leave.pResource = depth.Get();
+    leave.Subresources.IndexOrFirstMipLevel = 0xffffffffu;
+    D3D12_BARRIER_GROUP group{};
+    group.Type = D3D12_BARRIER_TYPE_TEXTURE;
+    group.NumBarriers = 1;
+    group.pTextureBarriers = &leave;
+    method<Barrier>(list, slot_barrier)(list, 1, &group);
+    for (UINT slice = 0; slice < slices; ++slice) {
+        D3D12_TEXTURE_COPY_LOCATION image{}, linear{};
+        image.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        image.pResource = depth.Get();
+        image.SubresourceIndex = slice;
+        linear.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        linear.pResource = readback.Get();
+        linear.PlacedFootprint.Offset = slice * slice_bytes;
+        linear.PlacedFootprint.Footprint = {DXGI_FORMAT_R16_TYPELESS, size, size, 1, pitch};
+        method<frame_abi::Copy>(list, slot_copy_texture)(list, &linear, 0, 0, 0, &image, nullptr, 0);
+    }
+    direct.submit();
+    direct.finish("clearing the paired depth cube through its UAV and reading it back");
+
+    D3D12_RANGE read{0, SIZE_T(slice_bytes * slices)}, empty{};
+    void* mapped = nullptr;
+    check(readback->Map(0, &read, &mapped), "map the depth cube readback");
+    std::vector<UINT16> texels(slice_bytes * slices / 2);
+    std::memcpy(texels.data(), mapped, slice_bytes * slices);
+    readback->Unmap(0, &empty);
+    for (size_t i = 0; i < texels.size(); ++i)
+        if (texels[i] != value) {
+            char message[160];
+            std::snprintf(message, sizeof(message),
+                          "depth cube texel %zu (slice %zu) reads %#x after the UAV clear, not %#x", i,
+                          i * 2 / slice_bytes, unsigned(texels[i]), value);
+            throw std::runtime_error(message);
+        }
+}
+
 void texture_publication(ID3D12Device* device) {
     constexpr UINT width = 100, height = 60, pitch = 512, batches = 4;
     constexpr size_t page = 4096, texture_bytes = 8 * page, words = texture_bytes / 4;
@@ -5880,6 +5981,7 @@ constexpr Scenario scenarios[] = {
     {L"dispatch-wait", dispatch_wait},
     {L"texture-readback", texture_readback},
     {L"texture-publication", texture_publication},
+    {L"placed-depth-uav", placed_depth_uav},
     {L"xg-texture", xg_texture},
     {L"ray-tracing-builder", ray_tracing_builder},
     {L"ray-tracing-guest-memory", ray_tracing_guest_memory},
@@ -5983,7 +6085,7 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"skipped-command",   L"copy-memory",      L"direct-copy-wait", L"shared-texture", L"shared-view",
                                              L"indirect-dispatch", L"gpu-indirect-dispatch", L"gpu-indirect-order",
                                              L"branch-chain", L"mesh-signature", L"mesh-signature-none",
-                                             L"dispatch-wait", L"texture-readback", L"texture-publication", L"xg-texture",
+                                             L"dispatch-wait", L"texture-readback", L"texture-publication", L"placed-depth-uav", L"xg-texture",
                                              L"ray-tracing-builder", L"ray-tracing-guest-memory", L"ray-tracing-packed-update", L"ray-tracing-index-range",
                                              L"ray-tracing-rehydrate", L"ray-tracing-refused-structure", L"ray-tracing-reserved-scratch",
                                              L"thread-dimensions", L"descriptor-reclaim", L"unwritten-descriptors",

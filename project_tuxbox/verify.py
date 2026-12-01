@@ -48,7 +48,7 @@ BUILT_SUITES = {
 # The scenarios of `lanes.exe --selftest`, one gate each.
 LANES_SCENARIOS = ("labels", "cross-queue", "cross-queue-late", "compute-frame", "skipped-command", "copy-memory", "shared-texture",
                    "indirect-dispatch", "gpu-indirect-dispatch", "gpu-indirect-order", "mesh-signature",
-                   "dispatch-wait", "direct-copy-wait", "texture-readback", "texture-publication", "xg-texture",
+                   "dispatch-wait", "direct-copy-wait", "texture-readback", "texture-publication", "placed-depth-uav", "xg-texture",
                    "ray-tracing-builder", "ray-tracing-guest-memory", "ray-tracing-packed-update", "ray-tracing-index-range", "ray-tracing-rehydrate",
                    "ray-tracing-refused-structure", "ray-tracing-reserved-scratch",
                    "thread-dimensions",
@@ -1666,6 +1666,7 @@ GATE_LABELS = {
     "lanes-selftest-dispatch-wait": "A memory wait before and after a compute dispatch",
     "lanes-selftest-texture-readback": "A guest texture copied back to title memory",
     "lanes-selftest-texture-publication": "GPU texture writes published to title memory, leaving padding, closed pages and memory past the texture alone",
+    "lanes-selftest-placed-depth-uav": "A paired depth cube placed in UNORDERED_ACCESS keeps what its UAV clear wrote when it leaves unordered access",
     "lanes-benchmark": "Lanes frame, submission, fence handover, copy and pipeline timings",
     "lanes-selftest-ray-tracing-builder": "Single, copied and batched builds through XboxBvhBuilder",
     "lanes-selftest-ray-tracing-guest-memory": "A structure, its copy and a scene built in title memory that no resource names",
