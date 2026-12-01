@@ -6,8 +6,9 @@ MODE[9:0] values and records which MODE bits change each result. Then it
 translates one LLVM-assembled program per chosen MODE value with every form,
 runs it on a D3D12 GPU over the same input records, and compares each result
 word with the native one. No reference model is involved: the card is the
-reference, so any difference is a translation fault (or an instruction the
-card computes only approximately, which the receipt reports separately).
+reference, so any difference is a translation fault. The card computes
+v_rcp_f64, v_rsq_f64 and v_sqrt_f64 only approximately: their words may
+differ, but only within the bound of within_bound().
 Needs ROCm for the native half and Proton for the D3D12 half.
 """
 import argparse
@@ -53,7 +54,7 @@ RESULTS = [("v_add_f64", (10, 11)), ("v_mul_f64", (12, 13)), ("v_fma_f64", (14, 
            ("v_div_fixup_f32", (42,)), ("v_div_fixup_f16", (43,)), ("v_dot2c_f32_f16", (44,)),
            ("v_dot2_f32_f16", (45,))] + [
     (f"v_dot2_f32_f16_{name}", (46 + k,)) for k, (name, _) in enumerate(DOT2_MODIFIERS)]
-# The ISA document bounds these only to a precision; a difference is reported, not failed.
+# The ISA document bounds these only to a precision, 2^29 units of the result.
 APPROXIMATE = {"v_rcp_f64", "v_rsq_f64", "v_sqrt_f64"}
 OUTPUTS = sum(len(r) for _, r in RESULTS)
 STRIDE = len(INIT) + OUTPUTS
@@ -182,6 +183,22 @@ def record(a, b, s2):
     return struct.pack("<QQII", a, b, s2 & 0xFFFF_FFFF, s2 >> 32)
 
 
+def within_bound(seen, need):
+    """Whether a translated f64 word lies within the card's bound of the native one: the same
+    class (zero, denormal, normal, infinity or NaN) and sign, and a relative difference of at
+    most 2^-23, the ISA document's 2^29 units in the last place. Measured, the card stays
+    within 2^-24.2 of the correctly rounded result."""
+    def split(w):
+        e, m = (w >> 52) & 0x7ff, w & ((1 << 52) - 1)
+        kind = "nan" if e == 0x7ff and m else "inf" if e == 0x7ff else "zero" if not e and not m else \
+            "denormal" if not e else "normal"
+        return kind, w >> 63, (m | (1 << 52) if e else m) << max(e - 1, 0)
+    (k1, s1, v1), (k2, s2, v2) = split(seen), split(need)
+    if k1 != k2 or s1 != s2:
+        return False
+    return k1 not in ("normal", "denormal") or abs(v1 - v2) << 23 <= v2
+
+
 def run_native(host, code, records, n, kernel, work, modes):
     results = work / f"{kernel}.bin"
     run = subprocess.run([host, code, records, results, kernel] + [str(m) for m in modes],
@@ -275,6 +292,8 @@ def main():
         guest_sha256 = digest(exe)
         # Compare per result, so a fault in one form doesn't hide the others.
         tally = {kernel: {"compared": 0, "mismatches": 0, "examples": [], "differing": []} for kernel, _ in RESULTS}
+        for kernel in APPROXIMATE:
+            tally[kernel]["beyond_bound"] = 0
         guard_faults = 0
         for label in cases:
             mode, k, want = expected[label]
@@ -295,14 +314,17 @@ def main():
                     if seen != need:
                         entry["mismatches"] += 1
                         entry["differing"].append([f"{mode:03x}", index])
-                        if len(entry["examples"]) < 12:
+                        beyond = kernel in APPROXIMATE and not within_bound(seen[0] | seen[1] << 32,
+                                                                             need[0] | need[1] << 32)
+                        entry["beyond_bound"] = entry.get("beyond_bound", 0) + beyond
+                        if len(entry["examples"]) < 12 or beyond and entry["beyond_bound"] <= 12:
                             x, y, s2 = rows[index]
                             join = lambda w: "".join(f"{v:08x}" for v in reversed(w))
                             entry["examples"].append({"mode": f"{mode:03x}", "a": f"{x:016x}", "b": f"{y:016x}",
                                                       "s2": f"{s2:016x}", "translated": join(seen), "native": join(need)})
             outside = [i for i in range(BUFFER_WORDS) if not START <= i < START + STRIDE * LANES]
             guard_faults += sum(got_words[i] != want[i] for i in outside)
-    failed = [k for k, t in tally.items() if t["mismatches"] and k not in APPROXIMATE]
+    failed = [k for k, t in tally.items() if (t["beyond_bound"] if k in APPROXIMATE else t["mismatches"])]
     receipt = {"scope": "Synthetic inputs through native RDNA2 execution under all 1024 MODE values and through translated LLVM-assembled programs on a D3D12 GPU under the listed MODE values; the native words are the reference",
                "device": device, "adapter": fields["adapter"], "proton": (a.proton / "version").read_text().strip(),
                "seed": SEED, "records": n, "inputs_sha256": hashlib.sha256(records.read_bytes()).hexdigest(),
@@ -318,10 +340,10 @@ def main():
         json.dump(receipt, f, indent=2)
         f.write("\n")
     for kernel, t in tally.items():
-        note = " (approximate)" if kernel in APPROXIMATE else ""
-        print(f"{kernel}{note}: {t['mismatches']} of {t['compared']} differ")
+        note = f" (approximate; {t['beyond_bound']} beyond the bound)" if kernel in APPROXIMATE else ""
+        print(f"{kernel}: {t['mismatches']} of {t['compared']} differ{note}")
     ok = not failed and not refused and not guard_faults
-    print(f"{'PASS' if ok else 'FAIL'}: {len(failed)} exact forms differ, {len(refused)} programs refused, {guard_faults} guard faults")
+    print(f"{'PASS' if ok else 'FAIL'}: {len(failed)} forms differ beyond their bound, {len(refused)} programs refused, {guard_faults} guard faults")
     raise SystemExit(0 if ok else 1)
 
 

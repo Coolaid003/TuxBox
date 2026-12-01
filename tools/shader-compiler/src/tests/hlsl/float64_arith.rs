@@ -214,3 +214,21 @@ fn division_fixup_follows_the_measured_ranges() {
         assert!(hlsl.contains(rule), "{rule}\n{hlsl}");
     }
 }
+
+/// V_RCP_F64, V_SQRT_F64 and V_RSQ_F64 as native execution measured them: the
+/// card ignores MODE's rounding field, so an overflow is an infinity under
+/// every round mode. The helpers round to nearest.
+#[test]
+fn f64_approximations_ignore_the_round_mode() {
+    let mut words = Vec::new();
+    words.extend_from_slice(&vop3(431, 20, 258, 0, 0)); // v_rcp_f64
+    words.extend_from_slice(&vop3(436, 22, 258, 0, 0)); // v_sqrt_f64
+    words.extend_from_slice(&vop3(433, 24, 258, 0, 0)); // v_rsq_f64
+    let hlsl = translate_compute(&words);
+    for helper in [
+        "uint2 tb_f64_rcp(uint2 x, uint mode) {\n    mode &= ~0xcu;",
+        "uint2 tb_f64_sqrt_bits(uint2 x, uint mode) {\n    mode &= ~0xcu;",
+    ] {
+        assert!(hlsl.contains(helper), "{helper}\n{hlsl}");
+    }
+}
