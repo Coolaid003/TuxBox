@@ -1,4 +1,4 @@
-use super::named;
+use super::{handles, named};
 
 const STRIDE: usize = 32;
 
@@ -41,4 +41,27 @@ fn an_arena_places_guest_slots_at_their_resident_slots() {
     assert_eq!(named(false, &[101, 7], &heap, resident, &candidates), [&'b']);
     // Read as heap positions, the guest slots name nothing in a 64-slot range.
     assert!(named(false, &[100, 101], &heap, same, &candidates).is_empty());
+}
+
+/// The read half a translated program leaves after reading the view at host
+/// index `slot`, as `tb_note_heap_read` writes it: bit `slot + 1`, or bit 0
+/// (unknown) at `SLOTS` and above.
+fn read_half(slot: u32) -> Vec<u32> {
+    let mut words = vec![0u32; (tuxbox_dxbc::heap_writes::BYTES / 4) as usize];
+    let bit = if slot < tuxbox_dxbc::heap_writes::SLOTS { slot + 1 } else { 0 };
+    words[(bit / 32) as usize] |= 1 << (bit % 32);
+    words
+}
+
+#[test]
+fn a_read_at_the_last_slot_of_the_largest_host_heap_names_its_view() {
+    // ProjectScarlett's heap on a driver that allows 16,000,000 views
+    // (vkd3d-proton with a descriptor heap and resizable BAR).
+    let slots = crate::device::resources::visible_slots(1_245_184, Some(16_000_000), None);
+    let heap = 0x1000..0x1000 + slots as usize * STRIDE;
+    let last = heap.end - STRIDE;
+    let (unknown, read) = tuxbox_dxbc::heap_writes::decode(&read_half(slots - 1));
+    // Read residency keeps a texture only when a read names its view.
+    assert!(!unknown, "a read at host index {} is recorded only as unknown", slots - 1);
+    assert_eq!(handles(&read, &[(heap, STRIDE)], same), [last]);
 }
