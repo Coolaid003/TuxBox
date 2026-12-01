@@ -6,7 +6,7 @@
 //! story intro that is about 32,000 textures and 8.6 GB; video memory fills,
 //! textures spill to system memory and the GPU slows to seconds a frame.
 //!
-//! With `TUXBOX_READ_RESIDENCY=1`, such a program's root carries the heap
+//! Unless `TUXBOX_READ_RESIDENCY=0`, such a program's root carries the heap
 //! bitmap and its translation notes, in the bitmap's read half, the host heap
 //! index of each image view it takes from the heap (`tuxbox_dxbc::heap_writes`). After
 //! the batch the bits stamp the textures read with the current frame. A batch
@@ -28,7 +28,7 @@ pub(super) const WINDOW: u64 = 120;
 
 pub(crate) fn enabled() -> bool {
     static ENABLED: LazyLock<bool> =
-        LazyLock::new(|| std::env::var("TUXBOX_READ_RESIDENCY").ok().as_deref().map(str::trim) == Some("1"));
+        LazyLock::new(|| std::env::var("TUXBOX_READ_RESIDENCY").ok().as_deref().map(str::trim) != Some("0"));
     *ENABLED
 }
 

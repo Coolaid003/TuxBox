@@ -14,8 +14,9 @@
 //! - Another placed image over the same bytes is built from title memory, so
 //!   it needs the GPU's bytes there.
 //!
-//! A texture either reaches is published as now. With
-//! `TUXBOX_LAZY_PUBLICATION=1` the others are deferred: their pages are made
+//! A texture either reaches is published as now, as is one that shares a page
+//! with another placed image. The others are deferred, unless
+//! `TUXBOX_LAZY_PUBLICATION=0`: their pages are made
 //! inaccessible, and the first access to one faults into [`handler`], which
 //! reads the texture back, publishes it and gives the pages back. With
 //! `count` nothing is deferred; what would be is tallied.
@@ -57,8 +58,8 @@ pub(super) enum Mode {
 pub(super) fn mode() -> Mode {
     static MODE: LazyLock<Mode> = LazyLock::new(|| match std::env::var("TUXBOX_LAZY_PUBLICATION").ok().as_deref() {
         Some("count") => Mode::Count,
-        Some("1") => Mode::On,
-        _ => Mode::Off,
+        Some("0") => Mode::Off,
+        _ => Mode::On,
     });
     *MODE
 }

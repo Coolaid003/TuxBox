@@ -271,13 +271,14 @@ pub(crate) struct Texture {
 /// Frames presented so far.
 pub(crate) static FRAME: AtomicU64 = AtomicU64::new(0);
 
-/// `TUXBOX_CHECK_ONCE_PER_FRAME=1` checks a texture whose last eight checks
-/// found no change at most once per presented frame. Without a write watch
+/// A texture whose last eight checks found no change is checked at most once
+/// per presented frame; `TUXBOX_CHECK_ONCE_PER_FRAME=0` checks it before every
+/// batch. Without a write watch
 /// (section-backed pages, #472) every texture is otherwise digested before
 /// every batch.
 fn once_per_frame() -> bool {
     static ON: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| std::env::var_os("TUXBOX_CHECK_ONCE_PER_FRAME").is_some_and(|v| v != "0"));
+        std::sync::LazyLock::new(|| std::env::var_os("TUXBOX_CHECK_ONCE_PER_FRAME").is_none_or(|v| v != "0"));
     *ON
 }
 
