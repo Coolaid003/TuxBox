@@ -11,6 +11,8 @@ wave too. Another exchanges lanes in the resolve mode. Others count the lanes
 of a mask, find its first, retire lanes with a write to EXEC, read the lane
 a mask elects, and read the PC. Two more read a lane inside a loop that lanes leave at different
 times: a sum for each distinct key, and a read of lanes that have already left.
+One walks the lanes in order, reading each by number and
+writing the next one back, so that every pass depends on the one before.
 Four more read a permuted lane behind branches: one only where that lane is in a
 mask, one with quad permutes of both kinds, one before a reduction, whose
 steps add DPP8 and row mirror sources, and one after interleaved loops.
@@ -157,6 +159,22 @@ LANE_READ_BODIES = {
     ],
 }
 
+# A walk over the lanes that carries a value from each lane to the next: pass n
+# reads lane n by number and, where its value is odd, reads lane n + 1 and writes
+# the sum of the two back to lane n + 1 alone. Every pass reads what the pass
+# before wrote, and whether it writes depends on it too. v13 is the lane's own
+# number. The branch inside the loop is what a program read one invocation at a
+# time is refused for.
+SWEEP = [
+    "v_mbcnt_lo_u32_b32 v13, -1, 0", "v_mov_b32_e32 v10, v0", "s_mov_b32 s20, 0",
+    # A 32-bit save of EXEC, which marks the program as one of 32-lane waves.
+    "v_cmp_eq_u32_e32 vcc_lo, v13, v13", "s_and_saveexec_b32 s10, vcc_lo",
+    label("again"), "v_readlane_b32 s22, v10, s20", "s_add_u32 s21, s20, 1", "s_and_b32 s24, s22, 1",
+    branch("s_cbranch_scc0", "skip"), "v_readlane_b32 s23, v10, s21", "s_add_u32 s22, s22, s23",
+    "v_cmpx_eq_u32_e32 s21, v13", "v_mov_b32_e32 v10, s22", "s_mov_b32 exec_lo, s10",
+    label("skip"), "s_add_u32 s20, s20, 1", "s_cmp_lt_u32 s20, 31", branch("s_cbranch_scc1", "again"),
+]
+
 # Lane n, and the address of its partner lane for `ds_bpermute_b32`.
 PARTNER = ["v_mbcnt_lo_u32_b32 v13, -1, 0", "v_xor_b32_e32 v14, 5, v13", "v_lshlrev_b32_e32 v15, 2, v14"]
 QUAD = "row_mask:0xf bank_mask:0xf"
@@ -178,6 +196,8 @@ LANE_READ_BODIES |= {
     "permute_reduction": [*PARTNER, COMPARE, "s_and_saveexec_b32 s10, vcc_lo", branch("s_cbranch_execz", "done"),
                           "ds_bpermute_b32 v10, v15, v0", "s_add_u32 s20, s20, 1", ("words", REDUCTION),
                           label("done"), "s_mov_b32 exec_lo, s10"],
+    # A walk that reads each lane by number and writes the next one back.
+    "sweep": SWEEP,
     # Interleaved loops whose structured branches keep the wave together.
     "permute_dispatch": [*BODIES["dispatch"], "v_readlane_b32 s21, v0, 7", *PARTNER,
                          "s_and_saveexec_b32 s10, vcc_lo", branch("s_cbranch_execz", "done"),
@@ -250,8 +270,34 @@ def permute_model(name, active, values):
             for i, row in zip(lanes, rows)]
 
 
+def sweep_model(active, values, order=range(WIDTH - 1), write_back=True):
+    """The console's registers after `SWEEP`.
+
+    `order` and `write_back` exist for `sweep_discriminates`: a walk in another
+    order, or one that never writes a lane back, is not this program.
+    """
+    x = [value if running else 0 for value, running in zip(values, active)]
+    for n in order:
+        if x[n] & 1 and active[n + 1] and write_back:
+            x[n + 1] = (x[n] + x[n + 1]) & 0xffffffff
+    return [(WIDTH - 1, WIDTH - 1, x[i], 0) for i in range(len(values))]
+
+
+def sweep_discriminates():
+    """Whether the inputs tell the walk from one in reverse and from one that writes nothing back."""
+    reverse, silent = False, False
+    for _, mask, values in inputs():
+        active = [bool((mask >> lane) & 1) for lane in range(WIDTH)]
+        right = sweep_model(active, values)
+        reverse |= right != sweep_model(active, values, order=reversed(range(WIDTH - 1)))
+        silent |= right != sweep_model(active, values, write_back=False)
+    return reverse and silent
+
+
 def lane_read_model(name, active, values):
     """The console's registers after `LANE_READ_BODIES[name]`."""
+    if name == "sweep":
+        return sweep_model(active, values)
     if name.startswith("permute") or name == "quads":
         return permute_model(name, active, values)
     lanes = range(len(values))
@@ -351,7 +397,15 @@ def model(name, active, values):
 
 
 def instrument(hlsl, resolve=False, straight=False):
-    if resolve:
+    # A program that walks its lanes numbers them by the host wave, so its input
+    # and output are indexed by that lane too.
+    sweep = "    v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z;"
+    if not resolve and sweep + "\n" in hlsl:
+        start = sweep
+        load = (start + "\n    uint tb_io = v0; uint input = output[tb_io];\n"
+                "    exec_lo = input >> 31; v0 = input & 0x7fffffffu;")
+        index, voted = "tb_io", ("WaveReadLaneAt",)
+    elif resolve:
         # This mode keeps whole masks and numbers its lanes by the host wave.
         start = "    v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z; uint tb_lane_bit = 1u << v0;"
         load = (start + "\n    uint tb_io = v0; uint input = output[tb_io];\n"
@@ -426,6 +480,8 @@ def main(argv=None):
                 seed, expected[label_] = seed_and_expected(body, mask, values)
                 (trial / f"{label_}.seed").write_bytes(seed)
                 (trial / f"{label_}.cso").hardlink_to(blob)
+        if "tb_io" not in (trial / "sweep.hlsl").read_text() or not sweep_discriminates():
+            raise ValueError("the lane walk must be numbered by the host wave and told apart by its inputs")
         if not all(shaders[name]["dispatched"] or shaders[name]["structured"] for name in ("dispatch", "resolve", "guarded", "permute_dispatch")):
             raise ValueError("the interleaved fixture must use the block dispatcher or structured CFG")
         (trial / "cases.txt").write_text("".join(f"{name} 0 uint 1\n" for name in expected))
