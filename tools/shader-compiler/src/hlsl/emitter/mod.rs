@@ -16,6 +16,7 @@ mod instruction;
 mod interpolation;
 mod lds;
 pub(in crate::hlsl) mod lds64;
+pub(in crate::hlsl) mod live_reads;
 mod output;
 mod resource_block;
 mod resources;
