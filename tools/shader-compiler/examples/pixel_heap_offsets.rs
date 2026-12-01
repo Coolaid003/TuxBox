@@ -5,7 +5,7 @@ mod fixture {
 }
 
 fn main() {
-    let variant = std::env::args().nth(1).expect("variant: copy, inplace, scalar, branch, loop");
+    let variant = std::env::args().nth(1).expect("variant: copy, inplace, scalar, branch, loop, packed");
     let (mut ex, _, _) = fixture::shader(32);
     ex.stage = Stage::Pixel;
     ex.shader_model = (6, 6);
@@ -36,7 +36,21 @@ fn main() {
     fssm[8..12].copy_from_slice(&size.to_le_bytes());
     ex.fssm = fssm;
     let mut words = vec![0x8f00850au32]; // s0 = texture index << 5
+    if variant == "packed" {
+        // The texture's heap offset waits in v14 while a sample with a packed
+        // 16-bit result writes v12 and v13: four components, two registers. The
+        // second fetch takes the offset back from v14, which the sample left alone.
+        words.extend([
+            0x8f01840b, // s1 = sampler index << 4
+            0x7e1c020a, 0x341c1c85, // v14 = s10 << 5
+            0xf40c0107, 0x00000000, 0xf4080508, 0x02000000, // texture and sampler descriptors
+            0x7e0802ff, 0x3ec00000, 0x7e0a02ff, 0x3ec00000, // (0.375, 0.375)
+            0xf0800f08, 0x80a10c04, // image_sample v[12:13], D16
+            0x7e00050e, // v_readfirstlane_b32 s0, v14
+        ]);
+    }
     match variant.as_str() {
+        "packed" => {}
         "scalar" | "branch" | "loop" => words.push(0x8f01840b),
         "copy" => words.extend([0x7e0a020b, 0x340c0a84, 0x7e0e0306, 0x7e020507]),
         "inplace" => words.extend([0x7e0a020b, 0x340c0a84, 0x7e0c0306, 0x7e020506]),

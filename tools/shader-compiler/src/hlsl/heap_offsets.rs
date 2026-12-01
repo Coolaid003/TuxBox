@@ -16,13 +16,17 @@ pub(super) fn result_words(i: &Insn) -> u16 {
                 return 0;
             }
             // Gathers return four components regardless of DMASK. Use an
-            // upper bound for D16, atomics and other special image results.
+            // upper bound for atomics and other special image results.
             let count = if m.starts_with("image_gather") {
                 4
             } else if m.contains("atomic") {
                 2
             } else {
-                u16::try_from(i.aux.mask.count_ones().max(1)).expect("an 8-bit mask")
+                let components = u16::try_from(i.aux.mask.count_ones().max(1)).expect("an 8-bit mask");
+                // D16 packs two components into each register, low half first,
+                // so the registers after those are not written.
+                let d16 = i.raw.get(1).is_some_and(|w| w >> 31 != 0);
+                if d16 { components.div_ceil(2) } else { components }
             };
             count + u16::from(i.raw.first().is_some_and(|w| w & (3 << 16) != 0))
         }
@@ -110,3 +114,7 @@ pub(super) fn transfer(i: &Insn, sym: &mut HashMap<u16, Sym>, resource: bool, pi
     }
     value
 }
+
+#[cfg(test)]
+#[path = "../tests/hlsl/heap_offsets.rs"]
+mod tests;
