@@ -15,7 +15,7 @@ use addressed::rebase_view;
 use addressed::{buffer_stride, element_stride};
 pub(crate) use addressed::{command_buffer_address, command_buffer_address_flags, root_view_address};
 #[cfg(test)]
-use addressed::{earlier_page, root_view_window};
+use addressed::{committed_run, earlier_page, root_view_window};
 #[cfg(test)]
 use creation::default_texture_uav_desc;
 pub(super) use creation::dsv;

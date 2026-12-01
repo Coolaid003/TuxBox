@@ -1,6 +1,6 @@
 use super::{
-    CommandImports, DescriptorBacking, HeldPages, default_texture_uav_desc, desktop_cbv_bytes, earlier_page,
-    root_view_window, view_backing,
+    CommandImports, DescriptorBacking, HeldPages, committed_run, default_texture_uav_desc, desktop_cbv_bytes,
+    earlier_page, root_view_window, view_backing,
 };
 use std::sync::Arc;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -180,4 +180,25 @@ fn view_backing_returns_none_without_resource() {
     assert!(view_backing(None, None, None, None).is_none());
     let _check_variant =
         |b: &DescriptorBacking| matches!(b, DescriptorBacking::Resource { _native: _, _depth: _, _counter: _ });
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls VirtualAlloc, which Miri cannot emulate")]
+fn a_read_only_page_does_not_end_a_committed_run() {
+    use windows::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_PROTECTION_FLAGS, PAGE_READONLY, PAGE_READWRITE, VirtualAlloc,
+        VirtualFree, VirtualProtect,
+    };
+    const PAGE: u64 = 0x1_0000;
+    let base = unsafe { VirtualAlloc(None, 4 * PAGE as usize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+    assert!(!base.is_null());
+    let at = base as u64;
+    // A section watch's read-only page in the middle splits the region.
+    let mut old = PAGE_PROTECTION_FLAGS(0);
+    unsafe { VirtualProtect((at + PAGE) as *const _, PAGE as usize, PAGE_READONLY, &mut old) }.unwrap();
+    assert_eq!(committed_run(at + 0x80, u64::MAX), Some((at, at + 4 * PAGE)));
+    // The walk stops once it reaches the limit.
+    assert_eq!(committed_run(at + 0x80, at + PAGE), Some((at, at + PAGE)));
+    assert_eq!(committed_run(at + 2 * PAGE, u64::MAX), Some((at, at + 4 * PAGE)));
+    unsafe { VirtualFree(base, 0, MEM_RELEASE) }.unwrap();
 }

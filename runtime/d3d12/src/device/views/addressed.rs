@@ -165,6 +165,35 @@ const ROOT_VIEW_REACH: u64 = 4 << 20;
 /// committed run at an address, `None` if it is not committed), and otherwise
 /// at the address's own page. It spans twice the reach, clipped to the run.
 /// `None` when no whole committed page holds `address`.
+/// The allocation holding committed `at`, and where the committed run from
+/// `at` ends, or `limit` once it reaches that far. `None` when `at` is not
+/// committed. The run goes on through every region of the same allocation:
+/// VirtualQuery splits a run where only the protection changes, as it does
+/// around a page XMem's section watch keeps read-only, and a root window must
+/// not shrink with it.
+pub(super) fn committed_run(at: u64, limit: u64) -> Option<(u64, u64)> {
+    use windows::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, VirtualQuery};
+    let committed = |at: u64| {
+        let mut region = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: the query writes at most the size passed into the local `MEMORY_BASIC_INFORMATION`, for any
+        // address.
+        (unsafe { VirtualQuery(Some(at as _), &mut region, size_of_val(&region)) } != 0 && region.State == MEM_COMMIT)
+            .then_some(region)
+    };
+    // `BaseAddress` is the queried page; the region continues for `RegionSize`.
+    let region_end =
+        |region: &MEMORY_BASIC_INFORMATION| (region.BaseAddress.addr() as u64).checked_add(region.RegionSize as u64);
+    let first = committed(at)?;
+    let mut end = region_end(&first)?;
+    while end < limit
+        && let Some(next) = committed(end)
+        && next.AllocationBase == first.AllocationBase
+    {
+        end = region_end(&next)?;
+    }
+    Some((first.AllocationBase.addr() as u64, end))
+}
+
 pub(super) fn root_view_window(
     address: u64,
     allocation: u64,
@@ -220,7 +249,6 @@ pub(crate) unsafe fn root_view_address(
     flags: D3D12_RESOURCE_FLAGS,
 ) -> windows::core::Result<(Option<ID3D12Resource>, u64)> {
     use windows::Win32::Foundation::E_INVALIDARG;
-    use windows::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, VirtualQuery};
     // SAFETY: the caller passes a live guest `Device` (`# Safety`).
     let device = unsafe { &*device_ptr.cast::<Device>() };
     // The window is up to 8 MiB from the 4 MiB boundary at or below `address`.
@@ -235,20 +263,9 @@ pub(crate) unsafe fn root_view_address(
         device.state.command_imports.lock().unwrap_or_else(|e| e.into_inner()).keep(&entry);
         return Ok((Some(entry.native.clone()), host));
     }
-    let committed = |at: u64| {
-        let mut region = MEMORY_BASIC_INFORMATION::default();
-        // SAFETY: the query writes at most the size passed into the local `MEMORY_BASIC_INFORMATION`, for any
-        // address.
-        (unsafe { VirtualQuery(Some(at as _), &mut region, size_of_val(&region)) } != 0 && region.State == MEM_COMMIT)
-            .then_some(region)
-    };
-    // `BaseAddress` is the queried page; the committed run continues for `RegionSize`.
-    let run_end =
-        |region: &MEMORY_BASIC_INFORMATION| (region.BaseAddress.addr() as u64).checked_add(region.RegionSize as u64);
-    let window = (address != 0).then(|| committed(address)).flatten().and_then(|region| {
-        root_view_window(address, region.AllocationBase.addr() as u64, run_end(&region)?, |start| {
-            committed(start).as_ref().and_then(run_end)
-        })
+    let limit = (address & !(ROOT_VIEW_REACH - 1)).saturating_add(2 * ROOT_VIEW_REACH);
+    let window = (address != 0).then(|| committed_run(address, limit)).flatten().and_then(|(allocation, end)| {
+        root_view_window(address, allocation, end, |start| committed_run(start, limit).map(|(_, end)| end))
     });
     let Some((start, span)) = window else {
         // SAFETY: forwarded from the caller (`# Safety`).
