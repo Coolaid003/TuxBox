@@ -95,6 +95,24 @@ pub(super) fn host_initial_state(
     }
 }
 
+/// `host_initial_state` for an image created with a barrier layout (the
+/// placed path): a single-plane paired depth image the title starts in
+/// UNORDERED_ACCESS has its depth surface start in COPY_SOURCE, where the
+/// enhanced handoff (`commands::depth::enhanced_handoff`) expects it while the
+/// image is logically in unordered access. `None` for a two-plane pair.
+pub(super) fn host_initial_layout(
+    desc: &D3D12_RESOURCE_DESC,
+    layout: D3D12_BARRIER_LAYOUT,
+) -> Option<D3D12_BARRIER_LAYOUT> {
+    if layout != D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS {
+        Some(layout)
+    } else if single_plane(desc) {
+        Some(D3D12_BARRIER_LAYOUT_COPY_SOURCE)
+    } else {
+        None
+    }
+}
+
 pub(super) fn host_uav_desc(
     guest_format: DXGI_FORMAT,
     slices: u32,

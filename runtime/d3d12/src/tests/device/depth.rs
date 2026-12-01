@@ -1,4 +1,4 @@
-use super::{host_initial_state, host_uav_desc, pair_primary};
+use super::{host_initial_layout, host_initial_state, host_uav_desc, pair_primary};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
@@ -104,4 +104,22 @@ fn initial_uav_maps_to_copy_source_only_for_single_plane_pairs() {
     let r32g8x24 = depth_desc(DXGI_FORMAT_R32G8X24_TYPELESS, 512, 512, 1, 0x0100_0006);
     assert_eq!(host_initial_state(&r32g8x24, D3D12_RESOURCE_STATE_UNORDERED_ACCESS), None);
     assert_eq!(host_initial_state(&r32g8x24, D3D12_RESOURCE_STATE_DEPTH_WRITE), Some(D3D12_RESOURCE_STATE_DEPTH_WRITE));
+}
+
+#[test]
+fn a_placed_single_plane_pair_starts_its_depth_surface_in_copy_source() {
+    // ProjectScarlett places this cube depth array in UNORDERED_ACCESS
+    // (slot 133); refusing it made the title assert and stop.
+    let r16 = depth_desc(DXGI_FORMAT_R16_TYPELESS, 768, 768, 6, 0x8030_0006);
+    assert_eq!(
+        host_initial_layout(&r16, D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS),
+        Some(D3D12_BARRIER_LAYOUT_COPY_SOURCE)
+    );
+    assert_eq!(
+        host_initial_layout(&r16, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE),
+        Some(D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE)
+    );
+
+    let r32g8x24 = depth_desc(DXGI_FORMAT_R32G8X24_TYPELESS, 512, 512, 1, 0x0100_0006);
+    assert_eq!(host_initial_layout(&r32g8x24, D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS), None);
 }

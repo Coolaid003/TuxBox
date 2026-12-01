@@ -678,9 +678,19 @@ unsafe fn place_gpu_target(
 ) -> HRESULT {
     let initial = super::format::host_initial_layout(desc, initial);
     let primary = super::depth::primary(desc);
-    if primary.is_some() && initial == D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS {
-        return E_NOTIMPL;
-    }
+    let initial = if primary.is_some() && initial == D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS {
+        // A paired depth image the title starts in unordered access: its
+        // companion takes the writes, and the depth surface waits in COPY_SOURCE
+        // as the committed path parks it. A two-plane pair cannot start there.
+        let Some(parked) =
+            super::depth::paired(desc).then(|| super::depth::host_initial_layout(desc, initial)).flatten()
+        else {
+            return E_NOTIMPL;
+        };
+        parked
+    } else {
+        initial
+    };
     let mut host = D3D12_RESOURCE_DESC1 {
         Dimension: desc.Dimension,
         Alignment: desc.Alignment,
