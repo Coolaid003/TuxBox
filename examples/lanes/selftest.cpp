@@ -53,7 +53,7 @@ constexpr size_t slot_copy_memory = 62, slot_write32 = 71, slot_write64 = 72, sl
                  slot_emit_sizes = 120, slot_dispatch_mesh = 129, slot_sync_top = 131, slot_sync_bottom = 132;
 constexpr size_t slot_compute_root = 33, device_create_compute = 62, device_create_stream = 86;
 constexpr size_t slot_bind_heaps = 32, slot_compute_table = 35, queue_wait = 17;
-constexpr size_t slot_graphics_root = 34, slot_graphics_table = 36, slot_targets = 50, slot_clear_target = 52;
+constexpr size_t slot_graphics_root = 34, slot_graphics_table = 36, slot_targets = 50, slot_clear_depth = 51, slot_clear_target = 52;
 constexpr size_t slot_execute_indirect = 61, slot_root_constants = 39, slot_root_srv = 43,
                  slot_root_uav = 45;
 constexpr size_t queue_signal = 16, queue_copy_mappings = 31, queue_execute_frame = 35, device_place = 44, device_create_list = 73;
@@ -81,6 +81,8 @@ using BindHeaps = void (WINAPI*)(ID3D12GraphicsCommandList*, UINT, ID3D12Descrip
 using SetTable = void (WINAPI*)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_DESCRIPTOR_HANDLE);
 using SetTargets = void (WINAPI*)(ID3D12GraphicsCommandList*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, BOOL,
                                   const D3D12_CPU_DESCRIPTOR_HANDLE*);
+using ClearDepth = void (WINAPI*)(ID3D12GraphicsCommandList*, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CLEAR_FLAGS, float,
+                                  UINT8, UINT, const D3D12_RECT*);
 using WaitQueue = HRESULT (WINAPI*)(ID3D12CommandQueue*, ID3D12Fence*, UINT64);
 using GpuHandle = UINT64 (WINAPI*)(ID3D12DescriptorHeap*);
 using EmitSizes = void (WINAPI*)(ID3D12GraphicsCommandList*,
@@ -786,11 +788,12 @@ void mixed_lane_scenario(ID3D12Device* device) {
     check_wave_shader(device, {lane_shader, sizeof(lane_shader)}, lane_shader_expected);
 }
 
-// A root with two SRV tables (t0, space0; t0 to t3, space1) and one root
-// constant (b500), optionally with static samplers, for the console raster programs.
+// A root with two SRV tables (t0, space0; t0 to t3, space1) and root
+// constants (b500; one unless told), optionally with static samplers, for the console raster programs.
 ComPtr<ID3D12RootSignature> two_table_root(ID3D12Device* device, const D3D12_STATIC_SAMPLER_DESC* samplers,
                                             UINT count = 1, bool original = false, UINT table_entries = 4,
-                                            D3D12_ROOT_SIGNATURE_FLAGS flags = D3D12_ROOT_SIGNATURE_FLAG_NONE) {
+                                            D3D12_ROOT_SIGNATURE_FLAGS flags = D3D12_ROOT_SIGNATURE_FLAG_NONE,
+                                            UINT constants = 1) {
     D3D12_DESCRIPTOR_RANGE1 ranges[]{
         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0},
         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, table_entries, 0, 1, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0}};
@@ -804,7 +807,7 @@ ComPtr<ID3D12RootSignature> two_table_root(ID3D12Device* device, const D3D12_STA
         params[i].DescriptorTable = {1, &ranges[i]};
     }
     params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    params[2].Constants = {500, 0, 1};
+    params[2].Constants = {500, 0, constants};
     D3D12_VERSIONED_ROOT_SIGNATURE_DESC signature{D3D_ROOT_SIGNATURE_VERSION_1_1};
     signature.Desc_1_1 = {3, params, samplers ? count : 0u, samplers, flags};
     ComPtr<ID3DBlob> serialized;
@@ -819,14 +822,19 @@ ComPtr<ID3D12RootSignature> two_table_root(ID3D12Device* device, const D3D12_STA
 // The stream parts a console raster draw shares, for a vertex or a mesh pipeline.
 template <class Stream>
 ComPtr<ID3D12PipelineState> console_pipeline(ID3D12Device* device, Stream& parts, ID3D12RootSignature* root,
-                                             D3D12_SHADER_BYTECODE pixel, DXGI_FORMAT format) {
+                                             D3D12_SHADER_BYTECODE pixel, DXGI_FORMAT format,
+                                             bool equal_depth = false) {
     parts.root.payload = root;
     parts.ps.payload = pixel;
     parts.raster.payload.FillMode = D3D12_FILL_MODE_SOLID;
     parts.raster.payload.CullMode = D3D12_CULL_MODE_NONE;
     parts.raster.payload.DepthClipEnable = TRUE;
     parts.blend.payload.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-    parts.dsv.payload = DXGI_FORMAT_UNKNOWN;
+    parts.dsv.payload = equal_depth ? DXGI_FORMAT_D32_FLOAT : DXGI_FORMAT_UNKNOWN;
+    if (equal_depth) {
+        parts.depth.payload.DepthEnable = TRUE;
+        parts.depth.payload.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
+    }
     parts.formats.payload.NumRenderTargets = 1;
     parts.formats.payload.RTFormats[0] = format;
     D3D12_PIPELINE_STATE_STREAM_DESC stream{sizeof(parts), &parts};
@@ -839,14 +847,15 @@ ComPtr<ID3D12PipelineState> console_pipeline(ID3D12Device* device, Stream& parts
 // Draws a fullscreen triangle with `vertex` (the console vertex program unless
 // another is given), or with `mesh` when that is given, and `pixel` under `root`, into a 16x16 target of 32-bit
 // `format` cleared to zero. Table N is bound at view `tables[N]` of `view_heap`, with `sampler_heap` beside it
-// when given.
+// when given. With `depths`, the draw passes a depth test for equality against a target that holds the first
+// value in its left half and the second in its right.
 // Returns the texels, row by row.
 std::vector<UINT> draw_console_raster(ID3D12Device* device, ID3D12RootSignature* root, D3D12_SHADER_BYTECODE pixel,
                                       DXGI_FORMAT format, ID3D12DescriptorHeap* view_heap,
                                       std::initializer_list<UINT> tables, D3D12_SHADER_BYTECODE mesh = {},
                                       D3D12_SHADER_BYTECODE vertex = {raster_vertex, sizeof(raster_vertex)},
                                       ID3D12DescriptorHeap* sampler_heap = nullptr,
-                                      std::initializer_list<UINT> constants = {}) {
+                                      std::initializer_list<UINT> constants = {}, const float* depths = nullptr) {
     ComPtr<ID3D12PipelineState> pipeline;
     if (mesh.BytecodeLength) {
         frame_abi::MeshPipelineStream parts;
@@ -855,7 +864,7 @@ std::vector<UINT> draw_console_raster(ID3D12Device* device, ID3D12RootSignature*
     } else {
         frame_abi::RasterPipelineStream parts;
         parts.vs.payload = vertex;
-        pipeline = console_pipeline(device, parts, root, pixel, format);
+        pipeline = console_pipeline(device, parts, root, pixel, format, depths != nullptr);
     }
 
     constexpr UINT side = 16, pitch = 256;
@@ -880,11 +889,30 @@ std::vector<UINT> draw_console_raster(ID3D12Device* device, ID3D12RootSignature*
     check(device->CreateDescriptorHeap(&target_heap_desc, IID_PPV_ARGS(&target_heap)), "create target heap");
     const D3D12_CPU_DESCRIPTOR_HANDLE rtv{method<frame_abi::CpuHandle>(target_heap.Get(), 9)(target_heap.Get())};
     device->CreateRenderTargetView(target.Get(), nullptr, rtv);
+    ComPtr<ID3D12Resource> depth;
+    ComPtr<ID3D12DescriptorHeap> depth_heap;
+    D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
+    if (depths) {
+        auto depth_desc = target_desc;
+        depth_desc.Format = DXGI_FORMAT_D32_FLOAT;
+        depth_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+        check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &depth_desc,
+                                              D3D12_RESOURCE_STATE_DEPTH_WRITE, nullptr, IID_PPV_ARGS(&depth)),
+              "create depth target");
+        D3D12_DESCRIPTOR_HEAP_DESC depth_heap_desc{D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+        check(device->CreateDescriptorHeap(&depth_heap_desc, IID_PPV_ARGS(&depth_heap)), "create depth heap");
+        dsv.ptr = method<frame_abi::CpuHandle>(depth_heap.Get(), 9)(depth_heap.Get());
+        device->CreateDepthStencilView(depth.Get(), nullptr, dsv);
+    }
 
     Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
     auto* list = direct.list.Get();
     constexpr float clear[4]{};
     method<frame_abi::Clear>(list, slot_clear_target)(list, rtv, clear, 0, nullptr);
+    for (LONG half = 0; depths && half < 2; ++half) {
+        const D3D12_RECT part{half * LONG(side / 2), 0, (half + 1) * LONG(side / 2), LONG(side)};
+        method<ClearDepth>(list, slot_clear_depth)(list, dsv, D3D12_CLEAR_FLAG_DEPTH, depths[half], 0, 1, &part);
+    }
     method<SetRoot>(list, slot_graphics_root)(list, root);
     ID3D12DescriptorHeap* bound[]{view_heap, sampler_heap};
     method<BindHeaps>(list, slot_bind_heaps)(list, sampler_heap ? 2 : 1, bound);
@@ -893,7 +921,7 @@ std::vector<UINT> draw_console_raster(ID3D12Device* device, ID3D12RootSignature*
         method<SetTable>(list, slot_graphics_table)(list, parameter++, {gpu_base + UINT64(view) * stride});
     if (constants.size())
         method<SetConstants>(list, 40)(list, parameter, UINT(constants.size()), constants.begin(), 0);
-    method<SetTargets>(list, slot_targets)(list, 1, &rtv, FALSE, nullptr);
+    method<SetTargets>(list, slot_targets)(list, 1, &rtv, FALSE, depths ? &dsv : nullptr);
     const D3D12_VIEWPORT viewport{0, 0, float(side), float(side), 0, 1};
     const D3D12_RECT scissor{0, 0, LONG(side), LONG(side)};
     list->RSSetViewports(1, &viewport);
@@ -1072,6 +1100,55 @@ void raster_table_constants(ID3D12Device* device) {
             {base}, {}, {raster_vertex, sizeof(raster_vertex)}, nullptr, constants);
         for (UINT found : texels)
             if (found != expected) throw std::runtime_error("table/constants descriptor or root word was lost");
+    }
+}
+
+// Two tables followed by four root constants, read by both programs
+// (`raster_fixture.py`). The vertex program's depth is constant 0 over 65535
+// and the pipeline passes only equal depths, so the constant decides which half
+// of the target the draw covers. A vertex program that reads 0 covers neither.
+void raster_vertex_constants(ID3D12Device* device) {
+    auto root = two_table_root(device, nullptr, 1, false, 4, D3D12_ROOT_SIGNATURE_FLAG_NONE, 4);
+    constexpr UINT views = 16, view_bytes = 256, side = 16;
+    std::vector<UINT> words(views * view_bytes / 4);
+    for (UINT i = 0; i < views; ++i) words[i * view_bytes / 4] = i == 10 ? raster_expected : raster_decoy | i;
+    auto data = buffer(device, D3D12_HEAP_TYPE_UPLOAD, words.size() * 4, D3D12_RESOURCE_STATE_GENERIC_READ);
+    compute_fixture::upload(data.Get(), words.data(), words.size() * 4);
+    D3D12_DESCRIPTOR_HEAP_DESC heap_desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, views,
+                                         D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 1};
+    ComPtr<ID3D12DescriptorHeap> heap;
+    check(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)), "create view heap");
+    const UINT stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    const SIZE_T cpu = method<frame_abi::CpuHandle>(heap.Get(), 9)(heap.Get());
+    for (UINT i = 0; i < views; ++i) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.Format = DXGI_FORMAT_R32_TYPELESS;
+        view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view.Buffer = {UINT64(i) * view_bytes / 4, view_bytes / 4, 0, D3D12_BUFFER_SRV_FLAG_RAW};
+        device->CreateShaderResourceView(data.Get(), &view, {cpu + SIZE_T(i) * stride});
+    }
+    constexpr UINT materials[]{7, 300};
+    const UINT scale_bits = 0x37800080; // 1/65535, as the vertex program has it
+    float scale;
+    std::memcpy(&scale, &scale_bits, 4);
+    const float depths[]{float(materials[0]) * scale, float(materials[1]) * scale};
+    // The last material is in neither half, and 0 is what a lost constant reads.
+    for (UINT material : {7u, 300u, 9u, 0u}) {
+        const std::initializer_list<UINT> constants{material, 0x10200u, 0x1040000u, 0x8000080u};
+        UINT value = raster_expected;
+        for (UINT word : constants) value ^= word;
+        const auto texels = draw_console_raster(device, root.Get(),
+            {tables_constants_pixel, sizeof(tables_constants_pixel)}, DXGI_FORMAT_R32_UINT, heap.Get(), {0, 8}, {},
+            {constants_vertex, sizeof(constants_vertex)}, nullptr, constants, depths);
+        for (UINT i = 0; i < texels.size(); ++i) {
+            const UINT expected = material == materials[i % side / (side / 2)] ? value : 0;
+            if (texels[i] == expected) continue;
+            char message[160];
+            std::snprintf(message, sizeof(message), "material %u, texel %u,%u: expected %#x, found %#x", material,
+                          i % side, i / side, expected, texels[i]);
+            throw std::runtime_error(message);
+        }
     }
 }
 
@@ -5896,6 +5973,7 @@ constexpr Scenario scenarios[] = {
     {L"mixed-lane", mixed_lane_scenario},
     {L"raster-tables", raster_tables},
     {L"raster-table-constants", raster_table_constants},
+    {L"raster-vertex-constants", raster_vertex_constants},
     {L"lane-spill-interp", lane_spill_interp},
     {L"wave-alloc", wave_alloc_scenario},
     {L"raster-samplers", raster_samplers},
@@ -5988,7 +6066,7 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"ray-tracing-rehydrate", L"ray-tracing-refused-structure", L"ray-tracing-reserved-scratch",
                                              L"thread-dimensions", L"descriptor-reclaim", L"unwritten-descriptors",
                                              L"xbox-shader", L"wave64-shader", L"mixed-lane",
-                                             L"raster-tables", L"raster-table-constants", L"lane-spill-interp", L"wave-alloc", L"raster-samplers", L"compute-root",
+                                             L"raster-tables", L"raster-table-constants", L"raster-vertex-constants", L"lane-spill-interp", L"wave-alloc", L"raster-samplers", L"compute-root",
                                               L"mesh-samplers", L"mesh-sampler-single", L"mesh-sampler-rootless", L"mesh-direct-indexed", L"mesh-heap-read",
                                               L"mesh-descriptor-empty", L"mesh-descriptor-sparse",
                                               L"compute-root-recovery", L"compute-root-srv", L"descriptor-tail", L"descriptor-tail-original", L"descriptor-tail-stream", L"descriptor-tail-raster", L"descriptor-tail-raster-original", L"bindless-compute",
@@ -6018,7 +6096,7 @@ std::string run_selftest(const wchar_t* requested, const wchar_t* adapter) {
         // branch-chain's compile can outlast the default pipeline deadline.
         if (all && (!std::wcscmp(scenario.name, L"mesh-signature-none") || !std::wcscmp(scenario.name, L"branch-chain") || !std::wcscmp(scenario.name, L"wave64-shader") || !std::wcscmp(scenario.name, L"mixed-lane") || !std::wcscmp(scenario.name, L"raster-heap-stride") || !std::wcscmp(scenario.name, L"large-dispatch") || !std::wcscmp(scenario.name, L"compute-heap-stride") || !std::wcscmp(scenario.name, L"late-pipeline") || !std::wcscmp(scenario.name, L"raster-sampler-waterfall") || !std::wcsncmp(scenario.name, L"mesh-sampler", 12) || !std::wcsncmp(scenario.name, L"mesh-direct-indexed", 20) || !std::wcscmp(scenario.name, L"mesh-heap-read") || !std::wcsncmp(scenario.name, L"bindless-", 9)))
             continue;
-        if (all && (!std::wcscmp(scenario.name, L"raster-table-constants") || !std::wcsncmp(scenario.name, L"descriptor-tail", 15) || !std::wcsncmp(scenario.name, L"mesh-descriptor-", 16))) continue;
+        if (all && (!std::wcscmp(scenario.name, L"raster-table-constants") || !std::wcscmp(scenario.name, L"raster-vertex-constants") || !std::wcsncmp(scenario.name, L"descriptor-tail", 15) || !std::wcsncmp(scenario.name, L"mesh-descriptor-", 16))) continue;
         const auto name = narrow(scenario.name);
         try {
             auto device = create_scarlett_device(adapter, pci);
