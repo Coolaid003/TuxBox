@@ -297,9 +297,7 @@ unsafe fn record(
                     destination,
                     kind(&source_as, source),
                     kind(&destination_as, destination),
-                    |lo, hi| {
-                        crate::diagnostics::compaction::first_published_inside(&published, lo, hi)
-                    },
+                    |lo, hi| crate::diagnostics::compaction::first_published_inside(&published, lo, hi),
                 );
             }
             // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
@@ -433,10 +431,10 @@ pub(super) unsafe extern "system" fn copy(
         state.error = E_POINTER;
         return;
     };
+    let list_id = core::ptr::from_ref(list).addr();
     // SAFETY: `owner` is the list's parent, the guest device recording it (`commands` module docs).
-    if let Err(error) =
-        unsafe { record(&mut state, &host, owner, destination, source, mode, core::ptr::from_ref(list).addr()) }
-    {
+    let recorded = unsafe { record(&mut state, &host, owner, destination, source, mode, list_id) };
+    if let Err(error) = recorded {
         crate::diagnostics::recording_error(format_args!(
             "slot 119 AS copy mode {}, source {source:#x}, destination {destination:#x}: {:?}",
             mode.0,
@@ -526,11 +524,7 @@ pub(super) unsafe extern "system" fn postbuild(
         if sources.iter().any(|&va| va == 0 || !va.is_multiple_of(alignment)) {
             return Err(E_INVALIDARG.into());
         }
-        crate::diagnostics::compaction::note_request(
-            core::ptr::from_ref(list).addr(),
-            desc.DestBuffer,
-            sources,
-        );
+        crate::diagnostics::compaction::note_request(core::ptr::from_ref(list).addr(), desc.DestBuffer, sources);
         let mut patched: Vec<Option<u64>> = Vec::new();
         patched.try_reserve_exact(sources.len()).map_err(|_| E_OUTOFMEMORY)?;
         state.scene_commands.try_reserve(sources.len()).map_err(|_| E_OUTOFMEMORY)?;

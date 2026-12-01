@@ -162,6 +162,7 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
     let label_writes = std::cell::RefCell::new(Vec::new());
     let timing_enabled = crate::gpu_timing::enabled();
     let timestamp_frequency = if timing_enabled {
+        // SAFETY: the queue is live; the call only reads its timestamp frequency.
         unsafe { queue.native.GetTimestampFrequency() }.unwrap_or(0)
     } else {
         0
@@ -243,11 +244,7 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
             fed_views.borrow_mut().extend(state.fed_heaps.iter().cloned());
             heap_write_uses.borrow_mut().extend(super::heap_writes::HeapWrites::submitted(&state.heap_writes));
             trace_samples.borrow_mut().extend(state.trace_samples.iter().cloned());
-            if let Some(batch) = state
-                .gpu_timer
-                .as_ref()
-                .and_then(|timer| timer.batch(timestamp_frequency))
-            {
+            if let Some(batch) = state.gpu_timer.as_ref().and_then(|timer| timer.batch(timestamp_frequency)) {
                 let mut timing = timing.borrow_mut();
                 timing.try_reserve(1).map_err(|_| E_OUTOFMEMORY)?;
                 timing.push(batch);

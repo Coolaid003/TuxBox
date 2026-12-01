@@ -17,9 +17,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-static ENABLED: LazyLock<bool> = LazyLock::new(|| {
-    std::env::var("TUXBOX_TRACE_AS_COMPACTION").is_ok_and(|v| !v.is_empty() && v != "0")
-});
+static ENABLED: LazyLock<bool> =
+    LazyLock::new(|| std::env::var("TUXBOX_TRACE_AS_COMPACTION").is_ok_and(|v| !v.is_empty() && v != "0"));
 
 pub(crate) fn enabled() -> bool {
     *ENABLED
@@ -64,6 +63,7 @@ fn read_title_u64(va: u64) -> Option<u64> {
         return None;
     }
     let mut mbi = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: VirtualQuery only reads the address space's description into `mbi`.
     if unsafe { VirtualQuery(Some(va as _), &mut mbi, size_of_val(&mbi)) } == 0
         || mbi.State != MEM_COMMIT
         || mbi.Protect.0 & (PAGE_GUARD.0 | PAGE_NOACCESS.0) != 0
@@ -91,14 +91,7 @@ pub(crate) fn note_request(list: usize, slot_base: u64, sources: &[u64]) {
         state.requests.clear();
     }
     for (i, &source) in sources.iter().enumerate() {
-        state.requests.insert(
-            source,
-            Request {
-                slot: slot_base + 8 * i as u64,
-                list,
-                at: now,
-            },
-        );
+        state.requests.insert(source, Request { slot: slot_base + 8 * i as u64, list, at: now });
     }
     recheck(&mut state, now);
 }
@@ -123,9 +116,8 @@ pub(crate) fn note_copy(
     let request = state.requests.get(&source).copied();
     let seen = request.and_then(|r| read_title_u64(r.slot));
     let same_list = request.is_some_and(|r| r.list == list);
-    let overlap = seen
-        .filter(|&size| size != 0)
-        .and_then(|size| first_inside(destination, destination.saturating_add(size)));
+    let overlap =
+        seen.filter(|&size| size != 0).and_then(|size| first_inside(destination, destination.saturating_add(size)));
     let in_place = source_kind == "pool" && destination_kind == "pool";
     let problems: Vec<&str> = [
         (request.is_none(), "no size request seen"),
@@ -138,11 +130,7 @@ pub(crate) fn note_copy(
     .filter_map(|(hit, why)| hit.then_some(why))
     .collect();
     let flagged = !problems.is_empty();
-    let f = if flagged {
-        FLAGGED.fetch_add(1, Ordering::Relaxed) + 1
-    } else {
-        FLAGGED.load(Ordering::Relaxed)
-    };
+    let f = if flagged { FLAGGED.fetch_add(1, Ordering::Relaxed) + 1 } else { FLAGGED.load(Ordering::Relaxed) };
     if should_log(n) || (flagged && should_log(f)) {
         super::log(&format!(
             "AS compaction copy #{n} src={source:#x} dst={destination:#x} backing={source_kind}->{destination_kind}{} title_size={} asked_ago_ms={} {}{}",
@@ -150,24 +138,14 @@ pub(crate) fn note_copy(
             seen.map_or_else(|| "?".into(), |s| s.to_string()),
             request.map_or_else(|| "-".into(), |r| now.duration_since(r.at).as_millis().to_string()),
             overlap.map_or_else(String::new, |g| format!("overlaps={g:#x} ")),
-            if flagged {
-                format!("<-- {}", problems.join("; "))
-            } else {
-                String::from("ok")
-            },
+            if flagged { format!("<-- {}", problems.join("; ")) } else { String::from("ok") },
         ));
     }
     if let (Some(r), Some(seen)) = (request, seen) {
         if state.pending.len() >= MAX_PENDING {
             state.pending.pop_front();
         }
-        state.pending.push_back(Pending {
-            slot: r.slot,
-            seen,
-            source,
-            destination,
-            at: now,
-        });
+        state.pending.push_back(Pending { slot: r.slot, seen, source, destination, at: now });
     }
     if n.is_multiple_of(512) {
         super::log(&format!(
@@ -211,10 +189,7 @@ fn recheck(state: &mut State, now: Instant) {
 /// inside `(lo, hi)`.
 pub(crate) fn first_published_inside(published: &[(u64, u64)], lo: u64, hi: u64) -> Option<u64> {
     let start = published.partition_point(|&(guest, _)| guest <= lo);
-    published
-        .get(start)
-        .map(|&(guest, _)| guest)
-        .filter(|&guest| guest < hi)
+    published.get(start).map(|&(guest, _)| guest).filter(|&guest| guest < hi)
 }
 
 #[cfg(test)]

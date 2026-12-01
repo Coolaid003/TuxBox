@@ -312,14 +312,11 @@ pub(crate) unsafe fn relocated(owner: &IUnknown) -> Arc<[(u64, u64)]> {
 /// # Safety
 /// The owner must identify the controlling guest device.
 pub(crate) unsafe fn published(owner: &IUnknown) -> Vec<(u64, u64)> {
+    // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
     let registry = &unsafe { guest(owner) }.state.blas;
     let index = lock(&registry.index);
     let mappings = lock(&registry.mappings);
-    let mut entries: Vec<(u64, u64)> = mappings
-        .addresses
-        .iter()
-        .map(|(&guest, &native)| (guest, native))
-        .collect();
+    let mut entries: Vec<(u64, u64)> = mappings.addresses.iter().map(|(&guest, &native)| (guest, native)).collect();
     for ((kind, _), group) in index.iter() {
         if *kind != Kind::Structure {
             continue;

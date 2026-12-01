@@ -52,13 +52,10 @@ impl ListTimer {
         unsafe { list.GetDevice(&mut device)? };
         let device = device.ok_or(E_POINTER)?;
         let mut heap: Option<ID3D12QueryHeap> = None;
+        // SAFETY: the device is live and the description is a valid timestamp heap.
         unsafe {
             device.CreateQueryHeap(
-                &D3D12_QUERY_HEAP_DESC {
-                    Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
-                    Count: PAIRS * 2,
-                    NodeMask: 0,
-                },
+                &D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: PAIRS * 2, NodeMask: 0 },
                 &mut heap,
             )?
         };
@@ -68,18 +65,13 @@ impl ListTimer {
             Height: 1,
             DepthOrArraySize: 1,
             MipLevels: 1,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
             ..Default::default()
         };
-        let properties = D3D12_HEAP_PROPERTIES {
-            Type: D3D12_HEAP_TYPE_READBACK,
-            ..Default::default()
-        };
+        let properties = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
         let mut readback: Option<ID3D12Resource> = None;
+        // SAFETY: the device is live and the descriptions are a valid readback buffer.
         unsafe {
             device.CreateCommittedResource(
                 &properties,
@@ -97,11 +89,7 @@ impl ListTimer {
             &properties,
             crate::device::charges::Category::Diagnostics,
         );
-        Ok(Self {
-            heap: heap.ok_or(E_POINTER)?,
-            readback,
-            labels: Vec::new(),
-        })
+        Ok(Self { heap: heap.ok_or(E_POINTER)?, readback, labels: Vec::new() })
     }
 
     /// Open a timed call; returns its pair index, or `None` once the heap is full.
@@ -113,32 +101,24 @@ impl ListTimer {
     ) -> Option<u32> {
         let index = u32::try_from(self.labels.len()).ok().filter(|&i| i < PAIRS)?;
         self.labels.try_reserve(1).ok()?;
-        let name = label
-            .cloned()
-            .unwrap_or_else(|| Arc::from(format!("pipeline {pipeline:#x}")));
+        let name = label.cloned().unwrap_or_else(|| Arc::from(format!("pipeline {pipeline:#x}")));
         self.labels.push(name);
+        // SAFETY: `host` is open and `index * 2` is inside the heap (`index < PAIRS`).
         unsafe { host.EndQuery(&self.heap, D3D12_QUERY_TYPE_TIMESTAMP, index * 2) };
         Some(index)
     }
 
     pub(crate) fn end(&self, host: &ID3D12GraphicsCommandList, index: u32) {
+        // SAFETY: `host` is open and `index` came from `begin`, so the query is inside the heap.
         unsafe { host.EndQuery(&self.heap, D3D12_QUERY_TYPE_TIMESTAMP, index * 2 + 1) };
     }
 
     /// At `Close`: copy every recorded timestamp into the readback buffer.
     pub(crate) fn resolve(&self, host: &ID3D12GraphicsCommandList) {
         if !self.labels.is_empty() {
-            let count = self.labels.len() as u32 * 2;
-            unsafe {
-                host.ResolveQueryData(
-                    &self.heap,
-                    D3D12_QUERY_TYPE_TIMESTAMP,
-                    0,
-                    count,
-                    &self.readback,
-                    0,
-                )
-            };
+            let count = u32::try_from(self.labels.len()).unwrap_or(PAIRS).min(PAIRS) * 2;
+            // SAFETY: `host` is open, the queries were ended on it and the readback holds `PAIRS` pairs.
+            unsafe { host.ResolveQueryData(&self.heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, count, &self.readback, 0) };
         }
     }
 
@@ -169,16 +149,15 @@ impl Batch {
         let bytes = self.labels.len() * 16;
         let range = D3D12_RANGE { Begin: 0, End: bytes };
         let mut data = core::ptr::null_mut();
-        if unsafe { self.readback.Map(0, Some(&range), Some(&mut data)) }.is_err()
-            || data.is_null()
-        {
+        // SAFETY: the submission's fence completed, so the GPU is done with the readback buffer.
+        if unsafe { self.readback.Map(0, Some(&range), Some(&mut data)) }.is_err() || data.is_null() {
             return;
         }
         // SAFETY: `readback` holds `PAIRS * 16` bytes and `labels.len() <= PAIRS`.
-        let stamps =
-            unsafe { core::slice::from_raw_parts(data.cast::<u64>(), self.labels.len() * 2) };
+        let stamps = unsafe { core::slice::from_raw_parts(data.cast::<u64>(), self.labels.len() * 2) };
         let mut totals = totals().lock().unwrap_or_else(|e| e.into_inner());
         accumulate(&mut totals, &self.labels, stamps, self.frequency);
+        // SAFETY: the buffer was mapped above and nothing written is kept.
         unsafe { self.readback.Unmap(0, Some(&D3D12_RANGE::default())) };
         report(&mut totals, Instant::now());
     }
@@ -203,11 +182,7 @@ fn pending() -> &'static Mutex<VecDeque<PendingSubmission>> {
 pub(crate) fn submit(fence: ID3D12Fence, value: u64, batches: Vec<Batch>) {
     if !batches.is_empty() {
         let mut queue = pending().lock().unwrap_or_else(|e| e.into_inner());
-        queue.push_back(PendingSubmission {
-            fence,
-            value,
-            batches,
-        });
+        queue.push_back(PendingSubmission { fence, value, batches });
     }
     reap();
 }
@@ -262,7 +237,7 @@ fn format_window(totals: &Totals, seconds: f64) -> Vec<String> {
         totals.by_label.len()
     ));
     let mut ranked: Vec<_> = totals.by_label.iter().collect();
-    ranked.sort_unstable_by(|a, b| b.1.1.cmp(&a.1.1));
+    ranked.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.1.1));
     for (label, &(calls, ticks)) in ranked.into_iter().take(TOP) {
         lines.push(format!(
             "gpu pso {label} calls={calls} total_us={} mean_us={}",

@@ -501,10 +501,7 @@ impl Recording {
             return None;
         }
         if self.gpu_timer.is_none() {
-            if !matches!(
-                self.list_type,
-                D3D12_COMMAND_LIST_TYPE_DIRECT | D3D12_COMMAND_LIST_TYPE_COMPUTE
-            ) {
+            if !matches!(self.list_type, D3D12_COMMAND_LIST_TYPE_DIRECT | D3D12_COMMAND_LIST_TYPE_COMPUTE) {
                 return None;
             }
             self.gpu_timer = crate::gpu_timing::ListTimer::new(&self.active.native).ok();
@@ -515,9 +512,7 @@ impl Recording {
             None => 0,
         };
         let label = self.bindings.trace_name.as_ref();
-        self.gpu_timer
-            .as_mut()?
-            .begin(&self.active.native, label, pipeline)
+        self.gpu_timer.as_mut()?.begin(&self.active.native, label, pipeline)
     }
 
     pub(super) fn timer_end(&self, index: Option<u32>) {
@@ -526,21 +521,13 @@ impl Recording {
         }
     }
 
-    pub(super) fn compute_dispatch(
-        &mut self,
-        list: &List,
-        dispatch: impl FnOnce(&ID3D12GraphicsCommandList),
-    ) {
+    pub(super) fn compute_dispatch(&mut self, list: &List, dispatch: impl FnOnce(&ID3D12GraphicsCommandList)) {
         let timed = self.timer_begin();
         self.compute_dispatch_untimed(list, dispatch);
         self.timer_end(timed);
     }
 
-    fn compute_dispatch_untimed(
-        &mut self,
-        list: &List,
-        dispatch: impl FnOnce(&ID3D12GraphicsCommandList),
-    ) {
+    fn compute_dispatch_untimed(&mut self, list: &List, dispatch: impl FnOnce(&ID3D12GraphicsCommandList)) {
         self.record_unknown_write();
         let null_usage = self.bindings.null_usage.clone();
         let native = self.active.native.clone();
@@ -685,12 +672,7 @@ impl Recording {
         self.timer_end(timed);
     }
 
-    fn draw_untimed(
-        &mut self,
-        list: &List,
-        rasterizes: bool,
-        draw: impl FnOnce(&ID3D12GraphicsCommandList),
-    ) {
+    fn draw_untimed(&mut self, list: &List, rasterizes: bool, draw: impl FnOnce(&ID3D12GraphicsCommandList)) {
         // Unlike a dispatch or a copy, a draw is not taken as a writer of
         // indirect arguments: a barrier before each indirect draw would end
         // the host's render pass every time.
