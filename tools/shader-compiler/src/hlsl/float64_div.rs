@@ -78,13 +78,15 @@ uint2 tb_div_scale_f64(uint2 s0, uint2 s1, uint2 s2, out uint vccBit) {
     if (e2 <= 53u) return tb_f64_ldexp(s0, 128, 0xc0u);
     return s0;
 }
-uint tb_div_fixup_f32(uint s0, uint s1, uint s2) {
+// A signaling NaN source passes through unchanged unless MODE.IEEE is set.
+uint tb_div_fixup_f32(uint s0, uint s1, uint s2, uint mode) {
     uint sign = (s1 ^ s2) & 0x80000000u;
     uint e1 = (s1 >> 23) & 0xffu, m1 = s1 & 0x7fffffu;
     uint e2 = (s2 >> 23) & 0xffu, m2 = s2 & 0x7fffffu;
     bool n1 = e1 == 0xffu && m1 != 0u, n2 = e2 == 0xffu && m2 != 0u;
-    if (n2) return s2 | 0x400000u;
-    if (n1) return s1 | 0x400000u;
+    uint quiet = (mode & 0x200u) != 0u ? 0x400000u : 0u;
+    if (n2) return s2 | quiet;
+    if (n1) return s1 | quiet;
     bool z1 = (s1 & 0x7fffffffu) == 0u, z2 = (s2 & 0x7fffffffu) == 0u;
     bool i1 = e1 == 0xffu && m1 == 0u, i2 = e2 == 0xffu && m2 == 0u;
     if ((z1 && z2) || (i1 && i2)) return 0xffc00000u;
@@ -92,22 +94,23 @@ uint tb_div_fixup_f32(uint s0, uint s1, uint s2) {
     if (i1 || z2) return sign;
     return sign | (s0 & 0x7fffffffu);
 }
-uint tb_div_fixup_f16(uint s0, uint s1, uint s2) {
+uint tb_div_fixup_f16(uint s0, uint s1, uint s2, uint mode) {
     uint sign = (s1 ^ s2) & 0x8000u;
     uint a1 = s1 & 0x7fffu, a2 = s2 & 0x7fffu;
-    if (a2 > 0x7c00u) return s2 | 0x200u;
-    if (a1 > 0x7c00u) return s1 | 0x200u;
+    uint quiet = (mode & 0x200u) != 0u ? 0x200u : 0u;
+    if (a2 > 0x7c00u) return s2 | quiet;
+    if (a1 > 0x7c00u) return s1 | quiet;
     if ((a1 == 0u && a2 == 0u) || (a1 == 0x7c00u && a2 == 0x7c00u)) return 0xfe00u;
     if (a1 == 0u || a2 == 0x7c00u) return sign | 0x7c00u;
     if (a1 == 0x7c00u || a2 == 0u) return sign;
     return sign | (s0 & 0x7fffu);
 }
-uint2 tb_div_fixup_f64(uint2 s0, uint2 s1, uint2 s2) {
+uint2 tb_div_fixup_f64(uint2 s0, uint2 s1, uint2 s2, uint mode) {
     uint sign = (s1.y ^ s2.y) & 0x80000000u;
     uint e1 = (s1.y >> 20) & 0x7ffu, m1 = (s1.y & 0xfffffu) | s1.x;
     uint e2 = (s2.y >> 20) & 0x7ffu, m2 = (s2.y & 0xfffffu) | s2.x;
-    if (e2 == 0x7ffu && m2 != 0u) return uint2(s2.x, s2.y | 0x80000u);
-    if (e1 == 0x7ffu && m1 != 0u) return uint2(s1.x, s1.y | 0x80000u);
+    if (e2 == 0x7ffu && m2 != 0u) return tb_f64_qnan(s2, mode);
+    if (e1 == 0x7ffu && m1 != 0u) return tb_f64_qnan(s1, mode);
     bool z1 = ((s1.y & 0x7fffffffu) | s1.x) == 0u, z2 = ((s2.y & 0x7fffffffu) | s2.x) == 0u;
     bool i1 = e1 == 0x7ffu && m1 == 0u, i2 = e2 == 0x7ffu && m2 == 0u;
     if ((z1 && z2) || (i1 && i2)) return uint2(0u, 0xfff80000u);
@@ -115,14 +118,18 @@ uint2 tb_div_fixup_f64(uint2 s0, uint2 s1, uint2 s2) {
     if (i1 || z2) return uint2(0u, sign);
     return uint2(s0.x, sign | (s0.y & 0x7fffffffu));
 }
+// With VCC set the result is scaled by 2^64 (f32) or 2^128 (f64) when |S2| is
+// at least 2.0, else by 2^-64 or 2^-128. The f64 form scales before its one
+// rounding; the f32 form still rounds twice. The f64 form keeps denormal
+// sources whatever MODE says.
 uint tb_div_fmas_f32(uint s0, uint s1, uint s2, bool vccSet) {
     precise float r = mad(asfloat(s0), asfloat(s1), asfloat(s2));
-    if (vccSet) r *= 4294967296.0;
+    if (vccSet) r *= ((s2 >> 23) & 0xffu) >= 128u ? 18446744073709551616.0 : 5.42101086242752217e-20;
     return asuint(r);
 }
 uint2 tb_div_fmas_f64(uint2 s0, uint2 s1, uint2 s2, bool vccSet, uint mode) {
-    uint2 r = tb_f64_fma(s0, s1, s2, mode);
-    return vccSet ? tb_f64_ldexp(r, 64, mode) : r;
+    int k = vccSet ? (((s2.y >> 20) & 0x7ffu) >= 1024u ? 128 : -128) : 0;
+    return tb_f64_fma_scaled(s0, s1, s2, k, mode | 0x40u);
 }
 static const uint tb_two_over_pi[38] = {
     0xa2f9836eu, 0x4e441529u, 0xfc2757d1u, 0xf534ddc0u, 0xdb629599u, 0x3c439041u,
@@ -134,7 +141,8 @@ static const uint tb_two_over_pi[38] = {
     0x56033046u, 0xfc7b6babu
 };
 uint tb_2pi_word(uint idx) { return idx < 38u ? tb_two_over_pi[idx] : 0u; }
-uint2 tb_trig_preop_f64(uint2 s0, uint s1) {
+// The result is rounded to nearest; a denormal result is flushed unless MODE allows f64 output denormals.
+uint2 tb_trig_preop_f64(uint2 s0, uint s1, uint mode) {
     uint e0 = (s0.y >> 20) & 0x7ffu;
     uint shift = (s1 & 31u) * 53u;
     if (e0 > 1077u) shift += e0 - 1077u;
@@ -144,7 +152,7 @@ uint2 tb_trig_preop_f64(uint2 s0, uint s1) {
     uint lo32 = b == 0u ? w1 : ((w1 << b) | (w2 >> (32u - b)));
     uint2 r53 = uint2((hi32 << 21) | (lo32 >> 11), hi32 >> 11);
     int scale = -53 - int(shift) + (e0 >= 1968u ? 128 : 0);
-    return tb_f64_norm128(0u, 52 + scale, tb_u128_shl(uint4(r53.x, r53.y, 0u, 0u), 72u), 0xc0u);
+    return tb_f64_norm128(0u, 52 + scale, tb_u128_shl(uint4(r53.x, r53.y, 0u, 0u), 72u), 0x40u | (mode & 0x80u));
 }
 "#;
 
@@ -241,7 +249,7 @@ impl Emitter<'_> {
             "v_trig_preop_f64" => {
                 let s0 = read_f64_src(self, &ins.src[0], abs_mask & 1 != 0, neg_mask & 1 != 0)?;
                 let s1 = r(&ins.src[1])?;
-                let mut expr = format!("tb_trig_preop_f64({s0}, {s1})");
+                let mut expr = format!("tb_trig_preop_f64({s0}, {s1}, {mode})");
                 if clamp || ins.aux.imm2 != 0 {
                     expr = format!("tb_f64_mod({expr}, {}, {}u)", if clamp { "true" } else { "false" }, ins.aux.imm2);
                 }
@@ -256,7 +264,7 @@ impl Emitter<'_> {
                         if self.resolve_wave32 { "((vcc_lo & tb_lane_bit) != 0u)" } else { "((vcc_lo & 1u) != 0u)" };
                     format!("tb_div_fmas_f64({s0}, {s1}, {s2}, {vcc}, {mode})")
                 } else {
-                    format!("tb_div_fixup_f64({s0}, {s1}, {s2})")
+                    format!("tb_div_fixup_f64({s0}, {s1}, {s2}, {mode})")
                 };
                 if clamp || ins.aux.imm2 != 0 {
                     expr = format!("tb_f64_mod({expr}, {}, {}u)", if clamp { "true" } else { "false" }, ins.aux.imm2);
@@ -272,7 +280,7 @@ impl Emitter<'_> {
                         if self.resolve_wave32 { "((vcc_lo & tb_lane_bit) != 0u)" } else { "((vcc_lo & 1u) != 0u)" };
                     format!("tb_div_fmas_f32({s0}, {s1}, {s2}, {vcc})")
                 } else {
-                    format!("tb_div_fixup_f32({s0}, {s1}, {s2})")
+                    format!("tb_div_fixup_f32({s0}, {s1}, {s2}, {mode})")
                 };
                 if ins.aux.imm2 != 0 {
                     let k = match ins.aux.imm2 {
@@ -303,7 +311,7 @@ impl Emitter<'_> {
                     Ok(h)
                 };
                 let (s0, s1, s2) = (half_arg(0)?, half_arg(1)?, half_arg(2)?);
-                let mut res = format!("tb_div_fixup_f16({s0}, {s1}, {s2})");
+                let mut res = format!("tb_div_fixup_f16({s0}, {s1}, {s2}, {mode})");
                 if clamp {
                     res = format!("tb_f16_rne(saturate(f16tof32({res})))");
                 }

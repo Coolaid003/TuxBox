@@ -94,3 +94,35 @@ fn unpack_assigns_its_significand_once_from_scalars() {
     assert!(body.contains("sig = uint2(low, high);"), "{body}");
     assert!(!body.contains("return;"), "an early return makes the out vector a merge again: {body}");
 }
+
+/// Native RDNA2 execution (tools/native_rdna2/check_translated.py) settled
+/// these: V_DIV_FMAS scales by 2^±128 (f64) or 2^±64 (f32) by the exponent of
+/// S2, the f64 form before its one rounding and keeping denormal sources; the fixup forms quiet a NaN
+/// source only under MODE.IEEE; V_TRIG_PREOP_F64 flushes a denormal result
+/// unless MODE allows f64 output denormals; a f16 dot product's NaN is quiet.
+#[test]
+fn division_steps_follow_the_measured_mode_rules() {
+    let mut words = Vec::new();
+    words.extend_from_slice(&vop3(367, 26, 258, 259, 260)); // v_div_fmas_f32
+    words.extend_from_slice(&vop3(368, 28, 258, 260, 262)); // v_div_fmas_f64
+    words.extend_from_slice(&vop3(351, 30, 258, 259, 260)); // v_div_fixup_f32
+    words.extend_from_slice(&vop3(352, 32, 258, 260, 262)); // v_div_fixup_f64
+    words.extend_from_slice(&vop3(863, 34, 258, 259, 260)); // v_div_fixup_f16
+    words.extend_from_slice(&vop3(372, 36, 258, 260, 0)); // v_trig_preop_f64
+    words.push(0x0400_0000 | (3 << 17) | (2 << 9) | 257); // v_dot2c_f32_f16 v3, v1, v2
+    let hlsl = translate_compute(&words);
+    assert!(hlsl.contains("tb_f64_fma_scaled(s0, s1, s2, k, mode | 0x40u)"), "{hlsl}");
+    assert!(hlsl.contains(">= 1024u ? 128 : -128"), "{hlsl}");
+    assert!(hlsl.contains(">= 128u ? 18446744073709551616.0 : 5.42101086242752217e-20"), "{hlsl}");
+    assert!(!hlsl.contains("tb_f64_ldexp(r, 64, mode)"), "{hlsl}");
+    assert!(hlsl.contains("tb_div_fixup_f32(v2, v3, v4, 0xc0u)"), "{hlsl}");
+    assert!(hlsl.contains("((v4) & 0xffffu), 0xc0u)"), "{hlsl}");
+    assert!(hlsl.contains("tb_div_fixup_f64(uint2(v2, v3), uint2(v4, v5), uint2(v6, v7), 0xc0u)"), "{hlsl}");
+    assert!(hlsl.contains("uint quiet = (mode & 0x200u) != 0u ? 0x400000u : 0u;"), "{hlsl}");
+    assert!(hlsl.contains("uint quiet = (mode & 0x200u) != 0u ? 0x200u : 0u;"), "{hlsl}");
+    assert!(hlsl.contains("return tb_f64_qnan(s2, mode);"), "{hlsl}");
+    assert!(!hlsl.contains("s2 | 0x200u") && !hlsl.contains("s2 | 0x400000u"), "{hlsl}");
+    assert!(hlsl.contains("0x40u | (mode & 0x80u)"), "{hlsl}");
+    assert!(hlsl.contains("tb_trig_preop_f64(uint2(v2, v3), v4, 0xc0u)"), "{hlsl}");
+    assert!(hlsl.contains("? r | 0x400000u : r;"), "{hlsl}");
+}

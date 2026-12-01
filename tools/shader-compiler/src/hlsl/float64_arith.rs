@@ -182,7 +182,8 @@ uint2 tb_f64_mul(uint2 a, uint2 b, uint mode) {
     if (za || zb) return uint2(0u, sign);
     return tb_f64_norm128(sign, ea + eb, tb_u128_shl(tb_u64_mul128(sigA, sigB), 20u), mode);
 }
-uint2 tb_f64_fma(uint2 a, uint2 b, uint2 c, uint mode) {
+// The exact a * b + c times 2^k, rounded once. V_DIV_FMAS_F64 scales this way.
+uint2 tb_f64_fma_scaled(uint2 a, uint2 b, uint2 c, int k, uint mode) {
     uint sa, sb, sc; int ea, eb, ec; uint2 sigA, sigB, sigC; bool na, nb, nc, ia, ib, ic, za, zb, zc;
     tb_f64_unpack(a, mode, sa, ea, sigA, na, ia, za);
     tb_f64_unpack(b, mode, sb, eb, sigB, nb, ib, zb);
@@ -197,12 +198,13 @@ uint2 tb_f64_fma(uint2 a, uint2 b, uint2 c, uint mode) {
     if (ip) return uint2(0u, sp | 0x7ff00000u);
     if (ic) return c;
     if ((za || zb) && zc) return uint2(0u, (sp == sc ? sp : (((mode >> 2) & 3u) == 2u ? 0x80000000u : 0u)));
-    if (za || zb) return c;
-    uint4 prod = tb_u128_shl(tb_u64_mul128(sigA, sigB), 20u);
-    if (zc) return tb_f64_norm128(sp, ea + eb, prod, mode);
     uint4 addend = tb_u128_shl(uint4(sigC.x, sigC.y, 0u, 0u), 72u);
-    return tb_f64_add_sub_128(sp, ea + eb, prod, sc, ec, addend, mode);
+    if (za || zb) return k == 0 ? c : tb_f64_norm128(sc, ec + k, addend, mode);
+    uint4 prod = tb_u128_shl(tb_u64_mul128(sigA, sigB), 20u);
+    if (zc) return tb_f64_norm128(sp, ea + eb + k, prod, mode);
+    return tb_f64_add_sub_128(sp, ea + eb + k, prod, sc, ec + k, addend, mode);
 }
+uint2 tb_f64_fma(uint2 a, uint2 b, uint2 c, uint mode) { return tb_f64_fma_scaled(a, b, c, 0, mode); }
 uint2 tb_f64_rcp(uint2 x, uint mode) {
     uint sign; int ex; uint2 sig; bool nx, ix, zx;
     tb_f64_unpack(x, mode, sign, ex, sig, nx, ix, zx);

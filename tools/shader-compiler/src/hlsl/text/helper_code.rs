@@ -139,7 +139,9 @@ pub(in crate::hlsl) const OMOD: &str = r#"float tb_omod(float x, int k) {
 
 /// Dot-product helpers emitted only when a shader uses `v_dot*` instructions.
 pub(in crate::hlsl) const DOT_HELPERS: &str = r#"uint tb_dot2_f16(uint a, uint b, uint acc) {
-    return asuint(f16tof32(a & 0xffffu) * f16tof32(b & 0xffffu) + f16tof32(a >> 16) * f16tof32(b >> 16) + asfloat(acc));
+    uint r = asuint(f16tof32(a & 0xffffu) * f16tof32(b & 0xffffu) + f16tof32(a >> 16) * f16tof32(b >> 16) + asfloat(acc));
+    // The card returns a NaN result quiet under every MODE.
+    return (r & 0x7fffffffu) > 0x7f800000u ? r | 0x400000u : r;
 }
 uint tb_dot2_i16(uint a, uint b, uint acc, bool sat) {
     int p0 = (asint(a << 16) >> 16) * (asint(b << 16) >> 16);
