@@ -65,6 +65,9 @@ uint tb_quad_extrema(uint a, uint b, bool maximum, uint mode) {
         if needs_f64_arith || needs_f64_div {
             h.push_str(float64_arith::HELPERS);
         }
+        if self.body.contains("tb_f64_add_native(") {
+            h.push_str(float64_arith::NATIVE_ADD);
+        }
         if needs_f64_div {
             h.push_str(float64_div::HELPERS);
         }

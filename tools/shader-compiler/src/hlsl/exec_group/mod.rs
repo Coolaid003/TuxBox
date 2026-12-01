@@ -306,6 +306,7 @@ fn is_pure_tb_helper(token: &str) -> bool {
             | "tb_dot8_i4"
             | "tb_dot8_u4"
             | "tb_f64_add"
+            | "tb_f64_add_native"
             | "tb_f64_mul"
             | "tb_f64_fma"
             | "tb_f64_rcp"

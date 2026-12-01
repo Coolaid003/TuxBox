@@ -9,6 +9,9 @@ word with the native one. No reference model is involved: the card is the
 reference, so any difference is a translation fault. The card computes
 v_rcp_f64, v_rsq_f64 and v_sqrt_f64 only approximately: their words may
 differ, but only within the bound of within_bound().
+With --f64-host the translation is for a host with IEEE-754 doubles: v_add_f64
+is a native double add under each MODE value that rounds f64 to nearest even and
+keeps f64 denormals, and the soft helper under the rest.
 Needs ROCm for the native half and Proton for the D3D12 half.
 """
 import argparse
@@ -54,6 +57,8 @@ RESULTS = [("v_add_f64", (10, 11)), ("v_mul_f64", (12, 13)), ("v_fma_f64", (14, 
            ("v_div_fixup_f32", (42,)), ("v_div_fixup_f16", (43,)), ("v_dot2c_f32_f16", (44,)),
            ("v_dot2_f32_f16", (45,))] + [
     (f"v_dot2_f32_f16_{name}", (46 + k,)) for k, (name, _) in enumerate(DOT2_MODIFIERS)]
+# MODE's f64 round and denormal fields, and the value under which a host double add is exact.
+F64_ADD_FIELDS, IEEE_F64 = 0x0cc, 0x0c0
 # The ISA document bounds these only to a precision, 2^29 units of the result.
 APPROXIMATE = {"v_rcp_f64", "v_rsq_f64", "v_sqrt_f64"}
 OUTPUTS = sum(len(r) for _, r in RESULTS)
@@ -179,6 +184,21 @@ def inputs(rng, index):
     return a, b, c | (s2 >> 32) << 32
 
 
+# For --edge-pairs: signed zeros, denormals, the smallest normals, units, the largest finite
+# values, infinities, quiet and signaling NaNs of each sign with payloads.
+ADD_EDGES = [0, 1 << 63, 1, 0x8000_0000_0000_0001, 0x000F_FFFF_FFFF_FFFF, 0x800F_FFFF_FFFF_FFFF,
+             0x0010_0000_0000_0000, 0x8010_0000_0000_0000, 0x3FF0_0000_0000_0000, 0xBFF0_0000_0000_0000,
+             0x7FEF_FFFF_FFFF_FFFF, 0xFFEF_FFFF_FFFF_FFFF, 0x7FF0_0000_0000_0000, 0xFFF0_0000_0000_0000,
+             0x7FF8_0000_0000_0000, 0xFFF8_0000_0000_0000, 0x7FF0_0000_0000_0001, 0x7FF4_0000_0000_0000,
+             0xFFF0_0000_0000_0123, 0x7FF8_0000_0001_2345]
+
+
+def edge_pairs():
+    """Every ordered pair of ADD_EDGES as (a, b, 0), padded with (x, x) to a multiple of 64 records."""
+    pairs = [(x, y, 0) for x in ADD_EDGES for y in ADD_EDGES]
+    return pairs + [(x, x, 0) for x in (ADD_EDGES * 4)[:-len(pairs) % 64]]
+
+
 def record(a, b, s2):
     return struct.pack("<QQII", a, b, s2 & 0xFFFF_FFFF, s2 >> 32)
 
@@ -216,16 +236,19 @@ def main():
     ap.add_argument("--records", type=int, default=4096, help="native input records, a multiple of 64")
     ap.add_argument("--differing", action="store_true", help="list every differing (MODE, record) in the receipt")
     ap.add_argument("--dispatches", type=int, help=f"D3D12 dispatches per MODE value, {LANES} records each; all records by default")
+    ap.add_argument("--f64-host", action="store_true", help="translate for a host with IEEE-754 doubles")
+    ap.add_argument("--edge-pairs", action="store_true", help="first add every pair of ADD_EDGES as a record")
     a = ap.parse_args()
     if a.output.exists():
         ap.error("choose a fresh receipt")
+    first = edge_pairs() if a.edge_pairs else []
     if a.dispatches is None:
-        a.dispatches = a.records // LANES
-    if a.dispatches * LANES > a.records:
+        a.dispatches = (len(first) + a.records) // LANES
+    if a.dispatches * LANES > len(first) + a.records:
         ap.error("more D3D12 records than native ones")
     a.work.mkdir(parents=True, exist_ok=False)
     rng = random.Random(SEED)
-    rows = [inputs(rng, i) for i in range(a.records)]
+    rows = first + [inputs(rng, i) for i in range(a.records)]
     n = len(rows)
     records = a.work / "inputs.bin"
     records.write_bytes(b"".join(record(*r) for r in rows))
@@ -253,10 +276,14 @@ def main():
         for mode in MODES:
             lines = program(mode)
             words = assemble(lines, a.llvm_mc)
-            got = translate(a.emitter, words)
+            got = (subprocess.run([str(a.emitter), "--f64-host", *(f"{v:08x}" for v in words)], text=True,
+                                  capture_output=True, timeout=20) if a.f64_host else translate(a.emitter, words))
             if got.returncode:
                 refused.append({"mode": f"{mode:03x}", "refusal": got.stderr.strip()})
                 continue
+            native_add = "tb_f64_add_native(" in got.stdout
+            if native_add != (a.f64_host and mode & F64_ADD_FIELDS == IEEE_F64):
+                raise RuntimeError(f"MODE {mode:03x}: native f64 add {'used' if native_add else 'not used'}")
             shader = trial / f"m{mode:03x}.hlsl"
             shader.write_text(instrument(got.stdout))
             blob = shader.with_suffix(".cso")
@@ -264,7 +291,7 @@ def main():
                            check=True, capture_output=True, timeout=600)
             subprocess.run([a.dxv, blob], check=True, capture_output=True, timeout=60)
             programs.append({"mode": f"{mode:03x}", "native_words": [f"{v:08x}" for v in words],
-                             "emitted_sha256": hashlib.sha256(got.stdout.encode()).hexdigest(),
+                             "emitted_sha256": hashlib.sha256(got.stdout.encode()).hexdigest(), "native_f64_add": native_add,
                              "dxil_sha256": digest(blob)})
             for k in range(a.dispatches):
                 label = f"arith_m{mode:03x}_{k:03}"
@@ -327,7 +354,7 @@ def main():
     failed = [k for k, t in tally.items() if (t["beyond_bound"] if k in APPROXIMATE else t["mismatches"])]
     receipt = {"scope": "Synthetic inputs through native RDNA2 execution under all 1024 MODE values and through translated LLVM-assembled programs on a D3D12 GPU under the listed MODE values; the native words are the reference",
                "device": device, "adapter": fields["adapter"], "proton": (a.proton / "version").read_text().strip(),
-               "seed": SEED, "records": n, "inputs_sha256": hashlib.sha256(records.read_bytes()).hexdigest(),
+               "f64_host": a.f64_host, "edge_pairs": len(first), "seed": SEED, "records": n, "inputs_sha256": hashlib.sha256(records.read_bytes()).hexdigest(),
                "kernels_sha256": hashlib.sha256((HERE / "arith64.hip").read_bytes()).hexdigest(),
                "translated_modes": [p["mode"] for p in programs], "refused_programs": refused,
                "translated_records_per_mode": a.dispatches * LANES, "guard_word_faults": guard_faults,

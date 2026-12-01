@@ -95,6 +95,7 @@ mod exec_group;
 mod exec_snapshot;
 mod float64;
 mod float64_arith;
+pub use float64_arith::with_host_f64;
 mod float64_div;
 mod fssm_bindings;
 mod group_extrema;
