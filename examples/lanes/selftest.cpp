@@ -1865,12 +1865,19 @@ void compute_root_recovery(ID3D12Device* device) {
 // the title's declaration the store has no UAV, so nothing translates the
 // program and view 10 keeps its decoy (or, with stand-ins disabled, the
 // pipeline is not created).
-void compute_root_srv(ID3D12Device* device) {
+// The same root with three root constants after the root SRV, at b502
+// (`compute-root-constants`). The program XORs them into the word it stores, so
+// constants the translation loses leave another value in view 10.
+void compute_root_srv_impl(ID3D12Device* device, bool constants);
+void compute_root_srv(ID3D12Device* device) { compute_root_srv_impl(device, false); }
+void compute_root_constants(ID3D12Device* device) { compute_root_srv_impl(device, true); }
+
+void compute_root_srv_impl(ID3D12Device* device, bool constants) {
     D3D12_DESCRIPTOR_RANGE1 ranges[]{
         {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0},
         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0, 1, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0},
         {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 3, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0}};
-    D3D12_ROOT_PARAMETER1 params[4]{};
+    D3D12_ROOT_PARAMETER1 params[5]{};
     for (UINT i = 0; i < 3; ++i) {
         params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[i].DescriptorTable = {1, &ranges[i]};
@@ -1878,9 +1885,11 @@ void compute_root_srv(ID3D12Device* device) {
     // The program's record names this parameter t5, space7.
     params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
     params[3].Descriptor = {1, 3, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
+    params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[4].Constants = {502, 0, UINT(std::size(root_constants))};
     D3D12_VERSIONED_ROOT_SIGNATURE_DESC signature{};
     signature.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
-    signature.Desc_1_1 = {4, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    signature.Desc_1_1 = {constants ? 5u : 4u, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     ComPtr<ID3DBlob> serialized;
     check(D3D12SerializeVersionedRootSignature(&signature, &serialized, nullptr), "serialize root with a root SRV");
     ComPtr<ID3D12RootSignature> root;
@@ -1888,7 +1897,8 @@ void compute_root_srv(ID3D12Device* device) {
                                       IID_PPV_ARGS(&root)), "create root signature with a root SRV");
     D3D12_COMPUTE_PIPELINE_STATE_DESC shader{};
     shader.pRootSignature = root.Get();
-    shader.CS = {root_srv_shader, sizeof(root_srv_shader)};
+    shader.CS = constants ? D3D12_SHADER_BYTECODE{root_constants_shader, sizeof(root_constants_shader)}
+                          : D3D12_SHADER_BYTECODE{root_srv_shader, sizeof(root_srv_shader)};
     ComPtr<ID3D12PipelineState> pipeline;
     check(method<CreateComputePipeline>(device, device_create_compute)(device, &shader, 0, nullptr,
                                                                        IID_PPV_ARGS(&pipeline)),
@@ -1935,6 +1945,8 @@ void compute_root_srv(ID3D12Device* device) {
     constexpr UINT first_view[]{0, 8, 12};
     for (UINT i = 0; i < 3; ++i)
         method<SetTable>(list, slot_compute_table)(list, i, {gpu_base + UINT64(first_view[i]) * stride});
+    if (constants)
+        method<SetConstants>(list, slot_root_constants)(list, 4, UINT(std::size(root_constants)), root_constants, 0);
     list->SetPipelineState(pipeline.Get());
     list->Dispatch(1, 1, 1);
     compute_fixture::transition(list, output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -1952,13 +1964,18 @@ void compute_root_srv(ID3D12Device* device) {
     for (UINT i = 0; i < views; ++i) {
         for (UINT j = 1; j < view_words; ++j)
             if (got[i * view_words + j] != 0) throw std::runtime_error("the root SRV program modified a guard word");
-        const UINT expected = i == written_view ? root_shader_expected : decoy | i;
+        UINT stored = root_shader_expected;
+        if (constants)
+            for (UINT word : root_constants) stored ^= word;
+        const UINT expected = i == written_view ? stored : decoy | i;
         const UINT found = got[i * view_words];
         if (found == expected) continue;
         char message[160];
         if (i == written_view && found == (decoy | i))
             std::snprintf(message, sizeof(message), "view 10 kept its decoy: a stand-in pipeline or a skipped dispatch");
-        else if (found == root_shader_expected)
+        else if (i == written_view && found == root_shader_expected)
+            std::snprintf(message, sizeof(message), "view 10 holds %#x: the root constants read 0", found);
+        else if (found == stored)
             std::snprintf(message, sizeof(message), "view %u was written, not table 1 slot 2 (view 10)", i);
         else
             std::snprintf(message, sizeof(message), "view %u: expected %#x, found %#x", i, expected, found);
@@ -6096,6 +6113,7 @@ constexpr Scenario scenarios[] = {
     {L"mesh-heap-read", mesh_heap_read},
     {L"compute-root-recovery", compute_root_recovery},
     {L"compute-root-srv", compute_root_srv},
+    {L"compute-root-constants", compute_root_constants},
     {L"descriptor-tail", descriptor_tail},
     {L"descriptor-tail-original", descriptor_tail_original},
     {L"descriptor-tail-stream", descriptor_tail_stream},
@@ -6181,7 +6199,7 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"raster-tables", L"raster-table-constants", L"raster-vertex-constants", L"lane-spill-interp", L"wave-alloc", L"raster-samplers", L"compute-root",
                                               L"mesh-samplers", L"mesh-sampler-single", L"mesh-sampler-rootless", L"mesh-direct-indexed", L"mesh-heap-read",
                                               L"mesh-descriptor-empty", L"mesh-descriptor-sparse",
-                                              L"compute-root-recovery", L"compute-root-srv", L"descriptor-tail", L"descriptor-tail-original", L"descriptor-tail-stream", L"descriptor-tail-raster", L"descriptor-tail-raster-original", L"bindless-compute",
+                                              L"compute-root-recovery", L"compute-root-srv", L"compute-root-constants", L"descriptor-tail", L"descriptor-tail-original", L"descriptor-tail-stream", L"descriptor-tail-raster", L"descriptor-tail-raster-original", L"bindless-compute",
                                              L"bindless-sampler", L"bindless-sampler-only", L"bindless-heap-read", L"bindless-read-residency",
                                              L"bindless-texture-store",
                                              L"bindless-table-store", L"bindless-heap-slot", L"bindless-table-heap-store",

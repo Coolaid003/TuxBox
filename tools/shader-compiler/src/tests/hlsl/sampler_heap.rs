@@ -1090,3 +1090,46 @@ fn a_root_constant_that_is_never_filled_is_named_in_the_header() {
     ex.stage = Stage::Mesh;
     assert_eq!(unresolved_inputs(&ex, false, &live), "");
 }
+
+/// Three tables and a root SRV (s8 to s12), then three root constants in s13:s15.
+fn rooted_compute() -> ShaderExtract {
+    use crate::meta::RootParamKind;
+    // v0 = s13; v1 = s15
+    let mut ex = rooted(Stage::Compute, &[0x7e00020d, 0x7e02020f, 0xbf810000]);
+    ex.psv_threads = Some([64, 1, 1]);
+    ex.isa_preamble = [0, 64, 1, 1];
+    ex.has_psv0 = true;
+    ex.fssm = fssm(&[[0, 0, 3, 502, 0x40d]], &[[2, 0, 502, 0, 0x40d04]]);
+    ex.resources = vec![PsvResource { res_type: 2, space: 0, lower: 502, upper: 502 }];
+    let params = &mut ex.root_sig.as_mut().unwrap().params;
+    params[2].kind = RootParamKind::Table(Vec::new());
+    params[3].kind = RootParamKind::Descriptor { kind: 3, register: 0, space: 0 };
+    params.push(crate::meta::RootParam {
+        visibility: 0,
+        kind: RootParamKind::Constants { register: 502, space: 0, num32: 3 },
+    });
+    ex
+}
+
+#[test]
+fn rooted_compute_constants_are_bound_after_a_root_descriptor() {
+    let ex = rooted_compute();
+    assert_eq!(constants(&ex), None);
+    let hlsl = super::super::translate(&ex).unwrap().hlsl;
+    for line in [
+        "cbuffer TBIndex502_0 : register(b502, space0) { uint3 tb_index502_0; };",
+        "s13 = tb_index502_0.x;",
+        "s15 = tb_index502_0.z;",
+    ] {
+        assert!(hlsl.contains(line), "{line}\n{hlsl}");
+    }
+    // Another parameter there, or a root that is visible to one stage only, is refused.
+    let mut table = ex.clone();
+    table.root_sig.as_mut().unwrap().params[4].kind = crate::meta::RootParamKind::Table(Vec::new());
+    let error = super::super::translate(&table).err();
+    assert_eq!(error.as_deref(), Some("root constant s13 of a rooted program is not resolved"));
+    let mut pixel_only = ex;
+    pixel_only.root_sig.as_mut().unwrap().params[4].visibility = 5;
+    assert_eq!(rooted_constants(&pixel_only), None);
+    assert!(super::super::translate(&pixel_only).is_err());
+}
