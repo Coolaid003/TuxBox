@@ -169,4 +169,7 @@ fn translates_branching_compute_program_with_structured_cfg() {
     assert!(flat.hlsl.contains("tb_skip"), "{}", flat.hlsl);
     let again = translate(&ex).expect("structured CFG after the retry");
     assert_eq!(again.hlsl, out.hlsl, "the switch is only on inside `without`");
+    // The structured form has the larger compiler budget; the skip chain keeps the old one.
+    assert_eq!(crate::hlsl::hlsl_budget(&out.hlsl), crate::hlsl::MAX_STRUCTURED_HLSL_BYTES);
+    assert_eq!(crate::hlsl::hlsl_budget(&flat.hlsl), crate::hlsl::MAX_HLSL_BYTES);
 }

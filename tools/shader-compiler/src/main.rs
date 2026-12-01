@@ -22,7 +22,7 @@ use tuxbox_xshader::{ShaderExtract, Stage, extract};
 
 // Used only for deterministic refusals by the HLSL emitter.
 const UNSUPPORTED_HLSL: u8 = 65;
-use tuxbox_xshader::hlsl::MAX_HLSL_BYTES;
+use tuxbox_xshader::hlsl::hlsl_budget;
 
 /// SHA-256 (FIPS 180-4) for printing the variant digest the host records.
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -365,10 +365,9 @@ fn run() -> Result<(), Error> {
     };
     let (mut hlsl, mut model) = translate_shader()?;
     let mut guesses = tuxbox_xshader::hlsl::take_stride_report();
-    // Structured control flow clones short tails, which can grow a program
-    // that is already near the budget past it. The block dispatcher form of
-    // the same program is then the one to keep.
-    if hlsl.len() > MAX_HLSL_BYTES
+    // Structured control flow can grow a program past the budget. The block
+    // dispatcher form of the same program is then the one to keep, if smaller.
+    if hlsl.len() > hlsl_budget(&hlsl)
         && let Ok((flat, flat_model)) = tuxbox_xshader::hlsl::structured_cfg::without(translate_shader)
     {
         let flat_guesses = tuxbox_xshader::hlsl::take_stride_report();
@@ -381,14 +380,15 @@ fn run() -> Result<(), Error> {
         fs::write(path, format_stride_report(&guesses)).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     let hlsl = if group_base { tuxbox_xshader::group_base::offset(&hlsl).map_err(Error::Unsupported)? } else { hlsl };
-    // DXC needs about 1.1 GB of memory per MB of generated HLSL at -O0: two
+    // DXC needed about 1.1 GB of memory per MB of unstructured HLSL at -O0: two
     // 10 MB programs took 11 GB each and starved the running title. Refuse such
     // a translation rather than hand it to the compiler.
-    if hlsl.len() > MAX_HLSL_BYTES {
+    let budget = hlsl_budget(&hlsl);
+    if hlsl.len() > budget {
         return Err(Error::Unsupported(format!(
             "translated HLSL of {} MiB exceeds the {} MiB compiler budget",
             hlsl.len() >> 20,
-            MAX_HLSL_BYTES >> 20
+            budget >> 20
         )));
     }
     if let Some(path) = profile_output {
