@@ -128,13 +128,29 @@ pub(in crate::hlsl) fn translate_outputs(
     // keeps both halves of a console wave and branches once for the whole wave.
     match translated {
         Err(reason) if stencil_target.is_none() && paired_wave64::takes_over(ex, &reason) => {
-            paired_wave64::translate_taken_over(ex, &reason)
-                .ok()
-                .filter(|paired| paired.hlsl.len() <= MAX_HLSL_BYTES)
-                .ok_or(reason)
+            let paired = paired_wave64::translate_taken_over(ex, &reason);
+            if std::env::var_os("TB_DFDEBUG").is_some() {
+                match &paired {
+                    Ok(paired) => eprintln!("paired wave64: {} bytes of HLSL", paired.hlsl.len()),
+                    Err(error) => eprintln!("paired wave64: {error}"),
+                }
+            }
+            match paired {
+                Ok(paired) if paired.hlsl.len() <= MAX_HLSL_BYTES => Ok(paired),
+                Ok(_) => Err(reason),
+                Err(error) => Err(taken_over_refusal(reason, error)),
+            }
         }
         other => other,
     }
+}
+
+/// What a program the two-lane form took over reports when that form refuses
+/// it too. A refusal the runtime answers by translating again with the stride
+/// table in the root names what that retry needs, so it is reported, and the
+/// two-lane form then runs again with the table. Any other keeps the first.
+pub(in crate::hlsl) fn taken_over_refusal(first: String, paired: String) -> String {
+    if paired.contains("needs the console descriptor stride") { paired } else { first }
 }
 
 fn translate_outputs_per_lane(

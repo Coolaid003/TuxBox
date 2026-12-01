@@ -165,6 +165,19 @@ fn paired_wave64_lowers_quad_and_bitmask_swizzles_without_shared_memory() {
 }
 
 #[test]
+fn a_taken_over_loop_reports_the_stride_table_the_two_lane_form_needs() {
+    // ProjectScarlett's CS_EntityFireResolve_* keep a 64-lane console wave and
+    // exchange lanes in a loop: the two-lane form takes them over, but reads a
+    // raw buffer by index, which needs the runtime's stride table. Reporting
+    // the swizzle refusal stopped the runtime from retrying with the table.
+    use crate::hlsl::taken_over_refusal;
+    let stride = "raw buffer IDXEN needs the console descriptor stride [buffer_load_dwordx4 @ 0x1ca4]";
+    let first = "compute swizzle inside a loop";
+    assert_eq!(taken_over_refusal(first.into(), stride.into()), stride);
+    assert_eq!(taken_over_refusal(first.into(), "paired wave64: 9 MiB of HLSL".into()), first);
+}
+
+#[test]
 fn loop_in_whole_console_waves_runs_two_lanes_per_thread() {
     // A 64-lane console wave branches once for all its lanes. The two-lane form
     // keeps that, so the exchange needs no barrier and the loop no vote.
