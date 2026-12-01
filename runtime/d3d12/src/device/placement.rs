@@ -286,6 +286,7 @@ impl Drop for Texture {
     fn drop(&mut self) {
         crate::exports::profiling::mapping_released();
         lazy::release(self);
+        crate::diagnostics::placed_texture_dropped(self.address, self.size, &self.desc);
         let Some(images) = self.images.upgrade() else {
             return;
         };

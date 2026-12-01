@@ -435,6 +435,38 @@ pub(crate) fn watch(kind: &str, start: u64, len: u64, detail: impl FnOnce() -> S
     log_once(&Once::new(), || line);
 }
 
+/// `TUXBOX_LOG_TEXTURE_DROPS=1`: log each placed texture as it is released, timed on
+/// the performance counter vkd3d-proton stamps its address-binding entries with, so
+/// the texture behind a GPU fault on a destroyed image can be named (#603).
+pub(crate) fn placed_texture_dropped(
+    address: u64,
+    size: u64,
+    desc: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
+) {
+    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    static ENABLED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("TUXBOX_LOG_TEXTURE_DROPS").as_deref() == Some(OsStr::new("1")));
+    if !*ENABLED {
+        return;
+    }
+    let (mut now, mut frequency) = (0i64, 1i64);
+    // SAFETY: both calls only write the locals.
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut now);
+        let _ = QueryPerformanceFrequency(&mut frequency);
+    }
+    log(&format!(
+        "placed texture dropped at {:.6} s: address {address:#x} size {size:#x} {}x{}x{} format {} mips {} flags {:#x}",
+        now as f64 / frequency.max(1) as f64,
+        desc.Width,
+        desc.Height,
+        desc.DepthOrArraySize,
+        desc.Format.0,
+        desc.MipLevels,
+        desc.Flags.0
+    ));
+}
+
 pub(crate) mod compaction;
 
 /// With `TUXBOX_TRACE_PRESENT`, count GPU writes aimed at display resources

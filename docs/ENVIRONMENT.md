@@ -138,6 +138,7 @@ All are off by default. Capture variables write the game's data to disk, so don'
 | `TUXBOX_TRACE_AS_COMPACTION` | Checks acceleration-structure compaction size handshakes for missing, zero, same-list, overlapping, or stale sizes (`1`) |
 | `TUXBOX_TRACE_STENCIL` | Stencil export routing |
 | `TUXBOX_TRACE_HEAP_IMPORTS`, `TUXBOX_TRACE_BUFFER_BACKING` | How guest memory reaches the GPU |
+| `TUXBOX_LOG_TEXTURE_DROPS` | Each placed texture as it is released: its address, size, dimensions, format, mips and flags, timed in seconds on the performance counter, the clock vkd3d-proton's `VKD3D_CONFIG=fault` address history uses, so a fault on a destroyed image can be matched to its texture (`1`) |
 | `TUXBOX_TRACE_ALLOCATION_BYTES` | Allocations of the listed sizes |
 | `TUXBOX_WATCH_ADDRESS` | Allocations and resources near `<hex>[,<hex radius>]` |
 | `TUXBOX_SUBMIT_PROFILE` | CPU time spent submitting work, per queue type and step (`1`; with `TUXBOX_LOG`, a summary about every five seconds). For finding where a slow frame waits |
