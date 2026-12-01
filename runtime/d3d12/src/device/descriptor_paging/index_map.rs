@@ -1,5 +1,6 @@
 //! Translate absolute guest indices for shaders using ResourceDescriptorHeap.
-//! Entries never move once published. Ordinary root tables can share contiguous
+//! Entries never move once published; an index without one reads the null view
+//! after the last slot. Ordinary root tables can share contiguous
 //! entries or keep their own aliases when the guest table overlaps other ranges.
 use super::{Arena, FreeSpans, INLINE_BYTES, InlineDescriptor, RetiredViews, Tables};
 use crate::device::{Device, blas::upload_buffer};
@@ -41,8 +42,8 @@ impl Upload {
             Self::Native { address, .. } => {
                 // CPU writes are serialized by the arena lock. The resource stays
                 // mapped for its lifetime; no CPU read from write-combined memory.
-                // SAFETY: the buffer holds `1 + count` words and `logical < count` (`assign` indexes `slots`,
-                // `count` long, first); it stays mapped while this lives.
+                // SAFETY: the buffer holds `1 + count` words and `logical < count` (`new` counts to it, and
+                // `assign` indexes `slots`, `count` long, first); it stays mapped while this lives.
                 unsafe { (*address as *mut u32).add(1 + logical).write_volatile(resident) };
             }
             #[cfg(test)]
@@ -181,7 +182,11 @@ impl Arena {
 }
 
 impl Resident {
-    fn new(upload: Upload, count: u32) -> Result<Self> {
+    fn new(mut upload: Upload, count: u32, null: u32) -> Result<Self> {
+        // A new buffer's words are 0, and slot 0 holds a view.
+        for i in 0..count as usize {
+            upload.set(i, null);
+        }
         let mut slots = Vec::new();
         slots.try_reserve_exact(count as usize).map_err(|_| E_OUTOFMEMORY)?;
         slots.resize(count as usize, u32::MAX);
@@ -376,7 +381,7 @@ pub(crate) unsafe fn index_map(owner: &IUnknown, arena: Option<&Arena>) -> Resul
             return Ok(resident.upload.native_resource().clone());
         }
 
-        let resident = Resident::new(Upload::new(&device.native, arena.count)?, arena.count)?;
+        let resident = Resident::new(Upload::new(&device.native, arena.count)?, arena.count, arena.limit)?;
         activate_with_resident(arena, &mut tables, resident, &mut retired)?;
         Ok(tables.direct.resident.as_ref().expect("activated resident map").upload.native_resource().clone())
     })();
@@ -431,7 +436,18 @@ fn activate_with_resident(
 }
 
 #[cfg(test)]
+impl Tables {
+    /// The map's word for a guest index, which is what a shader reads.
+    pub(super) fn map_word(&self, logical: u32) -> u32 {
+        match &self.direct.resident.as_ref().expect("active map").upload {
+            Upload::Mock(words) => words[1 + logical as usize],
+            Upload::Native { .. } => unreachable!("tests have no host device"),
+        }
+    }
+}
+
+#[cfg(test)]
 pub(super) fn activate_for_test(arena: &Arena, tables: &mut Tables, retired: &mut RetiredViews) -> Result<()> {
-    let resident = Resident::new(Upload::Mock(vec![0; 1 + arena.count as usize]), arena.count)?;
+    let resident = Resident::new(Upload::Mock(vec![0; 1 + arena.count as usize]), arena.count, arena.limit)?;
     activate_with_resident(arena, tables, resident, retired)
 }

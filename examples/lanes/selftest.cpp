@@ -5217,8 +5217,11 @@ void bindless_table_compute(ID3D12Device* device) { bindless_compute_with(device
 // through the API. The direct-indexed program must store through the copy.
 // With `reuse`, the title then writes another view into the CPU heap slot it
 // copied from before submitting, as ProjectScarlett reuses its CPU heap: the
-// copy still holds the view it was given.
-void bindless_raw_copy_with(ID3D12Device* device, bool reuse) {
+// copy still holds the view it was given. With `empty`, nobody
+// writes the slot: only the next one has the other window. The slot holds no
+// descriptor, and the store must not reach the view another slot holds.
+enum class RawCopy { over, reuse, empty };
+void bindless_raw_copy_with(ID3D12Device* device, RawCopy kind) {
     D3D12_VERSIONED_ROOT_SIGNATURE_DESC signature{};
     signature.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
     signature.Desc_1_1 = {0, nullptr, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED};
@@ -5260,10 +5263,12 @@ void bindless_raw_copy_with(ID3D12Device* device, bool reuse) {
         view.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
         device->CreateUnorderedAccessView(output.Get(), nullptr, &view, {handle});
     };
-    window_view(stale, slot);
+    const bool written = kind != RawCopy::empty;
+    window_view(stale, written ? slot : slot + stride);
     window_view(0, source);
-    std::memcpy(reinterpret_cast<void*>(slot), reinterpret_cast<const void*>(source), stride);
-    if (reuse) window_view(later, source);
+    if (kind != RawCopy::empty)
+        std::memcpy(reinterpret_cast<void*>(slot), reinterpret_cast<const void*>(source), stride);
+    if (kind == RawCopy::reuse) window_view(later, source);
     Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
     auto list = direct.list.Get();
     list->CopyBufferRegion(output.Get(), 0, seed.Get(), 0, bytes);
@@ -5285,17 +5290,21 @@ void bindless_raw_copy_with(ID3D12Device* device, bool reuse) {
     std::vector<UINT> got(words.size());
     std::memcpy(got.data(), mapped, size_t(bytes));
     readback->Unmap(0, &empty);
-    words[0] = bindless_expected;
+    if (kind != RawCopy::empty) words[0] = bindless_expected;
     if (got == words) return;
     if (got[stale * window_words] == bindless_expected)
-        throw std::runtime_error("the program stored through the view the slot held before the copy");
+        throw std::runtime_error(written ? "the program stored through the view the slot held before the copy"
+                                         : "the program stored through another slot's view");
+    if (kind != RawCopy::empty && got[0] == (decoy | 0))
+        throw std::runtime_error("the program did not store through the copied view");
     if (got[later * window_words] == bindless_expected)
         throw std::runtime_error("the program stored through the view written to the CPU heap after the copy");
     throw std::runtime_error("raw-copy output or guard words differ");
 }
 
-void bindless_raw_copy(ID3D12Device* device) { bindless_raw_copy_with(device, false); }
-void bindless_raw_copy_reused(ID3D12Device* device) { bindless_raw_copy_with(device, true); }
+void bindless_raw_copy(ID3D12Device* device) { bindless_raw_copy_with(device, RawCopy::over); }
+void bindless_raw_copy_reused(ID3D12Device* device) { bindless_raw_copy_with(device, RawCopy::reuse); }
+void bindless_unwritten(ID3D12Device* device) { bindless_raw_copy_with(device, RawCopy::empty); }
 
 // A direct-indexed compute program samples the heap texture with a linear clamp
 // sampler it builds from literal words, which the zero-parameter root does not
@@ -6108,6 +6117,7 @@ constexpr Scenario scenarios[] = {
     {L"bindless-table-compute", bindless_table_compute},
     {L"bindless-raw-copy", bindless_raw_copy},
     {L"bindless-raw-copy-reused", bindless_raw_copy_reused},
+    {L"bindless-unwritten", bindless_unwritten},
     {L"raster-heap-stride", raster_heap_stride},
     {L"large-dispatch", large_dispatch},
     {L"late-pipeline", late_pipeline},
@@ -6178,6 +6188,7 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"bindless-table-compare",
                                              L"bindless-table-select", L"bindless-table-compute",
                                              L"bindless-raw-copy", L"bindless-raw-copy-reused",
+                                             L"bindless-unwritten",
                                              L"raster-heap-stride", L"large-dispatch",
                                              L"compute-heap-stride", L"late-pipeline",
                                              L"raster-sampler-waterfall"};

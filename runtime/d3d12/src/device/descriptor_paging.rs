@@ -124,6 +124,13 @@ struct InFlightBatch {
     pins: Vec<Arc<AtomicU32>>,
 }
 
+/// The bytes between two views of a visible heap of `descriptors`, whose
+/// tracked range is `bytes` long. A paged heap can have a descriptor more than
+/// its range, the null view, so its arena says.
+pub(crate) fn view_stride(bytes: usize, descriptors: u32, arena: Option<&Arena>) -> usize {
+    arena.map_or(bytes / descriptors.max(1) as usize, |arena| arena.stride)
+}
+
 /// Displaced host view metadata collected under `tables` and dropped after releasing the lock.
 #[derive(Default)]
 struct RetiredViews {
@@ -365,6 +372,20 @@ impl Tables {
     }
 }
 
+/// The most views the host takes in one shader-visible heap.
+pub(super) fn most_visible_views(device: &ID3D12Device) -> u32 {
+    let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS19::default();
+    // SAFETY: the feature data is a local of the size passed.
+    unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS19,
+            (&raw mut options).cast(),
+            u32::try_from(size_of_val(&options)).expect("a small record"),
+        )
+    }
+    .map_or(1_000_000, |_| options.MaxViewDescriptorHeapSize.max(1_000_000))
+}
+
 // What each map knows about the views in one CPU heap, forgotten with it.
 struct ChunkViews {
     imported: super::placement::DescriptorRange<super::views::DescriptorBacking>,
@@ -408,6 +429,8 @@ pub(crate) struct Arena {
     registry: Arc<Registry>,
     stride: usize,
     count: u32,
+    // Visible slots for tables and indices. A shader-visible heap has one more,
+    // which holds a null view for indices without a slot.
     limit: u32,
     inline: bool,
     authored: Mutex<BTreeMap<usize, u64>>,
@@ -453,8 +476,10 @@ impl Arena {
         let registry = &owner.state.descriptor_arenas;
         let device = &owner.native;
         let cpu = D3D12_DESCRIPTOR_HEAP_DESC { Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE, ..*desc };
-        let gpu = D3D12_DESCRIPTOR_HEAP_DESC { NumDescriptors: limit, ..*desc };
         let shader_visible = desc.Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        // A heap of the host's largest size gives up a slot for the null view.
+        let limit = if shader_visible { limit.min(most_visible_views(device) - 1) } else { limit };
+        let gpu = D3D12_DESCRIPTOR_HEAP_DESC { NumDescriptors: limit + 1, ..*desc };
         let most = super::host_profile::cpu_view_heap();
         // Only a shader-visible arena keeps a separate visible heap; otherwise
         // the CPU heap is the one the guest's handles must reach in one piece.
@@ -547,6 +572,10 @@ impl Arena {
             in_flight: Mutex::default(),
             pins: Mutex::default(),
         });
+        if shader_visible {
+            let null = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: visible_cpu_start + limit as usize * stride };
+            arena.null_view(null, &mut RetiredViews::default());
+        }
         let mut entries = registry.arenas.lock().unwrap_or_else(|e| e.into_inner());
         entries.insert(arena.base(), Arc::downgrade(&arena));
         registry.count.store(entries.len(), Ordering::Release);

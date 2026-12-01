@@ -173,8 +173,12 @@ pub(super) unsafe extern "system" fn bind_heaps(list: &List, count: u32, heaps: 
                 cpu: views.range.clone(),
                 // SAFETY: the heap's native object is live; the call only reads its start.
                 gpu: unsafe { heap.native.GetGPUDescriptorHandleForHeapStart() }.ptr,
-                // SAFETY: the heap's native object is live; `GetDesc` only reads it.
-                stride: views.range.len() / unsafe { heap.native.GetDesc() }.NumDescriptors.max(1) as usize,
+                stride: device::descriptor_paging::view_stride(
+                    views.range.len(),
+                    // SAFETY: the heap's native object is live; `GetDesc` only reads it.
+                    unsafe { heap.native.GetDesc() }.NumDescriptors,
+                    heap.state.arena.as_deref(),
+                ),
             });
         }
         previous = Some(desc.Type);

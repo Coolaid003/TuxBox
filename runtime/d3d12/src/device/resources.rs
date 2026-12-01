@@ -223,16 +223,7 @@ pub(super) unsafe extern "system" fn create_heap(
         && desc.Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE
         && desc.NumDescriptors > 1_000_000
     {
-        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS19::default();
-        // SAFETY: the feature data is a local of the size passed.
-        unsafe {
-            this.native.CheckFeatureSupport(
-                D3D12_FEATURE_D3D12_OPTIONS19,
-                (&raw mut options).cast(),
-                u32::try_from(size_of_val(&options)).expect("a small record"),
-            )
-        }
-        .map_or(1_000_000, |_| options.MaxViewDescriptorHeapSize.max(1_000_000))
+        descriptor_paging::most_visible_views(&this.native)
     } else {
         desc.NumDescriptors
     };

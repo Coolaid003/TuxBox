@@ -663,6 +663,51 @@ fn index_map_follows_records_the_title_copies_with_ordinary_stores() {
     drop(backing);
 }
 
+#[test]
+fn an_index_nobody_wrote_does_not_read_a_tables_view() {
+    let arena = test_arena(32, 16);
+    let mut leases = DescriptorLeases::default();
+    // A root table takes slot 0, which the map then keeps for index 4.
+    let table = arena.gpu_table(addr_of(&arena, 4), 1, &[], &mut leases).unwrap();
+    leases.clear();
+    arena.publish(addr_of(&arena, 8) as usize, 1);
+    let mut tables = arena.tables_mut();
+    let mut retired = RetiredViews::default();
+    index_map::activate_for_test(&arena, &mut tables, &mut retired).unwrap();
+    assert_eq!(slot_of(&arena, table), 0);
+    assert_eq!(tables.map_word(4), 0);
+    // Nothing was written at 20: on console the shader reads an empty record.
+    assert_ne!(tables.map_word(20), 0, "an unwritten index reads the view of index 4");
+}
+
+#[test]
+fn an_index_whose_table_was_evicted_does_not_read_the_table_that_took_its_slot() {
+    let arena = test_arena(32, 4);
+    let mut leases = DescriptorLeases::default();
+    arena.gpu_table(addr_of(&arena, 4), 4, &[], &mut leases).unwrap();
+    leases.clear();
+    // The table at 12 takes the slots of the one at 4.
+    let table = arena.gpu_table(addr_of(&arena, 12), 4, &[], &mut leases).unwrap();
+    assert_eq!(slot_of(&arena, table), 0);
+    let mut tables = arena.tables_mut();
+    index_map::activate_for_test(&arena, &mut tables, &mut RetiredViews::default()).unwrap();
+    assert_eq!(tables.map_word(12), 0);
+    for index in 4..8 {
+        assert!(tables.map_word(index) >= 4, "index {index} reads slot {}", tables.map_word(index));
+    }
+}
+
+#[test]
+fn a_paged_heaps_stride_is_the_hosts_though_it_has_a_descriptor_more_than_its_range() {
+    // Eight tracked slots of 32 bytes, and the null view after them.
+    let arena = test_arena(32, 8);
+    assert_eq!(view_stride(8 * 32, 9, Some(&arena)), 32);
+    // A heap of the host's largest size: its range covers the null view too.
+    assert_eq!(view_stride(8 * 32, 8, Some(&arena)), 32);
+    // Without paging the range covers the heap.
+    assert_eq!(view_stride(64 * 32, 64, None), 32);
+}
+
 fn inline_arena(backing: &mut [u8], registry: &Arc<Registry>) -> Arc<Arena> {
     let base = backing.as_mut_ptr() as usize;
     let count = (backing.len() / INLINE_BYTES) as u32;
