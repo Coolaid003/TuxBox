@@ -298,22 +298,31 @@ impl<'a> Emitter<'a> {
         let neg_lo = if compact { 0 } else { (w1 >> 29) & 7 };
         let neg_hi = if compact { 0 } else { (w0 >> 8) & 7 };
         if m == "v_dot2_f32_f16" {
-            let half = |expr: &str, hi: u32, neg: u32| -> String {
-                let h =
-                    if hi != 0 { format!("f16tof32(({expr}) >> 16)") } else { format!("f16tof32(({expr}) & 0xffffu)") };
-                if neg != 0 { format!("(-{h})") } else { h }
+            // Native RDNA2 execution (tools/native_rdna2/check_translated.py): op_sel and
+            // op_sel_hi pick each product's halves, neg_lo and neg_hi negate them, and on the
+            // f32 S2 neg_hi takes the absolute value before neg_lo negates. Clamp changes
+            // nothing. The modified words go to the exact helper.
+            let pack = |expr: &str, i: u32| -> String {
+                let half = |hi: u32, neg: u32| {
+                    let h = if hi != 0 { format!("(({expr}) >> 16)") } else { format!("(({expr}) & 0xffffu)") };
+                    if neg != 0 { format!("({h} ^ 0x8000u)") } else { h }
+                };
+                let lo = half((opsel >> i) & 1, (neg_lo >> i) & 1);
+                let hi = half((opsel_hi >> i) & 1, (neg_hi >> i) & 1);
+                format!("({lo} | ({hi} << 16))")
             };
             let (a, b, c) = (r(&s[0])?, r(&s[1])?, r(&s[2])?);
-            let value = if neg_lo == 0 && neg_hi == 0 && !clamp && (opsel & 3) == 0 && (opsel_hi & 3) == 3 {
+            let value = if neg_lo == 0 && neg_hi == 0 && (opsel & 3) == 0 && (opsel_hi & 3) == 3 {
                 format!("tb_dot2_f16({a}, {b}, {c})")
             } else {
-                let a0 = half(&a, opsel & 1, neg_lo & 1);
-                let a1 = half(&a, opsel_hi & 1, neg_hi & 1);
-                let b0 = half(&b, (opsel >> 1) & 1, (neg_lo >> 1) & 1);
-                let b1 = half(&b, (opsel_hi >> 1) & 1, (neg_hi >> 1) & 1);
-                let c_e = if (neg_lo >> 2) & 1 != 0 { format!("(-asfloat({c}))") } else { format!("asfloat({c})") };
-                let sum = format!("{a0} * {b0} + {a1} * {b1} + {c_e}");
-                format!("asuint({})", if clamp { format!("saturate({sum})") } else { sum })
+                let mut acc = c;
+                if (neg_hi >> 2) & 1 != 0 {
+                    acc = format!("({acc} & 0x7fffffffu)");
+                }
+                if (neg_lo >> 2) & 1 != 0 {
+                    acc = format!("({acc} ^ 0x80000000u)");
+                }
+                format!("tb_dot2_f16({}, {}, {acc})", pack(&a, 0), pack(&b, 1))
             };
             return self.wv(&d, &value);
         }
