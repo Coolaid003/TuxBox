@@ -81,6 +81,9 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_HITCH_MS` | `250` | With `TUXBOX_FRAME_LOG` and `TUXBOX_LOG`, frames at least this long are logged with their largest parts, the longest pipeline creation and the longest memory wait |
 | `TUXBOX_ASYNC_PRESENT` | off | `1` calls the swap chain's `Present` on a thread of its own, so a vsync wait no longer holds up the title's other submissions on its queue. At most one frame waits to be shown; a failed present is returned by the next PresentX, and DXGI status codes such as occlusion are not returned |
 | `TUXBOX_KEEP_TITLE_WATCHDOG` | off | `1` leaves ProjectScarlett's hang watchdog running while TuxBox holds a title thread |
+| `TUXBOX_LOOP_GUARD` | on | `0` restores the earlier translator loop limits (unbounded wave-cull, light-grid, probe-trace and packed-copy back edges, 65,536 on all other back edges, 1,000,000 dispatcher passes, unbounded probe traversal) |
+| `TUXBOX_LOOP_CAP_GRAPHICS` | `65536` | Positive integer overriding the round budget for translated loops in graphics stages |
+| `TUXBOX_LOOP_CAP_COMPUTE` | `65536` | Positive integer overriding the round budget for translated loops in compute stages |
 | `TUXBOX_KEYBOARD_GAMEPAD` | on | `0` leaves only physical XInput controllers |
 | `TUXBOX_STORAGE_THREADS` | CPU cores, at most 8 | Storage request threads |
 | `TUXBOX_MANGOHUD_PCI` | chosen automatically | PCI address of the GPU MangoHud reports |

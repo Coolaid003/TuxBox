@@ -157,7 +157,8 @@ fn ordinary_loop_and_dispatch_watchdogs_are_unchanged() {
     // dispatcher's, or each structured loop's when they can be structured.
     if emitter.body.contains("tb_pc") {
         assert!(emitter.body.contains("uint tb_pc = 0u; uint tb_guard = 0u;"), "{}", emitter.body);
-        assert!(emitter.body.contains(" && tb_guard++ < 1000000u"), "{}", emitter.body);
+        let passes = crate::loop_guard::dispatch_cap(Stage::Compute);
+        assert!(emitter.body.contains(&format!(" && tb_guard++ < {passes}u")), "{}", emitter.body);
     } else {
         assert!(emitter.body.contains(" == 65536u) break; tb_g"), "{}", emitter.body);
     }

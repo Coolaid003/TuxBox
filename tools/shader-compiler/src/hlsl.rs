@@ -174,6 +174,7 @@ mod wave_alloc;
 #[cfg(test)]
 #[path = "tests/hlsl/wide_atomic_test.rs"]
 mod wide_atomic_test;
+pub(crate) use crate::loop_guard;
 use params::Param;
 pub(crate) use params::{flat_registers, half_inputs};
 mod fspx_wave;
@@ -828,3 +829,7 @@ mod float64_arith_tests;
 #[cfg(test)]
 #[path = "tests/hlsl/rdna2_mem_gaps.rs"]
 mod rdna2_mem_gap_tests;
+
+#[cfg(test)]
+#[path = "tests/loop_guard.rs"]
+mod loop_guard_tests;

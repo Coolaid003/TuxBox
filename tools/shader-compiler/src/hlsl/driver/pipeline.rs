@@ -1106,21 +1106,12 @@ fn translate_outputs_once_impl(
     }
     if let Some(probe) = probe {
         hlsl.insert_str(0, radiance_probe::DECLARATIONS);
-        if matches!(
-            probe,
-            radiance_probe::Probe::ReflectionFar
-                | radiance_probe::Probe::Reflection
-                | radiance_probe::Probe::ScreenGather
-                | radiance_probe::Probe::ScreenGatherFar
-        ) {
+        hlsl.insert_str(0, &loop_guard::define(ex.stage));
+        use radiance_probe::Probe::{FarField, Reflection, ReflectionFar, ScreenGather, ScreenGatherFar};
+        if matches!(probe, ReflectionFar | Reflection | ScreenGather | ScreenGatherFar) {
             hlsl.insert_str(0, "#define TB_SCREEN_GATHER 1\n");
         }
-        if matches!(
-            probe,
-            radiance_probe::Probe::ReflectionFar
-                | radiance_probe::Probe::FarField
-                | radiance_probe::Probe::ScreenGatherFar
-        ) {
+        if matches!(probe, ReflectionFar | FarField | ScreenGatherFar) {
             hlsl.insert_str(0, "#define TB_PROBE_FAR_FIELD 1\n");
         }
     }

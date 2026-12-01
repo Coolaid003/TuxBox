@@ -141,7 +141,8 @@ fn a_mesh_loop_that_votes_over_its_wave_iterates_as_a_group() {
     assert!(hlsl.contains("scc = any(mask_scc27);"));
     // Every thread stays in the loop until no thread of the group wants another
     // iteration, with a count that is the same in all of them.
-    assert!(hlsl.contains("} while (tb_group_any(tb_live27) && ++tb_round27 < 65536u);"));
+    let cap = crate::loop_guard::cap(Stage::Mesh);
+    assert!(hlsl.contains(&format!("}} while (tb_group_any(tb_live27) && ++tb_round27 < {cap}u);")));
     assert!(
         hlsl.contains("if (tb_live27 && !(tb_c27)) { tb_live27 = false; tb_rest27 = tb_skip; tb_skip = 4294967295u; }")
     );
@@ -165,7 +166,8 @@ fn a_mesh_loop_without_a_rendezvous_keeps_each_lane_s_own_exit() {
     let hlsl = translate(&mesh(&words)).unwrap().hlsl;
     assert!(!hlsl.contains("tb_group_any"));
     // Leaving early skips no barrier, so the loop has the iteration guard.
-    assert!(hlsl.contains("} while (tb_c27 && ++tb_guard < 65536u);"), "{hlsl}");
+    let cap = crate::loop_guard::cap(Stage::Mesh);
+    assert!(hlsl.contains(&format!("}} while (tb_c27 && ++tb_guard < {cap}u);")), "{hlsl}");
 }
 
 #[test]

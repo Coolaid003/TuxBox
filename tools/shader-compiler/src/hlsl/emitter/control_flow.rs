@@ -141,8 +141,13 @@ impl<'a> Emitter<'a> {
             // See `skip_to`.
             self.line("uint tb_skip = 0u;");
         }
+        let mut sync_guard_at = None;
+        let mut needs_sync_guard = false;
         if !loops.is_empty() {
             self.line("uint tb_guard = 0u;");
+            if loop_guard::enabled() {
+                sync_guard_at = Some(self.body.len());
+            }
             for &(_, b) in &loops {
                 self.line(&format!("bool tb_c{b} = false;"));
             }
@@ -160,6 +165,9 @@ impl<'a> Emitter<'a> {
                 "tb_radiance_query" | "tb_reflection_far_query" | super::super::scarlett_rays::MNEMONIC
             )
         });
+        // Where each loop body starts in `self.body`, keyed by its back edge: the
+        // back edge picks its hang budget from what the body emitted.
+        let mut body_starts: HashMap<usize, usize> = HashMap::new();
         if view_cull.is_some() {
             self.line("uint cull_view = 0u; bool cull_candidate = false; uint3 cull_record = 0;");
         }
@@ -199,7 +207,11 @@ impl<'a> Emitter<'a> {
                     group_loops::enter(self, b);
                     group_depth += 1;
                 }
+                if loop_guard::enabled() && self.packed.as_ref().is_some_and(|p| p.copy_backedges.contains(&b)) {
+                    self.line(&format!("uint tb_copy_guard{b} = 0u;"));
+                }
                 self.line("do {");
+                body_starts.insert(b, self.body.len());
                 // The back edge can store the index after a use. Bind again inside the loop.
                 self.drop_heap_handles();
                 self.loop_depth += 1;
@@ -377,25 +389,33 @@ impl<'a> Emitter<'a> {
                 // the group loops keep their own count.
                 // Paired work can legitimately exceed 65536 passes. Keep a much
                 // higher watchdog so a translation bug still bounds a runaway.
-                let guard = if self.paired {
-                    format!(" && ++tb_guard < {PAIRED_ITERATION_LIMIT}u")
-                } else if (self.wave_cull && self.ex.stage != Stage::Mesh)
+                let copy = self.packed.as_ref().is_some_and(|p| p.copy_backedges.contains(&i));
+                let bounded = self.wave_bounded_latches.contains(&i)
+                    || self.packed.as_ref().is_some_and(|p| p.bounded_backedges.contains(&i));
+                // An unknown body start counts as synchronizing: the uniform budget is safe for either.
+                let body =
+                    body_starts.get(&i).and_then(|&p| self.body.get(p..)).unwrap_or("GroupMemoryBarrierWithGroupSync");
+                let kind = loop_guard::classify(body, self.portable_wave64, copy, bounded);
+                let legacy_skip = (self.wave_cull && self.ex.stage != Stage::Mesh)
                     || self.light_grid
                     || probe_trace
-                    || self.wave_bounded_latches.contains(&i)
-                    || self
-                        .packed
-                        .as_ref()
-                        .is_some_and(|p| p.copy_backedges.contains(&i) || p.bounded_backedges.contains(&i))
-                {
-                    String::new()
+                    || copy
+                    || bounded;
+                let guard = if self.paired {
+                    format!(" && ++tb_guard < {PAIRED_ITERATION_LIMIT}u")
                 } else {
-                    " && ++tb_guard < 65536u".into()
+                    loop_guard::condition(self.ex.stage, kind, i, legacy_skip)
                 };
+                let cap = loop_guard::cap(self.ex.stage);
                 if view_cull.is_some_and(|p| p.back == ins.offset) {
                     // The guest iterates cb0[12] views. Retired lanes must
                     // participate in the barriers for each remaining view.
-                    self.line("} while (++cull_view < cb0[3].x);");
+                    if loop_guard::enabled() {
+                        // The view count is group-uniform, so this bound is too.
+                        self.line(&format!("}} while (++cull_view < cb0[3].x && cull_view < {cap}u);"));
+                    } else {
+                        self.line("} while (++cull_view < cb0[3].x);");
+                    }
                 } else if grouped.contains(&i) {
                     let exit = if exits { format!(" && tb_skip <= {i}u") } else { String::new() };
                     group_loops::close(self, i, &format!("tb_c{i}{exit}"));
@@ -403,9 +423,11 @@ impl<'a> Emitter<'a> {
                 } else if vote {
                     // Keep the whole wave in the loop while any lane still needs to
                     // run; finished lanes stay in the loop, masked, and still hit the barriers.
+                    needs_sync_guard |= guard.contains("tb_sync_guard");
                     let exit = if exits { format!(" && tb_skip <= {i}u") } else { String::new() };
                     self.line(&format!("}} while (WaveActiveAnyTrue(tb_c{i}{exit}){guard});"));
                 } else {
+                    needs_sync_guard |= guard.contains("tb_sync_guard");
                     let exit = if exits { format!(" && tb_skip <= {i}u") } else { String::new() };
                     self.line(&format!("}} while (tb_c{i}{exit}{guard});"));
                 }
@@ -416,6 +438,9 @@ impl<'a> Emitter<'a> {
         }
         if open {
             self.end_guard(&mut open);
+        }
+        if needs_sync_guard && let Some(at) = sync_guard_at {
+            self.body.insert_str(at, "    uint tb_sync_guard = 0u;\n");
         }
         Ok(())
     }
@@ -670,13 +695,17 @@ impl<'a> Emitter<'a> {
         leaders.extend(&barriers);
         let starts: Vec<usize> = leaders.into_iter().filter(|&s| s < n).collect();
         self.loop_depth = 0;
+        // One budget of block passes; a nested dispatch (micropoly) keeps its own.
+        let passes = loop_guard::dispatch_cap(self.ex.stage);
         if self.paired {
             // A nonzero entry may follow structured code with its own tb_guard.
             self.line(&format!("uint tb_pc = {entry}u; uint tb_dispatch_guard = 0u;"));
             self.line(&format!("[loop] while (tb_pc != {n}u && tb_dispatch_guard++ < {PAIRED_ITERATION_LIMIT}u) {{"));
         } else if entry == 0 {
             self.line("uint tb_pc = 0u; uint tb_guard = 0u;");
-            self.line(&format!("[loop] while (tb_pc != {n}u && tb_guard++ < 1000000u) {{"));
+            self.line(&format!("[loop] while (tb_pc != {n}u && tb_guard++ < {passes}u) {{"));
+        } else if loop_guard::enabled() {
+            self.line(&format!("uint tb_pc = {entry}u, tb_pass{entry} = 0u; [loop] while (tb_pc != {n}u && tb_pass{entry}++ < {passes}u) {{"));
         } else {
             self.line(&format!("uint tb_pc = {entry}u; [loop] while (tb_pc != {n}u) {{"));
         }

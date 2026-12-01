@@ -291,6 +291,14 @@ pub(super) struct RegionEmitter<'a> {
     loop_seq: usize,
     guard_seq: usize,
     early_end: bool,
+    /// Rounds per loop (`loop_guard::cap`). Each loop counts from zero on entry,
+    /// so its exit is uniform whenever its own trip count is.
+    pub(super) loop_cap: u32,
+    /// Shared budget across parented structured loops (`loop_guard::dispatch_cap`),
+    /// so nested loops cannot multiply `loop_cap` without adding a counter to
+    /// single-loop programs. `None` when `TUXBOX_LOOP_GUARD=0`.
+    pub(super) nested_cap: Option<u32>,
+    used_nested_guard: bool,
 }
 
 impl<'a> RegionEmitter<'a> {
@@ -311,6 +319,9 @@ impl<'a> RegionEmitter<'a> {
                 loop_seq: 0,
                 guard_seq: 0,
                 early_end: false,
+                loop_cap: LOOP_CAP,
+                nested_cap: None,
+                used_nested_guard: false,
             },
             top,
         ))
@@ -339,6 +350,9 @@ impl<'a> RegionEmitter<'a> {
             self.lines.insert(0, "    do {".to_string());
             self.lines.push("    } while (false);".to_string());
         }
+        if self.used_nested_guard {
+            self.lines.insert(0, "    uint tb_nested_guard = 0u;".to_string());
+        }
         Ok(())
     }
 
@@ -346,6 +360,7 @@ impl<'a> RegionEmitter<'a> {
         let mark_lines = self.lines.len();
         let mark_emitted = self.emitted;
         let mark_early = self.early_end;
+        let mark_nested = self.used_nested_guard;
         let limit = (scope.total_weight() * GROWTH_PERCENT / 100) + GROWTH_SLACK;
         let frame_idx = self.frames.len();
         self.frames.push(ScopeFrame { start_emitted: self.emitted, limit });
@@ -360,6 +375,7 @@ impl<'a> RegionEmitter<'a> {
                 self.lines.truncate(mark_lines);
                 self.emitted = mark_emitted;
                 self.early_end = mark_early;
+                self.used_nested_guard = mark_nested;
                 self.emit_guarded(scope, exit_selector, depth)
             }
             Err(outer) => Err(outer),
@@ -439,8 +455,23 @@ impl<'a> RegionEmitter<'a> {
                 // deletion) a trip count to work out for every loop, about 3%
                 // of compile time on the largest programs, and the DXIL comes
                 // out the same. `continue` still passes the count.
+                let nested = self.forest.loops[lid].parent.is_some();
                 self.add(depth, &format!("uint tb_g{id} = 0u;"));
-                self.add(depth, &format!("[loop] while (true) {{ if (tb_g{id} == {LOOP_CAP}u) break; tb_g{id} += 1u;"));
+                if let Some(nested_cap) = self.nested_cap.filter(|_| nested) {
+                    self.used_nested_guard = true;
+                    self.add(
+                        depth,
+                        &format!(
+                            "[loop] while (true) {{ if (tb_g{id} == {}u || tb_nested_guard == {nested_cap}u) break; tb_g{id} += 1u; tb_nested_guard += 1u;",
+                            self.loop_cap
+                        ),
+                    );
+                } else {
+                    self.add(
+                        depth,
+                        &format!("[loop] while (true) {{ if (tb_g{id} == {}u) break; tb_g{id} += 1u;", self.loop_cap),
+                    );
+                }
                 let child = self.scopes.remove(&lid).expect("child loop scope");
                 let res = self.emit_scope(&child, selector.as_deref(), depth + 1);
                 self.scopes.insert(lid, child);
