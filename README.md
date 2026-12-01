@@ -29,7 +29,7 @@ TuxBox is early. No retail game is playable yet.
 | --- | --- | --- |
 | **Lanes**, our own test game | Fully playable | Untested |
 | **The Matrix Awakens** | Menu, the opening of the chase, and a free-roam city test, with visual faults and crashes | Untested |
-| **GTA VI** | Reaches the opening world, which renders with texture faults at about 45–60 ms a frame at first; runs end within minutes on a stall or a GPU fault | Untested |
+| **GTA VI** | Reaches the opening world and plays into the story intro, with texture faults. Frames start at about 45–60 ms and slow to about half a second in the intro; runs end within minutes on the game's own assert or a GPU fault | Untested |
 
 You supply your own games and system files. [Progress](docs/PROGRESS.md) · [Test results](docs/RESULTS.md)
 

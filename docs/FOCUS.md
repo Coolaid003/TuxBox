@@ -12,6 +12,7 @@ What TuxBox does about it, as of November 28, 2026:
 - A sampled texture first used when the card is nearly full goes to system memory (`TUXBOX_VRAM_RESERVE_MIB`).
 - A texture that the next one starts inside gets memory only for the small mips that end before it (`TUXBOX_PARTIAL_MIPS`). At the prologue about 7,900 textures were cut this way, saving about 2.4 GiB. The rule rests on a sample of one compressed format, and the picture hasn't been checked for missing detail.
 - With `TUXBOX_LOG`, the log shows every five seconds what the card, system memory and placed textures hold.
+- Since December 1, a bindless batch backs only the placed textures its programs read in the last 120 frames (`TUXBOX_READ_RESIDENCY`, on by default). At the story intro's prestream, card memory stays at 7.3-8.7 GB; backing every texture with a view in an indexable heap had reached 13 GB plus 3.3 GB in system memory. A texture no program has read yet reads zeros for one batch. Nothing frees memory from textures that stop being read yet.
 
 Open work:
 
@@ -23,8 +24,10 @@ Open work:
 
 ## GPU faults and speed
 
-- ProjectScarlett's run ends with Xid 13 in the world's opening scene. `TUXBOX_TRACE_GPU_FAULT=1` names the unfinished draws; in one launch they all used the distant lights shaders, which index textures and buffers with values read from game data.
-- Frames in that scene took 11 to 17 seconds. Measure where the time goes before changing anything. On November 27 a contributor traced world frames of about 12 s to every batch reading back and republishing hundreds of MiB of textures, because a draw that can reach the whole descriptor heap counts every texture with a writable view there as written ([#215](https://github.com/brcly/TuxBox/issues/215), [discussion #300](https://github.com/brcly/TuxBox/discussions/300)). Translated programs now record the heap slots they write ([#462](https://github.com/brcly/TuxBox/pull/462), with #439 and #460): the largest batch fell from 939 MiB to about 300 MiB and pinned readback in the world load from 2.5–4.4 GiB to 0.29 GiB. Frames in the prologue still took about 10 s on November 29, so most of the time goes elsewhere.
+- **Frames are GPU-bound now.** On December 1, ProjectScarlett's story intro ran at about 2 fps with the GPU 88% busy and the CPU 29%; the day before it was 0.2-1 fps with the GPU 9-20% busy. The CPU side was a descriptor table eviction that walked past ~10,000 tables still in use for every new table, under the lock every recording thread needs (about 4 s of every 5); a full heap now evicts until 1/16 of it is free. Lazy publication and once-per-frame checks, now defaults, cut publication from about 3 GB to 1.1 GB and the digest from about 1.2 s to 0.2 s per 5 s.
+- **Where the GPU time goes is next.** A sample of running work spread it over many pipelines, none above about 9%. `TUXBOX_GPU_TIMING=1` ([#532](https://github.com/brcly/TuxBox/pull/532)) times each pipeline. Compare a translated program's cost with what it should be before changing the translation. On the CPU, `TUXBOX_SUBMIT_PROFILE=1` still shows about 1 s per 5 s gathering placed textures for each batch.
+- **Xid 13.** Programs read the resource index map unchecked, so an index past it fetched a descriptor from anywhere; it now reads slot 0. That ended six of seven runs at the story-intro prestream on an RTX 4070 Ti SUPER and none of two after. Other device losses remain: GPU reads of placed textures TuxBox already destroyed on RDNA2-4 ([#603](https://github.com/brcly/TuxBox/issues/603)), and intermittent losses in mesh draws.
+- **The title's own assert.** In two runs the intro stopped on the title's assert with its `INSTANCE_LIST` pool full (45,000 of 45,000). The cause isn't known; culling compute programs that still get stand-ins are one guess.
 
 ## Startup and shader compilation
 
@@ -68,12 +71,13 @@ Compile time comes first (above), then unsupported shaders; a larger change with
 
 ProjectScarlett's ray traced effects (shadows, indirect light, reflections, screen probes) walk the console's own acceleration structures in their compute shaders. The translator emulates the node tests, and recognised walks become native ray queries on the host's structures ([#477](https://github.com/brcly/TuxBox/pull/477)). The other walks read a console-format copy of each scene, which the runtime doesn't write yet: it binds empty scenes, so every ray misses ([#382](https://github.com/brcly/TuxBox/issues/382)).
 
-- Write the console-format structures. One contributor is taking the static bottom-level structures the title streams in; the scenes, instance records and dynamic structures are open. The binding is `BvhHeap` in `runtime/d3d12/src/device/compute_scene.rs`. Say so in #382 before starting.
+- Write the console-format structures. The static bottom-level structures the title streams in, their buffer and the wiring are in review ([#536](https://github.com/brcly/TuxBox/pull/536), [#586](https://github.com/brcly/TuxBox/pull/586), [#596](https://github.com/brcly/TuxBox/pull/596)); runs with them still end in intermittent device losses. The structures the title builds while it runs are next ([#623](https://github.com/brcly/TuxBox/pull/623)). The binding is `BvhHeap` in `runtime/d3d12/src/device/compute_scene.rs`. Say so in #382 before starting.
 
 ## AMD and NVIDIA
 
 - The November 28 memory, ray tracing and fence wait changes haven't been run in a game on AMD, and RDNA2 runs have hung near world entry ([#232](https://github.com/brcly/TuxBox/issues/232)).
-- Render heaps can be freed while the GPU still reads them, which has lost the device on AMD ([#323](https://github.com/brcly/TuxBox/issues/323)).
+- Render heaps can be freed while the GPU still reads them, which has lost the device on AMD ([#323](https://github.com/brcly/TuxBox/issues/323)). Placed textures are read after TuxBox destroyed them on RDNA2 and RDNA4 ([#603](https://github.com/brcly/TuxBox/issues/603)).
+- The December 1 defaults (read residency, lazy publication, once-per-frame checks) haven't run in a game on AMD.
 - Shared code needs a run on both vendors. See [CONTRIBUTING](../CONTRIBUTING.md#amd-and-nvidia).
 
 ## GPU synchronisation
