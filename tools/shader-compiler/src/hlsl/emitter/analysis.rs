@@ -711,8 +711,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// `live_in` without the operands the hardware does not read: VADDR of a
-    /// buffer access with neither OFFEN nor IDXEN, and the NSA address bytes
-    /// past an image access's coordinates, which the encoding pads with v0.
+    /// buffer access with neither OFFEN nor IDXEN, the NSA address bytes past
+    /// an image access's coordinates, which the encoding pads with v0, and the
+    /// data field of a flat load.
     pub(in crate::hlsl) fn read_live_in(&self) -> Vec<String> {
         self.live_in_from(true)
     }
@@ -840,6 +841,10 @@ fn unread_source(ins: &Insn, at: usize) -> bool {
                 _ => false,
             }
         }
+        // A flat, global or scratch access lists its address, its data and its
+        // scalar base. Only a store reads the data field; a load leaves it zero,
+        // which decodes as v0.
+        Enc::Flat if ins.mnemonic.contains("_load_") => at == 1,
         Enc::Sop2
         | Enc::Sopk
         | Enc::Sop1
@@ -858,3 +863,7 @@ fn unread_source(ins: &Insn, at: usize) -> bool {
         | Enc::Unknown => false,
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/hlsl/unread_sources.rs"]
+mod tests;
