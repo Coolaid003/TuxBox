@@ -9,7 +9,7 @@
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-TuxBox is an experimental compatibility layer that aims to run Xbox Series X|S games on Linux and Windows PCs. It is Linux-first: Windows has a native Direct3D 12 backend, and game support there is still in development.
+TuxBox is an experimental compatibility layer that aims to run Xbox Series X|S games on PCs. It runs on Linux through Proton and natively on Windows, with AMD and NVIDIA graphics cards. Games are furthest along on Linux; on Windows most of the built-in checks pass, and games have not been tested there yet.
 
 ## `01 / how it works`
 
@@ -29,9 +29,19 @@ TuxBox is early. No retail game is playable yet.
 | --- | --- | --- |
 | **Lanes**, our own test game | Fully playable | Untested |
 | **The Matrix Awakens** | Menu, the opening of the chase, and a free-roam city test, with visual faults and crashes | Untested |
-| **GTA VI** | Renders the opening world scene, in some runs into the prologue, at well under one frame a second; runs end on a GPU fault or the game's own breakpoint | Untested |
+| **GTA VI** | Reaches the opening world, which renders with texture faults at about 45–60 ms a frame at first; runs end within minutes on a stall or a GPU fault | Untested |
 
-Games are tested on an NVIDIA GeForce RTX 4070 Ti SUPER; the built-in checks have also passed on other NVIDIA and AMD cards. You supply your own games and system files. [Progress](docs/PROGRESS.md) · [Test results](docs/RESULTS.md)
+You supply your own games and system files. [Progress](docs/PROGRESS.md) · [Test results](docs/RESULTS.md)
+
+### Platforms and graphics cards
+
+| | Linux (Proton) | Windows 11 (native) |
+| --- | --- | --- |
+| **NVIDIA** | GTA VI reaches its world on an RTX 4070 Ti SUPER and an RTX 3080 Ti, and contributors run it there on an RTX 5090; the built-in checks pass on all three | 73 of 76 built-in checks pass on an RTX 4060 Laptop; 4K presentation and a ray-tracing self-test fail; games untested |
+| **AMD** | Built-in checks pass on the RX 6600, 6700 XT, 6900 XT, 6950 XT and 9060 XT and the Radeon 890M; contributors have run GTA VI into its world on an RX 6900 XT, RX 9070 and RX 9070 XT | Untested |
+| **Intel** | Untested | 71 of 76 built-in checks pass on Intel UHD Graphics; 4K presentation and three ray-tracing self-tests fail; games untested |
+
+The built-in checks are the [homebrew fixtures and shader translator checks](CONTRIBUTING.md#test-what-your-change-touches): each runs test programs on the card and compares every result with a reference. [Recorded results](docs/RESULTS.md)
 
 [![Library and RDNA 2 instruction coverage](docs/progress.svg)](docs/progress.svg)
 
