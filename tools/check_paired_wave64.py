@@ -203,6 +203,24 @@ PROGRAMS = {
                  'v_mbcnt_lo_u32_b32 v10, exec_lo, 0', 'v_mbcnt_hi_u32_b32 v10, exec_hi, v10',
                  'v_readfirstlane_b32 s20, v0', 's_bcnt1_i32_b64 s21, exec', 'v_add_nc_u32_e32 v11, s20, v1',
                  ('label', 'end'), 's_mov_b64 exec, s[10:11]'],
+    # A compare that reads, as scalar values, the registers its mask replaces: the low word,
+    # the high word, both words of a 64-bit value, and a mask the compare before left there.
+    'mask_source': ['s_mov_b32 s30, 0x3e8', 's_mov_b32 s33, 0x5dc', 's_mov_b64 s[34:35], 0x3e8',
+                    'v_mov_b32_e32 v6, v0', 'v_mov_b32_e32 v7, 0', 'v_cmp_lt_u32_e64 s[30:31], s30, v0',
+                    's_bcnt1_i32_b64 s20, s[30:31]', 'v_cmp_lt_u32_e64 s[32:33], s33, v0',
+                    'v_cmp_lt_u64_e64 s[34:35], s[34:35], v[6:7]', 'v_cndmask_b32_e64 v10, 5, v0, s[32:33]',
+                    'v_cndmask_b32_e64 v11, v1, v0, s[34:35]', 's_and_b32 s30, s30, 0x7ff',
+                    'v_cmp_lt_u32_e64 s[30:31], s30, v0', 'v_add_co_u32 v4, s[30:31], s30, v0',
+                    'v_add_nc_u32_e32 v11, v4, v11', 's_bcnt1_i32_b64 s21, s[30:31]'],
+    # A carry out that replaces an addend.
+    'carry_source': ['s_mov_b32 s30, 0xfffffc00', 'v_add_co_u32 v10, s[30:31], s30, v0',
+                     's_bcnt1_i32_b64 s20, s[30:31]', 'v_add_co_ci_u32_e64 v11, s[32:33], v1, 7, s[30:31]',
+                     's_bcnt1_i32_b64 s21, s[32:33]'],
+    # VCC holds two numbers, and the last instruction replaces them with a mask.
+    'vcc_source': ['s_mov_b32 vcc_lo, 0x3e8', 's_mov_b32 vcc_hi, 0x5dc', 'v_add_nc_u32_e32 v10, vcc_lo, v0',
+                   'v_cmp_lt_u32_e64 s[30:31], vcc_lo, v0', 's_bcnt1_i32_b64 s20, s[30:31]',
+                   'v_cndmask_b32_e64 v11, vcc_hi, v0, s[30:31]', 'v_cmp_lt_u32_e32 vcc, vcc_hi, v0',
+                   's_bcnt1_i32_b64 s21, vcc', 'v_cndmask_b32_e32 v10, 5, v10, vcc'],
     'mbcnt': ['v_cmp_lt_u32_e64 s[30:31], 0x3e8, v0', 'v_mbcnt_lo_u32_b32 v10, s30, 100', 'v_mbcnt_hi_u32_b32 v10, s31, v10',
               'v_mbcnt_lo_u32_b32 v11, -1, 0', 'v_mbcnt_hi_u32_b32 v11, -1, v11'],
     'waterfall': ['v_and_b32_e32 v4, 7, v0', 's_mov_b64 s[10:11], exec', ('label', 'again'),
@@ -363,6 +381,8 @@ class Wave:
         if token == 'm0': return self.m0
         if token == 'exec_lo': return self.exec & M32
         if token == 'exec_hi': return self.exec >> 32
+        if token == 'vcc_lo': return self.vcc & M32
+        if token == 'vcc_hi': return self.vcc >> 32
         if m := re.fullmatch(r's\[(\d+):(\d+)\]', token): return self.s[int(m[1])] | self.s[int(m[2])] << 32
         if m := re.fullmatch(r's(\d+)', token):
             n = int(m[1]); return self.s[n] | (self.s[n + 1] << 32 if wide else 0)
@@ -374,6 +394,8 @@ class Wave:
         elif token == 'exec_lo': self.exec = self.exec & ~M32 | value & M32
         elif token == 'exec_hi': self.exec = self.exec & M32 | (value & M32) << 32
         elif token == 'vcc': self.vcc = value & M64
+        elif token == 'vcc_lo': self.vcc = self.vcc & ~M32 | value & M32
+        elif token == 'vcc_hi': self.vcc = self.vcc & M32 | (value & M32) << 32
         elif token == 'm0': self.m0 = value & M32
         elif m := re.fullmatch(r's\[(\d+):(\d+)\]', token):
             self.s[int(m[1])], self.s[int(m[2])] = value & M32, (value >> 32) & M32
