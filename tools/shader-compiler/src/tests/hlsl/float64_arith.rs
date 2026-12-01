@@ -97,9 +97,11 @@ fn unpack_assigns_its_significand_once_from_scalars() {
 
 /// Native RDNA2 execution (tools/native_rdna2/check_translated.py) settled
 /// these: V_DIV_FMAS scales by 2^±128 (f64) or 2^±64 (f32) by the exponent of
-/// S2, the f64 form before its one rounding and keeping denormal sources; the fixup forms quiet a NaN
+/// S2, before its one rounding and keeping denormal sources; the fixup forms quiet a NaN
 /// source only under MODE.IEEE; V_TRIG_PREOP_F64 flushes a denormal result
-/// unless MODE allows f64 output denormals; a f16 dot product's NaN is quiet.
+/// unless MODE allows f64 output denormals and holds 1,184 bits of 2/pi; a
+/// f16 dot product rounds its exact sum once, flushes a denormal S2 and
+/// returns the first NaN source quiet.
 #[test]
 fn division_steps_follow_the_measured_mode_rules() {
     let mut words = Vec::new();
@@ -113,7 +115,8 @@ fn division_steps_follow_the_measured_mode_rules() {
     let hlsl = translate_compute(&words);
     assert!(hlsl.contains("tb_f64_fma_scaled(s0, s1, s2, k, mode | 0x40u)"), "{hlsl}");
     assert!(hlsl.contains(">= 1024u ? 128 : -128"), "{hlsl}");
-    assert!(hlsl.contains(">= 128u ? 18446744073709551616.0 : 5.42101086242752217e-20"), "{hlsl}");
+    assert!(hlsl.contains(">= 128u ? 64 : -64) : 0;\n    return tb_f32_fma_scaled(s0, s1, s2, k, mode);"), "{hlsl}");
+    assert!(!hlsl.contains("precise float r = mad("), "{hlsl}");
     assert!(!hlsl.contains("tb_f64_ldexp(r, 64, mode)"), "{hlsl}");
     assert!(hlsl.contains("tb_div_fixup_f32(v2, v3, v4, 0xc0u)"), "{hlsl}");
     assert!(hlsl.contains("((v4) & 0xffffu), 0xc0u)"), "{hlsl}");
@@ -123,6 +126,91 @@ fn division_steps_follow_the_measured_mode_rules() {
     assert!(hlsl.contains("return tb_f64_qnan(s2, mode);"), "{hlsl}");
     assert!(!hlsl.contains("s2 | 0x200u") && !hlsl.contains("s2 | 0x400000u"), "{hlsl}");
     assert!(hlsl.contains("0x40u | (mode & 0x80u)"), "{hlsl}");
+    assert!(hlsl.contains("idx < 37u ? tb_two_over_pi[idx] : 0u") && !hlsl.contains("0xfc7b6babu"), "{hlsl}");
     assert!(hlsl.contains("tb_trig_preop_f64(uint2(v2, v3), v4, 0xc0u)"), "{hlsl}");
-    assert!(hlsl.contains("? r | 0x400000u : r;"), "{hlsl}");
+    assert!(hlsl.contains("return ((h[i] & 0x8000u) << 16) | 0x7fc00000u | ((h[i] & 0x3ffu) << 13);"), "{hlsl}");
+    assert!(hlsl.contains("if ((acc & 0x7f800000u) == 0u) acc &= 0x80000000u;"), "{hlsl}");
+    assert!(hlsl.contains("return tb_f32_norm128(s, top, tb_u128_add(m, mc), 0x20u);"), "{hlsl}");
+    assert!(hlsl.contains("uint tb_f32_norm128("), "{hlsl}");
+}
+
+/// V_DIV_SCALE as native execution measured it over every exponent pair:
+/// raw exponent fields, out-of-range quotients from a difference of 96 (768)
+/// either way, a reciprocal counted denormal from an S1 exponent of 253
+/// (2045), the denominator scaled down when both hold, and MODE's denormal
+/// bits on sources and result.
+#[test]
+fn division_scale_follows_the_measured_thresholds() {
+    let mut words = Vec::new();
+    let mut ds32 = vop3(365, 22, 258, 259, 260);
+    ds32[0] |= 106 << 8;
+    words.extend_from_slice(&ds32);
+    let mut ds64 = vop3(366, 24, 258, 260, 262);
+    ds64[0] |= 106 << 8;
+    words.extend_from_slice(&ds64);
+    let hlsl = translate_compute(&words);
+    assert!(hlsl.contains("tb_div_scale_f32(v2, v3, v4, 0xc0u, t"), "{hlsl}");
+    assert!(hlsl.contains("tb_div_scale_f64(uint2(v2, v3), uint2(v4, v5), uint2(v6, v7), 0xc0u, t"), "{hlsl}");
+    for rule in [
+        "int e1 = int((s1 >> 23) & 0xffu), e2 = int((s2 >> 23) & 0xffu), d = e2 - e1;",
+        "vccBit = abs(d) >= 96 ? 1u : 0u;",
+        "} else if (e1 >= 253 && d <= -96) {",
+        "if (s0 == s1) r = tb_f32_scale(s0, -64);",
+        "} else if (e2 <= 24) {",
+        "return tb_f32_denorm(r, (mode & 0x20u) != 0u);",
+        "vccBit = abs(d) >= 768 ? 1u : 0u;",
+        "} else if (e1 >= 2045 && d <= -768) {",
+        "if (all(s0 == s1)) r = tb_f64_ldexp(s0, -128, 0xc0u);",
+        "return tb_f64_out(r, mode);",
+    ] {
+        assert!(hlsl.contains(rule), "{rule}\n{hlsl}");
+    }
+    assert!(!hlsl.contains("ne2 - ne1 < -126"), "{hlsl}");
+}
+
+/// With f64 output denormals off, native execution keeps a result that
+/// rounds up to 2^-1022, flushes every other tiny result to a signed zero
+/// under every round mode, and flushes a denormal that an add or fused
+/// multiply-add with a zero passes through. Zero times infinity gives the
+/// default NaN even when S2 is a NaN.
+#[test]
+fn f64_arithmetic_flushes_after_rounding() {
+    let hlsl = translate_compute(&vop3(332, 20, 258, 260, 262)); // v_fma_f64
+    let order = |a: &str, b: &str| hlsl.find(a).zip(hlsl.find(b)).is_some_and(|(x, y)| x < y);
+    for rule in [
+        "if (E == -1023 && m.z == 0xffffffffu && (m.w & 0x1fffffu) == 0x1fffffu && up0) return uint2(0u, sign | 0x100000u);",
+        "            return uint2(0u, sign);\n",
+        "if (za) return tb_f64_out(b, mode);",
+        "if (za || zb) return k == 0 ? tb_f64_out(c, mode) : tb_f64_norm128(sc, ec + k, addend, mode);",
+    ] {
+        assert!(hlsl.contains(rule), "{rule}\n{hlsl}");
+    }
+    assert!(!hlsl.contains("upZero"), "{hlsl}");
+    assert!(
+        order("if ((ia && zb) || (za && ib)) return uint2(0u, 0xfff80000u);\n    if (nc)", "if (ip && ic)"),
+        "{hlsl}"
+    );
+}
+
+/// V_DIV_FIXUP as native execution measured it under every MODE value: S1
+/// and S2 flushed by MODE but not S0, underflow from an exponent difference
+/// of -151 (-1076) or less, and an infinite or NaN S0 overflowing, both
+/// rounded by MODE.
+#[test]
+fn division_fixup_follows_the_measured_ranges() {
+    let mut words = Vec::new();
+    words.extend_from_slice(&vop3(351, 30, 258, 259, 260)); // v_div_fixup_f32
+    words.extend_from_slice(&vop3(352, 32, 258, 260, 262)); // v_div_fixup_f64
+    words.extend_from_slice(&vop3(863, 34, 258, 259, 260)); // v_div_fixup_f16
+    let hlsl = translate_compute(&words);
+    for rule in [
+        "s1 = tb_f32_denorm(s1, keepIn); s2 = tb_f32_denorm(s2, keepIn);",
+        "if (int(e2) - int(e1) <= -151) return sign | (away && (mode & 0x20u) != 0u ? 1u : 0u);",
+        "if (((s0 >> 23) & 0xffu) == 0xffu) return sign | (rmode == 0u || away ? 0x7f800000u : 0x7f7fffffu);",
+        "if ((s0 & 0x7c00u) == 0x7c00u) return sign | (rmode == 0u || away ? 0x7c00u : 0x7bffu);",
+        "s1 = tb_f64_flush(s1, mode); s2 = tb_f64_flush(s2, mode);",
+        "if (int(e2) - int(e1) <= -1076) return uint2(away && (mode & 0x80u) != 0u ? 1u : 0u, sign);",
+    ] {
+        assert!(hlsl.contains(rule), "{rule}\n{hlsl}");
+    }
 }

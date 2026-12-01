@@ -33,9 +33,9 @@ from frosty_gpu_guest import run_gpu_guest
 SEED = 0x41524936
 ALL_MODES = range(1024)
 # MODE values for the translated programs: each f64/f16 and f32 round mode,
-# each denormal combination, DX10 clamp and IEEE on and off.
+# each denormal combination, each round mode with denormals flushed, DX10 clamp and IEEE on and off.
 MODES = [0x0c0, 0x000, 0x0f0, 0x040, 0x080, 0x0c4, 0x0c8, 0x0cc, 0x0c1, 0x0c2, 0x0c3, 0x0d0, 0x0e0,
-         0x1c0, 0x2c0, 0x3ff, 0x2f5]
+         0x1c0, 0x2c0, 0x3ff, 0x2f5, 0x004, 0x008, 0x00c, 0x001, 0x002, 0x003]
 # v4:v5 is a, v6:v7 is b, v8:v9 is s2; the f32 and f16 forms read v4, v6 and v8.
 INIT = (0x13572468, 0x24681357, 0x35792468, 0x46813579, 0x57913579, 0x68024680)
 # (kernel, destination registers in output order)
@@ -116,7 +116,7 @@ def f64_bits(x):
 
 def inputs(rng, index):
     """One record (a, b, s2): f64 values, underflow and division cases, then f32 and f16 lanes."""
-    kind = index % 5
+    kind = index % 7
     pick = lambda: rng.choice(EDGE_F64) if rng.random() < 0.3 else random_f64(rng)
     if kind == 0:
         a, b, s2 = pick(), pick(), pick()
@@ -138,6 +138,23 @@ def inputs(rng, index):
         a = rng.getrandbits(1) << 63 | ea << 52 | rng.getrandbits(52)
         b = rng.getrandbits(1) << 63 | eb << 52 | rng.getrandbits(52)
         s2 = pick()
+    elif kind in (5, 6):
+        # The division scaling boundaries: exponent differences near 96 (768) either way, S1
+        # exponents near 253 (2045), S2 exponents near 24 (53), denormals and zeros.
+        bits, top, span, recip, small = (11, 2047, 768, 2045, 53) if kind == 5 else (8, 255, 96, 253, 24)
+        width = bits + (52 if kind == 5 else 23)
+        mant = lambda: rng.choice([0, 1, (1 << (width - bits - 1)), (1 << (width - bits)) - 1, rng.getrandbits(width - bits)])
+        e1 = rng.choice([rng.randint(0, 3), rng.randint(recip - 3, top), rng.randint(1, top - 1)])
+        e2 = rng.choice([e1 + span + rng.randint(-2, 2), e1 - span + rng.randint(-2, 2), rng.randint(0, small + 2),
+                         rng.randint(0, top)])
+        e2 = max(0, min(top, e2))
+        num = rng.getrandbits(1) << (width) | e2 << (width - bits) | mant()
+        den = rng.getrandbits(1) << (width) | e1 << (width - bits) | mant()
+        if kind == 5:
+            a, b, s2 = num, den, pick()
+        else:
+            a, b, s2 = (rng.getrandbits(32) << 32 | num, rng.getrandbits(32) << 32 | den,
+                        rng.getrandbits(32) << 32 | random_f32(rng))
     else:
         # f32 and f16 lanes: the low words carry the values, the high words random f64 bits.
         if kind == 3:
@@ -145,6 +162,10 @@ def inputs(rng, index):
         else:
             half = lambda: rng.choice(EDGE_F16) if rng.random() < 0.4 else rng.getrandbits(16)
             lo = [half() << 16 | half() for _ in range(3)]
+            if rng.random() < 0.25:
+                # Dot products whose two products cancel, leaving S2 or nothing.
+                x, y = half(), half()
+                lo[0], lo[1] = (x ^ 0x8000) << 16 | x, y << 16 | y
         hi = [rng.getrandbits(32) for _ in range(3)]
         a, b, s2 = (h << 32 | l for h, l in zip(hi, lo))
     c = s2 & 0xFFFF_FFFF
@@ -173,10 +194,12 @@ def main():
     ap.add_argument("--adapter", required=True)
     ap.add_argument("--records", type=int, default=4096, help="native input records, a multiple of 64")
     ap.add_argument("--differing", action="store_true", help="list every differing (MODE, record) in the receipt")
-    ap.add_argument("--dispatches", type=int, default=40, help=f"D3D12 dispatches per MODE value, {LANES} records each")
+    ap.add_argument("--dispatches", type=int, help=f"D3D12 dispatches per MODE value, {LANES} records each; all records by default")
     a = ap.parse_args()
     if a.output.exists():
         ap.error("choose a fresh receipt")
+    if a.dispatches is None:
+        a.dispatches = a.records // LANES
     if a.dispatches * LANES > a.records:
         ap.error("more D3D12 records than native ones")
     a.work.mkdir(parents=True, exist_ok=False)
