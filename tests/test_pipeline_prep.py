@@ -322,6 +322,44 @@ class RecordedTranslations(unittest.TestCase):
                     self.assertEqual((rebuilt, kept, dropped), (0, 0, 1))
                     self.assertFalse((staged / "gfx").exists())
 
+    def test_a_graphics_record_with_a_stage_its_recipe_does_not_patch_is_dropped(self):
+        # The provider appends a geometry stage to a screen-rectangle stream. A
+        # record that missed it kept the stage's address in the recording run,
+        # and vkd3d-proton read through that address and crashed the replay.
+        def stream(geometry_address):
+            vertex = struct.pack("<I4xQQ", 1, 0x1234, 4)
+            geometry = struct.pack("<I4xQQ", 5, geometry_address, 4020)
+            return vertex + geometry
+
+        def run(directory, work):
+            with patch.object(prep, "_rebuild_graphics", return_value=True), \
+                 patch("project_tuxbox.shader_prep.compiler_tools", return_value=("xshader", "dxc", "dxv")):
+                shutil.rmtree(work, ignore_errors=True)
+                return prep._current_translations(directory, work, None)
+
+        with TemporaryDirectory() as temp:
+            directory, work = Path(temp) / "records", Path(temp) / "work"
+            directory.mkdir()
+            folder = self.graphics(directory)
+            recipe = (folder / "recipe.txt").read_text(encoding="ascii")
+            (folder / "recipe.txt").write_text(recipe.replace("stage VS 96 vs.bin 4", "stage VS 8 vs.bin 4")
+                                               .replace("stage PS 240 ps.bin 4\n", ""), encoding="ascii")
+            (folder / "stream.bin").write_bytes(stream(0x114BA84370))
+            staged, rebuilt, reused, kept, dropped = run(directory, work)
+            self.assertEqual((rebuilt, dropped), (0, 1))
+            self.assertFalse((staged / "gfx").exists())
+            # The same stream with no address in its geometry stage is replayed.
+            (folder / "stream.bin").write_bytes(stream(0))
+            staged, rebuilt, reused, kept, dropped = run(directory, work)
+            self.assertEqual((rebuilt, dropped), (1, 0))
+            # So is one whose recipe patches the geometry stage too.
+            (folder / "stream.bin").write_bytes(stream(0x114BA84370))
+            with (folder / "recipe.txt").open("a", encoding="ascii") as text:
+                text.write("stage GS 32 gs.bin 4\n")
+            (folder / "gs.bin").write_bytes(b"DXBG")
+            staged, rebuilt, reused, kept, dropped = run(directory, work)
+            self.assertEqual((rebuilt, dropped), (1, 0))
+
     def test_an_older_graphics_record_is_dropped(self):
         with TemporaryDirectory() as temp:
             directory, work = Path(temp) / "records", Path(temp) / "work"

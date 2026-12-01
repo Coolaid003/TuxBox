@@ -813,11 +813,27 @@ pub(super) unsafe fn create(
             let guest = original.map(|stage| stage.map(|(code, _)| code));
             // Mesh and amplification stages hold the program this runtime generated,
             // not the title's, so a record keeps those bytes as they are.
-            let guest = [guest[0], guest[1], guest[2], guest[3], guest[4], guest[5], None, None];
+            let mut guest = [guest[0], guest[1], guest[2], guest[3], guest[4], guest[5], None, None];
+            // The screen-rectangle geometry is generated here and has no title
+            // bytecode, so its own bytes stand for it. Left out, the record kept
+            // the stage's address in this process, and the replay handed that to
+            // the driver.
+            let mut recorded = fields;
+            if rectangles && recorded[4].is_none() && !geometry_record.is_null() {
+                recorded[4] = Some(geometry_record);
+                // SAFETY: `rectangles` means `geometry_record` is the geometry field inside the live `storage`,
+                // written above with the generated stage, whose bytes outlive pipeline creation.
+                let code = unsafe { *geometry_record };
+                if !code.pShaderBytecode.is_null() && code.BytecodeLength != 0 {
+                    // SAFETY: the field names the generated stage's bytes, readable for their length.
+                    guest[4] =
+                        Some(unsafe { slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) });
+                }
+            }
             let rooted = [rooted[0].is_some(), rooted[1].is_some()];
             super::pso_record::capture(
                 &native_desc,
-                &fields,
+                &recorded,
                 super::pso_record::Graphics {
                     root: graphics_root,
                     layout: graphics_layout,

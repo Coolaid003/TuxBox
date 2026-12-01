@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import struct
 from pathlib import Path
 import subprocess
 import sys
@@ -422,6 +423,53 @@ def _recorded_translation(record, target):
     return True
 
 
+# Size and alignment of each pipeline-state subobject's payload on x64
+# (D3D12_PIPELINE_STATE_SUBOBJECT_TYPE 0 to 29; 23 is unused).
+_SUBOBJECTS = {
+    0: (8, 8), 1: (16, 8), 2: (16, 8), 3: (16, 8), 4: (16, 8), 5: (16, 8), 6: (16, 8),
+    7: (40, 8), 8: (328, 4), 9: (4, 4), 10: (44, 4), 11: (52, 4), 12: (16, 8), 13: (4, 4),
+    14: (4, 4), 15: (36, 4), 16: (4, 4), 17: (8, 4), 18: (4, 4), 19: (16, 8), 20: (4, 4),
+    21: (56, 4), 22: (24, 8), 24: (16, 8), 25: (16, 8), 26: (60, 4), 27: (44, 4), 28: (44, 4),
+    29: (16, 8),
+}
+# Subobjects holding a D3D12_SHADER_BYTECODE: VS, PS, DS, HS, GS, CS, AS and MS.
+_SHADER_STAGES = {1, 2, 3, 4, 5, 6, 24, 25}
+
+
+def _unpatched_stage(record):
+    """Whether a graphics record's stream names shader code the replay would not replace.
+
+    The replay writes a fresh address into each stage its recipe lists. A stage
+    the recipe leaves out keeps the address it had in the process that recorded
+    it: the provider appends a geometry stage to screen-rectangle streams, and
+    records written before it recorded that stage hold the old address. vkd3d-
+    proton reads through it and crashed the replay on the first such record.
+    """
+    try:
+        data = (record / "stream.bin").read_bytes()
+    except OSError:
+        return False
+    patched = set()
+    for declaration in _recipe_fields(record).get("stage", []):
+        words = declaration.split()
+        if len(words) >= 2 and words[1].isdigit():
+            patched.add(int(words[1]))
+    at = 0
+    while at + 4 <= len(data):
+        kind = struct.unpack_from("<I", data, at)[0]
+        if kind not in _SUBOBJECTS:
+            # A stream this walk cannot follow is left to the replay as before.
+            return False
+        size, align = _SUBOBJECTS[kind]
+        payload = at + (4 if align == 4 else 8)
+        if kind in _SHADER_STAGES and payload + 16 <= len(data):
+            address, length = struct.unpack_from("<QQ", data, payload)
+            if address and length and payload not in patched:
+                return True
+        at = (payload + size + 7) & ~7
+    return False
+
+
 def _recorded_console_code(record):
     """Whether a graphics record was written by a launch whose translation failed.
 
@@ -537,7 +585,8 @@ def _current_translations(directory, work, cache=None, jobs=1):
             # A graphics record keeps the title's bytecode per stage once the
             # provider wrote one; older records hold only what the translator
             # emitted, which nothing can rebuild.
-            if _recipe_fields(record).get("title") != ["1"] or _recorded_console_code(record):
+            if (_recipe_fields(record).get("title") != ["1"] or _recorded_console_code(record)
+                    or _unpatched_stage(record)):
                 shutil.rmtree(target, ignore_errors=True)
                 return "dropped"
             if _rebuild_graphics(record, target, work, index, *tools()):
