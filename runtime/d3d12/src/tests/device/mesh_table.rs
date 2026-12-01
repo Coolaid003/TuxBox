@@ -108,3 +108,129 @@ fn duplicate_resource_rows_do_not_duplicate_materialization() {
         Some(vec![(0, vec![(0, 2..3)])])
     );
 }
+
+/// A container holding one console mesh program, which reads a structured
+/// buffer at t7 in space 1 from slot 2 of the table in root parameter 0.
+fn console_mesh() -> Vec<u8> {
+    let words = |words: &[u32]| words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<u8>>();
+    let mut program = vec![0u8; 0x100];
+    program[..8].copy_from_slice(b"FSSM\x01\x01\0\0");
+    for (field, count, row) in [(0xe8, 0xf8, [3u32, 16, 1, 7, 0x009]), (0xf0, 0xfc, [0x300, 16, 7, 64, 0x00904])] {
+        let offset = (program.len() - 16) as u64;
+        program[field..field + 8].copy_from_slice(&offset.to_le_bytes());
+        program[count..count + 4].copy_from_slice(&1u32.to_le_bytes());
+        program.extend(words(&row));
+    }
+    let size = (program.len() - 16) as u32;
+    program[8..12].copy_from_slice(&size.to_le_bytes());
+    // One stored deflate block and its Adler-32.
+    let mut zlib = vec![0x78, 0x01, 0x01];
+    zlib.extend((program.len() as u16).to_le_bytes());
+    zlib.extend((!(program.len() as u16)).to_le_bytes());
+    zlib.extend(&program);
+    let (a, b) = program.iter().fold((1u32, 0u32), |(a, b), &byte| {
+        let a = (a + u32::from(byte)) % 65521;
+        (a, (b + a) % 65521)
+    });
+    zlib.extend((b << 16 | a).to_be_bytes());
+    let mut section = b"XBCH".to_vec();
+    section.extend(3u32.to_le_bytes());
+    section.extend((zlib.len() as u64).to_le_bytes());
+    section.extend((program.len() as u64).to_le_bytes());
+    section.extend(zlib);
+    let mut dxil = words(&[13 << 16 | 0x60, 0]);
+    dxil.extend(b"DXIL");
+    dxil.extend([0; 12]);
+    dxil.extend(b"XDAT");
+    dxil.extend(words(&[1, 36, 13, 48, section.len() as u32]));
+    dxil.extend(section);
+    dxil.resize(dxil.len().next_multiple_of(4), 0);
+    let psv = words(&[0, 1, 16, 5, 1, 7, 7]);
+    let mut bytes = b"DXBC".to_vec();
+    bytes.extend([0u8; 16]);
+    let total = 40 + 8 + dxil.len() + 8 + psv.len();
+    bytes.extend(words(&[1, total as u32, 2, 40, (48 + dxil.len()) as u32]));
+    for (tag, part) in [(b"DXIL", &dxil), (b"PSV0", &psv)] {
+        bytes.extend(tag);
+        bytes.extend((part.len() as u32).to_le_bytes());
+        bytes.extend(part);
+    }
+    bytes
+}
+
+/// The request a mesh stage is translated with holds the map exactly when the
+/// pipeline's table does. On the title's root the program would use the
+/// title's heap indices as slots of the smaller visible heap.
+#[test]
+#[cfg_attr(miri, ignore = "calls BCryptHash, which Miri cannot emulate")]
+fn a_mesh_request_holds_the_map_when_its_table_does() {
+    // Version 1.1, direct heap indexing: one parameter of four constants.
+    let root: Vec<u8> = [2u32, 1, 24, 0, 0, 0x400, 1, 0, 36, 4, 5, 4].iter().flat_map(|w| w.to_le_bytes()).collect();
+    let mesh = console_mesh();
+    let params = |mapped| {
+        let request = super::super::shader_cache::mesh_link_source(&mesh, Some(&root), mapped);
+        let dxbc = tuxbox_dxbc::Dxbc::parse(&request).unwrap();
+        let part = dxbc.chunk(b"RTS0").unwrap();
+        parse_rts0(&request[part.offset..part.offset + part.size]).unwrap().params
+    };
+    assert_eq!(params(false).len(), 1);
+    let mapped = params(true);
+    assert_eq!(mapped.len(), 2);
+    assert!(matches!(mapped[1].kind, RootParamKind::Descriptor { kind: 3, register: 0, space: 32766 }));
+}
+
+/// A draw with a reflected table is not skipped under descriptor paging, and
+/// its programs read `ResourceDescriptorHeap` with the title's indices. Without
+/// the map those select other descriptors in the smaller visible heap.
+#[test]
+#[cfg_attr(miri, ignore = "calls D3D12CreateDevice, which Miri cannot emulate")]
+fn a_table_whose_root_indexes_the_heap_directly_has_the_index_map() {
+    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+    let mut device: Option<ID3D12Device> = None;
+    if unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device) }.is_err() {
+        return;
+    }
+    let device = device.unwrap();
+    let range = D3D12_DESCRIPTOR_RANGE1 {
+        RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+        NumDescriptors: 1,
+        BaseShaderRegister: 4,
+        RegisterSpace: 1,
+        ..Default::default()
+    };
+    let table = D3D12_ROOT_PARAMETER1 {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        Anonymous: D3D12_ROOT_PARAMETER1_0 {
+            DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE1 { NumDescriptorRanges: 1, pDescriptorRanges: &range },
+        },
+    };
+    for direct in [false, true] {
+        let flags =
+            if direct { D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED } else { Default::default() };
+        let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
+            Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
+            Anonymous: D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0 {
+                Desc_1_1: D3D12_ROOT_SIGNATURE_DESC1 {
+                    NumParameters: 1,
+                    pParameters: &table,
+                    Flags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        let mut blob = None;
+        unsafe { D3D12SerializeVersionedRootSignature(&desc, &mut blob, None) }.unwrap();
+        let blob = blob.unwrap();
+        let root = RootSource::new(unsafe {
+            std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize())
+        });
+        let table = reflected(&device, &root, &console_mesh(), None, 0, &[], true).unwrap().expect("a reflected table");
+        assert_eq!(table.layout.direct_resources, direct);
+        assert_eq!(table.index_map.is_some(), direct, "direct indexing {direct}");
+        // Without a translation that can read the map the root gets none.
+        let plain =
+            reflected(&device, &root, &console_mesh(), None, 0, &[], false).unwrap().expect("a reflected table");
+        assert!(plain.index_map.is_none());
+    }
+}

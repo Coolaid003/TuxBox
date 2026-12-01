@@ -133,6 +133,44 @@ MESH_CODE = (
     0xbf810000,
 )
 
+# The `mesh-heap-read` mesh program: the plain three-vertex program of
+# tools.check_translated_mesh_gpu.program(3), which first takes the descriptor
+# of a raw buffer from the resource heap (its base in s8, the one FSSM class-5
+# user record) and reads one float at byte 0. That float is the far corner of
+# its triangle in x and in y: 3.0 covers the target, -1.0 draws nothing.
+#   s_movk_i32 s30, the buffer's heap index
+#   s_lshl_b32 s31, s30, 5
+#   s_load_dwordx4 s[12:15], s[8:9], s31
+#   s_waitcnt lgkmcnt(0)
+#   buffer_load_dword v30, off, s[12:15], 0
+#   s_waitcnt vmcnt(0)
+#   ...
+#   v_cndmask_b32 v21, -1.0, v30, vcc
+#   v_cndmask_b32 v22, -1.0, v30, vcc
+MESH_HEAP_READ_INDEX = 100
+MESH_HEAP_READ_CORNER, MESH_HEAP_READ_DECOY = 3.0, -1.0
+MESH_HEAP_READ_USER = ([5, 0, 1, 0, 0],)
+MESH_HEAP_READ_CODE = (
+    0xd7650000, 0x000100c1, 0x7e000505, 0x9381ff03, 0x00040018, 0xd7660000,
+    0x000200c1, 0x900a8700, 0xd7460001, 0x04010c01, 0xb01e0064, 0x8f1f851e,
+    0xf4080304, 0x3e000000, 0xbf8cc07f, 0xe0300000, 0x80031e00, 0xbf8c3f70,
+    0xbe940383, 0x7e2802ff, 0x80000000, 0x7e3602ff, 0x00200400, 0x7d840280,
+    0x02283714, 0x7d840282, 0x022a3cf3, 0x7d840281, 0x022c3cf3, 0x7e2e02f0,
+    0x7e3002f2, 0xbf068014, 0x8580807e, 0xb5940080, 0x8582807e, 0x88800000,
+    0x88820202, 0x88800002, 0xd501000a, 0x00010280, 0x7e00050a, 0x87000081,
+    0xbf068100, 0xbe80047e, 0x8582807e, 0xd501000b, 0x00090214, 0x8984c102,
+    0x7e0c050b, 0x7da40280, 0xbf88000d, 0x8f078c06, 0x8aea027e, 0x88060607,
+    0xbefc0306, 0xbf900009, 0xbf8c0000, 0xbf870006, 0xbf8a0000, 0x7e147081,
+    0xf80008c0, 0x00000000, 0xf8000941, 0x0000000a, 0xbf8cff0f, 0xbefe0400,
+    0xbf8a0000, 0x7d880214, 0x8780046a, 0xbe862400, 0xbf880012, 0xd548000c,
+    0x02291514, 0xd548000d, 0x02292914, 0x361c28ff, 0x000003ff, 0x7d861814,
+    0xd4c30002, 0x00021a14, 0xd4c30000, 0x00021c14, 0x8882026a, 0x88800200,
+    0xd501000f, 0x0001ff14, 0x80000000, 0xf8000941, 0x0000000f, 0xbf8cff0f,
+    0xbefe0406, 0x7d880214, 0x8780046a, 0xbe802400, 0xbf880002, 0xf80008cf,
+    0x18171615, 0xbf810000,
+)
+assert MESH_HEAP_READ_CODE[10] == 0xB01E0000 | MESH_HEAP_READ_INDEX  # s_movk_i32 s30
+
 # The `raster-heap-stride` programs, checked the same way. The vertex program
 # takes the descriptor of a structured buffer from the resource heap (its base in
 # s8, the one FSSM class-5 user record) and reads its position at its vertex
@@ -384,6 +422,19 @@ def mesh(table=False):
     ])
 
 
+def mesh_heap_read():
+    """The mesh program that reads its triangle's far corner from the resource heap (stage 13)."""
+    info = bytearray(validation(13))
+    info[31] = 2
+    struct.pack_into("<HH", info, 16, 128, 128)
+    struct.pack_into("<3I", info, 40, 128, 1, 1)
+    return container(0xD0065, image(2, MESH_HEAP_READ_CODE, MESH_HEAP_READ_USER), [
+        (b"SFI0", struct.pack("<Q", 1 << 25)),
+        (b"OSGN", signature([("SV_Position", 0, 1, 3, 0, 15, 0)])),
+        (b"PSV0", info),
+    ])
+
+
 def header(vertex_data, pixel_data, sampler_data=None):
     def array(name, data):
         return f"constexpr unsigned char {name}[] = {{{','.join(str(byte) for byte in data)}}};\n"
@@ -406,6 +457,10 @@ def header(vertex_data, pixel_data, sampler_data=None):
             + f"constexpr UINT heap_stride_index = {HEAP_STRIDE_INDEX}, heap_stride_bytes = {HEAP_STRIDE_BYTES}, "
               f"heap_stride_expected = {HEAP_STRIDE_EXPECTED:#x};\n"
             + f"constexpr float heap_stride_records[] = {{{records}}};\n"
+            + array("mesh_heap_read_mesh", mesh_heap_read())
+            + f"constexpr UINT mesh_heap_read_index = {MESH_HEAP_READ_INDEX};\n"
+            + f"constexpr float mesh_heap_read_corner = {MESH_HEAP_READ_CORNER!r}f, "
+              f"mesh_heap_read_decoy = {MESH_HEAP_READ_DECOY!r}f;\n"
             + array("waterfall_vertex", sampler_waterfall_vertex())
             + f"constexpr UINT waterfall_texture_index = {WATERFALL_TEXTURE_INDEX}, "
               f"waterfall_sampler_index = {WATERFALL_SAMPLER_INDEX};\n")

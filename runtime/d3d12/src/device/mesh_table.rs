@@ -2,8 +2,15 @@
 use super::{
     compute::RootSource,
     compute_table::{ComputeTable, IndexMapBinding},
+    shader_cache,
 };
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+};
 use tuxbox_dxbc::{
     mesh_table::{MeshLayout, shader_resources},
     rootsig::{RootParamKind, RootRange, RootSig, parse_rts0},
@@ -14,6 +21,89 @@ use windows::Win32::{
 };
 use windows::core::{Interface, Result};
 
+/// The table of a mesh pipeline. It carries the resource index map only where
+/// every stage can read it. A stage translated on the title's root would use
+/// the title's heap indices as slots of the smaller visible heap, so without
+/// those translations the pipeline keeps the table it has without the map, or
+/// none, and its draws are left out.
+pub(super) fn chosen(
+    device: &ID3D12Device,
+    original: &RootSource,
+    amplification: Option<&[u8]>,
+    mesh: &[u8],
+    pixel: Option<&[u8]>,
+    node: u32,
+) -> Result<Option<Arc<ComputeTable>>> {
+    let Some(table) = reflected(device, original, mesh, pixel, node, &[], true)? else { return Ok(None) };
+    if table.index_map.is_none() {
+        return Ok(Some(table));
+    }
+    let translates = |code, stage| shader_cache::mesh_stage(code, stage, Some(original.payload()), true).is_ok();
+    let unread = if !translates(mesh, shader_cache::Stage::Mesh) {
+        "mesh"
+    } else if amplification.is_some_and(|code| !translates(code, shader_cache::Stage::Amplification)) {
+        "amplification"
+    } else if pixel.is_some_and(|pixel| !pixel_reads_map(device, original, mesh, pixel, node, &table)) {
+        "pixel"
+    } else {
+        return Ok(Some(table));
+    };
+    static REFUSED: AtomicU32 = AtomicU32::new(0);
+    let n = REFUSED.fetch_add(1, Ordering::Relaxed) + 1;
+    if n <= 64 || n.is_power_of_two() {
+        let digest = shader_cache::source_digest(mesh).unwrap_or_default();
+        crate::diagnostics::log(&format!(
+            "mesh pipeline MS {}: its {unread} stage has no translation with the resource index map, so its root \
+             gets none (#{n})",
+            digest.get(..16).unwrap_or("unknown")
+        ));
+    }
+    reflected(device, original, mesh, pixel, node, &[], false)
+}
+
+/// Whether the pixel stage has a translation on a root that holds the map. A
+/// program that is not the console's is bound as it is.
+fn pixel_reads_map(
+    device: &ID3D12Device,
+    original: &RootSource,
+    mesh: &[u8],
+    pixel: &[u8],
+    node: u32,
+    table: &ComputeTable,
+) -> bool {
+    if !shader_cache::is_console_stage(pixel, shader_cache::Stage::Pixel) {
+        return true;
+    }
+    pixel_variant(pixel, table).is_some() || with_samplers(device, original, mesh, pixel, node, table).is_some()
+}
+
+fn pixel_variant(pixel: &[u8], table: &ComputeTable) -> Option<Vec<u8>> {
+    let variant = shader_cache::raster_with_root(pixel, table.pixel_root.as_ref()?.payload())?;
+    shader_cache::prepared(&variant).is_some().then_some(variant)
+}
+
+/// The table built again with the sampler states the pixel program needs and
+/// the title's root does not hold, and the pixel program's request on it.
+pub(super) fn with_samplers(
+    device: &ID3D12Device,
+    original: &RootSource,
+    mesh: &[u8],
+    pixel: &[u8],
+    node: u32,
+    table: &ComputeTable,
+) -> Option<(Arc<ComputeTable>, Vec<u8>)> {
+    let signature = parse_rts0(table.pixel_root.as_ref().unwrap_or(original).payload()).ok()?;
+    let samplers = if signature.static_samplers.is_empty() {
+        super::compute_table::rootless_pixel_samplers(pixel)
+    } else {
+        tuxbox_dxbc::inline_sampler::unmatched(pixel, 0, &signature)
+    }?;
+    let map = table.index_map.is_some();
+    let extended = reflected(device, original, mesh, Some(pixel), node, &samplers, map).ok()??;
+    let variant = pixel_variant(pixel, &extended)?;
+    (extended.index_map.is_some() == map).then_some((extended, variant))
+}
+
 /// `samplers` are static samplers to append to both the host root and the root
 /// the pixel program is translated against (see `inline_sampler::unmatched`).
 pub(super) fn reflected(
@@ -23,6 +113,7 @@ pub(super) fn reflected(
     pixel: Option<&[u8]>,
     node: u32,
     samplers: &[[u32; 13]],
+    map: bool,
 ) -> Result<Option<Arc<ComputeTable>>> {
     let Ok(root) = parse_rts0(original.payload()) else {
         return Ok(None);
@@ -32,8 +123,9 @@ pub(super) fn reflected(
     };
     // A direct-indexed root always needs a reflected table: it is what the
     // draw binds the resource heap index map through. A program whose tables
-    // need no rewriting still gets one, carrying only the index map.
-    let direct = original.direct_resources;
+    // need no rewriting still gets one, carrying only the index map. `map` is
+    // false where a stage could not read the map (`chosen`).
+    let direct = original.direct_resources && map;
     // The pixel program carries its own table layout too. Where it differs
     // from what the title's root declares, the declaration is wrong for that
     // program: the console never reads it, the desktop does. Only tables

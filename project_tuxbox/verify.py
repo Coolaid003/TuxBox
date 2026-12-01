@@ -919,6 +919,9 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     the same mesh pipeline under a root that indexes the resource heap directly:
     the provider must append the guest-to-host index map to the mesh root it
     builds, and bind it for the draw.
+    `mesh-heap-read`: a mesh program that reads a heap buffer by index under a
+    heap-indexed root and a paged resource heap, so the provider must
+    translate it on the root with the index map and bind the map.
     `raster-heap-stride`: the vertex program reads a heap buffer by index under
     a root with no parameters, so the provider must translate it against a root
     with its stride table and bind that table, with a paged resource heap.
@@ -926,7 +929,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     sampler heap back through a waterfall loop, after an if/else copied it into
     vector registers; the sampled value is its position's w.
     """
-    from examples.lanes.raster_fixture import (constants_pixel, descriptor_gap_pixel, heap_stride_pixel, heap_stride_vertex, mesh, mesh_sampler_pixel, pixel,
+    from examples.lanes.raster_fixture import (constants_pixel, descriptor_gap_pixel, heap_stride_pixel, heap_stride_vertex, mesh, mesh_heap_read, mesh_sampler_pixel, pixel,
                                                rootless_sampler_pixel, sampler_pixel, sampler_waterfall_vertex, vertex)
     from functools import partial
     from examples.lanes.spill_fixture import pixel as spill_pixel
@@ -934,7 +937,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     rootless = {hashlib.sha256(data).hexdigest()
                 for data in (vertex(), pixel(), constants_pixel(), sampler_pixel(), mesh_sampler_pixel(), rootless_sampler_pixel(),
                              spill_pixel(), heap_stride_vertex(), heap_stride_pixel(), sampler_waterfall_vertex(),
-                             mesh(table=True), descriptor_gap_pixel())}
+                             mesh(table=True), descriptor_gap_pixel(), mesh_heap_read())}
     mesh_key = hashlib.sha256(mesh()).hexdigest()
 
     def compiled(messages):
@@ -986,6 +989,18 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
             return f"the worker translated a program without its root: {messages}"
         return None
 
+    def expect_index_map(messages, output):
+        problem = expect_translated(messages, output)
+        if problem:
+            return problem
+        if "created Xbox mesh pipeline" not in output:
+            return "the provider did not create the mesh pipeline"
+        if "bound paged resource descriptor index map at graphics root slot" not in output:
+            return "the draw did not bind the paged index map"
+        if compiled(messages) & rootless:
+            return f"the worker translated a program without its root: {messages}"
+        return None
+
     names = ("TUXBOX_LOG", "WINEDEBUG", "TUXBOX_TRACE_RASTER_ROOTS", "TUXBOX_SHADER_SESSION",
              "TUXBOX_RASTER_ROOT_FALLBACK", "TUXBOX_NULL_PIPELINES", "TUXBOX_DESCRIPTOR_HEAP_LIMIT")
     saved = {name: host.env.get(name) for name in names}
@@ -997,10 +1012,10 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     try:
         for scenario, slots in (("raster-tables", 3), ("raster-table-constants", 3), ("lane-spill-interp", None), ("raster-samplers", RASTER_SAMPLER_SLOTS),
                                 ("mesh-samplers", MESH_SAMPLER_SLOTS), ("mesh-sampler-single", MESH_SAMPLER_SLOTS),
-                                ("mesh-sampler-rootless", MESH_SAMPLER_SLOTS), ("mesh-direct-indexed", MESH_SAMPLER_SLOTS), ("mesh-descriptor-empty", 1),
+                                ("mesh-sampler-rootless", MESH_SAMPLER_SLOTS), ("mesh-direct-indexed", MESH_SAMPLER_SLOTS), ("mesh-heap-read", None), ("mesh-descriptor-empty", 1),
                                 ("mesh-descriptor-sparse", 4), ("raster-heap-stride", None),
                                 ("raster-sampler-waterfall", None)):
-            if scenario in ("raster-heap-stride", "raster-table-constants"):
+            if scenario in ("raster-heap-stride", "raster-table-constants", "mesh-heap-read"):
                 # Exercise stride-table and reflected-table binding with a paged heap.
                 host.env["TUXBOX_DESCRIPTOR_HEAP_LIMIT"] = "64"
             elif saved["TUXBOX_DESCRIPTOR_HEAP_LIMIT"] is None:
@@ -1014,6 +1029,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
                              "lanes/d3d12_xs.dll": ("D3D12XboxCreateDevice",)},
                   config="lanes/MicrosoftGame.config", device_factory="xbox",
                   log_check=partial(expect_strides, messages) if scenario == "raster-heap-stride"
+                  else partial(expect_index_map, messages) if scenario == "mesh-heap-read"
                   else partial(expect_translated, messages) if slots is None
                   else expect_reflected(messages, slots, scenario.startswith("mesh-"), scenario != "raster-table-constants"),
                   around=lambda runner, messages=messages: worker_session(
@@ -1687,6 +1703,7 @@ GATE_LABELS = {
     "lanes-mesh-descriptor-empty": "A mesh-rewritten table's resource-free final pixel stage does not materialize poisoned mirror records",
     "lanes-mesh-descriptor-sparse": "A mesh-rewritten table's final pixel stage materializes only its actual sparse mirror accesses",
     "lanes-mesh-direct-indexed": "A mesh pipeline under a heap-indexed root, with the guest-to-host index map appended to the mesh root",
+    "lanes-mesh-heap-read": "A mesh program reads a heap buffer by index under a paged heap, through the index map of its root",
     "lanes-large-dispatch": "A console compute program dispatched with more than 65,535 groups in a dimension, split with its group IDs intact",
     "lanes-late-pipeline": "A console compute program whose driver compile misses the pipeline deadline runs once the finished compile replaces its stand-in",
     "lanes-compute-heap-stride": "A root-less console compute program reads a structured buffer by thread number, through the paged stride table",
