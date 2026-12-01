@@ -37,6 +37,53 @@ pub(super) fn retry<T>(run: impl FnOnce() -> T) -> T {
     result
 }
 
+thread_local!(static LANE_SWEEP: Cell<bool> = const { Cell::new(false) });
+
+/// Whether this translation numbers its lanes as the host does (see [`translate_outputs`]).
+pub(super) fn lane_sweep() -> bool {
+    LANE_SWEEP.with(Cell::get)
+}
+
+/// The refusal of a lane read by number inside a loop, for a program read one
+/// invocation at a time.
+pub(super) const LANE_READ_IN_LOOP: &str = "compute swizzle inside a loop";
+
+/// The line that gives each invocation the host's lane number as its thread number.
+pub(super) const HOST_LANE_NUMBER: &str = "v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z;";
+
+/// Keep the wave together for a program that walks its lanes: a scalar counter
+/// names a lane, the program reads that lane's registers and writes the lane
+/// back, and goes on to the next. Every branch is then the whole wave's, so all
+/// lanes make each pass together and a read finds what the pass before wrote.
+///
+/// A read by number names a host lane. The program's own number for a lane is
+/// its thread number, and nothing promises that the host puts thread N in lane
+/// N. So such a program takes the host's lane number as its thread number: one
+/// wave of 32 holds each number once, the group's 32 elements still get one
+/// thread each, and the lane the counter names is the lane the read reaches.
+/// That needs a group of 32 threads in a row, and a translation that takes its
+/// thread number from nowhere else.
+/// Whether a translation is one 32-lane wave whose only thread number is the
+/// host's lane number: it holds that line, asks for 32-lane waves, and names no
+/// other source of a thread or lane number.
+fn numbered_by_host_lane(hlsl: &str, wave: Option<u32>) -> bool {
+    let other = ["gtid.x", "tb_lane", "SV_DispatchThreadID", "SV_GroupIndex"];
+    wave == Some(32) && hlsl.contains(HOST_LANE_NUMBER) && !other.iter().any(|name| hlsl.contains(name))
+}
+
+fn sweep(run: impl FnOnce() -> Result<Translated, String>) -> Result<Translated, String> {
+    LANE_READS.with(|c| c.set(true));
+    LANE_SWEEP.with(|c| c.set(true));
+    let result = run();
+    LANE_SWEEP.with(|c| c.set(false));
+    LANE_READS.with(|c| c.set(false));
+    let translated = result?;
+    if !numbered_by_host_lane(&translated.hlsl, translated.required_wave_size) {
+        return Err("lane sweep: the thread number is not the host lane alone".into());
+    }
+    Ok(translated)
+}
+
 /// A permute whose lanes might not reach it together.
 pub(super) const PERMUTE_BEHIND_BRANCH: &str =
     "backward permute with scalar branches needs verified convergent control flow";
@@ -58,6 +105,18 @@ pub(super) fn translate_outputs(
     stencil_target: Option<u32>,
 ) -> Result<Translated, String> {
     let first = translate_outputs_before_lockstep(ex, feeds_ps, output_order, stencil_target);
+    if ex.stage == Stage::Compute
+        && stencil_target.is_none()
+        && super::compute_group(ex) == [32, 1, 1]
+        && first.as_ref().is_err_and(|e| e == LANE_READ_IN_LOOP)
+    {
+        return sweep(|| translate_outputs_once(ex, feeds_ps, output_order, stencil_target)).or_else(|e| {
+            if std::env::var_os("TB_DFDEBUG").is_some() {
+                eprintln!("{e}");
+            }
+            first
+        });
+    }
     if ex.stage != Stage::Compute
         || stencil_target.is_some()
         || !first.as_ref().is_err_and(|e| e == PERMUTE_BEHIND_BRANCH)

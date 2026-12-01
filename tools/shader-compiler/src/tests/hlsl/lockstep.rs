@@ -531,3 +531,71 @@ fn lane_moves_in_a_wave_kept_together_follow_their_controls() {
         assert!(with(control, word).is_err(), "{control:08x}");
     }
 }
+
+/// A walk over the lanes of one 32-lane wave: pass n reads lane n by number and,
+/// where its value is odd, reads lane n + 1 and writes their sum back to lane
+/// n + 1 alone. The branch inside the loop keeps the program from being read
+/// one invocation at a time. Assembled from `tools/check_lockstep_gpu.py`'s `SWEEP`.
+const LANE_SWEEP: [u32; 23] = [
+    0xbe8c037e, 0xd765000d, 0x000100c1, 0x7e140300, 0xbe940380, 0x7d841b0d, 0xbe8a3c6a, 0xd7600016, 0x0000290a,
+    0x80158114, 0x87188116, 0xbf840006, 0xd7600017, 0x00002b0a, 0x80161716, 0x7da41a15, 0x7e140216, 0xbefe030a,
+    0x80148114, 0xbf0a9f14, 0xbf85fff2, 0xbefe030c, 0xbf810000,
+];
+
+fn sweep_program(group: [u32; 3]) -> crate::ShaderExtract {
+    let mut ex = fixture::shader(32).0;
+    ex.isa = LANE_SWEEP.iter().flat_map(|word| word.to_le_bytes()).collect();
+    ex.isa_data = ex.isa.clone();
+    ex.isa_preamble = [0, group[0], group[1], group[2]];
+    ex
+}
+
+#[test]
+fn a_walk_over_the_lanes_keeps_the_wave_together_and_numbers_lanes_by_the_host() {
+    let translated = crate::hlsl::translate(&sweep_program([32, 1, 1])).expect("the walk translates");
+    assert_eq!(translated.required_wave_size, Some(32));
+    let hlsl = &translated.hlsl;
+    // The lane a read names is a host lane, so the thread number is the host's too.
+    assert!(hlsl.contains("    v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z;\n"), "{hlsl}");
+    assert!(!hlsl.contains("gtid.x"), "{hlsl}");
+    assert!(hlsl.contains("s22 = WaveReadLaneAt(v10, (s20 & 31u));"), "{hlsl}");
+    assert!(hlsl.contains("s23 = WaveReadLaneAt(v10, (s21 & 31u));"), "{hlsl}");
+    assert!(!hlsl.contains("tb_lane"), "{hlsl}");
+    // The next program is numbered by thread again.
+    assert!(!lane_sweep() && !for_lane_reads());
+}
+
+#[test]
+fn only_the_host_lane_may_number_the_threads_of_a_walk() {
+    let numbered = format!("void main() {{\n    {HOST_LANE_NUMBER}\n}}");
+    assert!(numbered_by_host_lane(&numbered, Some(32)));
+    // Any other wave width, or none asked for, does not hold the group in one wave.
+    assert!(!numbered_by_host_lane(&numbered, None));
+    assert!(!numbered_by_host_lane(&numbered, Some(64)));
+    // Numbered by thread.
+    assert!(!numbered_by_host_lane("void main() {\n    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;\n}", Some(32)));
+    // Not numbered at all.
+    assert!(!numbered_by_host_lane("void main() {}", Some(32)));
+    // A second source of a thread or lane number beside the host's.
+    for other in ["uint tb_lane = 3u;", "uint t = gtid.x;", "uint i : SV_GroupIndex", "uint3 d : SV_DispatchThreadID"] {
+        assert!(!numbered_by_host_lane(&format!("{numbered}\n{other}"), Some(32)), "{other}");
+    }
+}
+
+#[test]
+fn a_walk_in_a_group_that_is_not_one_row_of_32_stays_refused() {
+    // 8x4 threads: the host's lane number is not a thread number of this group.
+    for group in [[8, 4, 1], [64, 1, 1], [16, 1, 1]] {
+        let Err(reason) = crate::hlsl::translate(&sweep_program(group)) else {
+            panic!("only one row of 32 is numbered by lane: {group:?}")
+        };
+        assert_ne!(reason, "", "{group:?}");
+    }
+}
+
+#[test]
+fn the_walk_is_refused_one_invocation_at_a_time() {
+    // What the walk is refused for before the wave is kept together.
+    let first = super::super::translate_outputs_before_lockstep(&sweep_program([32, 1, 1]), None, &[], None);
+    assert_eq!(first.err().as_deref(), Some(LANE_READ_IN_LOOP));
+}
