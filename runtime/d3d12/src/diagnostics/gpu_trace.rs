@@ -41,9 +41,9 @@ fn markers_wanted() -> bool {
     enabled() || cfg!(test)
 }
 
-/// A pipeline's name for the report, kept only while tracing.
+/// A pipeline's name for fault tracing or GPU timing, kept only while either is on.
 pub(crate) fn name(label: &str) -> Option<Arc<str>> {
-    enabled().then(|| Arc::from(label))
+    (enabled() || crate::gpu_timing::enabled()).then(|| Arc::from(label))
 }
 
 /// The PIX events open on one command list or queue, innermost last. A frame

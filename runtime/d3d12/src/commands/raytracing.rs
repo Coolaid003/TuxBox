@@ -251,6 +251,7 @@ unsafe fn record(
     destination: u64,
     source: u64,
     mode: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE,
+    list_id: usize,
 ) -> Result<()> {
     let alignment = u64::from(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
     if source == 0 || destination == 0 || !source.is_multiple_of(alignment) || !destination.is_multiple_of(alignment) {
@@ -276,6 +277,28 @@ unsafe fn record(
             let destination_as = resolve(destination, "destination")?;
             if source == destination {
                 return Err(E_INVALIDARG.into());
+            }
+            if mode == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT
+                && crate::diagnostics::compaction::enabled()
+            {
+                let kind = |resolved: &Option<ID3D12Resource>, address: u64| -> &'static str {
+                    if resolved.is_some() {
+                        return "relocated";
+                    }
+                    // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
+                    let pooled = unsafe { blas::direct_source(owner, address) }.is_ok();
+                    if pooled { "pool" } else { "unregistered" }
+                };
+                // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
+                let published = unsafe { blas::published(owner) };
+                crate::diagnostics::compaction::note_copy(
+                    list_id,
+                    source,
+                    destination,
+                    kind(&source_as, source),
+                    kind(&destination_as, destination),
+                    |lo, hi| crate::diagnostics::compaction::first_published_inside(&published, lo, hi),
+                );
             }
             // SAFETY: `owner` is the recording device (`# Safety`), as the `blas` function requires.
             let title = |address| unsafe { blas::published_when_recorded(owner, address) };
@@ -408,8 +431,10 @@ pub(super) unsafe extern "system" fn copy(
         state.error = E_POINTER;
         return;
     };
+    let list_id = core::ptr::from_ref(list).addr();
     // SAFETY: `owner` is the list's parent, the guest device recording it (`commands` module docs).
-    if let Err(error) = unsafe { record(&mut state, &host, owner, destination, source, mode) } {
+    let recorded = unsafe { record(&mut state, &host, owner, destination, source, mode, list_id) };
+    if let Err(error) = recorded {
         crate::diagnostics::recording_error(format_args!(
             "slot 119 AS copy mode {}, source {source:#x}, destination {destination:#x}: {:?}",
             mode.0,
@@ -499,6 +524,7 @@ pub(super) unsafe extern "system" fn postbuild(
         if sources.iter().any(|&va| va == 0 || !va.is_multiple_of(alignment)) {
             return Err(E_INVALIDARG.into());
         }
+        crate::diagnostics::compaction::note_request(core::ptr::from_ref(list).addr(), desc.DestBuffer, sources);
         let mut patched: Vec<Option<u64>> = Vec::new();
         patched.try_reserve_exact(sources.len()).map_err(|_| E_OUTOFMEMORY)?;
         state.scene_commands.try_reserve(sources.len()).map_err(|_| E_OUTOFMEMORY)?;

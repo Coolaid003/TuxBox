@@ -306,6 +306,36 @@ pub(crate) unsafe fn relocated(owner: &IUnknown) -> Arc<[(u64, u64)]> {
     lock(&unsafe { guest(owner) }.state.blas.mappings).snapshot()
 }
 
+/// Snapshot of all currently published structure guest addresses, sorted for
+/// compaction overlap checks (`TUXBOX_TRACE_AS_COMPACTION`).
+///
+/// # Safety
+/// The owner must identify the controlling guest device.
+pub(crate) unsafe fn published(owner: &IUnknown) -> Vec<(u64, u64)> {
+    // SAFETY: `owner` is the controlling unknown of a live guest device (`# Safety`), as `guest` requires.
+    let registry = &unsafe { guest(owner) }.state.blas;
+    let index = lock(&registry.index);
+    let mappings = lock(&registry.mappings);
+    let mut entries: Vec<(u64, u64)> = mappings.addresses.iter().map(|(&guest, &native)| (guest, native)).collect();
+    for ((kind, _), group) in index.iter() {
+        if *kind != Kind::Structure {
+            continue;
+        }
+        for buffer in group {
+            if buffer.native.is_some() {
+                for &guest in lock(&buffer.sizes).keys() {
+                    if !mappings.addresses.contains_key(&guest) {
+                        entries.push((guest, guest));
+                    }
+                }
+            }
+        }
+    }
+    entries.sort_unstable_by_key(|&(guest, _)| guest);
+    entries.dedup_by_key(|entry| entry.0);
+    entries
+}
+
 /// Whether an instance naming `address` would make the host traverse title
 /// memory that holds no structure: it lies in a guest-memory pool and no
 /// mapping covers it.

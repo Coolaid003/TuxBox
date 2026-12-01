@@ -25,6 +25,7 @@ mod device;
 mod diagnostics;
 mod exports;
 mod failures;
+mod gpu_timing;
 mod guids;
 mod heap_meter;
 mod insertq;
