@@ -171,6 +171,14 @@ pub(crate) fn presented() {
     ensure_keeper();
 }
 
+/// Begin holding the watchdog off at DLL attach: the boot can run for more than
+/// the 30 s heartbeat check before the title's first layer call or present.
+#[cfg(not(test))]
+pub(crate) fn start() {
+    note_start();
+    ensure_keeper();
+}
+
 /// Start the stall keeper once, from the first present or the first layer call.
 fn ensure_keeper() {
     static KEEPER: Once = Once::new();
