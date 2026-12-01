@@ -15,22 +15,24 @@ use mesh_min_waterfall::waterfall_reads;
 use std::{collections::BTreeSet, fmt::Write};
 
 /// A mesh shader may write at most 32 KiB of vertex and primitive output. DXC
-/// charges 16 bytes per packed signature row, a vertex row for every vertex,
-/// and for every primitive one row of indices plus one per primitive
-/// attribute. A 20-element vertex with 128 primitives passed at 96 vertices
-/// and failed at 97, which is exactly (32768 - 128 * 16) / (20 * 16).
+/// charges four bytes for each component of a signature element, for the
+/// declared vertices and primitives each rounded up to a multiple of 32.
 const MESH_OUTPUT_BYTES: usize = 32768;
 const MESH_PRIMITIVES: usize = 128;
+const MESH_OUTPUT_GRANULE: usize = 32;
 
-/// The most vertices a group may declare for `vertex_rows` output elements and
-/// `primitive_rows` primitive attributes, capped at the launch's vertex count.
-/// Counting one row per element is an upper bound on DXC's packing (22
-/// elements packed into 20 rows), so the result always validates. Zero means
-/// no vertex fits.
-fn mesh_vertex_budget(vertex_rows: usize, primitive_rows: usize, launch: usize) -> usize {
-    let primitive_bytes = MESH_PRIMITIVES * 16 * (1 + primitive_rows);
-    let per_vertex = vertex_rows.max(1) * 16;
-    (MESH_OUTPUT_BYTES.saturating_sub(primitive_bytes) / per_vertex).min(launch)
+/// The most vertices a group may declare for this many components of vertex
+/// output and of primitive output, capped at the launch's vertex count. A group
+/// with more vertices than this is dropped whole, so a smaller count than DXC
+/// allows leaves holes in a mesh. Zero means no vertex fits.
+fn mesh_vertex_budget(vertex_components: usize, primitive_components: usize, launch: usize) -> usize {
+    let room = MESH_OUTPUT_BYTES.saturating_sub(MESH_PRIMITIVES * 4 * primitive_components);
+    let granule_bytes = MESH_OUTPUT_GRANULE * 4 * vertex_components.max(1);
+    (room / granule_bytes * MESH_OUTPUT_GRANULE).min(launch)
+}
+
+fn components(sig: &[SigElement]) -> usize {
+    sig.iter().map(|e| e.mask.count_ones() as usize).sum()
 }
 
 pub(super) fn translate(
@@ -223,8 +225,8 @@ pub(super) fn translate(
     let cull = elements * 16 * usize::from(info.vertices.max(128)) <= 32768;
     let primitives = cull || !ex.primitive_sig.is_empty();
     // Groups with more vertices than this are dropped by the size guard below.
-    let primitive_rows = if primitives { ex.primitive_sig.len() + usize::from(cull) } else { 0 };
-    let max_vertices = mesh_vertex_budget(ex.output_sig.len(), primitive_rows, usize::from(info.vertices));
+    let primitive_components = components(&ex.primitive_sig) + usize::from(cull);
+    let max_vertices = mesh_vertex_budget(components(&ex.output_sig), primitive_components, usize::from(info.vertices));
     if max_vertices == 0 {
         return Err("mesh vertex outputs exceed the 32 KiB output limit".into());
     }
@@ -306,6 +308,9 @@ groupshared uint2 counts;
     uint2 sizes = counts;
 "#,
     );
+    if max_vertices < usize::from(info.vertices) {
+        let _ = writeln!(h, "    // Over {max_vertices} vertices, a group's output is over 32 KiB: it is dropped.");
+    }
     let _ = writeln!(h, "    if (any(sizes == 0) || any(sizes > uint2({},128))) sizes = 0;", max_vertices);
     h.push_str(
         r#"
