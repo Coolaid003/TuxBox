@@ -79,6 +79,14 @@ impl<'a> Emitter<'a> {
         if self.heap_bound.insert((view, sgpr)) {
             let index = if self.pixel_heap { format!("NonUniformResourceIndex(s{sgpr})") } else { format!("s{sgpr}") };
             self.line(&format!("{local} = ResourceDescriptorHeap[{index}];"));
+            // With the runtime's bitmap, an image taken from the heap notes the
+            // host heap index it was taken at, so the runtime keeps resident the
+            // textures bindless programs read. The index is known however the
+            // program carried it, unlike the guest slot a store notes.
+            if self.heap_writes && view.is_image() {
+                self.heap_reads_used = true;
+                self.line(&format!("tb_note_heap_read(s{sgpr});"));
+            }
         }
         local
     }

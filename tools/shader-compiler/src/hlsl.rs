@@ -397,6 +397,8 @@ struct Emitter<'a> {
     /// whether a store noted one in the bitmap.
     heap_slot_regs: BTreeSet<u16>,
     heap_writes_used: bool,
+    /// An image view taken from the heap noted its slot in the bitmap's read half.
+    heap_reads_used: bool,
     /// Compute sampler heap base SGPR (FSSM user-data class 6).
     sampler_heap_base: Option<u8>,
     /// Sampler slots read from that heap: bound from SamplerDescriptorHeap in main.
@@ -629,6 +631,19 @@ enum HeapView {
 }
 
 impl HeapView {
+    /// A texture or image view, as opposed to a buffer or constants.
+    fn is_image(self) -> bool {
+        !matches!(
+            self,
+            HeapView::Raw
+                | HeapView::RawRw
+                | HeapView::Constants
+                | HeapView::Typed
+                | HeapView::TypedUint
+                | HeapView::TypedRw
+        )
+    }
+
     fn hlsl(self) -> &'static str {
         match self {
             HeapView::Raw => "ByteAddressBuffer",

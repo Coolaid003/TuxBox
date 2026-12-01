@@ -99,6 +99,7 @@ impl<'a> Emitter<'a> {
             }),
             heap_slot_regs: BTreeSet::new(),
             heap_writes_used: false,
+            heap_reads_used: false,
             private_samplers: ex
                 .root_sig
                 .as_ref()

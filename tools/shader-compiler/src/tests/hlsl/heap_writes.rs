@@ -51,3 +51,34 @@ fn without_the_bitmap_a_heap_image_store_is_unchanged() {
     assert!(!hlsl.contains("tb_heap_writes"), "{hlsl}");
     assert!(!hlsl.contains("tb_gslot"), "{hlsl}");
 }
+
+/// s4 = s4 << 5; s[8:15] = heap[s4]; image_load v0, v[1:2], s[8:15] dmask:0x1 dim:2D.
+const LOAD: [u32; 5] = [0x8f04_8504, 0xf40c_0205, 0x0800_0000, 0xf000_1108, 0x0002_0001];
+
+#[test]
+fn a_heap_image_read_marks_the_host_index_in_the_read_half() {
+    let hlsl = lower(&LOAD, true);
+    // The same buffer as the writes; reads are kept in its second half.
+    assert!(hlsl.contains("RWByteAddressBuffer tb_heap_writes : register(u0, space32766);"), "{hlsl}");
+    let bind = hlsl.find("= ResourceDescriptorHeap[s8];").expect("the view is taken from the heap");
+    let note = hlsl.find("tb_note_heap_read(s8);").expect("the host index it was taken at is noted");
+    assert!(note > bind, "{hlsl}");
+    let reads = tuxbox_dxbc::heap_writes::READS;
+    assert!(hlsl.contains("void tb_note_heap_read(uint slot)"), "{hlsl}");
+    assert!(hlsl.contains(&format!("{reads}u + (bit >> 5) * 4u")), "{hlsl}");
+    assert!(!hlsl.contains("tb_note_heap_write(tb_gslot"), "nothing is stored: {hlsl}");
+}
+
+#[test]
+fn without_the_bitmap_a_heap_image_read_is_unchanged() {
+    let hlsl = lower(&LOAD, false);
+    assert!(!hlsl.contains("tb_heap_writes") && !hlsl.contains("tb_note_heap_read"), "{hlsl}");
+}
+
+#[test]
+fn a_heap_buffer_read_is_not_noted() {
+    // Only placed textures are kept resident by reads; a buffer view of title
+    // memory is an import. s[8:11] = heap[s4] as a buffer: s_buffer_load.
+    let hlsl = lower(&STORE, true);
+    assert!(!hlsl.contains("tb_note_heap_read(0xffffffffu)"), "{hlsl}");
+}

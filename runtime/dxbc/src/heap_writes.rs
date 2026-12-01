@@ -9,6 +9,13 @@
 //!
 //! Bit 0 means a store whose slot the translation could not name: the
 //! runtime must treat every writable view as written. Slot `n` is bit `n + 1`.
+//!
+//! The same buffer has a second half, at [`READS`], laid out the same way,
+//! for the image views the program takes from the heap to read. These bits
+//! name the host heap index the view was taken at, the one the index map
+//! gives, which the program always has, rather than the guest slot: bit 0
+//! only for an index past [`SLOTS`]. With it the runtime can keep resident
+//! only the textures a bindless program actually reads.
 
 /// Register and space of the bitmap.
 pub const REGISTER: u32 = 0;
@@ -20,8 +27,12 @@ pub const SPACE: u32 = 32766;
 pub const BITS: u32 = 1 << 20;
 /// Descriptor slots the bitmap names one by one.
 pub const SLOTS: u32 = BITS - 1;
-/// Bytes the runtime gives the bitmap.
+/// Bytes of one half of the bitmap.
 pub const BYTES: u64 = BITS as u64 / 8;
+/// Where the read half starts.
+pub const READS: u64 = BYTES;
+/// Bytes the runtime gives the bitmap: the write half and the read half.
+pub const TOTAL: u64 = 2 * BYTES;
 
 /// What a bitmap records: whether a slot was unknown, and the slots stored
 /// through, in ascending order.
