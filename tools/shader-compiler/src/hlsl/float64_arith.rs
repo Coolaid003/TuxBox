@@ -10,7 +10,7 @@ thread_local!(static HOST_F64: Cell<bool> = const { Cell::new(false) });
 /// Translate for a host whose shaders run double-precision arithmetic, as D3D12's
 /// `DoublePrecisionFloatShaderOps` reports. D3D12 requires those doubles to round
 /// to nearest even and keep denormals, so `v_add_f64` is a native `double` add
-/// wherever the program's MODE does the same ([`native_add_mode`]). Without this,
+/// wherever the program's MODE does the same (`native_add_mode`). Without this,
 /// every f64 operation stays in integer arithmetic, which any host runs.
 pub fn with_host_f64<T>(run: impl FnOnce() -> T) -> T {
     HOST_F64.with(|c| c.set(true));
