@@ -106,6 +106,7 @@ The launcher sets these for a Proton or Wine launch. A value you set yourself is
 | `TUXBOX_REPLAY_TIMEOUT` | Seconds preparation lets the pipeline replay run before stopping it. Default `14400` |
 | `TUXBOX_PARALLEL_PUBLICATION` | `0` publishes every texture of a readback batch in order on the queue's publication thread, instead of on several threads when the batch is large and its textures' memory does not overlap |
 | `TUXBOX_XMEM_SECTION_WATCH` | `1` watches section-backed XMem pages for CPU writes by protecting their views read-only until the first store, so placed textures over them are not digested before every batch (#472). Pages with a GPU alias or under an import hold stay unwatched |
+| `TUXBOX_LAZY_PUBLICATION` | `1` leaves a texture that heap write bitmaps name unpublished until something touches its title memory, when nothing but the CPU could read it there (no imported buffer and no other placed image over its bytes): its pages are made inaccessible and the first access publishes it. `count` only logs what would be deferred. Experimental: not yet checked on a device that an access reads the GPU's bytes |
 | `TUXBOX_REQUIRE_BUFFER_IMPORT` | `1` fails instead of falling back when memory can't be imported |
 | `TUXBOX_RUNTIME_SERVICES` | `0`, or a list such as `XUser,XGame`, limits the Xbox runtime services |
 | `TUXBOX_RUNTIME_PROBE` | `1` serves every runtime class even when `TUXBOX_RUNTIME_SERVICES` withholds it |

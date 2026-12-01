@@ -125,6 +125,21 @@ impl Deferred {
             Some(copier) => copier,
             None => copier.insert(Copier::new(device)?),
         };
+        super::lazy::count(&written);
+        // Textures nothing but the CPU could read wait for an access.
+        let written: Vec<Arc<Texture>> = if super::lazy::mode() == super::lazy::Mode::On {
+            written
+                .into_iter()
+                .filter(|texture| {
+                    !(super::lazy::reason(texture).is_none() && super::lazy::defer(texture, device, spares))
+                })
+                .collect()
+        } else {
+            written
+        };
+        if written.is_empty() {
+            return Ok(());
+        }
         let readback = Readback::record(device, D3D12_COMMAND_LIST_TYPE_COPY, &written, spares)?;
         let result = copier.run(&readback.list).and_then(|()| readback.complete());
         readback.recycle();
@@ -140,7 +155,7 @@ pub(super) struct Copier {
 }
 
 impl Copier {
-    fn new(device: &ID3D12Device) -> Result<Self> {
+    pub(super) fn new(device: &ID3D12Device) -> Result<Self> {
         let desc = D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_COPY, ..Default::default() };
         // SAFETY: plain object creation on a live device.
         let queue = unsafe { device.CreateCommandQueue(&desc)? };
@@ -150,7 +165,7 @@ impl Copier {
     }
 
     /// Run `list` and wait for it.
-    fn run(&mut self, list: &ID3D12CommandList) -> Result<()> {
+    pub(super) fn run(&mut self, list: &ID3D12CommandList) -> Result<()> {
         self.value = self.value.checked_add(1).ok_or(E_OUTOFMEMORY)?;
         // SAFETY: the queue and fence are this copier's own and live; the list was recorded and closed for a
         // copy queue.

@@ -200,6 +200,11 @@ impl Transfer {
         let mut check_queue = std::mem::take(&mut self.check_queue);
         check_queue.clear();
         for texture in textures {
+            // A deferred texture's pages fault on any access, so the title
+            // cannot have written them since: an access publishes it first.
+            if texture.deferred.load(std::sync::atomic::Ordering::Acquire) {
+                continue;
+            }
             if scanned.is_some() && texture.unwritten(gpu, tally) {
                 continue;
             }

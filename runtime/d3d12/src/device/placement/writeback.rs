@@ -351,6 +351,9 @@ fn publish_texture(
     tally: &mut Tally,
 ) -> Result<()> {
     let Scratch { tiled, valid, guest } = scratch;
+    // A deferred texture's pages are inaccessible: open them before reading
+    // or writing its title memory.
+    super::lazy::release(texture);
     let mut state = lock(&texture.contents);
     if state.published.is_empty() {
         state.published.try_reserve_exact(texture.mips.len()).map_err(|_| E_OUTOFMEMORY)?;

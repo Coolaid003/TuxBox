@@ -9,6 +9,7 @@ mod guarded_copy;
 mod guarded_digest;
 mod guest_read;
 mod heap_writes;
+mod lazy;
 mod mips;
 mod narrowed;
 mod overlap;
@@ -258,6 +259,9 @@ pub(crate) struct Texture {
     /// last check (`TUXBOX_CHECK_ONCE_PER_FRAME`).
     stable: AtomicU32,
     checked_frame: AtomicU64,
+    /// The GPU's newest bytes are not yet in title memory, whose pages are
+    /// inaccessible until something touches them (`lazy`).
+    deferred: AtomicBool,
 }
 
 /// Frames presented so far.
@@ -276,6 +280,7 @@ fn once_per_frame() -> bool {
 impl Drop for Texture {
     fn drop(&mut self) {
         crate::exports::profiling::mapping_released();
+        lazy::release(self);
         let Some(images) = self.images.upgrade() else {
             return;
         };
@@ -516,6 +521,7 @@ impl Texture {
             cached_xmem: AtomicBool::new(false),
             stable: AtomicU32::new(0),
             checked_frame: AtomicU64::new(0),
+            deferred: AtomicBool::new(false),
             cached_not_xmem: AtomicBool::new(false),
             cached_not_xmem_state: AtomicU64::new(0),
         }
@@ -1051,6 +1057,7 @@ pub(crate) unsafe fn submit(
         let readback = if writes.is_empty() {
             None
         } else {
+            lazy::count(writes);
             Some(writeback::Readback::record(&device.native, kind, writes, &worker.spares)?)
         };
         let deferred = if candidates.is_empty() {

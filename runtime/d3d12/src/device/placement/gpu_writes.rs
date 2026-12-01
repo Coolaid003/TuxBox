@@ -146,6 +146,18 @@ impl Writes {
     }
 }
 
+/// Whether a live import covers any of `range`: the GPU can then read or
+/// write title memory there without a CPU access.
+pub(super) fn any_import_overlaps(range: &Range<u64>) -> bool {
+    let mut found = false;
+    with(|writes| {
+        if let Some(writes) = writes.as_ref() {
+            found = writes.writable.iter().any(|(r, _, import)| import.strong_count() != 0 && overlaps(r, range));
+        }
+    });
+    found
+}
+
 /// Notes an imported buffer at `range`, which the GPU can write for as long
 /// as `import` lives.
 pub(in super::super) fn writable(range: Range<u64>, reach: Reach, import: &Arc<ImportedHeap>) {
