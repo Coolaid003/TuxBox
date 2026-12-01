@@ -1,8 +1,10 @@
 //! Translate only a small synthetic compute program supplied as native words.
+//! A leading `--f64-host` translates for a host with IEEE-754 doubles.
 use tuxbox_xshader::{ShaderExtract, Stage, hlsl};
 fn main() {
-    let words: Vec<u32> =
-        std::env::args().skip(1).map(|s| u32::from_str_radix(&s, 16).expect("hex native word")).collect();
+    let mut args = std::env::args().skip(1).peekable();
+    let f64_host = args.next_if(|a| a == "--f64-host").is_some();
+    let words: Vec<u32> = args.map(|s| u32::from_str_radix(&s, 16).expect("hex native word")).collect();
     assert!(!words.is_empty() && words.len() <= 256 && words.last() == Some(&0xbf810000));
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     let ex = ShaderExtract {
@@ -34,7 +36,8 @@ fn main() {
         primitive_sig: Vec::new(),
         root_sig: None,
     };
-    match hlsl::translate(&ex) {
+    let translated = if f64_host { hlsl::with_host_f64(|| hlsl::translate(&ex)) } else { hlsl::translate(&ex) };
+    match translated {
         Ok(result) => print!("{}", result.hlsl),
         Err(reason) => {
             eprintln!("{reason}");

@@ -238,19 +238,14 @@ fn cached_refusal(cache: &Path, key: &str) -> bool {
 }
 
 pub(super) fn on_demand(shader: &[u8], source: &str, stage: Stage) -> Option<Vec<u8>> {
-    request(source, stage, "dxbc", |pending, requests| {
-        fs::write(pending, shader)?;
-        fs::rename(pending, requests.join(format!("{source}.dxbc")))
-    })
+    keyed(shader, source, "dxbc", stage)
 }
 
-/// The translation of compute program `source` for hosts with 32-lane waves,
-/// which the compiler keeps beside the ordinary one.
-pub(super) fn narrow_wave(shader: &[u8], source: &str) -> Option<Vec<u8>> {
-    let key = format!("{source}_w32");
-    request(&key, Stage::Compute, "wave32", |pending, requests| {
+/// The translation of `shader` under `key`, asked for as a request of kind `extension`.
+pub(super) fn keyed(shader: &[u8], key: &str, extension: &str, stage: Stage) -> Option<Vec<u8>> {
+    request(key, stage, extension, |pending, requests| {
         fs::write(pending, shader)?;
-        fs::rename(pending, requests.join(format!("{key}.wave32")))
+        fs::rename(pending, requests.join(format!("{key}.{extension}")))
     })
 }
 

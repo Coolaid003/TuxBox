@@ -4,8 +4,8 @@
 //! name: the same card behaves differently under another driver or system.
 //! `TUXBOX_HOST_PROFILE` replaces what the driver reports, so one machine can
 //! exercise a path meant for another, for example `wave=32` or
-//! `wave=32-64;section-import=substituted;mesh=none`, or `cpu-view-heap=262144`
-//! to refuse larger CPU-only view heaps as a driver may.
+//! `wave=32-64;section-import=substituted;mesh=none;doubles=none`, or
+//! `cpu-view-heap=262144` to refuse larger CPU-only view heaps as a driver may.
 mod section_probe;
 mod watch_probe;
 
@@ -13,9 +13,10 @@ use super::Device;
 use std::sync::OnceLock;
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, D3D12_FEATURE,
-    D3D12_FEATURE_D3D12_OPTIONS1, D3D12_FEATURE_D3D12_OPTIONS5, D3D12_FEATURE_D3D12_OPTIONS7,
-    D3D12_FEATURE_DATA_D3D12_OPTIONS1, D3D12_FEATURE_DATA_D3D12_OPTIONS5, D3D12_FEATURE_DATA_D3D12_OPTIONS7,
-    D3D12_MESH_SHADER_TIER_1, D3D12_RAYTRACING_TIER_1_0,
+    D3D12_FEATURE_D3D12_OPTIONS, D3D12_FEATURE_D3D12_OPTIONS1, D3D12_FEATURE_D3D12_OPTIONS5,
+    D3D12_FEATURE_D3D12_OPTIONS7, D3D12_FEATURE_DATA_D3D12_OPTIONS, D3D12_FEATURE_DATA_D3D12_OPTIONS1,
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5, D3D12_FEATURE_DATA_D3D12_OPTIONS7, D3D12_MESH_SHADER_TIER_1,
+    D3D12_RAYTRACING_TIER_1_0,
 };
 
 const VARIABLE: &str = "TUXBOX_HOST_PROFILE";
@@ -45,15 +46,16 @@ impl SectionImport {
     }
 }
 
-/// Capabilities given in `TUXBOX_HOST_PROFILE`. Mesh shaders and ray tracing
-/// can only be taken away: claiming one the driver lacks would hand it work it
-/// cannot run.
+/// Capabilities given in `TUXBOX_HOST_PROFILE`. Mesh shaders, ray tracing and
+/// double precision can only be taken away: claiming one the driver lacks would
+/// hand it work it cannot run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Overrides {
     pub(crate) wave: Option<(u32, u32)>,
     pub(crate) section_import: Option<SectionImport>,
     pub(crate) mesh: Option<bool>,
     pub(crate) rays: Option<bool>,
+    pub(crate) doubles: Option<bool>,
     /// The most descriptors one CPU-only view heap may hold. The driver does
     /// not report its own limit, so a larger heap is refused for memory as the
     /// driver would refuse it.
@@ -86,6 +88,7 @@ pub(crate) fn parse_overrides(text: &str) -> Result<Overrides, String> {
             ("section-import", "refused") => overrides.section_import = Some(SectionImport::Refused),
             ("mesh", "none") => overrides.mesh = Some(false),
             ("rays", "none") => overrides.rays = Some(false),
+            ("doubles", "none") => overrides.doubles = Some(false),
             ("cpu-view-heap", value) => {
                 let most = value.parse::<u32>().ok().filter(|&most| most > 0).ok_or_else(bad)?;
                 overrides.cpu_view_heap = Some(most);
@@ -119,6 +122,7 @@ pub(crate) struct Probes {
     section: OnceLock<SectionImport>,
     mesh: OnceLock<bool>,
     rays: OnceLock<bool>,
+    doubles: OnceLock<bool>,
     quiet_imports: OnceLock<bool>,
     reported: OnceLock<()>,
 }
@@ -181,6 +185,18 @@ pub(super) fn ray_tracing(device: &Device) -> bool {
     })
 }
 
+/// Whether the host's shaders run double-precision arithmetic. D3D12 requires it
+/// to be IEEE-754 with denormals kept, so a translation may use native doubles
+/// where the console's MODE rounds and keeps denormals the same way.
+pub(super) fn doubles(device: &Device) -> bool {
+    *device.state.host.doubles.get_or_init(|| {
+        overrides().doubles.unwrap_or_else(|| {
+            host_feature::<D3D12_FEATURE_DATA_D3D12_OPTIONS>(device, D3D12_FEATURE_D3D12_OPTIONS)
+                .is_some_and(|host| host.DoublePrecisionFloatShaderOps.as_bool())
+        })
+    })
+}
+
 /// The PCI vendor and device identifiers of `adapter`, by which the operating
 /// system lists its sensors.
 pub(crate) fn pci_ids(adapter: &windows::Win32::Graphics::Dxgi::IDXGIAdapter1) -> Option<(u32, u32)> {
@@ -231,7 +247,7 @@ pub(crate) fn describe(
     wave: Option<(u32, u32)>,
     section: SectionImport,
     descriptors: (u32, u32),
-    shaders: (bool, bool),
+    shaders: (bool, bool, bool),
     overrides: Overrides,
 ) -> String {
     let adapter = adapter.map_or("unknown".into(), |(vendor, device)| format!("{vendor:04x}:{device:04x}"));
@@ -239,7 +255,7 @@ pub(crate) fn describe(
     let wave_text = wave.map_or("none".into(), |(low, high)| format!("{low}-{high}"));
     let has = |present: bool| if present { "yes" } else { "none" };
     format!(
-        "host profile: adapter={adapter} wave={wave_text}{} section-import={}{} descriptor-bytes={}/{} mesh={}{} rays={}{}",
+        "host profile: adapter={adapter} wave={wave_text}{} section-import={}{} descriptor-bytes={}/{} mesh={}{} rays={}{} doubles={}{}",
         mark(overrides.wave.is_some()),
         section.name(),
         mark(overrides.section_import.is_some()),
@@ -249,6 +265,8 @@ pub(crate) fn describe(
         mark(overrides.mesh.is_some()),
         has(shaders.1),
         mark(overrides.rays.is_some()),
+        has(shaders.2),
+        mark(overrides.doubles.is_some()),
     )
 }
 
@@ -268,7 +286,7 @@ pub(super) fn report(device: &Device) {
                 device.native.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER),
             )
         };
-        let shaders = (mesh_shaders(device), ray_tracing(device));
+        let shaders = (mesh_shaders(device), ray_tracing(device), doubles(device));
         crate::diagnostics::log(&describe(adapter, wave_range(device), section, descriptors, shaders, overrides));
     });
 }

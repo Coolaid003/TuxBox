@@ -232,3 +232,70 @@ fn f64_approximations_ignore_the_round_mode() {
         assert!(hlsl.contains(helper), "{helper}\n{hlsl}");
     }
 }
+
+fn translate_for_host_f64(words: &[u32]) -> String {
+    crate::hlsl::with_host_f64(|| translate_compute(words))
+}
+
+/// A host with IEEE-754 doubles adds natively; any other host, and a translation
+/// that was not told the host has them, keeps the integer helper.
+#[test]
+fn native_f64_add_needs_a_host_with_doubles() {
+    let add = vop3(356, 16, 258, 260, 0); // v_add_f64 v[16:17], v[2:3], v[4:5]
+    let soft = translate_compute(&add);
+    assert!(soft.contains("tb_f64_add(uint2(v2, v3), uint2(v4, v5), 0xc0u)"), "{soft}");
+    assert!(!soft.contains("asdouble("), "{soft}");
+    let native = translate_for_host_f64(&add);
+    assert!(native.contains("tb_f64_add_native(uint2(v2, v3), uint2(v4, v5), 0xc0u)"), "{native}");
+    assert!(!native.contains("tb_f64_add(uint2("), "{native}");
+    for rule in [
+        "precise double sum = asdouble(a.x, a.y) + asdouble(b.x, b.y);",
+        "r = opposed ? uint2(0u, 0xfff80000u) : r;",
+        "r = nb ? tb_f64_qnan(b, mode) : r;",
+        "return na ? tb_f64_qnan(a, mode) : r;",
+    ] {
+        assert!(native.contains(rule), "{rule}\n{native}");
+    }
+    // Only the add is native: the multiply and fused multiply-add stay exact in integers.
+    let mut words = vop3(357, 18, 258, 260, 0).to_vec(); // v_mul_f64
+    words.extend_from_slice(&vop3(332, 20, 258, 260, 262)); // v_fma_f64
+    let others = translate_for_host_f64(&words);
+    assert!(
+        others.contains("tb_f64_mul(") && others.contains("tb_f64_fma(") && !others.contains("asdouble("),
+        "{others}"
+    );
+}
+
+/// The native add rounds to nearest even and keeps f64 denormals, so it is used only
+/// where every MODE write leaves f64 so; MODE.IEEE and the f32 fields don't matter.
+#[test]
+fn native_f64_add_only_under_an_ieee_f64_mode() {
+    let add = vop3(356, 16, 258, 260, 0);
+    let with = |prefix: &[u32]| {
+        let mut words = prefix.to_vec();
+        words.extend_from_slice(&add);
+        translate_for_host_f64(&words)
+    };
+    for (prefix, native, what) in [
+        (&[0xbfa4_0003][..], true, "s_round_mode 3: f32 toward zero, f64 nearest"),
+        (&[0xbfa4_0004][..], false, "s_round_mode 4: f64 toward +inf"),
+        (&[0xbfa4_000c][..], false, "s_round_mode 12: f64 toward zero"),
+        (&[0xbfa5_000c][..], true, "s_denorm_mode 12: f64 denormals kept"),
+        (&[0xbfa5_0004][..], false, "s_denorm_mode 4: f64 output denormals flushed"),
+        (&[0xbfa5_0008][..], false, "s_denorm_mode 8: f64 input denormals flushed"),
+        (&[0xba80_4801, 0x2f3][..], true, "MODE[9:0] = 0x2f3: IEEE, f32 fields"),
+        (&[0xba80_4801, 0x1c0][..], true, "MODE[9:0] = 0x1c0: DX10 clamp"),
+        (&[0xba80_4801, 0x0c8][..], false, "MODE[9:0] = 0x0c8: f64 toward -inf"),
+        (&[0xba80_4801, 0x040][..], false, "MODE[9:0] = 0x040: f64 output denormals flushed"),
+        (&[0xba80_0801, 0x3][..], true, "MODE[1:0] = 3"),
+        (&[0xba80_0881, 0x0][..], true, "MODE[3:2] = 0: f64 nearest"),
+        (&[0xba80_0881, 0x1][..], false, "MODE[3:2] = 1: f64 toward +inf"),
+        (&[0xb980_4801][..], false, "MODE[9:0] from s0"),
+        (&[0xb980_0a01][..], true, "MODE[9:8] from s0"),
+        (&[0xb900_4801][..], true, "s_getreg_b32 only reads MODE"),
+    ] {
+        let hlsl = with(prefix);
+        let expected = if native { "tb_f64_add_native(uint2(v2" } else { "tb_f64_add(uint2(v2" };
+        assert!(hlsl.contains(expected), "{what}\n{hlsl}");
+    }
+}

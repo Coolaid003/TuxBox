@@ -262,6 +262,7 @@ fn run() -> Result<(), Error> {
     let mut stride_hints = None;
     let mut stencil_target = None;
     let mut wave32_host = false;
+    let mut f64_host = false;
     let mut stride_table = false;
     let mut root_override: Option<PathBuf> = None;
     while let Some(argument) = args.next() {
@@ -274,6 +275,12 @@ fn run() -> Result<(), Error> {
         if argument == "--wave32-host" {
             if std::mem::replace(&mut wave32_host, true) {
                 return Err("duplicate --wave32-host".into());
+            }
+            continue;
+        }
+        if argument == "--f64-host" {
+            if std::mem::replace(&mut f64_host, true) {
+                return Err("duplicate --f64-host".into());
             }
             continue;
         }
@@ -351,8 +358,11 @@ fn run() -> Result<(), Error> {
         let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         tuxbox_xshader::hlsl::set_stride_hints(parse_stride_hints(&text)?);
     }
-    let translate_shader =
-        || translate(&shader, consumer.as_deref(), pixel_order.as_deref(), stencil_target, wave32_host);
+    let translate_shader = || {
+        let run = || translate(&shader, consumer.as_deref(), pixel_order.as_deref(), stencil_target, wave32_host);
+        // The host runs IEEE-754 doubles (D3D12 DoublePrecisionFloatShaderOps).
+        if f64_host { tuxbox_xshader::hlsl::with_host_f64(run) } else { run() }
+    };
     let (mut hlsl, mut model) = translate_shader()?;
     let mut guesses = tuxbox_xshader::hlsl::take_stride_report();
     // Structured control flow clones short tails, which can grow a program
@@ -429,7 +439,7 @@ fn main() -> std::process::ExitCode {
 }
 
 fn capabilities_json() -> &'static str {
-    r#"{"options":["--hlsl-out","--profile-out","--link-pixel","--pixel-order","--stencil-target","--wave32-host","--stride-table","--root","--stride-report","--stride-hints"]}"#
+    r#"{"options":["--hlsl-out","--profile-out","--link-pixel","--pixel-order","--stencil-target","--wave32-host","--f64-host","--stride-table","--root","--stride-report","--stride-hints"]}"#
 }
 
 fn format_stride_report(guesses: &[tuxbox_xshader::hlsl::StrideGuess]) -> String {

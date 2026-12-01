@@ -46,7 +46,15 @@ LINK_KEY = "_".join([SOURCE_KEY] * 3)
 # A compute shader again, for a host whose waves are too narrow for its ordinary
 # translation. It has its own cache entry, so other hosts keep theirs.
 WAVE32_KEY = SOURCE_KEY + r"_w32"
-REQUEST_PATTERNS = {".link": LINK_KEY, ".stencil": STENCIL_KEY, ".wave32": WAVE32_KEY, ".dxbc": SOURCE_KEY}
+# A compute shader with double adds, for a host whose shaders run doubles: its
+# adds are native where MODE allows. Only such a host asks, so others never get it.
+F64_KEY = SOURCE_KEY + r"_f64"
+WAVE32_F64_KEY = SOURCE_KEY + r"_w32_f64"
+REQUEST_PATTERNS = {".link": LINK_KEY, ".stencil": STENCIL_KEY, ".wave32": WAVE32_KEY, ".f64": F64_KEY,
+                    ".wave32f64": WAVE32_F64_KEY, ".dxbc": SOURCE_KEY}
+# Compute requests for a host profile: the key suffix and the translator's flags.
+HOST_REQUESTS = {".wave32": ("_w32", ["--wave32-host"]), ".f64": ("_f64", ["--f64-host"]),
+                 ".wave32f64": ("_w32_f64", ["--wave32-host", "--f64-host"])}
 
 
 class ShaderRefused(ValueError):
@@ -496,9 +504,10 @@ def compile_request(source, key, tools, cache, session, *, remember=None, persis
             if source.suffix == ".stencil":
                 source_hash, slot = key.split("_rt")
                 flags = ["--stencil-target", slot]
-            elif source.suffix == ".wave32":
-                source_hash = key.removesuffix("_w32")
-                flags = ["--wave32-host"]
+            elif source.suffix in HOST_REQUESTS:
+                suffix, host_flags = HOST_REQUESTS[source.suffix]
+                source_hash = key.removesuffix(suffix)
+                flags = list(host_flags)
             else:
                 source_hash = key
             guest_input = source
@@ -530,7 +539,7 @@ def compile_request(source, key, tools, cache, session, *, remember=None, persis
         refusal = dest.with_suffix(".unsupported")
         reply = work / "reply"
         stages = ({1, 2, 13} if linked else {0} if source.suffix == ".stencil"
-                  else {STAGE_IDS["cs"]} if source.suffix == ".wave32" else set(STAGE_IDS.values()))
+                  else {STAGE_IDS["cs"]} if source.suffix in HOST_REQUESTS else set(STAGE_IDS.values()))
         if expected_stage is not None:
             stages &= {expected_stage}
         def reuse():

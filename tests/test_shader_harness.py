@@ -104,6 +104,15 @@ class Survey(unittest.TestCase):
         planned = [(source.name, host) for source, host in survey.plan(self.requests)]
         self.assertEqual(planned, [("d.dxbc", "wave64"), ("e_w32.wave32", "wave32")])
 
+    def test_double_requests_are_planned_like_their_ordinary_kinds(self):
+        self.request("d_f64.f64", wave64="x", wave32="x")
+        self.request("d_w32_f64.wave32f64", wave64="x", wave32="x")
+        self.request("e_w32_f64.wave32f64", wave64="x", wave32="x")
+        planned = [(source.name, host) for source, host in survey.plan(self.requests)]
+        self.assertEqual(planned, [("d_f64.f64", "wave64"), ("e_w32_f64.wave32f64", "wave32")])
+        source = self.requests / "e_w32_f64.wave32f64"
+        self.assertEqual(survey.emitter_flags(source, "wave32"), (source, ["--wave32-host", "--f64-host"]))
+
 
 class Report(unittest.TestCase):
     def test_coverage_ranks_untested_instructions_by_use(self):

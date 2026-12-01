@@ -98,6 +98,8 @@ pub(super) unsafe fn create(
     if input.is_null() {
         return Err(E_POINTER.into());
     }
+    // A compute stage below may be translated with native double adds.
+    super::shader_cache::note_host_doubles(super::host_profile::doubles(device));
     // Even a stream containing every supported subobject once fits in 4 KiB.
     if size == 0 || size > 4096 || !size.is_multiple_of(size_of::<usize>()) || !input.cast::<usize>().is_aligned() {
         return Err(E_INVALIDARG.into());

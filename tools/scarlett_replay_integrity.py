@@ -24,7 +24,8 @@ def snapshot_request(source, directory):
                 raise ValueError("pixel order must be portable pixel DXIL")
             (dest / name).write_bytes(data)
     else:
-        expected = source.stem.split("_rt")[0].removesuffix("_w32")
+        # A stencil target, host-profile suffix or neither follows the program's digest.
+        expected = source.stem[:64]
         dest.write_bytes(verified_input(source, expected))
     return dest
 

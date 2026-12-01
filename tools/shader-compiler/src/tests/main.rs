@@ -59,4 +59,5 @@ fn formats_stride_report_and_capabilities_json() {
     let caps = super::capabilities_json();
     assert!(caps.contains(r#""--stride-report""#), "{caps}");
     assert!(caps.contains(r#""--stride-hints""#), "{caps}");
+    assert!(caps.contains(r#""--f64-host""#), "{caps}");
 }

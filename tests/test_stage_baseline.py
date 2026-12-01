@@ -185,6 +185,10 @@ class HostStages(unittest.TestCase):
         self.assertEqual(stages.hosts_for(Path("x.wave32")), ("wave32",))
         self.assertEqual(stages.hosts_for(Path("x.link")), ("wave64",))
         self.assertEqual(stages.output_key(Path("ab.dxbc"), "wave32"), "ab_w32")
+        self.assertEqual(stages.hosts_for(Path("x_w32_f64.wave32f64")), ("wave32",))
+        self.assertEqual(stages.output_key(Path("ab_f64.f64"), "wave32"), "ab_w32_f64")
+        self.assertEqual(stages.output_key(Path("ab_f64.f64"), "wave64"), "ab_f64")
+        self.assertEqual(stages.narrow_request(Path("ab_f64.f64")), "ab_w32_f64.wave32f64")
 
 
 class GpuStages(unittest.TestCase):

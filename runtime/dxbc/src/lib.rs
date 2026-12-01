@@ -15,6 +15,8 @@
 #[cfg(feature = "native-bindings")]
 pub mod compute_table;
 mod container;
+#[cfg(feature = "native-bindings")]
+pub mod float64;
 mod fspx;
 #[cfg(feature = "native-bindings")]
 pub mod fssm;

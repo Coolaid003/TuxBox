@@ -20,6 +20,10 @@ from .shader_diagnostics import normalize_refusal
 # `wave64` is the ordinary translation, which a host with 64-lane waves runs.
 # `wave32` asks again for a host whose waves are too narrow for it.
 HOSTS = ("wave64", "wave32")
+# Requests made only for one host's waves; `.wave32f64` also for its doubles.
+NARROW = (".wave32", ".wave32f64")
+# Requests of a host whose shaders run doubles, translated with native double adds.
+DOUBLES = (".f64", ".wave32f64")
 # Every translated instruction is announced by a comment with its offset.
 MNEMONIC = re.compile(r"^\s*// 0x[0-9a-f]+ ([a-z][a-z0-9_]*)", re.MULTILINE)
 
@@ -31,17 +35,17 @@ def jobs_for(requested=0):
 def plan(requests):
     """The `(request, host)` pairs to translate, in a stable order."""
     sources = sorted(path for path in Path(requests).iterdir()
-                     if path.suffix in (".dxbc", ".link", ".stencil", ".wave32"))
-    ordinary = {path.stem for path in sources if path.suffix == ".dxbc"}
+                     if path.suffix in (".dxbc", ".link", ".stencil", ".wave32", ".f64", ".wave32f64"))
+    ordinary = {path.stem for path in sources if path.suffix in (".dxbc", ".f64")}
     pairs = []
     for source in sources:
-        if source.suffix == ".wave32":
+        if source.suffix in NARROW:
             # Covered by the wave32 pass over its own program, when that was recorded.
-            if source.stem.removesuffix("_w32") not in ordinary:
+            if source.stem.replace("_w32", "", 1) not in ordinary:
                 pairs.append((source, "wave32"))
             continue
         pairs.append((source, "wave64"))
-        if source.suffix == ".dxbc" and is_compute(source):
+        if source.suffix in (".dxbc", ".f64") and is_compute(source):
             pairs.append((source, "wave32"))
     return pairs
 
@@ -58,7 +62,8 @@ def emitter_flags(source, host):
         return source / "producer.dxbc", ["--link-pixel", source / "pixel.dxbc", "--pixel-order", source / "pixel.cso"]
     if source.suffix == ".stencil":
         return source, ["--stencil-target", source.stem.rpartition("_rt")[2]]
-    return source, ["--wave32-host"] if host == "wave32" else []
+    doubles = ["--f64-host"] if source.suffix in DOUBLES else []
+    return source, (["--wave32-host"] if host == "wave32" else []) + doubles
 
 
 def translate(xshader, source, host, work, timeout):

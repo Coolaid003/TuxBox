@@ -1,7 +1,80 @@
 //! Pure `uint2` soft-FP64 arithmetic: add, mul, fma, rcp, sqrt, rsq.
 //! All operations use integer bit manipulation (`uint2` and `uint4`) so SM 6.0
 //! targets without hardware double-precision compile and run identically.
-use super::{Emitter, Enc, Insn, Opnd};
+//! A host with IEEE-754 doubles may add natively where MODE allows ([`with_host_f64`]).
+use super::{Emitter, Enc, Insn, Opnd, modeled_hwreg_mask};
+use std::cell::Cell;
+
+thread_local!(static HOST_F64: Cell<bool> = const { Cell::new(false) });
+
+/// Translate for a host whose shaders run double-precision arithmetic, as D3D12's
+/// `DoublePrecisionFloatShaderOps` reports. D3D12 requires those doubles to round
+/// to nearest even and keep denormals, so `v_add_f64` is a native `double` add
+/// wherever the program's MODE does the same (`native_add_mode`). Without this,
+/// every f64 operation stays in integer arithmetic, which any host runs.
+pub fn with_host_f64<T>(run: impl FnOnce() -> T) -> T {
+    HOST_F64.with(|c| c.set(true));
+    let result = run();
+    HOST_F64.with(|c| c.set(false));
+    result
+}
+
+/// MODE's f64 round mode (bits 3:2) and f64 denormal controls (bits 7:6).
+const F64_ROUND_AND_DENORMALS: u32 = 0xcc;
+/// Round to nearest even with f64 denormals kept: the MODE a translation starts with.
+const IEEE_F64: u32 = 0xc0;
+
+/// Whether every MODE the program's f64 adds can run under rounds f64 to nearest even
+/// and keeps f64 denormals in and out, as the host's IEEE-754 double add does. MODE
+/// starts so; each write must be an immediate that leaves those four bits as they are.
+/// A register written to them could hold anything. Writes are taken in any order, so
+/// the answer holds wherever control flow goes. MODE.IEEE (bit 9) only changes NaN
+/// results, which `tb_f64_add_native` takes from the soft rules.
+pub(in crate::hlsl) fn native_add_mode(insns: &[Insn]) -> bool {
+    const HW_REG_MODE: u32 = 1;
+    insns.iter().all(|ins| {
+        let Some(&word) = ins.raw.first() else { return true };
+        let (field, value) = match (ins.enc, ins.op) {
+            // s_round_mode sets MODE[3:0], s_denorm_mode MODE[7:4].
+            (Enc::Sopp, 0x24) => (0xf, word & 0xf),
+            (Enc::Sopp, 0x25) => (0xf0, (word & 0xf) << 4),
+            // s_setreg_b32 and s_setreg_imm32_b32; s_getreg_b32 only reads.
+            (Enc::Sopk, 0x13 | 0x15) if word & 63 == HW_REG_MODE => {
+                let shift = (word >> 6) & 31;
+                let field = modeled_hwreg_mask(word) << shift;
+                if field & F64_ROUND_AND_DENORMALS == 0 {
+                    return true;
+                }
+                let Some(&literal) = ins.raw.get(1).filter(|_| ins.op == 0x15) else { return false };
+                (field, literal << shift)
+            }
+            _ => return true,
+        };
+        let bits = field & F64_ROUND_AND_DENORMALS;
+        value & bits == IEEE_F64 & bits
+    })
+}
+
+fn host_f64() -> bool {
+    HOST_F64.with(Cell::get)
+}
+
+/// The host's IEEE-754 add. Its bits are the card's except for a NaN, whose bits the
+/// host does not fix: a NaN source and infinities of opposite sign follow `tb_f64_add`.
+pub(super) const NATIVE_ADD: &str = r#"
+uint2 tb_f64_add_native(uint2 a, uint2 b, uint mode) {
+    precise double sum = asdouble(a.x, a.y) + asdouble(b.x, b.y);
+    uint2 r;
+    asuint(sum, r.x, r.y);
+    uint ha = a.y & 0x7fffffffu, hb = b.y & 0x7fffffffu;
+    bool na = ha > 0x7ff00000u || (ha == 0x7ff00000u && a.x != 0u);
+    bool nb = hb > 0x7ff00000u || (hb == 0x7ff00000u && b.x != 0u);
+    bool opposed = ha == 0x7ff00000u && hb == 0x7ff00000u && (a.x | b.x) == 0u && a.y != b.y;
+    r = opposed ? uint2(0u, 0xfff80000u) : r;
+    r = nb ? tb_f64_qnan(b, mode) : r;
+    return na ? tb_f64_qnan(a, mode) : r;
+}
+"#;
 
 pub(super) const HELPERS: &str = r#"
 uint tb_u128_lead(uint4 x) {
@@ -403,6 +476,9 @@ impl Emitter<'_> {
         }
         let mode = if self.regs.contains("tb_fp_mode") { "tb_fp_mode" } else { "0xc0u" };
         let core = match m {
+            "v_add_f64" if host_f64() && native_add_mode(&self.insns) => {
+                format!("tb_f64_add_native({}, {}, {mode})", args[0], args[1])
+            }
             "v_add_f64" => format!("tb_f64_add({}, {}, {mode})", args[0], args[1]),
             "v_mul_f64" => format!("tb_f64_mul({}, {}, {mode})", args[0], args[1]),
             "v_fma_f64" => format!("tb_f64_fma({}, {}, {}, {mode})", args[0], args[1], args[2]),
