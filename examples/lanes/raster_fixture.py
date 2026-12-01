@@ -320,6 +320,31 @@ WATERFALL_USER = ([5, 0, 1, 0, 8], [6, 0, 1, 0, 10])
 HEAP_STRIDE_BYTES = 32
 HEAP_STRIDE_POSITIONS = ((-1.0, -1.0), (-1.0, 3.0), (3.0, -1.0))
 
+# The `raster-depth-only` vertex program, checked the same way. It draws the
+# fullscreen triangle with no pixel program and takes its depth from one float it
+# reads through table 1, like the `raster-tables` pixel program: FSSM records
+# and PSV name that descriptor `t3, space2`, which the title's root declares as
+# `t2, space1` at slot 2. Only a translation against the root the program was
+# compiled for reads view 10; the others read a decoy or are refused.
+DEPTH_VERTEX_CODE = (
+    0x7E1202FF, 0x40400000,  # v_mov_b32 v9, 3.0
+    0x7D840082,              # v_cmp_eq_u32 vcc, 2, v0
+    0x020C12F3,              # v_cndmask_b32 v6, -1.0, v9, vcc
+    0x7D840081,              # v_cmp_eq_u32 vcc, 1, v0
+    0x020E12F3,              # v_cndmask_b32 v7, -1.0, v9, vcc
+    0xBE800309,              # s_mov_b32 s0, s9          table 1 pointer
+    0xBE810380,              # s_mov_b32 s1, 0
+    0xF4080100, 0xFA000040,  # s_load_dwordx4 s[4:7], s[0:1], 0x40   slot 2
+    0xBF8CC07F,              # s_waitcnt lgkmcnt(0)
+    0xE0300000, 0x80010800,  # buffer_load_dword v8, off, s[4:7], 0
+    0xBF8C3F70,              # s_waitcnt vmcnt(0)
+    0x7E1402F2,              # v_mov_b32 v10, 1.0
+    0xF80008CF, 0x0A080706,  # exp pos0 v6, v7, v8, v10 done
+    0xBF810000,              # s_endpgm
+)
+# The depth view 10 holds, what the other views hold, and the depth the target is cleared to.
+DEPTH_EXPECTED, DEPTH_DECOY, DEPTH_CLEAR = 0.25, 0.75, 1.0
+
 ABSENT = 0xDEADBEEFDEADBEEF
 ROWS_AT, CODE_AT = 0x240, 0x280
 
@@ -459,6 +484,14 @@ def rootless_sampler_pixel():
     ])
 
 
+def depth_vertex():
+    return container(0x10060, image(7, DEPTH_VERTEX_CODE, PIXEL_USER, PIXEL_USED), [
+        (b"ISGN", signature([("SV_VertexID", 0, 6, 1, 0, 1, 1)])),
+        (b"OSGN", signature([("SV_Position", 0, 1, 3, 0, 15, 0)])),
+        (b"PSV0", validation(1, PIXEL_RESOURCES)),
+    ])
+
+
 def heap_stride_vertex():
     return container(0x10060, image(7, HEAP_STRIDE_VERTEX_CODE, HEAP_STRIDE_USER), [
         (b"SFI0", struct.pack("<Q", 1 << 25)),
@@ -547,6 +580,9 @@ def header(vertex_data, pixel_data, sampler_data=None):
             + f"constexpr UINT mesh_heap_read_index = {MESH_HEAP_READ_INDEX};\n"
             + f"constexpr float mesh_heap_read_corner = {MESH_HEAP_READ_CORNER!r}f, "
               f"mesh_heap_read_decoy = {MESH_HEAP_READ_DECOY!r}f;\n"
+            + array("depth_vertex", depth_vertex())
+            + f"constexpr float depth_expected = {DEPTH_EXPECTED!r}f, depth_decoy = {DEPTH_DECOY!r}f, "
+              f"depth_clear = {DEPTH_CLEAR!r}f;\n"
             + array("waterfall_vertex", sampler_waterfall_vertex())
             + f"constexpr UINT waterfall_texture_index = {WATERFALL_TEXTURE_INDEX}, "
               f"waterfall_sampler_index = {WATERFALL_SAMPLER_INDEX};\n")

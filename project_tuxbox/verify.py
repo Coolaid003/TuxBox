@@ -940,8 +940,12 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     vector registers; the sampled value is its position's w.
     `raster-vertex-constants`: both programs read root constants that follow the
     two tables; the vertex program's decide which texels pass its depth test.
+    `raster-depth-only`: a stream with a vertex program and no pixel program,
+    whose vertex program reads its depth through table 1 as `raster-tables`'
+    pixel program reads its word: the vertex stage alone must be translated
+    against the reflected root.
     """
-    from examples.lanes.raster_fixture import (constants_pixel, constants_vertex, descriptor_gap_pixel, heap_stride_pixel, heap_stride_vertex, mesh, mesh_heap_read, mesh_heap_stride, mesh_sampler_pixel, pixel,
+    from examples.lanes.raster_fixture import (constants_pixel, constants_vertex, depth_vertex, descriptor_gap_pixel, heap_stride_pixel, heap_stride_vertex, mesh, mesh_heap_read, mesh_heap_stride, mesh_sampler_pixel, pixel,
                                                rootless_sampler_pixel, sampler_pixel, sampler_waterfall_vertex,
                                                tables_constants_pixel, vertex)
     from functools import partial
@@ -950,7 +954,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     rootless = {hashlib.sha256(data).hexdigest()
                 for data in (vertex(), pixel(), constants_pixel(), sampler_pixel(), mesh_sampler_pixel(), rootless_sampler_pixel(),
                              spill_pixel(), heap_stride_vertex(), heap_stride_pixel(), sampler_waterfall_vertex(),
-                             mesh(table=True), descriptor_gap_pixel(), mesh_heap_read(), mesh_heap_stride(), constants_vertex(), tables_constants_pixel())}
+                             mesh(table=True), descriptor_gap_pixel(), mesh_heap_read(), mesh_heap_stride(), constants_vertex(), tables_constants_pixel(), depth_vertex())}
     mesh_key = hashlib.sha256(mesh()).hexdigest()
 
     def compiled(messages):
@@ -1027,7 +1031,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
                                 ("mesh-samplers", MESH_SAMPLER_SLOTS), ("mesh-sampler-single", MESH_SAMPLER_SLOTS),
                                 ("mesh-sampler-rootless", MESH_SAMPLER_SLOTS), ("mesh-direct-indexed", MESH_SAMPLER_SLOTS), ("mesh-heap-read", None), ("mesh-heap-stride", None), ("mesh-descriptor-empty", 1),
                                 ("mesh-descriptor-sparse", 4), ("raster-heap-stride", None),
-                                ("raster-sampler-waterfall", None)):
+                                ("raster-sampler-waterfall", None), ("raster-depth-only", None)):
             if scenario in ("raster-heap-stride", "raster-table-constants", "mesh-heap-read", "mesh-heap-stride"):
                 # Exercise stride-table and reflected-table binding with a paged heap.
                 host.env["TUXBOX_DESCRIPTOR_HEAP_LIMIT"] = "64"
@@ -1707,6 +1711,7 @@ GATE_LABELS = {
     "lanes-raster-samplers": "A console pixel program's literal linear sampler, which the title's root names in another state",
     "lanes-raster-heap-stride": "A console vertex program's indexed read of a heap buffer, through the paged stride table",
     "lanes-raster-sampler-waterfall": "A console vertex program's heap sampler, read back through a waterfall loop after an if/else",
+    "lanes-raster-depth-only": "A depth-only stream whose console vertex program reads its depth through the second root table",
     "lanes-compute-root": "Root-less console compute programs translated only against a three-table root",
     "lanes-mesh-samplers": "The same literal sampler in a mesh pipeline, added to the mesh root the provider builds",
     "lanes-mesh-sampler-rootless": "Literal samplers in mesh pipelines whose root has no static samplers",

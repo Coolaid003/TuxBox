@@ -98,8 +98,12 @@ unsafe fn create_pipeline_inner(
             && !tuxbox_dxbc::exports_stencil_reference(pixel)
         {
             use super::compute_table::{Program, TableLayout};
-            let layout =
-                super::compute_table::reflected(&this.native, &root.state, Program::Raster { vertex, pixel }, 0);
+            let layout = super::compute_table::reflected(
+                &this.native,
+                &root.state,
+                Program::Raster { vertex, pixel: Some(pixel) },
+                0,
+            );
             if let Ok(TableLayout::Reflected(table)) = layout {
                 let payload = table.layout.payload().to_vec();
                 let translated = |payload: &[u8]| {
@@ -120,7 +124,7 @@ unsafe fn create_pipeline_inner(
                         && let Ok(TableLayout::Reflected(strided)) = super::compute_table::reflected_with_strides(
                             &this.native,
                             &root.state,
-                            Program::Raster { vertex, pixel },
+                            Program::Raster { vertex, pixel: Some(pixel) },
                             0,
                         )
                     {
