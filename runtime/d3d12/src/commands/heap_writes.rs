@@ -19,18 +19,21 @@ use windows::core::{Interface, Result};
 /// One list's bitmap and the heaps its draws index while it records writes.
 pub(crate) struct HeapWrites {
     bitmap: ID3D12Resource,
-    /// The heaps those draws index.
+    /// The heaps draws that store through the bitmap index.
     heaps: Vec<Heap>,
+    /// The heaps draws that note their reads in it index (`read_residency`).
+    read_heaps: Vec<Heap>,
     /// The clear is recorded in the current recording.
     cleared: bool,
 }
 
 /// What a submitted list's draws recorded: the bitmap to read back after the
-/// batch and the heaps whose slots it names.
+/// batch and the heaps whose slots it names, for stores and for reads.
 #[derive(Clone)]
 pub(crate) struct Use {
     pub(crate) bitmap: ID3D12Resource,
     pub(crate) heaps: Vec<Heap>,
+    pub(crate) read_heaps: Vec<Heap>,
 }
 
 /// A heap's CPU range and descriptor stride, and the arena that places guest
@@ -63,18 +66,22 @@ impl HeapWrites {
     pub(super) fn reset(slot: &mut Option<Self>) {
         if let Some(writes) = slot {
             writes.heaps.clear();
+            writes.read_heaps.clear();
             writes.cleared = false;
         }
     }
 
     /// The bitmap's address for a draw or dispatch about to be recorded on
     /// `list` through `heap`. The first one in a recording clears the bitmap.
+    /// `stores` says the program stores images through it; otherwise it only
+    /// notes what it reads.
     pub(super) fn bind(
         slot: &mut Option<Self>,
         list: &ID3D12GraphicsCommandList,
         heap: &ResourceHeap,
         arena: Option<&std::sync::Arc<crate::device::descriptor_paging::Arena>>,
         resources: &crate::device::MediaResources,
+        stores: bool,
     ) -> Result<u64> {
         let mut device = None::<ID3D12Device>;
         // SAFETY: `list` is a live native list, and `device` a local `Option` the call fills.
@@ -82,13 +89,18 @@ impl HeapWrites {
         let device = device.ok_or(E_POINTER)?;
         let writes = match slot {
             Some(writes) => writes,
-            None => slot.insert(Self { bitmap: bitmap(&device)?, heaps: Vec::new(), cleared: false }),
+            None => slot.insert(Self {
+                bitmap: bitmap(&device)?,
+                heaps: Vec::new(),
+                read_heaps: Vec::new(),
+                cleared: false,
+            }),
         };
         if !writes.cleared {
             // The bitmap decays to COMMON after every ExecuteCommandLists; the
             // copy promotes it, and the barrier hands it to the programs.
             let zero = zeros(&device)?;
-            let bytes = tuxbox_dxbc::heap_writes::BYTES;
+            let bytes = tuxbox_dxbc::heap_writes::TOTAL;
             // SAFETY: `list` is open, and the bitmap and the zero buffer are live buffers of at least
             // `bytes`.
             unsafe {
@@ -105,9 +117,10 @@ impl HeapWrites {
             writes.cleared = true;
         }
         let used = Heap { range: heap.cpu.clone(), stride: heap.table_stride(), arena: arena.cloned() };
-        if !writes.heaps.iter().any(|known| known.same(&used)) {
-            writes.heaps.try_reserve(1).map_err(|_| windows::Win32::Foundation::E_OUTOFMEMORY)?;
-            writes.heaps.push(used);
+        let heaps = if stores { &mut writes.heaps } else { &mut writes.read_heaps };
+        if !heaps.iter().any(|known| known.same(&used)) {
+            heaps.try_reserve(1).map_err(|_| windows::Win32::Foundation::E_OUTOFMEMORY)?;
+            heaps.push(used);
         }
         // SAFETY: `writes.bitmap` is a live buffer; the call only reads its address.
         Ok(unsafe { writes.bitmap.GetGPUVirtualAddress() })
@@ -115,9 +128,13 @@ impl HeapWrites {
 
     /// What a submission must read back for this list, if a draw recorded writes.
     pub(crate) fn submitted(slot: &Option<Self>) -> Option<Use> {
-        slot.as_ref()
-            .filter(|writes| writes.cleared && !writes.heaps.is_empty())
-            .map(|writes| Use { bitmap: writes.bitmap.clone(), heaps: writes.heaps.clone() })
+        slot.as_ref().filter(|writes| writes.cleared && !(writes.heaps.is_empty() && writes.read_heaps.is_empty())).map(
+            |writes| Use {
+                bitmap: writes.bitmap.clone(),
+                heaps: writes.heaps.clone(),
+                read_heaps: writes.read_heaps.clone(),
+            },
+        )
     }
 }
 
@@ -140,7 +157,7 @@ fn transition(bitmap: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
 fn buffer_desc(flags: D3D12_RESOURCE_FLAGS) -> D3D12_RESOURCE_DESC {
     D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-        Width: tuxbox_dxbc::heap_writes::BYTES,
+        Width: tuxbox_dxbc::heap_writes::TOTAL,
         Height: 1,
         DepthOrArraySize: 1,
         MipLevels: 1,

@@ -284,7 +284,11 @@ pub(super) fn reflected(
         // the heap slots it stores through, if the root has room for the bitmap.
         // Its translation reads the pixel root, so that root carries it too.
         let untraced = pixel.is_some_and(|pixel| tuxbox_dxbc::image_writes::table_image_writes(pixel).is_none());
-        let heap_writes = (untraced && super::compute_table::native_dword_cost(&params).saturating_add(2) <= 64)
+        // With read residency, a pixel program that indexes the heap takes the
+        // bitmap too, so it notes the views it reads.
+        let reads = super::placement::read_residency_enabled() && index_map.is_some();
+        let heap_writes = ((untraced || reads)
+            && super::compute_table::native_dword_cost(&params).saturating_add(2) <= 64)
             .then_some(u32::try_from(params.len()).expect("a short list"));
         if heap_writes.is_some() {
             params.push(super::compute_table::heap_writes_parameter(D3D12_SHADER_VISIBILITY_PIXEL));
@@ -335,6 +339,7 @@ pub(super) fn reflected(
             mirrors,
             heap_strides: None,
             heap_writes,
+            heap_stores: untraced && heap_writes.is_some(),
             pixel_root,
         })))
     }

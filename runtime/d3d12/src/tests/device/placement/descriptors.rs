@@ -19,7 +19,7 @@ fn gather(
     read: &[std::ops::Range<usize>],
 ) -> (Vec<u32>, Vec<u32>) {
     let (mut reads, mut writes) = (Vec::new(), Vec::new());
-    map.gather(sampled, read, &mut reads, &mut writes);
+    map.gather(sampled, read, &[], None, &mut reads, &mut writes);
     let values = |list: Vec<Arc<u32>>| {
         let mut values: Vec<u32> = list.iter().map(|t| **t).collect();
         values.sort_unstable();
@@ -48,7 +48,7 @@ fn a_heap_named_by_every_list_is_walked_once() {
         let read = vec![heap(COUNT); read];
         let (mut reads, mut writes) = (Vec::new(), Vec::new());
         let begin = Instant::now();
-        map.gather(&sampled, &read, &mut reads, &mut writes);
+        map.gather(&sampled, &read, &[], None, &mut reads, &mut writes);
         let walk = begin.elapsed();
         assert_eq!(reads.len() + writes.len(), COUNT, "each descriptor is gathered once");
         assert_eq!(writes.len(), COUNT / 100);
@@ -126,4 +126,30 @@ fn a_writable_view_in_what_is_only_read_is_doubted() {
     assert_eq!(doubted(&[], &[0x10..0x40]), [0, 2], "a readable view cannot write");
     assert_eq!(doubted(&[0x30..0x31], &[0x10..0x40]), [0], "a written one is not in doubt");
     assert!(doubted(&[0x10..0x40], &[]).is_empty());
+}
+
+#[test]
+fn reach_only_noting_programs_have_is_narrowed_to_what_they_read() {
+    let map = DescriptorMap::<PlacedView<u32>>::default();
+    let textures: Vec<_> = (0..10u32).map(Arc::new).collect();
+    for (index, texture) in textures.iter().enumerate() {
+        map.set(slot(index), Some(texture), false);
+    }
+    let gather_fed = |read: &[std::ops::Range<usize>], narrow: Option<&dyn Fn(&u32) -> bool>| {
+        let (mut reads, mut writes) = (Vec::new(), Vec::new());
+        map.gather(&[], read, &[heap(10)], narrow, &mut reads, &mut writes);
+        let mut values: Vec<u32> = reads.iter().map(|t| **t).collect();
+        values.sort_unstable();
+        (values, writes.len())
+    };
+    // Only the textures the programs read lately join the batch.
+    let read_lately = |texture: &u32| [2, 7].contains(texture);
+    assert_eq!(gather_fed(&[], Some(&read_lately)), (vec![2, 7], 0));
+    // Without narrowing (feedback unreliable) the reach counts whole, as a read.
+    assert_eq!(gather_fed(&[], None), ((0..10).collect(), 0));
+    // Where a program that does not note its reads reaches too, nothing is narrowed.
+    assert_eq!(gather_fed(&[slot(4)..slot(6)], Some(&read_lately)), (vec![2, 4, 5, 7], 0));
+    // A writable view stays, as a read: a program may store to it unread.
+    map.set(slot(3), Some(&textures[3]), true);
+    assert_eq!(gather_fed(&[], Some(&read_lately)), (vec![2, 3, 7], 0));
 }

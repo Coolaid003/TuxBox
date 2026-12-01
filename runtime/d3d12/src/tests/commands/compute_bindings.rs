@@ -74,8 +74,8 @@ fn view_sets(
     written: Option<Vec<std::ops::Range<usize>>>,
     table: Option<std::ops::Range<usize>>,
 ) -> Result<(Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>)> {
-    let (mut reads, mut heap_reads) = (Vec::new(), Vec::new());
-    ViewSets { reads: &mut reads, heap_reads: &mut heap_reads }.include(
+    let (mut reads, mut heap_reads, mut fed) = (Vec::new(), Vec::new(), Vec::new());
+    ViewSets { reads: &mut reads, heap_reads: &mut heap_reads, fed: &mut fed }.include(
         0..100,
         indexed,
         direct,

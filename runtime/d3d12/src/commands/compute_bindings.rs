@@ -164,6 +164,8 @@ struct ViewSets<'a> {
     reads: &'a mut Vec<std::ops::Range<usize>>,
     /// Ranges the batch only reads, whatever its views allow.
     heap_reads: &'a mut Vec<std::ops::Range<usize>>,
+    /// Ranges only programs that note their reads reach (`read_residency`).
+    fed: &'a mut Vec<std::ops::Range<usize>>,
 }
 
 impl ViewSets<'_> {
@@ -181,7 +183,16 @@ impl ViewSets<'_> {
         written: Option<Vec<std::ops::Range<usize>>>,
         tables: impl Iterator<Item = Option<std::ops::Range<usize>>>,
     ) -> Result<()> {
-        let whole_heap = if written.is_some() || bitmap { &mut *self.heap_reads } else { &mut *self.reads };
+        // A program with the bitmap notes the views it reads, so its reach of
+        // the whole heap can be narrowed to those. Its stores, when it has
+        // any, are noted too and published from the writable views.
+        let whole_heap = if bitmap && crate::device::placement::read_residency_enabled() {
+            &mut *self.fed
+        } else if written.is_some() || bitmap {
+            &mut *self.heap_reads
+        } else {
+            &mut *self.reads
+        };
         // Global indices originate in shader data. Any resident SRV can
         // sample placed textures and needs the usual pre-submit upload.
         if indexed || direct {
@@ -434,6 +445,7 @@ impl Bindings {
         heap: Option<&super::descriptors::ResourceHeap>,
         reads: &mut Vec<std::ops::Range<usize>>,
         heap_reads: &mut Vec<std::ops::Range<usize>>,
+        fed: &mut Vec<std::ops::Range<usize>>,
         heap_writes: &mut Option<super::heap_writes::HeapWrites>,
         resources: &crate::device::MediaResources,
         scene: Option<(&SceneRoot, &[u64], Option<[u64; 2]>)>,
@@ -476,13 +488,14 @@ impl Bindings {
         // through: the heap is read, and only those textures are published.
         let bitmap = match table.heap_writes {
             Some(slot) => {
-                Some((slot, super::heap_writes::HeapWrites::bind(heap_writes, list, heap, arena, resources)?))
+                let stores = table.heap_stores;
+                Some((slot, super::heap_writes::HeapWrites::bind(heap_writes, list, heap, arena, resources, stores)?))
             }
             None => None,
         };
         // The program's own table views, where its tables are in this heap.
         let tables = table.accessed_views.iter().map(|(slot, range)| heap.table((*bases.get(*slot)?)?.ptr, range));
-        ViewSets { reads, heap_reads }.include(
+        ViewSets { reads, heap_reads, fed }.include(
             heap.cpu.clone(),
             table.index_map.is_some(),
             table.layout.direct_resources,

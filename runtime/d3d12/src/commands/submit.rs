@@ -151,6 +151,7 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
     let trace_samples = std::cell::RefCell::new(Vec::new());
     // Shader-visible ranges the batch reads without being able to write them.
     let read_views = std::cell::RefCell::new(Vec::new());
+    let fed_views = std::cell::RefCell::new(Vec::new());
     let heap_write_uses = std::cell::RefCell::new(Vec::new());
     // Arenas whose index map the batch's programs read.
     let indexed = std::cell::RefCell::new(Vec::<std::sync::Arc<device::descriptor_paging::Arena>>::new());
@@ -232,6 +233,7 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
             writes.extend(state.placed_writes.iter().cloned());
             shader_views.extend(state.sampled_heaps.iter().cloned());
             read_views.borrow_mut().extend(state.read_heaps.iter().cloned());
+            fed_views.borrow_mut().extend(state.fed_heaps.iter().cloned());
             heap_write_uses.borrow_mut().extend(super::heap_writes::HeapWrites::submitted(&state.heap_writes));
             trace_samples.borrow_mut().extend(state.trace_samples.iter().cloned());
             if state.native() != &list.native {
@@ -261,6 +263,7 @@ unsafe fn execute_locked(queue: &Queue, count: u32, lists: *const *mut c_void, f
                     &mut writes,
                     &shader_views,
                     &read_views.borrow(),
+                    &fed_views.borrow(),
                     &heap_write_uses.borrow(),
                     holds,
                     &mut tally,

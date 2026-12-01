@@ -18,6 +18,8 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::{Interface, Result};
 
 const BYTES: u64 = tuxbox_dxbc::heap_writes::BYTES;
+/// Each list's bitmap in the readback buffer: the write half, then the read half.
+const TOTAL: u64 = tuxbox_dxbc::heap_writes::TOTAL;
 
 /// A recording that copies bitmaps and the buffer it copies them into.
 pub(super) struct Parts {
@@ -41,6 +43,10 @@ pub(super) struct Deferred {
     heaps: Vec<Heap>,
     /// The writable views of those heaps at submission, by handle.
     candidates: Vec<(usize, Arc<Texture>)>,
+    /// The heaps reading draws indexed, whose read halves name views to stamp
+    /// as read (`read_residency`), and where to find a slot's texture.
+    read_heaps: Vec<Heap>,
+    views: Arc<super::descriptors::DescriptorMap<super::descriptors::PlacedView>>,
 }
 
 impl Deferred {
@@ -50,6 +56,7 @@ impl Deferred {
         kind: D3D12_COMMAND_LIST_TYPE,
         uses: &[Use],
         candidates: Vec<(usize, Arc<Texture>)>,
+        views: Arc<super::descriptors::DescriptorMap<super::descriptors::PlacedView>>,
         pool: &Pool,
     ) -> Result<Self> {
         let count = uses.len() as u64;
@@ -65,15 +72,18 @@ impl Deferred {
             Some(parts) => parts,
             None => {
                 let (allocator, list) = recording(device, kind)?;
-                Parts { allocator, list, buffer: readback_buffer(device, count * BYTES)?, bitmaps: count }
+                Parts { allocator, list, buffer: readback_buffer(device, count * TOTAL)?, bitmaps: count }
             }
         };
         let mut heaps: Vec<Heap> = Vec::new();
+        let mut read_heaps: Vec<Heap> = Vec::new();
         for (index, used) in uses.iter().enumerate() {
             // SAFETY: both buffers are live; the bitmap decayed to COMMON at the
             // end of the batch and promotes to a copy source.
-            unsafe { parts.list.CopyBufferRegion(&parts.buffer, index as u64 * BYTES, &used.bitmap, 0, BYTES) };
+            unsafe { parts.list.CopyBufferRegion(&parts.buffer, index as u64 * TOTAL, &used.bitmap, 0, TOTAL) };
             heaps.extend(used.heaps.iter().cloned());
+            // A program that stores through the bitmap notes its reads too.
+            read_heaps.extend(used.heaps.iter().chain(&used.read_heaps).cloned());
         }
         // SAFETY: the list was recorded above and is closed once.
         unsafe { parts.list.Close()? };
@@ -84,6 +94,8 @@ impl Deferred {
             _bitmaps: uses.iter().map(|used| used.bitmap.clone()).collect(),
             heaps,
             candidates,
+            read_heaps,
+            views,
         })
     }
 
@@ -95,8 +107,8 @@ impl Deferred {
         copier: &mut Option<Copier>,
         spares: &Arc<Spares>,
     ) -> Result<()> {
-        let Self { parts, pool, heaps, candidates, .. } = self;
-        let words = (parts.bitmaps * BYTES / 4) as usize;
+        let Self { parts, pool, heaps, candidates, read_heaps, views, .. } = self;
+        let words = (parts.bitmaps * TOTAL / 4) as usize;
         let mut mapped = core::ptr::null_mut();
         let range = D3D12_RANGE { Begin: 0, End: words * 4 };
         // SAFETY: the readback buffer is live, and `range` and `mapped` are locals.
@@ -104,14 +116,22 @@ impl Deferred {
         // SAFETY: the copies into this readback buffer completed; it is only read.
         let data = unsafe { core::slice::from_raw_parts(mapped.cast::<u32>(), words) };
         let (mut unknown, mut slots) = (false, Vec::new());
-        for bitmap in data.chunks_exact((BYTES / 4) as usize) {
-            let (any, named) = tuxbox_dxbc::heap_writes::decode(bitmap);
+        let (mut read_past, mut read_slots) = (false, Vec::new());
+        for bitmap in data.chunks_exact((TOTAL / 4) as usize) {
+            let (stores, reads) = bitmap.split_at((BYTES / 4) as usize);
+            let (any, named) = tuxbox_dxbc::heap_writes::decode(stores);
             unknown |= any;
             slots.extend(named);
+            if super::read_residency::enabled() {
+                let (any, named) = tuxbox_dxbc::heap_writes::decode(reads);
+                read_past |= any;
+                read_slots.extend(named);
+            }
         }
         // SAFETY: the buffer was mapped above, and `data` is not used after.
         unsafe { parts.buffer.Unmap(0, Some(&D3D12_RANGE::default())) };
         super::lock(&pool).push(parts);
+        stamp_reads(read_past, &read_slots, &read_heaps, &views);
         let places: Vec<(Range<usize>, usize)> = heaps.iter().map(|heap| (heap.range.clone(), heap.stride)).collect();
         let written: Vec<Arc<Texture>> =
             named(unknown, &slots, &places, |heap, slot| heaps[heap].position(slot), &candidates)
@@ -144,6 +164,29 @@ impl Deferred {
         let result = copier.run(&readback.list).and_then(|()| readback.complete());
         readback.recycle();
         result
+    }
+}
+
+/// Stamp the textures at the host indices read halves name as read now.
+fn stamp_reads(
+    past: bool,
+    slots: &[u32],
+    heaps: &[Heap],
+    views: &super::descriptors::DescriptorMap<super::descriptors::PlacedView>,
+) {
+    if past {
+        super::read_residency::note_past_heaps();
+    }
+    if slots.is_empty() || heaps.is_empty() {
+        return;
+    }
+    let places: Vec<(Range<usize>, usize)> = heaps.iter().map(|heap| (heap.range.clone(), heap.stride)).collect();
+    // A read names the host index the view sat at, which is already its
+    // position in the heap: no index map lies between.
+    for handle in handles(slots, &places, |_, index| Some(index)) {
+        if let Some(texture) = views.lookup(handle).and_then(|view| view.texture()) {
+            super::read_residency::note_read(&texture);
+        }
     }
 }
 
@@ -195,6 +238,20 @@ pub(super) fn named<'a, T>(
     if unknown {
         return candidates.iter().map(|(_, texture)| texture).collect();
     }
+    handles(slots, heaps, position)
+        .iter()
+        .filter_map(|handle| candidates.binary_search_by_key(handle, |(at, _)| *at).ok())
+        .map(|index| &candidates[index].1)
+        .collect()
+}
+
+/// The heap handles `slots` sit at, each placed by `position` (a guest slot
+/// through the index map, or a host index as it is), sorted and without repeats.
+pub(super) fn handles(
+    slots: &[u32],
+    heaps: &[(Range<usize>, usize)],
+    position: impl Fn(usize, u32) -> Option<u32>,
+) -> Vec<usize> {
     let mut handles: Vec<usize> = heaps
         .iter()
         .enumerate()
@@ -209,10 +266,6 @@ pub(super) fn named<'a, T>(
     handles.sort_unstable();
     handles.dedup();
     handles
-        .iter()
-        .filter_map(|handle| candidates.binary_search_by_key(handle, |(at, _)| *at).ok())
-        .map(|index| &candidates[index].1)
-        .collect()
 }
 
 #[cfg(test)]

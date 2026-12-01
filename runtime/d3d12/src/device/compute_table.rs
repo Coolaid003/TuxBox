@@ -27,6 +27,9 @@ pub(crate) struct ComputeTable {
     /// The appended root UAV that receives the heap write bitmap
     /// (u0, space32766; see `tuxbox_dxbc::heap_writes`).
     pub(crate) heap_writes: Option<u32>,
+    /// The program stores images through the heap: the bitmap names written
+    /// slots as well as read ones.
+    pub(crate) heap_stores: bool,
 }
 
 impl ComputeTable {
@@ -43,13 +46,22 @@ impl ComputeTable {
 pub(super) struct Extras {
     /// The resource heap's buffer stride table.
     strides: bool,
-    /// The heap write bitmap.
+    /// The heap write bitmap, for a program with untraced image stores.
     heap_writes: bool,
+    /// The bitmap for a program that reads the heap, so its reads are noted
+    /// (`placement::read_residency`).
+    reads: bool,
 }
 
 impl Extras {
-    fn any(self) -> bool {
-        self.strides || self.heap_writes
+    /// Whether a root with `flags` takes the bitmap: for stores, or for reads
+    /// where the root indexes the heap directly.
+    fn bitmap(self, flags: u32) -> bool {
+        self.heap_writes || (self.reads && flags & 0x400 != 0)
+    }
+
+    fn any(self, flags: u32) -> bool {
+        self.strides || self.bitmap(flags)
     }
 }
 
@@ -119,6 +131,7 @@ impl OriginalTable {
             pixel_root: None,
             heap_strides: None,
             heap_writes: None,
+            heap_stores: false,
         })
     }
 }
@@ -259,7 +272,8 @@ pub(super) fn reflected(
     node: u32,
 ) -> Result<TableLayout> {
     let heap_writes = untraced_image_stores(&program);
-    reflected_root(device, original, program, node, Extras { strides: false, heap_writes })
+    let reads = super::placement::read_residency_enabled();
+    reflected_root(device, original, program, node, Extras { strides: false, heap_writes, reads })
 }
 
 /// The reflected root with the resource heap's buffer stride table appended,
@@ -271,7 +285,8 @@ pub(super) fn reflected_with_strides(
     node: u32,
 ) -> Result<TableLayout> {
     let heap_writes = untraced_image_stores(&program);
-    reflected_root(device, original, program, node, Extras { strides: true, heap_writes })
+    let reads = super::placement::read_residency_enabled();
+    reflected_root(device, original, program, node, Extras { strides: true, heap_writes, reads })
 }
 
 fn reflected_root(
@@ -530,7 +545,7 @@ fn reflected_root(
         && scalar_index.is_none()
         && rewrite_constants.is_none()
         && recovered_samplers.is_empty()
-        && !extras.any()
+        && !extras.any(signature.flags)
     {
         // A root that already matches still has a consumer footprint. Its
         // wider declaration must not force unused records to materialize.
@@ -665,8 +680,8 @@ fn reflected_root(
         // Only with room left: without it the program keeps publishing every
         // writable texture in the heap, as it does without the bitmap.
         let room = native_dword_cost(&parameters).saturating_add(2) <= 64;
-        let heap_writes =
-            (extras.heap_writes && room).then_some(u32::try_from(parameters.len()).expect("a few root parameters"));
+        let heap_writes = (extras.bitmap(signature.flags) && room)
+            .then_some(u32::try_from(parameters.len()).expect("a few root parameters"));
         if heap_writes.is_some() {
             // Written by the translated program, read back after the batch:
             // a root UAV, never a guest-addressable descriptor.
@@ -721,6 +736,7 @@ fn reflected_root(
             pixel_root: None,
             heap_strides,
             heap_writes,
+            heap_stores: extras.heap_writes && heap_writes.is_some(),
         })))
     }
 }
@@ -822,11 +838,13 @@ fn append_corroborated_ranges(
     // Each appended descriptor only if it still fits after the index map.
     let used = root_dword_cost(signature).saturating_add(if append_map { 2 } else { 0 });
     let strides = extras.strides && used <= 62;
-    let heap_writes = extras.heap_writes && used.saturating_add(2 * u32::from(strides)) <= 62;
+    let fits = used.saturating_add(2 * u32::from(strides)) <= 62;
+    let (heap_writes, reads) = (extras.heap_writes && fits, extras.reads && fits);
     if extra.is_empty() && !append_map {
         return Ok(TableLayout::Unsupported);
     }
-    append_ranges_and_map(device, original, &extra, signature, node, append_map, Extras { strides, heap_writes })
+    let extras = Extras { strides, heap_writes, reads };
+    append_ranges_and_map(device, original, &extra, signature, node, append_map, extras)
 }
 
 /// Keep all finite guest descriptor tables as-is and append the resource heap
@@ -964,8 +982,8 @@ fn append_ranges_and_map(
         // Only with room left: without it the program keeps publishing every
         // writable texture in the heap, as it does without the bitmap.
         let room = native_dword_cost(&parameters).saturating_add(2) <= 64;
-        let heap_writes =
-            (extras.heap_writes && room).then_some(u32::try_from(parameters.len()).expect("a few root parameters"));
+        let heap_writes = (extras.bitmap(signature.flags) && room)
+            .then_some(u32::try_from(parameters.len()).expect("a few root parameters"));
         if heap_writes.is_some() {
             // Written by the translated program, read back after the batch:
             // a root UAV, never a guest-addressable descriptor.
@@ -1001,6 +1019,7 @@ fn append_ranges_and_map(
             pixel_root: None,
             heap_strides,
             heap_writes,
+            heap_stores: extras.heap_writes && heap_writes.is_some(),
         })))
     }
 }

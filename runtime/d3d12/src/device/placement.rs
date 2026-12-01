@@ -10,6 +10,8 @@ mod guarded_digest;
 mod guest_read;
 mod heap_writes;
 mod lazy;
+mod read_residency;
+pub(crate) use read_residency::enabled as read_residency_enabled;
 mod mips;
 mod narrowed;
 mod overlap;
@@ -262,6 +264,8 @@ pub(crate) struct Texture {
     /// The GPU's newest bytes are not yet in title memory, whose pages are
     /// inaccessible until something touches them (`lazy`).
     deferred: AtomicBool,
+    /// The frame plus one when a bindless program last read it (`read_residency`).
+    read_frame: AtomicU64,
 }
 
 /// Frames presented so far.
@@ -522,6 +526,7 @@ impl Texture {
             stable: AtomicU32::new(0),
             checked_frame: AtomicU64::new(0),
             deferred: AtomicBool::new(false),
+            read_frame: AtomicU64::new(0),
             cached_not_xmem: AtomicBool::new(false),
             cached_not_xmem_state: AtomicU64::new(0),
         }
@@ -912,6 +917,7 @@ pub(crate) unsafe fn submit(
     writes: &mut Vec<Arc<Texture>>,
     heaps: &[Range<usize>],
     read_heaps: &[Range<usize>],
+    fed_heaps: &[Range<usize>],
     bitmaps: &[crate::commands::heap_writes::Use],
     holds: Option<held::Waits>,
     tally: &mut Tally,
@@ -923,16 +929,20 @@ pub(crate) unsafe fn submit(
     placements.memory.ledger.report(&device.native, &placements.memory.images);
     let begin = tally.begin();
     let first = writes.len();
-    placements.views.gather(heaps, read_heaps, textures, writes);
+    let narrow: Option<&dyn Fn(&Texture) -> bool> = read_residency::enabled().then_some(&read_residency::keep);
+    placements.views.gather(heaps, read_heaps, fed_heaps, narrow, textures, writes);
     for texture in &writes[first..] {
         texture.note_write(WriteSource::HeapView);
     }
     unique(writes);
     textures.try_reserve(writes.len()).map_err(|_| E_OUTOFMEMORY)?;
     textures.extend(writes.iter().cloned());
+    // Read feedback alone needs the bitmaps read back, but no publication gate.
+    let reads = read_residency::enabled() && bitmaps.iter().any(|used| !used.read_heaps.is_empty());
     // A batch with label waits is tracked even without textures, since this
-    // queue's later work sits behind it.
-    if textures.is_empty() && holds.is_none() {
+    // queue's later work sits behind it. One whose reads are noted is too:
+    // a narrowed batch that gathered nothing still names what it read.
+    if textures.is_empty() && holds.is_none() && !reads {
         tally.add(begin, Step::Gather, 0, 0);
         return execute();
     }
@@ -1046,7 +1056,7 @@ pub(crate) unsafe fn submit(
     }
     tally.add(begin, Step::Waits, waits_issued, 0);
     let tick = transfer.tick()?;
-    let publication = if may_write.is_empty() {
+    let publication = if may_write.is_empty() && !reads {
         None
     } else {
         submission.writes.try_reserve(may_write.len()).map_err(|_| E_OUTOFMEMORY)?;
@@ -1060,11 +1070,12 @@ pub(crate) unsafe fn submit(
             lazy::count(writes);
             Some(writeback::Readback::record(&device.native, kind, writes, &worker.spares)?)
         };
-        let deferred = if candidates.is_empty() {
+        let deferred = if candidates.is_empty() && !reads {
             None
         } else {
             candidates.sort_unstable_by_key(|(handle, _)| *handle);
-            Some(heap_writes::Deferred::record(&device.native, kind, bitmaps, candidates, &worker.bitmaps)?)
+            let views = placements.views.clone();
+            Some(heap_writes::Deferred::record(&device.native, kind, bitmaps, candidates, views, &worker.bitmaps)?)
         };
         tally.add(begin, Step::Readback, writes.len() as u64, writes.iter().map(|t| t.size).sum());
         Some((worker, readback, deferred))
@@ -1124,11 +1135,16 @@ pub(crate) unsafe fn submit(
         }
         return Err(error);
     }
+    let mut gate = None;
     if let Some((worker, readback, deferred)) = publication {
         if let Err(error) = worker.enqueue(readback, deferred, reader, tick) {
             transfer.failed = Some(error.code());
             return Err(error);
         }
+        gate = Some(worker);
+    }
+    // Only read feedback: nothing published for later work to wait on.
+    if let Some(worker) = gate.filter(|_| !may_write.is_empty()) {
         // A guest fence signaled after this operation must include the CPU
         // publication. The submitting CPU thread remains free to signal fences.
         // The next readback of this queue may copy into the same buffer, which

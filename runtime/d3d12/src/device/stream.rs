@@ -373,8 +373,11 @@ pub(super) unsafe fn create(
     }
     // A mesh pipeline's pixel stage that kept its root-less translation does not
     // write the heap write bitmap its table appends. Its draws count the whole
-    // heap as written instead, as before the bitmap.
+    // heap as written instead, as before the bitmap. Without a pixel stage the
+    // bitmap stays: a mesh or amplification translation never indexes the
+    // heap, so the empty bitmap is the whole truth.
     if original[0].is_none()
+        && original[1].is_some()
         && rooted[1].is_none()
         && let Some(table) = pipeline.raster_table.as_mut().and_then(std::sync::Arc::get_mut)
     {
