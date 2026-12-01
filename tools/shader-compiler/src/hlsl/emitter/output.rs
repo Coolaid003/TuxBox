@@ -956,7 +956,10 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{"
                 });
                 if let Some(ei) = ex.input_sig.iter().position(|e| e.sysval == 1) {
                     let p = format!("i.i{ei}");
-                    let positions = crate::meta::position_vgprs(&ex.fssm, ex.input_sig[ei].rw_mask);
+                    // A component the input enable leaves out reaches no register,
+                    // whatever the signature says the program reads.
+                    let positions = crate::meta::position_vgprs(&ex.fssm, ex.input_sig[ei].rw_mask)
+                        .or_else(|| crate::meta::enabled_position_vgprs(&ex.fssm));
                     // POS_W_FLOAT is the interpolated clip W, matching D3D SV_Position.w.
                     // Native shaders issue a reciprocal themselves when they need 1/W.
                     let w = if positions.is_some() { format!("{p}.w") } else { format!("1.0 / {p}.w") };

@@ -3,7 +3,8 @@
 
 Synthetic pixel programs read two vertex attributes with v_interp_p1_f32 and
 v_interp_p2_f32, with v_interp_mov_f32, and as half floats with
-v_interp_p1ll_f16 and v_interp_p2_f16, and export the bits they got. A vertex
+v_interp_p1ll_f16 and v_interp_p2_f16, and export the bits they got. A fourth
+reads the fragment position only as the addend of v_fmac_f32. A vertex
 shader gives the attributes values that are known at every pixel of a 16 by 16
 target. No game data is needed.
 """
@@ -53,6 +54,9 @@ def wanted(variant, x, y):
         # `w` is 2.5, 3.5 and 4.5 at the vertices, so it follows both barycentrics.
         # The second vertex's weight is (1 - v) / 2 and the third's u / 2.
         return [("float", 0.375), ("float", u), ("float", v), ("float", 2.5 + (1 - v) / 2 + u)]
+    if variant == "position":
+        # The pixel centre, the depth the vertex shader wrote and its w.
+        return [("float", x + 0.5), ("float", y + 0.5), ("float", 0.5), ("float", 1.0)]
     if variant == "flat":
         return [("float", 0.375), ("float", 2.5), ("float", 1.0), ("float", 2.0)]
     # The low half is 0.375 as an f16; the manual leaves the high half alone.
@@ -74,7 +78,7 @@ def main(argv=None):
     if a.work.exists() or a.output.exists():
         ap.error("fresh work/output required")
     a.work.mkdir(parents=True)
-    variants = ("smooth", "flat", "half")
+    variants = ("smooth", "flat", "half", "position")
     rows, shaders = [], {}
     with TemporaryDirectory(dir=a.work) as tmp:
         trial = Path(tmp)
@@ -115,7 +119,8 @@ def main(argv=None):
             rows.append(row)
         passed = status == 0 and fields.get("adapter") == a.adapter.lower() and all(row["matched"] for row in rows)
         report = dict(schema=1, scope="Synthetic pixel attribute interpolation: v_interp_p1_f32, v_interp_p2_f32, "
-                                      "v_interp_mov_f32, v_interp_p1ll_f16 and v_interp_p2_f16",
+                                      "v_interp_mov_f32, v_interp_p1ll_f16, v_interp_p2_f16 and a position "
+                                      "read as the addend of v_fmac_f32",
                       passed=passed, adapter=fields.get("adapter"), guest_exit=status, cases=len(rows),
                       pixels=SIDE * SIDE * len(rows), tolerance=TOLERANCE, guest_sha256=sha(exe), shaders=shaders, rows=rows)
         if fields.get("error"):
