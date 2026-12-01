@@ -54,7 +54,10 @@ uint tb_quad_extrema(uint a, uint b, bool maximum, uint mode) {
         }) {
             h.push_str(compare::FLOAT_HELPERS);
         }
-        let needs_f64_arith = self.insns.iter().any(|i| float64_arith::handles(&i.mnemonic));
+        // The f16 dot products round their exact sum with the f32 helper there.
+        let needs_f64_arith = self.insns.iter().any(|i| {
+            float64_arith::handles(&i.mnemonic) || matches!(i.mnemonic.as_str(), "v_dot2_f32_f16" | "v_dot2c_f32_f16")
+        });
         let needs_f64_div = self.insns.iter().any(|i| float64_div::handles(&i.mnemonic));
         if self.insns.iter().any(|i| float64::handles(&i.mnemonic)) || needs_f64_arith || needs_f64_div {
             h.push_str(float64::HELPERS);

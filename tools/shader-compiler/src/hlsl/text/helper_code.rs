@@ -138,10 +138,68 @@ pub(in crate::hlsl) const OMOD: &str = r#"float tb_omod(float x, int k) {
 "#;
 
 /// Dot-product helpers emitted only when a shader uses `v_dot*` instructions.
-pub(in crate::hlsl) const DOT_HELPERS: &str = r#"uint tb_dot2_f16(uint a, uint b, uint acc) {
-    uint r = asuint(f16tof32(a & 0xffffu) * f16tof32(b & 0xffffu) + f16tof32(a >> 16) * f16tof32(b >> 16) + asfloat(acc));
-    // The card returns a NaN result quiet under every MODE.
-    return (r & 0x7fffffffu) > 0x7f800000u ? r | 0x400000u : r;
+pub(in crate::hlsl) const DOT_HELPERS: &str = r#"// S0.lo * S1.lo + S0.hi * S1.hi + S2 as native RDNA2 execution measured it,
+// the same under every MODE value (tools/native_rdna2/check_translated.py):
+// the exact sum rounded once to nearest even, a denormal S2 flushed, and the
+// first NaN of S0.lo, S1.lo, S0.hi, S1.hi and S2 returned quiet.
+uint tb_dot2_f16(uint a, uint b, uint acc) {
+    uint h[4] = {a & 0xffffu, b & 0xffffu, a >> 16, b >> 16};
+    for (uint i = 0u; i < 4u; ++i) {
+        if ((h[i] & 0x7c00u) == 0x7c00u && (h[i] & 0x3ffu) != 0u)
+            return ((h[i] & 0x8000u) << 16) | 0x7fc00000u | ((h[i] & 0x3ffu) << 13);
+    }
+    if ((acc & 0x7fffffffu) > 0x7f800000u) return acc | 0x400000u;
+    if ((acc & 0x7f800000u) == 0u) acc &= 0x80000000u;
+    uint infs = 0u, zeros = 0u, negZeros = 0u;
+    uint sp[2]; int ep[2]; uint4 mp[2];
+    for (uint k = 0u; k < 2u; ++k) {
+        uint x = h[2u * k], y = h[2u * k + 1u], sign = (x ^ y) & 0x8000u;
+        bool ix = (x & 0x7fffu) == 0x7c00u, iy = (y & 0x7fffu) == 0x7c00u;
+        bool zx = (x & 0x7fffu) == 0u, zy = (y & 0x7fffu) == 0u;
+        if ((ix && zy) || (zx && iy)) return 0xffc00000u;
+        if (ix || iy) infs |= sign != 0u ? 2u : 1u;
+        uint ex = (x >> 10) & 31u, ey = (y >> 10) & 31u;
+        uint sx = ex == 0u ? x & 0x3ffu : (x & 0x3ffu) | 0x400u, sy = ey == 0u ? y & 0x3ffu : (y & 0x3ffu) | 0x400u;
+        // A half is sig * 2^(max(e, 1) - 25); the product sits below bit 122.
+        sp[k] = sign << 16;
+        mp[k] = tb_u128_shl(uint4(sx * sy, 0u, 0u, 0u), 100u);
+        ep[k] = int(max(ex, 1u)) + int(max(ey, 1u)) - 26;
+        if (sx * sy == 0u) {
+            zeros += 1u;
+            negZeros += sign != 0u ? 1u : 0u;
+        }
+    }
+    if ((acc & 0x7fffffffu) == 0x7f800000u) infs |= (acc >> 31) != 0u ? 2u : 1u;
+    if (infs == 3u) return 0xffc00000u;
+    if (infs != 0u) return infs == 2u ? 0xff800000u : 0x7f800000u;
+    if (zeros == 2u && (acc & 0x7fffffffu) == 0u) return negZeros == 2u && acc != 0u ? 0x80000000u : 0u;
+    // The two products add exactly: they lie within 58 bits of each other.
+    int e = max(ep[0], ep[1]);
+    uint4 m0 = tb_u128_shr_sticky(mp[0], uint(e - ep[0])), m1 = tb_u128_shr_sticky(mp[1], uint(e - ep[1]));
+    uint s = sp[0];
+    uint4 m;
+    if (sp[0] == sp[1]) m = tb_u128_add(m0, m1);
+    else if (tb_u128_lt(m0, m1)) { m = tb_u128_sub(m1, m0); s = sp[1]; }
+    else m = tb_u128_sub(m0, m1);
+    // Then S2, sig * 2^(max(e, 1) - 150), aligned with sticky bits; one rounding to nearest even.
+    // Both sit just below bit 124 first, so that a zero or a cancelled sum doesn't push S2 out.
+    uint ec = (acc >> 23) & 0xffu, sc = acc & 0x80000000u;
+    uint4 mc = tb_u128_shl(uint4(ec == 0u ? acc & 0x7fffffu : (acc & 0x7fffffu) | 0x800000u, 0u, 0u, 0u), 100u);
+    int expc = int(max(ec, 1u)) - 126;
+    if ((m.x | m.y | m.z | m.w) == 0u) {
+        e = expc;
+    } else {
+        uint lead = tb_u128_lead(m);
+        m = tb_u128_shl(m, 123u - lead);
+        e -= int(123u - lead);
+    }
+    if ((acc & 0x7fffffffu) == 0u) expc = e;
+    int top = max(e, expc);
+    m = tb_u128_shr_sticky(m, uint(top - e));
+    mc = tb_u128_shr_sticky(mc, uint(top - expc));
+    if (s == sc) return tb_f32_norm128(s, top, tb_u128_add(m, mc), 0x20u);
+    if (tb_u128_lt(m, mc)) return tb_f32_norm128(sc, top, tb_u128_sub(mc, m), 0x20u);
+    return tb_f32_norm128(s, top, tb_u128_sub(m, mc), 0x20u);
 }
 uint tb_dot2_i16(uint a, uint b, uint acc, bool sat) {
     int p0 = (asint(a << 16) >> 16) * (asint(b << 16) >> 16);

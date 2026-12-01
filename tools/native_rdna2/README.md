@@ -52,7 +52,7 @@ python tools/native_rdna2/check_approx.py --work build/native-rdna2-approx --out
 
 [Example receipt](../../evidence/native-rdna2-approx.json) · [What it found](../../docs/CONSOLE_REFERENCE.md#the-approximate-instructions)
 
-`arith64.hip` and `check_translated.py` compare the translation with the card directly, without a model: the f64 add, multiply and fused multiply-add, the division steps (`v_div_scale`, `v_div_fmas` and `v_div_fixup` in each width), `v_trig_preop_f64`, `v_rcp_f64`, `v_rsq_f64`, `v_sqrt_f64` and the f16 dot products. Each kernel runs natively under all 1024 MODE values over 4,096 seeded records: random and edge values, sums and products near the smallest normal, and quotients whose exponents are far apart. Then one LLVM-assembled program with every form is translated for each of 17 MODE values, run through D3D12 over the first 960 records, and every result word is compared with the native one. The receipt counts the differing words per form, with examples; `--differing` lists every one. `v_rcp_f64`, `v_rsq_f64` and `v_sqrt_f64` are approximate on the card, so their differences are reported but don't fail. The run needs ROCm and Proton and took 20 seconds on an RX 6950 XT:
+`arith64.hip` and `check_translated.py` compare the translation with the card directly, without a model: the f64 add, multiply and fused multiply-add, the division steps (`v_div_scale`, `v_div_fmas` and `v_div_fixup` in each width), `v_trig_preop_f64`, `v_rcp_f64`, `v_rsq_f64`, `v_sqrt_f64` and the f16 dot products. Each kernel runs natively under all 1024 MODE values over 4,096 seeded records: random and edge values, sums and products near the smallest normal, quotients whose exponents are far apart or sit on the division scaling boundaries, and dot products whose products cancel. Then one LLVM-assembled program with every form is translated for each of 23 MODE values, among them every round mode with denormals flushed, run through D3D12 over every record, and every result word is compared with the native one. The receipt counts the differing words per form, with examples; `--differing` lists every one. `v_rcp_f64`, `v_rsq_f64` and `v_sqrt_f64` are approximate on the card, so their differences are reported but don't fail. The run needs ROCm and Proton and took under a minute on an RX 6950 XT:
 
 ```
 python tools/native_rdna2/check_translated.py --emitter EMITTER --llvm-mc llvm-mc --dxc DXC --dxv DXV \
@@ -60,7 +60,7 @@ python tools/native_rdna2/check_translated.py --emitter EMITTER --llvm-mc llvm-m
     --work build/native-arith64 --output build/native-arith64.json
 ```
 
-`EMITTER` is the `packed_integer` example of the shader compiler. [Example receipt](../../evidence/native-rdna2-translated-arith64.json). The add, multiply, fused multiply-add and `v_div_fmas_f64` match the card in every word. The other forms still differ.
+`EMITTER` is the `packed_integer` example of the shader compiler. [Example receipt](../../evidence/native-rdna2-translated-arith64.json). Every form but the three approximate ones matches the card in every word.
 
 `host.c` looks for a gfx1030 agent. Other RDNA2 parts (gfx1031 to gfx1036, such as the RX 6700 XT) have the same instruction set, and HSA reports them as gfx1030 when `HSA_OVERRIDE_GFX_VERSION=10.3.0` is set. `check_float.py`, `check_float_forms.py` and `check_approx.py` read each GPU's `gfx_target_version` from `/sys/class/kfd/kfd/topology/nodes` and set it for their runs when no gfx1030 is present, and the receipt says so. Set it yourself for the other scripts.
 
