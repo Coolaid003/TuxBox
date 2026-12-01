@@ -5176,6 +5176,114 @@ void compute_sampler(ID3D12Device* device, bool sampler_only) {
 void bindless_sampler(ID3D12Device* device) { compute_sampler(device, false); }
 void bindless_sampler_only(ID3D12Device* device) { compute_sampler(device, true); }
 
+// With TUXBOX_READ_RESIDENCY=1 a direct-indexed program's reach of the heap is
+// narrowed to the placed textures it read lately, so a placed texture nothing
+// has read has no memory yet. The program samples one at a heap index it
+// computes itself, and its translation notes that index. The first dispatch may
+// find the image empty; once the note is read back the next batch gives the
+// image memory and its title contents, and the second dispatch must sample
+// them. Without the note the image stays empty and the second dispatch reads 0.
+void bindless_read_residency(ID3D12Device* device) {
+    constexpr UINT side = 64;
+    constexpr float value = 0.75f;
+    UINT bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    Memory memory(4 * 65536);
+    std::fill_n(reinterpret_cast<UINT*>(memory.base), 65536, bits);
+    D3D12_VERSIONED_ROOT_SIGNATURE_DESC signature{};
+    signature.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+    signature.Desc_1_1 = {0, nullptr, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED};
+    ComPtr<ID3DBlob> serialized;
+    check(D3D12SerializeVersionedRootSignature(&signature, &serialized, nullptr), "serialize read residency root");
+    ComPtr<ID3D12RootSignature> root;
+    check(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
+                                      IID_PPV_ARGS(&root)), "create read residency root");
+    D3D12_COMPUTE_PIPELINE_STATE_DESC shader{};
+    shader.pRootSignature = root.Get();
+    shader.CS = {bindless_sampler_shader, sizeof(bindless_sampler_shader)};
+    ComPtr<ID3D12PipelineState> pipeline;
+    check(method<CreateComputePipeline>(device, device_create_compute)(device, &shader, 0, nullptr,
+          IID_PPV_ARGS(&pipeline)), "create translated read residency pipeline");
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = side;
+    desc.Height = side;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R32_FLOAT;
+    desc.Layout = static_cast<D3D12_TEXTURE_LAYOUT>(0x105);
+    ComPtr<ID3D12Resource> texture;
+    check(method<Place>(device, device_place)(device, memory.address(), &desc,
+                                              D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+                                              IID_PPV_ARGS(&texture)), "place the sampled texture");
+
+    constexpr UINT count = 64;
+    constexpr UINT64 bytes = count * sizeof(UINT);
+    auto output = buffer(device, D3D12_HEAP_TYPE_DEFAULT, bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, bytes, D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_DESCRIPTOR_HEAP_DESC heap_desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 128,
+                                         D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    ComPtr<ID3D12DescriptorHeap> heap;
+    check(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)), "create read residency heap");
+    const UINT stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    const SIZE_T cpu_base = method<frame_abi::CpuHandle>(heap.Get(), 9)(heap.Get());
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+    srv.Format = DXGI_FORMAT_R32_FLOAT;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Texture2D.MipLevels = 1;
+    device->CreateShaderResourceView(texture.Get(), &srv, {cpu_base + SIZE_T(bindless_texture) * stride});
+    D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
+    view.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+    view.Format = DXGI_FORMAT_R32_TYPELESS;
+    view.Buffer.NumElements = count;
+    view.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+    device->CreateUnorderedAccessView(output.Get(), nullptr, &view, {cpu_base + SIZE_T(bindless_output) * stride});
+
+    Queue direct(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    auto sample = [&](const char* what) {
+        auto list = direct.list.Get();
+        ID3D12DescriptorHeap* heaps[]{heap.Get()};
+        method<BindHeaps>(list, slot_bind_heaps)(list, 1, heaps);
+        method<SetRoot>(list, slot_compute_root)(list, root.Get());
+        list->SetPipelineState(pipeline.Get());
+        list->Dispatch(1, 1, 1);
+        compute_fixture::transition(list, output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                    D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->CopyBufferRegion(readback.Get(), 0, output.Get(), 0, bytes);
+        compute_fixture::transition(list, output.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        direct.submit();
+        direct.finish(what);
+        D3D12_RANGE read{0, SIZE_T(bytes)}, empty{};
+        void* mapped = nullptr;
+        check(readback->Map(0, &read, &mapped), "map read residency output");
+        UINT word;
+        std::memcpy(&word, mapped, sizeof(word));
+        readback->Unmap(0, &empty);
+        return word;
+    };
+    const UINT first = sample("first sample of an unread placed texture");
+    // The note is read back after the batch; give the worker time to stamp it.
+    Sleep(200);
+    direct.reopen();
+    const UINT second = sample("second sample of the same texture");
+    char message[200];
+    if (first != bits && first != 0) {
+        std::snprintf(message, sizeof(message), "the first sample read %#x, neither the texture's %#x nor empty",
+                      first, bits);
+        throw std::runtime_error(message);
+    }
+    if (second != bits) {
+        std::snprintf(message, sizeof(message),
+                      "the second sample read %#x, expected %#x: the read was not noted, so the image got no memory",
+                      second, bits);
+        throw std::runtime_error(message);
+    }
+}
+
 // What the two heap-texture scenarios share: a zero-parameter direct-indexed
 // root, a console compute program under it, and a guest texture whose only
 // view is a UAV in the resource heap, over title memory filled with one word.
@@ -5748,6 +5856,7 @@ constexpr Scenario scenarios[] = {
     {L"bindless-sampler", bindless_sampler},
     {L"bindless-sampler-only", bindless_sampler_only},
     {L"bindless-heap-read", bindless_heap_read},
+    {L"bindless-read-residency", bindless_read_residency},
     {L"bindless-texture-store", bindless_texture_store},
     {L"bindless-table-store", bindless_table_store},
     {L"bindless-heap-slot", bindless_heap_slot},
@@ -5821,7 +5930,8 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                               L"mesh-samplers", L"mesh-sampler-single", L"mesh-sampler-rootless", L"mesh-direct-indexed",
                                               L"mesh-descriptor-empty", L"mesh-descriptor-sparse",
                                               L"compute-root-recovery", L"compute-root-srv", L"descriptor-tail", L"descriptor-tail-original", L"descriptor-tail-stream", L"descriptor-tail-raster", L"descriptor-tail-raster-original", L"bindless-compute",
-                                             L"bindless-sampler", L"bindless-sampler-only", L"bindless-heap-read", L"bindless-texture-store",
+                                             L"bindless-sampler", L"bindless-sampler-only", L"bindless-heap-read", L"bindless-read-residency",
+                                             L"bindless-texture-store",
                                              L"bindless-table-store", L"bindless-heap-slot", L"bindless-table-heap-store",
                                              L"bindless-table-compare",
                                              L"bindless-table-select", L"bindless-table-compute",

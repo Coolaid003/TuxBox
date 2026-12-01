@@ -569,7 +569,7 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
                                                bindless_texture_store_shader, sampler_only_shader)
 
     names = ("TUXBOX_LOG", "WINEDEBUG", "TUXBOX_SHADER_SESSION",
-             "TUXBOX_DESCRIPTOR_HEAP_LIMIT", "TUXBOX_NULL_PIPELINES")
+             "TUXBOX_DESCRIPTOR_HEAP_LIMIT", "TUXBOX_NULL_PIPELINES", "TUXBOX_READ_RESIDENCY")
     saved = {name: host.env.get(name) for name in names}
     try:
         trials = [(scenario, hashlib.sha256(build()).hexdigest(), kind, limit)
@@ -577,6 +577,7 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
                                           ("bindless-sampler", bindless_sampler_shader),
                                           ("bindless-sampler-only", sampler_only_shader),
                                           ("bindless-heap-read", bindless_compute_shader),
+                                          ("bindless-read-residency", bindless_sampler_shader),
                                           ("bindless-texture-store", bindless_texture_store_shader),
                                           ("bindless-table-store", bindless_table_store_shader),
                                           ("bindless-heap-slot", bindless_texture_store_shader),
@@ -592,6 +593,11 @@ def lanes_bindless_compute(host, check, gpu_args, pci, memory_symbols):
             host.env.update(TUXBOX_LOG="1", WINEDEBUG="-all,+debugstr",
                             TUXBOX_DESCRIPTOR_HEAP_LIMIT=limit, TUXBOX_NULL_PIPELINES="0")
             host.env.pop("TUXBOX_SHADER_SESSION", None)
+            # Only this scenario narrows heap reach to the textures read.
+            if scenario == "bindless-read-residency":
+                host.env["TUXBOX_READ_RESIDENCY"] = "1"
+            else:
+                host.env.pop("TUXBOX_READ_RESIDENCY", None)
             def keys(messages=messages):
                 return {m[1] for line in messages if (m := re.match(r"Compiled Xbox shader ([0-9a-f]{64})", line))}
             def receipt(output, keys=keys, original=original, scenario=scenario):
@@ -1694,6 +1700,8 @@ GATE_LABELS = {
     "lanes-bindless-table-compute-constrained": "The same with fewer resident descriptors than the index it uses",
     "lanes-bindless-heap-read-wide": "A direct-indexed program with no image write leaving a heap UAV texture's title memory alone",
     "lanes-bindless-heap-read-constrained": "The same with fewer resident descriptors than the indices in use",
+    "lanes-bindless-read-residency-wide": "With read residency, a placed texture a direct-indexed program samples gets memory once its read is noted",
+    "lanes-bindless-read-residency-constrained": "The same with fewer resident descriptors than the indices in use",
     "lanes-bindless-texture-store-wide": "A direct-indexed store to a heap UAV texture, published to title memory",
     "lanes-bindless-texture-store-constrained": "The same with fewer resident descriptors than the index it uses",
     "lanes-bindless-table-store-wide": "A table store under a direct-indexed root published alone, leaving another heap UAV texture's title memory alone",
