@@ -10,7 +10,7 @@ fn test_arena(count: u32, limit: u32) -> Arc<Arena> {
         limit,
         inline: false,
         authored: Mutex::default(),
-        tables: Mutex::new(Tables::default()),
+        tables: RwLock::new(Tables::default()),
         strides: Mutex::default(),
         in_flight: Mutex::default(),
         pins: Mutex::default(),
@@ -134,12 +134,12 @@ fn execute_rollback_and_clear_state_pin_retention() {
     {
         let mut pending = PendingSubmissions::new();
         pending.pin_from(&leases).unwrap();
-        let tables = arena.tables.lock().unwrap();
+        let tables = arena.tables.read().unwrap();
         assert_eq!(tables.ranges.get(&(0, 4)).unwrap().pins.load(Ordering::Acquire), 2);
         // drop(pending) simulates Err unwind before commit!
     }
     {
-        let tables = arena.tables.lock().unwrap();
+        let tables = arena.tables.read().unwrap();
         assert_eq!(tables.ranges.get(&(0, 4)).unwrap().pins.load(Ordering::Acquire), 1);
     }
 
@@ -172,7 +172,7 @@ fn direct_pinned_index_map_slots_are_never_evicted_while_unpinned_evicts() {
     // Mark Table A as direct_pinned (simulating index_map activation adopting A)
     // and mark direct.written / resident behavior.
     {
-        let mut tables = arena.tables.lock().unwrap();
+        let mut tables = arena.tables.write().unwrap();
         tables.ranges.get_mut(&(0, 2)).unwrap().direct_pinned = true;
     }
 
@@ -182,7 +182,7 @@ fn direct_pinned_index_map_slots_are_never_evicted_while_unpinned_evicts() {
     let h = arena.gpu_table(addr_of(&arena, 20), 6, &[], &mut leases).unwrap();
     assert_eq!(slot_of(&arena, h), 2);
     {
-        let tables = arena.tables.lock().unwrap();
+        let tables = arena.tables.read().unwrap();
         assert!(tables.ranges.contains_key(&(0, 2)));
         assert!(!tables.ranges.contains_key(&(10, 2)));
     }
@@ -230,21 +230,21 @@ fn leases_deduplicate_within_list_and_across_bundle_adoption() {
     let h1 = arena.gpu_table(addr_of(&arena, 0), 4, &[], &mut list_leases).unwrap();
     let h2 = arena.gpu_table(addr_of(&arena, 0), 4, &[], &mut list_leases).unwrap();
     assert_eq!(h1.ptr, h2.ptr);
-    assert_eq!(arena.tables.lock().unwrap().ranges.get(&(0, 4)).unwrap().pins.load(Ordering::Acquire), 1);
+    assert_eq!(arena.tables.write().unwrap().ranges.get(&(0, 4)).unwrap().pins.load(Ordering::Acquire), 1);
 
     let mut bundle_leases = DescriptorLeases::default();
     arena.gpu_table(addr_of(&arena, 0), 4, &[], &mut bundle_leases).unwrap();
     arena.gpu_table(addr_of(&arena, 8), 4, &[], &mut bundle_leases).unwrap();
-    assert_eq!(arena.tables.lock().unwrap().ranges.get(&(0, 4)).unwrap().pins.load(Ordering::Acquire), 2);
+    assert_eq!(arena.tables.write().unwrap().ranges.get(&(0, 4)).unwrap().pins.load(Ordering::Acquire), 2);
 
     list_leases.extend_from(&bundle_leases).unwrap();
     // (0, 4) already leased by list_leases -> still 2; (8, 4) newly adopted -> 2.
-    assert_eq!(arena.tables.lock().unwrap().ranges.get(&(0, 4)).unwrap().pins.load(Ordering::Acquire), 2);
-    assert_eq!(arena.tables.lock().unwrap().ranges.get(&(8, 4)).unwrap().pins.load(Ordering::Acquire), 2);
+    assert_eq!(arena.tables.write().unwrap().ranges.get(&(0, 4)).unwrap().pins.load(Ordering::Acquire), 2);
+    assert_eq!(arena.tables.write().unwrap().ranges.get(&(8, 4)).unwrap().pins.load(Ordering::Acquire), 2);
 
     bundle_leases.clear();
-    assert_eq!(arena.tables.lock().unwrap().ranges.get(&(0, 4)).unwrap().pins.load(Ordering::Acquire), 1);
-    assert_eq!(arena.tables.lock().unwrap().ranges.get(&(8, 4)).unwrap().pins.load(Ordering::Acquire), 1);
+    assert_eq!(arena.tables.write().unwrap().ranges.get(&(0, 4)).unwrap().pins.load(Ordering::Acquire), 1);
+    assert_eq!(arena.tables.write().unwrap().ranges.get(&(8, 4)).unwrap().pins.load(Ordering::Acquire), 1);
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn inline_stride_mismatch_eviction_cleans_only_evicted_resident_records() {
         limit: 6,
         inline: true,
         authored: Mutex::default(),
-        tables: Mutex::new(Tables::default()),
+        tables: RwLock::new(Tables::default()),
         strides: Mutex::default(),
         in_flight: Mutex::default(),
         pins: Mutex::default(),
@@ -269,7 +269,7 @@ fn inline_stride_mismatch_eviction_cleans_only_evicted_resident_records() {
     arena.gpu_table(addr_of(&arena, 10), 3, &[], &mut leases).unwrap();
     // Keep second table (slot 3..6) pinned, and populate synthetic resident_records.
     {
-        let mut tables = arena.tables.lock().unwrap();
+        let mut tables = arena.tables.write().unwrap();
         let rec = InlineDescriptor { source: 1, version: 1, reserved: [0; 2] };
         for slot in 0..6 {
             tables.resident_records.insert(slot, rec);
@@ -277,7 +277,7 @@ fn inline_stride_mismatch_eviction_cleans_only_evicted_resident_records() {
     }
     // Allocate third table of size 3: evicts first table (slot 0..3), cleans 0..3 only!
     arena.gpu_table(addr_of(&arena, 20), 3, &[], &mut leases).unwrap();
-    let tables = arena.tables.lock().unwrap();
+    let tables = arena.tables.read().unwrap();
     for slot in 0..3 {
         assert!(!tables.resident_records.contains_key(&slot));
     }
@@ -300,7 +300,7 @@ fn index_map_activation_and_publish_reclaim_unpinned_and_protect_direct_pinned()
     // Pre-activation direct writes on logical indices 4..6 (2 missing slots; used=3, limit=4 -> needs eviction of redundant alias!).
     arena.publish(addr_of(&arena, 4) as usize, 2);
     {
-        let mut tables = arena.tables.lock().unwrap();
+        let mut tables = arena.tables.write().unwrap();
         let mut retired = RetiredViews::default();
         index_map::activate_for_test(&arena, &mut tables, &mut retired).unwrap();
         assert!(tables.ranges.get(&(0, 2)).unwrap().direct_pinned);
@@ -318,7 +318,7 @@ fn index_map_activation_and_publish_reclaim_unpinned_and_protect_direct_pinned()
     leases2.clear();
     arena2.publish(addr_of(&arena2, 4) as usize, 2);
     {
-        let mut tables = arena2.tables.lock().unwrap();
+        let mut tables = arena2.tables.write().unwrap();
         let mut retired = RetiredViews::default();
         index_map::activate_for_test(&arena2, &mut tables, &mut retired).unwrap();
     }
@@ -329,7 +329,7 @@ fn index_map_activation_and_publish_reclaim_unpinned_and_protect_direct_pinned()
     // Publish a new direct descriptor (logical 6..7) when heap is full (used=6/6):
     // must evict unpinned (10, 2) and reuse its slot while leaving direct_pinned (0, 2) intact!
     arena2.publish(addr_of(&arena2, 6) as usize, 1);
-    let tables = arena2.tables.lock().unwrap();
+    let tables = arena2.tables.read().unwrap();
     assert!(!tables.ranges.contains_key(&(10, 2)));
     assert!(tables.direct.contiguous(6, 1).is_some());
     assert!(tables.ranges.get(&(0, 2)).unwrap().direct_pinned);
@@ -350,7 +350,7 @@ fn inline_arena_uses_32_byte_guest_stride_on_64_byte_native_heap() {
             limit: 16,
             inline: true,
             authored: Mutex::default(),
-            tables: Mutex::new(Tables::default()),
+            tables: RwLock::new(Tables::default()),
             strides: Mutex::default(),
             in_flight: Mutex::default(),
             pins: Mutex::default(),
@@ -375,14 +375,14 @@ fn inline_arena_uses_32_byte_guest_stride_on_64_byte_native_heap() {
         let gpu = arena.gpu_table((base + INLINE_BYTES) as u64, 3, &[], &mut leases).unwrap();
         assert_eq!((gpu.ptr - 0x2000_0000) % 64, 0);
         {
-            let mut tables = arena.tables.lock().unwrap();
+            let mut tables = arena.tables.write().unwrap();
             let rec = InlineDescriptor { source: 1, version: 1, reserved: [0; 2] };
             for slot in 0..3 {
                 tables.resident_records.insert(slot, rec);
             }
         }
         arena.publish(base + 2 * INLINE_BYTES, 1);
-        let tables = arena.tables.lock().unwrap();
+        let tables = arena.tables.read().unwrap();
         assert!(tables.resident_records.contains_key(&0));
         assert!(!tables.resident_records.contains_key(&1));
         assert!(tables.resident_records.contains_key(&2));
@@ -408,7 +408,7 @@ fn a_large_table_evicts_in_one_pass_over_the_use_order() {
     let handle = arena.gpu_table(addr_of(&arena, N), N / 2, &[], &mut leases).unwrap();
     let elapsed = started.elapsed();
     assert_eq!(slot_of(&arena, handle), 0);
-    let tables = arena.tables.lock().unwrap();
+    let tables = arena.tables.read().unwrap();
     assert_eq!(tables.ranges.len(), (N / 2 + 1) as usize);
     assert_eq!(tables.lru.len(), tables.ranges.len());
     assert!(elapsed < Duration::from_secs(1), "eviction of {} tables took {elapsed:?}", N / 2);
@@ -427,12 +427,58 @@ fn eviction_skips_pinned_tables_and_keeps_the_use_order_in_step() {
     arena.gpu_table(addr_of(&arena, 20), 2, &[], &mut DescriptorLeases::default()).unwrap();
     let mut leases = DescriptorLeases::default();
     arena.gpu_table(addr_of(&arena, 40), 2, &[], &mut leases).unwrap();
-    let tables = arena.tables.lock().unwrap();
+    let tables = arena.tables.read().unwrap();
     assert!(tables.ranges.contains_key(&(0, 2)), "a pinned table was evicted");
     assert!(!tables.ranges.contains_key(&(10, 2)), "the oldest unpinned table stayed");
     assert!(tables.ranges.contains_key(&(20, 2)));
-    let order: Vec<_> = tables.lru.iter().map(|&(_, key)| key).collect();
+    // The use order eviction follows: the set's order, with a table used since
+    // it was queued taking its latest use (see `evict_until`).
+    let mut order: Vec<_> =
+        tables.ranges.iter().map(|(&key, entry)| (entry.used.load(Ordering::Relaxed), key)).collect();
+    order.sort_unstable();
+    let order: Vec<_> = order.into_iter().map(|(_, key)| key).collect();
     assert_eq!(order, [(0, 2), (30, 2), (20, 2), (40, 2)]);
+}
+
+#[test]
+fn a_resident_table_is_found_while_another_thread_reads_the_tables() {
+    let arena = test_arena(64, 32);
+    arena.gpu_table(addr_of(&arena, 0), 4, &[], &mut DescriptorLeases::default()).unwrap();
+    // Another recording thread is looking up its own table.
+    let reading = arena.tables.read().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let other = Arc::clone(&arena);
+    let lookup = std::thread::spawn(move || {
+        let mut leases = DescriptorLeases::default();
+        let handle = other.gpu_table(addr_of(&other, 0), 4, &[], &mut leases).map(|h| h.ptr);
+        sender.send(handle).unwrap();
+        leases
+    });
+    let found = receiver.recv_timeout(Duration::from_secs(5));
+    drop(reading);
+    let leases = lookup.join().unwrap();
+    assert!(found.is_ok_and(|handle| handle.is_ok()), "the lookup waited for another reader");
+    // It pinned the table it found for as long as its leases last, as the locked path does.
+    assert_eq!(arena.tables.write().unwrap().ranges[&(0, 4)].pins.load(Ordering::Acquire), 1);
+    drop(leases);
+    assert_eq!(arena.tables.write().unwrap().ranges[&(0, 4)].pins.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn a_table_reused_without_the_write_lock_is_not_evicted_before_older_ones() {
+    // Room for exactly two tables of four.
+    let arena = test_arena(64, 8);
+    arena.gpu_table(addr_of(&arena, 0), 4, &[], &mut DescriptorLeases::default()).unwrap();
+    arena.gpu_table(addr_of(&arena, 8), 4, &[], &mut DescriptorLeases::default()).unwrap();
+    // (0, 4) is used again by a lookup that leaves the queued use order behind.
+    arena.gpu_table(addr_of(&arena, 0), 4, &[], &mut DescriptorLeases::default()).unwrap();
+    assert_eq!(arena.tables.write().unwrap().lru.iter().next().map(|&(_, key)| key), Some((0, 4)));
+    // A third table needs one evicted: the one used least recently, (8, 4).
+    arena.gpu_table(addr_of(&arena, 16), 4, &[], &mut DescriptorLeases::default()).unwrap();
+    let tables = arena.tables.read().unwrap();
+    assert!(tables.ranges.contains_key(&(0, 4)), "the table used last was evicted");
+    assert!(!tables.ranges.contains_key(&(8, 4)));
+    assert_eq!(tables.lru.len(), tables.ranges.len());
 }
 
 #[test]
@@ -443,7 +489,7 @@ fn submission_does_not_wait_for_the_table_lock() {
     let mut leases = DescriptorLeases::default();
     arena.gpu_table(addr_of(&arena, 0), 4, &[], &mut leases).unwrap();
     let fence = Arc::new(AtomicU64::new(0));
-    let held = arena.tables.lock().unwrap();
+    let held = arena.tables.write().unwrap();
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -456,11 +502,11 @@ fn submission_does_not_wait_for_the_table_lock() {
         drop(held);
         assert!(result.is_ok(), "submission waited for the table lock");
     });
-    let entry_pins = arena.tables.lock().unwrap().ranges[&(0, 4)].pins.load(Ordering::Acquire);
+    let entry_pins = arena.tables.write().unwrap().ranges[&(0, 4)].pins.load(Ordering::Acquire);
     assert_eq!(entry_pins, 2);
     fence.store(1, Ordering::Release);
     arena.retire_completed();
-    assert_eq!(arena.tables.lock().unwrap().ranges[&(0, 4)].pins.load(Ordering::Acquire), 1);
+    assert_eq!(arena.tables.write().unwrap().ranges[&(0, 4)].pins.load(Ordering::Acquire), 1);
 }
 
 /// Heaps from a host that refuses CPU view heaps above `most` for memory,
@@ -544,7 +590,7 @@ fn index_map_follows_records_the_title_copies_with_ordinary_stores() {
             limit: 16,
             inline: true,
             authored: Mutex::default(),
-            tables: Mutex::new(Tables::default()),
+            tables: RwLock::new(Tables::default()),
             strides: Mutex::default(),
             in_flight: Mutex::default(),
             pins: Mutex::default(),
@@ -560,7 +606,7 @@ fn index_map_follows_records_the_title_copies_with_ordinary_stores() {
             arena.publish(at(index), 1);
         }
         {
-            let mut tables = arena.tables.lock().unwrap();
+            let mut tables = arena.tables.write().unwrap();
             let mut retired = RetiredViews::default();
             index_map::activate_for_test(&arena, &mut tables, &mut retired).unwrap();
         }
@@ -602,7 +648,7 @@ fn inline_arena(backing: &mut [u8], registry: &Arc<Registry>) -> Arc<Arena> {
         limit: count,
         inline: true,
         authored: Mutex::default(),
-        tables: Mutex::new(Tables::default()),
+        tables: RwLock::new(Tables::default()),
         strides: Mutex::default(),
         in_flight: Mutex::default(),
         pins: Mutex::default(),
@@ -657,4 +703,35 @@ fn a_view_whose_slot_is_reused_during_its_copy_is_copied_again() {
     assert!(copied);
     assert_eq!(sources, [arena.cpu(at), arena.resolve_inline(record).unwrap()]);
     assert_ne!(sources[0], sources[1]);
+}
+
+#[test]
+fn a_write_to_a_resident_index_is_published_while_another_thread_reads_the_tables() {
+    let arena = test_arena(32, 8);
+    // Index 4 gets a resident slot in the index map.
+    arena.publish(addr_of(&arena, 4) as usize, 1);
+    {
+        let mut tables = arena.tables.write().unwrap();
+        let mut retired = RetiredViews::default();
+        index_map::activate_for_test(&arena, &mut tables, &mut retired).unwrap();
+    }
+    let slot = arena.tables.read().unwrap().direct.contiguous(4, 1);
+    assert!(slot.is_some());
+    // A recording thread is looking up a table while index 4 is written again.
+    let reading = arena.tables.read().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let other = Arc::clone(&arena);
+    let writer = std::thread::spawn(move || {
+        other.publish(addr_of(&other, 4) as usize, 1);
+        sender.send(()).unwrap();
+    });
+    let published = receiver.recv_timeout(Duration::from_secs(5));
+    drop(reading);
+    writer.join().unwrap();
+    assert!(published.is_ok(), "the write waited for a reader");
+    // Nothing about the map changed: the index keeps its slot.
+    assert_eq!(arena.tables.read().unwrap().direct.contiguous(4, 1), slot);
+    // An index without a slot still goes through the write lock and gets one.
+    arena.publish(addr_of(&arena, 9) as usize, 1);
+    assert!(arena.tables.read().unwrap().direct.contiguous(9, 1).is_some());
 }

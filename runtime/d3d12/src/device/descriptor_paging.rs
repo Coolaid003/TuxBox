@@ -12,7 +12,7 @@ use spans::FreeSpans;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
         atomic::{AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -97,7 +97,11 @@ struct TableEntry {
     // without taking the `tables` lock that eviction holds.
     pins: Arc<AtomicU32>,
     direct_pinned: bool,
+    /// This table's time in `Tables::lru`, changed only under the write lock.
     last_used: u64,
+    /// Its latest use, which a lookup under the read lock moves forward. The
+    /// LRU set catches up when eviction reaches the table (`evict_until`).
+    used: AtomicU64,
 }
 
 impl TableEntry {
@@ -138,7 +142,8 @@ struct Tables {
     lru: BTreeSet<(u64, (u32, u32))>,
     by_id: HashMap<u64, (u32, u32)>,
     next_id: u64,
-    tick: u64,
+    // Atomic so that a lookup under the read lock can take a use time.
+    tick: AtomicU64,
     direct: index_map::Direct,
     resident_records: BTreeMap<usize, InlineDescriptor>,
 }
@@ -151,9 +156,8 @@ struct EvictionCost {
 }
 
 impl Tables {
-    fn next_tick(&mut self) -> u64 {
-        self.tick += 1;
-        self.tick
+    fn next_tick(&self) -> u64 {
+        self.tick.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     fn alloc_id(&mut self) -> u64 {
@@ -181,6 +185,7 @@ impl Tables {
         if let Some(entry) = self.ranges.get_mut(&key) {
             self.lru.remove(&(entry.last_used, key));
             entry.last_used = tick;
+            entry.used.store(tick, Ordering::Relaxed);
             self.lru.insert((tick, key));
         }
     }
@@ -244,6 +249,14 @@ impl Tables {
             let (used, key) = next?;
             cost.visited += 1;
             let entry = &self.ranges[&key];
+            // Used under the read lock since it was queued: it goes back in
+            // its place, and this pass meets it again only if it gets there.
+            let latest = entry.used.load(Ordering::Relaxed);
+            if latest > used {
+                self.touch(key, latest);
+                cursor = Some((used, key));
+                continue;
+            }
             if entry.pinned() || entry.direct_pinned {
                 cursor = Some((used, key));
                 continue;
@@ -384,7 +397,7 @@ pub(crate) struct Arena {
     authored: Mutex<BTreeMap<usize, u64>>,
     // Guest ranges can overlap. Keep stable slots for every table that has
     // been referenced; a CPU descriptor update is published to each alias.
-    tables: Mutex<Tables>,
+    tables: RwLock<Tables>,
     strides: Mutex<strides::Strides>,
     // Submissions add and retire batches here without the `tables` lock, so
     // ExecuteCommandLists never waits for a table allocation's evictions.
@@ -404,6 +417,16 @@ impl Drop for Arena {
 }
 
 impl Arena {
+    /// The tables for a lookup that changes none of them.
+    fn tables(&self) -> RwLockReadGuard<'_, Tables> {
+        self.tables.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The tables for an allocation, eviction or write.
+    fn tables_mut(&self) -> RwLockWriteGuard<'_, Tables> {
+        self.tables.write().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub(super) fn create(owner: &super::Device, desc: &D3D12_DESCRIPTOR_HEAP_DESC, limit: u32) -> Result<Arc<Self>> {
         let registry = &owner.state.descriptor_arenas;
         let device = &owner.native;
@@ -497,7 +520,7 @@ impl Arena {
             limit,
             inline,
             authored: Mutex::default(),
-            tables: Mutex::new(Tables::default()),
+            tables: RwLock::new(Tables::default()),
             strides: Mutex::default(),
             in_flight: Mutex::default(),
             pins: Mutex::default(),
@@ -731,9 +754,12 @@ impl Arena {
         if end > self.count || count == 0 {
             return;
         }
+        if self.publish_present(first..end) {
+            return;
+        }
         let mut retired = RetiredViews::default();
         {
-            let mut tables = self.tables.lock().unwrap_or_else(|e| e.into_inner());
+            let mut tables = self.tables_mut();
             let tables = &mut *tables;
             if tables.direct.is_resident() {
                 let missing = tables.direct.missing_in_range(first..end);
@@ -767,6 +793,44 @@ impl Arena {
             }
         }
         drop(retired);
+    }
+
+    /// A descriptor write that changes no table state, copied under the read
+    /// lock so that draws recorded on other threads do not wait for it: the
+    /// index map holds a slot for every written index, and no inline table
+    /// that the write reaches has records cached for those slots. `false`
+    /// leaves the write to `publish`'s path under the write lock.
+    fn publish_present(&self, range: std::ops::Range<u32>) -> bool {
+        let mut retired = RetiredViews::default();
+        {
+            let tables = self.tables();
+            let low = range.start.saturating_sub(tables.longest);
+            let overlaps: Vec<(u32, u32, u32)> = tables
+                .ranges
+                .range((low, 0)..(range.end, 0))
+                .filter_map(|(&(start, length), entry)| {
+                    let lo = start.max(range.start);
+                    let hi = (start + length).min(range.end);
+                    (lo < hi).then(|| (lo, entry.slot + lo - start, hi - lo))
+                })
+                .collect();
+            if self.inline
+                && overlaps.iter().any(|&(_, destination, count)| {
+                    let first = destination as usize;
+                    tables.resident_records.range(first..first + count as usize).next().is_some()
+                })
+            {
+                return false;
+            }
+            if !tables.direct.copy_present(self, range, &mut retired) {
+                return false;
+            }
+            for (lo, destination, count) in overlaps {
+                self.copy(lo, destination, count, &mut retired);
+            }
+        }
+        drop(retired);
+        true
     }
 }
 

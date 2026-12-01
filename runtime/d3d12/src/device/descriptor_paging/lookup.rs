@@ -14,7 +14,7 @@ impl Arena {
     pub(crate) fn resident_gpu(&self, address: u64, length: u32) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
         let offset = usize::try_from(address).expect("64-bit usize").checked_sub(self.base())?;
         let first = u32::try_from(offset / self.guest_stride()).ok()?;
-        let tables = self.tables.lock().unwrap_or_else(|e| e.into_inner());
+        let tables = self.tables();
         let slot = tables
             .ranges
             .get(&(first, length))
@@ -26,6 +26,49 @@ impl Arena {
     pub(super) fn gpu_handle(&self, slot: u32) -> D3D12_GPU_DESCRIPTOR_HANDLE {
         let base = self.native.as_ref().map_or(0x2000_0000, |n| n.visible_gpu_start);
         D3D12_GPU_DESCRIPTOR_HANDLE { ptr: base + u64::from(slot) * self.stride as u64 }
+    }
+
+    /// A table that is already resident, found under the read lock so that
+    /// threads recording draws at once do not wait for each other: its use
+    /// time is taken atomically, and an inline table qualifies only while
+    /// every record it reads is the one its slots already hold. `None` sends
+    /// the caller to `gpu_table`'s path under the write lock.
+    fn resident_table(
+        self: &Arc<Self>,
+        address: u64,
+        first: u32,
+        length: u32,
+        active: &[std::ops::Range<u32>],
+        leases: &mut DescriptorLeases,
+    ) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
+        let tables = self.tables();
+        let key = (first, length);
+        let (entry, resident) = if let Some(entry) = tables.ranges.get(&key) {
+            (Some(entry), entry.slot)
+        } else if !self.inline
+            && let Some(index) = tables.direct.contiguous(first, length)
+        {
+            (None, index)
+        } else {
+            return None;
+        };
+        if self.inline && self.native.is_some() {
+            for index in active.iter().flat_map(|range| range.clone().take_while(|&i| i < length)) {
+                let cell = usize::try_from(address).expect("64-bit usize") + index as usize * INLINE_BYTES;
+                let slot = resident as usize + index as usize;
+                if tables.resident_records.get(&slot) != Some(&self.inline_record(cell)) {
+                    return None;
+                }
+            }
+        }
+        if let Some(entry) = entry {
+            entry.used.store(tables.next_tick(), Ordering::Relaxed);
+            if !leases.contains(self, entry.id) {
+                entry.pins.fetch_add(1, Ordering::AcqRel);
+                leases.insert_reserved(self, entry.id);
+            }
+        }
+        Some(self.gpu_handle(resident))
     }
 
     pub(crate) fn gpu_table(
@@ -44,9 +87,12 @@ impl Arena {
             return Err(E_INVALIDARG.into());
         }
         leases.reserve_slot(self)?;
+        if let Some(handle) = self.resident_table(address, first, length, active, leases) {
+            return Ok(handle);
+        }
         let mut retired = RetiredViews::default();
         let result = (|| -> Result<D3D12_GPU_DESCRIPTOR_HANDLE> {
-            let mut tables_guard = self.tables.lock().unwrap_or_else(|e| e.into_inner());
+            let mut tables_guard = self.tables_mut();
             let tables = &mut *tables_guard;
             let key = (first, length);
             let tick = tables.next_tick();
@@ -67,7 +113,14 @@ impl Arena {
                 tables.insert_entry(
                     self,
                     key,
-                    TableEntry { id, slot, pins: Arc::default(), direct_pinned: false, last_used: tick },
+                    TableEntry {
+                        id,
+                        slot,
+                        pins: Arc::default(),
+                        direct_pinned: false,
+                        last_used: tick,
+                        used: AtomicU64::new(tick),
+                    },
                 );
                 (Some(id), slot, true)
             };
