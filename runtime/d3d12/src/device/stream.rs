@@ -1097,6 +1097,10 @@ unsafe fn null_pipeline(
     }
     // SAFETY: `desc` describes the caller's stream, whose pointers stay valid for this call (`# Safety`); the
     // stages written above are static fallbacks.
+    // A driver compile of a stand-in can outlast the title's watchdog, which then
+    // ends the run before the first frame. The slot 86 paths above pause it the
+    // same way through `big_stack::run_logged`; this one did not.
+    let _pause = crate::title_watchdog::pause();
     let result = unsafe { host.CreatePipelineState::<ID3D12PipelineState>(desc) };
     if result.is_ok() {
         // A stand-in is not the program whose accesses were corroborated.

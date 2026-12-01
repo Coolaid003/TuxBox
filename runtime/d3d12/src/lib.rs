@@ -209,6 +209,9 @@ extern "C" fn install_on_attach() {
     }
     // The title can create its window as soon as its entry point runs.
     present::install_splash();
+    // The boot can take longer than the watchdog's heartbeat check before the
+    // first layer call or present; hold it off from attach.
+    title_watchdog::start();
 }
 
 #[cfg(not(test))]

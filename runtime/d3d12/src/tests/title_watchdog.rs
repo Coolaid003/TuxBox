@@ -27,3 +27,11 @@ fn flag_displacements_name_the_same_byte() {
         assert_eq!(*rva as i64 + 6 + disp, super::FLAG_RVA as i64);
     }
 }
+
+#[test]
+fn a_stall_is_measured_from_the_last_present() {
+    let after = u64::try_from(super::STALL_AFTER.as_micros()).unwrap();
+    assert!(super::stalled_at(Some(0), after), "a full threshold is a stall");
+    assert!(!super::stalled_at(Some(0), after - 1), "less than a threshold is not");
+    assert!(!super::stalled_at(None, u64::MAX), "no present yet is not a stall");
+}
