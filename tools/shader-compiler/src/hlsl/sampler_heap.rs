@@ -102,17 +102,21 @@ pub(super) fn rootless_constants(ex: &ShaderExtract) -> Option<(u8, DirectSample
     launch_constants(ex).map(|(_, start, key)| (start, key))
 }
 
-/// Root constants of a vertex or pixel program translated against a root signature, whatever
-/// parameters come before them. The records are the ones `rootless_constants` reads. They also
+/// Root constants of a vertex, pixel or compute program translated against a root signature,
+/// whatever parameters come before them. The records are the ones `rootless_constants` reads. They also
 /// number the root parameter, which must be one of constants that holds them all; the host
 /// binds it under the register the root gives it.
 pub(super) fn rooted_constants(ex: &ShaderExtract) -> Option<(u8, DirectSampler)> {
     let root = ex.root_sig.as_ref()?;
-    // D3D12_SHADER_VISIBILITY: 1 vertex, 5 pixel.
-    let own = if ex.stage == Stage::Vertex { 1 } else { 5 };
-    if !matches!(ex.stage, Stage::Vertex | Stage::Pixel) {
-        return None;
-    }
+    // D3D12_SHADER_VISIBILITY: 1 vertex, 5 pixel. A compute root is visible to all.
+    let own = match ex.stage {
+        Stage::Vertex => 1,
+        Stage::Pixel => 5,
+        Stage::Compute => 0,
+        Stage::Geometry | Stage::Hull | Stage::Domain | Stage::Mesh | Stage::Amplification | Stage::Unknown(_) => {
+            return None;
+        }
+    };
     let (param, start, key) = launch_constants(ex)?;
     let param = root.params.get(param)?;
     let RootParamKind::Constants { register, space, num32 } = param.kind else {

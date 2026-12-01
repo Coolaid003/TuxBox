@@ -255,7 +255,7 @@ uint tb_fmac_half(uint a, uint b, uint c) {
         if root_constants.is_none() && self.packed.is_none() {
             // A register of an unresolved root constant would silently be zero.
             let (checked, kind) = match ex.root_sig {
-                Some(_) => (matches!(ex.stage, Stage::Vertex | Stage::Pixel), "rooted"),
+                Some(_) => (matches!(ex.stage, Stage::Vertex | Stage::Pixel | Stage::Compute), "rooted"),
                 None => (self.pixel_heap || (self.compute_heap && ex.stage == Stage::Vertex), "root-less"),
             };
             if checked && let Some(reg) = sampler_heap::constant_sgprs(ex).iter().find(|r| self.live.contains(r)) {
