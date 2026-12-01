@@ -797,6 +797,15 @@ impl<'a> Emitter<'a> {
                 Some(register) => register.into_iter().collect(),
                 None => ins.dst.clone(),
             };
+            // Every register of a scalar result: the high register of a wave64
+            // comparison mask and the carry pair of a VOP3B form, as the reads
+            // of 64-bit sources count both registers.
+            let wave32_mask = self.one_word_vector_mask() && ins.mnemonic.starts_with("v_cmp");
+            if live_reads::written_instead(ins).is_none() && !wave32_mask {
+                for register in (0..106u8).filter(|&r| crate::rdna2::clobbers_scalar(ins, r)) {
+                    written.insert(format!("s{register}"));
+                }
+            }
             for o in &named {
                 if let Ok(nm) = name(o) {
                     written.insert(nm);

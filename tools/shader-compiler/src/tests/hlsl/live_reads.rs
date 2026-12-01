@@ -145,3 +145,11 @@ fn position_read_only_as_an_accumulator_is_supplied() {
     let hlsl = crate::hlsl::translate(&ex).expect("translates").hlsl;
     assert!(!hlsl.contains("asuint(i.i0") && !hlsl.contains("1.0 / i.i0"), "{hlsl}");
 }
+
+#[test]
+fn a_comparison_and_a_carry_write_both_registers_of_their_pair() {
+    // v_cmp_eq_u32_e64 s[36:37], v0, v1; v_add_co_u32 v2, s[38:39], v0, v1;
+    // s_mov_b32 s0, s37; s_mov_b32 s1, s39
+    let pairs = live(&[0xd4c2_0024, 0x0002_0300, 0xd70f_2602, 0x0002_0300, 0xbe80_0325, 0xbe81_0327]);
+    assert!(!has(&pairs, "s37") && !has(&pairs, "s39"), "{pairs:?}");
+}
