@@ -245,7 +245,11 @@ uint2 tb_f64_fma_scaled(uint2 a, uint2 b, uint2 c, int k, uint mode) {
     return tb_f64_add_sub_128(sp, ea + eb + k, prod, sc, ec + k, addend, mode);
 }
 uint2 tb_f64_fma(uint2 a, uint2 b, uint2 c, uint mode) { return tb_f64_fma_scaled(a, b, c, 0, mode); }
+// v_rcp_f64, v_sqrt_f64 and v_rsq_f64 approximate on the card, which ignores MODE's rounding
+// field for them: an overflow is an infinity under every round mode (tools/native_rdna2). The
+// helpers round to nearest; the card's own result lies within 2^-23 of theirs.
 uint2 tb_f64_rcp(uint2 x, uint mode) {
+    mode &= ~0xcu;
     uint sign; int ex; uint2 sig; bool nx, ix, zx;
     tb_f64_unpack(x, mode, sign, ex, sig, nx, ix, zx);
     if (nx) return tb_f64_qnan(x, mode);
@@ -265,6 +269,7 @@ uint2 tb_f64_rcp(uint2 x, uint mode) {
     return tb_f64_norm128(sign, outE, mag, mode);
 }
 uint2 tb_f64_sqrt_bits(uint2 x, uint mode) {
+    mode &= ~0xcu;
     uint sign; int ex; uint2 sig; bool nx, ix, zx;
     tb_f64_unpack(x, mode, sign, ex, sig, nx, ix, zx);
     if (nx) return tb_f64_qnan(x, mode);
