@@ -248,20 +248,15 @@ uint tb_fmac_half(uint a, uint b, uint c) {
         if let Some(ref packed) = self.packed {
             packed.declarations(&mut h);
         }
-        let root_constants = sampler_heap::constants(ex).or_else(|| {
-            // A packed plan already reads its arguments by name.
-            if self.packed.is_some() {
-                return None;
-            }
-            sampler_heap::rootless_constants(ex)
-        });
-        if root_constants.is_none()
-            && self.packed.is_none()
-            && (self.pixel_heap || (self.compute_heap && ex.stage == Stage::Vertex))
-        {
-            // A heap index taken from an unresolved root constant would silently be zero.
-            if let Some(reg) = sampler_heap::rootless_constant_sgprs(ex).iter().find(|r| self.live.contains(r)) {
-                return Err(format!("root constant {reg} of a root-less program is not resolved"));
+        let root_constants = sampler_heap::resolved_constants(ex, self.packed.is_some());
+        if root_constants.is_none() && self.packed.is_none() {
+            // A register of an unresolved root constant would silently be zero.
+            let (checked, kind) = match ex.root_sig {
+                Some(_) => (matches!(ex.stage, Stage::Vertex | Stage::Pixel), "rooted"),
+                None => (self.pixel_heap || (self.compute_heap && ex.stage == Stage::Vertex), "root-less"),
+            };
+            if checked && let Some(reg) = sampler_heap::constant_sgprs(ex).iter().find(|r| self.live.contains(r)) {
+                return Err(format!("root constant {reg} of a {kind} program is not resolved"));
             }
         }
         if let Some((_, key)) = root_constants {
