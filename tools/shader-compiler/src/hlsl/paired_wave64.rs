@@ -105,6 +105,7 @@ fn paired_once(ex: &ShaderExtract, spills: bool) -> Result<Translated, String> {
     let live_in = em.live_in();
     em.live = live_in.clone();
     em.emit_body(false)?;
+    em.body = super::paired_runs::merge(&em.body);
     // The console differences the four lanes of a quad. In a group that is one row those
     // are four threads in a row, and the host's quads of a one-row group are the same four
     // lanes. In a group with rows the console numbers a derivative-taking program's threads
@@ -1065,16 +1066,23 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn, is_ps: bool, br
         }
     } else {
         // A name of its own for each copy, so none needs undefining. An instruction can
-        // be written more than once, for each descriptor it may name.
+        // be written more than once, for each descriptor it may name. `TB_P` marks code
+        // that only computes on the lane's own registers, which `paired_runs` may merge.
+        let pure = matches!(ins.enc, Enc::Vop1 | Enc::Vop2 | Enc::Vop3)
+            && written.is_empty()
+            && sourced.is_empty()
+            && moved.is_none()
+            && super::paired_runs::guarded(&lane);
+        let prefix = if pure { "TB_P" } else { "TB_L" };
         let idx = em.tmp;
         em.tmp += 1;
-        em.line(&format!("#define TB_L{idx}(tb_h) {{ \\"));
+        em.line(&format!("#define {prefix}{idx}(tb_h) {{ \\"));
         for line in lane.lines() {
             em.body.push_str(line);
             em.body.push_str(" \\\n");
         }
         em.line("}");
-        em.line(&format!("TB_L{idx}(0u) TB_L{idx}(1u)"));
+        em.line(&format!("{prefix}{idx}(0u) {prefix}{idx}(1u)"));
     }
     for [low, high] in &written {
         // Inactive lanes write zero. A compare into EXEC already includes the old mask.

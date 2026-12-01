@@ -185,6 +185,7 @@ mod lockstep;
 mod lone_lane;
 mod mask_ballots;
 mod page_waves;
+mod paired_runs;
 mod paired_wave64;
 mod ray_resolve;
 mod singleton_wave;
