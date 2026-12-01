@@ -184,3 +184,28 @@ fn counted_compare_mask_is_found_past_the_election_cmpx() {
     ]);
     assert!(verify_lane_election(&mut ops, 2, false).is_err());
 }
+
+#[test]
+fn a_two_source_vop3_between_the_election_and_its_compare_is_not_a_use() {
+    // ProjectScarlett (51aa5543): `v_mul_legacy_f32 v6, lit, v10` in its VOP3
+    // form decodes its unused third field as s0, the elected lane.
+    let program = |between: &[u32]| {
+        let mut words = vec![
+            0xd765_0001,
+            0x0001_00c1, // v_mbcnt_lo_u32_b32 v1, -1, 0
+            0xd766_0001,
+            0x0002_02c1, // v_mbcnt_hi_u32_b32 v1, -1, v1
+            0xbe80_147e, // s_ff1_i32_b64 s0, exec
+        ];
+        words.extend(between);
+        words.push(0x7d24_0200); // v_cmpx_eq_i32 vcc, s0, v1
+        decoded(&words)
+    };
+    let mul = program(&[0xd507_8006, 0x0002_14ff, 0x3b80_8081]);
+    assert_eq!(mul[3].mnemonic, "v_mul_legacy_f32");
+    assert!(verify_lane_election(&mut mul.clone(), 2, false).is_ok());
+    // v_cndmask_b32 reads its third field: here the elected lane as its mask.
+    let select = program(&[0xd501_0006, 0x0002_0501]);
+    assert_eq!(select[3].mnemonic, "v_cndmask_b32");
+    assert!(verify_lane_election(&mut select.clone(), 2, false).is_err());
+}

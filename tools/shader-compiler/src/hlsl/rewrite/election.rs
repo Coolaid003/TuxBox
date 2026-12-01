@@ -234,6 +234,18 @@ pub(in crate::hlsl) fn vgpr_def(insns: &[Insn], targets: &BTreeSet<i64>, at: usi
     None
 }
 
+/// How many of the three source fields a VOP3 opcode reads. A promoted VOP1
+/// reads one and a compare or promoted VOP2 two, except `v_cndmask_b32` and the
+/// carry-in adds and subtracts, which read a mask from the third.
+fn vop3_sources(op: u32) -> usize {
+    match op {
+        0x101 | 0x128..=0x12a => 3,
+        0x000..=0x13f => 2,
+        0x180..=0x1ff => 1,
+        _ => 3,
+    }
+}
+
 /// Verify a first-active-lane election that the generic lowering already expresses:
 /// `s_ff1_i32_b64 s, exec` (or `_b32`) compared with the full-mask `v_mbcnt` lane index. The
 /// elected lane usually adds the number of active lanes to a counter; that count
@@ -252,7 +264,14 @@ pub(in crate::hlsl) fn verify_lane_election(
         let two = ins.mnemonic.starts_with("v_cmp_")
             || ins.mnemonic.starts_with("v_mbcnt_")
             || ins.mnemonic == "v_writelane_b32";
-        ins.src.iter().take(if two { 2 } else { usize::MAX }).cloned().collect::<Vec<_>>()
+        let read = if two {
+            2
+        } else if ins.enc == Enc::Vop3 {
+            vop3_sources(ins.op)
+        } else {
+            usize::MAX
+        };
+        ins.src.iter().take(read).cloned().collect::<Vec<_>>()
     };
     let cmp = (ff1 + 1..insns.len())
         .find(|&j| {
