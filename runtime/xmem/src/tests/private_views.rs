@@ -1,15 +1,15 @@
 use super::*;
 use crate::physical_pages::backing::{
-    BackingRun, acquire_physical_backing, acquire_physical_backing_runs, release_physical_backing,
-    set_backing_invalidation_callback,
+    BackingRun, acquire_physical_access, acquire_physical_backing, acquire_physical_backing_runs,
+    release_physical_backing, set_backing_invalidation_callback,
 };
 use crate::physical_pages::copy_mappings::{Batch, PageRange, copy_page_mappings};
-use crate::physical_pages::{FLAGS, allocate, free, map};
+use crate::physical_pages::{FLAGS, POOL, allocate, free, map};
 use crate::virtual_memory::virtual_alloc;
 use core::ffi::c_void;
 use windows_sys::Win32::System::Memory::{
-    MEM_MAPPED, MEM_PRIVATE, MEM_RELEASE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READWRITE, VirtualFree,
-    VirtualQuery,
+    MEM_COMMIT, MEM_MAPPED, MEM_PRIVATE, MEM_RELEASE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READWRITE,
+    VirtualFree, VirtualQuery,
 };
 
 fn reserve_aperture(pages: usize) -> *mut c_void {
@@ -216,4 +216,170 @@ fn held_private_arena_hands_off_to_secondary_alias_in_held_span_and_notifies_inv
     for a in [initial, gpu, cpu2_raw] {
         assert_ne!(unsafe { VirtualFree(a, 0, MEM_RELEASE) }, 0);
     }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
+fn held_deferred_slot_adopts_held_private_arena_and_notifies_invalidation() {
+    use std::sync::Mutex as StdMutex;
+    static EVENTS: StdMutex<Vec<(u64, u64)>> = StdMutex::new(Vec::new());
+    unsafe extern "system" fn record(address: u64, bytes: u64) {
+        EVENTS.lock().unwrap().push((address, bytes));
+    }
+
+    let _guard = crate::physical_pages::backing_mode(false);
+    EVENTS.lock().unwrap().clear();
+    unsafe { set_backing_invalidation_callback(Some(record)) };
+
+    let mut tokens = [0u64; 2];
+    let mut count = 2usize;
+    assert_eq!(unsafe { allocate(FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
+
+    let slot_a = reserve_aperture(1);
+    let initial = reserve_aperture(1);
+    let gpu = reserve_aperture(1);
+    assert!(!slot_a.is_null() && !initial.is_null() && !gpu.is_null());
+
+    // Pin `slot_a` with `tokens[0]`, hold it, write stale bytes, then unmap so `slot_a` stays deferred.
+    assert_eq!(unsafe { map(slot_a, 1, &tokens[0]) }, slot_a);
+    unsafe { slot_a.cast::<u32>().write(0xDEAD_BEEF) };
+    let (mut slot_backing, mut slot_hold) = (0u64, 0u64);
+    assert_eq!(
+        unsafe { acquire_physical_backing(slot_a.addr() as u64, PAGE as u64, &mut slot_backing, &mut slot_hold) },
+        1
+    );
+    assert_eq!(unsafe { map(slot_a, 1, ptr::null()) }, slot_a);
+
+    // Give `tokens[1]` a held `PrivateArena` via a GPU alias.
+    assert_eq!(unsafe { map(initial, 1, &tokens[1]) }, initial);
+    unsafe { initial.cast::<u32>().write(0x1122_3344) };
+    let range = PageRange { mode: 0, source: 0, count: 1 };
+    let batch = Batch { destination: gpu.addr(), count: 1, ranges: &range };
+    assert_eq!(unsafe { copy_page_mappings(1, &batch, initial.addr(), 1) }, 0);
+    assert_eq!(unsafe { map(initial, 1, ptr::null()) }, initial);
+
+    let (mut arena_backing, mut arena_hold) = (0u64, 0u64);
+    assert_eq!(
+        unsafe { acquire_physical_backing(gpu.addr() as u64, PAGE as u64, &mut arena_backing, &mut arena_hold) },
+        1
+    );
+    assert_ne!(arena_backing, gpu.addr() as u64);
+
+    // Mapping `tokens[1]` at held `slot_a` adopts `slot_a` as canonical and invalidates the `PrivateArena` hold.
+    assert_eq!(unsafe { map(slot_a, 1, &tokens[1]) }, slot_a);
+    assert_eq!(query(slot_a.addr()).Protect, PAGE_READWRITE);
+    assert_eq!(unsafe { slot_a.cast::<u32>().read() }, 0x1122_3344);
+    assert!(EVENTS.lock().unwrap().contains(&(gpu.addr() as u64, PAGE as u64)));
+
+    let mut run = BackingRun { address: 0, bytes: 0 };
+    let mut run_count = 1u32;
+    let mut access_hold = 0u64;
+    assert_eq!(
+        unsafe {
+            acquire_physical_access(slot_a.addr() as u64, PAGE as u64, &mut run, &mut run_count, &mut access_hold)
+        },
+        1
+    );
+    assert_eq!(run.address, slot_a.addr() as u64);
+    unsafe { (run.address as *mut u32).write(0x5566_7788) };
+    assert_eq!(unsafe { slot_a.cast::<u32>().read() }, 0x5566_7788);
+
+    let arena_info = query(arena_backing as usize);
+    assert_eq!(arena_info.State, MEM_COMMIT);
+    assert_eq!(arena_info.Protect, PAGE_READWRITE);
+
+    unsafe { set_backing_invalidation_callback(None) };
+    for h in [access_hold, arena_hold, slot_hold] {
+        release_physical_backing(h);
+    }
+    assert_eq!(unsafe { map(slot_a, 1, ptr::null()) }, slot_a);
+    assert_eq!(unsafe { map(gpu, 1, ptr::null()) }, gpu);
+    assert_eq!(unsafe { free(2, tokens.as_ptr()) }, 1);
+    for a in [slot_a, initial, gpu] {
+        assert_ne!(unsafe { VirtualFree(a, 0, MEM_RELEASE) }, 0);
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
+fn held_deferred_slot_upgrades_unheld_private_view_without_split_brain() {
+    let _guard = crate::physical_pages::backing_mode(false);
+    let mut tokens = [0u64; 2];
+    let mut count = 2usize;
+    assert_eq!(unsafe { allocate(FLAGS, &mut count, tokens.as_mut_ptr()) }, 1);
+
+    let slot_a = reserve_aperture(1);
+    let view_b = reserve_aperture(1);
+    assert!(!slot_a.is_null() && !view_b.is_null());
+
+    assert_eq!(unsafe { map(slot_a, 1, &tokens[0]) }, slot_a);
+    unsafe { slot_a.cast::<u32>().write(0xDEAD_BEEF) };
+    let (mut backing, mut hold) = (0u64, 0u64);
+    assert_eq!(unsafe { acquire_physical_backing(slot_a.addr() as u64, PAGE as u64, &mut backing, &mut hold) }, 1);
+    assert_eq!(unsafe { map(slot_a, 1, ptr::null()) }, slot_a);
+
+    assert_eq!(unsafe { map(view_b, 1, &tokens[1]) }, view_b);
+    unsafe { view_b.cast::<u32>().write(0xCAFE_BABE) };
+
+    assert_eq!(unsafe { map(slot_a, 1, &tokens[1]) }, slot_a);
+    assert_eq!(query(slot_a.addr()).Protect, PAGE_READWRITE);
+    assert_eq!(query(view_b.addr()).Protect, PAGE_NOACCESS);
+    assert_eq!(unsafe { slot_a.cast::<u32>().read() }, 0xCAFE_BABE);
+
+    unsafe { slot_a.cast::<u32>().write(0x5566_7788) };
+    assert_eq!(unsafe { view_b.cast::<u32>().read() }, 0x5566_7788);
+
+    release_physical_backing(hold);
+    assert_eq!(unsafe { map(slot_a, 1, ptr::null()) }, slot_a);
+    assert_eq!(unsafe { map(view_b, 1, ptr::null()) }, view_b);
+    assert_eq!(unsafe { free(2, tokens.as_ptr()) }, 1);
+    assert_ne!(unsafe { VirtualFree(slot_a, 0, MEM_RELEASE) }, 0);
+    assert_ne!(unsafe { VirtualFree(view_b, 0, MEM_RELEASE) }, 0);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls GlobalMemoryStatusEx, which Miri cannot emulate")]
+fn cpu_upgrade_from_held_non_cpu_view_invalidates_and_masks_on_release() {
+    use std::sync::Mutex as StdMutex;
+    static EVENTS: StdMutex<Vec<(u64, u64)>> = StdMutex::new(Vec::new());
+    unsafe extern "system" fn record(address: u64, bytes: u64) {
+        EVENTS.lock().unwrap().push((address, bytes));
+    }
+
+    let _guard = crate::physical_pages::backing_mode(false);
+    EVENTS.lock().unwrap().clear();
+    unsafe { set_backing_invalidation_callback(Some(record)) };
+
+    let mut token = 0u64;
+    let mut count = 1usize;
+    assert_eq!(unsafe { allocate(FLAGS, &mut count, &mut token) }, 1);
+
+    let view_a = reserve_aperture(1);
+    let view_b = unsafe { virtual_alloc(ptr::null_mut(), PAGE, 0x2040_2000, 0x21, PAGE_READWRITE) };
+    assert!(!view_a.is_null() && !view_b.is_null());
+
+    assert_eq!(unsafe { map(view_a, 1, &token) }, view_a);
+    unsafe { view_a.cast::<u32>().write(0x1357_2468) };
+    let (mut backing, mut hold) = (0u64, 0u64);
+    assert_eq!(unsafe { acquire_physical_backing(view_a.addr() as u64, PAGE as u64, &mut backing, &mut hold) }, 1);
+
+    // Mapping a CPU aperture upgrades canonical ownership to `view_b` and invalidates held `view_a`.
+    assert_eq!(unsafe { map(view_b, 1, &token) }, view_b);
+    assert_eq!(query(view_b.addr()).Protect, PAGE_READWRITE);
+    assert_eq!(query(view_a.addr()).Protect, PAGE_READWRITE);
+    assert_eq!(unsafe { view_b.cast::<u32>().read() }, 0x1357_2468);
+    unsafe { view_b.cast::<u32>().write(0x2468_1357) };
+    assert!(EVENTS.lock().unwrap().contains(&(view_a.addr() as u64, PAGE as u64)));
+
+    // Releasing `view_a`'s hold masks `view_a` as a secondary alias so later reads trap cleanly.
+    unsafe { set_backing_invalidation_callback(None) };
+    release_physical_backing(hold);
+    assert_eq!(query(view_a.addr()).Protect, PAGE_NOACCESS);
+    assert_eq!(unsafe { view_a.cast::<u32>().read() }, 0x2468_1357);
+
+    assert_eq!(unsafe { map(view_a, 1, ptr::null()) }, view_a);
+    assert_eq!(unsafe { map(view_b, 1, ptr::null()) }, view_b);
+    assert_eq!(unsafe { free(1, &token) }, 1);
+    assert_ne!(unsafe { VirtualFree(view_a, 0, MEM_RELEASE) }, 0);
+    assert_ne!(unsafe { VirtualFree(view_b, 0, MEM_RELEASE) }, 0);
 }

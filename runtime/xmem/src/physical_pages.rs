@@ -19,6 +19,7 @@ const PAGE: usize = shared_pages::PAGE;
 const FLAGS: u64 = 0x2040_0000;
 mod backing;
 mod copy_mappings;
+mod private_alias_veh;
 mod private_views;
 pub(crate) mod section_watch;
 pub(crate) mod tracking;
@@ -459,12 +460,12 @@ impl Pool {
         Ok(())
     }
 
-    fn map_cpu_page(&mut self, at: usize, token: u64) -> Result<bool, u32> {
+    fn map_cpu_page(&mut self, at: usize, token: u64, invalidated: &mut Vec<usize>) -> Result<bool, u32> {
         match self.pages[&token].backing {
             PageBacking::SharedSection => self.map_shared_page(at, token),
             PageBacking::Unbacked if sections_only() => self.map_shared_page(at, token),
             PageBacking::Unbacked | PageBacking::PrivateView(_) | PageBacking::PrivateArena { .. } => {
-                self.map_private_page(at, token, false)
+                self.map_private_page(at, token, false, invalidated)
             }
         }
     }
@@ -475,8 +476,8 @@ impl Pool {
         }
         self.mappings.try_reserve(tokens.len()).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
         let sections = sections_only();
-        let invalidated = if !sections { self.eager_promote_dual_cpu_aliases(address, tokens) } else { Vec::new() };
-        if !sections && self.map_private_contiguous(address, tokens, false)? {
+        let mut invalidated = if !sections { self.eager_promote_dual_cpu_aliases(address, tokens) } else { Vec::new() };
+        if !sections && self.map_private_contiguous(address, tokens, false, &mut invalidated)? {
             return Ok(invalidated);
         }
         if tokens.iter().all(|t| match self.pages[t].backing {
@@ -487,11 +488,15 @@ impl Pool {
         {
             return Ok(invalidated);
         }
-        if self.map_cpu_page(address, tokens[0])? {
+        if self.map_cpu_page(address, tokens[0], &mut invalidated)? {
             let (base, extent) = self.aperture(address).expect("a mapped CPU page lies in an aperture");
             for (i, &token) in tokens.iter().enumerate().skip(1) {
                 let at = address + i * PAGE;
-                let result = if at - base < extent { self.map_cpu_page(at, token) } else { Err(ERROR_INVALID_ADDRESS) };
+                let result = if at - base < extent {
+                    self.map_cpu_page(at, token, &mut invalidated)
+                } else {
+                    Err(ERROR_INVALID_ADDRESS)
+                };
                 if !matches!(result, Ok(true)) {
                     for prior in (0..i).rev() {
                         let prev = address + prior * PAGE;
@@ -612,7 +617,7 @@ impl Pool {
                 if let Err(e) = res {
                     for &(prior, token, prior_private) in entries[..i].iter().rev() {
                         if prior_private {
-                            let _ = self.map_private_page(prior, token, false);
+                            let _ = self.map_private_page(prior, token, false, &mut Vec::new());
                         } else {
                             let _ = self.map_shared_page(prior, token);
                         }
@@ -834,7 +839,7 @@ pub unsafe extern "system" fn free(count: usize, tokens: *const u64) -> i32 {
             };
             if let Err(error) = result {
                 for &(prior, token) in mapped[..first].iter().rev() {
-                    if !matches!(pool.map_cpu_page(prior, token), Ok(true)) {
+                    if !matches!(pool.map_cpu_page(prior, token, &mut Vec::new()), Ok(true)) {
                         return failure(ERROR_INVALID_ADDRESS);
                     }
                 }
