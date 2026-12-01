@@ -94,10 +94,17 @@ def load_input(text, reg, value, source):
     pattern = (
         rf"\b(v{reg} = )0x{value:x}u;"
         rf"|\b(v{reg} = select\([^,]+, \(uint\)\()0x{value:x}u(\), v{reg}\);)"
+        rf"|\b(v{reg} = select\([^,]+, )0x{value:x}u(, v{reg}\);)"
     )
     text, found = re.subn(
         pattern,
-        lambda m: f"{m.group(1)}{source};" if m.group(1) else f"{m.group(2)}{source}{m.group(3)}",
+        lambda m: (
+            f"{m.group(1)}{source};"
+            if m.group(1)
+            else f"{m.group(2)}{source}{m.group(3)}"
+            if m.group(2)
+            else f"{m.group(4)}{source}{m.group(5)}"
+        ),
         text,
     )
     if found != 1:

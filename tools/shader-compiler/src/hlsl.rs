@@ -488,6 +488,8 @@ struct Emitter<'a> {
     /// Each host thread runs two lanes of a console wave64 (see `paired_wave64`).
     paired: bool,
     wave32_compare_masks: bool,
+    exec_hi_read: bool,
+    vcc_hi_read: bool,
     /// Emit per-instruction `// 0xXXXX <mnemonic>` comments. Enabled for small shaders
     /// (<= 1500 insns) or when `TB_ISA_COMMENTS` is set; omitted on large shaders so
     /// HLSL size stays compact for DXC.
@@ -885,6 +887,9 @@ mod float64_arith_tests;
 #[path = "tests/hlsl/rdna2_mem_gaps.rs"]
 mod rdna2_mem_gap_tests;
 
+#[cfg(test)]
+#[path = "tests/hlsl/codegen_opt.rs"]
+mod codegen_opt_tests;
 #[cfg(test)]
 #[path = "tests/loop_guard.rs"]
 mod loop_guard_tests;

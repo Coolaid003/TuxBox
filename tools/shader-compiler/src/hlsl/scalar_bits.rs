@@ -245,7 +245,9 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn) -> Result<bool,
     let high = format!("tb_bit{t}h");
     let index = format!("tb_bit{t}i");
     let clz = |lo: &str, hi: &str| {
-        format!("({hi} != 0u ? 31u - firstbithigh({hi}) : ({lo} != 0u ? 63u - firstbithigh({lo}) : 0xffffffffu))")
+        format!(
+            "select({hi} != 0u, 31u - uint(firstbithigh({hi})), select({lo} != 0u, 63u - uint(firstbithigh({lo})), 0xffffffffu))"
+        )
     };
     match m {
         "s_brev_b64" => {
@@ -260,8 +262,8 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn) -> Result<bool,
             let dh = r(&hi(dst))?;
             let op = if m == "s_bitset0_b64" { "& ~" } else { "|" };
             em.line(&format!("uint {index} = {a} & 63u;"));
-            em.line(&format!("uint {low} = {dl} {op} ({index} < 32u ? (1u << ({index} & 31u)) : 0u);"));
-            em.line(&format!("uint {high} = {dh} {op} ({index} >= 32u ? (1u << ({index} & 31u)) : 0u);"));
+            em.line(&format!("uint {low} = {dl} {op} select({index} < 32u, 1u << ({index} & 31u), 0u);"));
+            em.line(&format!("uint {high} = {dh} {op} select({index} >= 32u, 1u << ({index} & 31u), 0u);"));
             em.ws(dst, &low)?;
             em.ws(&hi(dst), &high)?;
         }
@@ -303,7 +305,7 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn) -> Result<bool,
             let expect = if m == "s_bitcmp0_b64" { 0 } else { 1 };
             em.line(&format!("uint {index} = {b} & 63u;"));
             em.line(&format!(
-                "scc = uint((((({index} < 32u ? {a} : {upper}) >> ({index} & 31u)) & 1u) == {expect}u));"
+                "scc = uint((((select({index} < 32u, {a}, {upper}) >> ({index} & 31u)) & 1u) == {expect}u));"
             ));
         }
         _ => {
@@ -312,12 +314,12 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn) -> Result<bool,
                 "s_bcnt0_i32_b64" => format!("64u - countbits({a}) - countbits({upper})"),
                 "s_ff0_i32_b32" => format!("firstbitlow(~{a})"),
                 "s_ff0_i32_b64" => format!(
-                    "({a} != 0xffffffffu ? firstbitlow(~{a}) : ({upper} != 0xffffffffu ? 32u + firstbitlow(~{upper}) : 0xffffffffu))"
+                    "select({a} != 0xffffffffu, uint(firstbitlow(~{a})), select({upper} != 0xffffffffu, 32u + uint(firstbitlow(~{upper})), 0xffffffffu))"
                 ),
                 "s_flbit_i32_b64" => clz(&a, &upper),
                 "s_flbit_i32" => {
                     em.line(&format!("uint {high} = {a} ^ (0u - ({a} >> 31u));"));
-                    format!("({high} != 0u ? 31u - firstbithigh({high}) : 0xffffffffu)")
+                    format!("select({high} != 0u, 31u - uint(firstbithigh({high})), 0xffffffffu)")
                 }
                 "s_flbit_i32_i64" => {
                     em.line(&format!("uint {index} = 0u - ({upper} >> 31u);"));

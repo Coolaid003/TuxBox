@@ -109,7 +109,55 @@ pub(in crate::hlsl) fn r(o: &Opnd) -> Result<String, String> {
     })
 }
 
+/// Bit-exact, unambiguous HLSL `float` expression for a 32-bit float constant.
+/// Uses compact `f`-suffixed literals for `+0.0` and exact dyadic fractions/small
+/// integers (`k / 16.0` for `|k| <= 4096`), keeping `asfloat(0x...u)` for `-0.0`,
+/// subnormals, Inf/NaN, and non-dyadic values so every bit pattern round-trips identically.
+pub(in crate::hlsl) fn f32_literal(bits: u32) -> String {
+    if bits == 0 {
+        return "0.0f".into();
+    }
+    if bits == 0x8000_0000 {
+        return "asfloat(0x80000000u)".into();
+    }
+    let v = f32::from_bits(bits);
+    if v.is_finite() {
+        let scaled = v * 16.0;
+        if scaled.fract() == 0.0 && scaled.abs() <= 4096.0 {
+            let s = format!("{v}");
+            let lit = if s.contains('.') { format!("{s}f") } else { format!("{s}.0f") };
+            return if v.is_sign_negative() { format!("({lit})") } else { lit };
+        }
+    }
+    format!("asfloat({bits:#x}u)")
+}
+
+pub(in crate::hlsl) fn const_f32_bits(o: &Opnd) -> Option<u32> {
+    if let Opnd::ConstInt(v) = o {
+        Some(crate::rdna2::low_word(*v))
+    } else if let Opnd::ConstF32(f) = o {
+        Some(f.to_bits())
+    } else if let Opnd::Literal(v) = o {
+        Some(*v)
+    } else {
+        None
+    }
+}
+
+pub(in crate::hlsl) fn const_u32(o: &Opnd) -> Option<u32> {
+    if let Opnd::Literal(v) = *o {
+        Some(v)
+    } else if let Opnd::ConstInt(v) = *o {
+        Some(crate::rdna2::low_word(v))
+    } else {
+        None
+    }
+}
+
 pub(in crate::hlsl) fn f(o: &Opnd) -> Result<String, String> {
+    if let Some(bits) = const_f32_bits(o) {
+        return Ok(f32_literal(bits));
+    }
     Ok(format!("asfloat({})", r(o)?))
 }
 
@@ -177,7 +225,7 @@ pub(in crate::hlsl) fn mul24_expr(op: &str, a: &str, b: &str) -> Option<String> 
 
 /// Low `width` bits set, saturated to one word. Keep full-width shifts out of the generated code.
 pub(in crate::hlsl) fn low_mask(width: &str) -> String {
-    format!("(({width}) >= 32u ? 0xffffffffu : ((1u << (({width}) & 31u)) - 1u))")
+    format!("select(({width}) >= 32u, 0xffffffffu, (1u << (({width}) & 31u)) - 1u)")
 }
 
 /// Signed addition overflows when both operands have the same sign and the sum changes it.
@@ -297,12 +345,14 @@ pub(in crate::hlsl) fn tbuf_16_16_16_16_uint_channel(channel: u32, packed: &str,
 /// HLSL expression for `s_ff1_i32_b64`: first set bit of a 64-bit value read
 /// through its two 32-bit words.
 pub(in crate::hlsl) fn ff1_b64_expr(lo: &str, hi: &str) -> String {
-    format!("({lo} != 0u ? uint(firstbitlow({lo})) : {hi} != 0u ? 32u + uint(firstbitlow({hi})) : 0xffffffffu)")
+    format!(
+        "select({lo} != 0u, uint(firstbitlow({lo})), select({hi} != 0u, 32u + uint(firstbitlow({hi})), 0xffffffffu))"
+    )
 }
 
 /// HLSL expression for `s_flbit_i32_b64`: first set bit from MSB to LSB over a 64-bit value.
 pub(in crate::hlsl) fn flbit_b64_expr(lo: &str, hi: &str) -> String {
-    format!("({hi} != 0u ? 31u - firstbithigh({hi}) : {lo} != 0u ? 63u - firstbithigh({lo}) : ~0u)")
+    format!("select({hi} != 0u, 31u - firstbithigh({hi}), select({lo} != 0u, 63u - firstbithigh({lo}), 0xffffffffu))")
 }
 
 /// HLSL expression for `s_ff0_i32_b32`: first zero bit from LSB to MSB over a 32-bit value.
@@ -312,5 +362,7 @@ pub(in crate::hlsl) fn ff0_b32_expr(val: &str) -> String {
 
 /// HLSL expression for `s_ff0_i32_b64`: first zero bit from LSB to MSB over a 64-bit value.
 pub(in crate::hlsl) fn ff0_b64_expr(lo: &str, hi: &str) -> String {
-    format!("(~{lo} != 0u ? uint(firstbitlow(~{lo})) : ~{hi} != 0u ? 32u + uint(firstbitlow(~{hi})) : 0xffffffffu)")
+    format!(
+        "select(~{lo} != 0u, uint(firstbitlow(~{lo})), select(~{hi} != 0u, 32u + uint(firstbitlow(~{hi})), 0xffffffffu))"
+    )
 }

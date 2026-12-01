@@ -91,6 +91,17 @@ impl Emitter<'_> {
             let high = sign_modifiers(high, sign, mask & (1 << i) != 0, mask & (8 << i) != 0);
             Ok(format!("uint2({low}, {high})"))
         };
+        // Binary16 predicates straddle two opcode blocks. The upper block
+        // complements each ordered predicate and includes the unordered case.
+        let pred = if sign == 0x8000 { (ins.op & 7) | ((ins.op >> 2) & 8) } else { ins.op & 15 };
+        if !ins.mnemonic.contains("_class_") {
+            if pred == 0 {
+                return Ok("false".into());
+            }
+            if pred == 15 {
+                return Ok("true".into());
+            }
+        }
         let a = source(0)?;
         if ins.mnemonic.contains("_class_") {
             // Classification uses the original bits even in flush-to-zero modes.
@@ -104,9 +115,7 @@ impl Emitter<'_> {
         }
         let b = source(1)?;
         let mode = if self.regs.contains("tb_fp_mode") { "tb_fp_mode" } else { "0xc0u" };
-        // Binary16 predicates straddle two opcode blocks. The upper block
-        // complements each ordered predicate and includes the unordered case.
-        let pred = if sign == 0x8000 { (ins.op & 7) | ((ins.op >> 2) & 8) } else { ins.op & 15 };
+        // See above: `pred` already computed before `source(0)`.
         Ok(format!(
             "((tb_float_relation({a}, {b}, {sign:#x}u, {infinity:#x}u, {min_normal:#x}u, ({mode} & {input_mode:#x}u) != 0u) & {pred}u) != 0u)"
         ))
@@ -124,8 +133,8 @@ impl Emitter<'_> {
         Ok(match ins.op & 7 {
             0 => "false".into(),
             7 => "true".into(),
-            2 => format!("({ah} == {bh} && {a} == {b})"),
-            5 => format!("({ah} != {bh} || {a} != {b})"),
+            2 => format!("((({ah} ^ {bh}) | ({a} ^ {b})) == 0u)"),
+            5 => format!("((({ah} ^ {bh}) | ({a} ^ {b})) != 0u)"),
             pred => {
                 let (high, low) = match pred {
                     1 => ("<", "<"),
@@ -134,7 +143,7 @@ impl Emitter<'_> {
                     6 => (">", ">="),
                     _ => unreachable!(),
                 };
-                format!("({high_a} {high} {high_b} || ({ah} == {bh} && {a} {low} {b}))")
+                format!("or({high_a} {high} {high_b}, and({ah} == {bh}, {a} {low} {b}))")
             }
         })
     }

@@ -12,6 +12,18 @@ class ShaderInputRewriteTests(unittest.TestCase):
             self.assertIn("v4 = output[0];", changed)
             self.assertNotIn("0x12345678u", changed)
 
+    def test_rewrites_select_with_and_without_uint_cast(self):
+        casted = "    v4 = select((exec_lo & 1u) != 0u, (uint)(0x12345678u), v4);\n"
+        castless = "    v4 = select((exec_lo & 1u) != 0u, 0x12345678u, v4);\n"
+        self.assertEqual(
+            load_input(casted, 4, 0x12345678, "output[0]"),
+            "    v4 = select((exec_lo & 1u) != 0u, (uint)(output[0]), v4);\n",
+        )
+        self.assertEqual(
+            load_input(castless, 4, 0x12345678, "output[0]"),
+            "    v4 = select((exec_lo & 1u) != 0u, output[0], v4);\n",
+        )
+
     def test_refuses_a_missing_or_repeated_input(self):
         for text in ("v14 = 0x1u;", "v4 = 0x1u;\nv4 = 0x1u;", "v4 = 0x10u;"):
             with self.assertRaises(ValueError):

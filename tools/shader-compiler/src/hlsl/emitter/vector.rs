@@ -2,6 +2,26 @@
 use super::*;
 
 impl<'a> Emitter<'a> {
+    /// DX9 legacy multiply: 0 when either operand is +-0 (even against Inf/NaN).
+    /// Specializes known constant operands: +-0 folds to 0.0f, finite non-zero
+    /// constants use single-check `tb_mullc(var, const)` (or plain `*` if both are).
+    fn mull_expr(&self, ins: &Insn, a_idx: usize, b_idx: usize) -> Result<String, String> {
+        let ca = Self::const_fm_bits(ins, a_idx).map(f32::from_bits);
+        let cb = Self::const_fm_bits(ins, b_idx).map(f32::from_bits);
+        if ca.is_some_and(|v| v == 0.0) || cb.is_some_and(|v| v == 0.0) {
+            return Ok("0.0f".into());
+        }
+        let (a, b) = (self.fm(ins, a_idx)?, self.fm(ins, b_idx)?);
+        let a_nz = ca.is_some_and(|v| v.is_finite() && v != 0.0);
+        let b_nz = cb.is_some_and(|v| v.is_finite() && v != 0.0);
+        Ok(match (a_nz, b_nz) {
+            (true, true) => format!("({a} * {b})"),
+            (false, true) => format!("tb_mullc({a}, {b})"),
+            (true, false) => format!("tb_mullc({b}, {a})"),
+            (false, false) => format!("tb_mull({a}, {b})"),
+        })
+    }
+
     /// Decode the packed SRC0 attribute descriptor of a Vop3 f16-interpolation
     /// instruction: (attr, channel, high).
     pub(in crate::hlsl) fn f16_interp_descriptor(second: u32) -> (usize, usize, bool) {
@@ -431,9 +451,15 @@ impl<'a> Emitter<'a> {
             let x = self.fm(ins, 0)?;
             let t = self.tmp;
             self.tmp += 1;
-            self.line(&format!("uint t{t}shift = ({} & 3u) * 8u;", r(&s[1])?));
             let mode = if self.regs.contains("tb_fp_mode") { "tb_fp_mode" } else { "0u" };
             self.line(&format!("uint t{t}byte = tb_round_u8({x}, {mode});"));
+            if let Some(k) = const_u32(&s[1]) {
+                let sh = (k & 3) * 8;
+                let keep = !(255u32 << sh);
+                let placed = if sh == 0 { format!("t{t}byte") } else { format!("(t{t}byte << {sh}u)") };
+                return self.wv(&d, &format!("(({} & {keep:#x}u) | {placed})", r(&s[2])?));
+            }
+            self.line(&format!("uint t{t}shift = ({} & 3u) * 8u;", r(&s[1])?));
             return self.wv(&d, &format!("({} & ~(255u << t{t}shift)) | (t{t}byte << t{t}shift)", r(&s[2])?));
         }
         if matches!(m.as_str(), "v_pk_fma_f16" | "v_pk_add_f16" | "v_pk_mul_f16" | "v_pk_min_f16" | "v_pk_max_f16") {
@@ -462,12 +488,30 @@ impl<'a> Emitter<'a> {
             // Width 0 gives 0; a field reaching past bit 31 (offset + width >= 32) is the
             // arithmetic shift by the offset (LLVM AMDGPU's folding of V_BFE_I32; the ISA
             // guide's pseudocode omits the sign extension).
-            let (a, o, w) = (r(&s[0])?, r(&s[1])?, r(&s[2])?);
+            let a = r(&s[0])?;
+            if let (Some(off), Some(wid)) = (const_u32(&s[1]), const_u32(&s[2])) {
+                let (off, wid) = (off & 31, wid & 31);
+                let expr = if wid == 0 {
+                    "0u".into()
+                } else if off + wid >= 32 {
+                    if off == 0 { a } else { format!("asuint(asint({a}) >> {off}u)") }
+                } else {
+                    let lsh = 32 - off - wid;
+                    let rsh = 32 - wid;
+                    if lsh == 0 {
+                        format!("asuint(asint({a}) >> {rsh}u)")
+                    } else {
+                        format!("asuint(asint(({a}) << {lsh}u) >> {rsh}u)")
+                    }
+                };
+                return self.wv(&d, &expr);
+            }
+            let (o, w) = (r(&s[1])?, r(&s[2])?);
             let t = self.tmp;
             self.tmp += 1;
             self.line(&format!("uint t{t}o = ({o}) & 31u, t{t}w = ({w}) & 31u;"));
             return self.wv(&d, &format!(
-                "(t{t}w == 0u ? 0u : ((t{t}o + t{t}w >= 32u) ? asuint(asint({a}) >> t{t}o) : asuint(asint(({a}) << (32u - t{t}o - t{t}w)) >> (32u - t{t}w))))"));
+                "select(t{t}w == 0u, 0u, select(t{t}o + t{t}w >= 32u, asuint(asint({a}) >> t{t}o), asuint(asint(({a}) << ((32u - t{t}o - t{t}w) & 31u)) >> ((32u - t{t}w) & 31u))))"));
         }
         if matches!(
             m.as_str(),
@@ -577,11 +621,14 @@ impl<'a> Emitter<'a> {
             if self.resolve_wave32 {
                 return self.ws(&cout, &format!("WaveActiveBallot((exec_lo & tb_lane_bit) != 0u && t{t}o != 0u).x"));
             }
-            self.ws(&cout, &format!("((exec_lo & 1u) != 0u) ? t{t}o : 0u"))?;
+            self.ws(&cout, &format!("select((exec_lo & 1u) != 0u, t{t}o, 0u)"))?;
             if self.one_word_vector_mask() {
                 return Ok(());
             }
             let ch = hi(&cout);
+            if matches!(ch, Opnd::VccHi) && !self.vcc_hi_read {
+                return Ok(());
+            }
             self.touch(&ch);
             self.ws(&ch, "0u")?;
             return Ok(());
@@ -612,7 +659,7 @@ impl<'a> Emitter<'a> {
             return self.emit_readfirstlane(s, d);
         }
         let vop3 = ins.enc == Enc::Vop3;
-        let k = format!("asfloat({:#x}u)", ins.raw.last().copied().unwrap_or(0));
+        let k = f32_literal(ins.raw.last().copied().unwrap_or(0));
         let dn = name(&d)?;
         let fa = || self.fm(ins, 0);
         let fb = || self.fm(ins, 1);
@@ -649,25 +696,26 @@ impl<'a> Emitter<'a> {
             // Lighting multiply saturates to the most negative finite value when S2
             // is unordered/nonpositive or S1 is NaN, -INF or -FLT_MAX.
             "v_mullit_f32" => Some(format!(
-                "((asuint({c}) == 0u || asuint({c}) > 0x7f800000u || (asuint({b}) & 0x7fffffffu) > 0x7f800000u || asuint({b}) >= 0xff7fffffu) ? asfloat(0xff7fffffu) : tb_mull({a}, {b}))",
-                a = fa()?,
+                "select(or(or(asuint({c}) == 0u, asuint({c}) > 0x7f800000u), or((asuint({b}) & 0x7fffffffu) > 0x7f800000u, asuint({b}) >= 0xff7fffffu)), asfloat(0xff7fffffu), {mul})",
                 b = fb()?,
-                c = fc()?
+                c = fc()?,
+                mul = self.mull_expr(ins, 0, 1)?
             )),
-            "v_mul_f32" if legacy => Some(format!("tb_mull({}, {})", fa()?, fb()?)),
+            "v_mul_f32" if legacy => Some(self.mull_expr(ins, 0, 1)?),
             "v_mul_f32" => Some(format!("{} * {}", fa()?, fb()?)),
             "v_min_f32" => Some(format!("min({}, {})", fa()?, fb()?)),
             "v_max_f32" => Some(format!("max({}, {})", fa()?, fb()?)),
             // The fused forms round once. `mad` asks the host for its fused
             // multiply-add; a product and a sum may be rounded twice.
+            "v_fmac_f32" if legacy => Some(format!("{} + asfloat({dn})", self.mull_expr(ins, 0, 1)?)),
             "v_fmac_f32" => Some(format!("mad({}, {}, asfloat({dn}))", fa()?, fb()?)),
             "v_fmamk_f32" => Some(format!("mad({}, {k}, {})", fa()?, fb()?)),
             "v_fmaak_f32" => Some(format!("mad({}, {}, {k})", fa()?, fb()?)),
-            "v_mac_f32" if legacy => Some(format!("tb_mull({}, {}) + asfloat({dn})", fa()?, fb()?)),
+            "v_mac_f32" if legacy => Some(format!("{} + asfloat({dn})", self.mull_expr(ins, 0, 1)?)),
             "v_mac_f32" => Some(format!("{} * {} + asfloat({dn})", fa()?, fb()?)),
             "v_madmk_f32" => Some(format!("{} * {k} + {}", fa()?, fb()?)),
             "v_madak_f32" => Some(format!("{} * {} + {k}", fa()?, fb()?)),
-            "v_mad_f32" if legacy => Some(format!("tb_mull({}, {}) + {}", fa()?, fb()?, fc()?)),
+            "v_mad_f32" if legacy => Some(format!("{} + {}", self.mull_expr(ins, 0, 1)?, fc()?)),
             "v_fma_f32" => Some(format!("mad({}, {}, {})", fa()?, fb()?, fc()?)),
             "v_mad_f32" => Some(format!("{} * {} + {}", fa()?, fb()?, fc()?)),
             "v_min3_f32" => Some(format!("min(min({}, {}), {})", fa()?, fb()?, fc()?)),
@@ -752,10 +800,22 @@ impl<'a> Emitter<'a> {
             "v_bfrev_b32" => format!("reversebits({a})"),
             // Find-first-bit: -1 when no bit is set (HLSL intrinsics agree for zero input).
             "v_ffbl_b32" => format!("firstbitlow({a})"),
-            "v_ffbh_u32" => format!("(({a}) == 0u ? 0xffffffffu : (31u - firstbithigh({a})))"),
-            "v_lshrrev_b32" => format!("({b} >> ({a} & 31u))"),
-            "v_lshlrev_b32" => format!("({b} << ({a} & 31u))"),
-            "v_ashrrev_i32" => format!("asuint(asint({b}) >> ({a} & 31u))"),
+            "v_ffbh_u32" => format!("select(({a}) == 0u, 0xffffffffu, 31u - firstbithigh({a}))"),
+            "v_lshrrev_b32" => match const_u32(&s[0]) {
+                Some(k) if k & 31 == 0 => b,
+                Some(k) => format!("({b} >> {}u)", k & 31),
+                None => format!("({b} >> ({a} & 31u))"),
+            },
+            "v_lshlrev_b32" => match const_u32(&s[0]) {
+                Some(k) if k & 31 == 0 => b,
+                Some(k) => format!("({b} << {}u)", k & 31),
+                None => format!("({b} << ({a} & 31u))"),
+            },
+            "v_ashrrev_i32" => match const_u32(&s[0]) {
+                Some(k) if k & 31 == 0 => b,
+                Some(k) => format!("asuint(asint({b}) >> {}u)", k & 31),
+                None => format!("asuint(asint({b}) >> ({a} & 31u))"),
+            },
             // Unsigned VOP3 clamp limits the operand before the operation can wrap.
             "v_add_nc_u32" if vop3 && ins.aux.imm != 0 => format!("(min({a}, ~{b}) + {b})"),
             "v_sub_nc_u32" if vop3 && ins.aux.imm != 0 => format!("(max({a}, {b}) - {b})"),
@@ -827,16 +887,37 @@ impl<'a> Emitter<'a> {
             "v_mul_hi_u32" => format!("tb_mulhi_u32({a}, {b})"),
             // Leading bits equal to the sign bit, from the MSB; -1 when all bits are equal.
             "v_ffbh_i32" => format!(
-                "(((asint({a}) < 0) ? ~({a}) : ({a})) == 0u ? 0xffffffffu : (31u - firstbithigh((asint({a}) < 0) ? ~({a}) : ({a}))))"
+                "select((({a}) ^ asuint(asint({a}) >> 31)) == 0u, 0xffffffffu, 31u - firstbithigh(({a}) ^ asuint(asint({a}) >> 31)))"
             ),
             // {S0:S1} >> (8 * S2[1:0]), low 32 bits.
-            "v_alignbyte_b32" => format!(
-                "((({c}) & 3u) == 0u ? {b} : (({b} >> ((({c}) & 3u) * 8u)) | ({a} << (32u - (({c}) & 3u) * 8u))))"
-            ),
+            "v_alignbyte_b32" => match const_u32(&s[2]) {
+                Some(k) if k & 3 == 0 => b,
+                Some(k) => {
+                    let sh = (k & 3) * 8;
+                    format!("(({b} >> {sh}u) | ({a} << {}u))", 32 - sh)
+                }
+                None => format!(
+                    "select((({c}) & 3u) == 0u, {b}, ({b} >> ((({c}) & 3u) * 8u)) | ({a} << (32u - (({c}) & 3u) * 8u)))"
+                ),
+            },
             "v_mul_hi_i32" => format!("tb_mulhi_i32({a}, {b})"),
             "v_mad_u32_u24" => format!("(({a} & 0xffffffu) * ({b} & 0xffffffu) + {c})"),
             "v_mad_i32_i24" => format!("asuint((asint({a} << 8) >> 8) * (asint({b} << 8) >> 8) + asint({c}))"),
-            "v_bfe_u32" => format!("(({a} >> ({b} & 31u)) & ((1u << ({c} & 31u)) - 1u))"),
+            "v_bfe_u32" => match (const_u32(&s[1]), const_u32(&s[2])) {
+                (Some(off), Some(wid)) => {
+                    let (off, wid) = (off & 31, wid & 31);
+                    if wid == 0 {
+                        "0u".into()
+                    } else if off == 0 {
+                        format!("({a} & {:#x}u)", (1u32 << wid) - 1)
+                    } else if off + wid >= 32 {
+                        format!("({a} >> {off}u)")
+                    } else {
+                        format!("(({a} >> {off}u) & {:#x}u)", (1u32 << wid) - 1)
+                    }
+                }
+                _ => format!("(({a} >> ({b} & 31u)) & ((1u << ({c} & 31u)) - 1u))"),
+            },
             "v_bfi_b32" => format!("(({a} & {b}) | (~{a} & {c}))"),
             "v_lerp_u8" => {
                 let t = self.tmp;
@@ -847,8 +928,16 @@ impl<'a> Emitter<'a> {
                 let floor_avg = format!("(({a} & {b}) + ((diff{t} & 0xfefefefeu) >> 1))");
                 format!("({floor_avg} + (diff{t} & {c} & 0x01010101u))")
             }
-            "v_lshl_add_u32" => format!("(({a} << ({b} & 31u)) + {c})"),
-            "v_add_lshl_u32" => format!("(({a} + {b}) << ({c} & 31u))"),
+            "v_lshl_add_u32" => match const_u32(&s[1]) {
+                Some(k) if k & 31 == 0 => format!("({a} + {c})"),
+                Some(k) => format!("(({a} << {}u) + {c})", k & 31),
+                None => format!("(({a} << ({b} & 31u)) + {c})"),
+            },
+            "v_add_lshl_u32" => match const_u32(&s[2]) {
+                Some(k) if k & 31 == 0 => format!("({a} + {b})"),
+                Some(k) => format!("(({a} + {b}) << {}u)", k & 31),
+                None => format!("(({a} + {b}) << ({c} & 31u))"),
+            },
             "v_add3_u32" => format!("({a} + {b} + {c})"),
             "v_lshl_or_b32" => format!("(({a} << ({b} & 31u)) | {c})"),
             "v_and_or_b32" => format!("(({a} & {b}) | {c})"),

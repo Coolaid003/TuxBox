@@ -21,6 +21,21 @@ impl<'a> Emitter<'a> {
                     && ins.mnemonic.starts_with("v_cmp_")
                     && matches!(ins.dst.as_slice(), [Opnd::Sgpr(n)] if n & 1 != 0)
             });
+        let exec_hi_read = insns.iter().any(|ins| {
+            ins.src.contains(&Opnd::ExecHi)
+                || ins.dst.contains(&Opnd::ExecHi)
+                || ((ins.mnemonic.contains("64") || ins.mnemonic.contains("mbcnt_hi"))
+                    && (ins.src.contains(&Opnd::ExecLo) || ins.dst.contains(&Opnd::ExecLo)))
+                || matches!(ins.mnemonic.as_str(), "s_subvector_loop_begin" | "s_subvector_loop_end")
+        });
+        let vcc_hi_read = insns.iter().any(|ins| {
+            ins.src.contains(&Opnd::VccHi)
+                || ins.dst.contains(&Opnd::VccHi)
+                || ((ins.mnemonic.contains("64")
+                    || ins.mnemonic.contains("mbcnt_hi")
+                    || ins.mnemonic.contains("dwordx"))
+                    && (ins.src.contains(&Opnd::VccLo) || ins.dst.contains(&Opnd::VccLo)))
+        });
         let ps_attrs = params::inputs(ex, &insns);
         let uses_lds64 = insns.iter().any(|i| emitter::lds64::is_lds64_atomic(&i.mnemonic));
         let emit_isa_comments = insns.len() <= 1500 || std::env::var_os("TB_ISA_COMMENTS").is_some();
@@ -196,6 +211,8 @@ impl<'a> Emitter<'a> {
             resolve_wave32: false,
             paired: false,
             wave32_compare_masks,
+            exec_hi_read,
+            vcc_hi_read,
             emit_isa_comments,
             light_grid: false,
             page_waves: false,

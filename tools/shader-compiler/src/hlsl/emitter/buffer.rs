@@ -592,22 +592,34 @@ impl<'a> Emitter<'a> {
             let target = match (resolved, offen) {
                 (Some(Res::Raw(_, true) | Res::HeapRaw(_)), _) => self.raw_address(ins)?,
                 (Some(Res::Buf(slot, true)), false) if scalar_only => {
-                    let nwords = self.sbuf_words((true, slot));
+                    let nwords = self.sbuf_words((true, slot)).max(1);
                     let w = format!("(({} + {:#x}u) >> 2)", r(&ins.src[2])?, crate::rdna2::low_word(ins.aux.imm));
-                    format!("ubuf{slot}[{w} / {nwords}u].w[{w} % {nwords}u]")
+                    if nwords == 1 {
+                        format!("ubuf{slot}[{w}].w[0]")
+                    } else if nwords.is_power_of_two() {
+                        format!("ubuf{slot}[{w} >> {}u].w[{w} & {:#x}u]", nwords.trailing_zeros(), nwords - 1)
+                    } else {
+                        format!("ubuf{slot}[{w} / {nwords}u].w[{w} % {nwords}u]")
+                    }
                 }
                 (Some(Res::TBuf(slot, true)), false) if ins.aux.imm == 0 => format!("utb{slot}[{index}]"),
                 (Some(Res::TBuf(slot, true)), true) => {
                     format!("utb{slot}[(({}) + {:#x}u) >> 2]", r(&ins.src[0])?, crate::rdna2::low_word(ins.aux.imm))
                 }
                 (Some(Res::Buf(slot, true)), false) => {
-                    let (nwords, w) = (self.sbuf_words((true, slot)), crate::rdna2::low_word(ins.aux.imm) / 4);
+                    let (nwords, w) = (self.sbuf_words((true, slot)).max(1), crate::rdna2::low_word(ins.aux.imm) / 4);
                     format!("ubuf{slot}[{index} + {}u].w[{}]", w / nwords, w % nwords)
                 }
                 (Some(Res::Buf(slot, true)), true) => {
-                    let nwords = self.sbuf_words((true, slot));
+                    let nwords = self.sbuf_words((true, slot)).max(1);
                     let w = format!("((({}) + {:#x}u) >> 2)", r(&ins.src[0])?, crate::rdna2::low_word(ins.aux.imm));
-                    format!("ubuf{slot}[{w} / {nwords}u].w[{w} % {nwords}u]")
+                    if nwords == 1 {
+                        format!("ubuf{slot}[{w}].w[0]")
+                    } else if nwords.is_power_of_two() {
+                        format!("ubuf{slot}[{w} >> {}u].w[{w} & {:#x}u]", nwords.trailing_zeros(), nwords - 1)
+                    } else {
+                        format!("ubuf{slot}[{w} / {nwords}u].w[{w} % {nwords}u]")
+                    }
                 }
                 _ => return Err("unresolved atomic target".into()),
             };
@@ -921,7 +933,7 @@ impl<'a> Emitter<'a> {
         // Element `k` of this access. With a run-time byte offset the buffer is addressed
         // flat over the declared element size (which assumes, like every structured-buffer
         // access here, that the declared element matches the view's stride).
-        let nwords = self.sbuf_words((is_uav, slot));
+        let nwords = self.sbuf_words((is_uav, slot)).max(1);
         let t = self.tmp;
         self.tmp += 1;
         if let Some(vo) = &voff {
@@ -931,6 +943,14 @@ impl<'a> Emitter<'a> {
             // A constant offset past the element addresses the following elements.
             None if w0 + k >= nwords => format!("{nm}[{index} + {}u].w[{}]", (w0 + k) / nwords, (w0 + k) % nwords),
             None => format!("{nm}[{index}].w[{}]", w0 + k),
+            Some(_) if nwords == 1 => {
+                let wi = if k == 0 { format!("t{t}w") } else { format!("(t{t}w + {k}u)") };
+                format!("{nm}[{index} + {wi}].w[0]")
+            }
+            Some(_) if nwords.is_power_of_two() => {
+                let wi = if k == 0 { format!("t{t}w") } else { format!("(t{t}w + {k}u)") };
+                format!("{nm}[{index} + ({wi} >> {}u)].w[{wi} & {:#x}u]", nwords.trailing_zeros(), nwords - 1)
+            }
             Some(_) => format!("{nm}[{index} + (t{t}w + {k}u) / {nwords}u].w[(t{t}w + {k}u) % {nwords}u]"),
         };
         let subword = match ins.mnemonic.as_str() {
@@ -990,20 +1010,58 @@ impl<'a> Emitter<'a> {
             }
             return self.wv(&data, &value);
         }
+        let shared_div = voff.is_some() && !nwords.is_power_of_two() && n > 1;
         if ins.mnemonic.starts_with("buffer_store") {
             if !is_uav {
                 return Err("buffer_store to a non-UAV table".into());
             }
-            for k in 0..n {
-                let o = Opnd::Vgpr(vd + u8::try_from(k).expect("a register offset under 256"));
+            if n == 1 {
+                let o = Opnd::Vgpr(vd);
                 self.touch(&o);
-                self.line(&format!("if (exec_lo & 1u) {} = {};", elem(k), r(&o)?));
+                self.line(&format!("if (exec_lo & 1u) {} = {};", elem(0), r(&o)?));
+            } else {
+                self.line("if (exec_lo & 1u) {");
+                if shared_div {
+                    self.line(&format!(
+                        "    uint t{t}q = t{t}w / {nwords}u; uint t{t}e = {index} + t{t}q; uint t{t}r = t{t}w - t{t}q * {nwords}u;"
+                    ));
+                }
+                for k in 0..n {
+                    let o = Opnd::Vgpr(vd + u8::try_from(k).expect("a register offset under 256"));
+                    self.touch(&o);
+                    if shared_div {
+                        if k > 0 {
+                            self.line(&format!("    t{t}r += 1u; uint t{t}c{k} = uint(t{t}r == {nwords}u); t{t}e += t{t}c{k}; t{t}r = select(t{t}c{k} != 0u, 0u, t{t}r);"));
+                        }
+                        self.line(&format!("    {nm}[t{t}e].w[t{t}r] = {};", r(&o)?));
+                    } else {
+                        self.line(&format!("    {} = {};", elem(k), r(&o)?));
+                    }
+                }
+                self.line("}");
             }
         } else {
             // A lane outside EXEC reads nothing: its index and offset registers can
             // hold any value, as for raw loads.
-            for k in 0..n {
-                self.line(&format!("uint t{t}_{k} = 0u; if (exec_lo & 1u) t{t}_{k} = {};", elem(k)));
+            if shared_div {
+                for k in 0..n {
+                    self.line(&format!("uint t{t}_{k} = 0u;"));
+                }
+                self.line("if (exec_lo & 1u) {");
+                self.line(&format!(
+                    "    uint t{t}q = t{t}w / {nwords}u; uint t{t}e = {index} + t{t}q; uint t{t}r = t{t}w - t{t}q * {nwords}u;"
+                ));
+                for k in 0..n {
+                    if k > 0 {
+                        self.line(&format!("    t{t}r += 1u; uint t{t}c{k} = uint(t{t}r == {nwords}u); t{t}e += t{t}c{k}; t{t}r = select(t{t}c{k} != 0u, 0u, t{t}r);"));
+                    }
+                    self.line(&format!("    t{t}_{k} = {nm}[t{t}e].w[t{t}r];"));
+                }
+                self.line("}");
+            } else {
+                for k in 0..n {
+                    self.line(&format!("uint t{t}_{k} = 0u; if (exec_lo & 1u) t{t}_{k} = {};", elem(k)));
+                }
             }
             for k in 0..n {
                 self.wv(&Opnd::Vgpr(vd + u8::try_from(k).expect("a register offset under 256")), &format!("t{t}_{k}"))?;

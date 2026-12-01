@@ -416,7 +416,7 @@ impl<'a> Emitter<'a> {
                 self.line(&format!("scc = ({} != 0u) ? 1u : 0u;", name(&d)?));
                 Ok(())
             }
-            "s_flbit_i32_b32" => self.ws(&d, &format!("({a} == 0u ? ~0u : 31u - firstbithigh({a}))")),
+            "s_flbit_i32_b32" => self.ws(&d, &format!("select({a} == 0u, 0xffffffffu, 31u - firstbithigh({a}))")),
             "s_flbit_i32_b64" => {
                 self.touch(&hi(&s[0]));
                 let ah = r(&hi(&s[0]))?;

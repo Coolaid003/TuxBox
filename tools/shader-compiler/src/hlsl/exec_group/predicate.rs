@@ -16,6 +16,99 @@ fn parse_unwrapped_write(line: &str) -> Option<(&str, &str)> {
     ((is_vgpr_name(dest) || is_sdwa_temp(dest)) && is_pure_expr(expr) && speculable(expr)).then_some((dest, expr))
 }
 
+/// True when `expr` is provably HLSL `uint`, so `select(cond, expr, dest)` needs no `(uint)(...)` cast.
+fn is_uint_expr(expr: &str) -> bool {
+    let e = expr.trim();
+    if e.is_empty() {
+        return false;
+    }
+    // Unsigned integer literal: `0x...u` or `[0-9]+u`.
+    if let Some(num) = e.strip_suffix('u') {
+        if let Some(hex) = num.strip_prefix("0x").or_else(|| num.strip_prefix("0X")) {
+            if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return true;
+            }
+        } else if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    // Known `uint` registers / temporaries.
+    if matches!(e, "vcc_lo" | "vcc_hi" | "exec_lo" | "exec_hi" | "scc" | "m0" | "nul" | "tb_lane_bit" | "tb_wave_tid") {
+        return true;
+    }
+    if let Some(tail) = e.strip_prefix("tb_s").or_else(|| e.strip_prefix(['v', 's', 'q']))
+        && !tail.is_empty()
+        && tail.bytes().all(|b| b.is_ascii_digit())
+    {
+        return true;
+    }
+    // Single balanced call to a `uint`-returning intrinsic/helper covering the whole expression.
+    if let Some(open) = e.find('(') {
+        let callee = &e[..open];
+        let known_uint_fn = matches!(
+            callee,
+            "asuint"
+                | "uint"
+                | "f32tof16"
+                | "tb_mulhi_u32"
+                | "tb_mulhi_i32"
+                | "tb_perm"
+                | "tb_bfe_i32"
+                | "tb_f16_rne"
+                | "tb_f16_rtz"
+                | "tb_f16_cvt"
+                | "tb_mode_half"
+                | "tb_trig_f16"
+                | "tb_repack_half"
+                | "tb_dot4_i8"
+                | "tb_sad_u8"
+                | "tb_msad_u8"
+                | "tb_frexp_exp_f32"
+                | "tb_mad24_sat"
+                | "tb_f32_relation"
+                | "tb_f32_relation_ftz"
+                | "dot4add_i8packed"
+        );
+        if (known_uint_fn || callee == "select") && e.ends_with(')') {
+            let mut depth = 0i32;
+            let mut commas = [0usize; 2];
+            let mut ncommas = 0usize;
+            for (idx, b) in e.bytes().enumerate().skip(open) {
+                match b {
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            if idx + 1 != e.len() {
+                                return false;
+                            }
+                            if known_uint_fn {
+                                return true;
+                            }
+                            // `select(cond, a, b)` is `uint` iff both branches are `uint`.
+                            return ncommas == 2
+                                && is_uint_expr(&e[commas[0] + 1..commas[1]])
+                                && is_uint_expr(&e[commas[1] + 1..idx]);
+                        }
+                    }
+                    b',' if depth == 1 => {
+                        if ncommas < 2 {
+                            commas[ncommas] = idx;
+                        }
+                        ncommas += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    false
+}
+
+fn select_rhs(expr: &str) -> String {
+    if is_uint_expr(expr) { expr.to_owned() } else { format!("(uint)({expr})") }
+}
+
 /// Turn guarded groups and lines of pure VGPR writes into non-branching `select()`s:
 /// `if (exec_lo & 1u) { v = e; ... }` becomes `{ bool tb_p = ...; v = select(tb_p, (uint)(e), v); ... }`.
 ///
@@ -83,7 +176,8 @@ pub(in crate::hlsl) fn predicate(body: &str) -> String {
                         match item {
                             InnerItem::Comment(c) => push_line(&mut out, c, more),
                             InnerItem::Write { dest, expr } => {
-                                let _ = write!(out, "{indent}{dest} = select(({g}) != 0u, (uint)({expr}), {dest});");
+                                let _ =
+                                    write!(out, "{indent}{dest} = select(({g}) != 0u, {}, {dest});", select_rhs(expr));
                                 if more || trailing_newline {
                                     out.push('\n');
                                 }
@@ -99,7 +193,8 @@ pub(in crate::hlsl) fn predicate(body: &str) -> String {
                                 let _ = writeln!(out, "{c}");
                             }
                             InnerItem::Write { dest, expr } => {
-                                let _ = writeln!(out, "{indent}    {dest} = select(tb_p, (uint)({expr}), {dest});");
+                                let _ =
+                                    writeln!(out, "{indent}    {dest} = select(tb_p, {}, {dest});", select_rhs(expr));
                             }
                         }
                     }
@@ -112,7 +207,7 @@ pub(in crate::hlsl) fn predicate(body: &str) -> String {
             && speculable(expr)
             && let Some((dest, _)) = stmt.split_once(" = ")
         {
-            let _ = write!(out, "{indent}{dest} = select(({}) != 0u, (uint)({expr}), {dest});", guard.expr());
+            let _ = write!(out, "{indent}{dest} = select(({}) != 0u, {}, {dest});", guard.expr(), select_rhs(expr));
             if i + 1 < lines.len() || trailing_newline {
                 out.push('\n');
             }

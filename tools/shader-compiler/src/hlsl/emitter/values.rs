@@ -2,8 +2,25 @@
 use super::*;
 
 impl<'a> Emitter<'a> {
+    /// Constant float operand bits with VOP3 abs/neg modifiers folded in.
+    pub(in crate::hlsl) fn const_fm_bits(ins: &Insn, i: usize) -> Option<u32> {
+        let mut bits = const_f32_bits(ins.src.get(i)?)?;
+        if ins.enc == Enc::Vop3 {
+            if ins.aux.mask & (1 << i) != 0 {
+                bits &= 0x7fff_ffff;
+            }
+            if ins.aux.mask & (8 << i) != 0 {
+                bits ^= 0x8000_0000;
+            }
+        }
+        Some(bits)
+    }
+
     /// Float source with VOP3 abs/neg modifiers applied.
     pub(in crate::hlsl) fn fm(&self, ins: &Insn, i: usize) -> Result<String, String> {
+        if let Some(bits) = Self::const_fm_bits(ins, i) {
+            return Ok(f32_literal(bits));
+        }
         let mask = if ins.enc == Enc::Vop3 { ins.aux.mask } else { 0 };
         Ok(Self::float_source(f(&ins.src[i])?, mask, i))
     }
