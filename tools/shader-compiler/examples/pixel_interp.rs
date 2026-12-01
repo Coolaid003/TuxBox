@@ -8,7 +8,8 @@ use tuxbox_xshader::{ShaderExtract, Stage, hlsl};
 
 /// `smooth` interpolates with the two barycentrics in v0 and v1. `flat` reads
 /// the first vertex's value and the two differences. `half` interpolates
-/// half-float attributes.
+/// half-float attributes. `position` first uses the fragment position as the
+/// addend of an accumulate, `v_fmac_f32 vN, 0, v0`, which leaves it unchanged.
 fn shader(variant: &str) -> ShaderExtract {
     let (words, half): (&[u32], bool) = match variant {
         "smooth" => (
@@ -51,7 +52,18 @@ fn shader(variant: &str) -> ShaderExtract {
             ],
             true,
         ),
-        _ => panic!("variant must be smooth, flat or half"),
+        "position" => (
+            &[
+                0x5604_0080, // v_fmac_f32 v2, 0, v0
+                0x5606_0080, // v_fmac_f32 v3, 0, v0
+                0x5608_0080, // v_fmac_f32 v4, 0, v0
+                0x560a_0080, // v_fmac_f32 v5, 0, v0
+                0xf800_180f,
+                0x0504_0302, // exp mrt0 v2, v3, v4, v5 done vm
+            ],
+            false,
+        ),
+        _ => panic!("variant must be smooth, flat, half or position"),
     };
     let isa: Vec<u8> = words.iter().chain(&[0xbf81_0000]).flat_map(|w| w.to_le_bytes()).collect();
     let attribute = |index: u32| SigElement {
@@ -115,7 +127,7 @@ fn shader(variant: &str) -> ShaderExtract {
 }
 
 fn main() {
-    let variant = std::env::args().nth(1).expect("variant: smooth, flat or half");
+    let variant = std::env::args().nth(1).expect("variant: smooth, flat, half or position");
     match hlsl::translate(&shader(&variant)) {
         Ok(translated) => print!("{}", translated.hlsl),
         Err(error) => {
