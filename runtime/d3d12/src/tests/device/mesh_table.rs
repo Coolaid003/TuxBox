@@ -162,6 +162,7 @@ fn console_mesh() -> Vec<u8> {
 /// pipeline's table does. On the title's root the program would use the
 /// title's heap indices as slots of the smaller visible heap.
 #[test]
+#[cfg_attr(miri, ignore = "calls BCryptHash, which Miri cannot emulate")]
 fn a_mesh_request_holds_the_map_when_its_table_does() {
     // Version 1.1, direct heap indexing: one parameter of four constants.
     let root: Vec<u8> = [2u32, 1, 24, 0, 0, 0x400, 1, 0, 36, 4, 5, 4].iter().flat_map(|w| w.to_le_bytes()).collect();
