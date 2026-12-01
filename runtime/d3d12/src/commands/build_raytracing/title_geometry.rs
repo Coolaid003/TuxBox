@@ -25,6 +25,11 @@ pub(super) struct Geometry {
 }
 
 impl Geometry {
+    /// How many triangles the geometry holds.
+    pub(super) fn triangles(&self) -> usize {
+        self.indices.as_ref().map_or(self.positions.len(), Vec::len) / 3
+    }
+
     /// The corners of triangle `primitive` in index order, as the buffers
     /// hold them: before the transform.
     pub(super) fn corners(&self, primitive: u32) -> Option<Triangle> {
@@ -38,6 +43,17 @@ impl Geometry {
             *out = *self.positions.get(vertex)?;
         }
         Some(corners)
+    }
+
+    /// The corners of triangle `primitive` in index order, transformed.
+    pub(super) fn triangle(&self, primitive: u32) -> Option<Triangle> {
+        let corners = self.corners(primitive)?;
+        Some(match &self.transform {
+            Some(m) => corners.map(|[x, y, z]| {
+                core::array::from_fn(|row| m[4 * row] * x + m[4 * row + 1] * y + m[4 * row + 2] * z + m[4 * row + 3])
+            }),
+            None => corners,
+        })
     }
 }
 

@@ -152,12 +152,12 @@ pub(crate) fn presented() {
 }
 
 /// Presents so far: when a place is given up.
-fn presents() -> u64 {
+pub(crate) fn presents() -> u64 {
     clock().presents
 }
 
 /// The last present the GPU is past: what places given up have rested to.
-fn finished() -> u64 {
+pub(crate) fn finished() -> u64 {
     clock().finished(reached)
 }
 
@@ -382,11 +382,33 @@ struct Scene {
     structures: Vec<u64>,
 }
 
+/// A build whose geometry is read once more, after the GPU has had the frame
+/// it was recorded in.
+pub(crate) struct Reread {
+    /// Which of the builds at its address it is for (`Book::begun`).
+    pub(crate) generation: u64,
+    /// The present the GPU must be past.
+    pub(crate) due: u64,
+    /// Of the structure written at the call, 0 when none was.
+    pub(crate) digest: u64,
+    pub(crate) geometry: Vec<D3D12_RAYTRACING_GEOMETRY_DESC>,
+}
+
 /// What the buffer holds and under which names: the part that needs no
 /// device.
 struct Book {
     places: Places,
     structures: HashMap<u64, Placed>,
+    /// For each address a structure is named at, the bytes of title memory
+    /// that structure is sure to cover from there.
+    extents: BTreeMap<u64, u64>,
+    /// Structures given up because the title built another over them.
+    overlapped: u64,
+    /// For each address the title has built or rehydrated at, how many times:
+    /// a reading taken for one build is of no use once another came there.
+    generations: BTreeMap<u64, u64>,
+    /// The builds whose geometry is read once more, by their address.
+    pending: BTreeMap<u64, Reread>,
     /// For each structure's place, its size and how many hold it: the
     /// addresses that name it and the scenes whose instance records do.
     named: HashMap<u64, (u64, u32)>,
@@ -408,6 +430,10 @@ impl Book {
         Self {
             places: Places::new(bytes),
             structures: HashMap::new(),
+            extents: BTreeMap::new(),
+            overlapped: 0,
+            generations: BTreeMap::new(),
+            pending: BTreeMap::new(),
             named: HashMap::new(),
             scenes: HashMap::new(),
             offsets: None,
@@ -441,11 +467,90 @@ impl Book {
         }
     }
 
+    /// The title has a structure of at least `extent` bytes at each of
+    /// `addresses`. A structure named at an address inside those bytes, or
+    /// whose own bytes reach one of the addresses, is one the title has
+    /// written over: nothing else says that it dropped it. A reading pending
+    /// for a build at an address inside those bytes is for memory the title
+    /// has written over too, whether that build placed a structure or not.
+    fn claim(&mut self, addresses: &[u64], extent: u64, now: u64) {
+        for &address in addresses.iter().filter(|address| **address != 0) {
+            let inside = address.checked_add(extent).filter(|_| extent > 1).map(|end| address + 1..end);
+            let mut gone: Vec<u64> =
+                inside.clone().map_or_else(Vec::new, |inside| self.extents.range(inside).map(|(at, _)| *at).collect());
+            let waiting: Vec<u64> =
+                inside.map_or_else(Vec::new, |inside| self.generations.range(inside).map(|(at, _)| *at).collect());
+            if let Some((&before, &reach)) = self.extents.range(..address).next_back()
+                && before.saturating_add(reach) > address
+            {
+                gone.push(before);
+            }
+            for at in gone.into_iter().filter(|at| !addresses.contains(at)) {
+                self.forget(at, now);
+                self.stale(at);
+                self.overlapped += 1;
+            }
+            for at in waiting.into_iter().filter(|at| !addresses.contains(at)) {
+                self.stale(at);
+            }
+            self.extents.insert(address, extent);
+        }
+    }
+
+    /// What was read, or waits to be read, for the last build at `address`
+    /// is no longer wanted.
+    fn stale(&mut self, address: u64) {
+        self.pending.remove(&address);
+        if let Some(generation) = self.generations.get_mut(&address) {
+            *generation += 1;
+        }
+    }
+
+    /// The title builds or rehydrates at `address`: the number of this
+    /// build there. A reading pending for an earlier one is dropped.
+    fn begun(&mut self, address: u64) -> u64 {
+        self.pending.remove(&address);
+        let generation = self.generations.entry(address).or_insert(0);
+        *generation += 1;
+        *generation
+    }
+
+    /// Whether build `generation` at `address` is still the last one there
+    /// and nothing was built over it.
+    fn current(&self, address: u64, generation: u64) -> bool {
+        self.generations.get(&address) == Some(&generation)
+    }
+
+    /// The geometry of a build at `address` is read once more later, unless
+    /// that build is already not the last one there.
+    fn read_again(&mut self, address: u64, pending: Reread) {
+        if self.current(address, pending.generation) {
+            self.pending.insert(address, pending);
+        }
+    }
+
+    /// The pending readings the GPU is far enough for, taken out.
+    fn take_due(&mut self, finished: u64) -> Vec<(u64, Reread)> {
+        let due: Vec<u64> =
+            self.pending.iter().filter(|(_, pending)| pending.due <= finished).map(|(at, _)| *at).collect();
+        due.into_iter().filter_map(|at| self.pending.remove(&at).map(|pending| (at, pending))).collect()
+    }
+
     /// What `address` named is no longer the title's structure.
     fn forget(&mut self, address: u64, now: u64) {
+        self.extents.remove(&address);
         if let Some(old) = self.structures.remove(&address) {
             self.unname(old.offset, now);
         }
+    }
+
+    /// The title now has a structure of at least `extent` bytes at
+    /// `addresses`, placed here or not. What it was built over is given up
+    /// either way: the title has written over it whether or not the new
+    /// structure found room in the buffer.
+    fn built_over(&mut self, addresses: &[u64], placed: Option<Placed>, bytes: u64, extent: u64, now: u64) -> bool {
+        self.claim(addresses, extent, now);
+        self.structure(addresses, placed, bytes, now)
     }
 
     /// The structure of `bytes` bytes the title has at `addresses` is at
@@ -592,13 +697,63 @@ impl ConsoleHeap {
     /// Places an expanded bottom-level structure and names it by the
     /// addresses the title knows it at. False when it could not be placed:
     /// those addresses then name nothing.
-    pub(crate) fn structure(&self, device: &ID3D12Device, addresses: &[u64], bytes: &[u8]) -> bool {
+    ///
+    /// `extent` is how many bytes of title memory the title's own structure
+    /// is sure to cover from each address: what was named inside them is
+    /// given up (`Book::claim`), whether or not this structure finds room.
+    /// 0 claims nothing.
+    pub(crate) fn structure(&self, device: &ID3D12Device, addresses: &[u64], bytes: &[u8], extent: u64) -> bool {
         let mut inner = self.lock();
         let placed = bytes
             .get(..64)
             .and_then(|header| <[u8; 64]>::try_from(header).ok())
             .and_then(|header| Some(Placed { offset: inner.write(device, bytes)?, header }));
-        inner.book.structure(addresses, placed, bytes.len() as u64, presents())
+        inner.book.built_over(addresses, placed, bytes.len() as u64, extent, presents())
+    }
+
+    /// The title builds or rehydrates at `address` (`Book::begun`). 0 names nothing.
+    pub(crate) fn begun(&self, address: u64) -> u64 {
+        if address == 0 { 0 } else { self.lock().book.begun(address) }
+    }
+
+    /// Reads the geometry of a build at `address` once more later (`Book::read_again`).
+    pub(crate) fn read_again(&self, address: u64, pending: Reread) {
+        self.lock().book.read_again(address, pending);
+    }
+
+    /// The readings that are due: the GPU is past the present each waited for.
+    pub(crate) fn due(&self) -> Vec<(u64, Reread)> {
+        self.lock().book.take_due(finished())
+    }
+
+    /// `structure` for a reading taken out by `due`: None, and nothing
+    /// placed, when build `generation` is no longer the last one at
+    /// `address` or was built over since. The check and the placing are one
+    /// step under the buffer's lock, so a build recorded meanwhile on another
+    /// list either comes first and makes this reading stale, or comes after
+    /// and replaces what it placed.
+    pub(crate) fn structure_if_current(
+        &self,
+        device: &ID3D12Device,
+        address: u64,
+        generation: u64,
+        bytes: &[u8],
+        extent: u64,
+    ) -> Option<bool> {
+        let mut inner = self.lock();
+        if !inner.book.current(address, generation) {
+            return None;
+        }
+        let placed = bytes
+            .get(..64)
+            .and_then(|header| <[u8; 64]>::try_from(header).ok())
+            .and_then(|header| Some(Placed { offset: inner.write(device, bytes)?, header }));
+        Some(inner.book.built_over(&[address], placed, bytes.len() as u64, extent, presents()))
+    }
+
+    /// Structures given up so far because the title built another over them.
+    pub(crate) fn overlapped(&self) -> u64 {
+        self.lock().book.overlapped
     }
 
     /// Names a structure without placing bytes, for tests of what reads the names.
