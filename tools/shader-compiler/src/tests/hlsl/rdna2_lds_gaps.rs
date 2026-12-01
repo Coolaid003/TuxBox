@@ -124,3 +124,39 @@ fn lds_64bit_atomics_and_waveid_translate() {
     assert!(out.hlsl.contains("tb_f64_max("), "{}", out.hlsl);
     assert!(out.hlsl.contains("WaveGetLaneCount()"), "{}", out.hlsl);
 }
+
+/// A layout-6 compute FSSM whose stage descriptor allocates `lds_bytes` of group memory
+/// (see `tuxbox_dxbc::fssm::compute_lds_bytes`).
+fn fssm_with_lds(lds_bytes: u32) -> Vec<u8> {
+    let mut image = 6u64.to_le_bytes().to_vec();
+    // Slots 0 to 10 hold no stage (`fssm::ABSENT`); slot 11 points at the compute descriptor.
+    image.extend(std::iter::repeat_n(0xdead_beef_dead_beef_u64.to_le_bytes(), 11).flatten());
+    image.extend_from_slice(&104u64.to_le_bytes());
+    image.resize(104 + 0x50, 0);
+    image[104 + 0x4c..104 + 0x50].copy_from_slice(&lds_bytes.to_le_bytes());
+    let mut fssm = b"FSSM\x01\x01\0\0".to_vec();
+    fssm.extend_from_slice(&(image.len() as u64).to_le_bytes());
+    fssm.extend_from_slice(&image);
+    fssm
+}
+
+fn lds_words_declared(fssm: Vec<u8>) -> String {
+    let mut words = Vec::new();
+    words.extend_from_slice(&ds_insn(13, 0, 0, 1, 4, 0)); // ds_write_b32
+    words.extend_from_slice(&ds_insn(54, 0, 8, 1, 0, 0)); // ds_read_b32
+    let mut ex = compute_extract(&words);
+    ex.fssm = fssm;
+    let out = crate::hlsl::translate(&ex).expect("group memory program should translate");
+    out.hlsl.lines().find(|line| line.starts_with("#define TB_LDS_WORDS")).expect("group memory declared").to_owned()
+}
+
+#[test]
+fn group_memory_is_the_console_allocation_in_its_granules() {
+    // 2 KiB is four 512-byte granules; 100 bytes takes one.
+    assert_eq!(lds_words_declared(fssm_with_lds(2048)), "#define TB_LDS_WORDS 512u");
+    assert_eq!(lds_words_declared(fssm_with_lds(100)), "#define TB_LDS_WORDS 128u");
+    assert_eq!(lds_words_declared(fssm_with_lds(32768)), "#define TB_LDS_WORDS 8192u");
+    // Without a known allocation the whole 32 KiB stays declared.
+    assert_eq!(lds_words_declared(fssm_with_lds(0)), "#define TB_LDS_WORDS 8192u");
+    assert_eq!(lds_words_declared(Vec::new()), "#define TB_LDS_WORDS 8192u");
+}
