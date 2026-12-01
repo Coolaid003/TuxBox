@@ -277,13 +277,16 @@ impl<'a> Emitter<'a> {
         let (table, off) = ((desc >> 24) as u8, desc & 0xff_ffff);
         // A title acceleration structure: its console-format copy lies in the
         // runtime's buffer, at the offset the runtime gives for its scene index.
-        if let Ok((Some(0), register, space)) = self.table_binding_space(table, off, 32)
-            && let Some(index) = super::super::scarlett_rays::scene_index(self.ex, space, register)
-        {
-            return Ok(Res::Raw(
-                super::super::bvh_node::SCENE | u32::try_from(index).expect("a scene slot index"),
-                false,
-            ));
+        if let Ok((Some(0), register, space)) = self.table_binding_space(table, off, 32) {
+            // An embedded root can number its ranges independently of the shader,
+            // whose own numbers order the scenes.
+            let (register, space) = self.native_binding(false, register, space);
+            if let Some(index) = super::super::scarlett_rays::scene_index(self.ex, space, register) {
+                return Ok(Res::Raw(
+                    super::super::bvh_node::SCENE | u32::try_from(index).expect("a scene slot index"),
+                    false,
+                ));
+            }
         }
         let (kind, slot) = self.table_binding(table, off, 32)?;
         match kind {
