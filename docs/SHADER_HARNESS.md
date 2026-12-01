@@ -50,7 +50,7 @@ Options for common cases:
 | `--compile-limit 0` | Compile every changed and recovered program, not a sample of 200 of each |
 | `--execute-sample N`, `--execute-seed S` | Execute N recorded compute shaders (default 100) from sample S; `0` skips the stage |
 
-Single stages: `survey --xshader BUILD --output FILE`, `compare BEFORE AFTER`, `explain --xshader BUILD REQUEST` for one program on both hosts, and `execute --baseline REF --sample N` for the execute stage alone (`--adapter NAME` picks one card; `--baseline-xshader` and `--candidate-xshader` take built translators).
+Single stages: `survey --xshader BUILD --output FILE`, `compare BEFORE AFTER`, `explain --xshader BUILD REQUEST` for one program on both hosts, and `execute --baseline REF --sample N` for the execute stage alone (`--adapter NAME` picks one card; `--baseline-xshader` and `--candidate-xshader` take built translators; `--requests FILE` runs the requests it names, one a line, instead of a sample; `--max-hlsl-mib N` raises the 1 MiB limit; `--gpu-repeats N` also times N more dispatches of each program and reports `gpu_ns`, the mean of one. The repeats run over the outputs of the first dispatch, so a program whose loops follow what it wrote can run up to the guest's timeout).
 
 ## Executing recorded shaders
 
@@ -74,7 +74,7 @@ The sample is drawn from the request folder's contents, and a prefix that a runn
 
 Seeded values stay small so that a count or index read from them can't run away: floats are multiples of 1/64 below 4, integers are below 256, and words of constant, raw and structured buffers mix integers below 32 with those floats. A dispatch that doesn't finish within 15 seconds, or a request that takes over 90 seconds including its pipeline build, counts as a hang. The runner then restarts with the requests after it and tries the hung one once more. With two cards configured, requests whose output differs between them are counted, without blocking, until we know how much float variance is normal.
 
-Not executed, with the reason in the report: programs that index the descriptor heap directly (about half of ProjectScarlett's compute programs), unbounded descriptor arrays, ray tracing scenes, multisampled textures, and translations over 1 MiB. Generated inputs reach only some paths of a program. Some programs leave every output as seeded, and the report counts those. A change can alter a path these inputs don't take and still pass. On an RTX 4070, a translator that emitted `min` for `v_max_f32` changed 28 of the 77 programs that ran from a sample of 200. Of those 28, 8 wrote different results and 20 did not.
+Not executed, with the reason in the report: programs that index the descriptor heap directly (about half of ProjectScarlett's compute programs), unbounded descriptor arrays, ray tracing scenes, multisampled textures, and translations over 1 MiB (`--max-hlsl-mib`). Generated inputs reach only some paths of a program. Some programs leave every output as seeded, and the report counts those. A change can alter a path these inputs don't take and still pass. On an RTX 4070, a translator that emitted `min` for `v_max_f32` changed 28 of the 77 programs that ran from a sample of 200. Of those 28, 8 wrote different results and 20 did not.
 
 ## Per-stage baseline
 

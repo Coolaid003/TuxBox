@@ -221,7 +221,10 @@ def run_gpu(adapter, config, folder, *, lanes=True):
 
 def run_execute(builds, config, adapter, folder, args):
     """The execute stage on one card."""
-    say(f"{adapter['name']}: running {args.execute_sample} recorded compute shaders with both builds")
+    listed = getattr(args, "requests", None)
+    only = [line.strip() for line in listed.read_text().splitlines() if line.strip()] if listed else None
+    count = len(only) if only else args.execute_sample
+    say(f"{adapter['name']}: running {count} recorded compute shaders with both builds")
     env = {**adapter.get("env", {})}
     saved = {key: os.environ.get(key) for key in env}
     os.environ.update(env)
@@ -229,7 +232,9 @@ def run_execute(builds, config, adapter, folder, args):
         host = {"proton": Path(config["proton"]).resolve(), "prefix": Path(adapter["prefix"]).expanduser().resolve(),
                 "compiler_dir": Path(config["windows_dxc"]).resolve()}
         report = executed.execute_stage(builds, config["requests"], config["dxc"], host, folder,
-                                        sample=args.execute_sample, seed=args.execute_seed, jobs=args.jobs)
+                                        sample=args.execute_sample, seed=args.execute_seed, jobs=args.jobs,
+                                        repeats=getattr(args, "gpu_repeats", 0), only=only,
+                                        max_hlsl=getattr(args, "max_hlsl_mib", 1) << 20)
     finally:
         for key, value in saved.items():
             if value is None:
@@ -550,6 +555,13 @@ def main(argv=None):
     ran.add_argument("--adapter", help="only the configured card with this name")
     ran.add_argument("--baseline-xshader", type=Path, help="a built baseline translator, instead of building --baseline")
     ran.add_argument("--candidate-xshader", type=Path, help="a built candidate translator, instead of the working tree")
+    ran.add_argument("--gpu-repeats", type=int, default=0,
+                     help="also time each program over this many more dispatches (report: gpu_ns). They run "
+                     "over the first dispatch's outputs, so a program whose loops follow what it wrote can run "
+                     "much longer, up to the guest's timeout")
+    ran.add_argument("--requests", type=Path, help="a file naming the recorded requests to run, one a line, "
+                     "instead of a sample")
+    ran.add_argument("--max-hlsl-mib", type=int, default=1, help="skip translations larger than this")
     one = commands.add_parser("survey", help="translate every recorded request with one build")
     one.add_argument("--xshader", type=Path, required=True)
     one.add_argument("--output", type=Path, required=True)

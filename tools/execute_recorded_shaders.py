@@ -89,8 +89,13 @@ def prepare(xshader, dxc, source, host, name, out, max_hlsl):
     return {**outcome, "status": "prepared", "bindings": declared}
 
 
-def run_guest(names, staged, work, host, timeout_per_case=20):
-    """Run cases on the GPU, restarting after a case that stops the runner. Returns outcomes and fields."""
+def run_guest(names, staged, work, host, timeout_per_case=20, repeats=0):
+    """Run cases on the GPU, restarting after a case that stops the runner. Returns outcomes and fields.
+
+    With `repeats`, each case also dispatches that many more times between two
+    timestamps, after its outputs are kept, and the outcome holds the mean
+    GPU time of one dispatch in `gpu_ns`.
+    """
     from frosty_gpu_guest import run_gpu_guest
     outcomes, fields, pending, attempt = {}, {}, list(names), 0
     retried = set()
@@ -103,6 +108,8 @@ def run_guest(names, staged, work, host, timeout_per_case=20):
             for file in staged.glob(f"{name}.*"):
                 shutil.copyfile(file, trial / file.name)
         (trial / "cases.txt").write_text("".join(f"{name}\n" for name in batch))
+        if repeats:
+            (trial / "repeats.txt").write_text(f"{repeats}\n")
         _, status, text = run_gpu_guest(GUEST, "execute-shaders.exe", trial, trial, host["proton"], host["prefix"],
                                         None, host["compiler_dir"], timeout=timeout_per_case * len(batch) + 60)
         # Each launch copies the prefix; only the outputs are kept.
@@ -124,6 +131,9 @@ def run_guest(names, staged, work, host, timeout_per_case=20):
             outcome = {"status": state, "reason": reason}
             if state == "ran":
                 outcome["read"] = trial
+                timed = trial / f"{name}.gpu_ns"
+                if timed.is_file():
+                    outcome["gpu_ns"] = int(timed.read_text().split()[0])
             outcomes[name] = outcome
         pending = rest + pending
     return outcomes, fields
@@ -143,15 +153,17 @@ def probe_waves(work, host):
     return fields.get("adapter", "?"), int(fields["wave_lanes_max"])
 
 
-def execute_stage(builds, requests, dxc, host, folder, *, sample=100, seed=0, max_hlsl=1 << 20, jobs=0):
+def execute_stage(builds, requests, dxc, host, folder, *, sample=100, seed=0, max_hlsl=1 << 20, jobs=0, repeats=0,
+                  only=None):
     """Both builds over a sample of recorded compute requests on one adapter.
 
-    `host` holds proton, prefix and compiler_dir. Returns the stage's report.
+    `host` holds proton, prefix and compiler_dir. `only` names the requests to run
+    instead of a sample. Returns the stage's report.
     """
     folder.mkdir(parents=True, exist_ok=True)
     adapter, widest = probe_waves(folder, host)
     wave = "wave64" if widest >= 64 else "wave32"
-    chosen = choose(requests, sample, seed)
+    chosen = sorted(Path(requests) / name for name in only) if only else choose(requests, sample, seed)
     staged = folder / "staged"
     staged.mkdir()
     names = {}
@@ -173,7 +185,7 @@ def execute_stage(builds, requests, dxc, host, folder, *, sample=100, seed=0, ma
             for file in staged.glob(f"{first}.*"):
                 shutil.copyfile(file, staged / (again + file.name[len(first):]))
             runnable.append(again)
-    ran, fields = run_guest(sorted(runnable), staged, folder / "runs", host)
+    ran, fields = run_guest(sorted(runnable), staged, folder / "runs", host, repeats=repeats)
     results = {side: {} for side in (*SIDES, "repeat")}
     for (source, side), outcome in prepared.items():
         name = names[source.name, side]
@@ -181,6 +193,8 @@ def execute_stage(builds, requests, dxc, host, folder, *, sample=100, seed=0, ma
         if outcome["status"] == "prepared":
             got = ran.get(name, {"status": "failed", "reason": "not run"})
             final.update(status=got["status"], reason=got.get("reason", ""))
+            if "gpu_ns" in got:
+                final["gpu_ns"] = got["gpu_ns"]
             if got["status"] == "ran":
                 final["digest"] = execute.output_digest(lambda file, at=got["read"]: (at / file).read_bytes(),
                                                         name, outcome["bindings"])
@@ -204,6 +218,9 @@ def execute_stage(builds, requests, dxc, host, folder, *, sample=100, seed=0, ma
               "names": kinds, "reasons": execute.reasons(results["after"]),
               "problems": execute.blocking(kinds),
               "digests": {request: o.get("digest") for request, o in results["after"].items()}}
+    if repeats:
+        report["gpu_ns"] = {request: {side: results[side][request].get("gpu_ns") for side in SIDES}
+                            for request in results["after"]}
     return report
 
 

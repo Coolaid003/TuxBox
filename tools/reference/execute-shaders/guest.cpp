@@ -312,6 +312,44 @@ void run_case(ID3D12Device *device, ID3D12CommandQueue *queue, const std::string
             if (!output) throw std::runtime_error("write output");
         }
     }
+    // With repeats.txt, the GPU time of one dispatch: the outputs above are
+    // already kept, so the repeats may write over them.
+    UINT repeats = 0;
+    if (!(std::ifstream("repeats.txt") >> repeats) || repeats == 0) return;
+    D3D12_QUERY_HEAP_DESC qh{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
+    ComPtr<ID3D12QueryHeap> stamps;
+    check(device->CreateQueryHeap(&qh, IID_PPV_ARGS(&stamps)), "timestamp heap");
+    auto times = buffer(device, 16, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    check(allocator->Reset(), "reset allocator");
+    check(list->Reset(allocator.Get(), pipeline.Get()), "reset list");
+    list->SetDescriptorHeaps(2, heaps);
+    list->SetComputeRootSignature(root.Get());
+    parameter = 0;
+    if (views) list->SetComputeRootDescriptorTable(parameter++, view_heap->GetGPUDescriptorHandleForHeapStart());
+    if (samplers) list->SetComputeRootDescriptorTable(parameter++, sampler_heap->GetGPUDescriptorHandleForHeapStart());
+    for (size_t r = 0; r < bindings.size(); ++r) {
+        if (!bindings[r].writable()) continue;
+        for (auto &el : elements[r])
+            transition(list.Get(), el.resource.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
+    D3D12_RESOURCE_BARRIER serial{};
+    serial.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    list->EndQuery(stamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+    for (UINT i = 0; i < repeats; ++i) {
+        list->Dispatch(groups[0], groups[1], groups[2]);
+        list->ResourceBarrier(1, &serial);
+    }
+    list->EndQuery(stamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+    list->ResolveQueryData(stamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, times.Get(), 0);
+    submit_and_wait(device, queue, list.Get());
+    UINT64 frequency = 0;
+    check(queue->GetTimestampFrequency(&frequency), "timestamp frequency");
+    UINT64 *stamp{};
+    D3D12_RANGE all{0, 16}, none{};
+    check(times->Map(0, &all, reinterpret_cast<void **>(&stamp)), "map timestamps");
+    const double ns = frequency ? double(stamp[1] - stamp[0]) * 1e9 / double(frequency) / repeats : 0.0;
+    times->Unmap(0, &none);
+    std::ofstream(name + ".gpu_ns") << static_cast<unsigned long long>(ns) << "\n";
 }
 } // namespace
 
