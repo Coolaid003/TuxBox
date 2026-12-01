@@ -63,6 +63,7 @@ mod ray_pipeline;
 pub(crate) mod rectangle;
 mod reserved;
 mod shader_cache;
+pub(crate) mod stale_images;
 mod state_object;
 pub(crate) mod stencil;
 mod stream;

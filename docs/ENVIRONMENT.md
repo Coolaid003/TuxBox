@@ -123,6 +123,7 @@ All are off by default. Capture variables write the game's data to disk, so don'
 
 | Variable | Reports or saves |
 | --- | --- |
+| `TUXBOX_CHECK_STALE_IMAGES` | `1` reports, when the device is lost, the textures whose native image had ended and the descriptors that still name them |
 | `TUXBOX_CHECK_NARROWED` | `1` also copies back the textures a batch is taken not to write, stores nothing, and logs any that changed |
 | `PROTON_LOG`, `PROTON_LOG_DIR` | Proton's own log |
 | `TUXBOX_TRACE_SHADERS` | Shader cache lookups |
