@@ -617,6 +617,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{"
             }
             if self.page_waves || self.wave_cull {
                 let _ = writeln!(h, "    uint tb_wave_tid = {lane};");
+                h.push_str("    tb_page_init(tb_wave_tid);\n");
             }
             let masked_dpp =
                 self.insns.iter().any(|i| i.op == OP_DPP_BINARY && group_extrema::destination_mask(i).is_some());

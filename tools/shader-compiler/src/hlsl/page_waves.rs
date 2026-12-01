@@ -124,25 +124,106 @@ pub(super) fn ballot_declarations(threads: u32) -> String {
     format!("groupshared uint page_bits[{words}];\n{}\n", ballot_function(&clear, SET_BIT))
 }
 
-pub(super) fn declarations(group: [u32; 3], branchless: bool) -> String {
-    let (words, lanes, clear, vote) = if branchless {
+pub(super) fn declarations(group: [u32; 3], branchless: bool, existing_lds: Option<usize>) -> String {
+    let (words, lanes) = if branchless {
+        (64usize, 256usize)
+    } else if group == [1024, 1, 1] {
+        (32, 1024)
+    } else if group == [128, 1, 1] {
+        (4, 128)
+    } else {
+        (8, 256)
+    };
+    let total_words = words * 3;
+    // The 3-bank ballot needs 2 extra banks of vote words. When the guest's own
+    // groupshared allocation is unknown or leaves no room, keep the original
+    // single-bank, 3-barrier form so the 32 KiB LDS limit always holds.
+    if existing_lds.is_none_or(|n| n + (total_words + lanes) * 4 > 32768) {
+        return legacy_declarations(words, lanes, branchless);
+    }
+    // Use 2-bank single-barrier tb_page_read when groupshared budget fits comfortably;
+    // otherwise fall back to 1-bank (2 barriers) to respect the 32 KiB LDS limit.
+    let double_read = existing_lds.is_some_and(|n| n + (total_words + lanes * 2) * 4 <= 32768);
+    let read_elems = if double_read { lanes * 2 } else { lanes };
+    let (init_clear, ballot_clear) = if branchless {
+        // Each of the 64 lanes clears a distinct word with zero branches,
+        // keeping the large field interpreter within the 1 MiB compiler stack.
+        (
+            "page_bits[tid] = 0u; page_bits[64u + tid] = 0u; page_bits[128u + tid] = 0u;".to_string(),
+            "page_bits[next * 64u + tid] = 0u;".to_string(),
+        )
+    } else {
+        (
+            format!("if (tid < {total_words}u) page_bits[tid] = 0u;"),
+            format!("if (tid < {words}u) page_bits[next * {words}u + tid] = 0u;"),
+        )
+    };
+    let read_fn = if double_read {
+        format!(
+            r#"static uint tb_pr_bank = 0u;
+
+uint tb_page_read(uint tid, uint value, uint lane) {{
+    uint base = tb_pr_bank * {lanes}u;
+    page_lane_values[base + tid] = value;
+    GroupMemoryBarrierWithGroupSync();
+    tb_pr_bank ^= 1u;
+    return page_lane_values[base + ((tid & ~63u) | (lane & 63u))];
+}}"#
+        )
+    } else {
+        r#"uint tb_page_read(uint tid, uint value, uint lane) {
+    page_lane_values[tid] = value;
+    GroupMemoryBarrierWithGroupSync();
+    uint result = page_lane_values[(tid & ~63u) | (lane & 63u)];
+    GroupMemoryBarrierWithGroupSync();
+    return result;
+}"#
+        .to_string()
+    };
+    format!(
+        r#"
+groupshared uint page_bits[{total_words}];
+groupshared uint page_lane_values[{read_elems}];
+static uint tb_pb_bank = 0u;
+
+void tb_page_init(uint tid) {{
+    {init_clear}
+    GroupMemoryBarrierWithGroupSync();
+}}
+
+uint2 tb_page_ballot(uint tid, bool vote) {{
+    uint base = tb_pb_bank * {words}u;
+    uint next = select(tb_pb_bank == 2u, 0u, tb_pb_bank + 1u);
+    InterlockedOr(page_bits[base + (tid >> 5)], uint(vote) << (tid & 31u));
+    {ballot_clear}
+    GroupMemoryBarrierWithGroupSync();
+    uint halfWave = base + (tid >> 6) * 2u;
+    tb_pb_bank = next;
+    return uint2(page_bits[halfWave], page_bits[halfWave + 1u]);
+}}
+
+{read_fn}
+"#
+    )
+}
+
+/// Original single-bank form: clear, vote and read separated by three barriers.
+fn legacy_declarations(words: usize, lanes: usize, branchless: bool) -> String {
+    let (clear, vote) = if branchless {
         // Each of the 64 lanes clears a distinct word. Zero votes contribute
         // zero to the OR. Omitting both branches per vote keeps the large
         // field interpreter within the pipeline compiler's 1 MiB guest stack.
-        (64, 256, "page_bits[tid] = 0u;", "InterlockedOr(page_bits[tid >> 5], uint(vote) << (tid & 31u));")
+        ("page_bits[tid] = 0u;".to_string(), "InterlockedOr(page_bits[tid >> 5], uint(vote) << (tid & 31u));")
     } else {
-        let vote = SET_BIT;
-        if group == [1024, 1, 1] {
-            (32, 1024, "if (tid < 32u) page_bits[tid] = 0u;", vote)
-        } else {
-            (8, 256, "if (tid < 8u) page_bits[tid] = 0u;", vote)
-        }
+        (format!("if (tid < {words}u) page_bits[tid] = 0u;"), SET_BIT)
     };
-    let ballot = ballot_function(clear, vote);
+    let ballot = ballot_function(&clear, vote);
     format!(
         r#"
 groupshared uint page_bits[{words}];
 groupshared uint page_lane_values[{lanes}];
+
+void tb_page_init(uint tid) {{}}
 
 {ballot}
 
@@ -156,3 +237,7 @@ uint tb_page_read(uint tid, uint value, uint lane) {{
 "#
     )
 }
+
+#[cfg(test)]
+#[path = "../tests/hlsl/page_waves.rs"]
+mod tests;

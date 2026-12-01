@@ -1093,7 +1093,8 @@ fn translate_outputs_once_impl(
             hlsl.insert_str(0, fspx_wave::WAVE32);
         } else {
             let branchless = wave_cull && wave_cull::needs_branchless_ballots(ex);
-            hlsl.insert_str(0, &page_waves::declarations(compute_group(ex), branchless));
+            let lds = groupshared_bytes(&hlsl).map(|n| n + if post_cull { 12 } else { 0 });
+            hlsl.insert_str(0, &page_waves::declarations(compute_group(ex), branchless, lds));
         }
     }
     if scarlett_walk.is_some() || !em.ray_queries.is_empty() {
