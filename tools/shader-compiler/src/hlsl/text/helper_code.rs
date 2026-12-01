@@ -138,8 +138,9 @@ pub(in crate::hlsl) const OMOD: &str = r#"float tb_omod(float x, int k) {
 }
 "#;
 
-/// Dot-product helpers emitted only when a shader uses `v_dot*` instructions.
-pub(in crate::hlsl) const DOT_HELPERS: &str = r#"// S0.lo * S1.lo + S0.hi * S1.hi + S2 as native RDNA2 execution measured it,
+/// The f16 dot helper, emitted only with `v_dot2_f32_f16` or `v_dot2c_f32_f16`,
+/// after the f64 arithmetic helpers whose 128-bit sums and f32 rounding it calls.
+pub(in crate::hlsl) const DOT_F16_HELPERS: &str = r#"// S0.lo * S1.lo + S0.hi * S1.hi + S2 as native RDNA2 execution measured it,
 // the same under every MODE value (tools/native_rdna2/check_translated.py):
 // the exact sum rounded once to nearest even, a denormal S2 flushed, and the
 // first NaN of S0.lo, S1.lo, S0.hi, S1.hi and S2 returned quiet.
@@ -202,7 +203,10 @@ uint tb_dot2_f16(uint a, uint b, uint acc) {
     if (tb_u128_lt(m, mc)) return tb_f32_norm128(sc, top, tb_u128_sub(mc, m), 0x20u);
     return tb_f32_norm128(s, top, tb_u128_sub(m, mc), 0x20u);
 }
-uint tb_dot2_i16(uint a, uint b, uint acc, bool sat) {
+"#;
+
+/// Dot-product helpers emitted only when a shader uses `v_dot*` instructions.
+pub(in crate::hlsl) const DOT_HELPERS: &str = r#"uint tb_dot2_i16(uint a, uint b, uint acc, bool sat) {
     int p0 = (asint(a << 16) >> 16) * (asint(b << 16) >> 16);
     int p1 = (asint(a) >> 16) * (asint(b) >> 16);
     uint s0 = asuint(p0) + asuint(p1);

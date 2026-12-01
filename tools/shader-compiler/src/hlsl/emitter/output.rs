@@ -68,6 +68,9 @@ uint tb_quad_extrema(uint a, uint b, bool maximum, uint mode) {
         if needs_f64_div {
             h.push_str(float64_div::HELPERS);
         }
+        if self.insns.iter().any(|i| matches!(i.mnemonic.as_str(), "v_dot2_f32_f16" | "v_dot2c_f32_f16")) {
+            h.push_str(DOT_F16_HELPERS);
+        }
         if self.insns.iter().any(|i| i.mnemonic.starts_with("v_dot")) {
             h.push_str(DOT_HELPERS);
         }

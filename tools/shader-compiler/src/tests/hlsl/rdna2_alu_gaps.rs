@@ -167,3 +167,18 @@ fn mac_legacy_keeps_the_dx9_multiply() {
         assert!(hlsl.contains("tb_mull(asfloat(v1), asfloat(v2)) + asfloat(v4)"), "{hlsl}");
     }
 }
+
+/// The exact f16 dot helper calls the f64 arithmetic helpers, which only the
+/// f16 dot products bring in. A program with only the integer dot products
+/// must not get it, or DXC rejects the undeclared names it calls.
+#[test]
+fn integer_dot_products_leave_out_the_f16_dot_helper() {
+    // v_dot2_i32_i16 v3, v1, v2, v4
+    let hlsl = translate(&compute(&[0xcc14_4003, 0x1c12_0501])).unwrap().hlsl;
+    assert!(hlsl.contains("tb_dot2_i16("), "{hlsl}");
+    assert!(!hlsl.contains("tb_dot2_f16("), "{hlsl}");
+
+    // v_dot2c_f32_f16 v3, v1, v2 still gets the helper and what it calls.
+    let hlsl = translate(&compute(&[0x0406_0501])).unwrap().hlsl;
+    assert!(hlsl.contains("uint tb_dot2_f16(") && hlsl.contains("tb_u128_sub("), "{hlsl}");
+}
