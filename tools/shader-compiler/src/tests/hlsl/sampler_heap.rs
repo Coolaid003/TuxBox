@@ -1032,12 +1032,25 @@ fn rooted_constants_are_bound_where_the_root_has_them() {
 }
 
 #[test]
-fn unread_root_constants_do_not_refuse_a_rooted_program() {
+fn unread_root_constants_refuse_a_rooted_program_only_if_its_records_use_them() {
     let mut ex = rooted(Stage::Vertex, &[0x7e100280, 0xf80008cf, 0x08080808, 0xbf810000]);
     ex.output_sig = vec![element("SV_Position", 1)];
     ex.has_output_sig = true;
     ex.resources.clear();
     assert_eq!(rooted_constants(&ex), None);
+    // No instruction found reads them, but the records say the program does.
+    let error = super::super::translate(&ex).err();
+    assert_eq!(error.as_deref(), Some("the root constants of a rooted program are not resolved"));
+    // The program is given constants it doesn't use.
+    ex.fssm = fssm(&[[0, 0, 4, 500, 0x20a]], &[]);
+    assert_eq!(rooted_constants(&ex), None);
+    assert!(super::super::translate(&ex).is_ok());
+    // Without a root, only a register that is read is refused: here it is not s10 or s11.
+    let mut heap = SAMPLE;
+    (heap[0], heap[1]) = (0x8f008508, 0x8f018409); // s0 = s8 << 5, s1 = s9 << 4
+    let mut ex = pixel(&heap);
+    ex.fssm = fssm(&[CONSTANTS, RESOURCE_HEAP, SAMPLER_HEAP], &[USED, USED]);
+    assert!(resolved_constants(&ex, false).is_none());
     assert!(super::super::translate(&ex).is_ok());
 }
 

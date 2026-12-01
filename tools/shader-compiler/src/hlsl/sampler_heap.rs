@@ -176,6 +176,11 @@ pub(super) fn constant_sgprs(ex: &ShaderExtract) -> Vec<String> {
         .collect()
 }
 
+/// Whether the program's records say it uses a root constant.
+pub(super) fn reads_constants(ex: &ShaderExtract) -> bool {
+    tuxbox_dxbc::compute_table::records(&ex.fssm).into_iter().flatten().any(|[class, ..]| class == 2)
+}
+
 /// A header line naming the root constants a program reads and never receives: they stay zero.
 /// Empty when there are none. Programs with a packed plan, and mesh programs, bind theirs by name.
 pub(super) fn unresolved_inputs(ex: &ShaderExtract, packed: bool, live: &[String]) -> String {

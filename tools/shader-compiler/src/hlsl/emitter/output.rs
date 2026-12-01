@@ -258,6 +258,10 @@ uint tb_fmac_half(uint a, uint b, uint c) {
             if checked && let Some(reg) = sampler_heap::constant_sgprs(ex).iter().find(|r| self.live.contains(r)) {
                 return Err(format!("root constant {reg} of a {kind} program is not resolved"));
             }
+            // The live registers miss some reads, such as the high half of a 64-bit source.
+            if checked && ex.root_sig.is_some() && sampler_heap::reads_constants(ex) {
+                return Err(format!("the root constants of a {kind} program are not resolved"));
+            }
         }
         if let Some((_, key)) = root_constants {
             let (slot, space, count) = (key.register, key.space, key.count);
