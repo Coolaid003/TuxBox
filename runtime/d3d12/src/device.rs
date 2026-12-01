@@ -37,6 +37,7 @@ pub(crate) mod compute;
 mod compute_scene;
 mod compute_split;
 mod compute_table;
+pub(crate) mod console_heap;
 mod deferred;
 pub(crate) mod depth;
 mod descriptor_copy;
