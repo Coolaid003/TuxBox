@@ -219,22 +219,17 @@ pub(super) unsafe extern "system" fn create_heap(
     {
         return E_INVALIDARG;
     }
-    let mut limit = if desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
-        && desc.Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE
-        && desc.NumDescriptors > 1_000_000
-    {
-        descriptor_paging::most_visible_views(&this.native)
-    } else {
-        desc.NumDescriptors
-    };
-    if desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
-        && desc.Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE
-        && let Some(cap) = std::env::var("TUXBOX_DESCRIPTOR_HEAP_LIMIT")
-            .ok()
-            .and_then(|v| v.trim().parse::<u32>().ok())
-            .filter(|&n| n > 0)
-    {
-        limit = limit.min(cap);
+    let visible =
+        desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV && desc.Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    let most =
+        (visible && desc.NumDescriptors > 1_000_000).then(|| descriptor_paging::most_visible_views(&this.native));
+    let cap = std::env::var("TUXBOX_DESCRIPTOR_HEAP_LIMIT").ok().and_then(|v| v.trim().parse::<u32>().ok());
+    let limit = if visible { visible_slots(desc.NumDescriptors, most, cap) } else { desc.NumDescriptors };
+    if let Some(most) = most {
+        crate::diagnostics::log(&format!(
+            "shader-visible heap of {} descriptors: {limit} host slots (the driver allows {most})",
+            desc.NumDescriptors
+        ));
     }
     let needs_inline = this.state.device11_queue && desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     let (native, arena) = if desc.NumDescriptors > limit || needs_inline {
@@ -473,3 +468,21 @@ pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
     // SAFETY: `out` is null or the title's writable output (`# Safety`), as `depth::wrap` requires.
     unsafe { depth::wrap::<EXTENDED>(this, heap, desc, primary.as_ref(), initial, native, out) }
 }
+
+/// Slots in the host's shader-visible heap for a title's shader-visible
+/// CBV/SRV/UAV heap of `requested` descriptors. Past 1,000,000 a heap gets
+/// what the driver allows (`most`), at least 1,000,000, but no more slots than
+/// the heap bitmaps name one by one (`heap_writes::SLOTS`): a translated
+/// program records a read or a store at a higher host index only as unknown,
+/// and read residency then never keeps the texture it read. vkd3d-proton with
+/// a descriptor heap allows 16,000,000 (488 MiB at 32 bytes, in BAR memory on
+/// a resizable-BAR card) for a title asking for 1,245,184.
+/// `TUXBOX_DESCRIPTOR_HEAP_LIMIT` (`cap`) lowers it further.
+pub(super) fn visible_slots(requested: u32, most: Option<u32>, cap: Option<u32>) -> u32 {
+    let slots = most.map_or(requested, |most| most.clamp(1_000_000, tuxbox_dxbc::heap_writes::SLOTS));
+    cap.filter(|&cap| cap > 0).map_or(slots, |cap| slots.min(cap))
+}
+
+#[cfg(test)]
+#[path = "../tests/device/resources.rs"]
+mod tests;
