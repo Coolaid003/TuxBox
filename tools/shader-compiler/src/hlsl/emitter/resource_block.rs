@@ -895,7 +895,9 @@ impl<'a> Emitter<'a> {
                         // float view; a texel load does not (see `heap_load_ty`).
                         let cube = self.compute_heap && dim == 3;
                         let size = self.compute_heap && matches!(dim, 0..=5) && ins.mnemonic == "image_get_resinfo";
-                        let lod = self.pixel_heap && dim == 1 && ins.mnemonic == "image_get_lod";
+                        // A level query takes the coordinates within a slice, so a 2D
+                        // array is queried like the 2D view of one of its slices.
+                        let lod = self.pixel_heap && matches!(dim, 1 | 5) && ins.mnemonic == "image_get_lod";
                         // Heap image stores infer float, uint, or sint from the producing instructions.
                         let store = matches!(ins.mnemonic.as_str(), "image_store" | "image_store_mip")
                             && matches!(dim, 0 | 1 | 2 | 4 | 5)

@@ -86,6 +86,7 @@ CHECKS = {
                                         extra=("--layout", layout, "--multiwave"))
        for layout in ("linear", "2d", "3d")},
     "pixel-heap-offsets": Check("check_pixel_heap_offsets", emitter="pixel_heap_offsets", dxc=True),
+    "heap-lod": Check("check_heap_lod_gpu", emitter="heap_lod", dxc=True),
     "straight-pixel-quads": Check("check_straight_pixel_quads", emitter="straight_pixel_quads", dxc=True),
     "quad-guard": Check("check_quad_guard_gpu", emitter="quad_guard", dxc=True),
     "pixel-interp": Check("check_pixel_interp", emitter="pixel_interp", dxc=True),

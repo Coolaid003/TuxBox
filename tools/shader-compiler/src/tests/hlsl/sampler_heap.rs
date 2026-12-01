@@ -856,3 +856,38 @@ fn compute_programs_indexing_only_the_sampler_heap_read_it() {
     assert!(out.hlsl.contains("SamplerState samp66 = SamplerDescriptorHeap[66];"), "{}", out.hlsl);
     assert!(!out.hlsl.contains("register(s66"), "{}", out.hlsl);
 }
+
+/// `SAMPLE` with a level query in place of the sample: `image_get_lod` of the
+/// heap texture, with the view dimension in bits 3 to 5 of the first word.
+fn level_query(dim: u32) -> Vec<u32> {
+    let mut words = SAMPLE.to_vec();
+    words[6] = 0xf180_0100 | (dim << 3);
+    words
+}
+
+#[test]
+fn a_level_query_of_a_heap_2d_array_takes_the_coordinates_within_a_slice() {
+    let out = super::super::translate(&pixel(&level_query(5))).expect("a 2D array level query translates");
+    let query = out.hlsl.lines().find(|line| line.contains(".CalculateLevelOfDetail(")).expect("the query is emitted");
+    assert!(out.hlsl.contains("Texture2DArray"), "{}", out.hlsl);
+    // Two coordinates each for the clamped and the unclamped level, and no slice.
+    assert_eq!(query.matches("float2(asfloat(v4), asfloat(v5))").count(), 2, "{query}");
+    assert!(!query.contains("float3("), "{query}");
+}
+
+#[test]
+fn a_level_query_of_a_heap_2d_texture_is_as_before() {
+    let out = super::super::translate(&pixel(&level_query(1))).expect("a 2D level query translates");
+    let query = out.hlsl.lines().find(|line| line.contains(".CalculateLevelOfDetail(")).expect("the query is emitted");
+    assert_eq!(query.matches("float2(asfloat(v4), asfloat(v5))").count(), 2, "{query}");
+    assert!(!out.hlsl.contains("Texture2DArray"), "{}", out.hlsl);
+}
+
+#[test]
+fn level_queries_of_other_heap_views_stay_refused() {
+    // 1D, 3D, cube and 1D array views.
+    for dim in [0, 2, 3, 4] {
+        let reason = refusal(&pixel(&level_query(dim)));
+        assert_eq!(reason, format!("unsupported direct heap texture operation image_get_lod dim {dim}"), "dim {dim}");
+    }
+}
