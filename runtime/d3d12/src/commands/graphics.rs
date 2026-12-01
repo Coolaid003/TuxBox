@@ -307,11 +307,35 @@ pub(super) unsafe extern "system" fn sample_mask(list: &List, mask: u64) {
     // the title meant to leave untouched are shaded too. Failing the list here
     // would poison the queue and fail the title's Present.
     if mask != u64::MAX {
-        static FIRST: std::sync::Once = std::sync::Once::new();
-        crate::diagnostics::log_once(&FIRST, || {
-            format!("SetSampleMaskX quad mask {mask:#018x} ignored; drawing with full coverage")
-        });
+        let mut masks = IGNORED_MASKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(message) = ignored_mask(&mut masks, mask) {
+            crate::diagnostics::log(&message);
+        }
     }
+}
+
+/// How often each quad mask `sample_mask` ignored was set.
+static IGNORED_MASKS: std::sync::Mutex<std::collections::BTreeMap<u64, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The masks counted one by one. Past these, the rest share one count.
+const COUNTED_MASKS: usize = 64;
+
+/// Count one ignored mask. Returns the line to log the first time a mask is set
+/// and whenever its count reaches a power of two, so every mask a title uses is
+/// seen with how often it was used.
+fn ignored_mask(masks: &mut std::collections::BTreeMap<u64, u64>, mask: u64) -> Option<String> {
+    let key = if masks.contains_key(&mask) || masks.len() < COUNTED_MASKS { mask } else { u64::MAX };
+    let count = masks.entry(key).or_insert(0);
+    *count += 1;
+    let count = *count;
+    count.is_power_of_two().then(|| {
+        if key == u64::MAX {
+            format!("SetSampleMaskX: {count} other quad masks ignored; drawing with full coverage")
+        } else {
+            format!("SetSampleMaskX quad mask {mask:#018x} ignored ({count} times); drawing with full coverage")
+        }
+    })
 }
 
 // FD3D12CommandContext::RHIDispatchMeshShader calls slot 127 at Frosty
@@ -487,3 +511,7 @@ pub(super) unsafe extern "system" fn depth_bounds(list: &List, minimum: f32, max
         None => state.error = windows::Win32::Foundation::E_NOINTERFACE,
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/commands/graphics.rs"]
+mod tests;
