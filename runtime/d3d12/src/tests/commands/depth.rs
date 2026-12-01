@@ -2,6 +2,7 @@ use super::{legacy_range, selected_range};
 use windows::Win32::Graphics::Direct3D12::{D3D12_BARRIER_SUBRESOURCE_RANGE, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES};
 
 #[test]
+#[cfg_attr(miri, ignore = "calls GetErrorInfo, which Miri cannot emulate")]
 fn selected_range_handles_single_and_multi_slice_depth_pairs() {
     let all = D3D12_BARRIER_SUBRESOURCE_RANGE { IndexOrFirstMipLevel: u32::MAX, ..Default::default() };
     assert_eq!(selected_range(6, 1, &all).unwrap(), (0..6, true, false));
