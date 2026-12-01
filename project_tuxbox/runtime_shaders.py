@@ -61,6 +61,21 @@ class ShaderRefused(ValueError):
         return not self.cached or self.remembered
 
 
+# Requests translated by this process whose program reads a launch register
+# that nothing supplies (the translator's "unsupplied launch registers" line).
+UNSUPPLIED_LAUNCH = set()
+UNSUPPLIED_PREFIX = "// unsupplied launch registers:"
+
+
+def reads_unsupplied_launch(hlsl):
+    """Whether the translator's header names a launch register the program reads and nothing supplies."""
+    try:
+        with open(hlsl, encoding="utf-8", errors="replace") as source:
+            return any(next(source, "").startswith(UNSUPPLIED_PREFIX) for _ in range(4))
+    except OSError:
+        return False
+
+
 def verified_input(path, expected):
     data = bounded_shader(path)
     if hashlib.sha256(data).hexdigest() != expected:
@@ -590,6 +605,8 @@ def compile_request(source, key, tools, cache, session, *, remember=None, persis
             if reads_unresolved_input(hlsl):
                 UNRESOLVED_INPUTS.add(key)
             target = profile.read_text().strip()
+            if reads_unsupplied_launch(hlsl):
+                UNSUPPLIED_LAUNCH.add(key)
             # Mesh and amplification stages start at shader model 6.5. Linked
             # requests currently repack the outputs of vertex and geometry shaders.
             profiles = r"(vs|gs)_6_[016]|ms_6_[56]" if linked else r"((cs|ps|vs|gs)_6_[016]|cs_6_[45]|(ms|as)_6_[56]|lib_6_3)"

@@ -1117,6 +1117,7 @@ fn translate_outputs_once_impl(
     if material_classify {
         hlsl.insert_str(0, ps09_classify::DECLARATIONS);
     }
+    hlsl.insert_str(0, &em.unsupplied_line());
     hlsl.insert_str(0, &sampler_heap::unresolved_inputs(ex, em.packed.is_some(), &live_in));
     hlsl.insert_str(0, &format!("// entry-live registers (read before written): {}\n", live_in.join(" ")));
     // A host lays a derivative-taking group out two by two, so a wave of a group wider

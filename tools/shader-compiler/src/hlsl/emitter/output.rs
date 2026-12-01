@@ -570,6 +570,7 @@ uint tb_fmac_half(uint a, uint b, uint c) {
                     plan.init_args(&mut h);
                 }
                 h.push_str(&self.heap_handle_decls());
+                self.note_unsupplied(&h);
                 h.push_str(&self.body);
                 h.push_str("}\n");
                 return Ok(h);
@@ -664,6 +665,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{"
                 plan.init_args(&mut h);
             }
             h.push_str(&self.heap_handle_decls());
+            self.note_unsupplied(&h);
             h.push_str(&self.body);
             h.push_str(
                 "}
@@ -1003,6 +1005,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{"
         }
         h.push_str(&init);
         h.push_str(&self.heap_handle_decls());
+        self.note_unsupplied(&h);
         h.push_str(&self.body);
         // Native stencil reference export stores the low byte. An R8_UINT
         // render target instead saturates a 32-bit shader result at 255.

@@ -470,6 +470,8 @@ struct Emitter<'a> {
     dsel_moves: HashMap<usize, (u16, u16)>,
     /// Registers read before written (entry ABI), from `live_in`.
     live: Vec<String>,
+    /// Entry-live launch registers no setup code assigns and no binding names (`launch`).
+    unsupplied: Vec<String>,
     /// Pixel shader needs its position within the 2x2 quad (ds_swizzle).
     uses_quad: bool,
     compute_swizzle: bool,
