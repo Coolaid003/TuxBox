@@ -8,6 +8,22 @@ impl<'a> Emitter<'a> {
         self.is_cs || self.ex.stage == Stage::Mesh
     }
 
+    /// The words of group memory a compute program's own accesses need: the console's
+    /// allocation, rounded up to a 128-dword granule (inferred: AMD's public compiler encodes
+    /// `LDS_SIZE` in 512-byte units from GFX7 on). The console returns 0 for a read past
+    /// the allocation and drops a write, as `tb_lds_load` and `tb_lds_store` do past
+    /// `TB_LDS_WORDS`, so a larger array only costs occupancy: at the 8192-word default a
+    /// 32-thread group holds 32 KiB, and an NVIDIA SM fits about seven such groups.
+    /// `None` keeps the default: an unknown or empty allocation, or the 8x8 tile filter,
+    /// whose exchange reuses the array at its own lane offsets.
+    pub(in crate::hlsl) fn guest_lds_words(&self) -> Option<u32> {
+        if self.ex.stage != Stage::Compute || self.lds_tile.is_some() {
+            return None;
+        }
+        let bytes = tuxbox_dxbc::fssm::compute_lds_bytes(&self.ex.fssm).filter(|&bytes| bytes > 0)?;
+        Some(bytes.div_ceil(512) * 128)
+    }
+
     /// Group shared memory, ring buffer and lane exchange instructions.
     pub(in crate::hlsl) fn emit_ds(&mut self, idx: usize, ins: &Insn, is_ps: bool) -> Result<(), String> {
         let m = ins.mnemonic.as_str();
