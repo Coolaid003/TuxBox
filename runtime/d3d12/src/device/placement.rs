@@ -9,7 +9,7 @@ mod guarded_copy;
 mod guarded_digest;
 mod guest_read;
 mod heap_writes;
-mod lazy;
+pub(super) mod lazy;
 mod read_residency;
 pub(crate) use read_residency::enabled as read_residency_enabled;
 mod mips;

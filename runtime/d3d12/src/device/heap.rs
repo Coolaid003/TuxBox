@@ -47,6 +47,7 @@ fn strict_buffer_import() -> bool {
 
 const IMPORTED_HEAP: GUID = GUID::from_u128(0xc2a3c751_1d00_470c_8efd_5da145efd165);
 const IMPORTED_BACKING: GUID = GUID::from_u128(0x8e4b912c_7a3f_4d9e_b512_6c8a0f3d2e19);
+const USERPTR_RANGE: GUID = GUID::from_u128(0x9b7e2f41_3a6c_4d18_8f02_5e1c9d4a7b31);
 const COMMITTED: GUID = GUID::from_u128(0x071c1ab8_fb96_4e54_b08a_a8ad2ddf7cfa);
 
 pub(super) struct BackingGuard {
@@ -96,20 +97,43 @@ unsafe extern "system" fn unknown_query<N, S>(
     windows::Win32::Foundation::S_OK
 }
 
+/// # Safety
+///
+/// `slots` must be a static vtable matching `unknown_query::<(), T>`, `add_ref::<(), T>`, `release::<(), T>`.
+unsafe fn attach_heap_marker<T: 'static>(
+    heap: &ID3D12Heap,
+    slots: &'static Slots<3>,
+    guid: &GUID,
+    state: T,
+) -> windows::core::Result<()> {
+    let mut out = core::ptr::null_mut();
+    // SAFETY: `slots` is the static vtable for unit proxies holding `T` (guaranteed by caller), and `out` is
+    // a local; the new proxy's one reference passes to `marker`, and the heap takes its own.
+    unsafe {
+        crate::proxy::allocate(slots, &[], (), None, state, &mut out).ok()?;
+        let marker = windows::core::IUnknown::from_raw(out);
+        heap.SetPrivateDataInterface(guid, &marker)
+    }
+}
+
 fn attach_heap_guard(heap: &ID3D12Heap, guard: &Arc<BackingGuard>) -> windows::core::Result<()> {
     static GUARD_SLOTS: Slots<3> = [
         crate::slot!(unknown_query::<(), Arc<BackingGuard>>),
         crate::slot!(crate::proxy::add_ref::<(), Arc<BackingGuard>>),
         crate::slot!(crate::proxy::release::<(), Arc<BackingGuard>>),
     ];
-    let mut out = core::ptr::null_mut();
-    // SAFETY: `GUARD_SLOTS` is the table for these unit proxies with a guard state, and `out` is a local; the
-    // new proxy's one reference passes to `marker`, and the heap takes its own.
-    unsafe {
-        crate::proxy::allocate(&GUARD_SLOTS, &[], (), None, guard.clone(), &mut out).ok()?;
-        let marker = windows::core::IUnknown::from_raw(out);
-        heap.SetPrivateDataInterface(&IMPORTED_BACKING, &marker)
-    }
+    // SAFETY: `GUARD_SLOTS` matches `Arc<BackingGuard>` unit proxies.
+    unsafe { attach_heap_marker(heap, &GUARD_SLOTS, &IMPORTED_BACKING, guard.clone()) }
+}
+
+fn attach_userptr_pin(heap: &ID3D12Heap, pin: super::placement::lazy::UserptrPin) -> windows::core::Result<()> {
+    static PIN_SLOTS: Slots<3> = [
+        crate::slot!(unknown_query::<(), super::placement::lazy::UserptrPin>),
+        crate::slot!(crate::proxy::add_ref::<(), super::placement::lazy::UserptrPin>),
+        crate::slot!(crate::proxy::release::<(), super::placement::lazy::UserptrPin>),
+    ];
+    // SAFETY: `PIN_SLOTS` matches `UserptrPin` unit proxies.
+    unsafe { attach_heap_marker(heap, &PIN_SLOTS, &USERPTR_RANGE, pin) }
 }
 
 fn attach_import(resource: &ID3D12Resource, heap: &Arc<ImportedHeap>) -> windows::core::Result<()> {

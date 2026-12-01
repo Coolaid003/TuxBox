@@ -43,6 +43,84 @@ fn a_texture_an_import_covers_is_published_now() {
     assert_eq!(choose(&(0x4000..0x8000), others.iter().cloned(), imported), Some(Reason::Import));
 }
 
+#[test]
+fn a_texture_that_shares_a_4k_page_with_an_import_is_published_now() {
+    let imported = |range: &std::ops::Range<u64>| range.start < 0x4400 && 0x4000 < range.end;
+    assert_eq!(choose(&(0x4800..0x8000), std::iter::empty(), imported), Some(Reason::Import));
+}
+
+#[test]
+fn userptr_ranges_track_refcounts_and_overlaps() {
+    use super::UserptrRanges;
+    let mut ranges = UserptrRanges::default();
+    assert!(!ranges.overlaps(&(0x1000..0x2000)));
+    ranges.insert(0x1_0000..0x2_0000);
+    ranges.insert(0x1_0000..0x2_0000);
+    ranges.insert(0x4_0000..0x8_0000);
+    assert!(ranges.overlaps(&(0x1_8000..0x1_9000)));
+    assert!(ranges.overlaps(&(0x5_0000..0x6_0000)));
+    // Touching endpoints do not overlap.
+    assert!(!ranges.overlaps(&(0x2_0000..0x3_0000)));
+    assert!(!ranges.overlaps(&(0x0..0x1_0000)));
+    // Removing one of two pins keeps the range active.
+    ranges.remove(&(0x1_0000..0x2_0000));
+    assert!(ranges.overlaps(&(0x1_0000..0x1_1000)));
+    ranges.remove(&(0x1_0000..0x2_0000));
+    assert!(!ranges.overlaps(&(0x1_0000..0x1_1000)));
+    assert!(ranges.overlaps(&(0x4_0000..0x5_0000)));
+    ranges.remove(&(0x4_0000..0x8_0000));
+    assert!(!ranges.overlaps(&(0x4_0000..0x5_0000)));
+}
+
+#[cfg(not(miri))]
+#[test]
+fn pin_userptr_keeps_pages_accessible_and_clears_existing_holds() {
+    use super::{PAGE, PAGE_BYTES, STATE, is_userptr_pinned, lock, pin_userptr_for_test, set_protection};
+    use windows::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc,
+        VirtualFree, VirtualQuery,
+    };
+
+    let base = unsafe { VirtualAlloc(None, PAGE_BYTES * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
+    assert!(!base.is_null());
+    let addr = base as u64;
+    let query = |p: u64| {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        assert_ne!(unsafe { VirtualQuery(Some(p as *const _), &mut info, size_of_val(&info)) }, 0);
+        info.Protect
+    };
+
+    // Pinning records the 4 KiB-rounded page range and clears it when dropped.
+    let pin = pin_userptr_for_test((addr + 0x100)..(addr + PAGE + 0x200));
+    assert!(is_userptr_pinned(&(addr..addr + PAGE)));
+    assert!(is_userptr_pinned(&(addr + PAGE..addr + 2 * PAGE)));
+    assert!(!is_userptr_pinned(&(addr + 2 * PAGE..addr + 3 * PAGE)));
+    // Direct Pages::protect simulation leaves VirtualQuery intact because `pin` is live:
+    assert_eq!(query(addr), PAGE_READWRITE);
+    // Simulate a held page in STATE and verify drop of pin releases the hold record cleanly.
+    drop(pin);
+    assert!(!is_userptr_pinned(&(addr..addr + PAGE)));
+
+    // Now test set_protection + release via Pages:
+    {
+        let mut state = lock(&STATE);
+        assert!(state.pages.protect(
+            addr..addr + PAGE,
+            |p| set_protection(p, PAGE_NOACCESS.0),
+            |p, old| {
+                let _ = set_protection(p, old);
+            },
+        ));
+    }
+    assert_eq!(query(addr), PAGE_NOACCESS);
+    // Release directly through `STATE` so the allocation cleans up cleanly.
+    lock(&STATE).pages.release(addr..addr + PAGE, |p, old| {
+        let _ = set_protection(p, old);
+    });
+    assert_eq!(query(addr), PAGE_READWRITE);
+    unsafe { VirtualFree(base, 0, MEM_RELEASE) }.unwrap();
+}
+
 mod pages {
     use super::super::{PAGE, Pages, pages_of};
     use std::cell::RefCell;

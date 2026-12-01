@@ -74,12 +74,13 @@ impl PagePools {
         pin_live: Arc<std::sync::atomic::AtomicBool>,
         source: &'static str,
         mirror: bool,
+        mut userptr_pin: Option<super::super::placement::lazy::UserptrPin>,
     ) -> windows::core::Result<Arc<PieceHeap>> {
         if mirror {
             let native = super::shadow::open_shadow_piece(device, address, bytes, pin_live, guard, source)?;
             return Ok(Arc::new(PieceHeap { native }));
         }
-        let open = || -> windows::core::Result<Arc<PieceHeap>> {
+        let mut open = || -> windows::core::Result<Arc<PieceHeap>> {
             // SAFETY: the range is title memory xmem holds for this import, and stays held while the heap
             // lives; the heap only references it.
             let native = unsafe {
@@ -89,6 +90,9 @@ impl PagePools {
                 trace_import_failure(source, "scattered-sized", bytes, error.code());
             })?;
             attach_heap_guard(&native, guard)?;
+            if let Some(pin) = userptr_pin.take() {
+                attach_userptr_pin(&native, pin)?;
+            }
             Ok(Arc::new(PieceHeap { native }))
         };
         let key = if bytes == u64::from(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT) {
@@ -134,6 +138,7 @@ impl PagePools {
         pin: ImportPin,
         source: &'static str,
         mirror: bool,
+        mut userptr_pin: Option<super::super::placement::lazy::UserptrPin>,
     ) -> windows::core::Result<Arc<ImportedHeap>> {
         let memory = backing.address;
         let open = || -> windows::core::Result<Arc<ImportedHeap>> {
@@ -148,6 +153,9 @@ impl PagePools {
             .inspect_err(|error| {
                 trace_import_failure(source, "sized", size, error.code());
             })?;
+            if let Some(pin) = userptr_pin.take() {
+                attach_userptr_pin(&native, pin)?;
+            }
             Ok(Arc::new(ImportedHeap::direct(native, pin, backing)?))
         };
         if size == u64::from(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT) {
