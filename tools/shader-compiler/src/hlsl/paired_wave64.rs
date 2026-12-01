@@ -118,6 +118,7 @@ fn paired_once(ex: &ShaderExtract, spills: bool) -> Result<Translated, String> {
         let d = super::bvh_node::declarations(&hlsl);
         hlsl.insert_str(0, &d);
     }
+    hlsl.insert_str(0, &super::sampler_heap::unresolved_inputs(ex, em.packed.is_some(), &live_in));
     hlsl.insert_str(0, &format!("// entry-live registers (read before written): {}\n", live_in.join(" ")));
     Ok(Translated {
         hlsl,

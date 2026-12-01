@@ -418,6 +418,19 @@ def stride_table_retry(xshader, cooked, flags, hlsl, profile):
     return match.group(1) if match else None
 
 
+# Requests this process translated whose program reads an input it never receives.
+UNRESOLVED_INPUTS = set()
+
+
+def reads_unresolved_input(hlsl):
+    """Whether the translator's header names an input of the program that stays zero."""
+    try:
+        with open(hlsl, encoding="utf-8", errors="replace") as source:
+            return any(next(source, "").startswith("// unresolved inputs:") for _ in range(2))
+    except OSError:
+        return False
+
+
 def _write_session_reply(output, reply, data):
     """Clone the private, validated output when the filesystem supports CoW."""
     if len(data) >= 65536 and output is not None:
@@ -555,6 +568,8 @@ def compile_request(source, key, tools, cache, session, *, remember=None, persis
                 dest = cache / (variant_digest + ".cso")
                 checksum = dest.with_suffix(".sha256")
                 refusal = dest.with_suffix(".unsupported")
+            if reads_unresolved_input(hlsl):
+                UNRESOLVED_INPUTS.add(key)
             target = profile.read_text().strip()
             # Mesh and amplification stages start at shader model 6.5. Linked
             # requests currently repack the outputs of vertex and geometry shaders.

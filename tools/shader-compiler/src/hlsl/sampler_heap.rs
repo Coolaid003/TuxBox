@@ -176,6 +176,22 @@ pub(super) fn constant_sgprs(ex: &ShaderExtract) -> Vec<String> {
         .collect()
 }
 
+/// A header line naming the root constants a program reads and never receives: they stay zero.
+/// Empty when there are none. Programs with a packed plan, and mesh programs, bind theirs by name.
+pub(super) fn unresolved_inputs(ex: &ShaderExtract, packed: bool, live: &[String]) -> String {
+    if packed || !matches!(ex.stage, Stage::Vertex | Stage::Pixel | Stage::Compute) {
+        return String::new();
+    }
+    let filled = resolved_constants(ex, packed)
+        .map_or_else(Vec::new, |(start, key)| (0..key.count).map(|k| format!("s{}", u32::from(start) + k)).collect());
+    let unset: Vec<String> =
+        constant_sgprs(ex).into_iter().filter(|reg| live.contains(reg) && !filled.contains(reg)).collect();
+    if unset.is_empty() {
+        return String::new();
+    }
+    format!("// unresolved inputs: {} (root constants)\n", unset.join(" "))
+}
+
 /// HLSL name of root constant `component`.
 pub(super) fn constant_name(key: &DirectSampler, component: u32) -> String {
     match key.count {

@@ -21,6 +21,7 @@ from project_tuxbox.runtime_shaders import (COMPUTE_TIMEOUT,
                                             compile_dxil,
                                             compile_request,
                                             o0_timeout,
+                                            reads_unresolved_input,
                                             serve,
                                             snapshot_compiler_cache,
                                             inlining_flags)
@@ -146,6 +147,30 @@ class RuntimeShaderLinks(unittest.TestCase):
                         compile_request(source, key, self.tools, self.cache, self.session)
                     path.write_bytes(old)
                 self.assertEqual(pipeline.call_count, 4)
+
+    def test_a_program_with_an_input_it_never_receives_is_counted(self):
+        header = b"// entry-live registers (read before written): s10\n"
+        cases = ((header + b"// unresolved inputs: s10 (root constants)\nvoid main() {}", True),
+                 (header + b"// other\n// unresolved inputs: s10\n", False), (header, False), (b"", False))
+        hlsl = self.cache / "shader.hlsl"
+        for text, expected in cases:
+            hlsl.write_bytes(text)
+            self.assertEqual(reads_unresolved_input(hlsl), expected, text)
+        hlsl.unlink()
+        self.assertFalse(reads_unresolved_input(hlsl))
+
+        def run(args, **kwargs):
+            if args[0] == "xshader":
+                args[args.index("--hlsl-out") + 1].write_bytes(cases[0][0])
+                args[args.index("--profile-out") + 1].write_text("gs_6_0")
+            elif args[0] == "dxc":
+                args[args.index("-Fo") + 1].write_bytes(portable_program(2, args[-1].read_bytes()))
+
+        key, source = self.request(portable_program(0, b"r0.z"))
+        with patch("project_tuxbox.runtime_shaders.UNRESOLVED_INPUTS", set()) as counted, \
+                patch("project_tuxbox.runtime_shaders.run_tool", side_effect=run):
+            self.assertTrue(compile_request(source, key, self.tools, self.cache, self.session))
+            self.assertEqual(counted, {key})
 
     def test_compile_request_accepts_profile_with_trailing_whitespace(self):
         result = portable_program(2, b"main")

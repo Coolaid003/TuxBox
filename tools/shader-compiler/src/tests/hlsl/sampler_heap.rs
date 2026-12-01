@@ -1001,6 +1001,9 @@ fn rooted_constants_are_bound_where_the_root_has_them() {
         };
         let constants = |register, space, num32| RootParamKind::Constants { register, space, num32 };
         assert_eq!(resolved(&|_| ()), (Some((10, 500, 0, 4)), None));
+        // A packed plan reads its arguments by name.
+        assert!(resolved_constants(&ex, false).is_some());
+        assert!(resolved_constants(&ex, true).is_none());
         // The host binds the register the root names, and may hold more constants than are read.
         assert_eq!(resolved(&parameter(constants(7, 3, 4), 0)), (Some((10, 7, 3, 4)), None));
         assert_eq!(resolved(&parameter(constants(500, 0, 9), 0)), (Some((10, 500, 0, 4)), None));
@@ -1046,4 +1049,31 @@ fn more_than_four_rooted_constants_are_declared_without_padding() {
         crate::meta::RootParamKind::Constants { register: 500, space: 0, num32: 5 };
     let out = super::super::translate(&ex).unwrap();
     assert!(out.hlsl.contains("s10 = tb_index500_0_0;") && out.hlsl.contains("s13 = tb_index500_0_3;"), "{}", out.hlsl);
+}
+
+#[test]
+fn a_root_constant_that_is_never_filled_is_named_in_the_header() {
+    let note = |ex: &ShaderExtract| {
+        let hlsl = super::super::translate(ex).unwrap().hlsl;
+        hlsl.lines().find(|l| l.starts_with("// unresolved inputs")).map(String::from)
+    };
+    // Nothing is said of constants that are bound, or of unread ones.
+    assert_eq!(note(&rooted_vertex()), None);
+    assert_eq!(note(&rooted_pixel()), None);
+    // A root-less program that does not index the heap is accepted with zeros.
+    let mut ex = rooted_vertex();
+    ex.root_sig = None;
+    ex.has_root_sig = false;
+    assert_eq!(note(&ex), None);
+    ex.resources.clear();
+    assert_eq!(note(&ex).as_deref(), Some("// unresolved inputs: s10 s13 (root constants)"));
+    // The line is the second one, and the only difference.
+    let hlsl = super::super::translate(&ex).unwrap().hlsl;
+    assert!(hlsl.lines().nth(1).unwrap().starts_with("// unresolved inputs"), "{hlsl}");
+    let live = ["s10".to_owned(), "s9".to_owned()];
+    assert_eq!(unresolved_inputs(&ex, false, &live), "// unresolved inputs: s10 (root constants)\n");
+    assert_eq!(unresolved_inputs(&ex, true, &live), "");
+    assert_eq!(unresolved_inputs(&ex, false, &live[1..]), "");
+    ex.stage = Stage::Mesh;
+    assert_eq!(unresolved_inputs(&ex, false, &live), "");
 }
