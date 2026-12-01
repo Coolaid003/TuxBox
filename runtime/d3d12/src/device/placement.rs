@@ -1064,11 +1064,23 @@ pub(crate) unsafe fn submit(
         let worker = access.worker(&device.native, &placements.memory.failed)?;
         // SAFETY: `queue` is live; `GetDesc` only reads it.
         let kind = unsafe { queue.GetDesc() }.Type;
-        let readback = if writes.is_empty() {
+        lazy::count(writes);
+        // Textures nothing but the CPU could read wait for an access (see `lazy`).
+        let kept: Vec<Arc<Texture>>;
+        let published: &[Arc<Texture>] = if lazy::mode() == lazy::Mode::On {
+            kept = writes
+                .iter()
+                .filter(|texture| !(lazy::reason(texture).is_none() && lazy::defer(texture, &device.native, &worker.spares)))
+                .cloned()
+                .collect();
+            &kept
+        } else {
+            writes
+        };
+        let readback = if published.is_empty() {
             None
         } else {
-            lazy::count(writes);
-            Some(writeback::Readback::record(&device.native, kind, writes, &worker.spares)?)
+            Some(writeback::Readback::record(&device.native, kind, published, &worker.spares)?)
         };
         let deferred = if candidates.is_empty() && !reads {
             None

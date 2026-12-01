@@ -415,6 +415,33 @@ fn a_large_table_evicts_in_one_pass_over_the_use_order() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "takes too long under Miri")]
+fn allocations_behind_pinned_tables_do_not_each_walk_past_them() {
+    // The oldest tables stay pinned while the GPU is behind, so every
+    // eviction meets them first. A full heap that evicts just enough for each
+    // new table walks past all of them again on every allocation: a title that
+    // makes a thousand new tables a frame then spends its frame in here.
+    const PINNED: u32 = 10_000;
+    const LIMIT: u32 = 2 * PINNED;
+    let arena = test_arena(8 * LIMIT, LIMIT);
+    let mut held = DescriptorLeases::default();
+    for logical in 0..PINNED {
+        arena.gpu_table(addr_of(&arena, logical), 1, &[], &mut held).unwrap();
+    }
+    for logical in PINNED..LIMIT {
+        arena.gpu_table(addr_of(&arena, logical), 1, &[], &mut DescriptorLeases::default()).unwrap();
+    }
+    let started = Instant::now();
+    for logical in LIMIT..LIMIT + PINNED {
+        arena.gpu_table(addr_of(&arena, logical), 1, &[], &mut DescriptorLeases::default()).unwrap();
+    }
+    let elapsed = started.elapsed();
+    let tables = arena.tables.read().unwrap();
+    assert!((0..PINNED).all(|logical| tables.ranges.contains_key(&(logical, 1))), "a pinned table was evicted");
+    assert!(elapsed < Duration::from_secs(1), "{PINNED} allocations behind {PINNED} pinned tables took {elapsed:?}");
+}
+
+#[test]
 fn eviction_skips_pinned_tables_and_keeps_the_use_order_in_step() {
     let arena = test_arena(64, 8);
     let mut held = DescriptorLeases::default();

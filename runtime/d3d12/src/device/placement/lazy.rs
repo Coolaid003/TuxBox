@@ -39,10 +39,14 @@ pub(super) enum Reason {
     Import,
     /// Another live placed image overlaps its range.
     Alias,
+    /// Another live placed image has bytes in one of its pages. Deferring
+    /// protects whole pages, so reading or publishing that image would fault
+    /// and publish this one every time.
+    Page,
 }
 
-/// `TUXBOX_LAZY_PUBLICATION`: `1` defers, `count` tallies what would be
-/// deferred and publishes everything as before.
+/// `TUXBOX_LAZY_PUBLICATION`: deferring unless `0`; `count` tallies what
+/// would be deferred and publishes everything.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     Off,
@@ -70,8 +74,17 @@ pub(super) fn choose(
     if imported(range) {
         return Some(Reason::Import);
     }
-    let mut others = others;
-    others.any(|other| other.start < range.end && range.start < other.end).then_some(Reason::Alias)
+    let pages = pages_of(range);
+    let mut reason = None;
+    for other in others {
+        if other.start < range.end && range.start < other.end {
+            return Some(Reason::Alias);
+        }
+        if other.start < pages.end && pages.start < other.end {
+            reason = Some(Reason::Page);
+        }
+    }
+    reason
 }
 
 /// A placed image no larger than this could start below a texture and still
@@ -83,7 +96,8 @@ pub(super) fn reason(texture: &Arc<Texture>) -> Option<Reason> {
     let range = texture.address..texture.address.saturating_add(texture.size);
     let others = texture.images.upgrade().map(|images| {
         let map = lock(&images.map);
-        map.range(range.start.saturating_sub(LARGEST)..range.end)
+        // To the end of its last page: an image starting there shares it.
+        map.range(range.start.saturating_sub(LARGEST)..pages_of(&range).end)
             .flat_map(|(_, aliases)| aliases.iter())
             .filter_map(|alias| alias.texture.upgrade())
             .filter(|other| !Arc::ptr_eq(other, texture))
@@ -116,7 +130,7 @@ pub(super) fn count(written: &[Arc<Texture>]) {
         let slot = match reason(texture) {
             None => &mut tally.deferred,
             Some(Reason::Import) => &mut tally.import,
-            Some(Reason::Alias) => &mut tally.alias,
+            Some(Reason::Alias | Reason::Page) => &mut tally.alias,
         };
         slot.0 += 1;
         slot.1 += texture.size;

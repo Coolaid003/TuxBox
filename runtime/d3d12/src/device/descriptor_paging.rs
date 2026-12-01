@@ -70,6 +70,8 @@ struct InlineDescriptor {
     reserved: [u64; 2],
 }
 pub(super) const INLINE_BYTES: usize = size_of::<InlineDescriptor>();
+/// A full shader-visible heap evicts until this share of it is free again.
+const EVICTION_RESERVE_FRACTION: u32 = 16;
 
 /// Fence completion oracle used for non-blocking retirement of in-flight batches.
 #[derive(Clone)]
@@ -209,6 +211,11 @@ impl Tables {
         Some(slot)
     }
 
+    /// Slots free for new tables: released spans plus the never-used tail.
+    fn room(&self, arena: &Arena) -> u32 {
+        self.free.free_slots().saturating_add(arena.limit.saturating_sub(self.used))
+    }
+
     fn allocate_contiguous(&mut self, arena: &Arena, length: u32, retired: &mut RetiredViews) -> Result<u32> {
         if let Some(slot) = self.try_alloc_contiguous(arena.limit, length) {
             return Ok(slot);
@@ -219,8 +226,16 @@ impl Tables {
         }
         let started = Instant::now();
         let mut cost = EvictionCost::default();
-        let result =
-            self.evict_until(arena, retired, &mut cost, |tables| tables.try_alloc_contiguous(arena.limit, length));
+        // The oldest tables are often still pinned by work the GPU has not
+        // finished, and every eviction pass walks past them first. Evicting just
+        // enough for this table made each of the next allocations repeat that
+        // walk; leaving a reserve free lets one walk serve many tables.
+        let reserve = (arena.limit / EVICTION_RESERVE_FRACTION).max(length);
+        let result = self
+            .evict_until(arena, retired, &mut cost, |tables| {
+                (tables.room(arena) >= reserve).then(|| tables.try_alloc_contiguous(arena.limit, length)).flatten()
+            })
+            .or_else(|| self.try_alloc_contiguous(arena.limit, length));
         self.log_slow_eviction("table", length, started.elapsed(), &cost);
         if result.is_none() {
             self.log_exhausted(arena, length);

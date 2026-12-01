@@ -21,6 +21,19 @@ fn a_texture_another_image_overlaps_is_published_now() {
 }
 
 #[test]
+fn a_texture_that_shares_a_page_with_another_image_is_published_now() {
+    // Deferring makes whole pages inaccessible. Reading or publishing an image
+    // that ends in the same page would fault and publish this one each time.
+    let before = [0x3000..0x4400];
+    assert_eq!(choose(&(0x4800..0x8000), before.iter().cloned(), none), Some(Reason::Page));
+    let after = [0x8c00..0x9000];
+    assert_eq!(choose(&(0x4000..0x8400), after.iter().cloned(), none), Some(Reason::Page));
+    // Images in other pages leave it deferred.
+    let apart = [0x3000..0x4000, 0x9000..0xa000];
+    assert_eq!(choose(&(0x4800..0x8400), apart.iter().cloned(), none), None);
+}
+
+#[test]
 fn a_texture_an_import_covers_is_published_now() {
     // The GPU can read title memory there directly, through the imported buffer.
     let imported = |range: &std::ops::Range<u64>| range.start < 0x5000 && 0x4800 < range.end;
