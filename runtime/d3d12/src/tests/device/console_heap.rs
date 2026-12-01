@@ -360,3 +360,110 @@ fn a_structure_is_found_by_each_address_it_is_named_at() {
     heap.forget(0x1000);
     assert!(heap.placed(0x1000).is_none() && heap.placed(0x2000).is_some());
 }
+
+/// Names a structure of 600 bytes at `address`, sure to cover `extent` bytes there.
+fn built(book: &mut Book, address: u64, extent: u64) {
+    let at = book.places.take(600, 0).unwrap();
+    book.claim(&[address], extent, 0);
+    book.name(&[address], placed(at), 600, 0);
+}
+
+#[test]
+fn a_structure_built_inside_another_gives_the_other_up() {
+    let mut book = Book::new(1 << 20);
+    built(&mut book, 0x1000, 0x800);
+    built(&mut book, 0x1400, 0x100);
+    assert!(!book.structures.contains_key(&0x1000));
+    assert!(book.structures.contains_key(&0x1400));
+    assert_eq!((book.overlapped, book.named.len(), book.extents.len()), (1, 1, 1));
+}
+
+#[test]
+fn a_structure_that_reaches_a_later_address_gives_that_one_up() {
+    let mut book = Book::new(1 << 20);
+    built(&mut book, 0x1400, 0x100);
+    built(&mut book, 0x17ff, 0x100);
+    built(&mut book, 0x1000, 0x800);
+    assert!(book.structures.contains_key(&0x1000));
+    assert!(!book.structures.contains_key(&0x1400) && !book.structures.contains_key(&0x17ff));
+    assert_eq!((book.overlapped, book.named.len()), (2, 1));
+}
+
+#[test]
+fn structures_side_by_side_are_both_kept() {
+    let mut book = Book::new(1 << 20);
+    built(&mut book, 0x1000, 0x400);
+    built(&mut book, 0x1400, 0x400);
+    built(&mut book, 0xc00, 0x400);
+    assert_eq!((book.overlapped, book.structures.len(), book.extents.len()), (0, 3, 3));
+}
+
+#[test]
+fn a_structure_keeps_the_other_address_it_is_named_at_and_claims_nothing_without_an_extent() {
+    let mut book = Book::new(1 << 20);
+    let at = book.places.take(600, 0).unwrap();
+    book.claim(&[0x1000, 0x1200], 0x400, 0);
+    book.name(&[0x1000, 0x1200], placed(at), 600, 0);
+    assert_eq!((book.overlapped, book.structures.len()), (0, 2));
+    // No extent: nothing is given up, even an address one byte further.
+    let other = book.places.take(600, 0).unwrap();
+    book.claim(&[0xfff], 0, 0);
+    book.name(&[0xfff], placed(other), 600, 0);
+    assert_eq!((book.overlapped, book.structures.len()), (0, 3));
+}
+
+#[test]
+fn a_structure_forgotten_no_longer_claims_its_bytes() {
+    let mut book = Book::new(1 << 20);
+    built(&mut book, 0x1000, 0x800);
+    book.forget(0x1000, 0);
+    built(&mut book, 0x1400, 0x100);
+    assert_eq!((book.overlapped, book.structures.len(), book.extents.len()), (0, 1, 1));
+}
+
+#[test]
+fn a_structure_that_finds_no_place_still_gives_up_what_the_title_built_over() {
+    let mut book = Book::new(1 << 20);
+    built(&mut book, 0x1400, 0x100);
+    assert!(!book.built_over(&[0x1000], None, 600, 0x800, 0));
+    assert!(!book.structures.contains_key(&0x1400) && !book.structures.contains_key(&0x1000));
+    assert_eq!((book.overlapped, book.named.len(), book.extents.len()), (1, 0, 0));
+}
+
+fn pending(generation: u64) -> Reread {
+    Reread { generation, due: 0, digest: 0, geometry: Vec::new() }
+}
+
+#[test]
+fn a_reading_pending_at_an_address_a_later_structure_covers_is_dropped() {
+    let mut book = Book::new(1 << 20);
+    // Its first reading failed, so it placed nothing and holds no bytes.
+    let generation = book.begun(0x1400);
+    book.read_again(0x1400, pending(generation));
+    built(&mut book, 0x1000, 0x800);
+    assert!(book.take_due(u64::MAX).is_empty());
+    assert!(!book.current(0x1400, generation));
+}
+
+#[test]
+fn a_reading_taken_before_the_title_builds_there_again_is_no_longer_current() {
+    let mut book = Book::new(1 << 20);
+    let generation = book.begun(0x1000);
+    book.read_again(0x1000, pending(generation));
+    assert_eq!(book.take_due(u64::MAX).len(), 1);
+    assert!(book.current(0x1000, generation));
+    let again = book.begun(0x1000);
+    assert!(!book.current(0x1000, generation) && book.current(0x1000, again));
+}
+
+#[test]
+fn a_reading_waits_in_its_own_buffer_only_and_only_for_the_last_build_at_its_address() {
+    let (mut one, mut other) = (Book::new(1 << 20), Book::new(1 << 20));
+    let generation = one.begun(0x1000);
+    one.read_again(0x1000, pending(generation));
+    assert!(other.take_due(u64::MAX).is_empty());
+    let earlier = one.begun(0x2000);
+    one.begun(0x2000);
+    one.read_again(0x2000, pending(earlier));
+    assert_eq!(one.take_due(u64::MAX).iter().map(|(at, _)| *at).collect::<Vec<_>>(), [0x1000]);
+}

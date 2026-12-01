@@ -9,15 +9,19 @@
 //!   places it names. A walk dispatched later finds it by the address the
 //!   title binds.
 //!
-//! Structures the title builds from geometry while it runs are not placed
-//! yet: their instances are left out of the scene.
-use super::{Entry, packed_structure, title_geometry};
-use crate::device::console_heap::{self, Placed};
+//! - A bottom-level build is written from the geometry it names
+//!   (`console_structure`) when that geometry is final in title memory at the
+//!   call: packed positions, which the title streams in. A mesh in float
+//!   positions is mostly one the GPU writes after the call, so its structure
+//!   is left out and its instances stay out of the scene
+//!   (`TUXBOX_CONSOLE_BUILT`).
+use super::{Entry, console_structure, packed_structure, title_geometry};
+use crate::device::console_heap::{self, ConsoleHeap, Placed, Reread};
 use crate::device::{blas, ray_build};
 use crate::diagnostics::log;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tuxbox_bvh_layout::{Bounds, Instance, Structure, header, write_scene};
-use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
 use windows::core::IUnknown;
 
 type Build = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC;
@@ -26,6 +30,8 @@ type Build = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC;
 const INSTANCE: usize = Instance::BYTES;
 /// More instances than this are not read: no scene of the title comes near.
 const LIMIT: usize = 1 << 20;
+/// A scene of this many instances or more is one of the world's.
+const LARGE: usize = 1024;
 
 /// Whether the `count`-th of something is worth a line in the log.
 fn told(count: u64) -> bool {
@@ -112,9 +118,20 @@ pub(super) unsafe fn rehydrated(owner: &IUnknown, builds: &[Build], addresses: *
     for (index, build) in builds.iter().enumerate() {
         // SAFETY: `addresses` is not null here and holds an entry for each build (`# Safety`).
         let alias = if addresses.is_null() { 0 } else { unsafe { addresses.add(index).read_unaligned() } };
+        // What the title had built at these addresses is gone: so is its second reading.
+        heap.begun(build.DestAccelerationStructureData);
+        heap.begun(alias);
         // SAFETY: as this function's.
         let why = match unsafe { expanded(build, alias) } {
-            Ok(bytes) if heap.structure(device, &[build.DestAccelerationStructureData, alias], &bytes) => {
+            // The expansion is what the title has there, byte for byte: so is its length.
+            Ok(bytes)
+                if heap.structure(
+                    device,
+                    &[build.DestAccelerationStructureData, alias],
+                    &bytes,
+                    bytes.len() as u64,
+                ) =>
+            {
                 placed += 1;
                 continue;
             }
@@ -142,19 +159,221 @@ pub(super) unsafe fn rehydrated(owner: &IUnknown, builds: &[Build], addresses: *
     }
 }
 
-/// The bottom-level builds of a build call. A structure the title builds
-/// from geometry while it runs is not written yet, so whatever was placed
-/// under its address is no longer what the title has there.
+/// Which of the structures a title builds while it runs are written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Built {
+    /// None: their instances stay out of the scenes.
+    None,
+    /// Those whose geometry is final at the call.
+    Settled,
+    /// Those, and the others read at the call and once more when the GPU is
+    /// past the frame: for a host whose GPU works in the title's own memory.
+    Late,
+    /// Every one the CPU can read at the call, right or not: for comparing pictures.
+    All,
+}
+
+/// What `TUXBOX_CONSOLE_BUILT` asks for.
+fn built_from(asked: Option<&str>) -> Built {
+    match asked.map(str::trim) {
+        Some("0") => Built::None,
+        Some("late") => Built::Late,
+        Some("all") => Built::All,
+        _ => Built::Settled,
+    }
+}
+
+fn built_mode() -> Built {
+    static MODE: std::sync::LazyLock<Built> = std::sync::LazyLock::new(|| {
+        let mode = built_from(std::env::var("TUXBOX_CONSOLE_BUILT").ok().as_deref());
+        if mode != Built::Settled {
+            log(&format!("TUXBOX_CONSOLE_BUILT: of the structures the title builds, written are {mode:?}"));
+        }
+        mode
+    });
+    *MODE
+}
+
+/// Why a build in float positions is left out.
+const UNSETTLED: &str = "float positions, which the GPU may write after the call";
+
+/// Whether title memory holds a geometry's final positions when its build is
+/// called. Packed positions are streamed in with the mesh and stay as they
+/// are. Float positions are what a skinned or simulated mesh is written in,
+/// by the GPU, after the title has recorded the build: read at the call they
+/// are an earlier frame's, or not positions at all.
+fn settled(format: DXGI_FORMAT) -> bool {
+    format == DXGI_FORMAT_R32G32_FLOAT
+}
+
+/// The geometry descriptions of one bottom-level build, copied: what is
+/// needed to read its triangles after the call as well.
 ///
 /// # Safety
-/// `owner` is the list's controlling guest device.
+/// `build` is the title's description, live for the call.
+unsafe fn descriptions(build: &Build) -> Result<Vec<D3D12_RAYTRACING_GEOMETRY_DESC>, &'static str> {
+    let inputs = &build.Inputs;
+    // SAFETY: the title supplies the descriptions for the duration of the call.
+    if !unsafe { ray_build::valid(inputs) } {
+        return Err("inputs that are not valid");
+    }
+    let mut out = Vec::new();
+    for index in 0..inputs.NumDescs as usize {
+        // SAFETY: `ray_build::valid` checked the layout and every pointer.
+        let description =
+            unsafe { title_geometry::description(inputs, index) }.ok_or("a missing geometry description")?;
+        if description.Type != D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES {
+            return Err("a geometry that is not triangles");
+        }
+        out.push(description);
+    }
+    Ok(out)
+}
+
+/// The vertex format of a triangle geometry.
+fn format(description: &D3D12_RAYTRACING_GEOMETRY_DESC) -> DXGI_FORMAT {
+    // SAFETY: `descriptions` keeps triangle geometries only: the discriminant selects Triangles.
+    unsafe { description.Anonymous.Triangles.VertexFormat }
+}
+
+/// The structure over the triangles the descriptions name, as title memory
+/// holds them now.
+fn structure_from(descriptions: &[D3D12_RAYTRACING_GEOMETRY_DESC]) -> Result<Vec<u8>, &'static str> {
+    let mut geometry = Vec::new();
+    for description in descriptions {
+        // SAFETY: as in `format`.
+        geometry.push(title_geometry::triangles_of(unsafe { &description.Anonymous.Triangles })?);
+    }
+    let parts: Vec<(&title_geometry::Geometry, u32)> = geometry
+        .iter()
+        .zip(descriptions)
+        .map(|(geometry, description)| (geometry, description.Flags.0.cast_unsigned()))
+        .collect();
+    console_structure::build(&parts)
+}
+
+/// The bytes of title memory the console's own structure is sure to cover
+/// for a structure this writer made: its header, and half a leaf for each
+/// triangle, since a console leaf holds two at most. The console's builder
+/// writes more than that, never less.
+fn least_extent(bytes: &[u8]) -> u64 {
+    let leaves = bytes.get(12..16).map_or(0, |word| u32::from_le_bytes(core::array::from_fn(|byte| word[byte])));
+    64 + 32 * u64::from(leaves)
+}
+
+/// A digest of a structure's bytes, never 0.
+fn digest(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
+        | 1
+}
+
+/// The builds whose second reading is due: each is read again and, when the
+/// GPU has changed its positions since the call, written anew. A reading
+/// whose build is no longer the last one at its address, or was built over,
+/// places nothing: the buffer checks that as it places (`structure_if_current`).
+fn look_again(heap: &ConsoleHeap, device: &ID3D12Device) {
+    static READ: AtomicU64 = AtomicU64::new(0);
+    static CHANGED: AtomicU64 = AtomicU64::new(0);
+    static UNREADABLE: AtomicU64 = AtomicU64::new(0);
+    for (destination, look) in heap.due() {
+        match structure_from(&look.geometry) {
+            Ok(bytes) if digest(&bytes) == look.digest => {}
+            Ok(bytes) => {
+                let placed =
+                    heap.structure_if_current(device, destination, look.generation, &bytes, least_extent(&bytes));
+                if placed == Some(true) {
+                    CHANGED.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            Err(_) => {
+                UNREADABLE.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let read = READ.fetch_add(1, Ordering::Relaxed) + 1;
+        if told(read) {
+            log(&format!(
+                "console structures: {read} builds in float positions read again once the GPU was past their frame: {} had changed and were written anew, {} could not be read",
+                CHANGED.load(Ordering::Relaxed),
+                UNREADABLE.load(Ordering::Relaxed)
+            ));
+        }
+    }
+}
+
+/// The bottom-level builds of a build call: each structure the title asks
+/// the builder for is written from the geometry the build names, when that
+/// geometry is final at the call (`settled`). An update is written anew. A
+/// structure that is not written leaves nothing under its address: whatever
+/// was placed there is no longer what the title has.
+///
+/// # Safety
+/// `owner` is the list's controlling guest device, and `entries` holds the
+/// title's descriptions for the call.
 pub(super) unsafe fn built(owner: Option<&IUnknown>, entries: &[Entry]) {
     let Some(owner) = owner.filter(|_| console_heap::enabled()) else { return };
+    static WRITTEN: AtomicU64 = AtomicU64::new(0);
+    static UNSETTLED_LEFT: AtomicU64 = AtomicU64::new(0);
+    static LEFT: AtomicU64 = AtomicU64::new(0);
     // SAFETY: as this function's.
-    let (heap, _) = unsafe { blas::console(owner) };
+    let (heap, device) = unsafe { blas::console(owner) };
+    let mode = built_mode();
+    if mode == Built::Late {
+        look_again(heap, device);
+    }
     for entry in entries {
-        if entry.build.Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL {
-            heap.forget(entry.build.DestAccelerationStructureData);
+        let build = &entry.build;
+        if build.Inputs.Type != D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL {
+            continue;
+        }
+        let destination = build.DestAccelerationStructureData;
+        let generation = heap.begun(destination);
+        if mode == Built::None {
+            heap.forget(destination);
+            continue;
+        }
+        // SAFETY: as this function's.
+        let described = unsafe { descriptions(build) };
+        let floats = described.as_ref().is_ok_and(|descriptions| !descriptions.iter().all(|one| settled(format(one))));
+        let bytes = match described.as_deref() {
+            Ok(_) if floats && mode == Built::Settled => Err(UNSETTLED),
+            Ok(descriptions) => structure_from(descriptions),
+            Err(why) => Err(*why),
+        };
+        if floats
+            && mode == Built::Late
+            && let Ok(geometry) = described
+        {
+            let digest = bytes.as_deref().map_or(0, digest);
+            heap.read_again(destination, Reread { generation, due: console_heap::presents() + 1, digest, geometry });
+        }
+        let why = match bytes {
+            Ok(bytes) if heap.structure(device, &[destination], &bytes, least_extent(&bytes)) => {
+                let written = WRITTEN.fetch_add(1, Ordering::Relaxed) + 1;
+                if told(written) {
+                    let (_, _, used) = heap.totals();
+                    log(&format!(
+                        "console structures: {written} structures written from the geometry of their builds; left out: {} in float positions, {} for another reason; {} given up under later structures ({} MiB used)",
+                        UNSETTLED_LEFT.load(Ordering::Relaxed),
+                        LEFT.load(Ordering::Relaxed),
+                        heap.overlapped(),
+                        used >> 20
+                    ));
+                }
+                continue;
+            }
+            Ok(_) => "the buffer has no room",
+            Err(why) => why,
+        };
+        heap.forget(destination);
+        if why == UNSETTLED {
+            UNSETTLED_LEFT.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        let left = LEFT.fetch_add(1, Ordering::Relaxed) + 1;
+        if told(left) {
+            log(&format!(
+                "console structures: the structure built at {destination:#x} is not written: {why} (#{left})"
+            ));
         }
     }
 }
@@ -181,6 +400,7 @@ fn structure(placed: &Placed) -> Structure {
 pub(super) unsafe fn scenes(owner: Option<&IUnknown>, entries: &[Entry]) {
     let Some(owner) = owner.filter(|_| console_heap::enabled()) else { return };
     static SCENES: AtomicU64 = AtomicU64::new(0);
+    static LARGE_SCENES: AtomicU64 = AtomicU64::new(0);
     // SAFETY: as this function's.
     let (heap, device) = unsafe { blas::console(owner) };
     for entry in entries {
@@ -190,6 +410,10 @@ pub(super) unsafe fn scenes(owner: Option<&IUnknown>, entries: &[Entry]) {
         }
         let number = SCENES.fetch_add(1, Ordering::Relaxed) + 1;
         let (destination, count) = (build.DestAccelerationStructureData, build.Inputs.NumDescs as usize);
+        // The scenes of a few instances outnumber the others: the large ones
+        // are counted apart, so that the log follows them through a run.
+        let large = if count >= LARGE { LARGE_SCENES.fetch_add(1, Ordering::Relaxed) + 1 } else { 0 };
+        let told = |number: u64| told(number) || (large != 0 && told(large));
         let indirect = build.Inputs.DescsLayout == D3D12_ELEMENTS_LAYOUT_ARRAY_OF_POINTERS;
         // SAFETY: a top-level build's inputs hold the address of its instances.
         let address = unsafe { build.Inputs.Anonymous.InstanceDescs };

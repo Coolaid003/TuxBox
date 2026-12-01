@@ -10,7 +10,9 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::System::{Diagnostics::Debug::ReadProcessMemory, Threading::GetCurrentProcess};
 use windows::core::{GUID, IUnknown, Result};
 
+mod box_tree;
 mod console;
+mod console_structure;
 pub(super) mod guest_addresses;
 mod meshlet_indices;
 mod packed_positions;

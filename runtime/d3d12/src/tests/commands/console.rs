@@ -40,3 +40,28 @@ fn a_scene_names_a_placed_structure_by_what_its_header_holds() {
     assert_eq!(scene.words[at + record::ROOT] & 0x1fff_ffff, 0x45);
     assert_eq!(scene.words[at + record::COMPRESSION], 0x807e_8180);
 }
+
+#[test]
+fn only_packed_positions_are_final_at_the_call() {
+    assert!(settled(DXGI_FORMAT_R32G32_FLOAT));
+    assert!(!settled(DXGI_FORMAT_R32G32B32_FLOAT));
+    assert!(!settled(DXGI_FORMAT_R32G32B32A32_FLOAT));
+    assert!(!settled(DXGI_FORMAT_UNKNOWN));
+}
+
+#[test]
+fn the_built_structures_written_are_the_settled_ones_unless_asked_otherwise() {
+    assert_eq!(built_from(None), Built::Settled);
+    assert_eq!(built_from(Some("1")), Built::Settled);
+    assert_eq!(built_from(Some("0")), Built::None);
+    assert_eq!(built_from(Some(" all ")), Built::All);
+    assert_eq!(built_from(Some("late")), Built::Late);
+    assert_eq!(built_from(Some("")), Built::Settled);
+}
+
+#[test]
+fn a_digest_tells_two_structures_apart_and_is_never_the_mark_of_none() {
+    assert_ne!(digest(&[1, 2, 3]), digest(&[1, 2, 4]));
+    assert_eq!(digest(&[7; 64]), digest(&[7; 64]));
+    assert_ne!(digest(&[]), 0);
+}
