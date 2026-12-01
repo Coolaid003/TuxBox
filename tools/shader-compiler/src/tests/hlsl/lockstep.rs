@@ -574,10 +574,10 @@ fn only_the_host_lane_may_number_the_threads_of_a_walk() {
     assert!(!numbered_by_host_lane(&numbered, Some(64)));
     // Numbered by thread.
     assert!(!numbered_by_host_lane("void main() {\n    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;\n}", Some(32)));
+    // Not numbered at all.
+    assert!(!numbered_by_host_lane("void main() {}", Some(32)));
     // A second source of a thread or lane number beside the host's.
-    for other in
-        ["uint tb_lane = gtid.x;", "uint t = gtid.x;", "uint i : SV_GroupIndex", "uint3 d : SV_DispatchThreadID"]
-    {
+    for other in ["uint tb_lane = 3u;", "uint t = gtid.x;", "uint i : SV_GroupIndex", "uint3 d : SV_DispatchThreadID"] {
         assert!(!numbered_by_host_lane(&format!("{numbered}\n{other}"), Some(32)), "{other}");
     }
 }
