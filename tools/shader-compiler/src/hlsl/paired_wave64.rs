@@ -930,11 +930,26 @@ pub(super) fn emit(em: &mut Emitter<'_>, idx: usize, ins: &Insn, is_ps: bool, br
         written.push(words);
     }
     let mut read: Vec<[String; 2]> = vec![["vcc_lo".into(), "vcc_hi".into()], ["exec_lo".into(), "exec_hi".into()]];
-    // VCC among a compare's sources is a scalar value, not a mask.
-    if m.starts_with("v_cmp") && ins.src.iter().any(|o| matches!(o, Opnd::VccLo | Opnd::VccHi)) {
+    // Only a select, a carry-in and v_div_fmas read VCC as a mask: elsewhere it is a scalar value.
+    let selects = m.starts_with("v_cndmask") || m.contains("_co_ci_");
+    let values = || ins.src.iter().enumerate().filter(|&(index, _)| !selects || index != 2).map(|(_, operand)| operand);
+    if values().any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi)) {
+        return Err(format!("paired wave64: {m} reads EXEC as a value"));
+    }
+    if values().any(|o| matches!(o, Opnd::VccLo | Opnd::VccHi)) {
+        let implicit = m.starts_with("v_div_fmas") || (selects && ins.src.get(2).is_none_or(|o| *o == Opnd::VccLo));
+        if implicit {
+            return Err(format!("paired wave64: {m} reads VCC as a mask and as a value"));
+        }
         read.remove(0);
     }
-    if (m.starts_with("v_cndmask") || m.contains("_co_ci_"))
+    if selects
+        && let Some(Opnd::Sgpr(mask)) = ins.src.get(2)
+        && values().any(|o| matches!(o, Opnd::Sgpr(n) if *n == *mask || *n == *mask + 1))
+    {
+        return Err(format!("paired wave64: {m} reads s{mask} as a mask and as a value"));
+    }
+    if selects
         && let Some(words) = ins.src.get(2).and_then(mask_words)
         && !read.contains(&words)
     {
