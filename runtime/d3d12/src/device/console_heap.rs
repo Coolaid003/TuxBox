@@ -821,10 +821,11 @@ impl ConsoleHeap {
         Some((space.buffer.clone(), space.address, space.address + block))
     }
 
-    /// The buffer's GPU address, for a walk that reads no scene offsets. None
-    /// while nothing was placed, when the buffer the walk already has serves.
-    pub(crate) fn buffer(&self) -> Option<u64> {
-        self.lock().space.as_ref().map(|space| space.address)
+    /// The buffer and its address, taken together: a list that binds the
+    /// address holds the buffer, since a larger one may replace it before
+    /// that list has run.
+    pub(crate) fn buffer_held(&self) -> Option<(ID3D12Resource, u64)> {
+        self.lock().space.as_ref().map(|space| (space.buffer.clone(), space.address))
     }
 
     /// Structures named, scene addresses named, and bytes in places that are

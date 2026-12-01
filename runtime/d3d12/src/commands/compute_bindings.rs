@@ -529,7 +529,7 @@ impl Bindings {
                         list.SetComputeRootShaderResourceView(slot, va);
                     }
                     if let Some(bvh) = &root.bvh {
-                        match self.console_scenes(guest, root, arena) {
+                        match self.console_scenes(guest, root, arena, resources) {
                             Some((nodes, offsets)) => {
                                 list.SetComputeRootShaderResourceView(root.bvh_slot(), nodes);
                                 if let Some(offsets) = offsets {
@@ -658,8 +658,21 @@ impl Bindings {
         guest: &super::List,
         root: &SceneRoot,
         arena: Option<&Arc<crate::device::descriptor_paging::Arena>>,
+        resources: &crate::device::MediaResources,
     ) -> Option<(u64, Option<u64>)> {
         use crate::device::console_heap::{self, EMPTY_SCENE, SCENES};
+        // The list holds the buffer it binds by address: a larger buffer may
+        // replace it before the list has run, and the smaller one is given
+        // back after a while. Without room to hold it the walk keeps its
+        // empty buffer.
+        let hold = |buffer: &ID3D12Resource| {
+            let mut held = resources.lock().unwrap_or_else(|e| e.into_inner());
+            let room = held.try_reserve(1).is_ok();
+            if room {
+                held.push(ID3D12Pageable::from(buffer.clone()));
+            }
+            room
+        };
         let declares_offsets = root.bvh.as_ref()?.offsets();
         if !console_heap::enabled() {
             return None;
@@ -679,7 +692,7 @@ impl Bindings {
         if !declares_offsets {
             // The walk reaches its nodes from what another pass left it: an
             // address in the buffer the scenes are in.
-            let nodes = heap.buffer();
+            let nodes = heap.buffer_held().filter(|(buffer, _)| hold(buffer));
             crate::diagnostics::log_once(&root.program.first_console, || {
                 format!(
                     "console walk {}: it declares no scene offsets and is given {}",
@@ -687,7 +700,7 @@ impl Bindings {
                     if nodes.is_some() { "the buffer alone" } else { "nothing yet: it keeps its empty buffer" }
                 )
             });
-            return nodes.map(|nodes| (nodes, None));
+            return nodes.map(|(_, nodes)| (nodes, None));
         }
         let mut offsets = [EMPTY_SCENE; SCENES];
         let mut found = Vec::with_capacity(root.console.len());
@@ -700,7 +713,7 @@ impl Bindings {
             }
             found.push((*source, address, at));
         }
-        let bound = heap.bind(device, offsets);
+        let bound = heap.bind(device, offsets).filter(|(buffer, ..)| hold(buffer));
         crate::diagnostics::log_once(&root.program.first_console, || {
             let mut text = format!("console walk {}: {} scenes", root.program.source_hash, found.len());
             for (index, (source, address, at)) in found.iter().enumerate() {
