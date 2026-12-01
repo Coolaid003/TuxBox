@@ -26,6 +26,19 @@ fn a_source_field_the_instruction_does_not_read_is_unused() {
 }
 
 #[test]
+fn a_16_bit_interpolation_attribute_is_not_a_register() {
+    // v_interp_p1ll_f16 v18, attr1.z, v0 and v_interp_p2_f16 v21, attr1.z, v1, v28:
+    // the attribute field decodes as s6, which held a buffer's record count.
+    for words in [[0xd7420012, 0x00020006], [0xd75a0015, 0x04720006]] {
+        let ins = &decode(&words)[0];
+        assert!(ins.mnemonic.starts_with("v_interp_"), "{ins:?}");
+        assert_eq!(ins.src[0], Opnd::ConstInt(6), "{ins:?}");
+        assert!(unused_field(ins, 0, 6), "{words:x?}: the attribute is not a read of s6");
+        assert!(!unused_field(ins, 1, 0), "{words:x?}: the coordinate is read");
+    }
+}
+
+#[test]
 fn a_constant_is_known_only_where_every_path_ran_its_move() {
     // s_mov_b32 s5, 7; v_mov_b32 v0, s5
     let straight = decode(&[0xbe850387, 0x7e000205]);

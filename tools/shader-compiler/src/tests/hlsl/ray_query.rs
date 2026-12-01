@@ -399,3 +399,24 @@ fn a_bvh32_walk_in_a_mixed_lane_wave32_program_keeps_uniform_dispatch() {
     assert!(hlsl.contains("exec_lo & tb_lane_bit"), "{hlsl}");
     assert!(hlsl.contains(".TraceRayInline(tbScarlettScene1"), "{hlsl}");
 }
+
+#[test]
+fn a_first_hit_walk_bounds_its_proceed_loop() {
+    let mut first_hit = BVH32_WALK.to_vec();
+    // Replace the closest-hit saveexec commit block (words 38..42) with a FirstHit
+    // select sequence of the same 4-dword length so branch offsets stay unchanged.
+    assert_eq!(first_hit[38..42], [0xbe863c6a, 0x7e0e0331, 0x7e640318, 0xbefe0306]);
+    first_hit.splice(
+        38..42,
+        [
+            0xd501_0028,
+            0x01a9_0083, // v_cndmask_b32_e64 v40, 3, 0, vcc_lo
+            0x020e_6307, // v_cndmask_b32_e32 v7, v7, v49
+            0x0264_3132, // v_cndmask_b32_e32 v50, v50, v24
+        ],
+    );
+    let hlsl = translate(&extract(&first_hit, 355)).expect("FirstHit BVH32 walk should translate").hlsl;
+    assert!(hlsl.contains("RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH"), "{hlsl}");
+    assert!(hlsl.contains("uint tb_rqg1 = 0u;"), "{hlsl}");
+    assert!(hlsl.contains("while (tb_rq1.Proceed()) { if (++tb_rqg1 >= 65536u) tb_rq1.Abort(); }"), "{hlsl}");
+}

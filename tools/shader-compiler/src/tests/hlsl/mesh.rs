@@ -709,3 +709,49 @@ fn a_spare_third_operand_never_reads_the_mesh_raw_address() {
     // Emit the spare-consuming instruction to prove it goes through.
     em.emit_insn(0, &insns[0], false, None).unwrap();
 }
+
+#[test]
+fn oob_mesh_triangles_are_dropped() {
+    let hlsl =
+        crate::hlsl::translate(&crate::hlsl::group_loops::tests::mesh(&crate::hlsl::group_loops::tests::LOOP_67))
+            .unwrap()
+            .hlsl;
+    let guard = hlsl.find("first.dropPrimitive = first.dropPrimitive || any(first.indices >= sizes.x);").expect(&hlsl);
+    let write = hlsl.find("triangles[lane] = first.dropPrimitive ? uint3(0,0,0) : first.indices;").expect(&hlsl);
+    assert!(guard < write, "{hlsl}");
+}
+
+#[test]
+fn sampler_waterfall_ignores_leading_null_moves() {
+    let words = [
+        0xf408_0508u32,
+        0xfa00_0010, // s_load_dwordx4 s[20:23], s[16:17], 0x10
+        0xbf8c_c07f, // s_waitcnt lgkmcnt(0)
+        0x7e08_0214, // v_mov_b32 v4, s20
+        0x7e0a_0215, // v_mov_b32 v5, s21
+        0x7e0c_0216, // v_mov_b32 v6, s22
+        0x7e0e_0217, // v_mov_b32 v7, s23
+        // Loop head at word 7 (0x1c): leading s_mov_b32 null, s0 before the 4 readfirstlanes
+        0xbefd_0300, // s_mov_b32 null, s0
+        0x7e30_0504, // v_readfirstlane_b32 s24, v4
+        0x7e32_0505, // v_readfirstlane_b32 s25, v5
+        0x7e34_0506, // v_readfirstlane_b32 s26, v6
+        0x7e36_0507, // v_readfirstlane_b32 s27, v7
+        0xd4e2_0000,
+        0x0002_0818, // v_cmp_eq_u64_e64 s[0:1], s[24:25], v[4:5]
+        0xd4e2_0002,
+        0x0002_0c1a, // v_cmp_eq_u64_e64 s[2:3], s[26:27], v[6:7]
+        0x8780_0200, // s_and_b64 s[0:1], s[0:1], s[2:3]
+        0xbe84_2400, // s_and_saveexec_b64 s[4:5], s[0:1]
+        0xf09c_0108,
+        0x00c0_0401, // image_sample_lz v4, v[1:2], s[32:39], s[24:27]
+        0x89fe_047e, // s_xor_b64 exec, exec, s[4:5]
+        0xbf89_fff1, // s_cbranch_execnz 0x1c
+    ];
+    let body = disassemble(&bytes(&words));
+    let found = sampler_waterfalls(&body, 16);
+    assert_eq!(found.len(), 1, "{body:?}");
+    let (reads, sample) = found[0];
+    assert_eq!(reads, [7, 8, 9, 10]);
+    assert_eq!(body[sample].mnemonic, "image_sample_lz");
+}

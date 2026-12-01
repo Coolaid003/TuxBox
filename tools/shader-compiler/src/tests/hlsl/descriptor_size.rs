@@ -243,6 +243,7 @@ fn a_count_with_no_host_buffer_to_ask_is_refused() {
     let mut guessed = tabled(&[&BUFFER, &[LAST], &READ]);
     guessed.resources = vec![crate::psv::PsvResource { res_type: 5, space: 0, lower: 1, upper: 1 }];
     assert!(refused(guessed.clone()).contains(expected));
+    // With a reflected stride the element matches the program's record.
     guessed.fssm = fssm([0x300, 8, 1, 12, 0x404]);
     assert!(translate(&guessed).unwrap().hlsl.contains("sbuf1.GetDimensions(n0, st0);"));
 }
@@ -338,4 +339,56 @@ fn a_count_read_back_from_a_waterfall_copy_is_still_a_count() {
     assert!(translate(&ex).is_err(), "the loaded word itself is still a count");
     let ex = heap_indexing(tabled(&[&BUFFER, &ROUND_TRIP, &[SAME_BACK]]));
     assert!(translate(&ex).is_ok());
+}
+
+#[test]
+fn a_wave32_compare_does_not_clobber_adjacent_size_register() {
+    let saveexec32 = 0xbe80_3c00u32; // s_and_saveexec_b32 s0, s0
+    let saveexec64 = 0xbe80_2400u32; // s_and_saveexec_b64 s[0:1], s[0:1]
+    let cmp_s2 = [0xd4c2_0002u32, 0x0202_0300]; // v_cmp_eq_u32_e64 s2, v0, v1
+    let decoded = crate::rdna2::disassemble(
+        &[saveexec32, saveexec64, cmp_s2[0], cmp_s2[1]].iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>(),
+    );
+    assert_eq!(decoded[0].mnemonic, "s_and_saveexec_b32");
+    assert_eq!(decoded[1].mnemonic, "s_and_saveexec_b64");
+    assert_eq!(decoded[2].mnemonic, "v_cmp_eq_u32");
+    assert_eq!(decoded[2].dst, [Opnd::Sgpr(2)]);
+
+    let program = |saveexec: u32| {
+        tabled(&[
+            &LOAD,
+            &[saveexec, WIDTH_HIGH, WIDTH_LOW, JOIN],
+            &cmp_s2,
+            &LEVEL,
+            &MASK,
+            &HEIGHT,
+            &PLUS_ONE,
+            &SCALE,
+            &USE,
+            &IMAGE,
+        ])
+    };
+    let hlsl = translate(&program(saveexec32)).unwrap().hlsl;
+    assert!(hlsl.contains("tex1.GetDimensions(0u, w0, h0, n0);"), "{hlsl}");
+    let err = translate(&program(saveexec64)).err().expect("wave64 clobbers s[2:3]");
+    assert!(err.contains("used outside its size computation"), "{err}");
+
+    let vcc_hi_scratch = 0xbeeb_0380u32; // s_mov_b32 vcc_hi, 0
+    let scratch_dis = crate::rdna2::disassemble(&vcc_hi_scratch.to_le_bytes());
+    assert_eq!(scratch_dis[0].mnemonic, "s_mov_b32");
+    assert_eq!(scratch_dis[0].dst, [Opnd::VccHi]);
+    let with_vcc_hi_scratch = tabled(&[
+        &LOAD,
+        &[vcc_hi_scratch, saveexec32, WIDTH_HIGH, WIDTH_LOW, JOIN],
+        &cmp_s2,
+        &LEVEL,
+        &MASK,
+        &HEIGHT,
+        &PLUS_ONE,
+        &SCALE,
+        &USE,
+        &IMAGE,
+    ]);
+    let err = translate(&with_vcc_hi_scratch).err().expect("vcc_hi scratch forbids one-word vector mask optimization");
+    assert!(err.contains("used outside its size computation"), "{err}");
 }
