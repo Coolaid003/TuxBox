@@ -182,3 +182,33 @@ fn integer_dot_products_leave_out_the_f16_dot_helper() {
     let hlsl = translate(&compute(&[0x0406_0501])).unwrap().hlsl;
     assert!(hlsl.contains("uint tb_dot2_f16(") && hlsl.contains("tb_u128_sub("), "{hlsl}");
 }
+
+/// `select` with two untyped literals is a double in HLSL, so `tb_cubeid` once made
+/// every program with `v_cubeid_f32` need double-precision shader support, which a
+/// host without doubles refuses. Its face numbers are floats.
+#[test]
+fn cube_face_ids_need_no_doubles() {
+    // v_cubeid_f32 v3, v1, v2, v4
+    let hlsl = translate(&compute(&[0xd544_0003, 0x0412_0501])).unwrap().hlsl;
+    assert!(hlsl.contains("tb_cubeid(asfloat(v1), asfloat(v2), asfloat(v4))"), "{hlsl}");
+    assert!(hlsl.contains("select(z < 0.0, 5.0f, 4.0f)"), "{hlsl}");
+    for pair in ["5.0, 4.0", "3.0, 2.0", "1.0, 0.0"] {
+        assert!(!hlsl.contains(pair), "{pair}\n{hlsl}");
+    }
+    // With DXC at hand, the compiled program declares no double-precision use.
+    let Some(dxc) = std::env::var_os("DXC") else { return };
+    let dir = std::env::temp_dir().join(format!("tuxbox-cubeid-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (source, listing) = (dir.join("cubeid.hlsl"), dir.join("cubeid.ll"));
+    std::fs::write(&source, &hlsl).unwrap();
+    let run = std::process::Command::new(dxc)
+        .args(["-T", "cs_6_0", "-E", "main", "-Fc"])
+        .arg(&listing)
+        .arg(&source)
+        .output()
+        .unwrap();
+    let text = std::fs::read_to_string(&listing).unwrap_or_default();
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(!text.contains("Double-precision floating point"), "{text}");
+}
