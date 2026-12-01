@@ -15,7 +15,7 @@ from . import dxil_store, persistent_dxc
 from .inspect import digest
 from .prep_progress import ProgramPhase, desktop_progress, report_progress
 from .runtime_shaders import (
-    MAX_SHADER_BYTES, REQUEST_PATTERNS, ShaderRefused, compile_request, snapshot_compiler_cache,
+    MAX_SHADER_BYTES, REQUEST_PATTERNS, UNRESOLVED_INPUTS, ShaderRefused, compile_request, snapshot_compiler_cache,
 )
 from .shader_prep import GUEST_TEMP, SOURCE_CACHE
 from .shader_diagnostics import normalize_refusal
@@ -438,6 +438,9 @@ def prepare_scarlett(executable, host):
         if reused:
             report_progress(None, f"ProjectScarlett DXIL reused for {reused} of the compiled shaders "
                             "(unchanged since an earlier translator).")
+        unresolved = len(UNRESOLVED_INPUTS)
+        if unresolved:
+            report_progress(None, f"ProjectScarlett: {unresolved} programs translated now read an input they never receive.")
         receipt = aggregate(totals, refusal_counts, failure_counts, request_counts)
         report_progress(None, "ProjectScarlett preparation aggregate: " +
                         json.dumps(receipt, sort_keys=True, separators=(",", ":")))

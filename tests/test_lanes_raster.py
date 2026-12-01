@@ -102,6 +102,8 @@ class RasterFixtureTests(unittest.TestCase):
         for name, data in (("heap_stride_vertex", raster_fixture.heap_stride_vertex()),
                            ("heap_stride_pixel", raster_fixture.heap_stride_pixel()),
                            ("raster_constants_pixel", raster_fixture.constants_pixel()),
+                           ("constants_vertex", raster_fixture.constants_vertex()),
+                           ("tables_constants_pixel", raster_fixture.tables_constants_pixel()),
                            ("waterfall_vertex", raster_fixture.sampler_waterfall_vertex()),
                            ("mesh_heap_read_mesh", raster_fixture.mesh_heap_read())):
             values = re.search(rf"{name}\[\] = \{{([0-9,]+)\}};", text).group(1)
@@ -115,6 +117,22 @@ class RasterFixtureTests(unittest.TestCase):
         self.assertEqual(rows(program, 0xf0, 0xfc), [[0x300, 16, 3, 1, 0x0804], [2, 0, 500, 0, 0x10904]])
         for register in range(9, 13):
             self.assertIn(0x3A000000 | register, raster_fixture.CONSTANTS_PIXEL_CODE)
+
+    def test_two_table_programs_read_root_constants_after_the_tables(self):
+        constants = ([0, 0, 4, 500, 0x20A], [2, 0, 500, 0, 0x2_0A04])
+        vertex = parts(raster_fixture.constants_vertex())
+        program = fssm(vertex[b"DXIL"])
+        self.assertEqual((rows(program, 0xe8, 0xf8), rows(program, 0xf0, 0xfc)), ([constants[0]], [constants[1]]))
+        pixel = parts(raster_fixture.tables_constants_pixel())
+        program = fssm(pixel[b"DXIL"])
+        self.assertEqual(rows(program, 0xe8, 0xf8), [[3, 16, 1, 3, 0x109], constants[0]])
+        self.assertEqual(rows(program, 0xf0, 0xfc), [[0x300, 16, 3, 1, 0x1_0904], constants[1]])
+        for found in (vertex, pixel):
+            self.assertNotIn(b"RTS0", found)
+        for register in range(10, 14):
+            self.assertIn(0x3A000000 | register, raster_fixture.TABLES_CONSTANTS_PIXEL_CODE)
+        # v_cvt_f32_u32 v8, s10
+        self.assertIn(0x7E100C0A, raster_fixture.VERTEX_CONSTANTS_CODE)
 
     def test_heap_stride_program_takes_the_resource_heap_and_no_root(self):
         found = parts(raster_fixture.heap_stride_vertex())
@@ -243,7 +261,7 @@ class RasterGateTests(unittest.TestCase):
 
     def test_reflected_draw_passes_and_cleans_its_entries(self):
         seen, _ = self.run_gate(self.TRACE, ["a" * 64, "b" * 64])
-        self.assertEqual(seen["calls"], ["lanes-raster-tables", "lanes-raster-table-constants", "lanes-lane-spill-interp", "lanes-raster-samplers", "lanes-mesh-samplers", "lanes-mesh-sampler-single",
+        self.assertEqual(seen["calls"], ["lanes-raster-tables", "lanes-raster-table-constants", "lanes-raster-vertex-constants", "lanes-lane-spill-interp", "lanes-raster-samplers", "lanes-mesh-samplers", "lanes-mesh-sampler-single",
                                          "lanes-mesh-sampler-rootless", "lanes-mesh-direct-indexed", "lanes-mesh-heap-read",
                                          "lanes-mesh-descriptor-empty",
                                          "lanes-mesh-descriptor-sparse", "lanes-raster-heap-stride",
@@ -290,6 +308,14 @@ class RasterGateTests(unittest.TestCase):
         key = hashlib.sha256(raster_fixture.constants_pixel()).hexdigest()
         self.assertIn("without its root", self.run_gate(output, [key], "raster-table-constants")[0]["problem"])
 
+    def test_vertex_constants_draw_requires_the_reflected_two_table_root(self):
+        seen, _ = self.run_gate(self.TRACE, [], "raster-vertex-constants")
+        self.assertIsNone(seen["problem"])
+        self.assertEqual(seen["arguments"][:2], ["--selftest", "raster-vertex-constants"])
+        self.assertIn("did not reflect", self.run_gate("", [], "raster-vertex-constants")[0]["problem"])
+        key = hashlib.sha256(raster_fixture.constants_vertex()).hexdigest()
+        self.assertIn("without its root", self.run_gate(self.TRACE, [key], "raster-vertex-constants")[0]["problem"])
+
     def test_mesh_draw_requires_both_runtime_translations(self):
         mesh, pixel = "a"*64, "b"*64
         mesh_trace = ("created Xbox mesh pipeline (680-byte stream, amplification=false)\n"
@@ -300,7 +326,7 @@ class RasterGateTests(unittest.TestCase):
         self.assertEqual(seen["arguments"][:2], ["--selftest", "mesh-samplers"])
         self.assertIsNone(seen["problem"])
         self.assertFalse(seen["mesh"])
-        self.assertEqual(seen["calls"], ["lanes-raster-tables", "lanes-raster-table-constants", "lanes-lane-spill-interp", "lanes-raster-samplers", "lanes-mesh-samplers", "lanes-mesh-sampler-single",
+        self.assertEqual(seen["calls"], ["lanes-raster-tables", "lanes-raster-table-constants", "lanes-raster-vertex-constants", "lanes-lane-spill-interp", "lanes-raster-samplers", "lanes-mesh-samplers", "lanes-mesh-sampler-single",
                                          "lanes-mesh-sampler-rootless", "lanes-mesh-direct-indexed", "lanes-mesh-heap-read",
                                          "lanes-mesh-descriptor-empty",
                                          "lanes-mesh-descriptor-sparse", "lanes-raster-heap-stride",

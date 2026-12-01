@@ -96,10 +96,35 @@ fn renamed_constants(ex: &ShaderExtract, index: u32, start: u8, num32: u32, regi
 /// only when exactly one of each exists and all agree; the pipeline's root signature, which
 /// the program was compiled against, holds the constants at that register.
 pub(super) fn rootless_constants(ex: &ShaderExtract) -> Option<(u8, DirectSampler)> {
-    use tuxbox_dxbc::compute_table::{records, user_data_records};
     if ex.root_sig.is_some() || !matches!(ex.stage, Stage::Pixel | Stage::Vertex | Stage::Compute) {
         return None;
     }
+    launch_constants(ex).map(|(_, start, key)| (start, key))
+}
+
+/// Root constants of a vertex or pixel program translated against a root signature, whatever
+/// parameters come before them. The records are the ones `rootless_constants` reads. They also
+/// number the root parameter, which must be one of constants that holds them all; the host
+/// binds it under the register the root gives it.
+pub(super) fn rooted_constants(ex: &ShaderExtract) -> Option<(u8, DirectSampler)> {
+    let root = ex.root_sig.as_ref()?;
+    // D3D12_SHADER_VISIBILITY: 1 vertex, 5 pixel.
+    let own = if ex.stage == Stage::Vertex { 1 } else { 5 };
+    if !matches!(ex.stage, Stage::Vertex | Stage::Pixel) {
+        return None;
+    }
+    let (param, start, key) = launch_constants(ex)?;
+    let param = root.params.get(param)?;
+    let RootParamKind::Constants { register, space, num32 } = param.kind else {
+        return None;
+    };
+    (key.count <= num32 && (param.visibility == 0 || param.visibility == own))
+        .then_some((start, DirectSampler { register, space, ..key }))
+}
+
+/// The root parameter, first user SGPR and constant buffer of a program's only root constants.
+fn launch_constants(ex: &ShaderExtract) -> Option<(usize, u8, DirectSampler)> {
+    use tuxbox_dxbc::compute_table::{records, user_data_records};
     let mut rows = user_data_records(&ex.fssm)?.filter(|&[class, ..]| class == 0);
     let [_, 0, count @ 1..=32, register, location @ 0..=0xffff] = rows.next()? else { return None };
     if rows.next().is_some() {
@@ -115,8 +140,11 @@ pub(super) fn rootless_constants(ex: &ShaderExtract) -> Option<(u8, DirectSample
         return None;
     }
     let start = (location & 0xff) as u8;
-    (u32::from(start) + count <= 104)
-        .then_some((start, DirectSampler { register, space: binding.space, count, component: 0 }))
+    (u32::from(start) + count <= 104).then_some((
+        (location >> 8) as usize,
+        start,
+        DirectSampler { register, space: binding.space, count, component: 0 },
+    ))
 }
 
 /// First SGPR after the user data of a compute program, where the hardware puts the group
@@ -138,14 +166,35 @@ pub(super) fn user_data_end(ex: &ShaderExtract) -> Option<usize> {
     (4..=100).contains(&end).then_some(end)
 }
 
-/// User SGPRs that root constants fill in a root-less program, read or not.
-pub(super) fn rootless_constant_sgprs(ex: &ShaderExtract) -> Vec<String> {
-    let rows = ex.root_sig.is_none().then(|| tuxbox_dxbc::compute_table::user_data_records(&ex.fssm)).flatten();
-    rows.into_iter()
+/// User SGPRs that root constants fill, read or not.
+pub(super) fn constant_sgprs(ex: &ShaderExtract) -> Vec<String> {
+    tuxbox_dxbc::compute_table::user_data_records(&ex.fssm)
+        .into_iter()
         .flatten()
         .filter(|&[class, ..]| class == 0)
         .flat_map(|[_, _, count, _, location]| (0..count.min(104)).map(move |k| format!("s{}", (location & 0xff) + k)))
         .collect()
+}
+
+/// Whether the program's records say it uses a root constant.
+pub(super) fn reads_constants(ex: &ShaderExtract) -> bool {
+    tuxbox_dxbc::compute_table::records(&ex.fssm).into_iter().flatten().any(|[class, ..]| class == 2)
+}
+
+/// A header line naming the root constants a program reads and never receives: they stay zero.
+/// Empty when there are none. Programs with a packed plan, and mesh programs, bind theirs by name.
+pub(super) fn unresolved_inputs(ex: &ShaderExtract, packed: bool, live: &[String]) -> String {
+    if packed || !matches!(ex.stage, Stage::Vertex | Stage::Pixel | Stage::Compute) {
+        return String::new();
+    }
+    let filled = resolved_constants(ex, packed)
+        .map_or_else(Vec::new, |(start, key)| (0..key.count).map(|k| format!("s{}", u32::from(start) + k)).collect());
+    let unset: Vec<String> =
+        constant_sgprs(ex).into_iter().filter(|reg| live.contains(reg) && !filled.contains(reg)).collect();
+    if unset.is_empty() {
+        return String::new();
+    }
+    format!("// unresolved inputs: {} (root constants)\n", unset.join(" "))
 }
 
 /// HLSL name of root constant `component`.
@@ -156,6 +205,11 @@ pub(super) fn constant_name(key: &DirectSampler, component: u32) -> String {
     }
 }
 
+/// The root constants the translation binds. A packed plan reads its arguments by name.
+pub(super) fn resolved_constants(ex: &ShaderExtract, packed: bool) -> Option<(u8, DirectSampler)> {
+    constants(ex).or_else(|| rootless_constants(ex).or_else(|| rooted_constants(ex)).filter(|_| !packed))
+}
+
 pub(super) fn init_constants(
     ex: &ShaderExtract,
     packed: bool,
@@ -163,7 +217,7 @@ pub(super) fn init_constants(
     output: &mut String,
 ) {
     use std::fmt::Write;
-    let Some((start, key)) = constants(ex).or_else(|| rootless_constants(ex).filter(|_| !packed)) else {
+    let Some((start, key)) = resolved_constants(ex, packed) else {
         return;
     };
     for component in 0..key.count {

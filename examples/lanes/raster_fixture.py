@@ -73,6 +73,34 @@ CONSTANTS_PIXEL_USER = ([3, 16, 1, 3, 0x008], [0, 0, 4, 500, 0x109])
 CONSTANTS_PIXEL_USED = ([0x300, 16, 3, 1, 0x0804], [2, 0, 500, 0, 0x1_0904])
 CONSTANTS_PIXEL_RESOURCES = ([4, 2, 3, 3], [2, 0, 500, 500])
 
+# The `raster-vertex-constants` programs, checked the same way. Two tables in s8
+# and s9 come before four root constants in s10-s13. The vertex program draws a
+# fullscreen triangle whose depth is constant 0 over 65535, so a depth test for
+# equality picks the texels that hold one value. The pixel program reads table 1
+# slot 2 and XORs all four constants into the result.
+VERTEX_CONSTANTS_CODE = (
+    0x7E1202FF, 0x40400000,         # v_mov_b32 v9, 3.0
+    0x7D840082, 0x020C12F3,         # v_cmp_eq_u32 vcc, 2, v0; v_cndmask_b32 v6, -1.0, v9, vcc
+    0x7D840081, 0x020E12F3,         # v_cmp_eq_u32 vcc, 1, v0; v_cndmask_b32 v7, -1.0, v9, vcc
+    0x7E100C0A,                     # v_cvt_f32_u32 v8, s10
+    0x101010FF, 0x37800080,         # v_mul_f32 v8, 1/65535, v8
+    0x7E0A02F2,                     # v_mov_b32 v5, 1.0
+    0xF80008CF, 0x05080706,         # exp pos0 v6, v7, v8, v5 done
+    0xBF810000,                     # s_endpgm
+)
+VERTEX_CONSTANTS_USER = ([0, 0, 4, 500, 0x20A],)
+VERTEX_CONSTANTS_USED = ([2, 0, 500, 0, 0x2_0A04],)
+VERTEX_CONSTANTS_RESOURCES = ([2, 0, 500, 500],)
+TABLES_CONSTANTS_PIXEL_CODE = (
+    *PIXEL_CODE[:8],                # v0 = the dword at table 1 slot 2
+    0x3A00000A, 0x3A00000B,         # v_xor_b32 v0, s10/s11, v0
+    0x3A00000C, 0x3A00000D,         # v_xor_b32 v0, s12/s13, v0
+    *PIXEL_CODE[8:],
+)
+TABLES_CONSTANTS_PIXEL_USER = (*PIXEL_USER, *VERTEX_CONSTANTS_USER)
+TABLES_CONSTANTS_PIXEL_USED = (*PIXEL_USED, *VERTEX_CONSTANTS_USED)
+TABLES_CONSTANTS_PIXEL_RESOURCES = (*PIXEL_RESOURCES, *VERTEX_CONSTANTS_RESOURCES)
+
 # gfx1030, checked with `llvm-mc -mcpu=gfx1030 -show-encoding`.
 SAMPLER_PIXEL_CODE = (
     0xBE800309,              # s_mov_b32 s0, s9          table 1 pointer
@@ -342,6 +370,23 @@ def constants_pixel():
     ])
 
 
+def constants_vertex():
+    return container(0x10060, image(7, VERTEX_CONSTANTS_CODE, VERTEX_CONSTANTS_USER, VERTEX_CONSTANTS_USED), [
+        (b"ISGN", signature([("SV_VertexID", 0, 6, 1, 0, 1, 1)])),
+        (b"OSGN", signature([("SV_Position", 0, 1, 3, 0, 15, 0)])),
+        (b"PSV0", validation(1, VERTEX_CONSTANTS_RESOURCES)),
+    ])
+
+
+def tables_constants_pixel():
+    return container(0x60, image(5, TABLES_CONSTANTS_PIXEL_CODE, TABLES_CONSTANTS_PIXEL_USER,
+                                 TABLES_CONSTANTS_PIXEL_USED, inputs=2), [
+        (b"ISGN", signature([("SV_Position", 0, 1, 3, 0, 15, 0)])),
+        (b"OSGN", signature([("SV_Target", 0, 64, 1, 0, 1, 0)])),
+        (b"PSV0", validation(0, TABLES_CONSTANTS_PIXEL_RESOURCES)),
+    ])
+
+
 def descriptor_gap_pixel():
     """Raw slot-2 load with no user-data corroboration for a reflected root.
 
@@ -445,6 +490,8 @@ def header(vertex_data, pixel_data, sampler_data=None):
     return ("// Generated from raster_fixture.py.\n"
             + array("raster_vertex", vertex_data) + array("raster_pixel", pixel_data)
             + array("raster_constants_pixel", constants_pixel())
+            + array("constants_vertex", constants_vertex())
+            + array("tables_constants_pixel", tables_constants_pixel())
             + f"constexpr UINT raster_expected = {EXPECTED:#x}, raster_decoy = {DECOY:#x};\n"
             + array("raster_sampler_pixel", sampler_data)
             + f"constexpr float raster_sampler_texels[] = {{{texels}}};\n"

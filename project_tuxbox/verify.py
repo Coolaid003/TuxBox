@@ -928,16 +928,19 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     `raster-sampler-waterfall`: a vertex program that reads a sampler from the
     sampler heap back through a waterfall loop, after an if/else copied it into
     vector registers; the sampled value is its position's w.
+    `raster-vertex-constants`: both programs read root constants that follow the
+    two tables; the vertex program's decide which texels pass its depth test.
     """
-    from examples.lanes.raster_fixture import (constants_pixel, descriptor_gap_pixel, heap_stride_pixel, heap_stride_vertex, mesh, mesh_heap_read, mesh_sampler_pixel, pixel,
-                                               rootless_sampler_pixel, sampler_pixel, sampler_waterfall_vertex, vertex)
+    from examples.lanes.raster_fixture import (constants_pixel, constants_vertex, descriptor_gap_pixel, heap_stride_pixel, heap_stride_vertex, mesh, mesh_heap_read, mesh_sampler_pixel, pixel,
+                                               rootless_sampler_pixel, sampler_pixel, sampler_waterfall_vertex,
+                                               tables_constants_pixel, vertex)
     from functools import partial
     from examples.lanes.spill_fixture import pixel as spill_pixel
 
     rootless = {hashlib.sha256(data).hexdigest()
                 for data in (vertex(), pixel(), constants_pixel(), sampler_pixel(), mesh_sampler_pixel(), rootless_sampler_pixel(),
                              spill_pixel(), heap_stride_vertex(), heap_stride_pixel(), sampler_waterfall_vertex(),
-                             mesh(table=True), descriptor_gap_pixel(), mesh_heap_read())}
+                             mesh(table=True), descriptor_gap_pixel(), mesh_heap_read(), constants_vertex(), tables_constants_pixel())}
     mesh_key = hashlib.sha256(mesh()).hexdigest()
 
     def compiled(messages):
@@ -1010,7 +1013,7 @@ def lanes_raster_tables(host, check, gpu_args, pci, memory_symbols):
     for name in ("TUXBOX_SHADER_SESSION", "TUXBOX_RASTER_ROOT_FALLBACK"):
         host.env.pop(name, None)
     try:
-        for scenario, slots in (("raster-tables", 3), ("raster-table-constants", 3), ("lane-spill-interp", None), ("raster-samplers", RASTER_SAMPLER_SLOTS),
+        for scenario, slots in (("raster-tables", 3), ("raster-table-constants", 3), ("raster-vertex-constants", 3), ("lane-spill-interp", None), ("raster-samplers", RASTER_SAMPLER_SLOTS),
                                 ("mesh-samplers", MESH_SAMPLER_SLOTS), ("mesh-sampler-single", MESH_SAMPLER_SLOTS),
                                 ("mesh-sampler-rootless", MESH_SAMPLER_SLOTS), ("mesh-direct-indexed", MESH_SAMPLER_SLOTS), ("mesh-heap-read", None), ("mesh-descriptor-empty", 1),
                                 ("mesh-descriptor-sparse", 4), ("raster-heap-stride", None),
@@ -1684,6 +1687,7 @@ GATE_LABELS = {
     "lanes-wave-shader-host": "A 64-lane console shader with the translation this graphics card needs",
     "lanes-raster-tables": "Console raster programs drawn under the root reflected from their two descriptor tables",
     "lanes-raster-table-constants": "An ordinary table and four root constants, reflected together and checked over 512 pixels with paging",
+    "lanes-raster-vertex-constants": "Root constants after two tables: a vertex depth tested for equality, and the pixel result, over four draws",
     "lanes-shader-cache-wave-alloc": "A wave32 masked DPP exclusive prefix lowered to WavePrefixSum and loaded by the provider",
     "lanes-shader-cache-mixed-lane": "An EXEC-independent lane write and a dynamic lane read in a Wave32 compute shader",
     "lanes-lane-spill-interp": "A console pixel program with a lane-spill area and an f16 interpolator selector of the same number",

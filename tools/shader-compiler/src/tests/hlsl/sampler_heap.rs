@@ -21,6 +21,14 @@ const RESOURCE_HEAP: [u32; 5] = [5, 0, 1, 0, 0x0e];
 const SAMPLER_HEAP: [u32; 5] = [6, 0, 1, 0, 0x10];
 const USED: [u32; 5] = [2, 0, 500, 0, 0x30a04];
 
+/// Root parameters that hold `CONSTANTS` where its location says, in parameter 3.
+fn constants_at_three() -> Vec<crate::meta::RootParam> {
+    use crate::meta::{RootParam, RootParamKind};
+    let mut params = vec![table_parameter(), table_parameter(), table_parameter()];
+    params.push(RootParam { visibility: 0, kind: RootParamKind::Constants { register: 500, space: 0, num32: 2 } });
+    params
+}
+
 /// A root-less pixel program with root constants and both heaps.
 fn pixel(words: &[u32]) -> ShaderExtract {
     let isa: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
@@ -457,7 +465,7 @@ fn a_literal_sampler_takes_the_private_static_the_runtime_appends() {
     let root = |statics: Vec<[u32; 13]>| crate::meta::RootSig {
         version: 2,
         flags: 0x400,
-        params: vec![],
+        params: constants_at_three(),
         num_static_samplers: statics.len() as u32,
         static_samplers: statics,
     };
@@ -490,7 +498,7 @@ fn a_static_sampler_register_used_in_two_spaces_gets_a_second_name() {
     ex.root_sig = Some(crate::meta::RootSig {
         version: 2,
         flags: 0x400,
-        params: vec![],
+        params: constants_at_three(),
         num_static_samplers: 2,
         static_samplers: vec![point, linear],
     });
@@ -786,13 +794,12 @@ const HEAP_BUFFER: [u32; 6] = [
 /// The runtime's per-slot stride table: root SRV t1, space32766.
 fn with_heap_strides(mut ex: ShaderExtract) -> ShaderExtract {
     use crate::meta::{RootParam, RootParamKind};
+    let mut params = constants_at_three();
+    params.push(RootParam { visibility: 0, kind: RootParamKind::Descriptor { kind: 3, register: 1, space: 32766 } });
     ex.root_sig = Some(tuxbox_dxbc::rootsig::RootSig {
         version: 2,
         flags: 0x400,
-        params: vec![RootParam {
-            visibility: 0,
-            kind: RootParamKind::Descriptor { kind: 3, register: 1, space: 32766 },
-        }],
+        params,
         num_static_samplers: 0,
         static_samplers: Vec::new(),
     });
@@ -890,4 +897,196 @@ fn level_queries_of_other_heap_views_stay_refused() {
         let reason = refusal(&pixel(&level_query(dim)));
         assert_eq!(reason, format!("unsupported direct heap texture operation image_get_lod dim {dim}"), "dim {dim}");
     }
+}
+
+fn table_parameter() -> crate::meta::RootParam {
+    crate::meta::RootParam { visibility: 0, kind: crate::meta::RootParamKind::Table(Vec::new()) }
+}
+
+/// Two tables (s8 and s9), then four root constants in s10:s13, then the index map the runtime appends.
+fn rooted(stage: Stage, words: &[u32]) -> ShaderExtract {
+    use crate::meta::{RootParam, RootParamKind, RootSig};
+    let mut ex = pixel(words);
+    ex.stage = stage;
+    ex.required_features = Some(0);
+    ex.fssm = fssm(&[[0, 0, 4, 500, 0x20a]], &[[2, 0, 500, 0, 0x20a04]]);
+    ex.root_sig = Some(RootSig {
+        version: 2,
+        flags: 0,
+        params: vec![
+            table_parameter(),
+            table_parameter(),
+            RootParam { visibility: 0, kind: RootParamKind::Constants { register: 500, space: 0, num32: 4 } },
+            RootParam { visibility: 0, kind: RootParamKind::Descriptor { kind: 3, register: 0, space: 32766 } },
+        ],
+        num_static_samplers: 0,
+        static_samplers: Vec::new(),
+    });
+    ex.has_root_sig = true;
+    ex
+}
+
+/// Position z is s10 / 65535; w is s13.
+const CONSTANT_DEPTH: [u32; 7] = [
+    0x7e100c0a, // v8 = float(s10)
+    0x101010ff, 0x37800080, // v8 = v8 / 65535
+    0x7e0a020d, // v5 = s13
+    0xf80008cf, 0x05080808, // exp pos0 v8, v8, v8, v5 done
+    0xbf810000,
+];
+
+/// Two constants exported to the target.
+const CONSTANT_COLOR: [u32; 5] = [
+    0x7e00020a, // v0 = s10
+    0x7e02020d, // v1 = s13
+    0xf8001803, 0x00000100, // exp mrt0 v0, v1 done vm
+    0xbf810000,
+];
+
+fn element(name: &str, sysval: u32) -> crate::SigElement {
+    crate::SigElement { name: name.into(), index: 0, sysval, comp_type: 3, register: 0, mask: 15, rw_mask: 0 }
+}
+
+fn rooted_vertex() -> ShaderExtract {
+    let mut ex = rooted(Stage::Vertex, &CONSTANT_DEPTH);
+    ex.output_sig = vec![element("SV_Position", 1)];
+    ex.has_output_sig = true;
+    ex
+}
+
+fn rooted_pixel() -> ShaderExtract {
+    let mut ex = rooted(Stage::Pixel, &CONSTANT_COLOR);
+    ex.output_sig = vec![element("SV_Target", 64)];
+    ex.has_output_sig = true;
+    ex
+}
+
+const CONSTANT_LINES: [&str; 3] = [
+    "cbuffer TBIndex500_0 : register(b500, space0) { uint4 tb_index500_0; };",
+    "s10 = tb_index500_0.x;",
+    "s13 = tb_index500_0.w;",
+];
+
+#[test]
+fn a_rooted_vertex_programs_depth_comes_from_its_root_constant() {
+    let out = super::super::translate(&rooted_vertex()).unwrap();
+    for line in CONSTANT_LINES {
+        assert!(out.hlsl.contains(line), "{line}\n{}", out.hlsl);
+    }
+    assert!(!out.hlsl.contains("s9 = tb_index"), "{}", out.hlsl);
+}
+
+#[test]
+fn a_rooted_pixel_program_reads_constants_behind_two_tables() {
+    let out = super::super::translate(&rooted_pixel()).unwrap();
+    for line in CONSTANT_LINES {
+        assert!(out.hlsl.contains(line), "{line}\n{}", out.hlsl);
+    }
+}
+
+#[test]
+fn rooted_constants_are_bound_where_the_root_has_them() {
+    use crate::meta::RootParamKind;
+    for ex in [rooted_vertex(), rooted_pixel()] {
+        let resolved = |edit: &dyn Fn(&mut ShaderExtract)| {
+            let mut ex = ex.clone();
+            edit(&mut ex);
+            (rooted_constants(&ex).map(|(s, k)| (s, k.register, k.space, k.count)), super::super::translate(&ex).err())
+        };
+        let parameter = |kind: RootParamKind, visibility: u32| {
+            move |ex: &mut ShaderExtract| {
+                let param = &mut ex.root_sig.as_mut().unwrap().params[2];
+                (param.kind, param.visibility) = (kind.clone(), visibility);
+            }
+        };
+        let constants = |register, space, num32| RootParamKind::Constants { register, space, num32 };
+        assert_eq!(resolved(&|_| ()), (Some((10, 500, 0, 4)), None));
+        // A packed plan reads its arguments by name.
+        assert!(resolved_constants(&ex, false).is_some());
+        assert!(resolved_constants(&ex, true).is_none());
+        // The host binds the register the root names, and may hold more constants than are read.
+        assert_eq!(resolved(&parameter(constants(7, 3, 4), 0)), (Some((10, 7, 3, 4)), None));
+        assert_eq!(resolved(&parameter(constants(500, 0, 9), 0)), (Some((10, 500, 0, 4)), None));
+        let own = if ex.stage == Stage::Vertex { 1 } else { 5 };
+        assert_eq!(resolved(&parameter(constants(500, 0, 4), own)), (Some((10, 500, 0, 4)), None));
+        let refused = |edit: &dyn Fn(&mut ShaderExtract)| {
+            let (found, error) = resolved(edit);
+            assert_eq!(found, None);
+            assert_eq!(error.as_deref(), Some("root constant s10 of a rooted program is not resolved"));
+        };
+        // Fewer constants than the program was compiled for, another stage's, or another parameter.
+        refused(&parameter(constants(500, 0, 3), 0));
+        refused(&parameter(constants(500, 0, 4), 6 - own));
+        refused(&parameter(RootParamKind::Table(Vec::new()), 0));
+        refused(&|ex| ex.root_sig.as_mut().unwrap().params.truncate(2));
+        // Records that disagree, or name more than one group of constants.
+        let user = [0, 0, 4, 500, 0x20a];
+        let used = [2, 0, 500, 0, 0x20a04];
+        refused(&|ex| ex.fssm = fssm(&[user], &[]));
+        refused(&|ex| ex.fssm = fssm(&[user], &[[2, 0, 501, 0, 0x20a04]]));
+        refused(&|ex| ex.fssm = fssm(&[user], &[[2, 0, 500, 0, 0x20b04]]));
+        refused(&|ex| ex.fssm = fssm(&[user], &[used, used]));
+        refused(&|ex| ex.fssm = fssm(&[user, [0, 0, 1, 501, 0x30e]], &[used]));
+        refused(&|ex| ex.resources.clear());
+    }
+}
+
+#[test]
+fn unread_root_constants_refuse_a_rooted_program_only_if_its_records_use_them() {
+    let mut ex = rooted(Stage::Vertex, &[0x7e100280, 0xf80008cf, 0x08080808, 0xbf810000]);
+    ex.output_sig = vec![element("SV_Position", 1)];
+    ex.has_output_sig = true;
+    ex.resources.clear();
+    assert_eq!(rooted_constants(&ex), None);
+    // No instruction found reads them, but the records say the program does.
+    let error = super::super::translate(&ex).err();
+    assert_eq!(error.as_deref(), Some("the root constants of a rooted program are not resolved"));
+    // The program is given constants it doesn't use.
+    ex.fssm = fssm(&[[0, 0, 4, 500, 0x20a]], &[]);
+    assert_eq!(rooted_constants(&ex), None);
+    assert!(super::super::translate(&ex).is_ok());
+    // Without a root, only a register that is read is refused: here it is not s10 or s11.
+    let mut heap = SAMPLE;
+    (heap[0], heap[1]) = (0x8f008508, 0x8f018409); // s0 = s8 << 5, s1 = s9 << 4
+    let mut ex = pixel(&heap);
+    ex.fssm = fssm(&[CONSTANTS, RESOURCE_HEAP, SAMPLER_HEAP], &[USED, USED]);
+    assert!(resolved_constants(&ex, false).is_none());
+    assert!(super::super::translate(&ex).is_ok());
+}
+
+#[test]
+fn more_than_four_rooted_constants_are_declared_without_padding() {
+    let mut ex = rooted_vertex();
+    ex.fssm = fssm(&[[0, 0, 5, 500, 0x20a]], &[[2, 0, 500, 0, 0x20a04]]);
+    ex.root_sig.as_mut().unwrap().params[2].kind =
+        crate::meta::RootParamKind::Constants { register: 500, space: 0, num32: 5 };
+    let out = super::super::translate(&ex).unwrap();
+    assert!(out.hlsl.contains("s10 = tb_index500_0_0;") && out.hlsl.contains("s13 = tb_index500_0_3;"), "{}", out.hlsl);
+}
+
+#[test]
+fn a_root_constant_that_is_never_filled_is_named_in_the_header() {
+    let note = |ex: &ShaderExtract| {
+        let hlsl = super::super::translate(ex).unwrap().hlsl;
+        hlsl.lines().find(|l| l.starts_with("// unresolved inputs")).map(String::from)
+    };
+    // Nothing is said of constants that are bound, or of unread ones.
+    assert_eq!(note(&rooted_vertex()), None);
+    assert_eq!(note(&rooted_pixel()), None);
+    // A root-less program that does not index the heap is accepted with zeros.
+    let mut ex = rooted_vertex();
+    ex.root_sig = None;
+    ex.has_root_sig = false;
+    assert_eq!(note(&ex), None);
+    ex.resources.clear();
+    assert_eq!(note(&ex).as_deref(), Some("// unresolved inputs: s10 s13 (root constants)"));
+    // The line is the second one, and the only difference.
+    let hlsl = super::super::translate(&ex).unwrap().hlsl;
+    assert!(hlsl.lines().nth(1).unwrap().starts_with("// unresolved inputs"), "{hlsl}");
+    let live = ["s10".to_owned(), "s9".to_owned()];
+    assert_eq!(unresolved_inputs(&ex, false, &live), "// unresolved inputs: s10 (root constants)\n");
+    assert_eq!(unresolved_inputs(&ex, true, &live), "");
+    assert_eq!(unresolved_inputs(&ex, false, &live[1..]), "");
+    ex.stage = Stage::Mesh;
+    assert_eq!(unresolved_inputs(&ex, false, &live), "");
 }
