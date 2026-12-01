@@ -12,6 +12,7 @@ fn first_published_inside_finds_a_neighbour_within_the_sized_place() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls VirtualQuery, which Miri cannot emulate")]
 fn title_memory_reads_refuse_null_unaligned_and_unmapped_addresses() {
     assert_eq!(read_title_u64(0), None);
     assert_eq!(read_title_u64(0x1004), None);
