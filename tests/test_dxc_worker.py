@@ -1,6 +1,7 @@
 """The DXC helper must record what the command line records about a program."""
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -32,6 +33,33 @@ def parts(path):
     count = struct.unpack_from("<I", data, 28)[0]
     return {data[at:at + 4]: data[at + 8:at + 8 + struct.unpack_from("<I", data, at + 4)[0]]
             for at in struct.unpack_from(f"<{count}I", data, 32)}
+
+
+def back_edges(listing):
+    """How many blocks return to each loop header of `main`, in a DXIL listing."""
+    successors, block = {"0": []}, "0"
+    body = listing.split("define void @main()", 1)[1].split("\n}", 1)[0]
+    for line in body.splitlines():
+        label = re.match(r"; <label>:(\d+)|([\w.$-]+):(?:\s|$)", line)
+        if label:
+            block = label[1] or label[2]
+            successors[block] = []
+        else:
+            successors[block] += re.findall(r'label %"?([\w.$-]+)', line)
+    counts, state, stack = {}, {"0": "open"}, [("0", iter(successors["0"]))]
+    while stack:
+        block, rest = stack[-1]
+        for target in rest:
+            if state.get(target) == "open":
+                counts[target] = counts.get(target, 0) + 1
+            elif target not in state:
+                state[target] = "open"
+                stack.append((target, iter(successors[target])))
+                break
+        else:
+            state[block] = "done"
+            stack.pop()
+    return sorted(counts.values())
 
 
 @unittest.skipUnless(sys.platform == "linux" and tools(), "needs a C++ compiler and DXC set to a Linux release")
@@ -97,6 +125,39 @@ class DxcWorkerTests(unittest.TestCase):
             listing = subprocess.run([release / "bin/dxc", "-dumpbin", helped], capture_output=True, text=True,
                                      env=environment, timeout=60).stdout
             self.assertIn("WaveSize=32", listing)
+
+    def test_o0_loops_return_to_their_header_from_one_block(self):
+        # dxil-spirv only supports one such block for each loop. With more it
+        # recurses without end, and the thread creating the pipeline dies.
+        loop_hlsl = """RWByteAddressBuffer output : register(u0);
+[numthreads(64, 1, 1)] void main(uint3 id : SV_DispatchThreadID) {
+    uint pc = 0u, guard = 0u, v = id.x;
+    [loop] while (pc != 9u && guard++ < 1000u) {
+        if (pc < 2u) {
+            if (pc == 0u) { v = v * 3u + 1u; pc = (v & 1u) != 0u ? 1u : 2u; }
+            else { v ^= 5u; pc = (v & 2u) != 0u ? 2u : 3u; }
+        } else if (pc == 2u) { v += 7u; pc = (v & 4u) != 0u ? 0u : 3u; }
+        else { v -= 2u; pc = (v & 8u) != 0u ? 9u : 0u; }
+    }
+    output.Store(4 * id.x, v);
+}
+"""
+        compiler, release = tools()
+        environment = dict(os.environ, LD_LIBRARY_PATH=str(release / "lib"))
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            worker = root / "worker"
+            subprocess.run([compiler, "-std=c++17", "-O1", "-isystem", release / "include", SOURCE,
+                            "-L", release / "lib", "-ldxcompiler", "-o", worker], check=True, timeout=180)
+            source, helped = root / "loop.hlsl", root / "loop.cso"
+            source.write_text(loop_hlsl)
+            request = f"{source}\n{helped}\ncs_6_0\n-O0 -opt-disable debug-nops\n"
+            run = subprocess.run([worker], input=request.encode(), capture_output=True, env=environment, timeout=60)
+            self.assertEqual(run.stdout, b"ok\n", run.stderr)
+            subprocess.run([release / "bin/dxv", helped], check=True, env=environment, timeout=60)
+            listing = subprocess.run([release / "bin/dxc", "-dumpbin", helped], capture_output=True, text=True,
+                                     env=environment, timeout=60).stdout
+            self.assertEqual(back_edges(listing), [1])
 
 
 if __name__ == "__main__":
