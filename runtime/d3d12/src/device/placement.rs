@@ -1071,7 +1071,9 @@ pub(crate) unsafe fn submit(
         let published: &[Arc<Texture>] = if lazy::mode() == lazy::Mode::On {
             kept = writes
                 .iter()
-                .filter(|texture| !(lazy::reason(texture).is_none() && lazy::defer(texture, &device.native, &worker.spares)))
+                .filter(|texture| {
+                    !(lazy::reason(texture).is_none() && lazy::defer(texture, &device.native, &worker.spares))
+                })
                 .cloned()
                 .collect();
             &kept

@@ -82,7 +82,7 @@ impl<G> Drop for Timed<G> {
         let mut all: Vec<_> = map.drain().collect();
         drop(stats);
         crate::diagnostics::log(&slow_report());
-        all.sort_by(|a, b| (b.1.hold_ns + b.1.wait_ns).cmp(&(a.1.hold_ns + a.1.wait_ns)));
+        all.sort_by_key(|(_, s)| std::cmp::Reverse(s.hold_ns + s.wait_ns));
         for ((file, line, write), s) in all.iter().take(8) {
             crate::diagnostics::log(&format!(
                 "arena lock {}:{line} {}: {} times, waited {:.1} ms, held {:.1} ms (max {:.2} ms)",
@@ -106,6 +106,11 @@ pub(super) static INLINE_NS: AtomicU64 = AtomicU64::new(0);
 pub(super) static COPIED: AtomicU64 = AtomicU64::new(0);
 pub(super) static SKIPPED: AtomicU64 = AtomicU64::new(0);
 pub(super) static LENGTH: AtomicU64 = AtomicU64::new(0);
+
+/// `elapsed` in nanoseconds, saturating.
+pub(super) fn nanos(elapsed: std::time::Duration) -> u64 {
+    u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+}
 
 pub(super) fn slow_report() -> String {
     let take = |a: &AtomicU64| a.swap(0, Ordering::Relaxed);

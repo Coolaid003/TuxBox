@@ -299,7 +299,7 @@ fn sample_running(device: &ID3D12Device) {
         }
         if since.elapsed() >= Duration::from_secs(5) {
             let mut top: Vec<_> = counts.drain().collect();
-            top.sort_by(|a, b| b.1.cmp(&a.1));
+            top.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
             crate::diagnostics::log(&format!("GPU sample: {busy} of {samples} samples had work running"));
             for (key, n) in top.iter().take(15) {
                 crate::diagnostics::log(&format!(

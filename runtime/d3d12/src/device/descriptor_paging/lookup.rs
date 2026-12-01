@@ -111,7 +111,8 @@ impl Arena {
                 super::lock_stats::LENGTH.fetch_add(u64::from(length), Ordering::Relaxed);
                 let alloc_started = Instant::now();
                 let slot = tables.allocate_contiguous(self, length, &mut retired)?;
-                super::lock_stats::ALLOC_NS.fetch_add(alloc_started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                super::lock_stats::ALLOC_NS
+                    .fetch_add(super::lock_stats::nanos(alloc_started.elapsed()), Ordering::Relaxed);
                 if !self.inline {
                     self.copy(first, slot, length, &mut retired);
                 }
@@ -140,7 +141,8 @@ impl Arena {
                     struct Done(Instant);
                     impl Drop for Done {
                         fn drop(&mut self) {
-                            super::lock_stats::INLINE_NS.fetch_add(self.0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                            super::lock_stats::INLINE_NS
+                                .fetch_add(super::lock_stats::nanos(self.0.elapsed()), Ordering::Relaxed);
                         }
                     }
                     let _done = Done(inline_started);

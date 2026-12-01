@@ -16,8 +16,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Diagnostics::Debug::{
-    CONTEXT, CONTEXT_FLAGS, GetThreadContext, RtlPcToFileHeader, RtlVirtualUnwind,
-    UNW_FLAG_NHANDLER,
+    CONTEXT, CONTEXT_FLAGS, GetThreadContext, RtlPcToFileHeader, RtlVirtualUnwind, UNW_FLAG_NHANDLER,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -261,7 +260,7 @@ fn sample_loop() {
             crate::diagnostics::log(&format!("stack sample: {rounds} rounds"));
             for (id, keys) in busiest {
                 let mut keys: Vec<_> = keys.into_iter().collect();
-                keys.sort_by(|a, b| b.1.cmp(&a.1));
+                keys.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
                 for (key, n) in keys.iter().take(4) {
                     crate::diagnostics::log(&format!(
                         "stack sample tid {id:04x} {:5.1}% {key}",
