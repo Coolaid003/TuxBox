@@ -521,6 +521,38 @@ class WarmingTheTitlesCache(unittest.TestCase):
             self.assertEqual(seen.get("__GL_SHADER_DISK_CACHE_PATH"), str(root / "prefix" / "shadercache"))
             self.assertEqual(seen.get("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"), "1")
 
+    def test_the_replay_binds_constant_buffers_as_the_launch_does(self):
+        # The launch configures the console's constant-buffer binding before the
+        # title starts; a replay without it compiled pipelines the title never used.
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            records = root / "records"
+            records.mkdir()
+            replay = root / "build/d3d12-smoke/d3d12-pso-replay.exe"
+            replay.parent.mkdir(parents=True)
+            replay.write_bytes(b"helper")
+            title = root / "Title.exe"
+            seen = {}
+
+            def configure(backend, env, executable, report):
+                env["VKD3D_CONFIG"] = "force_raw_va_cbv"
+                seen["configured"] = (backend, Path(executable))
+
+            class Host:
+                backend = "proton"
+                env = {"WINEPREFIX": str(root / "prefix")}
+
+                def run(self, executable, arguments, **options):
+                    seen.update(self.env)
+                    return SimpleNamespace(returncode=0, stdout=b"d3d12-pso-replay PASS records=0\n")
+
+            with patch.object(prep, "ROOT", root), \
+                 patch("project_tuxbox.console_cbv.configure_console_cbv", configure), \
+                 patch.object(prep, "_current_translations", return_value=(records, 0, 0, 0, 0)):
+                prep.warm_recorded_pipelines(Host(), records, None, title)
+            self.assertEqual(seen.get("configured"), ("proton", title))
+            self.assertEqual(seen.get("VKD3D_CONFIG"), "force_raw_va_cbv")
+
     def test_the_replay_reports_its_progress_while_it_runs(self):
         # The replay can run for twenty minutes with nothing else on screen, so
         # the guest writes how far it is and preparation shows it.

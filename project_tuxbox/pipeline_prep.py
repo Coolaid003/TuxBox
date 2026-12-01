@@ -245,6 +245,14 @@ def warm_recorded_pipelines(host, directory, progress=None, executable=None):
         # to itself, NVIDIA's driver wrote them to its default folder, which the
         # launch never reads and which it drops past a small size.
         configure_nvidia_shader_cache(env)
+    if executable is not None:
+        # The launch adds these before it starts the title (`host.py`). They decide
+        # how vkd3d-proton binds constant buffers and, through the layer, which
+        # descriptor model it uses, so every pipeline's SPIR-V. Without them the
+        # replay filled cache entries the title never read, and its large compute
+        # pipelines compiled again in the game, past the stand-in deadline.
+        from .console_cbv import configure_console_cbv
+        configure_console_cbv(getattr(host, "backend", None), env, Path(executable), lambda message: None)
     # Staged beside the records rather than in the system temporary directory: a
     # prefix's records run to hundreds of megabytes, and /tmp can be a tmpfs with
     # a fraction of the room.
