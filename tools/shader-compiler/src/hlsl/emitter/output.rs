@@ -623,6 +623,9 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{"
             } else if self.resolve_wave32 {
                 let _ =
                     writeln!(h, "    v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z; uint tb_lane_bit = 1u << v0;");
+            } else if lockstep::lane_sweep() {
+                // The lane a read by number reaches is the host's (`lockstep::translate_outputs`).
+                let _ = writeln!(h, "    {}", lockstep::HOST_LANE_NUMBER);
             } else {
                 let _ = writeln!(h, "    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;");
             }
