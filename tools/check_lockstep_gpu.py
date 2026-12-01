@@ -12,7 +12,9 @@ of a mask, find its first, retire lanes with a write to EXEC, read the lane
 a mask elects, and read the PC. Two more read a lane inside a loop that lanes leave at different
 times: a sum for each distinct key, and a read of lanes that have already left.
 One walks the lanes in order, reading each by number and
-writing the next one back, so that every pass depends on the one before.
+writing the next one back, so that every pass depends on the one before; it
+runs again in a group of 4 by 8 threads, which takes its thread numbers from
+the lane.
 Four more read a permuted lane behind branches: one only where that lane is in a
 mask, one with quad permutes of both kinds, one before a reduction, whose
 steps add DPP8 and row mirror sources, and one after interleaved loops.
@@ -400,7 +402,14 @@ def instrument(hlsl, resolve=False, straight=False):
     # A program that walks its lanes numbers them by the host wave, so its input
     # and output are indexed by that lane too.
     sweep = "    v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z;"
-    if not resolve and sweep + "\n" in hlsl:
+    # In a group of 4 by 8 the walk takes all three coordinates from the lane.
+    rows = "    v0 = WaveGetLaneIndex() % 4u; v1 = (WaveGetLaneIndex() / 4u) % 8u; v2 = WaveGetLaneIndex() / 32u;"
+    if not resolve and rows + "\n" in hlsl:
+        start = rows
+        load = (start + "\n    uint tb_io = WaveGetLaneIndex(); uint input = output[tb_io];\n"
+                "    exec_lo = input >> 31; v0 = input & 0x7fffffffu;")
+        index, voted = "tb_io", ("WaveReadLaneAt",)
+    elif not resolve and sweep + "\n" in hlsl:
         start = sweep
         load = (start + "\n    uint tb_io = v0; uint input = output[tb_io];\n"
                 "    exec_lo = input >> 31; v0 = input & 0x7fffffffu;")
@@ -460,11 +469,13 @@ def main(argv=None):
         expected, shaders = {}, {}
         bodies = BODIES | LANE_READ_BODIES | STRAIGHT_BODIES
         for name, body, resolve in [*((name, name, False) for name in bodies), ("resolve", "dispatch", True),
-                                    ("guarded", "dispatch", False), ("swizzle", "swizzle", True)]:
+                                    ("guarded", "dispatch", False), ("swizzle", "swizzle", True),
+                                    ("sweep_rows", "sweep", False)]:
             lines = SWIZZLES if body == "swizzle" else bodies[body]
             words = words_of(program(lines, resolve, name == "guarded"), args.llvm_mc)
             emitted = subprocess.check_output(
-                [args.emitter.resolve(), *(["resolve"] if resolve else []), str(WIDTH),
+                [args.emitter.resolve(), *(["resolve"] if resolve else []), *(["rows"] if name.endswith("_rows") else []),
+                 str(WIDTH),
                  *(f"{word:08x}" for word in words)], text=True, timeout=30)
             source = trial / f"{name}.hlsl"
             source.write_text(instrument(emitted, resolve, body in STRAIGHT_BODIES))
@@ -480,7 +491,8 @@ def main(argv=None):
                 seed, expected[label_] = seed_and_expected(body, mask, values)
                 (trial / f"{label_}.seed").write_bytes(seed)
                 (trial / f"{label_}.cso").hardlink_to(blob)
-        if "tb_io" not in (trial / "sweep.hlsl").read_text() or not sweep_discriminates():
+        if any("tb_io" not in (trial / f"{name}.hlsl").read_text() for name in ("sweep", "sweep_rows")) \
+                or not sweep_discriminates():
             raise ValueError("the lane walk must be numbered by the host wave and told apart by its inputs")
         if not all(shaders[name]["dispatched"] or shaders[name]["structured"] for name in ("dispatch", "resolve", "guarded", "permute_dispatch")):
             raise ValueError("the interleaved fixture must use the block dispatcher or structured CFG")

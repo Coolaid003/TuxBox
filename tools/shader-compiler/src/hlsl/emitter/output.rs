@@ -658,7 +658,11 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {{"
                     writeln!(h, "    v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z; uint tb_lane_bit = 1u << v0;");
             } else if lockstep::lane_sweep() {
                 // The lane a read by number reaches is the host's (`lockstep::translate_outputs`).
-                let _ = writeln!(h, "    {}", lockstep::HOST_LANE_NUMBER);
+                // A group with rows that takes derivatives numbers its lanes two by two.
+                if self.compute_derivatives && [tx, ty_, tz] != [32, 1, 1] {
+                    return Err("lane sweep: derivatives in a group with rows".into());
+                }
+                let _ = writeln!(h, "    {}", lockstep::host_lane_number([tx, ty_, tz]));
             } else {
                 let _ = writeln!(h, "    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;");
             }

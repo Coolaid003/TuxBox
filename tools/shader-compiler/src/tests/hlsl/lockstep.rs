@@ -125,6 +125,60 @@ fn lane_reads_name_their_scalar_destination() {
     assert!(lower_lane_reads([32, 1, 1], &mut program(vec![save, swizzle, read])).is_err());
 }
 
+fn buffer_load(descriptor: Opnd, offset: Opnd) -> Insn {
+    insn("buffer_load_dword", Enc::Mubuf, 0, vec![Opnd::Vgpr(1)], vec![Opnd::Vgpr(0), descriptor, offset])
+}
+
+#[test]
+fn a_descriptor_bound_to_one_resource_may_hold_a_mask_on_a_path() {
+    // s4 is EXEC on the path that does not jump: as a descriptor it is never read.
+    let ops = |load| program(vec![jump(5, 1), scalar("s_mov_b32", 4, vec![Opnd::ExecLo]), load]);
+    let bound = BTreeSet::from([2]);
+    let fixed = ops(buffer_load(Opnd::Sgpr(4), Opnd::ConstInt(0)));
+    assert_eq!(prove(&fixed, 32), None);
+    assert!(prove_bound(&fixed, 32, &bound, false).is_some());
+    // The offset register is read whatever the descriptor is.
+    let offset = ops(buffer_load(Opnd::Sgpr(8), Opnd::Sgpr(4)));
+    assert_eq!(prove_bound(&offset, 32, &bound, false), None);
+}
+
+/// s4 holds EXEC, then a number on every path that EXEC can take: the second
+/// `execz` branch follows a test that EXEC holds a lane, and the narrowing by
+/// `narrow` between them is by a copy of the launch EXEC when it is s80.
+fn behind_a_dead_branch(narrow: u8) -> Vec<Insn> {
+    program(vec![
+        scalar("s_mov_b32", 80, vec![Opnd::ExecLo]),
+        compare(),
+        scalar("s_mov_b32", 4, vec![Opnd::ExecLo]),
+        jump(8, 4),
+        scalar("s_and_saveexec_b32", 40, vec![Opnd::Sgpr(narrow)]),
+        jump(8, 1),
+        scalar("s_mov_b32", 4, vec![Opnd::ConstInt(7)]),
+        insn("v_mov_b32", Enc::Vop1, 0, vec![Opnd::Vgpr(2)], vec![Opnd::Sgpr(4)]),
+    ])
+}
+
+#[test]
+fn a_branch_on_no_lane_after_a_test_for_one_is_not_followed() {
+    let none = BTreeSet::new();
+    assert!(prove_bound(&behind_a_dead_branch(80), 32, &none, true).is_some());
+    // Only with the whole wave launched, and only through a launch copy.
+    assert_eq!(prove_bound(&behind_a_dead_branch(80), 32, &none, false), None);
+    assert_eq!(prove_bound(&behind_a_dead_branch(81), 32, &none, true), None);
+}
+
+#[test]
+fn a_launch_copy_is_taken_before_exec_changes_and_kept() {
+    let copy = |n| scalar("s_mov_b32", n, vec![Opnd::ExecLo]);
+    assert_eq!(launch_copies(&program(vec![copy(80), copy(81)])), BTreeSet::from([80, 81]));
+    // Taken after EXEC narrowed, or copied again later, it may hold fewer lanes.
+    let narrow = scalar("s_and_saveexec_b32", 9, vec![Opnd::VccLo]);
+    assert!(launch_copies(&program(vec![compare(), narrow.clone(), copy(80)])).is_empty());
+    assert!(launch_copies(&program(vec![copy(80), compare(), narrow, copy(80)])).is_empty());
+    // A 64-bit write over its register.
+    assert!(launch_copies(&program(vec![copy(80), scalar("s_mov_b64", 79, vec![Opnd::Sgpr(0)])])).is_empty());
+}
+
 #[test]
 fn ordinary_scalar_work_needs_no_vote() {
     let ops = program(vec![
@@ -567,25 +621,51 @@ fn a_walk_over_the_lanes_keeps_the_wave_together_and_numbers_lanes_by_the_host()
 
 #[test]
 fn only_the_host_lane_may_number_the_threads_of_a_walk() {
+    const ROW: [u32; 3] = [32, 1, 1];
     let numbered = format!("void main() {{\n    {HOST_LANE_NUMBER}\n}}");
-    assert!(numbered_by_host_lane(&numbered, Some(32)));
+    assert!(numbered_by_host_lane(&numbered, Some(32), ROW));
     // Any other wave width, or none asked for, does not hold the group in one wave.
-    assert!(!numbered_by_host_lane(&numbered, None));
-    assert!(!numbered_by_host_lane(&numbered, Some(64)));
+    assert!(!numbered_by_host_lane(&numbered, None, ROW));
+    assert!(!numbered_by_host_lane(&numbered, Some(64), ROW));
     // Numbered by thread.
-    assert!(!numbered_by_host_lane("void main() {\n    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;\n}", Some(32)));
+    assert!(!numbered_by_host_lane("void main() {\n    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;\n}", Some(32), ROW));
     // Not numbered at all.
-    assert!(!numbered_by_host_lane("void main() {}", Some(32)));
+    assert!(!numbered_by_host_lane("void main() {}", Some(32), ROW));
     // A second source of a thread or lane number beside the host's.
     for other in ["uint tb_lane = 3u;", "uint t = gtid.x;", "uint i : SV_GroupIndex", "uint3 d : SV_DispatchThreadID"] {
-        assert!(!numbered_by_host_lane(&format!("{numbered}\n{other}"), Some(32)), "{other}");
+        assert!(!numbered_by_host_lane(&format!("{numbered}\n{other}"), Some(32), ROW), "{other}");
+    }
+    // A group with rows takes every coordinate from the lane, and no other from its thread.
+    let rows = format!("void main(uint3 gtid : SV_GroupThreadID) {{\n    {}\n}}", host_lane_number([4, 8, 1]));
+    assert!(numbered_by_host_lane(&rows, Some(32), [4, 8, 1]));
+    assert!(!numbered_by_host_lane(&format!("{rows}\nuint t = gtid.y;"), Some(32), [4, 8, 1]));
+    assert!(!numbered_by_host_lane(&numbered, Some(32), [4, 8, 1]));
+    assert!(!numbered_by_host_lane(&rows, Some(32), [4, 16, 1]));
+}
+
+#[test]
+fn a_group_with_rows_numbers_its_threads_x_first_from_the_lane() {
+    assert_eq!(host_lane_number([32, 1, 1]), HOST_LANE_NUMBER);
+    assert_eq!(
+        host_lane_number([4, 8, 1]),
+        "v0 = WaveGetLaneIndex() % 4u; v1 = (WaveGetLaneIndex() / 4u) % 8u; v2 = WaveGetLaneIndex() / 32u;"
+    );
+}
+
+#[test]
+fn a_walk_in_a_group_of_32_with_rows_is_numbered_by_the_lane() {
+    for group in [[8, 4, 1], [4, 8, 1]] {
+        let translated = crate::hlsl::translate(&sweep_program(group)).expect("the walk translates");
+        let hlsl = &translated.hlsl;
+        assert!(hlsl.contains(&format!("    {}\n", host_lane_number(group))), "{hlsl}");
+        assert!(!hlsl.contains("gtid."), "{hlsl}");
+        assert!(hlsl.contains("s22 = WaveReadLaneAt(v10, (s20 & 31u));"), "{hlsl}");
     }
 }
 
 #[test]
-fn a_walk_in_a_group_that_is_not_one_row_of_32_stays_refused() {
-    // 8x4 threads: the host's lane number is not a thread number of this group.
-    for group in [[8, 4, 1], [64, 1, 1], [16, 1, 1]] {
+fn a_walk_in_a_group_that_is_not_one_wave_of_32_stays_refused() {
+    for group in [[64, 1, 1], [16, 1, 1]] {
         let Err(reason) = crate::hlsl::translate(&sweep_program(group)) else {
             panic!("only one row of 32 is numbered by lane: {group:?}")
         };

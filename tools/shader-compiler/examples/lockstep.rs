@@ -1,6 +1,7 @@
 //! Translate a synthetic compute program, supplied as native words, whose
 //! thread group is one wave. `resolve` names it as a ray tracing resolve
-//! program, which the translator runs with whole lane masks.
+//! program, which the translator runs with whole lane masks. `rows` lays the
+//! 32 threads out as 4 by 8.
 use tuxbox_xshader::{ShaderExtract, Stage, hlsl};
 
 mod fixture {
@@ -10,6 +11,7 @@ mod fixture {
 fn main() {
     let mut args = std::env::args().skip(1).peekable();
     let resolve = args.next_if(|arg| arg == "resolve").is_some();
+    let rows = args.next_if(|arg| arg == "rows").is_some();
     let width: u32 = args.next().expect("wave width").parse().expect("integer");
     assert!(matches!(width, 32 | 64));
     let words: Vec<u32> = args.map(|s| u32::from_str_radix(&s, 16).expect("hex native word")).collect();
@@ -18,6 +20,11 @@ fn main() {
     shader.isa = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     shader.isa_data = shader.isa.clone();
     assert!(matches!(shader.stage, Stage::Compute));
+    if rows {
+        assert_eq!(width, 32);
+        shader.isa_preamble = [0, 4, 8, 1];
+        shader.psv_threads = Some([4, 8, 1]);
+    }
     if resolve {
         shader.entry = Some("CS_RaytracingResolve_Synthetic".into());
         // The compute table such programs carry: two table pointers, constants

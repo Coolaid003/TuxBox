@@ -19,7 +19,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    COUNT_LANES, Emitter, Enc, InputInterp, Insn, Opnd, ShaderExtract, Stage, Translated, r, ray_resolve,
+    COUNT_LANES, Emitter, Enc, InputInterp, Insn, Opnd, Res, ShaderExtract, Stage, Translated, r, ray_resolve,
     translate_outputs_before_lockstep, translate_outputs_once,
 };
 
@@ -65,6 +65,18 @@ pub(super) const LANE_READ_IN_LOOP: &str = "compute swizzle inside a loop";
 /// The line that gives each invocation the host's lane number as its thread number.
 pub(super) const HOST_LANE_NUMBER: &str = "v0 = WaveGetLaneIndex(); v1 = gtid.y; v2 = gtid.z;";
 
+/// The thread number of each lane of a 32-thread group in one wave: the console
+/// numbers its lanes by thread with x fastest, so a group with rows takes all
+/// three coordinates from the host's lane number, as `remap_wave` does for a
+/// resolve. A row of 32 keeps [`HOST_LANE_NUMBER`].
+pub(super) fn host_lane_number([x, y, _]: [u32; 3]) -> String {
+    if [x, y] == [32, 1] {
+        return HOST_LANE_NUMBER.to_string();
+    }
+    let lane = "WaveGetLaneIndex()";
+    format!("v0 = {lane} % {x}u; v1 = ({lane} / {x}u) % {y}u; v2 = {lane} / {}u;", x * y)
+}
+
 /// Keep the wave together for a program that walks its lanes: a scalar counter
 /// names a lane, the program reads that lane's registers and writes the lane
 /// back, and goes on to the next. Every branch is then the whole wave's, so all
@@ -80,19 +92,24 @@ pub(super) const HOST_LANE_NUMBER: &str = "v0 = WaveGetLaneIndex(); v1 = gtid.y;
 /// Whether a translation is one 32-lane wave whose only thread number is the
 /// host's lane number: it holds that line, asks for 32-lane waves, and names no
 /// other source of a thread or lane number.
-fn numbered_by_host_lane(hlsl: &str, wave: Option<u32>) -> bool {
-    let other = ["gtid.x", "tb_lane", "SV_DispatchThreadID", "SV_GroupIndex"];
-    wave == Some(32) && hlsl.contains(HOST_LANE_NUMBER) && !other.iter().any(|name| hlsl.contains(name))
+fn numbered_by_host_lane(hlsl: &str, wave: Option<u32>, group: [u32; 3]) -> bool {
+    // A row takes y and z, both 0, from its thread; a group with rows takes nothing.
+    let thread = if group == [32, 1, 1] { "gtid.x" } else { "gtid." };
+    let other = [thread, "tb_lane", "SV_DispatchThreadID", "SV_GroupIndex"];
+    wave == Some(32)
+        && group.iter().product::<u32>() == 32
+        && hlsl.contains(&host_lane_number(group))
+        && !other.iter().any(|name| hlsl.contains(name))
 }
 
-fn sweep(run: impl FnOnce() -> Result<Translated, String>) -> Result<Translated, String> {
+fn sweep(group: [u32; 3], run: impl FnOnce() -> Result<Translated, String>) -> Result<Translated, String> {
     LANE_READS.with(|c| c.set(true));
     LANE_SWEEP.with(|c| c.set(true));
     let result = run();
     LANE_SWEEP.with(|c| c.set(false));
     LANE_READS.with(|c| c.set(false));
     let translated = result?;
-    if !numbered_by_host_lane(&translated.hlsl, translated.required_wave_size) {
+    if !numbered_by_host_lane(&translated.hlsl, translated.required_wave_size, group) {
         return Err("lane sweep: the thread number is not the host lane alone".into());
     }
     Ok(translated)
@@ -123,8 +140,9 @@ pub(super) fn translate_outputs(
         // Native lane reads first, where the group is one console wave; the
         // shared exchange with whole-wave steps in its loop only after them,
         // so a program either route takes keeps the one it had.
-        let swept = if super::compute_group(ex) == [32, 1, 1] {
-            sweep(|| translate_outputs_once(ex, feeds_ps, output_order, stencil_target))
+        let group = super::compute_group(ex);
+        let swept = if group.iter().product::<u32>() == 32 {
+            sweep(group, || translate_outputs_once(ex, feeds_ps, output_order, stencil_target))
         } else {
             Err(LANE_READ_IN_LOOP.to_string())
         };
@@ -283,17 +301,21 @@ fn register(operand: &Opnd) -> Option<u16> {
     })
 }
 
+/// The class of each register, and whether EXEC is known to hold a lane.
 #[derive(Clone, PartialEq)]
-struct State(BTreeMap<u16, Class>);
+struct State(BTreeMap<u16, Class>, bool);
 
 impl State {
     fn entry() -> Self {
-        State(BTreeMap::from([
-            (VCC, Class::Constant),
-            (VCC + 1, Class::Constant),
-            (EXEC, Class::Mask),
-            (EXEC + 1, Class::Mask),
-        ]))
+        State(
+            BTreeMap::from([
+                (VCC, Class::Constant),
+                (VCC + 1, Class::Constant),
+                (EXEC, Class::Mask),
+                (EXEC + 1, Class::Mask),
+            ]),
+            false,
+        )
     }
 
     fn get(&self, register: u16) -> Class {
@@ -338,6 +360,7 @@ impl State {
             let class = self.get(key).join(other.get(key));
             self.0.insert(key, class);
         }
+        self.1 &= other.1;
         *self != before
     }
 }
@@ -408,7 +431,7 @@ fn operands(op: &Insn) -> usize {
 
 /// Apply `op` to `state`. `None` refuses the program. `ballot` is set when the
 /// instruction reads its mask operand as the whole wave's.
-fn step(op: &Insn, state: &mut State, width: u16, ballot: &mut bool) -> Option<Option<Vote>> {
+fn step(op: &Insn, state: &mut State, width: u16, ballot: &mut bool, bound: bool) -> Option<Option<Vote>> {
     let name = op.mnemonic.as_str();
     if matches!(name, "s_setpc_b64" | "s_swappc_b64" | "s_call_b64" | "s_rfe_b64" | "s_trap") {
         return None;
@@ -677,6 +700,13 @@ fn step(op: &Insn, state: &mut State, width: u16, ballot: &mut bool) -> Option<O
             };
             // A descriptor is four words. The offset register of a buffer access is one.
             let words = |position| if matches!(op.enc, Enc::Mubuf | Enc::Mtbuf) && position == 2 { 1 } else { 4 };
+            // A buffer names its descriptor second, an image its descriptor and sampler
+            // second and third. Bound to one fixed resource, they are never read.
+            let descriptor = |position: usize| {
+                bound
+                    && (matches!(op.enc, Enc::Mubuf | Enc::Mtbuf) && position == 1
+                        || op.enc == Enc::Mimg && matches!(position, 1 | 2))
+            };
             // These run under EXEC as the vector instructions do.
             if !state.get(EXEC).is_mask()
                 || op.dst.iter().any(|destination| register(destination).is_some())
@@ -685,7 +715,7 @@ fn step(op: &Insn, state: &mut State, width: u16, ballot: &mut bool) -> Option<O
                     .iter()
                     .enumerate()
                     .take(used)
-                    .filter(|(_, source)| register(source).is_some())
+                    .filter(|&(position, source)| register(source).is_some() && !descriptor(position))
                     .all(|(position, source)| state.read(source, words(position)).is_value())
             {
                 return None;
@@ -698,6 +728,19 @@ fn step(op: &Insn, state: &mut State, width: u16, ballot: &mut bool) -> Option<O
 /// The votes and ballots that make every branch of the program one decision per
 /// wave of `width` lanes, or `None` when that cannot be shown.
 pub(super) fn prove(insns: &[Insn], width: u32) -> Option<Proof> {
+    prove_bound(insns, width, &BTreeSet::new(), false)
+}
+
+/// [`prove`], where the instructions in `bound` have their descriptors bound to one
+/// fixed resource (see [`fixed_descriptors`]): the translation reads none of their
+/// descriptor registers, so what a path leaves in them does not matter to it.
+///
+/// With `whole_wave`, every lane of the wave was launched, so EXEC never holds a
+/// lane outside a copy of the launch EXEC, and narrowing EXEC by such a copy leaves
+/// it as it was. A path is then followed only where EXEC can hold what it needs: an
+/// `s_cbranch_execz` straight after a test that EXEC holds a lane is not taken.
+pub(super) fn prove_bound(insns: &[Insn], width: u32, bound: &BTreeSet<usize>, whole_wave: bool) -> Option<Proof> {
+    let launch = if whole_wave { launch_copies(insns) } else { BTreeSet::new() };
     let words = u16::try_from(width / 32).ok()?;
     let index: BTreeMap<i64, usize> = insns.iter().enumerate().map(|(i, op)| (op.pc(), i)).collect();
     let end = insns.last().map_or(0, |op| crate::rdna2::pc(op.offset + op.dwords * 4));
@@ -713,28 +756,41 @@ pub(super) fn prove(insns: &[Insn], width: u32) -> Option<Proof> {
         // Classes only move towards `Conflict`, so a later visit may need a vote
         // or a ballot an earlier one did not, or refuse, but never the reverse.
         let mut ballot = false;
-        if let Some(vote) = step(op, &mut state, words, &mut ballot)? {
+        if let Some(vote) = step(op, &mut state, words, &mut ballot, bound.contains(&at))? {
             proof.votes.insert(at, vote);
         }
         if ballot {
             proof.ballots.insert(at);
         }
+        if writes_exec(op)
+            && !(op.mnemonic == "s_and_saveexec_b32" && matches!(op.src[..], [Opnd::Sgpr(n)] if launch.contains(&n)))
+        {
+            state.1 = false;
+        }
+        // EXEC holds a lane past an `execz` branch not taken, and where an `execnz` one is.
+        let (taken, through) = match (op.enc, op.op) {
+            (Enc::Sopp, 8) => (false, true),
+            (Enc::Sopp, 9) => (true, false),
+            _ => (state.1, state.1),
+        };
         let mut next = Vec::with_capacity(2);
         let branch = op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some();
-        if branch {
+        if branch && !(op.op == 8 && state.1) {
             let target = op.pc() + 4 + 4 * op.aux.imm;
             if target < end {
-                next.push(*index.get(&target)?);
+                next.push((*index.get(&target)?, taken));
             }
         }
         if !(op.enc == Enc::Sopp && (op.op == 1 || (branch && op.op == 2))) {
-            next.push(at + 1);
+            next.push((at + 1, through));
         }
-        for successor in next.into_iter().filter(|&successor| successor < insns.len()) {
+        for (successor, holds) in next.into_iter().filter(|&(successor, _)| successor < insns.len()) {
+            let mut out = state.clone();
+            out.1 = holds;
             let changed = match &mut states[successor] {
-                Some(existing) => existing.join(&state),
+                Some(existing) => existing.join(&out),
                 empty => {
-                    *empty = Some(state.clone());
+                    *empty = Some(out);
                     true
                 }
             };
@@ -744,6 +800,65 @@ pub(super) fn prove(insns: &[Insn], width: u32) -> Option<Proof> {
         }
     }
     Some(proof)
+}
+
+/// Whether an instruction writes EXEC. RDNA2's `v_cmpx` does, though the decoder
+/// names VCC.
+fn writes_exec(op: &Insn) -> bool {
+    let m = op.mnemonic.as_str();
+    op.dst.iter().any(|o| matches!(o, Opnd::ExecLo | Opnd::ExecHi))
+        || m.contains("saveexec")
+        || m.contains("wrexec")
+        || m.starts_with("v_cmpx")
+}
+
+/// The scalar registers that hold the launch EXEC: copied from it before anything
+/// branches or writes EXEC, and written nowhere else. A write is counted for every
+/// register an instruction might reach (a whole scalar load from its first).
+fn launch_copies(insns: &[Insn]) -> BTreeSet<u8> {
+    let mut copies = BTreeSet::new();
+    let mut copied = BTreeSet::new();
+    for (at, op) in insns.iter().enumerate() {
+        if writes_exec(op) || op.enc == Enc::Sopp && Emitter::branch_cond(op.op).is_some() {
+            break;
+        }
+        if let ("s_mov_b32", [Opnd::Sgpr(n)], [Opnd::ExecLo]) = (op.mnemonic.as_str(), &op.dst[..], &op.src[..]) {
+            copies.insert(*n);
+            copied.insert(at);
+        }
+    }
+    // Any later write, a later copy of EXEC included, may hold fewer lanes.
+    copies.retain(|&copy| {
+        insns.iter().enumerate().filter(|(at, _)| !copied.contains(at)).all(|(_, op)| {
+            let reach = if op.enc == Enc::Smem {
+                ["x16", "x8", "x4", "x2"]
+                    .iter()
+                    .zip([16u8, 8, 4, 2])
+                    .find(|(s, _)| op.mnemonic.ends_with(*s))
+                    .map_or(1, |(_, n)| n)
+            } else {
+                u8::try_from(wide(&op.mnemonic)).unwrap_or(2)
+            };
+            !op.dst.iter().any(|o| matches!(*o, Opnd::Sgpr(n) if n <= copy && copy < n.saturating_add(reach)))
+        })
+    });
+    copies
+}
+
+/// The instructions whose descriptors the resource pass bound to exactly one fixed
+/// resource. One read through a heap index, or chosen among several by a scalar
+/// at run time, reads its registers and is left out.
+pub(super) fn fixed_descriptors(em: &Emitter<'_>) -> BTreeSet<usize> {
+    em.res
+        .iter()
+        .filter(|(_, found)| {
+            matches!(
+                found.as_slice(),
+                [Res::Cb(_) | Res::Tex(..) | Res::Samp(_) | Res::Uav(..) | Res::Buf(..) | Res::Raw(..) | Res::TBuf(..)]
+            )
+        })
+        .map(|(&at, _)| at)
+        .collect()
 }
 
 /// The whole wave's word of the mask an instruction counts, where each
