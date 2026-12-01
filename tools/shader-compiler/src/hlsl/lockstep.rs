@@ -63,6 +63,14 @@ pub(super) const HOST_LANE_NUMBER: &str = "v0 = WaveGetLaneIndex(); v1 = gtid.y;
 /// thread each, and the lane the counter names is the lane the read reaches.
 /// That needs a group of 32 threads in a row, and a translation that takes its
 /// thread number from nowhere else.
+/// Whether a translation is one 32-lane wave whose only thread number is the
+/// host's lane number: it holds that line, asks for 32-lane waves, and names no
+/// other source of a thread or lane number.
+fn numbered_by_host_lane(hlsl: &str, wave: Option<u32>) -> bool {
+    let other = ["gtid.x", "tb_lane", "SV_DispatchThreadID", "SV_GroupIndex"];
+    wave == Some(32) && hlsl.contains(HOST_LANE_NUMBER) && !other.iter().any(|name| hlsl.contains(name))
+}
+
 fn sweep(run: impl FnOnce() -> Result<Translated, String>) -> Result<Translated, String> {
     LANE_READS.with(|c| c.set(true));
     LANE_SWEEP.with(|c| c.set(true));
@@ -70,10 +78,7 @@ fn sweep(run: impl FnOnce() -> Result<Translated, String>) -> Result<Translated,
     LANE_SWEEP.with(|c| c.set(false));
     LANE_READS.with(|c| c.set(false));
     let translated = result?;
-    let numbered = translated.hlsl.contains(HOST_LANE_NUMBER);
-    let other = ["gtid.x", "tb_lane", "SV_DispatchThreadID", "SV_GroupIndex"];
-    if !numbered || other.iter().any(|name| translated.hlsl.contains(name)) || translated.required_wave_size != Some(32)
-    {
+    if !numbered_by_host_lane(&translated.hlsl, translated.required_wave_size) {
         return Err("lane sweep: the thread number is not the host lane alone".into());
     }
     Ok(translated)

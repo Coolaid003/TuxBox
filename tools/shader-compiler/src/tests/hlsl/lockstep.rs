@@ -560,8 +560,26 @@ fn a_walk_over_the_lanes_keeps_the_wave_together_and_numbers_lanes_by_the_host()
     assert!(!hlsl.contains("gtid.x"), "{hlsl}");
     assert!(hlsl.contains("s22 = WaveReadLaneAt(v10, (s20 & 31u));"), "{hlsl}");
     assert!(hlsl.contains("s23 = WaveReadLaneAt(v10, (s21 & 31u));"), "{hlsl}");
-    // The branch inside the loop and the loop itself are decisions of the wave.
     assert!(!hlsl.contains("tb_lane"), "{hlsl}");
+    // The next program is numbered by thread again.
+    assert!(!lane_sweep() && !for_lane_reads());
+}
+
+#[test]
+fn only_the_host_lane_may_number_the_threads_of_a_walk() {
+    let numbered = format!("void main() {{\n    {HOST_LANE_NUMBER}\n}}");
+    assert!(numbered_by_host_lane(&numbered, Some(32)));
+    // Any other wave width, or none asked for, does not hold the group in one wave.
+    assert!(!numbered_by_host_lane(&numbered, None));
+    assert!(!numbered_by_host_lane(&numbered, Some(64)));
+    // Numbered by thread.
+    assert!(!numbered_by_host_lane("void main() {\n    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;\n}", Some(32)));
+    // A second source of a thread or lane number beside the host's.
+    for other in
+        ["uint tb_lane = gtid.x;", "uint t = gtid.x;", "uint i : SV_GroupIndex", "uint3 d : SV_DispatchThreadID"]
+    {
+        assert!(!numbered_by_host_lane(&format!("{numbered}\n{other}"), Some(32)), "{other}");
+    }
 }
 
 #[test]
