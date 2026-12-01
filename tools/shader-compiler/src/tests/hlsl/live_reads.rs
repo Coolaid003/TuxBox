@@ -138,4 +138,10 @@ fn position_read_only_as_an_accumulator_is_supplied() {
     let hlsl = crate::hlsl::translate(&ex).expect("translates").hlsl;
     assert!(hlsl.contains("v2 = asuint(i.i0.x);"), "{hlsl}");
     assert!(hlsl.contains("v3 = asuint(i.i0.y);"), "{hlsl}");
+    // With only the barycentrics enabled the rasterizer puts no position in
+    // v2 or v3, whatever the signature says.
+    ex.fssm[0x248..0x24c].copy_from_slice(&0x2u32.to_le_bytes());
+    ex.input_sig = vec![element("SV_Position", 1, 0, 0)];
+    let hlsl = crate::hlsl::translate(&ex).expect("translates").hlsl;
+    assert!(!hlsl.contains("asuint(i.i0") && !hlsl.contains("1.0 / i.i0"), "{hlsl}");
 }

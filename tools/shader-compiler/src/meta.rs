@@ -58,6 +58,13 @@ pub(crate) fn position_vgprs(fssm: &[u8], read: u8) -> Option<[Option<usize>; 4]
     Some(std::array::from_fn(|i| (read & (1 << i) != 0).then(|| packed_pixel_vgpr(enabled, 8 + i))))
 }
 
+/// The VGPR of each position component the input enable turns on, whatever the
+/// signature says the program reads. `None` without an input enable.
+pub(crate) fn enabled_position_vgprs(fssm: &[u8]) -> Option<[Option<usize>; 4]> {
+    let enabled = ps_input_enable(fssm)?;
+    Some(std::array::from_fn(|i| (enabled >> (8 + i) & 1 != 0).then(|| packed_pixel_vgpr(enabled, 8 + i))))
+}
+
 #[cfg(test)]
 #[path = "tests/meta/pixel_inputs.rs"]
 mod pixel_inputs;
