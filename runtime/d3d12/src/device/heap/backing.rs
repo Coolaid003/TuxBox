@@ -61,6 +61,7 @@ type Classify = unsafe extern "system" fn(u64, u64, *mut [u64; CLASSIFY_KINDS]) 
 pub(in super::super) const CLASSIFY_KINDS: usize = 6;
 type SetInvalidationCallback = unsafe extern "system" fn(Option<unsafe extern "system" fn(u64, u64)>);
 type MappingStateFn = unsafe extern "system" fn() -> *const AtomicU64;
+type PrepareWrite = unsafe extern "system" fn(u64, u64);
 
 /// Low 16 bits of `TuxBoxPhysicalMappingState` count active mapping mutations.
 pub(in super::super) const MAPPING_ACTIVE_MASK: u64 = 0xffff;
@@ -76,6 +77,9 @@ pub(in super::super) struct Exports {
     /// take for a host import, for the provider's own short reads and writes.
     access: Option<AcquireRuns>,
     mapping_state: Option<MappingStateFn>,
+    /// `TuxBoxPrepareKernelWrite`: makes a section page XMem watches by
+    /// protection writable before a write that does not fault into XMem.
+    prepare_write: Option<PrepareWrite>,
 }
 
 impl Exports {
@@ -89,6 +93,7 @@ impl Exports {
             classify: None,
             access: None,
             mapping_state: None,
+            prepare_write: None,
         }
     }
 
@@ -119,6 +124,12 @@ impl Exports {
         }
     }
 
+    /// With `TuxBoxPrepareKernelWrite` too.
+    #[cfg(test)]
+    pub(in super::super) fn with_prepare(self, prepare_write: PrepareWrite) -> Self {
+        Self { prepare_write: Some(prepare_write), ..self }
+    }
+
     #[cfg(test)]
     pub(in super::super) fn with_runs(acquire: Acquire, acquire_runs: AcquireRuns, release: Release) -> Self {
         Self {
@@ -129,6 +140,7 @@ impl Exports {
             classify: None,
             access: None,
             mapping_state: None,
+            prepare_write: None,
         }
     }
 }
@@ -160,6 +172,8 @@ fn lookup() -> Option<Exports> {
                 .map(|symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, AcquireRuns>(symbol)),
             mapping_state: GetProcAddress(module, s!("TuxBoxPhysicalMappingState"))
                 .map(|symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, MappingStateFn>(symbol)),
+            prepare_write: GetProcAddress(module, s!("TuxBoxPrepareKernelWrite"))
+                .map(|symbol| core::mem::transmute::<unsafe extern "system" fn() -> isize, PrepareWrite>(symbol)),
         })
     }
 }
@@ -588,6 +602,15 @@ thread_local! {
 pub(in super::super) fn write_host_slice(host_addr: u64, slice: &[u8]) -> Result<()> {
     #[cfg(test)]
     NATIVE_WRITES.set(NATIVE_WRITES.get() + 1);
+    // WriteProcessMemory does not fault, so XMem's handler never sees this
+    // write: a section page it watches by protection stays read-only, and the
+    // write fails with ERROR_NOACCESS. Open the page first, as a kernel write.
+    if let Some(prepare) = exports().and_then(|exports| exports.prepare_write)
+        && !slice.is_empty()
+    {
+        // SAFETY: XMem's export, with plain integer arguments.
+        unsafe { prepare(host_addr, slice.len() as u64) };
+    }
     let mut written = 0usize;
     // SAFETY: WriteProcessMemory fails instead of faulting, and `host_addr` is title memory backing a guest
     // page, where no Rust value lives; `slice` is readable and `written` a local.

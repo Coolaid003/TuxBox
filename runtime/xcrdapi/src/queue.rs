@@ -370,6 +370,7 @@ impl Read {
                     stats.total_reads = stats.total_reads.saturating_add(1);
                 }
                 let mut got = 0usize;
+                prepare_kernel_write(target as usize, self.size);
                 // SAFETY: `target` is valid for `self.size` writable bytes: reserved spare capacity, a
                 // resized buffer, the single backing run that covers the destination, or the title's
                 // destination, valid until completion.
@@ -1026,6 +1027,28 @@ fn unwritable(address: usize, bytes: usize) -> Option<(bool, String)> {
         at = region_end;
     }
     None
+}
+
+/// Tells XMem that a kernel write is about to land at `address`, so that a
+/// page it watches by protection is made writable first (`TuxBoxPrepareKernelWrite`).
+/// An older XMem lacks the export and protects nothing.
+fn prepare_kernel_write(address: usize, bytes: usize) {
+    type Prepare = unsafe extern "system" fn(u64, u64);
+    static PREPARE: std::sync::OnceLock<Option<Prepare>> = std::sync::OnceLock::new();
+    // SAFETY: a module lookup and an export lookup by NUL-terminated literal names; xmem exports the function
+    // with the signature `Prepare` declares.
+    let prepare = PREPARE.get_or_init(|| unsafe {
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        let module = GetModuleHandleW(windows::core::w!("xmem.dll")).ok()?;
+        let proc = GetProcAddress(module, windows::core::s!("TuxBoxPrepareKernelWrite"))?;
+        Some(core::mem::transmute::<unsafe extern "system" fn() -> isize, Prepare>(proc))
+    });
+    if let Some(prepare) = prepare
+        && bytes != 0
+    {
+        // SAFETY: xmem's export, with plain integer arguments.
+        unsafe { prepare(address as u64, bytes as u64) };
+    }
 }
 
 /// Tells XMem that a request wrote `bytes` at `address`, so that a placed

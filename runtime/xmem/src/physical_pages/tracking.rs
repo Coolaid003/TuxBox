@@ -80,7 +80,7 @@
 use super::backing::PageBacking;
 use super::{PAGE, POOL, Pool};
 use core::ffi::c_void;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use windows_sys::Win32::System::Memory::{GetWriteWatch, ResetWriteWatch};
@@ -183,6 +183,9 @@ pub(super) struct Tracking {
     waiting: HashMap<usize, Vec<u64>>,
     /// The scan list: host page to the token whose bytes it holds.
     pub(super) targets: BTreeMap<usize, u64>,
+    /// Listed host pages that are single section views armed by
+    /// `section_watch` rather than watched by the OS.
+    sections: HashSet<usize>,
     /// `targets` as runs, rebuilt when `stale`.
     runs: Vec<Run>,
     run_tokens: Vec<u64>,
@@ -232,6 +235,9 @@ impl Tracking {
         {
             if self.targets.get(&host) == Some(&token) {
                 self.targets.remove(&host);
+                if self.sections.remove(&host) {
+                    super::section_watch::disarm(token);
+                }
             }
             self.stale = true;
         }
@@ -357,7 +363,7 @@ impl Pool {
 
     /// Where a token's bytes live when the OS watches them, and whether a host
     /// import lets the GPU write them too.
-    fn watch_target(&self, token: u64) -> Result<(usize, bool), u32> {
+    fn watch_target(&self, token: u64, at: usize) -> Result<(usize, bool), u32> {
         if let Some(at) = plain_page(token) {
             return self.own_region_span(at).map(|_| (at, false)).ok_or(REASON_UNMAPPED);
         }
@@ -386,9 +392,31 @@ impl Pool {
                     Ok((arena.base() + *offset, held))
                 }
             }
+            // Only CPU views, none a GPU alias or under an import: only CPU
+            // stores can change it, and `section_watch` sees those.
+            PageBacking::SharedSection if super::section_watch::enabled() && self.section_watchable(token, at) => {
+                Ok((at, false))
+            }
             PageBacking::SharedSection => Err(REASON_SECTION),
             PageBacking::Unbacked => Err(REASON_UNBACKED),
         }
+    }
+
+    /// Whether a section page can be watched by protecting its views: every
+    /// view is a CPU view XMem mapped outside a private span, `at` among
+    /// them, with no GPU alias and no import hold on any of them.
+    fn section_watchable(&self, token: u64, at: usize) -> bool {
+        let Some(page) = self.pages.get(&token) else { return false };
+        let views = self.views_of(token);
+        !views.is_empty()
+            && views.len() == page.aliases
+            && page.aliases == page.cpu_views
+            && views.contains(&at)
+            && views.iter().all(|view| {
+                !self.gpu_aliases.contains(view)
+                    && !self.view_holds.contains_key(view)
+                    && self.private_span(*view).is_none()
+            })
     }
 
     fn watch(&mut self, start: usize, pages: usize) -> Option<(u64, *const AtomicU32)> {
@@ -482,7 +510,7 @@ impl Pool {
                 page_targets.push((token, start + page * PAGE));
                 continue;
             }
-            match self.watch_target(token) {
+            match self.watch_target(token, start + page * PAGE) {
                 Ok((host, gpu)) => {
                     held |= gpu;
                     page_targets.push((token, host));
@@ -521,6 +549,14 @@ impl Pool {
                     }
                     tracking.targets.insert(host, token);
                     tracking.stale = true;
+                    if section_page(&self.pages, token) {
+                        // Rule 1 for a section view: protect it and clear its
+                        // mark. One the OS will not protect reports written
+                        // at every scan.
+                        tracking.sections.insert(host);
+                        super::section_watch::arm(token, self.views_of.get(&token).map_or(&[], Vec::as_slice));
+                        continue;
+                    }
                     // Rule 1: drop what was written before now, which the
                     // caller is about to read. No clean range depends on this
                     // page yet: a range over it is clean only while the page
@@ -586,6 +622,9 @@ impl Pool {
         let mut limit = 0;
         let skip_held_gap = self.tracking.held_watch != Some(true);
         for (&host, &token) in &self.tracking.targets {
+            if self.tracking.sections.contains(&host) {
+                continue;
+            }
             match runs.last_mut() {
                 Some(run)
                     if host < limit
@@ -661,9 +700,17 @@ impl Pool {
             }
             tracking.buffer.resize(capacity, 0);
         }
+        let mut dirty_pages = 0u64;
+        for &host in &tracking.sections {
+            if let Some(&token) = tracking.targets.get(&host)
+                && super::section_watch::take(token)
+            {
+                tracking.mark(token, WRITTEN);
+                dirty_pages += 1;
+            }
+        }
         let mut buffer = std::mem::take(&mut tracking.buffer);
         let gww_begin = trace.then(std::time::Instant::now);
-        let mut dirty_pages = 0u64;
         for run in &tracking.runs {
             let tokens = &tracking.run_tokens[run.first..run.first + run.bytes / PAGE];
             let end = run.start + run.bytes;
@@ -743,8 +790,15 @@ impl Tracking {
             if let Some(watched) = self.watched.get_mut(&other) {
                 watched.target = None;
             }
+            if self.sections.remove(&host) {
+                super::section_watch::disarm(other);
+            }
         }
     }
+}
+
+fn section_page(pages: &HashMap<u64, super::Page>, token: u64) -> bool {
+    pages.get(&token).is_some_and(|page| matches!(page.backing, PageBacking::SharedSection))
 }
 
 /// Notes a plain allocation XMem made for the title at `base`. Whatever XMem
@@ -877,6 +931,19 @@ pub extern "system" fn scan_physical_writes() -> u32 {
 pub extern "system" fn note_physical_write(address: u64, bytes: u64) {
     if let Some((start, end)) = page_range(address, bytes) {
         POOL.lock().unwrap_or_else(|e| e.into_inner()).note_range(start, end);
+    }
+}
+
+/// Makes `address..address + bytes` writable by the kernel. A page that XMem
+/// watches by protection (`section_watch`) is marked written and left
+/// read-write until the next scan, since a kernel write into a protected page
+/// fails instead of faulting. Call it before a `ReadFile` or
+/// `WriteProcessMemory` into title memory; it does nothing when no page is
+/// watched that way.
+#[unsafe(export_name = "TuxBoxPrepareKernelWrite")]
+pub extern "system" fn prepare_kernel_write(address: u64, bytes: u64) {
+    if let Some((start, end)) = page_range(address, bytes) {
+        super::section_watch::release(start, end);
     }
 }
 

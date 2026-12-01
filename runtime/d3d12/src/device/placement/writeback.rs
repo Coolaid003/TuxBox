@@ -857,6 +857,28 @@ fn mapped_region(info: &MEMORY_BASIC_INFORMATION) -> bool {
     info.State == MEM_COMMIT && info.Protect.0 & 0xff != PAGE_NOACCESS.0
 }
 
+/// Tells XMem that a kernel write is about to land at `address`, so that a
+/// page it watches by protection is made writable first (`TuxBoxPrepareKernelWrite`).
+/// An older XMem lacks the export and protects nothing.
+fn prepare_kernel_write(address: usize, bytes: usize) {
+    type Prepare = unsafe extern "system" fn(u64, u64);
+    static PREPARE: std::sync::OnceLock<Option<Prepare>> = std::sync::OnceLock::new();
+    // SAFETY: a module lookup and an export lookup by NUL-terminated literal names; xmem exports the function
+    // with the signature `Prepare` declares.
+    let prepare = PREPARE.get_or_init(|| unsafe {
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        let module = GetModuleHandleW(windows::core::w!("xmem.dll")).ok()?;
+        let proc = GetProcAddress(module, windows::core::s!("TuxBoxPrepareKernelWrite"))?;
+        Some(core::mem::transmute::<unsafe extern "system" fn() -> isize, Prepare>(proc))
+    });
+    if let Some(prepare) = prepare
+        && bytes != 0
+    {
+        // SAFETY: xmem's export, with plain integer arguments.
+        unsafe { prepare(address as u64, bytes as u64) };
+    }
+}
+
 /// Xbox can reserve a GPU address with no accessible CPU backing. Preserve its
 /// native texture until pages are supplied. Never change guest page protection.
 fn write_mapped(base: usize, bytes: &[u8], range: Range<usize>, region: &mut Region) -> Result<()> {
@@ -865,6 +887,9 @@ fn write_mapped(base: usize, bytes: &[u8], range: Range<usize>, region: &mut Reg
             super::super::heap::backing::try_write_xmem_bytes(addr as u64, &bytes[range.start..range.end])
     {
         return result;
+    }
+    if let Some(start) = base.checked_add(range.start) {
+        prepare_kernel_write(start, range.end - range.start);
     }
     let mut at = range.start;
     while at < range.end {

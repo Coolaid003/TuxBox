@@ -20,6 +20,7 @@ const FLAGS: u64 = 0x2040_0000;
 mod backing;
 mod copy_mappings;
 mod private_views;
+pub(crate) mod section_watch;
 pub(crate) mod tracking;
 use backing::{DeferredKind, HoldRecord, PageBacking};
 
@@ -54,7 +55,9 @@ pub(super) struct PrivateSpan {
 ///   token's bytes. Inside a `private_views` span it is a committed private
 ///   page, read-write unless it is a secondary alias, which stays
 ///   `PAGE_NOACCESS` (`PAGE_READONLY` in `readonly_secondary_aliases`) until a
-///   fault promotes it. Outside one it is a committed read-write section view.
+///   fault promotes it. Outside one it is a committed read-write section view,
+///   or `PAGE_READONLY` while `section_watch` has it armed; its first store
+///   faults it read-write again.
 /// - A GPU alias is never a secondary alias, and neither is any page's backing.
 /// - `PageBacking::PrivateView(at)` names a mapped, committed read-write page,
 ///   and `PrivateArena { arena, offset }` a committed read-write slot that
@@ -65,6 +68,9 @@ struct Pool {
     next: u64,
     pages: HashMap<u64, Page>,
     mappings: HashMap<usize, u64>,
+    /// `mappings` inverted: every address that shows a token. Changed only
+    /// through `set_mapping` and `clear_mapping`.
+    views_of: HashMap<u64, Vec<usize>>,
     gpu_aliases: HashSet<usize>,
     // Contiguous token batches share one OS view until a partial unmap.
     views: BTreeMap<usize, usize>,
@@ -87,6 +93,37 @@ struct Pool {
     arena_slabs: Vec<backing::ArenaSlab>,
     deferred_unmaps: HashMap<usize, DeferredKind>,
     tracking: tracking::Tracking,
+}
+
+impl Pool {
+    /// Records that `at` shows `token`, keeping `views_of` in step.
+    fn set_mapping(&mut self, at: usize, token: u64) {
+        if let Some(old) = self.mappings.insert(at, token) {
+            self.forget_view(old, at);
+        }
+        self.views_of.entry(token).or_default().push(at);
+    }
+
+    /// Records that `at` shows nothing, and returns what it showed.
+    fn clear_mapping(&mut self, at: usize) -> Option<u64> {
+        let token = self.mappings.remove(&at)?;
+        self.forget_view(token, at);
+        Some(token)
+    }
+
+    fn forget_view(&mut self, token: u64, at: usize) {
+        if let Some(views) = self.views_of.get_mut(&token) {
+            views.retain(|&view| view != at);
+            if views.is_empty() {
+                self.views_of.remove(&token);
+            }
+        }
+    }
+
+    /// Every address that shows `token`.
+    pub(super) fn views_of(&self, token: u64) -> &[usize] {
+        self.views_of.get(&token).map_or(&[], Vec::as_slice)
+    }
 }
 
 static POOL: LazyLock<Mutex<Pool>> = LazyLock::new(|| Mutex::new(Pool::default()));
@@ -284,7 +321,7 @@ impl Pool {
         page.aliases += 1;
         page.cpu_views += 1;
         page.backing = PageBacking::SharedSection;
-        self.mappings.insert(at, token);
+        self.set_mapping(at, token);
         self.apertures.entry(base).or_insert((extent, 0)).1 += 1;
         self.mapped_at(at, token);
         Ok(true)
@@ -337,7 +374,7 @@ impl Pool {
             p.cpu_views += 1;
             p.has_section_data = true;
             p.backing = PageBacking::SharedSection;
-            self.mappings.insert(start + i * PAGE, token);
+            self.set_mapping(start + i * PAGE, token);
             self.mapped_at(start + i * PAGE, token);
         }
         Ok(true)
@@ -543,7 +580,7 @@ impl Pool {
             page.saved = Vec::new();
             page.mapped = true;
             page.backing = PageBacking::PrivateView(at);
-            self.mappings.insert(at, *token);
+            self.set_mapping(at, *token);
             self.mapped_at(at, *token);
         }
         Ok(invalidated)
@@ -614,7 +651,7 @@ impl Pool {
             } else if unsafe { VirtualFree(at as _, PAGE, MEM_DECOMMIT) } == 0 {
                 return Err(crate::last_error());
             }
-            let token = self.mappings.remove(&at).expect("validated under pool lock");
+            let token = self.clear_mapping(at).expect("validated under pool lock");
             let page = self.pages.get_mut(&token).expect("mapping owns a live page");
             page.mapped = false;
             if matches!(page.backing, PageBacking::PrivateView(v) if v == at) {
