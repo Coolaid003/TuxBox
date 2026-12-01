@@ -108,6 +108,11 @@ pub(super) unsafe extern "system" fn execute(queue: &Queue, count: u32, lists: *
 /// `ExecuteCommandLists` (the proxy contract).
 pub(super) unsafe fn execute_batch(queue: &Queue, count: u32, lists: *const *mut c_void, frame: Option<(u64, u32)>) {
     let kind = queue.state.kind.0;
+    // The title thread is inside TuxBox for the whole batch: shadow sync,
+    // translation and placement can take tens of seconds under load, and its
+    // watchdog kills the run when the heartbeat stalls. Measured on 30 Nov: a
+    // 25.8 s batch with no pause held, then the watchdog's crash store.
+    let _pause = crate::title_watchdog::pause();
     let timer = crate::submit_profile::batch_start(kind, count);
     // SAFETY: forwarded from the caller (`# Safety`).
     unsafe { execute_locked(queue, count, lists, frame) };

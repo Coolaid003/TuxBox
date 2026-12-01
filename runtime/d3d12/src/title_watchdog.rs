@@ -14,8 +14,8 @@
 //! grace period that lets the released threads check in. A flag the title set
 //! itself is never cleared. Nothing is written unless the watchdog's code
 //! matches this build byte for byte.
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, Once};
 use std::time::{Duration, Instant};
 
 const FLAG_RVA: usize = 0x71B_6330;
@@ -29,6 +29,12 @@ const CHECKS: [(usize, &[u8]); 4] = [
 ];
 /// Released threads check in well within this time.
 const GRACE: Duration = Duration::from_secs(5);
+/// How often a held wait re-asserts the bit. The title clears it for its own
+/// loading and the watchdog samples it once a second, so re-assert faster.
+const KEEP_EVERY: Duration = Duration::from_millis(200);
+/// A title that stops presenting is loading or paused, not hung. Hold the
+/// watchdog off after this long without a present, until frames return.
+const STALL_AFTER: Duration = Duration::from_secs(5);
 
 /// Whether `code` holds the watchdog of this build at `base`, read through
 /// `read(rva, len)`.
@@ -82,6 +88,11 @@ pub(crate) struct Pause(());
 
 pub(crate) fn pause() -> Option<Pause> {
     let flag = flag()?;
+    // The keeper starts at the first layer call, not the first present: the boot
+    // compile can run for minutes before the title presents once, and its 30 s
+    // heartbeat check would crash it while loading.
+    note_start();
+    ensure_keeper();
     let mut state = state();
     state.waiting += 1;
     state.released = None;
@@ -90,6 +101,7 @@ pub(crate) fn pause() -> Option<Pause> {
         static RESUMER: std::sync::Once = std::sync::Once::new();
         RESUMER.call_once(|| {
             let _ = std::thread::Builder::new().name("tuxbox-watchdog".into()).spawn(resume);
+            let _ = std::thread::Builder::new().name("tuxbox-watchdog-keep".into()).spawn(keep);
         });
     }
     Some(Pause(()))
@@ -117,6 +129,79 @@ fn resume() {
             state.set = false;
             state.released = None;
         }
+    }
+}
+
+/// Re-assert the bit while a wait is held, because the title clears it for its
+/// own loading; the watchdog samples the bit once a second.
+fn keep() {
+    loop {
+        std::thread::sleep(KEEP_EVERY);
+        let mut state = state();
+        if state.waiting > 0 {
+            if let Some(flag) = flag() {
+                if flag.fetch_or(1, Ordering::SeqCst) & 1 == 0 {
+                    state.set = true;
+                }
+            }
+        }
+    }
+}
+
+/// When the title last asked to present, in microseconds on `CLOCK`.
+static LAST_PRESENT: AtomicU64 = AtomicU64::new(0);
+static CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+fn now_us() -> u64 {
+    u64::try_from(CLOCK.elapsed().as_micros()).unwrap_or(u64::MAX - 1) + 1
+}
+
+/// Whether a present at `last` microseconds is old enough to count as a stall
+/// at `now`. `None` means the title has not presented yet.
+fn stalled_at(last: Option<u64>, now: u64) -> bool {
+    let after = u64::try_from(STALL_AFTER.as_micros()).unwrap_or(u64::MAX);
+    last.is_some_and(|last| now.saturating_sub(last) >= after)
+}
+
+/// Record a title present. Starts the keeper that holds the watchdog off while
+/// the title loads or is paused: the title clears its own pause bit for its
+/// loading, so a held `Pause` must cover the whole stall.
+pub(crate) fn presented() {
+    LAST_PRESENT.store(now_us(), Ordering::Relaxed);
+    ensure_keeper();
+}
+
+/// Start the stall keeper once, from the first present or the first layer call.
+fn ensure_keeper() {
+    static KEEPER: Once = Once::new();
+    KEEPER.call_once(|| {
+        let _ = std::thread::Builder::new().name("tuxbox-stall-keeper".into()).spawn(|| {
+            loop {
+                std::thread::sleep(Duration::from_millis(500));
+                let last = LAST_PRESENT.load(Ordering::Relaxed);
+                if !stalled_at((last != 0).then_some(last), now_us()) {
+                    continue;
+                }
+                // Hold the guard for the whole stall; dropping it starts the
+                // normal grace period once frames return.
+                let Some(_pause) = pause() else { continue };
+                loop {
+                    std::thread::sleep(Duration::from_millis(500));
+                    let last = LAST_PRESENT.load(Ordering::Relaxed);
+                    if !stalled_at((last != 0).then_some(last), now_us()) {
+                        break;
+                    }
+                }
+            }
+        });
+    });
+}
+
+/// Timestamp the boot on the first layer call, so the keeper covers the gap
+/// before the title's first present.
+fn note_start() {
+    if LAST_PRESENT.load(Ordering::Relaxed) == 0 {
+        LAST_PRESENT.store(now_us(), Ordering::Relaxed);
     }
 }
 

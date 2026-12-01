@@ -111,6 +111,7 @@ unsafe fn present_composed(
 
 /// Say every ten seconds how many frames reached the screen.
 pub(super) fn frame_heartbeat(token: u64) {
+    crate::title_watchdog::presented();
     static FRAMES: Mutex<Option<(std::time::Instant, u64, u64)>> = Mutex::new(None);
     let mut state = FRAMES.lock().unwrap_or_else(|e| e.into_inner());
     let (since, recent, total) = state.get_or_insert_with(|| (std::time::Instant::now(), 0, 0));
