@@ -14,6 +14,7 @@ mod image;
 mod image_operands;
 mod instruction;
 mod interpolation;
+mod launch;
 mod lds;
 pub(in crate::hlsl) mod lds64;
 pub(in crate::hlsl) mod live_reads;

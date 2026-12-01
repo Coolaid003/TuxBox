@@ -197,6 +197,7 @@ impl<'a> Emitter<'a> {
             dsel_runtime: HashMap::new(),
             dsel_moves: HashMap::new(),
             live: Vec::new(),
+            unsupplied: Vec::new(),
             uses_quad: false,
             compute_swizzle: false,
             vote_defs: BTreeSet::new(),

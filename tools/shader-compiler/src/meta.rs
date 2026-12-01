@@ -48,6 +48,13 @@ fn packed_pixel_vgpr(enabled: u32, bit: usize) -> usize {
     WIDTHS[..bit].iter().enumerate().filter(|(i, _)| enabled & (1 << i) != 0).map(|(_, width)| width).sum()
 }
 
+/// The VGPRs the input enable fills: how many the barycentrics take (`v0` up),
+/// and how many all enabled inputs take.
+pub(crate) fn pixel_input_vgprs(fssm: &[u8]) -> Option<(usize, usize)> {
+    let enabled = ps_input_enable(fssm)?;
+    Some((packed_pixel_vgpr(enabled, 7), packed_pixel_vgpr(enabled, 13)))
+}
+
 /// Position components follow the enabled barycentric/stipple registers.
 /// A disabled component occupies no VGPR, including when W follows X/Y or Z.
 pub(crate) fn position_vgprs(fssm: &[u8], read: u8) -> Option<[Option<usize>; 4]> {
