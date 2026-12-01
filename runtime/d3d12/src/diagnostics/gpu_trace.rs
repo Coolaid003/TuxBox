@@ -231,6 +231,10 @@ fn watch(device: ID3D12Device) {
     let watched = Watched(device);
     let spawned = std::thread::Builder::new().name("TuxBox GPU fault trace".into()).spawn(move || {
         let watched = watched;
+        // TUXBOX_GPU_SAMPLE=1 samples what the GPU is running instead.
+        if std::env::var_os("TUXBOX_GPU_SAMPLE").is_some_and(|v| v == "1") {
+            return sample_running(&watched.0);
+        }
         let (mut last, mut quiet, mut reports) = (0, 0, 0);
         loop {
             std::thread::sleep(Duration::from_secs(1));
@@ -250,6 +254,62 @@ fn watch(device: ID3D12Device) {
     });
     if spawned.is_err() {
         crate::diagnostics::log("GPU fault trace: no watching thread");
+    }
+}
+
+// With TUXBOX_GPU_SAMPLE=1: every 50 ms, count the draws and dispatches started and not finished
+// among the newest 65,536, by kind, pipeline and marker; log the top 15 every 5 s.
+fn sample_running(device: &ID3D12Device) {
+    use std::collections::HashMap;
+    const RECENT: u32 = 1 << 16;
+    let mut counts: HashMap<String, u32> = HashMap::new();
+    let (mut samples, mut busy) = (0u32, 0u32);
+    let mut since = std::time::Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(50));
+        // SAFETY: the caller's thread holds a reference on the device.
+        if let Err(error) = unsafe { device.GetDeviceRemovedReason() } {
+            flush_on_device_lost(&format!("device lost ({:#010x})", error.code().0));
+            return;
+        }
+        let Some(Some(ring)) = RING.get() else { continue };
+        let next = ring.next.load(Ordering::Relaxed);
+        let first = next.saturating_sub(RECENT).max(1);
+        let running = unfinished(first..next, |id| ring.slot(id));
+        samples += 1;
+        if !running.is_empty() {
+            busy += 1;
+            let commands = ring.commands.lock().unwrap_or_else(|e| e.into_inner());
+            let mut seen = std::collections::HashSet::new();
+            for id in running {
+                let c = &commands[id as usize % SLOTS];
+                if c.id != id {
+                    continue;
+                }
+                let key = format!(
+                    "{} {} in \"{}\"",
+                    c.kind,
+                    c.pipeline.as_deref().unwrap_or("unnamed"),
+                    c.marker.as_deref().unwrap_or("")
+                );
+                if seen.insert(key.clone()) {
+                    *counts.entry(key).or_default() += 1;
+                }
+            }
+        }
+        if since.elapsed() >= Duration::from_secs(5) {
+            let mut top: Vec<_> = counts.drain().collect();
+            top.sort_by(|a, b| b.1.cmp(&a.1));
+            crate::diagnostics::log(&format!("GPU sample: {busy} of {samples} samples had work running"));
+            for (key, n) in top.iter().take(15) {
+                crate::diagnostics::log(&format!(
+                    "GPU sample: {:5.1}% {key}",
+                    f64::from(*n) * 100.0 / f64::from(samples)
+                ));
+            }
+            (samples, busy) = (0, 0);
+            since = std::time::Instant::now();
+        }
     }
 }
 

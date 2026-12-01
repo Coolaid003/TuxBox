@@ -327,7 +327,28 @@ void trace(const char* stage, const fs::path& record) {
     std::fflush(stderr);
 }
 
+// TUXBOX_REPLAY_TIMES names a file that gets "<ms> <record>" per record, for
+// finding which records the driver compiles rather than finds in its cache.
+struct TimeRecord {
+    const fs::path& directory;
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    ~TimeRecord() {
+        static FILE* out = [] {
+            wchar_t value[512];
+            const DWORD n = GetEnvironmentVariableW(L"TUXBOX_REPLAY_TIMES", value, static_cast<DWORD>(std::size(value)));
+            FILE* f = nullptr;
+            if (n) _wfopen_s(&f, value, L"a");
+            return f;
+        }();
+        if (!out) return;
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        std::fprintf(out, "%.0f %s\n", ms, directory.filename().string().c_str());
+        std::fflush(out);
+    }
+};
+
 void replay_one(ID3D12Device2* device, const fs::path& directory, Totals& totals) {
+    TimeRecord timed{directory};
     trace("start", directory);
     const Recipe recipe = parse(read_text(directory / "recipe.txt"));
     if (recipe.compute) {

@@ -132,6 +132,11 @@ All are off by default. Capture variables write the game's data to disk, so don'
 | `TUXBOX_TRACE_ALLOCATION_BYTES` | Allocations of the listed sizes |
 | `TUXBOX_WATCH_ADDRESS` | Allocations and resources near `<hex>[,<hex radius>]` |
 | `TUXBOX_SUBMIT_PROFILE` | CPU time spent submitting work, per queue type and step (`1`; with `TUXBOX_LOG`, a summary about every five seconds). For finding where a slow frame waits |
+| `TUXBOX_LOCK_STATS` | Waits for and holds of each descriptor arena's table lock by call site, and what `gpu_table` did under the write lock, about every five seconds (`1`) |
+| `TUXBOX_STACK_SAMPLE` | Every 50 ms, walk each thread's stack from inside the process (`perf` cannot attach inside Proton's container) and log each thread's commonest stacks every ten seconds (`1`). TuxBox frames are module offsets; name them with a link map of the same DLL (`/map`, which `build.py` writes as `d3d12_xs.map`) |
+| `TUXBOX_STALL_DUMP` | Every thread's stack when no frame has been presented for four seconds, at most six times (`1`) |
+| `TUXBOX_GPU_SAMPLE` | With `TUXBOX_TRACE_GPU_FAULT=1`: every 50 ms, which draws and dispatches the GPU is running, logged by pipeline every five seconds (`1`) |
+| `TUXBOX_REPLAY_TIMES` | Windows path of a file the pipeline replay appends `<ms> <record>` to for each record, for finding which records the driver compiles instead of loading from its cache |
 | `TUXBOX_TRACE_XMEM_BACKING` | Physical pages, holds and private arenas behind guest memory, at most every five seconds (`1`) |
 | `TUXBOX_XG_TRACE` | XG address calculations |
 | `TUXBOX_XCRD_LOG` | DirectStorage requests counted by option word (zlib, BCPack mode, swizzle, page and memory flags) with their sizes, every five seconds and when a queue closes. Requests with options the provider can't handle are logged once per option word without it |

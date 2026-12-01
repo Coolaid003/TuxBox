@@ -98,14 +98,20 @@ impl Arena {
             let tick = tables.next_tick();
             let (entry_id, resident, fresh) = if let Some(entry) = tables.ranges.get(&key) {
                 let found = (Some(entry.id), entry.slot, false);
+                super::lock_stats::SLOW_FOUND.fetch_add(1, Ordering::Relaxed);
                 tables.touch(key, tick);
                 found
             } else if !self.inline
                 && let Some(index) = tables.direct.contiguous(first, length)
             {
+                super::lock_stats::SLOW_DIRECT.fetch_add(1, Ordering::Relaxed);
                 (None, index, false)
             } else {
+                super::lock_stats::SLOW_FRESH.fetch_add(1, Ordering::Relaxed);
+                super::lock_stats::LENGTH.fetch_add(u64::from(length), Ordering::Relaxed);
+                let alloc_started = Instant::now();
                 let slot = tables.allocate_contiguous(self, length, &mut retired)?;
+                super::lock_stats::ALLOC_NS.fetch_add(alloc_started.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 if !self.inline {
                     self.copy(first, slot, length, &mut retired);
                 }
@@ -130,6 +136,14 @@ impl Arena {
                         return Ok(());
                     };
                     let start = native.visible_cpu_start;
+                    let inline_started = Instant::now();
+                    struct Done(Instant);
+                    impl Drop for Done {
+                        fn drop(&mut self) {
+                            super::lock_stats::INLINE_NS.fetch_add(self.0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                        }
+                    }
+                    let _done = Done(inline_started);
                     let mut materialized = 0;
                     for index in active.iter().flat_map(|range| range.clone().take_while(|&i| i < length)) {
                         let index = index as usize;
@@ -137,8 +151,10 @@ impl Arena {
                         let record = self.inline_record(cell);
                         let slot = resident as usize + index;
                         if tables.resident_records.get(&slot) == Some(&record) {
+                            super::lock_stats::SKIPPED.fetch_add(1, Ordering::Relaxed);
                             continue;
                         }
+                        super::lock_stats::COPIED.fetch_add(1, Ordering::Relaxed);
                         let destination = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: start + slot * self.stride };
                         if self.copy_record(record, |source| self.copy_native_view(destination, source, &mut retired)) {
                             materialized += usize::from(record.source != cell || INLINE_BYTES != self.stride);

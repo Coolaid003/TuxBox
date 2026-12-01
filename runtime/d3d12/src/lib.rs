@@ -34,6 +34,7 @@ mod present;
 mod private_driver;
 mod progress;
 mod proxy;
+mod stall_dump;
 mod submit_profile;
 mod survey;
 mod title_audio;

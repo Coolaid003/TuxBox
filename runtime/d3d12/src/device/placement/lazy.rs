@@ -328,6 +328,26 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     let nested = PUBLISHING.with(|flag| flag.replace(true));
     for (texture, device, spares) in targets {
         let Some(texture) = texture.upgrade() else { continue };
+        // Logged at powers of two: what touched a deferred texture's pages.
+        {
+            static ON_ACCESS: AtomicU64 = AtomicU64::new(0);
+            let n = ON_ACCESS.fetch_add(1, Ordering::Relaxed) + 1;
+            if n.is_power_of_two() {
+                let pc = record.ExceptionAddress as u64;
+                let mut base = core::ptr::null_mut();
+                // SAFETY: only looks up the module holding `pc`.
+                unsafe { windows::Win32::System::Diagnostics::Debug::RtlPcToFileHeader(pc as *const c_void, &mut base) };
+                let mut name = [0u16; 260];
+                // SAFETY: `name` is a writable buffer of its length.
+                let len = unsafe { windows::Win32::System::LibraryLoader::GetModuleFileNameW(Some(windows::Win32::Foundation::HMODULE(base)), &mut name) } as usize;
+                let module = String::from_utf16_lossy(&name[..len]);
+                let module = module.rsplit(['\\', '/']).next().unwrap_or("?").to_owned();
+                crate::diagnostics::log(&format!(
+                    "lazy publication: {n} published on access (last {:#x}, {} bytes, write {}, from {module}+{:#x}, nested {nested})",
+                    texture.address, texture.size, record.ExceptionInformation[0], pc.wrapping_sub(base as u64)
+                ));
+            }
+        }
         if !nested && let Err(error) = publish_now(&texture, &device, &spares) {
             static FAILED: Once = Once::new();
             crate::diagnostics::log_once(&FAILED, || {

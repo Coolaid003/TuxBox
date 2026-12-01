@@ -24,6 +24,7 @@ use windows::core::Result;
 use super::title_memory::GuestMemory;
 mod history;
 mod index_map;
+mod lock_stats;
 mod strides;
 pub(crate) use index_map::index_map;
 
@@ -433,13 +434,19 @@ impl Drop for Arena {
 
 impl Arena {
     /// The tables for a lookup that changes none of them.
-    fn tables(&self) -> RwLockReadGuard<'_, Tables> {
-        self.tables.read().unwrap_or_else(|e| e.into_inner())
+    #[track_caller]
+    fn tables(&self) -> lock_stats::Timed<RwLockReadGuard<'_, Tables>> {
+        let at = std::panic::Location::caller();
+        let asked = Instant::now();
+        lock_stats::Timed::new(self.tables.read().unwrap_or_else(|e| e.into_inner()), asked, at, false)
     }
 
     /// The tables for an allocation, eviction or write.
-    fn tables_mut(&self) -> RwLockWriteGuard<'_, Tables> {
-        self.tables.write().unwrap_or_else(|e| e.into_inner())
+    #[track_caller]
+    fn tables_mut(&self) -> lock_stats::Timed<RwLockWriteGuard<'_, Tables>> {
+        let at = std::panic::Location::caller();
+        let asked = Instant::now();
+        lock_stats::Timed::new(self.tables.write().unwrap_or_else(|e| e.into_inner()), asked, at, true)
     }
 
     pub(super) fn create(owner: &super::Device, desc: &D3D12_DESCRIPTOR_HEAP_DESC, limit: u32) -> Result<Arc<Self>> {

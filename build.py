@@ -97,7 +97,7 @@ class Toolchain:
         flags = ["/subsystem:console"]
         if exports is not None:
             flags = ["/dll", f"/def:{exports}", f"/implib:{output.stem}.lib"]
-        subprocess.run([self.linker, "/nologo", "/machine:x64", "/Brepro", "/incremental:no",
+        subprocess.run([self.linker, "/nologo", "/machine:x64", "/Brepro", "/incremental:no", "/map",
                         *flags, f"/out:{output.name}", *self.libraries, *inputs],
                        cwd=output.parent, check=True)
         print(output, flush=True)

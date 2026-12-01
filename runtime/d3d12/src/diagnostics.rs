@@ -243,6 +243,7 @@ impl RasterDraw {
 
 pub(super) fn device_created(device: &ID3D12Device) {
     crate::survey::install();
+    crate::stall_dump::start();
     static FIRST_DEVICE: Once = Once::new();
     log_once(&FIRST_DEVICE, || {
         // SAFETY: The factory holds this native device reference through the call.
