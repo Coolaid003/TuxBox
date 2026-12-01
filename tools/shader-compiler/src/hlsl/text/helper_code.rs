@@ -25,7 +25,7 @@ uint tb_mulhi_i32(uint a, uint b) { uint h = tb_mulhi_u32(a, b); if (asint(a) < 
 float tb_cubema(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); if (az >= ax && az >= ay) return 2.0 * z; if (ay >= ax) return 2.0 * y; return 2.0 * x; }
 float tb_cubesc(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); if (az >= ax && az >= ay) return z < 0.0 ? -x : x; if (ay >= ax) return x; return x < 0.0 ? z : -z; }
 float tb_cubetc(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); return select(and(az >= ax, az >= ay), -y, select(ay >= ax, select(y < 0.0, -z, z), -y)); }
-float tb_cubeid(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); return select(and(az >= ax, az >= ay), select(z < 0.0, 5.0, 4.0), select(ay >= ax, select(y < 0.0, 3.0, 2.0), select(x < 0.0, 1.0, 0.0))); }
+float tb_cubeid(float x, float y, float z) { float ax = abs(x), ay = abs(y), az = abs(z); return select(and(az >= ax, az >= ay), select(z < 0.0, 5.0f, 4.0f), select(ay >= ax, select(y < 0.0, 3.0f, 2.0f), select(x < 0.0, 1.0f, 0.0f))); }
 float3 tb_cube_dir(float s, float t, float face) { float u = (s - 1.5) * 2.0, v = (t - 1.5) * 2.0; int f = (int)round(face); float3 r = float3(-u, -v, -1.0); r = select(f == 4, float3(u, -v, 1.0), r); r = select(f == 3, float3(u, -1.0, -v), r); r = select(f == 2, float3(u, 1.0, v), r); r = select(f == 1, float3(-1.0, -v, u), r); return select(f == 0, float3(1.0, -v, -u), r); }
 float tb_mull(float a, float b) { return select(or(a == 0.0, b == 0.0), 0.0, a * b); }
 float tb_mullc(float x, float c) { return select(x == 0.0, 0.0, x * c); }
