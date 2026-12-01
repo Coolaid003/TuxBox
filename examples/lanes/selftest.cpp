@@ -789,7 +789,8 @@ void mixed_lane_scenario(ID3D12Device* device) {
 // A root with two SRV tables (t0, space0; t0 to t3, space1) and one root
 // constant (b500), optionally with static samplers, for the console raster programs.
 ComPtr<ID3D12RootSignature> two_table_root(ID3D12Device* device, const D3D12_STATIC_SAMPLER_DESC* samplers,
-                                            UINT count = 1, bool original = false, UINT table_entries = 4) {
+                                            UINT count = 1, bool original = false, UINT table_entries = 4,
+                                            D3D12_ROOT_SIGNATURE_FLAGS flags = D3D12_ROOT_SIGNATURE_FLAG_NONE) {
     D3D12_DESCRIPTOR_RANGE1 ranges[]{
         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0},
         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, table_entries, 0, 1, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0}};
@@ -805,7 +806,7 @@ ComPtr<ID3D12RootSignature> two_table_root(ID3D12Device* device, const D3D12_STA
     params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[2].Constants = {500, 0, 1};
     D3D12_VERSIONED_ROOT_SIGNATURE_DESC signature{D3D_ROOT_SIGNATURE_VERSION_1_1};
-    signature.Desc_1_1 = {3, params, samplers ? count : 0u, samplers, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    signature.Desc_1_1 = {3, params, samplers ? count : 0u, samplers, flags};
     ComPtr<ID3DBlob> serialized;
     check(D3D12SerializeVersionedRootSignature(&signature, &serialized, nullptr),
           "serialize two-table root signature");
@@ -1424,6 +1425,19 @@ void mesh_sampler_rootless(ID3D12Device* device) {
     for (const D3D12_SHADER_BYTECODE pixel : {D3D12_SHADER_BYTECODE{raster_sampler_pixel, sizeof(raster_sampler_pixel)},
                                               D3D12_SHADER_BYTECODE{mesh_rootless_pixel, sizeof(mesh_rootless_pixel)}})
         draw_linear_sample(device, root.Get(), pixel, {mesh_sampler_mesh, sizeof(mesh_sampler_mesh)});
+}
+
+// The same mesh pipeline under a root that indexes the resource heap directly:
+// the provider must build the reflected mesh root, append the guest-to-host
+// index map to it and bind that map for the draw. Without it the pipeline
+// carries no table and every draw is left out, leaving the target's clear value
+// at 0.
+void mesh_direct_indexed(ID3D12Device* device) {
+    const D3D12_STATIC_SAMPLER_DESC points[]{point_sampler(0), point_sampler(1)};
+    auto root = two_table_root(device, points, UINT(std::size(points)), false, 4,
+                               D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED);
+    draw_linear_sample(device, root.Get(), {mesh_sampler_pixel, sizeof(mesh_sampler_pixel)},
+                       {mesh_sampler_mesh, sizeof(mesh_sampler_mesh)});
 }
 
 // A console shader whose wave32 masked DPP exclusive prefix the translator must
@@ -5720,6 +5734,7 @@ constexpr Scenario scenarios[] = {
     {L"mesh-samplers", mesh_samplers},
     {L"mesh-sampler-single", mesh_sampler_single},
     {L"mesh-sampler-rootless", mesh_sampler_rootless},
+    {L"mesh-direct-indexed", mesh_direct_indexed},
     {L"compute-root-recovery", compute_root_recovery},
     {L"compute-root-srv", compute_root_srv},
     {L"descriptor-tail", descriptor_tail},
@@ -5803,7 +5818,7 @@ const wchar_t* const selftest_scenarios[] = {L"labels",            L"cross-queue
                                              L"thread-dimensions", L"descriptor-reclaim", L"unwritten-descriptors",
                                              L"xbox-shader", L"wave64-shader", L"mixed-lane",
                                              L"raster-tables", L"raster-table-constants", L"lane-spill-interp", L"wave-alloc", L"raster-samplers", L"compute-root",
-                                              L"mesh-samplers", L"mesh-sampler-single", L"mesh-sampler-rootless",
+                                              L"mesh-samplers", L"mesh-sampler-single", L"mesh-sampler-rootless", L"mesh-direct-indexed",
                                               L"mesh-descriptor-empty", L"mesh-descriptor-sparse",
                                               L"compute-root-recovery", L"compute-root-srv", L"descriptor-tail", L"descriptor-tail-original", L"descriptor-tail-stream", L"descriptor-tail-raster", L"descriptor-tail-raster-original", L"bindless-compute",
                                              L"bindless-sampler", L"bindless-sampler-only", L"bindless-heap-read", L"bindless-texture-store",
@@ -5829,7 +5844,7 @@ std::string run_selftest(const wchar_t* requested, const wchar_t* adapter) {
         // also need the live compiler.
         // mesh-signature-none needs a host profile without mesh shaders.
         // branch-chain's compile can outlast the default pipeline deadline.
-        if (all && (!std::wcscmp(scenario.name, L"mesh-signature-none") || !std::wcscmp(scenario.name, L"branch-chain") || !std::wcscmp(scenario.name, L"wave64-shader") || !std::wcscmp(scenario.name, L"mixed-lane") || !std::wcscmp(scenario.name, L"raster-heap-stride") || !std::wcscmp(scenario.name, L"large-dispatch") || !std::wcscmp(scenario.name, L"compute-heap-stride") || !std::wcscmp(scenario.name, L"late-pipeline") || !std::wcscmp(scenario.name, L"raster-sampler-waterfall") || !std::wcsncmp(scenario.name, L"mesh-sampler", 12) || !std::wcsncmp(scenario.name, L"bindless-", 9)))
+        if (all && (!std::wcscmp(scenario.name, L"mesh-signature-none") || !std::wcscmp(scenario.name, L"branch-chain") || !std::wcscmp(scenario.name, L"wave64-shader") || !std::wcscmp(scenario.name, L"mixed-lane") || !std::wcscmp(scenario.name, L"raster-heap-stride") || !std::wcscmp(scenario.name, L"large-dispatch") || !std::wcscmp(scenario.name, L"compute-heap-stride") || !std::wcscmp(scenario.name, L"late-pipeline") || !std::wcscmp(scenario.name, L"raster-sampler-waterfall") || !std::wcsncmp(scenario.name, L"mesh-sampler", 12) || !std::wcsncmp(scenario.name, L"mesh-direct-indexed", 20) || !std::wcsncmp(scenario.name, L"bindless-", 9)))
             continue;
         if (all && (!std::wcscmp(scenario.name, L"raster-table-constants") || !std::wcsncmp(scenario.name, L"descriptor-tail", 15) || !std::wcsncmp(scenario.name, L"mesh-descriptor-", 16))) continue;
         const auto name = narrow(scenario.name);
