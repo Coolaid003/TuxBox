@@ -95,14 +95,15 @@ impl Pool {
         }
         if let Some(token) = token {
             let map = |pool: &mut Pool, token| {
+                let mut ignored = Vec::new();
                 let done = if matches!(pool.pages[&token].backing, PageBacking::SharedSection) {
                     // A section maps only over a plain reservation. A GPU alias
                     // slot that held private memory before is none, and an
                     // import of the alias resolves the token's backing anyway,
                     // so it takes a private copy like any other GPU alias.
-                    pool.map_shared_page(at, token)? || pool.map_private_page(at, token, true)?
+                    pool.map_shared_page(at, token)? || pool.map_private_page(at, token, true, &mut ignored)?
                 } else {
-                    pool.map_private_page(at, token, true)?
+                    pool.map_private_page(at, token, true, &mut ignored)?
                 };
                 if done { Ok(()) } else { Err(ERROR_INVALID_ADDRESS) }
             };
@@ -142,7 +143,7 @@ impl Pool {
                         tokens.push(token);
                         at += PAGE;
                     }
-                    if tokens.len() > 1 && self.map_private_contiguous(first.at, &tokens, true)? {
+                    if tokens.len() > 1 && self.map_private_contiguous(first.at, &tokens, true, &mut Vec::new())? {
                         done += tokens.len();
                         continue;
                     }

@@ -491,6 +491,7 @@ impl Pool {
         }
         let has_deferred = !self.deferred_unmaps.is_empty();
         let mut released_vas = Vec::new();
+        let mut unheld_live = Vec::new();
         for &va in &record.pinned_views {
             if let Some(count) = self.view_holds.get_mut(&va) {
                 *count -= 1;
@@ -498,13 +499,20 @@ impl Pool {
                     self.view_holds.remove(&va);
                     if has_deferred && self.deferred_unmaps.contains_key(&va) {
                         released_vas.push(va);
+                    } else if self.mappings.contains_key(&va) && self.private_span(va).is_some() {
+                        unheld_live.push(va);
                     }
                 }
             }
         }
-        if !released_vas.is_empty() {
+        if !released_vas.is_empty() || !unheld_live.is_empty() {
             let _mutation = MappingMutationGuard::enter();
-            self.flush_deferred_unmaps(&released_vas);
+            if !released_vas.is_empty() {
+                self.flush_deferred_unmaps(&released_vas);
+            }
+            for va in unheld_live {
+                self.mask_released_secondary_alias(va);
+            }
         }
         self.trace_backing_stats();
         Some(record.arenas)
