@@ -55,6 +55,46 @@ pub fn shader(width: u32) -> (ShaderExtract, Vec<u32>, usize) {
     (ex, words, cmp)
 }
 
+/// Two 64-lane float extrema, a maximum and a minimum, that share their tail:
+/// the maximum ends in a jump to the minimum's lane-0 read and EXEC restore,
+/// as ProjectScarlett's `CS_WaterTransmittanceOpticalDepthProcessing` does.
+/// `jump` is the dword offset of that jump (19 reaches the shared tail).
+#[allow(dead_code)]
+pub fn shared_tail_extrema(jump: u32) -> ShaderExtract {
+    let (mut shader, _, _) = shader(64);
+    let words = [
+        0xbe8425c1, // s_or_saveexec_b64 s4, -1
+        0x7e0402ff, 0xff800000, // v_mov_b32 v2, -inf
+        0xd5010002, 0x00120902, // v_cndmask_b32 v2, v2, v4, s4
+        0x200404e9, 0xde54c102, // v_max_f32 DPP8 pairs
+        0x200404e9, 0x93601202, // quads
+        0x200404e9, 0x00092402, // octets
+        0x200404fa, 0xff094002, // DPP16 row mirror
+        0xd7780003, 0x02010102, // v_permlanex16_b32 v3, v2, 0, 0
+        0x20040503, // v_max_f32 v2, v3, v2
+        0xd7600008, 0x00014102, // v_readlane_b32 s8, v2, 32
+        0x20040408, // v_max_f32 v2, s8, v2
+        0xbf820000 | jump, // s_branch
+        0xbe8425c1, // s_or_saveexec_b64 s4, -1
+        0x7e0402ff, 0x7f800000, // v_mov_b32 v2, +inf
+        0xd5010002, 0x00120902,
+        0x1e0404e9, 0xde54c102,
+        0x1e0404e9, 0x93601202,
+        0x1e0404e9, 0x00092402,
+        0x1e0404fa, 0xff094002,
+        0xd7780003, 0x02010102,
+        0x1e040503,
+        0xd7600008, 0x00014102,
+        0x1e040408,
+        0xd7600008, 0x00010102, // v_readlane_b32 s8, v2, 0 (the shared tail)
+        0xbefe0404, // s_mov_b64 exec, s[4:5]
+        0xbf810000, // s_endpgm
+    ];
+    shader.isa = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    shader.isa_data = shader.isa.clone();
+    shader
+}
+
 #[allow(dead_code)]
 pub fn extrema(width: u32, operation: &str) -> ShaderExtract {
     // "-wait" schedules a wait for outstanding loads directly before the

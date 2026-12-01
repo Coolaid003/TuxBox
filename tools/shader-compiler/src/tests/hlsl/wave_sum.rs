@@ -373,6 +373,17 @@ fn portable_extrema_requires_direct_exec_and_no_mask_escape() {
 }
 
 #[test]
+fn extrema_that_share_their_lane_read_and_restore_translate() {
+    // The maximum jumps to the minimum's last two instructions. Each lane
+    // reads lane 0 of the same register there, whichever path arrived.
+    let translated = super::super::translate(&fixture::shared_tail_extrema(19)).expect("shared tail translates");
+    assert!(translated.hlsl.contains("WaveReadLaneAt(") || translated.hlsl.contains("tb_reduction_read("));
+    // A jump anywhere else is not a reduction's tail.
+    let error = super::super::translate(&fixture::shared_tail_extrema(18)).map(|t| t.hlsl).unwrap_err();
+    assert!(error.contains("invalid integer sum lane read"), "{error}");
+}
+
+#[test]
 fn extrema_accept_the_same_identity_as_a_direct_literal() {
     for op in ["smin", "smax", "fmin", "fmax"] {
         let mut shader = fixture::extrema(64, op);

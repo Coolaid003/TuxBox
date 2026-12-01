@@ -443,9 +443,12 @@ pub(super) fn lower(insns: &mut [Insn], first: usize) -> Result<(u32, usize), &'
     {
         return Err("unrecognized cross-row add");
     }
+    // A shared tail was lowered with the other reduction: its read already
+    // names its SGPR (see below).
     let lane_read = |ins: &Insn, lane| match ins.dst[..] {
-        [Opnd::Vgpr(d @ 0..=105)]
+        [Opnd::Vgpr(d @ 0..=105)] | [Opnd::Sgpr(d @ 0..=105)]
             if ins.mnemonic == "v_readlane_b32"
+                && matches!(ins.dst[0], Opnd::Vgpr(_)) == (ins.op != READ_LANE)
                 && ins.src.first() == Some(&vr)
                 && ins.src.get(1) == Some(&Opnd::ConstInt(lane))
                 && ins.raw.as_slice()
@@ -464,8 +467,12 @@ pub(super) fn lower(insns: &mut [Insn], first: usize) -> Result<(u32, usize), &'
             return Err("missing upper-half add");
         }
     }
-    lane_read(&block[last_read], 0)?;
-    let restore = &block[last_read + 1];
+    // The console compiler can end one reduction with a jump to another's
+    // lane-0 read and EXEC restore. Every lane then reads lane 0 of the same
+    // register there, whichever path arrived, so the two share that tail.
+    let end = shared_tail(insns, start + last_read).unwrap_or(start + last_read);
+    lane_read(&insns[end], 0)?;
+    let restore = insns.get(end + 1).ok_or("truncated wave reduction")?;
     if restore.mnemonic != (if width == 32 { "s_mov_b32" } else { "s_mov_b64" })
         || restore.dst != [Opnd::ExecLo]
         || restore.src != [Opnd::Sgpr(saved)]
@@ -480,8 +487,12 @@ pub(super) fn lower(insns: &mut [Insn], first: usize) -> Result<(u32, usize), &'
     }
     // READLANE's encoded destination names an SGPR. Mark just the actual
     // broadcasts here so the independent scalar lane-spill pass ignores them.
-    for i in (8..=last_read).step_by(2) {
-        let ins = &mut insns[start + i];
+    let reads = (8..last_read).step_by(2).map(|i| start + i).chain(std::iter::once(end));
+    for at in reads {
+        let ins = &mut insns[at];
+        if ins.op == READ_LANE {
+            continue;
+        }
         let Opnd::Vgpr(dst) = ins.dst[0] else {
             return Err("invalid lane result");
         };
@@ -489,7 +500,15 @@ pub(super) fn lower(insns: &mut [Insn], first: usize) -> Result<(u32, usize), &'
         ins.dst[0] = Opnd::Sgpr(dst);
         ins.src.truncate(2);
     }
-    Ok((width, start + last_read + 2))
+    let next = if end == start + last_read { end + 2 } else { start + last_read + 1 };
+    Ok((width, next))
+}
+
+/// Where the unconditional forward jump at `at` lands, when it is one.
+fn shared_tail(insns: &[Insn], at: usize) -> Option<usize> {
+    let jump = insns.get(at).filter(|i| i.enc == Enc::Sopp && i.mnemonic == "s_branch" && i.aux.imm > 0)?;
+    let target = jump.pc() + 4 + 4 * jump.aux.imm;
+    insns.iter().enumerate().skip(at + 1).find(|(_, i)| i.pc() == target).map(|(index, _)| index)
 }
 
 /// Validate the control flow of a single reduction region: the one whose first

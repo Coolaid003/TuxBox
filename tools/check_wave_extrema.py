@@ -16,7 +16,10 @@ from tools.frosty_gpu_guest import run_gpu_guest
 from project_tuxbox.dxil_store import COMPUTE_FLAGS
 
 # "-wait" puts s_waitcnt between the last combine and the result read.
+# "fmax-shared" (64 lanes) jumps from its last combine to the lane read and
+# EXEC restore of a minimum after it, which the two share.
 OPS=("umin","umax","fmin","fmax","umax-wait","fmin-wait")
+SHARED="fmax-shared"
 WORDS=384
 START=96
 
@@ -47,7 +50,7 @@ def inputs(width,op):
 def expected(width,op,mask,values):
     active=[(mask>>i)&1 for i in range(width)]
     selected=[v for v,a in zip(values,active) if a]
-    op=op.removesuffix("-wait")
+    op=op.removesuffix("-wait").removesuffix("-shared")
     if op=="umin":result=min(selected,default=0xffffffff)
     elif op=="umax":result=max(selected,default=0)
     elif op=="fmin":result=fbits(min(map(fvalue,selected),default=float("inf")))
@@ -58,7 +61,21 @@ def expected(width,op,mask,values):
     want=seed.copy();want[START+2*width:START+3*width]=[result]*width
     return struct.pack("<384I",*seed),struct.pack("<384I",*want)
 
-def instrument(hlsl,width):
+def instrument_shared(hlsl):
+    """The 32-lane-host form keeps console lanes n and n + 32 in one thread."""
+    initial="    s8 = gid.x; s9 = gid.y; s10 = gid.z;"
+    ends=re.findall(r"    // 0x[0-9a-f]+ s_endpgm",hlsl)
+    if hlsl.count(initial)!=1 or len(ends)!=1 or "tb_pair" not in hlsl:
+        raise ValueError("unexpected shared-tail fixture")
+    hlsl=hlsl.replace(initial,initial+"\n    v4__[0] = output[tb_pair]; v4__[1] = output[32u + tb_pair];\n"
+        "    exec_lo = WaveActiveBallot((output[64u + tb_pair] & 1u) != 0u).x;\n"
+        "    exec_hi = WaveActiveBallot((output[96u + tb_pair] & 1u) != 0u).x;")
+    hlsl=hlsl.replace(ends[0],"    output[128u + tb_pair] = s8; output[160u + tb_pair] = s8;\n"+ends[0])
+    return "RWBuffer<uint> output : register(u0);\n"+hlsl
+
+def instrument(hlsl,width,op=""):
+    if op==SHARED:
+        return instrument_shared(hlsl)
     initial="    v0 = gtid.x; v1 = gtid.y; v2 = gtid.z;"
     ends=re.findall(r"    // 0x[0-9a-f]+ s_endpgm",hlsl)
     if hlsl.count(initial)!=1 or len(ends)!=1:
@@ -81,11 +98,12 @@ def main(argv=None):
     a.work.mkdir(parents=True)
     with TemporaryDirectory(dir=a.work) as tmp:
         trial=Path(tmp);want={};shaders={}
-        for op in OPS:
+        for op in OPS+((SHARED,) if a.width==64 else ()):
             emitted=subprocess.check_output([a.emitter,str(a.width),op],text=True,timeout=15)
-            source=trial/(op+".hlsl");source.write_text(instrument(emitted,a.width))
+            source=trial/(op+".hlsl");source.write_text(instrument(emitted,a.width,op))
             blob=trial/(op+".cso")
-            subprocess.run([a.dxc,"-T","cs_6_6" if a.width==32 else "cs_6_0","-E","main",*(COMPUTE_FLAGS if a.width==32 else ()),"-Fo",blob,source],check=True,timeout=30)
+            native32=a.width==32 or op==SHARED
+            subprocess.run([a.dxc,"-T","cs_6_6" if native32 else "cs_6_0","-E","main",*(COMPUTE_FLAGS if native32 else ()),"-Fo",blob,source],check=True,timeout=30)
             subprocess.run([a.dxv,blob],check=True,timeout=30)
             shaders[op]=digest(blob)
             for i,mask,values in inputs(a.width,op):
