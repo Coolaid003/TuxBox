@@ -159,13 +159,14 @@ fn copy_plane(
     list: &ID3D12GraphicsCommandList,
     pair: &Pair,
     image: &ID3D12Resource,
+    subresource: u32,
     footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
     to_buffer: bool,
 ) {
     let texture = CopyLocation {
         resource: image.as_raw(),
         kind: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-        data: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+        data: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
     };
     let buffer = CopyLocation {
         resource: pair.transfer.as_raw(),
@@ -187,48 +188,65 @@ fn copy_plane(
     };
 }
 
-/// # Safety
-///
-/// `list` must be open for recording, and `depth` and the pair's resources must belong to its device.
+fn legacy_range(slices: u32, planes: u32, subresource: u32) -> Option<(std::ops::Range<u32>, bool, bool)> {
+    if subresource == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES {
+        Some((0..slices, true, planes == 2))
+    } else if subresource < slices {
+        Some((subresource..(subresource + 1), true, false))
+    } else if planes == 2 && subresource < 2 * slices {
+        let slice = subresource - slices;
+        Some((slice..(slice + 1), false, true))
+    } else {
+        None
+    }
+}
+
 pub(super) unsafe fn handoff(
     list: &ID3D12GraphicsCommandList,
     depth: &ID3D12Resource,
     pair: &Pair,
     barrier: &TransitionBarrier,
 ) {
+    let Some((slices, do_depth, do_stencil)) = legacy_range(pair.slices, pair.planes, barrier.subresource) else {
+        return;
+    };
     let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     let src = D3D12_RESOURCE_STATE_COPY_SOURCE;
     let dst = D3D12_RESOURCE_STATE_COPY_DEST;
     let entering = barrier.after == uav;
-    if barrier.subresource != 0 {
+    if do_stencil {
         // There is no unordered stencil view. Park that hardware plane in
         // COMMON until the logical resource leaves unordered access.
         let common = D3D12_RESOURCE_STATE_COMMON;
         let (before, after) = if entering { (barrier.before, common) } else { (common, barrier.after) };
-        transition(list, depth, 1, before, after);
-        if barrier.subresource == 1 {
-            return;
+        for slice in slices.clone() {
+            transition(list, depth, pair.slices + slice, before, after);
         }
     }
-    if entering {
-        transition(list, depth, 0, barrier.before, src);
-        transition(list, &pair.image, 0, uav, dst);
-        copy_plane(list, pair, depth, pair.depth_plane, true);
-    } else {
-        transition(list, &pair.image, 0, uav, src);
-        transition(list, depth, 0, src, dst);
-        copy_plane(list, pair, &pair.image, pair.image_plane, true);
+    if !do_depth {
+        return;
     }
-    transition(list, &pair.transfer, 0, dst, src);
-    if entering {
-        copy_plane(list, pair, &pair.image, pair.image_plane, false);
-        transition(list, &pair.image, 0, dst, uav);
-    } else {
-        copy_plane(list, pair, depth, pair.depth_plane, false);
-        transition(list, &pair.image, 0, src, uav);
-        transition(list, depth, 0, dst, barrier.after);
+    for slice in slices {
+        if entering {
+            transition(list, depth, slice, barrier.before, src);
+            transition(list, &pair.image, slice, uav, dst);
+            copy_plane(list, pair, depth, slice, pair.depth_plane, true);
+        } else {
+            transition(list, &pair.image, slice, uav, src);
+            transition(list, depth, slice, src, dst);
+            copy_plane(list, pair, &pair.image, slice, pair.image_plane, true);
+        }
+        transition(list, &pair.transfer, 0, dst, src);
+        if entering {
+            copy_plane(list, pair, &pair.image, slice, pair.image_plane, false);
+            transition(list, &pair.image, slice, dst, uav);
+        } else {
+            copy_plane(list, pair, depth, slice, pair.depth_plane, false);
+            transition(list, &pair.image, slice, src, uav);
+            transition(list, depth, slice, dst, barrier.after);
+        }
+        transition(list, &pair.transfer, 0, src, dst);
     }
-    transition(list, &pair.transfer, 0, src, dst);
 }
 
 // The primary uses the guest's enhanced layouts. The private float image and
@@ -277,17 +295,34 @@ fn unordered(layout: D3D12_BARRIER_LAYOUT) -> bool {
     )
 }
 
-fn selected_planes(range: &D3D12_BARRIER_SUBRESOURCE_RANGE) -> windows::core::Result<(bool, bool)> {
-    let (first, count) = match (range.NumMipLevels, range.IndexOrFirstMipLevel) {
-        (0, u32::MAX) => (0, 2),
-        (0, index @ 0..=1) => (index, 1),
-        (1, 0) if range.FirstArraySlice == 0 && range.NumArraySlices == 1 => (range.FirstPlane, range.NumPlanes),
-        _ => return Err(E_INVALIDARG.into()),
-    };
-    if count == 0 || first.checked_add(count).is_none_or(|end| end > 2) {
-        return Err(E_INVALIDARG.into());
+fn selected_range(
+    slices: u32,
+    planes: u32,
+    range: &D3D12_BARRIER_SUBRESOURCE_RANGE,
+) -> windows::core::Result<(std::ops::Range<u32>, bool, bool)> {
+    match (range.NumMipLevels, range.IndexOrFirstMipLevel) {
+        (0, u32::MAX) => Ok((0..slices, true, planes == 2)),
+        (0, index) if index < slices => Ok((index..(index + 1), true, false)),
+        (0, index) if planes == 2 && index < 2 * slices => {
+            let slice = index - slices;
+            Ok((slice..(slice + 1), false, true))
+        }
+        (1, 0) => {
+            if range.NumArraySlices == 0
+                || range.FirstArraySlice.checked_add(range.NumArraySlices).is_none_or(|end| end > slices)
+                || range.NumPlanes == 0
+                || range.FirstPlane.checked_add(range.NumPlanes).is_none_or(|end| end > planes)
+            {
+                return Err(E_INVALIDARG.into());
+            }
+            Ok((
+                range.FirstArraySlice..(range.FirstArraySlice + range.NumArraySlices),
+                range.FirstPlane == 0,
+                range.FirstPlane + range.NumPlanes == 2,
+            ))
+        }
+        _ => Err(E_INVALIDARG.into()),
     }
-    Ok((first == 0, first + count == 2))
 }
 
 pub(super) fn enhanced_handoff(
@@ -317,7 +352,7 @@ pub(super) fn enhanced_handoff(
     {
         return Err(E_NOTIMPL.into());
     }
-    let (float, stencil) = selected_planes(&b.Subresources)?;
+    let (slices, float, stencil) = selected_range(pair.slices, pair.planes, &b.Subresources)?;
     let none = D3D12_TEXTURE_BARRIER_FLAG_NONE;
     let common = Scope(D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_LAYOUT_COMMON);
     let source = Scope(D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_SOURCE, D3D12_BARRIER_LAYOUT_COPY_SOURCE);
@@ -340,14 +375,16 @@ pub(super) fn enhanced_handoff(
         api.Barrier(&[global]);
     }
     if stencil && from_uav != to_uav {
-        texture_plane(
-            api,
-            depth,
-            1,
-            if from_uav { common } else { before },
-            if to_uav { common } else { after },
-            b.Flags,
-        );
+        for slice in slices.clone() {
+            texture_plane(
+                api,
+                depth,
+                pair.slices + slice,
+                if from_uav { common } else { before },
+                if to_uav { common } else { after },
+                b.Flags,
+            );
+        }
     }
     if float && from_uav != to_uav {
         let list: &ID3D12GraphicsCommandList = api;
@@ -358,30 +395,34 @@ pub(super) fn enhanced_handoff(
             || before.2 == D3D12_BARRIER_LAYOUT_UNDEFINED
             || after.2 == D3D12_BARRIER_LAYOUT_UNDEFINED
         {
-            texture_plane(
-                api,
-                depth,
-                0,
-                if from_uav { source } else { before },
-                if to_uav { source } else { after },
-                b.Flags,
-            );
+            for slice in slices {
+                texture_plane(
+                    api,
+                    depth,
+                    slice,
+                    if from_uav { source } else { before },
+                    if to_uav { source } else { after },
+                    b.Flags,
+                );
+            }
         } else {
-            let (read, read_plane, write, write_plane, image_copy_state) = if to_uav {
-                texture_plane(api, depth, 0, before, source, none);
-                (depth, pair.depth_plane, &pair.image, pair.image_plane, dst)
-            } else {
-                texture_plane(api, depth, 0, source, dest, none);
-                (&pair.image, pair.image_plane, depth, pair.depth_plane, src)
-            };
-            transition(list, &pair.image, 0, uav, image_copy_state);
-            copy_plane(list, pair, read, read_plane, true);
-            transition(list, &pair.transfer, 0, dst, src);
-            copy_plane(list, pair, write, write_plane, false);
-            transition(list, &pair.transfer, 0, src, dst);
-            transition(list, &pair.image, 0, image_copy_state, uav);
-            if from_uav {
-                texture_plane(api, depth, 0, dest, after, none);
+            for slice in slices {
+                let (read, read_plane, write, write_plane, image_copy_state) = if to_uav {
+                    texture_plane(api, depth, slice, before, source, none);
+                    (depth, pair.depth_plane, &pair.image, pair.image_plane, dst)
+                } else {
+                    texture_plane(api, depth, slice, source, dest, none);
+                    (&pair.image, pair.image_plane, depth, pair.depth_plane, src)
+                };
+                transition(list, &pair.image, slice, uav, image_copy_state);
+                copy_plane(list, pair, read, slice, read_plane, true);
+                transition(list, &pair.transfer, 0, dst, src);
+                copy_plane(list, pair, write, slice, write_plane, false);
+                transition(list, &pair.transfer, 0, src, dst);
+                transition(list, &pair.image, slice, image_copy_state, uav);
+                if from_uav {
+                    texture_plane(api, depth, slice, dest, after, none);
+                }
             }
         }
     }
@@ -391,3 +432,7 @@ pub(super) fn enhanced_handoff(
     }
     Ok(true)
 }
+
+#[cfg(test)]
+#[path = "../tests/commands/depth.rs"]
+mod tests;

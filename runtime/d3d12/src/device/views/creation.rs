@@ -271,19 +271,19 @@ pub(in super::super) unsafe extern "system" fn uav(
         // `resource_proxy` requires.
         unsafe { super::super::resource_proxy(object, identity(device).as_raw()) }.and_then(|r| r.state.depth())
     {
-        use windows::Win32::Graphics::Dxgi::Common::{
-            DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
-        };
         // SAFETY: `desc` is null or the title's view description (`# Safety`).
         let Some(view) = (unsafe { desc.as_ref() }) else {
             fail_call(format_args!("depth UAV needs a typed plane view"));
         };
-        if pair.guest.Format == super::super::format::D16_UNORM_S8_UINT
-            && view.ViewDimension == D3D12_UAV_DIMENSION_TEXTURE2D
-            // SAFETY: every arm of the view union is plain integers, so reading or writing one is defined
-            // whichever arm the title filled.
-            && unsafe { view.Anonymous.Texture2D.PlaneSlice } == 1
-        {
+        let is_d16_stencil = pair.guest.Format == super::super::format::D16_UNORM_S8_UINT
+            && match view.ViewDimension {
+                // SAFETY: every arm of the view union is plain integers, so reading one is defined whichever arm the title filled.
+                D3D12_UAV_DIMENSION_TEXTURE2D => unsafe { view.Anonymous.Texture2D.PlaneSlice == 1 },
+                // SAFETY: every arm of the view union is plain integers, so reading one is defined whichever arm the title filled.
+                D3D12_UAV_DIMENSION_TEXTURE2DARRAY => unsafe { view.Anonymous.Texture2DArray.PlaneSlice == 1 },
+                _ => false,
+            };
+        if is_d16_stencil {
             // The companion has no stencil. Keep the descriptor defined (null:
             // reads return zero, writes are dropped) and report it.
             static STENCIL_UAV: std::sync::Once = std::sync::Once::new();
@@ -293,9 +293,22 @@ pub(in super::super) unsafe extern "system" fn uav(
                     pair.guest.Width, pair.guest.Height, view.Format.0
                 )
             });
-            let null = D3D12_UNORDERED_ACCESS_VIEW_DESC {
-                Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV::default() },
-                ..*view
+            let null = if view.ViewDimension == D3D12_UAV_DIMENSION_TEXTURE2D {
+                D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                    Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV::default() },
+                    ..*view
+                }
+            } else {
+                D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                    Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                        Texture2DArray: D3D12_TEX2D_ARRAY_UAV {
+                            PlaneSlice: 0,
+                            // SAFETY: every arm of the view union is plain integers, so reading one is defined whichever arm the title filled.
+                            ..unsafe { view.Anonymous.Texture2DArray }
+                        },
+                    },
+                    ..*view
+                }
             };
             device.state.imported_views.store(handle.ptr, None);
             // SAFETY: the view description is null or readable (the title's or a local copy) and `handle` is
@@ -303,35 +316,32 @@ pub(in super::super) unsafe extern "system" fn uav(
             unsafe { device.native.CreateUnorderedAccessView(None, None, Some(&null), handle) };
             return;
         }
-        if counter.is_some()
-            || view.ViewDimension != D3D12_UAV_DIMENSION_TEXTURE2D
-            // Either the plane format or the float format of the depth plane.
-            || !(matches!(view.Format, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS | DXGI_FORMAT_R32_FLOAT)
-                // The companion of a 16-bit plane holds its normalized values as floats.
-                || view.Format == DXGI_FORMAT_R16_UNORM && pair.guest.Format == super::super::format::D16_UNORM_S8_UINT)
-            // SAFETY: every arm of the view union is plain integers, so reading one is defined whichever arm
-            // the title filled.
-            || unsafe {
-                view.Anonymous.Texture2D.MipSlice != 0 || view.Anonymous.Texture2D.PlaneSlice != 0
-            }
-        {
+        let Some(host) = super::super::depth::host_uav_desc(pair.guest.Format, pair.slices, view, counter.is_some())
+        else {
             fail_call(format_args!(
-                "unsupported depth UAV plane view: format={} dimension={} mip/plane={:?} counter={} on {}x{}x{}",
+                "unsupported depth UAV plane view: format={} dimension={} mip/plane={:?} counter={} on {}x{}x{} fmt={}",
                 view.Format.0,
                 view.ViewDimension.0,
-                (view.ViewDimension == D3D12_UAV_DIMENSION_TEXTURE2D)
-                    // SAFETY: every arm of the view union is plain integers, so reading or writing one is
-                    // defined whichever arm the title filled.
-                    .then_some(unsafe { (view.Anonymous.Texture2D.MipSlice, view.Anonymous.Texture2D.PlaneSlice) }),
+                match view.ViewDimension {
+                    D3D12_UAV_DIMENSION_TEXTURE2D => {
+                        // SAFETY: every arm of the view union is plain integers, so reading one is defined whichever arm the title filled.
+                        Some(unsafe { (view.Anonymous.Texture2D.MipSlice, view.Anonymous.Texture2D.PlaneSlice) })
+                    }
+                    // SAFETY: every arm of the view union is plain integers, so reading one is defined whichever arm the title filled.
+                    D3D12_UAV_DIMENSION_TEXTURE2DARRAY => Some(unsafe {
+                        (view.Anonymous.Texture2DArray.MipSlice, view.Anonymous.Texture2DArray.PlaneSlice)
+                    }),
+                    _ => None,
+                },
                 counter.is_some(),
                 pair.guest.Width,
                 pair.guest.Height,
-                pair.guest.DepthOrArraySize
+                pair.guest.DepthOrArraySize,
+                pair.guest.Format.0
             ));
-        }
-        let host = D3D12_UNORDERED_ACCESS_VIEW_DESC { Format: DXGI_FORMAT_R32_FLOAT, ..*view };
-        // SAFETY: `host` is a local view description, `pair.image` a live resource of this device, and
-        // `handle` the title's CPU descriptor handle (`# Safety`).
+        };
+        // SAFETY: `pair.image` is live, the view is a local description and `handle` is a CPU descriptor
+        // handle of this device (`# Safety`).
         unsafe { device.native.CreateUnorderedAccessView(&pair.image, None, Some(&host), handle) };
         return;
     }

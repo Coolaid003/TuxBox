@@ -402,14 +402,25 @@ pub(super) unsafe extern "system" fn create_resource<const EXTENDED: bool>(
     }
     host_desc.Flags.0 &= format::HOST_FLAGS;
     let primary = depth::primary(desc);
-    let initial = format::host_initial_state(desc, initial);
-    if primary.is_some()
-        && (flags != D3D12_HEAP_FLAG_NONE
-            || heap.Type != D3D12_HEAP_TYPE_DEFAULT
-            || initial.contains(D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
-    {
-        return E_NOTIMPL;
-    }
+    let initial = if depth::paired(desc) {
+        if flags != D3D12_HEAP_FLAG_NONE || heap.Type != D3D12_HEAP_TYPE_DEFAULT {
+            return E_NOTIMPL;
+        }
+        let Some(initial) = depth::host_initial_state(desc, initial) else {
+            return E_NOTIMPL;
+        };
+        initial
+    } else {
+        let initial = format::host_initial_state(desc, initial);
+        if primary.is_some()
+            && (flags != D3D12_HEAP_FLAG_NONE
+                || heap.Type != D3D12_HEAP_TYPE_DEFAULT
+                || initial.contains(D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+        {
+            return E_NOTIMPL;
+        }
+        initial
+    };
     // SAFETY: `clear` is null or the title's clear value (`# Safety`).
     let host_clear = unsafe { format::host_clear(clear) };
     let clear_ptr = host_clear.as_ref().map_or(clear, core::ptr::from_ref);

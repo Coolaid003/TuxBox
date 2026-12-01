@@ -123,7 +123,9 @@ pub(super) unsafe extern "system" fn transition(list: &List, count: u32, barrier
                 && (host.before == D3D12_RESOURCE_STATE_UNORDERED_ACCESS
                     || host.after == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
             {
-                if !matches!(host.subresource, 0 | 1 | D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES) {
+                if host.subresource != D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES
+                    && host.subresource >= pair.slices * pair.planes
+                {
                     return Err(E_INVALIDARG);
                 }
                 if host.flags != D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY && different {
