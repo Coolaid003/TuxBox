@@ -24,13 +24,20 @@ class GraphicsProfileTests(unittest.TestCase):
 class FakeHost:
     backend = "proton"
 
-    def __init__(self, prefix):
+    def __init__(self, prefix, offline=False):
         self.env = {"WINEPREFIX": str(prefix)}
         self.command = ["game"]
+        self.offline = False
         self.runs = []
+        if offline:
+            self.isolate_network()
+
+    def isolate_network(self):
+        self.command = ["unshare", "--net", "--", *self.command]
+        self.offline = True
 
     def run(self, executable, arguments, *, timeout=None, capture=False):
-        self.runs.append((executable, arguments))
+        self.runs.append((executable, arguments, list(self.command)))
         return SimpleNamespace(returncode=0)
 
 
@@ -100,6 +107,20 @@ class SeriesSPrefixTests(unittest.TestCase):
             (clone / "dosdevices/t:").symlink_to(clone / "drive_t")
             with graphics_profile(self.executable, self.host, "series-s"):
                 self.assertTrue((clone / "dosdevices/t:").is_symlink())
+
+    def test_the_trial_runs_offline_without_bubblewrap(self):
+        # umu-run's container is Bubblewrap, which cannot always start inside
+        # another Bubblewrap's namespace: the registry step then failed on every
+        # launch. The trial takes the network away as --offline does instead.
+        for offline in (False, True):
+            host = FakeHost(self.prefix, offline)
+            before = (list(host.command), host.offline)
+            with graphics_profile(self.executable, host, "series-s"):
+                during = list(host.command)
+            self.assertEqual((host.command, host.offline), before)
+            for command in [during, host.runs[-1][2]]:
+                self.assertNotIn("bwrap", " ".join(command))
+                self.assertEqual(command.count("unshare"), 1)
 
 
 if __name__ == "__main__":
