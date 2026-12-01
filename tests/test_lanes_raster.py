@@ -102,7 +102,8 @@ class RasterFixtureTests(unittest.TestCase):
         for name, data in (("heap_stride_vertex", raster_fixture.heap_stride_vertex()),
                            ("heap_stride_pixel", raster_fixture.heap_stride_pixel()),
                            ("raster_constants_pixel", raster_fixture.constants_pixel()),
-                           ("waterfall_vertex", raster_fixture.sampler_waterfall_vertex())):
+                           ("waterfall_vertex", raster_fixture.sampler_waterfall_vertex()),
+                           ("mesh_heap_read_mesh", raster_fixture.mesh_heap_read())):
             values = re.search(rf"{name}\[\] = \{{([0-9,]+)\}};", text).group(1)
             self.assertEqual(bytes(int(value) for value in values.split(",")), data)
 
@@ -120,6 +121,14 @@ class RasterFixtureTests(unittest.TestCase):
         self.assertNotIn(b"RTS0", found)
         self.assertEqual(found[b"SFI0"], struct.pack("<Q", 1 << 25))
         self.assertEqual(rows(fssm(found[b"DXIL"]), 0xe8, 0xf8), [[5, 0, 1, 0, 8]])
+
+    def test_mesh_heap_read_program_takes_the_resource_heap_and_no_root(self):
+        found = parts(raster_fixture.mesh_heap_read())
+        self.assertNotIn(b"RTS0", found)
+        self.assertEqual(found[b"SFI0"], struct.pack("<Q", 1 << 25))
+        self.assertEqual(rows(fssm(found[b"DXIL"]), 0xe8, 0xf8), [[5, 0, 1, 0, 0]])
+        # The descriptor load's index is the heap slot the scenario fills with the corner.
+        self.assertIn(0xB01E0000 | raster_fixture.MESH_HEAP_READ_INDEX, raster_fixture.MESH_HEAP_READ_CODE)
 
     def test_waterfall_program_takes_both_heaps_and_no_root(self):
         found = parts(raster_fixture.sampler_waterfall_vertex())
@@ -235,7 +244,8 @@ class RasterGateTests(unittest.TestCase):
     def test_reflected_draw_passes_and_cleans_its_entries(self):
         seen, _ = self.run_gate(self.TRACE, ["a" * 64, "b" * 64])
         self.assertEqual(seen["calls"], ["lanes-raster-tables", "lanes-raster-table-constants", "lanes-lane-spill-interp", "lanes-raster-samplers", "lanes-mesh-samplers", "lanes-mesh-sampler-single",
-                                         "lanes-mesh-sampler-rootless", "lanes-mesh-direct-indexed", "lanes-mesh-descriptor-empty",
+                                         "lanes-mesh-sampler-rootless", "lanes-mesh-direct-indexed", "lanes-mesh-heap-read",
+                                         "lanes-mesh-descriptor-empty",
                                          "lanes-mesh-descriptor-sparse", "lanes-raster-heap-stride",
                                          "lanes-raster-sampler-waterfall"])
         self.assertEqual(seen["arguments"][:2], ["--selftest", "raster-tables"])
@@ -291,7 +301,8 @@ class RasterGateTests(unittest.TestCase):
         self.assertIsNone(seen["problem"])
         self.assertFalse(seen["mesh"])
         self.assertEqual(seen["calls"], ["lanes-raster-tables", "lanes-raster-table-constants", "lanes-lane-spill-interp", "lanes-raster-samplers", "lanes-mesh-samplers", "lanes-mesh-sampler-single",
-                                         "lanes-mesh-sampler-rootless", "lanes-mesh-direct-indexed", "lanes-mesh-descriptor-empty",
+                                         "lanes-mesh-sampler-rootless", "lanes-mesh-direct-indexed", "lanes-mesh-heap-read",
+                                         "lanes-mesh-descriptor-empty",
                                          "lanes-mesh-descriptor-sparse", "lanes-raster-heap-stride",
                                          "lanes-raster-sampler-waterfall"])
         self.assertEqual(seen["left"], ["title.cso"])
@@ -342,6 +353,21 @@ class RasterGateTests(unittest.TestCase):
         key = hashlib.sha256(raster_fixture.heap_stride_vertex()).hexdigest()
         self.assertIn("without its root", self.run_gate(bound, [key], "raster-heap-stride")[0]["problem"])
 
+    def test_mesh_heap_read_draw_pages_the_heap_and_needs_the_map(self):
+        bound = ("created Xbox mesh pipeline\n"
+                 "bound paged resource descriptor index map at graphics root slot 0\n")
+        seen, _ = self.run_gate(bound, ["a" * 64], "mesh-heap-read")
+        self.assertEqual(seen["arguments"][:2], ["--selftest", "mesh-heap-read"])
+        self.assertEqual(seen["env"]["TUXBOX_DESCRIPTOR_HEAP_LIMIT"], "64")
+        self.assertNotIn("TUXBOX_DESCRIPTOR_HEAP_LIMIT", seen["env_after"])
+        self.assertIsNone(seen["problem"])
+        self.assertIn("did not bind", self.run_gate("created Xbox mesh pipeline\n", ["a" * 64],
+                                                    "mesh-heap-read")[0]["problem"])
+        self.assertIn("did not create", self.run_gate("", ["a" * 64], "mesh-heap-read")[0]["problem"])
+        self.assertIn("translated nothing", self.run_gate(bound, [], "mesh-heap-read")[0]["problem"])
+        key = hashlib.sha256(raster_fixture.mesh_heap_read()).hexdigest()
+        self.assertIn("without its root", self.run_gate(bound, [key], "mesh-heap-read")[0]["problem"])
+
     def test_waterfall_draw_needs_a_translation(self):
         seen, _ = self.run_gate("", ["a" * 64], "raster-sampler-waterfall")
         self.assertEqual(seen["arguments"][:2], ["--selftest", "raster-sampler-waterfall"])
@@ -357,6 +383,7 @@ class RasterGateTests(unittest.TestCase):
         self.assertNotIn("mesh-descriptor-empty", LANES_SCENARIOS)
         self.assertNotIn("mesh-descriptor-sparse", LANES_SCENARIOS)
         self.assertNotIn("raster-heap-stride", LANES_SCENARIOS)
+        self.assertNotIn("mesh-heap-read", LANES_SCENARIOS)
         self.assertNotIn("raster-sampler-waterfall", LANES_SCENARIOS)
         self.assertIn("lanes-raster-tables", BASE_SUITES)
 

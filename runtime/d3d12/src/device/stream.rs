@@ -278,22 +278,25 @@ pub(super) unsafe fn create(
     if let (Some((mesh, _)), Some(root), Some(field)) = (original[7], guest_root, root_record)
         && original[2..7].iter().all(Option::is_none)
         && original[0].is_none()
-        && let Some(table) = super::mesh_table::reflected(
+        && let Some(table) = super::mesh_table::chosen(
             &device.native,
             root,
+            original[6].map(|(code, _)| code),
             mesh,
             original[1].map(|(pixel, _)| pixel),
             node_mask,
-            &[],
         )?
     {
         // SAFETY: `field` is this stream's root field inside the writable `storage`.
         unsafe { field.write(table.native.as_raw()) };
         pipeline.raster_table = Some(table);
     }
+    // A table with the resource index map has every stage translated on a root
+    // that holds it (`mesh_table::chosen`).
+    let mapped = pipeline.raster_table.as_ref().is_some_and(|table| table.index_map.is_some());
     for (index, stage) in [(6, shader_cache::Stage::Amplification), (7, shader_cache::Stage::Mesh)] {
         let Some((code, _)) = original[index] else { continue };
-        let compiled = shader_cache::mesh_stage(code, stage, guest_root.map(|root| root.payload()));
+        let compiled = shader_cache::mesh_stage(code, stage, guest_root.map(|root| root.payload()), mapped);
         if compiled.is_err()
             && let Some(root) = guest_root
         {
@@ -354,17 +357,8 @@ pub(super) unsafe fn create(
     if original[0].is_none()
         && let (Some(root), Some((pixel, _)), Some((mesh, _)), Some(field), Some(table)) =
             (guest_root, original[1], original[7], root_record, pipeline.raster_table.as_ref())
-        && let Ok(signature) = tuxbox_dxbc::rootsig::parse_rts0(table.pixel_root.as_ref().unwrap_or(root).payload())
-        && let Some(samplers) = if signature.static_samplers.is_empty() {
-            super::compute_table::rootless_pixel_samplers(pixel)
-        } else {
-            tuxbox_dxbc::inline_sampler::unmatched(pixel, 0, &signature)
-        }
-        && let Ok(Some(extended)) =
-            super::mesh_table::reflected(&device.native, root, mesh, Some(pixel), node_mask, &samplers)
-        && let Some(variant) =
-            extended.pixel_root.as_ref().and_then(|r| shader_cache::raster_with_root(pixel, r.payload()))
-        && shader_cache::prepared(&variant).is_some()
+        && let Some((extended, variant)) =
+            super::mesh_table::with_samplers(&device.native, root, mesh, pixel, node_mask, table)
     {
         // SAFETY: `field` is this stream's root field inside the writable `storage`.
         unsafe { field.write(extended.native.as_raw()) };
@@ -1002,7 +996,7 @@ pub(super) unsafe fn create(
             // SAFETY: the length was checked above, and the bound stage stays readable for this synchronous
             // call.
             let consumer = unsafe { slice::from_raw_parts(bound.pShaderBytecode.cast::<u8>(), bound.BytecodeLength) };
-            let source = shader_cache::mesh_link_source(mesh_code, guest_root.map(|root| root.payload()));
+            let source = shader_cache::mesh_link_source(mesh_code, guest_root.map(|root| root.payload()), mapped);
             if let Some(linked) = shader_cache::link_mesh(&source, (pixel, pixel_code), &stages[mi], consumer) {
                 // SAFETY: `mesh_field` is the mesh field inside the writable `storage`; `linked` outlives the
                 // retry below.
