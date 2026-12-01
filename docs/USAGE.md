@@ -14,9 +14,9 @@ A compute program whose optimised compile takes over a minute, which a busy mach
 
 ## Project Scarlett graphics trials
 
-On Linux, put `--graphics-menu` before the game path to choose the packaged settings or experimental Series S mode. Use `--graphics-profile series-s` to select it from a script. Series S mode uses Bubblewrap and a temporary copy of the Wine prefix. The copy is discarded at exit.
+On Linux, put `--graphics-menu` before the game path to choose the packaged settings or experimental Series S mode. Use `--graphics-profile series-s` to select it from a script. Series S mode uses Bubblewrap and a separate copy of the Wine prefix at `<prefix>-series-s`. The copy is kept between launches, because the Series S settings compile a pipeline set of their own and rebuilding it on every launch costs minutes. Delete `<prefix>-series-s` to start from a fresh copy, for example after changing the runtime in the prefix by hand.
 
-The Series S trial requested a 1920×1080 render resource and stopped on a texture allocation before presenting. Use the packaged settings for the current playable startup path.
+The Series S trial reached the title's intro at 30-35 fps on an RX 7600, but then hit the same placement readback stall and title watchdog as the packaged settings. Treat both profiles as experimental until that stall is fixed.
 
 ## Host profile
 
