@@ -1190,7 +1190,7 @@ pub(crate) unsafe fn submit(
         worker.check(readback, held, reader, tick)?;
     }
     let begin = tally.begin();
-    note_readers(textures, reader, tick);
+    waits::kept::until(textures, reader, tick);
     tally.add(begin, Step::Readers, textures.len() as u64, 0);
     Ok(())
 }
