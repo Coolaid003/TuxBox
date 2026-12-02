@@ -1,6 +1,7 @@
 //! Coalesce eligible waits on monotonic private timelines within one batch.
 //! Callers must filter completed, self and label-blocked dependencies first.
 
+pub(super) mod kept;
 use windows::Win32::Graphics::Direct3D12::ID3D12Fence;
 use windows::core::Interface;
 
